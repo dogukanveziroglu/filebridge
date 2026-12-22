@@ -274,6 +274,20 @@ Our own SQLite queue is the only truth. rclone jobs live in memory, are renumber
 - **Read-only and append-only** are properties of a connection, enforced in one place, `internal/rcl/safety`, and they apply to every wrapper above it.
 - **Database.** SQLite comes from `modernc.org/sqlite`, which needs no cgo, in WAL mode. *Rejected:* bbolt. It is already in the module graph, but we would maintain the indexes by hand.
 
+### Transfer routes (first part of phase 1)
+
+The JSON types are in `internal/wire/transfer.go`. This part copies only: nothing at the target is replaced, nothing at the source is deleted, so it needs no trash.
+
+| Route | Result |
+|---|---|
+| `POST /v1/transfers` `{sources, target, on_conflict}` | 201 with the transfer; the folders are read afterwards |
+| `GET /v1/transfers`, `GET /v1/transfers/{id}` | newest first; one transfer |
+| `GET /v1/transfers/{id}/items?state=&cursor=` | one page of files |
+| `POST /v1/transfers/{id}/pause`, `/resume`, `/cancel` | 200 with the transfer; asking twice is no error |
+| `POST /v1/transfers/{id}/retry` | failed items go back into the queue |
+| `DELETE /v1/transfers/{id}` | removes a finished or cancelled transfer from the list, never a file |
+| `GET /v1/events` | server-sent events `transfer`, `transfer_removed`, `resync`; at most four per second for one transfer |
+
 ## 9. Items and state for the platform shells (phase 3 contract)
 
 rclone's VFS cannot serve this layer. Its inode numbers are a process counter (`vfs/vfs.go:515`), and its change notifications start at "now" and carry only a path.
@@ -394,9 +408,9 @@ filebridge trust CHALLENGE [--replace]   the same for scripts
 
 ## 15. Open questions
 
-For the project owner. Questions 1 and 2 block part of the skeleton:
-1. `PLAN.md` says secrets live only in the operating system's vault. This design keeps the *key* there and the secrets in an encrypted file. Is that acceptable?
-2. May a headless server use a plain key file when the user chooses it explicitly and sees a permanent warning?
+For the project owner:
+1. *Answered 2026-12-23:* the secrets live in an encrypted file and only its key in the operating system's vault.
+2. *Answered 2026-12-23:* a headless server may use a plain key file if the user chooses it explicitly and sees a permanent warning.
 3. rclone is retiring its shared Google sign-in; its source announces heavy limits from 1 April 2027 and an end "during 2026" (`lib/oauthutil/oauthutil.go:551`, `:567`). Should our own Google registration move from phase 4 to phase 1, or should Google users enter their own client id at first?
 4. Reading files back for verification doubles the traffic wherever the server computes no common hash, including SMB and FTP. Should it stay the default everywhere, or be off for metered cloud storage with a clear "not verified" label?
 5. Full coverage links one LGPL-3.0 and three MPL-2.0 modules (section 1). Accept them and their conditions when the licence is chosen, or replace the LGPL module below the smb backend? This list comes from a scan of licence files and is not legal advice.
