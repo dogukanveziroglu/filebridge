@@ -1,0 +1,36 @@
+# Every package in the program that imports os/exec, on Linux, macOS or Windows,
+# and how it can be reached. Reviewed for rclone 1.76.1. Before adding a line, find
+# out whether a connection option, a file it names or a server can start the program.
+
+# Reached by connection options that policy puts in the class exec.
+github.com/rclone/rclone/backend/sftp              option ssh runs the external ssh program
+github.com/rclone/rclone/backend/webdav            option bearer_token_command
+github.com/aws/aws-sdk-go-v2/credentials/processcreds   s3 with env_auth: credential_process of the named profile and file
+github.com/Azure/azure-sdk-for-go/sdk/azidentity   azureblob and azurefiles with env_auth or use_az: az, azd and PowerShell
+
+# Reached by rclone's global settings, which options can only change through global.* and override.*.
+github.com/rclone/rclone/fs                        --metadata-mapper
+github.com/rclone/rclone/fs/config                 --password-command, only for rclone's own config file
+github.com/rclone/rclone/lib/transform             --name-transform with "command"
+
+# Reached by the environment. internal/rcenv removes the variable that allows it.
+golang.org/x/oauth2/google/externalaccount                  drive and google cloud storage with env_auth: credentials of type external_account; needs GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES
+cloud.google.com/go/auth/credentials/internal/externalaccount   the same in the newer Google library
+
+# Client certificates of a managed computer. Only used if the user has set
+# GOOGLE_API_USE_CLIENT_CERTIFICATE; the program is named in the user's own gcloud files.
+google.golang.org/api/internal/cert                         as above
+cloud.google.com/go/auth/internal/transport/cert            as above; rclone always brings its own HTTP client, so this one is not used
+github.com/googleapis/enterprise-certificate-proxy/client   called by the two packages above
+
+# Fixed programs that no option can choose.
+github.com/mitchellh/go-homedir                    getent, dscl or sh, only if HOME is not set
+github.com/skratchdot/open-golang/open             opens the browser for an OAuth sign-in, which the engine does not start yet
+github.com/pkg/browser                             opens the browser for a Microsoft sign-in that rclone does not use
+github.com/shirou/gopsutil/v4/internal/common      system information for rclone's version command
+github.com/shirou/gopsutil/v4/net                  the same on macOS
+
+# Not called.
+github.com/rclone/rclone/fs/rc                     core/command of the remote control interface, which is never served
+github.com/Files-com/files-sdk-go/v3/lib           only wraps a command that a caller hands over
+storj.io/common/fpath                              opens an editor for storj's own command line tool

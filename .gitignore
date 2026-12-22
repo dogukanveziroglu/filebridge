@@ -1,0 +1,10 @@
+/filebridge
+/dist/
+*.exe
+*.test
+*.out
+coverage.*
+!docs/coverage.md
+.idea/
+.vscode/
+.DS_Store

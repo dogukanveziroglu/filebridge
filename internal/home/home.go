@@ -1,0 +1,194 @@
+// Package home knows the engine's directories and its runtime file. The engine and
+// its clients share it, so it does not import rclone.
+package home
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+const (
+	appName     = "filebridge"
+	runtimeName = "engine.json"
+)
+
+// Dirs are the engine's directories. See docs/design/engine.md, section 2.
+type Dirs struct {
+	Config  string
+	State   string
+	Cache   string
+	Runtime string
+}
+
+// ErrNoEngine means that no runtime file exists.
+var ErrNoEngine = errors.New("no engine is running")
+
+// Resolve returns the directories. A non-empty override (--home or
+// FILEBRIDGE_HOME) puts all four below it. Nothing is created.
+func Resolve(override string) (Dirs, error) {
+	if override != "" {
+		root, err := filepath.Abs(override)
+		if err != nil {
+			return Dirs{}, fmt.Errorf("home folder: %w", err)
+		}
+		return Dirs{
+			Config:  filepath.Join(root, "config"),
+			State:   filepath.Join(root, "state"),
+			Cache:   filepath.Join(root, "cache"),
+			Runtime: filepath.Join(root, "run"),
+		}, nil
+	}
+	return platformDirs(runtime.GOOS, os.Getenv, os.UserHomeDir)
+}
+
+// platformDirs takes the system as arguments so that every table row can be tested
+// everywhere.
+func platformDirs(goos string, getenv func(string) string, userHome func() (string, error)) (Dirs, error) {
+	if goos == "windows" {
+		base := getenv("LOCALAPPDATA")
+		if !filepath.IsAbs(base) {
+			return Dirs{}, errors.New("LOCALAPPDATA is not set to a full path")
+		}
+		root := filepath.Join(base, appName)
+		return Dirs{
+			Config:  root,
+			State:   root,
+			Cache:   filepath.Join(root, "cache"),
+			Runtime: filepath.Join(root, "run"),
+		}, nil
+	}
+
+	user, err := userHome()
+	if err != nil {
+		return Dirs{}, err
+	}
+	if !filepath.IsAbs(user) {
+		return Dirs{}, fmt.Errorf("the user's home folder %q is not a full path", user)
+	}
+	if goos == "darwin" {
+		root := filepath.Join(user, "Library", "Application Support", appName)
+		return Dirs{
+			Config:  root,
+			State:   root,
+			Cache:   filepath.Join(user, "Library", "Caches", appName),
+			Runtime: filepath.Join(root, "run"),
+		}, nil
+	}
+
+	xdg := func(variable string, standard ...string) string {
+		// The XDG specification says to ignore a value that is not a full path.
+		if dir := getenv(variable); filepath.IsAbs(dir) {
+			return filepath.Join(dir, appName)
+		}
+		return filepath.Join(append([]string{user}, standard...)...)
+	}
+	dirs := Dirs{
+		Config: xdg("XDG_CONFIG_HOME", ".config", appName),
+		State:  xdg("XDG_STATE_HOME", ".local", "state", appName),
+		Cache:  xdg("XDG_CACHE_HOME", ".cache", appName),
+	}
+	dirs.Runtime = filepath.Join(dirs.Config, "run")
+	if dir := getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(dir) {
+		dirs.Runtime = filepath.Join(dir, appName)
+	}
+	return dirs, nil
+}
+
+// Create makes all directories with mode 0700. It fails if they are in a place where every
+// user of the computer could replace them.
+func (d Dirs) Create() error {
+	for _, dir := range []string{d.Config, d.State, d.Cache, d.Runtime} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		// A folder that exists may be open to others. Closing it also fails when it
+		// belongs to somebody else, who could otherwise replace our files.
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return err
+		}
+		if err := checkPlace(dir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// WriteRuntime writes engine.json atomically with mode 0600.
+func (d Dirs) WriteRuntime(f wire.RuntimeFile) error {
+	data, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
+	// Only the engine that holds the lock writes here, so one fixed name is enough,
+	// and a copy left behind by a crash is replaced instead of piling up.
+	tmp := d.runtimeFile() + ".tmp"
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := writeNew(tmp, data); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, d.runtimeFile()); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// writeNew creates a file that must not exist. A file that is already there could
+// have a wider mode or be a link to somewhere else.
+func writeNew(name string, data []byte) error {
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	return errors.Join(err, f.Close())
+}
+
+// ReadRuntime reads engine.json. It returns ErrNoEngine when there is none. The file holds
+// the key that proves the engine's identity, so it has to be one that only this user can
+// have written.
+func (d Dirs) ReadRuntime() (wire.RuntimeFile, error) {
+	// The folder first: afterwards, nobody else can exchange the file.
+	for _, path := range []string{d.Runtime, d.runtimeFile()} {
+		if err := checkOwner(path); errors.Is(err, fs.ErrNotExist) {
+			return wire.RuntimeFile{}, ErrNoEngine
+		} else if err != nil {
+			return wire.RuntimeFile{}, err
+		}
+	}
+	data, err := os.ReadFile(d.runtimeFile())
+	if errors.Is(err, fs.ErrNotExist) {
+		return wire.RuntimeFile{}, ErrNoEngine
+	}
+	if err != nil {
+		return wire.RuntimeFile{}, err
+	}
+	var f wire.RuntimeFile
+	if err := json.Unmarshal(data, &f); err != nil {
+		return wire.RuntimeFile{}, fmt.Errorf("%s: %w", d.runtimeFile(), err)
+	}
+	return f, nil
+}
+
+// RemoveRuntime deletes engine.json. It is not an error when there is none.
+func (d Dirs) RemoveRuntime() error {
+	if err := os.Remove(d.runtimeFile()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (d Dirs) runtimeFile() string { return filepath.Join(d.Runtime, runtimeName) }

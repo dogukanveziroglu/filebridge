@@ -15,3 +15,16 @@
 - **Decisions (user):** licence decided later; name stays `filebridge` for now.
 - **Files:** `docs/design/engine.md`, `docs/coverage.md`, `PLAN.md`
 - **Next / open issue:** first skeleton (design section 13). The sealed store waits for the user's answer on keeping secrets in an encrypted file with the key in the OS vault (design section 15, questions 1 and 2).
+
+## 2026-12-23 01:26 — Engine skeleton working
+- **Done:** wrote the engine skeleton of design section 13 in three workflow rounds (build and integrate, review and fix, independent check of the fixes). It embeds rclone, serves the local API, and has a CLI: `engine run/stop`, `status`, `providers`, `connections list/add/check/rm`, `ls`, `trust`.
+- **Result:** all tests pass with `-race` on Linux; builds pass for linux and darwin (amd64, arm64) and windows/amd64. Nothing has run on macOS or Windows, and the CI workflow has never run on GitHub, so criterion 2 is only partly met. Criteria 4 to 6 wait for the sealed store, 18 for a Mac.
+- **Lesson:** the independent check found that 9 of the first 25 fixes were incomplete or had caused a new problem. Fixes need a checker who did not write them.
+- **Files removed:** `internal/deps_test.go` (temporary import list); copy on the backup share, `filebridge/2026-12-22_224746_deps_test`.
+- **Open, small:** zoho and pcloud keep region addresses in global variables, so two connections of one provider can disturb each other; FTP listings are never complete until we read the server's lines ourselves; `cmd/filebridge/process_test.go` repeats part of `internal/acceptance`; local symlinks are missing from listings; Windows path check for encodings without BackSlash.
+- **Next:** phase 1, first the sealed store (waits for the user's approval of design section 15, questions 1 and 2), then copying with a persistent queue.
+
+## 2026-12-23 01:42 — Last check of the skeleton, two important fixes
+- **Done:** fixed what the last checkers found: a lost HTTP/2 connection is replaced after a call without an answer (a laptop that slept could not reach a server again); an S3 address that already contains the bucket is an error and not an empty folder; a file the server refuses to describe is not an empty folder; a backslash counts as a separator in `..` checks.
+- **Result:** each fix has a test that fails without it. All tests pass with `-race` on Linux, all five builds pass.
+- **Left for later:** a refused WebDAV root is described as a file; the acceptance tests of criteria 10 and 13 cover two cases only below the API; zoho and pcloud share region addresses between connections (design section 4).

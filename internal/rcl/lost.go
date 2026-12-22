@@ -1,0 +1,348 @@
+package rcl
+
+import (
+	"bytes"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+
+	"github.com/rclone/rclone/backend/azureblob"
+	"github.com/rclone/rclone/backend/local"
+	"github.com/rclone/rclone/backend/qingstor"
+	"github.com/rclone/rclone/backend/s3"
+	"github.com/rclone/rclone/backend/webdav"
+	davapi "github.com/rclone/rclone/backend/webdav/api"
+	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/accounting"
+	"github.com/rclone/rclone/lib/encoder"
+	"github.com/rclone/rclone/lib/rest"
+)
+
+// This file finds entries that a backend leaves out of a listing without an error. The
+// rules are in docs/design/engine.md, section 7.
+
+// gap returns why no listing of a backend can prove that something is missing, or "".
+func gap(provider string, options map[string]string) string {
+	switch provider {
+	case "http":
+		// rclone asks the server about each file in an index page and leaves out those it
+		// gets no answer for, all of them if the server refuses such requests. Only a
+		// debug message says so (backend/http/http.go:673).
+		return "a list made from a web page can be missing files that the server would not describe"
+	case "ftp":
+		// The FTP library skips every line that it cannot read. And some servers send an
+		// empty list and a success code for a folder they cannot open.
+		return "a list from an FTP server can be missing entries, and an unreadable folder can look empty"
+	}
+	for _, name := range hidingOptions[provider] {
+		if on, _ := strconv.ParseBool(options[name]); on {
+			return "entries can be missing, because the option " + name + " is on"
+		}
+	}
+	return ""
+}
+
+// hidingOptions are switches that make a backend leave out entries without any sign.
+var hidingOptions = map[string][]string{
+	"drive":   {"skip_gdocs", "skip_shortcuts", "skip_dangling_shortcuts"},
+	"dropbox": {"skip_shared_folders", "skip_unowned_folders", "skip_exports"},
+	"local":   {"one_file_system"},
+	"quatrix": {"skip_project_folders"},
+	"sftp":    {"skip_links"},
+	"webdav":  {"owncloud_exclude_shares", "owncloud_exclude_mounts"},
+}
+
+// emptyRoot returns why an empty list of the folder above all buckets proves nothing, or "".
+// These two backends, like s3, make an empty list of any web page. But their requests cannot
+// be watched.
+func emptyRoot(f fs.Fs) string {
+	switch f.(type) {
+	case *azureblob.Fs, *qingstor.Fs:
+		if f.Root() == "" {
+			return "an empty list of buckets can also mean that the address is wrong"
+		}
+	}
+	return ""
+}
+
+// hiddenByLocal returns an error if path is on the local disk although a listing of its
+// folder does not have it. The local backend leaves out symbolic links and special files,
+// and says "not found" for a link whose target cannot be opened, for example because the
+// disk is not mounted.
+func hiddenByLocal(f fs.Fs, path string) error {
+	disk, ok := f.(*local.Fs)
+	if !ok {
+		return nil
+	}
+	name := pathOnDisk(disk, path)
+	_, err := os.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENAMETOOLONG) { // too long to exist
+		return nil
+	}
+	if err != nil {
+		return mapError(fmt.Errorf("cannot tell whether %q exists: %w", path, err))
+	}
+	if _, err = os.Stat(name); errors.Is(err, os.ErrPermission) {
+		return mapError(err) // why the target of a link cannot be opened
+	}
+	return wire.Errorf(wire.CodeRemoteError, "%q is there but cannot be opened", path)
+}
+
+// watchLists puts a check below a backend that sees the lists of the server before the
+// backend does. It counts what the backend will leave out as an error of the call, and
+// refuses an answer that is no list.
+func watchLists(provider string, f fs.Fs) error {
+	var client *http.Client
+	var watcher listWatcher
+	switch provider {
+	case "webdav":
+		client = httpClient(f.(*webdav.Fs), "srv", "c")
+		watcher = listWatcher{isList: isPropfind, check: checkMembers}
+	case "s3":
+		client = httpClient(f.(*s3.Fs), "srv")
+		watcher = listWatcher{isList: isListOfKeys, check: checkKeys}
+		if f.Root() == "" {
+			// Only below a bucket does rclone look for the right region itself. Above, it
+			// ends the listing without an error (backend/s3/s3.go:2542).
+			watcher.moved = errOtherRegion
+		}
+	default:
+		return nil
+	}
+	if client == nil {
+		return wire.Errorf(wire.CodeInternal, "the %s backend of this rclone version hides the answers of the server", provider)
+	}
+	watcher.next = client.Transport
+	client.Transport = watcher
+	return nil
+}
+
+var (
+	errNoList      = final{wire.Errorf(wire.CodeRemoteError, "the server did not answer with a list of files; the address may be wrong, or a sign-in page may be in the way")}
+	errOtherList   = final{wire.Errorf(wire.CodeRemoteError, "the server mixed up the list of buckets and the list of files; the address of the connection must not contain the name of a bucket")}
+	errOtherRegion = wire.Errorf(wire.CodeRemoteError, "the bucket is in another region; set the region of the connection, or use the bucket as its root")
+)
+
+// final marks an error that the S3 library must not take for a broken connection. It would
+// ask again and again for seconds.
+type final struct{ error }
+
+func (final) RetryableError() bool { return false }
+func (e final) Unwrap() error      { return e.error }
+
+type listWatcher struct {
+	next http.RoundTripper
+	// isList reports whether a request asks for a list.
+	isList func(req *http.Request) bool
+	// check looks at a successful answer. It returns the part that the backend may see, an
+	// error about entries that will be missing, and an error if there is no list at all. An
+	// answer that the backend itself will refuse passes.
+	check func(req *http.Request, body []byte) (usable []byte, lost, err error)
+	// moved is the error for an answer with status 301 and no new address. It is nil if the
+	// backend deals with that.
+	moved error
+}
+
+func (w listWatcher) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := w.next.RoundTrip(req)
+	// The backend compares the answer with its own request, and Go asks another address, and
+	// often with another method, after a redirect.
+	for req.Response != nil {
+		req = req.Response.Request
+	}
+	if err != nil || !w.isList(req) {
+		return resp, err
+	}
+	stats := accounting.Stats(req.Context())
+	if w.moved != nil && resp.StatusCode == http.StatusMovedPermanently && resp.Header.Get("Location") == "" {
+		_ = stats.Error(w.moved) // returns it again
+	}
+	if resp.StatusCode/100 != 2 {
+		return resp, nil
+	}
+	body, err := io.ReadAll(resp.Body)
+	if closeErr := resp.Body.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	body, lost, err := w.check(req, body)
+	if err != nil {
+		return nil, err
+	}
+	if lost != nil {
+		_ = stats.Error(lost)
+	}
+	resp.Body, resp.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+	return resp, nil
+}
+
+func isPropfind(req *http.Request) bool { return req.Method == "PROPFIND" }
+
+// checkMembers is about WebDAV. rclone makes an empty list of any page, and leaves out what
+// the server gives an error status and what does not seem to be in the folder
+// (backend/webdav/webdav.go:928, :946). It does not see an error status that a server gives
+// a whole entry instead of its properties, and would show an empty file, so these entries
+// are cut out.
+func checkMembers(req *http.Request, body []byte) (usable []byte, lost, err error) {
+	aboutOne := req.Header.Get("Depth") == "0" // a question about one file
+	folder := strings.TrimSuffix(req.URL.Path, "/")
+	decoder := xml.NewDecoder(bytes.NewReader(body))
+	decoder.Strict, decoder.Entity = false, xml.HTMLEntity // like rclone
+	root, members, missing, copied := "", 0, 0, int64(0)
+	for {
+		begin := decoder.InputOffset()
+		token, err := decoder.Token()
+		if err != nil {
+			return body, nil, nil
+		}
+		if _, ok := token.(xml.EndElement); ok {
+			break // of the root, because everything in it is read as a whole
+		}
+		element, ok := token.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		if root == "" {
+			if root = element.Name.Local; root != "multistatus" {
+				return nil, nil, errNoList
+			}
+			continue
+		}
+		if element.Name.Local != "response" {
+			if decoder.Skip() != nil {
+				return body, nil, nil
+			}
+			continue
+		}
+		var member struct {
+			davapi.Response
+			Status []string `xml:"DAV: status"`
+		}
+		if decoder.DecodeElement(&member, &element) != nil {
+			return body, nil, nil
+		}
+		members++
+		whole := davapi.Prop{Status: member.Status}
+		address, problem := rest.URLJoin(req.URL, member.Href)
+		switch {
+		case !whole.StatusOK():
+			problem = &davapi.Error{Status: whole.Status[0], StatusCode: whole.Code()}
+			usable = append(usable, body[copied:begin]...)
+			copied = decoder.InputOffset()
+		case problem != nil:
+		case !member.Props.StatusOK():
+			problem = &davapi.Error{Status: member.Props.Status[0], StatusCode: member.Props.Code()}
+		default:
+			if below, ok := strings.CutPrefix(address.Path, folder); !ok || below != "" && below[0] != '/' {
+				problem = errors.New("an address outside of the folder")
+			}
+		}
+		if problem != nil {
+			missing++
+			lost = problem
+		}
+	}
+	usable = append(usable, body[copied:]...)
+	switch {
+	case aboutOne:
+		return usable, nil, nil // rclone takes no answer for "not found"
+	case members == 0:
+		return nil, nil, errNoList // at least the folder itself has to be in it
+	case missing > 0:
+		lost = fmt.Errorf("the server did not describe %d entries, the last one because of: %w", missing, lost)
+	}
+	return usable, lost, nil
+}
+
+func isListOfKeys(req *http.Request) bool {
+	query := req.URL.Query()
+	return req.Method == http.MethodGet && (query.Has("prefix") || query.Get("x-id") == "ListBuckets")
+}
+
+// checkKeys is about S3. The library makes an empty list of any page in correct XML and of an
+// empty answer. rclone leaves out names that it cannot decode, because the server has ignored
+// how they should be encoded, and names outside of the folder (backend/s3/s3.go:2560, :2592).
+func checkKeys(req *http.Request, body []byte) (usable []byte, lost, err error) {
+	query := req.URL.Query()
+	var answer struct {
+		XMLName           xml.Name
+		EncodingType      string
+		Contents, Version []struct{ Key string }
+		CommonPrefixes    []struct{ Prefix string }
+	}
+	err = xml.Unmarshal(body, &answer)
+	if err != nil && err != io.EOF {
+		return body, nil, nil
+	}
+	// The names are ListBucketResult, ListVersionsResult and ListAllMyBucketsResult, and some
+	// servers have their own.
+	if root := answer.XMLName.Local; !strings.HasPrefix(root, "List") || !strings.HasSuffix(root, "Result") {
+		return nil, nil, errNoList
+	} else if query.Get("x-id") == "ListBuckets" != strings.Contains(root, "AllMy") {
+		return nil, nil, errOtherList
+	}
+	var names []string
+	for _, object := range append(answer.Contents, answer.Version...) {
+		names = append(names, object.Key)
+	}
+	for _, folder := range answer.CommonPrefixes {
+		names = append(names, folder.Prefix)
+	}
+	missing, last := 0, ""
+	for _, name := range names {
+		plain, ok := name, true
+		if query.Get("encoding-type") == "url" {
+			var err error
+			plain, err = url.QueryUnescape(name)
+			// If the server does not say that it has encoded the names, nobody knows whether
+			// a percent or a plus sign stands for itself.
+			ok = err == nil && (plain == name || strings.EqualFold(answer.EncodingType, "url"))
+		}
+		if !ok || !strings.HasPrefix(plain, query.Get("prefix")) {
+			missing++
+			last = name
+		}
+	}
+	if missing > 0 {
+		lost = fmt.Errorf("the server sent %d names that cannot be used, the last one is %q", missing, last)
+	}
+	return body, lost, nil
+}
+
+// rclone hides the values that the next two functions read. Its version is pinned, and
+// tests fail when the names change.
+
+// httpClient returns the client in a private field of a backend, or in a field of that
+// field and so on. It returns nil if there is none.
+func httpClient(backend any, fields ...string) *http.Client {
+	value := reflect.ValueOf(backend)
+	for _, name := range fields {
+		if value = value.Elem().FieldByName(name); value.Kind() != reflect.Pointer {
+			return nil
+		}
+	}
+	if value.Type() != reflect.TypeFor[*http.Client]() {
+		return nil
+	}
+	return (*http.Client)(value.UnsafePointer())
+}
+
+// pathOnDisk returns the path that the local backend uses for a path in a connection.
+func pathOnDisk(f *local.Fs, path string) string {
+	value := reflect.ValueOf(f).Elem()
+	encoding := encoder.MultiEncoder(value.FieldByName("opt").FieldByName("Enc").Uint())
+	return filepath.Join(value.FieldByName("root").String(), filepath.FromSlash(encoding.FromStandardPath(path)))
+}

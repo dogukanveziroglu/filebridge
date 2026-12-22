@@ -1,0 +1,205 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/dogukanveziroglu/filebridge/internal/client"
+	"github.com/dogukanveziroglu/filebridge/internal/engine"
+	"github.com/dogukanveziroglu/filebridge/internal/home"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// The exit codes. See docs/design/engine.md, section 2.
+const (
+	exitOK             = 0
+	exitError          = 1
+	exitUsage          = 2
+	exitAlreadyRunning = 3
+)
+
+// app is one run of the program.
+type app struct {
+	in     *os.File
+	lines  *bufio.Reader // reads in; there is one, because it can hold several answers
+	out    io.Writer
+	errOut io.Writer
+
+	home   string // --home
+	json   bool   // --json
+	client *client.Client
+}
+
+// usageError is a mistake on the command line.
+type usageError struct{ error }
+
+// run runs the program and returns its exit code.
+func run(ctx context.Context, args []string, in *os.File, out, errOut io.Writer) int {
+	a := &app{in: in, lines: bufio.NewReader(in), out: out, errOut: errOut}
+	root := a.rootCommand()
+	root.SetArgs(args)
+	root.SetOut(out)
+	root.SetErr(errOut)
+	return a.report(ctx, root.ExecuteContext(ctx))
+}
+
+func (a *app) rootCommand() *cobra.Command {
+	root := a.group(&cobra.Command{
+		Use:     "filebridge",
+		Short:   "A client for remote storage",
+		Version: engine.Version,
+		// Errors are printed by report, which escapes them.
+		SilenceErrors:     true,
+		SilenceUsage:      true,
+		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
+	},
+		a.engineCommand(), a.statusCommand(), a.providersCommand(),
+		a.connectionsCommand(), a.lsCommand(), a.trustCommand())
+	root.PersistentFlags().StringVar(&a.home, "home", "", "keep all files of the engine below this `folder` (default $FILEBRIDGE_HOME, or the standard folders of the system)")
+	root.PersistentFlags().BoolVar(&a.json, "json", false, "print the engine's answer as JSON")
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
+	return root
+}
+
+// group makes a command that only holds others.
+func (a *app) group(c *cobra.Command, commands ...*cobra.Command) *cobra.Command {
+	c.Args = usage(cobra.NoArgs)
+	c.RunE = func(cmd *cobra.Command, _ []string) error {
+		fmt.Fprintln(a.errOut, cmd.UsageString())
+		return usageError{errors.New("a command is missing")}
+	}
+	c.AddCommand(commands...)
+	return c
+}
+
+// usage marks the errors of an argument check as usage errors.
+func usage(check cobra.PositionalArgs) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if err := check(cmd, args); err != nil {
+			return usageError{err}
+		}
+		return nil
+	}
+}
+
+func (a *app) dirs() (home.Dirs, error) {
+	if a.home != "" {
+		return home.Resolve(a.home)
+	}
+	return home.Resolve(os.Getenv("FILEBRIDGE_HOME"))
+}
+
+// call sends a request to the engine and decodes the answer, if one is wanted. It
+// returns the answer as it came.
+func (a *app) call(ctx context.Context, method, path string, body, answer any) ([]byte, error) {
+	if a.client == nil {
+		dirs, err := a.dirs()
+		if err != nil {
+			return nil, err
+		}
+		if a.client, err = client.Connect(ctx, dirs); err != nil {
+			return nil, err
+		}
+	}
+	data, err := a.client.Raw(ctx, method, path, body)
+	if err != nil || answer == nil {
+		return data, err
+	}
+	if err := json.Unmarshal(data, answer); err != nil {
+		return nil, fmt.Errorf("cannot read the engine's answer: %w", err)
+	}
+	return data, nil
+}
+
+// show is call for commands whose whole result is the answer. With --json it prints
+// the answer and the caller prints nothing.
+func (a *app) show(ctx context.Context, method, path string, body, answer any) error {
+	data, err := a.call(ctx, method, path, body, answer)
+	if err == nil && a.json && len(data) > 0 {
+		_, err = fmt.Fprintf(a.out, "%s\n", data)
+	}
+	return err
+}
+
+func connectionPath(id, rest string) string {
+	return "/v1/connections/" + url.PathEscape(id) + rest
+}
+
+// report prints an error and returns the exit code.
+func (a *app) report(ctx context.Context, err error) int {
+	if err == nil {
+		return exitOK
+	}
+	if ctx.Err() != nil {
+		say(a.errOut, "filebridge: interrupted\n")
+		return exitError
+	}
+	if e, ok := errors.AsType[usageError](err); ok {
+		say(a.errOut, "filebridge: %s\nSee: filebridge help\n", e)
+		return exitUsage
+	}
+	if errors.Is(err, engine.ErrAlreadyRunning) {
+		say(a.errOut, "filebridge: %s\n", err)
+		return exitAlreadyRunning
+	}
+	if errors.Is(err, home.ErrNoEngine) {
+		say(a.errOut, "filebridge: %s\nStart it with: %s\n", err, a.command("engine", "run"))
+		return exitError
+	}
+	e, ok := errors.AsType[*wire.Error](err)
+	if !ok {
+		say(a.errOut, "filebridge: %s\n", err)
+		return exitError
+	}
+	if a.json {
+		json.NewEncoder(a.out).Encode(wire.ErrorBody{Error: wire.ErrorPayload{
+			Code: e.Code, Message: e.Message, Retryable: e.Code.Retryable(), Details: e.Details,
+		}})
+	}
+	if c := challenge(err); c != nil {
+		a.describe(c)
+		args := []string{"trust", c.ID}
+		if c.OldFingerprint != "" {
+			args = append(args, "--replace")
+		}
+		say(a.errOut, "If the fingerprint is right, trust the server with: %s\n", a.command(args...))
+	}
+	say(a.errOut, "filebridge: %s (%s)\n", e.Message, string(e.Code))
+	// The other fields with a name of their own are not something a user has typed.
+	isOption := e.Code == wire.CodeOptionInvalid || e.Code == wire.CodeOptionDenied
+	if isOption && e.Details != nil && !strings.Contains(e.Message, e.Details.Field) {
+		say(a.errOut, "This is about the option: %s\n", e.Details.Field)
+	}
+	return exitError
+}
+
+func (a *app) statusCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "status",
+		Short: "Show the running engine",
+		Args:  usage(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var e wire.Engine
+			if err := a.show(cmd.Context(), http.MethodGet, "/v1/engine", nil, &e); err != nil || a.json {
+				return err
+			}
+			say(a.out, "Engine:  %s with rclone %s, process %d\n", e.EngineVersion, e.RcloneVersion, e.PID)
+			say(a.out, "Started: %s\n", e.StartedAt.Local().Format(timeFormat))
+			say(a.out, "Store:   %s\n", e.Store)
+			for _, w := range e.Warnings {
+				say(a.out, "Warning: %s\n", w)
+			}
+			return nil
+		},
+	}
+}

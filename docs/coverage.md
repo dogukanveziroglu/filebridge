@@ -4,7 +4,7 @@ This file defines what "covers everything" means for filebridge.
 It follows the five headings of the coverage section in `PLAN.md`: providers, Mountain Duck features, transfer client features, features neither product has, and platforms.
 Releases are measured against it.
 
-**Status today (2026-12-22): every row is "no". No application code exists yet.**
+**Status today (2026-12-23): every row is "no". The engine skeleton exists, but no row has the evidence it needs yet.**
 
 ## How to read this file
 

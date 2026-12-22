@@ -1,0 +1,282 @@
+// Package engine starts and stops the engine process: directories, lock, store,
+// rclone, listener, runtime file. See docs/design/engine.md, section 2.
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/gofrs/flock"
+
+	"github.com/dogukanveziroglu/filebridge/internal/api"
+	"github.com/dogukanveziroglu/filebridge/internal/home"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/redact"
+	"github.com/dogukanveziroglu/filebridge/internal/store"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// Version is the engine version. Release builds set it with -ldflags.
+var Version = "0.0.0-dev"
+
+// ErrAlreadyRunning means that another engine holds the lock.
+var ErrAlreadyRunning = errors.New("another engine is already running for this home folder")
+
+const memoryWarning = "Connections and trusted server keys are kept in memory only. They are lost when the engine stops."
+
+// stopLimit is the time each step of a stop may take. A frozen server must not keep
+// the process alive.
+const stopLimit = 10 * time.Second
+
+// Options configure Run.
+type Options struct {
+	Dirs home.Dirs
+	// Store defaults to an in-memory store.
+	Store store.Store
+	// Debug turns on debug logging.
+	Debug bool
+	// Ready, if set, is called once the engine accepts requests.
+	Ready func(wire.Engine)
+}
+
+// Run runs the engine until ctx ends or a client asks it to stop. Run returns nil
+// after an orderly stop. The caller turns signals into the end of ctx. The log goes to
+// standard error.
+func Run(ctx context.Context, opts Options) error {
+	return run(ctx, opts, startCore)
+}
+
+func run(ctx context.Context, opts Options, start func(rcl.Config) (core, error)) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+
+	redactor := redact.New()
+	level := slog.LevelInfo
+	if opts.Debug {
+		level = slog.LevelDebug
+	}
+	logger := slog.New(redactor.Handler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+
+	// A core file would hold every secret in plain text.
+	if err := disableCoreDumps(); err != nil {
+		logger.Warn("cannot turn core dumps off", "error", err)
+	}
+
+	if err := opts.Dirs.Create(); err != nil {
+		return fmt.Errorf("cannot prepare the engine's folders: %w", err)
+	}
+	unlock, err := lock(opts.Dirs)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// Under the locks, a runtime file can only be left over from a crash. Clients and a
+	// second engine would take its process id for ours.
+	if err := opts.Dirs.RemoveRuntime(); err != nil {
+		return err
+	}
+	// It goes last and still under the locks, so that its end means that the engine has
+	// finished, and that it is never the file of the next engine.
+	defer func() {
+		if err := opts.Dirs.RemoveRuntime(); err != nil {
+			logger.Error("cannot delete the runtime file", "error", err)
+		}
+	}()
+
+	b := &backend{store: opts.Store, stop: stop}
+	if b.store == nil {
+		b.store = store.NewMemory()
+		b.warnings = append(b.warnings, memoryWarning)
+	}
+	defer func() {
+		if err := b.store.Close(); err != nil {
+			logger.Error("cannot close the store", "error", err)
+		}
+	}()
+
+	b.core, err = start(rcl.Config{
+		ConfigDir: opts.Dirs.Config,
+		CacheDir:  opts.Dirs.Cache,
+		Store:     b.store,
+		Logger:    logger,
+		Redactor:  redactor,
+	})
+	if err != nil {
+		return fmt.Errorf("cannot start rclone: %w", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), stopLimit)
+		defer cancel()
+		if err := b.core.Close(ctx); err != nil {
+			logger.Error("rclone did not stop cleanly", "error", err)
+		}
+	}()
+
+	return b.serve(ctx, opts, logger, redactor)
+}
+
+// lock makes sure that there is one engine per home folder, and one per runtime folder:
+// the two can be chosen separately, and an engine would take away the runtime file of
+// another one. The lock files have different names, because the two can also be the same
+// folder. The system releases the locks when the process ends, however it ends, so the
+// files themselves are never deleted.
+func lock(dirs home.Dirs) (unlock func(), err error) {
+	runtime := flock.New(filepath.Join(dirs.Runtime, "runtime.lock"), flock.SetPermissions(0o600))
+	locked, err := runtime.TryLock()
+	if err != nil {
+		return nil, fmt.Errorf("cannot lock %s: %w", runtime, err)
+	}
+	if !locked {
+		// The first engine may still be starting and have no runtime file yet.
+		if f, err := dirs.ReadRuntime(); err == nil {
+			return nil, fmt.Errorf("%w (process %d)", ErrAlreadyRunning, f.PID)
+		}
+		return nil, ErrAlreadyRunning
+	}
+
+	config := flock.New(filepath.Join(dirs.Config, "engine.lock"), flock.SetPermissions(0o600))
+	locked, err = config.TryLock()
+	if err != nil {
+		err = fmt.Errorf("cannot lock %s: %w", config, err)
+	} else if !locked {
+		// Clients with our runtime folder do not find that engine. A runtime file in it was
+		// left by a crash, so the process id there is not the right one.
+		err = fmt.Errorf("%w, but with a runtime folder other than %s; check XDG_RUNTIME_DIR", ErrAlreadyRunning, dirs.Runtime)
+	}
+	if err != nil {
+		runtime.Unlock()
+		return nil, err
+	}
+	return func() {
+		config.Unlock()
+		runtime.Unlock()
+	}, nil
+}
+
+// serve runs the API until ctx ends.
+func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, redactor *redact.Redactor) error {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("cannot listen on 127.0.0.1: %w", err)
+	}
+	address := listener.Addr().String()
+
+	b.started = time.Now().UTC().Truncate(time.Second)
+	token, proofKey := "fbk_"+randomHex(), randomHex()
+	redactor.Add(token, proofKey)
+	rawKey, _ := hex.DecodeString(proofKey)
+
+	requests, refuse := context.WithCancelCause(context.Background())
+	defer refuse(nil)
+	server := &http.Server{
+		Handler: api.New(api.Config{
+			Backend:     b,
+			Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: rawKey}},
+			Address:     address,
+			Logger:      logger,
+			Redactor:    redactor,
+		}),
+		ReadHeaderTimeout: 5 * time.Second,
+		WriteTimeout:      api.WriteLimit, // the API starts it again for each answer
+		IdleTimeout:       2 * time.Minute,
+		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
+		BaseContext:       func(net.Listener) context.Context { return requests },
+	}
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+
+	err = opts.Dirs.WriteRuntime(wire.RuntimeFile{
+		API:           wire.APIVersion,
+		URL:           "http://" + address,
+		Client:        "owner",
+		Token:         token,
+		ProofKey:      proofKey,
+		PID:           os.Getpid(),
+		EngineVersion: Version,
+		StartedAt:     b.started,
+	})
+	if err != nil {
+		server.Close()
+		return fmt.Errorf("cannot write the runtime file: %w", err)
+	}
+
+	info := b.Engine()
+	logger.Info("engine started", "address", address, "version", Version, "rclone", info.RcloneVersion)
+	if opts.Ready != nil {
+		opts.Ready(info)
+	}
+
+	select {
+	case <-ctx.Done():
+	case err = <-served:
+		err = fmt.Errorf("the API stopped by itself: %w", err)
+	}
+
+	logger.Info("engine is stopping")
+	refuse(wire.Errorf(wire.CodeEngineStopping, "the engine is stopping"))
+	limit, cancel := context.WithTimeout(context.Background(), stopLimit)
+	defer cancel()
+	if shutdownErr := server.Shutdown(limit); shutdownErr != nil {
+		logger.Error("requests did not end in time", "error", shutdownErr)
+		server.Close()
+	}
+	return err
+}
+
+func randomHex() string {
+	b := make([]byte, 32)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// core is everything behind the API. Tests replace it.
+type core interface {
+	Providers() []wire.ProviderSummary
+	Provider(typ string) (wire.Provider, error)
+	List() ([]wire.Connection, error)
+	Get(id string) (wire.Connection, error)
+	Create(ctx context.Context, n wire.NewConnection) (wire.Connection, error)
+	Delete(id string) error
+	Check(ctx context.Context, id string) (wire.Check, error)
+	Files(ctx context.Context, id, path string) (wire.Listing, error)
+	Trust(ctx context.Context, challengeID, decision string) error
+	// Warnings returns the problems the user should know about.
+	Warnings() []string
+	Close(ctx context.Context) error
+}
+
+// backend adds what the engine knows about itself to the core.
+type backend struct {
+	core
+	store    store.Store
+	stop     func()
+	started  time.Time
+	warnings []string
+}
+
+// Engine implements api.Backend.
+func (b *backend) Engine() wire.Engine {
+	return wire.Engine{
+		API:           wire.APIVersion,
+		EngineVersion: Version,
+		RcloneVersion: rcl.Version(),
+		PID:           os.Getpid(),
+		StartedAt:     b.started,
+		Store:         string(b.store.State()),
+		Warnings:      slices.Concat(b.warnings, b.core.Warnings()),
+	}
+}
+
+// Stop implements api.Backend.
+func (b *backend) Stop() { b.stop() }

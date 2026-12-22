@@ -1,0 +1,313 @@
+//go:build unix
+
+// Package acceptance checks the criteria of docs/design/engine.md, section 13, with the
+// real program: every test starts it with temporary folders and talks to it through the
+// API or the command line, like any other client. Each test names its criterion.
+//
+// Wrappers and the config adapter cannot be reached through the API yet, so a part of the
+// criteria 1, 9, 14 and 17 is tested in internal/rcl. Criteria 4 to 6 wait for the sealed
+// store, and 18 is a manual one.
+package acceptance
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/client"
+	"github.com/dogukanveziroglu/filebridge/internal/home"
+	"github.com/dogukanveziroglu/filebridge/internal/testssh"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// program is the path of the built binary.
+var program string
+
+func TestMain(m *testing.M) {
+	flag.Parse()
+	// The slow tests only wait for time limits, so they need no processor of their own.
+	flag.Set("test.parallel", "32")
+	os.Exit(buildAndRun(m))
+}
+
+func buildAndRun(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "filebridge-acceptance-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer os.RemoveAll(dir)
+	program = filepath.Join(dir, "filebridge")
+	build := exec.Command("go", "build", "-o", program, "github.com/dogukanveziroglu/filebridge/cmd/filebridge")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0") // as in a release
+	if out, err := build.CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "cannot build the program: %v\n%s", err, out)
+		return 1
+	}
+	return m.Run()
+}
+
+// engine is a running "filebridge engine run --debug" and a verified client for it.
+type engine struct {
+	*client.Client
+	t    *testing.T
+	dirs home.Dirs
+	// outside is the user's home folder, the folder for temporary files and the current
+	// folder of the engine. It has to stay empty.
+	outside string
+	env     []string
+	process *exec.Cmd
+	done    chan struct{} // closed when the process has ended
+	log     string        // the path of the log
+	secrets []string
+}
+
+// start runs an engine until the test ends. Servers that are started after it are closed
+// first, so that it has nothing to wait for.
+func start(t *testing.T, env ...string) *engine {
+	t.Helper()
+	folder, outside := t.TempDir(), t.TempDir()
+	dirs, err := home.Resolve(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &engine{
+		t: t, dirs: dirs, outside: outside,
+		// Nothing of the real user gets in, such as the address of an SSH agent.
+		env:     append([]string{"FILEBRIDGE_HOME=" + folder, "HOME=" + outside, "TMPDIR=" + outside, "PATH=" + os.Getenv("PATH")}, env...),
+		log:     filepath.Join(t.TempDir(), "log"),
+		secrets: []string{testssh.Password},
+	}
+	e.launch()
+	return e
+}
+
+// launch starts the process and waits until it answers. After a crash, it starts the next
+// one with the same folders and the same log.
+func (e *engine) launch() {
+	e.t.Helper()
+	log, err := os.OpenFile(e.log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer log.Close()
+	process, done := e.command("engine", "run", "--debug"), make(chan struct{})
+	process.Stdout, process.Stderr = log, log
+	if err := process.Start(); err != nil {
+		e.t.Fatal(err)
+	}
+	go func() {
+		process.Wait()
+		close(done)
+	}()
+	if e.process == nil {
+		e.t.Cleanup(e.finish)
+	}
+	e.process, e.done = process, done
+
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if e.Client, err = client.Connect(e.t.Context(), e.dirs); err == nil {
+			break
+		}
+		select {
+		case <-done:
+			e.t.Fatalf("the engine has ended: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			e.t.Fatalf("no engine: %v", err)
+		}
+	}
+	f := e.runtimeFile()
+	e.secrets = append(e.secrets, f.Token, f.ProofKey)
+}
+
+func (e *engine) command(args ...string) *exec.Cmd {
+	c := exec.Command(program, args...)
+	c.Env, c.Dir = e.env, e.outside
+	return c
+}
+
+func (e *engine) runtimeFile() wire.RuntimeFile {
+	e.t.Helper()
+	f, err := e.dirs.ReadRuntime()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return f
+}
+
+// stop sends a signal and returns the exit code.
+func (e *engine) stop(signal os.Signal) int {
+	e.t.Helper()
+	e.process.Process.Signal(signal)
+	select {
+	case <-e.done:
+	case <-time.After(30 * time.Second):
+		e.process.Process.Kill()
+		<-e.done
+		e.t.Error("the engine did not stop")
+	}
+	return e.process.ProcessState.ExitCode()
+}
+
+// finish ends the engine and checks what has to be true after every test.
+func (e *engine) finish() {
+	// A test may have stopped it already; the exit code stays the same.
+	if code := e.stop(syscall.SIGTERM); code != 0 {
+		e.t.Errorf("the engine ended with code %d", code)
+	}
+	log, err := os.ReadFile(e.log)
+	if err != nil {
+		e.t.Error(err)
+	}
+	e.noSecret("the log", string(log))
+	if !bytes.Contains(log, []byte("level=DEBUG")) {
+		e.t.Error("the engine wrote no debug log")
+	}
+	if left, err := os.ReadDir(e.outside); err != nil || len(left) != 0 {
+		e.t.Errorf("the engine wrote outside of its home folder: %v, %v", left, err)
+	}
+	if _, err := e.dirs.ReadRuntime(); !errors.Is(err, home.ErrNoEngine) {
+		e.t.Errorf("reading the runtime file after the end: %v", err)
+	}
+	err = filepath.WalkDir(filepath.Dir(e.dirs.Config), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		e.noSecret(path, string(data))
+		return err
+	})
+	if err != nil {
+		e.t.Error(err)
+	}
+	if e.t.Failed() {
+		e.t.Logf("the log of the engine:\n%s", log)
+	}
+}
+
+func (e *engine) noSecret(where, text string) {
+	e.t.Helper()
+	for _, secret := range e.secrets {
+		for _, form := range []string{secret, url.QueryEscape(secret), url.PathEscape(secret)} {
+			if strings.Contains(text, form) {
+				e.t.Errorf("%s contains the secret %q", where, form)
+			}
+		}
+	}
+}
+
+// do sends a request and decodes the answer, if one is wanted.
+func (e *engine) do(method, path string, body, answer any) error {
+	data, err := e.Raw(e.t.Context(), method, path, body)
+	if err != nil {
+		e.noSecret(method+" "+path, err.Error())
+		return err
+	}
+	e.noSecret(method+" "+path, string(data))
+	if answer == nil {
+		return nil
+	}
+	return json.Unmarshal(data, answer)
+}
+
+func (e *engine) create(n wire.NewConnection) (wire.Connection, error) {
+	if n.Label == "" {
+		n.Label = n.Type
+	}
+	var c wire.Connection
+	err := e.do(http.MethodPost, "/v1/connections", n, &c)
+	return c, err
+}
+
+// add creates a connection that has to be accepted and returns its id.
+func (e *engine) add(typ, root string, options map[string]string) string {
+	e.t.Helper()
+	c, err := e.create(wire.NewConnection{Type: typ, Root: root, Options: options})
+	if err != nil {
+		e.t.Fatalf("adding %s: %v", typ, err)
+	}
+	return c.ID
+}
+
+func (e *engine) list(id, path string) (wire.Listing, error) {
+	var l wire.Listing
+	err := e.do(http.MethodGet, "/v1/connections/"+id+"/files?path="+url.QueryEscape(path), nil, &l)
+	return l, err
+}
+
+func (e *engine) trust(c *wire.Challenge, decision string) error {
+	return e.do(http.MethodPost, "/v1/trust/"+c.ID, wire.TrustDecision{Decision: decision}, nil)
+}
+
+// addTrusted adds a connection to a test server and approves the key of the server.
+func (e *engine) addTrusted(server *testssh.Server) string {
+	e.t.Helper()
+	id := e.add("sftp", "", server.Options())
+	_, err := e.list(id, "")
+	if err := e.trust(wantChallenge(e.t, err), wire.DecisionAccept); err != nil {
+		e.t.Fatal(err)
+	}
+	return id
+}
+
+// run runs a command without a terminal, as a script does.
+func (e *engine) run(input string, args ...string) (out, errOut string, code int) {
+	e.t.Helper()
+	c := e.command(args...)
+	var o, eo bytes.Buffer
+	c.Stdin, c.Stdout, c.Stderr = strings.NewReader(input), &o, &eo
+	if err := c.Run(); err != nil && c.ProcessState == nil {
+		e.t.Fatal(err)
+	}
+	e.noSecret("the output of "+strings.Join(args, " "), o.String()+eo.String())
+	return o.String(), eo.String(), c.ProcessState.ExitCode()
+}
+
+// wantCode fails the test unless err is a wire.Error with the code.
+func wantCode(t *testing.T, err error, code wire.Code) *wire.Error {
+	t.Helper()
+	e, ok := errors.AsType[*wire.Error](err)
+	if !ok || e.Code != code {
+		t.Fatalf("got error %v, want code %s", err, code)
+	}
+	return e
+}
+
+func wantChallenge(t *testing.T, err error) *wire.Challenge {
+	t.Helper()
+	e := wantCode(t, err, wire.CodeTrustRequired)
+	if e.Details == nil || e.Details.Challenge == nil {
+		t.Fatalf("%v has no challenge", err)
+	}
+	return e.Details.Challenge
+}
+
+func wantNames(t *testing.T, l wire.Listing, names ...string) {
+	t.Helper()
+	got := map[string]bool{}
+	for _, entry := range l.Entries {
+		got[entry.Name] = true
+	}
+	for _, name := range names {
+		if !got[name] {
+			t.Errorf("%q is missing", name)
+		}
+	}
+	if len(l.Entries) != len(names) || !l.Complete {
+		t.Errorf("got %+v, want %q", l, names)
+	}
+}

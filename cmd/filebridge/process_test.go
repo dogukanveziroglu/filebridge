@@ -1,0 +1,248 @@
+//go:build unix
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/client"
+	"github.com/dogukanveziroglu/filebridge/internal/home"
+	"github.com/dogukanveziroglu/filebridge/internal/testssh"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// process is this program, running for real with rclone.
+type process struct {
+	*exec.Cmd
+	out  output
+	done chan struct{} // closed when it has ended
+}
+
+type output struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (o *output) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.b.Write(p)
+}
+
+func (o *output) String() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.b.String()
+}
+
+func startProcess(t *testing.T, folder string, args ...string) *process {
+	t.Helper()
+	p := &process{Cmd: exec.Command(os.Args[0], args...), done: make(chan struct{})}
+	p.Env = append(os.Environ(), "FILEBRIDGE_TEST_MAIN=1", "FILEBRIDGE_HOME="+folder, "HOME="+t.TempDir())
+	p.Stdout, p.Stderr = &p.out, &p.out
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		p.Wait()
+		close(p.done)
+	}()
+	t.Cleanup(func() {
+		p.Process.Kill()
+		<-p.done
+	})
+	return p
+}
+
+func (p *process) waitForExit(t *testing.T, want int) {
+	t.Helper()
+	select {
+	case <-p.done:
+		if got := p.ProcessState.ExitCode(); got != want {
+			t.Errorf("exit code %d, want %d; output:\n%s", got, want, p.out.String())
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the process does not end; output:\n%s", p.out.String())
+	}
+}
+
+// startEngine runs "engine run" and waits until it answers.
+func startEngine(t *testing.T, folder string, args ...string) (*process, *client.Client) {
+	t.Helper()
+	dirs, err := home.Resolve(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := startProcess(t, folder, append([]string{"engine", "run"}, args...)...)
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		c, err := client.Connect(t.Context(), dirs)
+		if err == nil {
+			return p, c
+		}
+		select {
+		case <-p.done:
+			t.Fatalf("the engine has ended:\n%s", p.out.String())
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no engine: %v; output:\n%s", err, p.out.String())
+		}
+	}
+}
+
+func noRuntimeFile(t *testing.T, folder string) {
+	t.Helper()
+	dirs, err := home.Resolve(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dirs.ReadRuntime(); !errors.Is(err, home.ErrNoEngine) {
+		t.Errorf("reading the runtime file: %v, want ErrNoEngine", err)
+	}
+}
+
+// Acceptance criterion 3.
+func TestEngineProcess(t *testing.T) {
+	folder := t.TempDir()
+	first, c := startEngine(t, folder)
+	if _, err := c.Raw(t.Context(), http.MethodGet, "/v1/engine", nil); err != nil {
+		t.Error(err)
+	}
+
+	second := startProcess(t, folder, "engine", "run")
+	second.waitForExit(t, exitAlreadyRunning)
+	contains(t, "second engine", second.out.String(), "already running", "process "+strconv.Itoa(first.Process.Pid))
+
+	if err := first.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	first.waitForExit(t, exitOK)
+	noRuntimeFile(t, folder)
+	contains(t, "first engine", first.out.String(), "NOTICE: Connections", "in memory only")
+
+	// The same with the command, and the home folder is free again.
+	next, _ := startEngine(t, folder)
+	startProcess(t, folder, "engine", "stop").waitForExit(t, exitOK)
+	next.waitForExit(t, exitOK)
+	noRuntimeFile(t, folder)
+}
+
+// A crash leaves the runtime file behind. Clients must not trust it, and the next
+// engine starts anyway.
+func TestCrashedEngine(t *testing.T) {
+	folder := t.TempDir()
+	first, _ := startEngine(t, folder)
+	first.Process.Kill()
+	<-first.done
+	if matches, _ := filepath.Glob(filepath.Join(folder, "run", "engine.json")); len(matches) != 1 {
+		t.Fatal("the crash left no runtime file, so this test proves nothing")
+	}
+	status := startProcess(t, folder, "status")
+	status.waitForExit(t, exitError)
+	contains(t, "status", status.out.String(), "no engine is running", "filebridge engine run")
+	startEngine(t, folder)
+}
+
+// The whole way: add a server, see its fingerprint, trust it, list a folder.
+func TestServerFromStartToEnd(t *testing.T) {
+	server := testssh.Start(t, testssh.Config{})
+	server.WriteFile("/hello.txt", "hello")
+	folder := t.TempDir()
+	engine, _ := startEngine(t, folder, "--debug")
+
+	var all strings.Builder // everything any command has printed
+	command := func(input string, args ...string) result {
+		t.Helper()
+		r := (&fakeEngine{home: folder}).run(t, input, args...)
+		all.WriteString(r.out + r.errOut)
+		return r
+	}
+	args := []string{"connections", "add", "sftp", "--label", "NAS", "--json", "--secret", "pass"}
+	for name, value := range server.Options() {
+		if name != "pass" {
+			args = append(args, "-o", name+"="+value)
+		}
+	}
+	var added wire.Connection
+	if r := command(testssh.Password+"\n", args...); r.code != exitOK || json.Unmarshal([]byte(r.out), &added) != nil {
+		t.Fatalf("add: %+v", r)
+	}
+
+	r := command("", "ls", added.ID+":", "--json")
+	var refused wire.ErrorBody
+	if err := json.Unmarshal([]byte(r.out), &refused); err != nil || refused.Error.Code != wire.CodeTrustRequired {
+		t.Fatalf("ls before trust: %+v", r)
+	}
+	if n := server.LoginAttempts(); n != 0 {
+		t.Errorf("%d login attempts before the server was trusted", n)
+	}
+	if r := command("", "trust", refused.Error.Details.Challenge.ID); r.code != exitOK {
+		t.Fatalf("trust: %+v", r)
+	}
+	r = command("", "ls", added.ID)
+	if r.code != exitOK || !strings.HasSuffix(r.out, "  hello.txt\n") {
+		t.Errorf("ls: %+v", r)
+	}
+	command("", "connections")
+	command("", "engine", "stop")
+	engine.waitForExit(t, exitOK)
+	contains(t, "output and log", all.String()+engine.out.String(), "level=DEBUG", "!"+testssh.Password)
+}
+
+// Acceptance criterion 16, with rclone and the debug log.
+func TestNoSecretInLogOrAnswers(t *testing.T) {
+	const password = "S3cret/päss+word"
+	folder := t.TempDir()
+	p, c := startEngine(t, folder, "--debug")
+	created, err := c.Raw(t.Context(), http.MethodPost, "/v1/connections", wire.NewConnection{
+		Label: "x", Type: "webdav",
+		// Nothing listens on this port.
+		Options: map[string]string{"url": "http://127.0.0.1:1/", "user": "me", "pass": password},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var connection wire.Connection
+	if err := json.Unmarshal(created, &connection); err != nil {
+		t.Fatal(err)
+	}
+	id := connection.ID
+	list, err := c.Raw(t.Context(), http.MethodGet, "/v1/connections", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Raw(t.Context(), http.MethodPost, "/v1/connections/"+id+"/check", nil)
+	if err == nil {
+		t.Error("the check of a closed port succeeded")
+	} else {
+		contains(t, "check", err.Error(), "!S3cret", "!word")
+	}
+	contains(t, "answers", string(created)+string(list), id, "!S3cret", "!word")
+
+	p.Process.Signal(syscall.SIGTERM)
+	p.waitForExit(t, exitOK)
+	contains(t, "log", p.out.String(), "level=DEBUG", "!S3cret", "!fbk_")
+	filepath.WalkDir(folder, func(path string, d os.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		contains(t, path, string(data), "!S3cret")
+		return nil
+	})
+}
