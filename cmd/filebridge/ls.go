@@ -1,0 +1,87 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+func (a *app) lsCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "ls ID[:PATH]",
+		Short: "List one folder of a connection",
+		Long: `List one folder of a connection: size, time of the last change and name. The path
+is relative to the root of the connection. A size or time that the server does not tell
+is shown as "-". Symbolic links on this computer are not shown yet.
+
+The exit code is 1 if the list may be incomplete. That is always so for FTP servers and
+web pages, which do not tell everything.`,
+		Example: "  filebridge ls local:etc",
+		Args:    usage(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id, path, _ := strings.Cut(args[0], ":")
+			return a.withTrust(cmd.Context(), func() error { return a.list(cmd.Context(), id, path) })
+		},
+	}
+}
+
+func (a *app) list(ctx context.Context, id, path string) error {
+	query := url.Values{"path": {path}}
+	complete := true
+	var warnings []string
+	for {
+		var l wire.Listing
+		if err := a.show(ctx, http.MethodGet, connectionPath(id, "/files?"+query.Encode()), nil, &l); err != nil {
+			return err
+		}
+		if !a.json {
+			if err := a.printEntries(l.Entries); err != nil {
+				return err
+			}
+		}
+		complete = complete && l.Complete
+		warnings = append(warnings, l.Warnings...)
+		if l.Next == nil {
+			break
+		}
+		query.Set("cursor", *l.Next)
+	}
+	if !complete {
+		// The entries that were read have been printed.
+		a.warn(warnings)
+		return errors.New("the folder could not be read completely")
+	}
+	return nil
+}
+
+func (a *app) printEntries(entries []wire.Entry) error {
+	w := bufio.NewWriter(a.out)
+	for _, e := range entries {
+		size, mtime, name := "-", "-", escape(e.Name)
+		if e.Kind == wire.Folder {
+			name += "/"
+		} else if e.Size != nil {
+			size = strconv.FormatInt(*e.Size, 10)
+		}
+		if e.MTime != nil {
+			mtime = e.MTime.Local().Format(timeFormat)
+		}
+		fmt.Fprintf(w, "%14s  %-19s  %s\n", size, mtime, name)
+	}
+	return w.Flush()
+}
+
+func (a *app) warn(warnings []string) {
+	for _, w := range warnings {
+		say(a.errOut, "Warning: %s\n", w)
+	}
+}

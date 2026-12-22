@@ -1,0 +1,167 @@
+package rcl
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"log/slog"
+	"os"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/redact"
+	"github.com/dogukanveziroglu/filebridge/internal/store"
+	"github.com/dogukanveziroglu/filebridge/internal/testssh"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+
+	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/config/obscure"
+	"golang.org/x/crypto/ssh"
+)
+
+// fakeStore is the in-memory store with two differences: saves can fail, and Add replaces
+// a connection, as an edit will do.
+type fakeStore struct {
+	*store.Memory
+	mu      sync.Mutex
+	saveErr error
+}
+
+func newFakeStore() *fakeStore { return &fakeStore{Memory: store.NewMemory()} }
+
+func (s *fakeStore) failSaves(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.saveErr = err
+}
+
+func (s *fakeStore) save(do func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.saveErr != nil {
+		return s.saveErr
+	}
+	return do()
+}
+
+func (s *fakeStore) Add(c store.Connection) error {
+	_ = s.Delete(c.ID)
+	return s.Memory.Add(c)
+}
+
+func (s *fakeStore) SetOption(id, name, value string) error {
+	return s.save(func() error { return s.Memory.SetOption(id, name, value) })
+}
+
+func (s *fakeStore) DeleteOption(id, name string) error {
+	return s.save(func() error { return s.Memory.DeleteOption(id, name) })
+}
+
+func (s *fakeStore) Trust(key store.TrustedKey) error {
+	return s.save(func() error { return s.Memory.Trust(key) })
+}
+
+// trust approves the key of a server without asking.
+func (s *fakeStore) trust(server *testssh.Server, key ssh.Signer) {
+	_ = s.Trust(store.TrustedKey{
+		Address: server.Addr(),
+		Type:    key.PublicKey().Type(),
+		Key:     base64.StdEncoding.EncodeToString(key.PublicKey().Marshal()),
+	})
+}
+
+// testRuntime starts a Runtime on an empty fake store. The home folder is a temporary
+// one, so that no library finds the real one. Create servers after it: they are then
+// closed first, and nothing is left for Close to wait for.
+func testRuntime(t *testing.T, change func(*limits)) (*Runtime, *fakeStore) {
+	t.Helper()
+	for _, name := range []string{"HOME", "USERPROFILE"} {
+		old := os.Getenv(name)
+		_ = os.Setenv(name, t.TempDir()) // t.Setenv would forbid parallel subtests
+		t.Cleanup(func() { _ = os.Setenv(name, old) })
+	}
+	l := defaultLimits
+	if change != nil {
+		change(&l)
+	}
+	s := newFakeStore()
+	r, err := start(Config{
+		ConfigDir: t.TempDir(),
+		CacheDir:  t.TempDir(),
+		Store:     s,
+		Logger:    slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Redactor:  redact.New(),
+	}, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := r.Close(ctx); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+	return r, s
+}
+
+// addSFTP stores a connection to a test server and returns its id.
+func (s *fakeStore) addSFTP(id string, server *testssh.Server) string {
+	options := server.Options()
+	options["pass"] = obscure.MustObscure(options["pass"])
+	return s.add(id, "sftp", options)
+}
+
+// trustedServer starts a server whose key is approved, with a connection to it.
+func trustedServer(t *testing.T, s *fakeStore, id string, config testssh.Config) *testssh.Server {
+	t.Helper()
+	key := testssh.NewKey(t, ssh.KeyAlgoED25519)
+	config.HostKeys = []ssh.Signer{key}
+	server := testssh.Start(t, config)
+	s.trust(server, key)
+	s.addSFTP(id, server)
+	return server
+}
+
+func (s *fakeStore) add(id, typ string, options map[string]string) string {
+	_ = s.Add(store.Connection{ID: id, Label: id, Type: typ, Options: options})
+	return id
+}
+
+// openOnly opens a connection and does nothing with it.
+func openOnly(r *Runtime, id string) error {
+	return r.use(context.Background(), id, func(context.Context, fs.Fs) error { return nil })
+}
+
+// wantCode fails the test unless err is a wire.Error with the code.
+func wantCode(t *testing.T, err error, code wire.Code) *wire.Error {
+	t.Helper()
+	var e *wire.Error
+	if !errors.As(err, &e) {
+		t.Fatalf("got error %v, want code %s", err, code)
+	}
+	if e.Code != code {
+		t.Fatalf("got error %v, want code %s", err, code)
+	}
+	return e
+}
+
+// wantChallenge returns the challenge of a trust_required error.
+func wantChallenge(t *testing.T, err error) *wire.Challenge {
+	t.Helper()
+	e := wantCode(t, err, wire.CodeTrustRequired)
+	if e.Details == nil || e.Details.Challenge == nil {
+		t.Fatalf("%v has no challenge", err)
+	}
+	return e.Details.Challenge
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("still waiting: %s", what)
+		}
+	}
+}

@@ -1,0 +1,316 @@
+// Package rcl is the only door to rclone. Nothing outside this package and the
+// packages below it may import github.com/rclone. See docs/design/engine.md,
+// sections 4, 6 and 7.
+package rcl
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	_ "github.com/dogukanveziroglu/filebridge/internal/rcenv"
+
+	"github.com/dogukanveziroglu/filebridge/internal/redact"
+	"github.com/dogukanveziroglu/filebridge/internal/store"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+
+	_ "github.com/rclone/rclone/backend/all" // every provider
+	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/config"
+	"github.com/rclone/rclone/fs/fshttp"
+	"github.com/rclone/rclone/fs/rc"
+	"github.com/rclone/rclone/lib/atexit"
+)
+
+// Config is what the runtime needs. All fields are required.
+type Config struct {
+	// ConfigDir is only used to build a file name that is never created.
+	ConfigDir string
+	CacheDir  string
+	Store     store.Store
+	Logger    *slog.Logger
+	// Redactor receives every secret that rcl gets to see, in plain and obscured form.
+	Redactor *redact.Redactor
+}
+
+// Runtime is rclone inside this process. rclone keeps global state, so there can be
+// only one at a time.
+type Runtime struct {
+	store    store.Store
+	redactor *redact.Redactor
+	log      slog.Handler
+	cacheDir string
+	limits   limits
+	config   *storage
+	keys     *hostKeys
+	// openings finds the opening a nested backend belongs to: *fs.ConfigInfo to *opening.
+	openings sync.Map
+	// running ends, with a cause for the clients, when Close is called.
+	running context.Context
+	stop    context.CancelCauseFunc
+	// work counts our goroutines and the calls on backends. Once closed is set, only
+	// those counted already, or Close itself, may add to it.
+	work sync.WaitGroup
+
+	mu          sync.Mutex // guards everything below and the fields of generation
+	closed      bool
+	generations map[string]*generation // by connection id
+}
+
+// limits are the times the design fixes. Tests use shorter ones.
+type limits struct {
+	call      time.Duration // a call without progress
+	probe     time.Duration // reading the key of an SSH server
+	reprobe   time.Duration // between two probes of one server
+	challenge time.Duration // the life of a challenge
+	unused    time.Duration // until an unused backend is closed
+	resave    time.Duration // until a failed save is tried again
+}
+
+var defaultLimits = limits{
+	call:      30 * time.Second,
+	probe:     15 * time.Second,
+	reprobe:   30 * time.Second,
+	challenge: 10 * time.Minute,
+	unused:    5 * time.Minute,
+	resave:    30 * time.Second,
+}
+
+// active is the runtime that the guard and the log handler of this process serve.
+var active atomic.Pointer[Runtime]
+
+var errStopping = wire.Errorf(wire.CodeEngineStopping, "the engine is stopping")
+
+// Start sets rclone up: global settings, config adapter, backend guard.
+func Start(cfg Config) (*Runtime, error) { return start(cfg, defaultLimits) }
+
+func start(cfg Config, limits limits) (*Runtime, error) {
+	r := &Runtime{
+		store:       cfg.Store,
+		redactor:    cfg.Redactor,
+		log:         cfg.Redactor.Handler(cfg.Logger.Handler()),
+		cacheDir:    cfg.CacheDir,
+		limits:      limits,
+		generations: make(map[string]*generation),
+	}
+	r.running, r.stop = context.WithCancelCause(context.Background())
+	learn := func(typ, name, value string) { r.learn(typ, name, value) }
+	r.config = newStorage(cfg.Store, learn, limits.resave)
+	r.keys = newHostKeys(r.running, cfg.Store, limits)
+	if !active.CompareAndSwap(nil, r) {
+		return nil, errors.New("rclone is already running in this process")
+	}
+	if err := r.setUp(cfg); err != nil {
+		active.Store(nil)
+		return nil, err
+	}
+	return r, nil
+}
+
+// fixedSettings makes the changes to rclone that are the same for every Runtime. They
+// are made once, because backends of an earlier Runtime may still be reading them.
+var fixedSettings = sync.OnceValue(func() error {
+	// internal/rcenv has set it so that nothing is created during initialisation.
+	if err := os.Unsetenv("RCLONE_CONFIG"); err != nil {
+		return err
+	}
+	// Otherwise rclone handles SIGINT and SIGTERM itself and ends the process in the
+	// middle of our own shutdown.
+	atexit.IgnoreSignals()
+
+	ci := fs.GetConfig(context.Background())
+	ci.AskPassword = false
+	ci.ConnectTimeout = fs.Duration(15 * time.Second)
+	ci.LowLevelRetries = 3
+	ci.DefaultTime = fs.Time{}
+	// More than there can be calls at a time: rclone drops the oldest group when there
+	// are too many, with the errors in it. See forgetStats.
+	ci.MaxStatsGroups = 100_000
+	// The shared backend cache holds one lock while it closes a backend, so one frozen
+	// server would block every connection. Our own table replaces it.
+	ci.FsCacheExpireDuration = 0
+	// Some backends share one transport that keeps the settings of whoever asks first.
+	// It has to be us.
+	ci.InsecureSkipVerify = false
+	fshttp.NewTransport(context.Background())
+
+	fs.SetLogger(logHandler{})
+	installGuard()
+	return nil
+})
+
+// logHandler passes the log of rclone on to the active runtime. rclone reads its logger
+// without a lock, and backends of an earlier Runtime can leave goroutines behind that
+// still log, so the logger itself must not change.
+type logHandler struct{}
+
+func (logHandler) active() slog.Handler {
+	if r := active.Load(); r != nil {
+		return r.log
+	}
+	return slog.DiscardHandler
+}
+
+func (h logHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return h.active().Enabled(ctx, level)
+}
+
+func (h logHandler) Handle(ctx context.Context, rec slog.Record) error {
+	return h.active().Handle(ctx, rec)
+}
+
+func (h logHandler) WithAttrs(attrs []slog.Attr) slog.Handler { return h.active().WithAttrs(attrs) }
+
+func (h logHandler) WithGroup(name string) slog.Handler { return h.active().WithGroup(name) }
+
+// setUp connects rclone's process-wide state with r.
+func (r *Runtime) setUp(cfg Config) error {
+	if err := fixedSettings(); err != nil {
+		return err
+	}
+	level := fs.LogLevelInfo
+	if cfg.Logger.Enabled(context.Background(), slog.LevelDebug) {
+		level = fs.LogLevelDebug
+	}
+	if ci := fs.GetConfig(context.Background()); ci.LogLevel != level {
+		ci.LogLevel = level
+	}
+	if err := config.SetCacheDir(cfg.CacheDir); err != nil {
+		return err
+	}
+	if err := config.SetConfigPath(filepath.Join(cfg.ConfigDir, "rclone.conf")); err != nil {
+		return err
+	}
+	config.SetData(r.config)
+	if config.Data() != config.Storage(r.config) {
+		// SetData does nothing, without an error, for some paths.
+		return fmt.Errorf("rclone does not accept %q as its configuration folder", cfg.ConfigDir)
+	}
+	return nil
+}
+
+// Version returns the version of the embedded rclone. fs.Version would add "-DEV", as in
+// every program that is not rclone's own release.
+func Version() string { return fs.VersionTag }
+
+// Close shuts all open backends down.
+func (r *Runtime) Close(ctx context.Context) error {
+	r.mu.Lock()
+	r.closed = true
+	for _, g := range r.generations {
+		r.retire(g)
+	}
+	r.mu.Unlock()
+	r.stop(errStopping)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		atexit.Run()
+		r.work.Wait()
+	}()
+	var err error
+	select {
+	case <-done:
+	case <-ctx.Done():
+		err = errors.New("some connections did not close in time")
+	}
+	r.config.close()
+	active.CompareAndSwap(r, nil)
+	return err
+}
+
+// Warnings returns the problems the user should know about, for GET /v1/engine.
+func (r *Runtime) Warnings() []string { return r.config.warnings() }
+
+// Prepare runs rclone's own set-up for a new connection on a draft that exists only
+// in memory, and returns the options to store, with passwords obscured. It does not
+// touch the store. It returns setup_required when the provider asks a question.
+func (r *Runtime) Prepare(ctx context.Context, draft store.Connection) (map[string]string, error) {
+	if _, err := fs.Find(draft.Type); err != nil {
+		return nil, wire.Errorf(wire.CodeNotFound, "unknown provider %q", draft.Type)
+	}
+	params, typed := make(rc.Params, len(draft.Options)), make(map[string]string, len(draft.Options))
+	for name, value := range draft.Options {
+		if strings.ContainsAny(value, "\r\n") {
+			return nil, wire.Errorf(wire.CodeOptionInvalid, "the value must be a single line").WithField(name)
+		}
+		// To rclone an empty value is the same as none, except that it would turn an
+		// empty password into one that is set.
+		if value != "" {
+			params[name] = value
+			typed[name] = value
+		}
+	}
+	r.learnAll(draft.Type, typed)
+
+	section := r.config.addDraft()
+	defer r.config.takeDraft(section)
+	ctx, cancel := withIdleLimit(ctx, r.limits.call)
+	defer cancel()
+	var question *fs.ConfigOut
+	err := r.Do(ctx, func(ctx context.Context) (err error) {
+		question, err = config.CreateRemote(ctx, section, draft.Type, params, config.UpdateRemoteOpt{
+			NonInteractive: true,
+			// Without this, a typed password that looks obscured would be stored as it is.
+			Obscure: true,
+		})
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if question != nil && question.State != "" {
+		return nil, wire.Errorf(wire.CodeSetupRequired, "%s needs a sign-in or further questions, which this version cannot do yet", draft.Type)
+	}
+	options := r.config.takeDraft(section)
+	delete(options, "type")
+	for name, value := range options {
+		if value == "" {
+			delete(options, name)
+		}
+	}
+	r.learnAll(draft.Type, options)
+	return options, nil
+}
+
+// List returns one folder of a connection (or of wire.LocalID). The path is relative
+// to the root of the connection.
+func (r *Runtime) List(ctx context.Context, id, path string) (wire.Listing, error) {
+	if err := checkPath(path); err != nil {
+		return wire.Listing{}, err
+	}
+	var listing wire.Listing
+	err := r.use(ctx, id, func(ctx context.Context, f fs.Fs) (err error) {
+		listing, err = listFolder(ctx, f, path)
+		return err
+	})
+	if err != nil {
+		return wire.Listing{}, err
+	}
+	return listing, nil
+}
+
+// Invalidate makes the next use of the connection, and of every connection that
+// refers to it, open a new backend. Call it after a delete or an edit.
+func (r *Runtime) Invalidate(id string) {
+	r.retireIf(func(o *opening) bool { return o.id == id || o.refersTo(id) })
+}
+
+// Answer decides an open SSH key challenge. Accepting a changed key without replace
+// returns trust_required with the same challenge.
+func (r *Runtime) Answer(_ context.Context, challengeID string, replace bool) error {
+	address, err := r.keys.answer(challengeID, replace)
+	if err != nil {
+		return err
+	}
+	r.retireIf(func(o *opening) bool { return o.connectsTo(address) })
+	return nil
+}

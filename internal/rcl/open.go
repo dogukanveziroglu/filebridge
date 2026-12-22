@@ -1,0 +1,484 @@
+package rcl
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+
+	"github.com/rclone/rclone/fs"
+)
+
+// maxAbandoned is how many attempts to open one connection may still be running, after
+// everybody has given up waiting for them, before new ones are refused.
+const maxAbandoned = 3
+
+// maxStuck is how many backends of one connection are replaced because they do not answer.
+// The next one stays in use whatever happens: the reason can also be one folder of a
+// healthy server, and then the calls for other folders still work.
+const maxStuck = 2
+
+// maxUsers is how many calls may use one backend at a time. Calls that wait for a frozen
+// server or a dead network mount cannot be cancelled, and each keeps a goroutine or even
+// a thread of the system.
+const maxUsers = 500
+
+// generation is one life of a connection in the table of open backends. An edit, a
+// delete and a trust change end it, and the next use starts a new one.
+type generation struct {
+	current *backend // nil until an opening has succeeded
+	opening *opening // the attempt that new requests join, or nil
+	// last is the latest attempt, whatever has become of it. It knows the id, and what
+	// the connection refers to.
+	last      *opening
+	abandoned int // attempts that nobody waits for any more and that are still running
+	stuck     int // backends that were replaced because of isStuck and have not closed yet
+}
+
+// backend is an open backend and the calls that use it.
+type backend struct {
+	*opening
+	generation *generation
+	fs         fs.Fs
+	opened     time.Time
+	calls      map[*call]bool
+	answered   time.Time   // when the server last answered one of the calls
+	silent     bool        // a call has ended without an answer since then, after the whole limit
+	retired    bool        // closes after its last call
+	stuck      bool        // counts in generation.stuck until it has closed
+	unused     *time.Timer // closes it when it has had no calls for a while
+}
+
+// call is one use of a backend.
+type call struct {
+	*backend
+	since time.Time // it has been waiting for the server since then; guarded by Runtime.mu
+}
+
+// opening is one attempt to open a connection. rclone cannot cancel it, so it runs in
+// its own goroutine and can outlive every request that waits for it.
+type opening struct {
+	id      string
+	started time.Time
+	// done is closed when there is a result, or when the attempt has been forgotten and
+	// err is nil. Those who wait then look at the table again.
+	done      chan struct{}
+	err       error
+	forgotten bool // guarded by Runtime.mu
+
+	mu          sync.Mutex // union and combine open their members in parallel
+	connections []string   // names of all backends that were opened on the way
+	servers     []sshServer
+	opened      []fs.Fs  // in the order they were ready, so wrappers come after their base
+	gaps        []string // why a listing can miss entries without an error
+	refused     error
+}
+
+// acquire starts a call on the open backend of a connection. The caller must release it.
+// Requests that arrive together share one opening. asked is when the time limit in ctx
+// started.
+func (r *Runtime) acquire(ctx context.Context, id string, asked time.Time) (*call, error) {
+	for {
+		r.mu.Lock()
+		if r.closed {
+			r.mu.Unlock()
+			return nil, errStopping
+		}
+		g := r.generations[id]
+		if g == nil {
+			g = &generation{}
+			r.generations[id] = g
+		}
+		if b := g.current; b != nil && g.stuck < maxStuck && b.isStuck(r.limits.call) {
+			b.stuck = true
+			g.stuck++
+			r.retire(g)
+		}
+		if b := g.current; b != nil && len(b.calls) >= maxUsers {
+			r.mu.Unlock()
+			return nil, wire.Errorf(wire.CodeRemoteTimeout, "%d requests are waiting for an answer already", maxUsers)
+		} else if b != nil {
+			c := &call{backend: b, since: asked}
+			if b.opened.After(asked) {
+				c.since = b.opened
+			}
+			r.work.Add(1) // until release, so that Close waits for the call
+			b.calls[c] = true
+			b.unused.Stop()
+			r.mu.Unlock()
+			return c, nil
+		}
+		if g.opening != nil && time.Since(g.opening.started) >= r.limits.call {
+			g.forget()
+		}
+		if g.opening == nil {
+			if g.abandoned >= maxAbandoned {
+				r.mu.Unlock()
+				return nil, wire.Errorf(wire.CodeRemoteTimeout, "the server has not answered several earlier attempts, which are still running")
+			}
+			o := &opening{id: id, started: time.Now(), done: make(chan struct{})}
+			g.opening, g.last = o, o
+			r.work.Go(func() { r.open(g, o) })
+		}
+		o := g.opening
+		r.mu.Unlock()
+
+		select {
+		case <-o.done:
+			if o.err != nil {
+				return nil, o.err
+			}
+		case <-ctx.Done():
+			if errors.Is(context.Cause(ctx), errNoProgress) {
+				// The next request starts a new attempt, so that a short hiccup does not
+				// last for minutes. But a request that came earlier may have started this
+				// one only a moment ago. Without a fair time for each attempt, requests that
+				// keep coming would end them all.
+				r.mu.Lock()
+				if g.opening == o && time.Since(o.started) >= r.limits.call/2 {
+					g.forget()
+				}
+				r.mu.Unlock()
+			}
+			return nil, endError(ctx)
+		}
+	}
+}
+
+// release ends a call. answered says whether it ended because the server had answered.
+func (r *Runtime) release(c *call, answered bool) {
+	defer r.work.Done()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b := c.backend
+	if answered {
+		b.answered, b.silent = time.Now(), false
+	} else if b.isWaiting(c, r.limits.call) {
+		// Requests over HTTP end with their context and leave nothing behind in calls. But
+		// with HTTP/2 the next ones would use the same lost connection again.
+		b.silent = true
+	}
+	delete(b.calls, c)
+	if len(b.calls) > 0 {
+		return
+	}
+	if b.retired {
+		r.close(b)
+	} else {
+		b.unused.Reset(r.limits.unused)
+	}
+}
+
+// answered records that the server has sent a part of the answer to a call.
+func (r *Runtime) answered(c *call) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c.since = time.Now()
+	c.backend.answered, c.backend.silent = c.since, false
+}
+
+// isStuck reports whether the server seems to have forgotten the backend: a call has been
+// waiting for the whole time limit, whether its caller still waits or not, and nothing else
+// was answered meanwhile. Such a backend can wait for a lost connection for minutes, while a
+// new one would work. On the local disk only a dead network mount does not answer, and there
+// a new backend is of no use. The caller holds Runtime.mu.
+func (b *backend) isStuck(limit time.Duration) bool {
+	if b.fs.Features().IsLocal {
+		return false
+	}
+	for c := range b.calls {
+		if b.isWaiting(c, limit) {
+			return true
+		}
+	}
+	return b.silent
+}
+
+// isWaiting reports whether a call has waited for the whole limit while the server has
+// answered nothing at all.
+func (b *backend) isWaiting(c *call, limit time.Duration) bool {
+	return time.Since(c.since) >= limit && !b.answered.After(c.since)
+}
+
+// close shuts a retired backend without calls down. The caller holds Runtime.mu.
+func (r *Runtime) close(b *backend) {
+	r.work.Go(func() {
+		b.shutdown()
+		if b.stuck {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			b.generation.stuck--
+			r.tidy(b.generation)
+		}
+	})
+}
+
+// remote returns the rclone form of a connection.
+func (r *Runtime) remote(id string) (string, error) {
+	if id == wire.LocalID {
+		return "/", nil
+	}
+	c, err := r.store.Connection(id)
+	if err != nil {
+		return "", err
+	}
+	root := c.Root
+	if c.Type == "local" && !filepath.IsAbs(root) {
+		// rclone would start in the folder the engine happens to run in. Start in the
+		// home folder instead, as SFTP does.
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", wire.Errorf(wire.CodeInternal, "cannot find the home folder: %w", err)
+		}
+		root = filepath.Join(home, root)
+	}
+	return c.ID + ":" + root, nil
+}
+
+// open runs one opening and stores its result in the table.
+func (r *Runtime) open(g *generation, o *opening) {
+	f, err := r.newFs(o)
+
+	r.mu.Lock()
+	kept := false
+	switch {
+	case o.forgotten:
+		g.abandoned--
+	case err != nil:
+		o.err = err
+	default:
+		b := &backend{opening: o, generation: g, fs: f, opened: time.Now(), calls: make(map[*call]bool)}
+		b.unused = time.AfterFunc(r.limits.unused, func() { r.retireUnused(g, b) })
+		g.current = b
+		kept = true
+	}
+	if !o.forgotten {
+		g.opening = nil
+		close(o.done)
+	}
+	r.tidy(g)
+	r.mu.Unlock()
+
+	if kept {
+		o.shutdownLeftovers(f)
+	} else {
+		o.shutdown()
+	}
+}
+
+// newFs opens the backend. Its context has no end, because many backends keep it for
+// later token refreshes.
+func (r *Runtime) newFs(o *opening) (fs.Fs, error) {
+	// Not earlier: from now on, Invalidate finds o and discards it.
+	remote, err := r.remote(o.id)
+	if err != nil {
+		return nil, err
+	}
+	// rclone hands this config object on to every nested opening. The guard uses it to
+	// find o.
+	ctx, ci := fs.AddConfig(context.Background())
+	r.openings.Store(ci, o)
+	defer r.openings.Delete(ci)
+
+	var f fs.Fs
+	err = runJob(ctx, "", func(ctx context.Context) (err error) {
+		f, err = fs.NewFs(ctx, remote)
+		return err
+	})
+	switch refused := o.refusal(); {
+	case refused != nil:
+		// Also when a wrapper got along without the refused part or hid the reason.
+		return nil, refused
+	case errors.Is(err, fs.ErrorIsFile):
+		return nil, wire.Errorf(wire.CodeNotAFolder, "the root of the connection is a file")
+	case err != nil:
+		return nil, r.explain(ctx, err, o)
+	}
+	return f, nil
+}
+
+// forget gives up on the opening. Its goroutine goes on and cleans up after itself.
+// The caller holds Runtime.mu.
+func (g *generation) forget() {
+	g.opening.forgotten = true
+	close(g.opening.done)
+	g.opening = nil
+	g.abandoned++
+}
+
+// retire ends the use of what a generation holds. It closes in the background after its
+// last call. The caller holds Runtime.mu.
+func (r *Runtime) retire(g *generation) {
+	if g.opening != nil {
+		g.forget()
+	}
+	if b := g.current; b != nil {
+		g.current = nil
+		b.retired = true
+		b.unused.Stop()
+		if len(b.calls) == 0 {
+			r.close(b)
+		}
+	}
+}
+
+// tidy removes a generation from the table when it holds nothing any more. The caller
+// holds Runtime.mu.
+func (r *Runtime) tidy(g *generation) {
+	if g.current == nil && g.opening == nil && g.abandoned == 0 && g.stuck == 0 && r.generations[g.last.id] == g {
+		delete(r.generations, g.last.id)
+	}
+}
+
+// retireIf retires every generation whose last opening matches, whatever state it is in.
+func (r *Runtime) retireIf(match func(*opening) bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	for id, g := range r.generations {
+		if match(g.last) {
+			delete(r.generations, id)
+			r.retire(g)
+		}
+	}
+}
+
+func (r *Runtime) retireUnused(g *generation, b *backend) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.closed && g.current == b && len(b.calls) == 0 {
+		r.retire(g)
+		r.tidy(g)
+	}
+}
+
+// saw records the name of a backend that is being opened. rclone adds a suffix in
+// braces to the name of a remote with changed options.
+func (o *opening) saw(name string) {
+	name, _, _ = strings.Cut(name, "{")
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.connections = append(o.connections, name)
+}
+
+func (o *opening) refersTo(id string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Contains(o.connections, id)
+}
+
+func (o *opening) addServer(s sshServer) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !slices.ContainsFunc(o.servers, func(other sshServer) bool { return other.address == s.address }) {
+		o.servers = append(o.servers, s)
+	}
+}
+
+func (o *opening) sshServers() []sshServer {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(o.servers)
+}
+
+func (o *opening) connectsTo(address string) bool {
+	return slices.ContainsFunc(o.sshServers(), func(s sshServer) bool { return s.address == address })
+}
+
+// addGap records a reason why a listing can miss entries without an error.
+func (o *opening) addGap(reason string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !slices.Contains(o.gaps, reason) {
+		o.gaps = append(o.gaps, reason)
+	}
+}
+
+// gaps returns the reasons for the connection that a call of Runtime.do works with.
+func gaps(ctx context.Context) []string {
+	o, ok := ctx.Value(openingKey{}).(*opening)
+	if !ok {
+		return nil
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(o.gaps)
+}
+
+// refuse records the first reason why the guard refused a part of the connection.
+func (o *opening) refuse(err error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.refused == nil {
+		o.refused = err
+	}
+}
+
+func (o *opening) refusal() error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.refused
+}
+
+// add records an open backend. Wrappers shut their base down themselves, so each
+// Shutdown is made to work only once.
+func (o *opening) add(f fs.Fs) {
+	if features := f.Features(); features.Shutdown != nil {
+		shutdown := features.Shutdown
+		var once sync.Once
+		features.Shutdown = func(ctx context.Context) (err error) {
+			once.Do(func() { err = shutdown(ctx) })
+			return err
+		}
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.opened = append(o.opened, f)
+}
+
+// shutdown closes every backend of the opening. It can take as long as the slowest
+// server.
+func (o *opening) shutdown() {
+	o.mu.Lock()
+	opened := slices.Clone(o.opened)
+	o.mu.Unlock()
+	slices.Reverse(opened)
+	shutdown(opened)
+}
+
+// shutdownLeftovers closes the backends that wrappers opened only to see whether a path
+// is a file. Otherwise each would keep a connection to the server.
+func (o *opening) shutdownLeftovers(top fs.Fs) {
+	var inUse []fs.Fs
+	for f := top; ; f = f.Features().UnWrap() {
+		inUse = append(inUse, f)
+		if f.Features().UnWrap == nil {
+			if f.Features().Overlay {
+				return // union and combine do not say which backends they use
+			}
+			break
+		}
+	}
+	o.mu.Lock()
+	leftovers := slices.DeleteFunc(slices.Clone(o.opened), func(f fs.Fs) bool { return slices.Contains(inUse, f) })
+	o.mu.Unlock()
+	shutdown(leftovers)
+}
+
+func shutdown(backends []fs.Fs) {
+	for _, f := range backends {
+		if do := f.Features().Shutdown; do != nil {
+			if err := runJob(context.Background(), "", do); err != nil {
+				fs.Debugf(f, "Shutdown failed: %v", err)
+			}
+		}
+	}
+}

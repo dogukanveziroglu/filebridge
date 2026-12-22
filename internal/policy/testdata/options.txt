@@ -1,0 +1,179 @@
+# Options of rclone 1.76.1 that deserve a look, and the class policy gives them.
+#
+# Listed are all options with a special class, all that rclone calls sensitive but
+# are shown to the user, and all whose name or help text suggests a program, a local
+# file, a password in an address or weaker encryption. The test is TestReviewedOptions
+# in internal/rcl/catalog.
+#
+# Format: provider.option = class # note. The provider * stands for all providers
+# without a line of their own. A plain option needs a note that says why it is
+# harmless. Before adding a line, read what the backend does with the option.
+
+# Programs on this computer.
+azureblob.env_auth = exec # the Azure library tries az, azd and PowerShell
+azureblob.use_az = exec
+azurefiles.env_auth = exec
+azurefiles.use_az = exec
+s3.env_auth = exec # runs credential_process of the AWS profile
+s3.profile = exec # names that profile
+s3.shared_credentials_file = exec # names the file it is in
+sftp.ssh = exec
+webdav.bearer_token_command = exec
+drive.env_auth = plain # a program named in Google credentials needs a variable that internal/rcenv removes
+google cloud storage.env_auth = plain # the same
+qingstor.env_auth = plain # reads neither files nor variables in this version
+swift.env_auth = plain # only reads OS_* variables; CheckTransport refuses it because they can hold an http address
+
+# Programs on the server. The user can log in there anyway.
+sftp.md5sum_command = plain # runs on the server
+sftp.sha1sum_command = plain # runs on the server
+sftp.crc32sum_command = plain # runs on the server
+sftp.sha256sum_command = plain # runs on the server
+sftp.blake3sum_command = plain # runs on the server
+sftp.xxh3sum_command = plain # runs on the server
+sftp.xxh128sum_command = plain # runs on the server
+sftp.server_command = plain # runs on the server
+sftp.set_env = plain # variables for programs on the server
+sftp.path_override = plain # a path on the server
+
+# Local files.
+azureblob.client_certificate_path = file
+azureblob.service_principal_file = file
+azurefiles.client_certificate_path = file
+azurefiles.service_principal_file = file
+box.box_config_file = file
+cache.tmp_upload_path = file # a folder it writes to
+drive.service_account_file = file
+google cloud storage.service_account_file = file
+oracleobjectstorage.config_file = file
+oracleobjectstorage.sse_customer_key_file = file
+sftp.key_file = file
+sftp.pubkey_file = file
+smb.kerberos_ccache = file
+webdav.unix_socket = file
+oracleobjectstorage.config_profile = plain # a section of config_file; the Oracle library starts no programs
+smb.use_kerberos = plain # reads the user's own ticket
+
+# Set by the engine only.
+cache.db_path = managed # the default is outside our folders
+cache.chunk_path = managed # the default is outside our folders
+crypt.strict_names = managed # without it a wrong password shows empty folders
+ftp.ask_password = managed # reads standard input
+sftp.ask_password = managed # reads standard input
+sftp.host_key_algorithms = managed
+sftp.host_keys = managed
+sftp.known_hosts_file = managed
+sftp.pin_host_key = managed
+
+# Other connections.
+*.remote = reference
+*.upstreams = reference
+
+# Weaker protection of the connection.
+cache.plex_insecure = weakens
+ftp.allow_insecure_tls_ciphers = weakens
+ftp.no_check_certificate = weakens
+sftp.ciphers = weakens # can name broken algorithms
+sftp.key_exchange = weakens # can name broken algorithms
+sftp.macs = weakens # can name broken algorithms
+sftp.use_insecure_cipher = weakens
+webdav.auth_redirect = weakens # sends the password wherever the server points
+*.client_send_certificate_chain = plain # public certificates
+crypt.no_data_encryption = plain # a choice about the stored files, not about the connection
+ftp.disable_tls13 = plain # TLS 1.2 is still safe
+ftp.explicit_tls = plain # CheckTransport asks for this one or tls
+ftp.tls = plain # CheckTransport asks for this one or explicit_tls
+ftp.tls_cache_size = plain # speed only
+hdfs.data_transfer_protection = plain # CheckTransport asks for "privacy"
+mega.use_https = plain # files are encrypted and checked by the backend itself
+netstorage.protocol = plain # CheckTransport refuses http
+
+# Addresses. CheckTransport refuses http:// except to loopback, but not for proxies.
+*.auth_url = url
+*.token_url = url
+*.endpoint = url
+*.url = url
+b2.download_url = url
+cache.plex_url = url
+cloudinary.upload_prefix = url
+doi.doi_resolver_api_url = url
+dosya.api_url = url
+filescom.site = url # a name, a domain or an address
+ftp.http_proxy = url
+ftp.socks_proxy = url
+google photos.proxy = url # the address of a download helper
+internetarchive.front_endpoint = url
+jottacloud.tokenURL = url
+onedrive.tenant_url = url
+pixeldrain.api_url = url
+s3.download_url = url
+s3.ibm_iam_endpoint = url
+s3.sts_endpoint = url
+sftp.http_proxy = url
+sftp.socks_proxy = url
+sia.api_url = url
+swift.auth = url
+swift.storage_url = url
+s3.force_path_style = plain # the shape of the address, not the address
+s3.list_url_encode = plain # how names are encoded
+s3.use_accelerate_endpoint = plain # another address of AWS, with TLS
+swift.endpoint_type = plain # public, internal or admin address from the server's catalogue
+
+# Secrets whose name looks like something else.
+azureblob.client_certificate_password = secret
+azureblob.sas_url = secret # the signature is part of the address
+azurefiles.client_certificate_password = secret
+azurefiles.sas_url = secret # the signature is part of the address
+jottacloud.auth_code = secret
+sftp.key_file_pass = secret
+
+# Sensitive for rclone, but shown: names of people, servers and places.
+*.account = plain # name of an account
+*.client_id = plain # public half of an application's credentials
+*.email = plain # name of a person
+*.host = plain # name of a server
+*.impersonate = plain # name of a person
+*.impersonate_admin = plain # id of a person
+*.msi_client_id = plain # id of a managed identity
+*.msi_mi_res_id = plain # id of a managed identity
+*.msi_object_id = plain # id of a managed identity
+*.root_folder_id = plain # id of a folder
+*.sse_kms_key_id = plain # name of a key, not the key
+*.tenant = plain # name of an organisation
+*.user = plain # name of a person
+*.username = plain # name of a person
+cloudinary.cloud_name = plain # name of an account
+drime.workspace_id = plain # id of a place
+drive.team_drive = plain # id of a place
+filen.public_key = plain # public by nature
+gofile.account_id = plain # id of an account
+google cloud storage.project_number = plain # id of a project
+google cloud storage.user_project = plain # name of a project
+hdfs.namenode = plain # name of a server
+hdfs.service_principal_name = plain # name of a service
+iclouddrive.apple_id = plain # name of a person
+imagekit.public_key = plain # public by nature
+onedrive.drive_id = plain # id of a place
+oracleobjectstorage.compartment = plain # id of a place
+oracleobjectstorage.namespace = plain # name of a place
+smb.domain = plain # name of an organisation
+smb.spn = plain # name of a service
+smb.workstation = plain # name of this computer
+swift.application_credential_id = plain # the secret is a separate option
+swift.application_credential_name = plain # the secret is a separate option
+swift.domain = plain # name of an organisation
+swift.tenant_domain = plain # name of an organisation
+swift.tenant_id = plain # id of an organisation
+swift.user_id = plain # id of a person
+ulozto.root_folder_slug = plain # id of a folder
+
+# Found by a word in the name or help text only.
+chunker.meta_format = plain # the format of a small file next to the data
+cloudinary.adjust_media_files_extensions = plain # changes names
+dropbox.shared_files = plain # chooses what is listed
+local.one_file_system = plain # chooses what is listed
+mailru.speedup_file_patterns = plain # patterns of file names
+onedrive.expose_onenote_files = plain # chooses what is listed
+protondrive.original_file_size = plain # chooses which size is shown
+s3.use_multipart_etag = plain # how uploads are checked
+s3.use_data_integrity_protections = plain # extra checksums on top of TLS

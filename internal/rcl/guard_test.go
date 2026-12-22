@@ -1,0 +1,236 @@
+package rcl
+
+import (
+	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/dogukanveziroglu/filebridge/internal/testssh"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+
+	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/config/obscure"
+	"github.com/rclone/rclone/fs/fshttp"
+	"golang.org/x/crypto/ssh"
+)
+
+// wrappers returns the options of every backend that builds on another one.
+func wrappers(remote string) map[string]map[string]string {
+	return map[string]map[string]string{
+		"alias":    {"remote": remote},
+		"archive":  {"remote": remote},
+		"cache":    {"remote": remote},
+		"chunker":  {"remote": remote},
+		"combine":  {"upstreams": `"part=` + remote + `"`},
+		"compress": {"remote": remote},
+		"crypt":    {"remote": remote, "password": obscure.MustObscure("crypt-pass-1")},
+		"hasher":   {"remote": remote},
+		"union":    {"upstreams": `"` + remote + `" "` + remote + `folder"`},
+	}
+}
+
+func inlineSFTP(server *testssh.Server, extra string) string {
+	o := server.Options()
+	return ":sftp,host=" + o["host"] + ",port=" + o["port"] + ",user=" + o["user"] +
+		",pass=" + obscure.MustObscure(o["pass"]) + extra + ":"
+}
+
+func TestUnknownServerGetsNoLogin(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	key := testssh.NewKey(t, ssh.KeyAlgoED25519)
+	server := testssh.Start(t, testssh.Config{HostKeys: []ssh.Signer{key}})
+	server.Mkdir("/folder")
+
+	ids := []string{
+		s.addSFTP("c_direct", server),
+		s.add("c_inline", "alias", map[string]string{"remote": inlineSFTP(server, "")}),
+	}
+	for typ, options := range wrappers("c_direct:") {
+		ids = append(ids, s.add("c_"+typ, typ, options))
+	}
+	for _, id := range ids {
+		c := wantChallenge(t, openOnly(r, id))
+		if c.Fingerprint != ssh.FingerprintSHA256(key.PublicKey()) || c.Address != server.Addr() ||
+			c.KeyType != ssh.KeyAlgoED25519 || c.OldFingerprint != "" {
+			t.Errorf("%s: wrong challenge %+v", id, c)
+		}
+	}
+	disabled := s.add("c_disabled", "alias", map[string]string{"remote": inlineSFTP(server, ",known_hosts_file=none")})
+	wantCode(t, openOnly(r, disabled), wire.CodeOptionDenied)
+
+	if got := server.LoginAttempts(); got != 0 {
+		t.Errorf("%d login attempts at a server nobody trusts", got)
+	}
+	if got := server.Connections(); got != 1 {
+		t.Errorf("%d connections, want one probe", got)
+	}
+
+	// The same connections work after the approval, and leave nothing open.
+	if err := r.Answer(t.Context(), wantChallenge(t, openOnly(r, "c_direct")).ID, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if err := openOnly(r, id); err != nil {
+			t.Errorf("%s after the approval: %v", id, err)
+		}
+	}
+	r.Invalidate("c_direct")
+	r.Invalidate("c_inline")
+	r.mu.Lock()
+	for id, g := range r.generations {
+		if g.current != nil {
+			t.Errorf("%s did not notice that the connection below it has changed", id)
+		}
+	}
+	r.mu.Unlock()
+	eventually(t, "all connections to be closed", func() bool { return server.OpenConnections() == 0 })
+}
+
+// Wrappers first open a path as a file. The connection for that must not stay open.
+func TestLeftoverBackendsAreClosed(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	server := trustedServer(t, s, "c_ssh", testssh.Config{})
+	server.Mkdir("/folder")
+	s.add("c_top", "compress", map[string]string{"remote": "c_ssh:/folder"})
+	if err := openOnly(r, "c_top"); err != nil {
+		t.Fatal(err)
+	}
+	if got := server.Connections(); got < 2 {
+		t.Fatalf("%d connections: this test no longer tests anything", got)
+	}
+	eventually(t, "the extra connection to be closed", func() bool { return server.OpenConnections() == 1 })
+}
+
+func TestOverrideIsRefused(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
+	defer server.Close()
+	webdav := ":webdav,url='" + server.URL + "',user=u,pass=" + obscure.MustObscure("dav-pass-1")
+	for _, option := range []string{"override.no_check_certificate", "global.no_check_certificate"} {
+		id := s.add("c_dav", "alias", map[string]string{"remote": webdav + "," + option + "=true:"})
+		e := wantCode(t, openOnly(r, id), wire.CodeOptionDenied)
+		if e.Details == nil || e.Details.Field != option {
+			t.Errorf("%s: the error does not name the option: %+v", option, e)
+		}
+		r.Invalidate(id)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("the server got %d requests", n)
+	}
+}
+
+// The rules of internal/connection hold for imported data only because the guard repeats
+// them.
+func TestUnencryptedConnectionIsRefused(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	key := filepath.Join(t.TempDir(), "key.json")
+	if err := os.WriteFile(key, []byte(`{"type":"service_account","token_uri":"http://server.invalid/token"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		typ, field string
+		options    map[string]string
+	}{
+		{"ftp", "explicit_tls", map[string]string{"host": "server.invalid"}},
+		{"webdav", "url", map[string]string{"url": "http://server.invalid"}},
+		{"google cloud storage", "service_account_file", map[string]string{"service_account_file": key}},
+	} {
+		e := wantCode(t, openOnly(r, s.add("c_"+test.typ, test.typ, test.options)), wire.CodeOptionDenied)
+		if e.Details == nil || e.Details.Field != test.field {
+			t.Errorf("%s: the error does not name the option: %+v", test.typ, e)
+		}
+	}
+}
+
+func TestCredentialProcessDoesNotRun(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	dir := t.TempDir()
+	marker, credentials := filepath.Join(dir, "marker"), filepath.Join(dir, "credentials")
+	content := "[default]\ncredential_process = touch " + marker + "\n"
+	if err := os.WriteFile(credentials, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	options := map[string]string{
+		"provider": "Other", "endpoint": server.URL, "env_auth": "true", "shared_credentials_file": credentials,
+	}
+	s.add("c_s3", "s3", options)
+	s.add("c_inline", "alias", map[string]string{
+		"remote": ":s3,provider=Other,env_auth=true,shared_credentials_file='" + credentials + "',endpoint='" + server.URL + "':bucket",
+	})
+	for _, id := range []string{"c_s3", "c_inline"} {
+		wantCode(t, openOnly(r, id), wire.CodeOptionDenied)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("the program in the credentials file has run (%v)", err)
+	}
+}
+
+// FTP, Swift, Azure and Proton Drive share one transport.
+func TestSharedTransportIsStrict(t *testing.T) {
+	testRuntime(t, nil)
+	ctx, ci := fs.AddConfig(t.Context())
+	ci.InsecureSkipVerify = true
+	if fshttp.NewTransport(ctx).TLSClientConfig.InsecureSkipVerify {
+		t.Error("one connection can switch off certificate checks for others")
+	}
+}
+
+func TestSecretsReachTheRedactor(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	trustedServer(t, s, "c_ssh", testssh.Config{})
+	if err := openOnly(r, "c_ssh"); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := s.Connection("c_ssh")
+	for _, secret := range []string{testssh.Password, c.Options["pass"]} {
+		if got := r.redactor.String("x " + secret); strings.Contains(got, secret) {
+			t.Errorf("not redacted: %q", got)
+		}
+	}
+	r.config.SetValue(s.add("c_drive", "drive", nil), "token", `{"access_token":"access-4711","refresh_token":"refresh-4711"}`)
+	if got := r.redactor.String("access-4711 refresh-4711"); strings.Contains(got, "4711") {
+		t.Errorf("token not redacted: %q", got)
+	}
+}
+
+// Servers repeat what they got, which is not always the whole option.
+func TestPartsOfSecretsReachTheRedactor(t *testing.T) {
+	r, _ := testRuntime(t, nil)
+	basic := func(login string) string { return base64.StdEncoding.EncodeToString([]byte(login)) }
+	r.learnAll("webdav", map[string]string{
+		"user": "me", "pass": obscure.MustObscure("hunter2-hunter2"),
+		"headers": `X-Api-Key,key-4711-abc,Cookie,"a=x; sess=cookie-4711",Authorization,Bearer bearer-4711,OCS-APIRequest,true`,
+	})
+	// Go sends a header without the spaces around it, and servers take it apart.
+	r.learnAll("webdav", map[string]string{"headers": `X-Api-Key, key-4712-abc, X-Other ,"key-4713-abc "`})
+	r.learnAll("webdav", map[string]string{
+		"headers": `X-Access-Token,Bearer bearer-4714,X-Other,Basic ` + basic("name-4718:") + `,Authorization, Basic ` + basic("me:basic-4715") + `, Cookie,"flag; sess=cookie-4716; other=""cookie-4717"""`,
+	})
+	r.learnAll("azureblob", map[string]string{"connection_string": "BlobEndpoint=http://127.0.0.1:1/;SharedAccessSignature=sig=Zmlyc3Qtc2ln%3D&sv=1"})
+	r.learnAll("azureblob", map[string]string{"sas_url": "https://a.example/c?sv=2020-01-01&sig=c2lnNDcxMWFi%2BYw%3D%3D&se=x"})
+	r.learnAll("azurefiles", map[string]string{"connection_string": "AccountName=me;AccountKey=YWNjb3VudC1rZXk=;SharedAccessSignature=sv=1&sig=c2Vjb25kLXNpZw%3D%3D"})
+	r.learnAll("http", map[string]string{"url": "https://you:in-the-url@server.example/"})
+	r.learnAll("pixeldrain", map[string]string{"api_key": "drain-4711"})
+	r.learnAll("imagekit", map[string]string{"private_key": "private-4711"})
+	for _, text := range []string{
+		"key-4711-abc", "cookie-4711", "bearer-4711",
+		"key-4712-abc", "key-4713-abc", "bearer-4714", "basic-4715", "cookie-4716", "cookie-4717", "name-4718", "Zmlyc3Qtc2ln=",
+		"c2lnNDcxMWFi+Yw==", "c2lnNDcxMWFi%2BYw%3D%3D", "YWNjb3VudC1rZXk=", "c2Vjb25kLXNpZw==",
+		basic("me:hunter2-hunter2"), basic("you:in-the-url"), basic(":drain-4711"), basic("private-4711:"),
+	} {
+		if got := r.redactor.String("x " + text + " y"); got != "x [redacted] y" {
+			t.Errorf("%s became %q", text, got)
+		}
+	}
+	if got := r.redactor.String("complete=true"); got != "complete=true" {
+		t.Errorf("ordinary text became %q", got)
+	}
+}

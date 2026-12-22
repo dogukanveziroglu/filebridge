@@ -1,0 +1,56 @@
+//go:build unix
+
+package home
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+)
+
+// checkOwner returns an error if anybody but the user of this process, and root, can change
+// a file or folder.
+func checkOwner(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if owner := info.Sys().(*syscall.Stat_t).Uid; owner != uint32(os.Geteuid()) {
+		return fmt.Errorf("%s belongs to another user (%d), so it is not used", path, owner)
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s can be changed by other users, so it is not used", path)
+	}
+	return nil
+}
+
+// checkPlace returns an error if every user can rename a part of path. It takes the same way
+// as the system, because the folders that hold a link and those above its target count too.
+// In a folder like /tmp, the sticky bit prevents renaming.
+func checkPlace(path string) error {
+	dir, rest := "/", strings.Split(path, "/")
+	for {
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(dir)
+			if err != nil {
+				return err
+			}
+			rest = append(strings.Split(target, "/"), rest...)
+			if dir = filepath.Dir(dir); filepath.IsAbs(target) {
+				dir = "/"
+			}
+		} else if info.Mode().Perm()&0o002 != 0 && info.Mode()&os.ModeSticky == 0 {
+			return fmt.Errorf("every user of this computer can change the folder %s", dir)
+		}
+		if len(rest) == 0 {
+			return nil
+		}
+		dir, rest = filepath.Join(dir, rest[0]), rest[1:]
+	}
+}

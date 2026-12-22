@@ -1,0 +1,367 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/client"
+	"github.com/dogukanveziroglu/filebridge/internal/home"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/store"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// fakeCore stands in for the packages behind the API. Calls that a test does not
+// expect hit the nil interface.
+type fakeCore struct {
+	core
+	files    func(ctx context.Context) (wire.Listing, error)
+	close    func()
+	warnings []string
+}
+
+func (f *fakeCore) Files(ctx context.Context, _, _ string) (wire.Listing, error) { return f.files(ctx) }
+
+func (f *fakeCore) Warnings() []string { return f.warnings }
+
+func (f *fakeCore) Close(context.Context) error {
+	if f.close != nil {
+		f.close()
+	}
+	return nil
+}
+
+func tempDirs(t *testing.T) home.Dirs {
+	t.Helper()
+	dirs, err := home.Resolve(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dirs
+}
+
+// start runs an engine until the test ends. The returned channel gets the result of Run.
+func start(t *testing.T, ctx context.Context, opts Options, c *fakeCore) (wire.Engine, <-chan error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
+	ready, done := make(chan wire.Engine, 1), make(chan error, 1)
+	opts.Ready = func(info wire.Engine) { ready <- info }
+	go func() {
+		done <- run(ctx, opts, func(rcl.Config) (core, error) { return c, nil })
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		for range done {
+		}
+	})
+	select {
+	case info := <-ready:
+		return info, done
+	case err := <-done:
+		t.Fatalf("the engine did not start: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the engine did not start in time")
+	}
+	panic("unreachable")
+}
+
+func connect(t *testing.T, dirs home.Dirs) *client.Client {
+	t.Helper()
+	c, err := client.Connect(t.Context(), dirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func wait(t *testing.T, done <-chan error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("Run returned %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the engine did not stop")
+	}
+}
+
+func TestStopByRequest(t *testing.T) {
+	dirs := tempDirs(t)
+	var order []string
+	c := &fakeCore{close: func() {
+		order = append(order, "core")
+		if _, err := dirs.ReadRuntime(); err != nil {
+			t.Errorf("the runtime file went before the work had ended: %v", err)
+		}
+	}}
+	_, done := start(t, t.Context(), Options{Dirs: dirs, Store: closing{store.NewMemory(), &order}}, c)
+
+	if _, err := connect(t, dirs).Raw(t.Context(), http.MethodPost, "/v1/engine/stop", nil); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, done)
+	if want := []string{"core", "store"}; !slices.Equal(order, want) {
+		t.Errorf("closed %v, want %v", order, want)
+	}
+	if _, err := dirs.ReadRuntime(); !errors.Is(err, home.ErrNoEngine) {
+		t.Errorf("reading the runtime file: %v, want ErrNoEngine", err)
+	}
+}
+
+type closing struct {
+	store.Store
+	order *[]string
+}
+
+func (c closing) Close() error {
+	*c.order = append(*c.order, "store")
+	return nil
+}
+
+func TestStopByContext(t *testing.T) {
+	dirs := tempDirs(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	_, done := start(t, ctx, Options{Dirs: dirs}, &fakeCore{})
+	cancel()
+	wait(t, done)
+
+	// The home folder is free again.
+	_, done = start(t, t.Context(), Options{Dirs: dirs}, &fakeCore{})
+	select {
+	case err := <-done:
+		t.Fatalf("the next engine ended: %v", err)
+	default:
+	}
+}
+
+// Stopping must not wait for a call to a frozen server, and its client learns why the
+// call ended.
+func TestStopEndsRunningCalls(t *testing.T) {
+	dirs := tempDirs(t)
+	called := make(chan struct{})
+	_, done := start(t, t.Context(), Options{Dirs: dirs}, &fakeCore{
+		files: func(ctx context.Context) (wire.Listing, error) {
+			close(called)
+			<-ctx.Done()
+			return wire.Listing{}, wire.Errorf(wire.CodeRemoteTimeout, "timeout")
+		},
+	})
+	c := connect(t, dirs)
+	result := make(chan error, 1)
+	go func() {
+		_, err := c.Raw(t.Context(), http.MethodGet, "/v1/connections/x/files", nil)
+		result <- err
+	}()
+	<-called
+	if _, err := connect(t, dirs).Raw(t.Context(), http.MethodPost, "/v1/engine/stop", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; wire.CodeOf(err) != wire.CodeEngineStopping {
+		t.Errorf("the running call ended with %v, want %s", err, wire.CodeEngineStopping)
+	}
+	wait(t, done)
+}
+
+func TestSecondEngine(t *testing.T) {
+	dirs := tempDirs(t)
+	info, _ := start(t, t.Context(), Options{Dirs: dirs}, &fakeCore{})
+	before, err := dirs.ReadRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = run(t.Context(), Options{Dirs: dirs}, func(rcl.Config) (core, error) {
+		t.Error("the second engine started rclone")
+		return &fakeCore{}, nil
+	})
+	if !errors.Is(err, ErrAlreadyRunning) {
+		t.Fatalf("got %v, want ErrAlreadyRunning", err)
+	}
+	if want := "(process " + strconv.Itoa(info.PID) + ")"; !strings.Contains(err.Error(), want) {
+		t.Errorf("%q does not contain %q", err, want)
+	}
+	if after, err := dirs.ReadRuntime(); err != nil || after != before {
+		t.Errorf("the second engine changed the runtime file: %v, %v", after, err)
+	}
+}
+
+// Two home folders can share one runtime folder, for example with different values of
+// XDG_CONFIG_HOME. The second engine must not take the runtime file of the first away.
+func TestSecondEngineWithTheSameRuntimeFolder(t *testing.T) {
+	first, second := tempDirs(t), tempDirs(t)
+	second.Runtime = first.Runtime
+	info, _ := start(t, t.Context(), Options{Dirs: first}, &fakeCore{})
+	before, err := first.ReadRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = run(t.Context(), Options{Dirs: second}, func(rcl.Config) (core, error) {
+		t.Error("the second engine started rclone")
+		return &fakeCore{}, nil
+	})
+	if !errors.Is(err, ErrAlreadyRunning) || !strings.Contains(err.Error(), strconv.Itoa(info.PID)) {
+		t.Fatalf("got %v, want ErrAlreadyRunning with the process id", err)
+	}
+	if after, err := first.ReadRuntime(); err != nil || after != before {
+		t.Errorf("the second engine changed the runtime file: %v, %v", after, err)
+	}
+	// Its own home folder is free again.
+	second.Runtime = tempDirs(t).Runtime
+	start(t, t.Context(), Options{Dirs: second}, &fakeCore{})
+}
+
+// Clients that use another runtime folder do not find the first engine, so the second one
+// has to say why it does not start.
+func TestSecondEngineWithAnotherRuntimeFolder(t *testing.T) {
+	first := tempDirs(t)
+	second := first
+	second.Runtime = tempDirs(t).Runtime
+	start(t, t.Context(), Options{Dirs: first}, &fakeCore{})
+	// Left over from a crash.
+	if err := errors.Join(second.Create(), second.WriteRuntime(wire.RuntimeFile{API: 1, PID: 4711})); err != nil {
+		t.Fatal(err)
+	}
+	err := run(t.Context(), Options{Dirs: second}, func(rcl.Config) (core, error) {
+		t.Error("the second engine started rclone")
+		return &fakeCore{}, nil
+	})
+	if !errors.Is(err, ErrAlreadyRunning) || !strings.Contains(err.Error(), second.Runtime+"; check XDG_RUNTIME_DIR") || strings.Contains(err.Error(), "4711") {
+		t.Errorf("got %v, want ErrAlreadyRunning with the reason", err)
+	}
+	// The runtime folder is free again.
+	second.Config = tempDirs(t).Config
+	start(t, t.Context(), Options{Dirs: second}, &fakeCore{})
+}
+
+// XDG_CONFIG_HOME and XDG_RUNTIME_DIR can have the same value.
+func TestOneFolderForEverything(t *testing.T) {
+	dirs := tempDirs(t)
+	dirs.Runtime = dirs.Config
+	info, _ := start(t, t.Context(), Options{Dirs: dirs}, &fakeCore{})
+	err := run(t.Context(), Options{Dirs: dirs}, func(rcl.Config) (core, error) {
+		t.Error("the second engine started rclone")
+		return &fakeCore{}, nil
+	})
+	if !errors.Is(err, ErrAlreadyRunning) || !strings.Contains(err.Error(), strconv.Itoa(info.PID)) {
+		t.Errorf("got %v, want ErrAlreadyRunning with the process id", err)
+	}
+}
+
+// A program that connects and does not finish its request must not hold a connection.
+func TestHeadersThatNeverEnd(t *testing.T) {
+	if testing.Short() {
+		t.Skip("takes 5 seconds, the time limit for headers")
+	}
+	t.Parallel()
+	dirs := tempDirs(t)
+	start(t, t.Context(), Options{Dirs: dirs}, &fakeCore{})
+	f, err := dirs.ReadRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.Dial("tcp", strings.TrimPrefix(f.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, "GET /v1/engine HTTP/1.1\r\nHost: 127.0.0.1\r\nX: "); err != nil {
+		t.Fatal(err)
+	}
+	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.Copy(io.Discard, conn); err != nil {
+		t.Errorf("the connection is still open: %v", err)
+	}
+}
+
+// Nor must one that never reads the answers, whether they come from the API or from Go's
+// HTTP server itself.
+func TestAnswersThatNobodyReads(t *testing.T) {
+	if testing.Short() {
+		t.Skip("takes 30 seconds, the time limit for taking an answer")
+	}
+	t.Parallel()
+	dirs := tempDirs(t)
+	start(t, t.Context(), Options{Dirs: dirs}, &fakeCore{})
+	f, err := dirs.ReadRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range []string{"GET /v1/hello", "OPTIONS *"} {
+		t.Run(request, func(t *testing.T) {
+			t.Parallel()
+			conn, err := net.Dial("tcp", strings.TrimPrefix(f.URL, "http://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			conn.SetWriteDeadline(time.Now().Add(45 * time.Second))
+			requests := strings.Repeat(request+" HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", 100)
+			for err == nil {
+				_, err = io.WriteString(conn, requests)
+			}
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Error("the connection is still open")
+			}
+		})
+	}
+}
+
+func TestFailedStartLeavesNothingBehind(t *testing.T) {
+	dirs := tempDirs(t)
+	if err := dirs.Create(); err != nil {
+		t.Fatal(err)
+	}
+	// Left over from a crash.
+	if err := dirs.WriteRuntime(wire.RuntimeFile{API: 1, PID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("broken")
+	err := run(t.Context(), Options{Dirs: dirs}, func(rcl.Config) (core, error) { return nil, failure })
+	if !errors.Is(err, failure) {
+		t.Errorf("got %v, want %v", err, failure)
+	}
+	if _, err := dirs.ReadRuntime(); !errors.Is(err, home.ErrNoEngine) {
+		t.Errorf("reading the runtime file: %v, want ErrNoEngine", err)
+	}
+	start(t, t.Context(), Options{Dirs: dirs}, &fakeCore{}) // the lock is free
+}
+
+func TestWarnings(t *testing.T) {
+	info, _ := start(t, t.Context(), Options{Dirs: tempDirs(t)}, &fakeCore{warnings: []string{"from rclone"}})
+	if want := []string{memoryWarning, "from rclone"}; !slices.Equal(info.Warnings, want) {
+		t.Errorf("warnings are %q, want %q", info.Warnings, want)
+	}
+	if info.Store != string(store.Ready) || info.PID != os.Getpid() || info.StartedAt.IsZero() {
+		t.Errorf("incomplete answer: %+v", info)
+	}
+	info, _ = start(t, t.Context(), Options{Dirs: tempDirs(t), Store: store.NewMemory()}, &fakeCore{})
+	if len(info.Warnings) != 0 {
+		t.Errorf("warnings with a given store: %q", info.Warnings)
+	}
+}
+
+func TestLockFilesArePrivate(t *testing.T) {
+	dirs := tempDirs(t)
+	start(t, t.Context(), Options{Dirs: dirs}, &fakeCore{})
+	for _, path := range []string{filepath.Join(dirs.Config, "engine.lock"), filepath.Join(dirs.Runtime, "runtime.lock")} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode().Perm(); mode&0o077 != 0 && os.PathSeparator == '/' {
+			t.Errorf("%s has mode %v", path, mode)
+		}
+	}
+}

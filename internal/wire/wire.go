@@ -1,0 +1,181 @@
+// Package wire holds the JSON types and error codes of the local API.
+//
+// It is shared by the server, the client and the packages behind them, and it
+// imports nothing from rclone. See docs/design/engine.md, section 7.
+package wire
+
+import "time"
+
+// APIVersion is the version in the /v1 path prefix.
+const APIVersion = 1
+
+// LocalID is the id of the built-in connection to the user's own disk.
+const LocalID = "local"
+
+// Hello answers GET /v1/hello.
+type Hello struct {
+	Product string `json:"product"`
+	API     int    `json:"api"`
+	Proof   string `json:"proof"`
+}
+
+// RuntimeFile is engine.json: how a local client finds and trusts the engine.
+type RuntimeFile struct {
+	API           int       `json:"api"`
+	URL           string    `json:"url"`
+	Client        string    `json:"client"`
+	Token         string    `json:"token"`
+	ProofKey      string    `json:"proof_key"`
+	PID           int       `json:"pid"`
+	EngineVersion string    `json:"engine_version"`
+	StartedAt     time.Time `json:"started_at"`
+}
+
+// Engine answers GET /v1/engine.
+type Engine struct {
+	API           int       `json:"api"`
+	EngineVersion string    `json:"engine_version"`
+	RcloneVersion string    `json:"rclone_version"`
+	PID           int       `json:"pid"`
+	StartedAt     time.Time `json:"started_at"`
+	Store         string    `json:"store"`
+	Warnings      []string  `json:"warnings"`
+}
+
+// ProviderSummary is one row of GET /v1/providers.
+type ProviderSummary struct {
+	Type  string `json:"type"`
+	Title string `json:"title"`
+}
+
+// Provider answers GET /v1/providers/{type}: the form for one provider.
+type Provider struct {
+	Type   string  `json:"type"`
+	Title  string  `json:"title"`
+	Fields []Field `json:"fields"`
+}
+
+// Kind is the kind of input a form field needs.
+type Kind string
+
+// The field kinds. An option type that is not known becomes KindText.
+const (
+	KindText          Kind = "text"
+	KindPassword      Kind = "password"
+	KindBool          Kind = "bool"
+	KindInt           Kind = "int"
+	KindFloat         Kind = "float"
+	KindSize          Kind = "size"
+	KindDuration      Kind = "duration"
+	KindTime          Kind = "time"
+	KindTristate      Kind = "tristate"
+	KindList          Kind = "list"
+	KindChoice        Kind = "choice"
+	KindMultiChoice   Kind = "multi_choice"
+	KindEncoding      Kind = "encoding"
+	KindConnectionRef Kind = "connection_ref"
+)
+
+// Field is one option of a provider. Names can repeat with different Provider
+// filters, so fields are a list and never a map.
+type Field struct {
+	Name        string   `json:"name"`
+	Kind        Kind     `json:"kind"`
+	Help        string   `json:"help"`
+	Default     string   `json:"default"`
+	Required    bool     `json:"required"`
+	Advanced    bool     `json:"advanced"`
+	Class       string   `json:"class"`
+	Provider    string   `json:"provider,omitempty"`
+	Choices     []Choice `json:"choices,omitempty"`
+	OnlyChoices bool     `json:"only_choices"`
+}
+
+// Choice is a suggested or allowed value of a field.
+type Choice struct {
+	Value    string `json:"value"`
+	Help     string `json:"help"`
+	Provider string `json:"provider,omitempty"`
+}
+
+// NewConnection is the body of POST /v1/connections.
+type NewConnection struct {
+	Label   string            `json:"label"`
+	Type    string            `json:"type"`
+	Root    string            `json:"root"`
+	Options map[string]string `json:"options"`
+}
+
+// Connection is a stored connection as clients see it. It never holds a secret.
+type Connection struct {
+	ID        string                 `json:"id"`
+	Label     string                 `json:"label"`
+	Type      string                 `json:"type"`
+	Root      string                 `json:"root"`
+	Options   map[string]OptionValue `json:"options"`
+	BuiltIn   bool                   `json:"built_in"`
+	CreatedAt *time.Time             `json:"created_at"`
+}
+
+// OptionValue is a stored option. For a secret only Set is filled in. For an
+// address that contained a password, Value is the address without it and Set is
+// true.
+type OptionValue struct {
+	Value string `json:"value,omitempty"`
+	Set   bool   `json:"set,omitempty"`
+}
+
+// EntryKind tells files and folders apart.
+type EntryKind string
+
+// The entry kinds.
+const (
+	File   EntryKind = "file"
+	Folder EntryKind = "folder"
+)
+
+// Entry is one file or folder in a listing. Size and MTime are nil when unknown.
+type Entry struct {
+	Name    string     `json:"name"`
+	Path    string     `json:"path"`
+	PathB64 string     `json:"path_b64,omitempty"`
+	Kind    EntryKind  `json:"kind"`
+	Size    *int64     `json:"size"`
+	MTime   *time.Time `json:"mtime"`
+}
+
+// Listing is one folder. Only a listing with Complete set may prove that
+// something was deleted, or drive a sync.
+type Listing struct {
+	Entries  []Entry  `json:"entries"`
+	Complete bool     `json:"complete"`
+	Warnings []string `json:"warnings"`
+	Next     *string  `json:"next"`
+}
+
+// Check answers POST /v1/connections/{id}/check.
+type Check struct {
+	Complete bool     `json:"complete"`
+	Warnings []string `json:"warnings"`
+}
+
+// Challenge asks the user to approve an SSH server key.
+type Challenge struct {
+	ID             string    `json:"id"`
+	Address        string    `json:"address"`
+	KeyType        string    `json:"key_type"`
+	Fingerprint    string    `json:"fingerprint"`
+	OldFingerprint string    `json:"old_fingerprint,omitempty"`
+	ExpiresAt      time.Time `json:"expires_at"`
+}
+
+// The decisions a client can send for a challenge.
+const (
+	DecisionAccept  = "accept"
+	DecisionReplace = "replace"
+)
+
+// TrustDecision is the body of POST /v1/trust/{challenge}.
+type TrustDecision struct {
+	Decision string `json:"decision"`
+}

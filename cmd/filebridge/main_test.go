@@ -1,0 +1,400 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/api"
+	"github.com/dogukanveziroglu/filebridge/internal/home"
+	"github.com/dogukanveziroglu/filebridge/internal/redact"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// TestMain lets the test binary act as the program, for tests that need a process.
+func TestMain(m *testing.M) {
+	if os.Getenv("FILEBRIDGE_TEST_MAIN") != "" {
+		main()
+	}
+	os.Exit(m.Run())
+}
+
+const (
+	newKey = "SHA256:new-fingerprint"
+	oldKey = "SHA256:old-fingerprint"
+)
+
+// fakeEngine is an engine without rclone. It serves the real API.
+type fakeEngine struct {
+	home      string
+	stopped   func()
+	created   *wire.NewConnection
+	deleted   string
+	path      string // of the last listing
+	listing   wire.Listing
+	challenge *wire.Challenge // open, until Trust answers it
+	decision  string
+}
+
+func (f *fakeEngine) Engine() wire.Engine {
+	return wire.Engine{API: 1, EngineVersion: "1.2.3", RcloneVersion: "v1", PID: 42, Store: "ready", Warnings: []string{"in memory only"}}
+}
+
+func (f *fakeEngine) Stop() { f.stopped() }
+
+func (f *fakeEngine) Providers() []wire.ProviderSummary {
+	return []wire.ProviderSummary{{Type: "sftp", Title: "SSH/SFTP"}}
+}
+
+func (f *fakeEngine) Provider(typ string) (wire.Provider, error) {
+	if typ != "sftp" {
+		return wire.Provider{}, wire.Errorf(wire.CodeNotFound, "unknown provider %q", typ)
+	}
+	return wire.Provider{Type: "sftp", Title: "SSH/SFTP", Fields: []wire.Field{
+		{Name: "host", Kind: wire.KindText, Class: "plain", Required: true, Help: "The server.\nA name or address."},
+		{Name: "pass", Kind: wire.KindPassword, Class: "secret"},
+		{Name: "key_file_pass", Kind: wire.KindPassword, Class: "secret"},
+	}}, nil
+}
+
+func (f *fakeEngine) List() ([]wire.Connection, error) {
+	return []wire.Connection{{ID: "c_1", Label: "evil\x1b[2J\u202e", Type: "sftp", Root: "/srv"}}, nil
+}
+
+func (f *fakeEngine) Get(string) (wire.Connection, error) {
+	return wire.Connection{}, errors.New("not used by the program")
+}
+
+func (f *fakeEngine) Create(_ context.Context, n wire.NewConnection) (wire.Connection, error) {
+	f.created = &n
+	if n.Options["host"] == "" {
+		return wire.Connection{}, wire.Errorf(wire.CodeOptionInvalid, "a value is required").WithField("host")
+	}
+	return wire.Connection{ID: "c_new", Label: n.Label}, nil
+}
+
+func (f *fakeEngine) Delete(id string) error { f.deleted = id; return nil }
+
+func (f *fakeEngine) Check(ctx context.Context, id string) (wire.Check, error) {
+	l, err := f.Files(ctx, id, "")
+	return wire.Check{Complete: l.Complete, Warnings: l.Warnings}, err
+}
+
+func (f *fakeEngine) Files(_ context.Context, _, path string) (wire.Listing, error) {
+	f.path = path
+	if f.challenge != nil {
+		return wire.Listing{}, &wire.Error{Code: wire.CodeTrustRequired, Message: "the server key is not trusted",
+			Details: &wire.Details{Challenge: f.challenge}}
+	}
+	return f.listing, nil
+}
+
+func (f *fakeEngine) Trust(_ context.Context, id, decision string) error {
+	if f.challenge == nil || id != f.challenge.ID {
+		return wire.Errorf(wire.CodeNotFound, "no such challenge")
+	}
+	f.decision = decision
+	if f.challenge.OldFingerprint != "" && decision != wire.DecisionReplace {
+		return &wire.Error{Code: wire.CodeTrustRequired, Message: "the server key has changed",
+			Details: &wire.Details{Challenge: f.challenge}}
+	}
+	f.challenge = nil
+	return nil
+}
+
+func startFake(t *testing.T) *fakeEngine {
+	t.Helper()
+	t.Setenv("FILEBRIDGE_HOME", "") // that of the caller must not matter
+	f := &fakeEngine{home: t.TempDir(), listing: wire.Listing{Complete: true}}
+	const token, proofKey = "fbk_test", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+	key, _ := hex.DecodeString(proofKey)
+	server := httptest.NewUnstartedServer(nil)
+	server.Config.Handler = api.New(api.Config{
+		Backend:     f,
+		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: key}},
+		Address:     server.Listener.Addr().String(),
+		Logger:      slog.New(slog.DiscardHandler),
+		Redactor:    redact.New(),
+	})
+	server.Start()
+	t.Cleanup(server.Close)
+
+	dirs, err := home.Resolve(f.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = errors.Join(dirs.Create(), dirs.WriteRuntime(wire.RuntimeFile{
+		API: wire.APIVersion, URL: server.URL, Client: "owner", Token: token, ProofKey: proofKey, PID: 42,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.stopped = func() { dirs.RemoveRuntime() }
+	return f
+}
+
+type result struct {
+	code        int
+	out, errOut string
+}
+
+// run runs the program with the text as standard input, which is not a terminal.
+func (f *fakeEngine) run(t *testing.T, input string, args ...string) result {
+	t.Helper()
+	in, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	go func() {
+		io.WriteString(w, input)
+		w.Close()
+	}()
+	return runWith(t, in, append([]string{"--home", f.home}, args...)...)
+}
+
+func runWith(t *testing.T, in *os.File, args ...string) result {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var out, errOut bytes.Buffer
+	code := run(ctx, args, in, &out, &errOut)
+	return result{code, out.String(), errOut.String()}
+}
+
+// contains checks an output for texts that must and, after "!", must not be in it.
+func contains(t *testing.T, what, got string, texts ...string) {
+	t.Helper()
+	for _, text := range texts {
+		unwanted, not := strings.CutPrefix(text, "!")
+		if strings.Contains(got, unwanted) == not {
+			t.Errorf("%s: %q, found or missing: %s", what, got, text)
+		}
+	}
+}
+
+func TestExitCodes(t *testing.T) {
+	f := startFake(t)
+	for _, test := range []struct {
+		args string
+		want int
+	}{
+		{"status", 0},
+		{"--json status", 0},
+		{"--help", 0},
+		{"providers sftp", 0},
+		{"providers nothing", 1},
+		{"", 2},
+		{"engine", 2},
+		{"nonsense", 2},
+		{"engine nonsense", 2},
+		{"connections nonsense", 2},
+		{"status extra", 2},
+		{"ls", 2},
+		{"status --nonsense", 2},
+		{"init --key-file x", 2}, // not decided yet
+		{"connections add sftp", 2},
+		{"connections add sftp --label x -o host", 2},
+		{"connections add sftp --label x -o host=a -o host=b", 2},
+	} {
+		r := f.run(t, "", strings.Fields(test.args)...)
+		if r.code != test.want {
+			t.Errorf("%q: exit code %d, want %d; %s", test.args, r.code, test.want, r.errOut)
+		}
+		if test.want != 0 {
+			contains(t, test.args, r.errOut, "filebridge: ")
+		}
+	}
+}
+
+func TestNoEngine(t *testing.T) {
+	folder := t.TempDir() + "/with space"
+	r := runWith(t, os.Stdin, "--home", folder, "status")
+	if r.code != exitError {
+		t.Errorf("exit code %d", r.code)
+	}
+	contains(t, "errors", r.errOut, "no engine is running", "filebridge --home '"+folder+"' engine run")
+
+	t.Setenv("FILEBRIDGE_HOME", folder)
+	r = runWith(t, os.Stdin, "engine", "stop")
+	if r.code != exitError {
+		t.Errorf("exit code %d", r.code)
+	}
+	contains(t, "errors", r.errOut, "no engine is running", "Start it with: filebridge engine run\n")
+}
+
+func TestStatusAndStop(t *testing.T) {
+	f := startFake(t)
+	r := f.run(t, "", "status")
+	contains(t, "status", r.out, "1.2.3", "process 42", "ready", "Warning: in memory only")
+	if r := f.run(t, "", "engine", "stop"); r.code != exitOK {
+		t.Errorf("stop: %+v", r)
+	}
+	if r := f.run(t, "", "status"); r.code != exitError {
+		t.Errorf("the engine still runs: %+v", r)
+	}
+}
+
+func TestProviders(t *testing.T) {
+	f := startFake(t)
+	if r := f.run(t, "", "providers"); r.out != "sftp  SSH/SFTP\n" {
+		t.Errorf("got %q", r.out)
+	}
+	r := f.run(t, "", "providers", "sftp")
+	contains(t, "form", r.out, "host (text, required)\n    The server.\n    A name or address.\n", "pass (password, secret)")
+}
+
+func TestJSONIsUnchanged(t *testing.T) {
+	f := startFake(t)
+	f.listing.Entries = []wire.Entry{{Name: "a\x1b<b", Path: "a\x1b<b", Kind: wire.File}}
+	r := f.run(t, "", "ls", "c_1", "--json")
+	want := `{"entries":[{"name":"a\u001b\u003cb","path":"a\u001b\u003cb","kind":"file","size":null,"mtime":null}],"complete":true,"warnings":[],"next":null}` + "\n"
+	if r.code != exitOK || r.out != want {
+		t.Errorf("got  %d %q\nwant %q", r.code, r.out, want)
+	}
+
+	f.listing.Complete = false
+	if r := f.run(t, "", "ls", "c_1", "--json"); r.code != exitError || !strings.Contains(r.out, `"complete":false`) {
+		t.Errorf("incomplete: %+v", r)
+	}
+
+	r = f.run(t, "", "--json", "providers", "nothing")
+	if want := `{"error":{"code":"not_found","message":"unknown provider \"nothing\"","retryable":false}}` + "\n"; r.code != exitError || r.out != want {
+		t.Errorf("error: got %+v, want %q", r, want)
+	}
+}
+
+func TestList(t *testing.T) {
+	f := startFake(t)
+	size := int64(1234)
+	changed := time.Date(2026, 12, 22, 21, 0, 0, 0, time.UTC)
+	f.listing.Entries = []wire.Entry{
+		{Name: "docs", Kind: wire.Folder, MTime: &changed},
+		{Name: "şöför.txt", Kind: wire.File, Size: &size, MTime: &changed},
+		{Name: "report\x1b]0;owned\a\r\n\u009b\u202egpj.exe\xff", Kind: wire.File},
+	}
+	r := f.run(t, "", "ls", "c_1:a b:c")
+	local := changed.Local().Format("2006-01-02 15:04:05")
+	want := "             -  " + local + "  docs/\n" +
+		"          1234  " + local + "  şöför.txt\n" +
+		"             -  -                    report\\x1b]0;owned\\x07\\x0d\\x0a\\u009b\\u202egpj.exe\ufffd\n"
+	if r.code != exitOK || r.out != want {
+		t.Errorf("got  %d\n%s\nwant\n%s", r.code, r.out, want)
+	}
+	if f.path != "a b:c" {
+		t.Errorf("listed %q", f.path)
+	}
+
+	f.listing.Complete, f.listing.Warnings = false, []string{"cannot read \x1b[31mx"}
+	r = f.run(t, "", "ls", "c_1")
+	if r.code != exitError || r.out != want {
+		t.Errorf("an incomplete listing: exit code %d, output %q", r.code, r.out)
+	}
+	contains(t, "errors", r.errOut, `Warning: cannot read \x1b[31mx`, "could not be read completely")
+}
+
+func TestConnections(t *testing.T) {
+	f := startFake(t)
+	for _, args := range [][]string{{"connections"}, {"connections", "list"}} {
+		r := f.run(t, "", args...)
+		if want := "ID   TYPE  ROOT  LABEL\nc_1  sftp  /srv  evil\\x1b[2J\\u202e\n"; r.out != want {
+			t.Errorf("%v: got %q, want %q", args, r.out, want)
+		}
+	}
+	if r := f.run(t, "", "connections", "rm", "c_1"); r.code != exitOK || f.deleted != "c_1" || r.out != "Removed.\n" {
+		t.Errorf("rm: %+v, deleted %q", r, f.deleted)
+	}
+	if r := f.run(t, "", "connections", "check", "c_1"); r.code != exitOK {
+		t.Errorf("check: %+v", r)
+	}
+	f.listing = wire.Listing{Warnings: []string{"cannot read x"}}
+	r := f.run(t, "", "connections", "check", "c_1")
+	if r.code != exitOK || r.out != "The connection works.\n" {
+		t.Errorf("incomplete check: %+v", r)
+	}
+	contains(t, "check", r.errOut, "Warning: cannot read x")
+}
+
+func TestAddConnection(t *testing.T) {
+	f := startFake(t)
+	r := f.run(t, "first, secret\r\nsecond=secret", "connections", "add", "sftp", "--label", "NAS", "--root", "/srv",
+		"-o", "host=a,b=c", "--secret", "pass", "--secret", "key_file_pass")
+	if r.code != exitOK {
+		t.Fatalf("got %+v", r)
+	}
+	n := f.created
+	if n.Label != "NAS" || n.Type != "sftp" || n.Root != "/srv" || len(n.Options) != 3 ||
+		n.Options["host"] != "a,b=c" || n.Options["pass"] != "first, secret" || n.Options["key_file_pass"] != "second=secret" {
+		t.Errorf("sent %+v", *n)
+	}
+	contains(t, "output", r.out+r.errOut, "c_new", "connections check c_new", "!secret")
+
+	f.created = nil
+	r = f.run(t, "", "connections", "add", "sftp", "--label", "NAS", "-o", "pass=hunter2")
+	if r.code != exitUsage || f.created != nil {
+		t.Errorf("a secret argument: %+v", r)
+	}
+	contains(t, "errors", r.errOut, "--secret pass", "!hunter2")
+
+	r = f.run(t, "\n", "connections", "add", "sftp", "--label", "NAS", "--secret", "pass")
+	if r.code != exitError || f.created != nil {
+		t.Errorf("an empty secret: %+v", r)
+	}
+
+	r = f.run(t, "", "connections", "add", "sftp", "--label", "NAS")
+	if r.code != exitError {
+		t.Errorf("a refused connection: %+v", r)
+	}
+	contains(t, "errors", r.errOut, "a value is required (option_invalid)", "This is about the option: host")
+}
+
+// Without a terminal nobody is asked. The answer is a second command.
+func TestTrustInScripts(t *testing.T) {
+	f := startFake(t)
+	f.challenge = &wire.Challenge{ID: "ch1", Address: "nas.example:22", KeyType: "ssh-ed25519", Fingerprint: newKey}
+	r := f.run(t, "yes\n", "ls", "c_1")
+	if r.code != exitError || f.decision != "" {
+		t.Errorf("got %+v, decision %q", r, f.decision)
+	}
+	contains(t, "errors", r.errOut, "nas.example:22", "ssh-ed25519", newKey, "trust ch1\n")
+	if r := f.run(t, "", "trust", "ch1"); r.code != exitOK || f.decision != wire.DecisionAccept {
+		t.Errorf("trust: %+v, decision %q", r, f.decision)
+	}
+
+	f.challenge = &wire.Challenge{ID: "ch2", Address: "nas.example:22", KeyType: "ssh-ed25519", Fingerprint: newKey, OldFingerprint: oldKey}
+	r = f.run(t, "", "ls", "c_1", "--json")
+	contains(t, "answer", r.out, `"code":"trust_required"`, `"id":"ch2"`)
+	r = f.run(t, "", "trust", "ch2")
+	if r.code != exitError {
+		t.Errorf("a changed key was accepted: %+v", r)
+	}
+	contains(t, "errors", r.errOut, "CHANGED", oldKey, newKey, "trust ch2 --replace")
+	if r := f.run(t, "", "trust", "ch2", "--replace"); r.code != exitOK || f.decision != wire.DecisionReplace {
+		t.Errorf("trust --replace: %+v, decision %q", r, f.decision)
+	}
+}
+
+func TestEscape(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "",
+		"plain ğüşiöç 日本 👩\u200d💻 \\x1b": "plain ğüşiöç 日本 👩\u200d💻 \\x1b",
+		"tab\tdel\x7f":              `tab\x09del\x7f`,
+		"\u0085\u061c\u200e\u2066x": `\u0085\u061c\u200e\u2066x`,
+		"line\u2028end":             `line\u2028end`,
+		"bad\xff\xfe":               `bad\xff\xfe`,
+		"real \ufffd":               "real \ufffd",
+	} {
+		if got := escape(in); got != want {
+			t.Errorf("escape(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

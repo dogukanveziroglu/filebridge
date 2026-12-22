@@ -1,0 +1,78 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+const timeFormat = "2006-01-02 15:04:05"
+
+// say prints text for people. Strings and errors among the arguments can come from a
+// server, so they are escaped.
+func say(w io.Writer, format string, args ...any) {
+	for i, arg := range args {
+		switch v := arg.(type) {
+		case string:
+			args[i] = escape(v)
+		case error:
+			args[i] = escape(v.Error())
+		}
+	}
+	fmt.Fprintf(w, format, args...)
+}
+
+// done confirms a command that has nothing else to show.
+func (a *app) done(text string) {
+	if !a.json {
+		say(a.out, "%s\n", text)
+	}
+}
+
+// escape makes characters visible that could control the terminal or change the order
+// in which text is shown. Everything else stays as it is.
+func escape(s string) string {
+	if !strings.ContainsFunc(s, dangerous) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case !dangerous(r) || r == utf8.RuneError && size > 1:
+			b.WriteString(s[i : i+size])
+		case r < utf8.RuneSelf || r == utf8.RuneError:
+			fmt.Fprintf(&b, `\x%02x`, s[i])
+		default:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		}
+		i += size
+	}
+	return b.String()
+}
+
+// dangerous is also true for the replacement character, because it stands for a byte that
+// is not valid UTF-8.
+func dangerous(r rune) bool {
+	return unicode.IsControl(r) || r == utf8.RuneError || r == '\u2028' || r == '\u2029' ||
+		unicode.Is(unicode.Bidi_Control, r)
+}
+
+// command returns a command line of this program that works for the same home folder.
+func (a *app) command(args ...string) string {
+	line := "filebridge"
+	if a.home != "" {
+		line += " --home " + quote(a.home)
+	}
+	return line + " " + strings.Join(args, " ")
+}
+
+// quote protects a word from the shell.
+func quote(s string) string {
+	if !strings.ContainsAny(s, " \t\n'\"\\$&|;<>()*?[]#~`!") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}

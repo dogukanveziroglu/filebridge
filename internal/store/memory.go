@@ -1,0 +1,130 @@
+package store
+
+import (
+	"cmp"
+	"maps"
+	"slices"
+	"sync"
+
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// Memory is a Store that is always ready and loses everything when the process ends.
+type Memory struct {
+	mu          sync.RWMutex
+	connections map[string]Connection
+	keys        map[string]TrustedKey
+}
+
+// NewMemory returns an empty in-memory store.
+func NewMemory() *Memory {
+	return &Memory{
+		connections: make(map[string]Connection),
+		keys:        make(map[string]TrustedKey),
+	}
+}
+
+// State implements Store.
+func (m *Memory) State() State { return Ready }
+
+// Connections implements Store.
+func (m *Memory) Connections() ([]Connection, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	list := make([]Connection, 0, len(m.connections))
+	for _, c := range m.connections {
+		list = append(list, copyConnection(c))
+	}
+	slices.SortFunc(list, func(a, b Connection) int {
+		return cmp.Or(cmp.Compare(a.Label, b.Label), cmp.Compare(a.ID, b.ID))
+	})
+	return list, nil
+}
+
+// Connection implements Store.
+func (m *Memory) Connection(id string) (Connection, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	c, ok := m.connections[id]
+	if !ok {
+		return Connection{}, notFound(id)
+	}
+	return copyConnection(c), nil
+}
+
+// Add implements Store.
+func (m *Memory) Add(c Connection) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.connections[c.ID]; ok {
+		return wire.Errorf(wire.CodeInternal, "connection %q exists already", c.ID)
+	}
+	m.connections[c.ID] = copyConnection(c)
+	return nil
+}
+
+// Delete implements Store.
+func (m *Memory) Delete(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.connections[id]; !ok {
+		return notFound(id)
+	}
+	delete(m.connections, id)
+	return nil
+}
+
+// SetOption implements Store.
+func (m *Memory) SetOption(id, name, value string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, ok := m.connections[id]
+	if !ok {
+		return notFound(id)
+	}
+	c.Options[name] = value
+	return nil
+}
+
+// DeleteOption implements Store.
+func (m *Memory) DeleteOption(id, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c, ok := m.connections[id]
+	if !ok {
+		return notFound(id)
+	}
+	delete(c.Options, name)
+	return nil
+}
+
+// TrustedKey implements Store.
+func (m *Memory) TrustedKey(address string) (key TrustedKey, found bool, err error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	key, found = m.keys[address]
+	return key, found, nil
+}
+
+// Trust implements Store.
+func (m *Memory) Trust(key TrustedKey) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.keys[key.Address] = key
+	return nil
+}
+
+// Close implements Store. There is nothing to release.
+func (m *Memory) Close() error { return nil }
+
+// copyConnection returns c with its own option map, which is never nil.
+func copyConnection(c Connection) Connection {
+	options := make(map[string]string, len(c.Options))
+	maps.Copy(options, c.Options)
+	c.Options = options
+	return c
+}
+
+func notFound(id string) error {
+	return wire.Errorf(wire.CodeNotFound, "no connection has the id %q", id)
+}
