@@ -147,3 +147,8 @@
 - **Done:** programs that the tests start inherit nothing on macOS (`testssh.InheritNothing`).
 - **Review:** the second review bot of the pull request has found one thing, which is right: the list of the trash was read without the lock that keeps its connection from being deleted meanwhile.
 - **Files:** `internal/testssh/inherit.go`, `internal/acceptance/engine_test.go`, `internal/engine/core.go`
+
+## 2026-12-23 19:41 — The last test that was too quick, and shorter CI runs
+- **Done:** the engine removes the empty folder of the trash right after a restore has ended, and on macOS a test looked in between. It waits now. The tests of the queue are shared by four computers in the CI instead of three, because the moves had made the longest part take 8 to 11 minutes.
+- **Result:** all 80 tests of the built program passed in eight runs with three cores down to a third of one, with the accept of macOS from the entry before, one of them on a real disk.
+- **Files:** `internal/acceptance/places_test.go`, `scripts/test.sh`, `.github/workflows/ci.yml`

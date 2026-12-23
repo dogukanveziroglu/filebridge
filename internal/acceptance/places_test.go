@@ -413,6 +413,11 @@ func (p *place) tidyTrash(folder string) {
 	p.t.Helper()
 	trash := p.disk(path.Join(folder, ".filebridge-trash"))
 	left, err := os.ReadDir(trash)
+	// The engine removes them right after the transfer has ended.
+	for deadline := time.Now().Add(20 * time.Second); err == nil && !p.untidy && (len(left) != 0 || !p.remote) && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+		left, err = os.ReadDir(trash)
+	}
 	if os.IsNotExist(err) {
 		return
 	}
