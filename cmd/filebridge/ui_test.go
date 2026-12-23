@@ -27,7 +27,16 @@ import (
 // in the file; then it does what the test wants.
 func fakeBrowser(t *testing.T, then string) (folder string) {
 	t.Helper()
-	folder = t.TempDir()
+	folder, err := os.MkdirTemp("", "browser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Not t.TempDir: the script can still write something when its test is over.
+	t.Cleanup(func() {
+		for deadline := time.Now().Add(10 * time.Second); os.RemoveAll(folder) != nil && time.Now().Before(deadline); {
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
 	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + folder + "/args'\n" +
 		"/bin/cat \"$1\" > '" + folder + "/copy' && /bin/mv '" + folder + "/copy' '" + folder + "/page'\n" + then + "\n"
 	for _, name := range []string{"xdg-open", "open"} {

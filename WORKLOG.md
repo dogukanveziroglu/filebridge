@@ -152,3 +152,8 @@
 - **Done:** the engine removes the empty folder of the trash right after a restore has ended, and on macOS a test looked in between. It waits now. The tests of the queue are shared by four computers in the CI instead of three, because the moves had made the longest part take 8 to 11 minutes.
 - **Result:** all 80 tests of the built program passed in eight runs with three cores down to a third of one, with the accept of macOS from the entry before, one of them on a real disk.
 - **Files:** `internal/acceptance/places_test.go`, `scripts/test.sh`, `.github/workflows/ci.yml`
+
+## 2026-12-23 19:46 — A script that was still writing
+- **Done:** on macOS, a test of `filebridge ui` failed because its fake browser still wrote a file while the test deleted the folder. The folder is deleted again until that works.
+- **Result:** the tests of the command line passed twelve times with a whole processor core down to 15 % of one.
+- **Files:** `cmd/filebridge/ui_test.go`
