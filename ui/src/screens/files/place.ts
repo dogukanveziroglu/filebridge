@@ -1,4 +1,4 @@
-import type { Location } from '../../engine/types'
+import type { Connection, Location } from '../../engine/types'
 
 export const sides = ['left', 'right'] as const
 export type Side = (typeof sides)[number]
@@ -9,6 +9,11 @@ export type Side = (typeof sides)[number]
 /** The form of a place in the address: "local:home/user". The id of a connection has no colon. */
 export function placeText({ connection, path }: Location): string {
   return `${connection}:${path}`
+}
+
+/** Where a pane begins when somebody chooses a connection. */
+export function startOf({ id, home = '' }: Connection): Location {
+  return { connection: id, path: home }
 }
 
 export function readPlace(text: string | null): Location | null {

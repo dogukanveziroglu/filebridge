@@ -46,6 +46,7 @@ type backend struct {
 	*opening
 	generation *generation
 	fs         fs.Fs
+	door       *Backend // what the packages below internal/rcl see of it
 	opened     time.Time
 	calls      map[*call]bool
 	answered   time.Time   // when the server last answered one of the calls
@@ -58,7 +59,8 @@ type backend struct {
 // call is one use of a backend.
 type call struct {
 	*backend
-	since time.Time // it has been waiting for the server since then; guarded by Runtime.mu
+	since time.Time     // it has been waiting for the server since then; guarded by Runtime.mu
+	limit time.Duration // after waiting that long, the server seems to have forgotten it
 }
 
 // opening is one attempt to open a connection. rclone cannot cancel it, so it runs in
@@ -78,12 +80,13 @@ type opening struct {
 	opened      []fs.Fs  // in the order they were ready, so wrappers come after their base
 	gaps        []string // why a listing can miss entries without an error
 	refused     error
+	slash       string // see Backend.Slash
 }
 
 // acquire starts a call on the open backend of a connection. The caller must release it.
 // Requests that arrive together share one opening. asked is when the time limit in ctx
-// started.
-func (r *Runtime) acquire(ctx context.Context, id string, asked time.Time) (*call, error) {
+// started, and limit is how long the call may wait for the server.
+func (r *Runtime) acquire(ctx context.Context, id string, asked time.Time, limit time.Duration) (*call, error) {
 	for {
 		r.mu.Lock()
 		if r.closed {
@@ -95,7 +98,7 @@ func (r *Runtime) acquire(ctx context.Context, id string, asked time.Time) (*cal
 			g = &generation{}
 			r.generations[id] = g
 		}
-		if b := g.current; b != nil && g.stuck < maxStuck && b.isStuck(r.limits.call) {
+		if b := g.current; b != nil && g.stuck < maxStuck && b.isStuck() {
 			b.stuck = true
 			g.stuck++
 			r.retire(g)
@@ -104,7 +107,7 @@ func (r *Runtime) acquire(ctx context.Context, id string, asked time.Time) (*cal
 			r.mu.Unlock()
 			return nil, wire.Errorf(wire.CodeRemoteTimeout, "%d requests are waiting for an answer already", maxUsers)
 		} else if b != nil {
-			c := &call{backend: b, since: asked}
+			c := &call{backend: b, since: asked, limit: limit}
 			if b.opened.After(asked) {
 				c.since = b.opened
 			}
@@ -159,7 +162,7 @@ func (r *Runtime) release(c *call, answered bool) {
 	b := c.backend
 	if answered {
 		b.answered, b.silent = time.Now(), false
-	} else if b.isWaiting(c, r.limits.call) {
+	} else if b.isWaiting(c) {
 		// Requests over HTTP end with their context and leave nothing behind in calls. But
 		// with HTTP/2 the next ones would use the same lost connection again.
 		b.silent = true
@@ -188,22 +191,22 @@ func (r *Runtime) answered(c *call) {
 // was answered meanwhile. Such a backend can wait for a lost connection for minutes, while a
 // new one would work. On the local disk only a dead network mount does not answer, and there
 // a new backend is of no use. The caller holds Runtime.mu.
-func (b *backend) isStuck(limit time.Duration) bool {
+func (b *backend) isStuck() bool {
 	if b.fs.Features().IsLocal {
 		return false
 	}
 	for c := range b.calls {
-		if b.isWaiting(c, limit) {
+		if b.isWaiting(c) {
 			return true
 		}
 	}
 	return b.silent
 }
 
-// isWaiting reports whether a call has waited for the whole limit while the server has
+// isWaiting reports whether a call has waited for its whole limit while the server has
 // answered nothing at all.
-func (b *backend) isWaiting(c *call, limit time.Duration) bool {
-	return time.Since(c.since) >= limit && !b.answered.After(c.since)
+func (b *backend) isWaiting(c *call) bool {
+	return time.Since(c.since) >= c.limit && !b.answered.After(c.since)
 }
 
 // close shuts a retired backend without calls down. The caller holds Runtime.mu.
@@ -253,7 +256,7 @@ func (r *Runtime) open(g *generation, o *opening) {
 	case err != nil:
 		o.err = err
 	default:
-		b := &backend{opening: o, generation: g, fs: f, opened: time.Now(), calls: make(map[*call]bool)}
+		b := &backend{opening: o, generation: g, fs: f, door: newBackend(o, f), opened: time.Now(), calls: make(map[*call]bool)}
 		b.unused = time.AfterFunc(r.limits.unused, func() { r.retireUnused(g, b) })
 		g.current = b
 		kept = true
@@ -360,13 +363,15 @@ func (r *Runtime) retireUnused(g *generation, b *backend) {
 	}
 }
 
-// saw records the name of a backend that is being opened. rclone adds a suffix in
-// braces to the name of a remote with changed options.
-func (o *opening) saw(name string) {
+// saw records the name of a backend that is being opened, and reports whether it is the first
+// one: the connection itself, and not one that it is built on. rclone adds a suffix in braces to
+// the name of a remote with changed options.
+func (o *opening) saw(name string) (first bool) {
 	name, _, _ = strings.Cut(name, "{")
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.connections = append(o.connections, name)
+	return len(o.connections) == 1
 }
 
 func (o *opening) refersTo(id string) bool {
@@ -402,7 +407,14 @@ func (o *opening) addGap(reason string) {
 	}
 }
 
-// gaps returns the reasons for the connection that a call of Runtime.do works with.
+type openingKey struct{}
+
+// mark returns the context for work on the backend of o alone. It is how gaps finds o.
+func (o *opening) mark(ctx context.Context) context.Context {
+	return context.WithValue(ctx, openingKey{}, o)
+}
+
+// gaps returns the reasons for the connection that ctx is marked with.
 func gaps(ctx context.Context) []string {
 	o, ok := ctx.Value(openingKey{}).(*opening)
 	if !ok {

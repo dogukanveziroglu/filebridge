@@ -3,7 +3,8 @@ import { FakeEngine } from '../fake/engine'
 import { memorySession, signedIn } from '../test/engine'
 import type { Fetch } from './client'
 import type { SessionStore } from './session'
-import { EngineStore, needsUser } from './store'
+import type { withPlace } from './places'
+import { EngineStore, needsUser, type StoreOptions } from './store'
 import type { Transfer } from './types'
 
 const stores: EngineStore[] = []
@@ -279,6 +280,112 @@ test('a stream that is silent for long is opened again', async () => {
   expect(store.getState().link.state).toBe('online')
 })
 
+/** A store that counts its event streams. */
+async function counted(options: Partial<StoreOptions>) {
+  const fake = new FakeEngine()
+  const streams = { opened: 0, open: 0 }
+  const store = new EngineStore({
+    session: memorySession(),
+    fetch: (url, init) => {
+      if (url === '/v1/events') {
+        streams.opened++
+        streams.open++
+        init.signal?.addEventListener('abort', () => streams.open--)
+      }
+      return fake.fetch(url, init)
+    },
+    retryFirst: 1,
+    ...options,
+  })
+  stores.push(store)
+  await store.signIn(fake.ticket())
+  await vi.waitFor(() => expect(store.getState().transfers.data).toEqual([]))
+  return { fake, store, streams }
+}
+
+test('a tab without a place for an event stream keeps up all the same, and takes one as soon as it can', async () => {
+  let full = true
+  const place: typeof withPlace = async (work) => {
+    if (!full) await work()
+    return !full
+  }
+  const { fake, store, streams } = await counted({ place, pollEvery: 5 })
+  const { id } = fake.transfers.create({ sources: [iso], target: usb })
+  await vi.waitFor(() => expect(store.getState().transfers.data).toHaveLength(1))
+  // The buttons work, and their answer is there at once.
+  await store.pauseTransfer(id)
+  expect(store.getState().transfers.data?.[0]?.state).toBe('paused')
+  expect(store.getState().link.state).toBe('online')
+  expect(streams.opened).toBe(0)
+
+  fake.offline = true
+  await vi.waitFor(() => expect(store.getState().link.state).toBe('unreachable'))
+  fake.offline = false
+  await vi.waitFor(() => expect(store.getState().link.state).toBe('online'))
+
+  full = false
+  await vi.waitFor(() => expect(streams.open).toBe(1))
+  await store.resumeTransfer(id)
+  fake.transfers.step(1)
+  await vi.waitFor(() => expect(store.getState().transfers.data?.[0]?.bytes.done).toBe(64_000_000))
+})
+
+test('a tab without an event stream does not ask the user again and again to unlock the store', async () => {
+  const fake = new FakeEngine()
+  let asked = 0
+  const store = new EngineStore({
+    session: memorySession(),
+    fetch: (url, init) => {
+      if (url !== '/v1/connections') return fake.fetch(url, init)
+      asked++
+      if (fake.info.store === 'ready') return fake.fetch(url, init)
+      const error = { code: 'store_locked', message: 'the store is locked', retryable: false }
+      return Promise.resolve(new Response(JSON.stringify({ error }), { status: 423 }))
+    },
+    place: async () => false,
+    pollEvery: 2,
+  })
+  stores.push(store)
+  fake.info.store = 'locked'
+  await store.signIn(fake.ticket())
+  await vi.waitFor(() => expect(store.getState().connections.error?.code).toBe('store_locked'))
+  fake.transfers.create({ sources: [iso], target: usb })
+  await vi.waitFor(() => expect(store.getState().transfers.data).toHaveLength(1))
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  expect(asked).toBe(1)
+  fake.info.store = 'ready'
+  await vi.waitFor(() => expect(store.getState().connections.data).not.toBeNull())
+})
+
+test('a tab that nobody looks at gives its event stream up until somebody does', async () => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get')
+  const show = (state: DocumentVisibilityState) => {
+    visibility.mockReturnValue(state)
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  try {
+    const { fake, store, streams } = await counted({ hidden: 10 })
+    show('hidden')
+    show('visible') // only for a moment
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(streams).toEqual({ opened: 1, open: 1 })
+
+    show('hidden')
+    await vi.waitFor(() => expect(streams.open).toBe(0))
+    fake.transfers.create({ sources: [iso], target: usb })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(streams.opened).toBe(1)
+    expect(store.getState().link.state).toBe('online')
+
+    show('visible')
+    store.refresh() // as main.tsx does
+    await vi.waitFor(() => expect(streams).toEqual({ opened: 2, open: 1 }))
+    await vi.waitFor(() => expect(store.getState().transfers.data).toHaveLength(1))
+  } finally {
+    visibility.mockRestore()
+  }
+})
+
 test('an engine without events is still used', async () => {
   const fake = new FakeEngine()
   const store = new EngineStore({
@@ -319,7 +426,7 @@ test('a list that cannot be read is an error and not an empty list', async () =>
   expect(store.getState().connections.data?.length).toBeGreaterThan(1)
 })
 
-test('connections that are added and deleted here show up at once', async () => {
+test('connections that are added, changed and deleted here show up at once', async () => {
   const { store } = await open()
   const added = await store.createConnection({
     label: 'Test',
@@ -330,6 +437,9 @@ test('connections that are added and deleted here show up at once', async () => 
   expect(store.getState().connections.data?.at(-1)?.id).toBe(added.id)
   await store.deleteConnection(added.id)
   expect(store.getState().connections.data?.some((c) => c.id === added.id)).toBe(false)
+  const changed = await store.changeConnection('c_k3v7m2q9ab4x', { options: { user: 'other', pass: 'new' } })
+  expect(changed.options['user']).toEqual({ value: 'other' })
+  expect(store.getState().connections.data?.find((c) => c.id === changed.id)).toEqual(changed)
   await expect(store.deleteConnection('local')).rejects.toMatchObject({ code: 'bad_request' })
   expect(store.getState().connections.data?.some((c) => c.id === 'local')).toBe(true)
 })

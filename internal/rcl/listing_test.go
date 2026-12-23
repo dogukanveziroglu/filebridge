@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -80,13 +82,13 @@ func names(l wire.Listing) []string {
 
 func TestCheckPath(t *testing.T) {
 	for _, path := range []string{"", "a", "a/b", "...", "a/..b", "a//b", "a/", " ", "Türkçe", "a\xffb", "a:b,c", "a／b", "‛．‛．", "．．．", "a．．", `a\b`} {
-		if err := checkPath(path); err != nil {
-			t.Errorf("checkPath(%q): %v", path, err)
+		if err := CheckPath(path); err != nil {
+			t.Errorf("CheckPath(%q): %v", path, err)
 		}
 	}
 	for _, path := range []string{"/", "/a", ".", "..", "a/..", "../a", "a/./b", "a\x00b", "．．", "a/．．", "．/a", "..／a", "a／..", "a／..／b", `..\other`, `a\..\b`} {
-		if err := checkPath(path); err == nil {
-			t.Errorf("checkPath(%q) accepts it", path)
+		if err := CheckPath(path); err == nil {
+			t.Errorf("CheckPath(%q) accepts it", path)
 		} else {
 			wantCode(t, err, wire.CodeBadRequest)
 		}
@@ -176,8 +178,81 @@ func TestMissingFolder(t *testing.T) {
 	}
 }
 
-// The local backend leaves links out of a listing and calls one "not found" if it cannot
-// open the target, which can be a disk that is not mounted.
+// The local backend only writes to its log that it leaves these out.
+func TestLocalLinksAndSpecialFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links")
+	}
+	ctx, root := listingContext(t), t.TempDir()
+	write(t, root, "sub/", "sub/file.txt", "sub/folder/")
+	badNames := true
+	for name, target := range map[string]string{"to-file": "file.txt", "to-folder": "folder", "nowhere": "gone", "bad\xff": "gone"} {
+		err := os.Symlink(target, filepath.Join(root, "sub", name))
+		if runtime.GOOS == "darwin" && !utf8.ValidString(name) && err != nil {
+			badNames = false // the disks of macOS take only names in UTF-8
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+	socket, err := net.Listen("unix", filepath.Join(root, "sub", "socket"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+
+	list := func(options configmap.Simple, path string) wire.Listing {
+		t.Helper()
+		l, err := listFolder(ctx, open(t, ctx, local.NewFs, root, options), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	kinds := func(l wire.Listing) map[string]wire.EntryKind {
+		all := map[string]wire.EntryKind{}
+		for _, e := range l.Entries {
+			if e.Path != "sub/"+e.Name || (e.PathB64 != "") == utf8.ValidString(e.Path) {
+				t.Errorf("entry %+v", e)
+			}
+			all[e.Name] = e.Kind
+		}
+		return all
+	}
+	const file, folder, link, special = wire.File, wire.Folder, wire.Link, wire.Special
+	bad := encoder.OS.ToStandardName("bad\xff")
+	want := map[string]wire.EntryKind{
+		"file.txt": file, "folder": folder, "to-file": link, "to-folder": link, "nowhere": link, "socket": special,
+	}
+	if badNames {
+		want[bad] = link
+	}
+	l := list(nil, "sub")
+	if !l.Complete || len(l.Entries) != len(want) || !maps.Equal(kinds(l), want) {
+		t.Errorf("got %+v", l)
+	}
+	// Following a link stays possible, and an empty folder behind one is no error.
+	if l := list(nil, "sub/to-folder"); !l.Complete || len(l.Entries) != 0 {
+		t.Errorf("a folder behind a link: %+v", l)
+	}
+
+	want["to-file"], want["to-folder"] = file, folder
+	if l := list(configmap.Simple{"copy_links": "true"}, "sub"); l.Complete || !maps.Equal(kinds(l), want) {
+		t.Errorf("with links that are followed: %+v", l)
+	}
+	want = map[string]wire.EntryKind{
+		"file.txt": file, "folder": folder, "to-file.rclonelink": file, "to-folder.rclonelink": file, "nowhere.rclonelink": file,
+		"socket": special,
+	}
+	if badNames {
+		want[bad+".rclonelink"] = file
+	}
+	if l := list(configmap.Simple{"links": "true"}, "sub"); !l.Complete || !maps.Equal(kinds(l), want) {
+		t.Errorf("with links as files: %+v", l)
+	}
+}
+
+// The local backend calls a link "not found" if it cannot open the target, which can be a disk
+// that is not mounted.
 func TestLinkThatCannotBeOpened(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs symbolic links")
@@ -350,7 +425,7 @@ func TestPartlyReadableFolder(t *testing.T) {
 	}
 	f := open(t, ctx, local.NewFs, root, configmap.Simple{"copy_links": "true"})
 	l, err := listFolder(ctx, f, "some")
-	if err != nil || l.Complete || len(l.Warnings) != 1 || !slices.Equal(names(l), []string{"good.txt"}) {
+	if err != nil || l.Complete || len(l.Warnings) != 1 || !slices.Equal(names(l), []string{"dangling", "good.txt"}) {
 		t.Errorf("some: %+v, %v", l, err)
 	}
 	_, err = listFolder(ctx, f, "none")

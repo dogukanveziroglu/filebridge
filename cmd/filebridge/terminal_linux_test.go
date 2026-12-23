@@ -12,6 +12,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -184,4 +185,83 @@ func TestUIAtTheTerminal(t *testing.T) {
 		contains(t, "output", j.errOut.String(), "cannot read from the terminal")
 		f.noPages(t)
 	})
+}
+
+// The key of a server changes while a transfer runs.
+func TestTrustInTheMiddleOfACopy(t *testing.T) {
+	for typed, want := range map[string]int{"replace\n": exitOK, "no\n": exitError} {
+		f := startFake(t)
+		f.challenge = &wire.Challenge{ID: "ch", Address: "nas.example:22", KeyType: "ssh-ed25519", Fingerprint: newKey, OldFingerprint: oldKey}
+		waiting := waitingFor(wire.CodeTrustRequired, f.challenge)
+		f.queue.set(transferIn(wire.TransferActive, 1), waiting)
+		f.queue.asked = func() {
+			if f.challenge == nil {
+				f.queue.asked = nil
+				// The queue needs a moment to notice the answer.
+				f.queue.set(waiting, waiting, transferIn(wire.TransferActive, 5), transferIn(wire.TransferFinished, 10))
+			}
+		}
+		user, program := openTerminal(t)
+		if _, err := user.WriteString(typed); err != nil {
+			t.Fatal(err)
+		}
+		r := runWith(t, program, "--home", f.home, "cp", "c_1:docs", "/srv/copy")
+		if r.code != want {
+			t.Errorf("%q: exit code %d, want %d; %s", typed, r.code, want, r.errOut)
+		}
+		if n := strings.Count(r.errOut, "To trust this key"); n != 1 {
+			t.Errorf("%q: asked %d times: %s", typed, n, r.errOut)
+		}
+		if want == exitOK {
+			contains(t, "summary", r.out, "10 of 10 files copied")
+		} else {
+			contains(t, "errors", r.errOut, "not trusted", "t_1 stays in the queue")
+		}
+	}
+}
+
+// At a terminal the progress stays in one line, which ends before anything else is shown.
+func TestProgressAtTheTerminal(t *testing.T) {
+	f := startFake(t)
+	f.queue.set(transferIn(wire.TransferActive, 1), transferIn(wire.TransferActive, 9), transferIn(wire.TransferFinished, 10))
+	user, program := openTerminal(t)
+	if code := run(t.Context(), []string{"--home", f.home, "cp", "c_1:docs", "/srv/copy"}, program, program, program); code != exitOK {
+		t.Errorf("exit code %d", code)
+	}
+	screen := ""
+	for part := make([]byte, 4096); !strings.Contains(screen, "t_1: finished"); {
+		n, err := user.Read(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		screen += string(part[:n])
+	}
+	// The terminal turns \n into \r\n.
+	lines := strings.Split(screen, "\r\n")
+	if updates := strings.Count(lines[0], "\r"); updates != 3 {
+		t.Errorf("%d updates in the first line, want 3: %q", updates, lines[0])
+	}
+	if len(lines) < 2 || lines[1] != "From:    c_1:docs" {
+		t.Errorf("the summary does not begin on a line of its own: %q", lines)
+	}
+}
+
+// The same with rclone and a server that nobody knows yet: one answer is enough, and the
+// transfer that has waited for it goes on by itself.
+func TestTrustInTheMiddleOfARealCopy(t *testing.T) {
+	remote, local, folder := t.TempDir(), t.TempDir(), t.TempDir()
+	server := testssh.Start(t, testssh.Config{Dir: remote})
+	initStore(t, folder)
+	startEngine(t, folder)
+	id, _ := addServer(t, folder, server)
+	tree := writeTree(t, filepath.Join(local, "music"), 10)
+	user, program := openTerminal(t)
+	if _, err := user.WriteString("yes\n"); err != nil {
+		t.Fatal(err)
+	}
+	r := runWith(t, program, "--home", folder, "cp", filepath.Join(local, "music"), id+":")
+	if r.code != exitOK || strings.Count(r.errOut, "To trust this key") != 1 {
+		t.Errorf("got %+v", r)
+	}
+	wantTree(t, filepath.Join(remote, "music"), tree)
 }

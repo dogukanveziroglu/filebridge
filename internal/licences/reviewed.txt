@@ -73,6 +73,7 @@ github.com/cronokirby/saferith                                 BSD-3-Clause,MIT 
 github.com/diskfs/go-diskfs                                    MIT                                       81706ca80960755f
 github.com/dromara/dongle                                      MIT                                       3088b10fff2d5250
 github.com/dropbox/dropbox-sdk-go-unofficial/v6                MIT                                       249deb9ebdcbce4b
+github.com/dustin/go-humanize                                  MIT                                       d83e4082b16c1794
 github.com/ebitengine/purego                                   Apache-2.0,BSD-3-Clause                   75d7c8996f478f04
 github.com/emersion/go-message                                 MIT                                       0691f113d097ca10
 github.com/emersion/go-vcard                                   MIT                                       a3dcef58de0dd351
@@ -134,6 +135,7 @@ github.com/mattn/go-isatty                                     MIT              
 github.com/mattn/go-runewidth                                  MIT                                       8f52e0fae85eec9e
 github.com/mitchellh/go-homedir                                MIT                                       29a16b210f6c3d3e
 github.com/munnerz/goautoneg                                   BSD-3-Clause                              a19941769555b84d
+github.com/ncruces/go-strftime                                 MIT                                       a4810404483329b5
 github.com/ncw/swift/v2                                        MIT                                       cd39bfa762865be4
 github.com/oklog/ulid/v2                                       Apache-2.0                                8c4dd882245ac3db
 github.com/oracle/oci-go-sdk/v65                               Apache-2.0,BSD-2-Clause,BSD-3-Clause,MIT  643207821df864d7
@@ -156,6 +158,7 @@ github.com/rclone/Proton-API-Bridge                            MIT              
 github.com/rclone/go-proton-api                                MIT                                       941f1ca4a8aafff8
 github.com/rclone/rclone                                       MIT                                       cd39bfa762865be4
 github.com/relvacode/iso8601                                   MIT                                       5ea71946c0c06c75
+github.com/remyoudompheng/bigfft                               BSD-3-Clause                              587f92c494b2d70b
 github.com/rfjakob/eme                                         MIT                                       8378072f6f14023c
 github.com/sabhiram/go-gitignore                               MIT                                       9faedacb4681155b
 github.com/samber/lo                                           MIT                                       68dc2f9ce3c6c24d
@@ -206,6 +209,10 @@ gopkg.in/natefinch/lumberjack.v2                               MIT              
 gopkg.in/validator.v2                                          Apache-2.0                                8d9f12832cc8e41f
 gopkg.in/yaml.v2                                               Apache-2.0,MIT                            2e293a1c5517824b
 gopkg.in/yaml.v3                                               Apache-2.0,MIT                            cdb419d286634021
+modernc.org/libc                                               BSD-2-Clause,BSD-3-Clause,MIT             42e4ba2fded76302
+modernc.org/mathutil                                           BSD-3-Clause                              dbbfde7f7e1e1b82
+modernc.org/memory                                             BSD-3-Clause                              99dde5ad93db8872
+modernc.org/sqlite                                             BSD-3-Clause,MIT,blessing                 99569a1e4cd08c48
 moul.io/http2curl/v2                                           Apache-2.0,MIT                            734b445556b70fff
 sigs.k8s.io/yaml                                               Apache-2.0,BSD-3-Clause,MIT               1a18d2831df37fe5
 storj.io/common                                                BSD-3-Clause,ISC,MIT                      39e83c04a2db2b55

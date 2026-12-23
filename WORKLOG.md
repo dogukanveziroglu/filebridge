@@ -45,3 +45,28 @@
 - **Result:** 434 unit tests, 6 browser tests with the fake engine, one browser test with the real program and an SFTP server. All Go tests pass.
 - **Found in review:** a page left open trusted any program that took the engine's old port, and could be led to ask for a sign-in code there. Both are closed.
 - **Open:** copying has only run against the fake engine until the transfer branch is merged; "This computer" starts at `/` and not in the home folder; texts of servers have no length limit in the engine; opening the browser is not tested on macOS and Windows.
+
+## 2026-12-23 12:03 — Copying with a queue that survives restarts
+- **Done:** files and folders can be copied between this computer and servers, and between two servers, from the command line (`filebridge cp`, `transfers`) and in the web screens. The queue is in `state.db` and goes on after a crash or a lost connection. Every file is verified; nothing at the target is replaced and nothing at the source is deleted. Also new: changing the sign-in of a connection, and "This computer" starts in the home folder.
+- **Result:** all tests pass with `-race` on Linux, among them a copy of 2,000 files with random kills, vanishing disks and servers, full disks and names that are easy to mix up. All five builds pass.
+- **Found in review:** three rounds were needed. The worst: files that went to the disk below an unmounted one and were reported as done; two names that differ in one invisible character and got the same content; a web session that could copy the engine's own key files to a server.
+- **Open:** files can still go to the wrong disk if the disk of a server is lost before the first file (design section 11); FTP folders always end with a failed item, because no FTP list is complete; names that are not valid UTF-8 are left out by the screens; nothing was tested with real cloud services, vsftpd or SMB; the tests of `internal/queue` take over two minutes.
+- **Next:** replacing and moving with a trash folder, sign-in for providers that need a browser, import of `~/.ssh/config` and `rclone.conf`.
+
+## 2026-12-23 12:26 — CI in parts, five tests that depended on the speed of the computer
+- **Done:** the first CI run of the copying branch failed in five tests: two of the screens, and three on macOS. None was a fault of copying. Four waited too short a time on a slow computer; one made a file name that the disks of macOS refuse. The Go tests now run in seven parts at the same time, and a new push ends the run before. The tests can also be started by hand.
+- **Measured:** the tests of the queue take 5 minutes on two cores with the race detector and 1 minute without it, so macOS runs them without it.
+- **Decision (user):** macOS tests stay in every pull request; the repository will become public later.
+
+## 2026-12-23 12:43 — A wrong password is sent once; Linux tests in memory
+- **Correction of the entry before:** not all failures came from slow computers. Splitting the tests showed two faults of the engine.
+- **Fixed, passwords:** when the password of a connection changed during a copy, every file under way sent the wrong one once more (4 times measured, now once; two at the same moment are still possible). That could lock an account.
+- **Fixed, Proton Drive:** rclone keeps the sign-in of this provider in package variables, so with two accounts the renewed sign-in of one could be saved in the connection of the other. The engine now refuses a second account until it is restarted. Not tested with a real account.
+- **Found, for the speed phase:** a small file waits about four times for the disk (23,342 flushes for 6,075 files), half of them for the database of the queue. The same copy took 14 s in memory, 53 s on an NVMe disk and 3 minutes on a computer of GitHub.
+- **CI:** the Linux tests write to memory, and builds with the race detector have their own cache.
+- **Result:** all Go tests pass locally with the race detector; the new tests fail without the fix.
+
+## 2026-12-23 13:02 — The Linux tests did not run in memory
+- **Correction:** the setting of the entry before sent them to the disk. Go puts the folders of tests below `GOTMPDIR` if it is set. So nothing became faster, and the longer path broke the test of the GNOME keyring, whose socket did not fit.
+- **Done:** only the tests get `/ram` as their folder, Go itself keeps the disk. The keyring test has a short folder of its own now, because it failed below any long `TMPDIR`.
+- **Result:** reproduced and fixed locally. The files of the largest part need 1.4 GB of the 4 GB.

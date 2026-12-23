@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,12 +40,15 @@ type fakeEngine struct {
 	home      string
 	stopped   func()
 	created   *wire.NewConnection
+	changed   map[string]string // by the last Update
 	deleted   string
+	forced    bool   // by the last Delete
 	path      string // of the last listing
 	listing   wire.Listing
 	challenge *wire.Challenge // open, until Trust answers it
 	decision  string
 	noScreens bool
+	queue     fakeQueue
 }
 
 func (f *fakeEngine) Engine() wire.Engine {
@@ -72,8 +76,13 @@ func (f *fakeEngine) List() ([]wire.Connection, error) {
 	return []wire.Connection{{ID: "c_1", Label: "evil\x1b[2J\u202e", Type: "sftp", Root: "/srv"}}, nil
 }
 
-func (f *fakeEngine) Get(string) (wire.Connection, error) {
-	return wire.Connection{}, errors.New("not used by the program")
+func (f *fakeEngine) Get(id string) (wire.Connection, error) {
+	return wire.Connection{ID: id, Label: "NAS", Type: "sftp"}, nil
+}
+
+func (f *fakeEngine) Update(_ context.Context, id string, c wire.ConnectionChange) (wire.Connection, error) {
+	f.changed = c.Options
+	return f.Get(id)
 }
 
 func (f *fakeEngine) Create(_ context.Context, n wire.NewConnection) (wire.Connection, error) {
@@ -84,7 +93,10 @@ func (f *fakeEngine) Create(_ context.Context, n wire.NewConnection) (wire.Conne
 	return wire.Connection{ID: "c_new", Label: n.Label}, nil
 }
 
-func (f *fakeEngine) Delete(id string) error { f.deleted = id; return nil }
+func (f *fakeEngine) Delete(id string, force bool) error {
+	f.deleted, f.forced = id, force
+	return nil
+}
 
 func (f *fakeEngine) Check(ctx context.Context, id string) (wire.Check, error) {
 	l, err := f.Files(ctx, id, "")
@@ -122,6 +134,7 @@ func startFake(t *testing.T) *fakeEngine {
 	server := httptest.NewUnstartedServer(nil)
 	server.Config.Handler = api.New(api.Config{
 		Backend:     f,
+		Transfers:   &f.queue,
 		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: key}},
 		Address:     server.Listener.Addr().String(),
 		Logger:      slog.New(slog.DiscardHandler),
@@ -214,6 +227,12 @@ func TestExitCodes(t *testing.T) {
 		{"connections add sftp", 2},
 		{"connections add sftp --label x -o host", 2},
 		{"connections add sftp --label x -o host=a -o host=b", 2},
+		{"cp", 2},
+		{"cp a", 2},
+		{"cp a c_1: --move", 2},
+		{"transfers t_1 t_2", 2},
+		{"transfers pause", 2},
+		{"transfers clear t_1", 2},
 	} {
 		r := f.run(t, "", strings.Fields(test.args)...)
 		if r.code != test.want {
@@ -231,7 +250,7 @@ func TestNoEngine(t *testing.T) {
 	if r.code != exitError {
 		t.Errorf("exit code %d", r.code)
 	}
-	contains(t, "errors", r.errOut, "no engine is running", "filebridge --home '"+folder+"' engine run")
+	contains(t, "errors", r.errOut, "no engine is running", "the folder "+folder, "filebridge --home '"+folder+"' engine run")
 
 	t.Setenv("FILEBRIDGE_HOME", folder)
 	r = runWith(t, os.Stdin, "engine", "stop")
@@ -290,12 +309,14 @@ func TestList(t *testing.T) {
 		{Name: "docs", Kind: wire.Folder, MTime: &changed},
 		{Name: "şöför.txt", Kind: wire.File, Size: &size, MTime: &changed},
 		{Name: "report\x1b]0;owned\a\r\n\u009b\u202egpj.exe\xff", Kind: wire.File},
+		{Name: "latest", Kind: wire.Link},
 	}
 	r := f.run(t, "", "ls", "c_1:a b:c")
 	local := changed.Local().Format("2006-01-02 15:04:05")
 	want := "             -  " + local + "  docs/\n" +
 		"          1234  " + local + "  şöför.txt\n" +
-		"             -  -                    report\\x1b]0;owned\\x07\\x0d\\x0a\\u009b\\u202egpj.exe\ufffd\n"
+		"             -  -                    report\\x1b]0;owned\\x07\\x0d\\x0a\\u009b\\u202egpj.exe\ufffd\n" +
+		"          link  -                    latest\n"
 	if r.code != exitOK || r.out != want {
 		t.Errorf("got  %d\n%s\nwant\n%s", r.code, r.out, want)
 	}
@@ -319,8 +340,11 @@ func TestConnections(t *testing.T) {
 			t.Errorf("%v: got %q, want %q", args, r.out, want)
 		}
 	}
-	if r := f.run(t, "", "connections", "rm", "c_1"); r.code != exitOK || f.deleted != "c_1" || r.out != "Removed.\n" {
-		t.Errorf("rm: %+v, deleted %q", r, f.deleted)
+	if r := f.run(t, "", "connections", "rm", "c_1"); r.code != exitOK || f.deleted != "c_1" || f.forced || r.out != "Removed.\n" {
+		t.Errorf("rm: %+v, deleted %q, forced %t", r, f.deleted, f.forced)
+	}
+	if r := f.run(t, "", "connections", "rm", "--force", "c_1"); r.code != exitOK || !f.forced {
+		t.Errorf("rm --force: %+v, forced %t", r, f.forced)
 	}
 	if r := f.run(t, "", "connections", "check", "c_1"); r.code != exitOK {
 		t.Errorf("check: %+v", r)
@@ -364,6 +388,22 @@ func TestAddConnection(t *testing.T) {
 		t.Errorf("a refused connection: %+v", r)
 	}
 	contains(t, "errors", r.errOut, "a value is required (option_invalid)", "This is about the option: host")
+}
+
+func TestChangeConnection(t *testing.T) {
+	f := startFake(t)
+	r := f.run(t, "new secret\n", "connections", "change", "c_1", "-o", "user=me", "--secret", "pass")
+	if want := map[string]string{"user": "me", "pass": "new secret"}; r.code != exitOK || !maps.Equal(f.changed, want) {
+		t.Errorf("got %+v, changed %q", r, f.changed)
+	}
+	contains(t, "output", r.out+r.errOut, "Changed c_1 (NAS)", "connections check c_1", "!new secret")
+
+	f.changed = nil
+	for _, args := range [][]string{{}, {"-o", "pass=hunter2"}, {"-o", "user"}} {
+		if r := f.run(t, "", append([]string{"connections", "change", "c_1"}, args...)...); r.code != exitUsage || f.changed != nil || strings.Contains(r.errOut, "hunter2") {
+			t.Errorf("%q: %+v, changed %q", args, r, f.changed)
+		}
+	}
 }
 
 // Without a terminal nobody is asked. The answer is a second command.

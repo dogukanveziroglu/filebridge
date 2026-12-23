@@ -61,7 +61,8 @@ export function leftOutText(rows: readonly Row[]): string {
   const name = `"${visibleText(first.entry.name)}"`
   const what = rows.length === 1 ? `${name} was not copied` : `${name} and ${rows.length - 1} more were not copied`
   const why = [
-    rows.some(({ problem }) => problem === 'bytes') && 'filebridge cannot use names that are not valid text yet',
+    rows.some(({ problem }) => problem === 'bytes') &&
+      'filebridge can copy names that are not valid text only with the folder that they are in',
     rows.some(({ problem }) => problem === 'twice') &&
       'filebridge cannot tell entries with the same name in one folder apart',
   ].filter((part) => part !== false)

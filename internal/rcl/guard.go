@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -51,19 +53,47 @@ func installGuard() {
 	}
 }
 
+// protonAccount is the Proton Drive account that this process has opened. rclone keeps the sign-in of
+// this provider in package variables (backend/protondrive/protondrive.go:53). With two accounts, it
+// would save the renewed sign-in of one in the connection of the other.
+var protonAccount struct {
+	mu   sync.Mutex // held while a connection is opened, because that changes the variables
+	name string
+}
+
 // guard checks a backend that is about to be opened, sets the options that only the
 // engine may set, and opens it. See docs/design/engine.md, section 4.
 func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options, original newFsFunc, remote, root string, m configmap.Mapper) (fs.Fs, error) {
 	// Backends opened outside of our table have no opening. All rules hold for them too.
 	o := &opening{}
-	if found, ok := r.openings.Load(fs.GetConfig(ctx)); ok {
+	found, isOurs := r.openings.Load(fs.GetConfig(ctx))
+	if isOurs {
 		o = found.(*opening)
 	}
-	o.saw(remote)
+	isTop := o.saw(remote) && isOurs
 	managed, err := r.check(ctx, o, provider, options, m)
 	if err != nil {
 		o.refuse(err)
 		return nil, err
+	}
+	// Not below a wrapper: ownPath sees only the wrapper, and could not look after the paths.
+	if isTop && options.Get("encoding") != nil {
+		root, managed = o.setNames(provider, root, managedMapper{m, managed})
+	}
+	if provider == "protondrive" {
+		account, _ := m.Get("username")
+		protonAccount.mu.Lock()
+		defer protonAccount.mu.Unlock()
+		if open := protonAccount.name; open != "" && !strings.EqualFold(open, account) {
+			refused := wire.Errorf(wire.CodeOptionDenied, "only one Proton Drive account can be used at a time, and another one has been in use since the engine started; restart the engine to use this one").WithField("username")
+			o.refuse(refused)
+			return nil, refused
+		}
+		defer func() {
+			if err == nil || err == fs.ErrorIsFile {
+				protonAccount.name = account
+			}
+		}()
 	}
 	var f fs.Fs
 	// Union and combine open their members in new goroutines, where a fatal error would
@@ -81,7 +111,36 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 		return nil, err
 	}
 	o.add(f)
+	if provider == "compress" && newBackend(o, f).IsDirect() {
+		// If an upload fails because somebody else has just taken the name, this backend deletes
+		// the object under the name, which is not its own (backend/compress/compress.go:704,
+		// gzip_handler.go:176).
+		refused := wire.Errorf(wire.CodeOptionDenied, "compress is not allowed on top of a connection where files get their final name at once, such as an object store, because rclone could delete a file of somebody else there").WithField("remote")
+		o.refuse(refused)
+		return nil, refused
+	}
 	return f, err
+}
+
+// setNames decides how the connection writes names. It returns its root in that form, and the
+// options that the engine sets.
+func (o *opening) setNames(provider, root string, m managedMapper) (string, configmap.Simple) {
+	value, _ := m.Get("encoding")
+	var chosen encoder.MultiEncoder
+	if value != "" && chosen.Set(value) != nil {
+		return root, m.managed // the backend says what is wrong with it
+	}
+	encoding := ownEncoding(provider, chosen)
+	slash := slashIn(provider, encoding)
+	if encoding == encoder.EncodeRaw && slash == realSlash {
+		managed := configmap.Simple{"encoding": encoding.String()}
+		maps.Copy(managed, m.managed)
+		root, m.managed = rootPath(root), managed
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.slash = slash
+	return root, m.managed
 }
 
 // managedMapper answers with the engine's values first.
@@ -163,7 +222,14 @@ func (r *Runtime) check(ctx context.Context, o *opening, provider string, option
 	case "cache":
 		// The defaults were computed before we could set the cache folder.
 		dir := filepath.Join(r.cacheDir, "cache-backend")
-		return configmap.Simple{"db_path": dir, "chunk_path": dir}, nil
+		return configmap.Simple{"db_path": dir, "chunk_path": dir, "tmp_upload_path": ""}, nil
+	case "s3":
+		// With the first option, rclone does not ask about a new object after the upload and makes
+		// up what it looks like, so that nobody can recognise it later. The engine asks anyway, so
+		// nothing would be saved. With the second one, every name seems to be taken by a file.
+		return configmap.Simple{"no_head": "false", "no_head_object": "false"}, nil
+	case "azureblob":
+		return configmap.Simple{"no_head_object": "false"}, nil
 	}
 	return nil, nil
 }

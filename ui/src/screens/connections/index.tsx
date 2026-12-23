@@ -17,6 +17,7 @@ import { ConnectionRow } from './ConnectionRow'
 import styles from './index.module.css'
 import { ProviderChooser } from './ProviderChooser'
 import { useRead } from './read'
+import { SignInDialog } from './SignInDialog'
 import { providerName } from './texts'
 
 /**
@@ -55,6 +56,7 @@ export function ConnectionsScreen() {
         asking={asking}
         onAsk={setAsking}
         onCheck={(id) => void check(id)}
+        onChanged={(id) => void checkAndAsk(id)}
         onAnswered={(id) => {
           setAsking(null)
           void checkAndAsk(id)
@@ -92,9 +94,9 @@ export function ConnectionsScreen() {
   )
 }
 
-/** Shows the root of a connection. The other pane stays where it was, or shows this computer. */
-function openInFiles({ id, built_in: builtIn }: Connection) {
-  navigate('files', { [builtIn ? 'left' : 'right']: `${id}:` })
+/** Shows the beginning of a connection. The other pane stays where it was, or shows this computer. */
+function openInFiles({ id, built_in: builtIn, home = '' }: Connection) {
+  navigate('files', { [builtIn ? 'left' : 'right']: `${id}:${home}` })
 }
 
 function toList() {
@@ -147,6 +149,7 @@ function ConnectionList({
   asking,
   onAsk,
   onCheck,
+  onChanged,
   onAnswered,
 }: {
   nameOf: (connection: Connection) => string
@@ -157,11 +160,14 @@ function ConnectionList({
   asking: string | null
   onAsk: (id: string | null) => void
   onCheck: (id: string) => void
+  /** It has a new password. */
+  onChanged: (id: string) => void
   onAnswered: (id: string) => void
 }) {
   const engine = useEngine()
   const { data, error } = useConnections()
   const [deleting, setDeleting] = useState<Connection | null>(null)
+  const [changing, setChanging] = useState<Connection | null>(null)
 
   const asked = data?.find((each) => each.id === asking)
   const challenge = asked && challengeIn(checks[asked.id])
@@ -199,6 +205,7 @@ function ConnectionList({
                 onCheck={() => onCheck(id)}
                 onAsk={() => onAsk(id)}
                 onDelete={() => setDeleting(connection)}
+                onSignIn={() => setChanging(connection)}
                 onChange={
                   unproven.has(id) && failed && !challengeIn(checks[id])
                     ? () => navigate('connections', { add: connection.type, replace: id })
@@ -228,6 +235,17 @@ function ConnectionList({
           challenge={challenge}
           onAnswered={() => onAnswered(asked.id)}
           onClose={() => onAsk(null)}
+        />
+      )}
+      {changing && (
+        <SignInDialog
+          key={changing.id}
+          connection={changing}
+          onClose={() => setChanging(null)}
+          onChanged={() => {
+            setChanging(null)
+            onChanged(changing.id)
+          }}
         />
       )}
       {deleting && (
@@ -261,7 +279,9 @@ function InUse({ id }: { id: string }) {
     ({ state, sources, target }) =>
       state !== 'finished' && state !== 'cancelled' && [target, ...sources].some((place) => place.connection === id),
   ).length
-  if (open) return <p>{plural(open, 'unfinished transfer')} still {open === 1 ? 'needs' : 'need'} it.</p>
+  if (open) {
+    return <p>{plural(open, 'unfinished transfer')} still {open === 1 ? 'needs' : 'need'} it, so it cannot be deleted yet.</p>
+  }
   if (open === undefined || error) return <p>It is not known at the moment whether transfers still need it.</p>
   return null
 }

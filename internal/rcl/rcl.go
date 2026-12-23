@@ -67,6 +67,7 @@ type Runtime struct {
 // limits are the times the design fixes. Tests use shorter ones.
 type limits struct {
 	call      time.Duration // a call without progress
+	transfer  time.Duration // the same for the copy of a file
 	probe     time.Duration // reading the key of an SSH server
 	reprobe   time.Duration // between two probes of one server
 	challenge time.Duration // the life of a challenge
@@ -75,7 +76,10 @@ type limits struct {
 }
 
 var defaultLimits = limits{
-	call:      30 * time.Second,
+	call: 30 * time.Second,
+	// Longer than the 5 minutes after which rclone itself gives up a silent connection. It
+	// then knows the reason, and a hash of a large file can take that long.
+	transfer:  10 * time.Minute,
 	probe:     15 * time.Second,
 	reprobe:   30 * time.Second,
 	challenge: 10 * time.Minute,
@@ -284,7 +288,7 @@ func (r *Runtime) Prepare(ctx context.Context, draft store.Connection) (map[stri
 // List returns one folder of a connection (or of wire.LocalID). The path is relative
 // to the root of the connection.
 func (r *Runtime) List(ctx context.Context, id, path string) (wire.Listing, error) {
-	if err := checkPath(path); err != nil {
+	if err := CheckPath(path); err != nil {
 		return wire.Listing{}, err
 	}
 	var listing wire.Listing
@@ -295,7 +299,35 @@ func (r *Runtime) List(ctx context.Context, id, path string) (wire.Listing, erro
 	if err != nil {
 		return wire.Listing{}, err
 	}
+	for i, warning := range listing.Warnings {
+		listing.Warnings[i] = wire.Shorten(r.redactor.String(warning)) // as in explain
+	}
 	return listing, nil
+}
+
+// Stat returns the entry of one file or folder of a connection, as List shows it. It reads
+// the whole folder above it, because that is the only proof if there is no such entry.
+func (r *Runtime) Stat(ctx context.Context, id, path string) (wire.Entry, error) {
+	if err := CheckPath(path); err != nil {
+		return wire.Entry{}, err
+	}
+	var entry wire.Entry
+	err := r.use(ctx, id, func(ctx context.Context, f fs.Fs) (err error) {
+		path, err := ownPath(f, path)
+		if err != nil {
+			return err
+		}
+		if path == "" {
+			entry = wire.Entry{Kind: wire.Folder}
+			return checkFolder(ctx, f, "")
+		}
+		entry, err = lookUp(ctx, f, path)
+		return err
+	})
+	if err != nil {
+		return wire.Entry{}, err
+	}
+	return entry, nil
 }
 
 // Invalidate makes the next use of the connection, and of every connection that

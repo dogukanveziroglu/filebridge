@@ -96,11 +96,11 @@ test('the keys never lose their place', async ({ page }) => {
   await expect(pane(page, 'Right').getByRole('grid')).toBeFocused()
 
   await page.getByRole('link', { name: 'Connections' }).press('Enter')
-  await page.getByRole('button', { name: 'Delete New web server' }).press('Enter')
+  await page.getByRole('button', { name: 'Delete Print shop' }).press('Enter')
   await page.getByRole('button', { name: 'Delete connection' }).press('Enter')
   await expect(page.getByRole('heading', { name: 'Connections' })).toBeFocused()
 
-  await page.getByRole('link', { name: 'Transfers' }).press('Enter')
+  await page.getByRole('link', { name: 'Transfers', exact: true }).press('Enter')
   await page.getByRole('button', { name: 'Retry the 5 that failed' }).press('Enter')
   await expect(page.getByRole('link', { name: '2024 Lisbon' })).toBeFocused()
 

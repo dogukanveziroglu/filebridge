@@ -1,7 +1,9 @@
 import { EngineError, isAbort } from './errors'
 import type {
   Check,
+  ClearedTransfers,
   Connection,
+  ConnectionChange,
   Engine,
   ErrorBody,
   Hello,
@@ -70,6 +72,10 @@ export class EngineClient {
     return this.json('POST', '/v1/connections', { body })
   }
 
+  changeConnection(id: string, body: ConnectionChange): Promise<Connection> {
+    return this.json('PATCH', path`/v1/connections/${id}`, { body })
+  }
+
   async deleteConnection(id: string): Promise<void> {
     await this.send('DELETE', path`/v1/connections/${id}`)
   }
@@ -116,6 +122,10 @@ export class EngineClient {
 
   async deleteTransfer(id: string): Promise<void> {
     await this.send('DELETE', path`/v1/transfers/${id}`)
+  }
+
+  clearTransfers(): Promise<ClearedTransfers> {
+    return this.json('POST', '/v1/transfers/clear')
   }
 
   /** The open event stream. Read it with readEvents (events.ts). */

@@ -36,12 +36,12 @@ export function FilesScreen() {
   const names = paneNames(panes)
   const [active, setActive] = useState(begin.active)
   const [onConflict, setOnConflict] = useState(begin.onConflict)
-  const [last, setLast] = useState<readonly Transfer[]>([])
+  const [last, setLast] = useState<Started>(nothing)
   const narrow = useMediaQuery('(max-width: 719px)')
   const tabs = useId()
   const drag = useRef<Drag | null>(null)
-  const { copy, copying } = useCopy(onConflict, (transfers, from) => {
-    setLast(transfers)
+  const { copy, copying } = useCopy(onConflict, (started, from) => {
+    setLast(started)
     // What is on its way is not selected any more, so that the same key does not copy it twice.
     for (const pane of [left, right]) if (from && samePlace(pane.place, from)) pane.deselect()
   })
@@ -111,7 +111,7 @@ export function FilesScreen() {
         </div>
       </div>
       <div className={styles['bottom']}>
-        <LastCopy started={last} onClose={() => setLast([])} />
+        <LastCopy {...last} onClose={() => setLast(nothing)} />
         <span className={styles['rule']}>
           <MenuButton
             label={`If a name exists: ${rules[onConflict]}`}
@@ -135,11 +135,19 @@ export function FilesScreen() {
   )
 }
 
+/** What has become of a request to copy: its transfers, and what is in none of them, in words. */
+interface Started {
+  started: readonly Transfer[]
+  leftOut: string
+}
+
+const nothing: Started = { started: [], leftOut: '' }
+
 /**
  * The function that starts a copy. It asks nothing and says what it could not do. `onStarted`
- * gets the transfers of the copy, and the folder that it is from if all of it has started.
+ * also gets the folder that the copy is from if all of it has started.
  */
-function useCopy(onConflict: OnConflict, onStarted: (transfers: readonly Transfer[], from: Location | null) => void) {
+function useCopy(onConflict: OnConflict, onStarted: (copy: Started, from: Location | null) => void) {
   const engine = useEngine()
   const [copying, setCopying] = useState<Side | 'drop' | null>(null)
   const busy = useRef(false)
@@ -152,7 +160,8 @@ function useCopy(onConflict: OnConflict, onStarted: (transfers: readonly Transfe
       toast({ text: refused ?? '', tone: 'danger' })
       return
     }
-    const { requests, leftOut } = copyRequests(picked, target, onConflict)
+    const { requests, leftOut: rows } = copyRequests(picked, target, onConflict)
+    const leftOut = leftOutText(rows)
     busy.current = true
     setCopying(side ?? 'drop')
     const started: Transfer[] = []
@@ -161,13 +170,13 @@ function useCopy(onConflict: OnConflict, onStarted: (transfers: readonly Transfe
         // One after the other, because each of them can be the one that fails.
         started.push(await engine.startTransfer(request))
       }
-      if (started.length > 0) onStarted(started, picked.from)
+      if (started.length > 0) onStarted({ started, leftOut }, picked.from)
       if (requests.length > 1) toast({ text: `This is a lot, so it became ${requests.length} transfers.` })
-      if (leftOut.length > 0) toast({ text: leftOutText(leftOut), tone: 'danger' })
+      if (leftOut !== '') toast({ text: leftOut, tone: 'danger' })
     } catch (err) {
       const error = toEngineError(err)
       const entries = started.reduce((sum, { sources }) => sum + sources.length, 0)
-      if (entries > 0) onStarted(started, null)
+      if (entries > 0) onStarted({ started, leftOut }, null)
       const why = `${errorTitle(error)}. ${sentence(error.message)}`
       // Without an answer, nobody knows whether the engine has the copy already.
       const unsure = error.code === 'engine_unreachable' || error.code === 'bad_answer'

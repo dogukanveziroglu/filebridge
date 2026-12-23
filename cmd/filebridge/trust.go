@@ -92,6 +92,21 @@ func (a *app) describe(c *wire.Challenge) {
 	say(a.errOut, "The server may have been set up again, or somebody may be reading this connection.\nAsk the owner of the server before you go on.\n")
 }
 
+// explainTrust shows the challenge in an error, if there is one, and how to answer it with
+// a command.
+func (a *app) explainTrust(err error) {
+	c := challenge(err)
+	if c == nil {
+		return
+	}
+	a.describe(c)
+	args := []string{"trust", c.ID}
+	if c.OldFingerprint != "" {
+		args = append(args, "--replace")
+	}
+	say(a.errOut, "If the fingerprint is right, trust the server with: %s\n", a.command(args...))
+}
+
 // askSecret reads the value of a secret option: without echo from a terminal,
 // otherwise one line from standard input.
 func (a *app) askSecret(ctx context.Context, name string) (string, error) {

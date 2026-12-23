@@ -34,6 +34,7 @@ var targets = []string{"linux/amd64", "linux/arm64", "darwin/arm64", "darwin/amd
 var permissive = map[string]bool{
 	"0BSD": true, "Apache-2.0": true, "BSD-2-Clause": true, "BSD-3-Clause": true,
 	"CC0-1.0": true, "ISC": true, "MIT": true,
+	"blessing": true, // the public domain, as SQLite puts it
 }
 
 // exceptions are the known modules with another licence. They come with full

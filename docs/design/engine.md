@@ -2,12 +2,12 @@
 
 The engine is the Go program behind every filebridge app. It embeds rclone, owns all connections and state, and serves a private HTTP API to the command line tool, the web screens, and the macOS and Windows shells. `PLAN.md` holds the product decisions, `docs/coverage.md` the feature checklist.
 
-Built are the first skeleton, except for the File Provider trial (section 13), and the web screens (section 7); later parts are contracts to build against. Written in December 2026 for Go 1.27.5 and rclone v1.76.1; source references such as `fs/newfs.go:87` are relative to that rclone tree. "Tested" means a throwaway program confirmed it on Linux while this document was written. "Unverified" means nobody has confirmed it yet.
+Built are the engine with its encrypted store, copying with its queue, the command line and the web screens, as listed in section 13; only the File Provider trial is missing there. Later parts are contracts to build against and say so. Written in December 2026 for Go 1.27.5 and rclone v1.76.1; source references such as `fs/newfs.go:87` are relative to that rclone tree. "Tested" means a throwaway program confirmed it on Linux while this document was written. "Unverified" means nobody has confirmed it yet.
 
 ## 1. Goals and non-goals
 
 Goals, in this order:
-1. No silent data loss. An unverified file is never reported as done, and a place that could not be read is never reported as empty.
+1. No silent data loss. Copying never replaces a file at the target and never deletes one at the source. An unverified file is never reported as done, and a place that could not be read is never reported as empty. Section 11 names the few cases in which a server or a disk does not let us keep that.
 2. Every rclone provider works without provider-specific code in filebridge, apart from small reviewed lists, and checks in `internal/rcl` for the few backends that would otherwise lose data or weaken security without a sign (sections 4 and 7).
 3. One engine for macOS, Linux and Windows. Platform shells stay thin.
 4. A contract that a File Provider extension, a Cloud Files provider and a mount can all use.
@@ -21,9 +21,9 @@ Non-goals for now: special speed work (plan phase 8), mobile apps, several users
 - If no engine is running, the CLI says so and prints the command that starts it. *Rejected:* running the API handler inside the CLI process. It adds a second lifetime, and a long `ls` would hold the lock against the real engine.
 - Mounts, transfers and pollers all run inside the engine. *Rejected:* one worker process per mount or backend. It isolates crashes, but splits rclone's global state and multiplies memory use.
 - Service managers restart the engine after a crash, except after exit code 3. Durable work must therefore live on disk, never only in memory.
-- **Crash marker (phase 1).** Before the engine opens a connection or runs a queued file on its own initiative, it records the id on disk, and removes the record afterwards. After two crashes on the same id it starts without that item: the file goes to `needs_decision`, the connection waits for the user. Otherwise one bad item would crash every restart until the service manager gives up.
+- **Crash marker.** Every step of the queue is counted in the database before it begins, and the count is reset when it ends in good order. After two crashes in the same step, the step waits for 5 seconds, doubling to 5 minutes, and everything else goes on first. Otherwise one bad file would crash every restart until the service manager gives up. The same is needed for connections that the engine opens on its own initiative (phase 3).
 
-Start order: clean the environment (section 4), take the locks, delete a runtime file left by a crash, open the store (it waits half a second for the vault, the rest goes on in the background), start rclone, listen, write the runtime file. Stop order: refuse new requests, end event streams, stop transfers at a safe point, unmount, close all backends and call rclone's `atexit.Run()`, close the store and the databases (last, because a renewed token can arrive until then), delete the runtime file, release the locks. Running calls end with `engine_stopping`. Ending the requests and closing the backends may each take 10 seconds, so a frozen server cannot keep the engine alive. The engine calls `atexit.IgnoreSignals()` at start and handles SIGINT and SIGTERM itself; a second one ends the process at once. SIGHUP, which a terminal sends when its window is closed, also ends it in order. It often comes several times, so a repeated one does nothing, and after `nohup` it stays ignored. Otherwise rclone installs its own handler on first use and calls `os.Exit` in the middle of our shutdown (`lib/atexit/atexit.go`). Exit codes: 0 stopped on request, 1 error, 2 wrong usage, 3 already running.
+Start order: clean the environment (section 4), take the locks, delete a runtime file left by a crash, open the store (it waits half a second for the vault, the rest goes on in the background), start rclone, open the database and the queue, which goes on with its transfers at once, listen, write the runtime file. Stop order: refuse new requests, end event streams, stop the transfers, unmount (phase 2), close all backends and call rclone's `atexit.Run()`, close the database and the store (last, because a renewed token can arrive until then), delete the runtime file, release the locks. Running calls end with `engine_stopping`, and files that are being copied begin again after the next start. Ending the requests, stopping the transfers and closing the backends may each take 10 seconds, so a frozen server cannot keep the engine alive. The engine calls `atexit.IgnoreSignals()` at start and handles SIGINT and SIGTERM itself; a second one ends the process at once. SIGHUP, which a terminal sends when its window is closed, also ends it in order. It often comes several times, so a repeated one does nothing, and after `nohup` it stays ignored. Otherwise rclone installs its own handler on first use and calls `os.Exit` in the middle of our shutdown (`lib/atexit/atexit.go`). Exit codes: 0 stopped on request, 1 error, 2 wrong usage, 3 already running.
 
 ### Directories
 
@@ -45,29 +45,33 @@ Start order: clean the environment (section 4), take the locks, delete a runtime
 | `internal/wire` | JSON types and error codes of the API; standard library only | 0 |
 | `internal/home` | directories and runtime file, shared by engine and clients | 0 |
 | `internal/rcenv` | removes rclone variables from the environment; standard library only | 0 |
-| `internal/engine` | lock, start and stop order | 0 |
+| `internal/engine` | lock, start and stop order; keeps the files of the engine out of every copy | 0 |
 | `internal/store` | store interface, sealed connection file | 0 |
 | `internal/vault` | the places for the key of that file: vaults of the systems, key files | 0 |
 | `internal/policy` | option classes and rules; does not import rclone | 0 |
-| `internal/connection` | create, check, delete, trust; joins store, policy and rcl | 0 |
-| `internal/rcl` | rclone start-up, backend guard, config adapter, `Do`, open backends, listing, SSH key probe | 0 |
+| `internal/connection` | create, check, change, delete, trust; joins store, policy and rcl | 0 |
+| `internal/rcl` | rclone start-up, backend guard, config adapter, `Do`, open backends, listing, how names are written, SSH key probe | 0 |
 | `internal/rcl/catalog` | provider registry to form schema | 0 |
 | `internal/redact` | log handler and error filter that remove known secrets | 0 |
 | `internal/api`, `internal/client` | HTTP server and Go client; neither imports rclone | 0 |
 | `internal/webui` | serves the built web screens, which are embedded in the program | 1 |
-| `internal/testssh`, `internal/acceptance`, `internal/licences` | tests only: SSH server, acceptance criteria with the real program, licence list | 0 |
-| `internal/state`, `internal/queue`, `internal/rcl/transfer` | SQLite, queue, copy and verify | 1 |
+| `internal/testssh`, `internal/acceptance`, `internal/licences` | tests only: SSH server, acceptance criteria with the real program and a real browser, licence list | 0 |
+| `internal/state` | the database `state.db`: tables, versions, damage | 1 |
+| `internal/queue` | what was asked, what is done and what comes next; plans, schedules and retries; does not import rclone | 1 |
+| `internal/rcl/transfer` | copies, proves, renames and discards one file | 1 |
 | `internal/rcl/safety` | our own layer around a backend: read-only, append-only, recorded listing errors | 1 |
 | `internal/rcl/mount` | mount drivers | 2 |
 | `internal/items`, `internal/watch`, `internal/content` | item ids, change detection, verified local copies | 3 |
 | `ui/` | the web screens in TypeScript and React; `ui/README.md` describes them | 1 |
 | `apple/`, `windows/` | Swift (0 trial, 3), Windows shell (6) | |
 
+`internal/rcl/safety` and everything of phase 2 and later do not exist yet.
+
 **Import rule, checked by a test:** only `internal/rcl` and packages below it import `github.com/rclone/...`. An rclone upgrade then touches one folder.
 
 ## 4. How rclone is embedded, and its limits
 
-**Go packages, not the JSON interface.** We call `fs`, `fs/config`, `fs/accounting` and `fs/rc/jobs` directly, and `fs/operations` from phase 1. The rc copy call returns only an error, while verification needs the resulting object and the hash type used (`fs/operations/operations.go`, `CheckHashes`). *Rejected:* routing everything through `rc.Calls` to keep a cheap fallback to a child `rclone rcd`; the fallback is hypothetical and typed errors are needed now. rclone's Go API carries no stability promise, so its version is pinned and upgrades are separate changes that run the full test set.
+**Go packages, not the JSON interface.** We call `fs`, `fs/config`, `fs/accounting`, `fs/operations` and `fs/rc/jobs` directly. The rc copy call returns only an error, while verification needs the resulting object and the hash type used (`fs/operations/operations.go`, `CheckHashes`). *Rejected:* routing everything through `rc.Calls` to keep a cheap fallback to a child `rclone rcd`; the fallback is hypothetical and typed errors are needed now. rclone's Go API carries no stability promise, so its version is pinned and upgrades are separate changes that run the full test set.
 
 **rclone's rc interface is never exposed**, not even behind our key. It can define inline remotes that run programs, dump the config and end the process. Three critical advisories in 2026 came from it: CVE-2026-41176, CVE-2026-41179 and CVE-2026-49980, the last a bypass of an earlier fix. Every feature gets its own typed route.
 
@@ -80,12 +84,14 @@ Start order: clean the environment (section 4), take the locks, delete a runtime
 **Backend guard.** At start, `internal/rcl` replaces the exported `NewFs` field of every entry in `fs.Registry` with a wrapper that runs before the original. Every route to a backend passes through this field, including wrappers and inline remotes. *Tested:* with an untrusted SSH server, sftp opened directly, through alias, archive, cache, chunker, combine, compress, crypt, hasher and union, and as an inline remote with `known_hosts_file=none` was refused with zero login attempts, and `errors.As` still found our error type. Without the guard, crypt over sftp sent the password. *Rejected:* a changed registry default for `known_hosts_file` or `host_keys`. It covers wrappers too, but a connection's own option overrides it, and it cannot enforce any other rule. The guard:
 - refuses exec, weakens and managed options that policy does not allow, and every `global.*` and `override.*` key, looked up for each entry of `fs.ConfigOptionsInfo`. Such keys also work inside an inline remote: `override.no_check_certificate` there sent a password to a server with an untrusted certificate. rclone has applied them to the context by then (`fs/newfs.go:87`), but nothing connects before `NewFs`;
 - opens the backend in an rclone job of its own (see `Do` below);
-- sets managed values: the host key options (section 6), `ask_password=false` for sftp and ftp, which would otherwise read the engine's own standard input, `crypt.strict_names=true` (section 7), the separators in the option `encoding` of ftp and smb, without which a path can leave the root (section 7), and `db_path` and `chunk_path` of the cache backend, whose defaults point to `~/.cache/rclone` whatever cache folder we set (`backend/cache/cache.go:149`);
+- sets managed values: the host key options (section 6), `ask_password=false` for sftp and ftp, which would otherwise read the engine's own standard input, `crypt.strict_names=true` (section 7), the separators in the option `encoding` of ftp and smb, without which a path can leave the root (section 7), `encoding=Raw` for local and sftp (section 7), and `db_path` and `chunk_path` of the cache backend, whose defaults point to `~/.cache/rclone` whatever cache folder we set (`backend/cache/cache.go:149`). It switches off `tmp_upload_path` of cache, because files would seem to be on the server before they are, and `no_head` and `no_head_object` of s3 and azureblob (section 8, "Discard");
 - knows which connection a nested backend belongs to. Each opening gets its own config object in the context, and rclone hands it on to every nested opening (`fs/config.go:829`). *Tested* for all nine wrappers. This drives the key probe, the capability flags, and closing the backends that rclone opens only to see whether a path is a file;
-- puts a check below webdav and s3 that sees the lists of the server first (section 7, "No list" and "Lost entries"). rclone has no hook for that, so the guard replaces the transport in a private field of the backend. If a field has moved after an upgrade, the backend does not open, and a test fails.
+- puts a check below webdav and s3 that sees the lists of the server first (section 7, "No list" and "Lost entries"). rclone has no hook for that, so the guard replaces the transport in a private field of the backend. If a field has moved after an upgrade, the backend does not open, and a test fails. The same check turns `Overwrite: T` of WebDAV into `F`, because rclone asks the server to replace whatever has the name.
 
 **`Do`: how rclone work is run.** All rclone calls go through `rcl.Do(ctx, fn)`, which uses `jobs.NewJobWithoutOptions` in its own goroutine, with its own statistics group. The group is deleted at the end of the job, and the limit for groups is raised to 100,000: rclone drops the oldest of more than 1000 groups, even one in use, and the errors that a backend has recorded there are lost (*tested*).
 - Inside a job, `global.*` options do not reach process settings (`fs/newfs.go:135`), and `fs.Fatalf` becomes an error instead of ending the process (`fs/log.go:250`). *Tested* with a missing CA file. The second protection looks at the call stack, so it does not cover goroutines started by a backend. Union and combine always open their members that way, so an unreadable CA file in a member would end the engine every time. The guard therefore opens every backend in an rclone job of its own, inside the goroutine of the wrapper, and a fatal error or a panic there becomes an error too (*tested* with union and combine). The certificate files that rclone gives up on are named only by its global settings (`fs/fshttp/http.go`), so by `global.*` and `override.*` options, which are refused. The crash marker (section 2) covers the rest: goroutines that a backend starts later.
+- `Runtime.Use` is `Do` with the open backends of one or two connections. It is the only way in which `internal/rcl/transfer` reaches them. Opening has the limit of an API call. After that, a copy may be silent for 10 minutes, longer than the 5 minutes after which rclone itself gives a connection up, and longer still while a server computes the hash of a large file.
+- The text of every error and every warning that leaves `internal/rcl` passes the secret filter, because the queue writes them to its database.
 - `Do` returns when `ctx` ends, even if rclone or our probe for a server key has not. The limit for API calls is 30 seconds without progress, and `internal/rcl` enforces it, not the API; a listing that arrives in parts starts the clock again with each part. Only an answer of the server counts as progress. An opening does not, because some backends open without one.
 
 **Open backends.** rclone's shared backend cache is switched off (`FsCacheExpireDuration=0`, set before first use). It holds one lock while it shuts a backend down, and closing an SFTP connection waits for the server, so one frozen server blocks every connection. *Tested:* during `cache.Clear` with a frozen server and an 8 second idle timeout, opening an unrelated local folder took 7.8 seconds; with the cache off it took none. Clearing also ignores pins and would shut down backends in use by other transfers. With the cache off, each wrapper owns its base and closes it on shutdown; the price is that two connections to one server do not share SSH sessions.
@@ -97,13 +103,13 @@ The engine keeps its own table instead: connection id, generation, backend, numb
 - At most two replaced backends of a connection may still be busy. The next one stays in use, because the reason can also be a single folder of a healthy server, such as a dead mount, and then the other folders still work. For the same reason, the backend of the local disk is never replaced. At most 500 calls can use one backend at a time.
 - A delete, an edit or a trust change raises the generation of that connection and of every connection that refers to it. New work opens a new backend. The old one is shut down in the background after its last user has finished, as are backends unused for 5 minutes.
 
-**Global settings, set once at start:** `AskPassword=false`, `MaxStatsGroups=100000`, `ConnectTimeout=15s`, `LowLevelRetries=3`, `DefaultTime` empty (section 7), cache folder under ours, log handler ours. The idle `Timeout` stays at 5 minutes because remote hash commands can be silent for that long. With the default 10 retries, one design trial measured almost 4 minutes before S3 reported a closed port.
+**Global settings, set once at start:** `AskPassword=false`, `MaxStatsGroups=100000`, `ConnectTimeout=15s`, `LowLevelRetries=3`, `DefaultTime` empty (section 7), cache folder under ours, log handler ours. The idle `Timeout` stays at 5 minutes because remote hash commands can be silent for that long. Without `--debug`, `internal/engine` passes on what rclone logs only from the level "notice" upwards: one below, each copied file has a line of its own. It also drops the line about each symbolic link, which names an rclone option; the listing has the link anyway. With the default 10 retries, one design trial measured almost 4 minutes before S3 reported a closed port.
 
-**Known limits of rclone** that shape later sections: some failed listings look like empty folders (section 7); an interrupted file restarts from zero; a missing common hash counts as success (`fs/operations/operations.go:65`); local symlinks and special files are left out of listings with only a log line; zoho and pcloud keep the addresses of a region in global variables, so two connections of one provider can disturb each other; there is no general API for versions, trash or locks. DRACOON, iRODS and Cryptomator are missing and will be our own `fs.Register` backends below `internal/rcl`, so forms and queue work unchanged.
+**Known limits of rclone** that shape later sections: some failed listings look like empty folders (section 7); an interrupted file restarts from zero; a missing common hash counts as success (`fs/operations/operations.go:65`); local symlinks and special files are left out of listings with only a log line; zoho and pcloud keep the addresses of a region in global variables, so two connections of one provider can disturb each other; protondrive keeps its whole sign-in in them, so the engine uses only one Proton Drive account until it is restarted; there is no general API for versions, trash or locks. DRACOON, iRODS and Cryptomator are missing and will be our own `fs.Register` backends below `internal/rcl`, so forms and queue work unchanged.
 
 ## 5. Connections, configuration and secrets
 
-A connection has an `id`, a `label` for people, a provider `type`, a `root` path and options. An empty root means the provider's default, which is the home folder on SFTP; `/srv` is absolute. A `local` connection with an empty or relative root also starts in the user's home folder, because rclone would take the folder the engine happens to run in. A label has 1 to 100 characters without control characters and need not be unique. The id is `c_` plus 12 random lower-case base32 characters. It is the rclone remote name and never changes, because rclone builds cache paths from the name. `local` is a built-in id for the user's own disk.
+A connection has an `id`, a `label` for people, a provider `type`, a `root` path and options. An empty root means the provider's default, which is the home folder on SFTP; `/srv` is absolute. A `local` connection with an empty or relative root also starts in the user's home folder, because rclone would take the folder the engine happens to run in. A label has 1 to 100 characters without control characters and need not be unique. The id is `c_` plus 12 random lower-case base32 characters. It is the rclone remote name and never changes, because rclone builds cache paths from the name. `local` is a built-in id for the user's own disk. Its root is `/`, because other disks and shared folders are outside of the home folder. Its field `home` has the path of the home folder, and the web screens begin there; `filebridge ls local:` shows the root.
 
 **No rclone strings in the API.** Clients send a connection id and a path. A raw `remote:path`, a connection string or an inline remote is refused everywhere. From phase 1, wrapper options (`remote`, `upstreams`) take `{"connection": "c_...", "path": "..."}`, and the engine writes the rclone form. References must exist and must not form a cycle, and a connection in use cannot be deleted. For union, a path ending in `:ro`, `:nc` or `:writeback` is refused because rclone reads it as a setting.
 
@@ -111,7 +117,7 @@ A connection has an `id`, a `label` for people, a provider `type`, a `root` path
 
 `internal/policy` gives every option one class. Two CI tests compare the build with reviewed lists in `internal/policy/testdata`, so an rclone upgrade cannot add something unnoticed:
 - `options.txt` has all options whose name or help text suggests a program, a local file, a password in an address or weaker encryption, all with a special class, and all sensitive ones that people may see.
-- `exec_packages.txt` has every package in the build that imports `os/exec` (21 today on Linux and macOS, 20 on Windows), with a note on how it can be reached. Names alone are not enough: `env_auth` looks harmless and runs programs.
+- `exec_packages.txt` has every package in the build that imports `os/exec` (22 today on Linux and macOS, 21 on Windows), with a note on how it can be reached. Names alone are not enough: `env_auth` looks harmless and runs programs.
 
 | Class | Examples | Rule |
 |---|---|---|
@@ -122,7 +128,7 @@ A connection has an `id`, a `label` for people, a provider `type`, a `root` path
 | file | `sftp.key_file` | allowed; marked in the form as reading a local file |
 | exec | `sftp.ssh`, `webdav.bearer_token_command`, `use_az` and `env_auth` of azureblob and azurefiles, `env_auth`, `profile` and `shared_credentials_file` of s3 | can run a local program; refused, see below |
 | weakens | `ftp.no_check_certificate`, `sftp.use_insecure_cipher`, `sftp.ciphers`, `key_exchange` and `macs` (they can name broken algorithms), `webdav.auth_redirect`, any unencrypted connection (section 6) | needs explicit acceptance per connection (phase 1); refused until then |
-| managed | `sftp.host_keys`, `known_hosts_file`, `pin_host_key`, `host_key_algorithms`, `ask_password`, `crypt.strict_names` | set only by the engine |
+| managed | `sftp.host_keys`, `known_hosts_file`, `pin_host_key`, `host_key_algorithms`, `ask_password`, `crypt.strict_names`, `cache.tmp_upload_path`, `s3.no_head` | set only by the engine |
 | denied | `global.*`, `override.*` | always refused |
 
 - The guard enforces exec, managed, weakens and denied again when a connection opens, so imported data cannot skip them.
@@ -130,7 +136,7 @@ A connection has an `id`, a `label` for people, a provider `type`, a `root` path
 - **Addresses.** It must be clear which part of an address is the password. Otherwise answers and logs would show a piece of it, or a wrong server. So an `@` after the server name is `option_invalid` if there is a `:` anywhere between the scheme and it. In a path it is written `%40`; this concerns a Nextcloud server on its own port whose user names are e-mail addresses. In a user name or password, `/ ? # @` are written `%2F %3F %23 %40`. `socks_proxy` has rclone's form `user:password@host:port`, without a scheme, and allows only one `@`, because rclone ends the login at the first one and decodes nothing.
 - Options that no form mentions, such as session keys that a backend stores by itself, are treated as secret.
 - **Exec.** The s3 and Azure options are in this class because with `env_auth` the AWS library runs the `credential_process` command of the named file (*tested*; `backend/s3/s3.go:1492`), and the Azure library runs `az`, `azd` and PowerShell (`backend/azureblob/auth/auth.go:347`). Phase 1 adds a local setting that allows exec options. No API route can write it. External `ssh` is needed for ProxyJump hosts, so this must arrive together with the `~/.ssh/config` import.
-- When an edit changes where a connection points (host, URL, endpoint, proxy), the client must send the secrets again (`secrets_required`). Otherwise an API client could redirect a stored password to its own server.
+- An edit must never send a stored password to another server. So today only the user name and secrets can change (see "Changing a connection"). When other options can change too, an edit of where a connection points (host, URL, endpoint, proxy) will need the secrets again (`secrets_required`).
 
 ### Creating a connection
 
@@ -140,6 +146,10 @@ A connection has an `id`, a `label` for people, a provider `type`, a `root` path
 4. Save the store. Only after a successful save does the connection exist. A failed save is an error to the caller and leaves nothing behind.
 
 Creating does not test the server; `POST /v1/connections/{id}/check` does. A few providers (internxt, pikpak, iclouddrive, seafile with two-factor login, storj with a new access grant) sign in during step 2, so that step runs in `Do` with its time limit. *Rejected:* a check during every creation, because offline users could not add connections and the trust question would block saving.
+
+### Changing a connection
+
+A password that was changed at the server can be entered again, and the connection keeps its id, so transfers that wait for it can go on. `PATCH` takes new values for `user`, `username`, `email`, the `account` of B2, which is the id of its key, and all options of the class secret. Every other option is `option_denied`: it says where the connection leads. The new values go through the validation and the draft of a new connection, together with the options that are no secrets. The saved secrets stay out of the draft, because they are obscured already. Providers that would sign in with a question answer `setup_required` here too. Afterwards the open backend is closed, and the queue tries the connection again with one step (section 8).
 
 Phase 1 turns drafts into an API resource: the client answers rclone's questions one by one, and OAuth uses rclone's own flow with `oauthutil.OpenURL` replaced so that the client opens the browser. Only one sign-in can run at a time, because rclone uses one fixed port, 53682.
 
@@ -160,13 +170,14 @@ Connections, options, tokens and trusted server keys live in one file, `connecti
 - Each request that needs the store asks the key source again, so nothing has to be restarted after the vault was unlocked. Requests that arrive together share one question.
 - The question to the user has no time limit, and there is never a second one behind it: with GNOME Keyring 50.0 the refusal of the first could then block the keyring for every program. Requests wait for 3 seconds and then get `store_locked`, so that a client can tell the user about the question. An engine that is stopped and started while its question is open does ask a second time; that is a known limit.
 - If the user refuses, the next request asks again. So while the store is not `ready`, a client must not poll a route that needs it. `GET /v1/engine` and the listings of `local` never ask.
+- Transfers that need a connection wait too. The queue asks once for all of them, and again only when the user resumes one or starts another. As soon as the store is open, they go on by themselves (section 8).
 
 Why not one vault item per secret: Windows limits an item to 2560 bytes ([CREDENTIALW](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw)), tokens change at every refresh, and rclone's `Sensitive` flag is a hint (230 options carry it without being passwords, including host names). *Rejected:* rclone's own encrypted config file. It has no room for labels, trust records or a second key. *Rejected:* a table in the state database. Connections are small and precious, the database is large and partly rebuildable, and a user must be able to delete one without losing the other.
 
 | Key source | Used for | State |
 |---|---|---|
 | `secret-service`: the Secret Service over D-Bus, such as GNOME Keyring, KWallet or KeePassXC | Linux desktops | built, tested with GNOME Keyring |
-| `keychain`: the classic keychain through the Security framework | macOS | built, has not run on a Mac yet |
+| `keychain`: the classic keychain through the Security framework | macOS | built, tested in CI |
 | `file`: a file outside of the engine's folders | servers without a vault, if the user asks for it; permanent warning in `GET /v1/engine` | built, except on Windows |
 | systemd credential; passphrase (Argon2id) entered after each start | headless servers | phase 1 |
 | DPAPI-protected file | Windows | phase 6 |
@@ -213,7 +224,7 @@ HTTP/1.1 with JSON on `127.0.0.1`, at a port chosen by the system. There is no o
 - Over SSH, without a desktop, when the opener fails and when the user presses Enter, the CLI prints the address, an `ssh -L` line and a code for the sign-in page. The code is a ticket too. At a terminal it appears only after Enter, because it does not live long. This also covers a browser in a snap or flatpak that cannot read the file (unverified) and a system that opens HTML files in an editor.
 - The page takes the ticket out of the address first. The browser's list of visited pages can keep it, so the page remembers a hash of each ticket and never sends one again. It sends the ticket once, and keeps the session token in `sessionStorage`. A closed tab cannot use it any more, but that does not end the session, and Chromium leaves the token in its profile folder on the disk, also after it was closed (*tested*).
 - A ticket lives for 15 seconds and works once. Nobody can say which of two users was the right one, so a second use, however late, ends the session that the first one has opened, with its running requests, and leaves a warning in `GET /v1/engine`.
-- Tickets and sessions are kept in memory only and end with the engine. A session also ends when it has had no request for an hour, so that a token left on the disk is soon worthless. A running request, such as the event stream, counts for as long as it lasts. An open page therefore stays signed in, unless the browser has put it to sleep for that long. There is no route to sign out. After a session has ended, the page offers no field for a code: it cannot tell who has answered, and the code would go to that program. A session has the rights of the owner, but it cannot make tickets: sessions made from a stolen one would survive the rule above.
+- Tickets and sessions are kept in memory only and end with the engine. A session also ends when it has had no request for an hour, so that a token left on the disk is soon worthless. A running request, such as the event stream, counts for as long as it lasts, and a page without one asks at least every ten minutes. An open page therefore stays signed in, unless the browser has put it to sleep for that long. There is no route to sign out. After a restart the engine has another port, so an open page cannot come back by itself. It says so, and `filebridge ui` opens a new one. For the browser that is another site, so what it keeps for the page, such as the colours, begins anew. After a session has ended, the page offers no field for a code: it cannot tell who has answered, and the code would go to that program. A session has the rights of the owner, but it cannot make tickets: sessions made from a stolen one would survive the rule above. For the same reason no copy reads the runtime file, whose token could make them (section 8, "The places of the engine").
 
 - With the token, a session gets a `client` id and a `proof_key`. After every break the page asks `GET /v1/hello` for a proof before it sends its token again, so a program that has taken the port of an ended engine learns nothing. For sessions the proof covers the address that the page has used, because behind an SSH port forwarding it knows no other; no other engine knows the session. Two risks remain: the moment between the proof and the request, because a page cannot choose its connection, and a page that is loaded anew from a foreign program on the old port.
 
@@ -221,7 +232,7 @@ HTTP/1.1 with JSON on `127.0.0.1`, at a port chosen by the system. There is no o
 
 **Web files.** `go generate ./internal/webui` copies the result of `npm run build` into the package, and the next `go build` embeds it. A program that was built without them answers every page with status 503 and the steps to add them. The Content-Security-Policy allows only the page's own files and the engine: no inline scripts or styles, no `data:` addresses, no frames. Files below `/assets/` have a hash in their name and never expire, the others are asked for again each time. Every other path without a file extension answers with `index.html`, so addresses inside the screens have no extension, and names of remote files stand behind the `?`.
 
-### Routes in the skeleton
+### Routes
 
 | Route | Result |
 |---|---|
@@ -233,9 +244,12 @@ HTTP/1.1 with JSON on `127.0.0.1`, at a port chosen by the system. There is no o
 | `GET /v1/connections` | list, never with secrets |
 | `POST /v1/connections` `{label, type, root, options}` | 201 with the new connection |
 | `GET`, `DELETE /v1/connections/{id}` | one connection |
+| `PATCH /v1/connections/{id}` `{options}` | 200 with the connection; new values for the user name and secrets, nothing else (section 5) |
 | `POST /v1/connections/{id}/check` | opens it and lists its root; 200 with `{complete, warnings}`, or an error such as `trust_required` |
 | `POST /v1/trust/{challenge}` `{"decision": "accept" or "replace"}` | 204; `accept` for a changed key answers 409 `trust_required` again |
 | `GET /v1/connections/{id}/files?path=&cursor=` | one folder, see below |
+
+`DELETE` answers 409 `in_use` while a transfer that has not ended uses the connection. It does the same while the engine still has to delete an unfinished copy there, because nobody could do that without the connection; with `?force=true` the unfinished copy stays at the server. The routes for copying are in section 8.
 
 ### Routes for the web sign-in
 
@@ -243,21 +257,27 @@ HTTP/1.1 with JSON on `127.0.0.1`, at a port chosen by the system. There is no o
 |---|---|
 | `POST /v1/ui/tickets` | 201 `{id, ticket, expires_at, used}`; a web session gets `bad_request` |
 | `GET /v1/ui/tickets/{id}` | the same without `ticket`; the id is a hash of the ticket and no secret |
-| `POST /v1/ui/session` `{ticket}` | 201 `{token}`; no token needed; a wrong, old or used ticket answers 401 `unauthorized` |
+| `POST /v1/ui/session` `{ticket}` | 201 `{token, client, proof_key}`; no token needed; a wrong, old or used ticket answers 401 `unauthorized` |
 
-Phase 1 adds capabilities to `check` (section 8) and 409 `in_use` to deletes. Reserved for later phases: `/v1/drafts`, `/v1/import`, `/v1/transfers`, `/v1/events`, `/v1/volumes`, `/v1/clients`.
+Later in phase 1, `check` also returns the capabilities (section 8). Reserved for later phases: `/v1/drafts`, `/v1/import`, `/v1/volumes`, `/v1/clients`.
 
 **Form schema.** Each field has `name`, `kind` (text, password, bool, int, float, size, duration, time, tristate, list, choice, multi_choice, encoding, connection_ref), help, default, `required`, `advanced`, `class`, `choices`, `only_choices` and `provider` (rclone's filter, including the `!A,B` form). An unknown type becomes `text`. Fields are a list, not a map: `koofr.password` exists three times with different provider filters. Hidden backends are left out. Options that rclone hides from its own form are included as `advanced`, so that clients know the class of everything that can be stored.
 
-**Paths** are relative to the connection's root. Refused with `bad_request`: a leading `/`, a `.` or `..` segment, NUL, and empty segments, including a trailing slash. A backslash counts as a slash here, because servers on Windows take it for one. The look-alikes `．．` and `／` count as dots and slashes, because rclone turns them back with some values of the option `encoding`, and the path would leave the root (*tested* with sftp); rclone writes a real name of that kind with a quote sign. For ftp and smb the guard adds the separators that are missing in `encoding`, because there a slash at the start leads to the root of the server, and smb also separates at a backslash. rclone answers `sub/` and `sub//deep` with an empty list and no error (*tested*). Only where the backend reports `DoubleSlash` (S3 for most services, and azureblob) are empty segments allowed, because such keys can exist there. `BucketBased` is not enough: SMB reports it too, and B2, Swift and others clean the path and would answer for a different folder. Everything else reaches the backend unchanged. If a name is not valid UTF-8, its entry also carries `path_b64` (base64url of the raw bytes, without padding), because JSON would silently damage it; requests accept `path_b64` from phase 1.
+**Paths** are relative to the connection's root. Refused with `bad_request`: a leading `/`, a `.` or `..` segment, NUL, and empty segments, including a trailing slash. A backslash counts as a slash here, because servers on Windows take it for one. The look-alikes `．．` and `／` count as dots and slashes, because rclone turns them back with some values of the option `encoding`, and the path would leave the root (*tested* with sftp); rclone writes a real name of that kind with a quote sign. For ftp and smb the guard adds the separators that are missing in `encoding`, because there a slash at the start leads to the root of the server, and smb also separates at a backslash. rclone answers `sub/` and `sub//deep` with an empty list and no error (*tested*). Only where the backend reports `DoubleSlash` (S3 for most services, and azureblob) are empty segments allowed, because such keys can exist there. `BucketBased` is not enough: SMB reports it too, and B2, Swift and others clean the path and would answer for a different folder. Everything else reaches the backend, for local and sftp in the way in which their listings write it. If a name is not valid UTF-8, its entry also carries `path_b64` (base64url of the raw bytes, without padding), because JSON would silently damage it; requests accept `path_b64` from phase 1.
 
-**File entry:** `{"name", "path", "kind": "file" or "folder", "size", "mtime"}`. `size` is null for folders and when unknown, such as Google documents. `mtime` is null when the backend needs an extra request per file to read it (`SlowModTime`: S3, Swift and others) or has none. For folders without a time rclone returns its `DefaultTime` (`fs/dir.go:90`), normally 1 January 2000; the engine sets that to the zero time and returns null. It does the same for the start of 1970 and for the current time, which some backends make up. Names are not normalised. rclone shows control characters as visible symbols (U+241B for ESC) and translates them back in paths that clients send.
+**How names are written.** In a path, rclone writes a symbol for what cannot be there: ␊ (U+240A) for a line break, ／ for a slash in a name. If a name really has such a symbol, a quote sign (‛, U+201B) comes before it. Clients send paths back as they got them, and only the command line translates, for paths on this computer.
+- With rclone's usual option `encoding`, two names can become one path: `a‛b` and `a‛‛b` are both `a‛‛b`, which leads to the second one, and a copy of the first would have the wrong content (*tested*). So the guard sets `encoding=Raw` for `local`, except on Windows, and for `sftp`, unless the user has chosen another one: then every name on the disk has a path of its own.
+- What is left are backends below a wrapper, other servers, and services in which a folder can have several files of one name, such as Google Drive. There, entries that share a path are all left out, with `complete: false`, because the path leads to only one of them.
+- The root of a connection is typed as it is on the server.
+- A disk of a Mac refuses names that are not valid UTF-8. A copy there gets a quote sign and two digits for each byte that is wrong.
+
+**File entry:** `{"name", "path", "kind", "size", "mtime"}`. `kind` is `file`, `folder`, `link` (a symbolic link that is not followed) or `special` (a pipe, a socket or a device). The last two can neither be read nor copied, have no size and no time, and appear only for the local disk; the engine adds them, because rclone leaves them out with no more than a log line. `size` is null for folders and when unknown, such as Google documents. `mtime` is null when the backend needs an extra request per file to read it (`SlowModTime`: S3, Swift and others) or has none. For folders without a time rclone returns its `DefaultTime` (`fs/dir.go:90`), normally 1 January 2000; the engine sets that to the zero time and returns null. It does the same for the start of 1970 and for the current time, which some backends make up. Names are not normalised.
 
 **Listing:** `{"entries", "complete", "warnings", "next"}`. `next` is a cursor or null, and clients must follow it. The skeleton always sends the whole folder with `next: null`; from phase 1 the engine keeps reading a very large folder after the request ends and serves it in pages.
 
 `complete` is part of the contract because rclone returns some failed listings as success. Only a complete listing may prove that something was deleted or drive a sync. After each listing the engine checks:
 - **Recorded errors.** `local` answers an unreadable folder with an empty list and no error, and only counts the error in the statistics (`backend/local/local.go:722`). An error recorded in the call's statistics group therefore gives `remote_denied` or `remote_error` if there are no entries, and `complete: false` with warnings if there are some.
-- **Not found.** `local` calls every failed lookup "not found", also a missing permission above the folder (`backend/local/local.go:714`). So the engine confirms it by listing the parent, and further up if needed. Only a complete parent listing without that name gives `path_not_found`. `local` leaves symbolic links and special files out of a listing and says "not found" for a link whose target cannot be opened, so there the engine also looks at the disk itself: a name that exists gives `remote_error` or `remote_denied`. If the name is there as a file, the answer is `not_a_folder`. Everything else, including a missing root, is an error, because an unmounted disk looks the same.
+- **Not found.** `local` calls every failed lookup "not found", also a missing permission above the folder (`backend/local/local.go:714`). So the engine confirms it by listing the parent, and further up if needed. Only a complete parent listing without that name gives `path_not_found`. `local` says "not found" for a link whose target cannot be opened, so there the engine also looks at the disk itself: a name that exists gives `remote_error` or `remote_denied`. If the name is there as a file, the answer is `not_a_folder`. Everything else, including a missing root, is an error, because an unmounted disk looks the same.
 - **Files.** Some backends, such as WebDAV, show a file as an empty folder. If a listing is empty or fails for an unclear reason, the engine asks whether the path is a file and confirms it through the parent. If the backend says so but the parent does not confirm it, the answer is `remote_error`.
 - **Folders that go away.** `local` reads the names first and then looks at each file, and takes what is gone for deleted (`backend/local/local.go:756`). If the folder is moved or its disk is detached meanwhile, the rest would be missing without an error. So the engine looks at the folder before and after, and answers `remote_error` if it is not the same one any more (*tested* with a rename).
 - **Links on SFTP.** rclone shows a link whose target it cannot open as a small file, although it can be a folder. These links, and special files such as pipes, are left out, with `complete: false`.
@@ -272,56 +292,106 @@ Phase 1 adds capabilities to `check` (section 8) and 409 `in_use` to deletes. Re
 - **Unreadable names.** With a wrong password, crypt skips every name and returns an empty folder. `strict_names=true` turns this into `remote_error` with the number of names (*tested*). Showing the readable names with `complete: false` comes in phase 1.
 - **Union** reports an error only if every member failed (`backend/union/union.go:700`). It stays refused until `internal/rcl/safety` wraps each member and records its errors in the statistics group.
 - **Object stores.** Folders are only name prefixes, and a missing one lists as empty and complete. `check` reports this as `folders_are_virtual` in phase 1. There an empty listing does not say whether the folder exists; the parent listing does.
-- **Known gaps:** the symlinks and special files that `local` leaves out do not make a listing incomplete yet. Phase 1 must show them before anything uses a local listing as proof of a deletion. Below a wrapper such as crypt, the look at the disk ("Not found"), the rules for local folders that go away and for links on SFTP, and the rule for empty Azure and QingStor roots are missing; they come with `internal/rcl/safety`. With an endpoint of its own, google cloud storage, oracleobjectstorage, sharefile and internetarchive take any JSON object for an empty list. If the root of a WebDAV connection is refused in the form of a list entry, the answer says that the root is a file. Other backends also drop items with only a log line: drive when Google says that a search was incomplete (`backend/drive/drive.go:1151`), and netstorage, premiumizeme, filefabric and sharefile for kinds of items they do not know. Each needs a rule before its listings drive a sync.
+- **Known gaps:** below a wrapper such as crypt, the links and special files of the local disk, the look at the disk ("Not found"), the rules for local folders that go away and for links on SFTP, and the rule for empty Azure and QingStor roots are missing; they come with `internal/rcl/safety`. With an endpoint of its own, google cloud storage, oracleobjectstorage, sharefile and internetarchive take any JSON object for an empty list. If the root of a WebDAV connection is refused in the form of a list entry, the answer says that the root is a file. Other backends also drop items with only a log line: drive when Google says that a search was incomplete (`backend/drive/drive.go:1151`), and netstorage, premiumizeme, filefabric and sharefile for kinds of items they do not know. Each needs a rule before its listings drive a sync.
 
-**Errors:** `{"error": {"code", "message", "retryable", "details"}}`. Clients act on `code` only. Messages pass the secret filter. The text of an unexpected error goes only to the log, and the client gets a general `internal` message.
+**Errors:** `{"error": {"code", "message", "retryable", "details"}}`. Clients act on `code` only. Messages and warnings pass the secret filter. After it, a text of more than 2000 bytes loses its middle, because a server can answer with a whole web page, and an event about a transfer is sent again and again. The same is done before an error gets into the database. The text of an unexpected error goes only to the log, and the client gets a general `internal` message.
 
 | Status | Codes |
 |---|---|
 | 400, 401, 403, 421 | `bad_request`; `unauthorized`; `bad_origin`; `bad_host` |
 | 404 | `not_found` (connection, provider, challenge, client), `path_not_found` |
-| 409 | `trust_required` (with `details.challenge`), `not_a_folder`, `store_uninitialised` |
+| 409 | `trust_required` (with `details.challenge`), `not_a_folder`, `store_uninitialised`, `in_use` |
 | 422 | `option_invalid` (with `details.field`), `option_denied`, `setup_required` |
 | 423, 500 | `store_locked`, `store_wrong_key`; `store_damaged`, `store_save_failed`, `internal` |
 | 502, 503, 504 | `remote_auth_failed`, `remote_denied`, `remote_error`; `remote_unreachable`, `engine_stopping`; `remote_timeout` |
 
-Anything unclear is `remote_error`, never `path_not_found`. This matters: when a File Provider extension reports "no such item", macOS tries to delete the local copy ([fetchContents](https://developer.apple.com/documentation/fileprovider/nsfileproviderreplicatedextension/fetchcontents(for:version:request:completionhandler:))).
+A connection that ended before the answer, and the HTTP statuses 429 and 503, are `remote_unreachable`: the same request can work later. 502 and 504 are `remote_error`, because a gateway can give up on the same large file each time. Anything unclear is `remote_error`, never `path_not_found`. This matters: when a File Provider extension reports "no such item", macOS tries to delete the local copy ([fetchContents](https://developer.apple.com/documentation/fileprovider/nsfileproviderreplicatedextension/fetchcontents(for:version:request:completionhandler:))).
 
-**Streaming (phase 1).** `GET /v1/events` sends server-sent events, read with `fetch` so the token stays in a header. Events have increasing ids and are hints; the `GET` routes are the truth. If a client resumes from an id the engine no longer has, it gets `resync` and reloads. File content is streamed with `Range` and always sent as an attachment. If a stream breaks, the engine closes the connection before `Content-Length` is reached, so the client sees an error and not a short file.
+**Streaming.** `GET /v1/events` sends server-sent events, read with `fetch` so the token stays in a header, and a comment every 15 seconds as a sign of life. Events have increasing ids and are hints; the `GET` routes are the truth. The engine keeps only the newest event of each of the last 1000 transfers, so a client that reads slowly skips steps and always gets the newest state. If a client resumes with `Last-Event-ID` from an id that is no longer known or belongs to an earlier engine, it gets `resync` and reloads. A browser opens at most six connections to one address, for all of its tabs together, so six tabs with a stream would lock out every request. The web screens therefore keep at most three streams in one browser (Web Locks), give up that of a tab which nobody has looked at for 10 seconds, and read the lists every two seconds in a tab without one (not the connections while the store is locked, see section 5). File content (later in phase 1) is streamed with `Range` and always sent as an attachment. If a stream breaks, the engine closes the connection before `Content-Length` is reached, so the client sees an error and not a short file.
 
 **Versioning.** The path starts with `/v1`. Within v1 we only add fields, routes and codes, and clients ignore what they do not know. A client that finds another `api` number in `engine.json` stops with a clear message.
 
-## 8. Transfers and queue (phase 1)
+## 8. Transfers and queue
 
-Our own SQLite queue is the only truth. rclone jobs live in memory, are renumbered at restart and expire, so they are used only as the wrapper in `Do`. A statistics group per attempt gives live byte counts.
+Our own SQLite queue is the only truth. rclone jobs live in memory, are renumbered at restart and expire, so they are used only as the wrapper in `Do`.
 
-- **Shape.** A *planner* turns a request into one row per file; an *executor* runs rows. The planner writes one folder per database transaction, so a restart continues the scan. Previews, schedules and folder sync are later planners on the same tables.
-- **Item states:** `queued`, `copying`, `verifying`, `committing`, `done`, `skipped`, `needs_decision`, `failed`, `cancelled`. Each step is written to the database before it is done, so every interruption has one next action. Recovery only ever deletes files whose exact name is recorded.
-- **Capabilities**, returned by `check`: `{hashes, move, copy, share_link, quota, case_insensitive, uploads_visible, slow_mtime, folders_are_virtual}`. They come from rclone's `Features`, except `uploads_visible`, which is true if *any* backend below the connection has `PartialUploads`. rclone's own flag is false for chunker and cache over sftp, and for a union of sftp and an object store, although a half-written file is visible there.
-- **Upload method**, chosen from capabilities, never from a provider name:
-  - If a half-written file would be visible, or this is unclear, and `Move` exists: upload to `.fb-<item id>.part`, verify, check the target again, move an old file to trash, rename.
-  - Otherwise upload directly. An old file is first copied to trash on the server. If neither copy nor move exists, replacing needs explicit consent.
-  - Both run with `Inplace=true`, so rclone adds no temporary name of its own. On SFTP servers without `posix-rename`, rclone deletes the target before renaming (`backend/sftp/sftp.go:1980`), so our move to trash must come first. A file that someone else writes between our last check and the rename is still lost (section 11).
-- **Verification.** We call `CheckHashes` ourselves and record `hash:<type>`, `readback` or `size_only`. `hash` counts only if the server computed the value. Some values are just what the client sent: hasher keeps its own (*tested:* a server that corrupted uploads still passed), and S3 multipart uploads and large B2 files return one from metadata (`backend/s3/s3.go:4237`, `backend/b2/b2.go:1782`). A reviewed table says which hashes to trust per backend; the default is to read the file back, as when there is no common hash. `size_only` is a choice per connection and shows as "copied, not verified". A move deletes its source only after `hash` or `readback`.
-- **Conflicts.** The default is to keep both: `name (2).ext`. Names are compared in NFC form, and without case where the target ignores case. Skipped symlinks and special files appear as skipped items, not as silence.
-- **Trash.** The provider's own where it exists, otherwise `.filebridge-trash/<date>/<operation>/<path>` on the same connection. If the connection's root is above the buckets, the trash folder goes inside the bucket of the affected file, because `.filebridge-trash` is not a valid bucket name ([S3 rules](https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html)).
-- **Offline targets.** Each connection has a gate: online, offline, throttled or blocked. A network error closes it without using up an attempt, and one queued file then acts as the probe, after 5 seconds and doubling to 5 minutes. Sign-in and host key errors block until the user acts.
-- **Read-only and append-only** are properties of a connection, enforced in one place, `internal/rcl/safety`, and they apply to every wrapper above it.
-- **Database.** SQLite comes from `modernc.org/sqlite`, which needs no cgo, in WAL mode. *Rejected:* bbolt. It is already in the module graph, but we would maintain the indexes by hand.
+This part copies, and nothing else: nothing at the target is ever replaced, and nothing at the source is ever deleted. Replacing, moving and the trash come later in phase 1 (end of this section).
 
-### Transfer routes (first part of phase 1)
+### Routes
 
-The JSON types are in `internal/wire/transfer.go`. This part copies only: nothing at the target is replaced, nothing at the source is deleted, so it needs no trash. The web screens are built against these routes. They rely on lists that are never null, and on `resume` for a waiting transfer: the user has approved a server key or solved another problem, and the transfer tries again at once.
+The JSON types are in `internal/wire/transfer.go`. The command line and the web screens use the same routes. The screens rely on lists that are never null, and on `resume` for a waiting transfer: the user has approved a server key or solved another problem, and the transfer tries again at once.
 
 | Route | Result |
 |---|---|
-| `POST /v1/transfers` `{sources, target, on_conflict}` | 201 with the transfer; the folders are read afterwards |
+| `POST /v1/transfers` `{sources, target, on_conflict}` | 201 with the transfer; the folders are read afterwards; 404 `not_found` for an unknown connection; 400 `bad_request` with the field `sources` or `target` for a path that is wrong for every server (section 7, "Paths") |
 | `GET /v1/transfers`, `GET /v1/transfers/{id}` | newest first; one transfer |
 | `GET /v1/transfers/{id}/items?state=&cursor=` | one page of files |
 | `POST /v1/transfers/{id}/pause`, `/resume`, `/cancel` | 200 with the transfer; asking twice is no error; `resume` also ends the wait of a waiting transfer |
-| `POST /v1/transfers/{id}/retry` | failed items go back into the queue |
+| `POST /v1/transfers/{id}/retry` | failed items go back into the queue; a folder is read again, and what is new in it is added |
 | `DELETE /v1/transfers/{id}` | removes a finished or cancelled transfer from the list, never a file |
+| `POST /v1/transfers/clear` | 200 `{removed}`; removes all transfers that have finished without a failed file and without a warning |
 | `GET /v1/events` | server-sent events `transfer`, `transfer_removed`, `resync`; at most four per second for one transfer |
+
+A target is a folder that exists. Whether a path exists, and whether it may have empty names such as in `a//b`, turns out later, because the server has to be asked: then the item fails. A source is a file, a folder or, with an empty path, everything in a connection, whose content then goes right into the target. `cp` in the command line does the same (section 13).
+
+### Planner
+
+The planner turns a request into one row per file and folder. It writes each folder in one transaction, so after an interruption the folder was either read or not.
+
+- **Order.** First all folders are read, then all folders are made at the target, then files are copied. If the target lies inside of its source by a way that nobody can see, such as a second connection to the same server, the copy would otherwise find itself and never end. The price is a later first byte for very large trees.
+- **What the user has chosen** is looked up in the listing of the folder above it, which is read once for all of them, because a shell can name thousands of files of one folder.
+- **Names** are decided once, when a folder is read. They are compared in NFC form, and without case where the target ignores case. For FTP that is always so, because nobody can ask the server. A ／ in a name is written as the target writes it (section 7). `keep_both`, the default, gives a file the name `name (2).ext`; a whole folder whose name is taken becomes `name (2)`. `skip` goes into the existing folder and leaves out only the files whose names exist there. If something that the user has chosen gets another name, the transfer has a warning with it, for the first ten of them; for the rest, and for what is inside of a folder, the item has the new name in its target.
+- **What cannot be copied** is an item in the state `skipped` with the reason: links and special files of the local disk (section 7), names that the target refuses, and files that exist, with `skip`. If a folder could not be read completely, its files are copied and the folder itself is a `failed` item.
+- **The places of the engine**, which are its four folders (section 2) and the key file, are never a source or a target, for no client. Whoever has them can open the store, and has a token that can do more than a web session. They would also leave the computer when somebody copies a home folder. The check (`internal/engine/own.go`) is in front of every list, new folder and upload on the local disk, follows links, and compares folders and not names, so it also covers other connections to the disk. Inside of a larger folder they are `skipped`. To choose one of them gives `failed`.
+- **Links on servers.** SFTP, WebDAV and other servers follow symbolic links and mostly do not tell, so a folder behind a link is copied like any other. A link that leads back to a folder above it would be read deeper and deeper, and with two of them that would never end. So a folder is skipped if it has exactly the names of a folder above it, among them the way down to itself with the same time, and if all its files have the same size and time as those there, or if three folders above it have these names. On the local disk, links are seen as what they are.
+- **The target folder** has to be seen before the first file goes there, also after a restart: its disk may not be mounted, and the files would end up below the empty mount point. The engine looks again before and after each new folder and each file. For the same reason nobody makes the missing root of a connection, except for a bucket. If the folder has been there before, the transfer waits until it is back, with `path_not_found` as the reason.
+  - *On the local disk* the engine remembers where the disk of the target was mounted, and compares.
+  - *A marker* covers what the mount point cannot show: a server, and another disk at the same place. rclone makes missing folders by itself, so the target folder can be there again, on the disk below, perhaps with the same files from an earlier copy. So before anything else a transfer puts a small file `fb-<id>.partial` into the target folder, and deletes it at the end. It looks for the marker before and after each step, also after a file has got its name and after it has read which names the target has. If the marker is gone, the transfer waits. The user may have deleted it on purpose, and says so with a pause and `resume`; then the engine does not look again. If a target takes no marker, some of the copied files have to do. Object stores have no disk that could go away, so they get none.
+
+### Executor
+
+Four files are copied side by side, shared evenly between the transfers. A transfer that would have none of them gets one more, up to eight files in all, because the files of the others can take hours. A file that has made no progress for 10 seconds counts only for its own transfer. Otherwise four files for one frozen server would hold up every other transfer until rclone gives the connection up, which takes minutes.
+
+The states of an item are `queued`, `copying`, `verifying`, `committing`, `done`, `skipped`, `failed` and `cancelled`. Each step is written to the database before it is done, so every interruption has one next action: an upload that was verified gets its final name, any other is discarded and begins again. The table `uploads` holds every upload that has begun and is not done. It is the complete list of what the engine may delete, and its unique key keeps two uploads from going to one name.
+
+Pause and cancel take effect at once. An upload that is complete still gets its name, because nobody could say whether that has already happened. A cancelled transfer keeps the files that are done and deletes what is half-copied, as soon as the server answers. As long as something of it can still be there, the transfer has a warning that says so, and if it cannot be deleted, one with the name. A transfer keeps 50 warnings and counts the rest.
+
+**Upload method**, chosen from the features of the backend, never from the name of a provider:
+- Object stores, where a file appears only when it is complete, and targets that cannot rename get the file directly under its final name.
+- All others get it as `fb-<id>.partial` in the target folder. It is verified there and then renamed. The id is random and new for every attempt. The name has no dot in front, because some FTP servers hide such files, unless the final name has one too; and it does not end in `.part`, which Nextcloud refuses. Where nobody knows whether a half-written file is visible, as on WebDAV, this method is used too.
+- rclone's own temporary names and checks are off, because they delete the target when they fail.
+- A copy within one connection goes through the engine as well. Otherwise nobody would read the source for the proof.
+
+**Nothing is replaced.** Before the upload and before the rename the engine looks whether the name is free. If it was taken meanwhile, the copy gets another name, or is skipped. Where a target can refuse at the last moment, it is asked to: the local disk gets a system call that fails for a name in use; SFTP is renamed through `DirMove`, whose plain rename must not replace a file by the protocol, unlike the rename in rclone's `Move`; WebDAV gets `Overwrite: F`; S3 gets `If-None-Match: *`. Every object store is also asked for the name once more before the last bytes are sent: only S3 knows the condition, not every S3 server does, and rclone's chunker does not send it with the object that gets the name. A connection of type compress is refused on top of one that uploads directly, because rclone deletes the object under the final name if the upload fails, also when it is somebody else's. For what is left see section 11.
+
+**Verification.** No file is `done` before its content was proven, and `verified` says how:
+- `hash:<type>` counts only if the server has computed the hash from what it has stored. That is a reviewed list in `internal/rcl/transfer/verify.go`: sftp, s3, google cloud storage, drive, dropbox, onedrive and box. Many others return what the client has sent: hasher keeps its own (*tested:* a server that corrupted uploads still passed), and large B2 and Azure files have it in their metadata. S3 does too for uploads in parts (`backend/s3/s3.go:4237`), so there the hash of the source is kept from rclone and only the ETag is left.
+- `readback` is the answer everywhere else, and also if a hash does not match: the file is read back and compared by SHA-256 with what was read from the source.
+- The source is compared with its listing before the copy, and with itself afterwards. If it has changed, the copy is discarded and the new version is copied. A change that leaves both size and time as they were cannot be seen; times on SFTP are full seconds.
+- On the local disk, the file, its folder and new folders are flushed to the disk before the item is done. rclone never waits for the disk, so a power failure could otherwise leave an empty file that the queue calls done. What a server does with its disk is not in our hands.
+- If the final name comes more than 10 seconds after the proof, or after a restart of the engine, the temporary file is read back once more before it. A server that has restarted meanwhile can have lost what it had not yet written. If the file is not what was proven any more, or gone, it is copied again, which costs an attempt.
+- `size_only`, as a choice for a connection that shows as "copied, not verified", comes later (section 15, question 4).
+
+**Discard** deletes the temporary file of an upload. A file under its final name it deletes only if the same process has uploaded it, if it still looks as it did then, and if it is known to be bad or its source is still there. The id of the upload in its metadata (`filebridgeitem`, on S3, Azure and others that keep such entries) is not enough, because many programs keep that entry when they change a file. So after a restart a complete file may stay; the next attempt compares it with the source and takes it for the copy if it is the same. If a copy stays that is known to be bad, the transfer has a warning. To recognise its own files, the engine needs what the server says about them, so the options with which rclone does not ask (`no_head`, `no_head_object`) are managed.
+
+### When something fails
+
+- **A connection has a gate.** `remote_unreachable` and `remote_timeout` close it without using up an attempt. One step then tries again after 5 seconds, doubling to 5 minutes, and everything goes on when it succeeds. The transfer is `waiting` with the reason. If a connection of an upload could not be opened, the error says which one, so a wrong password is not sent again. Other errors of an upload do not say it, and then the queue lists the root of both.
+- **After a start of the engine**, one step goes first at each connection. The password can have become wrong meanwhile, and eight steps with a wrong one could lock an account.
+- **Only the user can help** with sign-in errors, server keys and a locked store. The gate then stays closed until the user has acted, because trying again could lock an account. Files that are under way do not ask again either, so a wrong password is sent once and not once for each file. The store has one gate for all connections, because every question for its key can be a window that asks for a password (section 5). An answered question about a server key opens it at once, and so does a new password. When such a question expires, the server is asked once more, so that there is a new one to answer.
+- **Everything else** costs the item an attempt. It is tried again after 5 and 30 seconds, and after the third failure it is `failed`, which does not stop the others. A transfer in which nothing else is left to do meanwhile is `waiting` with that error, and the error is `retryable`, because nobody has to do anything. Errors that would come again, such as a missing file, fail at once. If a step gets no answer or loses its connection twice, although the rest of the connection works, that costs an attempt too: the reason can be a single file, and the transfer would never end.
+- **Known gap:** if an SFTP server goes away in the middle of a download, the error has the same mark as the end of a file. The copy is then taken for one whose source has changed, which is the reason that the user sees, and it can cost an attempt. The file is copied again all the same.
+- `resume` and `retry` try a waiting transfer again at once.
+
+**Database.** `state.db` comes from `modernc.org/sqlite`, which needs no cgo, in WAL mode with `synchronous=FULL`: what is written survives a power failure. Small changes that wait at the same time share one transaction, because each one has to wait for the disk. Its tables have a version. A file from a newer version keeps the engine from starting and is not changed. Every start checks the whole file. A damaged one is renamed to `state.db.damaged-<time>`, an empty one takes its place, and the engine warns until the user deletes the old file. Damage that is found later leaves the mark `state.db.is-damaged` for the next start. If the database cannot be written, for example on a full disk, all transfers wait with that reason. *Rejected:* bbolt. It is already in the module graph, but we would maintain the indexes by hand.
+
+### Later in phase 1
+
+- **Capabilities**, returned by `check`: `{hashes, move, copy, share_link, quota, case_insensitive, uploads_visible, slow_mtime, folders_are_virtual}`. They come from rclone's `Features`, except `uploads_visible`, which is true if *any* backend below the connection has `PartialUploads`. rclone's own flag is false for chunker and cache over sftp, and for a union of sftp and an object store, although a half-written file is visible there.
+- **Replacing and moving.** An old file goes to the trash before the new one gets its name; if neither copy nor move exists, replacing needs explicit consent. On SFTP servers without `posix-rename`, rclone deletes the target before renaming (`backend/sftp/sftp.go:1980`), so our move to the trash must come first. A move deletes its source only after `hash` or `readback`.
+- **Trash.** The provider's own where it exists, otherwise `.filebridge-trash/<date>/<operation>/<path>` on the same connection. If the connection's root is above the buckets, the trash folder goes inside the bucket of the affected file, because `.filebridge-trash` is not a valid bucket name ([S3 rules](https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html)).
+- **Read-only and append-only** are properties of a connection, enforced in one place, `internal/rcl/safety`, and they apply to every wrapper above it.
+- Previews, schedules and folder sync are further planners on the same tables.
 
 ## 9. Items and state for the platform shells (phase 3 contract)
 
@@ -359,30 +429,42 @@ rclone's VFS cannot serve this layer. Its inode numbers are a process counter (`
 | A fake or changed server | host key approval; certificates always checked; unencrypted connections only after explicit acceptance |
 | A hostile server | names that leave the folder are left out, and the listing is then not complete (section 7, "Unusable names"); links and metadata are off by default; remote files are never rendered by the web screens; the CLI escapes control characters and text direction marks in names, labels and messages |
 | A copied config folder | sealed file, key kept elsewhere |
+| A stolen web session | ends when its code is used a second time and after an hour without a request; it cannot make tickets, and copying refuses the files of the engine. Until then it is worth as much as a login, see below |
 | An imported config | exec, managed, weakens and denied options are checked on every open |
 | Secrets in logs | our log handler replaces rclone's and removes every known secret of 4 or more characters, in plain, obscured, quoted, JSON, HTML and URL-encoded form; also the parts that are sent by themselves (OAuth tokens, values of custom headers, signatures and keys in Azure addresses) and names with passwords in the base64 form of HTTP |
 
 Accepted risks:
 - Programs running as the same user, and root, can use the engine, as with ssh-agent, and can ask an open vault for the key of the store.
+- A web session can read and write as much as the user: it can copy every file of the user to a server of its own, except those of the engine, and it can put a new file where the system starts programs from, such as `~/.config/autostart`. Copying never replaces a file, but a new one is enough for that. So whoever has the token of a session, for example from the profile folder of the browser, has as much as the login of the user, and the rule about codes that are used twice limits only the time. Limiting sessions to chosen folders would be the way out.
 - About 200 Go modules share memory with the secrets. Full provider coverage requires them; quick upgrades and `govulncheck` in CI are the answer.
 - With a key file, anyone who can read that file and the config folder can read all secrets. Restoring an old copy of the sealed file is not detected.
-- A file written by someone else in the moment between our last check and the rename is replaced without a trash copy. rclone has no rename that fails when the target exists.
-- Logs contain host and file names. On macOS, other local users can reach a mounted volume through NFS until phase 2 finds a better way.
+- On targets other than the local disk, SFTP, WebDAV and S3, a file that somebody else writes under the same name in the moment between our last check and the rename is replaced: rclone offers no rename there that fails when the target exists. That concerns FTP, SMB, Azure Files, pCloud and wrappers such as crypt. In object stores other than S3, the moment lasts as long as the last bytes are on their way. The few other targets that cannot rename are only checked before the upload.
+- The same moment exists on SFTP servers that break the protocol and replace a file with a plain rename, and on local file systems that lack the system call, such as NFS.
+- If the disk of a server goes away between the first look at the target folder and the marker, nobody notices it, and the files go to the disk below the mount point. The marker is written only after all source folders have been read, so for a server this can last as long as the reading, and names that are on the disk below can then decide what is skipped. The same is so for a transfer whose first look comes when the disk is already gone, also on this computer. On this computer, a folder that is mounted on another one of the same disk is not told apart.
+- An edit of a source file during the copy that leaves both its size and its time as they were is not seen.
+- After a crash, a complete copy that was not proven yet can stay in an object store under its final name, without a warning if the transfer is cancelled then. If the source has changed meanwhile, the new version gets another name beside it.
+- `state.db` is the only list of what is half-copied. If it is deleted, or damaged and moved aside, unfinished copies stay at the targets; they are called `fb-<id>.partial`.
+- Copies do not keep permission bits, so a private file of the local disk becomes readable as the umask allows.
+- If the engine crashes during an S3 upload in parts, the parts stay on the server, invisible, and can cost money. rclone's clean-up would also delete unfinished uploads of other programs, so it is not used.
+- Logs and `state.db` contain host and file names. On macOS, other local users can reach a mounted volume through NFS until phase 2 finds a better way.
 
 The engine sends no telemetry and no crash reports, and never updates itself.
 
 ## 12. Testing
 
-1. **Unit tests** with rclone's `memory` and `local` backends and a fake backend for which a test chooses the listing, the errors, the features and the precision of times. Phase 1 adds switches for copying: no hash, no move, ignores case, fails after N bytes, corrupts what it stores.
-2. **In-process servers on 127.0.0.1**, on Linux and macOS, and on Windows from phase 6. The SSH server is built from `golang.org/x/crypto/ssh` and `github.com/pkg/sftp`, can freeze or change its key, and counts login attempts, which is how "no password was sent" is proven.
-3. **Web screens.** `npm run check` in `ui/` has the unit tests, with a fake engine in the browser that is as strict as this document, and compares the TypeScript types with `internal/wire`. Two tests use a real Chromium: `npm run e2e` copies with the fake engine, and `TestWebScreensInBrowser` in `internal/acceptance` goes from `filebridge ui` through the sign-in, a new SFTP server, its key, an incomplete listing and a changed key with the built program.
-4. **Real servers in Docker on Linux CI** (phase 1): OpenSSH with and without a shell, Samba, vsftpd, Apache WebDAV and an S3 server. The MinIO repository named in the plan is archived, so a replacement must be chosen.
-5. **Chaos tests** (phase 1): a proxy that refuses, stalls or resets, a server that corrupts uploads, and SIGKILL at random moments. Afterwards every `done` file matches its hash, nothing older is lost and no temporary file remains.
+1. **Unit tests** with rclone's `memory` and `local` backends and a fake backend for which a test chooses the listing, the errors, the features and the precision of times. The queue has its own fake of `queue.Files`, with which it is stopped at every single point, and a model that makes random requests, errors and crashes (`FILEBRIDGE_MODEL_RUNS` sets how many).
+2. **In-process servers on 127.0.0.1**, on Linux and macOS, and on Windows from phase 6. The SSH server is built from `golang.org/x/crypto/ssh` and `github.com/pkg/sftp`, can freeze, change its key or do something else with the files, and counts login attempts, which is how "no password was sent" is proven. WebDAV, FTP and S3 servers exist for `internal/rcl/transfer`; the S3 server is the pinned rclone program itself.
+3. **Web screens.** `npm run check` in `ui/` has the unit tests, with a fake engine in the browser that is as strict as this document, and compares the TypeScript types with `internal/wire`. The other tests use a real Chromium. `npm run e2e` copies with the fake engine. Three tests in `internal/acceptance` use the built program and an SFTP server, and run only with `FILEBRIDGE_BROWSER=1`, as in CI:
+   - `TestWebScreensInBrowser` goes from `filebridge ui` through the sign-in, a new server, its key, an incomplete listing, a copy, a changed key and a copy that waits for the answer about it.
+   - `TestCopyInBrowser` copies files and folders in both directions between the home folder and a slow server. It loads the page again in the middle, pauses, resumes and cancels, sees a skipped and a failed file and tries the latter again, answers a question about a changed key inside of a transfer, and restarts the engine in the middle. In the end it compares every file on both sides.
+   - `TestManyTabsInBrowser` opens seven tabs during a copy, pauses it in the first one and resumes it in the last.
+4. **Real servers in Docker on Linux CI** (later in phase 1): OpenSSH with and without a shell, Samba, vsftpd, Apache WebDAV and an S3 server. The MinIO repository named in the plan is archived, so a replacement must be chosen.
+5. **Chaos tests** with the real program (section 13, "Copying"). Afterwards every `done` file matches its hash, nothing older is lost and no temporary file remains. Some need a disk or a vault of their own and are skipped where the system does not allow that; CI makes sure that they run on Linux.
 6. **Isolation:** tests use temporary folders only. `internal/acceptance` also fails if the engine leaves anything in the user's home folder, the folder for temporary files or its current folder. Tests never touch `~/.ssh`, the desktop keyring, `~/.config/rclone` or any host but loopback. Those of the Secret Service run on a private D-Bus, with a fake service and with GNOME Keyring. The test of the macOS keychain uses the real one, under a name of its own, and runs only if `FILEBRIDGE_TEST_KEYCHAIN=1` is set, as in CI.
 
-## 13. First skeleton
+## 13. First skeleton and copying
 
-**Status:** everything below is built except the File Provider trial. Criterion 2 is met only in part: the CI workflow has not run on GitHub yet, so no test has run on macOS, and the code for the macOS keychain has never run.
+**Status:** everything below is built except the File Provider trial. CI runs the tests on Linux and macOS and only builds for Windows. The tests of copying have not run on macOS yet.
 
 **File Provider trial, started first on a Mac.** A sandboxed Swift extension lists a folder from a very small Go server in its own launchd process, over loopback TCP. It needs nothing below. If it fails, only the listener changes (section 7), so the other items need not wait for it.
 
@@ -393,9 +475,9 @@ The engine sends no telemetry and no crash reports, and never updates itself.
 5. **`internal/rcl`:** `backend/all`, global settings, strict shared transport, config adapter with drafts, guard, `Do`, the table of open backends, the listing rules of section 7, SSH key probe.
 6. **`internal/rcl/catalog`:** the form schema for every visible backend.
 7. **`internal/connection`:** create, list, get, delete, check, challenges. Options of class `reference` answer `option_denied`; wrappers are tested inside `internal/rcl`.
-8. **`internal/api` and `internal/client`:** all checks and routes of section 7 marked as skeleton. Built-in `local` has root `/`; on Windows it is left out for now.
+8. **`internal/api` and `internal/client`:** all checks and routes of section 7. Built-in `local` has root `/` and names the home folder; on Windows it is left out for now.
 9. **`internal/redact`** for logs and API errors.
-10. **CI** (GitHub Actions, pinned by commit): the web screens are built first and go into every program; their tests; `go vet` and `go test -race` on Linux and macOS, which include the licence list and the import rule; `CGO_ENABLED=0` builds for linux/amd64, linux/arm64, darwin/arm64, darwin/amd64 and windows/amd64; `govulncheck`.
+10. **CI** (GitHub Actions, pinned by commit): the web screens are built first and go into every program; their tests, also in a real browser with the fake and with the real engine; `go vet` and `go test` on Linux and macOS, in parts that run at the same time, with the race detector except for the parts that use SQLite most on macOS, which include the licence list and the import rule; `CGO_ENABLED=0` builds for linux/amd64, linux/arm64, darwin/arm64, darwin/amd64 and windows/amd64; `govulncheck`.
 11. **CLI**, built with `github.com/spf13/cobra`. `--json` prints the API answer unchanged. An error is printed as its JSON body too, built again from the fields this client knows, and as text on standard error; other output escapes control characters. Secrets are read from the terminal or standard input, never from arguments; `-o` refuses secret options and addresses with a password. An incomplete listing prints its warnings and exits with 1; `connections check` prints them and succeeds, because FTP servers and web pages never give a complete list.
 
 ```
@@ -403,15 +485,20 @@ filebridge init --key-file PATH          create a store with its key in a file; 
 filebridge engine run [--debug] | stop   also: filebridge status
 filebridge ui                            open the web screens and sign the browser in
 filebridge providers [TYPE]
-filebridge connections [list] | check ID | rm ID
+filebridge connections [list] | check ID | rm ID [--force]
 filebridge connections add TYPE --label NAME [--root PATH] [-o name=value]... [--secret NAME]...
+filebridge connections change ID [-o user=NAME] [--secret NAME]...
 filebridge ls ID[:PATH]                  shows a challenge and asks before trusting a server
 filebridge trust CHALLENGE [--replace]   the same for scripts
+filebridge cp SOURCE... TARGET           copies into the folder TARGET; [--skip-existing] [--detach]
+filebridge transfers [ID]                also: pause ID | resume ID | cancel ID | retry ID | rm ID | clear
 ```
+
+A place in `cp` is `ID:PATH` or a path on this computer. With a `/` after the name of a symbolic link, what it leads to is copied. `cp` follows the transfer to its end by asking for its state, prints what was not copied and why, and exits with 1 if anything was not copied, also if it was skipped. Ctrl+C pauses the transfer and says how to go on. A question about a server key is asked at the terminal, and the transfer goes on after the answer.
 
 `connections check` shows challenges too. At a terminal a new key needs the answer `yes`, a changed one the word `replace`.
 
-**Not in the skeleton:** file content, copying, editing connections, wrapper connections through the API, capabilities, accepting unencrypted servers, sign-in flows of providers, events, SQLite, mounts and imports.
+**Not built yet:** file content through the API, replacing, moving and the trash, editing connections beyond the sign-in, wrapper connections through the API, capabilities, accepting unencrypted servers, sign-in flows of providers, mounts and imports.
 
 ### Acceptance criteria (automated tests unless stated otherwise)
 
@@ -420,7 +507,7 @@ filebridge trust CHALLENGE [--replace]   the same for scripts
 1. The built binary, started with `RCLONE_TRANSFERS`, `RCLONE_NO_CHECK_CERTIFICATE`, `RCLONE_SFTP_HOST` and `RCLONE_CONFIG_X_TYPE` set and an empty `HOME`, ignores all four and creates no `rclone` folder. Opening a cache connection writes nothing outside `FILEBRIDGE_HOME`.
 2. All CI builds pass, only `internal/rcl/...` imports `github.com/rclone/...`, and a module with an unreviewed licence fails CI.
 3. A second engine on the same home exits with code 3. SIGTERM exits with 0 and removes `engine.json`.
-4. Connections and approved server keys survive a stop and a SIGKILL, also in the middle of saves, and nothing that was confirmed is lost. No plain or obscured secret, host name or label appears in any file under the home folder. On a Linux desktop the engine creates the store by itself, also if the vault comes up after the engine, and opens it after a restart without a question.
+4. Connections and approved server keys survive a stop and a SIGKILL, also in the middle of saves, and nothing that was confirmed is lost. No plain or obscured secret, host name or label appears in any file under the home folder, except for the names of files and servers in the list of transfers (section 11). On a Linux desktop the engine creates the store by itself, also if the vault comes up after the engine, and opens it after a restart without a question.
 5. The key of another store gives `wrong_key`. A changed byte (except in the name of the key, section 5), a truncated file and a newer version give `damaged`. A missing key file, one that others can read or that holds no key, and a vault that is locked or missing give `locked`. The engine starts in each case, `local` works, and the file stays byte for byte unchanged. Doing what the message says helps without a restart. After a delete, the copy no longer holds that connection's secrets.
 6. A failed save (a read-only folder, a full disk) returns `store_save_failed`. A new connection does not exist afterwards, a deleted one still does, and an approved server is not trusted, also after a restart.
 7. Every visible backend converts to a schema in which each field has a known kind.
@@ -436,9 +523,33 @@ filebridge trust CHALLENGE [--replace]   the same for scripts
 17. A fatal error inside an rclone call returns an API error, and the engine stays up.
 18. *Manual, on a Mac, closes plan phase 0:* the trial extension lists a folder with `GET /v1/connections/{id}/files` from the real engine, using the address and credentials its app hands over. Paths may serve as item ids. Record the result in `WORKLOG.md`.
 
+### Copying (automated, `internal/acceptance`)
+
+All with the built program and a key file. 12 runs in a real browser.
+
+1. A tree arrives as it was, compared by hash, size and time: 2,000 small files, one of 300 MB, empty files and folders, Turkish names, NFC and NFD forms of one name, names that differ only in case, and names with line breaks, quotes or spaces at the end. From the disk to a server, from a server to the disk and between two servers, at the same time.
+2. The engine is killed ten times at random moments (`FILEBRIDGE_ACCEPTANCE_KILLS` sets more). Each time the next one finishes the copy, with every file once and nothing else at the target.
+3. A frozen server holds up neither other transfers nor `pause`. After a cut connection during an upload the transfer waits, and goes on by itself without a lost attempt. A changed server key stops it with a question and zero login attempts, and it goes on after `replace`.
+4. A corrupted upload is made again. One that stays corrupted is `failed`, and nothing of it is left at the target.
+5. If the source changes during the copy, the copy has the new version, never a mix.
+6. On a full target, a server or a real disk, what fits arrives, the rest fails with that reason and leaves nothing behind, and `retry` copies it when there is room.
+7. A cancelled transfer leaves only whole files, also if the server is frozen or the engine is killed at that moment.
+8. A file of somebody else that appears at the target during the copy, or right before the rename, keeps its content. The copy gets another name, or is skipped.
+9. Links, pipes and links that lead back are named as skipped, and `cp` exits with 1.
+10. A password that a server repeats in its error text does not get into `state.db`, and neither does more than 2000 bytes of such a text.
+11. After a restart with a vault that waits for the password of the user (GNOME Keyring), a copy to a server waits, without a lost attempt and without a login attempt, while one on this computer goes on. When the vault opens, the copy goes on without a request of a client.
+12. The web screens copy in both directions and keep up with what happens meanwhile (section 12, `TestCopyInBrowser`).
+13. If the disk of a target on this computer is unmounted during a copy, the transfer waits, and nothing stays on the disk below, also if the target is the mount point itself.
+14. Every name that a disk can have arrives as it was, also with characters that rclone writes in another way (section 7, "How names are written").
+15. A path that is wrong for every server is refused with its field, and leaves no transfer in the list.
+16. A web session cannot copy the runtime file, the store, the key file or `state.db` to a server, one by one, through a link, through another connection or with the folder above them, and it cannot put anything into the folders of the engine.
+17. A transfer whose password has become wrong waits without more sign-ins, and goes on by itself when the new one was entered.
+
+A disk that goes away on a server is tested in `internal/queue`, with a real SFTP server (`TestDiskOfRealServer`). Not covered: real Nextcloud, vsftpd, Samba and cloud services, a power failure, and Windows.
+
 ## 14. Decisions deferred to later phases
 
-- **Phase 1:** more error texts that mean "sign-in failed" (rclone has no common type for it; SSH, FTP, SMB, WebDAV and HTTP are recognised, a wrong S3 key gives `remote_denied`); certificate acceptance for FTP, Swift, Azure and Proton Drive; how skipped symlinks and special files appear in a listing (section 7); complete listings for FTP, and rules for the other backends that only log what they leave out (section 7); import rules for `rclone.conf` and `~/.ssh/config`, including inline remotes and commands.
+- **Phase 1:** more error texts that mean "sign-in failed" (rclone has no common type for it; SSH, FTP, SMB, WebDAV and HTTP are recognised, a wrong S3 key gives `remote_denied`); certificate acceptance for FTP, Swift, Azure and Proton Drive; complete listings for FTP, and rules for the other backends that only log what they leave out (section 7); import rules for `rclone.conf` and `~/.ssh/config`, including inline remotes and commands.
 - **Phase 2:** conflict protection for mounts, because rclone's VFS uploads local changes over a changed remote file (`vfs/vfscache/item.go:894`), so a layer around the backend must compare versions first; a macOS mount that other local users cannot reach (FSKit, macFUSE or a warning); hiding engine memory from other processes on Linux, whose effect on FUSE is untested.
 - **Phase 3:** rights of the extension's token; how change signals arrive while the app is closed.
 - **Phase 4:** our own OAuth registrations, except Google (section 15).

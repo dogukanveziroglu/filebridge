@@ -1,0 +1,376 @@
+package queue
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/state"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// The states in the database that are not the same as in the API. See internal/state for
+// the way of an item through them.
+const (
+	stateScan = "scan"
+	stateMake = "make"
+
+	active    = string(wire.TransferActive)
+	paused    = string(wire.TransferPaused)
+	finished  = string(wire.TransferFinished)
+	cancelled = string(wire.TransferCancelled)
+
+	queued     = string(wire.ItemQueued)
+	copying    = string(wire.ItemCopying)
+	committing = string(wire.ItemCommitting)
+	done       = string(wire.ItemDone)
+	skipped    = string(wire.ItemSkipped)
+	failed     = string(wire.ItemFailed)
+)
+
+// transfer is a row of the table transfers.
+type transfer struct {
+	n            int64
+	id           string
+	connections  []string // of the sources, each once
+	target       wire.Location
+	mount        sql.NullString // of the disk with the target folder; see internal/state
+	emptied      int            // see internal/state
+	marker       string         // the path of the file by which the target folder is known, or ""; see mark
+	onConflict   string
+	state        string
+	warnings     []string
+	moreWarnings int
+	outdated     int // files that were skipped although that at the target differs
+	createdAt    time.Time
+	finishedAt   *time.Time
+	files        wire.FileCounts
+	bytes        wire.ByteCounts
+}
+
+const transferColumns = `n, id, connections, target_connection, target_path, target_mount, emptied, on_conflict, state,
+	warnings, more_warnings, outdated, created_at, finished_at, total, done, skipped, failed, bytes_total, bytes_done,
+	coalesce((SELECT target_path FROM uploads WHERE transfer = transfers.n AND item = 0 AND receipt IS NOT NULL), '')`
+
+// scanner is a sql.Row or sql.Rows.
+type scanner interface{ Scan(dest ...any) error }
+
+func scanTransfer(row scanner) (transfer, error) {
+	var t transfer
+	var connections, warnings string
+	var createdAt int64
+	var finishedAt sql.NullInt64
+	err := row.Scan(&t.n, &t.id, &connections, &t.target.Connection, &t.target.Path, &t.mount, &t.emptied, &t.onConflict, &t.state,
+		&warnings, &t.moreWarnings, &t.outdated, &createdAt, &finishedAt,
+		&t.files.Total, &t.files.Done, &t.files.Skipped, &t.files.Failed, &t.bytes.Total, &t.bytes.Done, &t.marker)
+	if err != nil {
+		return transfer{}, err
+	}
+	t.createdAt = time.UnixMilli(createdAt).UTC()
+	if finishedAt.Valid {
+		at := time.UnixMilli(finishedAt.Int64).UTC()
+		t.finishedAt = &at
+	}
+	return t, damaged(errors.Join(json.Unmarshal([]byte(connections), &t.connections), json.Unmarshal([]byte(warnings), &t.warnings)))
+}
+
+func appendNew(list []string, s string) []string {
+	for _, old := range list {
+		if old == s {
+			return list
+		}
+	}
+	return append(list, s)
+}
+
+func transferByNumber(tx *sql.Tx, n int64) (transfer, error) {
+	return scanTransfer(tx.QueryRow("SELECT "+transferColumns+" FROM transfers WHERE n = ?", n))
+}
+
+// item is a row of the table items.
+type item struct {
+	n, transfer   int64
+	parent, place int64
+	kind          string
+	source        wire.Location
+	targetPath    string
+	state         string
+	size          *int64
+	mtime         *time.Time
+	verified      string
+	attempts      int
+	renames       int
+	reason        *wire.ErrorPayload
+	inside        int64
+	existed       bool
+	problem       *wire.ErrorPayload
+	outdated      bool // it was skipped although the file at the target differs; only the transfer counts that
+}
+
+const itemColumns = `n, transfer, parent, place, kind, source_connection, source_path, target_path,
+	state, size, mtime, verified, attempts, renames, error, inside, existed, problem`
+
+func scanItem(row scanner) (item, error) {
+	var it item
+	var size sql.NullInt64
+	var mtime, reason, problem sql.NullString
+	err := row.Scan(&it.n, &it.transfer, &it.parent, &it.place, &it.kind, &it.source.Connection, &it.source.Path, &it.targetPath,
+		&it.state, &size, &mtime, &it.verified, &it.attempts, &it.renames, &reason, &it.inside, &it.existed, &problem)
+	if err != nil {
+		return item{}, err
+	}
+	if size.Valid {
+		it.size = &size.Int64
+	}
+	var errs [3]error
+	it.mtime, errs[0] = unpackTime(mtime)
+	it.reason, errs[1] = unpackReason(reason)
+	it.problem, errs[2] = unpackReason(problem)
+	return it, damaged(errors.Join(errs[:]...))
+}
+
+// insertItem adds an item with its values and returns its number.
+const insertItem = `INSERT INTO items (transfer, parent, place, kind, source_connection, source_path, target_path, state, size, mtime, error, inside, existed)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`
+
+func (it item) values() []any {
+	return []any{it.transfer, it.parent, it.place, it.kind, it.source.Connection, it.source.Path, it.targetPath,
+		it.state, packSize(it.size), packTime(it.mtime), packReason(it.reason), it.inside, it.existed}
+}
+
+func itemByNumber(tx *sql.Tx, n int64) (item, error) {
+	return scanItem(tx.QueryRow("SELECT "+itemColumns+" FROM items WHERE n = ?", n))
+}
+
+// contents is the place of what is in a folder.
+func (it item) contents() int64 {
+	switch {
+	case it.source.Path == "":
+		return 0 // the root of a connection has no name, so its content goes right into the target
+	case it.inside != 0:
+		return it.inside
+	}
+	return it.n
+}
+
+// upload is a row of the table uploads.
+type upload struct {
+	n, transfer, item int64 // the item is 0 for a marker
+	Upload
+	receipt *Receipt
+	tries   int
+}
+
+const uploadColumns = `n, transfer, item, id, source_connection, source_path, size, mtime,
+	target_connection, target_path, receipt, tries`
+
+func scanUpload(row scanner) (upload, error) {
+	var u upload
+	var size sql.NullInt64
+	var mtime, receipt sql.NullString
+	err := row.Scan(&u.n, &u.transfer, &u.item, &u.Item, &u.Source.Connection, &u.Source.Path, &size, &mtime,
+		&u.Target.Connection, &u.Target.Path, &receipt, &u.tries)
+	if err != nil {
+		return upload{}, err
+	}
+	seenAt, err := unpackTime(mtime)
+	if err != nil {
+		return upload{}, damaged(err)
+	}
+	var bytes *int64
+	if size.Valid {
+		bytes = &size.Int64
+	}
+	u.Seen = entry(u.Source.Path, bytes, seenAt)
+	if receipt.Valid {
+		u.receipt = new(Receipt)
+		err = damaged(json.Unmarshal([]byte(receipt.String), u.receipt))
+	}
+	return u, err
+}
+
+// damaged marks an error about a value that the queue cannot have written.
+func damaged(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", state.ErrDamaged, err)
+}
+
+// packTime keeps every year and every nanosecond, which time.Time.UnixNano does not.
+func packTime(t *time.Time) any {
+	if t == nil {
+		return nil
+	}
+	return fmt.Sprintf("%d %d", t.Unix(), t.Nanosecond())
+}
+
+func unpackTime(text sql.NullString) (*time.Time, error) {
+	if !text.Valid {
+		return nil, nil
+	}
+	seconds, nanoseconds, _ := strings.Cut(text.String, " ")
+	s, err1 := strconv.ParseInt(seconds, 10, 64)
+	ns, err2 := strconv.ParseInt(nanoseconds, 10, 64)
+	t := time.Unix(s, ns).UTC()
+	return &t, errors.Join(err1, err2)
+}
+
+func packSize(size *int64) any {
+	if size == nil {
+		return nil
+	}
+	return *size
+}
+
+// packMoment is for the column not_before, in which 0 means now.
+func packMoment(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixMilli()
+}
+
+func packReason(r *wire.ErrorPayload) any {
+	if r == nil {
+		return nil
+	}
+	return packJSON(r)
+}
+
+func unpackReason(text sql.NullString) (*wire.ErrorPayload, error) {
+	if !text.Valid {
+		return nil, nil
+	}
+	r := new(wire.ErrorPayload)
+	return r, json.Unmarshal([]byte(text.String), r)
+}
+
+// packJSON is for types that can always be encoded.
+func packJSON(v any) string {
+	data, _ := json.Marshal(v)
+	return string(data)
+}
+
+// list runs a query and reads all its rows.
+func list[T any](tx *sql.Tx, scan func(scanner) (T, error), query string, args ...any) ([]T, error) {
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []T
+	for rows.Next() {
+		row, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, row)
+	}
+	return all, rows.Err()
+}
+
+// exec runs statements one after the other, until the first error.
+func exec(tx *sql.Tx, statements ...statement) error {
+	for _, s := range statements {
+		if _, err := tx.Exec(s.query, s.args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type statement struct {
+	query string
+	args  []any
+}
+
+func sqlf(query string, args ...any) statement { return statement{query, args} }
+
+// errStale means that a step is no longer needed: the transfer was paused, cancelled or
+// removed after the scheduler had looked at it.
+var errStale = errors.New("nothing to do")
+
+// write changes the database for a step. It is not cut short when the step is interrupted:
+// what has happened must be written down.
+func (s *Service) write(r *run, f func(*sql.Tx) error) error {
+	return s.written(r, s.db.WriteTogether(f))
+}
+
+// writeUntil is write for a large change that can be made again later.
+func (s *Service) writeUntil(ctx context.Context, r *run, f func(*sql.Tx) error) error {
+	err := s.db.Write(ctx, f)
+	if err != nil && ctx.Err() != nil {
+		return errInterrupted
+	}
+	return s.written(r, err)
+}
+
+func (s *Service) written(r *run, err error) error {
+	if err == nil || errors.Is(err, errStale) {
+		return err
+	}
+	return s.failedDatabase(r, wire.Errorf(wire.CodeInternal, "the list of transfers cannot be saved: %w", err))
+}
+
+// failedDatabase closes the gate of the database. It is not the fault of the item that was
+// written.
+func (s *Service) failedDatabase(r *run, err error) error {
+	if s.ctx.Err() == nil {
+		s.log.Error("the database of the transfers does not work", "error", err)
+	}
+	s.shut(r, database, err, 0)
+	return held{err}
+}
+
+// read reads the database for a step.
+func (s *Service) read(r *run, f func(*sql.Tx) error) error {
+	err := s.db.Read(s.ctx, f)
+	if err == nil {
+		return nil
+	}
+	if s.ctx.Err() != nil {
+		return errInterrupted
+	}
+	return s.failedDatabase(r, unreadable(err))
+}
+
+func unreadable(err error) error {
+	return wire.Errorf(wire.CodeInternal, "the list of transfers cannot be read: %w", err)
+}
+
+// begin takes the item of a run, if its transfer still wants it. The scheduler may have seen it just
+// before the last try has failed, and then there is a pause now.
+func (r *run) begin(tx *sql.Tx, state string) (item, error) {
+	it, err := scanItem(tx.QueryRow("UPDATE items SET starts = starts + 1 WHERE n = ? AND state = ? AND not_before = ? AND "+transferIsActive+" RETURNING "+itemColumns, r.item, state, r.notBefore))
+	if errors.Is(err, sql.ErrNoRows) {
+		return item{}, errStale
+	}
+	r.silent = r.silent || it.reason != nil && waits(it.reason.Code)
+	return it, err
+}
+
+// begun returns the error of begin. The scheduler may have looked at the database a moment too
+// early, but not again and again for the same item. Then an index has it in another state than
+// the table, and the two would run in circles.
+func (s *Service) begun(r *run, err error) error {
+	s.mu.Lock()
+	if errors.Is(err, errStale) {
+		s.stale[r.item]++
+	} else {
+		delete(s.stale, r.item)
+	}
+	times := s.stale[r.item]
+	s.mu.Unlock()
+	if times <= 2 {
+		return err
+	}
+	return s.failedDatabase(r, wire.Errorf(wire.CodeInternal, "the list of transfers is damaged; the next start of the engine begins a new list"))
+}
+
+const transferIsActive = "(SELECT state FROM transfers WHERE n = items.transfer) = 'active'"

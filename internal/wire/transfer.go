@@ -70,6 +70,11 @@ type ByteCounts struct {
 	Done  int64 `json:"done"`
 }
 
+// ClearedTransfers is the answer to POST /v1/transfers/clear.
+type ClearedTransfers struct {
+	Removed int `json:"removed"`
+}
+
 // ItemState is the step a single file has reached.
 type ItemState string
 
@@ -97,7 +102,8 @@ type TransferItem struct {
 	// the item is done.
 	Verified string        `json:"verified"`
 	Error    *ErrorPayload `json:"error"`
-	Attempts int           `json:"attempts"`
+	// Attempts counts those that have failed. Waiting for a server is none.
+	Attempts int `json:"attempts"`
 }
 
 // TransferItems is one page of GET /v1/transfers/{id}/items?state=&cursor=.

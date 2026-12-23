@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/textproto"
 	"net/url"
 	"os"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -55,6 +58,11 @@ func TestMapError(t *testing.T) {
 		{"ssh login", sshLoginError(t), wire.CodeRemoteAuthFailed},
 		{"sftp request not sent", fmt.Errorf("failed to send packet: %w", io.EOF), wire.CodeRemoteUnreachable},
 
+		{"no answer", &url.Error{Op: "Put", URL: "http://x", Err: io.EOF}, wire.CodeRemoteUnreachable},
+		{"webdav 429", &webdav.Error{StatusCode: 429}, wire.CodeRemoteUnreachable},
+		{"webdav 503", &webdav.Error{StatusCode: 503}, wire.CodeRemoteUnreachable},
+		{"webdav 504", &webdav.Error{StatusCode: 504}, wire.CodeRemoteError},
+
 		{"file", fs.ErrorIsFile, wire.CodeNotAFolder},
 		{"not found is never certain", fs.ErrorDirNotFound, wire.CodeRemoteError},
 		{"not found by the system", os.ErrNotExist, wire.CodeRemoteError},
@@ -77,6 +85,33 @@ func TestMapError(t *testing.T) {
 		})
 	}
 
+	for _, tt := range []struct {
+		err  *smithyError
+		want wire.Code
+		text string
+	}{
+		{&smithyError{403, "InvalidAccessKeyId", "No such key."}, wire.CodeRemoteAuthFailed,
+			`the server refused the sign-in; check the access key and the secret key: the server says "No such key." (InvalidAccessKeyId)`},
+		{&smithyError{403, "SignatureDoesNotMatch", "Not the same."}, wire.CodeRemoteAuthFailed,
+			`the server refused the sign-in; check the access key and the secret key: the server says "Not the same." (SignatureDoesNotMatch)`},
+		{&smithyError{403, "AccessDenied", "Access Denied."}, wire.CodeRemoteDenied, `the server says "Access Denied." (AccessDenied)`},
+		{&smithyError{403, "Forbidden", "Forbidden"}, wire.CodeRemoteDenied, `the server says "Forbidden"`},
+		{&smithyError{401, "Whatever", ""}, wire.CodeRemoteAuthFailed, `the server refused the sign-in; check the access key and the secret key: the server says "Whatever"`},
+		{&smithyError{404, "NoSuchBucket", "It does not exist"}, wire.CodeRemoteError, `the server says "It does not exist" (NoSuchBucket)`},
+	} {
+		got := mapError(fmt.Errorf("operation error S3: ListObjectsV2: %w", tt.err))
+		if e := wantCode(t, got, tt.want); e.Message != tt.text {
+			t.Errorf("the message is %q, want %q", e.Message, tt.text)
+		}
+		e := wantCode(t, mapError(fmt.Errorf("cannot read it: operation error S3: GetObject: %w", tt.err)), tt.want)
+		if !strings.Contains(e.Message, "cannot read it: the server says") {
+			t.Errorf("the message is %q, without what was tried", e.Message)
+		}
+		if !errors.Is(got, tt.err) {
+			t.Errorf("%s: the cause is lost", tt.err.code)
+		}
+	}
+
 	if err := mapError(nil); err != nil {
 		t.Errorf("mapError(nil) = %#v", err)
 	}
@@ -85,6 +120,37 @@ func TestMapError(t *testing.T) {
 		t.Errorf("got %v, want the wire.Error from the chain", got)
 	}
 }
+
+// The same with the library itself.
+func TestWrongS3Key(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `<Error><Code>InvalidAccessKeyId</Code><Message>The key does not exist.</Message></Error>`)
+	}))
+	defer server.Close()
+	s.add("c_s3", "s3", map[string]string{"provider": "Minio", "endpoint": server.URL, "access_key_id": "key-id-1", "secret_access_key": "key-secret-1"})
+	for _, path := range []string{"", "bucket", "bucket/dir"} {
+		_, err := r.List(t.Context(), "c_s3", path)
+		const want = `the server refused the sign-in; check the access key and the secret key: the server says "The key does not exist." (InvalidAccessKeyId)`
+		if e := wantCode(t, err, wire.CodeRemoteAuthFailed); e.Message != want {
+			t.Errorf("%q: the message is %q", path, e.Message)
+		}
+	}
+}
+
+// smithyError is an error as the S3 library makes it from the answer of a server.
+type smithyError struct {
+	status        int
+	code, message string
+}
+
+func (e *smithyError) Error() string {
+	return fmt.Sprintf("https response error StatusCode: %d, RequestID: 1, HostID: 2, api error %s: %s", e.status, e.code, e.message)
+}
+func (e *smithyError) ErrorCode() string    { return e.code }
+func (e *smithyError) ErrorMessage() string { return e.message }
+func (e *smithyError) HTTPStatusCode() int  { return e.status }
 
 // sshLoginError returns what the SSH library says about a wrong password.
 func sshLoginError(t *testing.T) error {

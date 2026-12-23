@@ -4,13 +4,16 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -173,6 +176,7 @@ func TestEngineProcess(t *testing.T) {
 // Closing the terminal window stops an engine in order, unless it was started with nohup.
 func TestEngineTerminalIsClosed(t *testing.T) {
 	folder := t.TempDir()
+	initStore(t, folder)
 	p, _ := startEngine(t, folder)
 	dirs, err := home.Resolve(folder)
 	if err != nil {
@@ -273,18 +277,10 @@ func TestServerFromStartToEnd(t *testing.T) {
 		all.WriteString(r.out + r.errOut)
 		return r
 	}
-	args := []string{"connections", "add", "sftp", "--label", "NAS", "--json", "--secret", "pass"}
-	for name, value := range server.Options() {
-		if name != "pass" {
-			args = append(args, "-o", name+"="+value)
-		}
-	}
-	var added wire.Connection
-	if r := command(testssh.Password+"\n", args...); r.code != exitOK || json.Unmarshal([]byte(r.out), &added) != nil {
-		t.Fatalf("add: %+v", r)
-	}
+	id, r := addServer(t, folder, server)
+	all.WriteString(r.out + r.errOut)
 
-	r := command("", "ls", added.ID+":", "--json")
+	r = command("", "ls", id+":", "--json")
 	var refused wire.ErrorBody
 	if err := json.Unmarshal([]byte(r.out), &refused); err != nil || refused.Error.Code != wire.CodeTrustRequired {
 		t.Fatalf("ls before trust: %+v", r)
@@ -295,7 +291,7 @@ func TestServerFromStartToEnd(t *testing.T) {
 	if r := command("", "trust", refused.Error.Details.Challenge.ID); r.code != exitOK {
 		t.Fatalf("trust: %+v", r)
 	}
-	r = command("", "ls", added.ID)
+	r = command("", "ls", id)
 	if r.code != exitOK || !strings.HasSuffix(r.out, "  hello.txt\n") {
 		t.Errorf("ls: %+v", r)
 	}
@@ -303,6 +299,333 @@ func TestServerFromStartToEnd(t *testing.T) {
 	command("", "engine", "stop")
 	engine.waitForExit(t, exitOK)
 	contains(t, "output and log", all.String()+engine.out.String(), "level=DEBUG", "!"+testssh.Password)
+}
+
+// writeTree makes a folder with files in it and returns their contents by path.
+func writeTree(t *testing.T, folder string, files int) map[string]string {
+	t.Helper()
+	tree := make(map[string]string)
+	for i := range files {
+		tree[fmt.Sprintf("sub%d/şarkı %d.txt", i%7, i)] = strings.Repeat(fmt.Sprintln("line", i), 100*(i%50))
+	}
+	for path, content := range tree {
+		full := filepath.Join(folder, path)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(full), 0o700), os.WriteFile(full, []byte(content), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return tree
+}
+
+// wantTree checks that a folder has exactly these files, so also no temporary ones.
+func wantTree(t *testing.T, folder string, want map[string]string) {
+	t.Helper()
+	found := 0
+	err := filepath.WalkDir(folder, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		name, err := filepath.Rel(folder, path)
+		if err != nil {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		if expected, ok := want[name]; err != nil || !ok || string(content) != expected {
+			t.Errorf("%s: unknown or wrong, %d bytes, %v", name, len(content), err)
+		}
+		found++
+		return nil
+	})
+	if err != nil || found != len(want) {
+		t.Errorf("%d files in %s, want %d; %v", found, folder, len(want), err)
+	}
+}
+
+// addServer adds a connection to a server. It also returns what the command has printed.
+func addServer(t *testing.T, folder string, server *testssh.Server) (id string, r result) {
+	t.Helper()
+	args := []string{"connections", "add", "sftp", "--label", "NAS", "--json", "--secret", "pass"}
+	for name, value := range server.Options() {
+		if name != "pass" {
+			args = append(args, "-o", name+"="+value)
+		}
+	}
+	r = (&fakeEngine{home: folder}).run(t, testssh.Password+"\n", args...)
+	var added wire.Connection
+	if r.code != exitOK || json.Unmarshal([]byte(r.out), &added) != nil {
+		t.Fatalf("add: %+v", r)
+	}
+	return added.ID, r
+}
+
+// Files go to a server and back, with everything a user meets on the way.
+func TestCopyFromStartToEnd(t *testing.T) {
+	remote, local, back, folder := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	server := testssh.Start(t, testssh.Config{Dir: remote})
+	initStore(t, folder)
+	engine, c := startEngine(t, folder)
+	events := make(chan string, 1)
+	go func() {
+		all, err := c.Raw(t.Context(), http.MethodGet, "/v1/events", nil) // until the engine stops
+		events <- fmt.Sprint(string(all), err)
+	}()
+	command := func(args ...string) result {
+		t.Helper()
+		return (&fakeEngine{home: folder}).run(t, "", args...)
+	}
+	id, _ := addServer(t, folder, server)
+	tree := writeTree(t, filepath.Join(local, "music"), 30)
+
+	r := command("cp", filepath.Join(local, "music"), id+":")
+	if r.code != exitError || server.LoginAttempts() != 0 {
+		t.Fatalf("a server nobody trusts: %+v, %d login attempts", r, server.LoginAttempts())
+	}
+	challenge := regexp.MustCompile(` trust ([^ ]+)\n`).FindStringSubmatch(r.errOut)
+	if challenge == nil {
+		t.Fatalf("no challenge: %+v", r)
+	}
+	if r := command("trust", challenge[1]); r.code != exitOK {
+		t.Fatalf("trust: %+v", r)
+	}
+	// The transfer has waited for the answer and goes on by itself.
+	waiting := regexp.MustCompile(`The transfer ([^ ]+) stays in the queue`).FindStringSubmatch(r.errOut)
+	if waiting == nil {
+		t.Fatalf("no transfer: %+v", r)
+	}
+	waitForTransfer(t, folder, waiting[1])
+	wantTree(t, filepath.Join(remote, "music"), tree)
+	if r := command("cp", id+":music", back); r.code != exitOK {
+		t.Fatalf("cp from the server: %+v", r)
+	}
+	wantTree(t, filepath.Join(back, "music"), tree)
+
+	r = command("cp", "c_nothing:x", back)
+	if r.code != exitError {
+		t.Errorf("an unknown connection: %+v", r)
+	}
+	contains(t, "errors", r.errOut, `no connection has the id "c_nothing" (not_found)`, "!queue")
+
+	// A name that is taken.
+	if err := os.WriteFile(filepath.Join(local, "note.txt"), []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(remote, "note.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r = command("cp", "--skip-existing", filepath.Join(local, "note.txt"), id+":")
+	if r.code != exitError {
+		t.Errorf("a skipped file: %+v", r)
+	}
+	contains(t, "summary", r.out, "skipped: "+filepath.Join(local, "note.txt")+": ", "0 of 1 files copied", "1 skipped")
+	if r := command("cp", filepath.Join(local, "note.txt"), id+":"); r.code != exitOK {
+		t.Errorf("a name that is taken: %+v", r)
+	}
+	for name, want := range map[string]string{"note.txt": "old", "note (2).txt": "new"} {
+		if got, err := os.ReadFile(filepath.Join(remote, name)); err != nil || string(got) != want {
+			t.Errorf("%s: %q, %v; want %q", name, got, err, want)
+		}
+	}
+	contains(t, "transfers", command("transfers").out, "finished", id+":music", back)
+	if r := command("transfers", "rm", waiting[1]); r.code != exitOK {
+		t.Errorf("transfers rm: %+v", r)
+	}
+
+	time.Sleep(time.Second) // an event comes up to a quarter of a second later
+	command("engine", "stop")
+	engine.waitForExit(t, exitOK)
+	contains(t, "events", <-events, "event: transfer\n", `"id":"`+waiting[1]+`"`, `"state":"finished"`,
+		"event: transfer_removed\ndata: {\"id\":\""+waiting[1]+"\"}\n", "<nil>", "!"+testssh.Password)
+}
+
+// Ctrl+C pauses a transfer, even if the server is frozen. Its connection cannot be deleted
+// before the transfer is cancelled.
+func TestInterruptedCopyToAFrozenServer(t *testing.T) {
+	remote, local, folder := t.TempDir(), t.TempDir(), t.TempDir()
+	server := testssh.Start(t, testssh.Config{Dir: remote})
+	initStore(t, folder)
+	engine, _ := startEngine(t, folder)
+	command := func(args ...string) result {
+		t.Helper()
+		return (&fakeEngine{home: folder}).run(t, "", args...)
+	}
+	id, _ := addServer(t, folder, server)
+	var refused wire.ErrorBody
+	if err := json.Unmarshal([]byte(command("ls", id, "--json").out), &refused); err != nil || refused.Error.Details == nil {
+		t.Fatalf("no challenge: %+v, %v", refused, err)
+	}
+	command("trust", refused.Error.Details.Challenge.ID)
+	tree := writeTree(t, filepath.Join(local, "music"), 200)
+
+	copying := startProcess(t, folder, "cp", filepath.Join(local, "music"), id+":")
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+		if matches, _ := filepath.Glob(filepath.Join(remote, "music", "*", "*")); len(matches) > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("nothing is copied; output:\n%s", copying.out.String())
+		}
+	}
+	server.Freeze()
+	copying.Process.Signal(os.Interrupt)
+	copying.waitForExit(t, exitError)
+	resume := regexp.MustCompile(` transfers resume ([^ ]+)\n`).FindStringSubmatch(copying.out.String())
+	if resume == nil {
+		t.Fatalf("not paused:\n%s", copying.out.String())
+	}
+	transfer := resume[1]
+	r := command("connections", "rm", id)
+	if r.code != exitError {
+		t.Errorf("the connection was deleted: %+v", r)
+	}
+	contains(t, "errors", r.errOut, transfer, "(in_use)")
+
+	server.Unfreeze()
+	if r := command("transfers", "resume", transfer); r.code != exitOK {
+		t.Errorf("resume: %+v", r)
+	}
+	waitForTransfer(t, folder, transfer)
+	wantTree(t, filepath.Join(remote, "music"), tree)
+	if r := command("connections", "rm", id); r.code != exitOK {
+		t.Errorf("the connection is still in use: %+v", r)
+	}
+	if r := command("transfers", "rm", transfer); r.code != exitOK {
+		t.Errorf("transfers rm: %+v", r)
+	}
+	contains(t, "transfers", command("transfers").out, "!"+transfer)
+	command("engine", "stop")
+	engine.waitForExit(t, exitOK)
+}
+
+// waitForTransfer waits until every file of a transfer is copied.
+func waitForTransfer(t *testing.T, folder, id string) {
+	t.Helper()
+	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		r := (&fakeEngine{home: folder}).run(t, "", "--json", "transfers", id)
+		var got wire.Transfer
+		if err := json.NewDecoder(strings.NewReader(r.out)).Decode(&got); err != nil {
+			t.Fatalf("%v: %+v", err, r)
+		}
+		if got.State == wire.TransferFinished && got.Files.Done == got.Files.Total {
+			return
+		}
+		if got.State == wire.TransferFinished || time.Now().After(deadline) {
+			t.Fatalf("the transfer does not end well: %+v", r)
+		}
+	}
+}
+
+// A transfer goes on after the engine was killed or stopped, and a paused one stays paused.
+func TestTransfersAfterARestart(t *testing.T) {
+	source, target, folder := t.TempDir(), t.TempDir(), t.TempDir()
+	tree := writeTree(t, filepath.Join(source, "music"), 200)
+	command := func(args ...string) result {
+		t.Helper()
+		return (&fakeEngine{home: folder}).run(t, "", append([]string{"--json"}, args...)...)
+	}
+	start := func(name string) string {
+		t.Helper()
+		into := filepath.Join(target, name)
+		if err := os.Mkdir(into, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		r := command("cp", "--detach", filepath.Join(source, "music"), into)
+		var got wire.Transfer
+		if r.code != exitOK || json.Unmarshal([]byte(r.out), &got) != nil {
+			t.Fatalf("cp: %+v", r)
+		}
+		return got.ID
+	}
+
+	initStore(t, folder)
+	first, _ := startEngine(t, folder)
+	paused := start("paused")
+	if r := command("transfers", "pause", paused); r.code != exitOK {
+		t.Fatalf("pause: %+v", r)
+	}
+	killed := start("killed")
+	first.Process.Kill()
+	<-first.done
+
+	second, _ := startEngine(t, folder)
+	waitForTransfer(t, folder, killed)
+	wantTree(t, filepath.Join(target, "killed", "music"), tree)
+
+	stopped := start("stopped")
+	begin := time.Now()
+	command("engine", "stop")
+	second.waitForExit(t, exitOK)
+	if took := time.Since(begin); took > 10*time.Second {
+		t.Errorf("the stop took %v", took)
+	}
+	contains(t, "log", second.out.String(), "!level=ERROR", "!level=WARN")
+	if copied, _ := filepath.Glob(filepath.Join(target, "stopped", "music", "*", "*")); len(copied) == len(tree) {
+		t.Log("the transfer had ended before the engine, so this does not show that it goes on")
+	}
+	startEngine(t, folder)
+	waitForTransfer(t, folder, stopped)
+	wantTree(t, filepath.Join(target, "stopped", "music"), tree)
+
+	contains(t, "the paused transfer", command("transfers", paused).out, `"state":"paused"`)
+	if r := command("transfers", "resume", paused); r.code != exitOK {
+		t.Fatalf("resume: %+v", r)
+	}
+	waitForTransfer(t, folder, paused)
+	wantTree(t, filepath.Join(target, "paused", "music"), tree)
+	wantTree(t, filepath.Join(source, "music"), tree)
+}
+
+// The engine starts without the list of transfers, says so and keeps the damaged file.
+func TestDamagedListOfTransfers(t *testing.T) {
+	folder := t.TempDir()
+	const content = "this is not a database, but somebody may still want to look at it"
+	file := filepath.Join(folder, "state", "state.db")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o700), os.WriteFile(file, []byte(content), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	initStore(t, folder)
+	engine, _ := startEngine(t, folder)
+	r := (&fakeEngine{home: folder}).run(t, "", "status")
+	contains(t, "status", r.out, "Warning: The list of transfers was damaged", file+".damaged-")
+	contains(t, "engine", engine.out.String(), "NOTICE: The list of transfers was damaged")
+	kept, _ := filepath.Glob(file + ".damaged-*")
+	if len(kept) != 1 {
+		t.Fatalf("kept %q", kept)
+	}
+	if got, err := os.ReadFile(kept[0]); err != nil || string(got) != content {
+		t.Errorf("kept %q, %v", got, err)
+	}
+}
+
+// An engine that cannot read the list of transfers must not start with an empty one, and it
+// must not change the file.
+func TestListOfTransfersFromANewerVersion(t *testing.T) {
+	folder := t.TempDir()
+	initStore(t, folder)
+	first, _ := startEngine(t, folder)
+	(&fakeEngine{home: folder}).run(t, "", "engine", "stop")
+	first.waitForExit(t, exitOK)
+	file := filepath.Join(folder, "state", "state.db")
+	db, err := sql.Open("sqlite", file) // the driver comes with internal/state
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("PRAGMA user_version = 1000"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := startProcess(t, folder, "engine", "run")
+	next.waitForExit(t, exitError)
+	contains(t, "output", next.out.String(), file, "newer version", "!running (process")
+	if after, err := os.ReadFile(file); err != nil || !bytes.Equal(after, before) {
+		t.Errorf("the file has changed, %v", err)
+	}
+	noRuntimeFile(t, folder)
 }
 
 // Acceptance criterion 16, with rclone and the debug log.

@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -76,10 +78,40 @@ func emptyRoot(f fs.Fs) string {
 	return ""
 }
 
-// hiddenByLocal returns an error if path is on the local disk although a listing of its
-// folder does not have it. The local backend leaves out symbolic links and special files,
-// and says "not found" for a link whose target cannot be opened, for example because the
-// disk is not mounted.
+// leftOutByLocal returns what the local backend leaves out of a listing with no more than a
+// line in the log: symbolic links, and special files such as pipes. With some of its options
+// it shows the links that it can follow, or all of them as files with a name of their own.
+func leftOutByLocal(f *local.Fs, dir string, shown []wire.Entry) ([]wire.Entry, error) {
+	names, err := os.ReadDir(pathOnDisk(f, dir))
+	if err != nil {
+		return nil, err
+	}
+	_, encoding := onDisk(f)
+	var hidden []wire.Entry
+	for _, e := range names {
+		kind := wire.Special
+		switch mode := e.Type(); {
+		case mode.IsRegular(), mode.IsDir():
+			continue
+		case mode&os.ModeSymlink != 0:
+			kind = wire.Link
+		}
+		name := encoding.ToStandardName(e.Name())
+		hidden = append(hidden, withRawPath(wire.Entry{Name: name, Path: path.Join(dir, name), Kind: kind}))
+	}
+	if hidden == nil {
+		return nil, nil
+	}
+	known := make(map[string]bool, len(shown))
+	for _, e := range shown {
+		known[strings.TrimSuffix(e.Name, fs.LinkSuffix)] = true
+	}
+	return slices.DeleteFunc(hidden, func(e wire.Entry) bool { return known[e.Name] }), nil
+}
+
+// hiddenByLocal returns an error if path is on the local disk although the local backend
+// does not find it. It says "not found" for a link whose target cannot be opened, for example
+// because the disk is not mounted.
 func hiddenByLocal(f fs.Fs, path string) error {
 	disk, ok := f.(*local.Fs)
 	if !ok {
@@ -101,7 +133,7 @@ func hiddenByLocal(f fs.Fs, path string) error {
 
 // watchLists puts a check below a backend that sees the lists of the server before the
 // backend does. It counts what the backend will leave out as an error of the call, and
-// refuses an answer that is no list.
+// refuses an answer that is no list. For webdav, it also puts keepTarget there.
 func watchLists(provider string, f fs.Fs) error {
 	var client *http.Client
 	var watcher listWatcher
@@ -109,6 +141,9 @@ func watchLists(provider string, f fs.Fs) error {
 	case "webdav":
 		client = httpClient(f.(*webdav.Fs), "srv", "c")
 		watcher = listWatcher{isList: isPropfind, check: checkMembers}
+		if client != nil {
+			client.Transport = keepTarget{client.Transport}
+		}
 	case "s3":
 		client = httpClient(f.(*s3.Fs), "srv")
 		watcher = listWatcher{isList: isListOfKeys, check: checkKeys}
@@ -140,6 +175,20 @@ type final struct{ error }
 
 func (final) RetryableError() bool { return false }
 func (e final) Unwrap() error      { return e.error }
+
+// keepTarget makes a WebDAV server refuse to rename or copy to a name that is taken. rclone
+// asks it to replace what is there, even a whole folder (backend/webdav/webdav.go:1264).
+// Without the header the server would do the same, but rclone only leaves it out when it puts
+// the parts of its own upload together.
+type keepTarget struct{ next http.RoundTripper }
+
+func (k keepTarget) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Header.Get("Overwrite") == "T" {
+		req = req.Clone(req.Context())
+		req.Header.Set("Overwrite", "F")
+	}
+	return k.next.RoundTrip(req)
+}
 
 type listWatcher struct {
 	next http.RoundTripper
@@ -322,7 +371,7 @@ func checkKeys(req *http.Request, body []byte) (usable []byte, lost, err error) 
 	return body, lost, nil
 }
 
-// rclone hides the values that the next two functions read. Its version is pinned, and
+// rclone hides the values that httpClient, onDisk and encodingOf read. Its version is pinned, and
 // tests fail when the names change.
 
 // httpClient returns the client in a private field of a backend, or in a field of that
@@ -342,7 +391,12 @@ func httpClient(backend any, fields ...string) *http.Client {
 
 // pathOnDisk returns the path that the local backend uses for a path in a connection.
 func pathOnDisk(f *local.Fs, path string) string {
-	value := reflect.ValueOf(f).Elem()
-	encoding := encoder.MultiEncoder(value.FieldByName("opt").FieldByName("Enc").Uint())
-	return filepath.Join(value.FieldByName("root").String(), filepath.FromSlash(encoding.FromStandardPath(path)))
+	root, encoding := onDisk(f)
+	return filepath.Join(root, filepath.FromSlash(encoding.FromStandardPath(path)))
+}
+
+// onDisk returns the root of a local backend, and how it changes names.
+func onDisk(f *local.Fs) (root string, encoding encoder.MultiEncoder) {
+	value := reflect.ValueOf(f)
+	return value.Elem().FieldByName("root").String(), encodingOf(value)
 }

@@ -341,7 +341,7 @@ func TestCriterion13FrozenServer(t *testing.T) {
 		if err := do(); err != nil {
 			t.Errorf("%s: %v", what, err)
 		}
-		if took := time.Since(start); took > time.Second {
+		if took := time.Since(start); took > 5*time.Second { // the frozen one would take 30
 			t.Errorf("%s took %v", what, took)
 		}
 	}

@@ -40,6 +40,10 @@ func (fakeBackend) Check(context.Context, string) (wire.Check, error) {
 		Details: &wire.Details{Challenge: &wire.Challenge{ID: "ch"}}}
 }
 
+type fakeTransfers struct{ api.Transfers }
+
+func (fakeTransfers) Subscribe(func(wire.Transfer), func(string)) {}
+
 // startEngine serves the real API with a fake backend.
 func startEngine(t *testing.T) *httptest.Server { return startWith(t, http.NotFoundHandler()) }
 
@@ -48,6 +52,7 @@ func startWith(t *testing.T, screens http.Handler) *httptest.Server {
 	key, _ := hex.DecodeString(proofKey)
 	server.Config.Handler = api.New(api.Config{
 		Backend:     fakeBackend{},
+		Transfers:   fakeTransfers{},
 		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: key}},
 		Address:     server.Listener.Addr().String(),
 		Logger:      slog.New(slog.DiscardHandler),

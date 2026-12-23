@@ -87,6 +87,7 @@ func TestMemoryUnknownID(t *testing.T) {
 	for name, err := range map[string]error{
 		"Connection":   err,
 		"Delete":       s.Delete("c_1"),
+		"SetOptions":   s.SetOptions("c_1", map[string]string{"pass": "x"}),
 		"SetOption":    s.SetOption("c_1", "token", "x"),
 		"DeleteOption": s.DeleteOption("c_1", "token"),
 	} {

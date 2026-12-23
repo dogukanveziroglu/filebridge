@@ -61,7 +61,7 @@ test('what the engine cannot be asked for exactly is left out and named', () => 
   expect(requests.map((request) => request.sources)).toEqual([[{ connection: 'local', path: 'home/good' }]])
   expect(leftOut).toHaveLength(3)
   expect(leftOutText(leftOut)).toBe(
-    '"twice" and 2 more were not copied: filebridge cannot use names that are not valid text yet, ' +
+    '"twice" and 2 more were not copied: filebridge can copy names that are not valid text only with the folder that they are in, ' +
       'and filebridge cannot tell entries with the same name in one folder apart.',
   )
   expect(copyRequests({ from, rows: leftOut }, target, 'keep_both').requests).toEqual([])

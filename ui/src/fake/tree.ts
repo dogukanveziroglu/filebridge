@@ -22,7 +22,14 @@ export interface FakeFolder {
   trouble: Trouble
 }
 
-export type FakeNode = FakeFile | FakeFolder
+/** Something that the local disk shows, but that nobody can open or copy. */
+export interface FakeOther {
+  kind: 'link' | 'special'
+  size: null
+  mtime: null
+}
+
+export type FakeNode = FakeFile | FakeFolder | FakeOther
 
 const day = 86_400_000
 
@@ -33,6 +40,10 @@ export function daysAgo(days: number): string {
 
 export function file(size: number | null, age: number | null = 30): FakeFile {
   return { kind: 'file', size, mtime: age === null ? null : daysAgo(age) }
+}
+
+export function other(kind: FakeOther['kind']): FakeOther {
+  return { kind, size: null, mtime: null }
 }
 
 export function folder(

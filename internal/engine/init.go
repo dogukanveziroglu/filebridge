@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 
 	"github.com/dogukanveziroglu/filebridge/internal/home"
@@ -45,24 +44,9 @@ func checkOutside(dirs home.Dirs, path string) error {
 	if err != nil {
 		return fmt.Errorf("cannot use this place for the key file: %w", err)
 	}
-	for dir := filepath.Dir(place); ; dir = filepath.Dir(dir) {
-		above, err := os.Stat(dir)
-		if err != nil {
-			return err
-		}
-		for _, own := range []string{dirs.Config, dirs.State, dirs.Cache, dirs.Runtime, dirs.Root} {
-			if own == "" {
-				continue // no --home
-			}
-			// Not by name: the same folder can have several.
-			if info, err := os.Stat(own); err != nil {
-				return err
-			} else if os.SameFile(above, info) {
-				return fmt.Errorf("the key file must not be in %s, which belongs to the engine: a copy of this folder would then hold the key too", own)
-			}
-		}
-		if dir == filepath.Dir(dir) {
-			return nil
-		}
+	own, err := placeAbove(filepath.Dir(place), []string{dirs.Config, dirs.State, dirs.Cache, dirs.Runtime, dirs.Root})
+	if err == nil && own != "" {
+		err = fmt.Errorf("the key file must not be in %s, which belongs to the engine: a copy of this folder would then hold the key too", own)
 	}
+	return err
 }

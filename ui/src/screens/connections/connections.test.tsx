@@ -128,7 +128,10 @@ test('a connection opens in Files', async () => {
   await show()
   await user.click(button('Open Backup server in Files'))
   expect(window.location.pathname).toBe('/files')
-  expect(new URLSearchParams(window.location.search).get('right')).toBe('c_k3v7m2q9ab4x:')
+  const address = () => new URLSearchParams(window.location.search)
+  expect(address().get('right')).toBe('c_k3v7m2q9ab4x:')
+  await user.click(button('Open This computer in Files'))
+  expect(address().get('left')).toBe('local:home/user')
 })
 
 test('deleting needs a confirmation, and Enter alone is not one', async () => {
@@ -153,7 +156,11 @@ test('deleting warns about transfers that still need the connection', async () =
     target: { connection: 'c_w5t2hn6p3rzd', path: '' },
   })
   await user.click(button('Delete Media archive'))
-  expect((await screen.findByRole('dialog')).textContent).toContain('1 unfinished transfer still needs it.')
+  const dialog = await screen.findByRole('dialog')
+  expect(dialog.textContent).toContain('1 unfinished transfer still needs it, so it cannot be deleted yet.')
+  await user.click(button('Delete connection'))
+  expect((await screen.findByRole('alert')).textContent).toContain('It is still in use')
+  expect(fake.connections.some((each) => each.label === 'Media archive')).toBe(true)
   await user.click(button('Cancel'))
   await user.click(button('Delete Team documents'))
   expect((await screen.findByRole('dialog')).textContent).not.toContain('transfer')
@@ -407,6 +414,36 @@ test('a new connection that does not work can be entered again, without its pass
   await within(await row('Scans')).findByText('Works')
   expect(fake.connections.filter((each) => each.label === 'Scans')).toHaveLength(1)
   expect(fake.connections.at(-1)?.id).not.toBe(first)
+})
+
+test('a password that was changed at the server is entered again, and the connection stays the same', async () => {
+  await show()
+  const nas = fake.connections.find((each) => each.label === 'Office NAS')
+  if (!nas) throw new Error('the fake engine has no NAS')
+  nas.fails = ['remote_auth_failed', 'the password is wrong']
+  const broken = await row('Office NAS')
+  await user.click(button('Check Office NAS'))
+  await user.click(await within(broken).findByRole('button', { name: 'Enter a new password' }))
+
+  const dialog = await screen.findByRole('dialog', { name: 'Change the sign-in of “Office NAS”' })
+  const password = await within(dialog).findByLabelText<HTMLInputElement>('Password')
+  expect(password.value).toBe('')
+  expect(document.getElementById(password.getAttribute('aria-describedby') ?? '')?.textContent).toContain('Saved, not shown.')
+  // Where the connection leads cannot be changed here, or the password would go to another server.
+  expect(within(dialog).queryByLabelText(/^Server/)).toBeNull()
+  expect(button('Save and check', dialog).disabled).toBe(true)
+
+  const change = vi.spyOn(store.client, 'changeConnection')
+  change.mockRejectedValueOnce(new EngineError({ code: 'store_save_failed', message: 'disk full', retryable: false }))
+  await user.type(password, 'new one{Enter}')
+  await within(dialog).findByText('The change was not saved')
+  expect(password.value).toBe('new one')
+  await user.click(button('Save and check', dialog))
+  await within(broken).findByText('Works')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(requests('PATCH /v1/connections/')).toEqual([{ options: { pass: 'new one' } }])
+  expect(requests('DELETE')).toEqual([])
+  expect(document.body.innerHTML).not.toContain('new one')
 })
 
 test('an address alone does not have a connection deleted', async () => {

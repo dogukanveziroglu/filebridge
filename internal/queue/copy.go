@@ -1,0 +1,559 @@
+package queue
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// takenPause is how long a file waits when another transfer copies to the same name.
+const takenPause = time.Second
+
+// copyFile copies one file, from queued to done.
+func (s *Service) copyFile(ctx context.Context, r *run) {
+	t, it, u, err := s.beginUpload(ctx, r)
+	if err != nil {
+		return
+	}
+	forget := sqlf("DELETE FROM uploads WHERE n = ?", u.n)
+	if t.mount.String != "" { // elsewhere the look afterwards has to be enough
+		if err := s.sameDisk(ctx, r, t); err != nil {
+			s.conclude(r, it, queued, err, forget)
+			return
+		}
+	}
+	var receipt Receipt
+	size := it.size
+	err = s.ask(ctx, r, func() (err error) {
+		receipt, err = s.files.Upload(ctx, u.Upload, func(p Progress) { s.progress(r, size, p) })
+		if err == nil && receipt.Verified == "" {
+			err = wire.Errorf(wire.CodeInternal, "the copy was not verified")
+		}
+		return err
+	}, u.Source.Connection, u.Target.Connection)
+	if err == nil || errors.Is(err, ErrExists) {
+		// The disk may have gone before the first byte was written. A pause does not matter any
+		// more, because the copy is complete. It gets its receipt only on the right disk.
+		if gone := s.sameDisk(s.ctx, r, t); gone != nil {
+			err = gone
+			if wire.CodeOf(gone) == wire.CodePathNotFound {
+				_ = s.files.Discard(s.ctx, u.Upload) // now, because later the right disk can be back
+			}
+		}
+	}
+	switch {
+	case errors.Is(err, ErrExists):
+		s.renameItem(ctx, r, t, it, u)
+	case err != nil:
+		err = s.refresh(ctx, r, t, &it, err)
+		s.conclude(r, it, queued, err)
+	case receipt.Committed:
+		s.done(r, u, receipt)
+	default:
+		err = s.write(r, func(tx *sql.Tx) error {
+			return exec(tx,
+				sqlf("UPDATE uploads SET receipt = ? WHERE n = ?", packJSON(receipt), u.n),
+				sqlf("UPDATE items SET state = 'committing' WHERE n = ?", it.n))
+		})
+		if err != nil {
+			s.conclude(r, it, queued, err)
+			return
+		}
+		s.show(r, wire.ItemCommitting)
+		u.receipt = &receipt
+		s.commit(r, t, it, u)
+	}
+}
+
+// beginUpload writes down an upload before it begins.
+func (s *Service) beginUpload(ctx context.Context, r *run) (t transfer, it item, u upload, err error) {
+	target := r.connections[len(r.connections)-1]
+	rules, err := s.rules(ctx, r, target)
+	if err != nil {
+		readErr := s.read(r, func(tx *sql.Tx) (err error) {
+			it, err = itemByNumber(tx, r.item)
+			return err
+		})
+		if readErr == nil {
+			s.conclude(r, it, it.state, err)
+		}
+		return t, it, u, err
+	}
+	busy := false
+	err = s.begun(r, s.write(r, func(tx *sql.Tx) error {
+		var err error
+		if it, err = r.begin(tx, queued); err != nil {
+			return err
+		}
+		if t, err = transferByNumber(tx, it.transfer); err != nil {
+			return err
+		}
+		u = upload{transfer: t.n, item: it.n, Upload: Upload{
+			Item: strings.ToLower(rand.Text()), Source: it.source,
+			Target: wire.Location{Connection: t.target.Connection, Path: it.targetPath},
+			Seen:   entry(it.source.Path, it.size, it.mtime),
+		}}
+		name := key(it.targetPath, rules.IgnoreCase)
+		busy, err = has(tx, "SELECT 1 FROM uploads WHERE target_connection = ? AND target_key = ?", u.Target.Connection, name)
+		if err != nil {
+			return err
+		}
+		if busy {
+			return exec(tx, sqlf("UPDATE items SET starts = 0, not_before = ? WHERE n = ?", time.Now().Add(takenPause).UnixMilli(), it.n))
+		}
+		it.state = copying
+		err = tx.QueryRow(`INSERT INTO uploads (id, transfer, item, source_connection, source_path, size, mtime, target_connection, target_path, target_key)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`,
+			u.Item, u.transfer, u.item, u.Source.Connection, u.Source.Path, packSize(it.size), packTime(it.mtime),
+			u.Target.Connection, u.Target.Path, name).Scan(&u.n)
+		if err != nil {
+			return err
+		}
+		return exec(tx, sqlf("UPDATE items SET state = 'copying' WHERE n = ?", it.n))
+	}))
+	if err == nil && busy {
+		err = errStale
+	}
+	if err == nil {
+		s.show(r, wire.ItemCopying)
+	}
+	return t, it, u, err
+}
+
+// entry is what a listing has said about a file.
+func entry(path string, size *int64, mtime *time.Time) wire.Entry {
+	_, name := split(path)
+	return wire.Entry{Name: name, Path: path, Kind: wire.File, Size: size, MTime: mtime}
+}
+
+// show changes the state of an upload that clients see.
+func (s *Service) show(r *run, state wire.ItemState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r.state = state
+	s.announce(r.id)
+}
+
+// progress is called by an upload, possibly also after the upload was given up.
+func (s *Service) progress(r *run, size *int64, p Progress) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.runs[r] || r.state != wire.ItemCopying && r.state != wire.ItemVerifying {
+		return
+	}
+	bytes := p.Bytes
+	if p.State == wire.ItemVerifying {
+		r.state, r.moved = p.State, time.Now()
+		if size != nil {
+			bytes = *size
+		}
+	}
+	if r.bytes == 0 && bytes > 0 {
+		// A large file is no reason to let the others wait until it is done.
+		s.works(r.gates()[1:]...)
+	}
+	if bytes > r.bytes {
+		if m := s.memory[r.transfer]; m != nil {
+			m.meter.add(bytes-r.bytes, time.Now())
+		}
+		r.bytes, r.moved = bytes, time.Now()
+	}
+	s.announce(r.id)
+}
+
+// refresh looks at the source after a failed attempt. If the file was changed since the
+// folder was read, the next attempt has to expect the new one. If it is gone, there is no
+// next attempt. Then it looks at the target. It returns the error that counts.
+func (s *Service) refresh(ctx context.Context, r *run, t transfer, it *item, cause error) error {
+	missing := wire.CodeOf(cause) == wire.CodePathNotFound
+	if unsettled(cause) || errors.As(cause, new(held)) || hopeless(wire.CodeOf(cause)) && !missing {
+		return cause
+	}
+	var found wire.Entry
+	err := s.ask(ctx, r, func() (err error) {
+		found, err = s.files.Stat(ctx, it.source)
+		return err
+	}, it.source.Connection)
+	switch {
+	case wire.CodeOf(err) == wire.CodePathNotFound:
+		return err
+	case err != nil && missing:
+		return err // nobody knows on which side something is missing
+	case err != nil:
+		return cause
+	case found.Kind != wire.File:
+		return wire.Errorf(wire.CodeNotAFolder, "%q is no longer a file", shown(it.source))
+	}
+	it.size, it.mtime = found.Size, found.MTime
+	// If the disk of the target is gone, the file has to wait and not fail.
+	if gone := s.needTarget(ctx, r, t); gone != nil {
+		return gone
+	}
+	if err := s.needFolder(ctx, r, t, *it); err != nil {
+		return err
+	}
+	if missing { // so it is the folder at the target
+		return wire.Errorf(wire.CodeRemoteError, "the folder at the target is gone: %s", message(cause))
+	}
+	return cause
+}
+
+// needFolder looks for the folder of a file at the target, which is there itself. If the folder is
+// gone, the planner makes it again before the next attempt: somebody has deleted it, or it is on the
+// disk below that of a server, because the right one was away for a moment.
+func (s *Service) needFolder(ctx context.Context, r *run, t transfer, it item) error {
+	if rules, err := s.rules(ctx, r, t.target.Connection); err != nil || rules.VirtualFolders || it.place == 0 {
+		return err
+	}
+	folder, _ := split(it.targetPath)
+	found, err := s.has(ctx, r, wire.Location{Connection: t.target.Connection, Path: folder})
+	switch {
+	case noAnswer(err):
+		return err
+	case found || err != nil:
+		return nil // the error of the upload says more
+	}
+	return s.write(r, func(tx *sql.Tx) error {
+		// Not one that has never been made: that has its own error. One that could not be read
+		// completely has failed for that, but was made.
+		return exec(tx, sqlf("UPDATE items SET state = 'make' WHERE n = ? AND (state = 'done' OR state = 'failed' AND error = problem)", it.place))
+	})
+}
+
+// done writes down that a file has arrived.
+func (s *Service) done(r *run, u upload, receipt Receipt) {
+	_ = s.write(r, func(tx *sql.Tx) error {
+		return exec(tx,
+			sqlf(`UPDATE items SET state = 'done', verified = ?, size = ?, error = NULL, not_before = 0, starts = 0 WHERE n = ?`,
+				receipt.Verified, receipt.Size, u.item),
+			sqlf("DELETE FROM uploads WHERE n = ?", u.n))
+	})
+}
+
+// settle finishes an upload that was interrupted. If it was verified, it only needs its
+// final name. Otherwise its rest is deleted, and its item begins again. For a marker, it is time to
+// go away.
+func (s *Service) settle(r *run) {
+	var u upload
+	var it item
+	var t transfer
+	err := s.write(r, func(tx *sql.Tx) (err error) {
+		u, err = scanUpload(tx.QueryRow("UPDATE uploads SET starts = starts + 1 WHERE n = ? AND not_before = ? RETURNING "+uploadColumns, r.upload, r.notBefore))
+		if errors.Is(err, sql.ErrNoRows) {
+			return errStale
+		}
+		if err != nil {
+			return err
+		}
+		// Both can be gone, if the transfer was removed.
+		if it, err = itemByNumber(tx, u.item); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if t, err = transferByNumber(tx, u.transfer); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return
+	}
+	if u.item == 0 {
+		s.unmark(r, t, u)
+		return
+	}
+	// On the disk below it, there is nothing to rename. But the upload can have begun just after
+	// the disk had gone, and then its rest is there. Nobody else has a file of that name.
+	if err := s.sameDisk(s.ctx, r, t); err != nil {
+		if u.receipt == nil && wire.CodeOf(err) == wire.CodePathNotFound {
+			_ = s.files.Discard(s.ctx, u.Upload)
+		}
+		if s.postpone(r, u, err) {
+			return
+		}
+		// If nobody can tell, Commit still can: a copy with a receipt is on the right disk.
+	}
+	if u.receipt != nil {
+		s.commit(r, t, it, u)
+	} else {
+		s.discard(r, t, u)
+	}
+}
+
+// commit gives a verified upload its final name. Neither a pause nor a cancellation stops
+// it: it is short, and nobody could say whether it has happened.
+func (s *Service) commit(r *run, t transfer, it item, u upload) {
+	var taken []string // the names with which a commit has failed
+	for {
+		err := s.ask(s.ctx, r, func() error { return s.files.Commit(s.ctx, u.Upload, *u.receipt) }, u.Target.Connection)
+		if err == nil {
+			// The disk may have gone in between. If the disk below has the same file from an
+			// earlier copy, Commit takes that one for its own work.
+			gone := s.sameDisk(s.ctx, r, t)
+			if gone == nil || !noAnswer(gone) && wire.CodeOf(gone) != wire.CodePathNotFound {
+				s.done(r, u, *u.receipt)
+				return
+			}
+			err = gone // the next try finds out what has happened on the right disk
+		}
+		if errors.Is(err, ErrExists) || errors.Is(err, ErrDamaged) {
+			// Both can also mean that this is not the disk to which the file was copied.
+			if gone := s.sameDisk(s.ctx, r, t); gone != nil {
+				err = gone
+			}
+		}
+		if errors.Is(err, ErrDamaged) {
+			s.copyAgain(r, it, u, err)
+			return
+		}
+		if errors.Is(err, ErrExists) {
+			if t.onConflict != wire.KeepBoth || it.n == 0 {
+				s.abandon(r, u, skipped, errExists(u))
+				return
+			}
+			if len(taken) == mostNames {
+				s.abandon(r, u, failed, errNoName(u))
+				return
+			}
+			_, name := split(u.Target.Path)
+			taken = append(taken, name)
+			if err = s.renameUpload(r, it, &u, taken); err == nil {
+				continue
+			}
+		}
+		if wire.CodeOf(err) == wire.CodePathNotFound && t.n != 0 && t.state != cancelled {
+			// The upload was there, so its folder has gone away.
+			if gone := s.needTarget(s.ctx, r, t); gone != nil {
+				err = gone
+			}
+		}
+		if s.postpone(r, u, err) {
+			return
+		}
+		s.abandon(r, u, failed, wire.Errorf(wire.CodeOf(err), "the copy is complete, but did not get its final name: %s", message(err)))
+		return
+	}
+}
+
+// mostNames is how many other names a file gets, in case a target says that every name exists.
+const mostNames = 10
+
+func errExists(u upload) error {
+	return wire.Errorf(wire.CodeBadRequest, "%q exists already at the target", shown(u.Target))
+}
+
+func errNoName(u upload) error {
+	return wire.Errorf(wire.CodeRemoteError, "the target says that every name for this file exists already, also %q", shown(u.Target))
+}
+
+// copyAgain gives up an upload whose temporary file is not what was verified any more. What is
+// left of it is deleted next, and then its item begins again. That costs an attempt.
+func (s *Service) copyAgain(r *run, it item, u upload, err error) {
+	it.state = committing
+	s.conclude(r, it, queued, err, sqlf("UPDATE uploads SET receipt = NULL, tries = 0, not_before = 0, starts = 0 WHERE n = ?", u.n))
+}
+
+// abandon ends an item whose upload cannot get a name. The upload is deleted next.
+func (s *Service) abandon(r *run, u upload, state string, err error) {
+	_ = s.write(r, func(tx *sql.Tx) error {
+		return exec(tx,
+			sqlf("UPDATE uploads SET receipt = NULL, tries = 0, not_before = 0, starts = 0 WHERE n = ?", u.n),
+			sqlf("UPDATE items SET state = ?, error = ?, starts = 0 WHERE n = ?", state, packReason(s.payload(err)), u.item))
+	})
+}
+
+// discard deletes what an upload has left at the target.
+func (s *Service) discard(r *run, t transfer, u upload) {
+	delete := func() error { return s.files.Discard(s.ctx, u.Upload) }
+	err := s.ask(s.ctx, r, delete, u.Target.Connection)
+	if err == nil {
+		err = s.sameDisk(s.ctx, r, t) // otherwise there was nothing to delete, and the rest is still there
+	}
+	if err == nil && t.mount.String == "" {
+		// The disk of a server can have been away just while the first one has looked. If the target
+		// refuses the second one, the first one still counts.
+		if again := s.ask(s.ctx, r, delete, u.Target.Connection); noAnswer(again) {
+			err = again
+		}
+	}
+	s.discarded(r, u, err)
+}
+
+// discarded writes down that nothing is left of an upload or of a marker, when to try again, or a
+// warning that something may be left.
+func (s *Service) discarded(r *run, u upload, err error) {
+	if err != nil {
+		if s.postpone(r, u, err) {
+			return
+		}
+		s.log.Warn("the rest of an upload cannot be deleted", "upload", u.Item, "target", u.Target.Path, "error", err)
+	}
+	_ = s.write(r, func(tx *sql.Tx) error {
+		if err != nil {
+			warning := fmt.Sprintf("An unfinished copy of %q could not be deleted and may still be at the target. It is called %q or has %q in its name: %s",
+				shown(u.Source), shown(u.Target), u.Item, s.payload(err).Message)
+			if u.item == 0 {
+				warning = fmt.Sprintf("The small file %q, by which the transfer knew its target folder, could not be deleted and may still be there: %s", shown(u.Target), s.payload(err).Message)
+			}
+			if err := warn(tx, u.transfer, mostWarnings, warning); err != nil {
+				return err
+			}
+		}
+		return exec(tx,
+			sqlf("DELETE FROM uploads WHERE n = ?", u.n),
+			// Usually this was already written when the upload was given up.
+			sqlf("UPDATE items SET state = 'queued', starts = 0 WHERE n = ? AND state = 'copying'", u.item))
+	})
+}
+
+// postpone writes down when to try again to settle an upload. It returns false if there is
+// no point in it.
+func (s *Service) postpone(r *run, u upload, err error) bool {
+	tries, notBefore := u.tries, time.Time{}
+	switch {
+	case unsettled(err):
+	case errors.As(err, new(held)):
+		notBefore = time.Now()
+	case wire.CodeOf(err) == wire.CodeNotFound || tries >= len(retryPauses):
+		return false
+	default:
+		notBefore = time.Now().Add(retryPauses[tries])
+		tries++
+	}
+	changes := []statement{sqlf("UPDATE uploads SET tries = ?, not_before = ?, starts = 0 WHERE n = ?", tries, packMoment(notBefore), u.n)}
+	if tries > u.tries {
+		// The table uploads has no room for the reason.
+		changes = append(changes, sqlf("UPDATE items SET error = ? WHERE n = ? AND state IN ('queued', 'copying', 'committing')", packReason(s.payload(err)), u.item))
+	}
+	_ = s.write(r, func(tx *sql.Tx) error { return exec(tx, changes...) })
+	return true
+}
+
+// renameItem reacts to a name that was taken after the planner had decided it, and before
+// the upload has written anything. So nothing has to be deleted.
+func (s *Service) renameItem(ctx context.Context, r *run, t transfer, it item, u upload) {
+	forget := sqlf("DELETE FROM uploads WHERE n = ?", u.n)
+	if t.onConflict != wire.KeepBoth {
+		s.conclude(r, it, queued, errExists(u), forget)
+		return
+	}
+	if it.renames >= mostNames {
+		s.conclude(r, it, queued, errNoName(u), forget)
+		return
+	}
+	_, name := split(u.Target.Path)
+	_, err := s.newName(ctx, r, it, u, []string{name}, it.renames > 0, func(path, _ string) []statement {
+		return []statement{forget,
+			sqlf("UPDATE items SET state = 'queued', target_path = ?, renames = renames + 1, not_before = 0, starts = 0 WHERE n = ?", path, it.n)}
+	})
+	if err != nil {
+		s.conclude(r, it, queued, err, forget)
+	}
+}
+
+// renameUpload gives an upload that is complete another final name.
+func (s *Service) renameUpload(r *run, it item, u *upload, inUse []string) error {
+	path, err := s.newName(s.ctx, r, it, *u, inUse, len(inUse) > 1, func(path, key string) []statement {
+		return []statement{
+			sqlf("UPDATE uploads SET target_path = ?, target_key = ? WHERE n = ?", path, key, u.n),
+			sqlf("UPDATE items SET target_path = ? WHERE n = ?", path, it.n)}
+	})
+	if err == nil {
+		u.Target.Path = path
+	}
+	return err
+}
+
+// nearbyTime is how long the names in a folder of the target are remembered.
+const nearbyTime = 10 * time.Second
+
+// nearby are the names in one folder of the target. If the same copy was started twice, every
+// single file of the second one needs another name, and to list the folder for each of them
+// would take hours. An old list does no harm, because every upload looks at its name itself.
+type nearby struct {
+	turn  chan struct{} // has room for the one step that may use the rest
+	path  string
+	names *folder
+	until time.Time
+}
+
+// newName finds another name for a file whose name is taken. Free means that nobody has it at
+// the target, that the transfer has not given it to another file, and that no other upload
+// goes there. again says that the last such name was taken too, so what is remembered is out of
+// date. save returns the statements that write the name down.
+func (s *Service) newName(ctx context.Context, r *run, it item, u upload, inUse []string, again bool, save func(path, key string) []statement) (path string, err error) {
+	near := s.nearby(it.transfer)
+	select {
+	case near.turn <- struct{}{}:
+		defer func() { <-near.turn }()
+	case <-ctx.Done():
+		return "", errInterrupted
+	}
+	parent, _ := split(u.Target.Path)
+	if again || near.names == nil || near.path != parent || time.Now().After(near.until) {
+		near.names = nil
+		rules, err := s.rules(ctx, r, u.Target.Connection)
+		if err != nil {
+			return "", err
+		}
+		listing, err := s.list(ctx, r, wire.Location{Connection: u.Target.Connection, Path: parent})
+		if err != nil {
+			return "", err
+		}
+		names := &folder{ignoreCase: rules.IgnoreCase}
+		names.addListing(listing)
+		if _, err := s.addOwn(r, names, it.transfer, it.place, 0); err != nil {
+			return "", err
+		}
+		near.path, near.names, near.until = parent, names, time.Now().Add(nearbyTime)
+	}
+	// The listing may not show them, but they are there.
+	for _, name := range inUse {
+		near.names.add(taken{name: name, kind: file, existed: true})
+	}
+	_, name := split(it.source.Path)
+	err = s.write(r, func(tx *sql.Tx) error {
+		for {
+			path = join(parent, near.names.free(name, file))
+			uploadKey := key(path, near.names.ignoreCase)
+			busy, err := has(tx, "SELECT 1 FROM uploads WHERE target_connection = ? AND target_key = ?", u.Target.Connection, uploadKey)
+			if err != nil {
+				return err
+			}
+			_, given := split(path)
+			near.names.add(taken{name: given, kind: file})
+			if busy {
+				continue
+			}
+			renamed := it
+			renamed.targetPath = path
+			if err := tellName(tx, renamed); err != nil {
+				return err
+			}
+			return exec(tx, save(path, uploadKey)...)
+		}
+	})
+	if err != nil {
+		near.names = nil // it can have a name that was not written down
+	}
+	return path, err
+}
+
+// nearby returns what a transfer remembers. One that has ended remembers nothing.
+func (s *Service) nearby(transfer int64) *nearby {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.memory[transfer]
+	if m == nil {
+		m = &memory{}
+	}
+	if m.nearby == nil {
+		m.nearby = &nearby{turn: make(chan struct{}, 1)}
+	}
+	return m.nearby
+}

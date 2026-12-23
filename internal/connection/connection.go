@@ -5,7 +5,11 @@ package connection
 import (
 	"context"
 	"crypto/rand"
+	"maps"
+	"os"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -34,19 +38,30 @@ type Catalog interface {
 	Validate(typ string, options map[string]string) error
 }
 
+// Queue is what this package needs to know about the transfers.
+type Queue interface {
+	// List returns all transfers.
+	List(ctx context.Context) ([]wire.Transfer, error)
+	// Unfinished returns the path of a copy for which the queue still has something to do at
+	// the connection, and a part of the name that it has until then. Both are empty if there
+	// is none. Its transfer can have been cancelled or removed.
+	Unfinished(ctx context.Context, connection string) (path, mark string, err error)
+}
+
 // Service implements the connection routes of the API.
 type Service struct {
 	store   store.Store
 	runtime Runtime
 	catalog Catalog
+	queue   Queue
 	// hasLocal says whether the built-in connection exists. On Windows it does not
 	// yet, because there is no single root folder.
 	hasLocal bool
 }
 
 // New returns a Service.
-func New(s store.Store, r Runtime, c Catalog) *Service {
-	return &Service{store: s, runtime: r, catalog: c, hasLocal: runtime.GOOS != "windows"}
+func New(s store.Store, r Runtime, c Catalog, q Queue) *Service {
+	return &Service{store: s, runtime: r, catalog: c, queue: q, hasLocal: runtime.GOOS != "windows"}
 }
 
 // List returns the built-in connection first, then the stored ones.
@@ -112,16 +127,109 @@ func (s *Service) Create(ctx context.Context, n wire.NewConnection) (wire.Connec
 	return s.view(c), nil
 }
 
-// Delete removes a connection. The built-in one cannot be deleted.
-func (s *Service) Delete(id string) error {
+// Update gives a connection new values for the user name and for secrets, such as a password that
+// was changed at the server. All other options say where the connection leads: with another address,
+// the saved password would go to another server.
+func (s *Service) Update(ctx context.Context, id string, change wire.ConnectionChange) (wire.Connection, error) {
+	if s.isLocal(id) {
+		return wire.Connection{}, wire.Errorf(wire.CodeBadRequest, "the built-in connection has no sign-in")
+	}
+	if len(change.Options) == 0 {
+		return wire.Connection{}, wire.Errorf(wire.CodeBadRequest, "there is nothing to change").WithField("options")
+	}
+	c, err := s.store.Connection(id)
+	if err != nil {
+		return wire.Connection{}, err
+	}
+	classes := s.classes(c.Type)
+	for name, value := range change.Options {
+		if class, ok := classes[name]; !ok {
+			return wire.Connection{}, wire.Errorf(wire.CodeOptionInvalid, "%s has no option %s", c.Type, name).WithField(name)
+		} else if class != policy.Secret && !saysWho(c.Type, name) {
+			return wire.Connection{}, wire.Errorf(wire.CodeOptionDenied, "only the user name and secrets can be changed; for another %s, add a new connection", name).WithField(name)
+		} else if value == "" {
+			return wire.Connection{}, wire.Errorf(wire.CodeOptionInvalid, "the new value of %s is empty", name).WithField(name)
+		}
+	}
+	// Backends also save values that are in no form. Validate would not know them.
+	whole := maps.Clone(c.Options)
+	maps.DeleteFunc(whole, func(name, _ string) bool { return classes[name] == "" })
+	maps.Copy(whole, change.Options)
+	if err := s.catalog.Validate(c.Type, whole); err != nil {
+		return wire.Connection{}, err
+	}
+	// The saved passwords are obscured already, and Prepare would do it once more.
+	maps.DeleteFunc(whole, func(name, _ string) bool { return classes[name] == policy.Secret && change.Options[name] == "" })
+	prepared, err := s.runtime.Prepare(ctx, store.Connection{ID: c.ID, Type: c.Type, Root: c.Root, Options: whole})
+	if err != nil {
+		return wire.Connection{}, err
+	}
+	// Only what is new, because rclone can have renewed something else meanwhile.
+	maps.DeleteFunc(prepared, func(name, value string) bool { return c.Options[name] == value })
+	if err := s.store.SetOptions(id, prepared); err != nil {
+		return wire.Connection{}, err
+	}
+	s.runtime.Invalidate(id)
+	return s.Get(id)
+}
+
+// saysWho reports whether an option names the one who signs in, and no server. ui/ has the same rule.
+func saysWho(typ, name string) bool {
+	switch name {
+	case "user", "username", "email":
+		return true
+	case "account":
+		return typ == "b2" // the id of the key; for Azure, the server is named after it
+	}
+	return false
+}
+
+// Delete removes a connection. The built-in one cannot be deleted, and neither can one that
+// an unfinished transfer uses. Without the connection, nobody could delete a half-copied file
+// at the server any more, so only force leaves one behind.
+func (s *Service) Delete(id string, force bool) error {
 	if s.isLocal(id) {
 		return wire.Errorf(wire.CodeBadRequest, "the built-in connection cannot be deleted")
+	}
+	// A transfer can also name a connection that is gone. That is not_found, not in_use.
+	if _, err := s.store.Connection(id); err != nil {
+		return err
+	}
+	if err := s.unused(id, force); err != nil {
+		return err
 	}
 	if err := s.store.Delete(id); err != nil {
 		return err
 	}
 	s.runtime.Invalidate(id)
 	return nil
+}
+
+// unused returns in_use if a transfer still needs the connection.
+func (s *Service) unused(id string, force bool) error {
+	ctx := context.Background() // reads only the engine's own database
+	all, err := s.queue.List(ctx)
+	if err != nil {
+		return err
+	}
+	for _, t := range all {
+		if t.State == wire.TransferFinished || t.State == wire.TransferCancelled {
+			continue
+		}
+		uses := func(at wire.Location) bool { return at.Connection == id }
+		if uses(t.Target) || slices.ContainsFunc(t.Sources, uses) {
+			return wire.Errorf(wire.CodeInUse, "the transfer %s uses this connection; cancel it or wait for its end", t.ID)
+		}
+	}
+	if force {
+		return nil
+	}
+	path, mark, err := s.queue.Unfinished(ctx, id)
+	if err != nil || mark == "" {
+		return err
+	}
+	return wire.Errorf(wire.CodeInUse, "an unfinished copy of %q may still be there, with %q in its name; the engine cleans it up as soon as the server answers. "+
+		"To remove the connection anyway and leave the copy there, use: filebridge connections rm --force %s", path, mark, id)
 }
 
 // Check opens the connection and lists its root.
@@ -158,7 +266,8 @@ func (s *Service) Trust(ctx context.Context, challengeID, decision string) error
 
 func (s *Service) isLocal(id string) bool { return s.hasLocal && id == wire.LocalID }
 
-// local is the built-in connection to the user's own disk. It is not in the store.
+// local is the built-in connection to the user's own disk. It is not in the store. Its root is
+// not the home folder of the user, because other disks and shared folders are outside of it.
 func local() wire.Connection {
 	return wire.Connection{
 		ID:      wire.LocalID,
@@ -167,7 +276,18 @@ func local() wire.Connection {
 		Root:    "/",
 		Options: map[string]wire.OptionValue{},
 		BuiltIn: true,
+		Home:    homeFolder(),
 	}
+}
+
+// homeFolder returns the home folder of the user, relative to the root of the built-in
+// connection. It is empty if the system does not say where that is.
+func homeFolder() string {
+	folder, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(folder) {
+		return ""
+	}
+	return strings.TrimPrefix(filepath.Clean(folder), "/")
 }
 
 // view is c as clients may see it.

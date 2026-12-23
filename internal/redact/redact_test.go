@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -81,8 +82,13 @@ func TestStringEncodedForms(t *testing.T) {
 	}
 }
 
-// Servers escape more than Go does when they repeat a password in JSON or HTML.
+// Servers escape more than Go does when they repeat a password in JSON or HTML. Libraries and
+// rclone put such an answer in quotes again.
 func TestStringTextEscapes(t *testing.T) {
+	quoted := func(s string) string {
+		s = strconv.Quote(s)
+		return s[1 : len(s)-1]
+	}
 	tests := []struct{ name, secret, in string }{
 		{"JSON of PHP", "şifre/gizli-4716", `\u015fifre\/gizli-4716`},
 		{"JSON of Python", `şi"fre\gizli`, `\u015fi\"fre\\gizli`},
@@ -99,6 +105,10 @@ func TestStringTextEscapes(t *testing.T) {
 		{"looks like HTML, in JSON", "a&amp;b/4717", `a&amp;b\/4717`},
 		{"looks like HTML, in HTML", "a&amp;b<4717", "a&amp;amp;b&lt;4717"},
 		{"looks like JSON, in HTML", `dom\nina<4717`, `dom\nina&lt;4717`},
+		{"ASCII JSON, quoted", "pässwort-4717", quoted(`p\u00e4sswort-4717`)},
+		{"ASCII JSON, quoted twice", `şi"fre\4717`, quoted(quoted(`\u015fi\"fre\\4717`))},
+		{"JSON of PHP, quoted", "şifre/4717", quoted(`\u015fifre\/4717`)},
+		{"URL in JSON, quoted", "p@ss/wörd", quoted(`p%40ss\/w%C3%B6rd`)},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

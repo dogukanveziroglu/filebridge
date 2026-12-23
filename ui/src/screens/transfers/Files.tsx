@@ -176,8 +176,12 @@ function FileDialog({ item, transfer, onClose }: { item: TransferItem; transfer:
             <dd>{verifiedText(item)}</dd>
           </>
         )}
-        <dt>Attempts</dt>
-        <dd>{item.attempts}</dd>
+        {item.attempts > 0 && (
+          <>
+            <dt>Failed attempts</dt>
+            <dd>{item.attempts}</dd>
+          </>
+        )}
       </dl>
     </Dialog>
   )

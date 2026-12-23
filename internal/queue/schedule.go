@@ -1,0 +1,440 @@
+package queue
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+const (
+	// workers is the number of files that are copied side by side. Transfers that would have none
+	// of them get one each, up to twice as many in all.
+	workers = 4
+	// quietLimit is how long a file may make no progress before others may take its place. A
+	// frozen server would otherwise hold up every transfer until its connection ends, which
+	// takes minutes. The file still counts for its own transfer.
+	quietLimit = 10 * time.Second
+)
+
+type runKind int
+
+const (
+	planning runKind = iota // looks at the target, reads a folder or makes one; one per transfer
+	uploading
+	settling // gives an upload its final name or deletes its rest; goes on after a pause and a cancellation
+)
+
+// run is a step that is being done.
+type run struct {
+	kind        runKind
+	transfer    int64
+	id          string // of the transfer
+	item        int64  // for a look at the target and for its marker, the number of the transfer with a minus
+	upload      int64  // only for settling and for a marker
+	notBefore   int64  // of the item or the upload when the scheduler has seen it, as in the database
+	connections []string
+	silent      bool // the last try of the item, or of a connection, got no answer or lost the connection
+	cancel      context.CancelFunc
+	// stopped is the gate that the step has found closed or has closed itself. All that is
+	// left for it is to write that down. Guarded by the lock of the service.
+	stopped *gate
+
+	// How far an upload is. Guarded by the lock of the service.
+	state wire.ItemState
+	bytes int64
+	moved time.Time // the last sign of progress
+}
+
+// gates are the names of the gates that a step goes through. A transfer has one of its own, for
+// its target folder. Its id is empty if it was removed, and that is the name of the database.
+func (r *run) gates() []string {
+	return append([]string{database, r.id}, withStore(r.connections)...)
+}
+
+// step is a run that could begin.
+type step struct {
+	*run
+	notBefore time.Time
+	reason    string // why its last try has failed, as in the database; empty if there was none
+}
+
+// job is what can come next in an active transfer.
+type job struct {
+	transfer
+	stage string // the state of the items in steps; empty if there are none
+	steps []step // the first ones, in their order; the one for the marker if there are no items
+	ends  bool   // no file has anything left to do
+}
+
+// schedule starts steps until Close.
+func (s *Service) schedule() {
+	for {
+		timer := time.NewTimer(s.startSteps())
+		select {
+		case <-s.ctx.Done():
+			timer.Stop()
+			return
+		case <-s.wake:
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+}
+
+// startSteps starts everything that can start now. It returns the time after which there may
+// be more, if nothing else happens.
+func (s *Service) startSteps() time.Duration {
+	// What is read here can be out of date a moment later. So it is only a proposal, and every
+	// step checks it when it begins.
+	jobs, rests, err := s.findWork()
+	if err != nil {
+		_ = s.failedDatabase(&run{}, unreadable(err))
+		return firstPause
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := pass{Service: s, now: time.Now(), wait: time.Hour, busy: map[int64]bool{}, held: map[int64]*gate{}, retries: map[int64]string{}}
+	for r := range s.runs {
+		p.busy[r.item] = true
+	}
+	p.remember(jobs)
+	for _, rest := range rests {
+		if !p.busy[rest.item] && p.ready(rest) {
+			p.start(rest.run, func(ctx context.Context) { s.settle(rest.run) })
+		}
+		p.busy[rest.item] = true // its next upload waits until the last one is settled
+	}
+	for _, j := range jobs {
+		p.plan(j)
+	}
+	p.upload(jobs)
+	p.explain(jobs)
+	return p.wait
+}
+
+// findWork reads what comes next in every active transfer, and all uploads that are not
+// done.
+func (s *Service) findWork() (jobs []job, rests []step, err error) {
+	err = s.db.Read(s.ctx, func(tx *sql.Tx) error {
+		all, err := list(tx, scanTransfer, "SELECT "+transferColumns+" FROM transfers WHERE state = 'active' ORDER BY n")
+		if err != nil {
+			return err
+		}
+		for _, t := range all {
+			j, err := findNext(tx, t)
+			if err != nil {
+				return err
+			}
+			jobs = append(jobs, j)
+		}
+		// A marker is needed as long as something is to do for its transfer. If that is active,
+		// findNext takes care of it, because it must not go away during a look at the target.
+		rests, err = list(tx, func(row scanner) (step, error) {
+			r := &run{kind: settling}
+			var connection, reason string
+			err := row.Scan(&r.upload, &r.transfer, &r.item, &connection, &r.notBefore, &r.id, &reason)
+			r.connections = []string{connection}
+			return step{r, time.UnixMilli(r.notBefore), reason}, err
+		}, `SELECT n, transfer, iif(item = 0, -transfer, item), target_connection, not_before,
+			coalesce((SELECT id FROM transfers WHERE n = uploads.transfer), ''),
+			coalesce((SELECT error FROM items WHERE n = uploads.item), '') FROM uploads
+			WHERE item <> 0 OR coalesce((SELECT state FROM transfers WHERE n = uploads.transfer), 'cancelled') = 'cancelled'
+				AND NOT EXISTS (SELECT 1 FROM uploads AS other WHERE other.transfer = uploads.transfer AND other.item <> 0)
+			ORDER BY not_before, n`)
+		return err
+	})
+	return jobs, rests, err
+}
+
+func findNext(tx *sql.Tx, t transfer) (job, error) {
+	j := job{transfer: t}
+	// All folders are read before the target is touched, and all are made before the first
+	// file goes there. If a target lies inside of its source by a way that nobody can see, such
+	// as a second connection to the same server, the copy would otherwise find itself and never
+	// end.
+	for _, stage := range []string{stateScan, stateMake, queued} {
+		kind := planning
+		if stage == queued {
+			kind = uploading
+		}
+		for _, connection := range t.connections {
+			steps, err := list(tx, func(row scanner) (step, error) {
+				r := &run{kind: kind, transfer: t.n, id: t.id, connections: []string{connection, t.target.Connection}}
+				var reason string
+				err := row.Scan(&r.item, &r.notBefore, &reason)
+				return step{r, time.UnixMilli(r.notBefore), reason}, err
+			}, `SELECT n, not_before, coalesce(error, '') FROM items INDEXED BY items_to_do WHERE transfer = ? AND state = '`+stage+`' AND source_connection = ?
+				ORDER BY not_before, n LIMIT ?`, t.n, connection, 2*workers) // some may be busy
+			if err != nil {
+				return job{}, err
+			}
+			j.steps = append(j.steps, steps...)
+		}
+		if len(j.steps) > 0 {
+			j.stage = stage
+			slices.SortStableFunc(j.steps, func(a, b step) int { return a.notBefore.Compare(b.notBefore) })
+			return j, nil
+		}
+	}
+	lost, err := has(tx, "SELECT 1 FROM items WHERE transfer = ? AND state IN ('scan', 'make', 'queued')", t.n)
+	if err == nil && lost {
+		err = damaged(errors.New("the transfer has none of the connections of its items"))
+	}
+	if err != nil {
+		return job{}, err
+	}
+	unfinished, err := has(tx, unfinishedItems+" UNION ALL SELECT 1 FROM uploads WHERE transfer = ? AND item <> 0", t.n, t.n)
+	if j.ends = !unfinished; err != nil || unfinished {
+		return j, err
+	}
+	j.steps, err = list(tx, func(row scanner) (step, error) {
+		r := &run{kind: planning, transfer: t.n, id: t.id, item: -t.n, connections: []string{t.target.Connection}}
+		err := row.Scan(&r.upload, &r.notBefore)
+		return step{run: r, notBefore: time.UnixMilli(r.notBefore)}, err
+	}, "SELECT n, not_before FROM uploads WHERE transfer = ?", t.n)
+	return j, err
+}
+
+const unfinishedItems = "SELECT 1 FROM items WHERE transfer = ? AND state IN ('scan', 'make', 'queued', 'copying', 'committing')"
+
+// finish marks a transfer in which nothing is left to do.
+func (s *Service) finish(r *run, t transfer) {
+	_ = s.write(r, func(tx *sql.Tx) error {
+		return exec(tx, sqlf("UPDATE transfers SET state = 'finished', finished_at = ? WHERE n = ? AND state = 'active' AND NOT EXISTS ("+unfinishedItems+" UNION ALL SELECT 1 FROM uploads WHERE transfer = ?)",
+			time.Now().UnixMilli(), t.n, t.n, t.n))
+	})
+}
+
+// pass is one search for steps that can start. It holds the lock of the service.
+type pass struct {
+	*Service
+	now  time.Time
+	wait time.Duration
+	busy map[int64]bool  // items that are being worked on
+	held map[int64]*gate // by transfer: what keeps one of its steps from starting
+	// retries has the reason of the first step of a transfer that waits for another try.
+	retries map[int64]string
+}
+
+// remember keeps the memory of the active transfers and drops the rest.
+func (p *pass) remember(jobs []job) {
+	active := map[int64]*memory{}
+	for _, j := range jobs {
+		m := p.memory[j.n]
+		if m == nil {
+			m = &memory{id: j.id}
+		}
+		active[j.n] = m
+	}
+	for n, m := range p.memory {
+		if active[n] == nil {
+			delete(p.gates, m.id)
+		}
+	}
+	p.memory = active
+}
+
+// ready reports whether a step can start now.
+func (p *pass) ready(st step) bool {
+	if g := p.closed(st.run, p.now); g != nil {
+		switch {
+		case g.reason == nil:
+			p.wait = min(p.wait, quietLimit-p.now.Sub(g.prober.moved))
+			return false
+		case g.prober == nil && !g.next.IsZero():
+			p.wait = min(p.wait, g.next.Sub(p.now))
+		}
+		p.held[st.transfer] = g
+		return false
+	}
+	// If it is longer than any pause, somebody has set the clock back.
+	if d := st.notBefore.Sub(p.now); d > 0 && d <= longestPause {
+		p.wait = min(p.wait, d)
+		if p.retries[st.transfer] == "" {
+			p.retries[st.transfer] = st.reason
+		}
+		return false
+	}
+	return true
+}
+
+// start does a step in the background.
+func (p *pass) start(r *run, do func(ctx context.Context)) {
+	ctx, cancel := context.WithCancel(p.ctx)
+	r.cancel, r.moved = cancel, p.now
+	p.runs[r] = true
+	for _, c := range r.connections {
+		if p.gates[c] == nil && !p.answered[c] {
+			p.gates[c] = &gate{next: p.now}
+		}
+	}
+	for _, name := range r.gates() {
+		if g := p.gates[name]; g != nil {
+			g.prober = r
+			// Its first call can open the gate, and the next one can fail all the same.
+			r.silent = r.silent || g.reason != nil
+		}
+	}
+	p.working.Go(func() {
+		defer cancel()
+		do(ctx)
+		p.end(r)
+	})
+}
+
+func (s *Service) end(r *run) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.runs, r)
+	for name, g := range s.gates {
+		if g.prober == r {
+			g.prober = nil
+			if name == database {
+				// Only now, because a small change can succeed where a large one fails.
+				delete(s.gates, name)
+			}
+		}
+	}
+	s.announce(r.id)
+	s.nudge()
+}
+
+// plan starts the next step of the planner.
+func (p *pass) plan(j job) {
+	m := p.memory[j.n]
+	for r := range p.runs {
+		if r.transfer == j.n && r.kind == planning {
+			return
+		}
+	}
+	if j.stage != stateScan {
+		m.top, m.chosen = nil, nil // no longer needed, and they can be large
+	}
+	r := &run{kind: planning, transfer: j.n, id: j.id, item: -j.n}
+	var do func(ctx context.Context)
+	switch {
+	case j.ends && len(j.steps) > 0:
+		if !p.ready(j.steps[0]) {
+			return
+		}
+		r = j.steps[0].run
+		do = func(context.Context) { p.settle(r) }
+	case j.ends:
+		do = func(context.Context) { p.finish(r, j.transfer) }
+	case j.stage != "" && j.stage != stateScan && !m.target:
+		r.connections = []string{j.target.Connection}
+		do = func(ctx context.Context) { p.look(ctx, r, j.transfer, m) }
+	case j.stage == stateScan || j.stage == stateMake:
+		i := slices.IndexFunc(j.steps, p.ready)
+		if i < 0 {
+			return
+		}
+		r = j.steps[i].run
+		do = func(ctx context.Context) { p.planStep(ctx, r, m, j.stage) }
+	default:
+		return
+	}
+	if p.ready(step{run: r}) {
+		p.start(r, do)
+	}
+}
+
+// upload gives the free workers to the transfers with the fewest files on their way, and
+// among those to the one that has waited longest. A transfer without any gets one more worker
+// if none is free, because the files of the others can take hours.
+func (p *pass) upload(jobs []job) {
+	copying, total := map[int64]int{}, 0
+	for r := range p.runs {
+		if r.kind != uploading {
+			continue
+		}
+		copying[r.transfer]++
+		if left := quietLimit - p.now.Sub(r.moved); left > 0 {
+			total++
+			p.wait = min(p.wait, left)
+		}
+	}
+	for ; total < 2*workers; total++ {
+		var best *run
+		for _, j := range jobs {
+			if j.stage != queued || !p.memory[j.n].target || copying[j.n] >= workers || total >= workers && copying[j.n] > 0 {
+				continue
+			}
+			i := slices.IndexFunc(j.steps, func(st step) bool { return !p.busy[st.item] && p.ready(st) })
+			if i >= 0 && (best == nil || copying[j.n] < copying[best.transfer] ||
+				copying[j.n] == copying[best.transfer] && p.memory[j.n].served < p.memory[best.transfer].served) {
+				best = j.steps[i].run
+			}
+		}
+		if best == nil {
+			return
+		}
+		p.served++
+		p.memory[best.transfer].served = p.served
+		copying[best.transfer]++
+		p.busy[best.item] = true
+		p.start(best, func(ctx context.Context) { p.copyFile(ctx, best) })
+	}
+}
+
+// explain says for every transfer why nothing happens in it, if that is so.
+func (p *pass) explain(jobs []job) {
+	works, hasRuns := map[int64]bool{}, map[int64]bool{}
+	lost := map[string]bool{} // the connections that do not answer
+	for name, g := range p.gates {
+		lost[name] = g.reason != nil && waits(g.reason.Code)
+	}
+	trying := func(r *run) *gate { return cmp.Or(r.stopped, p.probed(r)) }
+	for r := range p.runs {
+		hasRuns[r.transfer] = true
+		if g := trying(r); g != nil {
+			p.held[r.transfer] = g // it only tries, and may take long to find out
+			for _, c := range r.connections {
+				lost[c] = lost[c] || waits(g.reason.Code)
+			}
+		}
+	}
+	for r := range p.runs {
+		// If one step has lost a connection, another one there without a sign of life has too. rclone
+		// can take a minute to say so.
+		isLost := p.held[r.transfer] != nil && p.now.Sub(r.moved) >= quietLimit &&
+			slices.ContainsFunc(r.connections, func(c string) bool { return lost[c] })
+		works[r.transfer] = works[r.transfer] || trying(r) == nil && !isLost
+	}
+	for _, j := range jobs {
+		for _, st := range j.steps {
+			// It may only wait for a free worker. If the transfer has some, it waits for them.
+			works[j.n] = !p.busy[st.item] && p.ready(st) && !hasRuns[j.n] || works[j.n]
+		}
+		var waiting *wire.ErrorPayload
+		m := p.memory[j.n]
+		if g := p.held[j.n]; works[j.n] {
+		} else if g != nil {
+			waiting = g.reason
+		} else if text := p.retries[j.n]; text != "" {
+			waiting = m.retryFor(text)
+		}
+		if waiting != m.waiting {
+			m.waiting = waiting
+			p.announce(j.id)
+		}
+	}
+}
+
+// retryFor returns the reason of a transfer that waits only for the next try of its steps. As
+// long as the text is the same, so is the result.
+func (m *memory) retryFor(text string) *wire.ErrorPayload {
+	if m.retryText != text {
+		m.retryText, m.retry = text, nil
+		if reason, err := unpackReason(sql.NullString{String: text, Valid: true}); err == nil {
+			reason.Retryable = true // nobody has to do anything for it
+			m.retry = reason
+		}
+	}
+	return m.retry
+}

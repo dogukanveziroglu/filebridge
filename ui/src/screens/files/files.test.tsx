@@ -10,6 +10,7 @@ import type { NewTransfer, Transfer } from '../../engine/types'
 import type { FakeEngine } from '../../fake/engine'
 import { type FakeFolder, file, find } from '../../fake/tree'
 import { signedIn } from '../../test/engine'
+import styles from './Files.module.css'
 import { describeTransfer, together } from './LastCopy'
 
 const backup = 'c_k3v7m2q9ab4x'
@@ -61,15 +62,22 @@ function node(connection: string, path: string): FakeFolder {
   return found
 }
 
-test('without an address, it shows this computer and the first server', async () => {
+test('without an address, it shows the home folder of this computer and the first server', async () => {
   show()
-  await row('Left', 'home')
+  await row('Left', 'Documents')
   await row('Right', 'daily')
-  expect(address()).toEqual({ left: 'local:', right: `${backup}:` })
+  expect(address()).toEqual({ left: 'local:home/user', right: `${backup}:` })
+  // Other disks are outside of it.
+  await user.click(within(pane('Left').getByRole('navigation', { name: 'Folder' })).getByRole('button', { name: 'This computer' }))
+  await row('Left', 'media')
+  await user.click(pane('Right').getByRole('button', { name: /^Connection/ }))
+  await user.click(screen.getByRole('menuitemradio', { name: 'This computer' }))
+  await row('Right', 'Documents')
+  expect(address()).toEqual({ left: 'local:', right: 'local:home/user' })
 })
 
 test('the keys work without a click, also after the browser went back', async () => {
-  show()
+  show('local:', `${backup}:`)
   await row('Left', 'home')
   expect(currentRow('Left')).toContain('home')
   await user.keyboard('{Enter}')
@@ -82,7 +90,7 @@ test('the keys work without a click, also after the browser went back', async ()
 })
 
 test('the keyboard opens a folder, goes up to it again, and back', async () => {
-  show()
+  show('local:', `${backup}:`)
   await user.click(await row('Left', 'home'))
   await user.keyboard('{Enter}')
   await row('Left', 'user')
@@ -156,6 +164,20 @@ test('the button copies exactly the selected rows, and shows the transfer', asyn
   await waitFor(() => expect(last.textContent).toContain('39 files copied'))
   // The other pane shows what has arrived without being asked.
   await row('Right', 'empty.txt')
+})
+
+test('links and special files are neither files nor folders', async () => {
+  show('local:home/user/Downloads', `${backup}:`)
+  const link = await row('Left', 'latest\\.iso .*symbolic link, cannot be copied')
+  await row('Left', 'scanner\\.sock .*special file, cannot be copied')
+  await user.dblClick(link)
+  expect(address()['left']).toBe('local:home/user/Downloads')
+  expect(pane('Left').getByText(/^1 link or special file of 6 entries selected$/)).toBeTruthy()
+
+  await user.click(copyButton('Left'))
+  await waitFor(() => expect(fake.transfers.list()).toHaveLength(1))
+  act(() => fake.transfers.step(1))
+  expect((await screen.findByRole('group', { name: 'Last copy' })).textContent).toContain('0 files copied, 1 skipped')
 })
 
 test('the menu copies the row below the pointer and not what was selected before', async () => {
@@ -234,7 +256,7 @@ test('without an answer, nobody claims that nothing was copied', async () => {
 test('nothing is copied to a pane whose folder could not be read', async () => {
   show(documents, `${backup}:private`)
   await user.click(await row('Left', 'empty.txt'))
-  await pane('Right').findByText('The server refused access')
+  await pane('Right').findByText('Access was refused')
   await user.click(copyButton('Left'))
   expect(await screen.findByText(/^The other pane has no folder/)).toBeTruthy()
   expect(fake.transfers.list()).toEqual([])
@@ -326,7 +348,7 @@ test('only a folder that was read completely is called empty', async () => {
 
 test('unreadable and missing folders have their own words, and can be tried again', async () => {
   show(`${backup}:private`, 'local:home/nobody')
-  await pane('Left').findByText('The server refused access')
+  await pane('Left').findByText('Access was refused')
   await pane('Right').findByText('This folder does not exist')
   for (const side of ['Left', 'Right'] as const) expect(pane(side).queryByText('This folder is empty')).toBeNull()
   delete node(backup, 'private').trouble.fails
@@ -455,8 +477,18 @@ test('names that the engine cannot be asked for are left out, and the message sa
   show('local:srv', `${backup}:`)
   await user.click(await row('Left', 'good'))
   await user.keyboard('{Control>}a{Enter}{/Control}')
-  expect(await screen.findByText(/^"bad\\ufffd.txt" was not copied: /)).toBeTruthy()
+  // The message goes away. The line of the copy stays, and never looks like a complete success.
+  const line = () => screen.getByRole('group', { name: 'Last copy' })
+  await waitFor(() => expect(screen.getAllByText(/^"bad\\ufffd.txt" was not copied: /)).toHaveLength(2))
   expect(sources(fake.transfers.list()[0])).toEqual(['backup', 'good.txt'])
+  act(() => fake.transfers.step(1))
+  act(() => fake.transfers.step(1))
+  act(() => fake.transfers.step(1))
+  await waitFor(() => expect(line().textContent).toContain('1 file copied'))
+  expect(line().querySelector(`.${styles['ok']}`)).toBeNull()
+  expect(line().querySelector(`.${styles['warn']}`)).not.toBeNull()
+  await user.click(within(line()).getByRole('button', { name: 'Hide this copy' }))
+  expect(screen.getAllByText(/^"bad\\ufffd.txt" was not copied: /)).toHaveLength(1)
 })
 
 test('20,000 entries arrive in pages and only a few rows exist', async () => {
@@ -601,7 +633,7 @@ test('a click on the only row that is there does not select the rest of the fold
 
 test('the keys go on in the list after a button in its place has done its work', async () => {
   show(`${backup}:private`, 'c_a6n3g5z2wq7t:')
-  await pane('Left').findByText('The server refused access')
+  await pane('Left').findByText('Access was refused')
   delete node(backup, 'private').trouble.fails
   node(backup, 'private').children.set('plan.txt', file(1))
   pane('Left').getByRole('button', { name: 'Try again' }).focus()
@@ -687,7 +719,7 @@ test('a finished transfer that did not look at everything is not called a succes
     tone: 'danger',
   })
   expect(describeTransfer({ ...transfer, state: 'finished', scanned: true, files, warnings: ['x'] })).toEqual({
-    text: 'May be incomplete: 5 files copied',
+    text: '5 files copied, with warnings',
     tone: 'warn',
   })
 })

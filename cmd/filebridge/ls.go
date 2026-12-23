@@ -21,7 +21,8 @@ func (a *app) lsCommand() *cobra.Command {
 		Short: "List one folder of a connection",
 		Long: `List one folder of a connection: size, time of the last change and name. The path
 is relative to the root of the connection. A size or time that the server does not tell
-is shown as "-". Symbolic links on this computer are not shown yet.
+is shown as "-". On this computer, "link" stands for a symbolic link and "special" for a pipe,
+a socket or a device, in the place of the size.
 
 The exit code is 1 if the list may be incomplete. That is always so for FTP servers and
 web pages, which do not tell everything.`,
@@ -67,9 +68,12 @@ func (a *app) printEntries(entries []wire.Entry) error {
 	w := bufio.NewWriter(a.out)
 	for _, e := range entries {
 		size, mtime, name := "-", "-", escape(e.Name)
-		if e.Kind == wire.Folder {
+		switch {
+		case e.Kind == wire.Folder:
 			name += "/"
-		} else if e.Size != nil {
+		case e.Kind != wire.File:
+			size = escape(string(e.Kind))
+		case e.Size != nil:
 			size = strconv.FormatInt(*e.Size, 10)
 		}
 		if e.MTime != nil {

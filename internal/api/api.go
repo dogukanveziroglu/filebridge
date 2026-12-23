@@ -26,10 +26,37 @@ type Backend interface {
 	List() ([]wire.Connection, error)
 	Get(id string) (wire.Connection, error)
 	Create(ctx context.Context, n wire.NewConnection) (wire.Connection, error)
-	Delete(id string) error
+	Update(ctx context.Context, id string, c wire.ConnectionChange) (wire.Connection, error)
+	// Delete refuses while a transfer needs the connection. With force it does not care about
+	// an unfinished copy that would stay there.
+	Delete(id string, force bool) error
 	Check(ctx context.Context, id string) (wire.Check, error)
 	Files(ctx context.Context, id, path string) (wire.Listing, error)
 	Trust(ctx context.Context, challengeID, decision string) error
+}
+
+// Transfers is the queue as the API sees it. Its errors are wire.Errors, not_found for an
+// unknown id. Pause, Resume, Cancel and Retry return the transfer as it is afterwards, and
+// it is no error if there was nothing to do.
+type Transfers interface {
+	Create(ctx context.Context, n wire.NewTransfer) (wire.Transfer, error)
+	// List returns the newest first.
+	List(ctx context.Context) ([]wire.Transfer, error)
+	Get(ctx context.Context, id string) (wire.Transfer, error)
+	// Items returns one page. An empty state means all, an empty cursor the first page.
+	Items(ctx context.Context, id string, state wire.ItemState, cursor string) (wire.TransferItems, error)
+	Pause(ctx context.Context, id string) (wire.Transfer, error)
+	Resume(ctx context.Context, id string) (wire.Transfer, error)
+	Cancel(ctx context.Context, id string) (wire.Transfer, error)
+	Retry(ctx context.Context, id string) (wire.Transfer, error)
+	Remove(ctx context.Context, id string) error
+	// Clear removes the transfers that have finished without a failure or a warning, and
+	// returns their number.
+	Clear(ctx context.Context) (int, error)
+	// Subscribe calls changed after a transfer has changed, but at most four times a second
+	// for each one, and removed after one was removed. The calls come one after the other,
+	// and end when the queue is closed.
+	Subscribe(changed func(wire.Transfer), removed func(id string))
 }
 
 // Credentials belong to one client.
@@ -42,6 +69,7 @@ type Credentials struct {
 // Config is what the handler needs. All fields are required.
 type Config struct {
 	Backend     Backend
+	Transfers   Transfers
 	Credentials []Credentials
 	// Address is the real listening address, such as 127.0.0.1:41733.
 	Address  string
@@ -58,8 +86,20 @@ const WriteLimit = 30 * time.Second
 // New returns the handler with all checks and routes. To make it refuse work while
 // the engine stops, end the base context of the server with a wire.Error as cause.
 func New(cfg Config) http.Handler {
-	s := &server{Config: cfg, mux: http.NewServeMux(), sessions: newSessions()}
-	s.routes()
+	s := &server{Config: cfg, mux: http.NewServeMux(), sessions: newSessions(), events: newEvents()}
+	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if !isScreen(r) || r.ContentLength != 0 {
+			s.fail(w, r, errNoRoute)
+			return
+		}
+		s.Screens.ServeHTTP(patient{w}, r)
+	})
+	for _, rt := range s.routes() {
+		s.add(rt)
+	}
+	cfg.Transfers.Subscribe(
+		func(t wire.Transfer) { s.events.add(t.ID, wire.EventTransfer, s.transfer(t)) },
+		func(id string) { s.events.add(id, wire.EventRemoved, wire.RemovedTransfer{ID: id}) })
 	return s
 }
 

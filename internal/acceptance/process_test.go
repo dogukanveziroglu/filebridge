@@ -3,6 +3,7 @@
 package acceptance
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/api"
 	"github.com/dogukanveziroglu/filebridge/internal/client"
@@ -97,9 +99,12 @@ func TestCriterion15Strangers(t *testing.T) {
 	t.Parallel()
 	e := start(t)
 	f := e.runtimeFile()
-	send := func(address, path string, headers map[string]string) (int, string) {
+	sendAs := func(method, address, path string, headers map[string]string) (int, string) {
 		t.Helper()
-		req, err := http.NewRequest(http.MethodGet, address+path, nil)
+		// A stream that a stranger gets has no end.
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, method, address+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -118,14 +123,19 @@ func TestCriterion15Strangers(t *testing.T) {
 		}
 		return resp.StatusCode, string(body)
 	}
+	send := func(address, path string, headers map[string]string) (int, string) {
+		t.Helper()
+		return sendAs(http.MethodGet, address, path, headers)
+	}
 
 	good := "Bearer " + f.Token
-	for _, test := range []struct {
+	type stranger struct {
 		name, path string
 		headers    map[string]string
 		status     int
 		code       wire.Code
-	}{
+	}
+	strangers := []stranger{
 		{"everything right", "", map[string]string{"Authorization": good}, 200, ""},
 		{"no token", "", nil, 401, wire.CodeUnauthorized},
 		{"a wrong token", "", map[string]string{"Authorization": good + "x"}, 401, wire.CodeUnauthorized},
@@ -135,13 +145,30 @@ func TestCriterion15Strangers(t *testing.T) {
 		{"a foreign host", "", map[string]string{"Authorization": good, "Host": "evil.example"}, 421, wire.CodeBadHost},
 		{"a foreign origin", "", map[string]string{"Authorization": good, "Origin": "http://evil.example"}, 403, wire.CodeBadOrigin},
 		{"a page on another port", "", map[string]string{"Authorization": good, "Origin": "http://127.0.0.1:1"}, 403, wire.CodeBadOrigin},
-	} {
+		{"a request that another page has caused", "", map[string]string{"Authorization": good, "Sec-Fetch-Site": "cross-site"}, 403, wire.CodeBadOrigin},
+	}
+	for _, test := range strangers {
 		status, body := send(f.URL, "/v1/engine"+test.path, test.headers)
 		if status != test.status || !strings.Contains(body, string(test.code)) {
 			t.Errorf("%s: %d %s", test.name, status, body)
 		}
 		if status != http.StatusOK && strings.Contains(body, "engine_version") {
 			t.Errorf("%s: the answer tells something: %s", test.name, body)
+		}
+	}
+	// Those of copying change something, and the events tell everything about it. internal/api has
+	// a test with the whole table of routes.
+	for _, route := range []string{
+		"GET /v1/connections", "POST /v1/connections", "PATCH /v1/connections/local", "DELETE /v1/connections/local", "GET /v1/connections/local/files",
+		"GET /v1/transfers", "POST /v1/transfers", "POST /v1/transfers/clear", "GET /v1/transfers/x", "DELETE /v1/transfers/x", "GET /v1/transfers/x/items",
+		"POST /v1/transfers/x/pause", "POST /v1/transfers/x/resume", "POST /v1/transfers/x/cancel", "POST /v1/transfers/x/retry",
+		"GET /v1/events", "POST /v1/engine/stop", "POST /v1/ui/tickets",
+	} {
+		method, path, _ := strings.Cut(route, " ")
+		for _, test := range strangers[1:] {
+			if status, body := sendAs(method, f.URL, path+test.path, test.headers); status != test.status || !strings.Contains(body, string(test.code)) {
+				t.Errorf("%s, %s: %d %s", route, test.name, status, body)
+			}
 		}
 	}
 

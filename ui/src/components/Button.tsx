@@ -35,19 +35,21 @@ export interface IconButtonProps extends Common {
   icon: IconName
   /** What the button does. It is the name for screen readers and the tooltip. */
   label: string
+  /** The tooltip, if it has to say more than the label. */
+  tip?: string | undefined
   /** For buttons that switch something on and off. */
   pressed?: boolean
   busy?: boolean
 }
 
-export function IconButton({ icon, label, pressed, busy = false, className, onClick, ...rest }: IconButtonProps) {
+export function IconButton({ icon, label, tip = label, pressed, busy = false, className, onClick, ...rest }: IconButtonProps) {
   return (
     <button
       {...rest}
       type="button"
       className={cx(styles['button'], styles['quiet'], styles['iconOnly'], className)}
       aria-label={label}
-      data-tip={label}
+      data-tip={tip}
       aria-pressed={pressed}
       aria-busy={busy || undefined}
       aria-disabled={busy || undefined}

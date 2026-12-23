@@ -21,14 +21,13 @@ export function ErrorPanel({
 }) {
   const [asking, setAsking] = useState(false)
   const challenge = error.code === 'trust_required' ? error.details?.challenge : undefined
-  // A server that is new to filebridge is normal. One with another key than before is not.
   const isNew = challenge !== undefined && challenge.old_fingerprint === undefined
   return (
     <>
       <div role="alert" className={styles['panel']} data-tone={isNew ? 'warn' : 'danger'}>
         <Icon name={isNew ? 'key' : 'error'} />
         <div className={styles['text']}>
-          <h3>{title ?? (challenge && !isNew ? 'The key of this server has changed' : errorTitle(error))}</h3>
+          <h3>{title ?? errorTitle(error)}</h3>
           <p className="server-text">{sentence(error.message)}</p>
           <details>
             <summary>Details</summary>

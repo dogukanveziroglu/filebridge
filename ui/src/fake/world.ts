@@ -1,5 +1,5 @@
 import type { Challenge, Code, Connection } from '../engine/types'
-import { daysAgo, type FakeFolder, file, files, folder } from './tree'
+import { daysAgo, type FakeFolder, file, files, folder, other } from './tree'
 
 export interface FakeConnection extends Connection {
   tree: FakeFolder
@@ -46,6 +46,8 @@ const homeFolder = () =>
       'driver-package.zip': file(1_240_000_000, 80),
       'recording.mkv': file(18_700_000_000, 5),
       'sources.tar.zst': file(94_300_000, 44),
+      'latest.iso': other('link'),
+      'scanner.sock': other('special'),
     }),
     Pictures: folder({
       '2024 Lisbon': folder(files(2_400, photo, 4_800_000)),
@@ -67,6 +69,7 @@ export function connections(): FakeConnection[] {
       root: '/',
       options: {},
       built_in: true,
+      home: 'home/user',
       created_at: null,
       tree: folder({
         home: folder({ user: homeFolder() }),

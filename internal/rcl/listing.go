@@ -13,6 +13,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
+	"github.com/rclone/rclone/backend/ftp"
 	"github.com/rclone/rclone/backend/internetarchive"
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/sftp"
@@ -21,9 +22,9 @@ import (
 	"github.com/rclone/rclone/lib/encoder"
 )
 
-// checkPath refuses paths that are wrong for every backend. Runtime.List calls it
-// before a connection is opened.
-func checkPath(path string) error {
+// CheckPath refuses paths that are wrong for every backend, with bad_request. It does not need
+// the connection, so it can come before anything is asked of a server. Backend.Path knows more.
+func CheckPath(path string) error {
 	reason := ""
 	switch {
 	case strings.HasPrefix(path, "/"):
@@ -50,7 +51,7 @@ func checkPath(path string) error {
 	return wire.Errorf(wire.CodeBadRequest, "the path %s", reason).WithField("path")
 }
 
-// hasEmptySegment reports whether a path that passed checkPath ends with / or
+// hasEmptySegment reports whether a path that passed CheckPath ends with / or
 // contains //.
 func hasEmptySegment(path string) bool {
 	return strings.HasSuffix(path, "/") || strings.Contains(path, "//")
@@ -64,8 +65,9 @@ func listFolder(ctx context.Context, f fs.Fs, dir string) (wire.Listing, error) 
 		// rclone answers with an empty list, without asking the server.
 		return wire.Listing{}, wire.Errorf(wire.CodeRemoteError, "this provider cannot list its items; name one, as the root of the connection or in the path")
 	}
-	if hasEmptySegment(dir) && !f.Features().DoubleSlash {
-		return wire.Listing{}, wire.Errorf(wire.CodeBadRequest, "the path must not contain empty names or end with /").WithField("path")
+	dir, err := ownPath(f, dir)
+	if err != nil {
+		return wire.Listing{}, err
 	}
 	listing, err := readFolder(ctx, f, dir)
 	if isNotFound(err) {
@@ -174,6 +176,17 @@ func readFolder(ctx context.Context, f fs.Fs, dir string) (wire.Listing, error) 
 	}
 	leftOut(unusable, "their names cannot be used in a path")
 	leftOut(unknown, "they are links whose target cannot be opened, or special files")
+	if isLocal && (problem == nil || len(listing.Entries) > 0) {
+		hidden, err := leftOutByLocal(disk, dir, listing.Entries)
+		if err != nil {
+			return wire.Listing{}, err
+		}
+		listing.Entries = append(listing.Entries, hidden...)
+	}
+	var twins int
+	var twin string
+	listing.Entries, twins, twin = withoutTwins(f, listing.Entries)
+	leftOut(twins, fmt.Sprintf("their paths, such as %q, lead to only one of several entries with this name", twin))
 	if problem != nil && len(listing.Entries) == 0 {
 		return wire.Listing{}, problem
 	}
@@ -193,18 +206,23 @@ func entryName(f fs.Fs, dir, remote string) (string, bool) {
 	if dir != "" {
 		name, ok = strings.CutPrefix(remote, dir+"/")
 	}
-	if !ok || strings.Contains(name, "/") || checkPath(remote) != nil ||
+	if !ok || strings.Contains(name, "/") || CheckPath(remote) != nil ||
 		hasEmptySegment(remote) && !f.Features().DoubleSlash {
 		return "", false
 	}
 	return name, true
 }
 
-func newEntry(ctx context.Context, f fs.Fs, entry fs.DirEntry, name string, start time.Time) wire.Entry {
-	e := wire.Entry{Name: name, Path: entry.Remote(), Kind: wire.File}
+// withRawPath adds the path in another form if JSON would damage it.
+func withRawPath(e wire.Entry) wire.Entry {
 	if !utf8.ValidString(e.Path) {
 		e.PathB64 = base64.RawURLEncoding.EncodeToString([]byte(e.Path))
 	}
+	return e
+}
+
+func newEntry(ctx context.Context, f fs.Fs, entry fs.DirEntry, name string, start time.Time) wire.Entry {
+	e := withRawPath(wire.Entry{Name: name, Path: entry.Remote(), Kind: wire.File})
 	if _, ok := entry.(fs.Directory); ok {
 		e.Kind = wire.Folder
 	} else if size := entry.Size(); size >= 0 {
@@ -236,23 +254,27 @@ func modTime(ctx context.Context, f fs.Fs, entry fs.DirEntry, start time.Time) *
 // only missing if a complete listing of the parent does not have that name, and if the
 // backend is not one that leaves names out (see hiddenByLocal).
 func whyMissing(ctx context.Context, f fs.Fs, dir string) error {
-	kind, err := lookUp(ctx, f, dir)
-	switch {
-	case err != nil:
+	progress(ctx) // the server has just answered
+	entry, err := lookUp(ctx, f, dir)
+	if err != nil {
 		return err
-	case kind == wire.File:
-		return errNotAFolder(dir)
-	default:
-		return wire.Errorf(wire.CodeRemoteError, "the folder %q is there but cannot be opened", dir)
 	}
+	if entry.Kind == wire.File {
+		return errNotAFolder(dir)
+	}
+	if err := hiddenByLocal(f, dir); err != nil { // it knows more about a link
+		return err
+	}
+	return wire.Errorf(wire.CodeRemoteError, "the folder %q is there but cannot be opened", dir)
 }
 
-// lookUp finds out what path is by listing its parent. Callers have had an answer from
-// the server just before.
-func lookUp(ctx context.Context, f fs.Fs, path string) (wire.EntryKind, error) {
-	progress(ctx)
+// WhyHidden explains why an FTP server does not show a name that starts with a dot.
+const WhyHidden = "many FTP servers show names that start with a dot only if the option force_list_hidden of the connection is on"
+
+// lookUp finds path by listing its parent.
+func lookUp(ctx context.Context, f fs.Fs, path string) (wire.Entry, error) {
 	if path == "" {
-		return "", wire.Errorf(wire.CodeRemoteError, "the root folder of the connection was not found")
+		return wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "the root folder of the connection was not found")
 	}
 	parent := ""
 	if i := strings.LastIndex(path, "/"); i >= 0 {
@@ -260,25 +282,47 @@ func lookUp(ctx context.Context, f fs.Fs, path string) (wire.EntryKind, error) {
 	}
 	listing, err := listFolder(ctx, f, parent)
 	if err != nil {
-		return "", err // also if the parent does not exist or is a file
+		return wire.Entry{}, err // also if the parent does not exist or is a file
 	}
-	var kind wire.EntryKind
+	var found wire.Entry
 	for _, entry := range listing.Entries {
 		// Object stores can have a file and a folder of the same name.
-		if entry.Path == path && kind != wire.Folder {
-			kind = entry.Kind
+		if entry.Path == path && found.Kind != wire.Folder {
+			found = entry
 		}
 	}
 	switch {
-	case kind != "":
-		return kind, nil
+	case found.Kind != "":
+		return found, nil
 	case !listing.Complete:
-		return "", wire.Errorf(wire.CodeRemoteError, "cannot tell whether %q exists: %s", path, strings.Join(listing.Warnings, "; "))
+		reason := strings.Join(listing.Warnings, "; ")
+		if _, isFTP := f.(*ftp.Fs); isFTP && strings.HasPrefix(path[strings.LastIndex(path, "/")+1:], ".") {
+			reason = WhyHidden // the usual reason, and one that the user can do something about
+		}
+		return wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "cannot tell whether %q exists: %s", path, reason)
 	}
 	if err := hiddenByLocal(f, path); err != nil {
-		return "", err
+		return wire.Entry{}, err
 	}
-	return "", wire.Errorf(wire.CodePathNotFound, "%q does not exist", path)
+	return wire.Entry{}, wire.Errorf(wire.CodePathNotFound, "%q does not exist", path)
+}
+
+// checkFolder returns nil only if dir is certainly a folder. Most backends say so without
+// reading it. The error is path_not_found only if that is certain.
+func checkFolder(ctx context.Context, f fs.Fs, dir string) error {
+	dir, err := ownPath(f, dir)
+	if err != nil {
+		return err
+	}
+	// Not every backend expects a question about the root.
+	_, isSFTP := f.(*sftp.Fs)
+	if dir != "" || isSFTP || f.Features().IsLocal {
+		if _, err := f.NewObject(ctx, dir); errors.Is(err, fs.ErrorIsDir) {
+			return nil
+		}
+	}
+	_, err = listFolder(ctx, f, dir)
+	return err
 }
 
 // isFile reports whether path is certainly a file. NewObject is quick, but http for
@@ -296,8 +340,9 @@ func isFile(ctx context.Context, f fs.Fs, path string) (bool, error) {
 		}
 		return false, err
 	}
-	kind, err := lookUp(ctx, f, path)
-	return kind == wire.File, err
+	progress(ctx) // the server has just answered
+	entry, err := lookUp(ctx, f, path)
+	return entry.Kind == wire.File, err
 }
 
 func errNotAFolder(path string) error {

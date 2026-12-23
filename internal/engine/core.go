@@ -2,11 +2,21 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sync"
 
+	"github.com/dogukanveziroglu/filebridge/internal/api"
 	"github.com/dogukanveziroglu/filebridge/internal/connection"
+	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/catalog"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/transfer"
+	"github.com/dogukanveziroglu/filebridge/internal/state"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
 // realCore joins the packages behind the API.
@@ -14,17 +24,31 @@ type realCore struct {
 	catalog.Catalog
 	*connection.Service
 	runtime *rcl.Runtime
+	db      *state.DB
+	queue   *queue.Service
+	// using makes sure that no connection is deleted while a new transfer begins to use it.
+	using sync.RWMutex
 }
 
-func startCore(cfg rcl.Config) (core, error) {
-	r, err := rcl.Start(cfg)
-	if err != nil {
-		return nil, err
+// startCore starts rclone and then the queue, which goes on with its transfers at once. own returns
+// the places of the engine itself, which no transfer may touch.
+func startCore(cfg rcl.Config, stateDir string, own func() []string) (core, error) {
+	c := &realCore{}
+	forRclone := cfg
+	forRclone.Logger = slog.New(calmer{cfg.Logger.Handler()})
+	var err error
+	if c.runtime, err = rcl.Start(forRclone); err != nil {
+		return nil, fmt.Errorf("cannot start rclone: %w", err)
 	}
-	return &realCore{
-		Service: connection.New(cfg.Store, r, catalog.Catalog{}),
-		runtime: r,
-	}, nil
+	if c.db, err = state.Open(stateDir); err != nil {
+		return nil, errors.Join(err, c.Close())
+	}
+	files := ownFiles{Files: transfer.New(c.runtime), store: cfg.Store, runtime: c.runtime, places: own}
+	if c.queue, err = queue.Open(c.db, files, cfg.Logger); err != nil {
+		return nil, errors.Join(err, c.Close())
+	}
+	c.Service = connection.New(cfg.Store, c.runtime, catalog.Catalog{}, &transfers{c.queue, c})
+	return c, nil
 }
 
 // withoutSecrets returns the options that clients may see, which are those that hold no
@@ -34,7 +58,7 @@ func withoutSecrets(c store.Connection) map[string]string {
 	if err := one.Add(c); err != nil {
 		return nil
 	}
-	view, err := connection.New(one, nil, catalog.Catalog{}).Get(c.ID)
+	view, err := connection.New(one, nil, catalog.Catalog{}, nil).Get(c.ID)
 	if err != nil {
 		return nil
 	}
@@ -47,6 +71,109 @@ func withoutSecrets(c store.Connection) map[string]string {
 	return options
 }
 
-func (c *realCore) Warnings() []string { return c.runtime.Warnings() }
+// Delete refuses while a transfer uses the connection.
+func (c *realCore) Delete(id string, force bool) error {
+	c.using.Lock()
+	defer c.using.Unlock()
+	return c.Service.Delete(id, force)
+}
 
-func (c *realCore) Close(ctx context.Context) error { return c.runtime.Close(ctx) }
+// Update also lets transfers go on that wait for the right password.
+func (c *realCore) Update(ctx context.Context, id string, change wire.ConnectionChange) (wire.Connection, error) {
+	changed, err := c.Service.Update(ctx, id, change)
+	if err == nil {
+		c.queue.Changed(id)
+	}
+	return changed, err
+}
+
+// Trust also lets transfers go on that wait for the answer.
+func (c *realCore) Trust(ctx context.Context, challengeID, decision string) error {
+	err := c.Service.Trust(ctx, challengeID, decision)
+	if err == nil {
+		c.queue.Recheck()
+	}
+	return err
+}
+
+func (c *realCore) Transfers() api.Transfers { return &transfers{c.queue, c} }
+
+func (c *realCore) StoreOpened() { c.queue.StoreOpened() }
+
+// transfers is the queue for the API. The queue itself does not know the connections.
+type transfers struct {
+	*queue.Service
+	core *realCore
+}
+
+// Create refuses paths that no server can have, and connections that do not exist. It asks no
+// server, so the lock is short; with a locked store it can take a few seconds.
+func (t *transfers) Create(ctx context.Context, n wire.NewTransfer) (wire.Transfer, error) {
+	for _, source := range n.Sources {
+		if err := checkPath("sources", source.Path); err != nil {
+			return wire.Transfer{}, err
+		}
+	}
+	if err := checkPath("target", n.Target.Path); err != nil {
+		return wire.Transfer{}, err
+	}
+	t.core.using.RLock()
+	defer t.core.using.RUnlock()
+	for _, at := range slices.Concat(n.Sources, []wire.Location{n.Target}) {
+		if _, err := t.core.Get(at.Connection); err != nil {
+			return wire.Transfer{}, err
+		}
+	}
+	return t.Service.Create(ctx, n)
+}
+
+func checkPath(field, path string) error {
+	if err, ok := errors.AsType[*wire.Error](rcl.CheckPath(path)); ok {
+		return wire.Errorf(err.Code, "%q: %s", path, err.Message).WithField(field)
+	}
+	return nil
+}
+
+// Clear keeps what somebody may still have to look at: failures, warnings and transfers that
+// were cancelled.
+func (t *transfers) Clear(ctx context.Context) (removed int, err error) {
+	all, err := t.List(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, one := range all {
+		if one.State != wire.TransferFinished || one.Files.Failed > 0 || len(one.Warnings) > 0 {
+			continue
+		}
+		switch err := t.Remove(ctx, one.ID); {
+		case err == nil:
+			removed++
+		case wire.CodeOf(err) != wire.CodeNotFound: // somebody else may have been faster
+			return removed, err
+		}
+	}
+	return removed, nil
+}
+
+func (c *realCore) Warnings() []string {
+	return slices.Concat(c.runtime.Warnings(), c.db.Warnings())
+}
+
+// Close stops the transfers first, so that they end in good order, and closes the database
+// last. It also works if the start has failed half-way.
+func (c *realCore) Close() error {
+	limited := func(end func(context.Context) error) error {
+		ctx, cancel := context.WithTimeout(context.Background(), stopLimit)
+		defer cancel()
+		return end(ctx)
+	}
+	var errs []error
+	if c.queue != nil {
+		errs = append(errs, limited(c.queue.Close))
+	}
+	errs = append(errs, limited(c.runtime.Close))
+	if c.db != nil {
+		errs = append(errs, c.db.Close())
+	}
+	return errors.Join(errs...)
+}

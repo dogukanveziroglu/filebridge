@@ -34,19 +34,19 @@ test('only running transfers count for the progress', () => {
     transfer({ state: 'waiting', reason: { code: 'remote_unreachable', message: '', retryable: true } }),
     transfer({ state: 'waiting', reason: { code: 'trust_required', message: '', retryable: false } }),
   ])
-  expect(activity).toEqual({ active: 2, waiting: 1, stuck: 1, paused: 1, failed: 3, incomplete: 0, progress: 0.25, speed: 15 })
+  expect(activity).toEqual({ active: 2, waiting: 1, stuck: 1, paused: 1, failed: 3, warned: 0, progress: 0.25, speed: 15 })
 })
 
 test('a transfer that can have missed files is counted, but only once', () => {
   const warnings = ['a folder could not be read']
   const finished = { state: 'finished' as const, files: { total: 2, done: 2, skipped: 0, failed: 0 } }
-  const incomplete = (change: Partial<Transfer>) => summarise([transfer(change)]).incomplete
-  expect(incomplete({ ...finished, warnings })).toBe(1)
-  expect(incomplete({ ...finished, scanned: false })).toBe(1)
-  expect(incomplete({ warnings })).toBe(1)
-  expect(incomplete(finished)).toBe(0)
-  expect(incomplete({ warnings, files: failed })).toBe(0) // it is in "failed"
-  expect(incomplete({ warnings, state: 'cancelled' })).toBe(0)
+  const warned = (change: Partial<Transfer>) => summarise([transfer(change)]).warned
+  expect(warned({ ...finished, warnings })).toBe(1)
+  expect(warned({ ...finished, scanned: false })).toBe(1)
+  expect(warned({ warnings })).toBe(1)
+  expect(warned(finished)).toBe(0)
+  expect(warned({ warnings, files: failed })).toBe(0) // it is in "failed"
+  expect(warned({ warnings, state: 'cancelled' })).toBe(0)
 })
 
 test('a transfer that still verifies its last file is not at 100%', () => {

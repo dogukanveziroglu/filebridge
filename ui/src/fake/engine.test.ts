@@ -48,18 +48,30 @@ test('a copy arrives, and a second one gets another name', async () => {
   for (let round = 0; round < 2; round++) {
     const { id } = await client.createTransfer(request)
     for (let n = 0; n < 8; n++) fake.transfers.step(1)
-    expect((await client.transfer(id)).files).toEqual({ total: 2, done: 2, skipped: 0, failed: 0 })
+    const { files, warnings } = await client.transfer(id)
+    expect(files).toEqual({ total: 2, done: 2, skipped: 0, failed: 0 })
+    expect(warnings).toHaveLength(round)
   }
-  const { entries } = await client.files('local', 'media/usb/Çalışma notları', null)
-  expect(entries.map((entry) => entry.name)).toEqual([
-    'ığdır gezisi.txt',
-    'Ünite 3 – ölçüm.ods',
-    'ığdır gezisi (2).txt',
-    'Ünite 3 – ölçüm (2).ods',
-  ])
+  const { entries } = await client.files('local', 'media/usb', null)
+  expect(entries.map((entry) => entry.name)).toEqual(['Çalışma notları', 'Çalışma notları (2)'])
   const { id } = await client.createTransfer({ ...request, on_conflict: 'skip' })
   for (let n = 0; n < 8; n++) fake.transfers.step(1)
   expect((await client.transfer(id)).files).toEqual({ total: 2, done: 0, skipped: 2, failed: 0 })
+})
+
+test('links are skipped, and a transfer keeps its connections', async () => {
+  const { fake, client } = await start()
+  const { id } = await client.createTransfer({
+    sources: [{ connection: 'local', path: 'home/user/Downloads/latest.iso' }],
+    target: { connection: 'c_k3v7m2q9ab4x', path: '' },
+  })
+  await expect(client.deleteConnection('c_k3v7m2q9ab4x')).rejects.toMatchObject({ code: 'in_use' })
+  await expect(client.deleteTransfer(id)).rejects.toMatchObject({ code: 'in_use' })
+  fake.transfers.step(1)
+  expect(await client.transfer(id)).toMatchObject({ state: 'finished', files: { total: 1, skipped: 1 } })
+  expect((await client.transferItems(id)).items[0]?.error?.message).toContain('is a symbolic link')
+  await client.deleteTransfer(id)
+  await client.deleteConnection('c_k3v7m2q9ab4x')
 })
 
 test('failed files can be tried again', async () => {

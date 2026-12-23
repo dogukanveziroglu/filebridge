@@ -79,13 +79,13 @@ function TransferIndicator() {
   )
 }
 
-function sentences({ active, waiting, paused, incomplete }: Activity): string[] {
+function sentences({ active, waiting, paused, warned }: Activity): string[] {
   const parts = [
     active > 0 && `${active} running`,
     waiting > 0 && `${waiting} waiting`,
     paused > 0 && `${paused} paused`,
   ].filter((part) => part !== false)
   if (parts.length === 0) parts.push('No transfers running')
-  if (incomplete > 0) parts.push(`${incomplete} may be incomplete`)
+  if (warned > 0) parts.push(`${warned} with warnings`)
   return parts
 }

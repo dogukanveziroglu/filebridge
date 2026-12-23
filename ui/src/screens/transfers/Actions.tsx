@@ -11,7 +11,7 @@ import type { IconName } from '../../icons/Icon'
 import { formatCount, plural } from '../../lib/format'
 import { useMediaQuery } from '../../lib/media'
 import { openQuestion } from './question'
-import { hasEnded, mayBeIncomplete } from './words'
+import { hasEnded, needsALook, pauseNote } from './words'
 
 type ActionName = 'pause' | 'resume' | 'cancel' | 'retry' | 'remove' | 'solve'
 
@@ -60,14 +60,14 @@ export function Actions({
     if (found === null) await store.resumeTransfer(id)
   }
 
-  const button = (name: ActionName, icon: IconName, label: string, onClick: () => void) => {
+  const button = (name: ActionName, icon: IconName, label: string, onClick: () => void, tip?: string) => {
     // Pause and resume are one button, which keeps the focus. The others must not take the
     // place of each other: a click on "Cancel" could hit "Remove from the list" otherwise.
     const key = name === 'resume' ? 'pause' : name
     const common = { icon, onClick, busy: busy === name, disabled: busy !== null && busy !== name, 'aria-describedby': describedBy }
-    if (compact && (name !== 'solve' || narrow)) return <IconButton key={key} {...common} label={label} />
+    if (compact && (name !== 'solve' || narrow)) return <IconButton key={key} {...common} label={label} tip={tip && `${label}. ${tip}`} />
     return (
-      <Button key={key} {...common} {...(name === 'solve' && !compact && { variant: 'primary' })}>
+      <Button key={key} {...common} data-tip={tip} aria-description={tip} {...(name === 'solve' && !compact && { variant: 'primary' })}>
         {label}
       </Button>
     )
@@ -88,10 +88,10 @@ export function Actions({
       {!ended &&
         (state === 'paused'
           ? button('resume', 'play', 'Resume', () => run('resume', () => store.resumeTransfer(id)))
-          : button('pause', 'pause', 'Pause', () => run('pause', () => store.pauseTransfer(id))))}
+          : button('pause', 'pause', 'Pause', () => run('pause', () => store.pauseTransfer(id)), pauseNote))}
       {ended
         ? button('remove', 'close', 'Remove from the list', () => {
-            if (files.failed > 0 || mayBeIncomplete(transfer)) setAsking('remove')
+            if (files.failed > 0 || needsALook(transfer)) setAsking('remove')
             else run('remove', remove)
           })
         : button('cancel', 'stop', 'Cancel', () => setAsking('cancel'))}
@@ -126,7 +126,7 @@ export function Actions({
             {files.failed > 0
               ? `${formatCount(files.failed)} of ${plural(files.total, 'file')} failed. ` +
                 'Only this list says which ones, and that goes away with it.'
-              : 'Something can be missing at the target. Only this list says so, and that goes away with it.'}
+              : 'There is something that you should know about this copy. Only this list says what, and that goes away with it.'}
           </p>
           <p>No file is deleted.</p>
         </ConfirmDialog>

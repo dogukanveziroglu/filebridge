@@ -65,6 +65,11 @@ export interface NewConnection {
   options: Record<string, string>
 }
 
+/** New values for the user name and for secrets. Nothing else of a connection can be changed. */
+export interface ConnectionChange {
+  options: Record<string, string>
+}
+
 export interface Connection {
   id: string
   label: string
@@ -72,6 +77,8 @@ export interface Connection {
   root: string
   options: Record<string, OptionValue>
   built_in: boolean
+  /** The folder to show first. Only this computer has one. */
+  home?: string
   created_at: string | null
 }
 
@@ -81,7 +88,8 @@ export interface OptionValue {
   set?: boolean
 }
 
-export type EntryKind = 'file' | 'folder'
+/** The last two are there, but can neither be opened nor copied. Only the local disk shows them. */
+export type EntryKind = 'file' | 'folder' | 'link' | 'special'
 
 /** One file or folder. `size` and `mtime` are null when unknown, which is not zero. */
 export interface Entry {
@@ -164,6 +172,10 @@ export interface ByteCounts {
   done: number
 }
 
+export interface ClearedTransfers {
+  removed: number
+}
+
 export type ItemState =
   | 'queued'
   | 'copying'
@@ -183,6 +195,7 @@ export interface TransferItem {
   bytes: number
   verified: string
   error: ErrorPayload | null
+  /** How many times it has failed. */
   attempts: number
 }
 
@@ -205,6 +218,7 @@ export type Code =
   | 'trust_required'
   | 'not_a_folder'
   | 'store_uninitialised'
+  | 'in_use'
   | 'option_invalid'
   | 'option_denied'
   | 'setup_required'
