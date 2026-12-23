@@ -8,6 +8,7 @@ import type {
   Listing,
   Location,
   NewConnection,
+  NewFolder,
   NewTransfer,
   Session,
 } from '../engine/types'
@@ -15,11 +16,20 @@ import type { HeldSession } from '../engine/session'
 import { fromHex, toHex } from '../lib/hex'
 import { Failure } from './fail'
 import { forms, providers } from './providers'
-import { FakeTransfers, join } from './transfers'
+import { checkName, FakeTrash, join, makeFolder, nameOf, parentOf } from './moves'
+import { FakeTransfers } from './transfers'
 import { type FakeNode, file, find, folder } from './tree'
 import { connections, type FakeConnection } from './world'
 
 const pageSize = 5_000
+
+/** What can stand behind the question mark. Everything else is refused, as in the engine. */
+const queries: Record<string, readonly string[]> = {
+  'GET /connections/*/files': ['path', 'cursor'],
+  'DELETE /connections/*': ['force'],
+  'GET /transfers/*/items': ['state', 'cursor'],
+  'GET /trash': ['connection', 'cursor'],
+}
 
 interface Request {
   method: string
@@ -53,10 +63,13 @@ export class FakeEngine {
     ],
   }
   readonly connections: FakeConnection[] = connections()
-  readonly transfers = new FakeTransfers({
-    open: (place) => this.open(place),
-    emit: (event, data) => this.emit(event, data),
-  })
+  private readonly disk = {
+    open: (place: Location) => this.open(place),
+    connection: (id: string) => this.connection(id),
+    emit: (event: string, data: object) => this.emit(event, data),
+  }
+  readonly trash = new FakeTrash(this.disk)
+  readonly transfers = new FakeTransfers(this.disk, this.trash)
   private readonly tickets = new Map<string, string | null>()
   private readonly sessions = new Map<string, Required<HeldSession>>() // by the token
   private readonly challenges = new Map<string, { challenge: Challenge; connection: FakeConnection }>()
@@ -122,7 +135,7 @@ export class FakeEngine {
     if (token === undefined || !this.sessions.has(token)) {
       throw new Failure('unauthorized', 'a valid token is required in the Authorization header')
     }
-    const allowed = route === 'GET /connections/*/files' ? ['path', 'cursor'] : route.endsWith('/items') ? ['state', 'cursor'] : []
+    const allowed = queries[route] ?? []
     for (const name of query.keys()) {
       if (!allowed.includes(name)) throw new Failure('bad_request', `unknown query parameter "${name}"`)
     }
@@ -145,7 +158,7 @@ export class FakeEngine {
       case 'PATCH /connections/*':
         return { status: 200, body: this.change(id, fields(body, 'options').options) }
       case 'DELETE /connections/*':
-        this.remove(id)
+        this.remove(id, query.get('force') === 'true')
         return { status: 204 }
       case 'POST /connections/*/check': {
         const { complete, warnings } = await this.list(id, '', null, signal)
@@ -153,13 +166,25 @@ export class FakeEngine {
       }
       case 'GET /connections/*/files':
         return { status: 200, body: await this.list(id, query.get('path') ?? '', query.get('cursor'), signal) }
+      case 'POST /connections/*/folders':
+        return { status: 201, body: this.addFolder(id, fields(body, 'path', 'parents') as unknown as NewFolder) }
       case 'POST /trust/*':
         this.trust(id, fields(body, 'decision').decision)
         return { status: 204 }
       case 'GET /transfers':
         return { status: 200, body: this.transfers.list() }
       case 'POST /transfers':
-        return { status: 201, body: this.transfer(fields(body, 'sources', 'target', 'on_conflict')) }
+        return {
+          status: 201,
+          body: this.transfer(fields(body, 'operation', 'sources', 'target', 'target_has', 'name', 'on_conflict')),
+        }
+      case 'POST /transfers/*/restore':
+        return { status: 201, body: this.transfers.restore(id) }
+      case 'GET /trash':
+        return { status: 200, body: this.trash.page(query.get('connection'), query.get('cursor')) }
+      case 'POST /trash/*':
+        if (id !== 'restore') break
+        return { status: 201, body: this.transfers.restoreTrash(fields(body, 'ids').ids as string[]) }
       case 'POST /transfers/*':
         if (id !== 'clear') break
         return { status: 200, body: { removed: this.transfers.clear() } }
@@ -277,20 +302,39 @@ export class FakeEngine {
     return shown(connection)
   }
 
-  private remove(id: string): void {
+  private remove(id: string, force: boolean): void {
     if (this.connection(id).built_in) throw new Failure('bad_request', 'the built-in connection cannot be deleted')
     const transfer = this.transfers.using(id)
     if (transfer) throw new Failure('in_use', `the transfer ${transfer} uses this connection; cancel it or wait for its end`)
+    const count = this.trash.countIn(id)
+    if (count > 0 && !force) throw new Failure('in_use', `things that were deleted there are still in the trash: ${count}`)
+    this.trash.forget(id)
     this.connections.splice(this.connections.indexOf(this.connection(id)), 1)
   }
 
   private transfer(request: Record<string, unknown>): object {
     const transfer = request as unknown as NewTransfer
-    for (const place of [...transfer.sources, transfer.target]) {
+    for (const place of [...transfer.sources, ...(transfer.target ? [transfer.target] : [])]) {
       this.connection(place.connection)
       checkPath(place.path)
     }
     return this.transfers.create(transfer)
+  }
+
+  private addFolder(connection: string, { path, parents = false }: NewFolder): Entry {
+    const { type, tree } = this.connection(connection)
+    checkPath(path)
+    checkName(nameOf(path))
+    if (type === 's3') {
+      throw new Failure('bad_request', 'This storage has no empty folders. A folder appears with the first file in it.')
+    }
+    const above = parents ? makeFolder(tree, parentOf(path)) : this.open({ connection, path: parentOf(path) })
+    if (above.kind !== 'folder') throw new Failure('not_a_folder', `"${parentOf(path)}" is not a folder`)
+    const name = nameOf(path)
+    const there = above.children.get(name)
+    if (there && !(parents && there.kind === 'folder')) throw new Failure('exists', `"${name}" exists already`)
+    const { mtime } = makeFolder(above, name)
+    return { name, path, kind: 'folder', size: null, mtime }
   }
 
   /** The node at a place, without waiting for a slow folder. */

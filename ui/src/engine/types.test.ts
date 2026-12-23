@@ -38,20 +38,23 @@ function goStructs(): Record<string, string[]> {
   const structs: Record<string, string[]> = {}
   for (const [, name = '', body = ''] of go.matchAll(/^type (\w+) struct \{\n([\s\S]*?)^\}/gm)) {
     if (notForBrowsers.includes(name)) continue
-    structs[name] = [...body.matchAll(/^\t\w+\s+(\S+)\s+`json:"(\w+)(,omitempty)?"`/gm)].map(
+    const fields = [...body.matchAll(/^\t\w+\s+(\S+)\s+`json:"(\w+)(,omitempty)?"`/gm)].map(
       ([, type = '', field = '', empty]) => {
         const optional = empty !== undefined
         return `${field}${optional ? '?' : ''}: ${narrower[`${name}.${field}`] ?? typeOf(type, optional)}`
       },
     )
+    // A structure without a name of its own has its fields in the one around it.
+    structs[name] = [...[...body.matchAll(/^\t([A-Z]\w+)$/gm)].map(([, other]) => `extends ${other}`), ...fields]
   }
   return structs
 }
 
 function ourInterfaces(): Record<string, string[]> {
   const interfaces: Record<string, string[]> = {}
-  for (const [, name = '', body = ''] of ours.matchAll(/^export interface (\w+) \{\n([\s\S]*?)^\}/gm)) {
-    interfaces[name] = [...body.matchAll(/^ {2}(\w+\??: .+)$/gm)].map(([, field = '']) => field)
+  for (const [, name = '', other, body = ''] of ours.matchAll(/^export interface (\w+)(?: (extends \w+))? \{\n([\s\S]*?)^\}/gm)) {
+    const fields = [...body.matchAll(/^ {2}(\w+\??: .+)$/gm)].map(([, field = '']) => field)
+    interfaces[name] = other === undefined ? fields : [other, ...fields]
   }
   return interfaces
 }
@@ -66,6 +69,7 @@ test.each([
   ['Code', 'Code'],
   ['Kind', 'Kind'],
   ['EntryKind', 'EntryKind'],
+  ['Operation', 'Operation'],
   ['TransferState', 'TransferState'],
   ['ItemState', 'ItemState'],
 ])('%s has the same values as in Go', (goName, name) => {

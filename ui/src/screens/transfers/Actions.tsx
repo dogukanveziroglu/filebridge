@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { showBlocking } from '../../app/blocked'
 import { Button, IconButton } from '../../components/Button'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { toastError } from '../../components/Toast'
@@ -8,12 +9,12 @@ import { useEngine } from '../../engine/hooks'
 import { needsUser } from '../../engine/store'
 import type { Challenge, Transfer } from '../../engine/types'
 import type { IconName } from '../../icons/Icon'
-import { formatCount, plural } from '../../lib/format'
+import { formatCount } from '../../lib/format'
 import { useMediaQuery } from '../../lib/media'
 import { openQuestion } from './question'
-import { hasEnded, needsALook, pauseNote } from './words'
+import { cancelText, countOf, hasEnded, needsALook, pauseNote } from './words'
 
-type ActionName = 'pause' | 'resume' | 'cancel' | 'retry' | 'remove' | 'solve'
+type ActionName = 'pause' | 'resume' | 'cancel' | 'retry' | 'remove' | 'solve' | 'restore'
 
 /**
  * What the user can do with a transfer in its present state. In the list, `compact` leaves only
@@ -24,18 +25,21 @@ export function Actions({
   compact = false,
   describedBy,
   onRemoved,
+  onRestoring,
 }: {
   transfer: Transfer
   compact?: boolean
   describedBy?: string
   onRemoved?: () => void
+  /** Its things are on their way back from the trash, with another transfer. */
+  onRestoring?: (transfer: Transfer) => void
 }) {
   const store = useEngine()
   const [busy, setBusy] = useState<ActionName | null>(null)
   const [asking, setAsking] = useState<'cancel' | 'remove' | null>(null)
   const [question, setQuestion] = useState<Challenge | null>(null)
   const [seen, setSeen] = useState<string | null>(null)
-  const { id, state, reason, files } = transfer
+  const { id, state, reason, files, in_trash: inTrash } = transfer
   const ended = hasEnded(transfer)
   const narrow = useMediaQuery('(max-width: 719px)')
   // The transfer can end while the question is open, and then there is nothing to cancel. The
@@ -46,9 +50,14 @@ export function Actions({
     setBusy(name)
     action()
       .catch((err: unknown) => {
-        if (!isAbort(err)) toastError(toEngineError(err))
+        const error = toEngineError(err)
+        if (!isAbort(err)) toastError(error, showBlocking(error))
       })
       .finally(() => setBusy(null))
+  }
+  const putBack = async () => {
+    const back = await store.restoreTransfer(id)
+    onRestoring?.(back)
   }
   const remove = async () => {
     await store.removeTransfer(id)
@@ -85,10 +94,11 @@ export function Actions({
         button('retry', 'refresh', `Retry the ${files.failed === 1 ? 'one' : formatCount(files.failed)} that failed`, () =>
           run('retry', () => store.retryTransfer(id)),
         )}
+      {ended && inTrash > 0 && button('restore', 'putBack', 'Put back', () => run('restore', putBack))}
       {!ended &&
         (state === 'paused'
           ? button('resume', 'play', 'Resume', () => run('resume', () => store.resumeTransfer(id)))
-          : button('pause', 'pause', 'Pause', () => run('pause', () => store.pauseTransfer(id)), pauseNote))}
+          : button('pause', 'pause', 'Pause', () => run('pause', () => store.pauseTransfer(id)), pauseNote(transfer)))}
       {ended
         ? button('remove', 'close', 'Remove from the list', () => {
             if (files.failed > 0 || needsALook(transfer)) setAsking('remove')
@@ -105,12 +115,7 @@ export function Actions({
           onConfirm={() => store.cancelTransfer(id)}
           onClose={() => setAsking(null)}
         >
-          <p>
-            {files.done > 0
-              ? `${plural(files.done, 'file')} copied so far ${files.done === 1 ? 'stays' : 'stay'} at the target. ` +
-                'The rest will not be copied.'
-              : 'No file has been copied yet, and none will be.'}
-          </p>
+          <p>{cancelText(transfer)}</p>
           {state !== 'paused' && <p>A cancelled transfer cannot go on later. If you want that, pause it instead.</p>}
         </ConfirmDialog>
       )}
@@ -124,11 +129,11 @@ export function Actions({
         >
           <p>
             {files.failed > 0
-              ? `${formatCount(files.failed)} of ${plural(files.total, 'file')} failed. ` +
+              ? `${formatCount(files.failed)} of ${countOf(transfer, files.total)} failed. ` +
                 'Only this list says which ones, and that goes away with it.'
-              : 'There is something that you should know about this copy. Only this list says what, and that goes away with it.'}
+              : 'There is something that you should know about this transfer. Only this list says what, and that goes away with it.'}
           </p>
-          <p>No file is deleted.</p>
+          <p>{inTrash > 0 ? 'What is in the trash stays there, and you find it under “Trash”.' : 'No file is deleted.'}</p>
         </ConfirmDialog>
       )}
       {question && (

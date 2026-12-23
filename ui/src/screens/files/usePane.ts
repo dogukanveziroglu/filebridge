@@ -1,11 +1,11 @@
 import { useDeferredValue, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { navigate, useQuery } from '../../app/router'
 import type { Sort } from '../../components/VirtualList'
-import { type FolderView, useFolder } from '../../engine/folder'
-import { useConnections, useEngineState } from '../../engine/hooks'
+import { type Folder, type FolderView, useFolder } from '../../engine/folder'
+import { useConnections, useEngineState, useTransfers } from '../../engine/hooks'
 import type { Connection, Location, Transfer } from '../../engine/types'
 import { cameFrom, follow, isWithin, placeAt, placeText, readPlace, type Side, startOf, step, visit } from './place'
-import { keyFor, nameOrder, type Row, sortRows, toRows, type Visible, visibleRows } from './rows'
+import { keyFor, type Leaving, leavingFrom, markLeaving, nameOrder, type Row, sortRows, toRows, type Visible, visibleRows } from './rows'
 import type { SavedPane } from './saved'
 
 /** One of the two panes: where it is, what is in it, and what is selected. */
@@ -24,10 +24,22 @@ export interface PaneState {
   selectAll: () => void
   /** True while everything is selected and more of it is still being read. */
   growing: boolean
-  /** Ends the selection, unless the user has gone to another folder meanwhile. */
-  deselect: () => void
-  /** The selected rows that are visible. Only these are copied, never something out of sight. */
+  /** Takes these rows out of the selection. What the user has selected since stays, and so does another folder. */
+  deselect: (rows: readonly Row[]) => void
+  /**
+   * The selected rows that are visible and stay. Only these are copied, moved or deleted, never
+   * something out of sight, and nothing that is on its way already.
+   */
   chosen: readonly Row[]
+  /** The paths that a transfer takes away from here, until the folder has been read again. */
+  leaving: Leaving
+  /**
+   * For something that will have a new row here. Call the result with its key when it is done. The row is
+   * selected as soon as it is there, unless the user has selected something since `expect`.
+   */
+  expect: () => (key: string) => void
+  /** The row that has appeared like this. */
+  arrived: { key: string } | undefined
   sort: Sort
   setSort: (sort: Sort) => void
   showHidden: boolean
@@ -44,6 +56,7 @@ export interface PaneState {
 
 const compareNames = nameOrder(navigator.languages)
 const nothing: ReadonlySet<string> = new Set()
+const nobody = { place: '', key: '' }
 
 export function usePane(side: Side, begin: SavedPane): PaneState {
   const query = useQuery('files')
@@ -72,13 +85,26 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
   // Another folder begins without a filter and without a selection.
   const text = filter.place === here ? filter.text : ''
   const wanted = useDeferredValue(text)
-  const list = useMemo(() => visibleRows(sorted, wanted, showHidden), [sorted, wanted, showHidden])
+  const leaving = useLeaving(place, view.folder, view.error !== null)
+  const visible = useMemo(() => visibleRows(sorted, wanted, showHidden), [sorted, wanted, showHidden])
+  const list = useMemo(() => ({ ...visible, rows: markLeaving(visible.rows, leaving) }), [visible, leaving])
   // "Select all" in a folder that is still being read means the rest of it too.
   const all = selection.place === here && selection.all
   const everything = useMemo(() => (all ? new Set(list.rows.map((row) => row.key)) : nothing), [all, list])
   const selected = all ? everything : selection.place === here ? selection.keys : nothing
   if (all && !view.partial) setSelection({ place: here, keys: everything, all: false })
-  const chosen = useMemo(() => list.rows.filter((row) => selected.has(row.key)), [list, selected])
+  const chosen = useMemo(
+    () => list.rows.filter(({ key, leaving: gone }) => gone === undefined && selected.has(key)),
+    [list, selected],
+  )
+
+  const [expected, setExpected] = useState(nobody)
+  const [arrived, setArrived] = useState<{ key: string }>()
+  if (expected.key !== '' && expected.place === here && list.rows.some(({ key }) => key === expected.key)) {
+    setExpected(nobody)
+    setArrived({ key: expected.key })
+    setSelection({ place: here, keys: new Set([expected.key]), all: false })
+  }
 
   useReloads(here, place, view)
 
@@ -98,7 +124,10 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
     }
   }
 
-  const select = (keys: ReadonlySet<string>) => setSelection({ place: here ?? '', keys, all: false })
+  const select = (keys: ReadonlySet<string>, everyRow = false) => {
+    setExpected(nobody)
+    setSelection({ place: here ?? '', keys, all: everyRow })
+  }
   // What another filter shows was not there when everything was selected.
   const keepSelection = () => {
     if (all) select(everything)
@@ -115,11 +144,21 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
     view,
     list,
     selected,
-    select,
-    selectAll: () => setSelection({ place: here ?? '', keys: nothing, all: true }),
+    select: (keys) => select(keys),
+    selectAll: () => select(nothing, true),
     growing: all && view.partial,
-    deselect: () => setSelection((now) => (now.place === here ? { ...now, keys: nothing, all: false } : now)),
+    deselect: (taken) => {
+      const gone = new Set(taken.map(({ key }) => key))
+      setSelection((now) => (now.place === here ? { ...now, keys: new Set([...now.keys].filter((key) => !gone.has(key))) } : now))
+    },
     chosen,
+    leaving,
+    expect: () => {
+      const wish = { place: here ?? '', key: '' }
+      setExpected(wish)
+      return (key) => setExpected((now) => (now === wish ? { ...wish, key } : now))
+    },
+    arrived,
     sort,
     setSort,
     showHidden,
@@ -140,15 +179,38 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
   }
 }
 
-/** Reads the folder again when a transfer into it has ended, and when the engine is back. */
+const none: Leaving = new Map()
+
+/**
+ * What transfers take away from a folder. When they have ended, the list on the screen is still the
+ * old one for a moment, so its rows stay marked until the folder has been read again. If it `isOld`
+ * because that has failed, nobody knows what is there.
+ */
+function useLeaving(place: Location | null, folder: Folder | null, isOld: boolean): Leaving {
+  const { data } = useTransfers()
+  const now = useMemo(() => leavingFrom(place, data), [place, data])
+  const [last, setLast] = useState({ folder, leaving: none })
+  const same = last.folder === folder
+  const missing = same && [...now].some(([path, word]) => last.leaving.get(path) !== word)
+  const leaving = !same ? now : missing ? new Map([...last.leaving, ...now]) : last.leaving
+  if (!same || missing) setLast({ folder, leaving })
+  return isOld ? now : leaving
+}
+
+/** Reads the folder again when a transfer has ended that changes it, and when the engine is back. */
 function useReloads(here: string | null, place: Location | null, { error, reload }: FolderView & { reload: () => void }) {
   const ended = useEngineState((state) => endedIn(place, state.transfers.data))
-  const seen = useRef({ here, ended })
+  const open = useEngineState((state) => openIn(place, state.transfers.data))
+  const seen = useRef({ here, ended, open })
   useEffect(() => {
     const before = seen.current
-    seen.current = { here, ended }
-    if (before.here === here && before.ended !== null && before.ended !== ended) reload()
-  }, [here, ended, reload])
+    seen.current = { here, ended, open }
+    if (before.here !== here || before.ended === null) return
+    // One that is not in the list any more has ended too, only that nobody here has seen it.
+    const still = new Set(open.split(','))
+    const isGone = before.open.split(',').some((id) => id !== '' && !still.has(id))
+    if (before.ended !== ended || isGone) reload()
+  }, [here, ended, open, reload])
 
   const online = useEngineState((state) => state.link.state === 'online')
   const readAgain = useEffectEvent(() => {
@@ -159,14 +221,31 @@ function useReloads(here: string | null, place: Location | null, { error, reload
   }, [online])
 }
 
-/** The ended transfers that have brought files to a place or a folder above it, as one text. */
+/** The transfers that change a place or a folder above it. A restore can also make a folder below it again. */
+function changing(place: Location | null, transfers: readonly Transfer[] | null): readonly Transfer[] {
+  if (!place) return []
+  return (transfers ?? []).filter(({ folders, operation }) =>
+    folders.some(
+      ({ connection, path }) =>
+        connection === place.connection &&
+        (isWithin(path, place.path) || (operation === 'restore' && isWithin(place.path, path))),
+    ),
+  )
+}
+
+/** Those that have ended, as one text. A step can still be finished after its transfer was cancelled. */
 function endedIn(place: Location | null, transfers: readonly Transfer[] | null): string | null {
   if (!place || !transfers) return null
-  return transfers
-    .filter(
-      ({ finished_at, target }) =>
-        finished_at !== null && target.connection === place.connection && isWithin(target.path, place.path),
-    )
-    .map(({ id, finished_at }) => `${id} ${finished_at}`)
+  return changing(place, transfers)
+    .filter(({ finished_at }) => finished_at !== null)
+    .map(({ id, finished_at, files }) => `${id} ${finished_at} ${files.done}`)
+    .join()
+}
+
+/** The ids of those that have not ended. */
+function openIn(place: Location | null, transfers: readonly Transfer[] | null): string {
+  return changing(place, transfers)
+    .filter(({ finished_at }) => finished_at === null)
+    .map(({ id }) => id)
     .join()
 }

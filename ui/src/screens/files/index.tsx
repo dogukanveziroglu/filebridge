@@ -1,30 +1,32 @@
-import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
+import { type KeyboardEvent, useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { navigate, useQuery } from '../../app/router'
 import { MenuButton } from '../../components/Menu'
 import { SplitPane } from '../../components/SplitPane'
 import { panelProps, TabList } from '../../components/Tabs'
 import { toast } from '../../components/Toast'
-import { errorTitle, toEngineError } from '../../engine/errors'
-import { useEngine } from '../../engine/hooks'
-import type { Location, OnConflict, Transfer } from '../../engine/types'
+import type { Entry, Location } from '../../engine/types'
+import { useKeptFocus } from '../../lib/focus'
 import { formatCount } from '../../lib/format'
 import { useMediaQuery } from '../../lib/media'
-import { sentence, visibleText } from '../../lib/text'
-import { copyRequests, leftOutText, type Picked, refusal } from './copy'
+import { visibleText } from '../../lib/text'
 import { type Drag, refuseFiles } from './drag'
 import styles from './Files.module.css'
-import { LastCopy } from './LastCopy'
-import { focusList, Pane } from './Pane'
-import { paneNames, placeText, readPlace, samePlace, type Side, sides } from './place'
-import { load, save } from './saved'
-import { usePane } from './usePane'
+import { Lines } from './Lines'
+import { focusList, listOf, Pane } from './Pane'
+import { paneNames, pathIn, placeText, readPlace, samePlace, type Side, sides } from './place'
+import type { Picked, Task } from './requests'
+import { keyFor, toRows, visibleRows } from './rows'
+import { load, type Rule, save } from './saved'
+import { type PaneState, usePane } from './usePane'
+import { useTasks } from './useTasks'
 
 const other = (side: Side): Side => (side === 'left' ? 'right' : 'left')
-const rules: Record<OnConflict, string> = { keep_both: 'keep both', skip: 'skip it' }
+const rules: Record<Rule, string> = { keep_both: 'keep both', skip: 'skip it' }
 
 /**
- * Two folders side by side, and copying between them. The address has both places:
+ * Two folders side by side, and everything that one can do with what is in them. The address has
+ * both places:
  * "/files?left=local:home/user&right=c_abc:photos". A link with only one of them leaves the
  * other pane where it is.
  */
@@ -36,15 +38,20 @@ export function FilesScreen() {
   const names = paneNames(panes)
   const [active, setActive] = useState(begin.active)
   const [onConflict, setOnConflict] = useState(begin.onConflict)
-  const [last, setLast] = useState<Started>(nothing)
   const narrow = useMediaQuery('(max-width: 719px)')
   const tabs = useId()
   const drag = useRef<Drag | null>(null)
-  const { copy, copying } = useCopy(onConflict, (started, from) => {
-    setLast(started)
-    // What is on its way is not selected any more, so that the same key does not copy it twice.
-    for (const pane of [left, right]) if (from && samePlace(pane.place, from)) pane.deselect()
-  })
+  const tasks = useTasks()
+
+  const start = async (picked: Picked, task: Task) => {
+    if (!(await tasks.run(picked, task))) return
+    // What is on its way is not selected any more, so that the same key does not take it twice.
+    for (const pane of [left, right]) if (samePlace(pane.place, picked.from)) pane.deselect(picked.rows)
+  }
+
+  // A line goes away with its buttons, for example when one of them has put something back.
+  const bottom = useRef<HTMLDivElement>(null)
+  useKeptFocus(bottom, () => listOf(active))
 
   useEffect(() => save({ left: left.saved, right: right.saved, active, onConflict }))
   // A link to one pane is meant to be seen, also where only one of them has room.
@@ -61,7 +68,20 @@ export function FilesScreen() {
 
   const paneOf = (side: Side) => {
     const pane = panes[side]
-    const { view, place } = panes[other(side)]
+    const across = panes[other(side)]
+    const picked = pane.place && { from: pane.place, rows: pane.chosen, partial: pane.growing }
+    /** Copies or moves what is selected into the folder of the other pane. */
+    const bring = (operation: 'copy' | 'move') => {
+      if (!picked || picked.rows.length === 0) return
+      const target = across.view.folder && across.place
+      if (!target || !across.view.folder) {
+        toast({ text: 'The other pane has no folder that could be read. Open one there first.', tone: 'danger' })
+        return
+      }
+      const seen = across.view.folder.entries.filter(({ path }) => !across.leaving.has(path))
+      const task: Task = operation === 'copy' ? { operation, target, onConflict } : { operation, target, onConflict, seen }
+      void start(picked, task)
+    }
     return (
       <Pane
         pane={pane}
@@ -69,11 +89,28 @@ export function FilesScreen() {
         onActive={() => setActive(side)}
         name={names[side]}
         targetName={names[other(side)]}
-        copying={copying === side}
-        onCopy={() => {
-          if (!pane.place || pane.chosen.length === 0) return
-          const picked = { from: pane.place, rows: pane.chosen, partial: pane.growing }
-          void copy(picked, view.folder ? place : null, side)
+        canMove={pane.place?.connection === across.place?.connection}
+        isBusy={(operation) => picked !== null && tasks.isAsked(picked, { operation, target: operation === 'delete' ? null : across.place })}
+        onCopy={() => bring('copy')}
+        onMove={() => bring('move')}
+        onDelete={() => {
+          if (picked && picked.rows.length > 0) void start(picked, { operation: 'delete' })
+        }}
+        onRename={async (row, name) => {
+          if (!pane.place) return
+          const { place } = pane
+          const select = pane.expect()
+          await tasks.rename(place, row, name, () => select(keyFor({ kind: row.entry.kind, path: pathIn(place, name) })))
+        }}
+        onNewFolder={async (name) => {
+          if (!pane.place) return
+          const select = pane.expect()
+          const made = await tasks.makeFolder(pane.place, name)
+          const why = whyUnseen(made, pane)
+          if (why === null) select(keyFor(made))
+          else toast({ text: `The folder "${visibleText(made.name)}" was made, but ${why}.`, tone: 'ok' })
+          // Nobody else tells the panes about it, because there is no transfer.
+          for (const each of [left, right]) if (samePlace(each.place, pane.place)) each.view.reload()
         }}
         onOther={() => {
           // In a narrow window, the other list has to appear first.
@@ -81,13 +118,22 @@ export function FilesScreen() {
           focusList(other(side))
         }}
         drag={{ get: () => drag.current, set: (next) => void (drag.current = next) }}
-        onDrop={(picked, into) => void copy(picked, into, null)}
+        onDrop={(held, target) => void start(held, { operation: 'copy', target, onConflict })}
       />
     )
   }
+  /** It works from everywhere on this screen, because the button that has deleted something can have the focus. */
+  const onKeyDown = (event: KeyboardEvent) => {
+    const isUndo = (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z'
+    // In a text field, the key takes back what was typed.
+    if (!isUndo || event.defaultPrevented || event.target instanceof HTMLInputElement) return
+    event.preventDefault()
+    // Held down, the key would bring back everything that was ever deleted here.
+    if (!event.repeat) void tasks.undo()
+  }
 
   return (
-    <div role="presentation" className={styles['screen']} onDragOver={refuseFiles}>
+    <div role="presentation" className={styles['screen']} onDragOver={refuseFiles} onKeyDown={onKeyDown}>
       <h1 className="visually-hidden">Files</h1>
       <div className={styles['panes']}>
         {narrow && (
@@ -110,20 +156,25 @@ export function FilesScreen() {
           </SplitPane>
         </div>
       </div>
-      <div className={styles['bottom']}>
-        <LastCopy {...last} onClose={() => setLast(nothing)} />
+      <div ref={bottom} className={styles['bottom']}>
+        <Lines
+          lines={tasks.lines}
+          isPuttingBack={tasks.isPuttingBack}
+          onPutBack={(ids) => void tasks.putBack(ids)}
+          onHide={tasks.hide}
+        />
         <span className={styles['rule']}>
           <MenuButton
             label={`If a name exists: ${rules[onConflict]}`}
             variant="quiet"
             items={[
               {
-                label: 'Keep both: the new file becomes "name (2)"',
+                label: 'Keep both: the new one becomes "name (2)"',
                 checked: onConflict === 'keep_both',
                 onSelect: () => setOnConflict('keep_both'),
               },
               {
-                label: 'Skip it: the file that is there stays',
+                label: 'Skip it: what is there stays, and the new one is left out',
                 checked: onConflict === 'skip',
                 onSelect: () => setOnConflict('skip'),
               },
@@ -135,67 +186,11 @@ export function FilesScreen() {
   )
 }
 
-/** What has become of a request to copy: its transfers, and what is in none of them, in words. */
-interface Started {
-  started: readonly Transfer[]
-  leftOut: string
-}
-
-const nothing: Started = { started: [], leftOut: '' }
-
-/**
- * The function that starts a copy. It asks nothing and says what it could not do. `onStarted`
- * also gets the folder that the copy is from if all of it has started.
- */
-function useCopy(onConflict: OnConflict, onStarted: (copy: Started, from: Location | null) => void) {
-  const engine = useEngine()
-  const [copying, setCopying] = useState<Side | 'drop' | null>(null)
-  const busy = useRef(false)
-
-  const copy = async (picked: Picked, target: Location | null, side: Side | null): Promise<void> => {
-    // A second click before the answer would copy everything twice.
-    if (busy.current) return
-    const refused = target ? refusal(picked, target) : 'The other pane has no folder that could be read. Open one there first.'
-    if (!target || refused !== null) {
-      toast({ text: refused ?? '', tone: 'danger' })
-      return
-    }
-    const { requests, leftOut: rows } = copyRequests(picked, target, onConflict)
-    const leftOut = leftOutText(rows)
-    busy.current = true
-    setCopying(side ?? 'drop')
-    const started: Transfer[] = []
-    try {
-      for (const request of requests) {
-        // One after the other, because each of them can be the one that fails.
-        started.push(await engine.startTransfer(request))
-      }
-      if (started.length > 0) onStarted({ started, leftOut }, picked.from)
-      if (requests.length > 1) toast({ text: `This is a lot, so it became ${requests.length} transfers.` })
-      if (leftOut !== '') toast({ text: leftOut, tone: 'danger' })
-    } catch (err) {
-      const error = toEngineError(err)
-      const entries = started.reduce((sum, { sources }) => sum + sources.length, 0)
-      if (entries > 0) onStarted({ started, leftOut }, null)
-      const why = `${errorTitle(error)}. ${sentence(error.message)}`
-      // Without an answer, nobody knows whether the engine has the copy already.
-      const unsure = error.code === 'engine_unreachable' || error.code === 'bad_answer'
-      toast({
-        text: [
-          entries > 0 ? `Only the first ${formatCount(entries)} entries are being copied.` : !unsure && 'Nothing was copied.',
-          why,
-          unsure && 'The copy may have started all the same, so look at the transfers before you try again.',
-        ]
-          .filter(Boolean)
-          .join(' '),
-        tone: 'danger',
-      })
-    } finally {
-      busy.current = false
-      setCopying(null)
-    }
-  }
-  return { copy, copying }
+/** What keeps a new entry out of the list of a pane, or null if it has a row there. */
+function whyUnseen(entry: Entry, { filter, showHidden }: PaneState): string | null {
+  const { rows, hidden } = visibleRows(toRows([entry]), filter, showHidden)
+  if (rows.length > 0) return null
+  return hidden > 0 ? 'hidden entries are not shown' : 'the filter hides it'
 }
 
 /** Puts both places into the address, so that a reload and the back button find them there. */

@@ -12,6 +12,7 @@ import styles from './index.module.css'
 import { OldNote } from './Parts'
 import { TransferDetail } from './TransferDetail'
 import { TransferList } from './TransferList'
+import { connectionsOf } from './words'
 
 /** The list of all transfers, or with "id" in the address one of them with its files. */
 export function TransfersScreen() {
@@ -41,7 +42,7 @@ export function TransfersScreen() {
           <Transfers>
             {transfers?.length === 0 ? (
               <EmptyState icon="transfers" title="No transfers" action={<Button onClick={() => navigate('files')}>Open Files</Button>}>
-                To start one, select files or folders in Files and copy them to another place. You can follow them here.
+                To start one, select files or folders in Files and copy, move or delete them. You can follow them here.
               </EmptyState>
             ) : (
               <TransferList transfers={transfers ?? []} connections={connections} />
@@ -83,7 +84,8 @@ function ClearButton() {
       })
       .finally(() => setBusy(false))
   }
-  const tip = 'Only from this list: no file is deleted. Transfers with failed files or warnings stay, and so do cancelled ones.'
+  const tip =
+    'Only from this list: no file is deleted, and what is in the trash stays there. Transfers with failures or warnings stay, and so do cancelled ones.'
   return (
     <Button icon="close" busy={busy} onClick={clear} data-tip={tip} aria-description={tip}>
       Remove finished ones
@@ -120,7 +122,7 @@ function useNewConnections(): void {
   const { refresh } = useEngine()
   const { data: transfers } = useTransfers()
   const { data: connections } = useConnections()
-  const used = new Set(transfers?.flatMap(({ sources, target }) => [target, ...sources].map(({ connection }) => connection)))
+  const used = new Set(transfers?.flatMap((transfer) => [...connectionsOf(transfer)]))
   for (const { id } of connections ?? []) used.delete(id)
   const unknown = connections === null ? '' : [...used].toSorted().join(' ')
   // Only once for the same ones: the connection can have been deleted, too.

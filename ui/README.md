@@ -28,8 +28,8 @@ It prints an address that signs the browser in and works once, for 15 seconds. P
 
 They need Chromium in the version that belongs to Playwright: `npx playwright install --only-shell chromium`.
 
-- `npm run e2e` runs `e2e/fake.spec.ts`: a copy from pane to pane, and the life of a transfer.
-- `FILEBRIDGE_BROWSER=1 go test -run InBrowser ./internal/acceptance`, in the folder above, runs three files with the program itself and an SSH server. `e2e/engine.spec.ts` goes from the sign-in to a new server, its key and a copy. `e2e/copy.spec.ts` copies in both directions, while the page is loaded again, the key of the server changes and the engine is restarted. `e2e/tabs.spec.ts` has more tabs open than a browser has connections. `browser_test.go` there has the other half of all three. They test the screens that are built into the program, so run `npm run build` and `go generate ./internal/webui` first.
+- `npm run e2e` runs `e2e/fake.spec.ts`: a copy from pane to pane, the life of a transfer, new names and folders, a move, and the way into the trash and back.
+- `FILEBRIDGE_BROWSER=1 go test -run InBrowser ./internal/acceptance`, in the folder above, runs four files with the program itself and an SSH server. `e2e/engine.spec.ts` goes from the sign-in to a new server, its key and a copy. `e2e/copy.spec.ts` copies in both directions, while the page is loaded again, the key of the server changes and the engine is restarted. `e2e/moves.spec.ts` renames, moves, deletes and puts back, here and at the server. `e2e/tabs.spec.ts` has more tabs open than a browser has connections. `browser_test.go` there has the other half of all four. They test the screens that are built into the program, so run `npm run build` and `go generate ./internal/webui` first.
 
 Pictures of what has failed are in `node_modules/e2e-results`.
 
@@ -40,14 +40,14 @@ Pictures of what has failed are in `node_modules/e2e-results`.
 | `src/engine` | types, client, event stream, store and hooks; everything that talks to the engine |
 | `src/app` | the shell: sign-in, navigation, status bar, warnings, colours, addresses |
 | `src/components` | the design system |
-| `src/screens/files`, `transfers`, `connections` | one folder for each screen, which `index.tsx` exports as one component |
+| `src/screens/files`, `transfers`, `trash`, `connections` | one folder for each screen, which `index.tsx` exports as one component |
 | `src/lib` | formats, safe text, settings of the browser |
 | `src/fake` | the fake engine for development and tests |
 | `src/test` | `signedIn()` gives a store with a fake engine behind it |
 | `dev` | the connection of the development server to a real engine |
 | `e2e` | the browser tests |
 
-A screen uses `engine`, `components`, `icons`, `lib` and `app/router`, and nothing from another screen, with one exception: the status bar and the line about the last copy take their rules for transfers from `screens/transfers/words.ts`, so that all of them say the same. All three screens stay alive: a hidden one keeps its state, but its effects are stopped until it is visible again.
+A screen uses `engine`, `components`, `icons`, `lib`, `app/router` and `app/blocked`, and nothing from another screen, with one exception: `screens/transfers/words.ts` has the words and rules for transfers, and the status bar, the lines below the panes and the trash take them from there, so that all of them say the same. All screens stay alive: a hidden one keeps its state, but its effects are stopped until it is visible again.
 
 ## Addresses
 
@@ -55,16 +55,20 @@ A screen uses `engine`, `components`, `icons`, `lib` and `app/router`, and nothi
 |---|---|
 | `/files?left=ID:PATH&right=ID:PATH` | the two panes; with only one of them, the other pane stays where it is |
 | `/transfers`, `?id=ID`, `&show=failed` | all transfers, one of them, one kind of its files |
+| `/trash`, `?connection=ID` | everything that can be put back, or that of one connection |
 | `/connections`, `?add=`, `?add=sftp` | all connections, the choice of a provider, its form |
 
 ## Data
 
 - A connection can have a `home`, the folder to show first; this computer begins in the home folder of the user.
-- `useConnections()` and `useTransfers()` return `{ data, error }` from the store, which the event stream keeps up to date. `useEngine()` returns the store with the methods that change something, such as `startTransfer` and `deleteConnection`. Use these and not the client, or the lists will not know about the change.
+- `useConnections()` and `useTransfers()` return `{ data, error }` from the store, which the event stream keeps up to date. `useEngine()` returns the store with the methods that change something, such as `startTransfer`, `restoreTransfer` and `deleteConnection`. Use these and not the client, or the lists will not know about the change.
 - A browser opens only six connections to one address, for all of its tabs together. So at most three tabs keep an event stream (`places.ts`), and a tab that is out of sight gives its stream up. The others read the lists every two seconds. The store does all that, and a screen notices nothing.
 - `useFolder(connection, path)` reads one folder with all of its pages. `useEngine().client` has the routes for everything else.
+- `PagedList` (`pages.ts`) reads a long list page by page as it comes into sight, and again after `touch()`. The files of a transfer and the trash use it.
 - **`data: null` or `folder: null` means unknown, never empty.** Show `Loading` or `ErrorPanel`. `EmptyState` is only for something that was read and is empty. A folder with `complete: false` needs a visible note with its `warnings`.
-- A transfer in the state `finished` can have failed files, and a file is only safe when its item is `done`. `size: null` is shown as "–", never as 0; `formatBytes` does that.
+- A transfer in the state `finished` can have failed files, and a file is only safe when its item is `done`. `failed` does not mean that nothing has happened: if the answer of the server was lost, a thing that was moved or deleted can be at its new place. `size: null` is shown as "–", never as 0; `formatBytes` does that.
+- A transfer copies, moves, deletes or puts back. Take its words from `wordsFor` and its numbers from `countOf`: only a copy counts files, everything else counts what the user has chosen. `target` is null for a delete and a restore, and `folders` says which folders have to be read again at the end.
+- Whoever shows a folder leaves out what `isTrash` (`trash.ts`) knows, and marks what a transfer is taking away.
 - Every failure is an `EngineError`. Decide by `code` and not by the text. Unknown codes are normal, because the engine adds new ones.
 - `types.ts` follows `internal/wire`. A test compares the two.
 - Any program can take the port of an engine that has ended. So the client asks for a proof (`proof.ts`) before it sends the token, except while the event stream is open, and the session ends if the answer is wrong. Never send anything past the client.
@@ -82,7 +86,7 @@ A screen uses `engine`, `components`, `icons`, `lib` and `app/router`, and nothi
 
 | Component | Use |
 |---|---|
-| `Button`, `IconButton` | `busy` while the action runs; one `primary` in a view |
+| `Button`, `IconButton` | `busy` while the action runs; one `primary` in a view; `off` is the reason why a button cannot be used now |
 | `TextField`, `TextArea`, `PasswordField`, `Select`, `Checkbox`, `Switch` | with label, hint and error; `Field` wraps any other control |
 | `Tabs`, `Breadcrumb`, `SplitPane`, `Screen` | layout of a screen. `SplitPane` can show `only` one pane and keep the other one as it is |
 | `MenuButton`, `useContextMenu` | menus; `Menu` is the part below both |
@@ -95,7 +99,7 @@ A screen uses `engine`, `components`, `icons`, `lib` and `app/router`, and nothi
 | `VirtualList` | a table for any number of rows, with the keys, selection and type-ahead of a file manager |
 | `Name` | a name from a server or a user, on one line |
 
-`VirtualList` fills its parent, which must be a flex column with a height. Define `columns`, `keyOf` and `textOf` outside of the component. Give the list a `key` with the folder, and `initialKey` for the folder that the user comes back from. `rowProps` is for dragging.
+`VirtualList` fills its parent, which must be a flex column with a height. Define `columns`, `keyOf` and `textOf` outside of the component. Give the list a `key` with the folder, `initialKey` for the folder that the user comes back from, and `goTo` for a row that has just appeared. `rowProps` is for dragging.
 
 ## Fake engine
 
@@ -110,5 +114,8 @@ It answers like the real one, also with its errors, and forgets everything when 
 | new and changed server key | "New web server", "Old build server" |
 | unreachable | "Office NAS" |
 | difficult names | "This computer", `home/user/Documents` |
+| no new folders, no moves and no deletes | "Media archive" |
+| a trash without a dot in its name | "Print shop" |
+| `in_use`, because a transfer works with it | "This computer", `home/user/Documents/Projects` |
 
 In the console of the browser, `fake.offline = true` breaks the connection, `fake.endSessions()` ends the session, and `fake.info.warnings.push('...')` adds a warning.

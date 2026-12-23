@@ -5,9 +5,13 @@ import { summarise } from './activity'
 function transfer(change: Partial<Transfer>): Transfer {
   return {
     id: 't',
+    operation: 'copy',
     sources: [],
     target: { connection: 'local', path: '' },
+    name: '',
     on_conflict: 'keep_both',
+    folders: [],
+    in_trash: 0,
     state: 'active',
     reason: null,
     scanned: true,
@@ -57,4 +61,10 @@ test('while a folder is still being read, there is no percentage', () => {
   expect(summarise([transfer({}), transfer({ scanned: false })]).progress).toBeNull()
   expect(summarise([transfer({ bytes: { total: 0, done: 0 } })]).progress).toBeNull()
   expect(summarise([]).progress).toBeNull()
+})
+
+test('what the server does by itself runs, but does not change the percentage of the copies', () => {
+  const deletion = transfer({ operation: 'delete', target: null, bytes: { total: 0, done: 0 }, speed: 0 })
+  expect(summarise([transfer({}), deletion])).toMatchObject({ active: 2, progress: 0.5, speed: 10 })
+  expect(summarise([deletion])).toMatchObject({ active: 1, progress: null })
 })

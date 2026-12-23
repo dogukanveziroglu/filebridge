@@ -1,6 +1,7 @@
 import type { EngineClient } from '../../engine/client'
 import { type EngineError, toEngineError } from '../../engine/errors'
 import type { Challenge, Transfer } from '../../engine/types'
+import { connectionsOf } from './words'
 
 /**
  * The question about a server key that a transfer waits for, or null if no server asks any more.
@@ -14,7 +15,7 @@ export async function openQuestion(client: EngineClient, transfer: Transfer, see
   if (given && given.id !== seen && Date.parse(given.expires_at) > Date.now()) return given
 
   let other: EngineError | null = null
-  for (const id of new Set([transfer.target, ...transfer.sources].map(({ connection }) => connection))) {
+  for (const id of connectionsOf(transfer)) {
     try {
       await client.check(id)
     } catch (err) {

@@ -5,7 +5,7 @@ import type { Connection, Transfer } from '../../engine/types'
 import { Actions } from './Actions'
 import { Dotted, problemTexts, StatusText, TransferBar } from './Parts'
 import styles from './TransferList.module.css'
-import { hasEnded, numbersOf, originOf, placeName, reasonOf, statusOf, timeOf, titleOf } from './words'
+import { hasEnded, numbersOf, reasonOf, routeOf, statusOf, timeOf, titleOf } from './words'
 
 type Connections = readonly Connection[] | null
 
@@ -48,12 +48,11 @@ const TransferRow = memo(function TransferRow({ transfer, connections }: { trans
           <Name>{titleOf(transfer, connections)}</Name>
         </span>
         <span className={styles['places']}>
-          <span>
-            From <Name>{originOf(transfer, connections)}</Name>
-          </span>
-          <span>
-            to <Name>{placeName(transfer.target, connections)}</Name>
-          </span>
+          {routeOf(transfer, connections).map(({ word, place }) => (
+            <span key={word}>
+              {word} <Name>{place}</Name>
+            </span>
+          ))}
         </span>
         <span id={state} className={styles['facts']}>
           <Dotted>{facts}</Dotted>

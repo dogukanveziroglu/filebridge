@@ -5,18 +5,22 @@ import type {
   Connection,
   ConnectionChange,
   Engine,
+  Entry,
   ErrorBody,
   Hello,
   ItemState,
   Listing,
   NewConnection,
+  NewFolder,
   NewSession,
   NewTransfer,
   Provider,
   ProviderSummary,
+  RestoreTrash,
   Session,
   Transfer,
   TransferItems,
+  Trash,
   TrustDecision,
 } from './types'
 
@@ -76,8 +80,9 @@ export class EngineClient {
     return this.json('PATCH', path`/v1/connections/${id}`, { body })
   }
 
-  async deleteConnection(id: string): Promise<void> {
-    await this.send('DELETE', path`/v1/connections/${id}`)
+  /** With `force`, it goes also if things are left there that only filebridge knows of. */
+  async deleteConnection(id: string, force = false): Promise<void> {
+    await this.send('DELETE', path`/v1/connections/${id}`, { query: { force: force ? 'true' : null } })
   }
 
   /** Opens the connection and lists its root. */
@@ -93,6 +98,11 @@ export class EngineClient {
   files(id: string, folder: string, cursor: string | null, signal?: AbortSignal): Promise<Listing> {
     const query = { path: folder || null, cursor }
     return this.json('GET', path`/v1/connections/${id}/files`, { query, signal })
+  }
+
+  /** Makes a folder and returns it as a listing shows it. */
+  createFolder(id: string, body: NewFolder): Promise<Entry> {
+    return this.json('POST', path`/v1/connections/${id}/folders`, { body })
   }
 
   transfers(signal?: AbortSignal): Promise<Transfer[]> {
@@ -118,6 +128,21 @@ export class EngineClient {
 
   controlTransfer(id: string, action: 'pause' | 'resume' | 'cancel' | 'retry'): Promise<Transfer> {
     return this.json('POST', path`/v1/transfers/${id}/` + action)
+  }
+
+  /** Makes a transfer that brings back what another one has put into the trash. */
+  restoreTransfer(id: string): Promise<Transfer> {
+    return this.json('POST', path`/v1/transfers/${id}/restore`)
+  }
+
+  /** One page of the trash of a connection, or of all of them. */
+  trash(query: { connection?: string | null; cursor?: string | null } = {}, signal?: AbortSignal): Promise<Trash> {
+    return this.json('GET', '/v1/trash', { query: { ...query }, signal })
+  }
+
+  /** Makes a transfer that brings back these entries of the trash. */
+  restoreTrash(body: RestoreTrash): Promise<Transfer> {
+    return this.json('POST', '/v1/trash/restore', { body })
   }
 
   async deleteTransfer(id: string): Promise<void> {

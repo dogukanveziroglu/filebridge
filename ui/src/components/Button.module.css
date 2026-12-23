@@ -58,7 +58,9 @@
   background: var(--selected);
 }
 
-.button:disabled {
+.button:disabled,
+.off,
+.off:hover {
   border-color: var(--line);
   background: transparent;
   color: var(--text-disabled);

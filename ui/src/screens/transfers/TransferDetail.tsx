@@ -12,7 +12,7 @@ import { Files } from './Files'
 import { type FilterName, filters, filtersFor } from './filters'
 import { Dotted, problemTexts, StatusText, TransferBar } from './Parts'
 import styles from './TransferDetail.module.css'
-import { conflictText, hasEnded, numbersOf, originOf, pauseNote, placeName, reasonOf, statusOf, titleOf } from './words'
+import { conflictText, hasEnded, numbersOf, pauseNote, reasonOf, routeOf, statusOf, theTrash, titleOf } from './words'
 
 /** One transfer with its files. */
 export function TransferDetail({
@@ -43,7 +43,11 @@ export function TransferDetail({
           <Name>{titleOf(transfer, connections)}</Name>
         </h1>
         <div className={styles['actions']}>
-          <Actions transfer={transfer} onRemoved={() => navigate('transfers', {}, { replace: true })} />
+          <Actions
+            transfer={transfer}
+            onRemoved={() => navigate('transfers', {}, { replace: true })}
+            onRestoring={(back) => navigate('transfers', { id: back.id })}
+          />
         </div>
       </header>
 
@@ -60,7 +64,7 @@ export function TransferDetail({
             {transfer.reason?.code === 'remote_auth_failed' && <a {...linkTo('connections', {})}>Open Connections</a>}
           </div>
         )}
-        {transfer.state === 'paused' && <p>{pauseNote}</p>}
+        {transfer.state === 'paused' && pauseNote(transfer) && <p>{pauseNote(transfer)}</p>}
         <Warnings>
           {[
             ...(hasEnded(transfer) && !scanned ? ['Not every folder was read, so there can be files that are not in this list.'] : []),
@@ -68,20 +72,23 @@ export function TransferDetail({
           ]}
         </Warnings>
         <dl>
-          <Fact name="From">{originOf(transfer, connections)}</Fact>
-          <Fact name="To">{placeName(transfer.target, connections)}</Fact>
+          {routeOf(transfer, connections).map(({ word, place }) => (
+            <Fact key={word} name={capital(word)}>
+              {place === theTrash ? capital(place) : place}
+            </Fact>
+          ))}
           <Fact name="Started">{formatTime(created_at)}</Fact>
           {finished_at !== null && <Fact name={transfer.state === 'cancelled' ? 'Cancelled' : 'Ended'}>{formatTime(finished_at)}</Fact>}
-          <Fact name="If a name exists already">{conflictText(on_conflict)}</Fact>
+          {on_conflict !== '' && <Fact name="If a name exists already">{conflictText(on_conflict)}</Fact>}
         </dl>
       </section>
 
       <div className={styles['files']}>
         <Tabs
-          label="Files by state"
+          label={transfer.operation === 'copy' ? 'Files by state' : 'Entries by state'}
           tabs={filtersFor(transfer, filter).map((name) => {
             const { label, count } = filters[name]
-            return { id: name, label, ...(count && { extra: formatCount(count(transfer)) }) }
+            return { id: name, label: label(transfer), ...(count && { extra: formatCount(count(transfer)) }) }
           })}
           value={filter}
           onChange={(name) => navigate('transfers', { id, show: name === 'all' ? null : name }, { replace: true })}
@@ -92,6 +99,8 @@ export function TransferDetail({
     </div>
   )
 }
+
+const capital = (text: string) => text.slice(0, 1).toUpperCase() + text.slice(1)
 
 function Fact({ name, children }: { name: string; children: string }) {
   return (

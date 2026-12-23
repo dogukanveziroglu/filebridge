@@ -12,7 +12,10 @@ export interface SavedPane {
   filter: { place: string; text: string }
 }
 
-export type Saved = Record<Side, SavedPane> & { active: Side; onConflict: OnConflict }
+/** What to do with a name that exists, as the user can choose it for copies and moves. */
+export type Rule = Exclude<OnConflict, 'fail'>
+
+export type Saved = Record<Side, SavedPane> & { active: Side; onConflict: Rule }
 
 // The whole state is in the session, like the token, so that names of folders end with the
 // tab. How the lists look has no names in it and is kept for the next tab too.

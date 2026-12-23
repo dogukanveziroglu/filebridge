@@ -1,6 +1,7 @@
 import type { FakeEngine } from './engine'
 import { payload } from './fail'
-import { daysAgo } from './tree'
+import { nameOf, parentOf } from './moves'
+import { daysAgo, type FakeNode, file, find, folder } from './tree'
 
 const documents = 'home/user/Documents'
 const pictures = 'home/user/Pictures'
@@ -11,7 +12,13 @@ const webServer = 'c_a6n3g5z2wq7t'
 const nas = 'c_z3m5x7c2h6fq'
 
 /** Gives the fake engine one transfer in every state that the screens have to show. */
-export function addTransfers({ transfers }: FakeEngine): void {
+export function addTransfers({ transfers, trash, connections }: FakeEngine): void {
+  // Things that are only there to be moved and deleted at once.
+  const put = (connection: string, path: string, node: FakeNode) => {
+    const tree = connections.find(({ id }) => id === connection)?.tree
+    const above = tree && find(tree, parentOf(path))
+    if (above?.kind === 'folder') above.children.set(nameOf(path), node)
+  }
   const finish = (id: string) => {
     for (let n = 0; n < 500 && transfers.get(id).state === 'active'; n++) transfers.step(1)
   }
@@ -19,6 +26,25 @@ export function addTransfers({ transfers }: FakeEngine): void {
     transfers.editTransfer(id, { created_at: daysAgo(age), finished_at: ended === null ? null : daysAgo(ended) })
 
   // Each one is brought to its state before the next one begins, because steps move them all.
+  put('local', 'home/user/Downloads/old plans', folder({ 'garage.pdf': file(1_900_000, 900) }))
+  const moved = transfers.create({ operation: 'move', sources: [local('home/user/Downloads/old plans')], target: local('srv') })
+  finish(moved.id)
+  started(moved.id, 5.1, 5.1)
+
+  put(backup, 'photos/2022 Harbour', folder({ 'IMG_00001.jpg': file(5_000_000, 400) }))
+  put(backup, 'photos/blurred.jpg', file(4_700_000, 95))
+  put('local', `${documents}/Notes from last year.txt`, file(6_100, 380))
+  for (const [connection, paths, age] of [
+    [backup, ['photos/2022 Harbour', 'photos/blurred.jpg'], 4.2],
+    ['local', [`${documents}/Notes from last year.txt`], 2.4],
+  ] as const) {
+    const { id } = transfers.create({ operation: 'delete', sources: paths.map((path) => ({ connection, path })) })
+    finish(id)
+    started(id, age, age)
+  }
+  // Everything in the trash was put there when its transfer ran.
+  trash.edit(({ transfer }) => ({ deleted_at: transfers.get(transfer).created_at }))
+
   const done = transfers.create({ sources: [local(`${documents}/Contracts`)], target: { connection: backup, path: '' } })
   finish(done.id)
   started(done.id, 3.2, 3.19)

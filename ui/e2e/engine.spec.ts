@@ -27,7 +27,7 @@ test('sign in, add a server, approve its key, look at its files and copy them', 
   await page.getByRole('link', { name: 'Connections' }).click()
   await page.getByRole('button', { name: 'Add connection' }).click()
   await page.getByRole('button', { name: 'SFTP Any server' }).click()
-  await page.getByLabel('Name', { exact: false }).first().fill('Test server')
+  await page.getByRole('textbox', { name: /^Name/ }).fill('Test server')
   await page.getByLabel('Server').fill(server.host)
   await page.getByLabel('User name').fill(server.user)
   await page.getByLabel('Port', { exact: true }).fill(server.port)

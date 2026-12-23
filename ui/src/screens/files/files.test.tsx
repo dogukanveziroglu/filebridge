@@ -11,7 +11,7 @@ import type { FakeEngine } from '../../fake/engine'
 import { type FakeFolder, file, find } from '../../fake/tree'
 import { signedIn } from '../../test/engine'
 import styles from './Files.module.css'
-import { describeTransfer, together } from './LastCopy'
+import { describeTransfer, together } from './Lines'
 
 const backup = 'c_k3v7m2q9ab4x'
 const documents = 'local:home/user/Documents'
@@ -487,7 +487,7 @@ test('names that the engine cannot be asked for are left out, and the message sa
   await waitFor(() => expect(line().textContent).toContain('1 file copied'))
   expect(line().querySelector(`.${styles['ok']}`)).toBeNull()
   expect(line().querySelector(`.${styles['warn']}`)).not.toBeNull()
-  await user.click(within(line()).getByRole('button', { name: 'Hide this copy' }))
+  await user.click(within(line()).getByRole('button', { name: 'Hide this line' }))
   expect(screen.getAllByText(/^"bad\\ufffd.txt" was not copied: /)).toHaveLength(1)
 })
 

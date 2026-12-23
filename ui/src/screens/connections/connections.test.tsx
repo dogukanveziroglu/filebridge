@@ -166,6 +166,30 @@ test('deleting warns about transfers that still need the connection', async () =
   expect((await screen.findByRole('dialog')).textContent).not.toContain('transfer')
 })
 
+test('deleting says what becomes of the trash, and asks once more', async () => {
+  await show()
+  await store.startTransfer({ operation: 'delete', sources: ['daily', 'photos'].map((path) => ({ connection: 'c_k3v7m2q9ab4x', path })) })
+  act(() => {
+    fake.transfers.step(1)
+    fake.transfers.step(1)
+  })
+  await waitFor(() => expect(store.getState().transfers.data?.[0]?.state).toBe('finished'))
+  await user.click(button('Delete Backup server'))
+  const dialog = await screen.findByRole('dialog')
+  await waitFor(() => expect(dialog.textContent).toContain('2 entries that you have deleted there are still in the trash. They stay on the server'))
+  expect(dialog.textContent).toContain('filebridge cannot put them back any more')
+  // A server without names that begin with a dot has another folder, and the text is good for both.
+  expect(dialog.textContent).toContain('in folders with “filebridge-trash” in their name')
+  await user.click(button('Delete connection', dialog))
+  expect((await screen.findByRole('alert')).textContent).toContain('still in the trash: 2')
+  expect(fake.connections.some((each) => each.label === 'Backup server')).toBe(true)
+  await user.click(button('Delete anyway', dialog))
+  await waitFor(() => expect(screen.queryByRole('listitem', { name: 'Backup server' })).toBeNull())
+  // Nothing was deleted at the others, so there is nothing to say.
+  await user.click(button('Delete Team documents'))
+  expect((await screen.findByRole('dialog')).textContent).not.toContain('trash')
+})
+
 test('a connection that somebody else has deleted simply goes away', async () => {
   await show()
   fake.connections.splice(1, 1)

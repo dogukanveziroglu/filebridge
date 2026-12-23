@@ -1,5 +1,5 @@
 import type { DragEvent } from 'react'
-import type { Picked } from './copy'
+import type { Picked } from './requests'
 
 /** What is being dragged. Only this page knows it: the browser gets a type and no names. */
 export interface Drag extends Picked {

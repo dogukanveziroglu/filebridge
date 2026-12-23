@@ -75,6 +75,7 @@ function Buttons() {
       <Button variant="danger">Delete</Button>
       <Button busy>Checking</Button>
       <Button disabled>Not now</Button>
+      <Button off="This comes later.">Not yet</Button>
       <IconButton icon="panes" label="Two panes" pressed={pressed} onClick={() => setPressed(!pressed)} />
       <IconButton icon="trash" label="Delete" disabled />
       <div className={styles['icons']}>

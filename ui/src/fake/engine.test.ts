@@ -28,6 +28,9 @@ test('there is a transfer in every state', async () => {
     ['cancelled', true, null, 0],
     ['finished', true, null, 5],
     ['finished', true, null, 0],
+    ['finished', true, null, 0], // two deletes
+    ['finished', true, null, 0],
+    ['finished', true, null, 0], // a move
   ])
   const partly = transfers[6]?.id ?? ''
   const failed = await client.transferItems(partly, { state: 'failed' })

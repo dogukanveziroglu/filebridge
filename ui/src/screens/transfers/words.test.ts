@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'vitest'
 import type { Code, Connection, Details, ErrorPayload, ItemState, Transfer, TransferState } from '../../engine/types'
-import { emptyText, filterNamed, filtersFor } from './filters'
-import { aTransfer, anItem } from './samples'
+import { emptyText, filterNamed, filters, filtersFor } from './filters'
+import { aDelete, aMove, aRename, aRestore, aTransfer, anItem } from './samples'
 import {
+  cancelText,
   conflictText,
   folderOf,
   itemReason,
@@ -14,6 +15,7 @@ import {
   problemsOf,
   progressOf,
   reasonOf,
+  routeOf,
   statusOf,
   timeOf,
   titleOf,
@@ -159,6 +161,12 @@ describe('why a transfer waits', () => {
     expect(title({ challenge: { ...challenge, old_fingerprint: 'SHA256:a' } })).toBe('The key of this server has changed')
   })
 
+  test('what is missing at the target comes back by itself, or somebody has taken it away', () => {
+    const next = 'It goes on by itself when that is back. If you have taken it away yourself, pause the transfer and resume it.'
+    expect(waiting('path_not_found')).toEqual({ title: 'Something is missing at the target', message: 'Some reason.', next })
+    expect(reasonOf(aDelete({ state: 'waiting', reason: reason('path_not_found') }))?.title).toBe('It does not exist')
+  })
+
   test('a code that is not known yet still has its message', () => {
     expect(waiting('moon_phase' as Code)).toMatchObject({ title: 'Something went wrong', message: 'Some reason.' })
   })
@@ -223,7 +231,7 @@ describe('the state of a file', () => {
     ['neutral', 'Not copied', { state: 'cancelled' }],
     ['warn', 'Unknown state "needs_decision"', { state: 'needs_decision' as ItemState }],
   ])('%s: %s', (tone, text, change) => {
-    expect(itemStatus(anItem(change))).toMatchObject({ tone, text })
+    expect(itemStatus(anItem(change), aTransfer())).toMatchObject({ tone, text })
   })
 
   test('how it was verified', () => {
@@ -253,11 +261,118 @@ describe('the state of a file', () => {
 })
 
 test('the rule for existing names, and the time', () => {
-  expect(conflictText('keep_both')).toBe('Keep both: the new file gets a number')
-  expect(conflictText('skip')).toBe('Skip the file')
+  expect(conflictText('keep_both')).toBe('Keep both: the new one gets a number')
+  expect(conflictText('skip')).toBe('Skip it')
+  expect(conflictText('fail')).toBe('Do nothing')
   expect(conflictText('replace')).toBe('Unknown rule "replace"')
   expect(timeOf(aTransfer())).toMatch(/^2026-01-0\d \d\d:\d5$/)
   expect(timeOf(running())).toMatch(/^started 2026-01-0\d \d\d:\d4$/)
+})
+
+describe('what is not a copy', () => {
+  const connections: Connection[] = [
+    { id: 'c_1', label: 'Backup server', type: 'sftp', root: '', options: {}, built_in: false, created_at: null },
+  ]
+  const now = { state: 'active' as const, finished_at: null, files: files(500, 3) }
+
+  test.each<[string, string, Transfer]>([
+    ['accent', 'Moving', aMove(now)],
+    ['accent', 'Renaming', aRename({ ...now, files: files(1, 0) })],
+    ['accent', 'Deleting', aDelete(now)],
+    ['accent', 'Putting back', aRestore(now)],
+    ['ok', 'Moved', aMove()],
+    ['ok', 'Renamed', aRename()],
+    ['ok', 'In the trash', aDelete()],
+    ['ok', 'Put back', aRestore()],
+    ['neutral', 'Moved, some skipped', aMove({ files: files(3, 2, 1) })],
+    ['warn', 'In the trash, with warnings', aDelete({ warnings: ['w'] })],
+    ['danger', 'Not complete', aDelete({ files: files(3, 2, 0, 1) })],
+    // The answer of the server can have been lost, and then the thing may be at its new place.
+    ['danger', 'Failed', aMove({ files: files(2, 0, 0, 2) })],
+    ['danger', 'Failed', aRename({ files: files(1, 0, 0, 1) })],
+    ['danger', 'Failed', aRestore({ files: files(1, 0, 0, 1) })],
+    // Of a deletion, one can tell.
+    ['danger', 'Nothing was deleted', aDelete({ files: files(1, 0, 0, 1), in_trash: 0 })],
+    ['danger', 'Not certain', aDelete({ files: files(2, 0, 0, 2), in_trash: 2 })],
+    // Somebody has put it back, and nobody should look for it in the trash.
+    ['neutral', 'Not in the trash any more', aDelete({ in_trash: 0 })],
+    ['ok', 'Finished', aMove({ operation: 'polish' as never })],
+  ])('%s: %s', (tone, text, transfer) => {
+    expect(statusOf(transfer)).toMatchObject({ tone, text })
+  })
+
+  test('a new name in another folder is a move', () => {
+    expect(statusOf(aRename({ target: { connection: 'c_1', path: 'archive' } })).text).toBe('Moved')
+  })
+
+  test('it counts entries, because a folder is one of them', () => {
+    expect(numbersOf(aMove()).join(', ')).toBe('2 entries')
+    expect(numbersOf(aDelete(now)).join(', ')).toBe('0%, 3 of 500 entries')
+    expect(numbersOf(aDelete({ files: files(3, 3), in_trash: 1 })).join(', ')).toBe('3 entries, 1 still in the trash')
+    expect(numbersOf(aDelete({ files: files(3, 1, 0, 2), in_trash: 2 })).join(', ')).toBe('1 of 3 entries, 1 may be in the trash')
+  })
+
+  test('where it comes from and where it goes', () => {
+    const route = (transfer: Transfer) => routeOf(transfer, connections).map(({ word, place }) => `${word} ${place}`).join(', ')
+    expect(route(aMove())).toBe('From Backup server: photos, to Backup server: archive')
+    expect(route(aRename())).toBe('In Backup server: photos, new name b.jpg')
+    expect(route(aDelete())).toBe('From Backup server: photos, to the trash')
+    expect(route(aRestore())).toBe('From the trash, to Backup server: photos')
+    const folders = ['a', 'b'].map((path) => ({ connection: 'c_1', path }))
+    expect(route(aRestore({ folders }))).toBe('From the trash, to 2 folders')
+    expect(titleOf(aRestore(), connections)).toBe('a.jpg and 2024')
+  })
+
+  const place = (path: string) => ({ connection: 'c_1', path })
+  const item = { source: place('photos/a.jpg'), target: place('archive/a.jpg'), verified: 'moved' }
+  test.each<[string, string, Transfer, Parameters<typeof anItem>[0]]>([
+    ['accent', 'Moving', aMove(now), { state: 'moving' }],
+    ['accent', 'Renaming', aRename(now), { state: 'moving' }],
+    ['accent', 'Moving to the trash', aDelete(now), { state: 'moving' }],
+    ['accent', 'Putting it back', aRestore(now), { state: 'moving' }],
+    ['ok', 'Moved', aMove(), {}],
+    ['ok', 'Moved as "a (2).jpg"', aMove(), { target: place('archive/a (2).jpg') }],
+    ['ok', 'Renamed to "b.jpg"', aRename(), { target: place('photos/b.jpg') }],
+    ['ok', 'In the trash', aDelete(), { target: null, trashed: place('photos/.filebridge-trash/x/a.jpg') }],
+    ['neutral', 'Not in the trash any more', aDelete(), { target: null }],
+    ['ok', 'Put back', aRestore(), {}],
+    ['neutral', 'Not moved', aMove(), { state: 'cancelled' }],
+    ['neutral', 'Not deleted', aDelete(), { state: 'cancelled', target: null }],
+    ['neutral', 'Not put back', aRestore(), { state: 'cancelled' }],
+    // For a copy, this is no proof.
+    ['warn', 'Copied, not verified', aTransfer(), {}],
+  ])('one of them, %s: %s', (tone, text, transfer, change) => {
+    expect(itemStatus(anItem({ ...item, ...change }), transfer)).toMatchObject({ tone, text })
+  })
+
+  test('what the server has moved was not compared, and nobody claims that it was', () => {
+    expect(verifiedText(anItem(item))).toBe('Moved by the server itself, so there was nothing to compare')
+  })
+
+  test('the folder of something that is put back is the one that it goes to', () => {
+    const back = anItem({ source: place('photos/.filebridge-trash/x/a.jpg'), target: place('photos/a.jpg') })
+    expect(folderOf(back, aRestore())).toBe('photos')
+  })
+
+  test('what a cancelled one leaves behind, without a promise about the step that has begun', () => {
+    const step = 'What the server is doing now may still be finished.'
+    expect(cancelText(aDelete({ files: files(20, 12) }))).toBe(
+      `12 entries are in the trash already and stay there. You can put them back. ${step} Nothing else will be deleted.`,
+    )
+    expect(cancelText(aDelete({ files: files(20, 1) }))).toMatch(/^1 entry is in the trash already and stays there. You can put it back. /)
+    expect(cancelText(aDelete({ files: files(1, 0) }))).toBe(`${step} Nothing else will be deleted.`)
+    expect(cancelText(aMove({ files: files(20, 12) }))).toBe(`12 entries moved so far stay at the target. ${step} Everything else stays where it is.`)
+    expect(cancelText(aRename({ files: files(1, 0) }))).toBe(`${step} Everything else stays where it is.`)
+    expect(cancelText(aRestore({ files: files(20, 0) }))).toBe(`${step} Everything else stays in the trash.`)
+  })
+
+  test('the filters speak of entries, and there is none for what cannot happen', () => {
+    expect(filtersFor(aDelete(), 'all')).toEqual(['all', 'failed', 'copied'])
+    expect(filtersFor(aMove({ on_conflict: 'skip' }), 'all')).toContain('skipped')
+    expect(filters.copied.label(aDelete())).toBe('In the trash')
+    expect(filters.running.states).toContain('moving')
+    expect(emptyText('copied', aDelete(now))).toBe('No entry was moved to the trash so far')
+  })
 })
 
 describe('the filters', () => {

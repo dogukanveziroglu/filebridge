@@ -132,22 +132,46 @@ export interface Location {
   path: string
 }
 
-export type OnConflict = 'keep_both' | 'skip'
+/** What a transfer does. A restore is only made by restoreTransfer and restoreTrash. */
+export type Operation = 'copy' | 'move' | 'delete' | 'restore'
 
+/** What happens if the name exists already at the target. `fail` is only for a move. */
+export type OnConflict = 'keep_both' | 'skip' | 'fail'
+
+/** Something that the user has chosen, and what the screen has shown of it. */
+export interface Source extends Location {
+  kind?: EntryKind
+  size?: number
+  mtime?: string
+}
+
+/** To rename something, move it into the folder that it is in, with a new `name`. */
 export interface NewTransfer {
-  sources: Location[]
-  target: Location
+  operation?: Operation
+  sources: Source[]
+  /** Only a delete has none. */
+  target?: Location
+  /** The name of something that was seen in the target folder. */
+  target_has?: string
+  name?: string
   on_conflict?: OnConflict
 }
 
 export type TransferState = 'active' | 'waiting' | 'paused' | 'finished' | 'cancelled'
 
-/** One copy job. `finished` does not mean that every file arrived: that is in `files`. */
+/** One job. `finished` does not mean that everything has worked: that is in `files`. */
 export interface Transfer {
   id: string
+  operation: Operation
   sources: Location[]
-  target: Location
+  /** Null for a delete and a restore. */
+  target: Location | null
+  name: string
   on_conflict: string
+  /** The folders in which something appears or disappears. */
+  folders: Location[]
+  /** How many of its things are in the trash and can be put back. */
+  in_trash: number
   state: TransferState
   reason: ErrorPayload | null
   scanned: boolean
@@ -160,6 +184,7 @@ export interface Transfer {
   finished_at: string | null
 }
 
+/** A folder that is moved as a whole counts as one. */
 export interface FileCounts {
   total: number
   done: number
@@ -181,6 +206,7 @@ export type ItemState =
   | 'copying'
   | 'verifying'
   | 'committing'
+  | 'moving'
   | 'done'
   | 'skipped'
   | 'failed'
@@ -188,8 +214,13 @@ export type ItemState =
 
 export interface TransferItem {
   id: string
+  /** Null as long as nobody has looked. */
+  kind: EntryKind | null
   source: Location
-  target: Location
+  /** Null for a delete. */
+  target: Location | null
+  /** Where a deleted thing is now. Null if it is not in the trash, or not any more. */
+  trashed: Location | null
   state: ItemState
   size: number | null
   bytes: number
@@ -202,6 +233,36 @@ export interface TransferItem {
 export interface TransferItems {
   items: TransferItem[]
   next: string | null
+}
+
+/** Something in the trash. `path` is where it was, and `place` is where it is now. */
+export interface TrashEntry {
+  id: string
+  connection: string
+  path: string
+  place: string
+  kind: EntryKind | null
+  size: number | null
+  deleted_at: string
+  /** The transfer that has put it there, or "". It can be gone from the list. */
+  transfer: string
+  /** A transfer is on its way that brings it back. */
+  restoring: boolean
+}
+
+/** One page of the trash, the newest first. */
+export interface Trash {
+  entries: TrashEntry[]
+  next: string | null
+}
+
+export interface RestoreTrash {
+  ids: string[]
+}
+
+export interface NewFolder {
+  path: string
+  parents?: boolean
 }
 
 export interface RemovedTransfer {
@@ -219,6 +280,9 @@ export type Code =
   | 'not_a_folder'
   | 'store_uninitialised'
   | 'in_use'
+  | 'exists'
+  | 'changed'
+  | 'cannot_move'
   | 'option_invalid'
   | 'option_denied'
   | 'setup_required'
@@ -248,6 +312,8 @@ export interface ErrorPayload {
 export interface Details {
   field?: string
   challenge?: Challenge
+  /** The transfer that is in the way, for `in_use`. */
+  transfer?: string
 }
 
 /** The answer to GET /v1/hello. `proof` shows who has answered; see proof.ts. */

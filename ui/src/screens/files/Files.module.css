@@ -158,6 +158,19 @@
   color: var(--warn);
 }
 
+/* On its way out of the folder. The icon says it too. */
+.leaving .folder,
+.leaving .file,
+.leaving .time,
+.leaving {
+  color: var(--text-disabled);
+}
+
+.note {
+  display: flex;
+  flex: none;
+}
+
 .notes {
   flex: none;
   max-height: 40%;
@@ -235,6 +248,7 @@
 }
 
 .foot {
+  flex-wrap: wrap;
   padding: 6px var(--s2);
 }
 
@@ -248,22 +262,59 @@
   margin-left: auto;
 }
 
+/* Its length changes with every click, so nothing around it may depend on that: it has the height
+   of two lines beside the buttons, and where there is no room it is above them. */
 .summary {
   display: flex;
+  flex: 1 1 200px;
   align-items: center;
   gap: 6px;
   min-width: 0;
   color: var(--text-muted);
+  font-size: var(--small);
+  line-height: calc(var(--control) / 2);
 }
 
-.foot .copy {
+.summary > :last-child {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* The last button is the one that gives way when the name of the target is long. */
+.actions {
+  display: flex;
+  flex: 0 1 auto;
+  gap: var(--s1);
+  min-width: 0;
+  margin-left: auto;
+}
+
+.actions > * {
   flex: none;
-  max-width: 60%;
+}
+
+.actions .copy {
+  flex: 0 1 auto;
+  min-width: 80px;
+  max-width: 260px;
+}
+
+.lines {
+  display: flex;
+  flex: 1 1 320px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  /* What still runs keeps its line. With very many of them, the panes stay usable. */
+  max-height: 148px;
+  overflow-y: auto;
 }
 
 .last {
   display: flex;
-  flex: 0 1 auto;
+  flex: none;
   align-items: center;
   gap: var(--s2);
   min-width: 0;
@@ -287,8 +338,7 @@
 /* On a line of its own, below the copy. */
 .leftOut {
   display: flex;
-  flex: 1 0 100%;
-  order: 1;
+  flex: none;
   gap: var(--s2);
   padding: 0 var(--s2) var(--s1);
   overflow-wrap: anywhere;
@@ -303,6 +353,26 @@
 .progress {
   flex: none;
   width: 96px;
+}
+
+/* Two lines, whether they are needed now or not, so that the panes do not move with the numbers. */
+@media (max-width: 719px) {
+  .last {
+    min-height: 34px;
+  }
+
+  .lastText {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    font-size: var(--small);
+    line-height: 1.3;
+    white-space: normal;
+  }
+
+  .progress {
+    width: 40px;
+  }
 }
 
 .ok {

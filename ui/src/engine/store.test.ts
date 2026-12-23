@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { FakeEngine } from '../fake/engine'
 import { memorySession, signedIn } from '../test/engine'
+import { whenEnded } from './ended'
 import type { Fetch } from './client'
 import type { SessionStore } from './session'
 import type { withPlace } from './places'
@@ -449,4 +450,35 @@ test('only an error that the user has to solve needs the user', () => {
   expect(needsUser(waiting(false))).toBe(true)
   expect(needsUser(waiting(true))).toBe(false)
   expect(needsUser({ ...waiting(false), state: 'active' })).toBe(false)
+})
+
+test('when something is back from the trash, the transfer that has deleted it knows', async () => {
+  const { fake, store } = await open()
+  const of = (id: string) => store.getState().transfers.data?.find((transfer) => transfer.id === id)
+  const { id } = await store.startTransfer({ operation: 'delete', sources: [iso] })
+  fake.transfers.step(1)
+  fake.transfers.step(1)
+  await vi.waitFor(() => expect(of(id)).toMatchObject({ state: 'finished', in_trash: 1 }))
+  const back = await store.restoreTransfer(id)
+  expect(store.getState().transfers.data?.map((transfer) => transfer.id)).toEqual([back.id, id])
+  fake.transfers.step(1)
+  fake.transfers.step(1)
+  // The engine need not send an event for the first one.
+  await vi.waitFor(() => expect(of(id)?.in_trash).toBe(0))
+})
+
+test('somebody can wait for the end of a transfer, but not for ever', async () => {
+  const { fake, store } = await open()
+  const { id } = await store.startTransfer({ operation: 'delete', sources: [iso] })
+  const end = whenEnded(store, id, 5_000)
+  expect(await whenEnded(store, id, 5)).toBeNull()
+  fake.transfers.step(1)
+  fake.transfers.step(1)
+  expect(await end).toMatchObject({ id, state: 'finished' })
+  expect(await whenEnded(store, id, 0)).toMatchObject({ id })
+
+  const away = await store.startTransfer({ operation: 'delete', sources: [{ connection: 'c_z3m5x7c2h6fq', path: 'x' }] })
+  const never = whenEnded(store, away.id, 60_000)
+  fake.transfers.step(1)
+  expect(await never).toBeNull()
 })

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { ProgressBar } from '../components/Progress'
 import { useEngineState, useTransfers } from '../engine/hooks'
 import { Icon } from '../icons/Icon'
-import { formatPercent, formatSpeed, plural } from '../lib/format'
+import { formatCount, formatPercent, formatSpeed, plural } from '../lib/format'
 import { type Activity, summarise } from './activity'
 import { linkTo } from './router'
 import styles from './StatusBar.module.css'
@@ -68,7 +68,7 @@ function TransferIndicator() {
           <span className={styles['text']}>
             {[
               activity.stuck > 0 && `${activity.stuck} ${activity.stuck === 1 ? 'needs' : 'need'} you`,
-              activity.failed > 0 && `${plural(activity.failed, 'file')} failed`,
+              activity.failed > 0 && `${formatCount(activity.failed)} failed`,
             ]
               .filter(Boolean)
               .join(' · ')}

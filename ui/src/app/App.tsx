@@ -6,6 +6,7 @@ import { cx } from '../lib/cx'
 import { ConnectionsScreen } from '../screens/connections'
 import { FilesScreen } from '../screens/files'
 import { TransfersScreen } from '../screens/transfers'
+import { TrashScreen } from '../screens/trash'
 import styles from './App.module.css'
 import { Connecting, SignIn, Unreachable } from './Gate'
 import { linkTo, type ScreenName, useQuery, useScreen } from './router'
@@ -13,7 +14,7 @@ import { StatusBar } from './StatusBar'
 import { ThemeMenu } from './ThemeMenu'
 import { useEngineWarnings, WarningStrip } from './Warnings'
 
-const names: Record<ScreenName, string> = { files: 'Files', transfers: 'Transfers', connections: 'Connections' }
+const names: Record<ScreenName, string> = { files: 'Files', transfers: 'Transfers', trash: 'Trash', connections: 'Connections' }
 
 /** Decides between the screens and the pages that stand in for them without an engine. */
 export function App() {
@@ -55,6 +56,7 @@ function Shell() {
         <nav aria-label="Screens">
           <ScreenLink name="files" />
           <ScreenLink name="transfers" />
+          <ScreenLink name="trash" />
           <ScreenLink name="connections" />
         </nav>
         <ThemeMenu />
@@ -66,6 +68,9 @@ function Shell() {
         </Pane>
         <Pane name="transfers">
           <TransfersScreen />
+        </Pane>
+        <Pane name="trash">
+          <TrashScreen />
         </Pane>
         <Pane name="connections">
           <ConnectionsScreen />
