@@ -59,8 +59,8 @@ type item struct {
 	// unused says that the upload has failed before it wrote anything, so that Discard has nothing
 	// to look for. A server cannot always say so.
 	unused bool
-	// unanswered is when the last rename has ended without an answer, on a server that may go on with it.
-	// isSlow says that the server had been at it for a while. See renaming.stillAtWork.
+	// unanswered is when the last rename was sent if it has ended without an answer, on a server that may go
+	// on with it. isSlow says that it is probably doing that. See renaming.stillAtWork.
 	unanswered time.Time
 	isSlow     bool
 }
@@ -100,6 +100,14 @@ func (t *Files) take(ctx context.Context, id string) (*item, func(), error) {
 		leave()
 		return nil, nil, context.Cause(ctx)
 	}
+}
+
+// isBusy reports whether a call works on an upload or a move now.
+func (t *Files) isBusy(id string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	i := t.items[id]
+	return i != nil && len(i.turn) > 0
 }
 
 // reserve waits until no other call gives something a name. All of them look first whether the name is

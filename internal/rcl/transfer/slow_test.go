@@ -87,6 +87,65 @@ func TestMoveOutlivesItsCall(t *testing.T) {
 	wantTree(t, to.root, map[string]string{"new/": "", "new/docs/": "", "new/docs/a.txt": "A"})
 }
 
+// The server has moved the thing, but the connection has died and nobody notices it for minutes. The next
+// call sees that the thing has arrived, and does not wait for the answer.
+func TestMoveHasArrivedWithoutAnAnswer(t *testing.T) {
+	t.Parallel()
+	wait := make(chan bool)
+	sftp, server := sftpServer(t, testssh.Config{OnCommand: func(method, _, _ string, do func() error) error {
+		err := do()
+		if method == "Rename" {
+			<-wait
+		}
+		return err
+	}})
+	server.WriteFile("/a", "A")
+	dav := webDAV(t, func(root string, w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != "MOVE" {
+			return false
+		}
+		handler := &webdav.Handler{FileSystem: webdav.Dir(root), LockSystem: webdav.NewMemLS()}
+		handler.ServeHTTP(nowhereToWrite{}, r.Clone(context.WithoutCancel(r.Context())))
+		<-wait
+		return true
+	})
+	dav.write("a", "A")
+	t.Cleanup(func() { close(wait) }) // or the servers never end
+	for name, to := range map[string]*target{"sftp": sftp, "webdav": dav} {
+		files := New(runtime)
+		m := newMove(to, "a", "b", wire.File)
+		wantUnclear(t, files.Move(soon(t), m))
+		for _, ask := range []bool{true, false} {
+			m.Again, m.Ask = true, ask
+			if err := files.Move(t.Context(), m); err != nil {
+				t.Errorf("%s, ask %v: %v", name, ask, err)
+			}
+		}
+		if !files.isBusy(m.Item) {
+			t.Errorf("%s: the first call has ended", name)
+		}
+		to.wantNone(t, "a")
+		to.wantFile(t, "b", "A")
+	}
+}
+
+func TestIsAtWork(t *testing.T) {
+	for _, test := range []struct {
+		took time.Duration
+		code wire.Code
+		want bool
+	}{
+		{time.Minute, wire.CodeRemoteError, true},        // 504 of a gateway
+		{time.Minute, wire.CodeRemoteTimeout, true},      // no answer within the limit of rclone
+		{time.Second, wire.CodeRemoteError, false},       // 423, for example
+		{time.Minute, wire.CodeRemoteUnreachable, false}, // the connection has died, and it took that long to see it
+	} {
+		if got := isAtWork(test.took, test.code); got != test.want {
+			t.Errorf("%s after %v: %v", test.code, test.took, got)
+		}
+	}
+}
+
 // A gateway answers for a server that goes on. If that has taken long, nobody asks for the same again.
 func TestMoveBehindASlowGateway(t *testing.T) {
 	t.Parallel()

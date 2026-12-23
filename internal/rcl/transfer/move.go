@@ -52,6 +52,9 @@ func (t *Files) Move(ctx context.Context, m queue.Move) error {
 		return s.answer(wire.Errorf(wire.CodeInternal, "%q cannot be a part of a file name", m.Item))
 	}
 	return s.answer(t.runtime.UseSoon(ctx, m.Connection, func(ctx context.Context, b *rcl.Backend) error {
+		if m.Again && t.isBusy(m.Item) && s.hasArrived(ctx, b) {
+			return nil
+		}
 		s.hasToWait(true)
 		i, leave, err := t.take(ctx, m.Item)
 		if err != nil {
@@ -104,13 +107,20 @@ func (s *step) begin(ctx context.Context) error {
 const moveLimit = 30 * time.Second
 
 // A gateway in front of a server can give up while the server goes on with a rename that takes long, and so
-// does the server if the connection is lost. Nobody can ask it. For goesOnFor, the thing at the old place
-// proves nothing then to somebody who wants to know the end. Whoever still wants the rename asks again at
-// once, but not if the server has been at it for longer than slowAfter: it would do everything twice.
+// does the server if the connection is lost. Nobody can ask it. For goesOnFor after the request, the thing
+// at the old place proves nothing then to somebody who wants to know the end. Whoever still wants the
+// rename asks again at once, but not if isAtWork: the server would do everything twice.
 const (
 	slowAfter = 20 * time.Second
 	goesOnFor = 5 * time.Minute
 )
+
+// isAtWork reports whether a request that has ended without an answer, after some time and with this code,
+// was rather one that the server is still busy with. A connection that was lost says nothing about that,
+// also if it has taken long to notice it.
+func isAtWork(took time.Duration, code wire.Code) bool {
+	return took >= slowAfter && code != wire.CodeRemoteUnreachable
+}
 
 // mayHave notes a name that the thing can have now, and that the queue does not know.
 func (s *step) mayHave(name string) {
@@ -215,12 +225,33 @@ func (s *step) answer(err error) error {
 // errAtWork is the answer of a call that has waited in vain for the end of another one.
 var errAtWork = wire.Errorf(wire.CodeRemoteTimeout, "%w", queue.ErrAtWork)
 
-func (s *step) run(ctx context.Context, b *rcl.Backend) error {
-	from, err := b.Path(s.From)
+// hasArrived reports whether the thing is only at its new place, while the call that has sent it there
+// still waits for the answer. That can take minutes if the connection has died without a word. Everything
+// else that can be seen now proves nothing: the server may be at it.
+func (s *step) hasArrived(ctx context.Context, b *rcl.Backend) bool {
+	from, to, err := s.places(b)
 	if err != nil {
-		return err
+		return false
 	}
-	to, err := b.Path(s.To)
+	where, err := s.renaming(b, from, to).look(ctx)
+	return err == nil && where == atNew
+}
+
+// places returns both places as the connection writes them.
+func (s *step) places(b *rcl.Backend) (from, to string, err error) {
+	if from, err = b.Path(s.From); err == nil {
+		to, err = b.Path(s.To)
+	}
+	return from, to, err
+}
+
+func (s *step) renaming(b *rcl.Backend, from, to string) *renaming {
+	respells := folderOf(from) == folderOf(to) && isAlike(nameOf(from), nameOf(to))
+	return &renaming{step: s, b: b, from: from, to: to, again: s.Again, respells: respells}
+}
+
+func (s *step) run(ctx context.Context, b *rcl.Backend) error {
+	from, to, err := s.places(b)
 	if err != nil {
 		return err
 	}
@@ -250,9 +281,8 @@ func (s *step) run(ctx context.Context, b *rcl.Backend) error {
 	}
 	s.hasToWait(false)
 	defer leave()
-	r := &renaming{step: s, b: b, from: from, to: to, again: s.Again}
-	if folderOf(from) == folderOf(to) && isAlike(nameOf(from), nameOf(to)) {
-		r.respells = true
+	r := s.renaming(b, from, to)
+	if r.respells {
 		return r.respell(ctx)
 	}
 	return r.run(ctx)
@@ -689,10 +719,9 @@ func (r *renaming) elsewhere(ctx context.Context) (verdict, error) {
 		status, isSent := watched.Answer()
 		v = davVerdict(status, isSent, err)
 	}
-	if r.item.unanswered = (time.Time{}); v == unclear {
-		r.item.unanswered = time.Now()
+	if r.item.unanswered, r.item.isSlow = (time.Time{}), false; v == unclear {
+		r.item.unanswered, r.item.isSlow = begin, isAtWork(time.Since(begin), r.b.CodeOf(err))
 	}
-	r.item.isSlow = v == unclear && time.Since(begin) >= slowAfter
 	return v, err
 }
 

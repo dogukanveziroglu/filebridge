@@ -133,3 +133,10 @@
 - **Result:** all tests of the engine with the race detector, 568 tests of the screens, 12 browser tests with the fake engine and four in a real browser with the built program pass on Linux. The random model found nothing in 5,500 runs. Putting back 5,000 folders needs 12 instead of 64 seconds of processor time.
 - **Open:** not tested with Windows servers, vsftpd, ProFTPD, Nextcloud or any online service; macOS and Windows only compiled here. Next slices: replacing files and emptying the trash, moves between two connections, object stores.
 - **Files:** `internal/queue/move.go`, `trash.go`, `order.go`, `internal/rcl/transfer/move.go`, `internal/rcl/sftp.go`, `internal/engine/own.go`, `cmd/filebridge/mv.go`, `trash.go`, `ui/src/screens/trash`, `docs/design/engine.md`
+
+## 2026-12-23 19:16 — What the CI has found in the moves
+- **Found (macOS, one of two runs):** after a WebDAV server had dropped a request, the engine waited for more than five minutes before it asked again. It took a connection whose end was noticed late for a server that is still at work. The same would happen to a laptop that changes its network in the middle of a move.
+- **Done:** after a lost connection the rename is sent again at once; only a gateway that has given up after more than 20 seconds makes the engine wait, counted from the request. A call that has to wait for an earlier one looks first whether the thing is at its new place already.
+- **Also:** a test that pulls a disk in the middle of a move stops the engine meanwhile, because a computer of the CI was done with all 2,000 files before. On macOS, `scripts/test.sh` did not show the reason of a failure if a name in the log was not UTF-8.
+- **Result:** the tests of the moves and of lost answers pass with the race detector on Linux. The case itself could not be repeated here, also not with a quarter of one processor core.
+- **Files:** `internal/rcl/transfer/move.go`, `slow_test.go`, `internal/acceptance/movemounts_linux_test.go`, `transfers_test.go`, `scripts/test.sh`

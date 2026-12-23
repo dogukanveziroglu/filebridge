@@ -114,7 +114,8 @@ for i in "${!pids[@]}"; do
 	else
 		failed=1
 		echo "FAIL  $name, see $LOGS/$name.out"
-		grep -E '^(FAIL|panic:|--- FAIL)|^ +--- FAIL|_test\.go:[0-9]+:|WARNING: DATA RACE' "$LOGS/$name.out" | cut -c1-400
+		# Some of the names in the tests are not UTF-8, and on macOS cut would stop there.
+		LC_ALL=C grep -aE '^(FAIL|panic:|--- FAIL)|^ +--- FAIL|_test\.go:[0-9]+:|WARNING: DATA RACE' "$LOGS/$name.out" | LC_ALL=C cut -c1-400
 	fi
 done
 if [ "${CI:-}" = true ]; then
