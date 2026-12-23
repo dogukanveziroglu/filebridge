@@ -1,0 +1,108 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+#
+# How CodeRabbit reviews pull requests. A comment "@coderabbitai review" asks for one more review.
+language: en-US
+tone_instructions: >-
+  Be short and exact. Report only faults that you can show with a concrete case: the state or input,
+  and the wrong result. No praise, no matters of taste.
+
+reviews:
+  profile: chill
+  auto_review:
+    # A public repository gets only a few reviews in an hour. So a pull request is reviewed once, when
+    # it is opened or no longer a draft, and not after every push.
+    auto_incremental_review: false
+    drafts: false
+
+  # The author writes the description, and only what helps to correct the code belongs in comments.
+  high_level_summary: false
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  related_issues: false
+  related_prs: false
+  suggested_labels: false
+  suggested_reviewers: false
+  in_progress_fortune: false
+
+  # It reviews and does not write code.
+  finishing_touches:
+    docstrings: { enabled: false }
+    unit_tests: { enabled: false }
+    simplify: { enabled: false }
+    autofix: { enabled: false }
+    fix_ci: { enabled: false }
+    resolve_merge_conflict: { enabled: false }
+
+  pre_merge_checks:
+    title:
+      mode: warning
+      requirements: >-
+        "<type>(<scope>): <subject>" in English, with one of the types feat, fix, docs, style, refactor,
+        test, ci and chore. The scope can be left out.
+    description: { mode: "off" }
+    issue_assessment: { mode: "off" }
+
+  path_filters:
+    - "!go.sum"
+    - "!ui/package-lock.json"
+    - "!ui/src/fake/providers.ts"
+    - "!internal/licences/reviewed.txt"
+    - "!PLAN.md"
+    - "!WORKLOG.md"
+
+  path_instructions:
+    - path: "internal/{queue,state}/**"
+      instructions: >-
+        This code decides what happens to the files of users. Look first for ways in which a file is lost,
+        replaced, moved or deleted without the wish of the user, or in which nobody can say any more where
+        it is. Think of a crash, a lost or late answer, a pause, a cancellation or a second transfer between
+        any two steps. The database is written before a request that changes something, and again after it.
+        The rules are in docs/design/engine.md, section 8.
+    - path: "internal/rcl/**"
+      instructions: >-
+        This code talks to rclone and to servers. A missing file, an empty folder and an error are three
+        different things: "not found" is allowed only if the server has certainly said so. Look for calls that
+        replace or delete a target, follow symbolic links, make missing folders or repeat a request by
+        themselves, for global variables of rclone, and for errors that lose their cause. The rules are in
+        docs/design/engine.md, sections 4, 7 and 8.
+    - path: "internal/{api,connection,engine,policy}/**"
+      instructions: >-
+        The local API also serves web sessions, which must never reach the folders of the engine or its key.
+        Look for ways around these checks, through links, second connections and moved folders too, for
+        requests without the checks of token, Host and Origin, and for ways around the checks of host keys and
+        certificates. The threat model is in docs/design/engine.md, section 11.
+    - path: "internal/{redact,store,vault}/**"
+      instructions: >-
+        This code keeps secrets. They never get into logs, errors, answers, command lines or files that are
+        not encrypted. A file that cannot be opened is never overwritten.
+    - path: "ui/src/**"
+      instructions: >-
+        Names and texts of servers are untrusted and go through visibleText. Look for actions on the wrong
+        selection, for things that are done twice, for lists that are not read again, for a lost focus, and
+        for controls that a keyboard or a screen reader cannot use. The types have to agree with internal/wire.
+    - path: "**/*{_test.go,.test.ts,.test.tsx,.spec.ts}"
+      instructions: >-
+        A test has to fail without the code that it is for. It must not depend on the speed of the computer:
+        waiting for a condition is right, waiting for a fixed time before an assertion is not.
+    - path: ".github/**"
+      instructions: >-
+        Pull requests from forks run untrusted code here. Actions are pinned by commit, the token can only
+        read, and there are no secrets.
+    - path: "{README.md,docs/**,ui/README.md}"
+      instructions: >-
+        The text has to agree with the code of the same change. The repository is public: point out names of
+        computers, addresses, private paths and personal data.
+
+  tools:
+    # Matters of style. oxlint checks the TypeScript code in the CI.
+    biome: { enabled: false }
+    eslint: { enabled: false }
+    languagetool: { enabled: false }
+    markdownlint: { enabled: false }
+    yamllint: { enabled: false }
+
+knowledge_base:
+  code_guidelines:
+    filePatterns:
+      - docs/design/engine.md
+      - ui/README.md
