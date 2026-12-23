@@ -3,7 +3,9 @@
 package acceptance
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net"
 	"net/http"
@@ -13,18 +15,31 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-// TestWebScreensInBrowser gives the program to a real browser: ui/e2e/engine.spec.ts has the
-// steps. It needs Node.js, the packages of ui/, a Chromium for Playwright and the built
-// screens, so it only runs when somebody asks for it, as CI does. Then it is never skipped.
-func TestWebScreensInBrowser(t *testing.T) {
+// These tests give the program to a real browser. The steps are in ui/e2e. They need Node.js,
+// the packages of ui/, a Chromium for Playwright and the built screens, so they only run when
+// somebody asks for them, as CI does. Then they are never skipped.
+
+// screens is an engine whose web screens are open in a browser.
+type screens struct {
+	*engine
+	opened   string // the opener of the desktop writes here which file it was given
+	commands []*exec.Cmd
+	printed  []*output
+}
+
+func startScreens(t *testing.T, env ...string) *screens {
+	t.Helper()
 	if os.Getenv("FILEBRIDGE_BROWSER") == "" {
 		t.Skip("FILEBRIDGE_BROWSER is not set; ui/README.md says what the test needs")
 	}
@@ -32,7 +47,6 @@ func TestWebScreensInBrowser(t *testing.T) {
 		t.Fatalf("the program has no web screens: %v", err)
 	}
 	t.Parallel()
-
 	// What "filebridge ui" runs to open the browser. It hands the file over to the test.
 	opener, opened := t.TempDir(), filepath.Join(t.TempDir(), "file")
 	script := "#!/bin/sh\nprintf %s \"$1\" > '" + opened + ".new' && mv '" + opened + ".new' '" + opened + "'\n"
@@ -41,83 +55,270 @@ func TestWebScreensInBrowser(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	e := start(t, "PATH="+opener+":"+os.Getenv("PATH"), "DISPLAY=:0")
+	return &screens{engine: start(t, append(env, "PATH="+opener+":"+os.Getenv("PATH"), "DISPLAY=:0")...), opened: opened}
+}
 
-	files := t.TempDir()
-	for name, content := range map[string]string{
-		"Çalışma notları/ığdır gezisi.txt": "notes",
-		"links/data.csv": "a,b\n",
-	} {
-		if err := os.MkdirAll(filepath.Join(files, filepath.Dir(name)), 0o700); err != nil {
-			t.Fatal(err)
+// open runs "filebridge ui" and returns the file that the browser has to open.
+func (s *screens) open() string {
+	s.t.Helper()
+	c, printed := s.command("ui"), &output{}
+	c.Stdout, c.Stderr = printed, printed
+	if err := c.Start(); err != nil {
+		s.t.Fatal(err)
+	}
+	s.commands, s.printed = append(s.commands, c), append(s.printed, printed)
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if file, err := os.ReadFile(s.opened); err == nil {
+			if err := os.Remove(s.opened); err != nil {
+				s.t.Fatal(err)
+			}
+			return string(file)
 		}
-		if err := os.WriteFile(filepath.Join(files, name), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
+		if time.Now().After(deadline) {
+			s.t.Fatalf("filebridge ui opens nothing: %s", printed)
 		}
 	}
-	if err := os.Symlink("nowhere", filepath.Join(files, "links", "gone")); err != nil {
-		t.Fatal(err)
-	}
-	key, nextKey := testssh.NewKey(t, ssh.KeyAlgoED25519), testssh.NewKey(t, ssh.KeyAlgoED25519)
-	server := testssh.Start(t, testssh.Config{Dir: files, HostKeys: []ssh.Signer{key}})
+}
 
-	screens, printed := e.command("ui"), &output{}
-	screens.Stdout, screens.Stderr = printed, printed
-	describe := func() (any, error) {
-		host, port, err := net.SplitHostPort(server.Addr())
-		return map[string]any{
-			"host": host, "port": port, "user": testssh.User, "password": testssh.Password,
-			"fingerprint": ssh.FingerprintSHA256(key.PublicKey()), "logins": server.LoginAttempts(),
-		}, err
+// browse runs one file of ui/e2e to its end. It can ask for what only this side can do; the
+// answers run in the goroutine of the test, one after the other.
+func (s *screens) browse(name string, answers map[string]func() any) {
+	s.t.Helper()
+	answers["ui"] = func() any { return s.open() }
+	type question struct {
+		answer func() any
+		reply  chan any
 	}
-	var mu sync.Mutex
+	questions := make(chan question)
 	mux := http.NewServeMux()
-	for path, answer := range map[string]func() (any, error){
-		"/ui": func() (any, error) {
-			if err := screens.Start(); err != nil {
-				return nil, err
+	for path, answer := range answers {
+		mux.HandleFunc("POST /"+path, func(w http.ResponseWriter, r *http.Request) {
+			q := question{answer, make(chan any, 1)}
+			select {
+			case questions <- q:
+				json.NewEncoder(w).Encode(<-q.reply)
+			case <-r.Context().Done():
 			}
-			for {
-				file, err := os.ReadFile(opened)
-				if err == nil || !os.IsNotExist(err) {
-					return string(file), err
-				}
-				time.Sleep(10 * time.Millisecond) // the test has a time limit of its own
-			}
-		},
-		"/server": describe,
-		"/new-key": func() (any, error) {
-			key = nextKey
-			server.SetHostKeys(key)
-			server.DropConnections()
-			return describe()
-		},
-	} {
-		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, _ *http.Request) {
-			mu.Lock()
-			defer mu.Unlock()
-			value, err := answer()
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			json.NewEncoder(w).Encode(value)
 		})
 	}
 	control := httptest.NewServer(mux)
 	defer control.Close()
 
-	browser := exec.CommandContext(t.Context(), "npx", "--no-install", "playwright", "test")
+	browser := exec.CommandContext(s.t.Context(), "npx", "--no-install", "playwright", "test", name+".spec.ts",
+		"--output", "node_modules/e2e-results/"+name)
 	browser.Dir = filepath.Join(root, "ui")
 	browser.Env = append(os.Environ(), "FILEBRIDGE_E2E="+control.URL)
-	if out, err := browser.CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s\nfilebridge ui: %s", err, out, printed)
+	var out bytes.Buffer
+	browser.Stdout, browser.Stderr = &out, &out
+	if err := browser.Start(); err != nil {
+		s.t.Fatal(err)
 	}
-	if err := screens.Wait(); err != nil || !strings.Contains(printed.String(), "The web screens are open.\n") {
-		t.Errorf("filebridge ui: %v, %s", err, printed)
+	ended := make(chan error, 1)
+	go func() { ended <- browser.Wait() }()
+	for running := true; running; {
+		select {
+		case q := <-questions:
+			q.reply <- q.answer()
+		case err := <-ended:
+			if running = false; err != nil {
+				s.t.Fatalf("%v\n%s\nfilebridge ui: %s", err, out.String(), s.printed)
+			}
+		}
 	}
-	left, err := fs.Glob(os.DirFS(e.dirs.Runtime), "ui-*")
+	for i, c := range s.commands {
+		if err := c.Wait(); err != nil || !strings.Contains(s.printed[i].String(), "The web screens are open.\n") {
+			s.t.Errorf("filebridge ui: %v, %s", err, s.printed[i])
+		}
+	}
+	left, err := fs.Glob(os.DirFS(s.dirs.Runtime), "ui-*")
 	if err != nil || len(left) != 0 {
-		t.Errorf("the file with the ticket is still there: %q, %v", left, err)
+		s.t.Errorf("the file with the ticket is still there: %q, %v", left, err)
 	}
+}
+
+// writeFiles makes files and the folders above them.
+func writeFiles(t *testing.T, folder string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		path := filepath.Join(folder, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o700), os.WriteFile(path, []byte(content), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// From the sign-in to a new server and its key; ui/e2e/engine.spec.ts.
+func TestWebScreensInBrowser(t *testing.T) {
+	s := startScreens(t)
+	files, target := t.TempDir(), t.TempDir()
+	writeFiles(t, files, map[string]string{"Çalışma notları/ığdır gezisi.txt": "notes", "links/data.csv": "a,b\n"})
+	if err := os.Symlink("nowhere", filepath.Join(files, "links", "gone")); err != nil {
+		t.Fatal(err)
+	}
+	key, nextKey := testssh.NewKey(t, ssh.KeyAlgoED25519), testssh.NewKey(t, ssh.KeyAlgoED25519)
+	server := testssh.Start(t, testssh.Config{Dir: files, HostKeys: []ssh.Signer{key}})
+	host, port, err := net.SplitHostPort(server.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	describe := func() any {
+		return map[string]any{
+			"host": host, "port": port, "user": testssh.User, "password": testssh.Password,
+			"fingerprint": ssh.FingerprintSHA256(key.PublicKey()), "logins": server.LoginAttempts(), "target": target,
+		}
+	}
+	s.browse("engine", map[string]func() any{
+		"server": describe,
+		"new-key": func() any {
+			key = nextKey
+			server.SetHostKeys(key)
+			server.DropConnections()
+			return describe()
+		},
+	})
+	// The screens have copied both files, one of them with its folder.
+	const file, folder = "ığdır gezisi.txt", "Çalışma notları/"
+	source := readTree(t, files)
+	wantTree(t, target, tree{folder: "", folder + file: source[folder+file], "data.csv": source["links/data.csv"]})
+}
+
+// slowLine is in front of a server. While it is slow, it passes on 2 MB in a second at the most, and
+// hardly anything of the last part of a large file, so that there is a minute for what a test does in
+// the middle of it.
+type slowLine struct {
+	slow atomic.Bool
+	mu   sync.Mutex
+}
+
+func (l *slowLine) pass(offset int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	switch {
+	case !l.slow.Load():
+	case offset < 16<<20:
+		time.Sleep(16 * time.Millisecond)
+	default:
+		time.Sleep(160 * time.Millisecond)
+	}
+}
+
+func (l *slowLine) write(_ string, offset int64, _ []byte) error {
+	l.pass(offset)
+	return nil
+}
+
+// set returns an answer for the browser that changes the pace.
+func (l *slowLine) set(slow bool) func() any {
+	return func() any { l.slow.Store(slow); return nil }
+}
+
+// large is the content of a file that needs some time on a slowLine.
+func large(name string) string { return strings.Repeat(name+"\n", 24<<20/(len(name)+1)) }
+
+// More tabs than a browser has connections; ui/e2e/tabs.spec.ts.
+func TestManyTabsInBrowser(t *testing.T) {
+	home := t.TempDir()
+	s := startScreens(t, "HOME="+home)
+	film := large("film")
+	writeFiles(t, home, map[string]string{"film.mov": film})
+	server, h := hookedServer(t)
+	var line slowLine
+	line.slow.Store(true)
+	h.set(func() { h.write = line.write })
+	s.addTrusted(server)
+	s.browse("tabs", map[string]func() any{"fast": line.set(false)})
+	compareTrees(t, "the server", server.Tree("/"), map[string]string{"film.mov": film})
+}
+
+// Copying in both directions, with everything that can happen meanwhile; ui/e2e/copy.spec.ts.
+func TestCopyInBrowser(t *testing.T) {
+	home := t.TempDir()
+	s := startScreens(t, "HOME="+home)
+	here := map[string]string{
+		"Photos/beach.jpg": large("beach"), "Photos/2025/hills.jpg": "hills", "Photos/2025/lake.jpg": "lake",
+		"notes.txt": "notes", "todo.txt": "todo", "film.mov": large("film"),
+	}
+	writeFiles(t, home, here)
+	if err := errors.Join(os.Mkdir(filepath.Join(home, "Incoming"), 0o700),
+		os.Symlink("beach.jpg", filepath.Join(home, "Photos", "latest.jpg"))); err != nil {
+		t.Fatal(err)
+	}
+	server, h := hookedServer(t)
+	const lost, draft, older = "/backup/Reports/draft.txt", "a report that somebody deletes in the wrong moment", "a report"
+	server.Mkdir("/backup")
+	server.Mkdir("/backup/Reports")
+	server.WriteFile(lost, draft)
+	server.WriteFile("/backup/Reports/2024.txt", older)
+	c, err := s.create(wire.NewConnection{Label: "Test server", Type: "sftp", Options: server.Options()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.list(c.ID, "")
+	if err := s.trust(wantChallenge(t, err), wire.DecisionAccept); err != nil {
+		t.Fatal(err)
+	}
+
+	var line slowLine
+	var isLost atomic.Bool
+	h.set(func() {
+		h.write = line.write
+		h.read = func(path string, offset int64) error {
+			// The engine has seen the file before.
+			if path == lost && isLost.CompareAndSwap(false, true) {
+				server.Remove(path)
+				return os.ErrNotExist
+			}
+			line.pass(offset)
+			return nil
+		}
+	})
+	partial := func() bool {
+		for name := range server.Tree("/") {
+			if strings.HasSuffix(name, ".partial") {
+				return true
+			}
+		}
+		return false
+	}
+	s.browse("copy", map[string]func() any{
+		"home":    func() any { return home[1:] },
+		"slow":    line.set(true),
+		"fast":    line.set(false),
+		"partial": func() any { return partial() },
+		"restore": func() any { server.WriteFile(lost, draft); return nil },
+		"new-key": func() any {
+			server.SetHostKeys(testssh.NewKey(t, ssh.KeyAlgoED25519))
+			server.DropConnections()
+			return nil
+		},
+		"restart": func() any {
+			s.stop(syscall.SIGTERM)
+			s.launch()
+			return nil
+		},
+	})
+
+	// Both sides have everything now, and nothing else: no half-copied file, no second copy.
+	atServer := map[string]string{"backup/": ""}
+	atHome := map[string]string{"Photos/": "", "Photos/2025/": "", "Photos/latest.jpg": fs.ModeSymlink.String(), "Incoming/": ""}
+	for name, content := range here {
+		atServer["backup/"+name], atHome[name] = content, content
+		if strings.HasPrefix(name, "Photos/") {
+			atHome["Incoming/"+name] = content
+		}
+	}
+	for name, content := range map[string]string{
+		"Photos/": "", "Photos/2025/": "", "Reports/": "", "Reports/draft.txt": draft, "Reports/2024.txt": older,
+	} {
+		atServer["backup/"+name], atHome["Incoming/"+name] = content, content
+	}
+	compareTrees(t, "the server", server.Tree("/"), atServer)
+	onDisk := map[string]string{}
+	for name, text := range readTree(t, home) {
+		if info, err := os.Lstat(filepath.Join(home, name)); err == nil && info.Mode().IsRegular() {
+			text = readFile(t, filepath.Join(home, name))
+		}
+		onDisk[name] = text
+	}
+	compareTrees(t, "the home folder", onDisk, atHome)
 }

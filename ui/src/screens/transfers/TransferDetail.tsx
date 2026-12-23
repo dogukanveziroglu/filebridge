@@ -12,7 +12,7 @@ import { Files } from './Files'
 import { type FilterName, filters, filtersFor } from './filters'
 import { Dotted, problemTexts, StatusText, TransferBar } from './Parts'
 import styles from './TransferDetail.module.css'
-import { conflictText, hasEnded, numbersOf, originOf, placeName, reasonOf, statusOf, titleOf } from './words'
+import { conflictText, hasEnded, numbersOf, originOf, pauseNote, placeName, reasonOf, statusOf, titleOf } from './words'
 
 /** One transfer with its files. */
 export function TransferDetail({
@@ -57,8 +57,10 @@ export function TransferDetail({
             <h2>{reason.title}</h2>
             {reason.message && <p className="server-text">{reason.message}</p>}
             {reason.next && <p>{reason.next}</p>}
+            {transfer.reason?.code === 'remote_auth_failed' && <a {...linkTo('connections', {})}>Open Connections</a>}
           </div>
         )}
+        {transfer.state === 'paused' && <p>{pauseNote}</p>}
         <Warnings>
           {[
             ...(hasEnded(transfer) && !scanned ? ['Not every folder was read, so there can be files that are not in this list.'] : []),
@@ -120,7 +122,7 @@ function Warnings({ children: warnings }: { children: readonly string[] }) {
         list
       ) : (
         <details>
-          <summary>{plural(warnings.length, 'warning')}: something can be missing at the target</summary>
+          <summary>{plural(warnings.length, 'warning')}</summary>
           {list}
         </details>
       )}

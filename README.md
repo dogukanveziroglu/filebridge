@@ -7,21 +7,43 @@ that shows remote files next to local ones. The storage providers come from
 
 ## Status
 
-Early skeleton, not ready for real use. This repository holds the engine, a Go program
-that the later apps will talk to, and two clients for it: a small command line and screens
-in the browser. Today it can:
+Early development, not ready for real use. This repository holds the engine, a Go program
+that the later apps will talk to, and two clients for it: screens in the browser and a
+command line.
 
-- list the supported providers and their options,
-- add, list, check and remove connections, and keep them in an encrypted file,
-- list folders, on this computer and on servers,
-- ask before it trusts an SSH server, and warn when the server's key has changed.
+What it can do now:
 
-It cannot copy files, mount folders or sign in to providers that need a browser. The screens
-for copying are there, but the engine has no part for them yet. Connections without
-encryption (plain FTP, `http://`) are refused, except to this computer. The tests run on
-Linux and macOS; on Windows it cannot save connections.
+- list the folders of this computer and of servers, two of them side by side in the browser,
+- copy files and whole folders between this computer and servers, and from one server to
+  another,
+- go on with a copy by itself after a lost connection or a restart; pause, resume, cancel
+  and try again what has failed,
+- verify every copy before it counts as done, and name everything that was not copied, with
+  the reason,
+- keep connections and their passwords in an encrypted file,
+- ask before it trusts an SSH server, and stop when the key of the server has changed.
 
-## Build and try it
+Copying never replaces a file at the target and never deletes one at the source. The few
+cases in which a server or a disk does not let us keep that are listed in the
+[engine design](docs/design/engine.md), section 11.
+
+What it cannot do yet:
+
+- move, replace, rename or delete files, or make a folder,
+- open or preview a file,
+- mount a connection as a disk or folder,
+- sign in to providers that need a browser for it, such as Google Drive, Dropbox and
+  OneDrive,
+- change the settings of a connection, except the user name, passwords and other secrets:
+  remove it and add it again, after its transfers have ended or were cancelled,
+- copy permissions, or symbolic links of this computer, which are skipped and named,
+- connect without encryption (plain FTP, `http://`), except to this computer,
+- keep connections or show this computer on Windows, where it only compiles.
+
+The tests run on Linux and macOS, with servers that are made for them. Copying has not been
+tried with real cloud services yet.
+
+## Build
 
 You need Go 1.27.5 or later, and Node.js 20.19 or later for the screens. The first build
 takes a few minutes, because it includes every rclone provider.
@@ -30,42 +52,99 @@ takes a few minutes, because it includes every rclone provider.
 cd ui && npm ci --ignore-scripts && npm run build && cd ..
 go generate ./internal/webui
 go build ./cmd/filebridge
+```
+
+Without the first two lines you get a program without the screens; the command line works
+all the same.
+
+## First steps
+
+Start the engine. It runs until you press Ctrl+C, or until `./filebridge engine stop`:
+
+```
 ./filebridge engine run
 ```
 
-Without the first two lines you get a program without the screens. On a server without a
-desktop, run `./filebridge init --key-file ~/filebridge.key` once before the last line (see
-"Where connections are kept").
+On a desktop, the first start puts a key for the saved connections into your keyring. On a
+server without a desktop, run `./filebridge init --key-file ~/filebridge.key` once before
+it (see "Where connections are kept").
 
-The engine runs until you press Ctrl+C. In a second terminal:
+Open the screens from a second terminal. Over SSH, the command prints an address and a code
+instead:
 
 ```
-./filebridge ui                  # opens the screens in the browser
+./filebridge ui
+```
+
+1. **Add a server.** Under *Connections*, choose *Add connection* and then *SFTP*. Give it a
+   name, enter the server, your user name and the password, and press *Save and check*.
+2. **Approve its key.** The first time, filebridge shows the fingerprint of the server's key
+   and sends nothing before you have answered. Compare it with the one that the
+   administrator of the server gives you, then press *Trust this key*. If the key is another
+   one later, everything stops with a warning.
+3. **Copy a folder.** Press *Open* next to the connection. On the left is this computer,
+   beginning in your home folder, on the right the server. Open the folder at the target,
+   click a folder on the other side and press *Copy to ...*, or drag it over.
+4. **See how it goes.** The line below the panes shows the copy, *Show details* every file.
+   You can close the page: the engine does the work. After a restart of the engine, open the
+   screens again with `./filebridge ui`.
+
+If a name exists already at the target, the copy gets a new one, such as `name (2).ext`. At
+the bottom right you can choose to skip such files instead.
+
+If a password is changed at the server, a copy waits. Enter the new one with *Change the
+sign-in* next to the connection, and the copy goes on.
+
+filebridge never copies its own folders and its key file, also not when they are inside of a
+folder that you copy. They are named as skipped.
+
+## The same on the command line
+
+```
+./filebridge connections add sftp --label "My server" -o host=server.example.com -o user=me --secret pass
+./filebridge connections                    # shows the id of the connection, such as c_abcdefghijkl
+./filebridge ls c_abcdefghijkl              # the first time, asks about the key of the server
+./filebridge cp ~/Pictures c_abcdefghijkl:backup
+```
+
+`backup` has to exist on the server: `cp` copies into a folder and never makes that folder
+itself. It follows the copy to its end, prints what was not copied and why, and ends with
+the exit code 1 if anything was not copied. Ctrl+C pauses the copy. Files that are only half
+copied at a pause, or when the engine stops, begin again from the start.
+
+```
+./filebridge cp c_abcdefghijkl:backup/report.pdf .
+./filebridge transfers                      # all copies, the newest first
+./filebridge transfers t_abcdefghijkl       # one of them, with what was not copied and why
+./filebridge transfers resume t_abcdefghijkl    # also: pause, cancel, retry, rm
+./filebridge transfers clear                # takes those off the list that ended without a problem
+./filebridge ls local:                      # this computer, from its root
 ./filebridge status
-./filebridge ls local:etc
-./filebridge providers
-./filebridge providers sftp
-./filebridge connections add sftp --label "My server" -o host=server.example -o user=me --secret pass
-./filebridge connections
-./filebridge ls c_...            # the id that the add command has printed
-./filebridge ls c_...:some/folder
-./filebridge connections rm c_...
-./filebridge engine stop
+./filebridge providers                      # every type of server and service
+./filebridge providers sftp                 # the options of one
+./filebridge connections change c_abcdefghijkl --secret pass    # a new password
+./filebridge connections rm c_abcdefghijkl  # files on the server stay
 ```
 
 `--secret NAME` asks for the value without showing it. When standard input is not a
 terminal, it reads one line for each secret instead. `--json` prints the engine's answers
-as they are.
+as they are. `--help` explains every command.
+
+## Try it without a trace
 
 `--home DIR` or the variable `FILEBRIDGE_HOME` keeps all files of the engine below one
-folder, which is useful for a trial. On a desktop, the first start still puts a key into your
-keyring. If you do not want that, run `filebridge --home DIR init --key-file PATH` first. The
-key file has to be outside of DIR.
+folder. On a desktop, the first start still puts a key into your keyring. If you do not want
+that, make a key file first. It has to be outside of DIR:
 
-Run the tests with `go test ./...`. They use temporary folders and servers on this
-computer only, and never your keyring. `-short` leaves out those that wait for real time
-limits. Those for the Linux keyring need `dbus-daemon` and `gnome-keyring-daemon`, or they
-are skipped. The tests of the screens are described in [ui/README.md](ui/README.md).
+```
+export FILEBRIDGE_HOME=~/filebridge-trial
+./filebridge init --key-file ~/filebridge-trial.key
+./filebridge engine run
+```
+
+Set the variable in every terminal that you use for this. Without it, the commands look for an
+engine in the standard folders, and an engine that you start there puts a key into the
+keyring.
 
 ## Where connections are kept
 
@@ -85,9 +164,21 @@ If connections cannot be used, `filebridge status` says why and what helps. The 
 changes a file that it cannot open. `connections.sealed.bak` is the version before your last
 change, with the same key.
 
-Nobody can open the file without its key. If the key is lost, stop the engine and move
-`connections.sealed` and `connections.sealed.bak` to another folder. Then begin again as
-above.
+The list of copies is a file of its own, `state.db`, on Linux in
+`~/.local/state/filebridge`. It is not encrypted: it names files and servers, but holds no
+passwords.
+
+Nobody can open the connections without their key. If the key is lost, stop the engine and
+move `connections.sealed` and `connections.sealed.bak` to another folder. Then begin again
+as above.
+
+## Tests
+
+Run them with `go test ./...`. They use temporary folders and servers on this computer only,
+and never your keyring. `-short` leaves out those that wait for real time limits. Those for
+the Linux keyring need `dbus-daemon` and `gnome-keyring-daemon`, or they are skipped. The
+tests of the screens, also those in a real browser, are described in
+[ui/README.md](ui/README.md).
 
 ## Documentation
 

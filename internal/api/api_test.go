@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -33,6 +34,8 @@ type fake struct {
 	Backend
 	stopped bool
 	created wire.NewConnection
+	changed wire.ConnectionChange
+	forced  bool          // by the last Delete
 	delay   time.Duration // the time that Create, Files and Trust need
 	files   func(ctx context.Context, id, path string) (wire.Listing, error)
 	check   wire.Check
@@ -54,13 +57,17 @@ func (f *fake) Engine() wire.Engine {
 func (f *fake) Stop()                             { f.stopped = true }
 func (f *fake) Providers() []wire.ProviderSummary { return nil }
 func (f *fake) List() ([]wire.Connection, error)  { return nil, f.err }
-func (f *fake) Delete(string) error               { return f.err }
+func (f *fake) Delete(_ string, force bool) error { f.forced = force; return f.err }
 func (f *fake) Create(ctx context.Context, n wire.NewConnection) (wire.Connection, error) {
 	f.created = n
 	if err := f.wait(ctx); err != nil {
 		return wire.Connection{}, err
 	}
 	return wire.Connection{ID: "c_new", Label: n.Label}, f.err
+}
+func (f *fake) Update(_ context.Context, id string, c wire.ConnectionChange) (wire.Connection, error) {
+	f.changed = c
+	return wire.Connection{ID: id}, f.err
 }
 func (f *fake) Check(context.Context, string) (wire.Check, error) { return f.check, f.err }
 func (f *fake) Files(ctx context.Context, id, path string) (wire.Listing, error) {
@@ -81,16 +88,18 @@ func (f *fake) Trust(ctx context.Context, challenge, decision string) error {
 
 type fixture struct {
 	*fake
+	queue   *fakeQueue
 	handler http.Handler
 	log     bytes.Buffer
 }
 
 func newFixture() *fixture {
-	f := &fixture{fake: &fake{}}
+	f := &fixture{fake: &fake{}, queue: &fakeQueue{}}
 	redactor := redact.New()
 	redactor.Add(password)
 	f.handler = New(Config{
 		Backend:     f.fake,
+		Transfers:   f.queue,
 		Credentials: []Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: []byte("key")}},
 		Address:     address,
 		Logger:      slog.New(redactor.Handler(slog.NewTextHandler(&f.log, &slog.HandlerOptions{Level: slog.LevelDebug}))),
@@ -224,6 +233,40 @@ func TestChecks(t *testing.T) {
 	}
 }
 
+// TestChecks has every case for one route, and this one a few cases for every route.
+func TestStrangersAtEveryRoute(t *testing.T) {
+	routes := newFixture().handler.(*server).routes()
+	if len(routes) < 27 {
+		t.Fatalf("only %d routes", len(routes))
+	}
+	for _, rt := range routes {
+		method, path, _ := strings.Cut(regexp.MustCompile(`{\w+}`).ReplaceAllString(rt.pattern, "x"), " ")
+		for name, test := range map[string]struct {
+			change func(*http.Request)
+			want   wire.Code
+		}{
+			"no token":         {func(r *http.Request) { r.Header.Del("Authorization") }, wire.CodeUnauthorized},
+			"a wrong token":    {header("Authorization", "Bearer fbk_other"), wire.CodeUnauthorized},
+			"a foreign origin": {header("Origin", "http://evil.example"), wire.CodeBadOrigin},
+			"a cross-site one": {header("Sec-Fetch-Site", "cross-site"), wire.CodeBadOrigin},
+			"a foreign host":   {func(r *http.Request) { r.Host = "evil.example" }, wire.CodeBadHost},
+		} {
+			if test.want == wire.CodeUnauthorized && (path == helloPath || path == sessionPath) {
+				continue
+			}
+			t.Run(name+" "+rt.pattern, func(t *testing.T) {
+				// The fake backend panics on most calls that get through, and the events have no end.
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				wantError(t, newFixture().do(method, path, "", func(r *http.Request) {
+					*r = *r.WithContext(ctx)
+					test.change(r)
+				}), test.want)
+			})
+		}
+	}
+}
+
 func TestPreflightIsRefused(t *testing.T) {
 	w := newFixture().do(http.MethodOptions, "/v1/engine", "", func(r *http.Request) {
 		r.Header.Del("Authorization")
@@ -296,7 +339,10 @@ func TestBody(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture()
-			wantError(t, f.do(http.MethodPost, "/v1/connections", body, nil), wire.CodeBadRequest)
+			e := wantError(t, f.do(http.MethodPost, "/v1/connections", body, nil), wire.CodeBadRequest)
+			if name == "too large" && e.Message != "the request body is larger than 1048576 bytes" {
+				t.Errorf("the message is %q", e.Message)
+			}
 			if f.created.Label != "" {
 				t.Error("the backend was called")
 			}
@@ -307,13 +353,27 @@ func TestBody(t *testing.T) {
 	}
 }
 
+func TestUpdateConnection(t *testing.T) {
+	f := newFixture()
+	w := f.do(http.MethodPatch, "/v1/connections/c_1", `{"options":{"pass":"new"}}`, nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"id":"c_1"`) || f.changed.Options["pass"] != "new" {
+		t.Errorf("got %d %s, changed %+v", w.Code, w.Body, f.changed)
+	}
+	// A new label or address would otherwise seem to be saved.
+	wantError(t, f.do(http.MethodPatch, "/v1/connections/c_1", `{"label":"x","options":{"pass":"new"}}`, nil), wire.CodeBadRequest)
+}
+
 // What a route does not know is refused before anything happens.
 func TestSurplusInput(t *testing.T) {
 	for _, target := range []string{
 		"GET /v1/engine?x=1", "POST /v1/engine/stop?x=1", "GET /v1/providers?x=1", "GET /v1/providers/sftp?x=1",
-		"GET /v1/connections?cursor=x&type=sftp", "POST /v1/connections?x=1", "GET /v1/connections/c_1?x=1",
-		"DELETE /v1/connections/c_1?dry_run=true", "POST /v1/connections/c_1/check?x=1", "POST /v1/trust/ch?x=1",
+		"GET /v1/connections?cursor=x&type=sftp", "POST /v1/connections?x=1", "GET /v1/connections/c_1?x=1", "PATCH /v1/connections/c_1?x=1",
+		"DELETE /v1/connections/c_1?dry_run=true",
+		"DELETE /v1/connections/c_1?force=1", "DELETE /v1/connections/c_1?force=false", "POST /v1/connections/c_1/check?x=1", "POST /v1/trust/ch?x=1",
 		"POST /v1/ui/tickets?x=1", "GET /v1/ui/tickets/x?x=1", "POST /v1/ui/session?ticket=x",
+		"GET /v1/transfers?state=done", "POST /v1/transfers?x=1", "GET /v1/transfers/t_1?x=1", "DELETE /v1/transfers/t_1?files=true",
+		"GET /v1/transfers/t_1/items?limit=1", "POST /v1/transfers/t_1/pause?x=1", "POST /v1/transfers/t_1/resume?x=1",
+		"POST /v1/transfers/clear?x=1", "POST /v1/transfers/t_1/cancel?x=1", "POST /v1/transfers/t_1/retry?x=1", "GET /v1/events?Last-Event-ID=1",
 	} {
 		// The fake backend panics on most calls that get through.
 		method, path, _ := strings.Cut(target, " ")
@@ -323,6 +383,7 @@ func TestSurplusInput(t *testing.T) {
 		"GET /v1/engine", "POST /v1/engine/stop", "DELETE /v1/connections/c_1", "POST /v1/connections/c_1/check",
 		"GET /v1/connections/c_1/files", "GET /v1/hello?client=owner&nonce=" + strings.Repeat("0f", 32),
 		"POST /v1/ui/tickets", "GET /v1/ui/tickets/x", "GET /", "GET /assets/index.js",
+		"DELETE /v1/transfers/t_1", "POST /v1/transfers/t_1/pause", "POST /v1/transfers/t_1/cancel", "POST /v1/transfers/clear", "GET /v1/events",
 	} {
 		method, path, _ := strings.Cut(target, " ")
 		f := newFixture()
@@ -482,6 +543,8 @@ func TestEmptyListsAreNotNull(t *testing.T) {
 		"GET /v1/connections":            `[]`,
 		"GET /v1/connections/c/files":    `{"entries":[],"complete":true,"warnings":[],"next":null}`,
 		"POST /v1/connections/c_1/check": `{"complete":true,"warnings":[]}`,
+		"GET /v1/transfers":              `[]`,
+		"GET /v1/transfers/t_1/items":    `{"items":[],"next":null}`,
 	} {
 		method, path, _ := strings.Cut(target, " ")
 		if w := f.do(method, path, "", nil); w.Body.String() != want {
@@ -506,6 +569,12 @@ func TestAnswersWithoutBody(t *testing.T) {
 	}
 	if !f.stopped {
 		t.Error("the backend was not asked to stop")
+	}
+	if f.forced {
+		t.Error("the connection was deleted with force")
+	}
+	if w := f.do(http.MethodDelete, "/v1/connections/c_1?force=true", "", nil); w.Code != http.StatusNoContent || !f.forced {
+		t.Errorf("with force: got %d %s, forced %t", w.Code, w.Body, f.forced)
 	}
 }
 

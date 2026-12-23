@@ -163,6 +163,33 @@ export function placeOf(error: EngineError, form: Provider, values: Draft['value
   return field ? keyOf(field) : null
 }
 
+/** Whether an option names the one who signs in. The engine has the same rule (internal/connection). */
+function saysWho(type: string, name: string): boolean {
+  return ['user', 'username', 'email'].includes(name) || (type === 'b2' && name === 'account')
+}
+
+/**
+ * The fields that a saved connection can have new values for: who signs in, and the secrets that it
+ * has. All others say where it leads, and the engine does not let them change.
+ */
+export function signInFields(form: Provider, { options }: Pick<Connection, 'options'>): Field[] {
+  const variant = options['provider']?.value ?? variantOf(form, {})
+  return form.fields.filter(
+    (field) =>
+      matches(field.provider, variant) &&
+      (saysWho(form.type, field.name) || (isSecret(field) && (options[field.name]?.set === true || field.name === 'pass'))),
+  )
+}
+
+/** The new values among those that were entered. */
+export function changesOf(form: Provider, connection: Connection, values: Draft['values']): Record<string, string> {
+  return Object.fromEntries(
+    signInFields(form, connection)
+      .map((field) => [field.name, clean(field, values[keyOf(field)] ?? '')] as const)
+      .filter(([name, value]) => value !== '' && value !== connection.options[name]?.value),
+  )
+}
+
 /** The fields whose name or help has every word of a search. */
 export function searchFields(fields: readonly Field[], search: string): Field[] {
   const words = search.toLowerCase().split(/\s+/).filter(Boolean)

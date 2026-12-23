@@ -1,0 +1,263 @@
+package queue
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"maps"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/state"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+const (
+	here  = "local"
+	there = "c_1"
+)
+
+// bench is a queue with a fake world around it. It has to be made inside of synctest.Test,
+// so that its time only passes when nothing else happens.
+type bench struct {
+	*Service
+	t     *testing.T
+	dir   string
+	db    *state.DB
+	files *fakeFiles
+	// prepare is called before the queue opens the database again.
+	prepare func()
+}
+
+func newBench(t *testing.T, connections ...string) *bench {
+	t.Helper()
+	if connections == nil {
+		connections = []string{here, there}
+	}
+	b := &bench{t: t, dir: t.TempDir(), files: newFake(connections...)}
+	b.open()
+	t.Cleanup(b.close)
+	return b
+}
+
+func (b *bench) open() {
+	b.t.Helper()
+	db, err := state.Open(b.dir)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	b.db = db
+	if b.prepare != nil {
+		b.prepare()
+	}
+	b.Service, err = Open(db, b.files, slog.New(slog.DiscardHandler))
+	if err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+func (b *bench) close() {
+	if err := b.Close(context.Background()); err != nil {
+		b.t.Error(err)
+	}
+	if err := b.db.Close(); err != nil {
+		b.t.Error(err)
+	}
+}
+
+func at(connection, path string) wire.Location {
+	return wire.Location{Connection: connection, Path: path}
+}
+
+func (b *bench) create(onConflict string, target wire.Location, sources ...wire.Location) wire.Transfer {
+	b.t.Helper()
+	t, err := b.Create(b.t.Context(), wire.NewTransfer{Sources: sources, Target: target, OnConflict: onConflict})
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return t
+}
+
+func (b *bench) get(id string) wire.Transfer {
+	b.t.Helper()
+	t, err := b.Get(b.t.Context(), id)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return t
+}
+
+// until waits for a transfer.
+func (b *bench) until(id, what string, ok func(wire.Transfer) bool) wire.Transfer {
+	b.t.Helper()
+	begin := time.Now()
+	for {
+		t := b.get(id)
+		if ok(t) {
+			return t
+		}
+		if time.Since(begin) > 24*time.Hour {
+			b.t.Fatalf("the transfer is never %s: %+v", what, t)
+		}
+		time.Sleep(min(50*time.Millisecond+time.Since(begin)/20, time.Minute))
+	}
+}
+
+func (b *bench) finish(id string) wire.Transfer {
+	b.t.Helper()
+	return b.until(id, "finished", func(t wire.Transfer) bool { return t.State == wire.TransferFinished })
+}
+
+func (b *bench) items(id string, state wire.ItemState) []wire.TransferItem {
+	b.t.Helper()
+	page, err := b.Items(b.t.Context(), id, state, "")
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return page.Items
+}
+
+// wantTree compares everything at a connection.
+func (b *bench) wantTree(connection string, want map[string]string) {
+	b.t.Helper()
+	b.files.mu.Lock()
+	defer b.files.mu.Unlock()
+	if got := b.files.servers[connection].tree(); !maps.Equal(got, want) {
+		b.t.Errorf("%s has\n%v, want\n%v", connection, got, want)
+	}
+}
+
+// crash ends the engine as a power failure would: from now on nothing is written, neither to
+// the database nor to a server. Then the engine starts again.
+func (b *bench) crash() {
+	b.t.Helper()
+	b.files.set(func() { b.files.dead = true })
+	if err := b.db.Close(); err != nil {
+		b.t.Error(err)
+	}
+	if err := b.Close(context.Background()); err != nil {
+		b.t.Error(err)
+	}
+	b.files.set(func() { b.files.dead = false })
+	b.open()
+}
+
+// failing makes the calls whose name begins with prefix fail, as often as n says.
+func (f *fakeFiles) failing(prefix string, n int, err error) {
+	f.set(func() {
+		f.hook = func(_ context.Context, call string) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if n > 0 && strings.HasPrefix(call, prefix) {
+				n--
+				return err
+			}
+			return nil
+		}
+	})
+}
+
+// set changes the world while the queue is running.
+func (f *fakeFiles) set(change func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change()
+}
+
+// count returns how many calls so far began with prefix.
+func (f *fakeFiles) count(prefix string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, call := range f.calls {
+		if strings.HasPrefix(call, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+// temporary returns the unfinished uploads at all servers, without the markers.
+func (f *fakeFiles) temporary() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var names []string
+	for _, v := range f.servers {
+		for path, d := range v.files {
+			if strings.HasSuffix(path, ".partial") && d.text != markerText {
+				names = append(names, path)
+			}
+		}
+	}
+	return names
+}
+
+func wantCode(t *testing.T, err error, want wire.Code) *wire.Error {
+	t.Helper()
+	var e *wire.Error
+	if !errors.As(err, &e) || e.Code != want {
+		t.Fatalf("got %v, want %s", err, want)
+	}
+	return e
+}
+
+func one(t *testing.T, items []wire.TransferItem) wire.TransferItem {
+	t.Helper()
+	if len(items) != 1 {
+		t.Fatalf("got %d items, want one: %+v", len(items), items)
+	}
+	return items[0]
+}
+
+func TestCopyFolder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		source := b.files.servers[here]
+		source.put("docs/a.txt", "content of a")
+		source.put("docs/deep/er/b.txt", "content of b, which is longer")
+		source.put("docs/empty/", "")
+		source.put("docs/nothing.txt", "")
+		b.files.servers[there].put("backup/old.txt", "old")
+
+		tr := b.create("", at(there, "backup"), at(here, "docs"))
+		tr = b.finish(tr.ID)
+		if tr.Files != (wire.FileCounts{Total: 3, Done: 3}) || tr.Bytes != (wire.ByteCounts{Total: 41, Done: 41}) || !tr.Scanned || tr.FinishedAt == nil {
+			t.Errorf("got %+v", tr)
+		}
+		b.wantTree(there, map[string]string{
+			"backup/": "", "backup/old.txt": "old", "backup/docs/": "", "backup/docs/a.txt": "content of a", "backup/docs/deep/": "",
+			"backup/docs/deep/er/": "", "backup/docs/deep/er/b.txt": "content of b, which is longer", "backup/docs/empty/": "", "backup/docs/nothing.txt": "",
+		})
+		for _, it := range b.items(tr.ID, "") {
+			if it.State != wire.ItemDone || it.Verified != "readback" || it.Bytes != *it.Size {
+				t.Errorf("got %+v", it)
+			}
+		}
+	})
+}
+
+// Names and times go through the database and have to come back unchanged, or the copy would
+// look for another file.
+func TestOddNamesAndTimes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		source := b.files.servers[here]
+		times := []time.Time{{}, time.Date(1601, 1, 1, 0, 0, 0, 1, time.UTC), time.Date(12345, 1, 1, 0, 0, 0, 999999999, time.UTC), time.Unix(-1, 5)}
+		want := map[string]string{"d/": ""}
+		for i, name := range []string{"\xff\xfe", "a\x00b", "%d ' \" ? *", " ", "\n", "e\u0301", "\u00e9"} {
+			source.put("d/"+name, name)
+			source.files["d/"+name].mtime = times[i%len(times)]
+			want["d/"+name] = name
+		}
+		// The first of the last two is the same name for many servers.
+		delete(want, "d/\u00e9")
+		want["d/\u00e9 (2)"] = "\u00e9"
+		tr := b.finish(b.create("", at(there, ""), at(here, "d")).ID)
+		if tr.Files.Done != 7 {
+			t.Errorf("got %+v, %+v", tr.Files, b.items(tr.ID, wire.ItemFailed))
+		}
+		b.wantTree(there, want)
+	})
+}

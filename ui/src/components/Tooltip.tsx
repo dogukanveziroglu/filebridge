@@ -9,7 +9,8 @@ const wait = 450
  * component for each of its names this way.
  *
  * The tooltip is not read out, so whatever it says must be in the name of the element too:
- * IconButton does that, and a cut text is complete for screen readers anyway.
+ * IconButton does that, and a cut text is complete for screen readers anyway. What only explains the
+ * element can also be in its aria-description.
  */
 export function Tooltips() {
   const tip = useRef<HTMLDivElement>(null)

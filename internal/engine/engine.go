@@ -60,7 +60,7 @@ func Run(ctx context.Context, opts Options) error {
 	return run(ctx, opts, startCore)
 }
 
-func run(ctx context.Context, opts Options, start func(rcl.Config) (core, error)) error {
+func run(ctx context.Context, opts Options, start func(cfg rcl.Config, stateDir string, own func() []string) (core, error)) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 
@@ -97,13 +97,14 @@ func run(ctx context.Context, opts Options, start func(rcl.Config) (core, error)
 		}
 	}()
 
-	b := &backend{stop: stop, store: store.Open(ctx, store.Config{
+	sealed := store.Open(ctx, store.Config{
 		Dir:            opts.Dirs.Config,
 		KeyFiles:       opts.KeyFiles,
 		Vault:          opts.Vault,
 		WithoutSecrets: withoutSecrets,
 		InitCommand:    opts.InitCommand,
-	})}
+	})
+	b := &backend{stop: stop, store: sealed}
 	defer func() {
 		if err := b.store.Close(); err != nil {
 			logger.Error("cannot close the store", "error", err)
@@ -116,15 +117,24 @@ func run(ctx context.Context, opts Options, start func(rcl.Config) (core, error)
 		Store:     b.store,
 		Logger:    logger,
 		Redactor:  redactor,
+	}, opts.Dirs.State, func() []string {
+		return []string{opts.Dirs.Config, opts.Dirs.State, opts.Dirs.Cache, opts.Dirs.Runtime, sealed.KeyFile()}
 	})
 	if err != nil {
-		return fmt.Errorf("cannot start rclone: %w", err)
+		return err
 	}
 	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), stopLimit)
-		defer cancel()
-		if err := b.core.Close(ctx); err != nil {
-			logger.Error("rclone did not stop cleanly", "error", err)
+		if err := b.core.Close(); err != nil {
+			logger.Error("the engine did not stop cleanly", "error", err)
+		}
+	}()
+
+	// The user may unlock the vault much later, and nobody but the store learns of it.
+	go func() {
+		select {
+		case <-b.store.Opened():
+			b.core.StoreOpened()
+		case <-ctx.Done():
 		}
 	}()
 
@@ -187,6 +197,7 @@ func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, 
 	server := &http.Server{
 		Handler: api.New(api.Config{
 			Backend:     b,
+			Transfers:   b.Transfers(),
 			Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: rawKey}},
 			Address:     address,
 			Logger:      logger,
@@ -253,13 +264,18 @@ type core interface {
 	List() ([]wire.Connection, error)
 	Get(id string) (wire.Connection, error)
 	Create(ctx context.Context, n wire.NewConnection) (wire.Connection, error)
-	Delete(id string) error
+	Update(ctx context.Context, id string, c wire.ConnectionChange) (wire.Connection, error)
+	Delete(id string, force bool) error
 	Check(ctx context.Context, id string) (wire.Check, error)
 	Files(ctx context.Context, id, path string) (wire.Listing, error)
 	Trust(ctx context.Context, challengeID, decision string) error
+	Transfers() api.Transfers
+	// StoreOpened is called once the store can be used, at the start or later.
+	StoreOpened()
 	// Warnings returns the problems the user should know about.
 	Warnings() []string
-	Close(ctx context.Context) error
+	// Close stops the transfers and closes everything. Each step takes stopLimit at most.
+	Close() error
 }
 
 // backend adds what the engine knows about itself to the core.

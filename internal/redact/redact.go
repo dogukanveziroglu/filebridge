@@ -20,6 +20,9 @@ const (
 	// would turn too much ordinary text into masks.
 	minLength = 4
 	mask      = "[redacted]"
+	// maxLevels is how often a text can be escaped. A server escapes its answer, and a library, an
+	// error of rclone and a line of its log can each put it in quotes again.
+	maxLevels = 4
 )
 
 // Redactor knows the secrets of the running engine. It is safe for concurrent use.
@@ -63,9 +66,22 @@ func (r *Redactor) String(s string) string {
 		return s
 	}
 	found := known.findEncoded(s)
-	if strings.ContainsAny(s, `\&`) {
-		plain, offsets := unescape(s, textChar)
-		found = append(found, inOriginal(known.findEncoded(plain), offsets)...)
+	text, offsets := s, []int(nil)
+	for range maxLevels {
+		if !strings.ContainsAny(text, `\&`) {
+			break
+		}
+		plain, inText := unescape(text, textChar)
+		if plain == text {
+			break
+		}
+		if offsets != nil { // text is itself the result of a level
+			for i, at := range inText {
+				inText[i] = offsets[at]
+			}
+		}
+		text, offsets = plain, inText
+		found = append(found, inOriginal(known.findEncoded(text), offsets)...)
 	}
 	if len(found) == 0 {
 		return s

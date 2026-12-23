@@ -8,14 +8,23 @@ import type { Transfer } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { formatCount, formatPercent, formatSpeed, plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
-import { mayBeIncomplete, placeName, statusOf } from '../transfers/words'
+import { needsALook, placeName, statusOf } from '../transfers/words'
 import styles from './Files.module.css'
 
 /**
  * What has become of the copy that was started here last. A very large one has several
- * transfers. All others are on their own screen.
+ * transfers. All others are on their own screen. What was `leftOut` is in none of them, so only
+ * this line knows of it.
  */
-export function LastCopy({ started, onClose }: { started: readonly Transfer[]; onClose: () => void }) {
+export function LastCopy({
+  started,
+  leftOut,
+  onClose,
+}: {
+  started: readonly Transfer[]
+  leftOut: string
+  onClose: () => void
+}) {
   const { data } = useTransfers()
   const { data: connections } = useConnections()
   // Without the list, the answers to the requests are all that is known.
@@ -33,13 +42,30 @@ export function LastCopy({ started, onClose }: { started: readonly Transfer[]; o
       <p role="status" className="visually-hidden">
         {copy && <span key={copy.id}>{news}</span>}
       </p>
-      {copy && <Line copy={copy} parts={parts.length} onClose={onClose} />}
+      {copy && <Line copy={copy} parts={parts.length} complete={leftOut === ''} onClose={onClose} />}
+      {copy && leftOut !== '' && (
+        <p className={styles['leftOut']}>
+          <Icon name="warning" />
+          {leftOut}
+        </p>
+      )}
     </>
   )
 }
 
-function Line({ copy, parts, onClose }: { copy: Transfer; parts: number; onClose: () => void }) {
-  const { text, tone } = describeTransfer(copy)
+function Line({
+  copy,
+  parts,
+  complete,
+  onClose,
+}: {
+  copy: Transfer
+  parts: number
+  complete: boolean
+  onClose: () => void
+}) {
+  const { text, tone: own } = describeTransfer(copy)
+  const tone = own === 'ok' && !complete ? 'warn' : own
   const { bytes, scanned, state, speed } = copy
   const running = state === 'active' || state === 'waiting' || state === 'paused'
   const part = scanned && bytes.total > 0 ? bytes.done / bytes.total : null
@@ -133,8 +159,9 @@ export function describeTransfer(transfer: Transfer): { text: string; tone: Tone
       // The screen of the transfers must not say anything else about the same transfer.
       const status = statusOf(transfer)
       const text = join(`${plural(files.done, 'file')} copied`, skipped, failed)
-      if (tone === null && mayBeIncomplete(transfer)) {
-        return { text: `${status.text}: ${text}`, tone: status.tone === 'danger' ? 'danger' : 'warn' }
+      if (tone === null && needsALook(transfer)) {
+        if (status.tone === 'danger') return { text: `${status.text}: ${text}`, tone: 'danger' }
+        return { text: `${text}, with warnings`, tone: 'warn' }
       }
       if (files.total === 0) return { text: 'There were no files to copy', tone: 'warn' }
       return { text, tone: tone ?? (status.tone === 'ok' ? 'ok' : 'warn') }

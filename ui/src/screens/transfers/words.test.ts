@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import type { Code, Connection, ErrorPayload, ItemState, Transfer, TransferState } from '../../engine/types'
+import type { Code, Connection, Details, ErrorPayload, ItemState, Transfer, TransferState } from '../../engine/types'
 import { emptyText, filterNamed, filtersFor } from './filters'
 import { aTransfer, anItem } from './samples'
 import {
@@ -7,7 +7,7 @@ import {
   folderOf,
   itemReason,
   itemStatus,
-  mayBeIncomplete,
+  needsALook,
   numbersOf,
   originOf,
   placeName,
@@ -39,8 +39,8 @@ describe('the state of a transfer', () => {
     ['ok', 'Copied', aTransfer()],
     ['danger', 'Not complete', aTransfer({ files: files(3, 2, 0, 1) })],
     ['danger', 'Nothing was copied', aTransfer({ files: files(3, 0, 1, 2) })],
-    ['warn', 'May be incomplete', aTransfer({ warnings: ['a folder could not be read'] })],
-    ['warn', 'May be incomplete', aTransfer({ warnings: ['a folder could not be read'], files: files(0, 0) })],
+    ['warn', 'Copied, with warnings', aTransfer({ warnings: ['the copy has another name'] })],
+    ['warn', 'Ended with warnings', aTransfer({ warnings: ['the copy has another name'], files: files(0, 0) })],
     ['neutral', 'Copied, some skipped', aTransfer({ files: files(3, 2, 1) })],
     ['neutral', 'All skipped', aTransfer({ files: files(3, 0, 3) })],
     ['neutral', 'Nothing to copy', aTransfer({ files: files(0, 0) })],
@@ -80,9 +80,9 @@ describe('the state of a transfer', () => {
     expect(statusOf(aTransfer({ scanned: false }))).toMatchObject({ tone: 'danger', text: 'Not complete' })
     expect(statusOf(aTransfer({ files: files(3, 2) }))).toMatchObject({ tone: 'danger', text: 'Not complete' })
     expect(statusOf(aTransfer({ files: files(3, 2), warnings: ['w'] })).text).toBe('Not complete')
-    expect(mayBeIncomplete(aTransfer({ files: files(3, 2) }))).toBe(true)
-    expect(mayBeIncomplete(running())).toBe(false)
-    expect(mayBeIncomplete(aTransfer())).toBe(false)
+    expect(needsALook(aTransfer({ files: files(3, 2) }))).toBe(true)
+    expect(needsALook(running())).toBe(false)
+    expect(needsALook(aTransfer())).toBe(false)
   })
 
   test('a state that is not known yet is shown as it is', () => {
@@ -143,12 +143,20 @@ describe('why a transfer waits', () => {
   const waiting = (code: Code, retryable = false) => reasonOf(running({ state: 'waiting', reason: reason(code, retryable) }))
   test.each<[Code, boolean, string, string]>([
     ['remote_unreachable', true, 'The server cannot be reached', 'It goes on by itself when this is over.'],
-    ['remote_auth_failed', false, 'The server refused the sign-in', 'Check the user name and the password of the connection, then try again.'],
+    ['remote_auth_failed', false, 'The server refused the sign-in', 'If the password was changed at the server, enter the new one under Connections, with “Change the sign-in”. Then the transfer goes on by itself.'],
     ['trust_required', false, 'The server key needs your approval', 'Look at the server key and decide whether you trust it.'],
     ['store_locked', false, 'The connections are locked', 'Unlock the connections, then try again.'],
-    ['remote_denied', false, 'The server refused access', 'It does not go on by itself. Solve the problem, then try again.'],
+    ['remote_denied', false, 'Access was refused', 'It does not go on by itself. Solve the problem, then try again.'],
   ])('%s', (code, retryable, title, next) => {
     expect(waiting(code, retryable)).toEqual({ title, message: 'Some reason.', next })
+  })
+
+  test('a key that has changed is not taken for a new server', () => {
+    const challenge = { id: 'ch', address: '192.0.2.10:22', key_type: 'ssh-ed25519', fingerprint: 'SHA256:b', expires_at: '' }
+    const title = (details: Details) =>
+      reasonOf(running({ state: 'waiting', reason: { ...reason('trust_required'), details } }))?.title
+    expect(title({ challenge })).toBe('The server key needs your approval')
+    expect(title({ challenge: { ...challenge, old_fingerprint: 'SHA256:a' } })).toBe('The key of this server has changed')
   })
 
   test('a code that is not known yet still has its message', () => {
@@ -232,9 +240,11 @@ describe('the state of a file', () => {
   test('why it was skipped or has failed', () => {
     const error: ErrorPayload = { code: 'remote_denied', message: 'the server refused to write "a.pdf"', retryable: false }
     const skip = aTransfer({ on_conflict: 'skip' })
-    expect(itemReason(anItem({ state: 'failed', error }), aTransfer())).toBe('The server refused access. The server refused to write "a.pdf".')
+    expect(itemReason(anItem({ state: 'failed', error }), aTransfer())).toBe('Access was refused. The server refused to write "a.pdf".')
     expect(itemReason(anItem({ state: 'failed', error }), aTransfer(), true)).toBe('The server refused to write "a.pdf".')
     expect(itemReason(anItem({ state: 'skipped', error: { ...error, message: 'symbolic links are not copied' } }), skip, true)).toBe('Symbolic links are not copied.')
+    const there: ErrorPayload = { code: 'bad_request', message: '"a.pdf" exists already at the target', retryable: false }
+    expect(itemReason(anItem({ state: 'skipped', error: there }), skip)).toBe('"a.pdf" exists already at the target.')
     expect(itemReason(anItem({ state: 'skipped' }), skip)).toBe('A file with this name is there already.')
     expect(itemReason(anItem({ state: 'skipped' }), aTransfer())).toBe('The engine gave no reason.')
     expect(itemReason(anItem({ state: 'failed' }), skip)).toBe('The engine gave no reason.')

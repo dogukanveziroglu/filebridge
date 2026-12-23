@@ -15,19 +15,21 @@ npm run build                # writes dist; "go generate ./internal/webui" takes
 The development server can stand in front of a running engine, so that a change is visible at once. Use a folder of its own for this engine, because `npm run dev` reads the owner's token there.
 
 ```sh
-export FILEBRIDGE_HOME=~/.cache/filebridge-dev
-go run ./cmd/filebridge engine run   # in the folder above; needs no built screens
-npm run dev                          # in ui, in another terminal with the same variable
+export FILEBRIDGE_HOME=~/.cache/filebridge-dev   # in every terminal that you use for this
+# Once, in the folder above. Without it, the engine puts a key into your keyring.
+go run ./cmd/filebridge init --key-file ~/.cache/filebridge-dev.key
+go run ./cmd/filebridge engine run   # needs no built screens
+npm run dev                          # in ui, in another terminal
 ```
 
 It prints an address that signs the browser in and works once, for 15 seconds. Press `s` and Enter for a new one. After a restart of the engine, press `r` and Enter, because the engine has another port then. `filebridge ui` is no help here: it opens the screens that were built into the program.
 
 ## Browser tests
 
-Both need Chromium in the version that belongs to Playwright: `npx playwright install --only-shell chromium`.
+They need Chromium in the version that belongs to Playwright: `npx playwright install --only-shell chromium`.
 
 - `npm run e2e` runs `e2e/fake.spec.ts`: a copy from pane to pane, and the life of a transfer.
-- `FILEBRIDGE_BROWSER=1 go test -run TestWebScreensInBrowser ./internal/acceptance`, in the folder above, runs `e2e/engine.spec.ts` with the program itself and an SSH server. It tests the screens that are built into the program, so run `npm run build` and `go generate ./internal/webui` first.
+- `FILEBRIDGE_BROWSER=1 go test -run InBrowser ./internal/acceptance`, in the folder above, runs three files with the program itself and an SSH server. `e2e/engine.spec.ts` goes from the sign-in to a new server, its key and a copy. `e2e/copy.spec.ts` copies in both directions, while the page is loaded again, the key of the server changes and the engine is restarted. `e2e/tabs.spec.ts` has more tabs open than a browser has connections. `browser_test.go` there has the other half of all three. They test the screens that are built into the program, so run `npm run build` and `go generate ./internal/webui` first.
 
 Pictures of what has failed are in `node_modules/e2e-results`.
 
@@ -57,7 +59,9 @@ A screen uses `engine`, `components`, `icons`, `lib` and `app/router`, and nothi
 
 ## Data
 
+- A connection can have a `home`, the folder to show first; this computer begins in the home folder of the user.
 - `useConnections()` and `useTransfers()` return `{ data, error }` from the store, which the event stream keeps up to date. `useEngine()` returns the store with the methods that change something, such as `startTransfer` and `deleteConnection`. Use these and not the client, or the lists will not know about the change.
+- A browser opens only six connections to one address, for all of its tabs together. So at most three tabs keep an event stream (`places.ts`), and a tab that is out of sight gives its stream up. The others read the lists every two seconds. The store does all that, and a screen notices nothing.
 - `useFolder(connection, path)` reads one folder with all of its pages. `useEngine().client` has the routes for everything else.
 - **`data: null` or `folder: null` means unknown, never empty.** Show `Loading` or `ErrorPanel`. `EmptyState` is only for something that was read and is empty. A folder with `complete: false` needs a visible note with its `warnings`.
 - A transfer in the state `finished` can have failed files, and a file is only safe when its item is `done`. `size: null` is shown as "–", never as 0; `formatBytes` does that.
@@ -102,6 +106,7 @@ It answers like the real one, also with its errors, and forgets everything when 
 | 20,000 entries in pages | "Media archive", `thumbnails` |
 | slow, timing out, refused, damaged, incomplete | "Backup server": `slow`, `very slow`, `private`, `damaged`, `links` |
 | never complete | "Print shop" |
+| a link and a special file, which cannot be copied | "This computer", `home/user/Downloads` |
 | new and changed server key | "New web server", "Old build server" |
 | unreachable | "Office NAS" |
 | difficult names | "This computer", `home/user/Documents` |

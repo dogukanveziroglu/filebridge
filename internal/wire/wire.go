@@ -106,15 +106,24 @@ type NewConnection struct {
 	Options map[string]string `json:"options"`
 }
 
+// ConnectionChange is the body of PATCH /v1/connections/{id}. It has new values for the user name and
+// for secrets. All other options stay as they are.
+type ConnectionChange struct {
+	Options map[string]string `json:"options"`
+}
+
 // Connection is a stored connection as clients see it. It never holds a secret.
 type Connection struct {
-	ID        string                 `json:"id"`
-	Label     string                 `json:"label"`
-	Type      string                 `json:"type"`
-	Root      string                 `json:"root"`
-	Options   map[string]OptionValue `json:"options"`
-	BuiltIn   bool                   `json:"built_in"`
-	CreatedAt *time.Time             `json:"created_at"`
+	ID      string                 `json:"id"`
+	Label   string                 `json:"label"`
+	Type    string                 `json:"type"`
+	Root    string                 `json:"root"`
+	Options map[string]OptionValue `json:"options"`
+	BuiltIn bool                   `json:"built_in"`
+	// Home is the folder that a client shows first, as a path relative to the root. Only the
+	// built-in connection has one.
+	Home      string     `json:"home,omitempty"`
+	CreatedAt *time.Time `json:"created_at"`
 }
 
 // OptionValue is a stored option. For a secret only Set is filled in. For an
@@ -128,13 +137,16 @@ type OptionValue struct {
 // EntryKind tells files and folders apart.
 type EntryKind string
 
-// The entry kinds.
+// The entry kinds. The last two are there, but can neither be read nor copied. Only the local
+// disk shows them.
 const (
-	File   EntryKind = "file"
-	Folder EntryKind = "folder"
+	File    EntryKind = "file"
+	Folder  EntryKind = "folder"
+	Link    EntryKind = "link"    // a symbolic link that is not followed
+	Special EntryKind = "special" // a pipe, a socket or a device
 )
 
-// Entry is one file or folder in a listing. Size and MTime are nil when unknown.
+// Entry is one name in a listing. Size and MTime are nil when unknown.
 type Entry struct {
 	Name    string     `json:"name"`
 	Path    string     `json:"path"`

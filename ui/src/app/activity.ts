@@ -1,6 +1,6 @@
 import { needsUser } from '../engine/store'
 import type { Transfer } from '../engine/types'
-import { mayBeIncomplete } from '../screens/transfers/words'
+import { needsALook } from '../screens/transfers/words'
 
 /** What all transfers together are doing. */
 export interface Activity {
@@ -13,8 +13,8 @@ export interface Activity {
   paused: number
   /** Files that have failed, in transfers that are still in the list. */
   failed: number
-  /** Transfers without failed files that can have missed some, such as in a folder that could not be read. */
-  incomplete: number
+  /** Transfers without failed files that have a warning, or that did not look at everything. */
+  warned: number
   /**
    * The part of the active transfers that is done, never 1 because they still run. Null while a
    * folder is still being read.
@@ -35,7 +35,7 @@ export function summarise(transfers: readonly Transfer[]): Activity {
     stuck: waiting.filter(needsUser).length,
     paused: transfers.filter((t) => t.state === 'paused').length,
     failed: sum(transfers, (t) => (t.state === 'cancelled' ? 0 : t.files.failed)),
-    incomplete: transfers.filter((t) => t.state !== 'cancelled' && t.files.failed === 0 && mayBeIncomplete(t)).length,
+    warned: transfers.filter((t) => t.state !== 'cancelled' && t.files.failed === 0 && needsALook(t)).length,
     progress: known ? Math.min(0.99, sum(active, (t) => t.bytes.done) / total) : null,
     speed: sum(active, (t) => t.speed),
   }

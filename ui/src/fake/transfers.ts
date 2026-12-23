@@ -1,5 +1,5 @@
 import type { ItemState, Location, NewTransfer, Transfer, TransferItem, TransferItems } from '../engine/types'
-import { Failure } from './fail'
+import { Failure, payload } from './fail'
 import type { FakeFolder, FakeNode } from './tree'
 
 /** What the transfers need from the rest of the fake engine. */
@@ -9,10 +9,14 @@ export interface Disk {
   emit(event: string, data: object): void
 }
 
-/** A file or folder, and the folder it goes to. */
+/** A file or folder, and where it goes. */
 interface Place {
   source: Location
   into: string
+  /** What it is called there. */
+  name: string
+  /** True for what the user has selected. The rest is in one of these folders. */
+  chosen?: boolean
 }
 
 interface Job {
@@ -76,7 +80,12 @@ export class FakeTransfers {
       created_at: new Date().toISOString(),
       finished_at: null,
     }
-    const unread = request.sources.map((source) => ({ source, into: request.target.path }))
+    const unread = request.sources.map((source) => ({
+      source,
+      into: request.target.path,
+      name: nameOf(source.path),
+      chosen: true,
+    }))
     this.jobs.unshift({ transfer, items: [], unread, rate })
     this.disk.emit('transfer', transfer)
     return transfer
@@ -104,10 +113,25 @@ export class FakeTransfers {
   remove(id: string): void {
     const { state } = this.job(id).transfer
     if (state !== 'finished' && state !== 'cancelled') {
-      throw new Failure('bad_request', 'only a finished or cancelled transfer can be removed')
+      throw new Failure('in_use', 'the transfer has not ended; cancel it first')
     }
     this.jobs = this.jobs.filter((job) => job.transfer.id !== id)
     this.disk.emit('transfer_removed', { id })
+  }
+
+  /** Removes what has finished without a problem. */
+  clear(): number {
+    const fine = this.list().filter(({ state, files, warnings }) => state === 'finished' && files.failed === 0 && warnings.length === 0)
+    for (const { id } of fine) this.remove(id)
+    return fine.length
+  }
+
+  /** The id of a transfer that has not ended and needs a connection. */
+  using(connection: string): string | undefined {
+    return this.list().find(
+      ({ state, sources, target }) =>
+        state !== 'finished' && state !== 'cancelled' && [target, ...sources].some((place) => place.connection === connection),
+    )?.id
   }
 
   /** Lets time pass. */
@@ -154,15 +178,16 @@ export class FakeTransfers {
     for (const place of job.unread.splice(0, atOnce)) {
       try {
         const node = this.disk.open(place.source)
-        if (node.kind === 'file') {
-          this.add(job, place, { size: node.size })
+        if (place.chosen) this.rename(job, place, node)
+        if (node.kind !== 'folder') {
+          this.add(job, place, node.kind === 'file' ? { size: node.size } : refused(place.name, node.kind))
           continue
         }
-        const into = join(place.into, nameOf(place.source.path))
+        const into = join(place.into, place.name)
         for (const [name, child] of node.children) {
-          const found = { source: { ...place.source, path: join(place.source.path, name) }, into }
-          if (child.kind === 'file') this.add(job, found, { size: child.size })
-          else job.unread.push(found)
+          const found = { source: { ...place.source, path: join(place.source.path, name) }, into, name }
+          if (child.kind === 'folder') job.unread.push(found)
+          else this.add(job, found, child.kind === 'file' ? { size: child.size } : refused(name, child.kind))
         }
       } catch (err) {
         if (!(err instanceof Failure)) throw err
@@ -171,11 +196,22 @@ export class FakeTransfers {
     }
   }
 
+  /** Something that the user has selected gets another name if the target has the same, and a warning. */
+  private rename(job: Job, place: Place, node: FakeNode): void {
+    const target = this.disk.open(job.transfer.target)
+    if (target.kind !== 'folder' || job.transfer.on_conflict === 'skip') return
+    const name = freeName(place.name, target, node.kind === 'folder')
+    if (name === place.name) return
+    const warning = `"${place.name}" exists already at the target, so the copy is called "${name}".`
+    job.transfer = { ...job.transfer, warnings: [...job.transfer.warnings, warning] }
+    place.name = name
+  }
+
   private add(job: Job, place: Place, more: Partial<TransferItem>): void {
     job.items.push({
       id: `i_${job.items.length + 1}`,
       source: place.source,
-      target: { ...job.transfer.target, path: join(place.into, nameOf(place.source.path)) },
+      target: { ...job.transfer.target, path: join(place.into, place.name) },
       state: 'queued',
       size: null,
       bytes: 0,
@@ -196,7 +232,7 @@ export class FakeTransfers {
     const first = job.items.filter((item) => item.state === 'copying' || item.state === 'queued')
     for (const item of first) {
       if (budget <= 0 || small-- === 0) break
-      if (item.state === 'queued') Object.assign(item, { state: 'copying', attempts: item.attempts + 1 })
+      item.state = 'copying'
       const part = Math.min(budget, (item.size ?? 0) - item.bytes)
       item.bytes += part
       budget -= part
@@ -209,17 +245,13 @@ export class FakeTransfers {
     const folder = this.disk.open(job.transfer.target)
     if (folder.kind !== 'folder') return
     const parent = makeFolders(folder, item.target.path.slice(job.transfer.target.path.length).replace(/^\//, ''))
-    let name = nameOf(item.target.path)
-    if (parent.children.has(name)) {
-      if (job.transfer.on_conflict === 'skip') {
-        Object.assign(item, { state: 'skipped', bytes: 0 })
-        return
-      }
-      const [, base = name, end = ''] = /^(.+?)(\.[^.]*)?$/s.exec(name) ?? []
-      for (let n = 2; parent.children.has(name); n++) name = `${base} (${n})${end}`
-      const path = item.target.path.slice(0, -nameOf(item.target.path).length) + name
-      item.target = { ...item.target, path }
+    const wanted = nameOf(item.target.path)
+    if (parent.children.has(wanted) && job.transfer.on_conflict === 'skip') {
+      Object.assign(item, { state: 'skipped', bytes: 0, error: payload('bad_request', `"${wanted}" exists already at the target`) })
+      return
     }
+    const name = freeName(wanted, parent)
+    item.target = { ...item.target, path: item.target.path.slice(0, -wanted.length) + name }
     parent.children.set(name, { kind: 'file', size: item.size, mtime: new Date().toISOString() })
     Object.assign(item, { state: 'done', verified: Number(item.id.slice(2)) % 3 ? 'hash:sha256' : 'readback' })
   }
@@ -250,6 +282,20 @@ export class FakeTransfers {
     if (!job) throw new Failure('not_found', 'no such transfer')
     return job
   }
+}
+
+/** "report.pdf", or "report (2).pdf" if that name is taken. A folder has no ending. */
+function freeName(name: string, { children }: FakeFolder, isFolder = false): string {
+  const [, base = name, end = ''] = (isFolder ? null : /^(.+?)(\.[^.]*)?$/s.exec(name)) ?? []
+  let free = name
+  for (let n = 2; children.has(free); n++) free = `${base} (${n})${end}`
+  return free
+}
+
+/** What becomes of something that cannot be copied. */
+function refused(name: string, kind: 'link' | 'special'): Partial<TransferItem> {
+  const what = kind === 'link' ? 'a symbolic link' : 'neither a file nor a folder'
+  return { state: 'skipped', error: payload('bad_request', `"${name}" is ${what}, and only files and folders can be copied`) }
 }
 
 /** The folder of the file at `path`, made where it is missing. */

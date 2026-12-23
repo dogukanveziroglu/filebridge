@@ -3,6 +3,7 @@ import { EngineError } from '../../engine/errors'
 import type { Connection, Field, Provider } from '../../engine/types'
 import { forms } from '../../fake/providers'
 import {
+  changesOf,
   choicesOf,
   draftOf,
   emptyDraft,
@@ -14,6 +15,7 @@ import {
   problemsOf,
   searchFields,
   sectionsOf,
+  signInFields,
   variantOf,
   wantsSignIn,
   withValue,
@@ -261,4 +263,28 @@ test('a connection that is entered again has everything but its secrets', () => 
   const again = draftOf(http, { ...connection, type: 'http', options: { url } })
   expect(again.draft.values).toEqual({ url: 'https://me@example.com' })
   expect(names(again.secrets)).toEqual(['url'])
+})
+
+test('only who signs in and the secrets of a saved connection can be entered again', () => {
+  const nas: Connection = {
+    id: 'c_a',
+    label: 'NAS',
+    type: 'sftp',
+    root: '',
+    options: { host: { value: 'nas.example.com' }, user: { value: 'me' }, key_pem: { set: true } },
+    built_in: false,
+    created_at: null,
+  }
+  const sftp = form('sftp')
+  // The password too, although this connection has none yet.
+  expect(names(signInFields(sftp, nas)).toSorted()).toEqual(['key_pem', 'pass', 'user'])
+  const typed = { user: ' me ', pass: ' secret ', key_pem: '', host: 'evil.example' }
+  expect(changesOf(sftp, nas, typed)).toEqual({ pass: ' secret ' })
+  expect(changesOf(sftp, nas, { user: 'you' })).toEqual({ user: 'you' })
+
+  // The account of B2 is the id of its key. For Azure, the server is named after it.
+  const fields = [made('account'), made('key', { class: 'secret' })]
+  const options = { account: { value: '1' }, key: { set: true } }
+  expect(names(signInFields({ type: 'b2', title: '', fields }, { options }))).toEqual(['account', 'key'])
+  expect(names(signInFields({ type: 'azureblob', title: '', fields }, { options }))).toEqual(['key'])
 })

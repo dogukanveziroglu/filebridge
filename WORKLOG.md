@@ -45,3 +45,10 @@
 - **Result:** 434 unit tests, 6 browser tests with the fake engine, one browser test with the real program and an SFTP server. All Go tests pass.
 - **Found in review:** a page left open trusted any program that took the engine's old port, and could be led to ask for a sign-in code there. Both are closed.
 - **Open:** copying has only run against the fake engine until the transfer branch is merged; "This computer" starts at `/` and not in the home folder; texts of servers have no length limit in the engine; opening the browser is not tested on macOS and Windows.
+
+## 2026-12-23 12:03 — Copying with a queue that survives restarts
+- **Done:** files and folders can be copied between this computer and servers, and between two servers, from the command line (`filebridge cp`, `transfers`) and in the web screens. The queue is in `state.db` and goes on after a crash or a lost connection. Every file is verified; nothing at the target is replaced and nothing at the source is deleted. Also new: changing the sign-in of a connection, and "This computer" starts in the home folder.
+- **Result:** all tests pass with `-race` on Linux, among them a copy of 2,000 files with random kills, vanishing disks and servers, full disks and names that are easy to mix up. All five builds pass.
+- **Found in review:** three rounds were needed. The worst: files that went to the disk below an unmounted one and were reported as done; two names that differ in one invisible character and got the same content; a web session that could copy the engine's own key files to a server.
+- **Open:** files can still go to the wrong disk if the disk of a server is lost before the first file (design section 11); FTP folders always end with a failed item, because no FTP list is complete; names that are not valid UTF-8 are left out by the screens; nothing was tested with real cloud services, vsftpd or SMB; the tests of `internal/queue` take over two minutes.
+- **Next:** replacing and moving with a trash folder, sign-in for providers that need a browser, import of `~/.ssh/config` and `rclone.conf`.

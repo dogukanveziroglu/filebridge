@@ -277,6 +277,14 @@ func TestCommandLine(t *testing.T) {
 	out, _ = run(0, "", "connections")
 	wantText(out, added.ID, "NAS", "This computer")
 
+	// The screens begin in the home folder of the user, but a path without a folder is the root.
+	if got := e.connections()[0]; got.ID != wire.LocalID || got.Home != e.outside[1:] {
+		t.Errorf("the built-in connection is %+v, want the home folder %s", got, e.outside)
+	}
+	top, _, _ := strings.Cut(e.outside[1:], "/")
+	out, _ = run(0, "", "ls", "local:")
+	wantText(out, "  "+top) // on macOS it is a link
+
 	out, errOut := run(1, "", "ls", added.ID, "--json")
 	var refused wire.ErrorBody
 	if err := json.Unmarshal([]byte(out), &refused); err != nil {

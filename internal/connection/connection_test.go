@@ -32,6 +32,11 @@ type fake struct {
 	prepare     func(store.Connection) (map[string]string, error)
 	listing     wire.Listing
 	listErr     error
+	transfers   []wire.Transfer
+	queueErr    error
+	// unfinished has a part of the name of a half-copied file, by connection.
+	unfinished    map[string]string
+	unfinishedErr error
 }
 
 func (f *fake) record(call string) { f.calls = append(f.calls, call) }
@@ -47,6 +52,7 @@ func (f *fake) Provider(typ string) (wire.Provider, error) {
 	}
 	return wire.Provider{Type: typ, Fields: []wire.Field{
 		{Name: "host", Class: string(policy.Plain)},
+		{Name: "user", Class: string(policy.Plain)},
 		{Name: "key_file", Class: string(policy.File)},
 		{Name: "pass", Class: string(policy.Secret), Provider: "one"},
 		{Name: "pass", Class: string(policy.Secret), Provider: "two"},
@@ -107,6 +113,18 @@ func (f *fake) Delete(id string) error {
 	return f.Store.Delete(id)
 }
 
+// fakeQueue is the queue of a fake.
+type fakeQueue struct{ *fake }
+
+func (q fakeQueue) List(context.Context) ([]wire.Transfer, error) { return q.transfers, q.queueErr }
+
+func (q fakeQueue) Unfinished(_ context.Context, id string) (path, mark string, err error) {
+	if q.unfinished[id] == "" {
+		return "", "", q.unfinishedErr
+	}
+	return "docs/a.txt", q.unfinished[id], nil
+}
+
 // newService returns a service on a fake whose Prepare obscures the password. The
 // built-in connection exists on every system, so that the tests are the same.
 func newService() (*Service, *fake) {
@@ -118,7 +136,7 @@ func newService() (*Service, *fake) {
 		}
 		return options, nil
 	}
-	s := New(f, f, f)
+	s := New(f, f, f, fakeQueue{f})
 	s.hasLocal = true
 	return s, f
 }
@@ -350,12 +368,31 @@ func TestBuiltInConnection(t *testing.T) {
 	if got.ID != "local" || got.Type != "local" || got.Root != "/" || !got.BuiltIn || got.CreatedAt != nil {
 		t.Errorf("got %+v", got)
 	}
-	err = s.Delete(wire.LocalID)
+	err = s.Delete(wire.LocalID, true)
 	wantCode(t, err, wire.CodeBadRequest)
 	if _, err := s.Files(t.Context(), wire.LocalID, "home"); err != nil {
 		t.Error(err)
 	}
 	wantCalls(t, f, "list local:home")
+}
+
+func TestHomeFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("there is no built-in connection yet")
+	}
+	s, _ := newService()
+	for home, want := range map[string]string{
+		"/srv/people/me":  "srv/people/me",
+		"/srv/people/me/": "srv/people/me",
+		"/":               "",
+		"":                "", // as in some services
+		"people/me":       "",
+	} {
+		t.Setenv("HOME", home)
+		if got, err := s.Get(wire.LocalID); err != nil || got.Home != want || got.Root != "/" {
+			t.Errorf("HOME=%q: %+v, %v; want %q", home, got, err, want)
+		}
+	}
 }
 
 func TestNoBuiltInConnection(t *testing.T) {
@@ -368,14 +405,102 @@ func TestNoBuiltInConnection(t *testing.T) {
 	wantCode(t, err, wire.CodeNotFound)
 	_, err = s.Files(t.Context(), wire.LocalID, "")
 	wantCode(t, err, wire.CodeNotFound)
-	err = s.Delete(wire.LocalID)
+	err = s.Delete(wire.LocalID, true)
 	wantCode(t, err, wire.CodeNotFound)
-	wantCalls(t, f, "delete local")
+	wantCalls(t, f)
 }
 
 func TestNewLeavesLocalOutOnWindows(t *testing.T) {
-	if got, want := New(nil, nil, nil).hasLocal, runtime.GOOS != "windows"; got != want {
+	if got, want := New(nil, nil, nil, nil).hasLocal, runtime.GOOS != "windows"; got != want {
 		t.Errorf("hasLocal = %v, want %v", got, want)
+	}
+}
+
+// A password that was changed at the server can be entered without a new connection. Only what
+// says who signs in can change, so that no saved password goes to another server.
+func TestUpdate(t *testing.T) {
+	old := map[string]string{"host": "example.org", "user": "me", "pass": "obscured:old", "mixed": "obscured:other", "not_listed": "session"}
+	add := func() (*Service, *fake) {
+		s, f := newService()
+		if err := f.Store.Add(store.Connection{ID: "c_1", Label: "a", Type: "test", Root: "/srv", Options: old}); err != nil {
+			t.Fatal(err)
+		}
+		return s, f
+	}
+	stored := func(f *fake) map[string]string {
+		t.Helper()
+		c, err := f.Store.Connection("c_1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Options
+	}
+
+	s, f := add()
+	prepare := f.prepare
+	var draft store.Connection
+	f.prepare = func(c store.Connection) (map[string]string, error) {
+		draft = c
+		// While the provider signs in, rclone renews something.
+		if err := f.Store.SetOption("c_1", "not_listed", "renewed"); err != nil {
+			t.Error(err)
+		}
+		return prepare(c)
+	}
+	got, err := s.Update(t.Context(), "c_1", wire.ConnectionChange{Options: map[string]string{"user": "you", "pass": secret}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCalls(t, f, "validate", "prepare", "invalidate c_1")
+	want := map[string]string{"host": "example.org", "user": "you", "pass": "obscured:" + secret, "mixed": "obscured:other", "not_listed": "renewed"}
+	if !reflect.DeepEqual(stored(f), want) {
+		t.Errorf("stored %q, want %q", stored(f), want)
+	}
+	if got.ID != "c_1" || got.Root != "/srv" || got.Options["user"].Value != "you" || got.Options["pass"] != (wire.OptionValue{Set: true}) {
+		t.Errorf("got %+v", got)
+	}
+	// A saved password is obscured, and must not be obscured again.
+	if want := map[string]string{"host": "example.org", "user": "you", "pass": secret}; !reflect.DeepEqual(draft.Options, want) {
+		t.Errorf("prepared %q, want %q", draft.Options, want)
+	}
+
+	broken := wire.Errorf(wire.CodeSetupRequired, "x")
+	for name, test := range map[string]struct {
+		id      string
+		options map[string]string
+		code    wire.Code
+		field   string
+	}{
+		"another server":     {"c_1", map[string]string{"host": "example.com", "pass": secret}, wire.CodeOptionDenied, "host"},
+		"another address":    {"c_1", map[string]string{"url": "https://example.com"}, wire.CodeOptionDenied, "url"},
+		"a program":          {"c_1", map[string]string{"command": "id"}, wire.CodeOptionDenied, "command"},
+		"an unknown option":  {"c_1", map[string]string{"not_listed": "x"}, wire.CodeOptionInvalid, "not_listed"},
+		"an empty password":  {"c_1", map[string]string{"pass": ""}, wire.CodeOptionInvalid, "pass"},
+		"nothing":            {"c_1", nil, wire.CodeBadRequest, "options"},
+		"this computer":      {"local", map[string]string{"user": "x"}, wire.CodeBadRequest, ""},
+		"no such connection": {"c_2", map[string]string{"pass": secret}, wire.CodeNotFound, ""},
+		"a sign-in question": {"c_1", map[string]string{"pass": secret}, broken.Code, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, f := add()
+			f.prepare = func(store.Connection) (map[string]string, error) { return nil, broken }
+			_, err := s.Update(t.Context(), test.id, wire.ConnectionChange{Options: test.options})
+			e := wantCode(t, err, test.code)
+			if test.field != "" && (e.Details == nil || e.Details.Field != test.field) {
+				t.Errorf("details = %+v, want the field %s", e.Details, test.field)
+			}
+			if !reflect.DeepEqual(stored(f), old) || slices.Contains(f.calls, "invalidate c_1") {
+				t.Errorf("something has changed: %q, calls %q", stored(f), f.calls)
+			}
+		})
+	}
+	for _, option := range []struct {
+		typ, name string
+		who       bool
+	}{{"sftp", "user", true}, {"b2", "account", true}, {"azureblob", "account", false}, {"sftp", "host", false}} {
+		if saysWho(option.typ, option.name) != option.who {
+			t.Errorf("%s of %s: want %v", option.name, option.typ, option.who)
+		}
 	}
 }
 
@@ -386,20 +511,94 @@ func TestDelete(t *testing.T) {
 	}
 
 	f.deleteErr = wire.Errorf(wire.CodeStoreSaveFailed, "disk full")
-	wantCode(t, s.Delete("c_1"), wire.CodeStoreSaveFailed)
+	wantCode(t, s.Delete("c_1", false), wire.CodeStoreSaveFailed)
 	if _, err := s.Get("c_1"); err != nil {
 		t.Errorf("after a failed delete: %v", err)
 	}
 	wantCalls(t, f, "delete c_1") // a connection that still exists stays open
 
 	f.calls, f.deleteErr = nil, nil
-	if err := s.Delete("c_1"); err != nil {
+	if err := s.Delete("c_1", false); err != nil {
 		t.Fatal(err)
 	}
 	wantCalls(t, f, "delete c_1", "invalidate c_1")
 	_, err := s.Get("c_1")
 	wantCode(t, err, wire.CodeNotFound)
-	wantCode(t, s.Delete("c_1"), wire.CodeNotFound)
+	wantCode(t, s.Delete("c_1", false), wire.CodeNotFound)
+}
+
+func TestDeleteWithTransfers(t *testing.T) {
+	const id = "c_1"
+	as := func(state wire.TransferState, source, target string) wire.Transfer {
+		return wire.Transfer{ID: "t_1", State: state, Target: wire.Location{Connection: target},
+			Sources: []wire.Location{{Connection: "c_3"}, {Connection: source}}}
+	}
+	for _, test := range []struct {
+		name     string
+		transfer wire.Transfer
+		inUse    bool
+	}{
+		{"source", as(wire.TransferActive, id, "c_2"), true},
+		{"target", as(wire.TransferActive, "c_2", id), true},
+		{"waiting", as(wire.TransferWaiting, id, "c_2"), true},
+		{"paused", as(wire.TransferPaused, "c_2", id), true},
+		{"a state of a later version", as("resting", id, "c_2"), true},
+		{"finished", as(wire.TransferFinished, id, id), false},
+		{"cancelled", as(wire.TransferCancelled, id, id), false},
+		{"other connections", as(wire.TransferActive, "c_2", wire.LocalID), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s, f := newService()
+			if err := f.Store.Add(store.Connection{ID: id, Type: "test"}); err != nil {
+				t.Fatal(err)
+			}
+			f.transfers = []wire.Transfer{as(wire.TransferActive, "c_2", "c_2"), test.transfer}
+			err := s.Delete(id, false)
+			if !test.inUse {
+				if err != nil {
+					t.Error(err)
+				}
+				return
+			}
+			if e := wantCode(t, err, wire.CodeInUse); !strings.Contains(e.Message, "t_1") {
+				t.Errorf("the message does not name the transfer: %s", e.Message)
+			}
+			wantCode(t, s.Delete(id, true), wire.CodeInUse) // force is not meant for this
+			wantCalls(t, f)                                 // it is neither deleted nor closed
+
+			// Nobody can cancel a connection that is gone.
+			wantCode(t, s.Delete("c_2", false), wire.CodeNotFound)
+
+			f.transfers, f.queueErr = nil, wire.Errorf(wire.CodeInternal, "the database cannot be read")
+			wantCode(t, s.Delete(id, false), wire.CodeInternal)
+			wantCalls(t, f)
+		})
+	}
+}
+
+// Whoever removes the connection takes away the only way to delete a half-copied file.
+func TestDeleteWithAnUnfinishedCopy(t *testing.T) {
+	const id = "c_1"
+	s, f := newService()
+	if err := f.Store.Add(store.Connection{ID: id, Type: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	f.unfinished = map[string]string{id: "mark4711"}
+	e := wantCode(t, s.Delete(id, false), wire.CodeInUse)
+	for _, text := range []string{"docs/a.txt", "mark4711", "force"} {
+		if !strings.Contains(e.Message, text) {
+			t.Errorf("the message has no %q: %s", text, e.Message)
+		}
+	}
+	f.unfinished, f.unfinishedErr = nil, wire.Errorf(wire.CodeInternal, "the database cannot be read")
+	wantCode(t, s.Delete(id, false), wire.CodeInternal)
+	wantCalls(t, f)
+
+	f.unfinished, f.unfinishedErr = map[string]string{id: "mark4711"}, nil
+	if err := s.Delete(id, true); err != nil {
+		t.Errorf("with force: %v", err)
+	}
+	wantCalls(t, f, "delete "+id, "invalidate "+id)
 }
 
 func TestCheckAndFiles(t *testing.T) {

@@ -1,0 +1,262 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/spf13/cobra"
+
+	"github.com/dogukanveziroglu/filebridge/internal/client"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// grace is the time that requests have after Ctrl+C.
+const grace = 10 * time.Second
+
+func (a *app) cpCommand() *cobra.Command {
+	var detach, skip bool
+	c := &cobra.Command{
+		Use:   "cp SOURCE... TARGET",
+		Short: "Copy files and folders between connections and this computer",
+		Long: `Copy files and folders into the folder TARGET, which must exist. A place is either
+ID:PATH, with a path relative to the root of the connection, or a path on this computer.
+"filebridge connections" shows the IDs. Write ./ in front of the name of a file on this
+computer that contains a colon.
+
+Nothing is ever replaced. If a name exists already at the target, the copy gets a new one,
+such as "name (2).ext". A file counts as copied only after the copy was verified.
+Symbolic links on this computer are skipped. With a / after the name of a link, what it
+leads to is copied, under its own name.
+
+The engine does the work. Ctrl+C pauses the transfer. If the engine is stopped or crashes, the
+transfer goes on when it is started again. In each case, a file that was only half copied begins
+anew.
+
+The exit code is 1 if anything was not copied, also if it was skipped. That is always so for
+folders from FTP servers and web pages, which do not tell everything that is in them.
+
+With --json, the output at the end is that of "filebridge transfers ID --json".`,
+		Example: `  filebridge cp ~/Pictures c_abcdefghijkl:backup
+  filebridge cp c_abcdefghijkl:docs/a.txt c_abcdefghijkl:docs/b.txt .`,
+		Args: usage(cobra.MinimumNArgs(2)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			n := wire.NewTransfer{OnConflict: wire.KeepBoth}
+			if skip {
+				n.OnConflict = wire.Skip
+			}
+			for _, arg := range args {
+				at, err := parsePlace(arg)
+				if err != nil {
+					return err
+				}
+				n.Sources = append(n.Sources, at)
+			}
+			last := len(n.Sources) - 1
+			n.Sources, n.Target = n.Sources[:last], n.Sources[last]
+			return a.copy(cmd.Context(), n, detach)
+		},
+	}
+	c.Flags().BoolVar(&skip, "skip-existing", false, "leave out files whose name exists already at the target")
+	c.Flags().BoolVar(&detach, "detach", false, "do not wait for the end of the transfer")
+	return c
+}
+
+// parsePlace reads an argument that is ID:PATH or a path on this computer.
+func parsePlace(arg string) (wire.Location, error) {
+	// An unset variable of a script must not become the current folder.
+	if arg == "" {
+		return wire.Location{}, usageError{errors.New("a path is empty; write . for the current folder")}
+	}
+	id, path, colon := strings.Cut(arg, ":")
+	if colon && id != "" && !strings.ContainsAny(id, `/\`) && filepath.VolumeName(arg) == "" {
+		if _, err := os.Lstat(arg); err == nil {
+			return wire.Location{}, usageError{fmt.Errorf("%q can mean two things: write ./%s for the file on this computer; for the connection %s, run the command in another folder", arg, arg, id)}
+		}
+		return wire.Location{Connection: id, Path: path}, checkUTF8(arg)
+	}
+	full, err := absolute(arg)
+	if err != nil {
+		return wire.Location{}, err
+	}
+	at := wire.Location{Connection: wire.LocalID, Path: toEngine(strings.TrimPrefix(filepath.ToSlash(full), "/"))}
+	return at, checkUTF8(full) // also the folders above it
+}
+
+func checkUTF8(path string) error {
+	if utf8.ValidString(path) {
+		return nil
+	}
+	return usageError{fmt.Errorf("%q is not valid UTF-8 and cannot be named here; copy the folder that it is in", path)}
+}
+
+// absolute makes a path of this computer absolute. As everywhere, a slash at the end of a link
+// means what the link leads to.
+func absolute(path string) (string, error) {
+	// The shell does this only for a ~ without quotes.
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		user, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		path = user + path[1:]
+	}
+	if !filepath.IsAbs(path) {
+		current, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		path = current + "/" + path // not Join, which would remove ".."
+	}
+	path = filepath.ToSlash(path)
+	follow := strings.HasSuffix(path, "/") || strings.HasSuffix(path, "/.")
+	// ".." after a symbolic link leads to the folder above the target of the link. Clean
+	// would only take the link out of the path, and the copy would go somewhere else.
+	names := strings.Split(path, "/")
+	for i, name := range slices.Backward(names) {
+		if name == ".." {
+			real, err := filepath.EvalSymlinks(strings.Join(names[:i+1], "/"))
+			if err != nil {
+				return "", err
+			}
+			path = filepath.Join(real, filepath.Join(names[i+1:]...))
+			break
+		}
+	}
+	path = filepath.Clean(path)
+	if info, err := os.Lstat(path); follow && err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return filepath.EvalSymlinks(path)
+	}
+	return path, nil
+}
+
+// printPlace is the opposite of parsePlace.
+func printPlace(at wire.Location) string {
+	if at.Connection == wire.LocalID {
+		return "/" + toDisk(at.Path)
+	}
+	return at.Connection + ":" + at.Path
+}
+
+// copy creates a transfer and follows it to its end.
+func (a *app) copy(ctx context.Context, n wire.NewTransfer, detach bool) error {
+	var t wire.Transfer
+	var answer []byte
+	err := a.withTrust(ctx, func() (err error) {
+		// If a Ctrl+C ended this request, nobody would know whether the engine has begun.
+		longer, cancel := outlive(ctx)
+		defer cancel()
+		answer, err = a.call(longer, http.MethodPost, "/v1/transfers", n, &t)
+		if err != nil && ctx.Err() != nil {
+			say(a.errOut, "The engine has not answered. See if there is a new transfer with: %s\n", a.command("transfers"))
+		}
+		return err
+	})
+	if errors.Is(err, client.ErrTooLarge) {
+		return usageError{errors.New("these are too many files for one command; name the folder that they are in instead")}
+	}
+	if err != nil {
+		return err
+	}
+	if detach {
+		if a.json {
+			_, err = fmt.Fprintf(a.out, "%s\n", answer)
+			return err
+		}
+		say(a.out, "The transfer %s has started. See how it goes with: %s\n", t.ID, a.command("transfers", t.ID))
+		return nil
+	}
+
+	f := follower{app: a, progress: a.newProgress()}
+	err = a.withTrust(ctx, func() error { return f.follow(ctx, t.ID) })
+	if ctx.Err() != nil {
+		err = a.pause(ctx, t.ID)
+	} else if err != nil {
+		say(a.errOut, "The transfer %s stays in the queue. See how it goes with: %s\nGive it up with: %s\n",
+			t.ID, a.command("transfers", t.ID), a.command("transfers", "cancel", t.ID))
+	}
+	if err != nil {
+		return err
+	}
+	longer, cancel := outlive(ctx)
+	defer cancel()
+	if t, err = a.showTransfer(longer, t.ID); err != nil {
+		return err
+	}
+	if t.State != wire.TransferFinished || t.Files.Done != t.Files.Total {
+		return errors.New("not everything was copied")
+	}
+	return nil
+}
+
+// pause pauses a transfer after Ctrl+C. It can have ended in the same moment.
+func (a *app) pause(ctx context.Context, id string) error {
+	longer, cancel := outlive(ctx)
+	defer cancel()
+	var t wire.Transfer
+	if _, err := a.call(longer, http.MethodPost, transferPath(id, "/pause"), nil, &t); err != nil {
+		say(a.errOut, "The transfer %s could not be paused and may go on: %s\nSee how it goes with: %s\n",
+			id, err, a.command("transfers", id))
+		return err
+	}
+	if t.State == wire.TransferPaused {
+		say(a.errOut, "The transfer is paused. Go on with: %s\nGive it up with: %s\nFiles that were only half copied begin anew.\n",
+			a.command("transfers", "resume", id), a.command("transfers", "cancel", id))
+	}
+	return nil
+}
+
+// outlive returns a context that ends some time after ctx.
+func outlive(ctx context.Context) (context.Context, context.CancelFunc) {
+	longer, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(grace, cancel) })
+	return longer, func() { stop(); cancel() }
+}
+
+// follower waits for the end of a transfer. It asks again and again, because the events of
+// the engine are only hints.
+type follower struct {
+	*app
+	progress *progress
+	asked    string // the last challenge that follow has returned
+}
+
+// follow returns when the transfer has ended. It returns an error when the transfer waits
+// for something that only the user can do. After that is done, follow can be called again.
+func (f *follower) follow(ctx context.Context, id string) error {
+	defer f.progress.end()
+	for pause := 50 * time.Millisecond; ; pause = min(2*pause, time.Second) {
+		var t wire.Transfer
+		if _, err := f.call(ctx, http.MethodGet, transferPath(id, ""), nil, &t); err != nil {
+			return err
+		}
+		f.progress.show(t, time.Now())
+		if t.State == wire.TransferFinished || t.State == wire.TransferCancelled {
+			return nil
+		}
+		if t.State == wire.TransferWaiting && t.Reason != nil && !t.Reason.Retryable {
+			reason := &wire.Error{Code: t.Reason.Code, Message: t.Reason.Message, Details: t.Reason.Details}
+			c := challenge(reason)
+			if c == nil {
+				return reason
+			}
+			// The queue needs a moment to notice that a challenge was answered.
+			if c.ID != f.asked {
+				f.asked = c.ID
+				return reason
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(pause):
+		}
+	}
+}

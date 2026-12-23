@@ -3,6 +3,7 @@ package testssh
 import (
 	"bytes"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -112,6 +113,116 @@ func TestMemory(t *testing.T) {
 	}
 	if !slices.Equal(asked, []string{"login", "/docs"}) {
 		t.Errorf("OnLogin and OnList saw %q", asked)
+	}
+}
+
+// Every change passes through the functions of the test, and the hash programs see what is
+// stored in the end.
+func TestStoredFiles(t *testing.T) {
+	key := NewKey(t, ssh.KeyAlgoED25519)
+	refuse := errors.New("no space left")
+	var commands []string
+	s := Start(t, Config{
+		HostKeys: []ssh.Signer{key},
+		HasSums:  true,
+		OnWrite: func(path string, offset int64, data []byte) error {
+			if path == "/full" {
+				return refuse
+			}
+			if offset == 0 && len(data) > 0 {
+				data[0] = 'X'
+			}
+			return nil
+		},
+		OnRead: func(path string, _ int64) error {
+			if path == "/secret" {
+				return refuse
+			}
+			return nil
+		},
+		OnCommand: func(method, path, target string, do func() error) error {
+			commands = append(commands, method+" "+path+" "+target)
+			if target == "/refused" {
+				return refuse
+			}
+			return do()
+		},
+	})
+	c, err := dial(s, ssh.Password(Password), key.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	client, err := sftp.NewClient(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+	write := func(path string) error {
+		f, err := client.Create(path)
+		if err != nil {
+			return err
+		}
+		_, err = f.Write([]byte("abc"))
+		return errors.Join(err, f.Close())
+	}
+	if err := write("/a b"); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := s.ReadFile("/a b"); got != "Xbc" || !ok {
+		t.Errorf("stored %q, %v", got, ok)
+	}
+	if err := write("/full"); err == nil {
+		t.Error("a refused write has succeeded")
+	}
+	s.WriteFile("/secret", "x")
+	f, err := client.Open("/secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Read(make([]byte, 1)); err == nil || errors.Is(err, io.EOF) {
+		t.Errorf("a refused read ended with %v", err)
+	}
+	if err := client.Rename("/a b", "/refused"); err == nil {
+		t.Error("a refused rename has succeeded")
+	}
+	if err := client.Rename("/a b", "/secret"); err == nil {
+		t.Error("a rename has replaced a file")
+	}
+	if err := client.PosixRename("/a b", "/secret"); err != nil {
+		t.Error(err)
+	}
+	if want := []string{"Rename /a b /refused", "Rename /a b /secret", "PosixRename /a b /secret"}; !slices.Equal(commands, want) {
+		t.Errorf("OnCommand saw %q", commands)
+	}
+
+	run := func(command string) (string, error) {
+		session, err := c.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = session.Close() }()
+		out, err := session.Output(command)
+		return string(out), err
+	}
+	for command, want := range map[string]string{
+		"md5sum":            "d41d8cd98f00b204e9800998ecf8427e  \n",
+		"md5sum /secret":    "15a6eb727bd5df864406ff300e25cb09  /secret\n",
+		"sha1sum '/secret'": "f52c9175eaba0436f3ddd88a06bf20ae2440b86a  /secret\n",
+	} {
+		got, err := run(command)
+		if err != nil || got != want {
+			t.Errorf("%s: %q, %v", command, got, err)
+		}
+	}
+	for _, command := range []string{"md5sum /gone", "sha256sum /secret"} {
+		if out, err := run(command); err == nil {
+			t.Errorf("%s: %q", command, out)
+		}
+	}
+	s.Remove("/secret")
+	if _, ok := s.ReadFile("/secret"); ok {
+		t.Error("a deleted file is still there")
 	}
 }
 

@@ -35,16 +35,18 @@ export function fromPayload(payload: ErrorPayload): EngineError {
   return new EngineError(payload)
 }
 
+// Those of "remote_" and "path_not_found" also stand for the disk of this computer.
 const titles: Record<Code | LocalCode, string> = {
   bad_request: 'The engine did not accept the request',
   unauthorized: 'This page is not signed in',
   bad_origin: 'The engine refused this page',
   bad_host: 'The engine refused this address',
   not_found: 'It no longer exists in filebridge',
-  path_not_found: 'It does not exist on the server',
+  path_not_found: 'It does not exist',
   trust_required: 'The server key needs your approval',
   not_a_folder: 'This is a file, not a folder',
   store_uninitialised: 'There is no store for connections yet',
+  in_use: 'It is still in use',
   option_invalid: 'A setting is not valid',
   option_denied: 'A setting is not allowed',
   setup_required: 'This provider needs a sign-in that is not available yet',
@@ -54,8 +56,8 @@ const titles: Record<Code | LocalCode, string> = {
   store_save_failed: 'The change was not saved',
   internal: 'Something went wrong inside filebridge',
   remote_auth_failed: 'The server refused the sign-in',
-  remote_denied: 'The server refused access',
-  remote_error: 'The server answered with an error',
+  remote_denied: 'Access was refused',
+  remote_error: 'The connection reported an error',
   remote_unreachable: 'The server cannot be reached',
   engine_stopping: 'The engine is stopping',
   remote_timeout: 'The server did not answer in time',
@@ -65,6 +67,8 @@ const titles: Record<Code | LocalCode, string> = {
 }
 
 /** A short headline for an error. The engine adds codes over time, so an unknown one is normal. */
-export function errorTitle(error: { code: string }): string {
+export function errorTitle(error: { code: string; details?: Details | undefined }): string {
+  // A server that is new to filebridge is normal. One with another key than before is not.
+  if (error.details?.challenge?.old_fingerprint !== undefined) return 'The key of this server has changed'
   return (titles as Record<string, string>)[error.code] ?? 'Something went wrong'
 }

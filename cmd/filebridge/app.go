@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -64,7 +65,8 @@ func (a *app) rootCommand() *cobra.Command {
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 	},
 		a.initCommand(), a.engineCommand(), a.statusCommand(), a.uiCommand(), a.providersCommand(),
-		a.connectionsCommand(), a.lsCommand(), a.trustCommand())
+		a.connectionsCommand(), a.lsCommand(), a.trustCommand(),
+		a.cpCommand(), a.transfersCommand())
 	root.PersistentFlags().StringVar(&a.home, "home", "", "keep all files of the engine below this `folder` (default $FILEBRIDGE_HOME, or the standard folders of the system)")
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "print the engine's answer as JSON")
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
@@ -153,7 +155,13 @@ func (a *app) report(ctx context.Context, err error) int {
 		return exitAlreadyRunning
 	}
 	if errors.Is(err, home.ErrNoEngine) {
-		say(a.errOut, "filebridge: %s\nStart it with: %s\n", err, a.command("engine", "run"))
+		say(a.errOut, "filebridge: %s\n", err)
+		// It is easy to forget the variable in a second terminal, and then the advice would start an
+		// engine in the standard folders.
+		if dirs, err := a.dirs(); err == nil {
+			say(a.errOut, "This is about the folder %s. For an engine with another one, use --home or FILEBRIDGE_HOME.\n", cmp.Or(dirs.Root, dirs.Config))
+		}
+		say(a.errOut, "Start it with: %s\n", a.command("engine", "run"))
 		return exitError
 	}
 	e, ok := errors.AsType[*wire.Error](err)
@@ -166,14 +174,7 @@ func (a *app) report(ctx context.Context, err error) int {
 			Code: e.Code, Message: e.Message, Retryable: e.Code.Retryable(), Details: e.Details,
 		}})
 	}
-	if c := challenge(err); c != nil {
-		a.describe(c)
-		args := []string{"trust", c.ID}
-		if c.OldFingerprint != "" {
-			args = append(args, "--replace")
-		}
-		say(a.errOut, "If the fingerprint is right, trust the server with: %s\n", a.command(args...))
-	}
+	a.explainTrust(err)
 	say(a.errOut, "filebridge: %s (%s)\n", e.Message, string(e.Code))
 	// The other fields with a name of their own are not something a user has typed.
 	isOption := e.Code == wire.CodeOptionInvalid || e.Code == wire.CodeOptionDenied

@@ -22,12 +22,13 @@ var classes = map[string]map[string]Class{
 	"hasher":   {"remote": Reference},
 	"union":    {"upstreams": Reference},
 	"cache": {
-		"remote":          Reference,
-		"plex_url":        URL,
-		"plex_insecure":   Weakens,
-		"db_path":         Managed,
-		"chunk_path":      Managed,
-		"tmp_upload_path": File,
+		"remote":        Reference,
+		"plex_url":      URL,
+		"plex_insecure": Weakens,
+		"db_path":       Managed,
+		"chunk_path":    Managed,
+		// With it, a file can be seen and read back before it is on the server.
+		"tmp_upload_path": Managed,
 	},
 	"crypt": {
 		"remote": Reference,
@@ -79,6 +80,10 @@ var classes = map[string]map[string]Class{
 		"download_url":            URL,
 		"sts_endpoint":            URL,
 		"ibm_iam_endpoint":        URL,
+		// With the first, rclone does not ask what it has stored. With the second, it says that
+		// every file exists.
+		"no_head":        Managed,
+		"no_head_object": Managed,
 	},
 	"seafile": {"url": URL},
 	"sftp": {
@@ -119,6 +124,7 @@ var azure = map[string]Class{
 	"client_certificate_path": File,
 	"service_principal_file":  File,
 	"endpoint":                URL,
+	"no_head_object":          Managed, // as for s3; only azureblob has it
 }
 
 // switches are the exec and weakens options that are either on or off.

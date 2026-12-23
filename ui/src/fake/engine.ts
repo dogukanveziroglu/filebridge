@@ -142,6 +142,8 @@ export class FakeEngine {
         return { status: 201, body: this.add(fields(body, 'label', 'type', 'root', 'options')) }
       case 'GET /connections/*':
         return { status: 200, body: shown(this.connection(id)) }
+      case 'PATCH /connections/*':
+        return { status: 200, body: this.change(id, fields(body, 'options').options) }
       case 'DELETE /connections/*':
         this.remove(id)
         return { status: 204 }
@@ -158,6 +160,9 @@ export class FakeEngine {
         return { status: 200, body: this.transfers.list() }
       case 'POST /transfers':
         return { status: 201, body: this.transfer(fields(body, 'sources', 'target', 'on_conflict')) }
+      case 'POST /transfers/*':
+        if (id !== 'clear') break
+        return { status: 200, body: { removed: this.transfers.clear() } }
       case 'GET /transfers/*':
         return { status: 200, body: this.transfers.get(id) }
       case 'DELETE /transfers/*':
@@ -171,8 +176,8 @@ export class FakeEngine {
       case 'POST /transfers/*/retry':
         return { status: 200, body: this.transfers.control(id, path[2] ?? '') }
       default:
-        throw new Failure('bad_request', 'no such route')
     }
+    throw new Failure('bad_request', 'no such route')
   }
 
   private signIn(ticket: unknown): Session {
@@ -256,8 +261,26 @@ export class FakeEngine {
     return shown(connection)
   }
 
+  /** Takes new values for the user name and for secrets. Any password is the right one. */
+  private change(id: string, options: unknown): Connection {
+    const connection = this.connection(id)
+    if (typeof options !== 'object' || options === null || connection.built_in) {
+      throw new Failure('bad_request', 'there is nothing to change')
+    }
+    for (const [name, value] of Object.entries(options)) {
+      const secret = form(connection.type).fields.some((each) => each.name === name && each.class === 'secret')
+      if (!secret && name !== 'user') throw new Failure('option_denied', `the option "${name}" cannot be changed`, { field: name })
+      if (value === '') throw new Failure('option_invalid', `the new value of "${name}" is empty`, { field: name })
+      connection.options[name] = secret ? { set: true } : { value }
+    }
+    if (connection.fails?.[0] === 'remote_auth_failed') delete connection.fails
+    return shown(connection)
+  }
+
   private remove(id: string): void {
     if (this.connection(id).built_in) throw new Failure('bad_request', 'the built-in connection cannot be deleted')
+    const transfer = this.transfers.using(id)
+    if (transfer) throw new Failure('in_use', `the transfer ${transfer} uses this connection; cancel it or wait for its end`)
     this.connections.splice(this.connections.indexOf(this.connection(id)), 1)
   }
 
@@ -295,11 +318,11 @@ export class FakeEngine {
     const there = find(this.connection(id).tree, path)
     if (there?.kind === 'folder' && there.trouble.slow) await wait(there.trouble.slow * 1000, signal)
     const node = this.open({ connection: id, path })
-    if (node.kind === 'file') throw new Failure('not_a_folder', `"${path}" is a file`)
+    if (node.kind !== 'folder') throw new Failure('not_a_folder', `"${path}" is not a folder`)
     const from = cursor === null ? 0 : Number(cursor)
     const all = [...node.children]
     const entries = all.slice(from, from + pageSize).map(([name, child]): Entry => {
-      const size = child.kind === 'file' ? child.size : null
+      const size = child.kind === 'folder' ? null : child.size
       return { name, path: join(path, name), kind: child.kind, size, mtime: child.mtime }
     })
     const warnings = node.trouble.warnings ?? []
@@ -358,8 +381,8 @@ export class FakeEngine {
 
 /** A connection without what only the fake engine may know. */
 function shown(connection: FakeConnection): Connection {
-  const { id, label, type, root, options, built_in, created_at } = connection
-  return { id, label, type, root, options, built_in, created_at }
+  const { id, label, type, root, options, built_in, home, created_at } = connection
+  return { id, label, type, root, options, built_in, ...(home !== undefined && { home }), created_at }
 }
 
 function form(type: string) {

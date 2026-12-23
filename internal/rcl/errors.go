@@ -7,7 +7,10 @@ import (
 	"net"
 	"net/http"
 	"net/textproto"
+	"net/url"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -32,11 +35,47 @@ func mapError(err error) error {
 		return known
 	}
 	code := errorCode(err)
-	if code == wire.CodeRemoteAuthFailed {
+	var aws awsError
+	isAWS := errors.As(err, &aws)
+	if isAWS {
+		err = answer{err, aws}
+	}
+	switch {
+	case code == wire.CodeRemoteAuthFailed && isAWS:
+		return wire.Errorf(code, "the server refused the sign-in; check the access key and the secret key: %w", err)
+	case code == wire.CodeRemoteAuthFailed:
 		return wire.Errorf(code, "the server refused the sign-in: %w", err)
 	}
 	return wire.Errorf(code, "%w", err)
 }
+
+// awsError is an error that an S3 server has sent.
+type awsError interface {
+	error
+	ErrorCode() string
+	ErrorMessage() string
+}
+
+// answer is an error with the text that comes from the server. The S3 library puts the name of the
+// request, the status and two ids in front of it, which are left out.
+type answer struct {
+	error
+	from awsError
+}
+
+func (a answer) Error() string {
+	before, _, isKnown := strings.Cut(a.error.Error(), "operation error ")
+	if !isKnown {
+		before = ""
+	}
+	code, message := a.from.ErrorCode(), a.from.ErrorMessage()
+	if message == "" || message == code { // if the answer has no body, as to a HEAD request
+		return before + "the server says " + strconv.Quote(code)
+	}
+	return before + "the server says " + strconv.Quote(message) + " (" + code + ")"
+}
+
+func (a answer) Unwrap() error { return a.error }
 
 func errorCode(err error) wire.Code {
 	// The network comes first: a connection blocked by a firewall is also a
@@ -59,7 +98,8 @@ func errorCode(err error) wire.Code {
 	return wire.CodeRemoteError
 }
 
-// isUnreachable is true if there was no connection, or if it was lost.
+// isUnreachable is true if there was no connection, if it was lost, or if the server says
+// that it has no time now. The same request can work later.
 func isUnreachable(err error) bool {
 	var dns *net.DNSError
 	if errors.As(err, &dns) {
@@ -78,6 +118,15 @@ func isUnreachable(err error) bool {
 			return true
 		}
 	}
+	// The server has closed the connection before its answer.
+	var request *url.Error
+	if errors.As(err, &request) && (errors.Is(request, io.EOF) || errors.Is(request, io.ErrUnexpectedEOF)) {
+		return true
+	}
+	// Not 502 and 504: a gateway can also give up on the same large file each time.
+	if status := httpStatus(err); status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
+		return true
+	}
 	// The SFTP library has no type for a request that it could not send.
 	return errors.Is(err, io.EOF) && strings.Contains(err.Error(), "failed to send packet")
 }
@@ -90,7 +139,14 @@ var signInTexts = []string{
 	"HTTP Error: 401",
 }
 
+// signInCodes are what S3 servers say about a wrong or an old key, with the status 403.
+var signInCodes = []string{"InvalidAccessKeyId", "SignatureDoesNotMatch", "InvalidToken", "ExpiredToken"}
+
 func isSignInFailure(err error) bool {
+	var aws awsError
+	if errors.As(err, &aws) && slices.Contains(signInCodes, aws.ErrorCode()) {
+		return true
+	}
 	const notLoggedIn = 530 // FTP
 	var ftp *textproto.Error
 	if errors.As(err, &ftp) && ftp.Code == notLoggedIn || httpStatus(err) == http.StatusUnauthorized {

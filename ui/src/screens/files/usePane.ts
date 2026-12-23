@@ -4,7 +4,7 @@ import type { Sort } from '../../components/VirtualList'
 import { type FolderView, useFolder } from '../../engine/folder'
 import { useConnections, useEngineState } from '../../engine/hooks'
 import type { Connection, Location, Transfer } from '../../engine/types'
-import { cameFrom, follow, isWithin, placeAt, placeText, readPlace, type Side, step, visit } from './place'
+import { cameFrom, follow, isWithin, placeAt, placeText, readPlace, type Side, startOf, step, visit } from './place'
 import { keyFor, nameOrder, type Row, sortRows, toRows, type Visible, visibleRows } from './rows'
 import type { SavedPane } from './saved'
 
@@ -56,7 +56,7 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
 
   // The address says where the pane is. Without it, the pane is where it was before.
   const first = side === 'left' ? connections?.[0] : (connections?.find((each) => !each.built_in) ?? connections?.[0])
-  const asked = readPlace(query.get(side)) ?? placeAt(trail) ?? (first ? { connection: first.id, path: '' } : null)
+  const asked = readPlace(query.get(side)) ?? placeAt(trail) ?? (first ? startOf(first) : null)
   const here = asked && placeText(asked)
   // The same object as long as it is the same place.
   const place = useMemo(() => readPlace(here), [here])

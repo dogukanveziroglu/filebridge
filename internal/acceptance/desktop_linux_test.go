@@ -145,6 +145,54 @@ func TestVaultThatDoesNotAnswer(t *testing.T) {
 	e.add("webdav", "", map[string]string{"url": "https://storage.example.com"})
 }
 
+// After a restart, the vault waits for the password of the user. A copy that needs a connection
+// waits as well, without a lost attempt, and goes on as soon as the vault is open. One that
+// needs none does not wait.
+func TestCopyWaitsForTheVault(t *testing.T) {
+	t.Parallel()
+	d := startDesktop(t)
+	d.logIn()
+	e := prepare(t, d.env[len(d.env)-1])
+	e.launch()
+	for deadline := time.Now().Add(20 * time.Second); e.do(http.MethodGet, "/v1/connections", nil, nil) != nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("got %+v", e.info())
+		}
+	}
+	source, _ := folder(t, 40)
+	want := readTree(t, source)
+	server, h := hookedServer(t)
+	h.set(func() { h.write = slowly })
+	id := e.copy("", wire.Location{Connection: e.addTrusted(server)}, wire.Location{Connection: e.add("local", source, nil)})
+	e.halfWay(id, 5)
+	e.stop(syscall.SIGTERM)
+	logins := server.LoginAttempts()
+
+	if err := d.keyring.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	e.launch()
+	e.await(id, "waiting for the vault", func(tr wire.Transfer) bool {
+		return tr.State == wire.TransferWaiting && tr.Reason.Code == wire.CodeStoreLocked
+	})
+	target := t.TempDir()
+	local := func(path string) wire.Location {
+		return wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(path, "/")}
+	}
+	e.complete(e.copy("", local(target), local(filepath.Join(source, "files"))))
+	wantTree(t, target, want)
+	if n := server.LoginAttempts() - logins; n != 0 {
+		t.Errorf("%d login attempts without a password", n)
+	}
+
+	h.set(func() { h.write = nil })
+	if err := d.keyring.Signal(syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	e.complete(id)
+	e.noAttempts(id)
+}
+
 // The user of a desktop never has to do anything for the store.
 func TestFirstStartOnADesktop(t *testing.T) {
 	t.Parallel()

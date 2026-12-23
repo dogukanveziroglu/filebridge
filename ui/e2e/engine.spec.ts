@@ -1,7 +1,8 @@
-import { expect, type Page, test } from '@playwright/test'
+import { expect, test } from '@playwright/test'
+import { ask, lastCopy, left, open, right, watch } from './engine'
 
 // The screens as the program serves them, with the real engine and an SSH server. Both belong to
-// TestWebScreensInBrowser in internal/acceptance, which runs this file and answers `ask`.
+// TestWebScreensInBrowser in internal/acceptance, which runs this file.
 
 interface Server {
   host: string
@@ -11,29 +12,13 @@ interface Server {
   fingerprint: string
   /** How many sign-ins the server has seen. */
   logins: number
+  /** An empty folder on this computer. */
+  target: string
 }
 
-const control = process.env['FILEBRIDGE_E2E'] ?? ''
-
-async function ask<T>(what: string): Promise<T> {
-  const response = await fetch(`${control}/${what}`, { method: 'POST' })
-  if (!response.ok) throw new Error(`${what}: ${await response.text()}`)
-  const answer: T = await response.json()
-  return answer
-}
-
-const right = (page: Page) => page.getByRole('region', { name: 'Right pane' })
-
-test('sign in, add a server, approve its key and look at its files', async ({ page }) => {
-  const problems: string[] = []
-  page.on('pageerror', (error) => problems.push(String(error)))
-  page.on('console', (message) => {
-    // The browser reports every refused request as well, which says nothing about the page.
-    if (message.type() === 'error' && !message.text().startsWith('Failed to load resource')) problems.push(message.text())
-  })
-
-  // "filebridge ui" gives this file to the browser.
-  await page.goto(`file://${await ask<string>('ui')}`)
+test('sign in, add a server, approve its key, look at its files and copy them', async ({ page }) => {
+  const problems = watch(page)
+  await open(page)
   await expect(page).toHaveURL(/^http:\/\/127\.0\.0\.1:\d+\/files\?/)
   expect(page.url()).not.toContain('ticket')
   await expect(page.getByRole('navigation', { name: 'Screens' })).toBeVisible()
@@ -61,7 +46,21 @@ test('sign in, add a server, approve its key and look at its files', async ({ pa
   await right(page).getByRole('row', { name: /^Çalışma notları/ }).dblclick()
   await expect(right(page).getByRole('row', { name: /^ığdır gezisi\.txt/ })).toBeVisible()
   await expect(right(page).getByRole('note')).toHaveCount(0)
-  await page.keyboard.press('Backspace')
+
+  // The session is still there when the page is loaded again. The copy arrives in the other pane.
+  const { origin, searchParams } = new URL(page.url())
+  const [id = ''] = searchParams.get('right')?.split(':') ?? []
+  const panes = { left: `local:${server.target.slice(1)}`, right: `${id}:` }
+  await page.goto(`${origin}/files?${new URLSearchParams(panes)}`)
+  await expect(left(page).getByText('This folder is empty')).toBeVisible()
+  await right(page).getByRole('row', { name: /^Çalışma notları/ }).click()
+  await right(page).getByRole('button', { name: /^Copy to/ }).click()
+  await expect(lastCopy(page)).toContainText('1 file copied')
+  await expect(left(page).getByRole('row', { name: /^Çalışma notları/ })).toBeVisible()
+  await lastCopy(page).getByRole('link', { name: 'Show details' }).click()
+  const copied = page.getByRole('grid', { name: 'Files of this transfer' }).getByRole('row', { name: /^ığdır gezisi\.txt/ })
+  await expect(copied).toContainText(/Copied.*(Same checksum|Read back and compared)/)
+  await page.getByRole('link', { name: 'Files', exact: true }).click()
 
   // A link that leads nowhere.
   await right(page).getByRole('row', { name: /^links/ }).dblclick()
@@ -75,6 +74,10 @@ test('sign in, add a server, approve its key and look at its files', async ({ pa
   const { fingerprint, logins } = await ask<Server>('new-key')
   await right(page).getByRole('button', { name: 'Reload' }).click()
   await expect(right(page).getByRole('alert')).toContainText('The key of this server has changed')
+  // A copy waits for the answer, and then goes on by itself.
+  await right(page).getByRole('row', { name: /^data\.csv/ }).click()
+  await right(page).getByRole('button', { name: /^Copy to/ }).click()
+  await expect(lastCopy(page)).toContainText('The copy needs you')
   await right(page).getByRole('button', { name: 'Review the server key' }).click()
   const alarm = page.getByRole('dialog', { name: /^Do not connect/ })
   await expect(alarm).toContainText(server.fingerprint)
@@ -85,6 +88,8 @@ test('sign in, add a server, approve its key and look at its files', async ({ pa
   await alarm.getByRole('button', { name: 'Replace the key' }).click()
   await expect(right(page).getByRole('row', { name: /^data\.csv/ })).toBeVisible()
   await expect(right(page).getByRole('alert')).toHaveCount(0)
+  await expect(lastCopy(page)).toContainText('1 file copied')
+  await expect(left(page).getByRole('row', { name: /^data\.csv/ })).toBeVisible()
 
   await page.getByRole('link', { name: 'Connections' }).click()
   await page.getByRole('button', { name: 'Delete Test server' }).click()

@@ -75,16 +75,21 @@ func (m *Memory) Delete(id string) error {
 	return nil
 }
 
-// SetOption implements Store.
-func (m *Memory) SetOption(id, name, value string) error {
+// SetOptions implements Store.
+func (m *Memory) SetOptions(id string, options map[string]string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c, ok := m.connections[id]
 	if !ok {
 		return notFound(id)
 	}
-	c.Options[name] = value
+	maps.Copy(c.Options, options)
 	return nil
+}
+
+// SetOption implements Store.
+func (m *Memory) SetOption(id, name, value string) error {
+	return m.SetOptions(id, map[string]string{name: value})
 }
 
 // DeleteOption implements Store.

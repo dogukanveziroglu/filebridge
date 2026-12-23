@@ -84,10 +84,16 @@ jobs:
         working-directory: ui
       - run: npm run e2e
         working-directory: ui
-      - run: go test -count=1 -timeout 25m -run '^TestWebScreensInBrowser$' ./internal/acceptance
-        env:
-          # Without it, the test is skipped.
+      # Without the variable they would be skipped, and with a wrong name there would be none.
+      # "shell: bash" also stops when go test fails.
+      - env:
           FILEBRIDGE_BROWSER: "1"
+        shell: bash
+        run: |
+          go test -count=1 -v -timeout 25m -run '^Test(WebScreens|Copy|ManyTabs)InBrowser$' ./internal/acceptance | tee result.out
+          grep '^--- PASS: TestWebScreensInBrowser ' result.out
+          grep '^--- PASS: TestCopyInBrowser ' result.out
+          grep '^--- PASS: TestManyTabsInBrowser ' result.out
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -135,6 +141,16 @@ jobs:
           go test -race -count=1 -v ./internal/vault | tee result.out
           grep '^--- PASS: TestGnomeKeyring ' result.out
           grep '^--- PASS: TestUnlock ' result.out
+      # And for copies that need a disk of their own or a vault. A test whose parts are all
+      # skipped passes as well.
+      - if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          go test -race -count=1 -v -run '^Test(UnmountedDisk|NoSpaceOnTheDisk|CopyWaitsForTheVault|FirstStartOnADesktop|VaultThatDoesNotAnswer)$' ./internal/acceptance | tee result.out
+          for name in UnmountedDisk NoSpaceOnTheDisk CopyWaitsForTheVault FirstStartOnADesktop VaultThatDoesNotAnswer; do
+            grep "^--- PASS: Test$name " result.out
+          done
+          if grep -e '--- SKIP' result.out; then exit 1; fi
       # Only here is a real keychain. The program is built without cgo, the race detector
       # needs it, and the calls into the system take another way with each.
       - if: runner.os == 'macOS'

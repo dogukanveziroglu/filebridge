@@ -222,6 +222,7 @@ func everyCall(s Store) map[string]error {
 		"Connections": list, "Connection": one, "TrustedKey": key,
 		"Add":          s.Add(Connection{ID: "c_new"}),
 		"Delete":       s.Delete("c_1"),
+		"SetOptions":   s.SetOptions("c_1", map[string]string{"pass": "x"}),
 		"SetOption":    s.SetOption("c_1", "token", "x"),
 		"DeleteOption": s.DeleteOption("c_1", "token"),
 		"Trust":        s.Trust(TrustedKey{Address: "192.0.2.1:22"}),
@@ -437,12 +438,18 @@ func TestWaitingForTheUser(t *testing.T) {
 		t.Error("the question has a time limit, so a second one would follow")
 	}
 
-	close(hold)
-	for deadline := time.Now().Add(10 * time.Second); s.State() != Ready; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the answer of the user had no effect")
-		}
+	select {
+	case <-s.Opened():
+		t.Error("the locked store is said to be open")
+	default:
 	}
+	close(hold)
+	select {
+	case <-s.Opened():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the answer of the user had no effect")
+	}
+	wantState(t, s, Ready)
 	if _, err := s.Connection("c_1"); err != nil {
 		t.Error(err)
 	}
@@ -818,6 +825,14 @@ func TestCopy(t *testing.T) {
 	if !bytes.Equal(before, load(t, s.path()+backup)) {
 		t.Error("a renewed token replaced the copy")
 	}
+	// A new password does, because the user may have mistyped it.
+	must(t, s.SetOptions("c_2", map[string]string{"pass": "p3"}))
+	if now, err := s.Connection("c_2"); err != nil || !reflect.DeepEqual(now.Options, map[string]string{"host": "a", "pass": "p3"}) {
+		t.Errorf("after the change: %+v, %v", now, err)
+	}
+	if old, err := s.copy().Connection("c_2"); err != nil || old.Options["pass"] != "p2" {
+		t.Errorf("the copy after the change: %+v, %v", old, err)
+	}
 
 	must(t, s.Delete("c_1"))
 	restored := s.copy()
@@ -827,7 +842,7 @@ func TestCopy(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("the copy has %+v, %v; want it without secrets", got, err)
 	}
-	if other, err := restored.Connection("c_2"); err != nil || other.Options["pass"] != "p2" {
+	if other, err := restored.Connection("c_2"); err != nil || other.Options["pass"] != "p3" {
 		t.Errorf("the other connection in the copy: %+v, %v", other, err)
 	}
 
@@ -890,10 +905,11 @@ func wantFailedSaves(t *testing.T, s *testStore, repair func()) {
 	t.Helper()
 	before := load(t, s.path())
 	for what, err := range map[string]error{
-		"Add":       s.Add(Connection{ID: "c_new"}),
-		"Delete":    s.Delete("c_1"),
-		"SetOption": s.SetOption("c_1", "token", "x"),
-		"Trust":     s.Trust(TrustedKey{Address: "192.0.2.1:22"}),
+		"Add":        s.Add(Connection{ID: "c_new"}),
+		"Delete":     s.Delete("c_1"),
+		"SetOptions": s.SetOptions("c_1", map[string]string{"pass": "x"}),
+		"SetOption":  s.SetOption("c_1", "token", "x"),
+		"Trust":      s.Trust(TrustedKey{Address: "192.0.2.1:22"}),
 	} {
 		wantCode(t, what, err, wire.CodeStoreSaveFailed)
 	}

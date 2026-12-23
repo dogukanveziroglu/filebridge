@@ -5,7 +5,7 @@ import { Menu, type MenuItem, type Point } from '../../components/Menu'
 import { Name } from '../../components/Name'
 import { type Column, VirtualList } from '../../components/VirtualList'
 import { useConnections } from '../../engine/hooks'
-import type { Location } from '../../engine/types'
+import type { EntryKind, Location } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { cx } from '../../lib/cx'
 import { useKeptFocus } from '../../lib/focus'
@@ -16,13 +16,20 @@ import { type Picked, refusal } from './copy'
 import { beginDrag, type Drag, isDrag } from './drag'
 import styles from './Files.module.css'
 import { PathBar } from './PathBar'
-import { parentOf, placeText, type Side } from './place'
+import { parentOf, placeText, type Side, startOf } from './place'
 import type { Row } from './rows'
 import type { PaneState } from './usePane'
 
 const problems: Record<NonNullable<Row['problem']>, string> = {
   bytes: 'This name is not valid text. filebridge can show it, but not open or copy it yet.',
   twice: 'Another entry has the same name. filebridge cannot tell them apart and does not copy them.',
+}
+
+// What the icon says to those who see it. A file needs no word.
+const kinds: Partial<Record<EntryKind, string>> = {
+  folder: 'folder',
+  link: 'symbolic link, cannot be copied',
+  special: 'special file, cannot be copied',
 }
 
 const columns: readonly Column<Row>[] = [
@@ -33,9 +40,9 @@ const columns: readonly Column<Row>[] = [
     sortable: true,
     render: ({ entry, problem }) => (
       <>
-        <Icon name={entry.kind} className={styles[entry.kind]} />
+        <Icon name={entry.kind} className={styles[entry.kind === 'folder' ? 'folder' : 'file']} />
         <Name>{entry.name}</Name>
-        {entry.kind === 'folder' && <span className="visually-hidden">, folder</span>}
+        {kinds[entry.kind] && <span className="visually-hidden">, {kinds[entry.kind]}</span>}
         {problem && (
           <span className={styles['problem']} data-tip={problems[problem]}>
             <Icon name="warning" />
@@ -341,7 +348,7 @@ function ConnectionPicker({ pane: { place, connection, server, go } }: { pane: P
     ...(data ?? []).map((each) => ({
       label: visibleText(each.label),
       checked: each.id === place?.connection,
-      onSelect: () => go({ connection: each.id, path: '' }),
+      onSelect: () => go(startOf(each)),
     })),
     ...(data?.length ? (['separator'] as const) : []),
     { label: 'Add a connection…', icon: 'plus', onSelect: () => navigate('connections', { add: '' }) },
@@ -397,10 +404,15 @@ function Summary({ pane: { view, list, chosen } }: { pane: PaneState }) {
 
 function selectionText(rows: readonly Row[], total: number): string {
   const files = rows.filter(({ entry }) => entry.kind === 'file')
-  const folders = rows.length - files.length
+  const folders = rows.filter(({ entry }) => entry.kind === 'folder').length
+  const others = rows.length - files.length - folders
   const bytes = files.reduce((sum, { entry }) => sum + (entry.size ?? 0), 0)
   const unknown = files.some(({ entry }) => entry.size === null)
-  const what = [folders > 0 && plural(folders, 'folder'), files.length > 0 && plural(files.length, 'file')]
+  const what = [
+    folders > 0 && plural(folders, 'folder'),
+    files.length > 0 && plural(files.length, 'file'),
+    others > 0 && plural(others, 'link or special file', 'links or special files'),
+  ]
   // Nobody has counted what is in the folders.
   const size = files.length > 0 && `${unknown ? 'at least ' : ''}${formatBytes(bytes)}${folders > 0 ? ' without the folders' : ''}`
   const whole = rows.length < total ? ` of ${plural(total, 'entry', 'entries')}` : ''

@@ -1,9 +1,11 @@
-import { Activity, type ReactNode, useEffect, useRef } from 'react'
+import { Activity, type ReactNode, useEffect, useRef, useState } from 'react'
 import { navigate, useQuery } from '../../app/router'
 import { Button } from '../../components/Button'
 import { ErrorPanel } from '../../components/ErrorPanel'
 import { Screen } from '../../components/Screen'
 import { EmptyState, Loading } from '../../components/States'
+import { toastError } from '../../components/Toast'
+import { isAbort, toEngineError } from '../../engine/errors'
 import { useConnections, useEngine, useTransfers } from '../../engine/hooks'
 import { filterNamed } from './filters'
 import styles from './index.module.css'
@@ -35,7 +37,7 @@ export function TransfersScreen() {
     <div ref={box} className={styles['box']}>
       {/* The list stays below an open transfer, with its place of scrolling. */}
       <Activity mode={id === null ? 'visible' : 'hidden'}>
-        <Screen title="Transfers" nextFocus={linkNear}>
+        <Screen title="Transfers" nextFocus={linkNear} actions={<ClearButton />}>
           <Transfers>
             {transfers?.length === 0 ? (
               <EmptyState icon="transfers" title="No transfers" action={<Button onClick={() => navigate('files')}>Open Files</Button>}>
@@ -63,6 +65,29 @@ export function TransfersScreen() {
         </Screen>
       )}
     </div>
+  )
+}
+
+/** Takes everything off the list that needs nobody to look at it. It has the same rule as the engine. */
+function ClearButton() {
+  const store = useEngine()
+  const { data: transfers } = useTransfers()
+  const [busy, setBusy] = useState(false)
+  if (!transfers?.some(({ state, files, warnings }) => state === 'finished' && files.failed === 0 && warnings.length === 0)) return null
+  const clear = () => {
+    setBusy(true)
+    store
+      .clearTransfers()
+      .catch((err: unknown) => {
+        if (!isAbort(err)) toastError(toEngineError(err))
+      })
+      .finally(() => setBusy(false))
+  }
+  const tip = 'Only from this list: no file is deleted. Transfers with failed files or warnings stay, and so do cancelled ones.'
+  return (
+    <Button icon="close" busy={busy} onClick={clear} data-tip={tip} aria-description={tip}>
+      Remove finished ones
+    </Button>
   )
 }
 

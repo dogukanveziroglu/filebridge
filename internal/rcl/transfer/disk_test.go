@@ -1,0 +1,99 @@
+package transfer
+
+import (
+	"errors"
+	"net/http"
+	system "runtime"
+	"testing"
+
+	"github.com/dogukanveziroglu/filebridge/internal/testssh"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// The queue asks this before each file, so it must not cost more than one request.
+func TestHas(t *testing.T) {
+	t.Parallel()
+	files := New(runtime)
+	var asked []string
+	dav := webDAV(t, func(_ string, _ http.ResponseWriter, r *http.Request) bool {
+		asked = append(asked, r.Method+" "+r.Header.Get("Depth")+" "+r.URL.Path)
+		return false
+	})
+	dav.write("dir/file", "content")
+	dav.wantFile(t, "dir/file", "content")
+	if _, err := files.Names(t.Context(), dav.id); err != nil { // opens it
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{"": true, "dir": true, "dir/file": true, "gone": false, "gone/file": false} {
+		asked = nil
+		if got, err := files.Has(t.Context(), dav.at(path)); err != nil || got != want {
+			t.Errorf("%q: %t, %v", path, got, err)
+		}
+		if len(asked) != 1 || asked[0] != "PROPFIND 0 /"+path {
+			t.Errorf("%q: asked %q", path, asked)
+		}
+	}
+	for name, to := range map[string]*target{"ftp": ftpServer(t, ftpConfig{}), "memory": memory(t), "s3": s3Bucket(t, nil, nil)} {
+		to.write("file", "content")
+		if found, err := files.Has(t.Context(), to.at("file")); found || !errors.Is(err, errors.ErrUnsupported) {
+			t.Errorf("%s: %t, %v", name, found, err)
+		}
+	}
+	_, err := files.Has(t.Context(), wire.Location{Connection: "c_unknown"})
+	wantCode(t, err, wire.CodeNotFound)
+}
+
+// Two names that look the same to rclone, with the same size and time. Each copy has to get the
+// content of its own file, and the same name.
+func TestNamesStayAsTheyAre(t *testing.T) {
+	t.Parallel()
+	names := []string{"a‛b", "a‛‛b", "AC／DC", "AC‛／DC", "␊", "\n", "．", "‛．", "␀"}
+	switch system.GOOS {
+	case "windows":
+		t.Skip("such names cannot be on a disk")
+	case "linux":
+		names = append(names, "bad\xff")
+	}
+	files := New(runtime)
+	source, back := localDisk(t), localDisk(t)
+	server, _ := sftpServer(t, testssh.Config{})
+	for _, name := range names {
+		source.write(name, (name + "          ")[:10])
+	}
+	for _, step := range [][2]*target{{source, server}, {server, back}} {
+		from, to := step[0], step[1]
+		listing, err := files.List(t.Context(), from.at(""))
+		if err != nil || !listing.Complete || len(listing.Entries) != len(names) {
+			t.Fatalf("%d of %d entries: %+v, %v", len(listing.Entries), len(names), listing, err)
+		}
+		for _, e := range listing.Entries {
+			copyTo(t, files, from.at(e.Path), to.at(e.Name))
+		}
+		for _, name := range names {
+			to.wantFile(t, name, (name + "          ")[:10])
+		}
+	}
+}
+
+// The queue has to know how each target writes ／. Otherwise "AC／DC" of the local disk would get
+// a quote sign in its name on an object store.
+func TestNamesSayHowASlashIsWritten(t *testing.T) {
+	t.Parallel()
+	files := New(runtime)
+	server, _ := sftpServer(t, testssh.Config{})
+	for name, test := range map[string]struct {
+		to    *target
+		slash string
+	}{
+		"sftp": {server, "‛／"}, "s3": {s3Bucket(t, nil, nil), "／"}, "webdav": {webDAV(t, nil), "／"}, "ftp": {ftpServer(t, ftpConfig{}), "／"},
+	} {
+		names, err := files.Names(t.Context(), test.to.id)
+		if err != nil || names.Slash != test.slash {
+			t.Errorf("%s: %+v, %v", name, names, err)
+		}
+		source := localDisk(t)
+		source.write("a", "content")
+		copyTo(t, files, source.at("a"), test.to.at("AC"+test.slash+"DC"))
+		test.to.wantFile(t, "AC／DC", "content") // on the server itself
+	}
+}

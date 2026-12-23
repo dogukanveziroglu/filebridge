@@ -1,7 +1,7 @@
 // Package testssh is an SSH server with the SFTP subsystem for tests. It listens on
-// 127.0.0.1 only, and it can misbehave on purpose: change its host key, freeze, or
-// stay silent. It counts connections and login attempts, which is how a test proves
-// that no password was sent.
+// 127.0.0.1 only, and it can misbehave on purpose: change its host key, freeze, stay
+// silent, or do whatever a test wants with the files it stores. It counts connections and
+// login attempts, which is how a test proves that no password was sent.
 package testssh
 
 import (
@@ -10,10 +10,19 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/md5"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha1"
+	"encoding/hex"
 	"errors"
+	"hash"
+	"io"
+	"math"
 	"net"
+	"os"
+	"path"
+	"strings"
 	"sync"
 	"testing"
 
@@ -41,6 +50,15 @@ type Config struct {
 	// folder in memory. A function that waits makes the server slow at that point.
 	OnLogin func()
 	OnList  func(path string)
+	// OnRead and OnWrite run before the server reads or stores a part of a file in memory.
+	// They can wait, or return an error for the client. OnWrite may change the data.
+	OnRead  func(path string, offset int64) error
+	OnWrite func(path string, offset int64, data []byte) error
+	// OnCommand runs instead of a change in memory other than writing, and calls do to have
+	// it done. The method is Rename, PosixRename, Remove, Mkdir or another one of sftp.Request.
+	OnCommand func(method, path, target string, do func() error) error
+	// HasSums makes the server know the programs md5sum and sha1sum, for files in memory.
+	HasSums bool
 }
 
 // Server is a running server. It is closed when the test ends.
@@ -48,7 +66,8 @@ type Server struct {
 	t        testing.TB
 	cfg      Config
 	listener net.Listener
-	memory   sftp.Handlers
+	memory   sftp.Handlers // for the methods of Server
+	files    sftp.Handlers // for clients: memory with the functions of Config in front
 	wg       sync.WaitGroup
 
 	mu       sync.Mutex
@@ -75,12 +94,22 @@ func Start(t testing.TB, cfg Config) *Server {
 		t:        t,
 		cfg:      cfg,
 		listener: l,
-		memory:   sftp.InMemHandler(),
+		memory:   steadyMemory(),
 		hostKeys: cfg.HostKeys,
 		conns:    make(map[*conn]bool),
 	}
+	s.files = s.memory
 	if cfg.OnList != nil {
-		s.memory.FileList = watchedLister{s.memory.FileList, cfg.OnList}
+		s.files.FileList = watchedLister{s.memory.FileList, cfg.OnList}
+	}
+	if cfg.OnRead != nil {
+		s.files.FileGet = watchedReader{s.memory.FileGet, cfg.OnRead}
+	}
+	if cfg.OnWrite != nil {
+		s.files.FilePut = watchedWriter{s.memory.FilePut, cfg.OnWrite}
+	}
+	if cfg.OnCommand != nil {
+		s.files.FileCmd = watchedCommander{s.memory.FileCmd, cfg.OnCommand}
 	}
 	s.wg.Go(s.accept)
 	t.Cleanup(s.Close)
@@ -222,6 +251,57 @@ func (s *Server) WriteFile(path, content string) {
 	}
 }
 
+// ReadFile returns the content of a file in memory, and false if there is no such file.
+func (s *Server) ReadFile(path string) (string, bool) {
+	s.t.Helper()
+	req := sftp.NewRequest("Get", path)
+	req.Flags = 0x01 // SSH_FXF_READ
+	r, err := s.memory.FileGet.Fileread(req)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false
+	}
+	var content []byte
+	if err == nil {
+		content, err = io.ReadAll(io.NewSectionReader(r, 0, math.MaxInt64))
+	}
+	if err != nil {
+		s.t.Errorf("testssh: read %q: %v", path, err) // also from other goroutines
+	}
+	return string(content), true
+}
+
+// Tree returns everything below a folder in memory by its path from there: the content of
+// each file, and "" for each folder, whose path ends with /.
+func (s *Server) Tree(folder string) map[string]string {
+	s.t.Helper()
+	tree := map[string]string{}
+	list, err := s.memory.FileList.Filelist(sftp.NewRequest("List", folder))
+	if err != nil {
+		s.t.Errorf("testssh: list %q: %v", folder, err)
+		return tree
+	}
+	for _, info := range list.(entries) {
+		at := path.Join(folder, info.Name())
+		if !info.IsDir() {
+			tree[info.Name()], _ = s.ReadFile(at)
+			continue
+		}
+		tree[info.Name()+"/"] = ""
+		for below, content := range s.Tree(at) {
+			tree[info.Name()+"/"+below] = content
+		}
+	}
+	return tree
+}
+
+// Remove deletes a file in memory.
+func (s *Server) Remove(path string) {
+	s.t.Helper()
+	if err := s.memory.FileCmd.Filecmd(sftp.NewRequest("Remove", path)); err != nil {
+		s.t.Errorf("testssh: remove %q: %v", path, err)
+	}
+}
+
 // Close stops the server and closes all connections. It can be called more than once.
 func (s *Server) Close() {
 	s.mu.Lock()
@@ -326,13 +406,14 @@ func (s *Server) session(channel ssh.Channel, requests <-chan *ssh.Request) {
 			s.serveSFTP(channel)
 			return
 		case req.Type == "exec":
-			// rclone runs one harmless command to find out the type of the shell. The
-			// answer is the one of a Unix shell; everything else is an unknown command.
 			_ = req.Reply(true, nil)
-			status := struct{ Status uint32 }{127}
-			if bytes.Contains(req.Payload, []byte("%ComSpec%")) {
-				_, _ = channel.Write([]byte("%ComSpec%\n"))
-				status.Status = 0
+			status := struct{ Status uint32 }{127} // an unknown command
+			var command struct{ Text string }
+			if ssh.Unmarshal(req.Payload, &command) == nil {
+				if answer, ok := s.run(command.Text); ok {
+					_, _ = io.WriteString(channel, answer+"\n")
+					status.Status = 0
+				}
 			}
 			_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(status))
 			return
@@ -342,15 +423,117 @@ func (s *Server) session(channel ssh.Channel, requests <-chan *ssh.Request) {
 	}
 }
 
+// run answers a command as a Unix shell would. rclone runs a harmless one to find out the
+// type of the shell, and the others to see whether they work and to use them.
+func (s *Server) run(command string) (answer string, ok bool) {
+	if strings.Contains(command, "%ComSpec%") {
+		return "%ComSpec%", true
+	}
+	program, path, _ := strings.Cut(command, " ")
+	sums := map[string]hash.Hash{"md5sum": md5.New(), "sha1sum": sha1.New()}
+	sum := sums[program]
+	if !s.cfg.HasSums || sum == nil {
+		return "", false
+	}
+	if path != "" { // else the input, which is empty
+		path = strings.NewReplacer("\\", "", "'", "").Replace(path)
+		content, ok := s.ReadFile(path)
+		if !ok {
+			return "", false
+		}
+		_, _ = io.WriteString(sum, content)
+	}
+	return hex.EncodeToString(sum.Sum(nil)) + "  " + path, true
+}
+
 func (s *Server) serveSFTP(channel ssh.Channel) {
 	if s.cfg.Dir == "" {
-		_ = sftp.NewRequestServer(channel, s.memory).Serve()
+		_ = sftp.NewRequestServer(channel, s.files).Serve()
 		return
 	}
 	server, err := sftp.NewServer(channel, sftp.WithServerWorkingDirectory(s.cfg.Dir))
 	if err == nil {
 		_ = server.Serve()
 	}
+}
+
+// steadyMemory is sftp.InMemHandler without a flaw: that one reads the names of files for a
+// list while a rename may change them.
+func steadyMemory() sftp.Handlers {
+	h, names := sftp.InMemHandler(), &sync.RWMutex{}
+	h.FileCmd, h.FileList = steadyCommander{h.FileCmd, names}, steadyLister{h.FileList, names}
+	return h
+}
+
+type steadyCommander struct {
+	sftp.FileCmder
+	names *sync.RWMutex
+}
+
+func (c steadyCommander) Filecmd(r *sftp.Request) error {
+	c.names.Lock()
+	defer c.names.Unlock()
+	return c.FileCmder.Filecmd(r)
+}
+
+func (c steadyCommander) PosixRename(r *sftp.Request) error {
+	c.names.Lock()
+	defer c.names.Unlock()
+	return c.FileCmder.(sftp.PosixRenameFileCmder).PosixRename(r)
+}
+
+type steadyLister struct {
+	sftp.FileLister
+	names *sync.RWMutex
+}
+
+func (l steadyLister) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
+	l.names.RLock()
+	defer l.names.RUnlock()
+	return snapshot(l.FileLister.Filelist(r))
+}
+
+func (l steadyLister) Lstat(r *sftp.Request) (sftp.ListerAt, error) {
+	l.names.RLock()
+	defer l.names.RUnlock()
+	return snapshot(l.FileLister.(sftp.LstatFileLister).Lstat(r))
+}
+
+// entries is a list that does not change any more.
+type entries []os.FileInfo
+
+type entry struct {
+	os.FileInfo
+	name string
+}
+
+func (e entry) Name() string { return e.name }
+
+func snapshot(list sftp.ListerAt, err error) (sftp.ListerAt, error) {
+	if err != nil {
+		return nil, err
+	}
+	var all entries
+	for part := make([]os.FileInfo, 100); ; {
+		n, err := list.ListAt(part, int64(len(all)))
+		for _, info := range part[:n] {
+			all = append(all, entry{info, info.Name()})
+		}
+		if errors.Is(err, io.EOF) {
+			return all, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+}
+
+func (e entries) ListAt(to []os.FileInfo, offset int64) (int, error) {
+	n := copy(to, e[min(offset, int64(len(e))):])
+	if n < len(to) {
+		return n, io.EOF
+	}
+	return n, nil
 }
 
 // watchedLister runs a function before it lists a folder.
@@ -364,6 +547,66 @@ func (l watchedLister) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 		l.onList(r.Filepath)
 	}
 	return l.FileLister.Filelist(r)
+}
+
+type watchedReader struct {
+	sftp.FileReader
+	onRead func(path string, offset int64) error
+}
+
+func (w watchedReader) Fileread(r *sftp.Request) (io.ReaderAt, error) {
+	file, err := w.FileReader.Fileread(r)
+	if err != nil {
+		return nil, err
+	}
+	return readerAt(func(p []byte, offset int64) (int, error) {
+		if err := w.onRead(r.Filepath, offset); err != nil {
+			return 0, err
+		}
+		return file.ReadAt(p, offset)
+	}), nil
+}
+
+type watchedWriter struct {
+	sftp.FileWriter
+	onWrite func(path string, offset int64, data []byte) error
+}
+
+func (w watchedWriter) Filewrite(r *sftp.Request) (io.WriterAt, error) {
+	file, err := w.FileWriter.Filewrite(r)
+	if err != nil {
+		return nil, err
+	}
+	return writerAt(func(p []byte, offset int64) (int, error) {
+		if err := w.onWrite(r.Filepath, offset, p); err != nil {
+			return 0, err
+		}
+		return file.WriteAt(p, offset)
+	}), nil
+}
+
+type (
+	readerAt func(p []byte, offset int64) (int, error)
+	writerAt func(p []byte, offset int64) (int, error)
+)
+
+func (f readerAt) ReadAt(p []byte, offset int64) (int, error)  { return f(p, offset) }
+func (f writerAt) WriteAt(p []byte, offset int64) (int, error) { return f(p, offset) }
+
+type watchedCommander struct {
+	sftp.FileCmder
+	onCommand func(method, path, target string, do func() error) error
+}
+
+func (w watchedCommander) Filecmd(r *sftp.Request) error {
+	return w.onCommand(r.Method, r.Filepath, r.Target, func() error { return w.FileCmder.Filecmd(r) })
+}
+
+// PosixRename replaces the target, other than the Rename of Filecmd.
+func (w watchedCommander) PosixRename(r *sftp.Request) error {
+	return w.onCommand(r.Method, r.Filepath, r.Target, func() error {
+		return w.FileCmder.(sftp.PosixRenameFileCmder).PosixRename(r)
+	})
 }
 
 // conn is a connection that stops moving data while the server is frozen.

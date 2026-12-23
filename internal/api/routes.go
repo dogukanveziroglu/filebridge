@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/hex"
 	"net/http"
 	"slices"
@@ -8,16 +9,10 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-func (s *server) routes() {
-	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if !isScreen(r) || r.ContentLength != 0 {
-			s.fail(w, r, errNoRoute)
-			return
-		}
-		s.Screens.ServeHTTP(patient{w}, r)
-	})
+// routes is the whole API. Every other path outside of /v1 is one of the web screens.
+func (s *server) routes() []route {
 	const ok = http.StatusOK
-	for _, rt := range []route{
+	return []route{
 		{pattern: "GET " + helloPath, status: ok, handle: s.hello, query: []string{"client", "nonce"}, always: true},
 		{pattern: "GET /v1/engine", status: ok, handle: s.engine},
 		{pattern: "POST /v1/engine/stop", status: http.StatusAccepted, handle: s.stop},
@@ -26,15 +21,25 @@ func (s *server) routes() {
 		{pattern: "GET /v1/connections", status: ok, handle: s.connections},
 		{pattern: "POST /v1/connections", status: http.StatusCreated, handle: s.create, body: true},
 		{pattern: "GET /v1/connections/{id}", status: ok, handle: s.connection},
-		{pattern: "DELETE /v1/connections/{id}", status: http.StatusNoContent, handle: s.delete},
+		{pattern: "PATCH /v1/connections/{id}", status: ok, handle: s.update, body: true},
+		{pattern: "DELETE /v1/connections/{id}", status: http.StatusNoContent, handle: s.delete, query: []string{"force"}},
 		{pattern: "POST /v1/connections/{id}/check", status: ok, handle: s.checkConnection},
 		{pattern: "GET /v1/connections/{id}/files", status: ok, handle: s.files, query: []string{"path", "cursor"}},
 		{pattern: "POST /v1/trust/{challenge}", status: http.StatusNoContent, handle: s.trust, body: true},
 		{pattern: "POST /v1/ui/tickets", status: http.StatusCreated, handle: s.newTicket},
 		{pattern: "GET /v1/ui/tickets/{id}", status: ok, handle: s.ticket},
 		{pattern: "POST " + sessionPath, status: http.StatusCreated, handle: s.newSession, body: true},
-	} {
-		s.add(rt)
+		{pattern: "GET /v1/transfers", status: ok, handle: s.transfers},
+		{pattern: "POST /v1/transfers", status: http.StatusCreated, handle: s.createTransfer, body: true},
+		{pattern: "POST /v1/transfers/clear", status: ok, handle: s.clearTransfers},
+		{pattern: "GET /v1/transfers/{id}", status: ok, handle: s.oneTransfer(s.Transfers.Get)},
+		{pattern: "DELETE /v1/transfers/{id}", status: http.StatusNoContent, handle: s.removeTransfer},
+		{pattern: "GET /v1/transfers/{id}/items", status: ok, handle: s.transferItems, query: []string{"state", "cursor"}},
+		{pattern: "POST /v1/transfers/{id}/pause", status: ok, handle: s.oneTransfer(s.Transfers.Pause)},
+		{pattern: "POST /v1/transfers/{id}/resume", status: ok, handle: s.oneTransfer(s.Transfers.Resume)},
+		{pattern: "POST /v1/transfers/{id}/cancel", status: ok, handle: s.oneTransfer(s.Transfers.Cancel)},
+		{pattern: "POST /v1/transfers/{id}/retry", status: ok, handle: s.oneTransfer(s.Transfers.Retry)},
+		{pattern: "GET /v1/events", stream: s.stream},
 	}
 }
 
@@ -99,8 +104,20 @@ func (s *server) create(r *http.Request) (any, error) {
 	return s.Backend.Create(r.Context(), n)
 }
 
+func (s *server) update(r *http.Request) (any, error) {
+	var c wire.ConnectionChange
+	if err := decode(r, &c); err != nil {
+		return nil, err
+	}
+	return s.Backend.Update(r.Context(), r.PathValue("id"), c)
+}
+
 func (s *server) delete(r *http.Request) (any, error) {
-	return nil, s.Backend.Delete(r.PathValue("id"))
+	force := r.URL.Query().Get("force")
+	if force != "" && force != "true" {
+		return nil, wire.Errorf(wire.CodeBadRequest, "force must be true or left out").WithField("force")
+	}
+	return nil, s.Backend.Delete(r.PathValue("id"), force != "")
 }
 
 func (s *server) checkConnection(r *http.Request) (any, error) {
@@ -127,6 +144,71 @@ func (s *server) trust(r *http.Request) (any, error) {
 		return nil, err
 	}
 	return nil, s.Backend.Trust(r.Context(), r.PathValue("challenge"), d.Decision)
+}
+
+func (s *server) transfers(r *http.Request) (any, error) {
+	all, err := s.Transfers.List(r.Context())
+	views := make([]wire.Transfer, len(all))
+	for i, t := range all {
+		views[i] = s.transfer(t)
+	}
+	return views, err
+}
+
+func (s *server) createTransfer(r *http.Request) (any, error) {
+	var n wire.NewTransfer
+	if err := decode(r, &n); err != nil {
+		return nil, err
+	}
+	t, err := s.Transfers.Create(r.Context(), n)
+	return s.transfer(t), err
+}
+
+// oneTransfer makes the handler for a call that needs only an id and returns the transfer.
+func (s *server) oneTransfer(call func(ctx context.Context, id string) (wire.Transfer, error)) func(*http.Request) (any, error) {
+	return func(r *http.Request) (any, error) {
+		t, err := call(r.Context(), r.PathValue("id"))
+		return s.transfer(t), err
+	}
+}
+
+func (s *server) removeTransfer(r *http.Request) (any, error) {
+	return nil, s.Transfers.Remove(r.Context(), r.PathValue("id"))
+}
+
+func (s *server) clearTransfers(r *http.Request) (any, error) {
+	removed, err := s.Transfers.Clear(r.Context())
+	return wire.ClearedTransfers{Removed: removed}, err
+}
+
+func (s *server) transferItems(r *http.Request) (any, error) {
+	q := r.URL.Query()
+	page, err := s.Transfers.Items(r.Context(), r.PathValue("id"), wire.ItemState(q.Get("state")), q.Get("cursor"))
+	items := make([]wire.TransferItem, len(page.Items))
+	for i, item := range page.Items {
+		item.Error = s.reason(item.Error)
+		items[i] = item
+	}
+	page.Items = items
+	return page, err
+}
+
+// transfer is t as clients may see it.
+func (s *server) transfer(t wire.Transfer) wire.Transfer {
+	t.Sources = list(t.Sources)
+	t.Warnings = s.redacted(t.Warnings)
+	t.Reason = s.reason(t.Reason)
+	return t
+}
+
+// reason filters an error that is part of an answer.
+func (s *server) reason(e *wire.ErrorPayload) *wire.ErrorPayload {
+	if e == nil {
+		return nil
+	}
+	clean := *e
+	clean.Message = s.clean(e.Message)
+	return &clean
 }
 
 // list turns nil into an empty list, which JSON would otherwise send as null.

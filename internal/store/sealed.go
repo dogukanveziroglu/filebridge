@@ -70,6 +70,7 @@ type Sealed struct {
 	path    string
 	running context.Context // ends with Close
 	stop    context.CancelFunc
+	ready   chan struct{} // closed when the store is open; then it stays open
 
 	// saving is held while the file is written, which can take long on a slow disk.
 	saving sync.Mutex
@@ -115,7 +116,7 @@ func (a *attempt) wait(ctx context.Context) bool {
 // Open opens the store in cfg.Dir. State and Warnings tell the result. If that takes more
 // than a moment, or when ctx ends, Open returns and the attempt goes on.
 func Open(ctx context.Context, cfg Config) *Sealed {
-	s := &Sealed{cfg: cfg, path: filepath.Join(cfg.Dir, fileName)}
+	s := &Sealed{cfg: cfg, path: filepath.Join(cfg.Dir, fileName), ready: make(chan struct{})}
 	s.running, s.stop = context.WithCancel(context.Background())
 	s.problem = errWaiting
 	s.mu.Lock()
@@ -152,6 +153,10 @@ func (s *Sealed) State() State {
 	}
 }
 
+// Opened returns a channel that is closed as soon as the store is Ready, which it then stays.
+// Waiting for it asks nobody for the key.
+func (s *Sealed) Opened() <-chan struct{} { return s.ready }
+
 // Warnings returns what the user has to know about the store, for GET /v1/engine.
 func (s *Sealed) Warnings() []string {
 	s.mu.Lock()
@@ -164,6 +169,14 @@ func (s *Sealed) Warnings() []string {
 		warnings = append(warnings, "Connections cannot be used: "+s.problem.Message)
 	}
 	return warnings
+}
+
+// KeyFile returns the full path of the file with the key of the store. It is empty if the key is
+// somewhere else, or if nobody could read the store yet.
+func (s *Sealed) KeyFile() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.keyFile
 }
 
 // Connections implements Store.
@@ -223,6 +236,11 @@ func (s *Sealed) Delete(id string) error {
 		stripped.connections[id] = copyConnection(c)
 		return stripped
 	})
+}
+
+// SetOptions implements Store.
+func (s *Sealed) SetOptions(id string, options map[string]string) error {
+	return s.change(func(m *Memory) error { return m.SetOptions(id, options) }, (*Memory).clone)
 }
 
 // SetOption implements Store. It is no change by the user, so it leaves the copy alone: a
@@ -383,6 +401,9 @@ func (s *Sealed) try() *attempt {
 		defer s.mu.Unlock()
 		s.attempt, s.opened = nil, result
 		close(a.done)
+		if result.problem == nil {
+			close(s.ready)
+		}
 	}()
 	return a
 }

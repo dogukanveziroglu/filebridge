@@ -1,0 +1,634 @@
+package transfer
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/queue"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+
+	"github.com/rclone/rclone/backend/local"
+	"github.com/rclone/rclone/backend/s3"
+	"github.com/rclone/rclone/backend/sftp"
+	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/accounting"
+	"github.com/rclone/rclone/fs/hash"
+	"github.com/rclone/rclone/fs/object"
+	"github.com/rclone/rclone/fs/operations"
+)
+
+var itemID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// partial returns the temporary name of an upload, in the folder of the target. Nextcloud
+// refuses names that end with ".part". And some FTP servers do not show names that start
+// with a dot. Where the final name has one, the temporary name has one too, so that the
+// upload to such a server fails: it could not say that the final name is taken.
+func partial(u queue.Upload) string {
+	folder, dot, name := partsOfPartial(u)
+	return folder + dot + name
+}
+
+func partsOfPartial(u queue.Upload) (folder, dot, name string) {
+	i := strings.LastIndex(u.Target.Path, "/") + 1
+	if strings.HasPrefix(u.Target.Path[i:], ".") {
+		dot = "."
+	}
+	return u.Target.Path[:i], dot, "fb-" + u.Item + ".partial"
+}
+
+// Upload implements queue.Files. If ctx ends, progress can still be called a last time
+// afterwards.
+func (t *Files) Upload(ctx context.Context, u queue.Upload, progress func(queue.Progress)) (queue.Receipt, error) {
+	var receipt queue.Receipt
+	ids := []string{u.Source.Connection, u.Target.Connection}
+	err := t.runtime.Use(ctx, ids, func(ctx context.Context, b []*rcl.Backend) error {
+		return t.alone(ctx, b[1], u, func(u queue.Upload, i *item) (err error) {
+			receipt, err = upload(ctx, b[0], b[1], u, i, progress)
+			return err
+		})
+	})
+	if err != nil {
+		return queue.Receipt{}, plain(err)
+	}
+	return receipt, nil
+}
+
+// Commit implements queue.Files.
+func (t *Files) Commit(ctx context.Context, u queue.Upload, r queue.Receipt) error {
+	if r.Committed {
+		return nil
+	}
+	return plain(t.runtime.Use(ctx, []string{u.Target.Connection}, func(ctx context.Context, b []*rcl.Backend) error {
+		return t.alone(ctx, b[0], u, func(u queue.Upload, i *item) error {
+			if err := commit(ctx, b[0], u, r, i); err != nil {
+				return err
+			}
+			i.proven = time.Time{}
+			return b[0].Flush(folderOf(u.Target.Path))
+		})
+	}))
+}
+
+// Discard implements queue.Files.
+func (t *Files) Discard(ctx context.Context, u queue.Upload) error {
+	return t.runtime.Use(ctx, []string{u.Target.Connection}, func(ctx context.Context, b []*rcl.Backend) error {
+		return t.alone(ctx, b[0], u, func(u queue.Upload, i *item) error {
+			return discard(ctx, b[0], u, i, func() bool {
+				source, err := t.Stat(ctx, u.Source)
+				return err == nil && source.Kind == wire.File
+			})
+		})
+	})
+}
+
+// alone runs fn as the only call that works on the upload. fn gets the upload with the path of
+// the target as the target writes it.
+func (t *Files) alone(ctx context.Context, to *rcl.Backend, u queue.Upload, fn func(queue.Upload, *item) error) error {
+	if !itemID.MatchString(u.Item) {
+		return wire.Errorf(wire.CodeInternal, "%q cannot be a part of a file name", u.Item)
+	}
+	path, err := to.Path(u.Target.Path)
+	if err != nil {
+		return err
+	}
+	u.Target.Path = path
+	i, leave, err := t.take(ctx, u.Item)
+	if err != nil {
+		return err
+	}
+	defer leave()
+	return fn(u, i)
+}
+
+// plain takes ErrExists out of the wire.Error that Use has put around it.
+func plain(err error) error {
+	if errors.Is(err, queue.ErrExists) {
+		return queue.ErrExists
+	}
+	return err
+}
+
+func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item, say func(queue.Progress)) (receipt queue.Receipt, err error) {
+	name, direct := partial(u), to.IsDirect()
+	if direct {
+		name = u.Target.Path
+	}
+	i.unused = true
+	defer func() {
+		// Discard comes only after an error, and not after ErrExists.
+		i.unused = i.unused && err != nil && !errors.Is(err, queue.ErrExists)
+	}()
+	if !hasVirtualFolders(to) {
+		// Otherwise rclone would make it, also on the disk below one that is not mounted.
+		if err := to.CheckFolder(ctx, folderOf(u.Target.Path)); err != nil {
+			return receipt, err
+		}
+	}
+	o, before, err := from.Find(ctx, u.Source.Path)
+	if err != nil {
+		return receipt, err
+	}
+	if !isSame(from.Fs, before, u.Seen) {
+		return receipt, errChanged
+	}
+	stampBefore, _, _ := stamp(ctx, from, o)
+	src := newSource(ctx, o, to, u.Item)
+
+	uploaded, err := holder(ctx, to, u.Target.Path)
+	if err != nil {
+		return receipt, err
+	}
+	found := uploaded != nil
+	if found {
+		if err := takeUp(ctx, uploaded, src, direct); err != nil {
+			return receipt, err
+		}
+	}
+	if !found {
+		say(queue.Progress{State: wire.ItemCopying})
+		i.unused = false
+		if uploaded, err = put(ctx, to, src, name, direct, i, say); err != nil {
+			return receipt, err
+		}
+		defer func() {
+			// Under its final name, a bad copy is visible to everybody, so it does not wait for
+			// Discard. After any other error, the target may not even answer.
+			if errors.Is(err, errDiffers) || errors.Is(err, errChanged) {
+				// Nobody else would upload the same broken data.
+				i.sure, i.suspect = i.sure || errors.Is(err, errDiffers), direct
+				if discardErr := discard(ctx, to, u, i, nil); discardErr != nil {
+					fs.Errorf(uploaded, "Cannot delete the failed copy: %v", discardErr)
+				}
+			}
+		}()
+	}
+
+	copied, err := src.content()
+	if err != nil {
+		return receipt, err
+	}
+	say(queue.Progress{State: wire.ItemVerifying, Bytes: copied.size})
+	verified, err := verify(ctx, to, uploaded, copied)
+	if found && errors.Is(err, errDiffers) {
+		return receipt, queue.ErrExists
+	}
+	if err != nil {
+		return receipt, err
+	}
+	if err := to.Flush(name); err != nil {
+		return receipt, err
+	}
+	o, after, err := from.Find(ctx, u.Source.Path)
+	if err != nil {
+		if direct && !found && wire.CodeOf(err) == wire.CodePathNotFound {
+			i.sure, i.suspect = false, true // nobody else may have the content now
+		}
+		return receipt, err
+	}
+	if stampAfter, _, _ := stamp(ctx, from, o); stampAfter != stampBefore || !isSame(from.Fs, before, after) {
+		return receipt, errChanged
+	}
+	i.forget()
+	if !direct {
+		i.proven = wallClock()
+	}
+	return queue.Receipt{Verified: verified, Committed: direct, Size: copied.size, SHA256: copied.sums[proof]}, nil
+}
+
+// takeUp decides what to do about a file that already has the final name. The engine may have
+// been stopped after the upload and before it could say so. If the content is the same, the
+// copy is done, whoever has made it. Without an error, the source has been read, and the
+// caller has to compare the two.
+func takeUp(ctx context.Context, o fs.Object, src *source, direct bool) error {
+	if !direct || o.Size() < 0 || o.Size() != src.Size() {
+		return queue.ErrExists
+	}
+	in, err := src.Open(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+	return drain(ctx, in, io.Discard)
+}
+
+// put copies the source to a name at the target and returns the new file as the server
+// describes it.
+func put(ctx context.Context, to *rcl.Backend, src *source, name string, direct bool, i *item, say func(queue.Progress)) (fs.Object, error) {
+	stop := follow(ctx, src.Size(), say)
+	defer stop()
+	ctx, ci := fs.AddConfig(ctx)
+	ci.Inplace = true // no temporary name of rclone's own
+	// rclone deletes the target if its own checks fail, and if a time cannot be set. Without
+	// them, all it still compares is that a stream has arrived. See verify for ours.
+	ci.IgnoreChecksum, ci.IgnoreSize, ci.SizeOnly = true, true, true
+	// The queue tries again, after a look at the name. source reads on after an error itself.
+	ci.LowLevelRetries = 1
+	ci.MultiThreadStreams = 0 // source needs the data in its order
+	ci.Metadata = direct && keepsMarker(to)
+	// The name can be taken after we have looked, and an upload can last for hours.
+	if direct && to.Fs.Features().BucketBased && !to.ShowsUploads() { // or this could see our own unfinished upload
+		ci.BufferSize = 0 // or rclone would read the end of the file long before it sends it
+		src.last = func() error {
+			o, err := lookAt(ctx, to, name)
+			if err == nil && o != nil {
+				err = queue.ErrExists
+			}
+			return err
+		}
+	}
+	if direct && to.Any(func(f fs.Fs) bool { _, ok := f.(*s3.Fs); return ok }) {
+		// The server refuses the upload if the name is taken when it ends. That is not enough by
+		// itself: chunker sends such a condition with its parts, but not with the object that
+		// gets the name.
+		ci.UploadHeaders = []*fs.HTTPOption{{Key: "If-None-Match", Value: "*"}}
+	}
+	o, err := operations.Copy(ctx, to.Fs, nil, name, src)
+	if status(err) == http.StatusNotImplemented && ci.UploadHeaders != nil {
+		ci.UploadHeaders = nil // some servers do not know such conditions
+		src.again()
+		o, err = operations.Copy(ctx, to.Fs, nil, name, src)
+	}
+	if direct && (status(err) == http.StatusPreconditionFailed || status(err) == http.StatusConflict) {
+		// Also if the answer to our own upload was lost and rclone has sent it again.
+		found, lookErr := lookAt(ctx, to, name)
+		if lookErr != nil || found == nil {
+			return nil, errors.Join(err, lookErr)
+		}
+		// The name was free when this call began, so nobody can have changed a file with the
+		// marker since.
+		if marked, markErr := isMarked(ctx, to, found, src.item); markErr != nil {
+			return nil, markErr
+		} else if !marked {
+			return nil, queue.ErrExists
+		}
+		i.remember(ctx, to, found)
+		return found, nil
+	}
+	if _, unread := src.content(); errors.Is(err, fs.ErrorObjectNotFound) && unread == nil {
+		// The ftp backend looks for the file itself after it has sent it.
+		return nil, errNotThere(to, name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if direct {
+		i.remember(ctx, to, o)
+	}
+	found, err := lookAt(ctx, to, name)
+	if err == nil && found == nil {
+		err = errNotThere(to, name)
+	}
+	return found, err
+}
+
+// errNotThere is the error for a file that the target has accepted and does not show.
+func errNotThere(to *rcl.Backend, name string) error {
+	if isFTP(to) && strings.HasPrefix(name[strings.LastIndex(name, "/")+1:], ".") {
+		return wire.Errorf(wire.CodeRemoteError, "the server accepted the file, but does not show it, so nobody can check the copy and it does not stay there; %s", rcl.WhyHidden)
+	}
+	return wire.Errorf(wire.CodeRemoteError, "the target accepted the file, but does not have it")
+}
+
+// status returns the HTTP status of an S3 error, or 0.
+func status(err error) int {
+	var aws interface{ HTTPStatusCode() int }
+	if errors.As(err, &aws) {
+		return aws.HTTPStatusCode()
+	}
+	return 0
+}
+
+// follow reports how much the target has taken, until stop is called. That is also what
+// tells a slow copy from one that hangs.
+func follow(ctx context.Context, size int64, say func(queue.Progress)) (stop func()) {
+	stats := accounting.Stats(ctx)
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		tick := time.NewTicker(250 * time.Millisecond)
+		defer tick.Stop()
+		last := int64(0)
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+			now := stats.GetBytes()
+			if now == last {
+				continue
+			}
+			last = now
+			rcl.Progress(ctx)
+			if size >= 0 {
+				now = min(now, size) // a part that was sent twice counts twice
+			}
+			say(queue.Progress{State: wire.ItemCopying, Bytes: now})
+		}
+	})
+	return func() {
+		close(done)
+		wg.Wait()
+	}
+}
+
+// owner says who has written a file that has the final name of an upload.
+type owner int
+
+const (
+	unknown owner = iota
+	ours
+	changed // it has the marker of the upload, but looks different
+	theirs
+)
+
+// marker is the name of a metadata entry with the id of the upload. It has only letters
+// because Azure and some web servers refuse other characters.
+const marker = "filebridgeitem"
+
+// keepsMarker reports whether the target can store the marker with a file.
+func keepsMarker(b *rcl.Backend) bool {
+	f := b.Fs.Features()
+	return f.UserMetadata && f.WriteMetadata && f.ReadMetadata
+}
+
+func isMarked(ctx context.Context, b *rcl.Backend, o fs.Object, id string) (bool, error) {
+	if !keepsMarker(b) {
+		return false, nil
+	}
+	metadata, err := fs.GetMetadata(ctx, o)
+	return metadata[marker] == id, err
+}
+
+// remember notes how the file looks that the upload has just put under its final name. o has to
+// come from the upload itself: a later look could already show the file of somebody else. For S3,
+// internal/rcl sees to it that rclone has asked the server about o and did not make it up.
+func (i *item) remember(ctx context.Context, b *rcl.Backend, o fs.Object) {
+	text, hasID, hasHash := stamp(ctx, b, o)
+	if i.sure = hasID || keepsMarker(b); i.sure || hasHash {
+		i.wrote = o.Remote() + " " + text
+	}
+}
+
+// ownerOf compares a file with what this process has seen right after the upload. The marker
+// alone is not enough: many programs keep it when they change the file. After a crash the
+// upload may also have been complete, and its source may be gone since. So then nobody knows,
+// and the file stays.
+func ownerOf(ctx context.Context, b *rcl.Backend, o fs.Object, id string, i *item) (owner, error) {
+	if keepsMarker(b) {
+		if marked, err := isMarked(ctx, b, o, id); err != nil {
+			return unknown, err
+		} else if !marked {
+			return theirs, nil
+		}
+	}
+	if i.wrote == "" {
+		return unknown, nil
+	}
+	if text, _, _ := stamp(ctx, b, o); i.wrote != o.Remote()+" "+text {
+		if keepsMarker(b) {
+			return changed, nil
+		}
+		return theirs, nil
+	}
+	if !i.sure {
+		return unknown, nil
+	}
+	return ours, nil
+}
+
+// commitSoon is how long the proof of a temporary file counts. A server that has restarted
+// meanwhile can have lost what it had not yet written to its disk, and show a file of the
+// right size without its content. No server restarts that fast.
+const commitSoon = 10 * time.Second
+
+// wallClock is the time without what Go adds to compare times, which stands still while the computer
+// sleeps.
+func wallClock() time.Time { return time.Now().Round(0) }
+
+// commit renames the temporary file. The caller cannot know whether an earlier try has done
+// it, because the answer of the server can have been lost.
+func commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r queue.Receipt, i *item) error {
+	from, to := partial(u), u.Target.Path
+	want := content{r.Size, map[hash.Type]string{proof: r.SHA256}}
+	o, err := lookAt(ctx, b, from)
+	if err != nil {
+		return err
+	}
+	if o != nil {
+		size := o.Size()
+		damaged := size >= 0 && size != r.Size
+		if age := wallClock().Sub(i.proven); !damaged && (age < 0 || age > commitSoon) {
+			_, err := verify(ctx, b, o, want)
+			if damaged = errors.Is(err, errDiffers); err != nil && !damaged {
+				return err
+			}
+			i.proven = wallClock()
+		}
+		if damaged {
+			i.proven = time.Time{}
+			return wire.Errorf(wire.CodeRemoteError, "%w and before it got its name", queue.ErrDamaged)
+		}
+		final, err := holder(ctx, b, to)
+		if err != nil {
+			return err
+		}
+		if final != nil {
+			return queue.ErrExists
+		}
+		renameErr := rename(ctx, b, o, from, to)
+		if renameErr == nil {
+			final, err := lookAt(ctx, b, to)
+			if err == nil && (final == nil || final.Size() >= 0 && final.Size() != r.Size) {
+				err = wire.Errorf(wire.CodeRemoteError, "the target has renamed the copy, but does not have it")
+			}
+			return err
+		}
+		if errors.Is(renameErr, queue.ErrExists) {
+			return renameErr
+		}
+		// Either the target has refused, or it has done it and the answer was lost.
+		if o, err = lookAt(ctx, b, from); err != nil {
+			return renameErr
+		}
+		if o != nil {
+			if final, err := lookAt(ctx, b, to); errors.Is(err, queue.ErrExists) || final != nil {
+				return queue.ErrExists
+			}
+			return renameErr
+		}
+	}
+	// The temporary file is gone. It has its name now, or somebody has deleted it.
+	final, err := lookAt(ctx, b, to)
+	if err != nil {
+		return err
+	}
+	if final == nil {
+		if !hasVirtualFolders(b) {
+			if err := b.CheckFolder(ctx, folderOf(to)); err != nil {
+				return err
+			}
+		}
+		return wire.Errorf(wire.CodeRemoteError, "the temporary file is gone: %w", queue.ErrDamaged)
+	}
+	_, err = verify(ctx, b, final, want)
+	if errors.Is(err, errDiffers) {
+		return queue.ErrExists
+	}
+	return err
+}
+
+// rename gives a file another name in its folder, and must not replace what has that name.
+// Nearly every server replaces it, and for some rclone deletes it first, so all callers have
+// looked before. Where rclone has a way that is safe in the last moment too, it is used.
+func rename(ctx context.Context, b *rcl.Backend, o fs.Object, from, to string) error {
+	if _, ok := b.Fs.(*local.Fs); ok {
+		err := b.RenameOnDisk(from, to)
+		if errors.Is(err, os.ErrExist) {
+			return queue.ErrExists
+		}
+		if !errors.Is(err, errors.ErrUnsupported) {
+			return err
+		}
+	}
+	features := b.Fs.Features()
+	switch b.Fs.(type) {
+	case *local.Fs, *sftp.Fs:
+		// DirMove also renames files. The one of local, for a disk without such a call, looks
+		// at the name itself first, and sees the links that NewObject does not show. The one
+		// of sftp sends the simple rename, which the protocol does not allow to replace a file,
+		// although some servers do it. Move would delete that file, or ask the server to
+		// replace it (backend/sftp/sftp.go:1977).
+		err := features.DirMove(ctx, b.Fs, from, to)
+		if errors.Is(err, fs.ErrorDirExists) || errors.Is(err, fs.ErrorIsFile) {
+			return queue.ErrExists
+		}
+		return err
+	}
+	// Not operations.Move: it would copy the file if it cannot be renamed. For webdav,
+	// internal/rcl changes the request so that the server refuses to replace a file.
+	_, err := features.Move(ctx, o, to)
+	return err
+}
+
+// discard deletes what an upload has left. hasSource reports whether the source is certainly
+// still there. It is not asked about a copy that is known to be bad.
+func discard(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item, hasSource func() bool) error {
+	if i.unused {
+		i.unused = false
+		return nil
+	}
+	if !b.IsDirect() {
+		if err := discardPartial(ctx, b, u); err != nil {
+			return err
+		}
+		i.proven = time.Time{}
+		return nil
+	}
+
+	o, err := lookAt(ctx, b, u.Target.Path)
+	if errors.Is(err, queue.ErrExists) || err == nil && o == nil {
+		i.forget()
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	owner, err := ownerOf(ctx, b, o, u.Item, i)
+	if err != nil {
+		return err
+	}
+	kept := wire.Errorf(wire.CodeRemoteError, "%q can be a broken, old or half-written copy, but also a file of somebody else or the last copy, so it was not deleted", u.Target.Path)
+	switch owner {
+	case theirs:
+		return nil // i still knows that, for the next call
+	case changed:
+		// Either somebody has edited it, or the server describes the same file in another way
+		// now. Then it is still the bad copy.
+		if i.suspect {
+			return kept
+		}
+		return nil
+	case ours:
+		// If only the proof is missing, the file looks complete to everybody, and the user may
+		// have deleted the source meanwhile.
+		if !i.suspect && !hasSource() {
+			return kept
+		}
+		if err := o.Remove(ctx); err != nil {
+			return err
+		}
+	case unknown:
+		if i.suspect || b.ShowsUploads() {
+			return kept
+		}
+		// In an object store such a file is complete, even if it is from this upload. The next
+		// Upload compares it with the source.
+	}
+	i.forget()
+	return nil
+}
+
+func discardPartial(ctx context.Context, b *rcl.Backend, u queue.Upload) error {
+	name := partial(u)
+	o, err := lookAt(ctx, b, name)
+	if err != nil {
+		return err
+	}
+	if o != nil {
+		return o.Remove(ctx)
+	}
+	if hasVirtualFolders(b) {
+		return nil
+	}
+	// If the folder cannot be read, or its disk is not mounted, the file may still be there.
+	if err := b.CheckFolder(ctx, folderOf(name)); err != nil {
+		if wire.CodeOf(err) == wire.CodePathNotFound {
+			return nil
+		}
+		return err
+	}
+	if folder, dot, shown := partsOfPartial(u); dot != "" && isFTP(b) {
+		return discardHidden(ctx, b, name, folder+shown)
+	}
+	return nil
+}
+
+// discardHidden deletes a temporary file that an FTP server may only keep quiet about, because
+// its name starts with a dot. rclone deletes nothing that it does not see, but it renames
+// without looking, so the file gets a name that the server shows.
+func discardHidden(ctx context.Context, b *rcl.Backend, name, shown string) error {
+	if o, err := lookAt(ctx, b, shown); err != nil {
+		return err
+	} else if o != nil { // from an earlier try
+		if err := o.Remove(ctx); err != nil {
+			return err
+		}
+	}
+	// Most servers refuse to rename a file with the same words whether it is not there or for
+	// another reason. So it is made anew first. rclone says that this has failed, because it
+	// does not see the file; the rename shows the truth.
+	info := object.NewStaticObjectInfo(name, time.Now(), 0, true, nil, nil)
+	_, _ = b.Fs.Put(ctx, strings.NewReader(""), info)
+	if err := b.Fs.Features().DirMove(ctx, b.Fs, name, shown); err != nil {
+		return err
+	}
+	o, err := lookAt(ctx, b, shown)
+	if err == nil && o == nil {
+		err = wire.Errorf(wire.CodeRemoteError, "the server does not show %q", shown)
+	}
+	if err != nil {
+		return err
+	}
+	return o.Remove(ctx)
+}

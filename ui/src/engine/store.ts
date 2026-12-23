@@ -1,9 +1,19 @@
 import { EngineClient, type Fetch } from './client'
 import { EngineError, isAbort, toEngineError } from './errors'
 import { readEvents, type ServerEvent } from './events'
+import { withPlace } from './places'
 import { isProof, newNonce } from './proof'
 import { type HeldSession, markUsed, type SessionStore, wasUsed } from './session'
-import type { Connection, Engine, NewConnection, NewTransfer, RemovedTransfer, Transfer } from './types'
+import type {
+  ClearedTransfers,
+  Connection,
+  ConnectionChange,
+  Engine,
+  NewConnection,
+  NewTransfer,
+  RemovedTransfer,
+  Transfer,
+} from './types'
 
 /** Whether this page can work with the engine at the moment. */
 export type Link =
@@ -33,11 +43,15 @@ export interface State {
 export interface StoreOptions {
   session: SessionStore
   fetch?: Fetch
+  place?: typeof withPlace
   /** The waits in milliseconds, which tests make shorter. */
   retryFirst?: number
   retryMost?: number
   silence?: number
   engineEvery?: number
+  hidden?: number
+  pollEvery?: number
+  pollHidden?: number
 }
 
 // The engine is gone, or something else than the engine has answered.
@@ -57,14 +71,17 @@ const signedOut: State = {
  *
  * It keeps an event stream open and reads all three again whenever the stream opens. Events
  * are only hints and the GET routes are the truth, so nothing depends on events that were
- * missed while there was no stream. Folders are not kept here: each view reads its own.
+ * missed while there was no stream. A tab that nobody looks at gives its stream up, and one that
+ * gets none reads all three again and again (places.ts). Folders are not kept here: each view
+ * reads its own.
  */
 export class EngineStore {
   readonly client: EngineClient
   private state: State = signedOut
   private readonly listeners = new Set<() => void>()
   private readonly session: SessionStore
-  private readonly waits: { first: number; most: number; silence: number; engineEvery: number }
+  private readonly place: typeof withPlace
+  private readonly waits: Record<'first' | 'most' | 'silence' | 'engineEvery' | 'hidden' | 'poll' | 'pollHidden', number>
 
   private running: AbortController | null = null
   private wake: () => void = () => {}
@@ -88,11 +105,16 @@ export class EngineStore {
 
   constructor(options: StoreOptions) {
     this.session = options.session
+    this.place = options.place ?? withPlace
     this.waits = {
       first: options.retryFirst ?? 500,
       most: options.retryMost ?? 10_000,
       silence: options.silence ?? 45_000,
       engineEvery: options.engineEvery ?? 60_000,
+      hidden: options.hidden ?? 10_000,
+      poll: options.pollEvery ?? 2_000,
+      // Only so that the engine does not end the session, which it does after an hour.
+      pollHidden: options.pollHidden ?? 600_000,
     }
     this.client = new EngineClient({
       token: () => this.session.get()?.token ?? null,
@@ -170,7 +192,7 @@ export class EngineStore {
   /** Reads everything again. Other programs can change connections, and no event tells it. */
   refresh = (): void => {
     if (this.state.link.state === 'online') void this.sync()
-    else this.wake()
+    this.wake() // a tab that is looked at again can have an event stream again
   }
 
   // Changes. Each one throws an EngineError when it fails and then changes nothing here.
@@ -179,6 +201,12 @@ export class EngineStore {
     const created = await this.client.createConnection(connection)
     this.changeConnections((all) => [...all.filter((c) => c.id !== created.id), created])
     return created
+  }
+
+  async changeConnection(id: string, change: ConnectionChange): Promise<Connection> {
+    const changed = await this.client.changeConnection(id, change)
+    this.changeConnections((all) => all.map((c) => (c.id === id ? changed : c)))
+    return changed
   }
 
   async deleteConnection(id: string): Promise<void> {
@@ -202,6 +230,13 @@ export class EngineStore {
     this.dropTransfer(id)
   }
 
+  /** Takes all transfers off the list that have finished without a problem. */
+  async clearTransfers(): Promise<ClearedTransfers> {
+    const cleared = await this.client.clearTransfers()
+    void this.sync() // without an event stream, nobody says which ones they were
+    return cleared
+  }
+
   private control(id: string, action: 'pause' | 'resume' | 'cancel' | 'retry'): Promise<Transfer> {
     return this.replaying(() => this.client.controlTransfer(id, action), this.putTransfer)
   }
@@ -213,16 +248,23 @@ export class EngineStore {
     void this.follow(this.running.signal)
   }
 
-  /** Keeps an event stream open until the session ends. */
+  /** Keeps up with the engine until the session ends. */
   private async follow(signal: AbortSignal): Promise<void> {
     let failures = 0
+    const reached = () => {
+      failures = 0
+      this.attemptOver()
+    }
     while (!signal.aborted) {
       try {
-        await this.readStream(signal, () => {
-          failures = 0
-          this.attemptOver()
-        })
-        if (!signal.aborted) this.wasAway = true
+        if (!isHidden() && (await this.place(() => this.readStream(signal, reached)))) {
+          if (!signal.aborted) this.wasAway = true
+        } else {
+          await this.poll(signal)
+          reached()
+          await this.pause(isHidden() ? this.waits.pollHidden : this.waits.poll, signal)
+          continue
+        }
       } catch (err) {
         if (signal.aborted) return
         // An engine that answers, but not with events, still works. Then the lists are read
@@ -240,6 +282,17 @@ export class EngineStore {
       await this.pause(Math.min(this.waits.first * 2 ** failures, this.waits.most), signal)
       failures++
     }
+  }
+
+  /** Reads everything once. It throws if the engine does not answer, as the event stream does. */
+  private async poll(signal: AbortSignal): Promise<void> {
+    const data = await this.client.engine(signal)
+    if (signal.aborted) return
+    this.set({ link: { state: 'online' }, engine: { data, error: null } })
+    // Every request for the connections makes the engine ask for the key of a locked store, which
+    // can be a window that asks the user for a password.
+    if (data.store !== 'ready' && this.state.connections.error !== null) await this.loadTransfers(signal)
+    else await this.sync()
   }
 
   private attemptOver(): void {
@@ -293,7 +346,7 @@ export class EngineStore {
     })
   }
 
-  /** Returns when the stream ends, and also after a long silence. */
+  /** Returns when the stream ends, after a long silence, and when nobody has looked at the tab for a while. */
   private async readStream(signal: AbortSignal, onOpen: () => void): Promise<void> {
     const attempt = new AbortController()
     const end = () => attempt.abort()
@@ -303,6 +356,13 @@ export class EngineStore {
     let timer = setTimeout(end, this.waits.silence)
     // There is no event for a new warning of the engine.
     const clock = setInterval(() => void this.loadEngine(attempt.signal), this.waits.engineEvery)
+    let unseen: ReturnType<typeof setTimeout> | undefined
+    const look = () => {
+      clearTimeout(unseen)
+      if (isHidden()) unseen = setTimeout(end, this.waits.hidden)
+    }
+    document.addEventListener('visibilitychange', look)
+    look() // it can have been put aside a moment ago
     try {
       const body = await this.client.events(attempt.signal)
       this.stream = attempt
@@ -322,7 +382,9 @@ export class EngineStore {
     } finally {
       if (this.stream === attempt) this.stream = null
       clearTimeout(timer)
+      clearTimeout(unseen)
       clearInterval(clock)
+      document.removeEventListener('visibilitychange', look)
       signal.removeEventListener('abort', end)
       attempt.abort()
     }
@@ -378,12 +440,16 @@ export class EngineStore {
       await Promise.all([
         this.loadEngine(signal),
         this.loadConnections(signal),
-        this.replaying(
-          () => this.client.transfers(signal),
-          (data) => this.set({ transfers: { data, error: null } }),
-        ).catch((err: unknown) => this.failed('transfers', err)),
+        this.loadTransfers(signal),
       ])
     } while (this.syncAgain)
+  }
+
+  private async loadTransfers(signal: AbortSignal): Promise<void> {
+    await this.replaying(
+      () => this.client.transfers(signal),
+      (data) => this.set({ transfers: { data, error: null } }),
+    ).catch((err: unknown) => this.failed('transfers', err))
   }
 
   private async loadEngine(signal: AbortSignal): Promise<void> {
@@ -459,6 +525,8 @@ export class EngineStore {
     for (const listener of this.listeners) listener()
   }
 }
+
+const isHidden = () => document.visibilityState === 'hidden'
 
 /** True if the error means that only the user can bring a waiting transfer forward. */
 export function needsUser(transfer: Transfer): boolean {

@@ -2,7 +2,10 @@
 
 // Package acceptance checks the criteria of docs/design/engine.md, section 13, with the
 // real program: every test starts it with temporary folders and talks to it through the
-// API or the command line, like any other client. Each test names its criterion.
+// API or the command line, like any other client. The tests of the first skeleton name their
+// criterion; those about copying are in transfers_test.go, faults_test.go, space_linux_test.go,
+// unmount_linux_test.go, restart_test.go and commands_test.go. Those in browser_test.go use the
+// web screens in a real browser.
 //
 // Wrappers and the config adapter cannot be reached through the API yet, so a part of the
 // criteria 1, 9, 14 and 17 is tested in internal/rcl. Criterion 18 is a manual one.
@@ -94,7 +97,8 @@ type engine struct {
 	// folder of the engine. It has to stay empty.
 	outside string
 	env     []string
-	keyFile string // holds the key of the store
+	keyFile string          // holds the key of the store
+	wrap    func(*exec.Cmd) // changes how the engine is started
 	process *exec.Cmd
 	done    chan struct{} // closed when the process has ended
 	log     string        // the path of the log
@@ -154,6 +158,9 @@ func (e *engine) launch() {
 	}
 	defer log.Close()
 	process, done := e.command("engine", "run", "--debug"), make(chan struct{})
+	if e.wrap != nil {
+		e.wrap(process)
+	}
 	process.Stdout, process.Stderr = log, log
 	if err := process.Start(); err != nil {
 		e.t.Fatal(err)
@@ -249,14 +256,19 @@ func (e *engine) finish() {
 	}
 }
 
+// noSecret looks for all secrets of the test, also in the forms in which rclone, HTTP and
+// addresses have them.
 func (e *engine) noSecret(where, text string) {
 	e.t.Helper()
+	var forms []string
 	for _, secret := range e.secrets {
-		for _, form := range []string{secret, url.QueryEscape(secret), url.PathEscape(secret)} {
-			if strings.Contains(text, form) {
-				e.t.Errorf("%s contains the secret %q", where, form)
-			}
+		forms = append(forms, secret)
+		if other := url.QueryEscape(secret); other != secret {
+			forms = append(forms, other, url.PathEscape(secret))
 		}
+	}
+	if found := shown(e.t, text, forms...); len(found) > 0 {
+		e.t.Errorf("%s contains the secrets %q", where, found)
 	}
 }
 
@@ -306,7 +318,12 @@ func (e *engine) trust(c *wire.Challenge, decision string) error {
 // addTrusted adds a connection to a test server and approves the key of the server.
 func (e *engine) addTrusted(server *testssh.Server) string {
 	e.t.Helper()
-	id := e.add("sftp", "", server.Options())
+	return e.addTrustedWith(server.Options())
+}
+
+func (e *engine) addTrustedWith(options map[string]string) string {
+	e.t.Helper()
+	id := e.add("sftp", "", options)
 	_, err := e.list(id, "")
 	if err := e.trust(wantChallenge(e.t, err), wire.DecisionAccept); err != nil {
 		e.t.Fatal(err)

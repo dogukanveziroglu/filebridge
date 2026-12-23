@@ -23,14 +23,17 @@ import (
 const (
 	helloPath   = "/v1/hello"
 	sessionPath = "/v1/ui/session"
-	maxBody     = 1 << 20
 	bodyLimit   = 5 * time.Second // for receiving a body
 )
+
+// MaxBody is the size of the largest request body, in bytes.
+const MaxBody = 1 << 20
 
 type server struct {
 	Config
 	mux      *http.ServeMux
 	sessions *sessions
+	events   *events
 }
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +79,10 @@ func readBody(w http.ResponseWriter, r *http.Request) error {
 	if r.ContentLength == 0 {
 		return nil
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBody))
+	if errors.As(err, new(*http.MaxBytesError)) {
+		return wire.Errorf(wire.CodeBadRequest, "the request body is larger than %d bytes", MaxBody)
+	}
 	if err != nil {
 		return wire.Errorf(wire.CodeBadRequest, "cannot read the request body: %w", err)
 	}
@@ -171,6 +177,8 @@ type route struct {
 	body    bool     // whether it reads one
 	// always is for a route that answers while the engine stops.
 	always bool
+	// stream takes the place of handle and status for an answer without an end.
+	stream http.HandlerFunc
 }
 
 // add registers a route. There is no time limit here: the backend has one, which starts
@@ -189,6 +197,10 @@ func (s *server) add(rt route) {
 		}
 		if r.ContentLength != 0 && !rt.body {
 			s.fail(w, r, wire.Errorf(wire.CodeBadRequest, "this request takes no body"))
+			return
+		}
+		if rt.stream != nil {
+			rt.stream(w, r)
 			return
 		}
 		answer, err := rt.handle(r)
@@ -268,18 +280,21 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	s.reply(w, r, e.Code.Status(), wire.ErrorBody{Error: wire.ErrorPayload{
 		Code:      e.Code,
-		Message:   s.Redactor.String(e.Message),
+		Message:   s.clean(e.Message),
 		Retryable: e.Code.Retryable(),
 		Details:   e.Details,
 	}})
 }
+
+// clean makes a text fit for an answer. It can repeat what a server has said.
+func (s *server) clean(text string) string { return wire.Shorten(s.Redactor.String(text)) }
 
 // redacted filters warnings, which can repeat the text of a server. It never returns
 // nil, so clients always get a list.
 func (s *server) redacted(warnings []string) []string {
 	out := make([]string, len(warnings))
 	for i, w := range warnings {
-		out[i] = s.Redactor.String(w)
+		out[i] = s.clean(w)
 	}
 	return out
 }

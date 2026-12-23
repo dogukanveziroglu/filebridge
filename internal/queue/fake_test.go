@@ -1,0 +1,544 @@
+package queue
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// fakeFiles has the connections of a test in memory and does what queue.Files promises.
+type fakeFiles struct {
+	mu      sync.Mutex
+	servers map[string]*server
+	// aliases are connections that lead to a folder of another one.
+	aliases map[string]wire.Location
+	calls   []string // every call that has begun
+	broken  []string // promises of the queue that it has broken
+	active  int      // uploads at the moment
+	most    int      // uploads at one time
+
+	// hook is called at the start of each call, between the parts of an upload, and after a
+	// call has changed something, then with "after " in front. What it returns ends the call.
+	hook       func(ctx context.Context, call string) error
+	unverified bool // uploads do not say how they were verified
+	// dead is set when the engine has crashed. Nothing changes any more.
+	dead bool
+}
+
+// server is one connection.
+type server struct {
+	files   map[string]*data
+	folders map[string]bool
+	links   map[string]string // folders that are the same as another one, which nobody can tell
+	others  map[string]string // path to kind, for what is neither
+	hidden  map[string]string // folders that cannot be listed completely, with the reason
+	down    error             // the answer to everything
+	names   Names
+	mount   string // where its disk is mounted, or "" if it does not tell
+	noHas   bool   // it cannot be asked for one file
+	vague   bool   // with noHas: like FTP, it never says for certain that something is missing
+	noMark  bool   // it refuses the marker of a transfer
+	direct  bool   // no half-written files, so no temporary names
+	marks   bool   // with direct: every file says which upload it is from
+	// folderTime is the time of all folders, if it is set.
+	folderTime *time.Time
+	// below is the disk below the mount point, while this one is mounted there.
+	below *server
+}
+
+// swapDisk unmounts the disk, or mounts it again. The connection stays as it is.
+func (v *server) swapDisk() {
+	v.files, v.below.files = v.below.files, v.files
+	v.folders, v.below.folders = v.below.folders, v.folders
+	v.mount, v.below.mount = v.below.mount, v.mount
+}
+
+type data struct {
+	text  string
+	mtime time.Time
+	// upload is the id of the upload that has written it.
+	upload string
+}
+
+// markerText is the content of the files that Mark writes.
+const markerText = "marker"
+
+func newFake(connections ...string) *fakeFiles {
+	f := &fakeFiles{servers: map[string]*server{}}
+	for _, c := range connections {
+		f.servers[c] = &server{files: map[string]*data{}, folders: map[string]bool{"": true}, others: map[string]string{}, hidden: map[string]string{}}
+	}
+	return f
+}
+
+// makeAbove makes the folders above a path, as rclone does for every file.
+func (v *server) makeAbove(path string) {
+	for i, c := range path {
+		if c == '/' && !v.names.VirtualFolders {
+			v.folders[path[:i]] = true
+		}
+	}
+}
+
+// put makes a file and the folders above it. A path that ends with / is a folder.
+func (v *server) put(path, text string) {
+	v.makeAbove(path)
+	if !strings.HasSuffix(path, "/") {
+		v.files[path] = &data{text: text, mtime: time.Unix(1000+int64(len(v.files)), 123456789).UTC()}
+	}
+}
+
+// tree returns all paths with their content, in the form of put.
+func (v *server) tree() map[string]string {
+	all := map[string]string{}
+	for path := range v.folders {
+		if path != "" {
+			all[path+"/"] = ""
+		}
+	}
+	for path, d := range v.files {
+		all[path] = d.text
+	}
+	return all
+}
+
+func (v *server) entry(path string) (wire.Entry, bool) {
+	_, name := split(path)
+	e := wire.Entry{Name: name, Path: path}
+	if d := v.files[path]; d != nil {
+		size, mtime := int64(len(d.text)), d.mtime
+		e.Kind, e.Size, e.MTime = wire.File, &size, &mtime
+		return e, true
+	}
+	if kind := v.others[path]; kind != "" {
+		e.Kind = wire.EntryKind(kind)
+		return e, true
+	}
+	e.Kind, e.MTime = wire.Folder, v.folderTime
+	return e, v.folders[path] || v.links[path] != ""
+}
+
+// follow returns the path of a file or folder without the links on the way to it.
+func (v *server) follow(path string) string {
+	result := ""
+	for name := range strings.SplitSeq(path, "/") {
+		result = join(result, name)
+		if to, found := v.links[result]; found {
+			result = to
+		}
+	}
+	return result
+}
+
+// actual returns a path as the server writes it.
+func (v *server) actual(path string) string {
+	if path == "" {
+		return ""
+	}
+	dir, name := split(path)
+	path = join(v.actual(dir), name)
+	return cmp.Or(v.holder(path), path)
+}
+
+// holder returns the path under which a name is in use, or "".
+func (v *server) holder(path string) string {
+	dir, name := split(path)
+	for _, paths := range []func(func(string) bool){keys(v.files), keys(v.folders), keys(v.others)} {
+		for other := range paths {
+			if otherDir, otherName := split(other); other != "" && otherDir == dir && key(otherName, v.names.IgnoreCase) == key(name, v.names.IgnoreCase) {
+				return other
+			}
+		}
+	}
+	return ""
+}
+
+func keys[V any](m map[string]V) func(func(string) bool) {
+	return func(yield func(string) bool) {
+		for k := range m {
+			if !yield(k) {
+				return
+			}
+		}
+	}
+}
+
+// randomName matches the name of a marker. No other call has a temporary name in it.
+var randomName = regexp.MustCompile(`fb-[a-z2-7]{26}\.partial`)
+
+// begin notes a call and returns with the lock held, if the call can go on.
+func (f *fakeFiles) begin(ctx context.Context, name string, at wire.Location) (*server, error) {
+	call := fmt.Sprintf("%s %s:%s", name, at.Connection, randomName.ReplaceAllString(at.Path, "marker"))
+	f.mu.Lock()
+	f.calls = append(f.calls, call)
+	f.mu.Unlock()
+	return f.goOn(ctx, call, at)
+}
+
+func (f *fakeFiles) goOn(ctx context.Context, call string, at wire.Location) (*server, error) {
+	if err := f.pass(ctx, call); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	v := f.servers[at.Connection]
+	var err error
+	if f.dead {
+		err = wire.Errorf(wire.CodeRemoteError, "too late")
+	} else if v == nil {
+		err = wire.Errorf(wire.CodeNotFound, "no connection has the id %q", at.Connection)
+	} else {
+		err = v.down
+	}
+	if err != nil {
+		f.mu.Unlock()
+		return nil, err
+	}
+	return v, nil
+}
+
+// pass runs the hook.
+func (f *fakeFiles) pass(ctx context.Context, call string) error {
+	f.mu.Lock()
+	hook := f.hook
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx, call); err != nil {
+			return err
+		}
+	}
+	f.mu.Lock()
+	dead := f.dead
+	f.mu.Unlock()
+	if dead {
+		<-ctx.Done()
+	}
+	if ctx.Err() != nil {
+		return wire.Errorf(wire.CodeRemoteTimeout, "%w", ctx.Err())
+	}
+	return nil
+}
+
+// real follows an alias.
+func (f *fakeFiles) real(at wire.Location) wire.Location {
+	if a, found := f.aliases[at.Connection]; found {
+		return wire.Location{Connection: a.Connection, Path: strings.TrimSuffix(join(a.Path, at.Path), "/")}
+	}
+	return at
+}
+
+func (v *server) missing(path string) error {
+	if v.vague {
+		return wire.Errorf(wire.CodeRemoteError, "cannot tell whether %q exists", path)
+	}
+	return missing(path)
+}
+
+func missing(path string) error {
+	return wire.Errorf(wire.CodePathNotFound, "%q does not exist", path)
+}
+
+func (f *fakeFiles) Stat(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	v, err := f.begin(ctx, "stat", at)
+	if err != nil {
+		return wire.Entry{}, err
+	}
+	defer f.mu.Unlock()
+	e, found := v.entry(v.actual(at.Path))
+	if !found {
+		return e, v.missing(at.Path)
+	}
+	return e, nil
+}
+
+func (f *fakeFiles) List(ctx context.Context, at wire.Location) (wire.Listing, error) {
+	at = f.real(at)
+	v, err := f.begin(ctx, "list", at)
+	if err != nil {
+		return wire.Listing{}, err
+	}
+	defer f.mu.Unlock()
+	asked := at.Path
+	at.Path = v.actual(v.follow(at.Path))
+	l := wire.Listing{Complete: true}
+	if v.files[at.Path] != nil && !v.folders[at.Path] {
+		return l, wire.Errorf(wire.CodeNotAFolder, "%q is a file", at.Path)
+	}
+	if !v.folders[at.Path] && !v.names.VirtualFolders {
+		return l, v.missing(at.Path)
+	}
+	for i, paths := range []func(func(string) bool){keys(v.files), keys(v.folders), keys(v.links), keys(v.others)} {
+		for path := range paths {
+			if dir, _ := split(path); path != "" && dir == at.Path {
+				e, _ := v.entry(path)
+				if i == 1 && e.Kind == wire.File { // an object store can have both
+					e = wire.Entry{Name: e.Name, Path: path, Kind: wire.Folder}
+				}
+				if len(v.links) > 0 {
+					e.Path = join(asked, e.Name)
+				}
+				l.Entries = append(l.Entries, e)
+			}
+		}
+	}
+	slices.SortFunc(l.Entries, func(a, b wire.Entry) int { return cmp.Compare(a.Name, b.Name) })
+	if reason := v.hidden[at.Path]; reason != "" {
+		l.Complete, l.Warnings = false, []string{reason}
+	}
+	return l, nil
+}
+
+// Folder implements Files.
+func (f *fakeFiles) Folder(ctx context.Context, at wire.Location) (string, error) {
+	at = f.real(at)
+	v, err := f.begin(ctx, "folder", at)
+	if err != nil {
+		return "", err
+	}
+	defer f.mu.Unlock()
+	path := v.actual(v.follow(at.Path))
+	if v.files[path] != nil {
+		return v.mount, wire.Errorf(wire.CodeNotAFolder, "%q is a file", at.Path)
+	}
+	if !v.folders[path] && !v.names.VirtualFolders {
+		return v.mount, v.missing(at.Path)
+	}
+	return v.mount, nil
+}
+
+// Has implements Files.
+func (f *fakeFiles) Has(ctx context.Context, at wire.Location) (bool, error) {
+	at = f.real(at)
+	v, err := f.begin(ctx, "has", at)
+	if err != nil {
+		return false, err
+	}
+	defer f.mu.Unlock()
+	if v.names.VirtualFolders || v.noHas {
+		return false, wire.Errorf(wire.CodeRemoteError, "%w", errors.ErrUnsupported)
+	}
+	_, found := v.entry(v.actual(v.follow(at.Path)))
+	return found, nil
+}
+
+// Mark implements Files.
+func (f *fakeFiles) Mark(ctx context.Context, u Upload) error {
+	u.Target = f.real(u.Target)
+	v, err := f.begin(ctx, "mark", u.Target)
+	if err != nil {
+		return err
+	}
+	final, name := v.places(u)
+	dir, _ := split(name)
+	if final != name {
+		f.broken = append(f.broken, "a marker with another name than its temporary one: "+final)
+	}
+	switch {
+	case v.noMark:
+		err = wire.Errorf(wire.CodeRemoteDenied, "no files here")
+	case v.direct:
+		err = wire.Errorf(wire.CodeRemoteError, "%w", errors.ErrUnsupported)
+	case !v.folders[dir]:
+		err = v.missing(dir)
+	default:
+		v.files[name] = &data{text: markerText, upload: u.Item, mtime: time.Now()}
+	}
+	f.mu.Unlock()
+	return cmp.Or(err, f.pass(ctx, "after mark"))
+}
+
+func (f *fakeFiles) MakeFolder(ctx context.Context, at wire.Location) error {
+	at = f.real(at)
+	v, err := f.begin(ctx, "mkdir", at)
+	if err != nil {
+		return err
+	}
+	dir := ""
+	for name := range strings.SplitSeq(at.Path, "/") {
+		dir = v.actual(join(dir, name))
+		if v.files[dir] != nil || v.others[dir] != "" {
+			err = wire.Errorf(wire.CodeNotAFolder, "%q is a file", dir)
+			break
+		}
+		if !v.names.VirtualFolders {
+			v.folders[dir] = true
+		}
+	}
+	f.mu.Unlock()
+	return cmp.Or(err, f.pass(ctx, "after mkdir"))
+}
+
+func (f *fakeFiles) Names(ctx context.Context, connection string) (Names, error) {
+	v, err := f.begin(ctx, "names", f.real(wire.Location{Connection: connection}))
+	if err != nil {
+		return Names{}, err
+	}
+	defer f.mu.Unlock()
+	return v.names, nil
+}
+
+// places returns the final and the temporary path of an upload, in the folder as the server
+// writes it.
+func (v *server) places(u Upload) (final, partial string) {
+	dir, name := split(u.Target.Path)
+	dir = v.actual(dir)
+	return join(dir, name), join(dir, "fb-"+u.Item+".partial")
+}
+
+// partSize is how much an upload writes at once.
+const partSize = 4
+
+func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress)) (Receipt, error) {
+	u.Target = f.real(u.Target)
+	call := fmt.Sprintf("upload %s:%s", u.Target.Connection, u.Target.Path)
+	if _, err := f.begin(ctx, "upload", u.Target); err != nil {
+		return Receipt{}, err
+	}
+	f.active++
+	f.most = max(f.most, f.active)
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		f.active--
+		f.mu.Unlock()
+	}()
+
+	from, err := f.goOn(ctx, call, u.Source)
+	if err != nil {
+		return Receipt{}, err
+	}
+	path := from.follow(u.Source.Path)
+	e, found := from.entry(path)
+	changed := !found || e.Kind != wire.File || *e.Size != *u.Seen.Size || !e.MTime.Equal(*u.Seen.MTime)
+	var text string
+	if !changed {
+		text = from.files[path].text
+	}
+	f.mu.Unlock()
+	if !found {
+		return Receipt{}, missing(u.Source.Path)
+	}
+	if changed {
+		return Receipt{}, wire.Errorf(wire.CodeRemoteError, "the source file has changed")
+	}
+
+	to, err := f.goOn(ctx, call, u.Target)
+	if err != nil {
+		return Receipt{}, err
+	}
+	final, name := to.places(u)
+	dir, _ := split(final)
+	noFolder, holder := !to.folders[dir] && !to.names.VirtualFolders, to.holder(final)
+	receipt := Receipt{Verified: "readback", Committed: to.direct, Size: int64(len(text)), SHA256: text} // a poor hash, but nobody looks
+	if f.unverified {
+		receipt.Verified = ""
+	}
+	isCopy := holder != "" && to.direct && !to.marks && to.files[holder] != nil && to.files[holder].text == text
+	f.mu.Unlock()
+	switch {
+	case noFolder:
+		return Receipt{}, to.missing(dir)
+	case isCopy: // it was complete before the last interruption
+		return receipt, nil
+	case holder != "":
+		return Receipt{}, ErrExists
+	}
+
+	if !to.direct {
+		if to, err = f.goOn(ctx, "put"+strings.TrimPrefix(call, "upload"), u.Target); err != nil {
+			return Receipt{}, err
+		}
+		if to.files[name] != nil {
+			f.broken = append(f.broken, "two uploads have the id "+u.Item)
+		}
+		to.makeAbove(name)
+		to.files[name] = &data{upload: u.Item, mtime: time.Now()}
+		f.mu.Unlock()
+	}
+	for sent := 0; sent < len(text); {
+		progress(Progress{State: wire.ItemCopying, Bytes: int64(sent)})
+		if to, err = f.goOn(ctx, call, u.Target); err != nil {
+			return Receipt{}, err
+		}
+		sent = min(sent+partSize, len(text))
+		if !to.direct {
+			if d := to.files[name]; d != nil {
+				d.text = text[:sent]
+			}
+		}
+		f.mu.Unlock()
+	}
+	progress(Progress{State: wire.ItemVerifying})
+	if to, err = f.goOn(ctx, call, u.Target); err != nil {
+		return Receipt{}, err
+	}
+	if to.direct {
+		if to.holder(final) != "" {
+			err = ErrExists
+		} else {
+			to.files[final] = &data{text: text, upload: u.Item, mtime: time.Now()}
+		}
+	} else if d := to.files[name]; d == nil || d.text != text {
+		err = wire.Errorf(wire.CodeRemoteError, "the copy differs")
+	}
+	f.mu.Unlock()
+	return receipt, cmp.Or(err, f.pass(ctx, "after "+call))
+}
+
+func (f *fakeFiles) Commit(ctx context.Context, u Upload, r Receipt) error {
+	u.Target = f.real(u.Target)
+	v, err := f.begin(ctx, "commit", u.Target)
+	if err != nil {
+		return err
+	}
+	final, name := v.places(u)
+	holder := v.holder(final)
+	if v.files[name] != nil && holder == "" && !r.Committed {
+		f.mu.Unlock()
+		if v, err = f.goOn(ctx, fmt.Sprintf("rename %s:%s", u.Target.Connection, u.Target.Path), u.Target); err != nil {
+			return err
+		}
+		v.makeAbove(final)
+		holder = v.holder(final)
+	}
+	dir, _ := split(final)
+	switch d := v.files[name]; {
+	case r.Committed:
+	case d == nil && holder == "" && !v.folders[dir]:
+		err = v.missing(dir)
+	case d == nil && holder == "" || d != nil && d.text != r.SHA256:
+		err = wire.Errorf(wire.CodeRemoteError, "the temporary file is not right: %w", ErrDamaged)
+	case d == nil && (v.files[holder] == nil || v.files[holder].text != r.SHA256): // the real one compares the content too
+		err = ErrExists
+	case d == nil:
+	case holder != "":
+		err = ErrExists
+	default:
+		delete(v.files, name)
+		v.files[final] = d
+	}
+	f.mu.Unlock()
+	return cmp.Or(err, f.pass(ctx, fmt.Sprintf("after commit %s:%s", u.Target.Connection, u.Target.Path)))
+}
+
+func (f *fakeFiles) Discard(ctx context.Context, u Upload) error {
+	u.Target = f.real(u.Target)
+	v, err := f.begin(ctx, "discard", u.Target)
+	if err != nil {
+		return err
+	}
+	final, name := v.places(u)
+	delete(v.files, name)
+	if d := v.files[final]; d != nil && v.marks && d.upload == u.Item {
+		delete(v.files, final)
+	}
+	f.mu.Unlock()
+	return f.pass(ctx, "after discard "+u.Target.Connection+":"+randomName.ReplaceAllString(u.Target.Path, "marker"))
+}

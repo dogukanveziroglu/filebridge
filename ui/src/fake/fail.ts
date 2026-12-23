@@ -6,7 +6,7 @@ const statuses: Record<number, Code[]> = {
   401: ['unauthorized'],
   403: ['bad_origin'],
   404: ['not_found', 'path_not_found'],
-  409: ['trust_required', 'not_a_folder', 'store_uninitialised'],
+  409: ['trust_required', 'not_a_folder', 'store_uninitialised', 'in_use'],
   421: ['bad_host'],
   422: ['option_invalid', 'option_denied', 'setup_required'],
   423: ['store_locked', 'store_wrong_key'],

@@ -25,8 +25,8 @@ function leftOver({ state, scanned, files }: Transfer): boolean {
   return state === 'finished' && (!scanned || files.done + files.skipped + files.failed < files.total)
 }
 
-/** True if something can be missing at the target that no failed file stands for. */
-export function mayBeIncomplete(transfer: Transfer): boolean {
+/** True if the user should know something about a transfer that no failed file stands for. */
+export function needsALook(transfer: Transfer): boolean {
   return transfer.warnings.length > 0 || leftOver(transfer)
 }
 
@@ -48,7 +48,10 @@ export function statusOf(transfer: Transfer): Status {
         return { tone: 'danger', icon: 'error', text: files.done > 0 ? 'Not complete' : 'Nothing was copied' }
       }
       if (leftOver(transfer)) return { tone: 'danger', icon: 'error', text: 'Not complete' }
-      if (warnings.length > 0) return { tone: 'warn', icon: 'warning', text: 'May be incomplete' }
+      // For example, that a copy has another name than the original.
+      if (warnings.length > 0) {
+        return { tone: 'warn', icon: 'warning', text: files.done > 0 ? 'Copied, with warnings' : 'Ended with warnings' }
+      }
       if (files.total === 0) return { tone: 'neutral', icon: 'info', text: 'Nothing to copy' }
       if (files.done === 0) return { tone: 'neutral', icon: 'info', text: 'All skipped' }
       if (files.skipped > 0) return { tone: 'neutral', icon: 'info', text: 'Copied, some skipped' }
@@ -106,6 +109,9 @@ function timeLeft(seconds: number): string {
   return seconds < 5 ? 'a few seconds left' : `about ${formatDuration(seconds)} left`
 }
 
+/** What a pause costs. For a large file, that can be hours. */
+export const pauseNote = 'Files that are only half copied begin again from the start.'
+
 export interface Reason {
   title: string
   /** The message of the engine about this case. */
@@ -128,7 +134,7 @@ function nextStep({ code, retryable }: ErrorPayload): string {
     case 'trust_required':
       return 'Look at the server key and decide whether you trust it.'
     case 'remote_auth_failed':
-      return 'Check the user name and the password of the connection, then try again.'
+      return 'If the password was changed at the server, enter the new one under Connections, with “Change the sign-in”. Then the transfer goes on by itself.'
     case 'store_locked':
     case 'store_wrong_key':
       return 'Unlock the connections, then try again.'
@@ -232,11 +238,13 @@ export function itemStatus(item: TransferItem): Status {
 }
 
 /**
- * Why a file was skipped or has failed, in full sentences, or only with the message of the
- * engine in a `short` form. Null for all other files.
+ * Why a file was skipped, has failed or has to wait, in full sentences, or only with the message
+ * of the engine in a `short` form. Null for all other files.
  */
 export function itemReason({ state, error }: TransferItem, { on_conflict }: Transfer, short = false): string | null {
-  if (error) return short && error.message !== '' ? sentence(error.message) : `${errorTitle(error)}. ${sentence(error.message)}`
+  // To skip a file is no error, so the headline of one would be wrong.
+  if (error && error.message !== '' && (short || state === 'skipped')) return sentence(error.message)
+  if (error) return `${errorTitle(error)}. ${sentence(error.message)}`
   if (state === 'skipped' && on_conflict === 'skip') return 'A file with this name is there already.'
   return state === 'skipped' || state === 'failed' ? 'The engine gave no reason.' : null
 }

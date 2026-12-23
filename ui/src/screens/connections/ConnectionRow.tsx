@@ -22,6 +22,7 @@ export function ConnectionRow({
   onCheck,
   onAsk,
   onDelete,
+  onSignIn,
   onChange,
 }: {
   connection: Connection
@@ -36,6 +37,8 @@ export function ConnectionRow({
   /** Shows the question about the server key. */
   onAsk: () => void
   onDelete: () => void
+  /** Enters a new password. */
+  onSignIn: () => void
   /** Enters the settings again. Only for a connection that has never worked. */
   onChange: (() => void) | undefined
 }) {
@@ -72,17 +75,29 @@ export function ConnectionRow({
           Open
         </Button>
         <IconButton icon="refresh" label={`Check ${name}`} busy={checked?.state === 'checking'} onClick={onCheck} />
+        {!builtIn && <IconButton icon="edit" label={`Change the sign-in of ${name}`} onClick={onSignIn} />}
         {!builtIn && <IconButton icon="trash" label={`Delete ${name}`} onClick={onDelete} />}
       </div>
       <div className={styles['more']}>
         <Outcome checked={checked} onCheck={onCheck} onAsk={onAsk} />
-        {onChange && (
+        {onChange ? (
           <div className={styles['again']}>
             <Button icon="edit" onClick={onChange}>
               Change the settings
             </Button>
             <span>This connection has not worked yet.</span>
           </div>
+        ) : (
+          checked?.state === 'failed' &&
+          checked.error.code === 'remote_auth_failed' &&
+          !builtIn && (
+            <div className={styles['again']}>
+              <Button icon="edit" onClick={onSignIn}>
+                Enter a new password
+              </Button>
+              <span>For example if it was changed at the server.</span>
+            </div>
+          )
         )}
         {!builtIn && <Settings connection={connection} provider={provider} />}
       </div>

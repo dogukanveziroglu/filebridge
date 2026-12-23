@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // Code is a stable error code. Clients act on the code only, never on the text.
@@ -20,6 +21,7 @@ const (
 	CodeTrustRequired      Code = "trust_required"
 	CodeNotAFolder         Code = "not_a_folder"
 	CodeStoreUninitialised Code = "store_uninitialised"
+	CodeInUse              Code = "in_use"
 	CodeOptionInvalid      Code = "option_invalid"
 	CodeOptionDenied       Code = "option_denied"
 	CodeSetupRequired      Code = "setup_required"
@@ -49,7 +51,7 @@ func (c Code) Status() int {
 		return http.StatusMisdirectedRequest
 	case CodeNotFound, CodePathNotFound:
 		return http.StatusNotFound
-	case CodeTrustRequired, CodeNotAFolder, CodeStoreUninitialised:
+	case CodeTrustRequired, CodeNotAFolder, CodeStoreUninitialised, CodeInUse:
 		return http.StatusConflict
 	case CodeOptionInvalid, CodeOptionDenied, CodeSetupRequired:
 		return http.StatusUnprocessableEntity
@@ -118,6 +120,24 @@ func CodeOf(err error) Code {
 		return e.Code
 	}
 	return CodeInternal
+}
+
+// longest is the length of the longest text about an error, in bytes. It has room for several
+// long names.
+const longest = 2000
+
+// Shorten takes the middle out of a text that nobody would read to its end. A server can answer
+// with anything instead of an error, such as a whole web page. The beginning often says what was
+// tried, and the end why it failed. Secrets have to be removed before, because half of one would
+// not be found any more.
+func Shorten(text string) string {
+	if len(text) <= longest {
+		return text
+	}
+	const gap, end = " [...] ", longest / 4
+	begin := longest - end - len(gap)
+	// A character that is cut in two is left out.
+	return strings.ToValidUTF8(text[:begin], "") + gap + strings.ToValidUTF8(text[len(text)-end:], "")
 }
 
 // ErrorBody is the JSON body of every error answer.

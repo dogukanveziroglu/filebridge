@@ -1,0 +1,339 @@
+package queue_test
+
+import (
+	"cmp"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"math/rand/v2"
+	"net"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/net/webdav"
+
+	"github.com/dogukanveziroglu/filebridge/internal/queue"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/transfer"
+	"github.com/dogukanveziroglu/filebridge/internal/redact"
+	"github.com/dogukanveziroglu/filebridge/internal/state"
+	"github.com/dogukanveziroglu/filebridge/internal/store"
+	"github.com/dogukanveziroglu/filebridge/internal/testssh"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// TestRealBackend checks with real backends what the other tests take for granted, and above all
+// takes the disk of a server away at a random moment. rclone makes the missing folders anew on the
+// disk below. FILEBRIDGE_DISK_RUNS sets the number of runs of each kind.
+func TestRealBackend(t *testing.T) {
+	if testing.Short() {
+		t.Skip("takes some seconds")
+	}
+	runs, err := strconv.Atoi(cmp.Or(os.Getenv("FILEBRIDGE_DISK_RUNS"), "2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"HOME", "USERPROFILE"} {
+		t.Setenv(name, t.TempDir())
+	}
+	connections := store.NewMemory()
+	runtime, err := rcl.Start(rcl.Config{
+		ConfigDir: t.TempDir(), CacheDir: t.TempDir(), Store: connections, Logger: slog.New(slog.DiscardHandler), Redactor: redact.New(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := runtime.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("all", func(t *testing.T) { // so that the runtime closes after the parallel ones
+		t.Run("damaged", func(t *testing.T) { commitDamaged(t, runtime) })
+		n := 0
+		for _, server := range []string{"sftp", "webdav", "ftp"} {
+			for _, earlier := range []bool{false, true} {
+				for _, kind := range []string{"files", "folders"} {
+					for run := range runs {
+						n++
+						id := fmt.Sprint("c_", n)
+						t.Run(fmt.Sprintf("%s %s earlier=%v %d", server, kind, earlier, run), func(t *testing.T) {
+							t.Parallel()
+							files := 120
+							if server != "sftp" {
+								// rclone waits 10 ms after every request to a WebDAV server, and an FTP server
+								// needs a new port for every list.
+								files = 30
+							}
+							disk := connectServer(t, runtime, connections, id, server)
+							copyAndUnmount(t, runtime, id, disk, files, kind, earlier)
+						})
+					}
+				}
+			}
+			if server == "ftp" {
+				t.Run("ftp names with a dot", func(t *testing.T) {
+					t.Parallel()
+					copyHiddenFolder(t, runtime, "c_hidden", connectServer(t, runtime, connections, "c_hidden", server))
+				})
+			}
+			t.Run(server+" folder is taken away", func(t *testing.T) {
+				t.Parallel()
+				id := "c_" + server
+				takeFolderAway(t, runtime, id, connectServer(t, runtime, connections, id, server))
+			})
+		}
+	})
+}
+
+// commitDamaged asks the real backend for the error after which the queue copies a file again.
+func commitDamaged(t *testing.T, runtime *rcl.Runtime) {
+	files, disk := transfer.New(runtime), t.TempDir()
+	at := func(name string) wire.Location {
+		return wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(filepath.ToSlash(filepath.Join(disk, name)), "/")}
+	}
+	if err := os.WriteFile(filepath.Join(disk, "source"), []byte("content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seen, err := files.Stat(t.Context(), at("source"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, damage := range map[string]func(path string) error{"shorter": func(path string) error { return os.Truncate(path, 3) }, "deleted": os.Remove} {
+		u := queue.Upload{Item: name, Source: at("source"), Target: at(name), Seen: seen}
+		receipt, err := files.Upload(t.Context(), u, func(queue.Progress) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := damage(filepath.Join(disk, "fb-"+name+".partial")); err != nil {
+			t.Fatal(err)
+		}
+		if err := files.Commit(t.Context(), u, receipt); !errors.Is(err, queue.ErrDamaged) {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
+// connectServer adds a connection to a new server with a disk that is mounted at usb.
+func connectServer(t *testing.T, runtime *rcl.Runtime, connections *store.Memory, id, kind string) (disk string) {
+	base := t.TempDir()
+	c := store.Connection{ID: id, Label: id, Type: kind}
+	switch kind {
+	case "sftp":
+		key := testssh.NewKey(t, ssh.KeyAlgoED25519)
+		server := testssh.Start(t, testssh.Config{Dir: base, HostKeys: []ssh.Signer{key}})
+		err := connections.Trust(store.TrustedKey{
+			Address: server.Addr(), Type: key.PublicKey().Type(), Key: base64.StdEncoding.EncodeToString(key.PublicKey().Marshal()),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Options = server.Options()
+	case "webdav":
+		server := httptest.NewServer(&webdav.Handler{FileSystem: webdav.Dir(base), LockSystem: webdav.NewMemLS()})
+		t.Cleanup(server.Close)
+		c.Options = map[string]string{"url": server.URL}
+	case "ftp":
+		host, port, _ := net.SplitHostPort(startFTP(t, base))
+		c.Options = map[string]string{"host": host, "port": port, "user": "u", "pass": "ftp-pass-1"}
+	}
+	var err error
+	if c.Options, err = runtime.Prepare(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	if err := connections.Add(c); err != nil {
+		t.Fatal(err)
+	}
+	disk = filepath.Join(base, "usb")
+	if err := os.MkdirAll(filepath.Join(disk, "backup"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return disk
+}
+
+// real is a queue with real backends and one transfer.
+type real struct {
+	*queue.Service
+	id string
+}
+
+// startCopy copies everything in the folder source to usb/backup.
+func startCopy(t *testing.T, runtime *rcl.Runtime, connection, source, onConflict string) real {
+	t.Helper()
+	db, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	q, err := queue.Open(db, transfer.New(runtime), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = q.Close(context.Background()) })
+	entries, err := os.ReadDir(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var from []wire.Location
+	for _, entry := range entries {
+		from = append(from, wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(filepath.ToSlash(filepath.Join(source, entry.Name())), "/")})
+	}
+	tr, err := q.Create(t.Context(), wire.NewTransfer{Sources: from, Target: wire.Location{Connection: connection, Path: "usb/backup"}, OnConflict: onConflict})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return real{q, tr.ID}
+}
+
+func (r real) until(t *testing.T, what string, ok func(wire.Transfer) bool) wire.Transfer {
+	t.Helper()
+	for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(2 * time.Millisecond) {
+		tr, err := r.Get(t.Context(), r.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok(tr) {
+			return tr
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("it is never %s: %+v, %+v", what, tr, tr.Reason)
+		}
+	}
+}
+
+func isFinished(tr wire.Transfer) bool { return tr.State == wire.TransferFinished }
+
+func write(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// copyAndUnmount takes the disk away in the middle of a copy. With earlier, the disk below has all the
+// files already, because the same copy was made once when the right one was missing.
+func copyAndUnmount(t *testing.T, runtime *rcl.Runtime, connection, disk string, n int, kind string, earlier bool) {
+	source, away, below := t.TempDir(), disk+" away", disk+" below"
+	if err := os.Mkdir(below, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	onConflict := wire.KeepBoth
+	for i := range n {
+		name := fmt.Sprintf("%03d", i)
+		if kind == "folders" {
+			name = filepath.Join(name, "a.jpg")
+		}
+		write(t, filepath.Join(source, name), "picture")
+		if earlier {
+			write(t, filepath.Join(below, "backup", name), "earlier")
+		}
+	}
+	if earlier && kind == "folders" { // all of them are on both disks
+		onConflict = wire.Skip
+		for i := range n {
+			if err := os.Mkdir(filepath.Join(disk, "backup", fmt.Sprintf("%03d", i)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	r := startCopy(t, runtime, connection, source, onConflict)
+	want := int64(1 + rand.IntN(n/2))
+	r.until(t, "begun", func(tr wire.Transfer) bool { return tr.Files.Done >= want })
+	rename := func(from, to string) {
+		t.Helper()
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename(disk, away)
+	rename(below, disk)
+	got := r.until(t, "waiting", func(tr wire.Transfer) bool {
+		return tr.State == wire.TransferWaiting && tr.Reason.Code == wire.CodePathNotFound || isFinished(tr)
+	})
+	time.Sleep(time.Second) // what is on its way
+	for _, file := range filesIn(t, disk) {
+		if data, err := os.ReadFile(file); err != nil || string(data) != "earlier" {
+			t.Errorf("after %d files, %s is on the disk below: %q, %v", want, file, data, err)
+		}
+	}
+	if got.State != wire.TransferWaiting || got.Files.Failed != 0 {
+		t.Fatalf("after %d files: %+v", want, got)
+	}
+	// The disk comes back.
+	rename(disk, below)
+	rename(away, disk)
+	if _, err := r.Resume(t.Context(), r.id); err != nil {
+		t.Fatal(err)
+	}
+	if got = r.until(t, "finished", isFinished); got.Files.Done != int64(n) || len(got.Warnings) != 0 {
+		t.Errorf("at the end: %+v", got)
+	}
+	if files := filesIn(t, disk); len(files) != n {
+		t.Errorf("%d files are on the disk", len(files))
+	}
+}
+
+// takeFolderAway deletes a folder at the target that is not filled yet.
+func takeFolderAway(t *testing.T, runtime *rcl.Runtime, connection, disk string) {
+	source := t.TempDir()
+	for i := range 20 {
+		write(t, filepath.Join(source, "a", fmt.Sprintf("%03d", i)), "picture")
+	}
+	write(t, filepath.Join(source, "z", "last"), "picture")
+	r := startCopy(t, runtime, connection, source, wire.KeepBoth)
+	r.until(t, "begun", func(tr wire.Transfer) bool { return tr.Files.Done > 0 })
+	if err := os.Remove(filepath.Join(disk, "backup", "z")); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.until(t, "finished", isFinished); got.Files.Done != 21 || len(filesIn(t, disk)) != 21 {
+		t.Errorf("got %+v", got)
+	}
+}
+
+// copyHiddenFolder copies a folder that the FTP server does not show. That must not stop the others.
+func copyHiddenFolder(t *testing.T, runtime *rcl.Runtime, connection, disk string) {
+	source := t.TempDir()
+	for _, name := range []string{".vscode/settings.json", "docs/a.md", "src/main.go", "README"} {
+		write(t, filepath.Join(source, "proj", name), "text")
+	}
+	r := startCopy(t, runtime, connection, source, wire.KeepBoth)
+	got := r.until(t, "as far as it can be", func(tr wire.Transfer) bool { return tr.Files.Done == 3 && tr.State == wire.TransferWaiting })
+	if !strings.Contains(got.Reason.Message, "start with a dot") || len(got.Warnings) != 0 {
+		t.Errorf("the reason is %+v, the warnings are %q", got.Reason, got.Warnings)
+	}
+	if _, err := r.Cancel(t.Context(), r.id); err != nil {
+		t.Fatal(err)
+	}
+	got = r.until(t, "clean", func(tr wire.Transfer) bool { return len(tr.Warnings) == 0 })
+	for deadline := time.Now().Add(10 * time.Second); len(filesIn(t, disk)) != 3; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("on the disk there are %q; %+v", filesIn(t, disk), got)
+		}
+	}
+}
+
+func filesIn(t *testing.T, folder string) (files []string) {
+	t.Helper()
+	err := filepath.WalkDir(folder, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			files = append(files, path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}

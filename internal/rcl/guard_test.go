@@ -2,6 +2,8 @@ package rcl
 
 import (
 	"encoding/base64"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +16,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/config/configmap"
 	"github.com/rclone/rclone/fs/config/obscure"
 	"github.com/rclone/rclone/fs/fshttp"
 	"golang.org/x/crypto/ssh"
@@ -232,5 +235,69 @@ func TestPartsOfSecretsReachTheRedactor(t *testing.T) {
 	}
 	if got := r.redactor.String("complete=true"); got != "complete=true" {
 		t.Errorf("ordinary text became %q", got)
+	}
+}
+
+// With this option the backend shows a file, and reads it back, before it is on the server.
+func TestCacheMustNotUploadLater(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	dir := filepath.Join(t.TempDir(), "uploads")
+	s.add("c_disk", "local", nil)
+	s.add("c_cache", "cache", map[string]string{"remote": "c_disk:" + t.TempDir(), "tmp_upload_path": dir})
+	s.add("c_top", "alias", map[string]string{"remote": "c_cache:"})
+	for _, id := range []string{"c_cache", "c_top"} {
+		e := wantCode(t, openOnly(r, id), wire.CodeOptionDenied)
+		if e.Details == nil || e.Details.Field != "tmp_upload_path" {
+			t.Errorf("%s: the error does not name the option: %+v", id, e)
+		}
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("the folder for later uploads was made: %v", err)
+	}
+}
+
+// With these options, rclone makes up what a server would have to say.
+func TestTheServerIsAlwaysAsked(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	key := map[string]string{"provider": "Minio", "endpoint": "http://127.0.0.1:1", "access_key_id": "key-id-1", "secret_access_key": "key-secret-1"}
+	account := map[string]string{"account": "a", "key": "a2V5LTQ3MTE="}
+	for i, test := range []struct {
+		provider, option string
+		options          map[string]string
+	}{{"s3", "no_head", key}, {"s3", "no_head_object", key}, {"azureblob", "no_head_object", account}} {
+		ri, err := fs.Find(test.provider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		managed, err := r.check(t.Context(), &opening{}, test.provider, ri.Options, configmap.Simple(test.options))
+		if err != nil || managed[test.option] != "false" {
+			t.Errorf("%s: %s is %q, %v", test.provider, test.option, managed[test.option], err)
+		}
+		options := maps.Clone(test.options)
+		options[test.option] = "true"
+		id := s.add(fmt.Sprintf("c_%d", i), test.provider, options)
+		if e := wantCode(t, openOnly(r, id), wire.CodeOptionDenied); e.Details == nil || e.Details.Field != test.option {
+			t.Errorf("%s: %+v", test.provider, e)
+		}
+	}
+}
+
+// Over an object store, compress deletes what somebody else has stored under the name of an
+// upload that fails.
+func TestCompressNeedsRealFolders(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	server := trustedServer(t, s, "c_sftp", testssh.Config{})
+	server.Mkdir("/dir")
+	s.add("c_memory", "memory", nil)
+	s.add("c_good", "compress", map[string]string{"remote": "c_sftp:/dir"})
+	s.add("c_bad", "compress", map[string]string{"remote": "c_memory:bucket"})
+	s.add("c_hidden", "crypt", map[string]string{"remote": "c_bad:", "password": obscure.MustObscure("crypt-pass-1")})
+	if err := openOnly(r, "c_good"); err != nil {
+		t.Error(err)
+	}
+	for _, id := range []string{"c_bad", "c_hidden"} {
+		if e := wantCode(t, openOnly(r, id), wire.CodeOptionDenied); !strings.Contains(e.Message, "compress") {
+			t.Error(e)
+		}
 	}
 }

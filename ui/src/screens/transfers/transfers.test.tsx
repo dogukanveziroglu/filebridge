@@ -93,22 +93,22 @@ test('the newest is first, and a row stays where it is whatever happens to its t
   expect(titles()).toEqual(order)
 })
 
-test('files that failed and folders that were not read never look like success', async () => {
+test('files that failed and warnings never look like success', async () => {
   const failed = fake.transfers.create({ sources: [contracts], target: usb })
-  const unread = fake.transfers.create({ sources: [small], target: usb })
+  const warned = fake.transfers.create({ sources: [small], target: usb })
   await step(5)
   show()
   act(() => {
     fake.transfers.edit(failed.id, (_, n) => (n === 0 ? { state: 'failed', error: payload('remote_denied', 'no') } : null))
-    fake.transfers.editTransfer(unread.id, { warnings: ['the folder "x" could not be read'] })
+    fake.transfers.editTransfer(warned.id, { warnings: ['An unfinished copy of "x" could not be deleted'] })
   })
   expect(await rowOf('Contracts').findByText('Not complete')).toBeTruthy()
   expect(rowOf('Contracts').getByText('1 failed')).toBeTruthy()
-  expect(rowOf('sources.tar.zst').getByText('May be incomplete')).toBeTruthy()
+  expect(rowOf('sources.tar.zst').getByText('Copied, with warnings')).toBeTruthy()
   expect(screen.queryByText('Copied')).toBeNull()
 
   await user.click(screen.getByRole('link', { name: 'sources.tar.zst' }))
-  expect(detail()).toContain('the folder "x" could not be read')
+  expect(detail()).toContain('An unfinished copy of "x" could not be deleted')
 })
 
 test('pause, resume and cancel, which asks first', async () => {
@@ -116,6 +116,7 @@ test('pause, resume and cancel, which asks first', async () => {
   await step()
   show()
   const row = rowOf('2024 Lisbon')
+  expect(row.getByRole('button', { name: 'Pause' }).dataset['tip']).toContain('begin again from the start')
   await user.click(row.getByRole('button', { name: 'Pause' }))
   expect(await row.findByText('Paused')).toBeTruthy()
   // The same button, so that the keyboard can go on from there.
@@ -202,6 +203,36 @@ test('a server key that needs an approval can be approved right there', async ()
   expect(screen.getByText('Copied')).toBeTruthy()
 })
 
+test('a paused transfer says that half-copied files begin again', async () => {
+  fake.transfers.create({ sources: [small], target: usb })
+  await step()
+  show()
+  await user.click(screen.getByRole('link', { name: 'sources.tar.zst' }))
+  expect(detail()).not.toContain('begin again')
+  const pause = screen.getByRole('button', { name: 'Pause' })
+  expect(pause.getAttribute('aria-description')).toBe('Files that are only half copied begin again from the start.')
+  await user.click(pause)
+  await waitFor(() => expect(detail()).toContain('Files that are only half copied begin again from the start.'))
+})
+
+test('all that ended well is removed at once, and what somebody has to look at stays', async () => {
+  const failed = fake.transfers.create({ sources: [contracts], target: usb })
+  await step(5)
+  act(() => fake.transfers.edit(failed.id, (_, n) => (n === 0 ? { state: 'failed', error: payload('remote_denied', 'no') } : null)))
+  show()
+  expect(await rowOf('Contracts').findByText('Not complete')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Remove finished ones' })).toBeNull()
+  fake.transfers.create({ sources: [small], target: usb })
+  await step(5)
+  fake.transfers.create({ sources: [photos], target: usb })
+  await step(1)
+  await waitFor(() => expect(titles()).toEqual(['2024 Lisbon', 'sources.tar.zst', 'Contracts']))
+  await user.click(screen.getByRole('button', { name: 'Remove finished ones' }))
+  await waitFor(() => expect(titles()).toEqual(['2024 Lisbon', 'Contracts']))
+  expect(screen.queryByRole('button', { name: 'Remove finished ones' })).toBeNull()
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Transfers' })))
+})
+
 test('a refused sign-in waits for the user, who can try again', async () => {
   const connection = fake.connections.find(({ id }) => id === nas.connection)
   if (!connection) throw new Error('the fake engine has no NAS')
@@ -212,7 +243,8 @@ test('a refused sign-in waits for the user, who can try again', async () => {
   const resume = vi.spyOn(store.client, 'controlTransfer')
   await user.click(screen.getByRole('link', { name: 'sources.tar.zst' }))
   expect(detail()).toContain('The password is wrong.')
-  expect(detail()).toContain('Check the user name and the password of the connection, then try again.')
+  expect(detail()).toContain('enter the new one under Connections')
+  expect(screen.getByRole('link', { name: 'Open Connections' }).getAttribute('href')).toMatch(/^\/connections/)
   await user.click(screen.getByRole('button', { name: 'Try again' }))
   expect(resume.mock.calls).toEqual([[expect.any(String), 'resume']])
 })
@@ -233,8 +265,8 @@ test('an opened transfer shows its files, reads more as needed, and filters them
   expect(within(list).getByText('Failed: The server refused to write the file.')).toBeTruthy()
   await user.click(within(list).getByRole('button', { name: 'Details' }))
   const dialog = screen.getByRole('dialog', { name: 'IMG_00001.jpg' })
-  expect(dialog.textContent).toContain('The server refused access. The server refused to write the file.')
-  expect(dialog.textContent).toContain('Attempts3')
+  expect(dialog.textContent).toContain('Access was refused. The server refused to write the file.')
+  expect(dialog.textContent).toContain('Failed attempts3')
   await user.click(within(dialog).getAllByRole('button', { name: 'Close' })[0] ?? dialog)
 
   await user.click(screen.getByRole('tab', { name: /All/ }))

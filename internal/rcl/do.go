@@ -3,6 +3,7 @@ package rcl
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -26,37 +27,49 @@ func (r *Runtime) use(ctx context.Context, id string, fn func(ctx context.Contex
 	asked := time.Now()
 	ctx, cancel := withIdleLimit(ctx, r.limits.call)
 	defer cancel()
-	c, err := r.acquire(ctx, id, asked)
+	c, err := r.acquire(ctx, id, asked, r.limits.call)
 	if err != nil {
 		return err
 	}
 	// An open backend is no progress yet: some open without an answer from the server.
-	return r.do(ctx, c.opening, func(ctx context.Context) error {
-		// Not outside of do: fn can still be running when do returns.
-		defer func() { r.release(c, ctx.Err() == nil) }()
-		answered := func() {
-			r.answered(c) // first, so that the call has waited for the limit when ctx ends
-			progress(ctx)
-		}
-		return fn(context.WithValue(ctx, progressKey{}, answered), c.fs)
+	return r.run(ctx, []*call{c}, func(ctx context.Context) error {
+		return fn(c.opening.mark(ctx), c.fs)
 	})
 }
 
-type openingKey struct{}
+// run is do for work on acquired backends. It releases them.
+func (r *Runtime) run(ctx context.Context, calls []*call, fn func(ctx context.Context) error) error {
+	openings := make([]*opening, len(calls))
+	for i, c := range calls {
+		openings[i] = c.opening
+	}
+	return r.do(ctx, openings, func(ctx context.Context) error {
+		// Not outside of do: fn can still be running when do returns.
+		defer func() {
+			for _, c := range calls {
+				r.release(c, ctx.Err() == nil)
+			}
+		}()
+		answered := func() {
+			for _, c := range calls {
+				r.answered(c) // first, so that the call has waited for the limit when ctx ends
+			}
+			progress(ctx)
+		}
+		return fn(context.WithValue(ctx, progressKey{}, answered))
+	})
+}
 
-// do is Do for work that uses the backends of an opening. With an opening, which the
-// caller has acquired, it always calls fn.
-func (r *Runtime) do(ctx context.Context, o *opening, fn func(ctx context.Context) error) error {
+// do is Do for work that uses the backends of openings. With openings, which the caller
+// has acquired, it always calls fn.
+func (r *Runtime) do(ctx context.Context, openings []*opening, fn func(ctx context.Context) error) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	if o != nil {
-		ctx = context.WithValue(ctx, openingKey{}, o)
-	}
 	unhook := context.AfterFunc(r.running, func() { cancel(context.Cause(r.running)) })
 	defer unhook()
 
 	r.mu.Lock()
-	if r.closed && o == nil {
+	if r.closed && len(openings) == 0 {
 		r.mu.Unlock()
 		return errStopping
 	}
@@ -65,10 +78,10 @@ func (r *Runtime) do(ctx context.Context, o *opening, fn func(ctx context.Contex
 		err := runJob(ctx, "", fn)
 		if err != nil && ctx.Err() == nil {
 			// Here and not below, because it can wait for a server.
-			err = r.explain(ctx, err, o)
+			err = r.explain(ctx, err, openings...)
 			if wire.CodeOf(err) == wire.CodeTrustRequired {
 				// Until the user has decided, the guard now answers without connecting.
-				r.retireIf(func(other *opening) bool { return other == o })
+				r.retireIf(func(o *opening) bool { return slices.Contains(openings, o) })
 			}
 		}
 		done <- err
@@ -89,17 +102,30 @@ func (r *Runtime) do(ctx context.Context, o *opening, fn func(ctx context.Contex
 
 // explain is the common error path of all operations. An SSH server whose key has
 // changed gives only a plain text error, so after a failed handshake we look at the
-// keys of all servers behind the operation.
-func (r *Runtime) explain(ctx context.Context, err error, o *opening) error {
-	if o != nil && isHandshakeError(err) {
+// keys of all servers behind the operation. The text of a server can repeat a secret, or be a
+// whole web page, and the queue writes errors to its database, so it is filtered here and not
+// only in the API.
+func (r *Runtime) explain(ctx context.Context, err error, openings ...*opening) error {
+	if len(openings) > 0 && isHandshakeError(err) {
 		progress(ctx)
-		for _, server := range o.sshServers() {
-			if changed := r.keys.changed(ctx, server); changed != nil {
-				return changed
+		for _, o := range openings {
+			for _, server := range o.sshServers() {
+				if changed := r.keys.changed(ctx, server); changed != nil {
+					return changed
+				}
 			}
 		}
 	}
-	return mapError(err)
+	err = mapError(err)
+	var known *wire.Error
+	if errors.As(err, &known) {
+		if text := wire.Shorten(r.redactor.String(known.Message)); text != known.Message {
+			clean := *known
+			clean.Message = text
+			return &clean
+		}
+	}
+	return err
 }
 
 // runJob runs fn as an rclone job, in this goroutine. In a job, fs.Fatal panics instead
@@ -135,7 +161,10 @@ func runNestedJob(ctx context.Context, fn func(ctx context.Context) error) error
 
 var errNoProgress = wire.Errorf(wire.CodeRemoteTimeout, "the server did not answer in time")
 
-type progressKey struct{}
+type (
+	progressKey struct{}
+	patienceKey struct{}
+)
 
 // withIdleLimit returns a context that ends with errNoProgress once nobody has called
 // progress for the given time.
@@ -143,6 +172,7 @@ func withIdleLimit(ctx context.Context, limit time.Duration) (context.Context, c
 	ctx, cancel := context.WithCancelCause(ctx)
 	timer := time.AfterFunc(limit, func() { cancel(errNoProgress) })
 	ctx = context.WithValue(ctx, progressKey{}, func() { timer.Reset(limit) })
+	ctx = context.WithValue(ctx, patienceKey{}, func(extra time.Duration) { timer.Reset(limit + extra) })
 	return ctx, func() {
 		timer.Stop()
 		cancel(nil)

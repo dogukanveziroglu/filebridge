@@ -284,6 +284,22 @@
   white-space: nowrap;
 }
 
+/* On a line of its own, below the copy. */
+.leftOut {
+  display: flex;
+  flex: 1 0 100%;
+  order: 1;
+  gap: var(--s2);
+  padding: 0 var(--s2) var(--s1);
+  overflow-wrap: anywhere;
+}
+
+.leftOut svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--warn);
+}
+
 .progress {
   flex: none;
   width: 96px;

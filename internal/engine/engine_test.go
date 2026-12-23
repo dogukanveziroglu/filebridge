@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/api"
 	"github.com/dogukanveziroglu/filebridge/internal/client"
 	"github.com/dogukanveziroglu/filebridge/internal/home"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
@@ -30,6 +31,7 @@ type fakeCore struct {
 	store    store.Store // that of the engine
 	files    func(ctx context.Context) (wire.Listing, error)
 	close    func()
+	opened   chan struct{} // closed by StoreOpened, if a test sets it
 	warnings []string
 }
 
@@ -37,12 +39,24 @@ func (f *fakeCore) Files(ctx context.Context, _, _ string) (wire.Listing, error)
 
 func (f *fakeCore) Warnings() []string { return f.warnings }
 
-func (f *fakeCore) Close(context.Context) error {
+func (f *fakeCore) Transfers() api.Transfers { return fakeTransfers{} }
+
+func (f *fakeCore) StoreOpened() {
+	if f.opened != nil {
+		close(f.opened)
+	}
+}
+
+func (f *fakeCore) Close() error {
 	if f.close != nil {
 		f.close()
 	}
 	return nil
 }
+
+type fakeTransfers struct{ api.Transfers }
+
+func (fakeTransfers) Subscribe(func(wire.Transfer), func(string)) {}
 
 func tempDirs(t *testing.T) home.Dirs {
 	t.Helper()
@@ -70,7 +84,7 @@ func start(t *testing.T, ctx context.Context, opts Options, c *fakeCore) (wire.E
 	ready, done := make(chan wire.Engine, 1), make(chan error, 1)
 	opts.Ready = func(info wire.Engine) { ready <- info }
 	go func() {
-		done <- run(ctx, opts, func(cfg rcl.Config) (core, error) {
+		done <- run(ctx, opts, func(cfg rcl.Config, _ string, _ func() []string) (core, error) {
 			c.store = cfg.Store
 			return c, nil
 		})
@@ -193,6 +207,34 @@ func TestStopEndsRunningCalls(t *testing.T) {
 	wait(t, done)
 }
 
+// Nor for a client that listens to the events, which would never end by themselves.
+func TestStopEndsEvents(t *testing.T) {
+	dirs := tempDirs(t)
+	_, done := start(t, t.Context(), Options{Dirs: dirs}, &fakeCore{})
+	c := connect(t, dirs)
+	events := make(chan error, 1)
+	go func() {
+		_, err := c.Raw(t.Context(), http.MethodGet, "/v1/events", nil) // reads to the end
+		events <- err
+	}()
+	select {
+	case err := <-events:
+		t.Fatalf("the events have ended before the engine: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	begin := time.Now()
+	if _, err := connect(t, dirs).Raw(t.Context(), http.MethodPost, "/v1/engine/stop", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-events; err != nil {
+		t.Errorf("the stream was cut off: %v", err)
+	}
+	wait(t, done)
+	if took := time.Since(begin); took > stopLimit/2 {
+		t.Errorf("the stop took %v", took)
+	}
+}
+
 // The session of a browser is only in the memory of the engine that has opened it.
 func TestWebSessionsEndWithTheEngine(t *testing.T) {
 	dirs := tempDirs(t)
@@ -259,7 +301,7 @@ func TestSecondEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = run(t.Context(), Options{Dirs: dirs}, func(rcl.Config) (core, error) {
+	err = run(t.Context(), Options{Dirs: dirs}, func(rcl.Config, string, func() []string) (core, error) {
 		t.Error("the second engine started rclone")
 		return &fakeCore{}, nil
 	})
@@ -284,7 +326,7 @@ func TestSecondEngineWithTheSameRuntimeFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = run(t.Context(), Options{Dirs: second}, func(rcl.Config) (core, error) {
+	err = run(t.Context(), Options{Dirs: second}, func(rcl.Config, string, func() []string) (core, error) {
 		t.Error("the second engine started rclone")
 		return &fakeCore{}, nil
 	})
@@ -310,7 +352,7 @@ func TestSecondEngineWithAnotherRuntimeFolder(t *testing.T) {
 	if err := errors.Join(second.Create(), second.WriteRuntime(wire.RuntimeFile{API: 1, PID: 4711})); err != nil {
 		t.Fatal(err)
 	}
-	err := run(t.Context(), Options{Dirs: second}, func(rcl.Config) (core, error) {
+	err := run(t.Context(), Options{Dirs: second}, func(rcl.Config, string, func() []string) (core, error) {
 		t.Error("the second engine started rclone")
 		return &fakeCore{}, nil
 	})
@@ -327,7 +369,7 @@ func TestOneFolderForEverything(t *testing.T) {
 	dirs := tempDirs(t)
 	dirs.Runtime = dirs.Config
 	info, _ := start(t, t.Context(), Options{Dirs: dirs}, &fakeCore{})
-	err := run(t.Context(), Options{Dirs: dirs}, func(rcl.Config) (core, error) {
+	err := run(t.Context(), Options{Dirs: dirs}, func(rcl.Config, string, func() []string) (core, error) {
 		t.Error("the second engine started rclone")
 		return &fakeCore{}, nil
 	})
@@ -405,7 +447,7 @@ func TestFailedStartLeavesNothingBehind(t *testing.T) {
 		t.Fatal(err)
 	}
 	failure := errors.New("broken")
-	err := run(t.Context(), Options{Dirs: dirs}, func(rcl.Config) (core, error) { return nil, failure })
+	err := run(t.Context(), Options{Dirs: dirs}, func(rcl.Config, string, func() []string) (core, error) { return nil, failure })
 	if !errors.Is(err, failure) {
 		t.Errorf("got %v, want %v", err, failure)
 	}
@@ -476,6 +518,39 @@ func TestVaultThatWaitsForTheUser(t *testing.T) {
 	if took := time.Since(begin); took >= limit {
 		t.Errorf("a start that was stopped at once took %v", took)
 	}
+}
+
+// Transfers that wait for the store go on when the user has unlocked the vault, without a
+// request of a client.
+func TestVaultThatOpensLater(t *testing.T) {
+	system := &slowVault{answer: make(chan struct{})}
+	c := &fakeCore{opened: make(chan struct{})}
+	info, _ := start(t, t.Context(), Options{Dirs: tempDirs(t), Vault: system}, c)
+	if info.Store != string(store.Locked) {
+		t.Errorf("got %+v", info)
+	}
+	select {
+	case <-c.opened:
+		t.Error("the store is locked, and was said to be open")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(system.answer)
+	select {
+	case <-c.opened:
+	case <-time.After(10 * time.Second):
+		t.Error("nobody was told that the store is open")
+	}
+}
+
+// slowVault waits for a user who takes a while.
+type slowVault struct {
+	fakeVault
+	answer chan struct{}
+}
+
+func (s *slowVault) Get(ctx context.Context, name string) ([]byte, error) {
+	<-s.answer
+	return s.fakeVault.Get(ctx, name)
 }
 
 // lockedVault waits for a user who never answers.
