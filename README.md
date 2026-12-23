@@ -174,8 +174,9 @@ as above.
 
 ## Tests
 
-Run them with `go test ./...`. They use temporary folders and servers on this computer only,
-and never your keyring. `-short` leaves out those that wait for real time limits. Those for
+Run them with `go test ./...`, or with `scripts/test.sh`, which also looks for data races and
+uses all cores (about a minute and a half with 32 of them). They use temporary folders and
+servers on this computer only, and never your keyring. `-short` leaves out those that wait for real time limits. Those for
 the Linux keyring need `dbus-daemon` and `gnome-keyring-daemon`, or they are skipped. The
 tests of the screens, also those in a real browser, are described in
 [ui/README.md](ui/README.md).
