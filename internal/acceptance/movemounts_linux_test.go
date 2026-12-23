@@ -155,7 +155,16 @@ func TestMoveToADiskThatIsNotMounted(t *testing.T) {
 	}
 	id := p.move("usb/out", p.sources(sources...)...)
 	p.halfWay(id, 5)
+	// Otherwise a quick computer is done with all of them before the disk has gone.
+	signal := func(s syscall.Signal) {
+		t.Helper()
+		if err := p.process.Process.Signal(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signal(syscall.SIGSTOP)
 	ask("pull", "pulled")
+	signal(syscall.SIGCONT)
 	// Without it, the system would allow both.
 	p.transfer(http.MethodPost, only, "/retry")
 	late := p.move("usb/out", p.sources("wedding.mp4")...) // the folder is missing now
