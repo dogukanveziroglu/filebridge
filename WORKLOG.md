@@ -81,3 +81,8 @@
 - **Done:** the first run of this branch failed on macOS. rclone copies `http.DefaultTransport` for every new client, and a test server changed it at the same moment by using it for the first time. The test server has a transport of its own now.
 - **Open:** a few providers (files.com, put.io, Oracle) use `http.DefaultTransport` themselves. Connections that are opened after that speak HTTP/1.1 instead of HTTP/2, without a word. Found by reading, not tested.
 - **Files:** `internal/rcl/transfer/main_test.go`
+
+## 2026-12-23 14:14 — The test without a network waits for its providers
+- **Done:** `TestNoServerIsNoSuccess` failed once on a computer of GitHub: a time limit of one second ended the request to a provider before it was sent. The test now asks again until the server was asked. It also waits until rclone has ended an attempt that was given up, because two at a time change the same variable in the qingstor library.
+- **Result:** with 15 % of one processor core the old test failed in four of four runs, the new one passed in six of six.
+- **Files:** `internal/rcl/offline_linux_test.go`

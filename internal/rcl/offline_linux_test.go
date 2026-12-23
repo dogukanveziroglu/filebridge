@@ -55,6 +55,21 @@ func TestNoServerIsNoSuccess(t *testing.T) {
 	}
 }
 
+// waitUntilOpen returns when no attempt to open a connection is running any more, or after a while:
+// some backends try for minutes to reach a network that is not there. By then they have long set
+// their variables.
+func waitUntilOpen(r *Runtime, id string) {
+	for begin := time.Now(); time.Since(begin) < 3*time.Second; time.Sleep(5 * time.Millisecond) {
+		r.mu.Lock()
+		g := r.generations[id]
+		isRunning := g != nil && (g.opening != nil || g.abandoned > 0)
+		r.mu.Unlock()
+		if !isRunning {
+			return
+		}
+	}
+}
+
 // switchLoopbackOn is "ip link set lo up".
 func switchLoopbackOn() error {
 	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM, 0)
@@ -172,10 +187,15 @@ func offlineChild(t *testing.T) {
 		if ri.Name == "google photos" {
 			paths = []string{"album"} // the root is the same for every account
 		}
-		// One connection after the other: some backends keep settings in global variables.
+		// One connection after the other: some backends keep settings in global variables. The time
+		// limit ends a request, but not what rclone has begun for it.
+		list := func(id, path string) (wire.Listing, error) {
+			defer waitUntilOpen(r, id)
+			return r.List(t.Context(), id, path)
+		}
 		wg.Go(func() {
 			for _, path := range paths {
-				l, err := r.List(t.Context(), s.add("c_"+ri.Name, ri.Name, fewestOptions(ri, closed)), path)
+				l, err := list(s.add("c_"+ri.Name, ri.Name, fewestOptions(ri, closed)), path)
 				noNetwork := slices.Contains([]wire.Code{wire.CodeRemoteUnreachable, wire.CodeRemoteTimeout}, wire.CodeOf(err))
 				if err == nil || !noNetwork && otherErrors[ri.Name] == "" {
 					t.Errorf("%s without a server, path %q: %+v, %v", ri.Name, path, l, err)
@@ -190,14 +210,22 @@ func offlineChild(t *testing.T) {
 					}))
 				}()
 				id := s.add("c_"+ri.Name+"_"+name, ri.Name, fewestOptions(ri, server.Addr().String()))
-				for _, path := range paths {
-					if l, err := r.List(t.Context(), id, path); err == nil && l.Complete {
-						t.Errorf("%s, answer %q, path %q: %+v", ri.Name, name, path, l)
+				// These would believe such an answer, so they have to get one. On a slow computer, the
+				// time limit can end a request before it was sent.
+				believes := slices.Contains([]string{"azureblob", "qingstor", "s3", "webdav"}, ri.Name)
+				for begin := time.Now(); ; {
+					for _, path := range paths {
+						if l, err := list(id, path); err == nil && l.Complete {
+							t.Errorf("%s, answer %q, path %q: %+v", ri.Name, name, path, l)
+						}
 					}
-				}
-				// These would believe such an answer.
-				if slices.Contains([]string{"azureblob", "qingstor", "s3", "webdav"}, ri.Name) && asked.Load() == 0 {
-					t.Errorf("%s has not asked the server", ri.Name)
+					if !believes || asked.Load() > 0 {
+						break
+					}
+					if time.Since(begin) > time.Minute {
+						t.Errorf("%s has not asked the server", ri.Name)
+						break
+					}
 				}
 			}
 		})
