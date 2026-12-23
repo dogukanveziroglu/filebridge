@@ -60,7 +60,10 @@ func TestUse(t *testing.T) {
 
 // The time limit of a transfer is another one than that of an API call.
 func TestUseTimeLimit(t *testing.T) {
-	const limit = time.Second
+	const (
+		limit   = time.Second
+		tooLate = 30 * time.Second // then the limit has not worked
+	)
 	r, s := testRuntime(t, func(l *limits) { l.call, l.transfer = limit/10, limit })
 	trustedServer(t, s, "c_1", testssh.Config{})
 	// The first call opens the connection, which can take longer than the short limit. Then the
@@ -76,7 +79,7 @@ func TestUseTimeLimit(t *testing.T) {
 	}
 	// lasts returns after how long a call with these signs of life ends, and its error.
 	lasts := func(fn func(ctx context.Context)) (time.Duration, error) {
-		ctx, cancel := context.WithTimeout(t.Context(), time.Minute) // if the limit does not work
+		ctx, cancel := context.WithTimeout(t.Context(), tooLate)
 		defer cancel()
 		begin := time.Now()
 		err := r.Use(ctx, []string{"c_1"}, func(ctx context.Context, _ []*Backend) error {
@@ -107,8 +110,8 @@ func TestUseTimeLimit(t *testing.T) {
 			if wire.CodeOf(err) != wire.CodeRemoteTimeout {
 				t.Errorf("%s: %v", name, err)
 			}
-			if d < test.least {
-				t.Errorf("%s: ended after %v, want at least %v", name, d, test.least)
+			if d < test.least || d >= tooLate {
+				t.Errorf("%s: ended after %v, want at least %v and less than %v", name, d, test.least, tooLate)
 			}
 		})
 	}
