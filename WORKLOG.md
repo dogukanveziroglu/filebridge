@@ -57,3 +57,11 @@
 - **Done:** the first CI run of the copying branch failed in five tests: two of the screens, and three on macOS. None was a fault of copying. Four waited too short a time on a slow computer; one made a file name that the disks of macOS refuse. The Go tests now run in seven parts at the same time, and a new push ends the run before. The tests can also be started by hand.
 - **Measured:** the tests of the queue take 5 minutes on two cores with the race detector and 1 minute without it, so macOS runs them without it.
 - **Decision (user):** macOS tests stay in every pull request; the repository will become public later.
+
+## 2026-12-23 12:43 — A wrong password is sent once; Linux tests in memory
+- **Correction of the entry before:** not all failures came from slow computers. Splitting the tests showed two faults of the engine.
+- **Fixed, passwords:** when the password of a connection changed during a copy, every file under way sent the wrong one once more (4 times measured, now once; two at the same moment are still possible). That could lock an account.
+- **Fixed, Proton Drive:** rclone keeps the sign-in of this provider in package variables, so with two accounts the renewed sign-in of one could be saved in the connection of the other. The engine now refuses a second account until it is restarted. Not tested with a real account.
+- **Found, for the speed phase:** a small file waits about four times for the disk (23,342 flushes for 6,075 files), half of them for the database of the queue. The same copy took 14 s in memory, 53 s on an NVMe disk and 3 minutes on a computer of GitHub.
+- **CI:** the Linux tests write to memory, and builds with the race detector have their own cache.
+- **Result:** all Go tests pass locally with the race detector; the new tests fail without the fix.
