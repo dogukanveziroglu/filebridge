@@ -70,3 +70,19 @@
 - **Correction:** the setting of the entry before sent them to the disk. Go puts the folders of tests below `GOTMPDIR` if it is set. So nothing became faster, and the longer path broke the test of the GNOME keyring, whose socket did not fit.
 - **Done:** only the tests get `/ram` as their folder, Go itself keeps the disk. The keyring test has a short folder of its own now, because it failed below any long `TMPDIR`.
 - **Result:** reproduced and fixed locally. The files of the largest part need 1.4 GB of the 4 GB.
+
+## 2026-12-23 13:52 — Two more tests that depended on the speed of the computer
+- **Done:** the run of `main` after the merge of PR #4 failed in `TestKilledDuringSaves`: the computer was so slow that only 7 instead of 8 connections were saved between the kills. The test now goes on until it has enough. A test of the transfers screen waited a fixed time and failed in the same way; it now waits for what it needs.
+- **How they were found:** all tests ran several times here with 40 to 60 % of one processor core (`systemd-run --user --scope -p CPUQuota=50%`), which is about as slow as the computers of GitHub. Before the correction the same two tests failed, after it none.
+- **Files:** `internal/acceptance/store_test.go`, `ui/src/screens/transfers/transfers.test.tsx`, `ui/src/engine/store.test.ts`
+
+## 2026-12-23 14:01 — The repository is public; a race between a test and rclone
+- **Decision (user):** the repository is public now, so the computers of GitHub are free and the Linux ones have four cores instead of two. The whole history was searched before the next push: no keys, no addresses of computers, no private paths. There is still no licence.
+- **Done:** the first run of this branch failed on macOS. rclone copies `http.DefaultTransport` for every new client, and a test server changed it at the same moment by using it for the first time. The test server has a transport of its own now.
+- **Open:** a few providers (files.com, put.io, Oracle) use `http.DefaultTransport` themselves. Connections that are opened after that speak HTTP/1.1 instead of HTTP/2, without a word. Found by reading, not tested.
+- **Files:** `internal/rcl/transfer/main_test.go`
+
+## 2026-12-23 14:14 — The test without a network waits for its providers
+- **Done:** `TestNoServerIsNoSuccess` failed once on a computer of GitHub: a time limit of one second ended the request to a provider before it was sent. The test now asks again until the server was asked. It also waits until rclone has ended an attempt that was given up, because two at a time change the same variable in the qingstor library.
+- **Result:** with 15 % of one processor core the old test failed in four of four runs, the new one passed in six of six.
+- **Files:** `internal/rcl/offline_linux_test.go`

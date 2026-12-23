@@ -92,8 +92,7 @@ test('an old list does not hide an event that came before it', async () => {
   const states: string[] = []
   store.subscribe(() => states.push(store.getState().transfers.data?.[0]?.state ?? ''))
   release()
-  await new Promise((resolve) => setTimeout(resolve, 10))
-  expect(states.length).toBeGreaterThan(0)
+  await vi.waitFor(() => expect(states.length).toBeGreaterThan(0))
   expect(store.getState().transfers.data?.[0]?.state).toBe('finished')
 })
 
