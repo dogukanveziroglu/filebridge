@@ -70,3 +70,8 @@
 - **Correction:** the setting of the entry before sent them to the disk. Go puts the folders of tests below `GOTMPDIR` if it is set. So nothing became faster, and the longer path broke the test of the GNOME keyring, whose socket did not fit.
 - **Done:** only the tests get `/ram` as their folder, Go itself keeps the disk. The keyring test has a short folder of its own now, because it failed below any long `TMPDIR`.
 - **Result:** reproduced and fixed locally. The files of the largest part need 1.4 GB of the 4 GB.
+
+## 2026-12-23 13:52 — Two more tests that depended on the speed of the computer
+- **Done:** the run of `main` after the merge of PR #4 failed in `TestKilledDuringSaves`: the computer was so slow that only 7 instead of 8 connections were saved between the kills. The test now goes on until it has enough. A test of the transfers screen waited a fixed time and failed in the same way; it now waits for what it needs.
+- **How they were found:** all tests ran several times here with 40 to 60 % of one processor core (`systemd-run --user --scope -p CPUQuota=50%`), which is about as slow as the computers of GitHub. Before the correction the same two tests failed, after it none.
+- **Files:** `internal/acceptance/store_test.go`, `ui/src/screens/transfers/transfers.test.tsx`, `ui/src/engine/store.test.ts`

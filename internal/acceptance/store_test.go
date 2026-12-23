@@ -365,7 +365,9 @@ func TestKilledDuringSaves(t *testing.T) {
 	t.Parallel()
 	e := start(t)
 	confirmed := map[string]bool{}
-	for round := range 8 {
+	// A slow computer saves less between two kills, and gets more of them.
+	const enough = 8
+	for round := 0; round < 8 || len(confirmed) < enough && round < 100; round++ {
 		var mu sync.Mutex
 		var wg sync.WaitGroup
 		for client := range 4 {
@@ -405,7 +407,7 @@ func TestKilledDuringSaves(t *testing.T) {
 			t.Errorf("round %d: %d connections that nobody has added", round, extra)
 		}
 	}
-	if len(confirmed) < 8 {
+	if len(confirmed) < enough {
 		t.Errorf("only %d connections were added, so this test proves little", len(confirmed))
 	}
 }

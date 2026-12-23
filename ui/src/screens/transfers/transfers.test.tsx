@@ -38,11 +38,14 @@ function show() {
   )
 }
 
-/** Lets the fake engine work. The page hears about it through its event stream. */
+/** Waits until the page has heard from its event stream what the fake engine has done. */
+const heard = () => vi.waitFor(() => expect(store.getState().transfers.data).toEqual(fake.transfers.list()), { timeout: 5000 })
+
+/** Lets the fake engine work. */
 async function step(times = 1) {
   await act(async () => {
     for (let n = 0; n < times; n++) fake.transfers.step(1)
-    await new Promise((resolve) => setTimeout(resolve, 5))
+    await heard()
   })
 }
 
@@ -299,7 +302,7 @@ test('the files follow the transfer, also through a break', async () => {
   expect(screen.getByText('Copying 67%')).toBeTruthy()
   await act(async () => {
     fake.offline = false
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await heard()
   })
   expect(detail()).toContain('Copied · 1 file')
   expect(await within(screen.getByRole('grid')).findByText('Copied', {}, { timeout: 3000 })).toBeTruthy()
