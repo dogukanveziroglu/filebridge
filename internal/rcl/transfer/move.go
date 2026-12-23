@@ -115,12 +115,10 @@ const (
 	goesOnFor = 5 * time.Minute
 )
 
-// isAtWork reports whether a request that has ended without an answer, after some time and with this code,
-// was rather one that the server is still busy with. A connection that was lost says nothing about that,
-// also if it has taken long to notice it.
-func isAtWork(took time.Duration, code wire.Code) bool {
-	return took >= slowAfter && code != wire.CodeRemoteUnreachable
-}
+// isAtWork reports whether the server is probably still busy with a request that has ended after some time,
+// although nobody has said what has become of it. A connection that was lost says nothing about that, also
+// if it has taken long to notice it.
+func isAtWork(took time.Duration, wasLost bool) bool { return took >= slowAfter && !wasLost }
 
 // mayHave notes a name that the thing can have now, and that the queue does not know.
 func (s *step) mayHave(name string) {
@@ -720,7 +718,7 @@ func (r *renaming) elsewhere(ctx context.Context) (verdict, error) {
 		v = davVerdict(status, isSent, err)
 	}
 	if r.item.unanswered, r.item.isSlow = (time.Time{}), false; v == unclear {
-		r.item.unanswered, r.item.isSlow = begin, isAtWork(time.Since(begin), r.b.CodeOf(err))
+		r.item.unanswered, r.item.isSlow = begin, isAtWork(time.Since(begin), r.b.WasLost(err))
 	}
 	return v, err
 }

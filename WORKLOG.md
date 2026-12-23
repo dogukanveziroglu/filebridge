@@ -157,3 +157,8 @@
 - **Done:** on macOS, a test of `filebridge ui` failed because its fake browser still wrote a file while the test deleted the folder. The folder is deleted again until that works.
 - **Result:** the tests of the command line passed twelve times with a whole processor core down to 15 % of one.
 - **Files:** `cmd/filebridge/ui_test.go`
+
+## 2026-12-23 19:47 — A gateway that says 503 has answered
+- **Found (second review bot, right):** the correction for lost connections went by the code of the error, and a gateway that gives up with 503 or 429 has the same code as a lost connection. So a rename could be sent again while the server behind the gateway is still at it.
+- **Done:** it goes by whether there was an answer at all (`Backend.WasLost`).
+- **Files:** `internal/rcl/door.go`, `internal/rcl/transfer/move.go`, `internal/rcl/errors_test.go`

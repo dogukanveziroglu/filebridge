@@ -88,6 +88,21 @@ func TestMapError(t *testing.T) {
 		})
 	}
 
+	// Only without an answer can a request itself be lost.
+	b := &Backend{opening: &opening{}}
+	for err, want := range map[error]bool{
+		&url.Error{Op: "Move", URL: "http://x", Err: io.EOF}:                                 true,
+		&net.OpError{Op: "read", Err: os.NewSyscallError("read", syscall.ECONNRESET)}:        true,
+		&url.Error{Op: "Move", URL: "http://x", Err: refused}:                                true,
+		&webdav.Error{StatusCode: 503}:                                                       false,
+		&webdav.Error{StatusCode: 504}:                                                       false,
+		&url.Error{Op: "Move", URL: "http://x", Err: errors.New("timeout awaiting headers")}: false,
+	} {
+		if got := b.WasLost(fmt.Errorf("Move: %w", err)); got != want {
+			t.Errorf("%v: the connection was lost: %v", err, got)
+		}
+	}
+
 	for _, tt := range []struct {
 		err  *smithyError
 		want wire.Code

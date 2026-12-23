@@ -131,17 +131,16 @@ func TestMoveHasArrivedWithoutAnAnswer(t *testing.T) {
 
 func TestIsAtWork(t *testing.T) {
 	for _, test := range []struct {
-		took time.Duration
-		code wire.Code
-		want bool
+		took    time.Duration
+		wasLost bool
+		want    bool
 	}{
-		{time.Minute, wire.CodeRemoteError, true},        // 504 of a gateway
-		{time.Minute, wire.CodeRemoteTimeout, true},      // no answer within the limit of rclone
-		{time.Second, wire.CodeRemoteError, false},       // 423, for example
-		{time.Minute, wire.CodeRemoteUnreachable, false}, // the connection has died, and it took that long to see it
+		{time.Minute, false, true},  // a gateway that has given up
+		{time.Second, false, false}, // a lock, for example
+		{time.Minute, true, false},  // the connection has died, and it took that long to see it
 	} {
-		if got := isAtWork(test.took, test.code); got != test.want {
-			t.Errorf("%s after %v: %v", test.code, test.took, got)
+		if got := isAtWork(test.took, test.wasLost); got != test.want {
+			t.Errorf("%+v: %v", test, got)
 		}
 	}
 }

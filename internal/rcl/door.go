@@ -135,6 +135,12 @@ func (b *Backend) CodeOf(err error) wire.Code {
 	return wire.CodeOf(mapError(lostFTP(err, b.opening)))
 }
 
+// WasLost reports whether an error says that the connection has ended without an answer. A server or a
+// gateway that says that it has no time now gets the same code, but it has answered.
+func (b *Backend) WasLost(err error) bool {
+	return isUnreachable(lostFTP(err, b.opening)) && httpStatus(err) == 0
+}
+
 // Any reports whether the backend, or one that it is built on, matches. The features of a
 // wrapper do not tell everything about what is below.
 func (b *Backend) Any(match func(f fs.Fs) bool) bool { return b.opening.any(match) }
