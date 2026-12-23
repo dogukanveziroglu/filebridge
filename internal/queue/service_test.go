@@ -144,18 +144,44 @@ func (b *bench) crash() {
 	b.open()
 }
 
+// before calls do at every call whose name begins with prefix. If do fails, the call fails.
+// Otherwise everything stays as it was.
+func (f *fakeFiles) before(prefix string, do func() error) {
+	f.set(func() {
+		hook := f.hook
+		f.hook = func(ctx context.Context, call string) error {
+			if strings.HasPrefix(call, prefix) {
+				if err := do(); err != nil {
+					return err
+				}
+			}
+			if hook == nil {
+				return nil
+			}
+			return hook(ctx, call)
+		}
+	})
+}
+
 // failing makes the calls whose name begins with prefix fail, as often as n says.
 func (f *fakeFiles) failing(prefix string, n int, err error) {
-	f.set(func() {
-		f.hook = func(_ context.Context, call string) error {
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			if n > 0 && strings.HasPrefix(call, prefix) {
-				n--
-				return err
-			}
-			return nil
+	f.before(prefix, func() error {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if n > 0 {
+			n--
+			return err
 		}
+		return nil
+	})
+}
+
+// waiting makes the calls whose name begins with prefix take a second. Without it, nothing takes
+// any time, and the queue can have ended a transfer before the test asks about it.
+func (f *fakeFiles) waiting(prefix string) {
+	f.before(prefix, func() error {
+		time.Sleep(time.Second)
+		return nil
 	})
 }
 

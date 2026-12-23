@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -202,6 +203,34 @@ func TestOnlyOneProtonAccount(t *testing.T) {
 	wantCode(t, err, wire.CodeOptionDenied)
 	if !strings.Contains(err.Error(), "only one Proton Drive account") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// Some libraries of providers use http.DefaultTransport, and rclone copies it for every client.
+func TestHTTP2AfterUseOfTheDefaultTransport(t *testing.T) {
+	testRuntime(t, nil)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	ctx, ci := fs.AddConfig(t.Context())
+	ci.InsecureSkipVerify = true // the server has made its own certificate
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Go(func() {
+		if resp, err := http.Get("http://" + server.Listener.Addr().String()); err == nil { // it answers without TLS that it wants TLS
+			_ = resp.Body.Close()
+		}
+	})
+	for range 3 {
+		resp, err := fshttp.NewClient(ctx).Get(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.ProtoMajor != 2 {
+			t.Errorf("the client speaks HTTP/%d", resp.ProtoMajor)
+		}
 	}
 }
 

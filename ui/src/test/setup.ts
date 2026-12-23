@@ -1,5 +1,12 @@
-import { cleanup } from '@testing-library/react'
-import { afterEach } from 'vitest'
+import { cleanup, configure } from '@testing-library/react'
+import { afterEach, vi } from 'vitest'
+
+// What a test waits for comes after a few milliseconds, but not on a computer that has to do ten
+// other things. Both libraries give up after one second.
+const patience = 20_000
+configure({ asyncUtilTimeout: patience })
+const { waitFor } = vi
+vi.waitFor = (callback, options) => waitFor(callback, typeof options === 'number' ? options : { timeout: patience, ...options })
 
 afterEach(() => {
   cleanup()

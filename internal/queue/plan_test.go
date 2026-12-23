@@ -362,6 +362,7 @@ func TestIncompleteListing(t *testing.T) {
 			source.put("d/e/c", "c")
 		})
 		uploads := b.files.count("upload")
+		b.files.waiting("list")
 		if tr, err := b.Retry(t.Context(), tr.ID); err != nil || tr.State != wire.TransferActive || tr.Scanned || tr.FinishedAt != nil {
 			t.Errorf("after Retry: %+v, %v", tr, err)
 		}

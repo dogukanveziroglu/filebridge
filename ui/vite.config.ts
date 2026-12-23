@@ -25,6 +25,8 @@ export default defineConfig(({ command, mode }) => {
       include: ['src/**/*.test.{ts,tsx}'],
       environment: 'happy-dom',
       setupFiles: ['src/test/setup.ts'],
+      // The computers of the CI can be ten times slower than that of a developer.
+      testTimeout: 60_000,
       restoreMocks: true,
       // Without "include", tests see empty style sheets, also with ?raw.
       css: { include: /./, modules: { classNameStrategy: 'non-scoped' } },

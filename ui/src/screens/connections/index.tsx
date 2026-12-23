@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { navigate, useQuery } from '../../app/router'
+import { navigate, reset, useQuery } from '../../app/router'
 import { Button } from '../../components/Button'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { ErrorPanel } from '../../components/ErrorPanel'
@@ -99,9 +99,7 @@ function openInFiles({ id, built_in: builtIn, home = '' }: Connection) {
   navigate('files', { [builtIn ? 'left' : 'right']: `${id}:${home}` })
 }
 
-function toList() {
-  navigate('connections', {}, { replace: true })
-}
+const toList = () => reset('connections')
 
 function FormPage({
   type,

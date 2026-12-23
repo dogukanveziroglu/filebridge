@@ -92,3 +92,21 @@
 - **Done:** `scripts/test.sh` runs all tests of the engine side by side, here and in the CI. The tests of the queue do not run side by side by themselves and are shared by four processes. In the CI, a test that must not be skipped makes the run fail if it was.
 - **Done (asked for by the user):** rules for `main` on GitHub: it cannot be deleted, its history cannot be changed, and changes come only through pull requests. When the new job `all checks` is in `main`, it becomes a condition for merging.
 - **Files:** `scripts/test.sh`, `.github/workflows/ci.yml`
+
+## 2026-12-23 15:12 — All tests without hurry, and a small fault of the screens
+- **Done:** the run of `main` after PR #6 failed on macOS in one more test that depends on the speed of the computer. So all tests of the engine, except those of the queue, ran three times with an eighth of a processor core, and those of the screens with a third to a half of one. That found three tests of the engine and three of the screens. All of them now wait for what they need.
+- **Fixed in the program:** when a new connection was saved in the moment in which the user went to another screen, the screens pulled them back to the list of connections. One of the slow runs showed it.
+- **Result:** before, the three tests of the engine failed in 3 of 3, 3 of 3 and 2 of 3 slow runs; after it, no test failed, also in four runs of the screens with 30 % of a core.
+- **Files:** `internal/rcl/door_test.go`, `internal/engine/engine_test.go`, `internal/acceptance/servers_test.go`, `ui/src/app/router.ts`, `ui/src/test/setup.ts`
+
+## 2026-12-23 15:15 — Clients that lost HTTP/2
+- **Found:** the second try of the failed run showed a race between rclone, which copies `http.DefaultTransport` for every new client, and the first use of that transport by somebody else. A few providers use it too (files.com, put.io, Oracle). It had a second effect: every connection that was opened after that spoke HTTP/1.1 instead of HTTP/2, without a word.
+- **Done:** the engine uses that transport once at its start, before anything can copy it, and removes the map that keeps copies from HTTP/2. The stopgap in a test server is gone.
+- **Result:** the new test fails without it (HTTP/1), and passes with it.
+- **Files:** `internal/rcl/rcl.go`, `internal/rcl/guard_test.go`
+
+## 2026-12-23 15:44 — Three tests that raced with the queue
+- **Found:** `TestRestThatCannotBeDeleted` failed twice in a row on GitHub, in a pull request that only adds a settings file. The test forbade the deletion of a rest after it had cancelled the transfer, and sometimes the queue was quicker. The queue itself was right.
+- **Done:** the simulated server refuses from the beginning, and its other calls stay as slow as they were. To find more of the kind, all tests of the queue ran with a queue that does all it can before every answer, and before the test goes on. `TestSameCopyTwice` and `TestIncompleteListing` relied on being quicker too.
+- **Result:** with four processors and five processes at the same time, two of the old tests failed in 4 of 39 series, the new ones in none of 30. With the queue always going first, all tests pass, and without the correction these three fail.
+- **Files:** `internal/queue/service_test.go`, `internal/queue/copy_test.go`, `internal/queue/plan_test.go`

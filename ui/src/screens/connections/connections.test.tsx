@@ -478,7 +478,7 @@ test('saving does not pull the user back from another screen', async () => {
   await user.click(screen.getByRole('link', { name: 'Files' }))
   await waitFor(() => expect(fake.connections.at(-1)?.label).toBe('Scans'))
   // It is checked at once, also behind the back of the user.
-  await waitFor(() => expect(sent.at(-1)?.route).toMatch(/\/check$/))
+  await waitFor(() => expect(sent.some(({ route }) => route.endsWith('/check'))).toBe(true))
   await act(() => new Promise((resolve) => setTimeout(resolve, 150)))
   expect(window.location.pathname).toBe('/files')
   await user.click(screen.getByRole('link', { name: 'Connections' }))
