@@ -98,3 +98,9 @@
 - **Fixed in the program:** when a new connection was saved in the moment in which the user went to another screen, the screens pulled them back to the list of connections. One of the slow runs showed it.
 - **Result:** before, the three tests of the engine failed in 3 of 3, 3 of 3 and 2 of 3 slow runs; after it, no test failed, also in four runs of the screens with 30 % of a core.
 - **Files:** `internal/rcl/door_test.go`, `internal/engine/engine_test.go`, `internal/acceptance/servers_test.go`, `ui/src/app/router.ts`, `ui/src/test/setup.ts`
+
+## 2026-12-23 15:15 — Clients that lost HTTP/2
+- **Found:** the second try of the failed run showed a race between rclone, which copies `http.DefaultTransport` for every new client, and the first use of that transport by somebody else. A few providers use it too (files.com, put.io, Oracle). It had a second effect: every connection that was opened after that spoke HTTP/1.1 instead of HTTP/2, without a word.
+- **Done:** the engine uses that transport once at its start, before anything can copy it, and removes the map that keeps copies from HTTP/2. The stopgap in a test server is gone.
+- **Result:** the new test fails without it (HTTP/1), and passes with it.
+- **Files:** `internal/rcl/rcl.go`, `internal/rcl/guard_test.go`

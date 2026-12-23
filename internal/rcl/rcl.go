@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,6 +141,14 @@ var fixedSettings = sync.OnceValue(func() error {
 	// The shared backend cache holds one lock while it closes a backend, so one frozen
 	// server would block every connection. Our own table replaces it.
 	ci.FsCacheExpireDuration = 0
+	// rclone makes every HTTP client from a copy of http.DefaultTransport. The first use of the
+	// original changes it, which could happen during the copying. It also sets a map that tells a
+	// copy to leave HTTP/2 to somebody else, so all later clients would do without. The original
+	// does not need the map any more.
+	if original, ok := http.DefaultTransport.(*http.Transport); ok {
+		original.CloseIdleConnections() // counts as the first use
+		original.TLSNextProto = nil
+	}
 	// Some backends share one transport that keeps the settings of whoever asks first.
 	// It has to be us.
 	ci.InsecureSkipVerify = false
