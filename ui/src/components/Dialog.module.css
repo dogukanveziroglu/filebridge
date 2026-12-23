@@ -1,0 +1,63 @@
+.dialog {
+  width: min(460px, calc(100vw - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 24px);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-large);
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+
+/* Only while it is open: "display" would also show a closed dialog. */
+.dialog[open] {
+  display: flex;
+}
+
+.wide {
+  width: min(760px, calc(100vw - 24px));
+}
+
+.dialog::backdrop {
+  background: var(--backdrop);
+}
+
+.content {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.content > h2 {
+  padding: var(--s4) calc(var(--control) + var(--s5)) var(--s2) var(--s4);
+  overflow-wrap: anywhere;
+}
+
+.close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+}
+
+.body {
+  display: grid;
+  gap: var(--s3);
+  align-content: start;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--s1) var(--s4) var(--s4);
+  overflow-wrap: anywhere;
+}
+
+.content > footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--s2);
+  padding: var(--s3) var(--s4);
+  border-top: 1px solid var(--line);
+}

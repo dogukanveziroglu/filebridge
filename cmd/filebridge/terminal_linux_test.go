@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -141,4 +142,46 @@ func TestTrustAtTheTerminal(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A code is valid for a few seconds only, so at a terminal it waits for the user.
+func TestUIAtTheTerminal(t *testing.T) {
+	const question = "(press Enter here to get one)"
+	start := func(t *testing.T) (f *fakeEngine, browser string, user *os.File, j *job) {
+		f, browser = startFake(t), fakeBrowser(t, "")
+		user, program := openTerminal(t)
+		return f, browser, user, f.background(t, program, "ui")
+	}
+	press := func(t *testing.T, user *os.File, key string) {
+		t.Helper()
+		if _, err := user.WriteString(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("the browser does not appear", func(t *testing.T) {
+		f, browser, user, j := start(t)
+		waitForFile(t, filepath.Join(browser, "page"))
+		contains(t, "output", j.errOut.String(), "If they do not appear, press Enter here.\n")
+		press(t, user, "\n")
+		j.find(t, question)
+		f.noPages(t)
+		time.Sleep(50 * time.Millisecond)
+		contains(t, "output", j.errOut.String(), "!Code")
+		press(t, user, "\n")
+		signIn(t, f.address(t), j.find(t, codePattern))
+		if code := j.wait(t); code != exitOK {
+			t.Errorf("code %d, %s", code, j.errOut.String())
+		}
+	})
+	t.Run("no more input", func(t *testing.T) {
+		f, browser, user, j := start(t)
+		waitForFile(t, filepath.Join(browser, "page"))
+		press(t, user, "\x04") // Ctrl+D
+		if code := j.wait(t); code != exitError {
+			t.Errorf("code %d", code)
+		}
+		contains(t, "output", j.errOut.String(), "cannot read from the terminal")
+		f.noPages(t)
+	})
 }

@@ -39,3 +39,9 @@
 - **Result:** criteria 4 to 6 have automated tests; all tests pass with `-race` on Linux, all five builds pass. The macOS keychain code runs for the first time in CI.
 - **Found in review:** taking back an unanswered unlock question crashed GNOME Keyring 50.0, and a second question behind an unanswered one could block it. The engine now asks once and waits without a limit.
 - **Open:** KWallet and KeePassXC are not tested; Windows has no key source before phase 6; an unsigned engine on macOS will probably ask again after each update.
+
+## 2026-12-23 04:35 — Web screens
+- **Done:** `filebridge ui` opens the screens in the browser: two-pane file browser, transfers, connections with forms for every provider, approval of server keys. The program contains the built screens; the page signs in with a one-time ticket and asks the engine for a proof of its identity after every break.
+- **Result:** 434 unit tests, 6 browser tests with the fake engine, one browser test with the real program and an SFTP server. All Go tests pass.
+- **Found in review:** a page left open trusted any program that took the engine's old port, and could be led to ask for a sign-in code there. Both are closed.
+- **Open:** copying has only run against the fake engine until the transfer branch is merged; "This computer" starts at `/` and not in the home folder; texts of servers have no length limit in the engine; opening the browser is not tested on macOS and Windows.

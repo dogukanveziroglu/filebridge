@@ -3,12 +3,19 @@ package api
 import (
 	"encoding/hex"
 	"net/http"
+	"slices"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
 func (s *server) routes() {
-	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { s.fail(w, r, errNoRoute) })
+	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if !isScreen(r) || r.ContentLength != 0 {
+			s.fail(w, r, errNoRoute)
+			return
+		}
+		s.Screens.ServeHTTP(patient{w}, r)
+	})
 	const ok = http.StatusOK
 	for _, rt := range []route{
 		{pattern: "GET " + helloPath, status: ok, handle: s.hello, query: []string{"client", "nonce"}, always: true},
@@ -23,6 +30,9 @@ func (s *server) routes() {
 		{pattern: "POST /v1/connections/{id}/check", status: ok, handle: s.checkConnection},
 		{pattern: "GET /v1/connections/{id}/files", status: ok, handle: s.files, query: []string{"path", "cursor"}},
 		{pattern: "POST /v1/trust/{challenge}", status: http.StatusNoContent, handle: s.trust, body: true},
+		{pattern: "POST /v1/ui/tickets", status: http.StatusCreated, handle: s.newTicket},
+		{pattern: "GET /v1/ui/tickets/{id}", status: ok, handle: s.ticket},
+		{pattern: "POST " + sessionPath, status: http.StatusCreated, handle: s.newSession, body: true},
 	} {
 		s.add(rt)
 	}
@@ -45,12 +55,17 @@ func (s *server) hello(r *http.Request) (any, error) {
 			}, nil
 		}
 	}
+	if key, ok := s.sessions.proofKey(q.Get("client")); ok {
+		// Behind an SSH port forwarding, the page knows only the address that it has used. The
+		// real one would add nothing: no other engine knows the session.
+		return wire.Hello{Product: "filebridge", API: wire.APIVersion, Proof: Proof(key, nonce, r.Host)}, nil
+	}
 	return nil, wire.Errorf(wire.CodeNotFound, "unknown client")
 }
 
 func (s *server) engine(*http.Request) (any, error) {
 	e := s.Backend.Engine()
-	e.Warnings = s.redacted(e.Warnings)
+	e.Warnings = s.redacted(slices.Concat(e.Warnings, s.sessions.allWarnings()))
 	return e, nil
 }
 

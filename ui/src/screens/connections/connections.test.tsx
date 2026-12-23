@@ -1,0 +1,450 @@
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent, { type UserEvent } from '@testing-library/user-event'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { App } from '../../app/App'
+import { navigate } from '../../app/router'
+import { Toasts } from '../../components/Toast'
+import { EngineError } from '../../engine/errors'
+import { EngineProvider } from '../../engine/hooks'
+import { EngineStore } from '../../engine/store'
+import { FakeEngine } from '../../fake/engine'
+import { memorySession } from '../../test/engine'
+import { ConnectionsScreen } from '.'
+
+let fake: FakeEngine
+let store: EngineStore
+let user: UserEvent
+/** What the page has asked for, as "METHOD /path" and the body. */
+let sent: { route: string; body: unknown }[]
+
+const requests = (route: string) => sent.filter((each) => each.route.startsWith(route)).map((each) => each.body)
+
+beforeEach(async () => {
+  fake = new FakeEngine()
+  sent = []
+  user = userEvent.setup()
+  store = new EngineStore({
+    session: memorySession(),
+    fetch: (url, init) => {
+      const body: unknown = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
+      sent.push({ route: `${init.method} ${url}`, body })
+      return fake.fetch(url, init)
+    },
+    retryFirst: 5,
+    retryMost: 20,
+  })
+  act(() => navigate('connections', {}))
+  await store.signIn(fake.ticket())
+})
+afterEach(() => store.stop())
+
+async function show() {
+  render(
+    <EngineProvider store={store}>
+      <ConnectionsScreen />
+      <Toasts />
+    </EngineProvider>,
+  )
+  await row('This computer')
+}
+
+const row = (name: string) => screen.findByRole('listitem', { name })
+const button = (name: string | RegExp, inside: HTMLElement = document.body) => within(inside).getByRole<HTMLButtonElement>('button', { name })
+
+async function fillIn(label: string, text: string) {
+  const field = screen.getByLabelText(new RegExp(`^${label}( \\(required\\))?$`))
+  await user.clear(field)
+  await user.type(field, text)
+}
+
+/** Opens the form of a provider through the search, as a user does. */
+async function openForm(search: string) {
+  await user.click(button('Add connection'))
+  await screen.findByRole('heading', { name: 'Common' })
+  await user.keyboard(`${search}{Enter}`)
+  return screen.findByLabelText('Name (required)')
+}
+
+async function addServer() {
+  await openForm('ssh')
+  await fillIn('Name', 'Mail server')
+  await fillIn('Server', 'mail.example.com')
+  await fillIn('User name', 'admin')
+  await fillIn('Password', 'hunter2 ')
+  await user.click(button('Save and check'))
+}
+
+test('the list says what each connection is, where it leads, and that nobody has checked it', async () => {
+  await show()
+  const server = await row('Backup server')
+  expect(server.textContent).toContain('SFTP')
+  expect(server.textContent).toContain('backup@192.0.2.10:22')
+  expect(server.textContent).toContain('/srv/backup')
+  expect(server.textContent).toContain('Not checked yet')
+  expect(screen.queryByText('No servers yet')).toBeNull()
+  expect(within(await row('This computer')).queryByRole('button', { name: /^Delete/ })).toBeNull()
+})
+
+test('a list that cannot be read is not an empty one', async () => {
+  const failed = new EngineError({ code: 'store_locked', message: 'the store is locked', retryable: false })
+  const connections = vi.spyOn(store.client, 'connections').mockRejectedValue(failed)
+  store.stop()
+  await store.signIn(fake.ticket())
+  render(
+    <EngineProvider store={store}>
+      <ConnectionsScreen />
+    </EngineProvider>,
+  )
+  await screen.findByRole('heading', { name: 'The connections could not be read' })
+  expect(screen.queryByText('No servers yet')).toBeNull()
+  connections.mockResolvedValue([])
+  await user.click(button('Try again'))
+  await screen.findByRole('heading', { name: 'No servers yet' })
+})
+
+test('a check tells works, incomplete and broken apart', async () => {
+  await show()
+  const good = await row('Media archive')
+  await user.click(button('Check Media archive'))
+  await within(good).findByText('Works')
+
+  const partly = await row('Print shop')
+  await user.click(button('Check Print shop'))
+  await within(partly).findByText('Works, but not all is shown')
+  expect(partly.textContent).toContain('An FTP server can leave entries out without saying so.')
+
+  const broken = await row('Office NAS')
+  await user.click(button('Check Office NAS'))
+  await within(broken).findByText('Does not work')
+  expect(within(broken).getByRole('alert').textContent).toContain('no route to host')
+  delete fake.connections.find((each) => each.label === 'Office NAS')?.fails
+  await user.click(button('Try again', broken))
+  await within(broken).findByText('Works')
+  // It was there before, so nobody offers to replace it.
+  expect(within(broken).queryByRole('button', { name: 'Change the settings' })).toBeNull()
+})
+
+test('a connection opens in Files', async () => {
+  await show()
+  await user.click(button('Open Backup server in Files'))
+  expect(window.location.pathname).toBe('/files')
+  expect(new URLSearchParams(window.location.search).get('right')).toBe('c_k3v7m2q9ab4x:')
+})
+
+test('deleting needs a confirmation, and Enter alone is not one', async () => {
+  await show()
+  await user.click(button('Delete Backup server'))
+  const dialog = await screen.findByRole('dialog', { name: 'Delete “Backup server”?' })
+  await user.keyboard('{Enter}')
+  expect(requests('DELETE')).toEqual([])
+
+  await user.click(button('Delete Backup server'))
+  await user.click(button('Delete connection', await screen.findByRole('dialog')))
+  await waitFor(() => expect(screen.queryByRole('listitem', { name: 'Backup server' })).toBeNull())
+  expect(dialog.isConnected).toBe(false)
+  expect(fake.connections.some((each) => each.label === 'Backup server')).toBe(false)
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Connections' })))
+})
+
+test('deleting warns about transfers that still need the connection', async () => {
+  await show()
+  await store.startTransfer({
+    sources: [{ connection: 'local', path: 'home/user/Documents' }],
+    target: { connection: 'c_w5t2hn6p3rzd', path: '' },
+  })
+  await user.click(button('Delete Media archive'))
+  expect((await screen.findByRole('dialog')).textContent).toContain('1 unfinished transfer still needs it.')
+  await user.click(button('Cancel'))
+  await user.click(button('Delete Team documents'))
+  expect((await screen.findByRole('dialog')).textContent).not.toContain('transfer')
+})
+
+test('a connection that somebody else has deleted simply goes away', async () => {
+  await show()
+  fake.connections.splice(1, 1)
+  await user.click(button('Delete Backup server'))
+  await user.click(button('Delete connection'))
+  await waitFor(() => expect(screen.queryByRole('listitem', { name: 'Backup server' })).toBeNull())
+  expect(screen.queryByRole('dialog')).toBeNull()
+
+  fake.connections.splice(1, 1)
+  await user.click(button('Check Media archive'))
+  await waitFor(() => expect(screen.queryByRole('listitem', { name: 'Media archive' })).toBeNull())
+})
+
+test('a new SSH server: form, check, approval of the key, check again', async () => {
+  await show()
+  await openForm('ssh')
+  await user.click(button('Save and check'))
+  expect(requests('POST /v1/connections')).toEqual([])
+  expect(document.activeElement).toBe(screen.getByLabelText('Name (required)'))
+  expect(screen.getAllByText('Fill this in.')).toHaveLength(1)
+  await user.click(button('Cancel'))
+
+  await addServer()
+  const dialog = await screen.findByRole('dialog', { name: 'Is this mail.example.com:22?' })
+  expect(requests('POST /v1/connections')).toEqual([
+    {
+      label: 'Mail server',
+      type: 'sftp',
+      root: '',
+      options: { host: 'mail.example.com', user: 'admin', pass: 'hunter2 ' },
+    },
+    undefined, // the check
+  ])
+  expect(dialog.querySelector('figure code')?.textContent).toBe('SHA256:Zk4XwR8sNfUe1LdTq6BvYp3HjC0mGaO7iS5rKxEt2Wn')
+  expect(dialog.querySelectorAll('figure code span')).toHaveLength(12)
+  expect(document.activeElement?.textContent).toBe('Do not connect')
+
+  await user.click(button('Trust this key', dialog))
+  const added = await row('Mail server')
+  await within(added).findByText('Works')
+  expect(requests('POST /v1/trust/')).toEqual([{ decision: 'accept' }])
+  expect(screen.queryByRole('dialog')).toBeNull()
+  // The password is nowhere on the page any more.
+  await user.click(within(added).getByText('Settings'))
+  expect(within(added).getByText('Saved, not shown')).toBeDefined()
+  expect(document.body.innerHTML).not.toContain('hunter2')
+})
+
+test('without an answer the key is not trusted, and the question can be asked later', async () => {
+  await show()
+  await addServer()
+  await user.click(button('Do not connect', await screen.findByRole('dialog')))
+  const added = await row('Mail server')
+  within(added).getByText('Server not approved')
+  expect(requests('POST /v1/trust/')).toEqual([])
+  expect(within(added).queryByRole('button', { name: 'Change the settings' })).toBeNull()
+  await user.click(button('Review the key', added))
+  await screen.findByRole('dialog', { name: 'Is this mail.example.com:22?' })
+})
+
+test('a changed key raises an alarm and is only replaced after the word is typed', async () => {
+  await show()
+  const server = await row('Old build server')
+  await user.click(button('Check Old build server'))
+  await within(server).findByText('Server key has changed')
+  // A check alone does not put the question in the way.
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await user.click(button('Review the change', server))
+
+  const dialog = await screen.findByRole('dialog', { name: 'Do not connect to 192.0.2.44:22 yet' })
+  expect(within(dialog).getByRole('alert').textContent).toContain('Somebody may be between you and the server')
+  expect(within(dialog).queryByRole('button', { name: /Trust/ })).toBeNull()
+  expect([...dialog.querySelectorAll('figure code')].map((code) => code.textContent)).toEqual([
+    'SHA256:m1CfS6yHqB9wUeZ3nLoGjX5tPkA8vRdI0bV7xN2sTrQ',
+    'SHA256:Vb3KpY7dQxN0aWzR5uJtE8cHmF2sLgO6iT4rXv9kDnA',
+  ])
+  expect(document.activeElement?.textContent).toBe('Do not connect')
+  const replace = button('Replace the key', dialog)
+  expect(replace.disabled).toBe(true)
+  await user.type(within(dialog).getByRole('textbox'), 'yes{Enter}')
+  expect(replace.disabled).toBe(true)
+  expect(requests('POST /v1/trust/')).toEqual([])
+
+  await user.clear(within(dialog).getByRole('textbox'))
+  await user.type(within(dialog).getByRole('textbox'), 'replace')
+  await user.click(replace)
+  await within(server).findByText('Works')
+  expect(requests('POST /v1/trust/')).toEqual([{ decision: 'replace' }])
+})
+
+test('a question that is too old leads to a new one and not to a trusted key', async () => {
+  await show()
+  const server = await row('New web server')
+  await user.click(button('Check New web server'))
+  await user.click(await within(server).findByRole('button', { name: 'Review the key' }))
+  const failed = new EngineError({ code: 'not_found', message: 'unknown', retryable: false })
+  const trust = vi.spyOn(store.client, 'trust').mockRejectedValueOnce(failed)
+  await user.click(button('Trust this key'))
+  expect((await within(screen.getByRole('dialog')).findByRole('alert')).textContent).toContain('too old')
+  expect(screen.queryByRole('button', { name: 'Trust this key' })).toBeNull()
+  await user.click(button('Ask the server again'))
+  await user.click(await screen.findByRole('button', { name: 'Trust this key' }))
+  await within(server).findByText('Works')
+  expect(trust).toHaveBeenCalledTimes(2)
+})
+
+test('an error at a folded setting opens the settings and marks the field', async () => {
+  await show()
+  await openForm('ssh')
+  await fillIn('Name', 'A')
+  await fillIn('Server', 'a.example.com')
+  const failed = new EngineError({
+    code: 'option_invalid',
+    message: 'the value of chunk_size is not valid: bad suffix',
+    retryable: false,
+    details: { field: 'chunk_size' },
+  })
+  vi.spyOn(store.client, 'createConnection').mockRejectedValueOnce(failed)
+  expect(screen.queryByLabelText('Chunk size')).toBeNull()
+  await user.click(button('Save and check'))
+  const field = await screen.findByLabelText('Chunk size')
+  expect(document.activeElement).toBe(field)
+  expect(field.getAttribute('aria-invalid')).toBe('true')
+  expect(screen.getByText('The value of chunk_size is not valid: bad suffix.')).toBeDefined()
+  await user.type(field, '1')
+  expect(field.getAttribute('aria-invalid')).toBeNull()
+})
+
+test('advanced settings can be filtered, and Enter there does not save', async () => {
+  await show()
+  await openForm('ssh')
+  await fillIn('Name', 'A')
+  await fillIn('Server', 'a.example.com')
+  await user.click(button(/^Advanced settings/))
+  await user.type(screen.getByLabelText('Filter'), 'insecure cipher{Enter}')
+  expect(requests('POST /v1/connections')).toEqual([])
+  expect(screen.queryByLabelText('Chunk size')).toBeNull()
+  expect(screen.getByText('It makes the connection less secure.')).toBeDefined()
+  await user.clear(screen.getByLabelText('Filter'))
+  await user.type(screen.getByLabelText('Chunk size'), '64Ki')
+  expect(button(/^Advanced settings/).textContent).toMatch(/1 of \d+ changed/)
+})
+
+test('an unencrypted FTP connection is refused at its switch', async () => {
+  await show()
+  await openForm('ftp')
+  await fillIn('Name', 'Old host')
+  await fillIn('Server', 'ftp.example.com')
+  const explicit = screen.getByRole<HTMLInputElement>('checkbox', { name: 'TLS on the normal port (explicit)' })
+  expect(explicit.checked).toBe(true)
+  await user.click(explicit)
+  const failed = new EngineError({
+    code: 'option_denied',
+    message: 'this connection is not encrypted; only servers on this computer may be used without encryption',
+    retryable: false,
+    details: { field: 'explicit_tls' },
+  })
+  const create = vi.spyOn(store.client, 'createConnection').mockRejectedValueOnce(failed)
+  await user.click(button('Save and check'))
+  await waitFor(() => expect(document.activeElement).toBe(explicit))
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ options: { host: 'ftp.example.com' } }))
+  const note = document.getElementById(explicit.getAttribute('aria-describedby') ?? '')
+  expect(note?.textContent).toContain('This connection is not encrypted')
+})
+
+test('a provider that needs a sign-in is explained, and what was typed stays', async () => {
+  await show()
+  await openForm('google drive')
+  await fillIn('Name', 'My drive')
+  await user.click(button('Save and check'))
+  await screen.findByRole('heading', { name: 'Google Drive needs a sign-in' })
+  expect(screen.getByText(/^Nothing was saved\. The provider wants to ask you something/)).toBeDefined()
+  expect(screen.getByLabelText<HTMLInputElement>('Name (required)').value).toBe('My drive')
+})
+
+test('a provider on top of another connection says so before anything is typed', async () => {
+  await show()
+  await user.click(button('Add connection'))
+  await screen.findByRole('heading', { name: 'Common' })
+  await user.keyboard('crypt{Enter}')
+  await screen.findByRole('heading', { name: /needs another connection/ })
+  expect(screen.queryByRole('button', { name: 'Save and check' })).toBeNull()
+})
+
+test('S3 shows the fields of the chosen service, and a value of one’s own is possible', async () => {
+  await show()
+  await openForm('minio')
+  expect(screen.queryByLabelText('Region')).toBeNull()
+  await user.selectOptions(screen.getByLabelText('Provider (required)'), 'AWS')
+  await user.selectOptions(screen.getByLabelText('Region'), 'Another value…')
+  const own = screen.getByLabelText('Region: another value')
+  expect(document.activeElement).toBe(own)
+  await user.type(own, 'mars-1')
+  await user.clear(own)
+  await user.type(own, 'eu-central-1')
+  await fillIn('Name', 'Bucket')
+  await user.click(button('Save and check'))
+  await row('Bucket')
+  expect(requests('POST /v1/connections')[0]).toMatchObject({ options: { provider: 'AWS', region: 'eu-central-1' } })
+})
+
+test('a private key keeps its line breaks when it is pasted', async () => {
+  await show()
+  await openForm('ssh')
+  await fillIn('Name', 'A')
+  await fillIn('Server', 'a.example.com')
+  await user.click(screen.getByLabelText('Private key'))
+  await user.paste('-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\r\nbnNz\n-----END OPENSSH PRIVATE KEY-----\n')
+  await user.click(button('Save and check'))
+  await screen.findByRole('dialog')
+  expect(requests('POST /v1/connections')[0]).toMatchObject({
+    options: { key_pem: String.raw`-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\nbnNz\n-----END OPENSSH PRIVATE KEY-----` },
+  })
+})
+
+test('a new connection that does not work can be entered again, without its password', async () => {
+  await show()
+  await openForm('smb')
+  await fillIn('Name', 'Scans')
+  await fillIn('Server', 'nas.example.com')
+  await fillIn('Password', 'wrong')
+  const check = vi.spyOn(store.client, 'check')
+  check.mockRejectedValueOnce(new EngineError({ code: 'remote_auth_failed', message: 'wrong password', retryable: false }))
+  await user.click(button('Save and check'))
+  const broken = await row('Scans')
+  const first = fake.connections.at(-1)?.id
+  await user.click(await within(broken).findByRole('button', { name: 'Change the settings' }))
+
+  await screen.findByRole('heading', { name: 'Saving replaces “Scans”' })
+  expect(screen.getByLabelText<HTMLInputElement>('Server (required)').value).toBe('nas.example.com')
+  const password = screen.getByLabelText<HTMLInputElement>('Password')
+  expect(password.value).toBe('')
+  expect(document.getElementById(password.getAttribute('aria-describedby') ?? '')?.textContent).toContain('Enter it again.')
+  expect(document.body.innerHTML).not.toContain('wrong')
+
+  // The old one stays until the new one is there.
+  const create = vi.spyOn(store.client, 'createConnection')
+  create.mockRejectedValueOnce(new EngineError({ code: 'store_save_failed', message: 'disk full', retryable: false }))
+  await user.type(password, 'right')
+  await user.click(button('Save and check'))
+  await screen.findByRole('heading', { name: 'The change was not saved' })
+  expect(fake.connections.at(-1)?.id).toBe(first)
+  expect(requests('DELETE')).toEqual([])
+
+  await user.click(button('Save and check'))
+  await within(await row('Scans')).findByText('Works')
+  expect(fake.connections.filter((each) => each.label === 'Scans')).toHaveLength(1)
+  expect(fake.connections.at(-1)?.id).not.toBe(first)
+})
+
+test('an address alone does not have a connection deleted', async () => {
+  act(() => navigate('connections', { add: 'sftp', replace: 'c_k3v7m2q9ab4x' }))
+  render(
+    <EngineProvider store={store}>
+      <ConnectionsScreen />
+    </EngineProvider>,
+  )
+  await screen.findByLabelText('Name (required)')
+  await waitFor(() => expect(store.getState().connections.data).not.toBeNull())
+  expect(screen.queryByText(/Saving replaces/)).toBeNull()
+  await fillIn('Name', 'A')
+  await fillIn('Server', 'a.example.com')
+  await user.click(button('Save and check'))
+  await row('A')
+  expect(requests('DELETE')).toEqual([])
+})
+
+test('saving does not pull the user back from another screen', async () => {
+  render(
+    <EngineProvider store={store}>
+      <App />
+    </EngineProvider>,
+  )
+  await row('This computer')
+  await openForm('smb')
+  await fillIn('Name', 'Scans')
+  await fillIn('Server', 'nas.example.com')
+  fake.delay = 60
+  await user.click(button('Save and check'))
+  await user.click(screen.getByRole('link', { name: 'Files' }))
+  await waitFor(() => expect(fake.connections.at(-1)?.label).toBe('Scans'))
+  // It is checked at once, also behind the back of the user.
+  await waitFor(() => expect(sent.at(-1)?.route).toMatch(/\/check$/))
+  await act(() => new Promise((resolve) => setTimeout(resolve, 150)))
+  expect(window.location.pathname).toBe('/files')
+  await user.click(screen.getByRole('link', { name: 'Connections' }))
+  await within(await row('Scans')).findByText('Works')
+  expect(window.location.search).toBe('')
+})

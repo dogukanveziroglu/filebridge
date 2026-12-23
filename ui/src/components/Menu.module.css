@@ -1,0 +1,76 @@
+.menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  min-width: 180px;
+  max-width: min(360px, calc(100vw - 8px));
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
+  padding: var(--s1);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-large);
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+
+.menu:focus-visible {
+  outline: none;
+}
+
+.menu button {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  gap: var(--s2);
+  align-items: center;
+  width: 100%;
+  min-height: var(--control);
+  padding: 0 var(--s2);
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  text-align: left;
+}
+
+/* The item with the focus is the marked one, for the mouse and the keyboard alike. */
+.menu button:focus {
+  outline: none;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.menu button[aria-disabled='true'] {
+  color: var(--text-disabled);
+}
+
+.menu button[aria-disabled='true']:focus {
+  background: var(--hover);
+}
+
+.menu .danger {
+  color: var(--danger);
+}
+
+.menu .danger:focus {
+  background: var(--danger);
+  color: var(--on-danger);
+}
+
+.menu kbd {
+  padding-left: var(--s4);
+  font-family: var(--font);
+  opacity: 0.8;
+}
+
+.menu hr {
+  margin: var(--s1) var(--s2);
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+@media (forced-colors: active) {
+  .menu button:focus {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

@@ -1,0 +1,68 @@
+import type { ComponentPropsWithRef, MouseEvent } from 'react'
+import { Icon, type IconName } from '../icons/Icon'
+import { cx } from '../lib/cx'
+import styles from './Button.module.css'
+
+type Common = Omit<ComponentPropsWithRef<'button'>, 'type'>
+
+export interface ButtonProps extends Common {
+  /** At most one primary button in a view. "quiet" has no edge until the pointer is on it. */
+  variant?: 'primary' | 'danger' | 'quiet'
+  icon?: IconName
+  /** The action is running. The button keeps the focus and ignores clicks. */
+  busy?: boolean
+  /** Sends the form around it. */
+  submit?: boolean
+}
+
+export function Button({ variant, icon, busy = false, submit = false, className, children, onClick, ...rest }: ButtonProps) {
+  return (
+    <button
+      {...rest}
+      type={submit ? 'submit' : 'button'}
+      className={cx(styles['button'], variant && styles[variant], className)}
+      aria-busy={busy || undefined}
+      aria-disabled={busy || undefined}
+      onClick={busy ? ignore : onClick}
+    >
+      {busy ? <Spinner /> : icon && <Icon name={icon} />}
+      {children}
+    </button>
+  )
+}
+
+export interface IconButtonProps extends Common {
+  icon: IconName
+  /** What the button does. It is the name for screen readers and the tooltip. */
+  label: string
+  /** For buttons that switch something on and off. */
+  pressed?: boolean
+  busy?: boolean
+}
+
+export function IconButton({ icon, label, pressed, busy = false, className, onClick, ...rest }: IconButtonProps) {
+  return (
+    <button
+      {...rest}
+      type="button"
+      className={cx(styles['button'], styles['quiet'], styles['iconOnly'], className)}
+      aria-label={label}
+      data-tip={label}
+      aria-pressed={pressed}
+      aria-busy={busy || undefined}
+      aria-disabled={busy || undefined}
+      onClick={busy ? ignore : onClick}
+    >
+      {busy ? <Spinner /> : <Icon name={icon} />}
+    </button>
+  )
+}
+
+/** Something is going on. Put a word next to it, or a label on what contains it. */
+export function Spinner() {
+  return <span className={styles['spinner']} aria-hidden="true" />
+}
+
+function ignore(event: MouseEvent) {
+  event.preventDefault() // also stops a submit button from sending its form again
+}

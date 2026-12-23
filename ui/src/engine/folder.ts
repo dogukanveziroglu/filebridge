@@ -1,0 +1,99 @@
+import { useCallback, useEffect, useState } from 'react'
+import type { EngineClient } from './client'
+import { type EngineError, toEngineError } from './errors'
+import { useEngine } from './hooks'
+import type { Entry } from './types'
+
+/** A folder as far as it has been read. */
+export interface Folder {
+  entries: Entry[]
+  /** True only when every page was read and the engine called each of them complete. */
+  complete: boolean
+  warnings: string[]
+}
+
+/**
+ * Reads a whole folder and follows the cursor to the last page. `onPage` gets what is there so
+ * far, for folders that take long. If a page fails, the error is thrown: a folder that was read
+ * in part must not look like a whole one.
+ */
+export async function readFolder(
+  client: EngineClient,
+  connection: string,
+  path: string,
+  options: { signal?: AbortSignal; onPage?: (soFar: Folder) => void } = {},
+): Promise<Folder> {
+  let entries: Entry[] = []
+  const warnings = new Set<string>()
+  let complete = true
+  let cursor: string | null = null
+  do {
+    const page = await client.files(connection, path, cursor, options.signal)
+    entries = entries.concat(page.entries)
+    for (const warning of page.warnings) warnings.add(warning)
+    complete &&= page.complete
+    cursor = page.next
+    if (cursor !== null) options.onPage?.({ entries, complete: false, warnings: [...warnings] })
+  } while (cursor !== null)
+  return { entries, complete, warnings: [...warnings] }
+}
+
+export interface FolderView {
+  /**
+   * What has been read. While `loading` is true, it is a part of the folder or an older state.
+   * Null means that nothing is known, which is not the same as an empty folder.
+   */
+  folder: Folder | null
+  loading: boolean
+  /** True while `folder` has only the first pages of a large folder, and the rest is on its way. */
+  partial: boolean
+  /** Set when the last attempt failed. `folder` can still hold what was read before. */
+  error: EngineError | null
+}
+
+interface Held extends Omit<FolderView, 'partial'> {
+  place: string | null
+  /** False while `folder` has only the first pages. */
+  whole: boolean
+}
+
+/**
+ * Reads a folder, and again after `reload`. Another folder starts with nothing, and a late
+ * answer for the one before is dropped. With `connection` null it reads nothing.
+ */
+export function useFolder(connection: string | null, path: string): FolderView & { reload: () => void } {
+  const { client } = useEngine()
+  const place = connection === null ? null : `${connection}:${path}`
+  const notRead: Held = { place, whole: false, folder: null, loading: place !== null, error: null }
+  const [held, setHeld] = useState(notRead)
+  const [round, setRound] = useState(0)
+  const reload = useCallback(() => setRound((n) => n + 1), [])
+
+  useEffect(() => {
+    if (connection === null) return
+    const request = new AbortController()
+    const update = (change: (now: Held) => Partial<Held>) => {
+      if (request.signal.aborted) return
+      setHeld((last) => {
+        const now =
+          last.place === place ? last : { place, whole: false, folder: null, loading: true, error: null }
+        return { ...now, ...change(now) }
+      })
+    }
+    update(() => ({ loading: true }))
+    readFolder(client, connection, path, {
+      signal: request.signal,
+      // A folder that is read again stays whole on the screen until all of it is there.
+      onPage: (soFar) => update((now) => (now.whole ? {} : { folder: soFar, error: null })),
+    }).then(
+      (folder) => update(() => ({ folder, whole: true, loading: false, error: null })),
+      (err: unknown) => update(() => ({ loading: false, error: toEngineError(err) })),
+    )
+    return () => request.abort()
+    // "round" only serves to run this again.
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies
+  }, [client, connection, path, place, round])
+
+  const { folder, loading, whole, error } = held.place === place ? held : notRead
+  return { folder, loading, partial: loading && folder !== null && !whole, error, reload }
+}

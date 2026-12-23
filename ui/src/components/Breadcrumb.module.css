@@ -1,0 +1,54 @@
+.breadcrumb {
+  min-width: 0;
+}
+
+.breadcrumb ol {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.breadcrumb li {
+  display: flex;
+  align-items: center;
+}
+
+.breadcrumb li + li::before {
+  content: '/';
+  flex: none;
+  padding: 0 1px;
+  color: var(--text-muted);
+}
+
+.crumb {
+  min-width: 28px;
+}
+
+/* The current place is the most important one, so it is cut off last. */
+.crumb:last-child {
+  flex-shrink: 0.3;
+}
+
+.crumb button {
+  min-width: 0;
+  min-height: var(--control);
+  padding: 0 5px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text-muted);
+}
+
+.crumb button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.crumb button[aria-current] {
+  color: var(--text);
+  font-weight: var(--medium);
+}
+
+.more {
+  flex: none;
+}

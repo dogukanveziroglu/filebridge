@@ -1,0 +1,221 @@
+import { EngineError, isAbort } from './errors'
+import type {
+  Check,
+  Connection,
+  Engine,
+  ErrorBody,
+  Hello,
+  ItemState,
+  Listing,
+  NewConnection,
+  NewSession,
+  NewTransfer,
+  Provider,
+  ProviderSummary,
+  Session,
+  Transfer,
+  TransferItems,
+  TrustDecision,
+} from './types'
+
+export type Fetch = (url: string, init: RequestInit) => Promise<Response>
+
+export interface ClientOptions {
+  fetch?: Fetch
+  /** The session token, asked for at every request because signing in again changes it. */
+  token: () => string | null
+  /**
+   * Called before everything that carries the token, and often a password too. It throws if
+   * another program than the engine may be at the address.
+   */
+  prove: () => Promise<void>
+  /** Called when the engine refuses a token, with that token and its answer. */
+  onRefused: (token: string | null, error: EngineError) => void
+}
+
+type Query = Record<string, string | null | undefined>
+
+/**
+ * One method for each route of the engine. It keeps nothing: connections and transfers are
+ * read from the store (store.ts), which also has the methods that change them.
+ */
+export class EngineClient {
+  private readonly fetch: Fetch
+  private readonly options: ClientOptions
+
+  constructor(options: ClientOptions) {
+    this.options = options
+    // A bare reference to window.fetch would lose its "this".
+    this.fetch = options.fetch ?? ((url, init) => window.fetch(url, init))
+  }
+
+  engine(signal?: AbortSignal): Promise<Engine> {
+    return this.json('GET', '/v1/engine', { signal })
+  }
+
+  providers(signal?: AbortSignal): Promise<ProviderSummary[]> {
+    return this.list('/v1/providers', signal)
+  }
+
+  /** The form of one provider. */
+  provider(type: string, signal?: AbortSignal): Promise<Provider> {
+    return this.json('GET', path`/v1/providers/${type}`, { signal })
+  }
+
+  connections(signal?: AbortSignal): Promise<Connection[]> {
+    return this.list('/v1/connections', signal)
+  }
+
+  createConnection(body: NewConnection): Promise<Connection> {
+    return this.json('POST', '/v1/connections', { body })
+  }
+
+  async deleteConnection(id: string): Promise<void> {
+    await this.send('DELETE', path`/v1/connections/${id}`)
+  }
+
+  /** Opens the connection and lists its root. */
+  check(id: string, signal?: AbortSignal): Promise<Check> {
+    return this.json('POST', path`/v1/connections/${id}/check`, { signal })
+  }
+
+  async trust(challenge: string, body: TrustDecision): Promise<void> {
+    await this.send('POST', path`/v1/trust/${challenge}`, { body })
+  }
+
+  /** One page of a folder. Use readFolder (folder.ts), which follows the pages to the end. */
+  files(id: string, folder: string, cursor: string | null, signal?: AbortSignal): Promise<Listing> {
+    const query = { path: folder || null, cursor }
+    return this.json('GET', path`/v1/connections/${id}/files`, { query, signal })
+  }
+
+  transfers(signal?: AbortSignal): Promise<Transfer[]> {
+    return this.list('/v1/transfers', signal)
+  }
+
+  transfer(id: string, signal?: AbortSignal): Promise<Transfer> {
+    return this.json('GET', path`/v1/transfers/${id}`, { signal })
+  }
+
+  /** One page of the files of a transfer; `next` is the cursor of the following page. */
+  transferItems(
+    id: string,
+    query: { state?: ItemState; cursor?: string | null } = {},
+    signal?: AbortSignal,
+  ): Promise<TransferItems> {
+    return this.json('GET', path`/v1/transfers/${id}/items`, { query: { ...query }, signal })
+  }
+
+  createTransfer(body: NewTransfer): Promise<Transfer> {
+    return this.json('POST', '/v1/transfers', { body })
+  }
+
+  controlTransfer(id: string, action: 'pause' | 'resume' | 'cancel' | 'retry'): Promise<Transfer> {
+    return this.json('POST', path`/v1/transfers/${id}/` + action)
+  }
+
+  async deleteTransfer(id: string): Promise<void> {
+    await this.send('DELETE', path`/v1/transfers/${id}`)
+  }
+
+  /** The open event stream. Read it with readEvents (events.ts). */
+  async events(signal: AbortSignal): Promise<ReadableStream<Uint8Array>> {
+    const response = await this.send('GET', '/v1/events', { signal })
+    if (!response.body) throw badAnswer('the event stream is empty')
+    return response.body
+  }
+
+  /** Asks for the proof that proof.ts checks. */
+  hello(client: string, nonce: string, signal: AbortSignal): Promise<Hello> {
+    return this.json('GET', '/v1/hello', { query: { client, nonce }, signal, anonymous: true })
+  }
+
+  /**
+   * Exchanges a one-time ticket for a session token. Never repeat it by yourself: the engine
+   * takes a second use for a theft and ends the session that the first one has opened.
+   */
+  signIn(body: NewSession): Promise<Session> {
+    return this.json('POST', '/v1/ui/session', { body, anonymous: true })
+  }
+
+  private async list<T>(url: string, signal?: AbortSignal): Promise<T[]> {
+    const items = await this.json<T[]>('GET', url, { signal })
+    // Something that is not a list must not end up as an empty one on the screen.
+    if (!Array.isArray(items)) throw badAnswer('a list was expected')
+    return items
+  }
+
+  private async json<T>(method: string, url: string, request: Request = {}): Promise<T> {
+    const response = await this.send(method, url, request)
+    try {
+      const answer: T = await response.json()
+      return answer
+    } catch (err) {
+      if (isAbort(err)) throw err
+      // Also when the engine has closed the connection in the middle of the answer.
+      throw badAnswer('the answer of the engine is damaged or was cut off')
+    }
+  }
+
+  private async send(method: string, url: string, request: Request = {}): Promise<Response> {
+    if (!request.anonymous) await this.options.prove()
+    const token = request.anonymous ? null : this.options.token()
+    const headers: Record<string, string> = {}
+    if (token !== null) headers['Authorization'] = `Bearer ${token}`
+    if (request.body !== undefined) headers['Content-Type'] = 'application/json'
+
+    let response: Response
+    try {
+      response = await this.fetch(url + queryString(request.query), {
+        method,
+        headers,
+        body: request.body === undefined ? null : JSON.stringify(request.body),
+        signal: request.signal ?? null,
+        cache: 'no-store',
+        credentials: 'omit',
+        redirect: 'error',
+      })
+    } catch (err) {
+      if (isAbort(err)) throw err
+      throw new EngineError({
+        code: 'engine_unreachable',
+        message: 'the engine does not answer',
+        retryable: true,
+      })
+    }
+    if (response.ok) return response
+
+    const body: Partial<ErrorBody> | null = await response.json().catch(() => null)
+    if (typeof body?.error?.code !== 'string') {
+      throw badAnswer(`an answer with status ${response.status} that is not from the engine`)
+    }
+    const error = new EngineError(body.error)
+    if (error.code === 'unauthorized' && !request.anonymous) this.options.onRefused(token, error)
+    throw error
+  }
+}
+
+interface Request {
+  body?: object
+  query?: Query
+  signal?: AbortSignal | undefined
+  anonymous?: boolean
+}
+
+function badAnswer(message: string): EngineError {
+  return new EngineError({ code: 'bad_answer', message, retryable: true })
+}
+
+/** Builds a path and encodes what is filled in, so that an id cannot reach another route. */
+function path(parts: TemplateStringsArray, ...values: string[]): string {
+  return String.raw({ raw: parts }, ...values.map(encodeURIComponent))
+}
+
+function queryString(query: Query = {}): string {
+  const params = new URLSearchParams()
+  for (const [name, value] of Object.entries(query)) {
+    if (value !== null && value !== undefined) params.set(name, value)
+  }
+  const text = params.toString()
+  return text && `?${text}`
+}

@@ -1,0 +1,92 @@
+.bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s1);
+  height: var(--status);
+  padding: 0 var(--s1);
+  border-top: 1px solid var(--line);
+  font-size: var(--small);
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: calc(var(--status) - 7px);
+  padding: 0 var(--s2);
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.item:hover {
+  background: var(--hover);
+}
+
+.item svg {
+  flex: none;
+}
+
+a.item {
+  overflow: hidden;
+}
+
+button.item {
+  flex: none;
+  margin-left: auto;
+}
+
+.progress {
+  flex: none;
+  width: 72px;
+}
+
+.text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* In a narrow window, the running transfers give way before the problems do. */
+.item > .text {
+  flex-shrink: 1000;
+}
+
+.warn {
+  display: flex;
+  color: var(--warn);
+}
+
+.danger {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--s1);
+  color: var(--danger);
+}
+
+.version {
+  flex: none;
+  padding: 0 var(--s2);
+  color: var(--text-muted);
+}
+
+.bar > .version:nth-child(2) {
+  margin-left: auto;
+}
+
+@media (max-width: 559px) {
+  .progress {
+    width: 40px;
+  }
+
+  /* Problems need the room more than anything else. */
+  .version,
+  .item:has(.danger) > .text {
+    display: none;
+  }
+}

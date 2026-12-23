@@ -1,0 +1,60 @@
+.tabs {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.list {
+  display: flex;
+  flex: none;
+  gap: var(--s4);
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+}
+
+.list button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: calc(var(--control) + 4px);
+  padding: 0 2px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.list button:hover {
+  color: var(--text);
+}
+
+.list button[aria-selected='true'] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+  font-weight: var(--medium);
+}
+
+.list button:focus-visible {
+  outline-offset: -2px;
+}
+
+.label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.extra {
+  color: var(--text-muted);
+  font-size: var(--small);
+  font-weight: var(--normal);
+}
+
+.panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}

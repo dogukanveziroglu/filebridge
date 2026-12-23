@@ -1,0 +1,76 @@
+import { expect, test } from 'vitest'
+import ours from './types.ts?raw'
+
+// Compares types.ts with internal/wire, which is the contract. A field or a code that is
+// added there must be added here too, or the screens would never learn about it.
+const sources = import.meta.glob<string>('../../../internal/wire/*.go', { query: '?raw', import: 'default', eager: true })
+const go = Object.values(sources).join('\n')
+
+// Types that only programs outside of the browser need.
+const notForBrowsers = ['RuntimeFile', 'Ticket', 'Error']
+
+// Where this side says more than a plain "string".
+const narrower: Record<string, string> = {
+  'NewTransfer.on_conflict': 'OnConflict',
+  'TrustDecision.decision': "'accept' | 'replace'",
+}
+
+const simple: Record<string, string> = {
+  string: 'string',
+  bool: 'boolean',
+  int: 'number',
+  int64: 'number',
+  'time.Time': 'string',
+}
+
+function typeOf(goType: string, optional: boolean): string {
+  if (goType.startsWith('*')) {
+    const inner = typeOf(goType.slice(1), false)
+    return optional ? inner : `${inner} | null`
+  }
+  if (goType.startsWith('[]')) return `${typeOf(goType.slice(2), false)}[]`
+  const map = /^map\[string\](.+)$/.exec(goType)
+  if (map?.[1]) return `Record<string, ${typeOf(map[1], false)}>`
+  return simple[goType] ?? goType
+}
+
+function goStructs(): Record<string, string[]> {
+  const structs: Record<string, string[]> = {}
+  for (const [, name = '', body = ''] of go.matchAll(/^type (\w+) struct \{\n([\s\S]*?)^\}/gm)) {
+    if (notForBrowsers.includes(name)) continue
+    structs[name] = [...body.matchAll(/^\t\w+\s+(\S+)\s+`json:"(\w+)(,omitempty)?"`/gm)].map(
+      ([, type = '', field = '', empty]) => {
+        const optional = empty !== undefined
+        return `${field}${optional ? '?' : ''}: ${narrower[`${name}.${field}`] ?? typeOf(type, optional)}`
+      },
+    )
+  }
+  return structs
+}
+
+function ourInterfaces(): Record<string, string[]> {
+  const interfaces: Record<string, string[]> = {}
+  for (const [, name = '', body = ''] of ours.matchAll(/^export interface (\w+) \{\n([\s\S]*?)^\}/gm)) {
+    interfaces[name] = [...body.matchAll(/^ {2}(\w+\??: .+)$/gm)].map(([, field = '']) => field)
+  }
+  return interfaces
+}
+
+test('every structure has the same fields as in Go', () => {
+  const expected = goStructs()
+  expect(Object.keys(expected).length).toBeGreaterThan(20)
+  expect(ourInterfaces()).toEqual(expected)
+})
+
+test.each([
+  ['Code', 'Code'],
+  ['Kind', 'Kind'],
+  ['EntryKind', 'EntryKind'],
+  ['TransferState', 'TransferState'],
+  ['ItemState', 'ItemState'],
+])('%s has the same values as in Go', (goName, name) => {
+  const expected = [...go.matchAll(new RegExp(`^\\t\\w+\\s+${goName}\\s+= "(\\w+)"`, 'gm'))].map((match) => match[1])
+  const union = new RegExp(`^export type ${name} =([^\\n]*(?:\\n  .*)*)`, 'm').exec(ours)?.[1] ?? ''
+  expect(expected.length).toBeGreaterThan(1)
+  expect([...union.matchAll(/'(\w+)'/g)].map((match) => match[1])).toEqual(expected)
+})

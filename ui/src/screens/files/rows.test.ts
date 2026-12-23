@@ -1,0 +1,110 @@
+import { describe, expect, test } from 'vitest'
+import type { Entry } from '../../engine/types'
+import { fold, keyFor, nameOrder, sortRows, toRows, visibleRows } from './rows'
+
+const file = (name: string, more: Partial<Entry> = {}): Entry => ({
+  name,
+  path: name,
+  kind: 'file',
+  size: 1,
+  mtime: '2026-01-01T00:00:00Z',
+  ...more,
+})
+const folder = (name: string, more: Partial<Entry> = {}) => file(name, { kind: 'folder', size: null, ...more })
+
+function sorted(entries: Entry[], column: string, descending = false, languages = ['en']) {
+  return sortRows(toRows(entries), { column, descending }, nameOrder(languages)).map(({ entry }) => entry.name)
+}
+
+describe('sorting', () => {
+  test('numbers in names count as numbers', () => {
+    const names = ['img10.jpg', 'img9.jpg', 'img1.jpg', 'img010.jpg', '2', '10', '1']
+    expect(sorted(names.map((name) => file(name)), 'name')).toEqual([
+      '1', '2', '10', 'img1.jpg', 'img9.jpg', 'img010.jpg', 'img10.jpg',
+    ])
+  })
+
+  test('Turkish letters are where the Turkish alphabet has them', () => {
+    const alphabet = 'a b c ç d e f g ğ h ı i j k l m n o ö p r s ş t u ü v y z'.split(' ')
+    const shuffled = alphabet.toReversed().map((letter) => file(`${letter}a`))
+    expect(sorted(shuffled, 'name', false, ['tr'])).toEqual(alphabet.map((letter) => `${letter}a`))
+    const words = ['zil', 'şeker', 'su', 'ığdır', 'incir', 'Çalışma', 'cam', 'dal', 'ÖLÇÜM', 'oda']
+    expect(sorted(words.map((name) => file(name)), 'name', false, ['tr'])).toEqual([
+      'cam', 'Çalışma', 'dal', 'ığdır', 'incir', 'oda', 'ÖLÇÜM', 'su', 'şeker', 'zil',
+    ])
+  })
+
+  test('in another language, these letters are next to the ones they look like', () => {
+    const names = ['zil', 'çay', 'dal', 'cam', 'şeker', 'su']
+    expect(sorted(names.map((name) => file(name)), 'name')).toEqual(['cam', 'çay', 'dal', 'şeker', 'su', 'zil'])
+  })
+
+  test('folders are first in both directions', () => {
+    const entries = [file('b'), folder('z'), file('a'), folder('y')]
+    expect(sorted(entries, 'name')).toEqual(['y', 'z', 'a', 'b'])
+    expect(sorted(entries, 'name', true)).toEqual(['z', 'y', 'b', 'a'])
+    expect(sorted(entries, 'size', true).slice(0, 2)).toEqual(['y', 'z'])
+  })
+
+  test('an unknown size or time is last in both directions, and not a zero', () => {
+    const nothing = { size: null, mtime: null }
+    const entries = [file('x', nothing), file('empty', { size: 0 }), file('y', nothing), file('big', { size: 9 }), file('z', nothing)]
+    for (const list of [entries, entries.toReversed()]) {
+      expect(sorted(list, 'size')).toEqual(['empty', 'big', 'x', 'y', 'z'])
+      expect(sorted(list, 'size', true)).toEqual(['big', 'empty', 'x', 'y', 'z'])
+      expect(sorted(list, 'mtime', true)).toEqual(['big', 'empty', 'x', 'y', 'z'])
+    }
+  })
+
+  test('times are compared as times, whatever their time zone', () => {
+    const entries = [
+      file('later', { mtime: '2026-03-01T10:30:00.5Z' }),
+      file('first', { mtime: '2026-03-01T12:00:00+03:00' }),
+      file('second', { mtime: '2026-03-01T10:30:00Z' }),
+    ]
+    expect(sorted(entries, 'mtime')).toEqual(['first', 'second', 'later'])
+  })
+
+  test('the same size is sorted by name, and the list that came in stays as it was', () => {
+    const rows = toRows([file('b'), file('a')])
+    expect(sortRows(rows, { column: 'size', descending: true }, nameOrder(['en'])).map((row) => row.entry.name)).toEqual(['a', 'b'])
+    expect(rows.map((row) => row.entry.name)).toEqual(['b', 'a'])
+  })
+})
+
+describe('rows', () => {
+  test('entries with the same name have their own keys and are marked', () => {
+    const rows = toRows([file('a'), file('a'), folder('a'), file('b')])
+    expect(new Set(rows.map((row) => row.key)).size).toBe(4)
+    expect(rows.map((row) => row.problem)).toEqual(['twice', 'twice', 'twice', null])
+  })
+
+  test('names that are not valid text are different although they look the same', () => {
+    const rows = toRows([file('a\ufffd', { path_b64: 'Yf8' }), file('a\ufffd', { path_b64: 'Yf4' })])
+    expect(rows.map((row) => row.problem)).toEqual(['bytes', 'bytes'])
+    expect(rows[0]?.key).not.toBe(rows[1]?.key)
+  })
+
+  test('the key of an ordinary folder follows from its path', () => {
+    expect(toRows([folder('a/b')])[0]?.key).toBe(keyFor({ kind: 'folder', path: 'a/b' }))
+  })
+})
+
+describe('what is visible', () => {
+  test('the filter takes letters for the same that people type for each other', () => {
+    for (const text of ['ığdır gezisi', 'IĞDIR GEZİSİ', 'İğdir Gezisi']) expect(fold(text)).toBe('igdir gezisi')
+    // The same letter as one character and as two.
+    expect(fold('\u00e7')).toBe(fold('c\u0327'))
+    const rows = toRows([file('Çalışma.txt'), file('Budget.xlsx')])
+    expect(visibleRows(rows, 'calis', false).rows).toHaveLength(1)
+    expect(visibleRows(rows, 'ÇALIŞ', false).rows).toHaveLength(1)
+  })
+
+  test('it counts what it leaves out', () => {
+    const rows = toRows([file('.env'), file('.a'), file('a'), file('b'), file('c')])
+    expect(visibleRows(rows, 'a', false)).toMatchObject({ hidden: 2, filtered: 2 })
+    expect(visibleRows(rows, 'a', false).rows).toHaveLength(1)
+    expect(visibleRows(rows, 'a', true)).toMatchObject({ hidden: 0, filtered: 3 })
+    expect(visibleRows(rows, '', true).rows).toHaveLength(5)
+  })
+})

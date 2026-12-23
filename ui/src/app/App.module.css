@@ -1,0 +1,56 @@
+.shell {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+
+.top {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s3);
+  padding: 0 var(--s2) 0 var(--s3);
+  border-bottom: 1px solid var(--line);
+}
+
+.top nav {
+  display: flex;
+  flex: 1;
+  align-self: stretch;
+  gap: 2px;
+  min-width: 0;
+}
+
+.link {
+  display: flex;
+  align-items: center;
+  min-height: calc(var(--control) + 12px);
+  padding: 0 10px;
+  border-bottom: 2px solid transparent;
+  color: var(--text-muted);
+  text-decoration: none;
+}
+
+.link:hover {
+  color: var(--text);
+}
+
+.link[aria-current] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+  font-weight: var(--medium);
+}
+
+.link:focus-visible {
+  outline-offset: -3px;
+}
+
+.shell > main {
+  flex: 1;
+  min-height: 0;
+  background: var(--surface);
+}
+
+.pane {
+  height: 100%;
+}

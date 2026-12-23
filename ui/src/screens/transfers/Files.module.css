@@ -1,0 +1,64 @@
+.icon {
+  display: flex;
+  flex: none;
+}
+
+.neutral {
+  color: var(--text-muted);
+}
+
+.accent {
+  color: var(--accent);
+}
+
+.ok {
+  color: var(--ok);
+}
+
+.warn {
+  color: var(--warn);
+}
+
+.danger {
+  color: var(--danger);
+}
+
+.folder,
+.more {
+  min-width: 0;
+  color: var(--text-muted);
+}
+
+.details {
+  min-height: 0;
+  height: calc(var(--row) - 4px);
+  margin-left: auto;
+}
+
+.about {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--s1) var(--s3);
+}
+
+.about dt {
+  color: var(--text-muted);
+}
+
+.about dd {
+  min-width: 0;
+}
+
+.state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.state svg {
+  flex: none;
+}
+
+.state.neutral {
+  color: var(--text);
+}

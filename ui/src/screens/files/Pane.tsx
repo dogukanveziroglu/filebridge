@@ -1,0 +1,408 @@
+import { type DragEvent, type KeyboardEvent, useLayoutEffect, useRef, useState } from 'react'
+import { navigate } from '../../app/router'
+import { Button, IconButton, Spinner } from '../../components/Button'
+import { Menu, type MenuItem, type Point } from '../../components/Menu'
+import { Name } from '../../components/Name'
+import { type Column, VirtualList } from '../../components/VirtualList'
+import { useConnections } from '../../engine/hooks'
+import type { Location } from '../../engine/types'
+import { Icon } from '../../icons/Icon'
+import { cx } from '../../lib/cx'
+import { useKeptFocus } from '../../lib/focus'
+import { formatBytes, formatCount, formatTime, plural } from '../../lib/format'
+import { visibleText } from '../../lib/text'
+import { ListNotes, NoRows } from './Contents'
+import { type Picked, refusal } from './copy'
+import { beginDrag, type Drag, isDrag } from './drag'
+import styles from './Files.module.css'
+import { PathBar } from './PathBar'
+import { parentOf, placeText, type Side } from './place'
+import type { Row } from './rows'
+import type { PaneState } from './usePane'
+
+const problems: Record<NonNullable<Row['problem']>, string> = {
+  bytes: 'This name is not valid text. filebridge can show it, but not open or copy it yet.',
+  twice: 'Another entry has the same name. filebridge cannot tell them apart and does not copy them.',
+}
+
+const columns: readonly Column<Row>[] = [
+  {
+    id: 'name',
+    title: 'Name',
+    width: 'minmax(120px, 1fr)',
+    sortable: true,
+    render: ({ entry, problem }) => (
+      <>
+        <Icon name={entry.kind} className={styles[entry.kind]} />
+        <Name>{entry.name}</Name>
+        {entry.kind === 'folder' && <span className="visually-hidden">, folder</span>}
+        {problem && (
+          <span className={styles['problem']} data-tip={problems[problem]}>
+            <Icon name="warning" />
+            <span className="visually-hidden">{problems[problem]}</span>
+          </span>
+        )}
+      </>
+    ),
+  },
+  {
+    id: 'size',
+    title: 'Size',
+    width: '84px',
+    align: 'end',
+    from: 300,
+    sortable: true,
+    render: ({ entry }) => entry.kind === 'file' && formatBytes(entry.size),
+  },
+  {
+    id: 'mtime',
+    title: 'Changed',
+    width: '136px',
+    from: 440,
+    sortable: true,
+    render: ({ entry }) => <span className={styles['time']}>{formatTime(entry.mtime)}</span>,
+  },
+]
+const keyOf = (row: Row) => row.key
+const textOf = (row: Row) => row.entry.name
+
+const paneId = (side: Side) => `files-${side}`
+
+const listOf = (side: Side) => document.getElementById(paneId(side))?.querySelector<HTMLElement>('[role="grid"]')
+
+/** Gives the focus to the list of a pane. */
+export function focusList(side: Side): void {
+  listOf(side)?.focus()
+}
+
+export interface PaneProps {
+  pane: PaneState
+  /** The keys go to this pane, or would, if the focus were not on something else. */
+  active: boolean
+  onActive: () => void
+  /** What the folder of this pane is called. */
+  name: string
+  /** Where the button and the key copy to: the name of the other pane. */
+  targetName: string
+  copying: boolean
+  onCopy: () => void
+  onOther: () => void
+  drag: { get: () => Drag | null; set: (drag: Drag | null) => void }
+  onDrop: (picked: Picked, target: Location) => void
+}
+
+export function Pane({ pane, active, onActive, name, targetName, copying, onCopy, onOther, drag, onDrop }: PaneProps) {
+  const { side, place, view, list, chosen, selected, growing } = pane
+  const box = useRef<HTMLDivElement>(null)
+  const filterField = useRef<HTMLInputElement>(null)
+  const dragImage = useRef<HTMLDivElement>(null)
+  const [typing, setTyping] = useState(false)
+  // The key of the folder that a drop would go into, or "" for the folder of the pane.
+  const [over, setOver] = useState<string | null>(null)
+  const [menu, setMenu] = useState<{ row: Row | null; at: Point } | null>(null)
+
+  // Every folder has a new list, and the focus has to go along to it.
+  const follow = useRef(false)
+  const here = place && placeText(place)
+  useLayoutEffect(() => {
+    if (follow.current) focusList(side)
+    follow.current = false
+  })
+
+  // "Try again" and the other buttons in place of the rows go away when they have worked.
+  useKeptFocus(box, () => listOf(side))
+
+  const goTo = (path: string) => {
+    if (!place) return
+    follow.current = true
+    setTyping(false)
+    pane.go({ ...place, path })
+  }
+  const along = (move: (() => void) | null) => {
+    if (!move) return
+    follow.current = true
+    move()
+  }
+  const closeField = () => {
+    follow.current = box.current?.contains(document.activeElement) ?? false
+    setTyping(false)
+  }
+  const above = place && place.path !== '' ? { ...place, path: parentOf(place.path) } : null
+  const open = ({ entry, problem }: Row) => {
+    if (entry.kind === 'folder' && problem !== 'bytes') goTo(entry.path)
+  }
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.target !== event.currentTarget) return
+    const command = event.ctrlKey || event.metaKey
+    if (command && event.key === 'Enter') onCopy()
+    else if (command && event.key.toLowerCase() === 'f') filterField.current?.focus()
+    else if (command) return
+    else if (event.altKey && event.key === 'ArrowLeft') along(pane.back)
+    else if (event.altKey && event.key === 'ArrowRight') along(pane.forward)
+    else if (event.key === 'Backspace' || (event.altKey && event.key === 'ArrowUp')) {
+      if (above) goTo(above.path)
+    } else if (event.key === '/') setTyping(true)
+    else if (event.key === 'F6') onOther()
+    else return
+    // Also where there is nothing to go back to: the browser would leave the page.
+    event.preventDefault()
+  }
+
+  /** Where a drop on this row goes, or a drop next to all rows. Null if it cannot go there. */
+  const targetOf = (row: Row | null): Location | null => {
+    if (!place) return null
+    if (!row) return view.folder && place
+    return row.entry.kind === 'folder' && row.problem === null ? { ...place, path: row.entry.path } : null
+  }
+  // First the row gets the event, and then the pane, if the row has not taken it.
+  const hover = (event: DragEvent, row: Row | null) => {
+    if (event.defaultPrevented) return
+    const held = drag.get()
+    const target = targetOf(row)
+    if (isDrag(event, held) && target && refusal(held, target) === null) {
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'copy'
+      setOver(row?.key ?? '')
+    } else if (!row) setOver(null)
+  }
+  const drop = (event: DragEvent, row: Row | null) => {
+    if (event.defaultPrevented) return
+    const held = drag.get()
+    const target = targetOf(row)
+    if (!isDrag(event, held) || !target || refusal(held, target) !== null) return
+    event.preventDefault()
+    setOver(null)
+    drag.set(null)
+    onDrop(held, target)
+  }
+  const pull = (event: DragEvent, row: Row) => {
+    if (!place) return
+    const picked = selected.has(row.key) ? { rows: chosen, partial: growing } : { rows: [row] }
+    const { rows } = picked
+    if (dragImage.current) {
+      dragImage.current.textContent = rows.length === 1 ? visibleText(row.entry.name) : plural(rows.length, 'entry', 'entries')
+    }
+    drag.set(beginDrag(event, { from: place, ...picked }, dragImage.current))
+  }
+
+  return (
+    // The handlers only watch what happens to the controls inside.
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
+    <section
+      ref={box}
+      id={paneId(side)}
+      aria-label={side === 'left' ? 'Left pane' : 'Right pane'}
+      className={cx(styles['pane'], active && styles['active'], over === '' && styles['over'])}
+      onFocus={onActive}
+      onPointerDown={onActive}
+      onDragOver={(event) => hover(event, null)}
+      onDragLeave={(event) => {
+        if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setOver(null)
+      }}
+      onDrop={(event) => drop(event, null)}
+    >
+      <div className={styles['bar']}>
+        <ConnectionPicker pane={pane} />
+        <span className={styles['buttons']}>
+          <IconButton icon="left" label="Back" disabled={!pane.back} onClick={() => pane.back?.()} />
+          <IconButton icon="right" label="Forward" disabled={!pane.forward} onClick={() => pane.forward?.()} />
+          <IconButton icon="up" label="Folder above" disabled={!above} onClick={() => above && pane.go(above)} />
+          <IconButton icon="refresh" label="Reload" disabled={!place} busy={view.loading && view.folder !== null} onClick={view.reload} />
+        </span>
+        <input
+          ref={filterField}
+          type="search"
+          aria-label="Filter this folder"
+          placeholder="Filter"
+          autoComplete="off"
+          spellCheck={false}
+          className={cx(styles['input'], styles['filter'])}
+          value={pane.filter}
+          onChange={(event) => {
+            pane.setFilter(event.target.value)
+            // The matches begin at the top, wherever the list was before.
+            listOf(side)?.scrollTo({ top: 0 })
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') pane.setFilter('')
+            if (['Escape', 'Enter', 'ArrowDown'].includes(event.key)) {
+              event.preventDefault()
+              focusList(side)
+            }
+          }}
+        />
+        <IconButton
+          icon={pane.showHidden ? 'eye' : 'eyeOff'}
+          label="Show hidden entries"
+          pressed={pane.showHidden}
+          onClick={() => pane.setShowHidden(!pane.showHidden)}
+        />
+      </div>
+      {place && (
+        <PathBar
+          place={place}
+          server={pane.server}
+          root={pane.connection?.root ?? ''}
+          typing={typing}
+          onTyping={(next) => (next ? setTyping(true) : closeField())}
+          onGo={goTo}
+        />
+      )}
+      <ListNotes pane={pane} />
+      <VirtualList
+        key={here}
+        label={place ? `Files in ${visibleText(name)}` : 'Files'}
+        items={list.rows}
+        columns={columns}
+        keyOf={keyOf}
+        textOf={textOf}
+        selected={selected}
+        onSelect={pane.select}
+        onSelectAll={pane.selectAll}
+        onOpen={open}
+        onMenu={(clicked, at) => setMenu({ row: clicked, at })}
+        onKeyDown={onKeyDown}
+        sort={pane.sort}
+        onSort={pane.setSort}
+        {...(pane.initialKey !== undefined && { initialKey: pane.initialKey })}
+        rowProps={(row) => ({
+          draggable: true,
+          className: cx(over === row.key && styles['overRow']),
+          onDragStart: (event) => pull(event, row),
+          onDragEnd: () => {
+            drag.set(null)
+            setOver(null)
+          },
+          onDragOver: (event) => hover(event, row),
+          onDrop: (event) => drop(event, row),
+        })}
+        empty={<NoRows pane={pane} onGo={goTo} />}
+      />
+      <div className={styles['foot']}>
+        <Summary pane={pane} />
+        <Button
+          icon={side === 'left' ? 'right' : 'left'}
+          {...(active && chosen.length > 0 && { variant: 'primary' as const })}
+          disabled={chosen.length === 0}
+          busy={copying}
+          data-tip="Ctrl+Enter"
+          className={styles['copy']}
+          onClick={onCopy}
+        >
+          <Name>{`Copy to ${targetName}`}</Name>
+        </Button>
+      </div>
+      <div ref={dragImage} aria-hidden="true" className={styles['dragImage']} />
+      {menu && (
+        <RowMenu {...menu} pane={pane} targetName={targetName} onOpen={open} onCopy={onCopy} onClose={() => setMenu(null)} />
+      )}
+    </section>
+  )
+}
+
+/**
+ * The menu of a right click. It makes its items while it is shown and not in the moment of the
+ * click, because the click selects the row first, and "Copy" must mean the new selection.
+ */
+function RowMenu({
+  row,
+  at,
+  pane: { place, list, chosen, selectAll, view },
+  targetName,
+  onOpen,
+  onCopy,
+  onClose,
+}: {
+  row: Row | null
+  at: Point
+  pane: PaneState
+  targetName: string
+  onOpen: (row: Row) => void
+  onCopy: () => void
+  onClose: () => void
+}) {
+  const items: MenuItem[] = [
+    { label: `Copy to ${visibleText(targetName)}`, icon: 'copy', shortcut: 'Ctrl+Enter', disabled: !row || chosen.length === 0, onSelect: onCopy },
+    'separator',
+    { label: 'Select all', shortcut: 'Ctrl+A', disabled: list.rows.length === 0, onSelect: selectAll },
+    { label: 'Reload', icon: 'refresh', disabled: !place, onSelect: view.reload },
+  ]
+  if (row?.entry.kind === 'folder' && row.problem !== 'bytes') {
+    items.unshift({ label: 'Open', icon: 'folder', shortcut: 'Enter', onSelect: () => onOpen(row) })
+  }
+  return <Menu label="Files" items={items} at={at} onClose={onClose} />
+}
+
+function ConnectionPicker({ pane: { place, connection, server, go } }: { pane: PaneState }) {
+  const { data } = useConnections()
+  const [at, setAt] = useState<HTMLElement | null>(null)
+  const items: MenuItem[] = [
+    ...(data ?? []).map((each) => ({
+      label: visibleText(each.label),
+      checked: each.id === place?.connection,
+      onSelect: () => go({ connection: each.id, path: '' }),
+    })),
+    ...(data?.length ? (['separator'] as const) : []),
+    { label: 'Add a connection…', icon: 'plus', onSelect: () => navigate('connections', { add: '' }) },
+  ]
+  return (
+    <>
+      <Button
+        icon={connection?.type === 'local' ? 'computer' : 'server'}
+        aria-haspopup="menu"
+        aria-expanded={at !== null}
+        className={styles['picker']}
+        onClick={(event) => setAt(at ? null : event.currentTarget)}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowDown') return
+          event.preventDefault()
+          setAt(event.currentTarget)
+        }}
+      >
+        <span className="visually-hidden">Connection: </span>
+        <Name>{place ? server : 'Choose'}</Name>
+        <Icon name="chevronDown" />
+      </Button>
+      {at && <Menu label="Connections" items={items} at={at} onClose={() => setAt(null)} />}
+    </>
+  )
+}
+
+/** How much there is, how much of it is selected, and what is not shown. */
+function Summary({ pane: { view, list, chosen } }: { pane: PaneState }) {
+  const { folder, partial } = view
+  if (!folder) return <span className={styles['summary']} />
+  const total = list.rows.length + list.filtered
+  const parts = [
+    chosen.length > 0
+      ? selectionText(chosen, total)
+      : list.filtered > 0
+        ? `${formatCount(list.rows.length)} of ${plural(total, 'entry', 'entries')}`
+        : plural(total, 'entry', 'entries'),
+    list.hidden > 0 && `${formatCount(list.hidden)} hidden`,
+  ]
+  return (
+    <span className={styles['summary']}>
+      {partial && <Spinner />}
+      <span>
+        {/* Before the last page is there, the numbers are not those of the folder. */}
+        {partial && 'Reading… '}
+        {parts.filter(Boolean).join(' · ')}
+        {partial && ' so far'}
+      </span>
+    </span>
+  )
+}
+
+function selectionText(rows: readonly Row[], total: number): string {
+  const files = rows.filter(({ entry }) => entry.kind === 'file')
+  const folders = rows.length - files.length
+  const bytes = files.reduce((sum, { entry }) => sum + (entry.size ?? 0), 0)
+  const unknown = files.some(({ entry }) => entry.size === null)
+  const what = [folders > 0 && plural(folders, 'folder'), files.length > 0 && plural(files.length, 'file')]
+  // Nobody has counted what is in the folders.
+  const size = files.length > 0 && `${unknown ? 'at least ' : ''}${formatBytes(bytes)}${folders > 0 ? ' without the folders' : ''}`
+  const whole = rows.length < total ? ` of ${plural(total, 'entry', 'entries')}` : ''
+  return `${what.filter(Boolean).join(' and ')}${whole} selected${size ? `, ${size}` : ''}`
+}

@@ -1,0 +1,194 @@
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { useEffect, useState } from 'react'
+import { expect, test, vi } from 'vitest'
+import { VirtualList, type VirtualListProps } from './VirtualList'
+
+interface Item {
+  id: string
+  name: string
+}
+
+const many = Array.from({ length: 20_000 }, (_, n): Item => ({ id: `i${n}`, name: `file ${n}` }))
+const few = ['apple', 'banana', 'blueberry', 'cherry'].map((name): Item => ({ id: name, name }))
+const columns = [{ id: 'name', title: 'Name', width: '1fr', sortable: true, render: (item: Item) => item.name }]
+const keyOf = (item: Item) => item.id
+const textOf = (item: Item) => item.name
+
+// What is selected now, in the order in which it was selected.
+const selection: string[] = []
+
+function List(props: Partial<VirtualListProps<Item>>) {
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
+  useEffect(() => void selection.splice(0, selection.length, ...selected), [selected])
+  return (
+    <VirtualList label="Files" items={few} columns={columns} keyOf={keyOf} textOf={textOf} selected={selected} onSelect={setSelected} {...props} />
+  )
+}
+
+const list = () => screen.getByRole('grid', { name: 'Files' })
+const current = () => document.getElementById(list().getAttribute('aria-activedescendant') ?? '')?.textContent
+
+test('only the visible rows exist, and the count is the real one', () => {
+  render(<List items={many} />)
+  expect(screen.getAllByRole('row').length).toBeLessThan(60)
+  expect(list().getAttribute('aria-rowcount')).toBe('20001')
+})
+
+test('the keyboard reaches the last of 20,000 rows', async () => {
+  const user = userEvent.setup()
+  render(<List items={many} />)
+  await user.tab()
+  expect(current()).toBe('file 0')
+  expect(selection).toEqual([])
+  await user.keyboard('{End}')
+  expect(current()).toBe('file 19999')
+  expect(selection).toEqual(['i19999'])
+  await user.keyboard('{Home}{ArrowDown}{ArrowDown}')
+  expect(current()).toBe('file 2')
+  await user.keyboard('{ArrowUp}{ArrowUp}{ArrowUp}')
+  expect(current()).toBe('file 0')
+})
+
+test('Shift extends the selection, Ctrl changes it, Escape ends it', async () => {
+  const user = userEvent.setup()
+  render(<List />)
+  await user.tab()
+  await user.keyboard('{ArrowDown}{Shift>}{ArrowDown}{ArrowDown}{/Shift}')
+  expect(selection).toEqual(['banana', 'blueberry', 'cherry'])
+  await user.keyboard('{Shift>}{ArrowUp}{/Shift}')
+  expect(selection).toEqual(['banana', 'blueberry'])
+  await user.keyboard('{Control>}{Home} {/Control}')
+  expect(selection).toEqual(['banana', 'blueberry', 'apple'])
+  await user.keyboard('{Escape}')
+  expect(selection).toEqual([])
+  await user.keyboard('{Control>}a{/Control}')
+  expect(selection).toHaveLength(4)
+})
+
+test('the mouse selects one, several or a range', async () => {
+  const user = userEvent.setup()
+  render(<List />)
+  await user.click(screen.getByText('banana'))
+  expect(selection).toEqual(['banana'])
+  await user.keyboard('{Control>}')
+  await user.click(screen.getByText('cherry'))
+  expect(selection).toEqual(['banana', 'cherry'])
+  await user.keyboard('{/Control}{Shift>}')
+  await user.click(screen.getByText('apple'))
+  expect(selection).toEqual(['apple', 'banana', 'blueberry', 'cherry'])
+  await user.keyboard('{/Shift}')
+  // Pressing a selected row keeps all of them, so that they can be dragged.
+  fireEvent.mouseDown(screen.getByText('banana'))
+  expect(selection).toHaveLength(4)
+  await user.click(screen.getByText('banana'))
+  expect(selection).toEqual(['banana'])
+})
+
+test('rows that arrive after the focus have a current one, and nothing is selected', async () => {
+  const user = userEvent.setup()
+  const { rerender } = render(<List items={[]} />)
+  await user.tab()
+  expect(document.activeElement).toBe(list())
+  expect(current()).toBeUndefined()
+  rerender(<List />)
+  expect(current()).toBe('apple')
+  expect(selection).toEqual([])
+  await user.keyboard(' ')
+  expect(selection).toEqual(['apple'])
+})
+
+test('rows that arrive without the focus have no current one', () => {
+  const { rerender } = render(<List items={[]} />)
+  rerender(<List />)
+  expect(current()).toBeUndefined()
+})
+
+test('Ctrl+A can mean more than the rows that are there', async () => {
+  const user = userEvent.setup()
+  const onSelectAll = vi.fn<() => void>()
+  render(<List onSelectAll={onSelectAll} />)
+  await user.tab()
+  await user.keyboard('{Control>}a{/Control}')
+  expect(onSelectAll).toHaveBeenCalledTimes(1)
+  expect(selection).toEqual([])
+})
+
+test('a click into a list without the focus makes that row the current one', () => {
+  render(<List />)
+  // In Firefox, the focus comes before React has drawn the result of the click.
+  act(() => {
+    fireEvent.mouseDown(screen.getByText('cherry'))
+    list().focus()
+  })
+  expect(current()).toBe('cherry')
+})
+
+test('typing jumps to a name, and one letter goes through all of its names', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(Date, 'now').mockReturnValue(1_000)
+  render(<List />)
+  await user.tab()
+  await user.keyboard('bl')
+  expect(current()).toBe('blueberry')
+  vi.spyOn(Date, 'now').mockReturnValue(5_000)
+  await user.keyboard('b')
+  expect(current()).toBe('banana')
+  vi.spyOn(Date, 'now').mockReturnValue(9_000)
+  await user.keyboard('b')
+  expect(current()).toBe('blueberry')
+})
+
+test('Enter and a double click open, the menu key asks for a menu', async () => {
+  const user = userEvent.setup()
+  const onOpen = vi.fn<(item: Item) => void>()
+  const onMenu = vi.fn<(item: Item | null) => void>()
+  render(<List onOpen={onOpen} onMenu={onMenu} />)
+  await user.dblClick(screen.getByText('cherry'))
+  await user.keyboard('{ArrowUp}{Enter}')
+  expect(onOpen.mock.calls.map(([item]) => item.name)).toEqual(['cherry', 'blueberry'])
+  await user.keyboard('{ContextMenu}')
+  await user.pointer({ keys: '[MouseRight]', target: screen.getByText('apple') })
+  expect(onMenu.mock.calls.map(([item]) => item?.name)).toEqual(['blueberry', 'apple'])
+  expect(selection).toEqual(['apple'])
+})
+
+test('the current row follows its item when the items change', () => {
+  const { rerender } = render(<List initialKey="cherry" />)
+  expect(current()).toBe('cherry')
+  rerender(<List initialKey="cherry" items={few.toReversed()} />)
+  expect(current()).toBe('cherry')
+  expect(screen.getAllByRole('row')[1]?.textContent).toBe('cherry')
+})
+
+test('after its item is gone, the row at the same place is the current one', async () => {
+  const user = userEvent.setup()
+  const { rerender } = render(<List />)
+  await user.click(screen.getByText('cherry'))
+  rerender(<List items={few.slice(0, 3)} />)
+  expect(current()).toBe('blueberry')
+})
+
+test('the header sorts, and a screen can take a key for itself', async () => {
+  const user = userEvent.setup()
+  const onSort = vi.fn<(sort: object) => void>()
+  render(
+    <List
+      sort={{ column: 'name', descending: false }}
+      onSort={onSort}
+      onKeyDown={(event) => event.key === 'End' && event.preventDefault()}
+    />,
+  )
+  expect(screen.getByRole('columnheader').getAttribute('aria-sort')).toBe('ascending')
+  await user.click(screen.getByRole('button', { name: 'Name' }))
+  expect(onSort).toHaveBeenCalledWith({ column: 'name', descending: true })
+  act(() => list().focus())
+  await user.keyboard('{End}')
+  expect(current()).toBe('apple')
+})
+
+test('without items it shows what the caller says', () => {
+  render(<List items={[]} empty={<p>This folder is empty</p>} />)
+  expect(screen.getByText('This folder is empty')).toBeTruthy()
+  expect(list().getAttribute('aria-activedescendant')).toBeNull()
+})

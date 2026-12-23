@@ -1,0 +1,466 @@
+import { EngineClient, type Fetch } from './client'
+import { EngineError, isAbort, toEngineError } from './errors'
+import { readEvents, type ServerEvent } from './events'
+import { isProof, newNonce } from './proof'
+import { type HeldSession, markUsed, type SessionStore, wasUsed } from './session'
+import type { Connection, Engine, NewConnection, NewTransfer, RemovedTransfer, Transfer } from './types'
+
+/** Whether this page can work with the engine at the moment. */
+export type Link =
+  | { state: 'connecting' }
+  | { state: 'online' }
+  | { state: 'unreachable' }
+  /** No session. `ended` is true if there was one; `error` is the answer that said so. */
+  | { state: 'signed_out'; ended: boolean; error: EngineError | null }
+
+/**
+ * A value that is read from the engine. After a failed read, `data` can still hold what was
+ * read before, but `error` is set. Never show a missing `data` as an empty list.
+ */
+export interface Loaded<T> {
+  data: T | null
+  error: EngineError | null
+}
+
+export interface State {
+  link: Link
+  engine: Loaded<Engine>
+  connections: Loaded<Connection[]>
+  /** Newest first. */
+  transfers: Loaded<Transfer[]>
+}
+
+export interface StoreOptions {
+  session: SessionStore
+  fetch?: Fetch
+  /** The waits in milliseconds, which tests make shorter. */
+  retryFirst?: number
+  retryMost?: number
+  silence?: number
+  engineEvery?: number
+}
+
+// The engine is gone, or something else than the engine has answered.
+const lost: EngineError['code'][] = ['engine_unreachable', 'engine_stopping', 'bad_answer']
+const helloLimit = 5_000
+
+const nothing = { data: null, error: null }
+const signedOut: State = {
+  link: { state: 'signed_out', ended: false, error: null },
+  engine: nothing,
+  connections: nothing,
+  transfers: nothing,
+}
+
+/**
+ * The one copy of what the engine says about itself, the connections and the transfers.
+ *
+ * It keeps an event stream open and reads all three again whenever the stream opens. Events
+ * are only hints and the GET routes are the truth, so nothing depends on events that were
+ * missed while there was no stream. Folders are not kept here: each view reads its own.
+ */
+export class EngineStore {
+  readonly client: EngineClient
+  private state: State = signedOut
+  private readonly listeners = new Set<() => void>()
+  private readonly session: SessionStore
+  private readonly waits: { first: number; most: number; silence: number; engineEvery: number }
+
+  private running: AbortController | null = null
+  private wake: () => void = () => {}
+  // Those who wait for the end of the attempt that retryNow has asked for.
+  private asked: (() => void)[] = []
+
+  // The open event stream. It breaks with the engine, so nobody else can be at the address as
+  // long as there is one. Without it, every request asks for a proof first.
+  private stream: AbortController | null = null
+  private proving: Promise<void> | null = null
+  // True once the engine was away. That only matters if it gives no key for the proof.
+  private wasAway = false
+
+  // Events that have arrived while an answer was on its way, one list for each such request.
+  private readonly recordings = new Set<ServerEvent[]>()
+  // Goes up with every change of the connections, so that an answer that was asked for before
+  // the change is not taken for the truth.
+  private connectionChanges = 0
+  private syncing: Promise<void> | null = null
+  private syncAgain = false
+
+  constructor(options: StoreOptions) {
+    this.session = options.session
+    this.waits = {
+      first: options.retryFirst ?? 500,
+      most: options.retryMost ?? 10_000,
+      silence: options.silence ?? 45_000,
+      engineEvery: options.engineEvery ?? 60_000,
+    }
+    this.client = new EngineClient({
+      token: () => this.session.get()?.token ?? null,
+      prove: () => this.prove(),
+      onRefused: (token, error) => {
+        // The answer can be late and belong to a session that has been replaced meanwhile.
+        if (token === (this.session.get()?.token ?? null)) this.signOut(error, true)
+      },
+      ...(options.fetch && { fetch: options.fetch }),
+    })
+  }
+
+  getState = (): State => this.state
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  /**
+   * Begins with the ticket from the address, or with the session that this tab already has. A
+   * used ticket comes from the history of the browser and must not cost that session.
+   */
+  async start(ticket: string | null): Promise<void> {
+    const signedIn = this.session.get() !== null
+    if (signedIn && this.running === null) this.set({ link: { state: 'connecting' } })
+    if (ticket !== null && !(signedIn && (await wasUsed(ticket)))) {
+      await this.signIn(ticket).catch(() => {}) // the state has the error
+    } else if (signedIn && this.running === null) this.connect()
+  }
+
+  /** Exchanges a ticket, or the code that "filebridge ui" shows, for a session. */
+  async signIn(ticket: string): Promise<void> {
+    this.signOut(null)
+    this.set({ link: { state: 'connecting' } })
+    try {
+      if (await wasUsed(ticket)) {
+        const message = 'this code was used in this browser before, and it works only once; get a new one with: filebridge ui'
+        throw new EngineError({ code: 'unauthorized', message, retryable: false })
+      }
+      await markUsed(ticket)
+      this.session.set(await this.client.signIn({ ticket }))
+      this.wasAway = false
+    } catch (err) {
+      this.signOut(toEngineError(err))
+      throw err
+    }
+    this.connect()
+  }
+
+  /** Ends all work and forgets everything that was read. */
+  private signOut(error: EngineError | null, ended = false): void {
+    this.running?.abort()
+    this.running = null
+    this.session.set(null)
+    this.set({ ...signedOut, link: { state: 'signed_out', ended, error } })
+  }
+
+  /** Stops the event stream. For the end of a test. */
+  stop(): void {
+    this.running?.abort()
+    this.running = null
+  }
+
+  /**
+   * Does not wait any longer before the next attempt to reach the engine. Returns when that
+   * attempt is over, whatever came out of it.
+   */
+  retryNow = (): Promise<void> =>
+    new Promise((resolve) => {
+      this.asked.push(resolve)
+      this.wake()
+    })
+
+  /** Reads everything again. Other programs can change connections, and no event tells it. */
+  refresh = (): void => {
+    if (this.state.link.state === 'online') void this.sync()
+    else this.wake()
+  }
+
+  // Changes. Each one throws an EngineError when it fails and then changes nothing here.
+
+  async createConnection(connection: NewConnection): Promise<Connection> {
+    const created = await this.client.createConnection(connection)
+    this.changeConnections((all) => [...all.filter((c) => c.id !== created.id), created])
+    return created
+  }
+
+  async deleteConnection(id: string): Promise<void> {
+    await this.client.deleteConnection(id)
+    this.changeConnections((all) => all.filter((c) => c.id !== id))
+  }
+
+  startTransfer(transfer: NewTransfer): Promise<Transfer> {
+    return this.replaying(() => this.client.createTransfer(transfer), this.putTransfer)
+  }
+
+  pauseTransfer = (id: string): Promise<Transfer> => this.control(id, 'pause')
+  resumeTransfer = (id: string): Promise<Transfer> => this.control(id, 'resume')
+  cancelTransfer = (id: string): Promise<Transfer> => this.control(id, 'cancel')
+  /** Puts the failed files of a transfer back into the queue. */
+  retryTransfer = (id: string): Promise<Transfer> => this.control(id, 'retry')
+
+  /** Takes a finished or cancelled transfer off the list. It never deletes a file. */
+  async removeTransfer(id: string): Promise<void> {
+    await this.client.deleteTransfer(id)
+    this.dropTransfer(id)
+  }
+
+  private control(id: string, action: 'pause' | 'resume' | 'cancel' | 'retry'): Promise<Transfer> {
+    return this.replaying(() => this.client.controlTransfer(id, action), this.putTransfer)
+  }
+
+  private connect(): void {
+    this.running?.abort()
+    this.running = new AbortController()
+    this.set({ link: { state: 'connecting' } })
+    void this.follow(this.running.signal)
+  }
+
+  /** Keeps an event stream open until the session ends. */
+  private async follow(signal: AbortSignal): Promise<void> {
+    let failures = 0
+    while (!signal.aborted) {
+      try {
+        await this.readStream(signal, () => {
+          failures = 0
+          this.attemptOver()
+        })
+        if (!signal.aborted) this.wasAway = true
+      } catch (err) {
+        if (signal.aborted) return
+        // An engine that answers, but not with events, still works. Then the lists are read
+        // at every attempt instead.
+        if (err instanceof EngineError && !lost.includes(err.code)) {
+          this.set({ link: { state: 'online' } })
+          await this.sync()
+        } else {
+          if (!isAbort(err)) this.wasAway = true
+          if (failures > 0) this.set({ link: { state: 'unreachable' } })
+        }
+      }
+      this.attemptOver()
+      if (signal.aborted) return
+      await this.pause(Math.min(this.waits.first * 2 ** failures, this.waits.most), signal)
+      failures++
+    }
+  }
+
+  private attemptOver(): void {
+    for (const done of this.asked.splice(0)) done()
+  }
+
+  /**
+   * Makes sure that the engine is at the address, before the token goes there. The port can
+   * have changed hands, and then the session ends here, with nothing sent. What is left is the
+   * moment between the proof and the request: a page cannot ask for the same connection.
+   */
+  private prove(): Promise<void> {
+    if (this.stream !== null) return Promise.resolve()
+    this.proving ??= this.askForProof().finally(() => {
+      this.proving = null
+    })
+    return this.proving
+  }
+
+  private async askForProof(): Promise<void> {
+    const session = this.session.get()
+    if (session === null) {
+      throw new EngineError({ code: 'unauthorized', message: 'this page is not signed in', retryable: false })
+    }
+    const problem = await this.doubt(session)
+    // Somebody can have signed in again meanwhile, and the answer was about the old session.
+    if (this.session.get()?.token !== session.token) return this.askForProof()
+    if (problem === null) return
+    this.signOut(problem, true)
+    throw problem
+  }
+
+  /** Why the program at the address cannot be taken for the engine of the session, or null. */
+  private async doubt({ client, proof_key: key }: HeldSession): Promise<EngineError | null> {
+    const message = 'the engine does not know this session any more'
+    const ended = new EngineError({ code: 'unauthorized', message, retryable: false })
+    if (!client || !key) return this.wasAway ? ended : null
+    const nonce = newNonce()
+    try {
+      const { proof } = await this.client.hello(client, nonce, AbortSignal.timeout(helloLimit))
+      if (await isProof(proof, key, nonce, window.location.host)) return null
+    } catch (err) {
+      const error = toEngineError(err)
+      if (error.code === 'engine_unreachable') throw error
+      if (error.code === 'not_found') return ended
+    }
+    return new EngineError({
+      code: 'not_the_engine',
+      message: `the program at ${window.location.host} could not prove that it is the engine that you signed in to`,
+      retryable: false,
+    })
+  }
+
+  /** Returns when the stream ends, and also after a long silence. */
+  private async readStream(signal: AbortSignal, onOpen: () => void): Promise<void> {
+    const attempt = new AbortController()
+    const end = () => attempt.abort()
+    signal.addEventListener('abort', end)
+    // A connection that hangs, for example in an SSH tunnel, gives no error for minutes, and
+    // the page would show old numbers. Opening a new stream now and then costs almost nothing.
+    let timer = setTimeout(end, this.waits.silence)
+    // There is no event for a new warning of the engine.
+    const clock = setInterval(() => void this.loadEngine(attempt.signal), this.waits.engineEvery)
+    try {
+      const body = await this.client.events(attempt.signal)
+      this.stream = attempt
+      onOpen()
+      this.set({ link: { state: 'online' } })
+      // Only now, so that a change is either in the lists or comes as an event.
+      void this.sync()
+      const onBytes = () => {
+        clearTimeout(timer)
+        timer = setTimeout(end, this.waits.silence)
+      }
+      for await (const event of readEvents(body, onBytes)) {
+        if (signal.aborted) return
+        for (const recording of this.recordings) recording.push(event)
+        this.apply(event)
+      }
+    } finally {
+      if (this.stream === attempt) this.stream = null
+      clearTimeout(timer)
+      clearInterval(clock)
+      signal.removeEventListener('abort', end)
+      attempt.abort()
+    }
+  }
+
+  private pause(ms: number, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      const go = () => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', go)
+        resolve()
+      }
+      const timer = setTimeout(go, ms)
+      signal.addEventListener('abort', go)
+      this.wake = go
+    })
+  }
+
+  private apply(event: ServerEvent): void {
+    try {
+      if (event.name === 'transfer') {
+        const transfer: Transfer = JSON.parse(event.data)
+        this.putTransfer(transfer)
+      } else if (event.name === 'transfer_removed') {
+        const removed: RemovedTransfer = JSON.parse(event.data)
+        this.dropTransfer(removed.id)
+      } else if (event.name === 'resync') {
+        void this.sync()
+      }
+    } catch {
+      void this.sync() // the event cannot be read, but the lists can
+    }
+  }
+
+  /** Reads everything. A call during another one makes that one run once more. */
+  private sync(): Promise<void> {
+    if (this.syncing) {
+      this.syncAgain = true
+      return this.syncing
+    }
+    this.syncing = this.syncOnce().finally(() => {
+      this.syncing = null
+    })
+    return this.syncing
+  }
+
+  private async syncOnce(): Promise<void> {
+    do {
+      // Not once for the whole loop: a new session can begin in the middle of it.
+      const signal = this.running?.signal
+      if (!signal) return
+      this.syncAgain = false
+      await Promise.all([
+        this.loadEngine(signal),
+        this.loadConnections(signal),
+        this.replaying(
+          () => this.client.transfers(signal),
+          (data) => this.set({ transfers: { data, error: null } }),
+        ).catch((err: unknown) => this.failed('transfers', err)),
+      ])
+    } while (this.syncAgain)
+  }
+
+  private async loadEngine(signal: AbortSignal): Promise<void> {
+    try {
+      const data = await this.client.engine(signal)
+      if (!signal.aborted) this.set({ engine: { data, error: null } })
+    } catch (err) {
+      this.failed('engine', err)
+    }
+  }
+
+  private async loadConnections(signal: AbortSignal): Promise<void> {
+    const changes = this.connectionChanges
+    try {
+      const data = await this.client.connections(signal)
+      if (signal.aborted) return
+      if (changes === this.connectionChanges) this.set({ connections: { data, error: null } })
+      else this.syncAgain = true
+    } catch (err) {
+      this.failed('connections', err)
+    }
+  }
+
+  private failed(what: 'engine' | 'connections' | 'transfers', err: unknown): void {
+    if (isAbort(err) || this.state.link.state === 'signed_out') return
+    this.set({ [what]: { data: this.state[what].data, error: toEngineError(err) } })
+  }
+
+  /**
+   * Applies an answer about transfers, and then again the events that came while it was on its
+   * way. Without that, an old answer could hide the last event of a transfer that has finished
+   * in between, and no other event would correct it.
+   */
+  private async replaying<T>(ask: () => Promise<T>, apply: (answer: T) => void): Promise<T> {
+    const recording: ServerEvent[] = []
+    const session = this.running
+    this.recordings.add(recording)
+    try {
+      const answer = await ask()
+      if (session !== null && session === this.running) {
+        apply(answer)
+        for (const event of recording) if (event.name !== 'resync') this.apply(event)
+      }
+      return answer
+    } finally {
+      this.recordings.delete(recording)
+    }
+  }
+
+  private putTransfer = (transfer: Transfer): void => {
+    const { data, error } = this.state.transfers
+    if (data === null) return // the list is on its way
+    const known = data.some((t) => t.id === transfer.id)
+    this.set({
+      transfers: { data: known ? data.map((t) => (t.id === transfer.id ? transfer : t)) : [transfer, ...data], error },
+    })
+  }
+
+  private dropTransfer(id: string): void {
+    const { data, error } = this.state.transfers
+    if (data?.some((t) => t.id === id)) this.set({ transfers: { data: data.filter((t) => t.id !== id), error } })
+  }
+
+  private changeConnections(change: (all: Connection[]) => Connection[]): void {
+    this.connectionChanges++
+    const { data, error } = this.state.connections
+    if (data !== null) this.set({ connections: { data: change(data), error } })
+    else void this.sync()
+  }
+
+  private set(change: Partial<State>): void {
+    this.state = { ...this.state, ...change }
+    for (const listener of this.listeners) listener()
+  }
+}
+
+/** True if the error means that only the user can bring a waiting transfer forward. */
+export function needsUser(transfer: Transfer): boolean {
+  return transfer.state === 'waiting' && transfer.reason !== null && !transfer.reason.retryable
+}

@@ -1,0 +1,104 @@
+import { afterEach, expect, test } from 'vitest'
+import { signedIn } from '../test/engine'
+import type { EngineStore } from '../engine/store'
+import { addTransfers } from './scenario'
+
+let store: EngineStore
+afterEach(() => store.stop())
+
+async function start() {
+  const opened = await signedIn()
+  store = opened.store
+  return { ...opened, client: store.client }
+}
+
+const server = 'c_a6n3g5z2wq7t'
+const changed = 'c_r4j7b2e5yd6m'
+
+test('there is a transfer in every state', async () => {
+  const { fake, client } = await start()
+  addTransfers(fake)
+  const transfers = await client.transfers()
+  expect(transfers.map((t) => [t.state, t.scanned, t.reason?.code ?? null, t.files.failed])).toEqual([
+    ['active', false, null, 0],
+    ['active', true, null, 0],
+    ['waiting', false, 'remote_unreachable', 0],
+    ['waiting', false, 'trust_required', 0],
+    ['paused', true, null, 0],
+    ['cancelled', true, null, 0],
+    ['finished', true, null, 5],
+    ['finished', true, null, 0],
+  ])
+  const partly = transfers[6]?.id ?? ''
+  const failed = await client.transferItems(partly, { state: 'failed' })
+  expect(failed.items).toHaveLength(5)
+  expect(failed.items.every((item) => item.error && item.verified === '')).toBe(true)
+  const first = await client.transferItems(partly)
+  const second = await client.transferItems(partly, { cursor: first.next })
+  expect(first.items).toHaveLength(200)
+  expect(second.items[0]?.id).toBe('i_201')
+})
+
+test('a copy arrives, and a second one gets another name', async () => {
+  const { fake, client } = await start()
+  const request = {
+    sources: [{ connection: 'local', path: 'home/user/Documents/Çalışma notları' }],
+    target: { connection: 'local', path: 'media/usb' },
+  }
+  for (let round = 0; round < 2; round++) {
+    const { id } = await client.createTransfer(request)
+    for (let n = 0; n < 8; n++) fake.transfers.step(1)
+    expect((await client.transfer(id)).files).toEqual({ total: 2, done: 2, skipped: 0, failed: 0 })
+  }
+  const { entries } = await client.files('local', 'media/usb/Çalışma notları', null)
+  expect(entries.map((entry) => entry.name)).toEqual([
+    'ığdır gezisi.txt',
+    'Ünite 3 – ölçüm.ods',
+    'ığdır gezisi (2).txt',
+    'Ünite 3 – ölçüm (2).ods',
+  ])
+  const { id } = await client.createTransfer({ ...request, on_conflict: 'skip' })
+  for (let n = 0; n < 8; n++) fake.transfers.step(1)
+  expect((await client.transfer(id)).files).toEqual({ total: 2, done: 0, skipped: 2, failed: 0 })
+})
+
+test('failed files can be tried again', async () => {
+  const { fake, client } = await start()
+  addTransfers(fake)
+  const partly = (await client.transfers()).find((t) => t.files.failed > 0)?.id ?? ''
+  expect((await client.controlTransfer(partly, 'retry')).state).toBe('active')
+  for (let n = 0; n < 8; n++) fake.transfers.step(1)
+  expect(await client.transfer(partly)).toMatchObject({ state: 'finished', files: { failed: 0 } })
+})
+
+test('a new server key has to be approved, a changed one replaced', async () => {
+  const { client } = await start()
+  const asked = await client.check(server).catch((err: unknown) => err)
+  expect(asked).toMatchObject({ code: 'trust_required', details: { challenge: { address: 'web.example.com:22' } } })
+  const again = await client.files(server, '', null).catch((err: unknown) => err)
+  expect(again).toMatchObject({ details: (asked as { details: object }).details })
+  const id = (asked as { details: { challenge: { id: string } } }).details.challenge.id
+  await client.trust(id, { decision: 'accept' })
+  expect(await client.check(server)).toEqual({ complete: true, warnings: [] })
+  await expect(client.trust(id, { decision: 'accept' })).rejects.toMatchObject({ code: 'not_found' })
+
+  const other = await client.check(changed).catch((err: unknown) => err)
+  const { challenge } = (other as { details: { challenge: { id: string; old_fingerprint: string } } }).details
+  expect(challenge.old_fingerprint).toMatch(/^SHA256:/)
+  await expect(client.trust(challenge.id, { decision: 'accept' })).rejects.toMatchObject({ code: 'trust_required' })
+  await client.trust(challenge.id, { decision: 'replace' })
+  expect((await client.check(changed)).complete).toBe(true)
+})
+
+test('mistakes of a screen are refused as by the real engine', async () => {
+  const { client } = await start()
+  await expect(client.files('local', '/home', null)).rejects.toMatchObject({ code: 'bad_request' })
+  await expect(client.files('local', 'home/../root', null)).rejects.toMatchObject({ code: 'bad_request' })
+  await expect(client.files('c_nothing', '', null)).rejects.toMatchObject({ code: 'not_found' })
+  await expect(client.files('local', 'home/user/Documents/empty.txt', null)).rejects.toMatchObject({ code: 'not_a_folder' })
+  await expect(client.provider('nothing')).rejects.toMatchObject({ code: 'not_found' })
+  const connection = { label: 'A', type: 'sftp', root: '', options: {} }
+  await expect(client.createConnection(connection)).rejects.toMatchObject({ code: 'option_invalid', details: { field: 'host' } })
+  const ssh = { ...connection, options: { host: 'example.com', ssh: 'ssh x' } }
+  await expect(client.createConnection(ssh)).rejects.toMatchObject({ code: 'option_denied' })
+})

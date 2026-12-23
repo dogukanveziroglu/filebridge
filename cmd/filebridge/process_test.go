@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -50,7 +51,12 @@ func (o *output) String() string {
 
 func startProcess(t *testing.T, folder string, args ...string) *process {
 	t.Helper()
-	p := &process{Cmd: exec.Command(os.Args[0], args...), done: make(chan struct{})}
+	return startCommand(t, folder, exec.Command(os.Args[0], args...))
+}
+
+func startCommand(t *testing.T, folder string, command *exec.Cmd) *process {
+	t.Helper()
+	p := &process{Cmd: command, done: make(chan struct{})}
 	p.Env = append(os.Environ(), "FILEBRIDGE_TEST_MAIN=1", "FILEBRIDGE_HOME="+folder, "HOME="+t.TempDir(),
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus") // keeps the vault of the user out
 	p.Stdout, p.Stderr = &p.out, &p.out
@@ -96,15 +102,20 @@ func initStore(t *testing.T, folder string) string {
 // hides it, the engine would use the vault of the user if the folder had no store.
 func startEngine(t *testing.T, folder string, args ...string) (*process, *client.Client) {
 	t.Helper()
+	p := startProcess(t, folder, append([]string{"engine", "run"}, args...)...)
+	return p, p.connect(t, folder)
+}
+
+func (p *process) connect(t *testing.T, folder string) *client.Client {
+	t.Helper()
 	dirs, err := home.Resolve(folder)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := startProcess(t, folder, append([]string{"engine", "run"}, args...)...)
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		c, err := client.Connect(t.Context(), dirs)
 		if err == nil {
-			return p, c
+			return c
 		}
 		select {
 		case <-p.done:
@@ -157,6 +168,46 @@ func TestEngineProcess(t *testing.T) {
 	startProcess(t, folder, "engine", "stop").waitForExit(t, exitOK)
 	next.waitForExit(t, exitOK)
 	noRuntimeFile(t, folder)
+}
+
+// Closing the terminal window stops an engine in order, unless it was started with nohup.
+func TestEngineTerminalIsClosed(t *testing.T) {
+	folder := t.TempDir()
+	p, _ := startEngine(t, folder)
+	dirs, err := home.Resolve(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := dirs.ReadRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The engine waits a moment for a client that has not sent its request yet.
+	slow, err := net.Dial("tcp", strings.TrimPrefix(file.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slow.Close()
+	// The shell sends the signal, and the system does, too.
+	for range 10 {
+		if err := p.Process.Signal(syscall.SIGHUP); err != nil {
+			t.Fatalf("the engine did not wait: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	slow.Close()
+	p.waitForExit(t, exitOK)
+	noRuntimeFile(t, folder)
+
+	p = startCommand(t, folder, exec.Command("/bin/sh", "-c", `trap "" HUP; exec "$0" engine run`, os.Args[0]))
+	c := p.connect(t, folder)
+	if err := p.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond) // time to stop, if it did
+	if _, err := c.Raw(t.Context(), http.MethodGet, "/v1/engine", nil); err != nil {
+		t.Errorf("after nohup: %v; output:\n%s", err, p.out.String())
+	}
 }
 
 // A crash leaves the runtime file behind. Clients must not trust it, and the next

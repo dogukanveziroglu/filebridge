@@ -1,0 +1,146 @@
+/* In a low window the whole page scrolls, because the table keeps a height that one can use. */
+.detail {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow-y: auto;
+}
+
+.detail > header {
+  display: grid;
+  flex: none;
+  grid-template:
+    'back actions' auto
+    'title actions' auto / minmax(0, 1fr) auto;
+  gap: 0 var(--s4);
+  align-items: center;
+  padding: var(--s2) var(--s4) var(--s2);
+}
+
+.back {
+  display: inline-flex;
+  grid-area: back;
+  align-items: center;
+  gap: var(--s1);
+  width: fit-content;
+  min-height: 24px;
+  font-size: var(--small);
+  text-decoration: none;
+}
+
+.back:hover {
+  text-decoration: underline;
+}
+
+.detail h1 {
+  grid-area: title;
+  min-width: 0;
+}
+
+/* It has the focus only for screen readers and the Tab key, and is no control. */
+.detail h1:focus {
+  outline: none;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  grid-area: actions;
+  justify-content: flex-end;
+  gap: var(--s2);
+}
+
+.state {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s2);
+  padding: 0 var(--s4) var(--s3);
+}
+
+.reason {
+  display: grid;
+  gap: 2px;
+  padding: var(--s2) var(--s3);
+  border-radius: var(--radius);
+  background: var(--sunken);
+  overflow-wrap: anywhere;
+}
+
+.reason h2 {
+  font-size: var(--body);
+}
+
+.warnings {
+  display: flex;
+  gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  border-radius: var(--radius);
+  background: var(--warn-soft);
+  overflow-wrap: anywhere;
+}
+
+.warnings > svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--warn);
+}
+
+.warnings > :last-child {
+  min-width: 0;
+}
+
+.warnings ul {
+  display: grid;
+  gap: var(--s1);
+  max-height: 30vh;
+  overflow-y: auto;
+}
+
+.warnings details > ul {
+  padding-top: var(--s1);
+}
+
+.state dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s5);
+}
+
+.state dl > div {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.state dt {
+  color: var(--text-muted);
+  font-size: var(--small);
+}
+
+/* The list below needs a height that does not depend on its rows, or it would make all of them
+   and read every page. So the smallest height is a number and not the size of the content. */
+.files {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 280px;
+  padding: 0 var(--s4);
+}
+
+@media (max-width: 719px) {
+  .detail > header {
+    grid-template:
+      'back' auto
+      'title' auto
+      'actions' auto / minmax(0, 1fr);
+  }
+
+  .actions {
+    justify-content: flex-start;
+    padding-top: var(--s2);
+  }
+
+  .files {
+    min-height: 360px;
+  }
+}

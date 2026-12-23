@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -190,6 +191,64 @@ func TestStopEndsRunningCalls(t *testing.T) {
 		t.Errorf("the running call ended with %v, want %s", err, wire.CodeEngineStopping)
 	}
 	wait(t, done)
+}
+
+// The session of a browser is only in the memory of the engine that has opened it.
+func TestWebSessionsEndWithTheEngine(t *testing.T) {
+	dirs := tempDirs(t)
+	send := func(method, path, token, body string, answer any) int {
+		t.Helper()
+		f, err := dirs.ReadRuntime()
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequest(method, f.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if answer != nil {
+			if err := json.NewDecoder(resp.Body).Decode(answer); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return resp.StatusCode
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	_, done := start(t, ctx, Options{Dirs: dirs}, &fakeCore{})
+	first, err := dirs.ReadRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var used, open wire.Ticket
+	var session wire.Session
+	send(http.MethodPost, "/v1/ui/tickets", first.Token, "", &used)
+	send(http.MethodPost, "/v1/ui/tickets", first.Token, "", &open)
+	send(http.MethodPost, "/v1/ui/session", "", `{"ticket":"`+used.Ticket+`"}`, &session)
+	if got := send(http.MethodGet, "/v1/engine", session.Token, "", nil); got != http.StatusOK {
+		t.Fatalf("the session does not work: %d", got)
+	}
+	cancel()
+	wait(t, done)
+
+	start(t, t.Context(), Options{Dirs: dirs}, &fakeCore{})
+	if got := send(http.MethodGet, "/v1/engine", session.Token, "", nil); got != http.StatusUnauthorized {
+		t.Errorf("the next engine knows the session: %d", got)
+	}
+	if got := send(http.MethodPost, "/v1/ui/session", "", `{"ticket":"`+open.Ticket+`"}`, nil); got != http.StatusUnauthorized {
+		t.Errorf("the next engine knows the ticket: %d", got)
+	}
 }
 
 func TestSecondEngine(t *testing.T) {
