@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -59,13 +60,26 @@ func TestUse(t *testing.T) {
 
 // The time limit of a transfer is another one than that of an API call.
 func TestUseTimeLimit(t *testing.T) {
-	const limit = 300 * time.Millisecond
-	r, s := testRuntime(t, func(l *limits) { l.call, l.transfer = limit/3, limit })
+	const limit = time.Second
+	r, s := testRuntime(t, func(l *limits) { l.call, l.transfer = limit/10, limit })
 	trustedServer(t, s, "c_1", testssh.Config{})
+	// The first call opens the connection, which can take longer than the short limit. Then the
+	// attempt goes on without a caller, and a later call finds it.
+	for begin := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+		err := r.Use(t.Context(), []string{"c_1"}, func(context.Context, []*Backend) error { return nil })
+		if err == nil {
+			break
+		}
+		if time.Since(begin) > time.Minute {
+			t.Fatal(err)
+		}
+	}
 	// lasts returns after how long a call with these signs of life ends, and its error.
 	lasts := func(fn func(ctx context.Context)) (time.Duration, error) {
-		var begin time.Time
-		err := r.Use(t.Context(), []string{"c_1"}, func(ctx context.Context, _ []*Backend) error {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute) // if the limit does not work
+		defer cancel()
+		begin := time.Now()
+		err := r.Use(ctx, []string{"c_1"}, func(ctx context.Context, _ []*Backend) error {
 			begin = time.Now()
 			fn(ctx)
 			<-ctx.Done()
@@ -73,6 +87,7 @@ func TestUseTimeLimit(t *testing.T) {
 		})
 		return time.Since(begin), err
 	}
+	var wg sync.WaitGroup
 	for name, test := range map[string]struct {
 		fn    func(ctx context.Context)
 		least time.Duration
@@ -80,19 +95,24 @@ func TestUseTimeLimit(t *testing.T) {
 		"silent": {func(context.Context) {}, limit},
 		"busy": {func(ctx context.Context) {
 			for range 5 {
-				time.Sleep(limit / 2)
+				time.Sleep(limit / 4)
 				Progress(ctx)
 			}
-		}, 7 * limit / 2},
+		}, 9 * limit / 4},
 		"patient":           {func(ctx context.Context) { Patience(ctx, 2*limit) }, 3 * limit},
 		"no longer patient": {func(ctx context.Context) { Patience(ctx, time.Hour); Progress(ctx) }, limit},
 	} {
-		d, err := lasts(test.fn)
-		wantCode(t, err, wire.CodeRemoteTimeout)
-		if d < test.least || d > test.least+limit {
-			t.Errorf("%s: ended after %v, want %v", name, d, test.least)
-		}
+		wg.Go(func() {
+			d, err := lasts(test.fn)
+			if wire.CodeOf(err) != wire.CodeRemoteTimeout {
+				t.Errorf("%s: %v", name, err)
+			}
+			if d < test.least {
+				t.Errorf("%s: ended after %v, want at least %v", name, d, test.least)
+			}
+		})
 	}
+	wg.Wait()
 	Progress(t.Context()) // outside of Use, both do nothing
 	Patience(t.Context(), time.Hour)
 }

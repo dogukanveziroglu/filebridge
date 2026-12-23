@@ -425,7 +425,9 @@ func TestAnswersThatNobodyReads(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer conn.Close()
-			conn.SetWriteDeadline(time.Now().Add(45 * time.Second))
+			// The 30 seconds begin when the answers have filled all buffers, which takes a slow
+			// computer a while.
+			conn.SetWriteDeadline(time.Now().Add(5 * time.Minute))
 			requests := strings.Repeat(request+" HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", 100)
 			for err == nil {
 				_, err = io.WriteString(conn, requests)

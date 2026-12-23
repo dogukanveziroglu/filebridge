@@ -62,6 +62,16 @@ export function navigate(name: ScreenName, query?: Query, options: { replace?: b
   read()
 }
 
+/**
+ * Gives a screen its first address again. If the user is on another one, they stay there: the end
+ * of something that takes time must not pull them back.
+ */
+export function reset(name: ScreenName): void {
+  if (screen === name) return navigate(name, {}, { replace: true })
+  queries[name] = new URLSearchParams()
+  for (const listener of listeners) listener()
+}
+
 /** The visible screen. */
 export function useScreen(): ScreenName {
   return useSyncExternalStore(subscribe, () => screen)

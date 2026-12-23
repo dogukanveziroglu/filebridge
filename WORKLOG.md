@@ -92,3 +92,9 @@
 - **Done:** `scripts/test.sh` runs all tests of the engine side by side, here and in the CI. The tests of the queue do not run side by side by themselves and are shared by four processes. In the CI, a test that must not be skipped makes the run fail if it was.
 - **Done (asked for by the user):** rules for `main` on GitHub: it cannot be deleted, its history cannot be changed, and changes come only through pull requests. When the new job `all checks` is in `main`, it becomes a condition for merging.
 - **Files:** `scripts/test.sh`, `.github/workflows/ci.yml`
+
+## 2026-12-23 15:12 — All tests without hurry, and a small fault of the screens
+- **Done:** the run of `main` after PR #6 failed on macOS in one more test that depends on the speed of the computer. So all tests of the engine, except those of the queue, ran three times with an eighth of a processor core, and those of the screens with a third to a half of one. That found three tests of the engine and three of the screens. All of them now wait for what they need.
+- **Fixed in the program:** when a new connection was saved in the moment in which the user went to another screen, the screens pulled them back to the list of connections. One of the slow runs showed it.
+- **Result:** before, the three tests of the engine failed in 3 of 3, 3 of 3 and 2 of 3 slow runs; after it, no test failed, also in four runs of the screens with 30 % of a core.
+- **Files:** `internal/rcl/door_test.go`, `internal/engine/engine_test.go`, `internal/acceptance/servers_test.go`, `ui/src/app/router.ts`, `ui/src/test/setup.ts`
