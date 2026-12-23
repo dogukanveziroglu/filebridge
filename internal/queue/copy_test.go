@@ -721,6 +721,7 @@ func TestSameCopyTwice(t *testing.T) {
 			b.files.servers[here].put(name+".jpg", name)
 			want[name+".jpg"], want[name+" (2).jpg"] = name, name
 		}
+		b.files.waiting("mkdir") // so that neither finds the folder of the other one when it chooses its name
 		one, two := b.create("", at(there, ""), at(here, "photos")), b.create("", at(there, ""), at(here, "photos"))
 		for _, tr := range []wire.Transfer{one, two} {
 			if tr = b.finish(tr.ID); tr.Files.Done != n {
@@ -887,13 +888,13 @@ func TestRestThatCannotBeDeleted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBench(t)
 		b.files.slowly()
+		b.files.failing("discard", 100, wire.Errorf(wire.CodeRemoteDenied, "not allowed"))
 		b.files.servers[here].put("a", strings.Repeat("x", 100))
 		tr := b.create("", at(there, ""), at(here, "a"))
 		time.Sleep(10 * time.Second)
 		if _, err := b.Cancel(t.Context(), tr.ID); err != nil {
 			t.Fatal(err)
 		}
-		b.files.failing("discard", 100, wire.Errorf(wire.CodeRemoteDenied, "not allowed"))
 		time.Sleep(time.Hour)
 		for _, call := range []string{"discard c_1:a", "discard c_1:marker"} {
 			if n := b.files.count(call); n != 3 && n != 4 {

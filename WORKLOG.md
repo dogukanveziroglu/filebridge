@@ -104,3 +104,9 @@
 - **Done:** the engine uses that transport once at its start, before anything can copy it, and removes the map that keeps copies from HTTP/2. The stopgap in a test server is gone.
 - **Result:** the new test fails without it (HTTP/1), and passes with it.
 - **Files:** `internal/rcl/rcl.go`, `internal/rcl/guard_test.go`
+
+## 2026-12-23 15:44 — Three tests that raced with the queue
+- **Found:** `TestRestThatCannotBeDeleted` failed twice in a row on GitHub, in a pull request that only adds a settings file. The test forbade the deletion of a rest after it had cancelled the transfer, and sometimes the queue was quicker. The queue itself was right.
+- **Done:** the simulated server refuses from the beginning, and its other calls stay as slow as they were. To find more of the kind, all tests of the queue ran with a queue that does all it can before every answer, and before the test goes on. `TestSameCopyTwice` and `TestIncompleteListing` relied on being quicker too.
+- **Result:** with four processors and five processes at the same time, two of the old tests failed in 4 of 39 series, the new ones in none of 30. With the queue always going first, all tests pass, and without the correction these three fail.
+- **Files:** `internal/queue/service_test.go`, `internal/queue/copy_test.go`, `internal/queue/plan_test.go`
