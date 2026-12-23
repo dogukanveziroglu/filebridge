@@ -1,7 +1,8 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { EngineClient } from '../../engine/client'
+import { inPlace } from '../../engine/pages'
 import type { ItemState, TransferItem } from '../../engine/types'
-import { inPlace, ItemList } from './items'
+import { ItemList } from './items'
 import { anItem } from './samples'
 
 const row = (id: string, state: ItemState = 'queued', bytes = 0) => anItem({ id, state, bytes })
