@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rclone/rclone/fs/config/obscure"
+
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
@@ -52,6 +54,25 @@ func (h *hooks) set(change func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	change()
+}
+
+// With a wrong password, the queue must learn from the error which connection it is about. To ask
+// both would send the password once more.
+func TestUploadNamesTheConnectionThatDoesNotOpen(t *testing.T) {
+	good := localDisk(t)
+	good.write("a", "a")
+	_, server := sftpServer(t, testssh.Config{})
+	options := server.Options()
+	options["pass"] = obscure.MustObscure("not-the-password")
+	bad := &target{id: connect(t, "sftp", "/", options)}
+	for _, way := range [][2]*target{{good, bad}, {bad, good}} {
+		u := queue.Upload{Item: "i", Source: way[0].at("a"), Target: way[1].at("b")}
+		_, err := New(runtime).Upload(t.Context(), u, ignore)
+		wantCode(t, err, wire.CodeRemoteAuthFailed)
+		if known := (*queue.ConnectionError)(nil); !errors.As(err, &known) || known.Connection != bad.id {
+			t.Errorf("from %s to %s: %#v does not name %s", way[0].id, way[1].id, err, bad.id)
+		}
+	}
 }
 
 func hookedSFTP(t testing.TB, hasSums bool) (*target, *testssh.Server, *hooks) {

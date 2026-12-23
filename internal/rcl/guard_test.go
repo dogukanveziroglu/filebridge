@@ -186,6 +186,25 @@ func TestSharedTransportIsStrict(t *testing.T) {
 	}
 }
 
+// The sign-in of one Proton Drive account must not end in the connection of another. Nothing is
+// asked here, because the refusal comes before the first request.
+func TestOnlyOneProtonAccount(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	set := func(name string) {
+		protonAccount.mu.Lock()
+		defer protonAccount.mu.Unlock()
+		protonAccount.name = name
+	}
+	set("first@example.com")
+	defer set("")
+	s.add("c_proton", "protondrive", map[string]string{"username": "second@example.com", "password": obscure.MustObscure("secret-4711")})
+	err := openOnly(r, "c_proton")
+	wantCode(t, err, wire.CodeOptionDenied)
+	if !strings.Contains(err.Error(), "only one Proton Drive account") {
+		t.Errorf("got %v", err)
+	}
+}
+
 func TestSecretsReachTheRedactor(t *testing.T) {
 	r, s := testRuntime(t, nil)
 	trustedServer(t, s, "c_ssh", testssh.Config{})

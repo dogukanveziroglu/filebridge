@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -53,6 +55,86 @@ func TestWrongPasswordAfterRestart(t *testing.T) {
 			if tr = b.finish(tr.ID); tr.Files.Done != 20 || b.files.temporary() != nil {
 				t.Errorf("%s: got %+v", side, tr.Files)
 			}
+		})
+	}
+}
+
+// Several files are under way when the password becomes wrong. Each of them needs the server once
+// more, for its final name, and together they must not send the password that often.
+func TestWrongPasswordIsSentOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		for i := range 12 {
+			b.files.servers[here].put(fmt.Sprintf("d/%02d", i), "text")
+		}
+		uploads, tries := 0, 0
+		b.files.hook = func(_ context.Context, call string) error {
+			b.files.mu.Lock()
+			defer b.files.mu.Unlock()
+			if strings.HasPrefix(call, "upload") {
+				uploads++
+				pause := time.Duration(uploads) * time.Second
+				b.files.mu.Unlock()
+				time.Sleep(pause)
+				b.files.mu.Lock()
+			} else if strings.HasPrefix(call, "commit") {
+				tries++
+				return wire.Errorf(wire.CodeRemoteAuthFailed, "wrong password")
+			}
+			return nil
+		}
+		tr := b.create("", at(there, ""), at(here, "d"))
+		time.Sleep(time.Hour)
+		if tr = b.get(tr.ID); tr.State != wire.TransferWaiting || tr.Reason.Code != wire.CodeRemoteAuthFailed {
+			t.Errorf("got %+v, %+v", tr, tr.Reason)
+		}
+		b.files.set(func() {
+			if uploads < 2 || tries != 1 {
+				t.Errorf("%d files were under way, and the password was sent %d times", uploads, tries)
+			}
+			b.files.hook = nil
+		})
+		if _, err := b.Resume(t.Context(), tr.ID); err != nil {
+			t.Fatal(err)
+		}
+		if tr = b.finish(tr.ID); tr.Files.Done != 12 || b.files.temporary() != nil {
+			t.Errorf("got %+v", tr.Files)
+		}
+		for _, it := range b.items(tr.ID, "") {
+			if it.Attempts > 0 {
+				t.Errorf("it cost %s an attempt", it.Target)
+			}
+		}
+	})
+}
+
+// If the error of an upload says which connection it is about, nobody has to ask them both.
+func TestErrorNamesItsConnection(t *testing.T) {
+	for _, side := range []string{"c_1", "c_2"} {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t, "c_1", "c_2")
+			b.files.servers["c_1"].put("a", "a")
+			b.files.failing("upload", 1, &ConnectionError{side, wire.Errorf(wire.CodeRemoteAuthFailed, "wrong password")})
+			tr := b.create("", at("c_2", ""), at("c_1", "a"))
+			time.Sleep(time.Hour)
+			if tr = b.get(tr.ID); tr.State != wire.TransferWaiting || tr.Reason.Code != wire.CodeRemoteAuthFailed || tr.Reason.Message != "wrong password" {
+				t.Errorf("%s: got %+v, %+v", side, tr, tr.Reason)
+			}
+			calls := b.files.calls
+			last := slices.IndexFunc(calls, func(call string) bool { return strings.HasPrefix(call, "upload") })
+			if last < 0 || slices.ContainsFunc(calls[last:], func(call string) bool { return strings.HasPrefix(call, "list") }) {
+				t.Errorf("%s: a connection was asked once more: %q", side, calls)
+			}
+			b.mu.Lock()
+			closed := slices.Collect(maps.Keys(b.gates))
+			b.mu.Unlock()
+			if !slices.Equal(closed, []string{side}) {
+				t.Errorf("%s: closed for %q", side, closed)
+			}
+			if _, err := b.Resume(t.Context(), tr.ID); err != nil {
+				t.Fatal(err)
+			}
+			b.finish(tr.ID)
 		})
 	}
 }

@@ -55,7 +55,9 @@ func (t *Files) Upload(ctx context.Context, u queue.Upload, progress func(queue.
 			return err
 		})
 	})
-	if err != nil {
+	if open := (*rcl.OpenError)(nil); errors.As(err, &open) {
+		return queue.Receipt{}, &queue.ConnectionError{Connection: open.Connection, Err: open.Err}
+	} else if err != nil {
 		return queue.Receipt{}, plain(err)
 	}
 	return receipt, nil

@@ -288,10 +288,10 @@ func TestPasswordChangesDuringACopy(t *testing.T) {
 	if got.Reason == nil || got.Reason.Code != wire.CodeRemoteAuthFailed || got.Reason.Retryable {
 		t.Fatalf("the reason is %+v", got.Reason)
 	}
-	logins := server.LoginAttempts()
 	time.Sleep(time.Second)
-	if n := server.LoginAttempts() - logins; n != 0 {
-		t.Errorf("%d more sign-ins with the wrong password", n)
+	// Four files were under way. Two can begin in the same moment, before the first is refused.
+	if n := server.WrongPasswords(); n < 1 || n > 2 {
+		t.Errorf("the wrong password was sent %d times", n)
 	}
 
 	h.set(func() { h.write = nil })

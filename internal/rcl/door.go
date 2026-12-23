@@ -38,7 +38,7 @@ func newBackend(o *opening, f fs.Fs) *Backend {
 // Use runs fn on the open backends of one or more connections, in the order of ids. It
 // differs from an API call in the time limit without progress, which is long enough for the
 // copy of a file: fn has to call Progress for every sign of life. Like Do, it returns when ctx
-// ends, even if fn has not, and its error is always a wire.Error.
+// ends, even if fn has not, and its error is always a wire.Error, or an OpenError around one.
 func (r *Runtime) Use(ctx context.Context, ids []string, fn func(ctx context.Context, backends []*Backend) error) error {
 	var calls []*call
 	var backends []*Backend
@@ -48,7 +48,7 @@ func (r *Runtime) Use(ctx context.Context, ids []string, fn func(ctx context.Con
 			for _, c := range calls {
 				r.release(c, false)
 			}
-			return err
+			return &OpenError{Connection: id, Err: err}
 		}
 		calls, backends = append(calls, c), append(backends, c.door)
 	}
@@ -56,6 +56,15 @@ func (r *Runtime) Use(ctx context.Context, ids []string, fn func(ctx context.Con
 	defer cancel()
 	return r.run(ctx, calls, func(ctx context.Context) error { return fn(ctx, backends) })
 }
+
+// OpenError is the error of Use if a connection could not be opened. It says which one.
+type OpenError struct {
+	Connection string
+	Err        error
+}
+
+func (e *OpenError) Error() string { return e.Err.Error() }
+func (e *OpenError) Unwrap() error { return e.Err }
 
 // acquireSoon is acquire for a transfer. Opening a backend has the time limit of an API call.
 func (r *Runtime) acquireSoon(ctx context.Context, id string) (*call, error) {

@@ -92,6 +92,16 @@ func isOutage(err error) bool {
 // ask makes a call for a step and learns from its result which connections work.
 func (s *Service) ask(ctx context.Context, r *run, call func() error, connections ...string) error {
 	connections = slices.Compact(connections) // a copy within one connection
+	// An item needs several calls. Without this, each of those that are under way would send a
+	// wrong password with its next one.
+	for _, c := range connections {
+		if err := s.refused(r, c); err != nil {
+			s.mu.Lock()
+			r.stopped = s.gates[c]
+			s.mu.Unlock()
+			return held{err}
+		}
+	}
 	s.mu.Lock()
 	began := s.rechecks
 	s.mu.Unlock()
@@ -106,13 +116,15 @@ func (s *Service) ask(ctx context.Context, r *run, call func() error, connection
 		s.shut(r, connectionStore, err, began)
 		return held{err}
 	}
-	// The error of an upload does not say which of the two connections it is about. And if a
+	// The error of an upload often does not say which of the two connections it is about. And if a
 	// step gets no answer again, or loses the connection again, the reason can be a single file or
 	// folder, such as a dead mount on a healthy server or a file that is too large for it. If the
 	// connections answer otherwise, this costs an attempt: the transfer would never end.
 	silent := waits(wire.CodeOf(err)) && r.silent
 	at := connections[0]
-	if len(connections) > 1 || silent {
+	if known := (*ConnectionError)(nil); !silent && errors.As(err, &known) {
+		at = known.Connection
+	} else if len(connections) > 1 || silent {
 		// That can take long, and the user wants to know meanwhile.
 		s.stopFor(r, &gate{reason: s.payload(err)})
 		culprit, problem := s.culprit(ctx, r, connections, silent)

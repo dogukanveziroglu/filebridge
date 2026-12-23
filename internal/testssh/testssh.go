@@ -77,6 +77,7 @@ type Server struct {
 	silence  int           // how many new connections to ignore
 	accepted int
 	logins   int
+	wrong    int
 	closed   bool
 }
 
@@ -229,6 +230,14 @@ func (s *Server) LoginAttempts() int {
 	return s.logins
 }
 
+// WrongPasswords returns how many of the login requests had a wrong password. Some servers lock an
+// account after a few of them.
+func (s *Server) WrongPasswords() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.wrong
+}
+
 // Mkdir makes a folder in memory. Its parent must exist.
 func (s *Server) Mkdir(path string) {
 	s.t.Helper()
@@ -359,10 +368,13 @@ func (s *Server) sshConfig() *ssh.ServerConfig {
 			}
 			return nil, errRefused
 		},
-		AuthLogCallback: func(ssh.ConnMetadata, string, error) {
+		AuthLogCallback: func(_ ssh.ConnMetadata, method string, err error) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.logins++
+			if method == "password" && err != nil {
+				s.wrong++
+			}
 		},
 	}
 	for _, key := range s.hostKeys {

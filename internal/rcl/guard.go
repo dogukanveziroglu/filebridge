@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -52,6 +53,14 @@ func installGuard() {
 	}
 }
 
+// protonAccount is the Proton Drive account that this process has opened. rclone keeps the sign-in of
+// this provider in package variables (backend/protondrive/protondrive.go:53). With two accounts, it
+// would save the renewed sign-in of one in the connection of the other.
+var protonAccount struct {
+	mu   sync.Mutex // held while a connection is opened, because that changes the variables
+	name string
+}
+
 // guard checks a backend that is about to be opened, sets the options that only the
 // engine may set, and opens it. See docs/design/engine.md, section 4.
 func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options, original newFsFunc, remote, root string, m configmap.Mapper) (fs.Fs, error) {
@@ -70,6 +79,21 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 	// Not below a wrapper: ownPath sees only the wrapper, and could not look after the paths.
 	if isTop && options.Get("encoding") != nil {
 		root, managed = o.setNames(provider, root, managedMapper{m, managed})
+	}
+	if provider == "protondrive" {
+		account, _ := m.Get("username")
+		protonAccount.mu.Lock()
+		defer protonAccount.mu.Unlock()
+		if open := protonAccount.name; open != "" && !strings.EqualFold(open, account) {
+			refused := wire.Errorf(wire.CodeOptionDenied, "only one Proton Drive account can be used at a time, and another one has been in use since the engine started; restart the engine to use this one").WithField("username")
+			o.refuse(refused)
+			return nil, refused
+		}
+		defer func() {
+			if err == nil || err == fs.ErrorIsFile {
+				protonAccount.name = account
+			}
+		}()
 	}
 	var f fs.Fs
 	// Union and combine open their members in new goroutines, where a fatal error would

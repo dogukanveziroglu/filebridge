@@ -40,7 +40,8 @@ type Files interface {
 	// Upload copies a file and verifies it. Afterwards the data is either under the
 	// temporary name of the upload or, if the target shows no half-written files, already
 	// under its final name; Receipt.Committed says which. It never replaces a file, and
-	// returns ErrExists if the final name is taken. Discard comes after every other error.
+	// returns ErrExists if the final name is taken. Discard comes after every other error. The
+	// error is a ConnectionError if it is certain which of the two connections it is about.
 	Upload(ctx context.Context, u Upload, progress func(Progress)) (Receipt, error)
 	// Commit gives an upload its final name. It returns ErrExists if the name is taken, and
 	// nil if an interrupted Commit had already done it. After ErrExists it can be called
@@ -57,6 +58,16 @@ type Files interface {
 
 // ErrExists means that the final name is taken by something else.
 var ErrExists = errors.New("the name exists already")
+
+// ConnectionError says which connection an error is about. Without it, the queue has to ask both
+// connections of an upload, and that would send a wrong password once more.
+type ConnectionError struct {
+	Connection string
+	Err        error
+}
+
+func (e *ConnectionError) Error() string { return e.Err.Error() }
+func (e *ConnectionError) Unwrap() error { return e.Err }
 
 // ErrDamaged means that the file has to be copied again, because a verified copy was damaged or
 // deleted before it got its final name.
