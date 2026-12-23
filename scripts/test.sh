@@ -56,7 +56,8 @@ queue() { # NUMBER...
 		1) start queue-1 queue_tests '^TestRealBackend$' '^$' ;;
 		2) start queue-2 queue_tests '^Test[A-L]' '^$' ;;
 		3) start queue-3 queue_tests '^Test[M-R]' '^TestRealBackend$' ;;
-		4) start queue-4 queue_tests '^Test[^A-R]' '^$' ;;
+		4) start queue-4 queue_tests '^TestS' '^$' ;;
+		5) start queue-5 queue_tests '^Test[^A-S]' '^$' ;;
 		esac
 	done
 }
@@ -99,8 +100,8 @@ others() {
 [ $# -gt 0 ] || set -- queue state programs rcl others
 for part; do
 	case $part in
-	queue) queue 1 2 3 4 ;;
-	queue-[1-4]) queue "${part#queue-}" ;;
+	queue) queue 1 2 3 4 5 ;;
+	queue-[1-5]) queue "${part#queue-}" ;;
 	state | programs | rcl | others) $part ;;
 	*) echo "there is no part $part" >&2 && exit 2 ;;
 	esac

@@ -119,8 +119,9 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, parts: queue-1 state, race: -race }
-          - { os: ubuntu-latest, parts: queue-2 queue-3, race: -race }
-          - { os: ubuntu-latest, parts: queue-4, race: -race }
+          - { os: ubuntu-latest, parts: queue-2, race: -race }
+          - { os: ubuntu-latest, parts: queue-3, race: -race }
+          - { os: ubuntu-latest, parts: queue-4 queue-5, race: -race }
           - { os: ubuntu-latest, parts: programs, race: -race }
           - { os: ubuntu-latest, parts: rcl, race: -race }
           - { os: ubuntu-latest, parts: others, race: -race }
