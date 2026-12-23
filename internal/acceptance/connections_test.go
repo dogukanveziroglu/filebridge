@@ -261,7 +261,7 @@ func TestCommandLine(t *testing.T) {
 	}
 
 	out, _ := run(0, "", "status")
-	wantText(out, "ready", "in memory only")
+	wantText(out, "ready", "Warning: The key of the store is in the file "+e.keyFile)
 	out, _ = run(0, "", "providers")
 	wantText(out, "sftp", "s3")
 	out, _ = run(0, "", "providers", "sftp")
@@ -308,5 +308,5 @@ func TestCommandLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantText(string(log), "NOTICE: Connections", "in memory only")
+	wantText(string(log), "NOTICE: The key of the store is in the file "+e.keyFile)
 }

@@ -25,6 +25,8 @@ type Dirs struct {
 	State   string
 	Cache   string
 	Runtime string
+	// Root is the folder that the user has chosen for all four, or empty.
+	Root string
 }
 
 // ErrNoEngine means that no runtime file exists.
@@ -43,6 +45,7 @@ func Resolve(override string) (Dirs, error) {
 			State:   filepath.Join(root, "state"),
 			Cache:   filepath.Join(root, "cache"),
 			Runtime: filepath.Join(root, "run"),
+			Root:    root,
 		}, nil
 	}
 	return platformDirs(runtime.GOOS, os.Getenv, os.UserHomeDir)

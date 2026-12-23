@@ -46,7 +46,7 @@ type fakeEngine struct {
 }
 
 func (f *fakeEngine) Engine() wire.Engine {
-	return wire.Engine{API: 1, EngineVersion: "1.2.3", RcloneVersion: "v1", PID: 42, Store: "ready", Warnings: []string{"in memory only"}}
+	return wire.Engine{API: 1, EngineVersion: "1.2.3", RcloneVersion: "v1", PID: 42, Store: "ready", Warnings: []string{"not encrypted"}}
 }
 
 func (f *fakeEngine) Stop() { f.stopped() }
@@ -201,7 +201,9 @@ func TestExitCodes(t *testing.T) {
 		{"status extra", 2},
 		{"ls", 2},
 		{"status --nonsense", 2},
-		{"init --key-file x", 2}, // not decided yet
+		{"init", 2},
+		{"init --key-file", 2},
+		{"init key", 2},
 		{"connections add sftp", 2},
 		{"connections add sftp --label x -o host", 2},
 		{"connections add sftp --label x -o host=a -o host=b", 2},
@@ -235,7 +237,7 @@ func TestNoEngine(t *testing.T) {
 func TestStatusAndStop(t *testing.T) {
 	f := startFake(t)
 	r := f.run(t, "", "status")
-	contains(t, "status", r.out, "1.2.3", "process 42", "ready", "Warning: in memory only")
+	contains(t, "status", r.out, "1.2.3", "process 42", "ready", "Warning: not encrypted")
 	if r := f.run(t, "", "engine", "stop"); r.code != exitOK {
 		t.Errorf("stop: %+v", r)
 	}

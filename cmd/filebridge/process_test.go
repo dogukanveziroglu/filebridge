@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,7 +51,8 @@ func (o *output) String() string {
 func startProcess(t *testing.T, folder string, args ...string) *process {
 	t.Helper()
 	p := &process{Cmd: exec.Command(os.Args[0], args...), done: make(chan struct{})}
-	p.Env = append(os.Environ(), "FILEBRIDGE_TEST_MAIN=1", "FILEBRIDGE_HOME="+folder, "HOME="+t.TempDir())
+	p.Env = append(os.Environ(), "FILEBRIDGE_TEST_MAIN=1", "FILEBRIDGE_HOME="+folder, "HOME="+t.TempDir(),
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus") // keeps the vault of the user out
 	p.Stdout, p.Stderr = &p.out, &p.out
 	if err := p.Start(); err != nil {
 		t.Fatal(err)
@@ -78,7 +80,20 @@ func (p *process) waitForExit(t *testing.T, want int) {
 	}
 }
 
-// startEngine runs "engine run" and waits until it answers.
+// initStore creates a store and returns the path of its key file.
+func initStore(t *testing.T, folder string) string {
+	t.Helper()
+	keyFile := filepath.Join(t.TempDir(), "key")
+	r := runWith(t, os.Stdin, "--home", folder, "init", "--key-file", keyFile)
+	if r.code != exitOK {
+		t.Fatalf("init: %+v", r)
+	}
+	contains(t, "init", r.errOut, "NOTICE: The key of the store is in the file "+keyFile, "not encrypted")
+	return keyFile
+}
+
+// startEngine runs "engine run" and waits until it answers. Except on Linux, where startProcess
+// hides it, the engine would use the vault of the user if the folder had no store.
 func startEngine(t *testing.T, folder string, args ...string) (*process, *client.Client) {
 	t.Helper()
 	dirs, err := home.Resolve(folder)
@@ -116,10 +131,15 @@ func noRuntimeFile(t *testing.T, folder string) {
 // Acceptance criterion 3.
 func TestEngineProcess(t *testing.T) {
 	folder := t.TempDir()
+	keyFile := initStore(t, folder)
 	first, c := startEngine(t, folder)
 	if _, err := c.Raw(t.Context(), http.MethodGet, "/v1/engine", nil); err != nil {
 		t.Error(err)
 	}
+
+	status := startProcess(t, folder, "status")
+	status.waitForExit(t, exitOK)
+	contains(t, "status", status.out.String(), "Store:   ready", "Warning: The key of the store is in the file "+keyFile)
 
 	second := startProcess(t, folder, "engine", "run")
 	second.waitForExit(t, exitAlreadyRunning)
@@ -130,7 +150,7 @@ func TestEngineProcess(t *testing.T) {
 	}
 	first.waitForExit(t, exitOK)
 	noRuntimeFile(t, folder)
-	contains(t, "first engine", first.out.String(), "NOTICE: Connections", "in memory only")
+	contains(t, "first engine", first.out.String(), "NOTICE: The key of the store is in the file "+keyFile, "!in memory")
 
 	// The same with the command, and the home folder is free again.
 	next, _ := startEngine(t, folder)
@@ -143,6 +163,7 @@ func TestEngineProcess(t *testing.T) {
 // engine starts anyway.
 func TestCrashedEngine(t *testing.T) {
 	folder := t.TempDir()
+	initStore(t, folder)
 	first, _ := startEngine(t, folder)
 	first.Process.Kill()
 	<-first.done
@@ -155,11 +176,43 @@ func TestCrashedEngine(t *testing.T) {
 	startEngine(t, folder)
 }
 
+// Without a vault, the engine names the command that creates a store. It has to work for the
+// folder of this engine, and in any current folder.
+func TestCommandForTheStore(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only on Linux can a test take the vault of the user away")
+	}
+	above := t.TempDir()
+	folder, keyFile := filepath.Join(above, "with space"), filepath.Join(above, "key")
+	t.Chdir(above)
+	engine, c := startEngine(t, folder, "--home", "with space")
+	command := "filebridge --home '" + folder + "' init --key-file PATH"
+	status := runWith(t, os.Stdin, "--home", folder, "status")
+	contains(t, "status", status.out, "Store:   uninitialised", "run: "+command+"\n")
+	refused := runWith(t, os.Stdin, "--home", folder, "connections")
+	contains(t, "connections", refused.errOut, "run: "+command+" (store_uninitialised)\n")
+	if _, err := c.Raw(t.Context(), http.MethodPost, "/v1/engine/stop", nil); err != nil {
+		t.Fatal(err)
+	}
+	engine.waitForExit(t, exitOK)
+	contains(t, "engine", engine.out.String(), "run: "+command+"\n")
+
+	r := runWith(t, os.Stdin, "--home", folder, "init", "--key-file", keyFile)
+	if r.code != exitOK {
+		t.Fatalf("init: %+v", r)
+	}
+	_, c = startEngine(t, folder, "--home", folder)
+	if _, err := c.Raw(t.Context(), http.MethodGet, "/v1/connections", nil); err != nil {
+		t.Error(err)
+	}
+}
+
 // The whole way: add a server, see its fingerprint, trust it, list a folder.
 func TestServerFromStartToEnd(t *testing.T) {
 	server := testssh.Start(t, testssh.Config{})
 	server.WriteFile("/hello.txt", "hello")
 	folder := t.TempDir()
+	initStore(t, folder)
 	engine, _ := startEngine(t, folder, "--debug")
 
 	var all strings.Builder // everything any command has printed
@@ -205,6 +258,7 @@ func TestServerFromStartToEnd(t *testing.T) {
 func TestNoSecretInLogOrAnswers(t *testing.T) {
 	const password = "S3cret/päss+word"
 	folder := t.TempDir()
+	initStore(t, folder)
 	p, c := startEngine(t, folder, "--debug")
 	created, err := c.Raw(t.Context(), http.MethodPost, "/v1/connections", wire.NewConnection{
 		Label: "x", Type: "webdav",

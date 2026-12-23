@@ -1,0 +1,220 @@
+package acceptance
+
+import (
+	"bufio"
+	"bytes"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/store"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// busConfig is for a bus that starts no service by itself: nothing of the user's desktop can
+// come up on it.
+const busConfig = `<busconfig>
+  <type>session</type>
+  <listen>unix:dir=FOLDER</listen>
+  <policy context="default"><allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy>
+</busconfig>`
+
+// desktop is a private bus on which a real vault can run.
+type desktop struct {
+	t       *testing.T
+	env     []string // for programs on the bus; the last one is the address
+	keyring *os.Process
+}
+
+func startDesktop(t *testing.T) *desktop {
+	t.Helper()
+	for _, name := range []string{"dbus-daemon", "gnome-keyring-daemon"} {
+		if _, err := exec.LookPath(name); err != nil {
+			t.Skipf("%s is not installed", name)
+		}
+	}
+	folder := t.TempDir()
+	d := &desktop{t: t, env: []string{"PATH=" + os.Getenv("PATH"), "HOME=" + folder, "XDG_RUNTIME_DIR=" + folder}}
+	config := filepath.Join(folder, "bus.conf")
+	write(t, config, []byte(strings.Replace(busConfig, "FOLDER", folder, 1)))
+	bus := exec.Command("dbus-daemon", "--config-file="+config, "--print-address", "--nofork", "--nopidfile")
+	bus.Env = d.env
+	out, err := bus.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bus.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = bus.Process.Kill()
+		_ = bus.Wait()
+	})
+	address, err := bufio.NewReader(out).ReadString('\n')
+	if err != nil {
+		t.Fatalf("the bus has no address: %v", err)
+	}
+	d.env = append(d.env, "DBUS_SESSION_BUS_ADDRESS="+strings.TrimSpace(address))
+	return d
+}
+
+// logIn starts a keyring that is unlocked with a password, as at a login.
+func (d *desktop) logIn() (logOut func()) { return d.startKeyring("--unlock") }
+
+// logInWithoutPassword starts a locked keyring, as at an automatic login. Nobody is there who
+// could be asked for the password.
+func (d *desktop) logInWithoutPassword() (logOut func()) { return d.startKeyring() }
+
+func (d *desktop) startKeyring(args ...string) (logOut func()) {
+	d.t.Helper()
+	keyring := exec.Command("gnome-keyring-daemon", append(args, "--foreground", "--components=secrets")...)
+	keyring.Env, keyring.Stdin = d.env, strings.NewReader("password of the test")
+	if err := keyring.Start(); err != nil {
+		d.t.Fatal(err)
+	}
+	d.keyring = keyring.Process
+	ended := false
+	logOut = func() {
+		if !ended {
+			_ = keyring.Process.Kill()
+			_ = keyring.Wait()
+			ended = true
+		}
+	}
+	d.t.Cleanup(logOut)
+	return logOut
+}
+
+// A vault that waits for the user, or that hangs, does not hold the engine up.
+func TestVaultThatDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	d := startDesktop(t)
+	d.logIn()
+	e := prepare(t, d.env[len(d.env)-1])
+	signal := func(s syscall.Signal) {
+		t.Helper()
+		if err := d.keyring.Signal(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.launch()
+	// The keyring may need a while to come up, so ask until it is there.
+	for deadline := time.Now().Add(20 * time.Second); e.do(http.MethodGet, "/v1/connections", nil, nil) != nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("got %+v", e.info())
+		}
+	}
+	e.stop(syscall.SIGTERM)
+
+	signal(syscall.SIGSTOP)
+	const limit = 3 * time.Second // as long as a request waits for the vault
+	begin := time.Now()
+	e.launch()
+	if took := time.Since(begin); took >= limit {
+		t.Errorf("the engine was reachable after %v", took)
+	}
+	if out, errOut, code := e.run("", "status"); code != 0 || !strings.Contains(out, "If a window asks for the password") {
+		t.Errorf("status with code %d: %s%s", code, out, errOut)
+	}
+	begin = time.Now()
+	if _, err := e.list(wire.LocalID, ""); err != nil {
+		t.Errorf("this computer: %v", err)
+	}
+	if took := time.Since(begin); took >= 2*time.Second {
+		t.Errorf("listing a folder of this computer took %v", took)
+	}
+	begin = time.Now()
+	e.stop(syscall.SIGTERM)
+	if took := time.Since(begin); took >= limit {
+		t.Errorf("the stop took %v", took)
+	}
+
+	// The answer that comes later counts, without a new request for the store.
+	e.launch()
+	signal(syscall.SIGCONT)
+	for deadline := time.Now().Add(20 * time.Second); e.info().Store != string(store.Ready); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("got %+v", e.info())
+		}
+	}
+	e.add("webdav", "", map[string]string{"url": "https://storage.example.com"})
+}
+
+// The user of a desktop never has to do anything for the store.
+func TestFirstStartOnADesktop(t *testing.T) {
+	t.Parallel()
+	d := startDesktop(t)
+	e := prepare(t, d.env[len(d.env)-1])
+	e.launch()
+	if info := e.info(); info.Store != string(store.Uninitialised) {
+		t.Fatalf("without a vault: %+v", info)
+	}
+
+	// The vault comes up after the engine, as it can happen at a login.
+	logOut := d.logIn()
+	works := func(when string) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			err := e.do(http.MethodGet, "/v1/connections", nil, nil)
+			if err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: %v", when, err)
+			}
+		}
+		if info := e.info(); info.Store != string(store.Ready) || len(info.Warnings) != 0 {
+			t.Errorf("%s: %+v", when, info)
+		}
+	}
+	works("after the login")
+	e.add("webdav", "", map[string]string{"url": "https://storage.example.com"})
+	e.stop(syscall.SIGTERM)
+	e.launch()
+	works("after a restart")
+
+	e.stop(syscall.SIGTERM)
+	logOut()
+	file := read(t, e.sealed())
+	refused := func(when, text string) {
+		t.Helper()
+		if info := e.info(); info.Store != string(store.Locked) || len(info.Warnings) != 1 {
+			t.Errorf("%s: %+v", when, info)
+		}
+		for route, err := range e.needStore() {
+			if wire.CodeOf(err) != wire.CodeStoreLocked || !strings.Contains(err.Error(), text) {
+				t.Errorf("%s: %s: %v", when, route, err)
+			}
+		}
+		if _, err := e.list(wire.LocalID, ""); err != nil {
+			t.Errorf("%s: this computer: %v", when, err)
+		}
+	}
+	e.launch()
+	refused("without the vault", "does not answer")
+	logOut = d.logInWithoutPassword()
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		err := e.do(http.MethodGet, "/v1/connections", nil, nil)
+		if err != nil && strings.Contains(err.Error(), "is locked") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("with a locked vault: %v", err)
+		}
+	}
+	refused("with a locked vault", "Unlock it")
+	if !bytes.Equal(file, read(t, e.sealed())) {
+		t.Error("the file has changed")
+	}
+	logOut()
+	d.logIn()
+	works("after the next login")
+	if n := len(e.connections()); n != 2 {
+		t.Errorf("%d connections, want 2", n)
+	}
+}

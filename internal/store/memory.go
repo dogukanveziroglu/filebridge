@@ -9,7 +9,8 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-// Memory is a Store that is always ready and loses everything when the process ends.
+// Memory is a Store that is always ready and loses everything when the process ends. By
+// itself it is for tests only; Sealed keeps its content in one.
 type Memory struct {
 	mu          sync.RWMutex
 	connections map[string]Connection
@@ -116,6 +117,26 @@ func (m *Memory) Trust(key TrustedKey) error {
 
 // Close implements Store. There is nothing to release.
 func (m *Memory) Close() error { return nil }
+
+func newContent(p payload) *Memory {
+	m := NewMemory()
+	for _, c := range p.Connections {
+		m.connections[c.ID] = copyConnection(c)
+	}
+	for _, k := range p.TrustedKeys {
+		m.keys[k.Address] = k
+	}
+	return m
+}
+
+func (m *Memory) payload() payload {
+	connections, _ := m.Connections()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return payload{Connections: connections, TrustedKeys: slices.Collect(maps.Values(m.keys))}
+}
+
+func (m *Memory) clone() *Memory { return newContent(m.payload()) }
 
 // copyConnection returns c with its own option map, which is never nil.
 func copyConnection(c Connection) Connection {

@@ -11,14 +11,14 @@ Early skeleton, not ready for real use. This repository holds the engine, a Go p
 that the later apps will talk to, and a small command line client for it. Today it can:
 
 - list the supported providers and their options,
-- add, list, check and remove connections,
+- add, list, check and remove connections, and keep them in an encrypted file,
 - list folders, on this computer and on servers,
 - ask before it trusts an SSH server, and warn when the server's key has changed.
 
 It cannot copy files, mount folders or sign in to providers that need a browser, and there
-is no graphical app. **Connections are kept in memory only: they are gone when the engine
-stops.** Connections without encryption (plain FTP, `http://`) are refused, except to
-this computer.
+is no graphical app. Connections without encryption (plain FTP, `http://`) are refused,
+except to this computer. The tests run on Linux; nobody has tried it on macOS yet, and on
+Windows it cannot save connections.
 
 ## Build and try it
 
@@ -29,6 +29,9 @@ every rclone provider.
 go build ./cmd/filebridge
 ./filebridge engine run
 ```
+
+On a server without a desktop, run `./filebridge init --key-file ~/filebridge.key` once
+before that (see "Where connections are kept").
 
 The engine runs until you press Ctrl+C. In a second terminal:
 
@@ -50,10 +53,36 @@ terminal, it reads one line for each secret instead. `--json` prints the engine'
 as they are.
 
 `--home DIR` or the variable `FILEBRIDGE_HOME` keeps all files of the engine below one
-folder, which is useful for a trial.
+folder, which is useful for a trial. On a desktop, the first start still puts a key into your
+keyring. If you do not want that, run `filebridge --home DIR init --key-file PATH` first. The
+key file has to be outside of DIR.
 
 Run the tests with `go test ./...`. They use temporary folders and servers on this
-computer only. `-short` leaves out those that wait for real time limits.
+computer only, and never your keyring. `-short` leaves out those that wait for real time
+limits. Those for the Linux keyring need `dbus-daemon` and `gnome-keyring-daemon`, or they
+are skipped.
+
+## Where connections are kept
+
+Connections, their passwords and the approved server keys are in one encrypted file,
+`connections.sealed`. On Linux it is in `~/.config/filebridge`, on macOS in
+`~/Library/Application Support/filebridge`. The key that opens it is not in there:
+
+- **On a desktop** it is in the keyring of the system: GNOME Keyring, KWallet, KeePassXC or
+  the macOS keychain. The engine creates the file and the key when it starts for the first
+  time. Only GNOME Keyring is tested so far.
+- **On a server without a keyring** you can keep it in a file of your own. Stop the engine
+  and run `filebridge init --key-file PATH`. That file is not encrypted: whoever can read
+  it and `connections.sealed` can read all passwords, and the engine reminds you of that at
+  every start. Keep a copy in a safe place, but not together with `connections.sealed`.
+
+If connections cannot be used, `filebridge status` says why and what helps. The engine never
+changes a file that it cannot open. `connections.sealed.bak` is the version before your last
+change, with the same key.
+
+Nobody can open the file without its key. If the key is lost, stop the engine and move
+`connections.sealed` and `connections.sealed.bak` to another folder. Then begin again as
+above.
 
 ## Documentation
 

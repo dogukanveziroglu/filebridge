@@ -5,8 +5,7 @@
 // API or the command line, like any other client. Each test names its criterion.
 //
 // Wrappers and the config adapter cannot be reached through the API yet, so a part of the
-// criteria 1, 9, 14 and 17 is tested in internal/rcl. Criteria 4 to 6 wait for the sealed
-// store, and 18 is a manual one.
+// criteria 1, 9, 14 and 17 is tested in internal/rcl. Criterion 18 is a manual one.
 package acceptance
 
 import (
@@ -68,6 +67,7 @@ type engine struct {
 	// folder of the engine. It has to stay empty.
 	outside string
 	env     []string
+	keyFile string // holds the key of the store
 	process *exec.Cmd
 	done    chan struct{} // closed when the process has ended
 	log     string        // the path of the log
@@ -78,20 +78,43 @@ type engine struct {
 // first, so that it has nothing to wait for.
 func start(t *testing.T, env ...string) *engine {
 	t.Helper()
+	e := prepare(t, env...)
+	e.init()
+	e.launch()
+	return e
+}
+
+// prepare makes the folders for an engine that has no store yet.
+func prepare(t *testing.T, env ...string) *engine {
+	t.Helper()
 	folder, outside := t.TempDir(), t.TempDir()
 	dirs, err := home.Resolve(folder)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &engine{
+	return &engine{
 		t: t, dirs: dirs, outside: outside,
-		// Nothing of the real user gets in, such as the address of an SSH agent.
-		env:     append([]string{"FILEBRIDGE_HOME=" + folder, "HOME=" + outside, "TMPDIR=" + outside, "PATH=" + os.Getenv("PATH")}, env...),
+		// Nothing of the real user gets in, such as the address of an SSH agent, and above all
+		// not the vault with the user's passwords.
+		env: append([]string{"FILEBRIDGE_HOME=" + folder, "HOME=" + outside, "TMPDIR=" + outside, "PATH=" + os.Getenv("PATH"),
+			"DBUS_SESSION_BUS_ADDRESS=unix:path=" + filepath.Join(outside, "no-bus")}, env...),
+		keyFile: filepath.Join(t.TempDir(), "key"),
 		log:     filepath.Join(t.TempDir(), "log"),
 		secrets: []string{testssh.Password},
 	}
-	e.launch()
-	return e
+}
+
+// init creates the store with "filebridge init".
+func (e *engine) init() {
+	e.t.Helper()
+	if _, errOut, code := e.run("", "init", "--key-file", e.keyFile); code != 0 {
+		e.t.Fatalf("init ended with code %d: %s", code, errOut)
+	}
+	key, err := os.ReadFile(e.keyFile)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.secrets = append(e.secrets, strings.TrimSpace(string(key)))
 }
 
 // launch starts the process and waits until it answers. After a crash, it starts the next

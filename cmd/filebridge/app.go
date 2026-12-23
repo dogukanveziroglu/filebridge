@@ -63,7 +63,7 @@ func (a *app) rootCommand() *cobra.Command {
 		SilenceUsage:      true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 	},
-		a.engineCommand(), a.statusCommand(), a.providersCommand(),
+		a.initCommand(), a.engineCommand(), a.statusCommand(), a.providersCommand(),
 		a.connectionsCommand(), a.lsCommand(), a.trustCommand())
 	root.PersistentFlags().StringVar(&a.home, "home", "", "keep all files of the engine below this `folder` (default $FILEBRIDGE_HOME, or the standard folders of the system)")
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "print the engine's answer as JSON")

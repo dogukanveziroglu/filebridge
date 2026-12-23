@@ -72,7 +72,7 @@ Her satır "var / kısmi / yok" diye işaretlenir; sürümlerin ölçütü bu li
 - Linux: aynı motor + FUSE + aynı ekranlar.
 - Windows: aynı motor + Cloud Files kabuğu.
 - Kimlik doğrulama genel: parola, anahtar dosyası, ssh-agent, OAuth.
-- Sırlar yalnızca işletim sisteminin kasasında durur; sunucu anahtarı ilk bağlantıda onaylatılır.
+- Bağlantılar ve sırlar şifreli tek bir dosyada, dosyanın anahtarı işletim sisteminin kasasında durur. Masaüstü olmayan sunucularda kullanıcı isterse anahtar, sürekli bir uyarıyla, düz bir dosyada durabilir. Sunucu anahtarı ilk bağlantıda onaylatılır.
 
 ## Aşamalar
 

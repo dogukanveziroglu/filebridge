@@ -32,6 +32,27 @@ jobs:
           sudo sysctl -e -w kernel.apparmor_restrict_unprivileged_userns=0
           go test -race -count=1 -v -run '^TestNoServerIsNoSuccess$' ./internal/rcl | tee result.out
           grep '^--- PASS: TestNoServerIsNoSuccess' result.out
+      # The same for the tests of the vaults: without these programs, or without the
+      # variable, they would be skipped. "shell: bash" also stops when go test fails.
+      - if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends dbus-daemon gnome-keyring
+          go test -race -count=1 -v ./internal/vault | tee result.out
+          grep '^--- PASS: TestGnomeKeyring ' result.out
+          grep '^--- PASS: TestUnlock ' result.out
+      # Only here is a real keychain. The program is built without cgo, the race detector
+      # needs it, and the calls into the system take another way with each.
+      - if: runner.os == 'macOS'
+        env:
+          FILEBRIDGE_TEST_KEYCHAIN: "1"
+        shell: bash
+        run: |
+          for cgo in 0 1; do
+            CGO_ENABLED=$cgo go test -count=1 -v -timeout 5m ./internal/vault | tee result.out
+            grep '^--- PASS: TestKeychain ' result.out
+          done
       # This includes the licence list (internal/licences). -count=1 because Go does
       # not notice when a test that runs other programs has to run again. The time limit
       # is longer than usual because internal/acceptance builds the program first.

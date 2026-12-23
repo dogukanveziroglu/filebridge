@@ -11,6 +11,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/engine"
 	"github.com/dogukanveziroglu/filebridge/internal/home"
+	"github.com/dogukanveziroglu/filebridge/internal/vault"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -35,8 +36,11 @@ func (a *app) engineRunCommand() *cobra.Command {
 				return err
 			}
 			return engine.Run(cmd.Context(), engine.Options{
-				Dirs:  dirs,
-				Debug: debug,
+				Dirs:        dirs,
+				KeyFiles:    vault.File{},
+				Vault:       vault.System(),
+				InitCommand: a.command("init", "--key-file", "PATH"),
+				Debug:       debug,
 				Ready: func(info wire.Engine) {
 					say(a.errOut, "The engine is running (process %d). Stop it with Ctrl+C or: %s\n",
 						info.PID, a.command("engine", "stop"))
