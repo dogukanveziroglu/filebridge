@@ -33,3 +33,9 @@
 - **Done:** the user merged PR #1; the first CI run passed on Linux and macOS, which was the first run on macOS. Wrote the types and routes for transfers.
 - **Decision (user):** connections and secrets in one encrypted file, its key in the operating system's vault; a plain key file with a permanent warning is allowed on headless servers.
 - **Plan:** three branches side by side, each with its own PR: `feature/sealed-store` (persistent connections), `feature/transfers` (copying with a persistent queue, CLI), `feature/web-ui` (browser screens).
+
+## 2026-12-23 04:03 — Connections survive a restart
+- **Done:** encrypted store for connections and trusted server keys. Its key is in the Secret Service on Linux, in the login keychain on macOS, or in a key file (`filebridge init --key-file PATH`) on servers without a desktop, with a permanent warning. On a desktop the first start creates the store by itself.
+- **Result:** criteria 4 to 6 have automated tests; all tests pass with `-race` on Linux, all five builds pass. The macOS keychain code runs for the first time in CI.
+- **Found in review:** taking back an unanswered unlock question crashed GNOME Keyring 50.0, and a second question behind an unanswered one could block it. The engine now asks once and waits without a limit.
+- **Open:** KWallet and KeePassXC are not tested; Windows has no key source before phase 6; an unsigned engine on macOS will probably ask again after each update.

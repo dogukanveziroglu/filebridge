@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -64,7 +65,12 @@ func dangerous(r rune) bool {
 func (a *app) command(args ...string) string {
 	line := "filebridge"
 	if a.home != "" {
-		line += " --home " + quote(a.home)
+		folder := a.home
+		// The full path, because the engine passes the line on to clients in other folders.
+		if full, err := filepath.Abs(folder); err == nil {
+			folder = full
+		}
+		line += " --home " + quote(folder)
 	}
 	return line + " " + strings.Join(args, " ")
 }

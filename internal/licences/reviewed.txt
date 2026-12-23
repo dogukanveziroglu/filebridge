@@ -73,7 +73,7 @@ github.com/cronokirby/saferith                                 BSD-3-Clause,MIT 
 github.com/diskfs/go-diskfs                                    MIT                                       81706ca80960755f
 github.com/dromara/dongle                                      MIT                                       3088b10fff2d5250
 github.com/dropbox/dropbox-sdk-go-unofficial/v6                MIT                                       249deb9ebdcbce4b
-github.com/ebitengine/purego                                   Apache-2.0                                75d7c8996f478f04
+github.com/ebitengine/purego                                   Apache-2.0,BSD-3-Clause                   75d7c8996f478f04
 github.com/emersion/go-message                                 MIT                                       0691f113d097ca10
 github.com/emersion/go-vcard                                   MIT                                       a3dcef58de0dd351
 github.com/felixge/httpsnoop                                   MIT                                       688c8ecd8f97385a
@@ -94,6 +94,7 @@ github.com/go-playground/validator/v10                         MIT              
 github.com/go-resty/resty/v2                                   MIT                                       e7114924272fb30c
 github.com/go-viper/mapstructure/v2                            MIT                                       29a16b210f6c3d3e
 github.com/goccy/go-json                                       MIT                                       ce6f0c95c3c74068
+github.com/godbus/dbus/v5                                      BSD-2-Clause                              66fbf0edc1c99267
 github.com/gofrs/flock                                         BSD-3-Clause                              d352fb1b21b4f31d
 github.com/gogo/protobuf                                       BSD-3-Clause                              2cfc3af144c0c433
 github.com/golang-jwt/jwt/v5                                   MIT                                       d3e3608d643216f8

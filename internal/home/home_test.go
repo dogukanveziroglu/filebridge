@@ -34,7 +34,7 @@ func TestPlatformDirs(t *testing.T) {
 		}},
 		{"linux with XDG folders", "linux", map[string]string{
 			"XDG_CONFIG_HOME": in("c"), "XDG_STATE_HOME": in("s"), "XDG_CACHE_HOME": in("k"), "XDG_RUNTIME_DIR": in("r"),
-		}, Dirs{in("c", "filebridge"), in("s", "filebridge"), in("k", "filebridge"), in("r", "filebridge")}},
+		}, Dirs{Config: in("c", "filebridge"), State: in("s", "filebridge"), Cache: in("k", "filebridge"), Runtime: in("r", "filebridge")}},
 		{"linux without a runtime folder", "linux", map[string]string{"XDG_CONFIG_HOME": in("c")}, Dirs{
 			Config:  in("c", "filebridge"),
 			State:   in("user", ".local", "state", "filebridge"),

@@ -24,6 +24,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/redact"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
+	"github.com/dogukanveziroglu/filebridge/internal/vault"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -33,8 +34,6 @@ var Version = "0.0.0-dev"
 // ErrAlreadyRunning means that another engine holds the lock.
 var ErrAlreadyRunning = errors.New("another engine is already running for this home folder")
 
-const memoryWarning = "Connections and trusted server keys are kept in memory only. They are lost when the engine stops."
-
 // stopLimit is the time each step of a stop may take. A frozen server must not keep
 // the process alive.
 const stopLimit = 10 * time.Second
@@ -42,8 +41,11 @@ const stopLimit = 10 * time.Second
 // Options configure Run.
 type Options struct {
 	Dirs home.Dirs
-	// Store defaults to an in-memory store.
-	Store store.Store
+	// KeyFiles and Vault are the places where the key of the store can be. If there is no
+	// store yet, one is created with its key in Vault.
+	KeyFiles, Vault vault.Source
+	// InitCommand is the command that creates a store with a key file, for texts to the user.
+	InitCommand string
 	// Debug turns on debug logging.
 	Debug bool
 	// Ready, if set, is called once the engine accepts requests.
@@ -94,11 +96,13 @@ func run(ctx context.Context, opts Options, start func(rcl.Config) (core, error)
 		}
 	}()
 
-	b := &backend{store: opts.Store, stop: stop}
-	if b.store == nil {
-		b.store = store.NewMemory()
-		b.warnings = append(b.warnings, memoryWarning)
-	}
+	b := &backend{stop: stop, store: store.Open(ctx, store.Config{
+		Dir:            opts.Dirs.Config,
+		KeyFiles:       opts.KeyFiles,
+		Vault:          opts.Vault,
+		WithoutSecrets: withoutSecrets,
+		InitCommand:    opts.InitCommand,
+	})}
 	defer func() {
 		if err := b.store.Close(); err != nil {
 			logger.Error("cannot close the store", "error", err)
@@ -212,7 +216,7 @@ func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, 
 	}
 
 	info := b.Engine()
-	logger.Info("engine started", "address", address, "version", Version, "rclone", info.RcloneVersion)
+	logger.Info("engine started", "address", address, "version", Version, "rclone", info.RcloneVersion, "store", info.Store)
 	if opts.Ready != nil {
 		opts.Ready(info)
 	}
@@ -259,10 +263,9 @@ type core interface {
 // backend adds what the engine knows about itself to the core.
 type backend struct {
 	core
-	store    store.Store
-	stop     func()
-	started  time.Time
-	warnings []string
+	store   *store.Sealed
+	stop    func()
+	started time.Time
 }
 
 // Engine implements api.Backend.
@@ -274,7 +277,7 @@ func (b *backend) Engine() wire.Engine {
 		PID:           os.Getpid(),
 		StartedAt:     b.started,
 		Store:         string(b.store.State()),
-		Warnings:      slices.Concat(b.warnings, b.core.Warnings()),
+		Warnings:      slices.Concat(b.store.Warnings(), b.core.Warnings()),
 	}
 }
 

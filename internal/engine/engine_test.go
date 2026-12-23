@@ -18,6 +18,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/home"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
+	"github.com/dogukanveziroglu/filebridge/internal/vault"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -25,6 +26,7 @@ import (
 // expect hit the nil interface.
 type fakeCore struct {
 	core
+	store    store.Store // that of the engine
 	files    func(ctx context.Context) (wire.Listing, error)
 	close    func()
 	warnings []string
@@ -50,6 +52,16 @@ func tempDirs(t *testing.T) home.Dirs {
 	return dirs
 }
 
+// withKeyFile returns the folders of an engine whose store has its key in a file.
+func withKeyFile(t *testing.T) (dirs home.Dirs, keyFile string) {
+	t.Helper()
+	dirs, keyFile = tempDirs(t), filepath.Join(t.TempDir(), "key")
+	if err := Init(t.Context(), dirs, vault.File{}, keyFile); err != nil {
+		t.Fatal(err)
+	}
+	return dirs, keyFile
+}
+
 // start runs an engine until the test ends. The returned channel gets the result of Run.
 func start(t *testing.T, ctx context.Context, opts Options, c *fakeCore) (wire.Engine, <-chan error) {
 	t.Helper()
@@ -57,7 +69,10 @@ func start(t *testing.T, ctx context.Context, opts Options, c *fakeCore) (wire.E
 	ready, done := make(chan wire.Engine, 1), make(chan error, 1)
 	opts.Ready = func(info wire.Engine) { ready <- info }
 	go func() {
-		done <- run(ctx, opts, func(rcl.Config) (core, error) { return c, nil })
+		done <- run(ctx, opts, func(cfg rcl.Config) (core, error) {
+			c.store = cfg.Store
+			return c, nil
+		})
 		close(done)
 	}()
 	t.Cleanup(func() {
@@ -98,36 +113,39 @@ func wait(t *testing.T, done <-chan error) {
 }
 
 func TestStopByRequest(t *testing.T) {
-	dirs := tempDirs(t)
-	var order []string
-	c := &fakeCore{close: func() {
-		order = append(order, "core")
+	dirs, _ := withKeyFile(t)
+	c := &fakeCore{}
+	c.close = func() {
 		if _, err := dirs.ReadRuntime(); err != nil {
 			t.Errorf("the runtime file went before the work had ended: %v", err)
 		}
-	}}
-	_, done := start(t, t.Context(), Options{Dirs: dirs, Store: closing{store.NewMemory(), &order}}, c)
+		// A renewed token can arrive until the last backend is closed.
+		if err := c.store.SetOption("c_1", "token", "last"); err != nil {
+			t.Errorf("the store was closed too early: %v", err)
+		}
+	}
+	_, done := start(t, t.Context(), Options{Dirs: dirs, KeyFiles: vault.File{}}, c)
+	if err := c.store.Add(store.Connection{ID: "c_1"}); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := connect(t, dirs).Raw(t.Context(), http.MethodPost, "/v1/engine/stop", nil); err != nil {
 		t.Fatal(err)
 	}
 	wait(t, done)
-	if want := []string{"core", "store"}; !slices.Equal(order, want) {
-		t.Errorf("closed %v, want %v", order, want)
-	}
 	if _, err := dirs.ReadRuntime(); !errors.Is(err, home.ErrNoEngine) {
 		t.Errorf("reading the runtime file: %v, want ErrNoEngine", err)
 	}
-}
+	// The file belongs to the next engine now.
+	if err := c.store.SetOption("c_1", "token", "too late"); wire.CodeOf(err) != wire.CodeEngineStopping {
+		t.Errorf("a change after the end: %v", err)
+	}
 
-type closing struct {
-	store.Store
-	order *[]string
-}
-
-func (c closing) Close() error {
-	*c.order = append(*c.order, "store")
-	return nil
+	next := &fakeCore{}
+	start(t, t.Context(), Options{Dirs: dirs, KeyFiles: vault.File{}}, next)
+	if c, err := next.store.Connection("c_1"); err != nil || c.Options["token"] != "last" {
+		t.Errorf("after a restart: %+v, %v", c, err)
+	}
 }
 
 func TestStopByContext(t *testing.T) {
@@ -339,18 +357,101 @@ func TestFailedStartLeavesNothingBehind(t *testing.T) {
 }
 
 func TestWarnings(t *testing.T) {
-	info, _ := start(t, t.Context(), Options{Dirs: tempDirs(t)}, &fakeCore{warnings: []string{"from rclone"}})
-	if want := []string{memoryWarning, "from rclone"}; !slices.Equal(info.Warnings, want) {
+	dirs, keyFile := withKeyFile(t)
+	info, _ := start(t, t.Context(), Options{Dirs: dirs, KeyFiles: vault.File{}}, &fakeCore{warnings: []string{"from rclone"}})
+	if want := []string{store.KeyFileWarning(keyFile), "from rclone"}; !slices.Equal(info.Warnings, want) {
 		t.Errorf("warnings are %q, want %q", info.Warnings, want)
 	}
 	if info.Store != string(store.Ready) || info.PID != os.Getpid() || info.StartedAt.IsZero() {
 		t.Errorf("incomplete answer: %+v", info)
 	}
-	info, _ = start(t, t.Context(), Options{Dirs: tempDirs(t), Store: store.NewMemory()}, &fakeCore{})
-	if len(info.Warnings) != 0 {
-		t.Errorf("warnings with a given store: %q", info.Warnings)
+
+	info, _ = start(t, t.Context(), Options{Dirs: tempDirs(t), InitCommand: "filebridge init"}, &fakeCore{})
+	if info.Store != string(store.Uninitialised) || len(info.Warnings) != 1 || !strings.Contains(info.Warnings[0], "filebridge init") {
+		t.Errorf("without a store: %+v", info)
 	}
 }
+
+// On a desktop, the first start needs nothing from the user.
+func TestFirstStartWithAVault(t *testing.T) {
+	dirs, system := tempDirs(t), &fakeVault{}
+	for range 2 {
+		c := &fakeCore{}
+		ctx, stop := context.WithCancel(t.Context())
+		info, done := start(t, ctx, Options{Dirs: dirs, KeyFiles: vault.File{}, Vault: system}, c)
+		if info.Store != string(store.Ready) || len(info.Warnings) != 0 {
+			t.Errorf("got %+v", info)
+		}
+		if _, err := c.store.Connections(); err != nil {
+			t.Error(err)
+		}
+		stop()
+		wait(t, done)
+	}
+	if system.stored != 1 {
+		t.Errorf("%d keys were stored", system.stored)
+	}
+}
+
+// While the vault waits for the password of the user, clients can already ask the engine why,
+// and it can be stopped.
+func TestVaultThatWaitsForTheUser(t *testing.T) {
+	const limit = 3 * time.Second // as long as a request waits for the vault
+	dirs := tempDirs(t)
+	begin := time.Now()
+	ctx, stop := context.WithCancel(t.Context())
+	info, done := start(t, ctx, Options{Dirs: dirs, Vault: lockedVault{}}, &fakeCore{})
+	connect(t, dirs)
+	if took := time.Since(begin); took >= limit {
+		t.Errorf("the engine was reachable after %v", took)
+	}
+	if info.Store != string(store.Locked) || len(info.Warnings) != 1 || !strings.Contains(info.Warnings[0], "If a window asks") {
+		t.Errorf("got %+v", info)
+	}
+	stop()
+	wait(t, done)
+
+	begin = time.Now()
+	_, done = start(t, ctx, Options{Dirs: dirs, Vault: lockedVault{}}, &fakeCore{})
+	wait(t, done)
+	if took := time.Since(begin); took >= limit {
+		t.Errorf("a start that was stopped at once took %v", took)
+	}
+}
+
+// lockedVault waits for a user who never answers.
+type lockedVault struct{ vault.Source }
+
+func (lockedVault) Kind() string { return "fake" }
+
+func (lockedVault) Get(ctx context.Context, _ string) ([]byte, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// fakeVault keeps one key in memory.
+type fakeVault struct {
+	name   string
+	key    []byte
+	stored int
+}
+
+func (f *fakeVault) Kind() string { return "fake" }
+
+func (f *fakeVault) Get(_ context.Context, name string) ([]byte, error) {
+	if f.key == nil || name != f.name {
+		return nil, vault.ErrNotFound
+	}
+	return f.key, nil
+}
+
+func (f *fakeVault) Put(_ context.Context, name string, key []byte) error {
+	f.name, f.key = name, key
+	f.stored++
+	return nil
+}
+
+func (f *fakeVault) Delete(context.Context, string) error { return errors.New("not expected") }
 
 func TestLockFilesArePrivate(t *testing.T) {
 	dirs := tempDirs(t)

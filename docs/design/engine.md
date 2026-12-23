@@ -2,7 +2,7 @@
 
 The engine is the Go program behind every filebridge app. It embeds rclone, owns all connections and state, and serves a private HTTP API to the command line tool, the web screens, and the macOS and Windows shells. `PLAN.md` holds the product decisions, `docs/coverage.md` the feature checklist.
 
-This is the design for the first skeleton, which is built except for the parts that wait for the owner (section 13); later parts are contracts to build against. Written in December 2026 for Go 1.27.5 and rclone v1.76.1; source references such as `fs/newfs.go:87` are relative to that rclone tree. "Tested" means a throwaway program confirmed it on Linux while this document was written. "Unverified" means nobody has confirmed it yet.
+This is the design for the first skeleton, which is built except for the File Provider trial (section 13); later parts are contracts to build against. Written in December 2026 for Go 1.27.5 and rclone v1.76.1; source references such as `fs/newfs.go:87` are relative to that rclone tree. "Tested" means a throwaway program confirmed it on Linux while this document was written. "Unverified" means nobody has confirmed it yet.
 
 ## 1. Goals and non-goals
 
@@ -23,13 +23,13 @@ Non-goals for now: special speed work (plan phase 8), mobile apps, several users
 - Service managers restart the engine after a crash, except after exit code 3. Durable work must therefore live on disk, never only in memory.
 - **Crash marker (phase 1).** Before the engine opens a connection or runs a queued file on its own initiative, it records the id on disk, and removes the record afterwards. After two crashes on the same id it starts without that item: the file goes to `needs_decision`, the connection waits for the user. Otherwise one bad item would crash every restart until the service manager gives up.
 
-Start order: clean the environment (section 4), take the locks, delete a runtime file left by a crash, open the store, start rclone, listen, write the runtime file. Stop order: refuse new requests, end event streams, stop transfers at a safe point, unmount, close all backends and call rclone's `atexit.Run()`, close the store and the databases (last, because a renewed token can arrive until then), delete the runtime file, release the locks. Running calls end with `engine_stopping`. Ending the requests and closing the backends may each take 10 seconds, so a frozen server cannot keep the engine alive. The engine calls `atexit.IgnoreSignals()` at start and handles SIGINT and SIGTERM itself; a second signal ends the process at once. Otherwise rclone installs its own handler on first use and calls `os.Exit` in the middle of our shutdown (`lib/atexit/atexit.go`). Exit codes: 0 stopped on request, 1 error, 2 wrong usage, 3 already running.
+Start order: clean the environment (section 4), take the locks, delete a runtime file left by a crash, open the store (it waits half a second for the vault, the rest goes on in the background), start rclone, listen, write the runtime file. Stop order: refuse new requests, end event streams, stop transfers at a safe point, unmount, close all backends and call rclone's `atexit.Run()`, close the store and the databases (last, because a renewed token can arrive until then), delete the runtime file, release the locks. Running calls end with `engine_stopping`. Ending the requests and closing the backends may each take 10 seconds, so a frozen server cannot keep the engine alive. The engine calls `atexit.IgnoreSignals()` at start and handles SIGINT and SIGTERM itself; a second signal ends the process at once. Otherwise rclone installs its own handler on first use and calls `os.Exit` in the middle of our shutdown (`lib/atexit/atexit.go`). Exit codes: 0 stopped on request, 1 error, 2 wrong usage, 3 already running.
 
 ### Directories
 
 | Role | Linux | macOS | Windows |
 |---|---|---|---|
-| config: `connections.sealed`, `engine.lock` | `$XDG_CONFIG_HOME/filebridge` | `~/Library/Application Support/filebridge` | `%LOCALAPPDATA%\filebridge` |
+| config: `connections.sealed` and its copy `.bak`, `engine.lock` | `$XDG_CONFIG_HOME/filebridge` | `~/Library/Application Support/filebridge` | `%LOCALAPPDATA%\filebridge` |
 | state: `state.db`, writes not uploaded yet | `$XDG_STATE_HOME/filebridge` | same folder | same folder |
 | cache: anything that can be rebuilt | `$XDG_CACHE_HOME/filebridge` | `~/Library/Caches/filebridge` | `%LOCALAPPDATA%\filebridge\cache` |
 | runtime: `engine.json`, `runtime.lock` | `$XDG_RUNTIME_DIR/filebridge` | config folder + `/run` | config folder + `\run` |
@@ -46,7 +46,8 @@ Start order: clean the environment (section 4), take the locks, delete a runtime
 | `internal/home` | directories and runtime file, shared by engine and clients | 0 |
 | `internal/rcenv` | removes rclone variables from the environment; standard library only | 0 |
 | `internal/engine` | lock, start and stop order | 0 |
-| `internal/store` | store interface, sealed connection file, key sources | 0 |
+| `internal/store` | store interface, sealed connection file | 0 |
+| `internal/vault` | the places for the key of that file: vaults of the systems, key files | 0 |
 | `internal/policy` | option classes and rules; does not import rclone | 0 |
 | `internal/connection` | create, check, delete, trust; joins store, policy and rcl | 0 |
 | `internal/rcl` | rclone start-up, backend guard, config adapter, `Do`, open backends, listing, SSH key probe | 0 |
@@ -108,7 +109,7 @@ A connection has an `id`, a `label` for people, a provider `type`, a `root` path
 
 `internal/policy` gives every option one class. Two CI tests compare the build with reviewed lists in `internal/policy/testdata`, so an rclone upgrade cannot add something unnoticed:
 - `options.txt` has all options whose name or help text suggests a program, a local file, a password in an address or weaker encryption, all with a special class, and all sensitive ones that people may see.
-- `exec_packages.txt` has every package in the build that imports `os/exec` (19 today on Linux and Windows, 20 on macOS), with a note on how it can be reached. Names alone are not enough: `env_auth` looks harmless and runs programs.
+- `exec_packages.txt` has every package in the build that imports `os/exec` (20 today on Linux and macOS, 19 on Windows), with a note on how it can be reached. Names alone are not enough: `env_auth` looks harmless and runs programs.
 
 | Class | Examples | Rule |
 |---|---|---|
@@ -142,23 +143,36 @@ Phase 1 turns drafts into an API resource: the client answers rclone's questions
 
 ### Secrets at rest
 
-Connections, options, tokens and trusted server keys live in one file, `connections.sealed`, encrypted as a whole. The operating system's vault holds only the key that opens it. `PLAN.md` says that secrets live only in the vault, so this format needs the owner's approval first (section 15, questions 1 and 2). Until then the rest of the engine uses the `store` interface with an in-memory version, and the `file` key source is for development and tests only.
+Connections, options, tokens and trusted server keys live in one file, `connections.sealed`, encrypted as a whole. The key that opens it is somewhere else: in the operating system's vault, or in a file that the user has named.
 
 - Line 1 is a JSON header: format name, version, nonce and a list of key slots. The rest is the JSON payload sealed with XChaCha20-Poly1305 (`golang.org/x/crypto`), with line 1 as authenticated data.
-- A random 32-byte data key encrypts the payload. Each slot stores the data key wrapped by a 32-byte key from one key source, plus a short id derived from that key. Adding a recovery passphrase or moving to another vault changes a slot, not the data format.
-- Writes go to a temporary file in the same folder, then sync, rename and folder sync. A change made by the user first copies the old version to `connections.sealed.bak`; token refreshes do not, or they would replace the useful copy within an hour. Deleting a connection also removes its secrets from the copy, so an accidental delete can be undone by entering the password again.
-- If a slot neither opens with the key nor carries its id, the store is `wrong_key` and the user is asked for the right key. Every other failure is `damaged`; only then is restoring the copy offered, as an explicit user action. In both cases the engine keeps running and never overwrites the file.
+- A random 32-byte data key encrypts the payload. Each slot names a key source and a key in it, and stores the data key wrapped by that key, plus a short id derived from that key. Adding a recovery passphrase or moving to another vault changes a slot, not the data format. Today there is one slot.
+- Writes go to a temporary file in the same folder, then sync, rename and folder sync. Tests end the engine with SIGKILL in the middle of saves; a power cut is not tested. A change exists only after it is saved. If that fails, the caller gets `store_save_failed` and everything stays as it was. If the disk does not even allow the way back, the message says that the change may be there after a restart, and the next save that works puts it right. If another program has changed the file, the engine does not replace it, and the save fails.
+- A change made by the user first copies the old version to `connections.sealed.bak`; token refreshes do not, or they would replace the useful copy within an hour. Deleting a connection also removes its secrets from the copy, which keeps only the options that the API shows. So an accidental delete can be undone by entering the password again.
+- If a slot neither opens with the key nor carries its id, the store is `wrong_key` and the user is asked for the right key. Every other fault of the file is `damaged`, also if it is missing while the copy is there. The message then says how to restore the copy, which the user does by hand. The one exception is a changed byte in the name of the key or of its source: it looks like a key that is missing, so the store is `locked`. In every case the engine keeps running and never overwrites the file.
+- A file with a newer version, or with a field that this version does not know, is `damaged` too, because the next save would lose what it does not know. For a newer version, the message says so and does not offer the copy.
+
+**The first start.** If there is neither a store nor a copy, the engine makes a key in the vault of the system, reads it back and writes an empty store. With an open vault the user notices nothing of that. If there is no vault, the store is `uninitialised`, and the message names the command `filebridge init --key-file PATH`. That command runs without an engine and takes its locks. It uses the key in the named file or makes a new one, and refuses a place inside the engine's folders or the folder named with `--home`, also through a link, because a copy of the folder would then hold the key too.
+
+**When the key is not available** (vault locked or not running, key file missing), the engine starts with `store: "locked"`, and routes that need the store answer 423. There is no silent fallback to a weaker source.
+- Each request that needs the store asks the key source again, so nothing has to be restarted after the vault was unlocked. Requests that arrive together share one question.
+- The question to the user has no time limit, and there is never a second one behind it: with GNOME Keyring 50.0 the refusal of the first could then block the keyring for every program. Requests wait for 3 seconds and then get `store_locked`, so that a client can tell the user about the question. An engine that is stopped and started while its question is open does ask a second time; that is a known limit.
+- If the user refuses, the next request asks again. So while the store is not `ready`, a client must not poll a route that needs it. `GET /v1/engine` and the listings of `local` never ask.
 
 Why not one vault item per secret: Windows limits an item to 2560 bytes ([CREDENTIALW](https://learn.microsoft.com/en-us/windows/win32/api/wincred/ns-wincred-credentialw)), tokens change at every refresh, and rclone's `Sensitive` flag is a hint (230 options carry it without being passwords, including host names). *Rejected:* rclone's own encrypted config file. It has no room for labels, trust records or a second key. *Rejected:* a table in the state database. Connections are small and precious, the database is large and partly rebuildable, and a user must be able to delete one without losing the other.
 
-| Key source | Used for | Phase |
+| Key source | Used for | State |
 |---|---|---|
-| `file`: a 0600 file the user names, outside the config folder | development and tests; headless servers only if the owner agrees; permanent warning in `GET /v1/engine` | 0 |
-| macOS Keychain through the Security framework; Secret Service over D-Bus | macOS and Linux desktops | 1 |
-| systemd credential; passphrase (Argon2id) entered after each start | headless servers | 1 |
-| DPAPI-protected file | Windows | 6 |
+| `secret-service`: the Secret Service over D-Bus, such as GNOME Keyring, KWallet or KeePassXC | Linux desktops | built, tested with GNOME Keyring |
+| `keychain`: the classic keychain through the Security framework | macOS | built, has not run on a Mac yet |
+| `file`: a file outside of the engine's folders | servers without a vault, if the user asks for it; permanent warning in `GET /v1/engine` | built, except on Windows |
+| systemd credential; passphrase (Argon2id) entered after each start | headless servers | phase 1 |
+| DPAPI-protected file | Windows | phase 6 |
 
-There is no silent fallback to a weaker source. If the key is not available (vault locked, key file missing), the engine starts with `store: "locked"` and routes that need the store answer 423. *Rejected for macOS:* `zalando/go-keyring`. It runs `/usr/bin/security` ([source](https://github.com/zalando/go-keyring/blob/master/keyring_darwin.go)), so the keychain sees that tool and not our signed program. The data protection keychain needs a provisioning profile inside an app-like bundle ([TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)).
+- Every source keeps the key as 64 hexadecimal digits, because some vaults change binary data, and because a person can then move a key. In a vault, the entry is called "filebridge: key of the saved connections".
+- **Secret Service.** The engine connects for each use and never starts a bus of its own. The session is encrypted if the service can do that. A service has 10 seconds to answer a call. When the engine stops, it takes a question for a new keyring off the screen, but not one for unlocking, because GNOME Keyring (seen with 50.0) crashes then and closes every keyring of the user. A password that is typed in later still opens the keyring.
+- **macOS.** The calls go through `github.com/ebitengine/purego`, so no cgo is needed. Only one runs at a time, so there is never more than one question. The classic keychain ties an entry to the program that made it, so until the engine is signed, it will probably ask again after each update (unverified). The data protection keychain needs a provisioning profile inside an app-like bundle ([TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)). *Rejected:* `zalando/go-keyring`. It runs `/usr/bin/security` ([source](https://github.com/zalando/go-keyring/blob/master/keyring_darwin.go)), so the keychain sees that tool and not our signed program.
+- **Key files.** The engine uses one only if it belongs to the user and nobody else has access to it (mode 0600). On Windows the mode says nothing about that, so key files are refused there, and until phase 6 no connection can be saved.
 
 ## 6. SSH host keys and TLS
 
@@ -327,7 +341,7 @@ rclone's VFS cannot serve this layer. Its inode numbers are a process counter (`
 | Secrets in logs | our log handler replaces rclone's and removes every known secret of 4 or more characters, in plain, obscured, quoted, JSON, HTML and URL-encoded form; also the parts that are sent by themselves (OAuth tokens, values of custom headers, signatures and keys in Azure addresses) and names with passwords in the base64 form of HTTP |
 
 Accepted risks:
-- Programs running as the same user, and root, can use the engine, as with ssh-agent.
+- Programs running as the same user, and root, can use the engine, as with ssh-agent, and can ask an open vault for the key of the store.
 - About 200 Go modules share memory with the secrets. Full provider coverage requires them; quick upgrades and `govulncheck` in CI are the answer.
 - With a key file, anyone who can read that file and the config folder can read all secrets. Restoring an old copy of the sealed file is not detected.
 - A file written by someone else in the moment between our last check and the rename is replaced without a trash copy. rclone has no rename that fails when the target exists.
@@ -341,17 +355,17 @@ The engine sends no telemetry and no crash reports, and never updates itself.
 2. **In-process servers on 127.0.0.1**, on Linux and macOS, and on Windows from phase 6. The SSH server is built from `golang.org/x/crypto/ssh` and `github.com/pkg/sftp`, can freeze or change its key, and counts login attempts, which is how "no password was sent" is proven.
 3. **Real servers in Docker on Linux CI** (phase 1): OpenSSH with and without a shell, Samba, vsftpd, Apache WebDAV and an S3 server. The MinIO repository named in the plan is archived, so a replacement must be chosen.
 4. **Chaos tests** (phase 1): a proxy that refuses, stalls or resets, a server that corrupts uploads, and SIGKILL at random moments. Afterwards every `done` file matches its hash, nothing older is lost and no temporary file remains.
-5. **Isolation:** tests use temporary folders only. `internal/acceptance` also fails if the engine leaves anything in the user's home folder, the folder for temporary files or its current folder. Tests never touch `~/.ssh`, the desktop keyring, `~/.config/rclone` or any host but loopback.
+5. **Isolation:** tests use temporary folders only. `internal/acceptance` also fails if the engine leaves anything in the user's home folder, the folder for temporary files or its current folder. Tests never touch `~/.ssh`, the desktop keyring, `~/.config/rclone` or any host but loopback. Those of the Secret Service run on a private D-Bus, with a fake service and with GNOME Keyring. The test of the macOS keychain uses the real one, under a name of its own, and runs only if `FILEBRIDGE_TEST_KEYCHAIN=1` is set, as in CI.
 
 ## 13. First skeleton
 
-**Status:** everything below is built except the File Provider trial and the parts that wait for questions 1 and 2: the sealed file, the `file` key source and `filebridge init`. The engine uses the in-memory store and says so in `warnings`. Criterion 2 is met only in part: the CI workflow has not run on GitHub yet, so no test has run on macOS.
+**Status:** everything below is built except the File Provider trial. Criterion 2 is met only in part: the CI workflow has not run on GitHub yet, so no test has run on macOS, and the code for the macOS keychain has never run.
 
 **File Provider trial, started first on a Mac.** A sandboxed Swift extension lists a folder from a very small Go server in its own launchd process, over loopback TCP. It needs nothing below. If it fails, only the listener changes (section 7), so the other items need not wait for it.
 
 1. **`internal/rcenv`** as in section 4.
 2. **`internal/engine`:** directories, locks (`github.com/gofrs/flock`), start and stop order, `engine.json`, core dumps off on Unix. Signals reach it as the end of a context, from `cmd/filebridge`.
-3. **`internal/store`:** the interface and an in-memory version first. *Waits for questions 1 and 2:* the sealed file with the `file` key source, atomic writes and the copy. Payload: connections and trusted SSH keys.
+3. **`internal/store` and `internal/vault`:** the sealed file with atomic writes and the copy, and the key sources `file`, `secret-service` and `keychain`. Payload: connections and trusted SSH keys.
 4. **`internal/policy`:** the class table, the reviewed lists and their CI test.
 5. **`internal/rcl`:** `backend/all`, global settings, strict shared transport, config adapter with drafts, guard, `Do`, the table of open backends, the listing rules of section 7, SSH key probe.
 6. **`internal/rcl/catalog`:** the form schema for every visible backend.
@@ -362,7 +376,7 @@ The engine sends no telemetry and no crash reports, and never updates itself.
 11. **CLI**, built with `github.com/spf13/cobra`. `--json` prints the API answer unchanged. An error is printed as its JSON body too, built again from the fields this client knows, and as text on standard error; other output escapes control characters. Secrets are read from the terminal or standard input, never from arguments; `-o` refuses secret options and addresses with a password. An incomplete listing prints its warnings and exits with 1; `connections check` prints them and succeeds, because FTP servers and web pages never give a complete list.
 
 ```
-filebridge init --key-file PATH          create the store; the key is created if missing, outside the config folder
+filebridge init --key-file PATH          create a store with its key in a file; a desktop does not need this
 filebridge engine run [--debug] | stop   also: filebridge status
 filebridge providers [TYPE]
 filebridge connections [list] | check ID | rm ID
@@ -373,18 +387,18 @@ filebridge trust CHALLENGE [--replace]   the same for scripts
 
 `connections check` shows challenges too. At a terminal a new key needs the answer `yes`, a changed one the word `replace`.
 
-**Not in the skeleton:** file content, copying, editing connections, wrapper connections through the API, capabilities, accepting unencrypted servers, OS vaults, sign-in flows, events, web screens, SQLite, mounts and imports.
+**Not in the skeleton:** file content, copying, editing connections, wrapper connections through the API, capabilities, accepting unencrypted servers, sign-in flows, events, web screens, SQLite, mounts and imports.
 
-### Acceptance criteria (automated tests unless stated otherwise; 4 to 6 wait with item 3)
+### Acceptance criteria (automated tests unless stated otherwise)
 
 `internal/acceptance` checks them with the built program, in tests named after the criterion. Some parts are tested in `internal/rcl`, most of them because the API cannot reach them yet: the cache connection of 1, the wrappers and inline remotes of 9, changing a connection in 13, crypt, FTP and S3 in 14 and `fs.Fatalf` in 17 (the built program is shown to survive a panic of a backend instead). The CI builds and `internal/licences` cover the rest of 2.
 
 1. The built binary, started with `RCLONE_TRANSFERS`, `RCLONE_NO_CHECK_CERTIFICATE`, `RCLONE_SFTP_HOST` and `RCLONE_CONFIG_X_TYPE` set and an empty `HOME`, ignores all four and creates no `rclone` folder. Opening a cache connection writes nothing outside `FILEBRIDGE_HOME`.
 2. All CI builds pass, only `internal/rcl/...` imports `github.com/rclone/...`, and a module with an unreviewed licence fails CI.
 3. A second engine on the same home exits with code 3. SIGTERM exits with 0 and removes `engine.json`.
-4. Connections survive a restart. No plain or obscured secret, host name or label appears in any file under the home folder.
-5. A wrong key file gives `wrong_key`; a changed byte or a truncated file gives `damaged`. The engine starts in each case and leaves the file byte for byte unchanged. After a delete, the copy no longer holds that connection's secrets.
-6. A failed save during creation returns `store_save_failed`, and the connection does not exist afterwards.
+4. Connections and approved server keys survive a stop and a SIGKILL, also in the middle of saves, and nothing that was confirmed is lost. No plain or obscured secret, host name or label appears in any file under the home folder. On a Linux desktop the engine creates the store by itself, also if the vault comes up after the engine, and opens it after a restart without a question.
+5. The key of another store gives `wrong_key`. A changed byte (except in the name of the key, section 5), a truncated file and a newer version give `damaged`. A missing key file, one that others can read or that holds no key, and a vault that is locked or missing give `locked`. The engine starts in each case, `local` works, and the file stays byte for byte unchanged. Doing what the message says helps without a restart. After a delete, the copy no longer holds that connection's secrets.
+6. A failed save (a read-only folder, a full disk) returns `store_save_failed`. A new connection does not exist afterwards, a deleted one still does, and an approved server is not trusted, also after a restart.
 7. Every visible backend converts to a schema in which each field has a known kind.
 8. Creating is refused for an unknown type, an unknown option, a badly formatted value, a missing required option, any reference, exec, weakens, managed, `global.*` or `override.*` option, and an unencrypted connection (FTP without TLS, `http://`, also as a second scheme in an address or inside a Google key) to anything but loopback. `drive` answers `setup_required` and leaves nothing behind.
 9. The guard refuses an unknown SSH server with the right fingerprint and zero login attempts, directly and through all nine wrappers and an inline remote. It also refuses `override.no_check_certificate` through an alias over an inline remote, and an s3 credentials file with `credential_process`, whose program must not run.
@@ -419,5 +433,5 @@ For the project owner:
 To be answered by experiments:
 
 7. Can a sandboxed File Provider extension reach `127.0.0.1` reliably, and does the trial need a paid Apple membership?
-8. Can the engine, started by launchd from a signed bundle, use the data protection keychain, and does that force cgo on macOS?
+8. Can the engine, started by launchd from a signed bundle, use the data protection keychain? Does the classic one, which it uses today, ask again after each update of a signed program?
 9. Is a working set made of every item we have ever listed enough? Apple asks for all remote items unless materialised ones are tracked ([docs](https://developer.apple.com/documentation/fileprovider/synchronizing-the-file-provider-extension)).

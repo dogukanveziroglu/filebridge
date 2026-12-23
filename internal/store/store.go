@@ -41,7 +41,8 @@ type TrustedKey struct {
 // Store is safe for concurrent use. Values passed in and out are copies. Every
 // method except State and Close returns a store_* wire.Error when the state is not
 // Ready. A change exists only after the method returned nil: a failed save returns
-// store_save_failed and leaves the store as it was.
+// store_save_failed and leaves the store as it was. If the disk does not even allow the way
+// back, the message says that the change may be there after a restart.
 type Store interface {
 	State() State
 	// Connections are sorted by label, then id.

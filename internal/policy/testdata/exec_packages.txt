@@ -33,4 +33,5 @@ github.com/shirou/gopsutil/v4/net                  the same on macOS
 # Not called.
 github.com/rclone/rclone/fs/rc                     core/command of the remote control interface, which is never served
 github.com/Files-com/files-sdk-go/v3/lib           only wraps a command that a caller hands over
+github.com/godbus/dbus/v5                          dbus-launch, if it may start a bus of its own; internal/vault never lets it
 storj.io/common/fpath                              opens an editor for storj's own command line tool
