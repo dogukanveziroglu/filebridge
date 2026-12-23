@@ -75,3 +75,9 @@
 - **Done:** the run of `main` after the merge of PR #4 failed in `TestKilledDuringSaves`: the computer was so slow that only 7 instead of 8 connections were saved between the kills. The test now goes on until it has enough. A test of the transfers screen waited a fixed time and failed in the same way; it now waits for what it needs.
 - **How they were found:** all tests ran several times here with 40 to 60 % of one processor core (`systemd-run --user --scope -p CPUQuota=50%`), which is about as slow as the computers of GitHub. Before the correction the same two tests failed, after it none.
 - **Files:** `internal/acceptance/store_test.go`, `ui/src/screens/transfers/transfers.test.tsx`, `ui/src/engine/store.test.ts`
+
+## 2026-12-23 14:01 — The repository is public; a race between a test and rclone
+- **Decision (user):** the repository is public now, so the computers of GitHub are free and the Linux ones have four cores instead of two. The whole history was searched before the next push: no keys, no addresses of computers, no private paths. There is still no licence.
+- **Done:** the first run of this branch failed on macOS. rclone copies `http.DefaultTransport` for every new client, and a test server changed it at the same moment by using it for the first time. The test server has a transport of its own now.
+- **Open:** a few providers (files.com, put.io, Oracle) use `http.DefaultTransport` themselves. Connections that are opened after that speak HTTP/1.1 instead of HTTP/2, without a word. Found by reading, not tested.
+- **Files:** `internal/rcl/transfer/main_test.go`

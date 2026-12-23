@@ -278,6 +278,8 @@ func s3Bucket(t testing.TB, options map[string]string, before func(root string, 
 			t.Fatal(err)
 		}
 		next := &httputil.ReverseProxy{
+			// Not http.DefaultTransport: its first use changes it, while rclone may be copying it.
+			Transport: &http.Transport{},
 			Rewrite: func(r *httputil.ProxyRequest) {
 				r.SetURL(to)
 				r.Out.Host = r.In.Host // it is a part of the signature
