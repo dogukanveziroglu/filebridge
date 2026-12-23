@@ -26,6 +26,7 @@ type realCore struct {
 	runtime *rcl.Runtime
 	db      *state.DB
 	queue   *queue.Service
+	files   *ownFiles
 	// using makes sure that no connection is deleted while a new transfer begins to use it.
 	using sync.RWMutex
 }
@@ -43,11 +44,11 @@ func startCore(cfg rcl.Config, stateDir string, own func() []string) (core, erro
 	if c.db, err = state.Open(stateDir); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
-	files := ownFiles{files: transfer.New(c.runtime), store: cfg.Store, runtime: c.runtime, places: own}
-	if c.queue, err = queue.Open(c.db, files, cfg.Logger); err != nil {
+	c.files = newOwnFiles(transfer.New(c.runtime), cfg.Store, c.runtime, own)
+	if c.queue, err = queue.Open(c.db, c.files, cfg.Logger); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
-	c.Service = connection.New(cfg.Store, c.runtime, catalog.Catalog{}, &transfers{c.queue, c})
+	c.Service = connection.New(cfg.Store, c.runtime, catalog.Catalog{}, c.queue)
 	return c, nil
 }
 
@@ -78,11 +79,6 @@ func (c *realCore) Delete(id string, force bool) error {
 	return c.Service.Delete(id, force)
 }
 
-// NewFolder makes a folder.
-func (c *realCore) NewFolder(ctx context.Context, id string, n wire.NewFolder) (wire.Entry, error) {
-	return wire.Entry{}, wire.Errorf(wire.CodeBadRequest, "this version cannot make a folder")
-}
-
 // Update also lets transfers go on that wait for the right password.
 func (c *realCore) Update(ctx context.Context, id string, change wire.ConnectionChange) (wire.Connection, error) {
 	changed, err := c.Service.Update(ctx, id, change)
@@ -101,49 +97,92 @@ func (c *realCore) Trust(ctx context.Context, challengeID, decision string) erro
 	return err
 }
 
-func (c *realCore) Transfers() api.Transfers { return &transfers{c.queue, c} }
+func (c *realCore) Transfers() api.Transfers { return &transfers{c.queue, c, c.queue} }
 
 func (c *realCore) StoreOpened() { c.queue.StoreOpened() }
 
 // transfers is the queue for the API. The queue itself does not know the connections.
 type transfers struct {
 	*queue.Service
-	core *realCore
+	core   *realCore
+	behind behind
 }
 
-// Create refuses paths that no server can have, and connections that do not exist. It asks no
-// server, so the lock is short; with a locked store it can take a few seconds.
+// behind are the calls of the queue that need a check first. Tests replace them.
+type behind interface {
+	Create(ctx context.Context, n wire.NewTransfer) (wire.Transfer, error)
+	Restore(ctx context.Context, id string) (wire.Transfer, error)
+	RestoreTrash(ctx context.Context, ids []string) (wire.Transfer, error)
+	Trash(ctx context.Context, connection, cursor string) (wire.Trash, error)
+}
+
+// Create refuses paths that no server can have, connections that do not exist, and what must not be
+// moved or deleted. It asks no server, so the lock is short; with a locked store it can take a few
+// seconds.
 func (t *transfers) Create(ctx context.Context, n wire.NewTransfer) (wire.Transfer, error) {
 	for _, source := range n.Sources {
 		if err := checkPath("sources", source.Path); err != nil {
 			return wire.Transfer{}, err
 		}
 	}
-	var places []wire.Location
-	for _, source := range n.Sources {
-		places = append(places, source.Location)
-	}
 	if n.Target != nil {
 		if err := checkPath("target", n.Target.Path); err != nil {
 			return wire.Transfer{}, err
 		}
-		places = append(places, *n.Target)
+	}
+	if err := checkNames(n); err != nil {
+		return wire.Transfer{}, err
 	}
 	t.core.using.RLock()
 	defer t.core.using.RUnlock()
-	for _, at := range places {
-		if _, err := t.core.Get(at.Connection); err != nil {
+	connections := map[string]wire.Connection{}
+	know := func(id string) (err error) {
+		if _, known := connections[id]; !known {
+			connections[id], err = t.core.Get(id)
+		}
+		return err
+	}
+	for _, source := range n.Sources {
+		if err := know(source.Connection); err != nil {
 			return wire.Transfer{}, err
 		}
 	}
-	return t.Service.Create(ctx, n)
+	if n.Target != nil {
+		if err := know(n.Target.Connection); err != nil {
+			return wire.Transfer{}, err
+		}
+	}
+	if n.Operation == wire.OperationMove || n.Operation == wire.OperationDelete {
+		if err := t.core.mayMove(ctx, n, connections); err != nil {
+			return wire.Transfer{}, err
+		}
+	}
+	return t.behind.Create(ctx, n)
 }
 
-func checkPath(field, path string) error {
-	if err, ok := errors.AsType[*wire.Error](rcl.CheckPath(path)); ok {
-		return wire.Errorf(err.Code, "%q: %s", path, err.Message).WithField(field)
+// Restore implements api.Transfers. No connection is deleted while the new transfer begins to use it.
+func (t *transfers) Restore(ctx context.Context, id string) (wire.Transfer, error) {
+	t.core.using.RLock()
+	defer t.core.using.RUnlock()
+	return t.behind.Restore(ctx, id)
+}
+
+// RestoreTrash implements api.Transfers, like Restore.
+func (t *transfers) RestoreTrash(ctx context.Context, ids []string) (wire.Transfer, error) {
+	t.core.using.RLock()
+	defer t.core.using.RUnlock()
+	return t.behind.RestoreTrash(ctx, ids)
+}
+
+// Trash refuses connections that do not exist: an empty list would say that nothing was deleted there.
+// The list itself can also be read while the store is locked.
+func (t *transfers) Trash(ctx context.Context, connection, cursor string) (wire.Trash, error) {
+	if connection != "" {
+		if _, err := t.core.Get(connection); wire.CodeOf(err) == wire.CodeNotFound {
+			return wire.Trash{}, err
+		}
 	}
-	return nil
+	return t.behind.Trash(ctx, connection, cursor)
 }
 
 // Clear keeps what somebody may still have to look at: failures, warnings and transfers that

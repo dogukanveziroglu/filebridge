@@ -35,7 +35,8 @@ type fake struct {
 	stopped bool
 	created wire.NewConnection
 	changed wire.ConnectionChange
-	forced  bool          // by the last Delete
+	forced  bool // by the last Delete
+	folder  wire.NewFolder
 	delay   time.Duration // the time that Create, Files and Trust need
 	files   func(ctx context.Context, id, path string) (wire.Listing, error)
 	check   wire.Check
@@ -75,6 +76,10 @@ func (f *fake) Files(ctx context.Context, id, path string) (wire.Listing, error)
 		return wire.Listing{}, err
 	}
 	return f.files(ctx, id, path)
+}
+func (f *fake) NewFolder(_ context.Context, id string, n wire.NewFolder) (wire.Entry, error) {
+	f.folder = n
+	return wire.Entry{Name: "of " + id, Path: n.Path, Kind: wire.Folder}, f.err
 }
 func (f *fake) Trust(ctx context.Context, challenge, decision string) error {
 	if challenge != "ch" || decision != wire.DecisionReplace {
@@ -236,7 +241,7 @@ func TestChecks(t *testing.T) {
 // TestChecks has every case for one route, and this one a few cases for every route.
 func TestStrangersAtEveryRoute(t *testing.T) {
 	routes := newFixture().handler.(*server).routes()
-	if len(routes) < 27 {
+	if len(routes) < 31 {
 		t.Fatalf("only %d routes", len(routes))
 	}
 	for _, rt := range routes {
@@ -374,6 +379,8 @@ func TestSurplusInput(t *testing.T) {
 		"GET /v1/transfers?state=done", "POST /v1/transfers?x=1", "GET /v1/transfers/t_1?x=1", "DELETE /v1/transfers/t_1?files=true",
 		"GET /v1/transfers/t_1/items?limit=1", "POST /v1/transfers/t_1/pause?x=1", "POST /v1/transfers/t_1/resume?x=1",
 		"POST /v1/transfers/clear?x=1", "POST /v1/transfers/t_1/cancel?x=1", "POST /v1/transfers/t_1/retry?x=1", "GET /v1/events?Last-Event-ID=1",
+		"POST /v1/transfers/t_1/restore?x=1", "GET /v1/trash?state=x", "GET /v1/trash?connection=a&connection=b", "POST /v1/trash/restore?x=1",
+		"POST /v1/connections/c_1/folders?path=a",
 	} {
 		// The fake backend panics on most calls that get through.
 		method, path, _ := strings.Cut(target, " ")
@@ -384,6 +391,7 @@ func TestSurplusInput(t *testing.T) {
 		"GET /v1/connections/c_1/files", "GET /v1/hello?client=owner&nonce=" + strings.Repeat("0f", 32),
 		"POST /v1/ui/tickets", "GET /v1/ui/tickets/x", "GET /", "GET /assets/index.js",
 		"DELETE /v1/transfers/t_1", "POST /v1/transfers/t_1/pause", "POST /v1/transfers/t_1/cancel", "POST /v1/transfers/clear", "GET /v1/events",
+		"POST /v1/transfers/t_1/restore", "GET /v1/trash",
 	} {
 		method, path, _ := strings.Cut(target, " ")
 		f := newFixture()
@@ -545,11 +553,15 @@ func TestEmptyListsAreNotNull(t *testing.T) {
 		"POST /v1/connections/c_1/check": `{"complete":true,"warnings":[]}`,
 		"GET /v1/transfers":              `[]`,
 		"GET /v1/transfers/t_1/items":    `{"items":[],"next":null}`,
+		"GET /v1/trash":                  `{"entries":[],"next":null}`,
 	} {
 		method, path, _ := strings.Cut(target, " ")
 		if w := f.do(method, path, "", nil); w.Body.String() != want {
 			t.Errorf("%s: got %s, want %s", target, w.Body, want)
 		}
+	}
+	if w := f.do(http.MethodGet, "/v1/transfers/t_1", "", nil); !strings.Contains(w.Body.String(), `"sources":[]`) || !strings.Contains(w.Body.String(), `"folders":[]`) {
+		t.Errorf("a transfer without folders: %s", w.Body)
 	}
 }
 
@@ -632,8 +644,4 @@ func TestStoppingEngine(t *testing.T) {
 	if w := f.do(http.MethodGet, "/v1/hello?client=owner&nonce="+strings.Repeat("0f", 32), "", stopping); w.Code != http.StatusOK {
 		t.Errorf("hello: got %d", w.Code)
 	}
-}
-
-func (f *fake) NewFolder(context.Context, string, wire.NewFolder) (wire.Entry, error) {
-	return wire.Entry{}, nil
 }

@@ -19,6 +19,7 @@ import (
 // fakeQueue notes the last call and answers with the same transfer every time.
 type fakeQueue struct {
 	call     string
+	trash    wire.Trash
 	created  wire.NewTransfer
 	transfer wire.Transfer
 	items    wire.TransferItems
@@ -92,6 +93,7 @@ func TestTransferRoutes(t *testing.T) {
 		{"POST /v1/transfers/t_1/retry", "", http.StatusOK, "retry t_1"},
 		{"DELETE /v1/transfers/t_1", "", http.StatusNoContent, "remove t_1"},
 		{"POST /v1/transfers/clear", "", http.StatusOK, "clear"},
+		{"POST /v1/transfers/t_1/restore", "", http.StatusCreated, "restore t_1"},
 	} {
 		t.Run(test.request, func(t *testing.T) {
 			method, path, _ := strings.Cut(test.request, " ")
@@ -457,9 +459,84 @@ func (q *fakeQueue) Restore(_ context.Context, id string) (wire.Transfer, error)
 
 func (q *fakeQueue) Trash(_ context.Context, connection, cursor string) (wire.Trash, error) {
 	_, err := q.note("trash", connection, cursor)
-	return wire.Trash{}, err
+	return q.trash, err
 }
 
 func (q *fakeQueue) RestoreTrash(_ context.Context, ids []string) (wire.Transfer, error) {
 	return q.note("restore trash", ids)
+}
+
+func TestTrashRoutes(t *testing.T) {
+	f := newFixture()
+	next := "x+1"
+	f.queue.trash = wire.Trash{Entries: []wire.TrashEntry{{ID: "e_1", Connection: "c_1", Path: "a.txt", Place: "bin/a.txt", Restoring: true}}, Next: &next}
+	page := answer[wire.Trash](t, f.do(http.MethodGet, "/v1/trash?connection=c_1&cursor=x%2B0", "", nil), http.StatusOK)
+	if f.queue.call != "trash c_1 x+0" || len(page.Entries) != 1 || page.Entries[0].Place != "bin/a.txt" || !page.Entries[0].Restoring || page.Next == nil || *page.Next != next {
+		t.Errorf("got %+v after the call %q", page, f.queue.call)
+	}
+	f.queue.err = wire.Errorf(wire.CodeNotFound, "no such connection")
+	wantError(t, f.do(http.MethodGet, "/v1/trash?connection=c_2", "", nil), wire.CodeNotFound)
+
+	f = newFixture()
+	f.queue.transfer.ID = "t_2"
+	back := answer[wire.Transfer](t, f.do(http.MethodPost, "/v1/trash/restore", `{"ids":["e_1","e_2"]}`, nil), http.StatusCreated)
+	if back.ID != "t_2" || f.queue.call != "restore trash [e_1 e_2]" {
+		t.Errorf("got %+v after the call %q", back, f.queue.call)
+	}
+	f.queue.err = &wire.Error{Code: wire.CodeInUse, Message: "on its way", Details: &wire.Details{Transfer: "t_3"}}
+	if e := wantError(t, f.do(http.MethodPost, "/v1/trash/restore", `{"ids":["e_1"]}`, nil), wire.CodeInUse); e.Details == nil || e.Details.Transfer != "t_3" {
+		t.Errorf("the answer does not name the other transfer: %+v", e)
+	}
+
+	// Without ids, a client could believe that everything comes back.
+	f = newFixture()
+	for _, body := range []string{`{}`, `{"ids":[]}`, `{"ids":["e_1"],"to":"x"}`, `{"id":"e_1"}`} {
+		wantError(t, f.do(http.MethodPost, "/v1/trash/restore", body, nil), wire.CodeBadRequest)
+	}
+	if f.queue.call != "" {
+		t.Errorf("the queue was called: %s", f.queue.call)
+	}
+}
+
+func TestNewFolderRoute(t *testing.T) {
+	f := newFixture()
+	entry := answer[wire.Entry](t, f.do(http.MethodPost, "/v1/connections/c_1/folders", `{"path":"docs/new","parents":true}`, nil), http.StatusCreated)
+	if entry.Name != "of c_1" || entry.Path != "docs/new" || !f.folder.Parents {
+		t.Errorf("got %+v for %+v", entry, f.folder)
+	}
+	f.err = wire.Errorf(wire.CodeExists, "it exists")
+	wantError(t, f.do(http.MethodPost, "/v1/connections/c_1/folders", `{"path":"docs"}`, nil), wire.CodeExists)
+	f = newFixture()
+	wantError(t, f.do(http.MethodPost, "/v1/connections/c_1/folders", `{"path":"docs","mode":"0700"}`, nil), wire.CodeBadRequest)
+	if f.folder.Path != "" {
+		t.Errorf("the backend was called with %+v", f.folder)
+	}
+}
+
+// Everything that a move or a delete needs gets through.
+func TestDecodeMove(t *testing.T) {
+	f := newFixture()
+	body := `{"operation":"move","sources":[{"connection":"c_1","path":"a.txt","kind":"file","size":3,"mtime":"2026-12-23T10:00:00Z"}],
+		"target":{"connection":"c_1","path":""},"target_has":"b.txt","name":"c.txt","on_conflict":"fail"}`
+	if w := f.do(http.MethodPost, "/v1/transfers", body, nil); w.Code != http.StatusCreated {
+		t.Fatalf("got %d %s", w.Code, w.Body)
+	}
+	n := f.queue.created
+	if n.Operation != wire.OperationMove || n.Target == nil || n.TargetHas != "b.txt" || n.Name != "c.txt" || n.OnConflict != wire.Fail || len(n.Sources) != 1 {
+		t.Fatalf("decoded %+v", n)
+	}
+	if s := n.Sources[0]; s.Kind != wire.File || s.Size == nil || *s.Size != 3 || s.MTime == nil || s.MTime.Hour() != 10 {
+		t.Errorf("decoded the source %+v", s)
+	}
+	// A misspelled field must not turn a careful move into a careless one.
+	for _, body := range []string{
+		`{"operation":"delete","sources":[{"connection":"c_1","path":"a","mtimes":"2026-12-23T10:00:00Z"}]}`,
+		`{"operation":"delete","sources":[{"connection":"c_1","path":"a"}],"for_good":true}`,
+	} {
+		f := newFixture()
+		wantError(t, f.do(http.MethodPost, "/v1/transfers", body, nil), wire.CodeBadRequest)
+		if f.queue.call != "" {
+			t.Errorf("the queue was called: %s", f.queue.call)
+		}
+	}
 }

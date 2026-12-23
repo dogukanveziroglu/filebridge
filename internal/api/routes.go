@@ -25,6 +25,7 @@ func (s *server) routes() []route {
 		{pattern: "DELETE /v1/connections/{id}", status: http.StatusNoContent, handle: s.delete, query: []string{"force"}},
 		{pattern: "POST /v1/connections/{id}/check", status: ok, handle: s.checkConnection},
 		{pattern: "GET /v1/connections/{id}/files", status: ok, handle: s.files, query: []string{"path", "cursor"}},
+		{pattern: "POST /v1/connections/{id}/folders", status: http.StatusCreated, handle: s.newFolder, body: true},
 		{pattern: "POST /v1/trust/{challenge}", status: http.StatusNoContent, handle: s.trust, body: true},
 		{pattern: "POST /v1/ui/tickets", status: http.StatusCreated, handle: s.newTicket},
 		{pattern: "GET /v1/ui/tickets/{id}", status: ok, handle: s.ticket},
@@ -39,6 +40,9 @@ func (s *server) routes() []route {
 		{pattern: "POST /v1/transfers/{id}/resume", status: ok, handle: s.oneTransfer(s.Transfers.Resume)},
 		{pattern: "POST /v1/transfers/{id}/cancel", status: ok, handle: s.oneTransfer(s.Transfers.Cancel)},
 		{pattern: "POST /v1/transfers/{id}/retry", status: ok, handle: s.oneTransfer(s.Transfers.Retry)},
+		{pattern: "POST /v1/transfers/{id}/restore", status: http.StatusCreated, handle: s.oneTransfer(s.Transfers.Restore)},
+		{pattern: "GET /v1/trash", status: ok, handle: s.trash, query: []string{"connection", "cursor"}},
+		{pattern: "POST /v1/trash/restore", status: http.StatusCreated, handle: s.restoreTrash, body: true},
 		{pattern: "GET /v1/events", stream: s.stream},
 	}
 }
@@ -138,6 +142,14 @@ func (s *server) files(r *http.Request) (any, error) {
 	return l, err
 }
 
+func (s *server) newFolder(r *http.Request) (any, error) {
+	var n wire.NewFolder
+	if err := decode(r, &n); err != nil {
+		return nil, err
+	}
+	return s.Backend.NewFolder(r.Context(), r.PathValue("id"), n)
+}
+
 func (s *server) trust(r *http.Request) (any, error) {
 	var d wire.TrustDecision
 	if err := decode(r, &d); err != nil {
@@ -193,9 +205,28 @@ func (s *server) transferItems(r *http.Request) (any, error) {
 	return page, err
 }
 
+func (s *server) trash(r *http.Request) (any, error) {
+	q := r.URL.Query()
+	page, err := s.Transfers.Trash(r.Context(), q.Get("connection"), q.Get("cursor"))
+	page.Entries = list(page.Entries)
+	return page, err
+}
+
+func (s *server) restoreTrash(r *http.Request) (any, error) {
+	var chosen wire.RestoreTrash
+	if err := decode(r, &chosen); err != nil {
+		return nil, err
+	}
+	if len(chosen.IDs) == 0 {
+		return nil, wire.Errorf(wire.CodeBadRequest, "name at least one entry of the trash").WithField("ids")
+	}
+	t, err := s.Transfers.RestoreTrash(r.Context(), chosen.IDs)
+	return s.transfer(t), err
+}
+
 // transfer is t as clients may see it.
 func (s *server) transfer(t wire.Transfer) wire.Transfer {
-	t.Sources = list(t.Sources)
+	t.Sources, t.Folders = list(t.Sources), list(t.Folders)
 	t.Warnings = s.redacted(t.Warnings)
 	t.Reason = s.reason(t.Reason)
 	return t

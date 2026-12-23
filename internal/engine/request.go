@@ -1,0 +1,114 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"strings"
+
+	"github.com/dogukanveziroglu/filebridge/internal/queue"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// This file has the checks of a request that need no server.
+
+func checkPath(field, path string) error {
+	if err, ok := errors.AsType[*wire.Error](rcl.CheckPath(path)); ok {
+		return wire.Errorf(err.Code, "%q: %s", path, err.Message).WithField(field)
+	}
+	return nil
+}
+
+// checkNames refuses names that are none, and a new name that filebridge needs for itself.
+func checkNames(n wire.NewTransfer) error {
+	if strings.Contains(n.TargetHas, "/") || rcl.CheckPath(n.TargetHas) != nil {
+		return wire.Errorf(wire.CodeBadRequest, "%q cannot be the name of something in the target folder", n.TargetHas).WithField("target_has")
+	}
+	refuse := func(format string, args ...any) error {
+		return wire.Errorf(wire.CodeBadRequest, format, args...).WithField("name")
+	}
+	switch {
+	case n.Name == "":
+		return nil
+	case n.Operation != wire.OperationMove:
+		return refuse("only a move can give something a new name")
+	case len(n.Sources) != 1:
+		return refuse("a new name needs exactly one source")
+	// With the characters that rcl.CheckPath takes for a slash, the thing could leave its folder.
+	case rcl.HasSlash(n.Name):
+		return refuse("the new name must not contain a slash or a backslash; to put something into another folder, name that as the target")
+	case rcl.CheckPath(n.Name) != nil:
+		return refuse("%q cannot be a name", n.Name)
+	case isReserved(n.Name):
+		return refuse("%s", reservedText(n.Name))
+	}
+	return nil
+}
+
+// temporary is the name of a file that is only half copied. Whatever has the name of one can be deleted
+// when that copy ends.
+var temporary = regexp.MustCompile(`(?is)^\.?fb-.*\.partial$`)
+
+// isReserved reports whether filebridge would take a name for a trash or for a file of its own. A server
+// can take some characters for a slash, and then the last part is the name.
+func isReserved(name string) bool {
+	for _, part := range strings.FieldsFunc(name, func(c rune) bool { return c == '/' || c == '\\' || c == '／' }) {
+		if queue.IsTrash(part) || temporary.MatchString(part) {
+			return true
+		}
+	}
+	return false
+}
+
+func reservedText(name string) string {
+	return `"` + name + `" is a name that filebridge uses itself, for its trash and for copies that are not complete`
+}
+
+// mayMove refuses a move or a delete that would take away or change something that has to stay where it
+// is. The connections are those of the request.
+func (c *realCore) mayMove(ctx context.Context, n wire.NewTransfer, connections map[string]wire.Connection) error {
+	refuse := func(field, format string, args ...any) error {
+		return wire.Errorf(wire.CodeBadRequest, format, args...).WithField(field)
+	}
+	paths := map[string][]string{} // by connection
+	for _, source := range n.Sources {
+		switch {
+		case source.Path == "":
+			return refuse("sources", "a whole connection cannot be moved or deleted; choose what is in it")
+		case isShare(connections[source.Connection], source.Path):
+			return refuse("sources", "%q is a share, which cannot be moved or deleted", source.Path)
+		case n.Operation == wire.OperationDelete && isInTrash(source.Path):
+			return refuse("sources", "%q is in the trash already; this version cannot delete anything for good", source.Path)
+		}
+		paths[source.Connection] = append(paths[source.Connection], source.Path)
+	}
+	for connection, all := range paths {
+		if err := c.files.refused(ctx, "sources", connection, all, false); err != nil {
+			return err
+		}
+	}
+	if n.Target == nil {
+		return nil
+	}
+	if isShare(connections[n.Target.Connection], n.Target.Path+"/name") {
+		return refuse("target", "only shares can be there; choose a folder in one of them")
+	}
+	return c.files.refused(ctx, "target", n.Target.Connection, []string{n.Target.Path}, true)
+}
+
+// isInTrash is also true for the trash itself, which would have to go into itself.
+func isInTrash(path string) bool {
+	for part := range strings.SplitSeq(path, "/") {
+		if queue.IsTrash(part) {
+			return true
+		}
+	}
+	return false
+}
+
+// isShare reports whether a path is that of a whole share of an SMB server. The root of a connection can
+// be the list of all shares.
+func isShare(c wire.Connection, path string) bool {
+	return c.Type == "smb" && !strings.Contains(strings.Trim(c.Root+"/"+path, "/"), "/")
+}
