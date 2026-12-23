@@ -49,6 +49,7 @@ With --json, the output at the end is that of "filebridge transfers ID --json".`
 		Args: usage(cobra.MinimumNArgs(2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			n := wire.NewTransfer{OnConflict: wire.KeepBoth}
+			var places []wire.Location
 			if skip {
 				n.OnConflict = wire.Skip
 			}
@@ -57,10 +58,10 @@ With --json, the output at the end is that of "filebridge transfers ID --json".`
 				if err != nil {
 					return err
 				}
-				n.Sources = append(n.Sources, at)
+				places = append(places, at)
 			}
-			last := len(n.Sources) - 1
-			n.Sources, n.Target = n.Sources[:last], n.Sources[last]
+			last := len(places) - 1
+			n.Sources, n.Target = wire.Sources(places[:last]...), &places[last]
 			return a.copy(cmd.Context(), n, detach)
 		},
 	}

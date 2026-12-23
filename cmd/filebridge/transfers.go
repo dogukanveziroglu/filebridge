@@ -109,7 +109,7 @@ func (a *app) listTransfers(ctx context.Context) error {
 		// "finished" alone would look like a success.
 		state := strings.Join(append([]string{string(t.State)}, notCopied(t)...), ", ")
 		say(w, "%s\t%s\t%d/%d\t%s\t%s\t%s\t%s\n", t.ID, state, t.Files.Done, t.Files.Total,
-			formatSize(t.Bytes.Total), t.CreatedAt.Local().Format(timeFormat), from, printPlace(t.Target))
+			formatSize(t.Bytes.Total), t.CreatedAt.Local().Format(timeFormat), from, printTarget(t))
 	}
 	return w.Flush()
 }
@@ -137,7 +137,7 @@ func (a *app) showTransfer(ctx context.Context, id string) (wire.Transfer, error
 	for _, source := range t.Sources {
 		say(a.out, "From:    %s\n", printPlace(source))
 	}
-	say(a.out, "To:      %s\n", printPlace(t.Target))
+	say(a.out, "To:      %s\n", printTarget(t))
 	say(a.out, "Created: %s\n", t.CreatedAt.Local().Format(timeFormat))
 	if t.FinishedAt != nil {
 		say(a.out, "Ended:   %s\n", t.FinishedAt.Local().Format(timeFormat))
@@ -174,4 +174,12 @@ func (a *app) printItems(ctx context.Context, id string, state wire.ItemState) e
 		}
 		query.Set("cursor", *page.Next)
 	}
+}
+
+// printTarget is where a transfer puts things, if it is one place.
+func printTarget(t wire.Transfer) string {
+	if t.Target == nil {
+		return "-"
+	}
+	return printPlace(*t.Target)
 }

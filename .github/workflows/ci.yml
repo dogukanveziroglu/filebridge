@@ -118,11 +118,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, parts: queue, race: -race }
+          - { os: ubuntu-latest, parts: queue-1 state, race: -race }
+          - { os: ubuntu-latest, parts: queue-2 queue-3, race: -race }
+          - { os: ubuntu-latest, parts: queue-4, race: -race }
           - { os: ubuntu-latest, parts: programs, race: -race }
           - { os: ubuntu-latest, parts: rcl, race: -race }
           - { os: ubuntu-latest, parts: others, race: -race }
-          - { os: macos-latest, parts: queue }
+          - { os: macos-latest, parts: queue state }
           - { os: macos-latest, parts: programs }
           - { os: macos-latest, parts: rcl others, race: -race }
     runs-on: ${{ matrix.os }}

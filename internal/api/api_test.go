@@ -633,3 +633,7 @@ func TestStoppingEngine(t *testing.T) {
 		t.Errorf("hello: got %d", w.Code)
 	}
 }
+
+func (f *fake) NewFolder(context.Context, string, wire.NewFolder) (wire.Entry, error) {
+	return wire.Entry{}, nil
+}

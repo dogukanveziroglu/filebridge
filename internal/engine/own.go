@@ -20,7 +20,7 @@ import (
 //
 // What is not checked here only says whether something exists, or ends what an Upload has begun.
 type ownFiles struct {
-	queue.Files
+	files   queue.Files // not embedded, so that a new method does not get past the check unseen
 	store   store.Store
 	runtime *rcl.Runtime
 	places  func() []string
@@ -31,7 +31,7 @@ func (o ownFiles) List(ctx context.Context, at wire.Location) (wire.Listing, err
 	if err := o.check(ctx, at); err != nil {
 		return wire.Listing{}, err
 	}
-	return o.Files.List(ctx, at)
+	return o.files.List(ctx, at)
 }
 
 // MakeFolder implements queue.Files.
@@ -39,7 +39,7 @@ func (o ownFiles) MakeFolder(ctx context.Context, at wire.Location) error {
 	if err := o.check(ctx, at); err != nil {
 		return err
 	}
-	return o.Files.MakeFolder(ctx, at)
+	return o.files.MakeFolder(ctx, at)
 }
 
 // Mark implements queue.Files.
@@ -47,7 +47,7 @@ func (o ownFiles) Mark(ctx context.Context, u queue.Upload) error {
 	if err := o.check(ctx, u.Target); err != nil {
 		return err
 	}
-	return o.Files.Mark(ctx, u)
+	return o.files.Mark(ctx, u)
 }
 
 // Upload implements queue.Files.
@@ -57,8 +57,56 @@ func (o ownFiles) Upload(ctx context.Context, u queue.Upload, progress func(queu
 			return queue.Receipt{}, err
 		}
 	}
-	return o.Files.Upload(ctx, u, progress)
+	return o.files.Upload(ctx, u, progress)
 }
+
+// Stat implements queue.Files.
+func (o ownFiles) Stat(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	return o.files.Stat(ctx, at)
+}
+
+// Folder implements queue.Files.
+func (o ownFiles) Folder(ctx context.Context, at wire.Location) (string, error) {
+	return o.files.Folder(ctx, at)
+}
+
+// Has implements queue.Files.
+func (o ownFiles) Has(ctx context.Context, at wire.Location) (bool, error) {
+	return o.files.Has(ctx, at)
+}
+
+// Names implements queue.Files.
+func (o ownFiles) Names(ctx context.Context, connection string) (queue.Names, error) {
+	return o.files.Names(ctx, connection)
+}
+
+// Commit implements queue.Files.
+func (o ownFiles) Commit(ctx context.Context, u queue.Upload, r queue.Receipt) error {
+	return o.files.Commit(ctx, u, r)
+}
+
+// Discard implements queue.Files.
+func (o ownFiles) Discard(ctx context.Context, u queue.Upload) error {
+	return o.files.Discard(ctx, u)
+}
+
+// Look implements queue.Files.
+func (o ownFiles) Look(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	return o.files.Look(ctx, at)
+}
+
+// Move implements queue.Files.
+func (o ownFiles) Move(ctx context.Context, m queue.Move) error {
+	return queue.ErrCannotMove
+}
+
+// TrashFolder implements queue.Files.
+func (o ownFiles) TrashFolder(ctx context.Context, folder wire.Location, operation string) (string, error) {
+	return "", errors.ErrUnsupported
+}
+
+// Tidy implements queue.Files.
+func (o ownFiles) Tidy(ctx context.Context, at wire.Location) {}
 
 // check returns bad_request for a path that leads to a place of the engine. Then the queue skips
 // what is there, with this text as the reason.

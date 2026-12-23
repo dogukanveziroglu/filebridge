@@ -43,7 +43,7 @@ func startCore(cfg rcl.Config, stateDir string, own func() []string) (core, erro
 	if c.db, err = state.Open(stateDir); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
-	files := ownFiles{Files: transfer.New(c.runtime), store: cfg.Store, runtime: c.runtime, places: own}
+	files := ownFiles{files: transfer.New(c.runtime), store: cfg.Store, runtime: c.runtime, places: own}
 	if c.queue, err = queue.Open(c.db, files, cfg.Logger); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
@@ -76,6 +76,11 @@ func (c *realCore) Delete(id string, force bool) error {
 	c.using.Lock()
 	defer c.using.Unlock()
 	return c.Service.Delete(id, force)
+}
+
+// NewFolder makes a folder.
+func (c *realCore) NewFolder(ctx context.Context, id string, n wire.NewFolder) (wire.Entry, error) {
+	return wire.Entry{}, wire.Errorf(wire.CodeBadRequest, "this version cannot make a folder")
 }
 
 // Update also lets transfers go on that wait for the right password.
@@ -114,12 +119,19 @@ func (t *transfers) Create(ctx context.Context, n wire.NewTransfer) (wire.Transf
 			return wire.Transfer{}, err
 		}
 	}
-	if err := checkPath("target", n.Target.Path); err != nil {
-		return wire.Transfer{}, err
+	var places []wire.Location
+	for _, source := range n.Sources {
+		places = append(places, source.Location)
+	}
+	if n.Target != nil {
+		if err := checkPath("target", n.Target.Path); err != nil {
+			return wire.Transfer{}, err
+		}
+		places = append(places, *n.Target)
 	}
 	t.core.using.RLock()
 	defer t.core.using.RUnlock()
-	for _, at := range slices.Concat(n.Sources, []wire.Location{n.Target}) {
+	for _, at := range places {
 		if _, err := t.core.Get(at.Connection); err != nil {
 			return wire.Transfer{}, err
 		}

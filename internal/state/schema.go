@@ -2,7 +2,7 @@ package state
 
 // migrations bring the database from version i to version i+1. A released one is never
 // changed; a change of the tables is a new one at the end.
-var migrations = []string{queueTables}
+var migrations = []string{queueTables, trashTables}
 
 // Times are milliseconds since 1970. Paths are stored as they are, also when they are not
 // valid UTF-8.
@@ -132,4 +132,48 @@ CREATE TABLE uploads (
 	-- Two uploads never go to the same place at the same time.
 	UNIQUE (target_connection, target_key)
 ) STRICT;
+`
+
+// trashTables is for moving, deleting and the trash.
+const trashTables = `
+-- copy, move, delete or restore.
+ALTER TABLE transfers ADD COLUMN operation TEXT NOT NULL DEFAULT 'copy';
+-- The new name of the only source, or empty.
+ALTER TABLE transfers ADD COLUMN name TEXT NOT NULL DEFAULT '';
+-- The name of something that a client has seen in the target folder, or empty.
+ALTER TABLE transfers ADD COLUMN target_has TEXT NOT NULL DEFAULT '';
+
+-- What the next step does with a queued item: copy it, move it within its connection, or put it into
+-- the trash. Such a step is in the state copying too. Its kind can be 'tree', a folder that is moved
+-- as a whole, or 'unknown', as long as nobody has looked.
+ALTER TABLE items ADD COLUMN how TEXT NOT NULL DEFAULT 'copy';
+-- JSON; what a client has shown of something that the user chose.
+ALTER TABLE items ADD COLUMN seen TEXT;
+-- The row of the table trash that the item brings back, or 0.
+ALTER TABLE items ADD COLUMN trash INTEGER NOT NULL DEFAULT 0;
+
+-- The same as items.how. The table has every move that has begun and is not done, so that nobody
+-- forgets one whose end is not known.
+ALTER TABLE uploads ADD COLUMN step TEXT NOT NULL DEFAULT 'copy';
+
+-- Everything that is in the trash of a connection. A row is written before the thing gets there, and
+-- removed when it is back, or when it has certainly never left its place. It stays when its transfer is
+-- removed.
+CREATE TABLE trash (
+	n                 INTEGER PRIMARY KEY AUTOINCREMENT,
+	id                TEXT NOT NULL UNIQUE,
+	transfer          INTEGER NOT NULL, -- which can be gone, like the item
+	transfer_id       TEXT NOT NULL,
+	item              INTEGER NOT NULL,
+	connection        TEXT NOT NULL,
+	path              TEXT NOT NULL, -- where it was
+	place             TEXT NOT NULL, -- where it is
+	kind              TEXT NOT NULL,
+	size              INTEGER,
+	created_at        INTEGER NOT NULL,
+	upload            INTEGER NOT NULL DEFAULT 0, -- its row there, as long as nobody knows whether it has got here
+	restore           INTEGER NOT NULL DEFAULT 0  -- the last transfer that was asked to bring it back
+) STRICT;
+CREATE INDEX trash_by_transfer ON trash (transfer);
+CREATE INDEX trash_by_connection ON trash (connection);
 `

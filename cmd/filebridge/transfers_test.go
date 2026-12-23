@@ -114,7 +114,7 @@ func ptr[T any](v T) *T { return &v }
 func transferIn(state wire.TransferState, done int64) wire.Transfer {
 	return wire.Transfer{ID: "t_1", State: state, Scanned: true,
 		Sources:   []wire.Location{{Connection: "c_1", Path: "docs"}, {Connection: "c_1", Path: "a.txt"}},
-		Target:    wire.Location{Connection: wire.LocalID, Path: "srv/copy"},
+		Target:    &wire.Location{Connection: wire.LocalID, Path: "srv/copy"},
 		Files:     wire.FileCounts{Total: 10, Done: done},
 		Bytes:     wire.ByteCounts{Total: 2048, Done: done * 100},
 		CreatedAt: time.Date(2026, 12, 22, 21, 0, 0, 0, time.UTC),
@@ -241,7 +241,7 @@ func TestCopy(t *testing.T) {
 	if r.code != exitOK {
 		t.Errorf("exit code %d; %s", r.code, r.errOut)
 	}
-	want := &wire.NewTransfer{OnConflict: wire.KeepBoth, Target: scanning.Target, Sources: scanning.Sources}
+	want := &wire.NewTransfer{OnConflict: wire.KeepBoth, Target: scanning.Target, Sources: wire.Sources(scanning.Sources...)}
 	if !reflect.DeepEqual(f.queue.created, want) {
 		t.Errorf("sent %+v, want %+v", f.queue.created, want)
 	}
@@ -539,4 +539,15 @@ func TestDescribeTransfer(t *testing.T) {
 			t.Errorf("%d: got %q, want %q", size, got, want)
 		}
 	}
+}
+
+func (q *fakeQueue) Restore(context.Context, string) (wire.Transfer, error) { return q.call("restore") }
+
+func (q *fakeQueue) Trash(context.Context, string, string) (wire.Trash, error) {
+	_, err := q.call("trash")
+	return wire.Trash{}, err
+}
+
+func (q *fakeQueue) RestoreTrash(context.Context, []string) (wire.Transfer, error) {
+	return q.call("restore trash")
 }

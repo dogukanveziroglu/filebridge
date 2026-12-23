@@ -9,18 +9,57 @@ type Location struct {
 	Path       string `json:"path"`
 }
 
-// The answers to "the name exists already at the target". Nothing is ever replaced.
+// Operation is what a transfer does with its sources.
+type Operation string
+
+// The operations. None of them deletes anything for good.
 const (
-	KeepBoth = "keep_both" // the default: the new file becomes "name (2).ext"
-	Skip     = "skip"
+	OperationCopy    Operation = "copy"    // the default
+	OperationMove    Operation = "move"    // gives things another place in their connection, or another name
+	OperationDelete  Operation = "delete"  // puts things into the trash
+	OperationRestore Operation = "restore" // brings things back from the trash; made by the routes for that
 )
 
-// NewTransfer is the body of POST /v1/transfers. It copies files and whole folders into
-// the folder Target, which must exist.
+// The answers to "the name exists already at the target". Nothing is ever replaced.
+const (
+	KeepBoth = "keep_both" // the default without a new name: the new file becomes "name (2).ext"
+	Skip     = "skip"
+	Fail     = "fail" // the default with a new name, and only for a move: the error is "exists"
+)
+
+// Source is something that the user has chosen. Kind, Size and MTime are what the client has shown
+// of it. They are optional. A transfer can wait for hours before it begins, and if something else
+// has the name by then, a move or a delete leaves it alone, with the error "changed".
+type Source struct {
+	Location
+	Kind  EntryKind  `json:"kind,omitempty"`
+	Size  *int64     `json:"size,omitempty"`
+	MTime *time.Time `json:"mtime,omitempty"`
+}
+
+// Sources are things of which nobody has seen more than the path.
+func Sources(all ...Location) []Source {
+	sources := make([]Source, len(all))
+	for i, at := range all {
+		sources[i].Location = at
+	}
+	return sources
+}
+
+// NewTransfer is the body of POST /v1/transfers.
 type NewTransfer struct {
-	Sources    []Location `json:"sources"`
-	Target     Location   `json:"target"`
-	OnConflict string     `json:"on_conflict,omitempty"`
+	Operation Operation `json:"operation,omitempty"`
+	Sources   []Source  `json:"sources"`
+	// Target is the folder that the sources go into. It must exist. Only a delete has none.
+	Target *Location `json:"target,omitempty"`
+	// TargetHas is the name of something that the client has seen in the target folder. If it is
+	// not there when the transfer begins, this may be the empty folder below a disk that is not
+	// mounted, and the transfer waits.
+	TargetHas string `json:"target_has,omitempty"`
+	// Name is the new name of the only source. To rename something, move it into the folder that
+	// it is in.
+	Name       string `json:"name,omitempty"`
+	OnConflict string `json:"on_conflict,omitempty"` // not for a delete
 }
 
 // TransferState is what a transfer as a whole is doing.
@@ -36,14 +75,23 @@ const (
 	TransferCancelled TransferState = "cancelled"
 )
 
-// Transfer is one copy job, as GET /v1/transfers/{id} and the event "transfer" show it.
+// Transfer is one job, as GET /v1/transfers/{id} and the event "transfer" show it.
 type Transfer struct {
-	ID         string        `json:"id"`
-	Sources    []Location    `json:"sources"`
-	Target     Location      `json:"target"`
-	OnConflict string        `json:"on_conflict"`
-	State      TransferState `json:"state"`
-	Reason     *ErrorPayload `json:"reason"`
+	ID        string     `json:"id"`
+	Operation Operation  `json:"operation"`
+	Sources   []Location `json:"sources"`
+	// Target is null for a delete and a restore.
+	Target     *Location `json:"target"`
+	Name       string    `json:"name"`        // the new name of the only source, or ""
+	OnConflict string    `json:"on_conflict"` // "" for a delete and a restore
+	// Folders are those in which something appears or disappears, each once. Who shows one of
+	// them reads it again when the transfer has ended.
+	Folders []Location `json:"folders"`
+	// InTrash is how many things of this transfer are in the trash and can be put back. A folder
+	// counts as one.
+	InTrash int64         `json:"in_trash"`
+	State   TransferState `json:"state"`
+	Reason  *ErrorPayload `json:"reason"`
 	// Scanned is false while the folders are still being read, and Files and Bytes grow.
 	Scanned    bool       `json:"scanned"`
 	Files      FileCounts `json:"files"`
@@ -55,7 +103,7 @@ type Transfer struct {
 	FinishedAt *time.Time `json:"finished_at"`
 }
 
-// FileCounts add up the items of a transfer.
+// FileCounts add up the items of a transfer. A folder that is moved as a whole counts as one.
 type FileCounts struct {
 	Total   int64 `json:"total"`
 	Done    int64 `json:"done"`
@@ -84,22 +132,28 @@ const (
 	ItemCopying    ItemState = "copying"
 	ItemVerifying  ItemState = "verifying"
 	ItemCommitting ItemState = "committing"
+	ItemMoving     ItemState = "moving" // the server renames it: to its new place, to the trash or back
 	ItemDone       ItemState = "done"
 	ItemSkipped    ItemState = "skipped"
 	ItemFailed     ItemState = "failed"
 	ItemCancelled  ItemState = "cancelled"
 )
 
-// TransferItem is one file, or one thing that cannot be copied, such as a symbolic link.
+// TransferItem is one file, or one thing that is moved as a whole or cannot be copied, such as a
+// symbolic link.
 type TransferItem struct {
-	ID     string    `json:"id"`
-	Source Location  `json:"source"`
-	Target Location  `json:"target"`
-	State  ItemState `json:"state"`
-	Size   *int64    `json:"size"`
-	Bytes  int64     `json:"bytes"`
-	// Verified says how the copy was proven: "hash:<type>" or "readback". It is empty until
-	// the item is done.
+	ID     string     `json:"id"`
+	Kind   *EntryKind `json:"kind"` // null as long as nobody has looked
+	Source Location   `json:"source"`
+	Target *Location  `json:"target"` // null for a delete
+	// Trashed is where a deleted thing is now. It is null when the thing is not in the trash, or
+	// not any more.
+	Trashed *Location `json:"trashed"`
+	State   ItemState `json:"state"`
+	Size    *int64    `json:"size"`
+	Bytes   int64     `json:"bytes"`
+	// Verified says how the copy was proven: "hash:<type>" or "readback". "moved" means that the
+	// server has renamed it, so there was nothing to prove. It is empty until the item is done.
 	Verified string        `json:"verified"`
 	Error    *ErrorPayload `json:"error"`
 	// Attempts counts those that have failed. Waiting for a server is none.
@@ -120,6 +174,40 @@ const (
 	EventRemoved  = "transfer_removed"
 	EventResync   = "resync"
 )
+
+// TrashEntry is one thing in the trash, as GET /v1/trash shows it. It stays in this list when its
+// transfer is removed.
+type TrashEntry struct {
+	ID string `json:"id"`
+	// Path is where the thing was, and Place is where it is now, both in the same connection.
+	Connection string     `json:"connection"`
+	Path       string     `json:"path"`
+	Place      string     `json:"place"`
+	Kind       *EntryKind `json:"kind"` // null if nobody knows
+	Size       *int64     `json:"size"` // only of a file
+	DeletedAt  time.Time  `json:"deleted_at"`
+	Transfer   string     `json:"transfer"` // the id of the transfer that has put it there, or ""
+	// Restoring is true while a transfer is on its way that brings it back.
+	Restoring bool `json:"restoring"`
+}
+
+// Trash is one page of GET /v1/trash?connection=&cursor=, the newest first.
+type Trash struct {
+	Entries []TrashEntry `json:"entries"`
+	Next    *string      `json:"next"`
+}
+
+// RestoreTrash is the body of POST /v1/trash/restore.
+type RestoreTrash struct {
+	IDs []string `json:"ids"`
+}
+
+// NewFolder is the body of POST /v1/connections/{id}/folders. With Parents, the folders above are
+// made as well, and it is no error if the folder exists.
+type NewFolder struct {
+	Path    string `json:"path"`
+	Parents bool   `json:"parents,omitempty"`
+}
 
 // RemovedTransfer is the data of EventRemoved.
 type RemovedTransfer struct {

@@ -120,7 +120,9 @@ func (s *Service) Create(ctx context.Context, n wire.NewTransfer) (wire.Transfer
 	}
 	id := "t_" + strings.ToLower(rand.Text()[:12])
 	var connections []string
+	var chosen []wire.Location
 	for _, source := range n.Sources {
+		chosen = append(chosen, source.Location)
 		connections = appendNew(connections, source.Connection)
 	}
 	err := s.db.Write(ctx, func(tx *sql.Tx) error {
@@ -129,7 +131,7 @@ func (s *Service) Create(ctx context.Context, n wire.NewTransfer) (wire.Transfer
 			VALUES (?, ?, ?, ?, ?, 'active', ?) RETURNING n`,
 			id, packJSON(connections), n.Target.Connection, n.Target.Path, n.OnConflict, time.Now().UnixMilli()).Scan(&number)
 		if err == nil {
-			err = exec(tx, sqlf("INSERT INTO sources (transfer, list) VALUES (?, ?)", number, packJSON(n.Sources)))
+			err = exec(tx, sqlf("INSERT INTO sources (transfer, list) VALUES (?, ?)", number, packJSON(chosen)))
 		}
 		if err != nil {
 			return err
@@ -163,6 +165,9 @@ func check(n *wire.NewTransfer) error {
 	refuse := func(field, format string, args ...any) error {
 		return wire.Errorf(wire.CodeBadRequest, format, args...).WithField(field)
 	}
+	if n.Operation != "" && n.Operation != wire.OperationCopy {
+		return refuse("operation", "this version can only copy")
+	}
 	switch n.OnConflict {
 	case "":
 		n.OnConflict = wire.KeepBoth
@@ -176,21 +181,21 @@ func check(n *wire.NewTransfer) error {
 	usable := func(at wire.Location) bool {
 		return at.Connection != "" && !strings.HasPrefix(at.Path, "/") && !strings.HasSuffix(at.Path, "/")
 	}
-	if !usable(n.Target) {
+	if n.Target == nil || !usable(*n.Target) {
 		return refuse("target", "the target needs a connection, and a path that neither begins nor ends with /")
 	}
-	var sources []wire.Location
+	var sources []wire.Source
 	seen := map[wire.Location]bool{}
 	for _, source := range n.Sources {
-		if !usable(source) {
+		if !usable(source.Location) {
 			return refuse("sources", "a source needs a connection, and a path that neither begins nor ends with /")
 		}
 		// The planner asks again with the rules of the target for names.
 		if source.Connection == n.Target.Connection && within(n.Target.Path, source.Path, false) {
-			return refuse("target", "%s", intoItself(source))
+			return refuse("target", "%s", intoItself(source.Location))
 		}
-		if !seen[source] {
-			seen[source] = true
+		if !seen[source.Location] {
+			seen[source.Location] = true
 			sources = append(sources, source)
 		}
 	}
@@ -314,7 +319,7 @@ func has(tx *sql.Tx, query string, args ...any) (found bool, err error) {
 
 func (s *Service) view(t transfer, scanned bool) wire.Transfer {
 	v := wire.Transfer{
-		ID: t.id, Target: t.target, OnConflict: t.onConflict,
+		ID: t.id, Operation: wire.OperationCopy, Target: &t.target, OnConflict: t.onConflict, Folders: []wire.Location{t.target},
 		State: wire.TransferState(t.state), Scanned: scanned, Files: t.files, Bytes: t.bytes,
 		Warnings: t.warnings, CreatedAt: t.createdAt, FinishedAt: t.finishedAt,
 	}
@@ -415,7 +420,7 @@ func (s *Service) Items(ctx context.Context, id string, state wire.ItemState, cu
 func (s *Service) viewItem(t transfer, it item) wire.TransferItem {
 	v := wire.TransferItem{
 		ID: "i_" + strconv.FormatInt(it.n, 10), Source: it.source,
-		Target: wire.Location{Connection: t.target.Connection, Path: it.targetPath},
+		Target: &wire.Location{Connection: t.target.Connection, Path: it.targetPath},
 		State:  wire.ItemState(it.state), Size: it.size, Verified: it.verified, Error: it.reason, Attempts: it.attempts,
 	}
 	switch it.state {

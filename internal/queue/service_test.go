@@ -73,7 +73,7 @@ func at(connection, path string) wire.Location {
 
 func (b *bench) create(onConflict string, target wire.Location, sources ...wire.Location) wire.Transfer {
 	b.t.Helper()
-	t, err := b.Create(b.t.Context(), wire.NewTransfer{Sources: sources, Target: target, OnConflict: onConflict})
+	t, err := b.Create(b.t.Context(), wire.NewTransfer{Sources: wire.Sources(sources...), Target: &target, OnConflict: onConflict})
 	if err != nil {
 		b.t.Fatal(err)
 	}

@@ -447,3 +447,7 @@ func TestEscape(t *testing.T) {
 		}
 	}
 }
+
+func (f *fakeEngine) NewFolder(context.Context, string, wire.NewFolder) (wire.Entry, error) {
+	return wire.Entry{}, nil
+}

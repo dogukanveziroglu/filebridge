@@ -208,7 +208,7 @@ func TestWebSessionCannotCopyTheKeys(t *testing.T) {
 	copyFrom := func(target wire.Location, sources ...wire.Location) wire.Transfer {
 		t.Helper()
 		var begun wire.Transfer
-		resp := page.do(http.MethodPost, "/v1/transfers", nil, wire.NewTransfer{Sources: sources, Target: target}, &begun)
+		resp := page.do(http.MethodPost, "/v1/transfers", nil, wire.NewTransfer{Sources: wire.Sources(sources...), Target: &target}, &begun)
 		if resp.StatusCode != http.StatusCreated {
 			t.Fatalf("the transfer is refused: %s", resp.Status)
 		}

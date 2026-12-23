@@ -187,7 +187,7 @@ func startCopy(t *testing.T, runtime *rcl.Runtime, connection, source, onConflic
 	for _, entry := range entries {
 		from = append(from, wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(filepath.ToSlash(filepath.Join(source, entry.Name())), "/")})
 	}
-	tr, err := q.Create(t.Context(), wire.NewTransfer{Sources: from, Target: wire.Location{Connection: connection, Path: "usb/backup"}, OnConflict: onConflict})
+	tr, err := q.Create(t.Context(), wire.NewTransfer{Sources: wire.Sources(from...), Target: &wire.Location{Connection: connection, Path: "usb/backup"}, OnConflict: onConflict})
 	if err != nil {
 		t.Fatal(err)
 	}

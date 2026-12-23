@@ -450,3 +450,16 @@ func TestStoppingEngineHasNoEvents(t *testing.T) {
 	w := f.do(http.MethodGet, "/v1/events", "", func(r *http.Request) { *r = *r.WithContext(ctx) })
 	wantError(t, w, wire.CodeEngineStopping)
 }
+
+func (q *fakeQueue) Restore(_ context.Context, id string) (wire.Transfer, error) {
+	return q.note("restore", id)
+}
+
+func (q *fakeQueue) Trash(_ context.Context, connection, cursor string) (wire.Trash, error) {
+	_, err := q.note("trash", connection, cursor)
+	return wire.Trash{}, err
+}
+
+func (q *fakeQueue) RestoreTrash(_ context.Context, ids []string) (wire.Transfer, error) {
+	return q.note("restore trash", ids)
+}

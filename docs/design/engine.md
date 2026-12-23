@@ -300,8 +300,8 @@ Later in phase 1, `check` also returns the capabilities (section 8). Reserved fo
 |---|---|
 | 400, 401, 403, 421 | `bad_request`; `unauthorized`; `bad_origin`; `bad_host` |
 | 404 | `not_found` (connection, provider, challenge, client), `path_not_found` |
-| 409 | `trust_required` (with `details.challenge`), `not_a_folder`, `store_uninitialised`, `in_use` |
-| 422 | `option_invalid` (with `details.field`), `option_denied`, `setup_required` |
+| 409 | `trust_required` (with `details.challenge`), `not_a_folder`, `store_uninitialised`, `in_use` (with `details.transfer` if a transfer is in the way), `exists`, `changed` |
+| 422 | `option_invalid` (with `details.field`), `option_denied`, `setup_required`, `cannot_move` |
 | 423, 500 | `store_locked`, `store_wrong_key`; `store_damaged`, `store_save_failed`, `internal` |
 | 502, 503, 504 | `remote_auth_failed`, `remote_denied`, `remote_error`; `remote_unreachable`, `engine_stopping`; `remote_timeout` |
 
@@ -315,7 +315,7 @@ A connection that ended before the answer, and the HTTP statuses 429 and 503, ar
 
 Our own SQLite queue is the only truth. rclone jobs live in memory, are renumbered at restart and expire, so they are used only as the wrapper in `Do`.
 
-This part copies, and nothing else: nothing at the target is ever replaced, and nothing at the source is ever deleted. Replacing, moving and the trash come later in phase 1 (end of this section).
+This part copies, and gives things another place in their own connection: another folder, another name, or the trash and back. Nothing at a target is ever replaced, and nothing of the user is ever deleted for good. Replacing, moving between two connections and emptying the trash come later in phase 1 (end of this section).
 
 ### Routes
 
@@ -323,13 +323,17 @@ The JSON types are in `internal/wire/transfer.go`. The command line and the web 
 
 | Route | Result |
 |---|---|
-| `POST /v1/transfers` `{sources, target, on_conflict}` | 201 with the transfer; the folders are read afterwards; 404 `not_found` for an unknown connection; 400 `bad_request` with the field `sources` or `target` for a path that is wrong for every server (section 7, "Paths") |
+| `POST /v1/transfers` `{operation, sources, target, name, on_conflict, …}` | 201 with the transfer; the folders are read afterwards; 404 `not_found` for an unknown connection; 400 `bad_request` with the field `sources`, `target` or `name` for a path that is wrong for every server (section 7, "Paths"); 409 `in_use` with `details.transfer`, see "Moving, deleting and the trash" |
 | `GET /v1/transfers`, `GET /v1/transfers/{id}` | newest first; one transfer |
 | `GET /v1/transfers/{id}/items?state=&cursor=` | one page of files |
 | `POST /v1/transfers/{id}/pause`, `/resume`, `/cancel` | 200 with the transfer; asking twice is no error; `resume` also ends the wait of a waiting transfer |
 | `POST /v1/transfers/{id}/retry` | failed items go back into the queue; a folder is read again, and what is new in it is added |
 | `DELETE /v1/transfers/{id}` | removes a finished or cancelled transfer from the list, never a file |
 | `POST /v1/transfers/clear` | 200 `{removed}`; removes all transfers that have finished without a failed file and without a warning |
+| `POST /v1/transfers/{id}/restore` | 201 with a new transfer that brings back what this one has put into the trash; 400 if there is nothing |
+| `GET /v1/trash?connection=&cursor=` | one page of what is in the trash, the newest first |
+| `POST /v1/trash/restore` `{ids}` | 201 with a transfer that brings these back; 409 `in_use` if one of them is on its way back already |
+| `POST /v1/connections/{id}/folders` `{path, parents}` | 201 with the new folder as an entry; 409 `exists` |
 | `GET /v1/events` | server-sent events `transfer`, `transfer_removed`, `resync`; at most four per second for one transfer |
 
 A target is a folder that exists. Whether a path exists, and whether it may have empty names such as in `a//b`, turns out later, because the server has to be asked: then the item fails. A source is a file, a folder or, with an empty path, everything in a connection, whose content then goes right into the target. `cp` in the command line does the same (section 13).
@@ -383,13 +387,58 @@ Pause and cancel take effect at once. An upload that is complete still gets its 
 - **Known gap:** if an SFTP server goes away in the middle of a download, the error has the same mark as the end of a file. The copy is then taken for one whose source has changed, which is the reason that the user sees, and it can cost an attempt. The file is copied again all the same.
 - `resume` and `retry` try a waiting transfer again at once.
 
-**Database.** `state.db` comes from `modernc.org/sqlite`, which needs no cgo, in WAL mode with `synchronous=FULL`: what is written survives a power failure. Small changes that wait at the same time share one transaction, because each one has to wait for the disk. Its tables have a version. A file from a newer version keeps the engine from starting and is not changed. Every start checks the whole file. A damaged one is renamed to `state.db.damaged-<time>`, an empty one takes its place, and the engine warns until the user deletes the old file. Damage that is found later leaves the mark `state.db.is-damaged` for the next start. If the database cannot be written, for example on a full disk, all transfers wait with that reason. *Rejected:* bbolt. It is already in the module graph, but we would maintain the indexes by hand.
+### Moving, deleting and the trash
+
+`operation` says what a transfer does: `copy` (the default), `move`, `delete`, or `restore`, which only its own routes make. The last three have one item for everything that the user has chosen. The server gives it its new place as a whole, a folder too, with one rename. They read no folders, need no marker, and use none of the four places for copies: up to eight such steps run beside them.
+
+**The trash** is a folder beside the thing: `<folder>/.filebridge-trash/<operation>/<name>`, on this computer too. `<operation>` is the UTC time of the transfer and its id, such as `2026-12-23_140322_k3v9qx2m7abc`. So the path says by itself where the thing came from and when, also to another program and after our database is lost.
+- *Why there:* a rename within one folder is possible wherever deleting is, with few exceptions, and nobody can see more than before. A trash at the root of the connection is often on another disk of the server (each data set of a NAS is one) or in a place where the user may not write, and it can show a file to people who could not open its folder. We cannot set permissions over SFTP or SMB. The price is a hidden folder in every folder where something was deleted.
+- *Other names.* On FTP it is `filebridge-trash`, because some servers do not show names with a dot, and everywhere if the server refuses the dot. If the folder exists but nobody else may write into it, as in a folder that several accounts share, it is `.filebridge-trash-<operation>/<name>`.
+- *The table `trash`* has a row for each thing, from before its rename until it is back. The rows stay when the transfer is removed from the list. If a folder with a trash in it is moved, deleted or brought back, the places of these rows change in the same transaction.
+- A copy leaves out every trash that it finds in a folder. Whoever chooses the trash itself, or something in it, gets it copied.
+- When the last thing of an operation is back, its empty folder is removed. An empty `.filebridge-trash` is removed only on this computer.
+- *Not yet:* the trash of the system on this computer (freedesktop.org, `NSFileManager`), and the trash of the service, such as that of Google Drive. *Rejected:* a copy beside the file with the time in its name, because web servers, `conf.d` folders and media libraries would use it.
+
+**The chosen thing** is named by its path, and a transfer can wait for hours. So a client can send what it has shown of it: kind, size and time. The engine looks right before the rename, and if that is something else now, the item is `failed` with `changed` and nothing happens.
+
+**Order.** Copies that replace nothing can be done in any order; moves and deletes cannot. So `POST` answers 409 `in_use` if something that shall go away is the same as, above or below something that a transfer which has not ended reads, writes or takes away, and the other way round. The answer names that transfer. Names are compared without case here, which can refuse too much but never too little. A transfer that waits for a server for days therefore blocks a second wish for the same thing until it is cancelled. The same place through two connections is not noticed.
+
+**Moving** needs sources and a target in one connection, a connection that can rename, and a target folder that exists. With `name`, the only source gets a new name; that is also how something is renamed. If the name is taken:
+- `keep_both`, the default: `name (2).ext`, as for a copy;
+- `skip`: it stays where it is;
+- `fail`, the default with `name`: the item is `failed` with `exists`. Folders are never joined.
+
+If source and new place are the same path, the item is `done` without a step. If they differ only in the case or the Unicode form of the last name, the thing itself does not count as somebody who has the name; where the server ignores case, it goes there in two steps, over a name `fb-<id>.partial`.
+
+**The target folder** can be the empty one below a disk that is not mounted. For a copy the original stays; a move would hide the only one. So:
+- the folder has to be there right before the rename, and no step ever makes it;
+- on this computer the engine writes down where its disk is mounted when the request is accepted, and compares before and after each rename;
+- a client can send `target_has`, the name of something that it has seen in the folder. If that is gone, the transfer waits with `path_not_found`, like a copy whose marker is gone, until it is back or the user has paused and resumed the transfer.
+A thing that stays in its folder, and a way into the trash or back, need none of this: the thing itself proves the disk.
+
+**Putting back.** Each thing goes to where it was. Its folder is made again if it is gone, but only after the thing was seen in the trash. If the name is taken, it is called `name (2).ext`. A row of the table `trash` is removed when its thing is back, not when somebody asks for it, so a restore that was cancelled can be asked for again.
+
+**What is refused**, already in the answer to `POST` where that is possible: the root of a connection; a bucket or a share; something in a trash, for `delete`; a new name that is no single name, or that of a trash or of a temporary file. On this computer also the home folder and every folder above it, the places of the engine (see "The places of the engine" above), every folder that contains one of them, by its real path or by the path in the settings, and a folder in which a disk is mounted: the disk would go to the trash with it, and whoever empties that would delete what is on it. The check runs for both places of every rename.
+
+**Which connections.** Everything with real folders that can rename files and folders. Not yet: object stores, which would have to copy and delete each object, and `union`, `chunker`, `compress`, `cache` and `archive`, which rename one file in several steps and can lose it in between (*tested*). `combine` only within one of its parts: between two, rclone renames a file on the wrong server (*tested*). There, `POST` succeeds, and the items are `failed` with `cannot_move`. The engine never turns a refused rename into a copy by itself; a copy of a whole disk would be a surprise.
+
+**One rename and its answer.** A step writes its row in `uploads`, with `step` as `move` or `trash`, before its first request, and removes it with the result.
+- *Certainly nothing has happened* (the server has refused): the item is `failed`, or tried again if somebody has the file open. *Done:* the item is `done`, `verified` is `moved`.
+- *Everything else is unclear:* a lost answer, a time limit, the HTTP statuses 207, 423, 429 and 5xx. The server can still be at it. So the row stays, and the next attempt looks at both places first: only the old one means again, only the new one means done, both mean waiting and looking again, and at the end `failed` with both places in the text. Neither of the two, after a rename was sent, counts as done with a warning: a relative link leads nowhere in the trash, and then most servers do not show it.
+- The next call for the same thing waits until the last one has ended, also if nobody waits for its answer any more. rclone goes on with a rename after its caller has given up, and on FTP and SMB a rename replaces what has the name by then.
+- rclone would send a WebDAV `MOVE` again by itself; the engine lets it through once.
+- A step that has begun is finished after a pause or a cancellation, unless a look shows that the thing is still at its old place.
+
+### The database
+
+`state.db` comes from `modernc.org/sqlite`, which needs no cgo, in WAL mode with `synchronous=FULL`: what is written survives a power failure. Small changes that wait at the same time share one transaction, because each one has to wait for the disk. Its tables have a version. A file from a newer version keeps the engine from starting and is not changed. Every start checks the whole file. A damaged one is renamed to `state.db.damaged-<time>`, an empty one takes its place, and the engine warns until the user deletes the old file. Damage that is found later leaves the mark `state.db.is-damaged` for the next start. If the database cannot be written, for example on a full disk, all transfers wait with that reason. *Rejected:* bbolt. It is already in the module graph, but we would maintain the indexes by hand.
 
 ### Later in phase 1
 
 - **Capabilities**, returned by `check`: `{hashes, move, copy, share_link, quota, case_insensitive, uploads_visible, slow_mtime, folders_are_virtual}`. They come from rclone's `Features`, except `uploads_visible`, which is true if *any* backend below the connection has `PartialUploads`. rclone's own flag is false for chunker and cache over sftp, and for a union of sftp and an object store, although a half-written file is visible there.
-- **Replacing and moving.** An old file goes to the trash before the new one gets its name; if neither copy nor move exists, replacing needs explicit consent. On SFTP servers without `posix-rename`, rclone deletes the target before renaming (`backend/sftp/sftp.go:1980`), so our move to the trash must come first. A move deletes its source only after `hash` or `readback`.
-- **Trash.** The provider's own where it exists, otherwise `.filebridge-trash/<date>/<operation>/<path>` on the same connection. If the connection's root is above the buckets, the trash folder goes inside the bucket of the affected file, because `.filebridge-trash` is not a valid bucket name ([S3 rules](https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html)).
+- **Deleting for good and emptying the trash**, together with **replacing** (`replace` and `update` for `on_conflict`): the old file goes to the trash before the new one gets its name, and gets back if that fails. They come together because old versions fill a disk. Over SFTP, rclone's own ways follow symbolic links and would delete what they lead to (*tested:* `operations.Purge` emptied a folder outside), so this needs a walk of our own that sees links. Before replacing, two things have to be solved: a file keeps its permissions, and the time without a file of that name is one request long.
+- **Moving between two connections:** a copy, and then the original goes to the trash, a chosen folder as a whole and only if everything in it was copied and nothing has changed since. One more look afterwards finds two connections that lead to the same place. No folder list of FTP is complete, so from FTP a folder can only be copied.
+- **Object stores:** moving and deleting as a server-side copy, a check, and a delete of each object, never onto a place in the trash that is taken.
 - **Read-only and append-only** are properties of a connection, enforced in one place, `internal/rcl/safety`, and they apply to every wrapper above it.
 - Previews, schedules and folder sync are further planners on the same tables.
 
@@ -435,7 +484,7 @@ rclone's VFS cannot serve this layer. Its inode numbers are a process counter (`
 
 Accepted risks:
 - Programs running as the same user, and root, can use the engine, as with ssh-agent, and can ask an open vault for the key of the store.
-- A web session can read and write as much as the user: it can copy every file of the user to a server of its own, except those of the engine, and it can put a new file where the system starts programs from, such as `~/.config/autostart`. Copying never replaces a file, but a new one is enough for that. So whoever has the token of a session, for example from the profile folder of the browser, has as much as the login of the user, and the rule about codes that are used twice limits only the time. Limiting sessions to chosen folders would be the way out.
+- A web session can read and write as much as the user: it can copy every file of the user to a server of its own, except those of the engine, and it can put a new file where the system starts programs from, such as `~/.config/autostart`. It can also move files and put them into the trash, except the home folder, the places of the engine and what contains them; nothing is deleted for good. Copying never replaces a file, but a new one is enough for that. So whoever has the token of a session, for example from the profile folder of the browser, has as much as the login of the user, and the rule about codes that are used twice limits only the time. Limiting sessions to chosen folders would be the way out.
 - About 200 Go modules share memory with the secrets. Full provider coverage requires them; quick upgrades and `govulncheck` in CI are the answer.
 - With a key file, anyone who can read that file and the config folder can read all secrets. Restoring an old copy of the sealed file is not detected.
 - On targets other than the local disk, SFTP, WebDAV and S3, a file that somebody else writes under the same name in the moment between our last check and the rename is replaced: rclone offers no rename there that fails when the target exists. That concerns FTP, SMB, Azure Files, pCloud and wrappers such as crypt. In object stores other than S3, the moment lasts as long as the last bytes are on their way. The few other targets that cannot rename are only checked before the upload.
@@ -444,6 +493,9 @@ Accepted risks:
 - An edit of a source file during the copy that leaves both its size and its time as they were is not seen.
 - After a crash, a complete copy that was not proven yet can stay in an object store under its final name, without a warning if the transfer is cancelled then. If the source has changed meanwhile, the new version gets another name beside it.
 - `state.db` is the only list of what is half-copied. If it is deleted, or damaged and moved aside, unfinished copies stay at the targets; they are called `fb-<id>.partial`.
+- If the disk of a target folder on a server is not mounted when a move looks at it, and no client has said what was in the folder, the thing goes to the disk below the mount point and is hidden when the disk is back. For a move, unlike a copy, that is the only one.
+- A thing that somebody replaces in the moment between our look and the rename goes to its new place, or to the trash, in place of the one that was meant. Over FTP and SMB, a thing that gets the new name in that moment is replaced.
+- Whoever can read a file on a server can still read it in the trash beside it. That includes a web server that shows the folder.
 - Copies do not keep permission bits, so a private file of the local disk becomes readable as the umask allows.
 - If the engine crashes during an S3 upload in parts, the parts stay on the server, invisible, and can cost money. rclone's clean-up would also delete unfinished uploads of other programs, so it is not used.
 - Logs and `state.db` contain host and file names. On macOS, other local users can reach a mounted volume through NFS until phase 2 finds a better way.
@@ -522,6 +574,22 @@ A place in `cp` is `ID:PATH` or a path on this computer. With a `/` after the na
 16. No API answer and no log line at debug level contains a stored password, also when it is part of a URL or the server's error text repeats it; the same holds for the value of a custom header, the signature in an Azure address and the base64 form of a login. A file name with terminal control codes is printed escaped.
 17. A fatal error inside an rclone call returns an API error, and the engine stays up.
 18. *Manual, on a Mac, closes plan phase 0:* the trial extension lists a folder with `GET /v1/connections/{id}/files` from the real engine, using the address and credentials its app hands over. Paths may serve as item ids. Record the result in `WORKLOG.md`.
+
+### Moving, deleting and the trash (automated, `internal/acceptance`)
+
+With the built program and a key file. 10 runs in a real browser.
+
+1. Files, folders with content, links and names of every kind (as in 14 below) are renamed, moved to another folder, deleted and put back, on this computer and over SFTP, and arrive with the same content, size and time. Nothing else changes.
+2. The engine is killed at random moments of moves, deletes and restores. When it runs again, each thing is at exactly one place, and the engine can name it.
+3. The answer to a rename is lost, or comes after the time limit. The engine finds out what has happened and reports it.
+4. A link in a chosen folder, and a chosen link, are moved as links. What they lead to stays as it is.
+5. A deleted thing can be put back after its transfer was removed from the list, after a restore was cancelled, and after the folder above it was renamed or deleted.
+6. A name that is taken is never replaced: `mv` gives another name, `rename` is refused.
+7. If something else has the name by the time the transfer begins, it stays, with `changed`.
+8. A second transfer for something that is being taken away is refused with `in_use` and the id of the first one, in both orders.
+9. The home folder, the root of a connection, the places of the engine, a folder that contains one of them and a folder with a mounted disk in it are refused, through a link and through a second connection too.
+10. The web screens rename, move, delete, undo and make folders, and show a page of the trash.
+11. A move to a folder whose disk is not mounted waits, on this computer always and on a server if the client has said what was in the folder.
 
 ### Copying (automated, `internal/acceptance`)
 

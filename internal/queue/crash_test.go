@@ -381,7 +381,7 @@ func (m *model) step() {
 		}
 		conflict := []string{wire.KeepBoth, wire.Skip}[m.random.IntN(2)]
 		var tr wire.Transfer
-		tr, err = m.Create(ctx, wire.NewTransfer{Sources: sources, Target: at(target, ""), OnConflict: conflict})
+		tr, err = m.Create(ctx, wire.NewTransfer{Sources: wire.Sources(sources...), Target: new(at(target, "")), OnConflict: conflict})
 		m.ids = append(m.ids, tr.ID)
 	case n < 6:
 		if m.silent && m.unmounted {

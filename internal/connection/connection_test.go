@@ -530,7 +530,7 @@ func TestDelete(t *testing.T) {
 func TestDeleteWithTransfers(t *testing.T) {
 	const id = "c_1"
 	as := func(state wire.TransferState, source, target string) wire.Transfer {
-		return wire.Transfer{ID: "t_1", State: state, Target: wire.Location{Connection: target},
+		return wire.Transfer{ID: "t_1", State: state, Target: &wire.Location{Connection: target},
 			Sources: []wire.Location{{Connection: "c_3"}, {Connection: source}}}
 	}
 	for _, test := range []struct {
@@ -665,3 +665,7 @@ func TestTrust(t *testing.T) {
 	}
 	wantCalls(t, f, "answer x", "answer y replace")
 }
+
+func (q fakeQueue) InTrash(context.Context, string) (int, error) { return 0, nil }
+
+func (q fakeQueue) ForgetTrash(context.Context, string) error { return nil }

@@ -62,7 +62,7 @@ func TestOwnFiles(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	files := ownFiles{Files: passed{}, store: connections, runtime: runtime, places: func() []string {
+	files := ownFiles{files: passed{}, store: connections, runtime: runtime, places: func() []string {
 		return []string{dirs.Config, dirs.State, dirs.Cache, dirs.Runtime, filepath.Join(folder, "gone"), "", keyFile}
 	}}
 

@@ -32,7 +32,7 @@ import (
 func (e *engine) copy(onConflict string, target wire.Location, sources ...wire.Location) string {
 	e.t.Helper()
 	var t wire.Transfer
-	err := e.do(http.MethodPost, "/v1/transfers", wire.NewTransfer{Sources: sources, Target: target, OnConflict: onConflict}, &t)
+	err := e.do(http.MethodPost, "/v1/transfers", wire.NewTransfer{Sources: wire.Sources(sources...), Target: &target, OnConflict: onConflict}, &t)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -337,8 +337,8 @@ func TestImpossiblePaths(t *testing.T) {
 	for _, path := range []string{"..", "a/../b", "a/./b", `a\..\b`, "a/．．/b", "a\x00b", "/a", "a/"} {
 		bad := wire.Location{Connection: wire.LocalID, Path: path}
 		for field, n := range map[string]wire.NewTransfer{
-			"sources": {Sources: []wire.Location{good, bad}, Target: wire.Location{Connection: wire.LocalID, Path: "b"}},
-			"target":  {Sources: []wire.Location{good}, Target: bad},
+			"sources": {Sources: wire.Sources(good, bad), Target: &wire.Location{Connection: wire.LocalID, Path: "b"}},
+			"target":  {Sources: wire.Sources(good), Target: &bad},
 		} {
 			err := wantCode(t, e.do(http.MethodPost, "/v1/transfers", n, nil), wire.CodeBadRequest)
 			if err.Details == nil || err.Details.Field != field {

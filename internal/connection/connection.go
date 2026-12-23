@@ -46,6 +46,11 @@ type Queue interface {
 	// the connection, and a part of the name that it has until then. Both are empty if there
 	// is none. Its transfer can have been cancelled or removed.
 	Unfinished(ctx context.Context, connection string) (path, mark string, err error)
+	// InTrash returns how many things are in the trash of the connection. Without the connection,
+	// nobody can put them back.
+	InTrash(ctx context.Context, connection string) (int, error)
+	// ForgetTrash removes them from the list of the trash, and touches no file.
+	ForgetTrash(ctx context.Context, connection string) error
 }
 
 // Service implements the connection routes of the API.
@@ -217,7 +222,7 @@ func (s *Service) unused(id string, force bool) error {
 			continue
 		}
 		uses := func(at wire.Location) bool { return at.Connection == id }
-		if uses(t.Target) || slices.ContainsFunc(t.Sources, uses) {
+		if t.Target != nil && uses(*t.Target) || slices.ContainsFunc(t.Sources, uses) {
 			return wire.Errorf(wire.CodeInUse, "the transfer %s uses this connection; cancel it or wait for its end", t.ID)
 		}
 	}

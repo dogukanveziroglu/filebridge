@@ -1,11 +1,12 @@
-// Package queue copies files between connections. Its database is the only truth about
-// what has been asked, what is done and what comes next. See docs/design/engine.md,
-// section 8.
+// Package queue copies files between connections, gives them other places in their own, and puts
+// them into the trash and back. Its database is the only truth about what has been asked, what is
+// done and what comes next. See docs/design/engine.md, section 8.
 package queue
 
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -54,6 +55,79 @@ type Files interface {
 	// complete file under the final name that may be from this upload stays if that cannot
 	// be proven; the next Upload recognises it by its content.
 	Discard(ctx context.Context, u Upload) error
+
+	// Look describes one thing without reading the folder that it is in, where the server can say
+	// it in another way. A symbolic link of the local disk is a link. Most servers show what a
+	// link leads to instead. The error is path_not_found only if there is certainly nothing.
+	Look(ctx context.Context, at wire.Location) (wire.Entry, error)
+	// Move gives one thing another place in its connection, with one request, and never through the
+	// engine. It replaces nothing, makes no folder, and does not follow a symbolic link. nil means
+	// that the thing is at its new place and not at the old one any more. The other answers:
+	//
+	//   - ErrExists: something has the new name. path_not_found: there is nothing at the old place,
+	//     or the folder of the new one is missing. ErrCannotMove: the server cannot do it, because the
+	//     places are on two disks, for example. After these, nothing has happened.
+	//   - A Refused error: nothing has happened either, and the error says why.
+	//   - ErrPartly: the thing is at both places, at each of them perhaps only in part.
+	//   - Every other error: nobody knows. The server may still do it, or have done it. The next call
+	//     needs Again.
+	Move(ctx context.Context, m Move) error
+	// TrashFolder makes the folder for what one operation takes out of a folder, and returns its
+	// path. It is <folder>/.filebridge-trash/<operation>, or another one if the server refuses that;
+	// IsTrash knows them all. It is no error if it exists. The error is path_not_found if the folder
+	// itself is missing, which can be on a disk that is not mounted.
+	TrashFolder(ctx context.Context, folder wire.Location, operation string) (path string, err error)
+	// Tidy removes a folder that TrashFolder has made, if nothing is in it any more. Whether that
+	// has worked is not important.
+	Tidy(ctx context.Context, at wire.Location)
+}
+
+// Move is one thing that gets another place in its connection.
+type Move struct {
+	// Item is unique for ever, like that of an Upload. The next call for the same one waits until
+	// the last one has really ended, also if nobody has waited for that any more.
+	Item       string
+	Connection string
+	From, To   string
+	Kind       wire.EntryKind // as Look has said
+	// Again says that a call for this item has begun before and that nobody knows how it has ended.
+	// Move looks at both places before it sends anything.
+	Again bool
+	// Ask, with Again, only finds out how it has ended. If the thing is still at its old place, the
+	// error is ErrNotMoved.
+	Ask bool
+}
+
+// The answers of Move, see there.
+var (
+	ErrCannotMove = errors.New("the server cannot give it that place")
+	ErrNotMoved   = errors.New("it is still at its old place")
+	ErrPartly     = errors.New("the server has moved only a part of it")
+)
+
+// Refused marks an error of Move after which nothing has happened for certain.
+type Refused struct{ Err error }
+
+func (r *Refused) Error() string { return r.Err.Error() }
+func (r *Refused) Unwrap() error { return r.Err }
+
+// The names of the folders in which deleted things are, beside their old places.
+const (
+	TrashName = ".filebridge-trash"
+	// VisibleTrashName is for servers that refuse a dot in front, or do not show such names.
+	VisibleTrashName = "filebridge-trash"
+)
+
+// IsTrash reports whether a folder has the name of a trash. If nobody but its owner can write
+// into a TrashName, the others have folders of their own: TrashName, a hyphen and the operation.
+func IsTrash(name string) bool {
+	name = key(name, true)
+	for _, trash := range []string{TrashName, VisibleTrashName} {
+		if trash = key(trash, true); name == trash || strings.HasPrefix(name, trash+"-") {
+			return true
+		}
+	}
+	return false
 }
 
 // ErrExists means that the final name is taken by something else.

@@ -47,15 +47,21 @@ queue_tests() { # PATTERN SKIPPED
 
 linux() { [ "$(uname)" = Linux ]; }
 
-queue() {
-	# Its tests do not run side by side by themselves, so several processes share them.
+# The tests of the queue do not run side by side by themselves, so several processes share them.
+queue() { # NUMBER...
+	local number
 	go test -c $RACE -o "$LOGS/queue.test" ./internal/queue || exit 1
-	start queue-1 queue_tests '^TestRealBackend$' '^$'
-	start queue-2 queue_tests '^Test[A-L]' '^$'
-	start queue-3 queue_tests '^Test[M-R]' '^TestRealBackend$'
-	start queue-4 queue_tests '^Test[^A-R]' '^$'
-	start state packages ./internal/state
+	for number; do
+		case $number in
+		1) start queue-1 queue_tests '^TestRealBackend$' '^$' ;;
+		2) start queue-2 queue_tests '^Test[A-L]' '^$' ;;
+		3) start queue-3 queue_tests '^Test[M-R]' '^TestRealBackend$' ;;
+		4) start queue-4 queue_tests '^Test[^A-R]' '^$' ;;
+		esac
+	done
 }
+
+state() { start state packages ./internal/state; }
 
 programs() {
 	start programs packages ./internal/acceptance ./cmd/filebridge
@@ -86,10 +92,12 @@ others() {
 	fi
 }
 
-[ $# -gt 0 ] || set -- queue programs rcl others
+[ $# -gt 0 ] || set -- queue state programs rcl others
 for part; do
 	case $part in
-	queue | programs | rcl | others) $part ;;
+	queue) queue 1 2 3 4 ;;
+	queue-[1-4]) queue "${part#queue-}" ;;
+	state | programs | rcl | others) $part ;;
 	*) echo "there is no part $part" >&2 && exit 2 ;;
 	esac
 done
