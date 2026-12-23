@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# The tests of the engine, in parts:
+#
+#	scripts/test.sh               all of them at the same time, for a computer with many cores
+#	scripts/test.sh queue rcl     only these; in the CI, every part has a computer of its own
+#
+# RACE= switches the race detector off, which makes SQLite many times slower. The files of the
+# tests go to $TEST_TMPDIR. It should be in memory and have a short path: every copied file waits
+# several times until it is on the disk, and sockets are below it. The logs go to $LOGS.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+RACE=${RACE--race}
+LOGS=${LOGS:-$(mktemp -d)}
+mkdir -p "$LOGS" && LOGS=$(cd "$LOGS" && pwd) || exit 1
+
+wrapper=
+if [ -n "${TEST_TMPDIR:-}" ]; then
+	# Only for the tests. What Go builds is too large for it.
+	wrapper=$LOGS/with-tmpdir
+	printf '#!/bin/sh\nTMPDIR="%s" GOTMPDIR="%s" exec "$@"\n' "$TEST_TMPDIR" "$TEST_TMPDIR" >"$wrapper"
+	chmod +x "$wrapper"
+fi
+
+names=() pids=() needed=()
+start() { # NAME COMMAND...
+	local name=$1
+	shift
+	"$@" >"$LOGS/$name.out" 2>&1 &
+	names+=("$name")
+	pids+=($!)
+}
+
+# need names a test that must have run. A test that is skipped passes, and so does one whose parts
+# are all skipped. On other computers than those of the CI, some of them are skipped for a reason.
+need() { # NAME TEST...
+	local name=$1 test
+	shift
+	for test; do needed+=("$name $test"); done
+}
+
+# -count=1 because Go does not notice when a test that runs other programs has to run again.
+packages() { go test $RACE -count=1 -timeout 25m -v ${wrapper:+-exec "$wrapper"} "$@"; }
+
+queue_tests() { # PATTERN SKIPPED
+	cd internal/queue && $wrapper "$LOGS/queue.test" -test.v -test.count=1 -test.timeout=25m "-test.run=$1" "-test.skip=$2"
+}
+
+linux() { [ "$(uname)" = Linux ]; }
+
+queue() {
+	# Its tests do not run side by side by themselves, so several processes share them.
+	go test -c $RACE -o "$LOGS/queue.test" ./internal/queue || exit 1
+	start queue-1 queue_tests '^TestRealBackend$' '^$'
+	start queue-2 queue_tests '^Test[A-L]' '^$'
+	start queue-3 queue_tests '^Test[M-R]' '^TestRealBackend$'
+	start queue-4 queue_tests '^Test[^A-R]' '^$'
+	start state packages ./internal/state
+}
+
+programs() {
+	start programs packages ./internal/acceptance ./cmd/filebridge
+	if linux; then
+		need programs TestUnmountedDisk TestNoSpaceOnTheDisk TestCopyWaitsForTheVault TestFirstStartOnADesktop TestVaultThatDoesNotAnswer
+	fi
+}
+
+rcl() {
+	start rcl packages ./internal/rcl/...
+	if linux; then need rcl TestNoServerIsNoSuccess; fi
+}
+
+# others is everything that is in no other part, so a new package cannot be forgotten. That
+# includes the licence list (internal/licences).
+others() {
+	local all
+	all=$(go list ./... | grep -v -E '/(internal/(queue|state|acceptance|rcl)|cmd/filebridge)(/|$)') || exit 1
+	start others packages $all
+	if linux; then
+		need others TestGnomeKeyring TestUnlock
+	elif [ -n "${FILEBRIDGE_TEST_KEYCHAIN:-}" ]; then
+		need others TestKeychain
+		# The program is built without cgo, the race detector needs it, and the calls into the
+		# system take another way with each.
+		RACE='' CGO_ENABLED=0 start vault packages ./internal/vault
+		need vault TestKeychain
+	fi
+}
+
+[ $# -gt 0 ] || set -- queue programs rcl others
+for part; do
+	case $part in
+	queue | programs | rcl | others) $part ;;
+	*) echo "there is no part $part" >&2 && exit 2 ;;
+	esac
+done
+
+failed=0
+for i in "${!pids[@]}"; do
+	name=${names[$i]}
+	if wait "${pids[$i]}"; then
+		echo "ok    $name"
+	else
+		failed=1
+		echo "FAIL  $name, see $LOGS/$name.out"
+		grep -E '^(FAIL|panic:|--- FAIL)|^ +--- FAIL|_test\.go:[0-9]+:|WARNING: DATA RACE' "$LOGS/$name.out" | cut -c1-400
+	fi
+done
+if [ "${CI:-}" = true ]; then
+	for entry in "${needed[@]+"${needed[@]}"}"; do
+		log=$LOGS/${entry% *}.out test=${entry#* }
+		if ! grep -q "^--- PASS: $test " "$log" || grep -qE -e "--- SKIP: $test[/ ]" "$log"; then
+			failed=1
+			echo "FAIL  $test did not run or was skipped, at least in part"
+		fi
+	done
+fi
+echo "after $SECONDS seconds"
+exit $failed

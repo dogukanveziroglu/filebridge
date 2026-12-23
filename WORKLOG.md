@@ -86,3 +86,9 @@
 - **Done:** `TestNoServerIsNoSuccess` failed once on a computer of GitHub: a time limit of one second ended the request to a provider before it was sent. The test now asks again until the server was asked. It also waits until rclone has ended an attempt that was given up, because two at a time change the same variable in the qingstor library.
 - **Result:** with 15 % of one processor core the old test failed in four of four runs, the new one passed in six of six.
 - **Files:** `internal/rcl/offline_linux_test.go`
+
+## 2026-12-23 14:23 — The Linux tests use all cores; the main branch is protected
+- **Question (user):** can the Linux side of the CI run on the computer of the developer? It is faster there (81 seconds instead of 5 to 7 minutes), but a computer that works for a public repository runs the code of everybody who opens a pull request. So the CI stays at GitHub, and the same tests run here before every push.
+- **Done:** `scripts/test.sh` runs all tests of the engine side by side, here and in the CI. The tests of the queue do not run side by side by themselves and are shared by four processes. In the CI, a test that must not be skipped makes the run fail if it was.
+- **Done (asked for by the user):** rules for `main` on GitHub: it cannot be deleted, its history cannot be changed, and changes come only through pull requests. When the new job `all checks` is in `main`, it becomes a condition for merging.
+- **Files:** `scripts/test.sh`, `.github/workflows/ci.yml`

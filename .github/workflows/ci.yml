@@ -108,28 +108,25 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # In parts that run at the same time, because the computers have only two to four cores. The
-  # race detector makes SQLite many times slower. So on macOS, the tests that use it most run
-  # without it; on Linux, everything runs with it.
+  # In parts that run at the same time, see scripts/test.sh. The race detector makes SQLite many
+  # times slower. So on macOS, the tests that use it most run without it; on Linux, everything runs
+  # with it.
   test:
     needs: screens
-    name: test (${{ matrix.os }}, ${{ matrix.part }})
+    name: test (${{ matrix.os }}, ${{ matrix.parts }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, part: queue-1, race: -race }
-          - { os: ubuntu-latest, part: queue-2, race: -race }
-          - { os: ubuntu-latest, part: programs, race: -race }
-          - { os: ubuntu-latest, part: others, race: -race }
-          - { os: macos-latest, part: queue }
-          - { os: macos-latest, part: programs }
-          - { os: macos-latest, part: others, race: -race }
+          - { os: ubuntu-latest, parts: queue, race: -race }
+          - { os: ubuntu-latest, parts: programs, race: -race }
+          - { os: ubuntu-latest, parts: rcl, race: -race }
+          - { os: ubuntu-latest, parts: others, race: -race }
+          - { os: macos-latest, parts: queue }
+          - { os: macos-latest, parts: programs }
+          - { os: macos-latest, parts: rcl others, race: -race }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash # also stops when a program before a | fails
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -146,70 +143,27 @@ jobs:
           path: ui/dist
       # Fails if there are none, and a test of the built screens would be skipped.
       - run: go generate ./internal/webui
-      # One test starts a process without a network, and others one with a disk of its own.
-      # Ubuntu forbids that by default. The vaults need these programs.
+      # One test starts a process without a network, and others one with a disk of its own. Ubuntu
+      # forbids that by default. The vaults need these programs. The files of the tests go to memory.
       - if: runner.os == 'Linux'
         run: |
           sudo sysctl -e -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends dbus-daemon gnome-keyring
-      # Every copied file waits until it is on the disk, several times. The disks of these computers
-      # need so long for it that the tests would measure little else.
-      - if: runner.os == 'Linux'
-        run: |
           sudo mkdir /ram
           sudo mount -t tmpfs -o size=4g,mode=1777 tmpfs /ram
-          # Only for the tests: what Go builds is too large for it. The path has to be short, because
-          # sockets are below it.
-          echo "GOFLAGS=-exec=/ram/in-memory" >> "$GITHUB_ENV"
-          printf '#!/bin/sh\nTMPDIR=/ram GOTMPDIR=/ram exec "$@"\n' > /ram/in-memory
-          chmod +x /ram/in-memory
-      # -count=1 because Go does not notice when a test that runs other programs has to run
-      # again. "others" includes the licence list (internal/licences) and is everything that is
-      # in no other part, so a new package cannot be forgotten.
+          echo "TEST_TMPDIR=/ram" >> "$GITHUB_ENV"
       - env:
-          PART: ${{ matrix.part }}
           RACE: ${{ matrix.race }}
+          LOGS: ${{ runner.temp }}/logs
           # Only on macOS is a real keychain.
           FILEBRIDGE_TEST_KEYCHAIN: ${{ runner.os == 'macOS' && '1' || '' }}
-        run: |
-          run() { go test $RACE -count=1 -timeout 25m -v "$@" | tee result.out | grep -E '^(ok|FAIL|panic:|--- FAIL)|^ +--- FAIL|_test\.go:[0-9]+:' ; }
-          case "$PART" in
-            queue)    run ./internal/queue ./internal/state ;;
-            queue-1)  run -run '^Test[A-M]' ./internal/queue ;;
-            queue-2)  run -run '^Test[^A-M]' ./internal/queue && go test $RACE -count=1 ./internal/state ;;
-            programs) run ./internal/acceptance ./cmd/filebridge ;;
-            others)   go vet ./...
-                      run $(go list ./... | grep -v -E '/(internal/(queue|state|acceptance)|cmd/filebridge)$') ;;
-          esac
-      # A test that is skipped passes. These must not be skipped, and one whose parts are all
-      # skipped passes as well.
-      - if: runner.os == 'Linux' && matrix.part == 'others'
-        run: |
-          for name in NoServerIsNoSuccess GnomeKeyring Unlock; do
-            grep "^--- PASS: Test$name " result.out
-          done
-      - if: runner.os == 'Linux' && matrix.part == 'programs'
-        run: |
-          for name in UnmountedDisk NoSpaceOnTheDisk CopyWaitsForTheVault FirstStartOnADesktop VaultThatDoesNotAnswer; do
-            grep "^--- PASS: Test$name " result.out
-            if grep -E -e "--- SKIP: Test$name(/| )" result.out; then exit 1; fi
-          done
-      # The program is built without cgo, the race detector needs it, and the calls into the
-      # system take another way with each.
-      - if: runner.os == 'macOS' && matrix.part == 'others'
-        env:
-          FILEBRIDGE_TEST_KEYCHAIN: "1"
-        run: |
-          grep '^--- PASS: TestKeychain ' result.out
-          CGO_ENABLED=0 go test -count=1 -v -timeout 5m ./internal/vault | tee result.out
-          grep '^--- PASS: TestKeychain ' result.out
-      # The log above has only the lines that matter most.
+        run: scripts/test.sh ${{ matrix.parts }}
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: failures ${{ matrix.os }} ${{ matrix.part }}
-          path: result.out
+          name: failures ${{ matrix.os }} ${{ matrix.parts }}
+          path: ${{ runner.temp }}/logs/*.out
           if-no-files-found: ignore
           retention-days: 7
 
@@ -219,9 +173,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: amd64, vet: true }
           - { goos: linux, goarch: arm64 }
-          - { goos: darwin, goarch: arm64 }
+          - { goos: darwin, goarch: arm64, vet: true }
           - { goos: darwin, goarch: amd64 }
           - { goos: windows, goarch: amd64 }
     runs-on: ubuntu-latest
@@ -243,6 +197,9 @@ jobs:
           name: screens
           path: internal/webui/dist
       - run: go build -o /dev/null ./cmd/filebridge
+      # Here, because it needs the packages as they were just built, and not those of the tests.
+      - if: matrix.vet
+        run: go vet ./...
 
   vulnerabilities:
     runs-on: ubuntu-latest
@@ -255,3 +212,17 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  # The rules of the main branch ask for this one alone, so all others can be renamed or split.
+  all-checks:
+    name: all checks
+    if: always()
+    needs: [screens, screens-test, browser, test, build, vulnerabilities]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do [ "$result" = success ] || exit 1; done
