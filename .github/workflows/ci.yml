@@ -4,9 +4,15 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch: # by hand, on any branch
 
 permissions:
   contents: read
+
+# A new push to a pull request ends the tests of the one before.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Actions are pinned by commit, because a tag can be moved to other code.
 jobs:
@@ -102,14 +108,28 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # In parts that run at the same time, because the computers have only two to four cores. The
+  # race detector makes SQLite many times slower. So on macOS, the tests that use it most run
+  # without it; on Linux, everything runs with it.
   test:
     needs: screens
+    name: test (${{ matrix.os }}, ${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        include:
+          - { os: ubuntu-latest, part: queue-1, race: -race }
+          - { os: ubuntu-latest, part: queue-2, race: -race }
+          - { os: ubuntu-latest, part: programs, race: -race }
+          - { os: ubuntu-latest, part: others, race: -race }
+          - { os: macos-latest, part: queue }
+          - { os: macos-latest, part: programs }
+          - { os: macos-latest, part: others, race: -race }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash # also stops when a program before a | fails
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -123,49 +143,61 @@ jobs:
           path: ui/dist
       # Fails if there are none, and a test of the built screens would be skipped.
       - run: go generate ./internal/webui
-      - run: go vet ./...
-      # One test starts a process without a network. Ubuntu forbids that by default, and the
-      # test would be skipped. A skipped test passes, so this step makes sure that it runs.
+      # One test starts a process without a network, and others one with a disk of its own.
+      # Ubuntu forbids that by default. The vaults need these programs.
       - if: runner.os == 'Linux'
         run: |
           sudo sysctl -e -w kernel.apparmor_restrict_unprivileged_userns=0
-          go test -race -count=1 -v -run '^TestNoServerIsNoSuccess$' ./internal/rcl | tee result.out
-          grep '^--- PASS: TestNoServerIsNoSuccess' result.out
-      # The same for the tests of the vaults: without these programs, or without the
-      # variable, they would be skipped. "shell: bash" also stops when go test fails.
-      - if: runner.os == 'Linux'
-        shell: bash
-        run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends dbus-daemon gnome-keyring
-          go test -race -count=1 -v ./internal/vault | tee result.out
-          grep '^--- PASS: TestGnomeKeyring ' result.out
-          grep '^--- PASS: TestUnlock ' result.out
-      # And for copies that need a disk of their own or a vault. A test whose parts are all
-      # skipped passes as well.
-      - if: runner.os == 'Linux'
-        shell: bash
+      # -count=1 because Go does not notice when a test that runs other programs has to run
+      # again. "others" includes the licence list (internal/licences) and is everything that is
+      # in no other part, so a new package cannot be forgotten.
+      - env:
+          PART: ${{ matrix.part }}
+          RACE: ${{ matrix.race }}
+          # Only on macOS is a real keychain.
+          FILEBRIDGE_TEST_KEYCHAIN: ${{ runner.os == 'macOS' && '1' || '' }}
         run: |
-          go test -race -count=1 -v -run '^Test(UnmountedDisk|NoSpaceOnTheDisk|CopyWaitsForTheVault|FirstStartOnADesktop|VaultThatDoesNotAnswer)$' ./internal/acceptance | tee result.out
-          for name in UnmountedDisk NoSpaceOnTheDisk CopyWaitsForTheVault FirstStartOnADesktop VaultThatDoesNotAnswer; do
+          run() { go test $RACE -count=1 -timeout 25m -v "$@" | tee result.out | grep -E '^(ok|FAIL|panic:|--- FAIL)|^ +--- FAIL|_test\.go:[0-9]+:' ; }
+          case "$PART" in
+            queue)    run ./internal/queue ./internal/state ;;
+            queue-1)  run -run '^Test[A-M]' ./internal/queue ;;
+            queue-2)  run -run '^Test[^A-M]' ./internal/queue && go test $RACE -count=1 ./internal/state ;;
+            programs) run ./internal/acceptance ./cmd/filebridge ;;
+            others)   go vet ./...
+                      run $(go list ./... | grep -v -E '/(internal/(queue|state|acceptance)|cmd/filebridge)$') ;;
+          esac
+      # A test that is skipped passes. These must not be skipped, and one whose parts are all
+      # skipped passes as well.
+      - if: runner.os == 'Linux' && matrix.part == 'others'
+        run: |
+          for name in NoServerIsNoSuccess GnomeKeyring Unlock; do
             grep "^--- PASS: Test$name " result.out
           done
-          if grep -e '--- SKIP' result.out; then exit 1; fi
-      # Only here is a real keychain. The program is built without cgo, the race detector
-      # needs it, and the calls into the system take another way with each.
-      - if: runner.os == 'macOS'
+      - if: runner.os == 'Linux' && matrix.part == 'programs'
+        run: |
+          for name in UnmountedDisk NoSpaceOnTheDisk CopyWaitsForTheVault FirstStartOnADesktop VaultThatDoesNotAnswer; do
+            grep "^--- PASS: Test$name " result.out
+            if grep -E -e "--- SKIP: Test$name(/| )" result.out; then exit 1; fi
+          done
+      # The program is built without cgo, the race detector needs it, and the calls into the
+      # system take another way with each.
+      - if: runner.os == 'macOS' && matrix.part == 'others'
         env:
           FILEBRIDGE_TEST_KEYCHAIN: "1"
-        shell: bash
         run: |
-          for cgo in 0 1; do
-            CGO_ENABLED=$cgo go test -count=1 -v -timeout 5m ./internal/vault | tee result.out
-            grep '^--- PASS: TestKeychain ' result.out
-          done
-      # This includes the licence list (internal/licences). -count=1 because Go does
-      # not notice when a test that runs other programs has to run again. The time limit
-      # is longer than usual because internal/acceptance builds the program first.
-      - run: go test -race -count=1 -timeout 25m ./...
+          grep '^--- PASS: TestKeychain ' result.out
+          CGO_ENABLED=0 go test -count=1 -v -timeout 5m ./internal/vault | tee result.out
+          grep '^--- PASS: TestKeychain ' result.out
+      # The log above has only the lines that matter most.
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: failures ${{ matrix.os }} ${{ matrix.part }}
+          path: result.out
+          if-no-files-found: ignore
+          retention-days: 7
 
   build:
     needs: screens

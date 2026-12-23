@@ -185,8 +185,12 @@ func TestLocalLinksAndSpecialFiles(t *testing.T) {
 	}
 	ctx, root := listingContext(t), t.TempDir()
 	write(t, root, "sub/", "sub/file.txt", "sub/folder/")
+	badNames := true
 	for name, target := range map[string]string{"to-file": "file.txt", "to-folder": "folder", "nowhere": "gone", "bad\xff": "gone"} {
-		if err := os.Symlink(target, filepath.Join(root, "sub", name)); err != nil {
+		err := os.Symlink(target, filepath.Join(root, "sub", name))
+		if runtime.GOOS == "darwin" && !utf8.ValidString(name) && err != nil {
+			badNames = false // the disks of macOS take only names in UTF-8
+		} else if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -217,7 +221,10 @@ func TestLocalLinksAndSpecialFiles(t *testing.T) {
 	const file, folder, link, special = wire.File, wire.Folder, wire.Link, wire.Special
 	bad := encoder.OS.ToStandardName("bad\xff")
 	want := map[string]wire.EntryKind{
-		"file.txt": file, "folder": folder, "to-file": link, "to-folder": link, "nowhere": link, bad: link, "socket": special,
+		"file.txt": file, "folder": folder, "to-file": link, "to-folder": link, "nowhere": link, "socket": special,
+	}
+	if badNames {
+		want[bad] = link
 	}
 	l := list(nil, "sub")
 	if !l.Complete || len(l.Entries) != len(want) || !maps.Equal(kinds(l), want) {
@@ -234,7 +241,10 @@ func TestLocalLinksAndSpecialFiles(t *testing.T) {
 	}
 	want = map[string]wire.EntryKind{
 		"file.txt": file, "folder": folder, "to-file.rclonelink": file, "to-folder.rclonelink": file, "nowhere.rclonelink": file,
-		bad + ".rclonelink": file, "socket": special,
+		"socket": special,
+	}
+	if badNames {
+		want[bad+".rclonelink"] = file
 	}
 	if l := list(configmap.Simple{"links": "true"}, "sub"); !l.Complete || !maps.Equal(kinds(l), want) {
 		t.Errorf("with links as files: %+v", l)

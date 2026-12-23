@@ -269,7 +269,7 @@ func TestTexts(t *testing.T) {
 // Thousands of files that a shell has named. Their folder is read once.
 func TestManyFilesOfOneFolder(t *testing.T) {
 	const n = 5000
-	// Not with synctest, because this is about the time that it takes.
+	// Not with synctest, or a plan that never ends would not be noticed.
 	b := newBench(t)
 	var from []wire.Location
 	b.files.set(func() {
@@ -282,16 +282,14 @@ func TestManyFilesOfOneFolder(t *testing.T) {
 	begin := time.Now()
 	tr := b.create("", at(there, ""), from...)
 	for !tr.Scanned {
-		if time.Since(begin) > time.Minute {
-			t.Fatalf("after a minute: %+v", tr.Files)
+		if time.Since(begin) > 5*time.Minute {
+			t.Fatalf("after five minutes: %+v", tr.Files)
 		}
 		time.Sleep(10 * time.Millisecond)
 		tr = b.get(tr.ID)
 	}
-	// It is less than a second, but the race detector and a busy computer make it slow.
-	if took := time.Since(begin); took > 30*time.Second {
-		t.Errorf("it took %v", took)
-	}
+	// The numbers of questions prove that it is quick. The time itself, which is less than a
+	// second, says little with the race detector on a busy computer.
 	if listed, asked := b.files.count("list local:photos"), b.files.count("stat local:"); listed != 1 || asked != 1 {
 		t.Errorf("the folder was listed %d times, and %d files were asked for", listed, asked)
 	}

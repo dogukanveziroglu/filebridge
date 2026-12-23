@@ -52,3 +52,8 @@
 - **Found in review:** three rounds were needed. The worst: files that went to the disk below an unmounted one and were reported as done; two names that differ in one invisible character and got the same content; a web session that could copy the engine's own key files to a server.
 - **Open:** files can still go to the wrong disk if the disk of a server is lost before the first file (design section 11); FTP folders always end with a failed item, because no FTP list is complete; names that are not valid UTF-8 are left out by the screens; nothing was tested with real cloud services, vsftpd or SMB; the tests of `internal/queue` take over two minutes.
 - **Next:** replacing and moving with a trash folder, sign-in for providers that need a browser, import of `~/.ssh/config` and `rclone.conf`.
+
+## 2026-12-23 12:26 — CI in parts, five tests that depended on the speed of the computer
+- **Done:** the first CI run of the copying branch failed in five tests: two of the screens, and three on macOS. None was a fault of copying. Four waited too short a time on a slow computer; one made a file name that the disks of macOS refuse. The Go tests now run in seven parts at the same time, and a new push ends the run before. The tests can also be started by hand.
+- **Measured:** the tests of the queue take 5 minutes on two cores with the race detector and 1 minute without it, so macOS runs them without it.
+- **Decision (user):** macOS tests stay in every pull request; the repository will become public later.

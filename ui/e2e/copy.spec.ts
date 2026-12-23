@@ -23,8 +23,12 @@ async function grows(page: Page, name: string): Promise<void> {
 
 /** Copies what is selected in a pane, and opens the details of the new transfer. */
 async function copy(page: Page, pane: ReturnType<typeof left>): Promise<void> {
+  const details = lastCopy(page).getByRole('link', { name: 'Show details' })
+  // The line belongs to the copy before until the engine has answered.
+  const before = (await details.isVisible()) ? await details.getAttribute('href') : null
   await pane.getByRole('button', { name: /^Copy to/ }).click()
-  await lastCopy(page).getByRole('link', { name: 'Show details' }).click()
+  await expect(details).not.toHaveAttribute('href', before ?? '')
+  await details.click()
 }
 
 const toFiles = (page: Page) => page.getByRole('link', { name: 'Files', exact: true }).click()

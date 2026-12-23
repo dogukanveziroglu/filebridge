@@ -51,7 +51,8 @@ func (e *engine) transfer(method, id, action string) wire.Transfer {
 
 func (e *engine) await(id, what string, ok func(wire.Transfer) bool) wire.Transfer {
 	e.t.Helper()
-	for deadline := time.Now().Add(100 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+	// Far more than it needs: a computer of the CI with few cores runs many copies at once.
+	for deadline := time.Now().Add(5 * time.Minute); ; time.Sleep(5 * time.Millisecond) {
 		t := e.transfer(http.MethodGet, id, "")
 		if ok(t) {
 			return t

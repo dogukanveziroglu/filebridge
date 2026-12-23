@@ -80,10 +80,11 @@ test('a try by hand shows that it runs, and says when it has failed', async () =
     fake.offline = true
   })
   const button = await screen.findByRole('button', { name: 'Try now' })
-  fake.delay = 30
+  fake.delay = 500 // longer than a busy computer needs to come back from the click
   await user.click(button)
   expect(button.getAttribute('aria-busy')).toBe('true')
-  expect(await screen.findByText(/^Still no answer from the engine at \d\d:\d\d:\d\d\.$/)).toBeTruthy()
+  const failed = /^Still no answer from the engine at \d\d:\d\d:\d\d\.$/
+  expect(await screen.findByText(failed, {}, { timeout: 5000 })).toBeTruthy()
   expect(button.getAttribute('aria-busy')).toBeNull()
 })
 
