@@ -156,12 +156,13 @@ func TestCriterion15Strangers(t *testing.T) {
 			t.Errorf("%s: the answer tells something: %s", test.name, body)
 		}
 	}
-	// Those of copying change something, and the events tell everything about it. internal/api has
-	// a test with the whole table of routes.
+	// Those of transfers and of the trash change something, and the events tell everything about it.
+	// internal/api has a test with the whole table of routes.
 	for _, route := range []string{
 		"GET /v1/connections", "POST /v1/connections", "PATCH /v1/connections/local", "DELETE /v1/connections/local", "GET /v1/connections/local/files",
 		"GET /v1/transfers", "POST /v1/transfers", "POST /v1/transfers/clear", "GET /v1/transfers/x", "DELETE /v1/transfers/x", "GET /v1/transfers/x/items",
 		"POST /v1/transfers/x/pause", "POST /v1/transfers/x/resume", "POST /v1/transfers/x/cancel", "POST /v1/transfers/x/retry",
+		"POST /v1/transfers/x/restore", "GET /v1/trash", "POST /v1/trash/restore", "POST /v1/connections/local/folders",
 		"GET /v1/events", "POST /v1/engine/stop", "POST /v1/ui/tickets",
 	} {
 		method, path, _ := strings.Cut(route, " ")

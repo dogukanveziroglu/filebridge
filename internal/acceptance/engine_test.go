@@ -4,8 +4,9 @@
 // real program: every test starts it with temporary folders and talks to it through the
 // API or the command line, like any other client. The tests of the first skeleton name their
 // criterion; those about copying are in transfers_test.go, faults_test.go, space_linux_test.go,
-// unmount_linux_test.go, restart_test.go and commands_test.go. Those in browser_test.go use the
-// web screens in a real browser.
+// unmount_linux_test.go, restart_test.go and commands_test.go; those about moving, deleting and the
+// trash are in move_test.go, trash_test.go, refused_test.go, movefaults_test.go and
+// movemounts_linux_test.go. Those in browser_test.go use the web screens in a real browser.
 //
 // Wrappers and the config adapter cannot be reached through the API yet, so a part of the
 // criteria 1, 9, 14 and 17 is tested in internal/rcl. Criterion 18 is a manual one.

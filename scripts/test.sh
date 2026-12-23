@@ -66,13 +66,17 @@ state() { start state packages ./internal/state; }
 programs() {
 	start programs packages ./internal/acceptance ./cmd/filebridge
 	if linux; then
-		need programs TestUnmountedDisk TestNoSpaceOnTheDisk TestCopyWaitsForTheVault TestFirstStartOnADesktop TestVaultThatDoesNotAnswer
+		need programs TestUnmountedDisk TestNoSpaceOnTheDisk TestCopyWaitsForTheVault TestFirstStartOnADesktop TestVaultThatDoesNotAnswer \
+			TestFolderWithAMountedDiskStays TestMoveToADiskThatIsNotMounted
 	fi
 }
 
 rcl() {
 	start rcl packages ./internal/rcl/...
-	if linux; then need rcl TestNoServerIsNoSuccess; fi
+	if linux; then
+		need rcl TestNoServerIsNoSuccess TestMoveOnSMB TestMoveRefusedByOpenSSH TestLookAtLinksOnSMB TestMoveWithDisks \
+			TestMoveWithADiskThatHasAnotherPath
+	fi
 }
 
 # others is everything that is in no other part, so a new package cannot be forgotten. That
@@ -82,7 +86,7 @@ others() {
 	all=$(go list ./... | grep -v -E '/(internal/(queue|state|acceptance|rcl)|cmd/filebridge)(/|$)') || exit 1
 	start others packages $all
 	if linux; then
-		need others TestGnomeKeyring TestUnlock
+		need others TestGnomeKeyring TestUnlock TestPlacesInTheWorldOfAnotherProgram
 	elif [ -n "${FILEBRIDGE_TEST_KEYCHAIN:-}" ]; then
 		need others TestKeychain
 		# The program is built without cgo, the race detector needs it, and the calls into the

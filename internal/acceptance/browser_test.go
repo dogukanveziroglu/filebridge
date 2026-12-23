@@ -322,3 +322,47 @@ func TestCopyInBrowser(t *testing.T) {
 	}
 	compareTrees(t, "the home folder", onDisk, atHome)
 }
+
+// New names, moves, new folders and the trash, here and at a server; ui/e2e/moves.spec.ts.
+func TestMovesInBrowser(t *testing.T) {
+	home := t.TempDir()
+	s := startScreens(t, "HOME="+home)
+	put(t, home, map[string]string{
+		"draft.txt": "draft", "notes.txt": "notes", "Photos/beach.jpg": "beach", "Photos/2025/lake.jpg": "lake", "Incoming/notes.txt": "older notes",
+	})
+	server := overSFTP(s.engine, t.TempDir(), "")
+	put(t, server.root, map[string]string{"report.txt": "report", "old.txt": "old", "Reports/2024/sums.csv": "1,2", "Archive/": ""})
+	here, there := readTree(t, home), readTree(t, server.root)
+	s.browse("moves", map[string]func() any{
+		"places": func() any { return map[string]string{"home": home[1:], "server": server.connection} },
+		"take-the-name": func() any {
+			put(t, server.root, map[string]string{"summary.txt": "of somebody else"})
+			there["summary.txt"] = readTree(t, server.root)["summary.txt"]
+			return nil
+		},
+	})
+	wantTree(t, home, tree{
+		"Çalışma planı.txt": here["draft.txt"], "Yeni klasör/": "",
+		"Incoming/": "", "Incoming/notes.txt": here["Incoming/notes.txt"], "Incoming/notes (2).txt": here["notes.txt"],
+		"Incoming/Photos/": "", "Incoming/Photos/beach.jpg": here["Photos/beach.jpg"],
+		"Incoming/Photos/2025/": "", "Incoming/Photos/2025/lake.jpg": here["Photos/2025/lake.jpg"],
+	})
+	// The one thing that has stayed in the trash is where the engine says.
+	var place string
+	for _, entry := range server.trash() {
+		if place = entry.Place; entry.Path != "old.txt" || len(server.trash()) != 1 {
+			t.Errorf("in the trash is %+v", entry)
+		}
+	}
+	got, want := readTree(t, server.root), tree{
+		place: there["old.txt"], "summary.txt": there["summary.txt"],
+		"Archive/": "", "Archive/report 2026.txt": there["report.txt"],
+		"Reports/": "", "Reports/2024/": "", "Reports/2024/sums.csv": there["Reports/2024/sums.csv"],
+	}
+	for name := range got {
+		if strings.HasPrefix(name, ".filebridge-trash/") && strings.HasSuffix(name, "/") {
+			delete(got, name)
+		}
+	}
+	compareTrees(t, "the server", got, want)
+}

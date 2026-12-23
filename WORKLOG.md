@@ -105,8 +105,31 @@
 - **Result:** the new test fails without it (HTTP/1), and passes with it.
 - **Files:** `internal/rcl/rcl.go`, `internal/rcl/guard_test.go`
 
+## 2026-12-23 15:29 — Moving, deleting and the trash: the part of the servers
+- **Done:** `internal/rcl` can give things another place within a connection and makes the folders of the trash, on this computer and over SFTP, SMB, WebDAV and FTP. Every answer of a server is either a proof or counts as unclear; WebDAV gets each `MOVE` only once.
+- **Result:** tested against OpenSSH's sftp-server, Samba, and WebDAV and FTP servers in the tests, with lost answers, late renames, gateways that give up and mounted disks. All tests of the engine pass with the race detector on Linux.
+- **Found:** `queue.IsTrash` never recognised a trash, because it compared capital with small letters. Samba renames a file onto a link that leads nowhere to the place the link names.
+- **Open:** not tested on macOS (only compiled), with Windows servers, vsftpd, ProFTPD, Nextcloud or any cloud service.
+- **Files:** `internal/rcl/transfer/move.go`, `verdict.go`, `trash.go`, `internal/rcl/lost.go`, `door.go`, `mount.go`
+
 ## 2026-12-23 15:44 — Three tests that raced with the queue
 - **Found:** `TestRestThatCannotBeDeleted` failed twice in a row on GitHub, in a pull request that only adds a settings file. The test forbade the deletion of a rest after it had cancelled the transfer, and sometimes the queue was quicker. The queue itself was right.
 - **Done:** the simulated server refuses from the beginning, and its other calls stay as slow as they were. To find more of the kind, all tests of the queue ran with a queue that does all it can before every answer, and before the test goes on. `TestSameCopyTwice` and `TestIncompleteListing` relied on being quicker too.
 - **Result:** with four processors and five processes at the same time, two of the old tests failed in 4 of 39 series, the new ones in none of 30. With the queue always going first, all tests pass, and without the correction these three fail.
 - **Files:** `internal/queue/service_test.go`, `internal/queue/copy_test.go`, `internal/queue/plan_test.go`
+
+## 2026-12-23 16:31 — Moving, deleting and the trash: corrections after two reviews of the part of the servers
+- **Done:** 23 findings checked, none of them was wrong. Corrected: two moves (or a move and a copy) to one name at once lost a file on FTP and SMB; a second link with the same name replaced the first one on OpenSSH; hidden names on FTP and names that differ only in case on some services were replaced; the clean-up of the trash could delete what another operation had put there; a disk below a second mount of the same disk went into the trash.
+- **Contract:** `Move` has the new answer `queue.ErrNotShown`, for a thing that is at neither place after a rename that may have been sent. Before, it was "done" on some servers and "does not exist" on others.
+- **Also found:** a copy to Samba with the name of a link that leads nowhere ended where the link leads to. Same cause, corrected too.
+- **Result:** all tests of the engine pass with the race detector on Linux. Each correction was taken out once in a copy of the tree, and a test failed each time.
+- **Open:** the CI has no Samba, so the SMB tests are skipped there. On SMB and WebDAV, empty folders of the trash stay. Not tested on macOS and Windows (only compiled), with Windows servers or any cloud service.
+- **Files:** `internal/rcl/transfer/move.go`, `trash.go`, `files.go`, `upload.go`, `internal/rcl/smb.go`, `mounts_linux.go`, `listing.go`
+
+## 2026-12-23 18:41 — Moving, deleting and the trash: all parts joined, reviewed and corrected
+- **Done:** things can be renamed, moved within one connection, deleted into a trash beside them and put back, on the screens, with `mv`, `rename`, `rm`, `mkdir` and `trash`, and through the API. The queue writes down each step before it, so a crash, a lost answer or a pulled disk is sorted out later.
+- **Reviews:** six of the joined state, each from another side, with 41 findings. All are corrected with a test, or named as limits in the design (section 11). The four critical ones: through `/proc/<pid>/root`, the engine's own files could be copied and moved (in `main` too); a WebDAV server that needs more than a minute for a folder could move it to the trash after a cancellation without any list having it; two folders whose names only look alike could swap their entries in the trash; a thing that was moved could be reported as "nothing was done".
+- **Also changed for copies:** a folder may take 2.5 minutes to be listed, not 30 seconds. A folder with nothing but dead links is an empty, incomplete list and no error. A dead link on an SFTP server counts as a name that is taken.
+- **Result:** all tests of the engine with the race detector, 568 tests of the screens, 12 browser tests with the fake engine and four in a real browser with the built program pass on Linux. The random model found nothing in 5,500 runs. Putting back 5,000 folders needs 12 instead of 64 seconds of processor time.
+- **Open:** not tested with Windows servers, vsftpd, ProFTPD, Nextcloud or any online service; macOS and Windows only compiled here. Next slices: replacing files and emptying the trash, moves between two connections, object stores.
+- **Files:** `internal/queue/move.go`, `trash.go`, `order.go`, `internal/rcl/transfer/move.go`, `internal/rcl/sftp.go`, `internal/engine/own.go`, `cmd/filebridge/mv.go`, `trash.go`, `ui/src/screens/trash`, `docs/design/engine.md`
