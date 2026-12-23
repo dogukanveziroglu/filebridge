@@ -20,16 +20,20 @@ What it can do now:
   and try again what has failed,
 - verify every copy before it counts as done, and name everything that was not copied, with
   the reason,
+- rename things, move them to another folder of the same connection, make folders, and delete
+  things into a trash, from which they can be put back at any time,
 - keep connections and their passwords in an encrypted file,
 - ask before it trusts an SSH server, and stop when the key of the server has changed.
 
-Copying never replaces a file at the target and never deletes one at the source. The few
-cases in which a server or a disk does not let us keep that are listed in the
-[engine design](docs/design/engine.md), section 11.
+Nothing is ever replaced and nothing is ever deleted for good. The few cases in which a server or
+a disk does not let us keep that are listed in the [engine design](docs/design/engine.md),
+section 11.
 
 What it cannot do yet:
 
-- move, replace, rename or delete files, or make a folder,
+- replace a file, or move something from one connection to another,
+- delete anything for good or empty the trash: what is in there still takes up space,
+- move, rename or delete in object stores such as S3, which have no real folders,
 - open or preview a file,
 - mount a connection as a disk or folder,
 - sign in to providers that need a browser for it, such as Google Drive, Dropbox and
@@ -40,8 +44,8 @@ What it cannot do yet:
 - connect without encryption (plain FTP, `http://`), except to this computer,
 - keep connections or show this computer on Windows, where it only compiles.
 
-The tests run on Linux and macOS, with servers that are made for them. Copying has not been
-tried with real cloud services yet.
+The tests run on Linux and macOS, with servers that are made for them. Nothing has been tried
+with real cloud services yet.
 
 ## Build
 
@@ -96,7 +100,22 @@ If a password is changed at the server, a copy waits. Enter the new one with *Ch
 sign-in* next to the connection, and the copy goes on.
 
 filebridge never copies its own folders and its key file, also not when they are inside of a
-folder that you copy. They are named as skipped.
+folder that you copy. They are named as skipped. It does not move or delete them either, nor a
+folder that they are in, nor your home folder.
+
+### Deleting and the trash
+
+What you delete goes into a folder beside it, `.filebridge-trash`, or `filebridge-trash` where a
+server does not allow or show names with a dot. The server only gives it another place, so this is
+quick, also for large folders. *Trash* lists everything that was deleted, and puts it back.
+
+- It still takes up space. filebridge cannot empty the trash yet; to free the space, delete these
+  folders with another program.
+- If the folder belongs to somebody else, yours has a longer name: `.filebridge-trash-` and the time.
+- When you copy a folder, what is in its trash is not copied with it.
+- Whoever can read a file on a server can still read it in the trash. That includes a web server that
+  shows the folder.
+- If you remove a connection, filebridge forgets what is in its trash. The files stay on the server.
 
 ## The same on the command line
 
@@ -114,8 +133,15 @@ copied at a pause, or when the engine stops, begin again from the start.
 
 ```
 ./filebridge cp c_abcdefghijkl:backup/report.pdf .
-./filebridge transfers                      # all copies, the newest first
-./filebridge transfers t_abcdefghijkl       # one of them, with what was not copied and why
+./filebridge mkdir c_abcdefghijkl:archive   # with -p also the folders above it
+./filebridge mv c_abcdefghijkl:backup/2025 c_abcdefghijkl:archive      # into a folder that exists
+./filebridge rename c_abcdefghijkl:archive/2025 "year 2025"
+./filebridge rm c_abcdefghijkl:backup/old.txt   # to the trash; says how to put it back
+./filebridge trash                          # what is in there, with the ID of each thing
+./filebridge trash restore ID
+./filebridge transfers                      # everything that was asked for, the newest first
+./filebridge transfers t_abcdefghijkl       # one of them, with what was not done and why
+./filebridge transfers restore t_abcdefghijkl   # puts back what it has deleted
 ./filebridge transfers resume t_abcdefghijkl    # also: pause, cancel, retry, rm
 ./filebridge transfers clear                # takes those off the list that ended without a problem
 ./filebridge ls local:                      # this computer, from its root
@@ -125,6 +151,10 @@ copied at a pause, or when the engine stops, begin again from the start.
 ./filebridge connections change c_abcdefghijkl --secret pass    # a new password
 ./filebridge connections rm c_abcdefghijkl  # files on the server stay
 ```
+
+`mv`, `rename`, `rm` and `restore` follow the work to its end like `cp`, with the same exit codes.
+Without a `/` at its end, the name of a symbolic link means the link itself. `rm` and `mv` take no
+other form, so that they never touch what it leads to.
 
 `--secret NAME` asks for the value without showing it. When standard input is not a
 terminal, it reads one line for each secret instead. `--json` prints the engine's answers
@@ -164,9 +194,10 @@ If connections cannot be used, `filebridge status` says why and what helps. The 
 changes a file that it cannot open. `connections.sealed.bak` is the version before your last
 change, with the same key.
 
-The list of copies is a file of its own, `state.db`, on Linux in
+The list of transfers and of the trash is a file of its own, `state.db`, on Linux in
 `~/.local/state/filebridge`. It is not encrypted: it names files and servers, but holds no
-passwords.
+passwords. Without it, filebridge cannot put anything back, but the things are still in their
+folders.
 
 Nobody can open the connections without their key. If the key is lost, stop the engine and
 move `connections.sealed` and `connections.sealed.bak` to another folder. Then begin again

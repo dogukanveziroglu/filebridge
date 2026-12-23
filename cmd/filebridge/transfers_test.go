@@ -23,6 +23,7 @@ type fakeQueue struct {
 	mu      sync.Mutex
 	steps   []wire.Transfer               // the last one stays
 	pages   map[string]wire.TransferItems // by state and cursor
+	trash   map[string]wire.Trash         // by connection and cursor
 	created *wire.NewTransfer
 	calls   []string
 	fail    map[string]error // the calls that fail
@@ -434,8 +435,8 @@ func TestTransfers(t *testing.T) {
 	f.queue.finishWithProblems()
 	created := time.Date(2026, 12, 22, 21, 0, 0, 0, time.UTC).Local().Format(timeFormat)
 	r := f.run(t, "", "transfers")
-	if want := "ID   STATE                          COPIED  SIZE     CREATED              FROM                 TO\n" +
-		"t_1  finished, 2 skipped, 3 failed  5/10    2.0 KiB  " + created + "  c_1:docs and 1 more  /srv/copy\n"; r.code != exitOK || r.out != want {
+	if want := "ID   WHAT  STATE                          DONE  SIZE     CREATED              FROM                 TO\n" +
+		"t_1  copy  finished, 2 skipped, 3 failed  5/10  2.0 KiB  " + created + "  c_1:docs and 1 more  /srv/copy\n"; r.code != exitOK || r.out != want {
 		t.Errorf("got  %d\n%s\nwant\n%s", r.code, r.out, want)
 	}
 	// To look at problems is not a failure.
@@ -541,13 +542,17 @@ func TestDescribeTransfer(t *testing.T) {
 	}
 }
 
-func (q *fakeQueue) Restore(context.Context, string) (wire.Transfer, error) { return q.call("restore") }
-
-func (q *fakeQueue) Trash(context.Context, string, string) (wire.Trash, error) {
-	_, err := q.call("trash")
-	return wire.Trash{}, err
+func (q *fakeQueue) Restore(_ context.Context, id string) (wire.Transfer, error) {
+	return q.call("restore " + id)
 }
 
-func (q *fakeQueue) RestoreTrash(context.Context, []string) (wire.Transfer, error) {
-	return q.call("restore trash")
+func (q *fakeQueue) Trash(_ context.Context, connection, cursor string) (wire.Trash, error) {
+	if err := q.fail["trash"]; err != nil {
+		return wire.Trash{}, err
+	}
+	return q.trash[connection+cursor], nil
+}
+
+func (q *fakeQueue) RestoreTrash(_ context.Context, ids []string) (wire.Transfer, error) {
+	return q.call("restore trash " + strings.Join(ids, " "))
 }

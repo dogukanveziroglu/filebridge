@@ -32,8 +32,8 @@ ID:PATH, with a path relative to the root of the connection, or a path on this c
 computer that contains a colon.
 
 Nothing is ever replaced. If a name exists already at the target, the copy gets a new one,
-such as "name (2).ext". A file counts as copied only after the copy was verified.
-Symbolic links on this computer are skipped. With a / after the name of a link, what it
+such as "name (2).ext". A file counts as copied only after the copy was verified. What is in the
+trash of a folder is not copied with it. Symbolic links on this computer are skipped. With a / after the name of a link, what it
 leads to is copied, under its own name.
 
 The engine does the work. Ctrl+C pauses the transfer. If the engine is stopped or crashes, the
@@ -53,8 +53,15 @@ With --json, the output at the end is that of "filebridge transfers ID --json".`
 			if skip {
 				n.OnConflict = wire.Skip
 			}
-			for _, arg := range args {
-				at, err := parsePlace(arg)
+			for i, arg := range args {
+				parse := parsePlace
+				if i == len(args)-1 {
+					parse = parseTarget
+				}
+				at, err := parse(arg)
+				if _, ok := errors.AsType[notUTF8](err); ok {
+					err = usageError{fmt.Errorf("%w; copy the folder that it is in", err)}
+				}
 				if err != nil {
 					return err
 				}
@@ -62,12 +69,16 @@ With --json, the output at the end is that of "filebridge transfers ID --json".`
 			}
 			last := len(places) - 1
 			n.Sources, n.Target = wire.Sources(places[:last]...), &places[last]
-			return a.copy(cmd.Context(), n, detach)
+			return a.transfer(cmd.Context(), wire.OperationCopy, "/v1/transfers", n, detach)
 		},
 	}
 	c.Flags().BoolVar(&skip, "skip-existing", false, "leave out files whose name exists already at the target")
-	c.Flags().BoolVar(&detach, "detach", false, "do not wait for the end of the transfer")
+	detachFlag(c, &detach)
 	return c
+}
+
+func detachFlag(c *cobra.Command, detach *bool) {
+	c.Flags().BoolVar(detach, "detach", false, "do not wait for the end of the transfer")
 }
 
 // parsePlace reads an argument that is ID:PATH or a path on this computer.
@@ -76,8 +87,7 @@ func parsePlace(arg string) (wire.Location, error) {
 	if arg == "" {
 		return wire.Location{}, usageError{errors.New("a path is empty; write . for the current folder")}
 	}
-	id, path, colon := strings.Cut(arg, ":")
-	if colon && id != "" && !strings.ContainsAny(id, `/\`) && filepath.VolumeName(arg) == "" {
+	if id, path, found := cutConnection(arg); found {
 		if _, err := os.Lstat(arg); err == nil {
 			return wire.Location{}, usageError{fmt.Errorf("%q can mean two things: write ./%s for the file on this computer; for the connection %s, run the command in another folder", arg, arg, id)}
 		}
@@ -91,11 +101,31 @@ func parsePlace(arg string) (wire.Location, error) {
 	return at, checkUTF8(full) // also the folders above it
 }
 
+// cutConnection takes an argument apart that is ID:PATH.
+func cutConnection(arg string) (id, path string, found bool) {
+	id, path, found = strings.Cut(arg, ":")
+	return id, path, found && id != "" && !strings.ContainsAny(id, `/\`) && filepath.VolumeName(arg) == ""
+}
+
+// parseTarget is parsePlace for the folder into which something goes. People write a slash after it, and a
+// link means what it leads to with and without one.
+func parseTarget(arg string) (wire.Location, error) {
+	at, err := parsePlace(arg)
+	at.Path = strings.TrimRight(at.Path, "/")
+	return at, err
+}
+
 func checkUTF8(path string) error {
 	if utf8.ValidString(path) {
 		return nil
 	}
-	return usageError{fmt.Errorf("%q is not valid UTF-8 and cannot be named here; copy the folder that it is in", path)}
+	return usageError{notUTF8{path}}
+}
+
+type notUTF8 struct{ path string }
+
+func (e notUTF8) Error() string {
+	return fmt.Sprintf("%q is not valid UTF-8 and cannot be named here", e.path)
 }
 
 // absolute makes a path of this computer absolute. As everywhere, a slash at the end of a link
@@ -146,22 +176,26 @@ func printPlace(at wire.Location) string {
 	return at.Connection + ":" + at.Path
 }
 
-// copy creates a transfer and follows it to its end.
-func (a *app) copy(ctx context.Context, n wire.NewTransfer, detach bool) error {
+// transfer sends a request that makes a transfer, and follows that to its end.
+func (a *app) transfer(ctx context.Context, operation wire.Operation, route string, body any, detach bool) error {
 	var t wire.Transfer
 	var answer []byte
 	err := a.withTrust(ctx, func() (err error) {
 		// If a Ctrl+C ended this request, nobody would know whether the engine has begun.
 		longer, cancel := outlive(ctx)
 		defer cancel()
-		answer, err = a.call(longer, http.MethodPost, "/v1/transfers", n, &t)
+		answer, err = a.call(longer, http.MethodPost, route, body, &t)
 		if err != nil && ctx.Err() != nil {
 			say(a.errOut, "The engine has not answered. See if there is a new transfer with: %s\n", a.command("transfers"))
 		}
 		return err
 	})
 	if errors.Is(err, client.ErrTooLarge) {
-		return usageError{errors.New("these are too many files for one command; name the folder that they are in instead")}
+		if operation == wire.OperationCopy {
+			return usageError{errors.New("these are too many files for one command; name the folder that they are in instead")}
+		}
+		// The folder can have more in it than what was named.
+		return usageError{errors.New("these are too many files for one command; use several commands")}
 	}
 	if err != nil {
 		return err
@@ -188,13 +222,20 @@ func (a *app) copy(ctx context.Context, n wire.NewTransfer, detach bool) error {
 	}
 	longer, cancel := outlive(ctx)
 	defer cancel()
-	if t, err = a.showTransfer(longer, t.ID); err != nil {
+	show := a.showTransfer
+	if operation != wire.OperationCopy {
+		show = a.showOutcome
+	}
+	if t, err = show(longer, t.ID); err != nil {
 		return err
 	}
-	if t.State != wire.TransferFinished || t.Files.Done != t.Files.Total {
-		return errors.New("not everything was copied")
+	switch {
+	case t.State == wire.TransferFinished && t.Files.Done == t.Files.Total:
+		return nil
+	case t.Name != "":
+		return errors.New("it was not renamed")
 	}
-	return nil
+	return errors.New("not everything was " + wordsFor(t).done)
 }
 
 // pause pauses a transfer after Ctrl+C. It can have ended in the same moment.
@@ -208,8 +249,8 @@ func (a *app) pause(ctx context.Context, id string) error {
 		return err
 	}
 	if t.State == wire.TransferPaused {
-		say(a.errOut, "The transfer is paused. Go on with: %s\nGive it up with: %s\nFiles that were only half copied begin anew.\n",
-			a.command("transfers", "resume", id), a.command("transfers", "cancel", id))
+		say(a.errOut, "The transfer is paused. Go on with: %s\nGive it up with: %s\n%s\n",
+			a.command("transfers", "resume", id), a.command("transfers", "cancel", id), wordsFor(t).paused)
 	}
 	return nil
 }

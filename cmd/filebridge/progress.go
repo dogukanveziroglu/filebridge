@@ -70,11 +70,40 @@ func (p *progress) end() {
 	p.line = ""
 }
 
+// words are the texts that differ by what a transfer does.
+type words struct {
+	done   string // completes "not everything was"
+	count  string // completes "3 of 10"
+	paused string // what is said about the work so far
+}
+
+func wordsFor(t wire.Transfer) words {
+	switch {
+	case t.Operation == wire.OperationMove && t.Name != "":
+		return words{"renamed", "entries renamed", "It has its old name until then."}
+	case t.Operation == wire.OperationMove:
+		// A folder is moved as a whole and counts as one.
+		return words{"moved", "entries moved", "What has been moved so far stays at its new place."}
+	case t.Operation == wire.OperationDelete:
+		return words{"deleted", "entries moved to the trash", "What has been deleted so far is in the trash."}
+	case t.Operation == wire.OperationRestore:
+		return words{"put back", "entries put back", "What is not back yet stays in the trash."}
+	}
+	return words{"copied", "files copied", "Files that were only half copied begin anew."}
+}
+
+// isCopy is also true for an engine that does not say what a transfer does.
+func isCopy(t wire.Transfer) bool { return t.Operation == wire.OperationCopy || t.Operation == "" }
+
 // describeTransfer says in one line what a transfer does and how far it is.
 func describeTransfer(t wire.Transfer) string {
 	parts := []string{string(t.State)}
 	if t.State == wire.TransferWaiting && t.Reason != nil {
 		parts[0] += ": " + t.Reason.Message
+	}
+	if !isCopy(t) { // the server does the work, and nobody sees how many bytes are done
+		parts = append(parts, fmt.Sprintf("%d of %d %s", t.Files.Done, t.Files.Total, wordsFor(t).count))
+		return strings.Join(append(parts, notDone(t)...), ", ")
 	}
 	if t.State == wire.TransferActive && t.Bytes.Total > 0 && t.Scanned {
 		// A copy that is not verified yet must not look like the end.
@@ -89,7 +118,7 @@ func describeTransfer(t wire.Transfer) string {
 	if reading { // nothing is copied before the end of that
 		parts = append(parts, fmt.Sprintf("not all folders read yet, %d files with %s so far", t.Files.Total, formatSize(t.Bytes.Total)))
 	}
-	parts = append(parts, notCopied(t)...)
+	parts = append(parts, notDone(t)...)
 	if t.State == wire.TransferActive && t.Speed > 0 {
 		parts = append(parts, formatSize(t.Speed)+"/s")
 	}
@@ -99,8 +128,8 @@ func describeTransfer(t wire.Transfer) string {
 	return strings.Join(parts, ", ")
 }
 
-// notCopied says how many files were skipped and how many have failed, if there are any.
-func notCopied(t wire.Transfer) (parts []string) {
+// notDone says how many files were skipped and how many have failed, if there are any.
+func notDone(t wire.Transfer) (parts []string) {
 	if t.Files.Skipped > 0 {
 		parts = append(parts, fmt.Sprintf("%d skipped", t.Files.Skipped))
 	}
