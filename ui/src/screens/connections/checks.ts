@@ -1,0 +1,54 @@
+import { useCallback, useRef, useState } from 'react'
+import { type EngineError, toEngineError } from '../../engine/errors'
+import { useEngine } from '../../engine/hooks'
+
+/** The outcome of the last check of a connection. The engine keeps none, so it lasts as long as the page. */
+export type Checked =
+  | { state: 'checking' }
+  | { state: 'works'; at: string; complete: boolean; warnings: string[] }
+  | { state: 'failed'; at: string; error: EngineError }
+
+export interface Checks {
+  /** A connection without an entry has not been checked. */
+  last: Readonly<Record<string, Checked>>
+  /** Asks the engine to open the connection and to list its root. It never throws. */
+  run: (id: string) => Promise<Checked>
+}
+
+export function useChecks(): Checks {
+  const engine = useEngine()
+  const [last, setLast] = useState<Checks['last']>({})
+  const running = useRef(new Map<string, Promise<Checked>>())
+
+  const run = useCallback(
+    (id: string) => {
+      const known = running.current.get(id)
+      if (known) return known
+      const check = async (): Promise<Checked> => {
+        const result = await engine.client.check(id).then(
+          ({ complete, warnings }): Checked => ({ state: 'works', at: now(), complete, warnings }),
+          (err: unknown): Checked => ({ state: 'failed', at: now(), error: toEngineError(err) }),
+        )
+        running.current.delete(id)
+        setLast((all) => ({ ...all, [id]: result }))
+        // Another program has deleted it, so the list is old.
+        if (result.state === 'failed' && result.error.code === 'not_found') engine.refresh()
+        return result
+      }
+      setLast((all) => ({ ...all, [id]: { state: 'checking' } }))
+      const promise = check()
+      running.current.set(id, promise)
+      return promise
+    },
+    [engine],
+  )
+  return { last, run }
+}
+
+const now = () => new Date().toISOString()
+
+/** The server key that a check has stumbled over, or null. */
+export function challengeIn(checked: Checked | undefined) {
+  if (checked?.state !== 'failed' || checked.error.code !== 'trust_required') return null
+  return checked.error.details?.challenge ?? null
+}

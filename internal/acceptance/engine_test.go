@@ -49,13 +49,40 @@ func buildAndRun(m *testing.M) int {
 	}
 	defer os.RemoveAll(dir)
 	program = filepath.Join(dir, "filebridge")
-	build := exec.Command("go", "build", "-o", program, "github.com/dogukanveziroglu/filebridge/cmd/filebridge")
+	overlay, err := standInPage(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	build := exec.Command("go", "build", "-overlay", overlay, "-o", program, "github.com/dogukanveziroglu/filebridge/cmd/filebridge")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0") // as in a release
 	if out, err := build.CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "cannot build the program: %v\n%s", err, out)
 		return 1
 	}
 	return m.Run()
+}
+
+// standInPage gives the program a page if the web screens are not built, so that signing in
+// can always be tested. It returns the file that tells "go build" about it.
+func standInPage(dir string) (overlay string, err error) {
+	index, err := filepath.Abs(filepath.Join(root, "internal", "webui", "dist", "index.html"))
+	if err != nil {
+		return "", err
+	}
+	replace := map[string]string{}
+	if _, err := os.Stat(index); errors.Is(err, fs.ErrNotExist) {
+		replace[index] = filepath.Join(dir, "index.html")
+		if err := os.WriteFile(replace[index], []byte("<!doctype html><title>stand-in</title>"), 0o600); err != nil {
+			return "", err
+		}
+	}
+	data, err := json.Marshal(map[string]any{"Replace": replace})
+	if err != nil {
+		return "", err
+	}
+	overlay = filepath.Join(dir, "overlay.json")
+	return overlay, os.WriteFile(overlay, data, 0o600)
 }
 
 // engine is a running "filebridge engine run --debug" and a verified client for it.

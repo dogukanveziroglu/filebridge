@@ -1,0 +1,71 @@
+.chooser {
+  display: grid;
+  gap: var(--s5);
+  align-content: start;
+  max-width: 900px;
+}
+
+.chooser > :first-child {
+  max-width: 420px;
+}
+
+.chooser section {
+  display: grid;
+  gap: var(--s2);
+}
+
+.chooser button {
+  width: 100%;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: none;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.chooser button:hover {
+  background: var(--hover);
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: var(--s2);
+}
+
+.cards button {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0 var(--s2);
+  align-content: start;
+  align-items: center;
+  height: 100%;
+  padding: var(--s3);
+  border-color: var(--line);
+}
+
+.cards strong {
+  font-weight: var(--medium);
+}
+
+.cards span {
+  grid-column: 2;
+  color: var(--text-muted);
+  font-size: var(--small);
+}
+
+.all {
+  /* The texts stand below the heading, and the room for the pointer around them. */
+  margin: 0 calc(-1 * var(--s2));
+  columns: 270px;
+  column-gap: var(--s4);
+}
+
+.all li {
+  break-inside: avoid;
+}
+
+.all button {
+  min-height: var(--control);
+  padding: 3px var(--s2);
+}

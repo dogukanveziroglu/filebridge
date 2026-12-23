@@ -1,0 +1,85 @@
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--control);
+  padding: 0 var(--s3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  white-space: nowrap;
+  cursor: default;
+  transition: background-color var(--fast);
+}
+
+.button svg {
+  flex: none;
+}
+
+.button:hover {
+  background: var(--hover);
+}
+
+.primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.primary:hover {
+  background: var(--accent-hover);
+}
+
+.danger {
+  border-color: transparent;
+  background: var(--danger);
+  color: var(--on-danger);
+}
+
+.danger:hover {
+  background: var(--danger-hover);
+}
+
+.quiet {
+  border-color: transparent;
+  background: transparent;
+}
+
+.iconOnly {
+  flex: none;
+  width: var(--control);
+  padding: 0;
+}
+
+.button[aria-pressed='true'],
+.button[aria-expanded='true'] {
+  background: var(--selected);
+}
+
+.button:disabled {
+  border-color: var(--line);
+  background: transparent;
+  color: var(--text-disabled);
+}
+
+.quiet:disabled {
+  border-color: transparent;
+}
+
+.spinner {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentcolor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: turn 700ms linear infinite;
+}
+
+@keyframes turn {
+  to {
+    transform: rotate(1turn);
+  }
+}

@@ -21,14 +21,16 @@ import (
 )
 
 const (
-	helloPath = "/v1/hello"
-	maxBody   = 1 << 20
-	bodyLimit = 5 * time.Second // for receiving a body
+	helloPath   = "/v1/hello"
+	sessionPath = "/v1/ui/session"
+	maxBody     = 1 << 20
+	bodyLimit   = 5 * time.Second // for receiving a body
 )
 
 type server struct {
 	Config
-	mux *http.ServeMux
+	mux      *http.ServeMux
+	sessions *sessions
 }
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -41,7 +43,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Only the ResponseRecorder of tests has no deadline.
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(bodyLimit))
 	}
-	err := s.check(r)
+	login, err := s.check(r)
 	if err == nil {
 		err = readBody(w, r)
 	}
@@ -49,7 +51,23 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	if login != nil {
+		// A long request keeps the session alive, but also ends when the session does.
+		s.sessions.count(login, 1)
+		defer s.sessions.count(login, -1)
+		ctx, cancel := context.WithCancelCause(r.Context())
+		defer cancel(nil)
+		defer context.AfterFunc(login, func() { cancel(context.Cause(login)) })()
+		r = r.WithContext(ctx)
+	}
 	s.mux.ServeHTTP(w, r)
+}
+
+// isScreen reports whether a request is for the files of the web screens, which hold no
+// secrets, and not for the API.
+func isScreen(r *http.Request) bool {
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		r.URL.Path != "/v1" && !strings.HasPrefix(r.URL.Path, "/v1/")
 }
 
 // readBody replaces the body of a request with one that is in memory, and ends the time
@@ -68,11 +86,38 @@ func readBody(w http.ResponseWriter, r *http.Request) error {
 }
 
 // check runs the checks that every request has to pass, in the order of
-// docs/design/engine.md, section 7.
-func (s *server) check(r *http.Request) error {
+// docs/design/engine.md, section 7. It returns the web session that the request belongs to,
+// and nil for other clients.
+func (s *server) check(r *http.Request) (login *session, err error) {
 	if name, _, _ := strings.Cut(r.Host, ":"); name != "127.0.0.1" && !strings.EqualFold(name, "localhost") {
-		return wire.Errorf(wire.CodeBadHost, "the Host header must name 127.0.0.1 or localhost")
+		return nil, wire.Errorf(wire.CodeBadHost, "the Host header must name 127.0.0.1 or localhost")
 	}
+	// The browser comes to the web screens from a file or a link, which counts as another
+	// page. It only gets files that are the same for everybody.
+	if !isScreen(r) {
+		if err := checkOrigin(r); err != nil {
+			return nil, err
+		}
+		if r.URL.Path != helloPath && r.URL.Path != sessionPath {
+			var ok bool
+			if login, ok = s.authorised(r); !ok {
+				return nil, wire.Errorf(wire.CodeUnauthorized, "a valid token is required in the Authorization header")
+			}
+		}
+	}
+	if r.ContentLength != 0 {
+		if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != "application/json" {
+			return nil, wire.Errorf(wire.CodeBadRequest, "the request body must be application/json")
+		}
+	}
+	// The router would answer such a path with a redirect.
+	if r.URL.Path != path.Clean(r.URL.Path) {
+		return nil, errNoRoute
+	}
+	return login, nil
+}
+
+func checkOrigin(r *http.Request) error {
 	for _, origin := range r.Header.Values("Origin") {
 		if origin != "http://"+r.Host {
 			return wire.Errorf(wire.CodeBadOrigin, "requests from other web pages are refused")
@@ -83,29 +128,34 @@ func (s *server) check(r *http.Request) error {
 			return wire.Errorf(wire.CodeBadOrigin, "requests from other web pages are refused")
 		}
 	}
-	if r.URL.Path != helloPath && !s.authorised(r) {
-		return wire.Errorf(wire.CodeUnauthorized, "a valid token is required in the Authorization header")
-	}
-	if r.ContentLength != 0 {
-		if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != "application/json" {
-			return wire.Errorf(wire.CodeBadRequest, "the request body must be application/json")
-		}
-	}
-	// The router would answer such a path with a redirect.
-	if r.URL.Path != path.Clean(r.URL.Path) {
-		return errNoRoute
-	}
 	return nil
 }
 
-func (s *server) authorised(r *http.Request) bool {
+// authorised returns the session that check returns.
+func (s *server) authorised(r *http.Request) (login *session, ok bool) {
+	hash, ok := bearer(r)
+	if !ok {
+		return nil, false
+	}
+	if s.isClient(hash) {
+		return nil, true
+	}
+	return s.sessions.find(hash)
+}
+
+// bearer returns the SHA-256 of the token that a request carries.
+func bearer(r *http.Request) (hash [32]byte, ok bool) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	hash := sha256.Sum256([]byte(token))
+	return sha256.Sum256([]byte(token)), ok
+}
+
+// isClient reports whether a token belongs to a program, and not to a web session.
+func (s *server) isClient(hash [32]byte) bool {
 	found := 0
 	for _, c := range s.Credentials {
 		found |= subtle.ConstantTimeCompare(hash[:], c.TokenHash[:])
 	}
-	return ok && found == 1
+	return found == 1
 }
 
 // errNoRoute is not a not_found error, because clients read that one as "the connection
@@ -153,8 +203,8 @@ func (s *server) add(rt route) {
 	})
 }
 
-// cutShort returns the wire.Error with which a stopping engine ended ctx. It returns nil
-// while ctx lives and when the client went away.
+// cutShort returns the wire.Error with which a stopping engine, or the end of a web session,
+// ended ctx. It returns nil while ctx lives and when the client went away.
 func cutShort(ctx context.Context) error {
 	if e, ok := errors.AsType[*wire.Error](context.Cause(ctx)); ok {
 		return e
@@ -165,8 +215,7 @@ func cutShort(ctx context.Context) error {
 func (s *server) reply(w http.ResponseWriter, r *http.Request, status int, answer any) {
 	s.Logger.Debug("request", "method", r.Method, "route", r.Pattern, "status", status)
 	// The time limit starts here and not with the request, because a listing may take long.
-	extend := func() { _ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(WriteLimit)) }
-	extend()
+	extend(w)
 	if answer == nil {
 		w.WriteHeader(status)
 		return
@@ -180,13 +229,28 @@ func (s *server) reply(w http.ResponseWriter, r *http.Request, status int, answe
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	// In parts, so that a large folder can also reach a slow reader.
+	patient{w}.Write(body)
+}
+
+func extend(w http.ResponseWriter) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(WriteLimit))
+}
+
+// patient writes in parts and starts the time limit again for each, so that a large folder
+// or file can also reach a slow reader.
+type patient struct{ http.ResponseWriter }
+
+func (p patient) Write(body []byte) (int, error) {
+	written := 0
 	for part := range slices.Chunk(body, 64<<10) {
-		extend()
-		if _, err := w.Write(part); err != nil {
-			return
+		extend(p.ResponseWriter)
+		n, err := p.ResponseWriter.Write(part)
+		written += n
+		if err != nil {
+			return written, err
 		}
 	}
+	return written, nil
 }
 
 // fail sends an error. The text of errors that are not a wire.Error goes to the log

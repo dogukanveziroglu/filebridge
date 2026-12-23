@@ -1,0 +1,73 @@
+.alarm {
+  display: flex;
+  gap: var(--s3);
+  padding: var(--s3);
+  border-radius: var(--radius);
+  background: var(--danger);
+  color: var(--on-danger);
+}
+
+.alarm svg {
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+
+.alarm h3 {
+  font-size: var(--large);
+}
+
+.both {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: var(--s3);
+}
+
+.key {
+  margin: 0;
+  padding: var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--sunken);
+}
+
+.key[data-alarming] {
+  border: 2px solid var(--danger);
+}
+
+.key figcaption {
+  padding-bottom: var(--s1);
+  color: var(--text-muted);
+  font-size: var(--small);
+}
+
+/* Inline blocks, so that a line never ends inside of a group. */
+.key code {
+  display: block;
+  font-size: var(--large);
+  line-height: 1.6;
+  user-select: all;
+}
+
+.key span {
+  display: inline-block;
+  margin-right: 0.7ch;
+}
+
+.how {
+  color: var(--text-muted);
+}
+
+/* On one line, because a break in the middle would look like a part of the command. */
+.how code {
+  display: block;
+  overflow-x: auto;
+  padding: var(--s1) 0;
+  color: var(--text);
+  white-space: nowrap;
+  user-select: all;
+}
+
+.error {
+  color: var(--danger);
+}

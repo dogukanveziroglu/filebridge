@@ -1,0 +1,4 @@
+# Everything here is a copy of ui/dist. This file keeps the folder, which the embed
+# pattern of webui.go needs.
+*
+!.gitignore

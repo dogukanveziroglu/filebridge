@@ -1,0 +1,33 @@
+.page,
+.cover[open] {
+  display: grid;
+  place-items: center;
+  height: 100dvh;
+  padding: var(--s4);
+  overflow: auto;
+}
+
+.cover {
+  width: 100vw;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  background: var(--frame);
+  color: var(--text);
+}
+
+.box {
+  display: grid;
+  gap: var(--s3);
+  width: min(440px, 100%);
+}
+
+.box pre {
+  margin: 0;
+  padding: var(--s2) var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: var(--body);
+  user-select: all;
+}

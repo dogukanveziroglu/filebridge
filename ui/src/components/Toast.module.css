@@ -1,0 +1,51 @@
+.toasts {
+  position: fixed;
+  right: var(--s3);
+  /* Above the buttons at the bottom of the panes, which stay in reach. */
+  bottom: calc(var(--status) + 2 * var(--control) + var(--s5) + var(--s2));
+  z-index: 10;
+  display: grid;
+  gap: var(--s2);
+  justify-items: end;
+  width: min(420px, calc(100vw - 2 * var(--s3)));
+  pointer-events: none;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  max-width: 100%;
+  padding: 6px 6px 6px var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-large);
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  pointer-events: auto;
+  animation: appear var(--slow) var(--ease);
+}
+
+.toast p {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.toast span {
+  display: flex;
+}
+
+.ok {
+  color: var(--ok);
+}
+
+.danger {
+  color: var(--danger);
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}

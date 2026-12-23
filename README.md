@@ -8,34 +8,39 @@ that shows remote files next to local ones. The storage providers come from
 ## Status
 
 Early skeleton, not ready for real use. This repository holds the engine, a Go program
-that the later apps will talk to, and a small command line client for it. Today it can:
+that the later apps will talk to, and two clients for it: a small command line and screens
+in the browser. Today it can:
 
 - list the supported providers and their options,
 - add, list, check and remove connections, and keep them in an encrypted file,
 - list folders, on this computer and on servers,
 - ask before it trusts an SSH server, and warn when the server's key has changed.
 
-It cannot copy files, mount folders or sign in to providers that need a browser, and there
-is no graphical app. Connections without encryption (plain FTP, `http://`) are refused,
-except to this computer. The tests run on Linux; nobody has tried it on macOS yet, and on
-Windows it cannot save connections.
+It cannot copy files, mount folders or sign in to providers that need a browser. The screens
+for copying are there, but the engine has no part for them yet. Connections without
+encryption (plain FTP, `http://`) are refused, except to this computer. The tests run on
+Linux and macOS; on Windows it cannot save connections.
 
 ## Build and try it
 
-You need Go 1.27.5 or later. The first build takes a few minutes, because it includes
-every rclone provider.
+You need Go 1.27.5 or later, and Node.js 20.19 or later for the screens. The first build
+takes a few minutes, because it includes every rclone provider.
 
 ```
+cd ui && npm ci --ignore-scripts && npm run build && cd ..
+go generate ./internal/webui
 go build ./cmd/filebridge
 ./filebridge engine run
 ```
 
-On a server without a desktop, run `./filebridge init --key-file ~/filebridge.key` once
-before that (see "Where connections are kept").
+Without the first two lines you get a program without the screens. On a server without a
+desktop, run `./filebridge init --key-file ~/filebridge.key` once before the last line (see
+"Where connections are kept").
 
 The engine runs until you press Ctrl+C. In a second terminal:
 
 ```
+./filebridge ui                  # opens the screens in the browser
 ./filebridge status
 ./filebridge ls local:etc
 ./filebridge providers
@@ -60,7 +65,7 @@ key file has to be outside of DIR.
 Run the tests with `go test ./...`. They use temporary folders and servers on this
 computer only, and never your keyring. `-short` leaves out those that wait for real time
 limits. Those for the Linux keyring need `dbus-daemon` and `gnome-keyring-daemon`, or they
-are skipped.
+are skipped. The tests of the screens are described in [ui/README.md](ui/README.md).
 
 ## Where connections are kept
 
@@ -88,6 +93,7 @@ above.
 
 - [Engine design](docs/design/engine.md): how the engine works and why, its HTTP API and
   its threat model
+- [Web screens](ui/README.md): how they are built and how to work on them
 - [Coverage checklist](docs/coverage.md): the features we aim for, and the evidence each
   one needs before it counts as done
 - [Project plan](PLAN.md) (in Turkish)

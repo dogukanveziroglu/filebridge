@@ -1,0 +1,149 @@
+import type { Connection, Field, OptionValue, ProviderSummary } from '../../engine/types'
+
+/** The providers that most people look for, in the order in which they are offered first. */
+export const common: readonly { type: string; name: string; about: string }[] = [
+  { type: 'sftp', name: 'SFTP', about: 'Any server that you reach with SSH' },
+  { type: 's3', name: 'S3', about: 'Amazon S3 and services that work like it' },
+  { type: 'webdav', name: 'WebDAV', about: 'Nextcloud, ownCloud, SharePoint and others' },
+  { type: 'smb', name: 'SMB', about: 'Windows shares, Samba and most NAS devices' },
+  { type: 'ftp', name: 'FTP', about: 'Older web hosts; only with TLS' },
+]
+
+// What people type when they look for a provider whose title does not say it.
+const keywords: Record<string, string> = {
+  sftp: 'ssh scp linux server nas',
+  s3: 'aws minio wasabi cloudflare r2 digitalocean spaces ceph garage hetzner scaleway linode ovh backblaze seaweedfs bucket',
+  webdav: 'nextcloud owncloud sharepoint fastmail infinitescale nas http dav',
+  smb: 'windows share samba cifs nas network drive',
+  ftp: 'ftps web host',
+  'google cloud storage': 'gcs bucket',
+  drive: 'gdrive google docs',
+  azureblob: 'container bucket',
+  mailru: 'mail.ru',
+  crypt: 'encryption encrypted',
+  local: 'disk folder this computer',
+}
+
+/** The name of a provider in a list, where rclone's titles are often a whole sentence. */
+export function providerName(type: string, providers: readonly ProviderSummary[] | null): string {
+  return common.find((each) => each.type === type)?.name ?? providers?.find((each) => each.type === type)?.title ?? type
+}
+
+function rank(type: string): number {
+  const at = common.findIndex((each) => each.type === type)
+  return at < 0 ? common.length : at
+}
+
+/** The providers that fit every word of a search: those that begin with it, then the common ones. */
+export function searchProviders(providers: readonly ProviderSummary[], search: string): ProviderSummary[] {
+  const start = search.trim().toLowerCase()
+  const words = start.split(/\s+/).filter(Boolean)
+  // Enter takes the first one, and "Google Cloud Storage (this is not Google Drive)" is not it.
+  const begins = ({ type, title }: ProviderSummary) => [type, title.toLowerCase()].some((text) => text.startsWith(start))
+  return providers
+    .filter(({ type, title }) => {
+      const { name = '', about = '' } = common.find((each) => each.type === type) ?? {}
+      const text = [type, title, name, about, keywords[type] ?? ''].join(' ').toLowerCase()
+      return words.every((word) => text.includes(word))
+    })
+    .toSorted((a, b) => Number(begins(b)) - Number(begins(a)) || rank(a.type) - rank(b.type))
+}
+
+// Names of options that say too little or something else than the field asks for.
+const labels: Record<string, string> = {
+  host: 'Server',
+  user: 'User name',
+  username: 'User name',
+  pass: 'Password',
+  url: 'Address',
+  vendor: 'Service',
+  key_pem: 'Private key',
+  key_file: 'Private key file',
+  key_file_pass: 'Passphrase of the private key',
+  key_use_agent: 'Always use the SSH agent',
+  pubkey: 'Public certificate',
+  pubkey_file: 'Public certificate file',
+  tls: 'TLS from the start (implicit)',
+  explicit_tls: 'TLS on the normal port (explicit)',
+  '2fa': 'Second factor (2FA)',
+}
+
+const capitals: Record<string, string> = Object.fromEntries(
+  [
+    'ACL', 'API', 'ARN', 'AWS', 'CDN', 'FTP', 'HTTP', 'HTTP2', 'IAM', 'IBM', 'ID', 'KMS', 'MD5', 'MFA', 'MSI', 'OTP',
+    'PEM', 'SAS', 'SDK', 'SHA1', 'SHA256', 'SPN', 'SSE', 'SSH', 'STS', 'TLS', 'TLS13', 'UID', 'URL', 'UTF8', 'UUID',
+  ].map((word) => [word.toLowerCase(), word]),
+)
+
+/** The label of an option: "secret_access_key" becomes "Secret access key". */
+export function labelOf(name: string): string {
+  const own = labels[name]
+  if (own !== undefined) return own
+  const text = name
+    .split('_')
+    .filter(Boolean)
+    .map((word) => capitals[word] ?? word)
+    .join(' ')
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+// rclone does not say how these are written, and its errors only appear after a try.
+const formats: Partial<Record<Field['kind'], string>> = {
+  size: 'A size such as 64Mi or 1.5Gi.',
+  duration: 'A time span such as 30s, 5m or 1h.',
+  time: 'A date such as 2026-12-31, or an age such as 2h.',
+}
+
+/** The help of an option: what always stands below the field, and the rest for those who ask. */
+export function helpOf(field: Field): { short: string; more: string } {
+  const text = field.help.trim()
+  // Up to a line that begins something new: an empty one, a new sentence or a list. A line that
+  // goes on in lower case only belongs to a text that was wrapped.
+  const end = /\n(?=\s*(?:\n|[A-Z*-]))/.exec(text)?.index ?? text.length
+  const extra = [formats[field.kind], field.class === 'file' && 'filebridge reads this file on the computer it runs on.']
+  return {
+    short: [text.slice(0, end).replaceAll(/\s*\n\s*/g, ' '), ...extra].filter(Boolean).join(' '),
+    more: text.slice(end).trim(),
+  }
+}
+
+/** Why an option cannot be set, for the classes that the engine refuses; null for the others. */
+export function refusedBecause(field: Field): string | null {
+  switch (field.class) {
+    case 'exec':
+      return 'It can run a program on this computer.'
+    case 'weakens':
+      return 'It makes the connection less secure.'
+    case 'reference':
+      return 'It needs another connection, which is not supported yet.'
+    case 'managed':
+      return 'filebridge sets it itself.'
+    default:
+      return null
+  }
+}
+
+// Options that hold an address, the most telling first.
+const places = ['host', 'url', 'endpoint', 'namenode', 'site', 'auth', 'api_url', 'provider', 'region']
+const people = ['user', 'username', 'email', 'account', 'apple_id']
+
+/**
+ * Where a connection leads, as people write it: "backup@192.0.2.10:2222". It is empty for a
+ * provider with a single address, whose name already says it.
+ */
+export function serverOf({ options }: Connection): string {
+  const first = (names: readonly string[]) => names.map((name) => options[name]?.value).find(Boolean) ?? ''
+  const place = first(places)
+  const person = first(people)
+  // An address of a page is shown as it is: a name in front of "https://" would not be one.
+  if (place.includes('://')) return place
+  const port = options['host']?.value === place ? options['port']?.value : undefined
+  const host = place.includes(':') && port ? `[${place}]` : place
+  return [person, host && host + (port ? `:${port}` : '')].filter(Boolean).join('@')
+}
+
+/** The value of a stored option as text. A secret is never in it. */
+export function shownValue({ value, set }: OptionValue): string {
+  if (value && set) return `${value} (the password in it is saved and not shown)`
+  return value || (set ? 'Saved, not shown' : 'Not set')
+}

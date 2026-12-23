@@ -154,12 +154,8 @@ func (c *Client) Raw(ctx context.Context, method, path string, body any) ([]byte
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.http.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
-		// url.Error would only add the address in front.
-		if e, ok := errors.AsType[*url.Error](err); ok {
-			err = e.Err
-		}
 		return nil, err
 	}
 	defer resp.Body.Close()
@@ -175,4 +171,32 @@ func (c *Client) Raw(ctx context.Context, method, path string, body any) ([]byte
 		return nil, fmt.Errorf("unexpected answer from the engine: %s", resp.Status)
 	}
 	return nil, &wire.Error{Code: e.Error.Code, Message: e.Error.Message, Details: e.Error.Details}
+}
+
+func (c *Client) do(req *http.Request) (*http.Response, error) {
+	resp, err := c.http.Do(req)
+	// url.Error would only add the address in front.
+	if e, ok := errors.AsType[*url.Error](err); ok {
+		err = e.Err
+	}
+	return resp, err
+}
+
+// Screens returns the address of the web screens, which holds no secret. It fails if the
+// engine has none. That depends on how the engine was built, not on this program.
+func (c *Client) Screens(ctx context.Context) (string, error) {
+	address := "http://" + c.address + "/"
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, address, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.do(req)
+	if err != nil {
+		return "", err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("the running engine was built without the web screens; this page says how to add them: %s", address)
+	}
+	return address, nil
 }

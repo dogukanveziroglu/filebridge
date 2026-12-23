@@ -1,0 +1,129 @@
+import { type ReactNode, useEffect, useRef } from 'react'
+import { linkTo, navigate } from '../../app/router'
+import { Name } from '../../components/Name'
+import { Tabs } from '../../components/Tabs'
+import type { Connection, Transfer } from '../../engine/types'
+import { Icon } from '../../icons/Icon'
+import { useKeptFocus } from '../../lib/focus'
+import { formatCount, formatTime, plural } from '../../lib/format'
+import { visibleText } from '../../lib/text'
+import { Actions } from './Actions'
+import { Files } from './Files'
+import { type FilterName, filters, filtersFor } from './filters'
+import { Dotted, problemTexts, StatusText, TransferBar } from './Parts'
+import styles from './TransferDetail.module.css'
+import { conflictText, hasEnded, numbersOf, originOf, placeName, reasonOf, statusOf, titleOf } from './words'
+
+/** One transfer with its files. */
+export function TransferDetail({
+  transfer,
+  connections,
+  filter,
+}: {
+  transfer: Transfer
+  connections: readonly Connection[] | null
+  filter: FilterName
+}) {
+  const box = useRef<HTMLDivElement>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
+  useKeptFocus(box, () => heading.current)
+  // The link in the list had the focus and is gone now.
+  useEffect(() => heading.current?.focus(), [])
+
+  const { id, scanned, warnings, created_at, finished_at, on_conflict } = transfer
+  const reason = reasonOf(transfer)
+  return (
+    <div ref={box} className={styles['detail']}>
+      <header>
+        <a {...linkTo('transfers', {})} className={styles['back']}>
+          <Icon name="left" />
+          All transfers
+        </a>
+        <h1 ref={heading} tabIndex={-1}>
+          <Name>{titleOf(transfer, connections)}</Name>
+        </h1>
+        <div className={styles['actions']}>
+          <Actions transfer={transfer} onRemoved={() => navigate('transfers', {}, { replace: true })} />
+        </div>
+      </header>
+
+      <section aria-label="State" className={styles['state']}>
+        <TransferBar transfer={transfer} />
+        <p>
+          <Dotted>{[<StatusText key="status" status={statusOf(transfer)} />, ...problemTexts(transfer), ...numbersOf(transfer)]}</Dotted>
+        </p>
+        {reason && (
+          <div role="status" className={styles['reason']}>
+            <h2>{reason.title}</h2>
+            {reason.message && <p className="server-text">{reason.message}</p>}
+            {reason.next && <p>{reason.next}</p>}
+          </div>
+        )}
+        <Warnings>
+          {[
+            ...(hasEnded(transfer) && !scanned ? ['Not every folder was read, so there can be files that are not in this list.'] : []),
+            ...warnings,
+          ]}
+        </Warnings>
+        <dl>
+          <Fact name="From">{originOf(transfer, connections)}</Fact>
+          <Fact name="To">{placeName(transfer.target, connections)}</Fact>
+          <Fact name="Started">{formatTime(created_at)}</Fact>
+          {finished_at !== null && <Fact name={transfer.state === 'cancelled' ? 'Cancelled' : 'Ended'}>{formatTime(finished_at)}</Fact>}
+          <Fact name="If a name exists already">{conflictText(on_conflict)}</Fact>
+        </dl>
+      </section>
+
+      <div className={styles['files']}>
+        <Tabs
+          label="Files by state"
+          tabs={filtersFor(transfer, filter).map((name) => {
+            const { label, count } = filters[name]
+            return { id: name, label, ...(count && { extra: formatCount(count(transfer)) }) }
+          })}
+          value={filter}
+          onChange={(name) => navigate('transfers', { id, show: name === 'all' ? null : name }, { replace: true })}
+        >
+          <Files key={filter} transfer={transfer} filter={filter} />
+        </Tabs>
+      </div>
+    </div>
+  )
+}
+
+function Fact({ name, children }: { name: string; children: string }) {
+  return (
+    <div>
+      <dt>{name}</dt>
+      <dd>
+        <Name>{children}</Name>
+      </dd>
+    </div>
+  )
+}
+
+/** What the engine warns about. Many of them are folded up, so that they leave room for the files. */
+function Warnings({ children: warnings }: { children: readonly string[] }) {
+  if (warnings.length === 0) return null
+  const list: ReactNode = (
+    <ul>
+      {warnings.map((text, index) => (
+        // The same text can be there twice, for two folders.
+        <li key={index}>{visibleText(text)}</li>
+      ))}
+    </ul>
+  )
+  return (
+    <div className={styles['warnings']}>
+      <Icon name="warning" />
+      {warnings.length < 4 ? (
+        list
+      ) : (
+        <details>
+          <summary>{plural(warnings.length, 'warning')}: something can be missing at the target</summary>
+          {list}
+        </details>
+      )}
+    </div>
+  )
+}

@@ -1,0 +1,35 @@
+.split {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+}
+
+.pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.line {
+  position: relative;
+  width: 1px;
+  background: var(--line);
+  cursor: col-resize;
+  touch-action: none;
+}
+
+/* The line is thin, but the pointer may miss it a little. */
+.line::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  inset: 0 -4px;
+}
+
+.line:hover,
+.line:focus-visible {
+  background: var(--accent);
+  outline: 1px solid var(--accent);
+  outline-offset: 0;
+}

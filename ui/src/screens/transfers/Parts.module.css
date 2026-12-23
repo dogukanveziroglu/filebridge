@@ -1,0 +1,64 @@
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  /* The icon must not make the line higher than one of text. */
+  height: 1lh;
+  vertical-align: bottom;
+  font-weight: var(--medium);
+}
+
+.status svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.problem {
+  font-weight: var(--medium);
+}
+
+.neutral {
+  color: var(--text);
+}
+
+.accent {
+  color: var(--accent);
+}
+
+.ok {
+  color: var(--ok);
+}
+
+.warn {
+  color: var(--warn);
+}
+
+.danger {
+  color: var(--danger);
+}
+
+.bar {
+  display: block;
+  height: 4px;
+}
+
+.old {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  background: var(--warn-soft);
+}
+
+.old > svg {
+  flex: none;
+  color: var(--warn);
+}
+
+.old > p {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

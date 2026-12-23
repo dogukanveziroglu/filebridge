@@ -1,0 +1,41 @@
+.oneOf {
+  display: grid;
+  gap: var(--s2);
+}
+
+.several {
+  display: grid;
+  gap: var(--s1);
+}
+
+.note {
+  color: var(--warn);
+  font-weight: var(--medium);
+}
+
+/* Help texts come with their own line breaks and indented examples. */
+.lines {
+  display: block;
+  padding-top: var(--s1);
+  white-space: pre-wrap;
+}
+
+.more {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.problem {
+  display: flex;
+  gap: var(--s1);
+  color: var(--danger);
+}
+
+.problem svg {
+  flex: none;
+}

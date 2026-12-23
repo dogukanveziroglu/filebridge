@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>filebridge</title>
+</head>
+<body>
+<h1>The web screens are missing</h1>
+<p>The engine is running, but this program was built without its web screens. To add them,
+run these commands in the source folder of filebridge. They need Node.js 20.</p>
+<pre>
+cd ui
+npm ci --ignore-scripts
+npm run build
+cd ..
+go generate ./internal/webui
+go build ./cmd/filebridge
+</pre>
+<p>Then stop the engine and start the new program. The command line works without the web
+screens: see <code>filebridge help</code>.</p>
+</body>
+</html>

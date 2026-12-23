@@ -1,0 +1,372 @@
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { TransfersScreen } from '.'
+import { navigate } from '../../app/router'
+import { Toasts } from '../../components/Toast'
+import { EngineProvider } from '../../engine/hooks'
+import { EngineStore } from '../../engine/store'
+import { FakeEngine } from '../../fake/engine'
+import { payload } from '../../fake/fail'
+import { memorySession, signedIn } from '../../test/engine'
+
+const downloads = 'home/user/Downloads'
+const local = (path: string) => ({ connection: 'local', path })
+const usb = local('media/usb')
+const newServer = { connection: 'c_a6n3g5z2wq7t', path: '' }
+const nas = { connection: 'c_z3m5x7c2h6fq', path: '' }
+const small = local(`${downloads}/sources.tar.zst`)
+const contracts = local('home/user/Documents/Contracts')
+const photos = local('home/user/Pictures/2024 Lisbon')
+
+let fake: FakeEngine
+let store: EngineStore
+const user = userEvent.setup()
+
+beforeEach(async () => {
+  navigate('transfers', {})
+  ;({ fake, store } = await signedIn())
+})
+afterEach(() => store.stop())
+
+function show() {
+  render(
+    <EngineProvider store={store}>
+      <TransfersScreen />
+      <Toasts />
+    </EngineProvider>,
+  )
+}
+
+/** Lets the fake engine work. The page hears about it through its event stream. */
+async function step(times = 1) {
+  await act(async () => {
+    for (let n = 0; n < times; n++) fake.transfers.step(1)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  })
+}
+
+const rows = () => screen.queryAllByRole('listitem').filter((item) => item.querySelector('[data-transfer]'))
+const titles = () => rows().map((row) => within(row).getByRole('link').querySelector('bdi')?.textContent)
+const rowOf = (name: string) => {
+  const row = screen.getByRole('link', { name }).closest('li')
+  if (!row) throw new Error(`${name} is not in the list`)
+  return within(row)
+}
+const detail = () => screen.getByRole('region', { name: 'State' }).textContent
+
+test('without transfers it says how to start one', async () => {
+  show()
+  expect(screen.getByRole('heading', { name: 'No transfers' })).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Open Files' }))
+  expect(window.location.pathname).toBe('/files')
+})
+
+test('transfers that could not be read are not reported as none', async () => {
+  store.stop()
+  store = new EngineStore({
+    session: memorySession(),
+    fetch: (url, init) => (url === '/v1/transfers' ? Promise.resolve(new Response('{}', { status: 500 })) : fake.fetch(url, init)),
+  })
+  show()
+  await act(() => store.signIn(fake.ticket()))
+  expect(await screen.findByText('The transfers could not be read')).toBeTruthy()
+  expect(screen.queryByText('No transfers')).toBeNull()
+})
+
+test('the newest is first, and a row stays where it is whatever happens to its transfer', async () => {
+  fake.transfers.create({ sources: [small], target: usb })
+  fake.transfers.create({ sources: [contracts], target: nas })
+  fake.transfers.create({ sources: [photos], target: usb })
+  await step()
+  show()
+  const order = ['2024 Lisbon', 'Contracts', 'sources.tar.zst']
+  expect(titles()).toEqual(order)
+  expect(rowOf('sources.tar.zst').getByRole('link').textContent).toContain('From This computer: home/user/Downloadsto This computer: media/usb')
+  expect(rowOf('sources.tar.zst').getByText(/67%/)).toBeTruthy()
+  expect(rowOf('Contracts').getByText('Waiting')).toBeTruthy()
+  expect(rowOf('Contracts').getByText(/The server cannot be reached/)).toBeTruthy()
+
+  await step(5)
+  expect(rowOf('sources.tar.zst').getByText('Copied')).toBeTruthy()
+  expect(rowOf('sources.tar.zst').queryByRole('progressbar')).toBeNull()
+  expect(titles()).toEqual(order)
+})
+
+test('files that failed and folders that were not read never look like success', async () => {
+  const failed = fake.transfers.create({ sources: [contracts], target: usb })
+  const unread = fake.transfers.create({ sources: [small], target: usb })
+  await step(5)
+  show()
+  act(() => {
+    fake.transfers.edit(failed.id, (_, n) => (n === 0 ? { state: 'failed', error: payload('remote_denied', 'no') } : null))
+    fake.transfers.editTransfer(unread.id, { warnings: ['the folder "x" could not be read'] })
+  })
+  expect(await rowOf('Contracts').findByText('Not complete')).toBeTruthy()
+  expect(rowOf('Contracts').getByText('1 failed')).toBeTruthy()
+  expect(rowOf('sources.tar.zst').getByText('May be incomplete')).toBeTruthy()
+  expect(screen.queryByText('Copied')).toBeNull()
+
+  await user.click(screen.getByRole('link', { name: 'sources.tar.zst' }))
+  expect(detail()).toContain('the folder "x" could not be read')
+})
+
+test('pause, resume and cancel, which asks first', async () => {
+  fake.transfers.create({ sources: [photos], target: usb })
+  await step()
+  show()
+  const row = rowOf('2024 Lisbon')
+  await user.click(row.getByRole('button', { name: 'Pause' }))
+  expect(await row.findByText('Paused')).toBeTruthy()
+  // The same button, so that the keyboard can go on from there.
+  expect(document.activeElement).toBe(row.getByRole('button', { name: 'Resume' }))
+  await user.keyboard('{Enter}')
+  expect(await row.findByText('Copying')).toBeTruthy()
+
+  await user.click(row.getByRole('button', { name: 'Cancel' }))
+  const dialog = within(screen.getByRole('dialog', { name: 'Cancel this transfer?' }))
+  await user.click(dialog.getByRole('button', { name: 'Keep the transfer' }))
+  expect(fake.transfers.list()[0]?.state).toBe('active')
+  await user.click(row.getByRole('button', { name: 'Cancel' }))
+  await user.click(screen.getByRole('button', { name: 'Cancel the transfer' }))
+  expect(await row.findByText('Cancelled')).toBeTruthy()
+})
+
+test('the question about cancelling goes away when there is nothing left to cancel', async () => {
+  const { id } = fake.transfers.create({ sources: [small], target: usb })
+  await step()
+  show()
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(screen.getByRole('dialog').textContent).toContain('No file has been copied yet')
+  await step(5)
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.getByText('Copied')).toBeTruthy()
+
+  // Nor does it come back when the transfer runs again.
+  fake.transfers.edit(id, () => ({ state: 'failed', error: payload('remote_denied', 'no') }))
+  await user.click(await screen.findByRole('button', { name: 'Retry the one that failed' }))
+  expect(await screen.findByText('Copying')).toBeTruthy()
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+test('a transfer that went well is removed at once, one with failed files only after a question', async () => {
+  const failed = fake.transfers.create({ sources: [contracts], target: usb })
+  fake.transfers.create({ sources: [small], target: usb })
+  await step(5)
+  fake.transfers.edit(failed.id, (_, n) => (n < 3 ? { state: 'failed', error: payload('remote_denied', 'no') } : null))
+  show()
+  await user.click(rowOf('sources.tar.zst').getByRole('button', { name: 'Remove from the list' }))
+  await waitFor(() => expect(titles()).toEqual(['Contracts']))
+  await user.click(rowOf('Contracts').getByRole('button', { name: 'Remove from the list' }))
+  const dialog = within(screen.getByRole('dialog', { name: 'Remove this transfer from the list?' }))
+  expect(dialog.getByText(/3 of 38 files failed/)).toBeTruthy()
+  await user.click(dialog.getByRole('button', { name: 'Remove from the list' }))
+  await screen.findByRole('heading', { name: 'No transfers' })
+})
+
+test('failed files go back into the queue', async () => {
+  const { id } = fake.transfers.create({ sources: [contracts], target: usb })
+  await step(5)
+  fake.transfers.edit(id, (_, n) => (n < 3 ? { state: 'failed', error: payload('remote_denied', 'no') } : null))
+  show()
+  await user.click(await screen.findByRole('button', { name: 'Retry the 3 that failed' }))
+  expect(await screen.findByText('Copying')).toBeTruthy()
+  await step(5)
+  expect(screen.getByText('Copied')).toBeTruthy()
+})
+
+test('an action that fails is reported, and the transfer shows what is true', async () => {
+  const { id } = fake.transfers.create({ sources: [photos], target: usb })
+  await step()
+  show()
+  vi.spyOn(fake.transfers, 'control').mockImplementation(() => fake.transfers.get('nothing'))
+  await user.click(screen.getByRole('button', { name: 'Pause' }))
+  expect(await screen.findByText(/It no longer exists in filebridge/)).toBeTruthy()
+  expect(fake.transfers.get(id).state).toBe('active')
+  expect(screen.getByText('Copying')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Close this message' }))
+})
+
+test('a server key that needs an approval can be approved right there', async () => {
+  fake.transfers.create({ sources: [small], target: newServer })
+  await step()
+  show()
+  expect(screen.getByText('Needs you')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Review the server key' }))
+  await user.click(await screen.findByRole('button', { name: 'Do not connect' }))
+  expect(screen.getByText('Needs you')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Review the server key' }))
+  await user.click(await screen.findByRole('button', { name: 'Trust this key' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  await step(5)
+  expect(screen.getByText('Copied')).toBeTruthy()
+})
+
+test('a refused sign-in waits for the user, who can try again', async () => {
+  const connection = fake.connections.find(({ id }) => id === nas.connection)
+  if (!connection) throw new Error('the fake engine has no NAS')
+  connection.fails = ['remote_auth_failed', 'the password is wrong']
+  fake.transfers.create({ sources: [small], target: nas })
+  await step()
+  show()
+  const resume = vi.spyOn(store.client, 'controlTransfer')
+  await user.click(screen.getByRole('link', { name: 'sources.tar.zst' }))
+  expect(detail()).toContain('The password is wrong.')
+  expect(detail()).toContain('Check the user name and the password of the connection, then try again.')
+  await user.click(screen.getByRole('button', { name: 'Try again' }))
+  expect(resume.mock.calls).toEqual([[expect.any(String), 'resume']])
+})
+
+test('an opened transfer shows its files, reads more as needed, and filters them', async () => {
+  const { id } = fake.transfers.create({ sources: [photos], target: usb }, 90_000_000_000)
+  await step(60)
+  fake.transfers.edit(id, (_, n) => {
+    if (n === 0) return { state: 'failed', error: payload('remote_denied', 'the server refused to write the file'), attempts: 3 }
+    return n === 1 ? { state: 'skipped' } : null
+  })
+  show()
+  // With failed files, the link leads to them.
+  await user.click(screen.getByRole('link', { name: '2024 Lisbon' }))
+  expect(window.location.search).toBe(`?id=${id}&show=failed`)
+  const list = await screen.findByRole('grid', { name: 'Files of this transfer' })
+  expect(list.getAttribute('aria-rowcount')).toBe('2') // with the header
+  expect(within(list).getByText('Failed: The server refused to write the file.')).toBeTruthy()
+  await user.click(within(list).getByRole('button', { name: 'Details' }))
+  const dialog = screen.getByRole('dialog', { name: 'IMG_00001.jpg' })
+  expect(dialog.textContent).toContain('The server refused access. The server refused to write the file.')
+  expect(dialog.textContent).toContain('Attempts3')
+  await user.click(within(dialog).getAllByRole('button', { name: 'Close' })[0] ?? dialog)
+
+  await user.click(screen.getByRole('tab', { name: /All/ }))
+  expect(window.location.search).toBe(`?id=${id}`)
+  const all = await screen.findByRole('grid')
+  // One page of 200, the header and the row that stands for the rest.
+  await waitFor(() => expect(all.getAttribute('aria-rowcount')).toBe('202'))
+  expect(within(all).getAllByText(/Same checksum \(SHA-256\)|Read back and compared/).length).toBeGreaterThan(5)
+  all.focus()
+  await user.keyboard('{End}')
+  await waitFor(() => expect(all.getAttribute('aria-rowcount')).toBe('402'))
+  // One page for each time, and not all of them at once.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
+  expect(all.getAttribute('aria-rowcount')).toBe('402')
+  await user.keyboard('{End}')
+  await waitFor(() => expect(all.getAttribute('aria-rowcount')).toBe('602'))
+})
+
+test('the files follow the transfer, also through a break', async () => {
+  const { id } = fake.transfers.create({ sources: [small], target: usb })
+  await step()
+  navigate('transfers', { id })
+  show()
+  expect(await screen.findByText('Copying 67%')).toBeTruthy()
+  await act(async () => {
+    fake.offline = true
+    for (let n = 0; n < 5; n++) fake.transfers.step(1) // nobody hears of it
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  })
+  expect(screen.getByText('Copying 67%')).toBeTruthy()
+  await act(async () => {
+    fake.offline = false
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  })
+  expect(detail()).toContain('Copied · 1 file')
+  expect(await within(screen.getByRole('grid')).findByText('Copied', {}, { timeout: 3000 })).toBeTruthy()
+  expect(screen.queryByText(/Copying/)).toBeNull()
+})
+
+test('files that cannot be read are not reported as none', async () => {
+  const { id } = fake.transfers.create({ sources: [small], target: usb })
+  await step(5)
+  const read = vi.spyOn(fake.transfers, 'items').mockImplementation(() => ({ ...fake.transfers.get('nothing'), items: [], next: null }))
+  navigate('transfers', { id })
+  show()
+  expect(await screen.findByText('The files of this transfer could not be read')).toBeTruthy()
+  read.mockRestore()
+  await user.click(screen.getByRole('button', { name: 'Try again' }))
+  expect(await screen.findByRole('grid')).toBeTruthy()
+})
+
+test('an opened transfer that is removed says so, and the way back is there', async () => {
+  const { id } = fake.transfers.create({ sources: [small], target: usb })
+  await step(5)
+  navigate('transfers', { id })
+  show()
+  expect(await screen.findByRole('heading', { name: 'sources.tar.zst' })).toBe(document.activeElement)
+  act(() => fake.transfers.remove(id))
+  expect(await screen.findByRole('heading', { name: 'This transfer is not in the list' })).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Show all transfers' }))
+  expect(screen.getByRole('heading', { name: 'No transfers' })).toBeTruthy()
+})
+
+test('back in the list, the focus is on the transfer that was open', async () => {
+  fake.transfers.create({ sources: [small], target: usb })
+  fake.transfers.create({ sources: [contracts], target: usb })
+  await step(5)
+  show()
+  await user.click(screen.getByRole('link', { name: 'sources.tar.zst' }))
+  await user.click(screen.getByRole('link', { name: 'All transfers' }))
+  expect(document.activeElement).toBe(screen.getByRole('link', { name: 'sources.tar.zst' }))
+})
+
+test('the link of a transfer tells screen readers its state too', async () => {
+  const { id } = fake.transfers.create({ sources: [contracts], target: usb })
+  fake.transfers.create({ sources: [small], target: newServer })
+  await step(5)
+  fake.transfers.edit(id, (_, n) => (n < 5 ? { state: 'failed', error: payload('remote_denied', 'no') } : null))
+  show()
+  const description = (name: string) =>
+    document.getElementById(screen.getByRole('link', { name }).getAttribute('aria-describedby') ?? '')?.textContent
+  await waitFor(() => expect(description('Contracts')).toMatch(/^Not complete · 5 failed/))
+  expect(description('sources.tar.zst')).toMatch(/^Needs you · The server key needs your approval/)
+})
+
+test('the focus stays at the transfer whose button has gone, or goes to the next one', async () => {
+  const { id } = fake.transfers.create({ sources: [contracts], target: usb })
+  fake.transfers.create({ sources: [small], target: usb })
+  await step(5)
+  fake.transfers.edit(id, (_, n) => (n === 0 ? { state: 'failed', error: payload('remote_denied', 'no') } : null))
+  fake.transfers.create({ sources: [photos], target: usb })
+  await step()
+  show()
+  const link = (name: string) => screen.getByRole('link', { name })
+  const press = async (name: string, row = screen as unknown as ReturnType<typeof rowOf>) => {
+    act(() => row.getByRole('button', { name }).focus())
+    await user.keyboard('{Enter}')
+  }
+  expect(titles()).toEqual(['2024 Lisbon', 'sources.tar.zst', 'Contracts'])
+  await press('Retry the one that failed')
+  await waitFor(() => expect(document.activeElement).toBe(link('Contracts')))
+  await press('Cancel', rowOf('2024 Lisbon'))
+  await press('Cancel the transfer')
+  await waitFor(() => expect(document.activeElement).toBe(link('2024 Lisbon')))
+  await press('Remove from the list', rowOf('2024 Lisbon'))
+  await waitFor(() => expect(document.activeElement).toBe(link('sources.tar.zst')))
+  await step(5)
+  await press('Remove from the list', rowOf('Contracts'))
+  await waitFor(() => expect(document.activeElement).toBe(link('sources.tar.zst')))
+  await press('Remove from the list')
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Transfers' })))
+})
+
+test('after an open transfer was removed, the focus is on the title of the list', async () => {
+  const { id } = fake.transfers.create({ sources: [small], target: usb })
+  await step(5)
+  navigate('transfers', { id })
+  show()
+  act(() => screen.getByRole('button', { name: 'Remove from the list' }).focus())
+  await user.keyboard('{Enter}')
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Transfers' })))
+})
+
+test('a connection that another program has made is read as soon as a transfer uses it', async () => {
+  show()
+  const made = await store.client.createConnection({ label: 'From elsewhere', type: 'local', root: '/', options: {} })
+  const read = vi.spyOn(store.client, 'connections')
+  act(() => void fake.transfers.create({ sources: [small], target: { connection: made.id, path: '' } }))
+  expect(await screen.findByText('From elsewhere')).toBeTruthy()
+  // Once is enough, also for one that nobody knows.
+  act(() => void fake.transfers.create({ sources: [small], target: { connection: 'c_deleted', path: '' } }))
+  expect(await screen.findByText('Unknown connection')).toBeTruthy()
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
+  expect(read).toHaveBeenCalledTimes(2)
+})

@@ -1,0 +1,53 @@
+.bar {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--track);
+}
+
+.bar > div {
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.ok > div {
+  background: var(--ok);
+}
+
+.warn > div {
+  background: var(--warn);
+}
+
+.danger > div {
+  background: var(--danger);
+}
+
+.quiet > div {
+  background: var(--line-strong);
+}
+
+.unknown > div {
+  width: 30%;
+  animation: pass 1.6s var(--ease) infinite;
+}
+
+@keyframes pass {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(340%);
+  }
+}
+
+@media (forced-colors: active) {
+  .bar {
+    border: 1px solid CanvasText;
+  }
+
+  .bar > div {
+    background: Highlight;
+  }
+}

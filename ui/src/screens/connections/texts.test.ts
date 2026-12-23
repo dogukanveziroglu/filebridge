@@ -1,0 +1,72 @@
+import { expect, test } from 'vitest'
+import type { Connection, Field, OptionValue } from '../../engine/types'
+import { providers } from '../../fake/providers'
+import { helpOf, labelOf, searchProviders, serverOf, shownValue } from './texts'
+
+test('labels are words, and what they stand for keeps its capitals', () => {
+  expect(['pass', 'secret_access_key', 'sse_kms_key_id', 'disable_tls13', '_auth_session'].map(labelOf)).toEqual([
+    'Password',
+    'Secret access key',
+    'SSE KMS key ID',
+    'Disable TLS13',
+    'Auth session',
+  ])
+})
+
+const field = (help: string, change: Partial<Field> = {}): Field => ({
+  name: 'x',
+  kind: 'text',
+  help,
+  default: '',
+  required: false,
+  advanced: false,
+  class: 'plain',
+  only_choices: false,
+  ...change,
+})
+
+test('the first sentence of a help text is always there, the rest on demand', () => {
+  expect(helpOf(field('SSH host to\nconnect to.\n\nE.g. "example.com".\n'))).toEqual({
+    short: 'SSH host to connect to.',
+    more: 'E.g. "example.com".',
+  })
+  expect(helpOf(field('Port.'))).toEqual({ short: 'Port.', more: '' })
+  expect(helpOf(field('Levels:\n- one\n- two'))).toEqual({ short: 'Levels:', more: '- one\n- two' })
+  expect(helpOf(field('Client secret\nLeave blank to use the shared one.')).short).toBe('Client secret')
+  expect(helpOf(field('Cutoff.', { kind: 'size' })).short).toBe('Cutoff. A size such as 64Mi or 1.5Gi.')
+  expect(helpOf(field('Key.', { class: 'file' })).short).toContain('on the computer it runs on')
+})
+
+test('providers are found by what people call them', () => {
+  const found = (search: string) => searchProviders(providers, search).map((each) => each.type)
+  expect(found('ssh')).toEqual(['sftp'])
+  expect(found('nextcloud')).toEqual(['webdav'])
+  expect(found('MinIO')).toEqual(['s3'])
+  expect(found('google drive')[0]).toBe('drive')
+  // Three of the common ones can be on a NAS, and the first of them is offered first.
+  expect(found('nas').slice(0, 3)).toEqual(['sftp', 'webdav', 'smb'])
+  expect(found('undefined')).toEqual([])
+})
+
+test('the address says who and where', () => {
+  const server = (values: Record<string, string>) => {
+    const options: Record<string, OptionValue> = {}
+    for (const [name, value] of Object.entries(values)) options[name] = { value }
+    return serverOf({ options } as Connection)
+  }
+  expect(server({ host: '192.0.2.10', user: 'backup', port: '2222' })).toBe('backup@192.0.2.10:2222')
+  expect(server({ host: 'nas.example.com' })).toBe('nas.example.com')
+  expect(server({ host: '2001:db8::1', port: '22' })).toBe('[2001:db8::1]:22')
+  expect(server({ url: 'https://cloud.example.com/dav', user: 'team', vendor: 'nextcloud' })).toBe('https://cloud.example.com/dav')
+  expect(server({ provider: 'AWS', region: 'eu-central-1' })).toBe('AWS')
+  expect(server({ provider: 'Minio', endpoint: 's3.example.com' })).toBe('s3.example.com')
+  expect(server({ email: 'me@example.com' })).toBe('me@example.com')
+  expect(serverOf({ options: { token: { set: true } } } as unknown as Connection)).toBe('')
+})
+
+test('a secret is only said to be there', () => {
+  expect(shownValue({ set: true })).toBe('Saved, not shown')
+  expect(shownValue({ value: '22' })).toBe('22')
+  expect(shownValue({ value: 'https://me@example.com', set: true })).toMatch(/^https:\/\/me@example\.com \(the password/)
+  expect(shownValue({})).toBe('Not set')
+})

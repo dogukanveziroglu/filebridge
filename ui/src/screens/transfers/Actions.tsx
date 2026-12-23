@@ -1,0 +1,152 @@
+import { useState } from 'react'
+import { Button, IconButton } from '../../components/Button'
+import { ConfirmDialog } from '../../components/ConfirmDialog'
+import { toastError } from '../../components/Toast'
+import { TrustDialog } from '../../components/TrustDialog'
+import { isAbort, toEngineError } from '../../engine/errors'
+import { useEngine } from '../../engine/hooks'
+import { needsUser } from '../../engine/store'
+import type { Challenge, Transfer } from '../../engine/types'
+import type { IconName } from '../../icons/Icon'
+import { formatCount, plural } from '../../lib/format'
+import { useMediaQuery } from '../../lib/media'
+import { openQuestion } from './question'
+import { hasEnded, mayBeIncomplete } from './words'
+
+type ActionName = 'pause' | 'resume' | 'cancel' | 'retry' | 'remove' | 'solve'
+
+/**
+ * What the user can do with a transfer in its present state. In the list, `compact` leaves only
+ * the icons where it can, and `describedBy` is the id of the name of the transfer.
+ */
+export function Actions({
+  transfer,
+  compact = false,
+  describedBy,
+  onRemoved,
+}: {
+  transfer: Transfer
+  compact?: boolean
+  describedBy?: string
+  onRemoved?: () => void
+}) {
+  const store = useEngine()
+  const [busy, setBusy] = useState<ActionName | null>(null)
+  const [asking, setAsking] = useState<'cancel' | 'remove' | null>(null)
+  const [question, setQuestion] = useState<Challenge | null>(null)
+  const [seen, setSeen] = useState<string | null>(null)
+  const { id, state, reason, files } = transfer
+  const ended = hasEnded(transfer)
+  const narrow = useMediaQuery('(max-width: 719px)')
+  // The transfer can end while the question is open, and then there is nothing to cancel. The
+  // question must not come back by itself either, when failed files are tried again.
+  if (asking !== null && (asking === 'remove') !== ended) setAsking(null)
+
+  const run = (name: ActionName, action: () => Promise<unknown>) => {
+    setBusy(name)
+    action()
+      .catch((err: unknown) => {
+        if (!isAbort(err)) toastError(toEngineError(err))
+      })
+      .finally(() => setBusy(null))
+  }
+  const remove = async () => {
+    await store.removeTransfer(id)
+    onRemoved?.()
+  }
+  const review = async () => {
+    const found = await openQuestion(store.client, transfer, seen)
+    setQuestion(found)
+    if (found === null) await store.resumeTransfer(id)
+  }
+
+  const button = (name: ActionName, icon: IconName, label: string, onClick: () => void) => {
+    // Pause and resume are one button, which keeps the focus. The others must not take the
+    // place of each other: a click on "Cancel" could hit "Remove from the list" otherwise.
+    const key = name === 'resume' ? 'pause' : name
+    const common = { icon, onClick, busy: busy === name, disabled: busy !== null && busy !== name, 'aria-describedby': describedBy }
+    if (compact && (name !== 'solve' || narrow)) return <IconButton key={key} {...common} label={label} />
+    return (
+      <Button key={key} {...common} {...(name === 'solve' && !compact && { variant: 'primary' })}>
+        {label}
+      </Button>
+    )
+  }
+
+  return (
+    <>
+      {needsUser(transfer) &&
+        (reason?.code === 'trust_required'
+          ? button('solve', 'key', 'Review the server key', () => run('solve', review))
+          : button('solve', 'refresh', 'Try again', () => run('solve', () => store.resumeTransfer(id))))}
+      {files.failed > 0 &&
+        state !== 'cancelled' &&
+        (!compact || ended) &&
+        button('retry', 'refresh', `Retry the ${files.failed === 1 ? 'one' : formatCount(files.failed)} that failed`, () =>
+          run('retry', () => store.retryTransfer(id)),
+        )}
+      {!ended &&
+        (state === 'paused'
+          ? button('resume', 'play', 'Resume', () => run('resume', () => store.resumeTransfer(id)))
+          : button('pause', 'pause', 'Pause', () => run('pause', () => store.pauseTransfer(id))))}
+      {ended
+        ? button('remove', 'close', 'Remove from the list', () => {
+            if (files.failed > 0 || mayBeIncomplete(transfer)) setAsking('remove')
+            else run('remove', remove)
+          })
+        : button('cancel', 'stop', 'Cancel', () => setAsking('cancel'))}
+
+      {asking === 'cancel' && (
+        <ConfirmDialog
+          title="Cancel this transfer?"
+          confirm="Cancel the transfer"
+          dismiss="Keep the transfer"
+          danger
+          onConfirm={() => store.cancelTransfer(id)}
+          onClose={() => setAsking(null)}
+        >
+          <p>
+            {files.done > 0
+              ? `${plural(files.done, 'file')} copied so far ${files.done === 1 ? 'stays' : 'stay'} at the target. ` +
+                'The rest will not be copied.'
+              : 'No file has been copied yet, and none will be.'}
+          </p>
+          {state !== 'paused' && <p>A cancelled transfer cannot go on later. If you want that, pause it instead.</p>}
+        </ConfirmDialog>
+      )}
+      {asking === 'remove' && (
+        <ConfirmDialog
+          title="Remove this transfer from the list?"
+          confirm="Remove from the list"
+          danger
+          onConfirm={remove}
+          onClose={() => setAsking(null)}
+        >
+          <p>
+            {files.failed > 0
+              ? `${formatCount(files.failed)} of ${plural(files.total, 'file')} failed. ` +
+                'Only this list says which ones, and that goes away with it.'
+              : 'Something can be missing at the target. Only this list says so, and that goes away with it.'}
+          </p>
+          <p>No file is deleted.</p>
+        </ConfirmDialog>
+      )}
+      {question && (
+        <TrustDialog
+          key={question.id}
+          challenge={question}
+          onClose={() => {
+            setSeen(question.id)
+            setQuestion(null)
+          }}
+          onAnswered={() => {
+            setSeen(question.id)
+            setQuestion(null)
+            // The engine tries again, and the transfer says what comes out of it.
+            store.resumeTransfer(id).catch(() => {})
+          }}
+        />
+      )}
+    </>
+  )
+}

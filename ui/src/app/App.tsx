@@ -1,0 +1,96 @@
+import { Activity, type ReactNode, useEffect } from 'react'
+import { Toasts } from '../components/Toast'
+import { Tooltips } from '../components/Tooltip'
+import { useEngineState } from '../engine/hooks'
+import { cx } from '../lib/cx'
+import { ConnectionsScreen } from '../screens/connections'
+import { FilesScreen } from '../screens/files'
+import { TransfersScreen } from '../screens/transfers'
+import styles from './App.module.css'
+import { Connecting, SignIn, Unreachable } from './Gate'
+import { linkTo, type ScreenName, useQuery, useScreen } from './router'
+import { StatusBar } from './StatusBar'
+import { ThemeMenu } from './ThemeMenu'
+import { useEngineWarnings, WarningStrip } from './Warnings'
+
+const names: Record<ScreenName, string> = { files: 'Files', transfers: 'Transfers', connections: 'Connections' }
+
+/** Decides between the screens and the pages that stand in for them without an engine. */
+export function App() {
+  const link = useEngineState((state) => state.link)
+  // Once something has been read, the screens stay alive below a break, with all that is open
+  // and typed in them.
+  const opened = useEngineState((state) => state.engine.data !== null || state.connections.data !== null)
+  return (
+    <>
+      {link.state === 'signed_out' ? (
+        <SignIn ended={link.ended} error={link.error} />
+      ) : (
+        <>
+          {opened || link.state === 'online' ? <Shell /> : link.state === 'connecting' && <Connecting />}
+          {link.state === 'unreachable' && <Unreachable />}
+        </>
+      )}
+      <Toasts />
+      <Tooltips />
+    </>
+  )
+}
+
+function Shell() {
+  const screen = useScreen()
+  const warnings = useEngineWarnings()
+
+  useEffect(() => {
+    document.title = `${names[screen]} – filebridge`
+    return () => {
+      document.title = 'filebridge'
+    }
+  }, [screen])
+
+  return (
+    <div className={styles['shell']}>
+      <header className={styles['top']}>
+        <img src="/favicon.svg" alt="filebridge" width="20" height="20" />
+        <nav aria-label="Screens">
+          <ScreenLink name="files" />
+          <ScreenLink name="transfers" />
+          <ScreenLink name="connections" />
+        </nav>
+        <ThemeMenu />
+      </header>
+      <WarningStrip warnings={warnings} />
+      <main>
+        <Pane name="files">
+          <FilesScreen />
+        </Pane>
+        <Pane name="transfers">
+          <TransfersScreen />
+        </Pane>
+        <Pane name="connections">
+          <ConnectionsScreen />
+        </Pane>
+      </main>
+      <StatusBar warnings={warnings} />
+    </div>
+  )
+}
+
+function ScreenLink({ name }: { name: ScreenName }) {
+  const current = useScreen() === name
+  useQuery(name) // the link leads to the last address of the screen, which changes
+  return (
+    <a {...linkTo(name)} aria-current={current ? 'page' : undefined} className={cx(styles['link'])}>
+      {names[name]}
+    </a>
+  )
+}
+
+/** A screen keeps its state while it is hidden, but its effects are stopped. */
+function Pane({ name, children }: { name: ScreenName; children: ReactNode }) {
+  return (
+    <Activity mode={useScreen() === name ? 'visible' : 'hidden'}>
+      <div className={styles['pane']}>{children}</div>
+    </Activity>
+  )
+}

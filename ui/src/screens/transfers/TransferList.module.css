@@ -1,0 +1,96 @@
+.list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line);
+}
+
+.row {
+  display: flex;
+  flex: none;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  /* A long history costs nothing while it is out of sight. All rows have the same height. */
+  content-visibility: auto;
+  contain-intrinsic-height: auto 86px;
+}
+
+.row:hover {
+  background: var(--hover);
+}
+
+.link {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+  padding: 10px var(--s2) var(--s2);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.link:focus-visible {
+  outline-offset: -2px;
+}
+
+.title {
+  min-width: 0;
+  font-weight: var(--medium);
+}
+
+.places {
+  display: flex;
+  gap: 0 0.5ch;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: var(--small);
+}
+
+.places > span {
+  display: flex;
+  gap: 0.5ch;
+  min-width: 0;
+}
+
+.facts {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.link > :last-child {
+  margin-top: var(--s1);
+}
+
+.actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s1);
+  padding: 0 var(--s2);
+}
+
+@media (max-width: 719px) {
+  .row {
+    contain-intrinsic-height: auto 120px;
+  }
+
+  .places {
+    flex-direction: column;
+  }
+
+  /* Two lines, whether they are needed now or not. */
+  .facts {
+    display: -webkit-box;
+    height: 2lh;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+  }
+
+  .actions {
+    padding: 0 0 0 var(--s1);
+  }
+}

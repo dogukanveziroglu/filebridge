@@ -1,0 +1,343 @@
+import { afterEach, expect, test, vi } from 'vitest'
+import { FakeEngine } from '../fake/engine'
+import { memorySession, signedIn } from '../test/engine'
+import type { Fetch } from './client'
+import type { SessionStore } from './session'
+import { EngineStore, needsUser } from './store'
+import type { Transfer } from './types'
+
+const stores: EngineStore[] = []
+afterEach(() => {
+  for (const store of stores.splice(0)) store.stop()
+})
+
+async function open(...options: Parameters<typeof signedIn>) {
+  const opened = await signedIn(...options)
+  stores.push(opened.store)
+  return opened
+}
+
+const usb = { connection: 'local', path: 'media/usb' }
+const iso = { connection: 'local', path: 'home/user/Downloads/sources.tar.zst' }
+
+test('signing in reads the engine, the connections and the transfers', async () => {
+  const { store } = await open()
+  const state = store.getState()
+  expect(state.link).toEqual({ state: 'online' })
+  expect(state.engine.data?.rclone_version).toBe('v1.76.1')
+  expect(state.connections.data?.[0]?.label).toBe('This computer')
+  expect(state.transfers).toEqual({ data: [], error: null })
+})
+
+test('a wrong code gives the reason and no session', async () => {
+  const fake = new FakeEngine()
+  const session = memorySession()
+  const store = new EngineStore({ session, fetch: fake.fetch })
+  await expect(store.signIn('nonsense')).rejects.toMatchObject({ code: 'unauthorized' })
+  expect(store.getState().link).toMatchObject({ state: 'signed_out', ended: false, error: { message: 'this is not a valid sign-in code' } })
+  expect(session.get()).toBeNull()
+})
+
+test('without a ticket and without a session it asks for a code', async () => {
+  const store = new EngineStore({ session: memorySession(), fetch: new FakeEngine().fetch })
+  await store.start(null)
+  expect(store.getState().link).toEqual({ state: 'signed_out', ended: false, error: null })
+})
+
+test('events keep the transfers up to date', async () => {
+  const { fake, store } = await open()
+  const { id } = await store.startTransfer({ sources: [iso], target: usb })
+  expect(store.getState().transfers.data).toHaveLength(1)
+  fake.transfers.step(1)
+  await vi.waitFor(() => expect(store.getState().transfers.data?.[0]?.bytes.done).toBe(64_000_000))
+  for (let n = 0; n < 6; n++) fake.transfers.step(1)
+  await vi.waitFor(() => expect(store.getState().transfers.data?.[0]?.state).toBe('finished'))
+  await store.removeTransfer(id)
+  expect(store.getState().transfers.data).toEqual([])
+})
+
+test('a transfer that another program removes goes away here too', async () => {
+  const { fake, store } = await open()
+  const { id } = await store.startTransfer({ sources: [iso], target: usb })
+  await store.cancelTransfer(id)
+  fake.transfers.remove(id)
+  await vi.waitFor(() => expect(store.getState().transfers.data).toEqual([]))
+})
+
+test('an old list does not hide an event that came before it', async () => {
+  const fake = new FakeEngine()
+  let hold: Promise<void> | null = null
+  let release = () => {}
+  const store = new EngineStore({
+    session: memorySession(),
+    fetch: async (url, init) => {
+      const answer = await fake.fetch(url, init)
+      if (url === '/v1/transfers' && init.method === 'GET') await hold
+      return answer
+    },
+  })
+  stores.push(store)
+  await store.signIn(fake.ticket())
+  await vi.waitFor(() => expect(store.getState().transfers.data).toEqual([]))
+  await store.startTransfer({ sources: [iso], target: usb })
+
+  hold = new Promise((resolve) => {
+    release = resolve
+  })
+  store.refresh() // this answer has been written now, but arrives last
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  for (let n = 0; n < 6; n++) fake.transfers.step(1)
+  await vi.waitFor(() => expect(store.getState().transfers.data?.[0]?.state).toBe('finished'))
+  const states: string[] = []
+  store.subscribe(() => states.push(store.getState().transfers.data?.[0]?.state ?? ''))
+  release()
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  expect(states.length).toBeGreaterThan(0)
+  expect(store.getState().transfers.data?.[0]?.state).toBe('finished')
+})
+
+test('after a break it says so, comes back by itself and reads everything again', async () => {
+  const { fake, store } = await open()
+  fake.offline = true
+  await vi.waitFor(() => expect(store.getState().link.state).toBe('unreachable'))
+  expect(store.getState().connections.data).not.toBeNull()
+  fake.transfers.create({ sources: [iso], target: usb })
+  fake.offline = false
+  await vi.waitFor(() => expect(store.getState().link.state).toBe('online'))
+  await vi.waitFor(() => expect(store.getState().transfers.data).toHaveLength(1))
+})
+
+/** A store whose engine can end, after which another program has its port. */
+async function withForeigner(answer: Fetch, session = memorySession(), retryFirst = 5) {
+  const fake = new FakeEngine()
+  const seen: { url: string; init: RequestInit }[] = []
+  let taken = false
+  const store = new EngineStore({
+    session,
+    fetch: async (url, init) => {
+      if (!taken) return fake.fetch(url, init)
+      seen.push({ url, init })
+      return answer(url, init)
+    },
+    retryFirst,
+    retryMost: retryFirst,
+  })
+  stores.push(store)
+  await store.signIn(fake.ticket())
+  await vi.waitFor(() => expect(store.getState().connections.data).not.toBeNull())
+  const takeOver = async () => {
+    fake.offline = true
+    taken = true
+    await new Promise((resolve) => setTimeout(resolve)) // the browser reports the end of the stream
+  }
+  return { fake, store, session, seen, takeOver }
+}
+
+const form = { label: 'My server', type: 'sftp', root: '', options: { host: '192.0.2.1', pass: 'secret' } }
+
+test.each([
+  ['says yes to everything', async () => new Response('{}')],
+  ['invents a proof', async () => new Response(JSON.stringify({ product: 'filebridge', api: 1, proof: 'ab'.repeat(32) }))],
+  ['is a web server', async () => new Response('<html>', { status: 404 })],
+])('a program on the port of the ended engine that %s gets no token and no password', async (_, answer) => {
+  // The user is faster than the next attempt of the page itself.
+  const { store, session, seen, takeOver } = await withForeigner(answer, undefined, 60_000)
+  await takeOver()
+  await expect(store.createConnection(form)).rejects.toMatchObject({ code: 'not_the_engine' })
+  expect(store.getState().link).toMatchObject({ state: 'signed_out', ended: true, error: { code: 'not_the_engine' } })
+  expect(session.get()).toBeNull()
+  await expect(store.createConnection(form)).rejects.toMatchObject({ code: 'unauthorized' })
+  expect(seen.length).toBeGreaterThan(0)
+  for (const { url, init } of seen) {
+    expect(url).toMatch(/^\/v1\/hello\?client=s_\d+&nonce=[0-9a-f]{64}$/)
+    expect(init).toMatchObject({ headers: {}, body: null })
+  }
+})
+
+test('without a click too, the page finds out that another program has answered', async () => {
+  const { store, seen, takeOver } = await withForeigner(async () => new Response('{}'))
+  await takeOver()
+  await vi.waitFor(() => expect(store.getState().link).toMatchObject({ error: { code: 'not_the_engine' } }))
+  expect(seen).toHaveLength(1)
+})
+
+test('a new engine on the same port does not know the session, and gets no token either', async () => {
+  const { store, seen, takeOver } = await withForeigner(new FakeEngine().fetch)
+  await takeOver()
+  await vi.waitFor(() => expect(store.getState().link).toMatchObject({ state: 'signed_out', ended: true, error: { code: 'unauthorized' } }))
+  expect(seen.map(({ url }) => url.replace(/\?.*/, ''))).toEqual(['/v1/hello'])
+})
+
+test('an engine that gives no key for the proof is only trusted until the first break', async () => {
+  const kept = memorySession()
+  const session: SessionStore = {
+    get: () => kept.get(),
+    set: (next) => kept.set(next && { token: next.token }),
+  }
+  const { fake, store } = await withForeigner(async () => new Response('{}'), session)
+  await store.createConnection({ ...form, options: { host: '192.0.2.1' } })
+  fake.offline = true
+  fake.offline = false
+  await vi.waitFor(() => expect(store.getState().link).toMatchObject({ state: 'signed_out', ended: true }))
+})
+
+test('a page that is loaded again asks for the proof first', async () => {
+  const { fake, session } = await withForeigner(async () => new Response('{}'))
+  const urls: string[] = []
+  const store = new EngineStore({
+    session,
+    fetch: (url, init) => {
+      urls.push(url.replace(/\?.*/, ''))
+      return fake.fetch(url, init)
+    },
+  })
+  stores.push(store)
+  await store.start(null)
+  await vi.waitFor(() => expect(store.getState().transfers.data).toEqual([]))
+  // One proof is enough for as long as the event stream is open.
+  expect(urls).toEqual(['/v1/hello', '/v1/events', '/v1/engine', '/v1/connections', '/v1/transfers'])
+})
+
+test('a used ticket from the history is not sent again, and costs no session', async () => {
+  const session = memorySession()
+  const fake = new FakeEngine()
+  const store = new EngineStore({ session, fetch: fake.fetch })
+  stores.push(store)
+  const ticket = fake.ticket()
+  await store.start(ticket)
+  await vi.waitFor(() => expect(store.getState().transfers.data).toEqual([]))
+  await store.start(ticket) // in the same tab
+  expect(store.getState().link).toEqual({ state: 'online' })
+
+  const other = new EngineStore({ session: memorySession(), fetch: fake.fetch })
+  await other.start(ticket) // in a new one
+  expect(other.getState().link).toMatchObject({ state: 'signed_out', error: { message: expect.stringContaining('used in this browser before') } })
+  await expect(store.client.engine()).resolves.toMatchObject({ api: 1 })
+})
+
+test('a new ticket takes the place of the old session', async () => {
+  const { fake, store } = await open()
+  await store.start(fake.ticket())
+  await vi.waitFor(() => expect(store.getState().transfers.data).toEqual([]))
+  expect(store.getState().link).toEqual({ state: 'online' })
+})
+
+test('a proof that is late does not end the session that came after it', async () => {
+  const fake = new FakeEngine()
+  let hold: Promise<void> = Promise.resolve()
+  let release = () => {}
+  const store = new EngineStore({
+    session: memorySession(),
+    fetch: async (url, init) => {
+      const answer = await fake.fetch(url, init)
+      if (url.startsWith('/v1/hello')) await hold
+      return answer
+    },
+    retryFirst: 5,
+    retryMost: 5,
+  })
+  stores.push(store)
+  await store.signIn(fake.ticket())
+  await vi.waitFor(() => expect(store.getState().transfers.data).toEqual([]))
+  hold = new Promise((resolve) => {
+    release = resolve
+  })
+  fake.endSessions()
+  await new Promise((resolve) => setTimeout(resolve, 20)) // the question about the old session is on its way
+  await store.signIn(fake.ticket())
+  release()
+  await vi.waitFor(() => expect(store.getState().transfers.data).toEqual([]))
+  expect(store.getState().link).toEqual({ state: 'online' })
+})
+
+test('an attempt that the user asks for tells when it is over', async () => {
+  const { fake, store } = await open({ retryMost: 60_000, retryFirst: 60 })
+  fake.offline = true
+  await vi.waitFor(() => expect(store.getState().link.state).toBe('unreachable'))
+  await store.retryNow()
+  expect(store.getState().link.state).toBe('unreachable')
+  fake.offline = false
+  await store.retryNow()
+  expect(store.getState().link.state).toBe('online')
+})
+
+test('a stream that is silent for long is opened again', async () => {
+  let streams = 0
+  const fake = new FakeEngine()
+  const store = new EngineStore({
+    session: memorySession(),
+    fetch: (url, init) => {
+      if (url === '/v1/events') streams++
+      return fake.fetch(url, init)
+    },
+    silence: 20,
+    retryFirst: 1,
+  })
+  stores.push(store)
+  await store.signIn(fake.ticket())
+  await vi.waitFor(() => expect(streams).toBeGreaterThan(2))
+  expect(store.getState().link.state).toBe('online')
+})
+
+test('an engine without events is still used', async () => {
+  const fake = new FakeEngine()
+  const store = new EngineStore({
+    session: memorySession(),
+    fetch: (url, init) => fake.fetch(url.replace('/v1/events', '/v1/nothing'), init),
+    retryFirst: 5,
+    retryMost: 5,
+  })
+  stores.push(store)
+  await store.signIn(fake.ticket())
+  await vi.waitFor(() => expect(store.getState().transfers.data).toEqual([]))
+  fake.transfers.create({ sources: [iso], target: usb })
+  await vi.waitFor(() => expect(store.getState().transfers.data).toHaveLength(1))
+  expect(store.getState().link.state).toBe('online')
+})
+
+test('when the session ends, everything that was read is forgotten', async () => {
+  const { fake, store } = await open()
+  fake.endSessions()
+  await vi.waitFor(() => expect(store.getState().link).toMatchObject({ state: 'signed_out', ended: true }))
+  expect(store.getState().connections).toEqual({ data: null, error: null })
+})
+
+test('a list that cannot be read is an error and not an empty list', async () => {
+  const fake = new FakeEngine()
+  let broken = false
+  const store = new EngineStore({
+    session: memorySession(),
+    fetch: (url, init) =>
+      broken && url === '/v1/connections' ? Promise.resolve(new Response('oops', { status: 500 })) : fake.fetch(url, init),
+  })
+  stores.push(store)
+  await store.signIn(fake.ticket())
+  await vi.waitFor(() => expect(store.getState().connections.data).not.toBeNull())
+  broken = true
+  store.refresh()
+  await vi.waitFor(() => expect(store.getState().connections.error?.code).toBe('bad_answer'))
+  expect(store.getState().connections.data?.length).toBeGreaterThan(1)
+})
+
+test('connections that are added and deleted here show up at once', async () => {
+  const { store } = await open()
+  const added = await store.createConnection({
+    label: 'Test',
+    type: 'webdav',
+    root: '',
+    options: { url: 'https://example.com' },
+  })
+  expect(store.getState().connections.data?.at(-1)?.id).toBe(added.id)
+  await store.deleteConnection(added.id)
+  expect(store.getState().connections.data?.some((c) => c.id === added.id)).toBe(false)
+  await expect(store.deleteConnection('local')).rejects.toMatchObject({ code: 'bad_request' })
+  expect(store.getState().connections.data?.some((c) => c.id === 'local')).toBe(true)
+})
+
+test('only an error that the user has to solve needs the user', () => {
+  const waiting = (retryable: boolean) =>
+    ({ state: 'waiting', reason: { code: 'remote_error', message: '', retryable } }) as Transfer
+  expect(needsUser(waiting(false))).toBe(true)
+  expect(needsUser(waiting(true))).toBe(false)
+  expect(needsUser({ ...waiting(false), state: 'active' })).toBe(false)
+})

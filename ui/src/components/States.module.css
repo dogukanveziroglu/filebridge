@@ -1,0 +1,35 @@
+.state {
+  display: grid;
+  gap: var(--s2);
+  justify-items: center;
+  margin: auto;
+  padding: var(--s5) var(--s4);
+  text-align: center;
+}
+
+.state > svg {
+  width: 24px;
+  height: 24px;
+  color: var(--text-muted);
+}
+
+.text {
+  max-width: 52ch;
+  color: var(--text-muted);
+}
+
+.loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  padding: var(--s4);
+  color: var(--text-muted);
+  animation: later 400ms step-end;
+}
+
+@keyframes later {
+  from {
+    opacity: 0;
+  }
+}

@@ -1,0 +1,70 @@
+import type { Code, Details, ErrorPayload } from './types'
+
+/** Codes that this page makes up itself, when no engine has answered. */
+export type LocalCode = 'engine_unreachable' | 'bad_answer' | 'not_the_engine'
+
+/** Every failed request ends in one of these. Act on `code`, never on the text. */
+export class EngineError extends Error {
+  readonly code: Code | LocalCode
+  readonly retryable: boolean
+  readonly details: Details | undefined
+
+  constructor(error: Omit<ErrorPayload, 'code'> & { code: Code | LocalCode }) {
+    super(error.message)
+    this.name = 'EngineError'
+    this.code = error.code
+    this.retryable = error.retryable
+    this.details = error.details
+  }
+}
+
+/** True if the user or the program has given up the request. That is not worth a message. */
+export function isAbort(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError'
+}
+
+/** Any thrown value as an EngineError, so that a screen has one kind of error to show. */
+export function toEngineError(err: unknown): EngineError {
+  if (err instanceof EngineError) return err
+  const message = err instanceof Error ? err.message : String(err)
+  return new EngineError({ code: 'internal', message, retryable: false })
+}
+
+/** The error inside a transfer or an item, in the form that ErrorPanel takes. */
+export function fromPayload(payload: ErrorPayload): EngineError {
+  return new EngineError(payload)
+}
+
+const titles: Record<Code | LocalCode, string> = {
+  bad_request: 'The engine did not accept the request',
+  unauthorized: 'This page is not signed in',
+  bad_origin: 'The engine refused this page',
+  bad_host: 'The engine refused this address',
+  not_found: 'It no longer exists in filebridge',
+  path_not_found: 'It does not exist on the server',
+  trust_required: 'The server key needs your approval',
+  not_a_folder: 'This is a file, not a folder',
+  store_uninitialised: 'There is no store for connections yet',
+  option_invalid: 'A setting is not valid',
+  option_denied: 'A setting is not allowed',
+  setup_required: 'This provider needs a sign-in that is not available yet',
+  store_locked: 'The connections are locked',
+  store_wrong_key: 'The key does not open the connections',
+  store_damaged: 'The file with the connections is damaged',
+  store_save_failed: 'The change was not saved',
+  internal: 'Something went wrong inside filebridge',
+  remote_auth_failed: 'The server refused the sign-in',
+  remote_denied: 'The server refused access',
+  remote_error: 'The server answered with an error',
+  remote_unreachable: 'The server cannot be reached',
+  engine_stopping: 'The engine is stopping',
+  remote_timeout: 'The server did not answer in time',
+  engine_unreachable: 'The engine cannot be reached',
+  bad_answer: 'The answer could not be read',
+  not_the_engine: 'Another program answers in place of the engine',
+}
+
+/** A short headline for an error. The engine adds codes over time, so an unknown one is normal. */
+export function errorTitle(error: { code: string }): string {
+  return (titles as Record<string, string>)[error.code] ?? 'Something went wrong'
+}

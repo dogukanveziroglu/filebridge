@@ -25,6 +25,7 @@ const (
 	address  = "127.0.0.1:41733"
 	token    = "fbk_test-token"
 	password = "p@ss/word"
+	screen   = "<title>the page</title>"
 )
 
 // fake answers the calls a test expects. Any other call hits the nil interface.
@@ -94,6 +95,10 @@ func newFixture() *fixture {
 		Address:     address,
 		Logger:      slog.New(redactor.Handler(slog.NewTextHandler(&f.log, &slog.HandlerOptions{Level: slog.LevelDebug}))),
 		Redactor:    redactor,
+		Screens: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			io.WriteString(w, screen)
+		}),
 	})
 	return f
 }
@@ -308,6 +313,7 @@ func TestSurplusInput(t *testing.T) {
 		"GET /v1/engine?x=1", "POST /v1/engine/stop?x=1", "GET /v1/providers?x=1", "GET /v1/providers/sftp?x=1",
 		"GET /v1/connections?cursor=x&type=sftp", "POST /v1/connections?x=1", "GET /v1/connections/c_1?x=1",
 		"DELETE /v1/connections/c_1?dry_run=true", "POST /v1/connections/c_1/check?x=1", "POST /v1/trust/ch?x=1",
+		"POST /v1/ui/tickets?x=1", "GET /v1/ui/tickets/x?x=1", "POST /v1/ui/session?ticket=x",
 	} {
 		// The fake backend panics on most calls that get through.
 		method, path, _ := strings.Cut(target, " ")
@@ -316,6 +322,7 @@ func TestSurplusInput(t *testing.T) {
 	for _, target := range []string{
 		"GET /v1/engine", "POST /v1/engine/stop", "DELETE /v1/connections/c_1", "POST /v1/connections/c_1/check",
 		"GET /v1/connections/c_1/files", "GET /v1/hello?client=owner&nonce=" + strings.Repeat("0f", 32),
+		"POST /v1/ui/tickets", "GET /v1/ui/tickets/x", "GET /", "GET /assets/index.js",
 	} {
 		method, path, _ := strings.Cut(target, " ")
 		f := newFixture()

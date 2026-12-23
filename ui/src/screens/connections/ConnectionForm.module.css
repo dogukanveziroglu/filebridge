@@ -1,0 +1,86 @@
+.form {
+  display: grid;
+  gap: var(--s4);
+  align-content: start;
+  max-width: 560px;
+}
+
+.notice {
+  display: flex;
+  gap: var(--s2);
+  max-width: 560px;
+  padding: var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--sunken);
+}
+
+.notice svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--accent);
+}
+
+.notice h2 {
+  font-size: var(--body);
+}
+
+.advanced {
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.advanced > h2 > button {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  min-height: calc(var(--control) + 12px);
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: var(--body);
+  text-align: left;
+}
+
+.count {
+  color: var(--text-muted);
+  font-weight: var(--normal);
+}
+
+.inside {
+  display: grid;
+  gap: var(--s4);
+  padding: var(--s2) 0 var(--s4) var(--s5);
+}
+
+.muted {
+  color: var(--text-muted);
+  font-size: var(--small);
+}
+
+.refused {
+  display: grid;
+  gap: var(--s2);
+}
+
+.refused dl {
+  display: grid;
+  gap: var(--s2);
+}
+
+.refused dd {
+  color: var(--text-muted);
+  font-size: var(--small);
+}
+
+.failure {
+  display: grid;
+  gap: var(--s2);
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}

@@ -2,7 +2,7 @@
 
 The engine is the Go program behind every filebridge app. It embeds rclone, owns all connections and state, and serves a private HTTP API to the command line tool, the web screens, and the macOS and Windows shells. `PLAN.md` holds the product decisions, `docs/coverage.md` the feature checklist.
 
-This is the design for the first skeleton, which is built except for the File Provider trial (section 13); later parts are contracts to build against. Written in December 2026 for Go 1.27.5 and rclone v1.76.1; source references such as `fs/newfs.go:87` are relative to that rclone tree. "Tested" means a throwaway program confirmed it on Linux while this document was written. "Unverified" means nobody has confirmed it yet.
+Built are the first skeleton, except for the File Provider trial (section 13), and the web screens (section 7); later parts are contracts to build against. Written in December 2026 for Go 1.27.5 and rclone v1.76.1; source references such as `fs/newfs.go:87` are relative to that rclone tree. "Tested" means a throwaway program confirmed it on Linux while this document was written. "Unverified" means nobody has confirmed it yet.
 
 ## 1. Goals and non-goals
 
@@ -23,7 +23,7 @@ Non-goals for now: special speed work (plan phase 8), mobile apps, several users
 - Service managers restart the engine after a crash, except after exit code 3. Durable work must therefore live on disk, never only in memory.
 - **Crash marker (phase 1).** Before the engine opens a connection or runs a queued file on its own initiative, it records the id on disk, and removes the record afterwards. After two crashes on the same id it starts without that item: the file goes to `needs_decision`, the connection waits for the user. Otherwise one bad item would crash every restart until the service manager gives up.
 
-Start order: clean the environment (section 4), take the locks, delete a runtime file left by a crash, open the store (it waits half a second for the vault, the rest goes on in the background), start rclone, listen, write the runtime file. Stop order: refuse new requests, end event streams, stop transfers at a safe point, unmount, close all backends and call rclone's `atexit.Run()`, close the store and the databases (last, because a renewed token can arrive until then), delete the runtime file, release the locks. Running calls end with `engine_stopping`. Ending the requests and closing the backends may each take 10 seconds, so a frozen server cannot keep the engine alive. The engine calls `atexit.IgnoreSignals()` at start and handles SIGINT and SIGTERM itself; a second signal ends the process at once. Otherwise rclone installs its own handler on first use and calls `os.Exit` in the middle of our shutdown (`lib/atexit/atexit.go`). Exit codes: 0 stopped on request, 1 error, 2 wrong usage, 3 already running.
+Start order: clean the environment (section 4), take the locks, delete a runtime file left by a crash, open the store (it waits half a second for the vault, the rest goes on in the background), start rclone, listen, write the runtime file. Stop order: refuse new requests, end event streams, stop transfers at a safe point, unmount, close all backends and call rclone's `atexit.Run()`, close the store and the databases (last, because a renewed token can arrive until then), delete the runtime file, release the locks. Running calls end with `engine_stopping`. Ending the requests and closing the backends may each take 10 seconds, so a frozen server cannot keep the engine alive. The engine calls `atexit.IgnoreSignals()` at start and handles SIGINT and SIGTERM itself; a second one ends the process at once. SIGHUP, which a terminal sends when its window is closed, also ends it in order. It often comes several times, so a repeated one does nothing, and after `nohup` it stays ignored. Otherwise rclone installs its own handler on first use and calls `os.Exit` in the middle of our shutdown (`lib/atexit/atexit.go`). Exit codes: 0 stopped on request, 1 error, 2 wrong usage, 3 already running.
 
 ### Directories
 
@@ -54,12 +54,14 @@ Start order: clean the environment (section 4), take the locks, delete a runtime
 | `internal/rcl/catalog` | provider registry to form schema | 0 |
 | `internal/redact` | log handler and error filter that remove known secrets | 0 |
 | `internal/api`, `internal/client` | HTTP server and Go client; neither imports rclone | 0 |
+| `internal/webui` | serves the built web screens, which are embedded in the program | 1 |
 | `internal/testssh`, `internal/acceptance`, `internal/licences` | tests only: SSH server, acceptance criteria with the real program, licence list | 0 |
 | `internal/state`, `internal/queue`, `internal/rcl/transfer` | SQLite, queue, copy and verify | 1 |
 | `internal/rcl/safety` | our own layer around a backend: read-only, append-only, recorded listing errors | 1 |
 | `internal/rcl/mount` | mount drivers | 2 |
 | `internal/items`, `internal/watch`, `internal/content` | item ids, change detection, verified local copies | 3 |
-| `ui/`, `apple/`, `windows/` | web screens (1), Swift (0 trial, 3), Windows shell (6) | |
+| `ui/` | the web screens in TypeScript and React; `ui/README.md` describes them | 1 |
+| `apple/`, `windows/` | Swift (0 trial, 3), Windows shell (6) | |
 
 **Import rule, checked by a test:** only `internal/rcl` and packages below it import `github.com/rclone/...`. An rclone upgrade then touches one folder.
 
@@ -109,7 +111,7 @@ A connection has an `id`, a `label` for people, a provider `type`, a `root` path
 
 `internal/policy` gives every option one class. Two CI tests compare the build with reviewed lists in `internal/policy/testdata`, so an rclone upgrade cannot add something unnoticed:
 - `options.txt` has all options whose name or help text suggests a program, a local file, a password in an address or weaker encryption, all with a special class, and all sensitive ones that people may see.
-- `exec_packages.txt` has every package in the build that imports `os/exec` (20 today on Linux and macOS, 19 on Windows), with a note on how it can be reached. Names alone are not enough: `env_auth` looks harmless and runs programs.
+- `exec_packages.txt` has every package in the build that imports `os/exec` (21 today on Linux and macOS, 20 on Windows), with a note on how it can be reached. Names alone are not enough: `env_auth` looks harmless and runs programs.
 
 | Class | Examples | Rule |
 |---|---|---|
@@ -187,7 +189,7 @@ Why not one vault item per secret: Windows limits an item to 2560 bytes ([CREDEN
 *Rejected:* handing rclone a `known_hosts` file. rclone then does not narrow the offered key types to the trusted one (`backend/sftp/sftp.go:1318`), so a server with several keys can look changed. A generated file returns later for SSH host certificates, which cannot be pinned (`backend/sftp/sftp.go:1146`). *Rejected:* keys inside each connection, because the same server would need approval many times.
 
 **TLS.** Where TLS is used, certificates are always checked. TLS itself is not a given: ftp uses none unless `tls` or `explicit_tls` is set (`backend/ftp/ftp.go:71`), and WebDAV, HTTP and S3 accept `http://` addresses and then send the password or the files in clear text (*tested* with WebDAV).
-- An unencrypted connection to anything but loopback is a `weakens` case: the user must accept it for that connection, and until phase 1 it is refused. The FTP form of the web screens will offer explicit TLS first (phase 1). Besides FTP and `http://` addresses this covers HDFS without Kerberos "privacy", NetStorage with `protocol=http`, SAS addresses and connection strings of Azure, Swift with `env_auth`, whose address cannot be seen, and a Google service account key that names an `http://` address for the sign-in (a key in a file is checked when the connection opens; with `env_auth` the key belongs to the user's own Google settings and is not checked). An address with an empty port, such as `https://http://host`, is invalid, because qingstor would read it as `http://host`. SMB passes: it never sends the password, but only the server decides whether files are encrypted. Addresses that a server hands out after the sign-in (Swift's storage address, Seafile's transfer links) are not checked.
+- An unencrypted connection to anything but loopback is a `weakens` case: the user must accept it for that connection, and until phase 1 it is refused. The FTP form of the web screens begins with explicit TLS switched on. Besides FTP and `http://` addresses this covers HDFS without Kerberos "privacy", NetStorage with `protocol=http`, SAS addresses and connection strings of Azure, Swift with `env_auth`, whose address cannot be seen, and a Google service account key that names an `http://` address for the sign-in (a key in a file is checked when the connection opens; with `env_auth` the key belongs to the user's own Google settings and is not checked). An address with an empty port, such as `https://http://host`, is invalid, because qingstor would read it as `http://host`. SMB passes: it never sends the password, but only the server decides whether files are encrypted. Addresses that a server hands out after the sign-in (Swift's storage address, Seafile's transfer links) are not checked.
 - FTP, Swift, Azure and Proton Drive share one process-wide transport that keeps the settings of whoever asks first (`fs/fshttp/http.go:304`). The engine creates it at start with strict settings, so one connection cannot weaken the others. *Tested.*
 - Phase 1 adds accepting the certificate of a self-signed server. The engine writes the approved PEM to a private file, and the guard passes the backend a context whose `CaCert` names it. *Tested* directly and through alias, crypt and compress. The option `override.ca_cert` would not reach a server below compress, which skips that step (`backend/compress/compress.go:219`). The four backends above ignore the setting and need a separate solution.
 
@@ -199,14 +201,25 @@ HTTP/1.1 with JSON on `127.0.0.1`, at a port chosen by the system. There is no o
 
 **Proof of identity.** After a crash the file can point to a port that another local user has taken. Before sending its token, a client calls `GET /v1/hello?client=<id>&nonce=<32 random bytes, hex>` and checks that `proof` equals HMAC-SHA256(`proof_key`, `"filebridge-hello-v1\n" + nonce + "\n" + "127.0.0.1:<port it dialled>"`). The engine uses its real listening address, so another program cannot relay the question to the real engine on a different port. Our own client asks on every new TCP connection and sends its token only on that connection, because the port can change hands between two requests.
 
-**Checks, in this order.** `hello` skips check 4. The static web files (phase 1) hold no secrets and skip 3 and 4.
+**Checks, in this order.** `hello` and `POST /v1/ui/session` skip check 4. A `GET` or `HEAD` outside of `/v1` is for the files of the web screens and skips 3 and 4: they hold no secrets, and the browser comes to them from a file or a link, which counts as another page.
 1. 5 seconds to receive the headers, and 5 more for the body, which is read before the request is handled; JSON bodies up to 1 MiB. In the other direction, a client has 30 seconds to take each part (64 KiB) of an answer, or its connection is closed.
 2. The `Host` name must be `127.0.0.1` or `localhost`, else 421 `bad_host`. This stops DNS rebinding. Any port passes, so the web screens work through SSH port forwarding. Native clients check the proof, so for them both ends of a forward must use the same port number.
 3. `Origin`, if present, must equal `http://` plus `Host`, and `Sec-Fetch-Site`, if present, must be `same-origin` or `none`, else 403 `bad_origin`. CORS headers are never sent.
 4. `Authorization: Bearer <token>`, compared in constant time, else 401. The token never appears in a URL, cookie, argument, environment variable or log.
 5. A request body must be `application/json`. Unknown, repeated and wrongly cased fields, text that is not UTF-8, unknown or repeated query parameters, and a body that a route does not take are refused, so that a mistake is not taken for something else. An unknown route or method is `bad_request`, because `not_found` means that a connection is gone. Answers carry `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 
-**Web sign-in (phase 1).** The web screens exchange a one-time ticket from the URL fragment for a session token kept in `sessionStorage`. The ticket must not appear on a command line, where other users can read it. So the CLI writes a 0600 HTML file that redirects to the ticket URL, opens that file in the browser and deletes it. A ticket lives for 15 seconds, and one that was already used is reported to the user. Browsers in a snap or flatpak may be unable to read the file (unverified); the page then asks for a code that the CLI prints. *Rejected:* a session cookie, because cookies are shared between all ports of a host.
+**Web sign-in.** The web screens exchange a one-time ticket from the URL fragment for a session token.
+- `filebridge ui` asks the engine for a ticket. The ticket must not appear on a command line, where other users can read it, so the CLI writes a 0600 HTML file into the runtime folder that redirects to `/#ticket=...`, opens this file with `xdg-open`, `open` or `rundll32`, and deletes it once the engine has seen the browser or the ticket is too old. If the command is killed, the next `filebridge ui` that opens a browser deletes the file.
+- Over SSH, without a desktop, when the opener fails and when the user presses Enter, the CLI prints the address, an `ssh -L` line and a code for the sign-in page. The code is a ticket too. At a terminal it appears only after Enter, because it does not live long. This also covers a browser in a snap or flatpak that cannot read the file (unverified) and a system that opens HTML files in an editor.
+- The page takes the ticket out of the address first. The browser's list of visited pages can keep it, so the page remembers a hash of each ticket and never sends one again. It sends the ticket once, and keeps the session token in `sessionStorage`. A closed tab cannot use it any more, but that does not end the session, and Chromium leaves the token in its profile folder on the disk, also after it was closed (*tested*).
+- A ticket lives for 15 seconds and works once. Nobody can say which of two users was the right one, so a second use, however late, ends the session that the first one has opened, with its running requests, and leaves a warning in `GET /v1/engine`.
+- Tickets and sessions are kept in memory only and end with the engine. A session also ends when it has had no request for an hour, so that a token left on the disk is soon worthless. A running request, such as the event stream, counts for as long as it lasts. An open page therefore stays signed in, unless the browser has put it to sleep for that long. There is no route to sign out. After a session has ended, the page offers no field for a code: it cannot tell who has answered, and the code would go to that program. A session has the rights of the owner, but it cannot make tickets: sessions made from a stolen one would survive the rule above.
+
+- With the token, a session gets a `client` id and a `proof_key`. After every break the page asks `GET /v1/hello` for a proof before it sends its token again, so a program that has taken the port of an ended engine learns nothing. For sessions the proof covers the address that the page has used, because behind an SSH port forwarding it knows no other; no other engine knows the session. Two risks remain: the moment between the proof and the request, because a page cannot choose its connection, and a page that is loaded anew from a foreign program on the old port.
+
+*Rejected:* a session cookie, because cookies are shared between all ports of a host.
+
+**Web files.** `go generate ./internal/webui` copies the result of `npm run build` into the package, and the next `go build` embeds it. A program that was built without them answers every page with status 503 and the steps to add them. The Content-Security-Policy allows only the page's own files and the engine: no inline scripts or styles, no `data:` addresses, no frames. Files below `/assets/` have a hash in their name and never expire, the others are asked for again each time. Every other path without a file extension answers with `index.html`, so addresses inside the screens have no extension, and names of remote files stand behind the `?`.
 
 ### Routes in the skeleton
 
@@ -224,7 +237,15 @@ HTTP/1.1 with JSON on `127.0.0.1`, at a port chosen by the system. There is no o
 | `POST /v1/trust/{challenge}` `{"decision": "accept" or "replace"}` | 204; `accept` for a changed key answers 409 `trust_required` again |
 | `GET /v1/connections/{id}/files?path=&cursor=` | one folder, see below |
 
-Phase 1 adds capabilities to `check` (section 8) and 409 `in_use` to deletes. Reserved for later phases: `/v1/drafts`, `/v1/import`, `/v1/transfers`, `/v1/events`, `/v1/ui`, `/v1/volumes`, `/v1/clients`.
+### Routes for the web sign-in
+
+| Route | Result |
+|---|---|
+| `POST /v1/ui/tickets` | 201 `{id, ticket, expires_at, used}`; a web session gets `bad_request` |
+| `GET /v1/ui/tickets/{id}` | the same without `ticket`; the id is a hash of the ticket and no secret |
+| `POST /v1/ui/session` `{ticket}` | 201 `{token}`; no token needed; a wrong, old or used ticket answers 401 `unauthorized` |
+
+Phase 1 adds capabilities to `check` (section 8) and 409 `in_use` to deletes. Reserved for later phases: `/v1/drafts`, `/v1/import`, `/v1/transfers`, `/v1/events`, `/v1/volumes`, `/v1/clients`.
 
 **Form schema.** Each field has `name`, `kind` (text, password, bool, int, float, size, duration, time, tristate, list, choice, multi_choice, encoding, connection_ref), help, default, `required`, `advanced`, `class`, `choices`, `only_choices` and `provider` (rclone's filter, including the `!A,B` form). An unknown type becomes `text`. Fields are a list, not a map: `koofr.password` exists three times with different provider filters. Hidden backends are left out. Options that rclone hides from its own form are included as `advanced`, so that clients know the class of everything that can be stored.
 
@@ -290,14 +311,14 @@ Our own SQLite queue is the only truth. rclone jobs live in memory, are renumber
 
 ### Transfer routes (first part of phase 1)
 
-The JSON types are in `internal/wire/transfer.go`. This part copies only: nothing at the target is replaced, nothing at the source is deleted, so it needs no trash.
+The JSON types are in `internal/wire/transfer.go`. This part copies only: nothing at the target is replaced, nothing at the source is deleted, so it needs no trash. The web screens are built against these routes. They rely on lists that are never null, and on `resume` for a waiting transfer: the user has approved a server key or solved another problem, and the transfer tries again at once.
 
 | Route | Result |
 |---|---|
 | `POST /v1/transfers` `{sources, target, on_conflict}` | 201 with the transfer; the folders are read afterwards |
 | `GET /v1/transfers`, `GET /v1/transfers/{id}` | newest first; one transfer |
 | `GET /v1/transfers/{id}/items?state=&cursor=` | one page of files |
-| `POST /v1/transfers/{id}/pause`, `/resume`, `/cancel` | 200 with the transfer; asking twice is no error |
+| `POST /v1/transfers/{id}/pause`, `/resume`, `/cancel` | 200 with the transfer; asking twice is no error; `resume` also ends the wait of a waiting transfer |
 | `POST /v1/transfers/{id}/retry` | failed items go back into the queue |
 | `DELETE /v1/transfers/{id}` | removes a finished or cancelled transfer from the list, never a file |
 | `GET /v1/events` | server-sent events `transfer`, `transfer_removed`, `resync`; at most four per second for one transfer |
@@ -333,7 +354,8 @@ rclone's VFS cannot serve this layer. Its inode numbers are a process counter (`
 | Threat | Defence |
 |---|---|
 | Another local user | loopback plus token, 0600 files, identity proof, a check who can change the runtime file, no secrets on command lines |
-| A web page in the user's browser | token in a header, Host and Origin checks, no CORS |
+| A web page in the user's browser | token in a header, Host and Origin checks, no CORS; the web screens cannot be put into a frame |
+| Somebody who sees a sign-in code | it lives for 15 seconds and works once; a second use ends the session and warns the user |
 | A fake or changed server | host key approval; certificates always checked; unencrypted connections only after explicit acceptance |
 | A hostile server | names that leave the folder are left out, and the listing is then not complete (section 7, "Unusable names"); links and metadata are off by default; remote files are never rendered by the web screens; the CLI escapes control characters and text direction marks in names, labels and messages |
 | A copied config folder | sealed file, key kept elsewhere |
@@ -353,9 +375,10 @@ The engine sends no telemetry and no crash reports, and never updates itself.
 
 1. **Unit tests** with rclone's `memory` and `local` backends and a fake backend for which a test chooses the listing, the errors, the features and the precision of times. Phase 1 adds switches for copying: no hash, no move, ignores case, fails after N bytes, corrupts what it stores.
 2. **In-process servers on 127.0.0.1**, on Linux and macOS, and on Windows from phase 6. The SSH server is built from `golang.org/x/crypto/ssh` and `github.com/pkg/sftp`, can freeze or change its key, and counts login attempts, which is how "no password was sent" is proven.
-3. **Real servers in Docker on Linux CI** (phase 1): OpenSSH with and without a shell, Samba, vsftpd, Apache WebDAV and an S3 server. The MinIO repository named in the plan is archived, so a replacement must be chosen.
-4. **Chaos tests** (phase 1): a proxy that refuses, stalls or resets, a server that corrupts uploads, and SIGKILL at random moments. Afterwards every `done` file matches its hash, nothing older is lost and no temporary file remains.
-5. **Isolation:** tests use temporary folders only. `internal/acceptance` also fails if the engine leaves anything in the user's home folder, the folder for temporary files or its current folder. Tests never touch `~/.ssh`, the desktop keyring, `~/.config/rclone` or any host but loopback. Those of the Secret Service run on a private D-Bus, with a fake service and with GNOME Keyring. The test of the macOS keychain uses the real one, under a name of its own, and runs only if `FILEBRIDGE_TEST_KEYCHAIN=1` is set, as in CI.
+3. **Web screens.** `npm run check` in `ui/` has the unit tests, with a fake engine in the browser that is as strict as this document, and compares the TypeScript types with `internal/wire`. Two tests use a real Chromium: `npm run e2e` copies with the fake engine, and `TestWebScreensInBrowser` in `internal/acceptance` goes from `filebridge ui` through the sign-in, a new SFTP server, its key, an incomplete listing and a changed key with the built program.
+4. **Real servers in Docker on Linux CI** (phase 1): OpenSSH with and without a shell, Samba, vsftpd, Apache WebDAV and an S3 server. The MinIO repository named in the plan is archived, so a replacement must be chosen.
+5. **Chaos tests** (phase 1): a proxy that refuses, stalls or resets, a server that corrupts uploads, and SIGKILL at random moments. Afterwards every `done` file matches its hash, nothing older is lost and no temporary file remains.
+6. **Isolation:** tests use temporary folders only. `internal/acceptance` also fails if the engine leaves anything in the user's home folder, the folder for temporary files or its current folder. Tests never touch `~/.ssh`, the desktop keyring, `~/.config/rclone` or any host but loopback. Those of the Secret Service run on a private D-Bus, with a fake service and with GNOME Keyring. The test of the macOS keychain uses the real one, under a name of its own, and runs only if `FILEBRIDGE_TEST_KEYCHAIN=1` is set, as in CI.
 
 ## 13. First skeleton
 
@@ -372,12 +395,13 @@ The engine sends no telemetry and no crash reports, and never updates itself.
 7. **`internal/connection`:** create, list, get, delete, check, challenges. Options of class `reference` answer `option_denied`; wrappers are tested inside `internal/rcl`.
 8. **`internal/api` and `internal/client`:** all checks and routes of section 7 marked as skeleton. Built-in `local` has root `/`; on Windows it is left out for now.
 9. **`internal/redact`** for logs and API errors.
-10. **CI** (GitHub Actions, pinned by commit): `go vet` and `go test -race` on Linux and macOS, which include the licence list and the import rule; `CGO_ENABLED=0` builds for linux/amd64, linux/arm64, darwin/arm64, darwin/amd64 and windows/amd64; `govulncheck`.
+10. **CI** (GitHub Actions, pinned by commit): the web screens are built first and go into every program; their tests; `go vet` and `go test -race` on Linux and macOS, which include the licence list and the import rule; `CGO_ENABLED=0` builds for linux/amd64, linux/arm64, darwin/arm64, darwin/amd64 and windows/amd64; `govulncheck`.
 11. **CLI**, built with `github.com/spf13/cobra`. `--json` prints the API answer unchanged. An error is printed as its JSON body too, built again from the fields this client knows, and as text on standard error; other output escapes control characters. Secrets are read from the terminal or standard input, never from arguments; `-o` refuses secret options and addresses with a password. An incomplete listing prints its warnings and exits with 1; `connections check` prints them and succeeds, because FTP servers and web pages never give a complete list.
 
 ```
 filebridge init --key-file PATH          create a store with its key in a file; a desktop does not need this
 filebridge engine run [--debug] | stop   also: filebridge status
+filebridge ui                            open the web screens and sign the browser in
 filebridge providers [TYPE]
 filebridge connections [list] | check ID | rm ID
 filebridge connections add TYPE --label NAME [--root PATH] [-o name=value]... [--secret NAME]...
@@ -387,7 +411,7 @@ filebridge trust CHALLENGE [--replace]   the same for scripts
 
 `connections check` shows challenges too. At a terminal a new key needs the answer `yes`, a changed one the word `replace`.
 
-**Not in the skeleton:** file content, copying, editing connections, wrapper connections through the API, capabilities, accepting unencrypted servers, sign-in flows, events, web screens, SQLite, mounts and imports.
+**Not in the skeleton:** file content, copying, editing connections, wrapper connections through the API, capabilities, accepting unencrypted servers, sign-in flows of providers, events, SQLite, mounts and imports.
 
 ### Acceptance criteria (automated tests unless stated otherwise)
 

@@ -32,8 +32,9 @@ func (a *app) done(text string) {
 	}
 }
 
-// escape makes characters visible that could control the terminal or change the order
-// in which text is shown. Everything else stays as it is.
+// escape makes characters visible that could control the terminal, change the order in which
+// text is shown, or make two different names look the same. Everything else stays as it is.
+// The web screens do it in the same way: see ui/src/lib/text.ts.
 func escape(s string) string {
 	if !strings.ContainsFunc(s, dangerous) {
 		return s
@@ -46,6 +47,8 @@ func escape(s string) string {
 			b.WriteString(s[i : i+size])
 		case r < utf8.RuneSelf || r == utf8.RuneError:
 			fmt.Fprintf(&b, `\x%02x`, s[i])
+		case r > 0xffff:
+			fmt.Fprintf(&b, `\U%08x`, r)
 		default:
 			fmt.Fprintf(&b, `\u%04x`, r)
 		}
@@ -55,10 +58,16 @@ func escape(s string) string {
 }
 
 // dangerous is also true for the replacement character, because it stands for a byte that
-// is not valid UTF-8.
+// is not valid UTF-8. The two joiners are not, because some scripts and many emoji need them.
 func dangerous(r rune) bool {
-	return unicode.IsControl(r) || r == utf8.RuneError || r == '\u2028' || r == '\u2029' ||
-		unicode.Is(unicode.Bidi_Control, r)
+	switch r {
+	case '\u200c', '\u200d':
+		return false
+	case utf8.RuneError, '\u2028', '\u2029',
+		'\u115f', '\u1160', '\u3164', '\uffa0', '\u2800': // blank letters and signs
+		return true
+	}
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 }
 
 // command returns a command line of this program that works for the same home folder.

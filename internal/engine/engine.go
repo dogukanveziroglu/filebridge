@@ -25,6 +25,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/redact"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/vault"
+	"github.com/dogukanveziroglu/filebridge/internal/webui"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -190,6 +191,7 @@ func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, 
 			Address:     address,
 			Logger:      logger,
 			Redactor:    redactor,
+			Screens:     webui.Handler(),
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		WriteTimeout:      api.WriteLimit, // the API starts it again for each answer

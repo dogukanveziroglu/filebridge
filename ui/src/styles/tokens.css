@@ -1,0 +1,98 @@
+/* The design tokens. A colour has one line with its light and its dark value, and
+   src/styles/contrast.test.ts reads these lines, so keep the form light-dark(#rrggbb, #rrggbb).
+   Screens use the tokens only, never a colour of their own. */
+
+:root {
+  color-scheme: light dark;
+
+  /* Surfaces, from the frame of the window to what floats above everything. */
+  --frame: light-dark(#e9edec, #0f1413);
+  --surface: light-dark(#ffffff, #171d1c);
+  --sunken: light-dark(#f3f6f5, #121817);
+  --raised: light-dark(#ffffff, #202827);
+  --hover: light-dark(#edf1f0, #1f2726);
+
+  /* Lines. The strong one is the edge of controls and keeps 3:1 against the surfaces. */
+  --line: light-dark(#d4dbd9, #2c3634);
+  --line-strong: light-dark(#7c8986, #72817e);
+  /* The empty part of a progress bar. */
+  --track: light-dark(#d4dbd9, #35403e);
+
+  --text: light-dark(#16201e, #e3e9e7);
+  --text-muted: light-dark(#53605d, #a0aeab);
+  /* For controls that cannot be used, which need no contrast of 4.5:1. */
+  --text-disabled: light-dark(#8a9592, #6c7a77);
+
+  /* The accent marks what is active: the current place, the selection, running work. */
+  --accent: light-dark(#0b5c70, #62bdd4);
+  --accent-hover: light-dark(#084a5b, #83cde0);
+  --on-accent: light-dark(#ffffff, #04222a);
+  --selected: light-dark(#d3e7ec, #174350);
+  --selected-idle: light-dark(#e2e8e6, #29322f);
+
+  /* States. Always together with a word or an icon, never by colour alone. */
+  --ok: light-dark(#1d693b, #74c893);
+  --ok-soft: light-dark(#def0e4, #163523);
+  --warn: light-dark(#7d4b00, #e3b25b);
+  --warn-soft: light-dark(#fbedcf, #3a2c10);
+  --danger: light-dark(#ac241c, #f28f86);
+  --danger-hover: light-dark(#8c1b14, #f6aba4);
+  --danger-soft: light-dark(#fbe3e0, #44201d);
+  --on-danger: light-dark(#ffffff, #330906);
+
+  --backdrop: light-dark(#16201e66, #000000a6);
+  --shadow: 0 6px 24px light-dark(#16201e2e, #00000080);
+
+  /* Space, in steps of 4. */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+
+  /* Sizes of controls and rows, and of the bar at the bottom. VirtualList reads --row. */
+  --control: 28px;
+  --row: 28px;
+  --status: 30px;
+  --radius: 4px;
+  --radius-large: 6px;
+
+  --font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', sans-serif;
+  --mono: ui-monospace, 'SF Mono', 'Cascadia Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace;
+  --small: 12px;
+  --body: 13px;
+  --large: 15px;
+  --title: 20px;
+  --normal: 400;
+  --medium: 550;
+
+  --fast: 90ms;
+  --slow: 180ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+/* Fingers need more room than a mouse. */
+@media (pointer: coarse) {
+  :root {
+    --control: 40px;
+    --row: 40px;
+    --status: 42px;
+    --body: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --fast: 0ms;
+    --slow: 0ms;
+  }
+}

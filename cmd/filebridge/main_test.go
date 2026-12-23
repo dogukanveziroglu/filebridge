@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -43,6 +44,7 @@ type fakeEngine struct {
 	listing   wire.Listing
 	challenge *wire.Challenge // open, until Trust answers it
 	decision  string
+	noScreens bool
 }
 
 func (f *fakeEngine) Engine() wire.Engine {
@@ -124,6 +126,11 @@ func startFake(t *testing.T) *fakeEngine {
 		Address:     server.Listener.Addr().String(),
 		Logger:      slog.New(slog.DiscardHandler),
 		Redactor:    redact.New(),
+		Screens: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if f.noScreens {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+		}),
 	})
 	server.Start()
 	t.Cleanup(server.Close)

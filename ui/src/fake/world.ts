@@ -1,0 +1,201 @@
+import type { Challenge, Code, Connection } from '../engine/types'
+import { daysAgo, type FakeFolder, file, files, folder } from './tree'
+
+export interface FakeConnection extends Connection {
+  tree: FakeFolder
+  /** The server key that the user has to approve before anything else works. */
+  key?: Omit<Challenge, 'id' | 'expires_at'>
+  fails?: [code: Code, message: string]
+}
+
+const photo = (n: number) => `IMG_${String(n).padStart(5, '0')}.jpg`
+
+function deep(levels: number): FakeFolder {
+  const inside: Record<string, FakeFolder> = levels > 1 ? { [`level ${14 - levels + 2}`]: deep(levels - 1) } : {}
+  return folder({ ...inside, 'notes.txt': file(1_830, 90) })
+}
+
+const homeFolder = () =>
+  folder({
+    Desktop: folder({}),
+    Documents: folder({
+      Contracts: folder(files(38, (n) => `Contract ${2019 + (n % 8)}-${String(n).padStart(3, '0')}.pdf`, 420_000)),
+      Projects: folder({
+        website: folder({
+          src: folder(files(64, (n) => `component-${n}.tsx`, 6_200, 20)),
+          'package.json': file(1_204, 3),
+          'README.md': file(3_920, 9),
+        }),
+        'level 1': deep(13),
+      }),
+      'Çalışma notları': folder({
+        'ığdır gezisi.txt': file(2_048, 400),
+        'Ünite 3 – ölçüm.ods': file(88_410, 61),
+      }),
+      'Budget 2026.xlsx': file(48_220, 1.2),
+      'Budget 2026 (2).xlsx': file(47_911, 6),
+      'empty.txt': file(0, 700),
+      'מסמך חשוב.pdf': file(120_400, 210),
+      '日本語の資料.pdf': file(3_310_200, 33),
+      'invoice\u202efdp.exe': file(912_000, 2),
+      'A report with a very long name that somebody has saved from an e-mail without ever looking at it, final version, corrected, really final.docx':
+        file(2_404_000, 14),
+    }),
+    Downloads: folder({
+      'debian-13.2.0-amd64-netinst.iso': file(789_000_000, 11),
+      'driver-package.zip': file(1_240_000_000, 80),
+      'recording.mkv': file(18_700_000_000, 5),
+      'sources.tar.zst': file(94_300_000, 44),
+    }),
+    Pictures: folder({
+      '2024 Lisbon': folder(files(2_400, photo, 4_800_000)),
+      '2025 Mountains': folder(files(310, photo, 6_100_000)),
+    }),
+    '.config': folder({ 'settings.ini': file(812, 40) }),
+  })
+
+const option = (value: string) => ({ value })
+const secret = { set: true }
+
+/** The connections at the start. Each has one difficulty that the screens must show. */
+export function connections(): FakeConnection[] {
+  return [
+    {
+      id: 'local',
+      label: 'This computer',
+      type: 'local',
+      root: '/',
+      options: {},
+      built_in: true,
+      created_at: null,
+      tree: folder({
+        home: folder({ user: homeFolder() }),
+        media: folder({ usb: folder({}) }),
+        srv: folder({ backup: folder({}) }),
+        root: folder({}, { fails: ['remote_denied', 'the folder "root" cannot be read: permission denied'] }),
+      }),
+    },
+    {
+      id: 'c_k3v7m2q9ab4x',
+      label: 'Backup server',
+      type: 'sftp',
+      root: '/srv/backup',
+      options: { host: option('192.0.2.10'), user: option('backup'), port: option('22'), pass: secret },
+      built_in: false,
+      created_at: daysAgo(210),
+      tree: folder({
+        daily: folder(files(90, (n) => `backup-${String(n).padStart(3, '0')}.tar.zst`, 2_300_000_000, 90)),
+        photos: folder({ '2023 Garden': folder(files(520, photo, 5_200_000)) }),
+        slow: folder({ 'at last.txt': file(120, 1) }, { slow: 6 }),
+        'very slow': folder({}, { slow: 30, fails: ['remote_timeout', 'the server did not answer for 30 seconds'] }),
+        private: folder({}, { fails: ['remote_denied', 'the server refused access to the folder "private"'] }),
+        damaged: folder({}, { fails: ['remote_error', 'the server answered with an input/output error for the folder "damaged"'] }),
+        links: folder(files(12, (n) => `dataset-${n}.csv`, 640_000), {
+          warnings: ['3 entries are left out: they are links whose target cannot be opened, or special files.'],
+        }),
+        'level 1': deep(13),
+      }),
+    },
+    {
+      id: 'c_w5t2hn6p3rzd',
+      label: 'Media archive',
+      type: 's3',
+      root: 'media-archive',
+      options: {
+        provider: option('Minio'),
+        endpoint: option('https://s3.example.com'),
+        access_key_id: secret,
+        secret_access_key: secret,
+      },
+      built_in: false,
+      created_at: daysAgo(95),
+      tree: folder(
+        {
+          // The engine sends this one in pages.
+          thumbnails: folder(files(20_000, (n) => `thumb_${String(n).padStart(6, '0')}.webp`, 14_000, null), {}, null),
+          masters: folder(files(140, (n) => `master-${n}.mov`, 31_000_000_000, null), {}, null),
+          'catalogue.sqlite': file(412_000_000, null),
+        },
+        {},
+        null,
+      ),
+    },
+    {
+      id: 'c_7yq4d2xj5mce',
+      label: 'Team documents',
+      type: 'webdav',
+      root: '',
+      options: {
+        url: option('https://cloud.example.com/remote.php/dav/files/team'),
+        vendor: option('nextcloud'),
+        user: option('team'),
+        pass: secret,
+      },
+      built_in: false,
+      created_at: daysAgo(30),
+      tree: folder(
+        {
+          Minutes: folder(files(52, (n) => `Week ${String(n).padStart(2, '0')}.md`, 9_000)),
+          Shared: folder({ 'Plan.gdoc': file(null, 4) }),
+          Templates: folder({}),
+        },
+        { warnings: ['2 entries are left out: the server gave no properties for them.'] },
+      ),
+    },
+    {
+      id: 'c_p2f6s3u7k4vb',
+      label: 'Print shop',
+      type: 'ftp',
+      root: '/incoming',
+      options: { host: option('ftp.example.com'), user: option('orders'), pass: secret, explicit_tls: option('true') },
+      built_in: false,
+      created_at: daysAgo(12),
+      tree: folder(
+        { 'poster-a2.pdf': file(38_000_000, 2), 'cards.pdf': file(4_200_000, 2) },
+        { warnings: ['An FTP server can leave entries out without saying so.'] },
+      ),
+    },
+    {
+      id: 'c_a6n3g5z2wq7t',
+      label: 'New web server',
+      type: 'sftp',
+      root: '',
+      options: { host: option('web.example.com'), user: option('deploy'), key_file: option('/home/user/.ssh/id_ed25519') },
+      built_in: false,
+      created_at: daysAgo(0.1),
+      key: {
+        address: 'web.example.com:22',
+        key_type: 'ssh-ed25519',
+        fingerprint: 'SHA256:q8Zr1hT0sVwJmP4nXcD7eLkYbU2fGa9oRiN5tM3xWvE',
+      },
+      tree: folder({ www: folder({ 'index.html': file(5_100, 8) }), logs: folder({}) }),
+    },
+    {
+      id: 'c_r4j7b2e5yd6m',
+      label: 'Old build server',
+      type: 'sftp',
+      root: '/var/builds',
+      options: { host: option('192.0.2.44'), user: option('ci'), pass: secret },
+      built_in: false,
+      created_at: daysAgo(500),
+      key: {
+        address: '192.0.2.44:22',
+        key_type: 'ssh-ed25519',
+        fingerprint: 'SHA256:Vb3KpY7dQxN0aWzR5uJtE8cHmF2sLgO6iT4rXv9kDnA',
+        old_fingerprint: 'SHA256:m1CfS6yHqB9wUeZ3nLoGjX5tPkA8vRdI0bV7xN2sTrQ',
+      },
+      tree: folder({ 'build-1182.tar.gz': file(220_000_000, 3) }),
+    },
+    {
+      id: 'c_z3m5x7c2h6fq',
+      label: 'Office NAS',
+      type: 'smb',
+      root: 'public',
+      options: { host: option('192.0.2.80'), user: option('office'), pass: secret },
+      built_in: false,
+      created_at: daysAgo(320),
+      fails: ['remote_unreachable', 'cannot connect to 192.0.2.80:445: no route to host'],
+      tree: folder({}),
+    },
+  ]
+}

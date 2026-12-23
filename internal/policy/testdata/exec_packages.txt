@@ -24,6 +24,7 @@ cloud.google.com/go/auth/internal/transport/cert            as above; rclone alw
 github.com/googleapis/enterprise-certificate-proxy/client   called by the two packages above
 
 # Fixed programs that no option can choose.
+github.com/dogukanveziroglu/filebridge/cmd/filebridge   the command "ui" opens a file of its own in the browser, with xdg-open, open or rundll32; the engine never does
 github.com/mitchellh/go-homedir                    getent, dscl or sh, only if HOME is not set
 github.com/skratchdot/open-golang/open             opens the browser for an OAuth sign-in, which the engine does not start yet
 github.com/pkg/browser                             opens the browser for a Microsoft sign-in that rclone does not use

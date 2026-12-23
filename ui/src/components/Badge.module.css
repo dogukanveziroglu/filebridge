@@ -1,0 +1,36 @@
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius);
+  background: var(--selected-idle);
+  font-size: var(--small);
+  white-space: nowrap;
+}
+
+.badge svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+
+.accent {
+  background: var(--selected);
+}
+
+.ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}

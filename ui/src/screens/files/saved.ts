@@ -1,0 +1,91 @@
+import type { Sort } from '../../components/VirtualList'
+import type { OnConflict } from '../../engine/types'
+import { readSetting, writeSetting } from '../../lib/storage'
+import { noTrail, placeText, readPlace, type Side, type Trail } from './place'
+
+/** What a pane keeps when the page is loaded again. */
+export interface SavedPane {
+  trail: Trail
+  sort: Sort
+  showHidden: boolean
+  /** The text of the filter, and the place that it belongs to. */
+  filter: { place: string; text: string }
+}
+
+export type Saved = Record<Side, SavedPane> & { active: Side; onConflict: OnConflict }
+
+// The whole state is in the session, like the token, so that names of folders end with the
+// tab. How the lists look has no names in it and is kept for the next tab too.
+const key = 'filebridge.files'
+const setting = 'files'
+
+export function load(): Saved {
+  const session = parse(readSession())
+  const value = isObject(session) ? session : parse(readSetting(setting))
+  return {
+    left: readPane(get(value, 'left')),
+    right: readPane(get(value, 'right')),
+    active: get(value, 'active') === 'right' ? 'right' : 'left',
+    onConflict: get(value, 'onConflict') === 'skip' ? 'skip' : 'keep_both',
+  }
+}
+
+const look = ({ sort, showHidden }: SavedPane) => ({ sort, showHidden })
+
+export function save({ left, right, active, onConflict }: Saved): void {
+  const whole = (pane: SavedPane) => ({
+    ...look(pane),
+    filter: pane.filter,
+    places: pane.trail.places.map(placeText),
+    at: pane.trail.at,
+  })
+  try {
+    sessionStorage.setItem(key, JSON.stringify({ left: whole(left), right: whole(right), active, onConflict }))
+  } catch {
+    // Without storage, the address still has both places.
+  }
+  writeSetting(setting, JSON.stringify({ left: look(left), right: look(right) }))
+}
+
+// The stored text can come from another version of the page, so nothing in it is certain.
+
+function readPane(value: unknown): SavedPane {
+  const column = get(get(value, 'sort'), 'column')
+  const filter = get(value, 'filter')
+  return {
+    trail: readTrail(get(value, 'places'), get(value, 'at')),
+    sort: {
+      column: column === 'size' || column === 'mtime' ? column : 'name',
+      descending: get(get(value, 'sort'), 'descending') === true,
+    },
+    showHidden: get(value, 'showHidden') === true,
+    filter: { place: text(get(filter, 'place')), text: text(get(filter, 'text')) },
+  }
+}
+
+function readTrail(value: unknown, at: unknown): Trail {
+  const places = Array.isArray(value) ? value.map((each) => readPlace(text(each))) : []
+  const known = places.filter((place) => place !== null)
+  if (known.length !== places.length || typeof at !== 'number' || !known[at]) return noTrail
+  return { places: known, at, from: null }
+}
+
+function readSession(): string | null {
+  try {
+    return sessionStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function parse(json: string | null): unknown {
+  try {
+    return JSON.parse(json ?? 'null')
+  } catch {
+    return null
+  }
+}
+
+const isObject = (value: unknown): value is object => typeof value === 'object' && value !== null
+const get = (value: unknown, name: string): unknown => (isObject(value) ? Reflect.get(value, name) : undefined)
+const text = (value: unknown): string => (typeof value === 'string' ? value : '')

@@ -47,6 +47,8 @@ type Config struct {
 	Address  string
 	Logger   *slog.Logger
 	Redactor *redact.Redactor
+	// Screens answers every path outside of /v1.
+	Screens http.Handler
 }
 
 // WriteLimit is the time a client has to take an answer, or the next part of a long one.
@@ -56,7 +58,7 @@ const WriteLimit = 30 * time.Second
 // New returns the handler with all checks and routes. To make it refuse work while
 // the engine stops, end the base context of the server with a wire.Error as cause.
 func New(cfg Config) http.Handler {
-	s := &server{Config: cfg, mux: http.NewServeMux()}
+	s := &server{Config: cfg, mux: http.NewServeMux(), sessions: newSessions()}
 	s.routes()
 	return s
 }

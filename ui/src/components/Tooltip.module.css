@@ -1,0 +1,14 @@
+.tip {
+  position: fixed;
+  inset: auto;
+  max-width: min(420px, calc(100vw - 8px));
+  margin: 0;
+  padding: 3px var(--s2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--raised);
+  color: var(--text);
+  font-size: var(--small);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}

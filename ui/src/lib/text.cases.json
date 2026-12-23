@@ -1,0 +1,21 @@
+[
+  {"name": "ordinary text", "text": "report.pdf", "shown": "report.pdf"},
+  {"name": "Turkish", "text": "\u00c7al\u0131\u015fma \u011f\u00fc\u015fi\u00f6\u00e7", "shown": "\u00c7al\u0131\u015fma \u011f\u00fc\u015fi\u00f6\u00e7"},
+  {"name": "a combined accent", "text": "e\u0301", "shown": "e\u0301"},
+  {"name": "Japanese", "text": "\u65e5\u672c\u8a9e", "shown": "\u65e5\u672c\u8a9e"},
+  {"name": "Hebrew", "text": "\u05e2\u05d1\u05e8\u05d9\u05ea", "shown": "\u05e2\u05d1\u05e8\u05d9\u05ea"},
+  {"name": "emoji with a joiner and a variation selector", "text": "\ud83d\udc69\u200d\ud83d\udcbb \u2764\ufe0f", "shown": "\ud83d\udc69\u200d\ud83d\udcbb \u2764\ufe0f"},
+  {"name": "Persian with a non-joiner", "text": "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "shown": "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"},
+  {"name": "control characters", "text": "a\u001b[31mb\nc", "shown": "a\\x1b[31mb\\x0ac"},
+  {"name": "the end of the control characters", "text": "a\u007fb\u0085", "shown": "a\\x7fb\\u0085"},
+  {"name": "a mark that turns the text around", "text": "photo\u202egpj.exe", "shown": "photo\\u202egpj.exe"},
+  {"name": "the other marks of direction", "text": "\u061c\u200e\u200f\u2066a\u2067b\u2068c\u2069\u202a\u202b\u202c\u202d", "shown": "\\u061c\\u200e\\u200f\\u2066a\\u2067b\\u2068c\\u2069\\u202a\\u202b\\u202c\\u202d"},
+  {"name": "line and paragraph separators", "text": "a\u2028b\u2029", "shown": "a\\u2028b\\u2029"},
+  {"name": "a zero width space", "text": "report\u200b.txt", "shown": "report\\u200b.txt"},
+  {"name": "a word joiner", "text": "report\u2060.txt", "shown": "report\\u2060.txt"},
+  {"name": "a soft hyphen", "text": "rep\u00adort.txt", "shown": "rep\\u00adort.txt"},
+  {"name": "a byte order mark", "text": "\ufeffreport.txt", "shown": "\\ufeffreport.txt"},
+  {"name": "a tag character above U+FFFF", "text": "report\udb40\udc41.txt", "shown": "report\\U000e0041.txt"},
+  {"name": "blank letters", "text": "report.txt\u3164\u3164.exe", "shown": "report.txt\\u3164\\u3164.exe"},
+  {"name": "more blank letters", "text": "\u115f\u1160\uffa0\u2800", "shown": "\\u115f\\u1160\\uffa0\\u2800"}
+]

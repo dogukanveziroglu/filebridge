@@ -41,7 +41,9 @@ func (fakeBackend) Check(context.Context, string) (wire.Check, error) {
 }
 
 // startEngine serves the real API with a fake backend.
-func startEngine(t *testing.T) *httptest.Server {
+func startEngine(t *testing.T) *httptest.Server { return startWith(t, http.NotFoundHandler()) }
+
+func startWith(t *testing.T, screens http.Handler) *httptest.Server {
 	server := httptest.NewUnstartedServer(nil)
 	key, _ := hex.DecodeString(proofKey)
 	server.Config.Handler = api.New(api.Config{
@@ -50,6 +52,7 @@ func startEngine(t *testing.T) *httptest.Server {
 		Address:     server.Listener.Addr().String(),
 		Logger:      slog.New(slog.DiscardHandler),
 		Redactor:    redact.New(),
+		Screens:     screens,
 	})
 	server.Start()
 	t.Cleanup(server.Close)
@@ -95,6 +98,26 @@ func TestRequests(t *testing.T) {
 	n := wire.NewConnection{Options: map[string]string{"pass": "\xff"}}
 	if _, err = c.Raw(t.Context(), http.MethodPost, "/v1/connections", n); err == nil {
 		t.Error("text that is not valid UTF-8 was sent")
+	}
+}
+
+func TestScreens(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusServiceUnavailable, http.StatusFound} {
+		server := startWith(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Location", "http://evil.example/")
+			w.WriteHeader(status)
+		}))
+		c, err := Connect(t.Context(), runtimeFile(t, server.URL, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		address, err := c.Screens(t.Context())
+		if status == http.StatusOK && (err != nil || address != server.URL+"/") {
+			t.Errorf("got %q, %v", address, err)
+		}
+		if status != http.StatusOK && (address != "" || err == nil || !strings.Contains(err.Error(), server.URL)) {
+			t.Errorf("status %d: got %q, %v", status, address, err)
+		}
 	}
 }
 
