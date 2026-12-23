@@ -189,6 +189,7 @@ func (s *diskServer) open() (in io.WriteCloser, out io.Reader, err error) {
 	if s.program != "" {
 		c := exec.Command(s.program, "-e", "-l", "QUIET", "-d", s.root)
 		c.Env = []string{}
+		testssh.InheritNothing(c)
 		if in, err = c.StdinPipe(); err != nil {
 			return nil, nil, err
 		}

@@ -140,3 +140,10 @@
 - **Also:** a test that pulls a disk in the middle of a move stops the engine meanwhile, because a computer of the CI was done with all 2,000 files before. On macOS, `scripts/test.sh` did not show the reason of a failure if a name in the log was not UTF-8.
 - **Result:** the tests of the moves and of lost answers pass with the race detector on Linux. The case itself could not be repeated here, also not with a quarter of one processor core.
 - **Files:** `internal/rcl/transfer/move.go`, `slow_test.go`, `internal/acceptance/movemounts_linux_test.go`, `transfers_test.go`, `scripts/test.sh`
+
+## 2026-12-23 19:27 — Why connections did not end on macOS
+- **Found:** two different tests failed on macOS in two runs, because a client did not notice that the server of the test had closed the connection. On macOS, Go accepts a connection first and says a moment later that programs must not inherit it. If another test starts an engine in between, the connection stays open in there.
+- **Proof:** with an accept like that on Linux, and a gap of 20 ms, 117 connections of the tests were open in 42 other programs; with the correction, none. So the engine was not wrong in the runs of the entry before, but what was changed there helps with connections that really die without a word.
+- **Done:** programs that the tests start inherit nothing on macOS (`testssh.InheritNothing`).
+- **Review:** the second review bot of the pull request has found one thing, which is right: the list of the trash was read without the lock that keeps its connection from being deleted meanwhile.
+- **Files:** `internal/testssh/inherit.go`, `internal/acceptance/engine_test.go`, `internal/engine/core.go`

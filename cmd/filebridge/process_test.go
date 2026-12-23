@@ -63,6 +63,7 @@ func startCommand(t *testing.T, folder string, command *exec.Cmd) *process {
 	p.Env = append(os.Environ(), "FILEBRIDGE_TEST_MAIN=1", "FILEBRIDGE_HOME="+folder, "HOME="+t.TempDir(),
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus") // keeps the vault of the user out
 	p.Stdout, p.Stderr = &p.out, &p.out
+	testssh.InheritNothing(command)
 	if err := p.Start(); err != nil {
 		t.Fatal(err)
 	}

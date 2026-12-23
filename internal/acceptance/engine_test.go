@@ -195,6 +195,7 @@ func (e *engine) launch() {
 func (e *engine) command(args ...string) *exec.Cmd {
 	c := exec.Command(program, args...)
 	c.Env, c.Dir = e.env, e.outside
+	testssh.InheritNothing(c)
 	return c
 }
 

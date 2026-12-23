@@ -487,6 +487,7 @@ func OpenSSH(t testing.TB) string {
 func (s *Server) runProgram(channel ssh.Channel) {
 	c := exec.Command(s.cfg.Program)
 	c.Dir = s.cfg.Dir
+	InheritNothing(c)
 	in, err := c.StdinPipe()
 	if err != nil {
 		s.t.Errorf("testssh: %v", err)

@@ -177,6 +177,8 @@ func (t *transfers) RestoreTrash(ctx context.Context, ids []string) (wire.Transf
 // Trash refuses connections that do not exist: an empty list would say that nothing was deleted there.
 // The list itself can also be read while the store is locked.
 func (t *transfers) Trash(ctx context.Context, connection, cursor string) (wire.Trash, error) {
+	t.core.using.RLock() // or the list could be empty because the connection is just being deleted
+	defer t.core.using.RUnlock()
 	if connection != "" {
 		if _, err := t.core.Get(connection); wire.CodeOf(err) == wire.CodeNotFound {
 			return wire.Trash{}, err
