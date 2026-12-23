@@ -77,15 +77,18 @@ const (
 
 // Transfer is one job, as GET /v1/transfers/{id} and the event "transfer" show it.
 type Transfer struct {
-	ID        string     `json:"id"`
-	Operation Operation  `json:"operation"`
-	Sources   []Location `json:"sources"`
+	ID        string    `json:"id"`
+	Operation Operation `json:"operation"`
+	// Sources are what the user has chosen. For a restore, they are the places from which the things
+	// were deleted.
+	Sources []Location `json:"sources"`
 	// Target is null for a delete and a restore.
 	Target     *Location `json:"target"`
 	Name       string    `json:"name"`        // the new name of the only source, or ""
 	OnConflict string    `json:"on_conflict"` // "" for a delete and a restore
 	// Folders are those in which something appears or disappears, each once. Who shows one of
-	// them reads it again when the transfer has ended.
+	// them reads it again when the transfer has ended. A restore can also make them again, and then
+	// they appear in the folders above.
 	Folders []Location `json:"folders"`
 	// InTrash is how many things of this transfer are in the trash and can be put back. A folder
 	// counts as one.
@@ -143,8 +146,8 @@ const (
 // symbolic link.
 type TransferItem struct {
 	ID     string     `json:"id"`
-	Kind   *EntryKind `json:"kind"` // null as long as nobody has looked
-	Source Location   `json:"source"`
+	Kind   *EntryKind `json:"kind"`   // null as long as nobody has looked
+	Source Location   `json:"source"` // for a restore, the place in the trash
 	Target *Location  `json:"target"` // null for a delete
 	// Trashed is where a deleted thing is now. It is null when the thing is not in the trash, or
 	// not any more.

@@ -69,13 +69,19 @@ type Files interface {
 	//     places are on two disks, for example. After these, nothing has happened.
 	//   - A Refused error: nothing has happened either, and the error says why.
 	//   - ErrPartly: the thing is at both places, at each of them perhaps only in part.
+	//   - ErrNotShown, only with Again: the server shows it at neither place. It can be at its new one,
+	//     as a link that leads nowhere from there, or the disk with both is not mounted, or somebody has
+	//     taken it away.
+	//   - ErrAtWork: the server has not answered an earlier call yet that this one has to wait for, or it
+	//     may go on with that without an answer. It can need minutes for a large folder, and before that
+	//     nobody can look.
 	//   - Every other error: nobody knows. The server may still do it, or have done it. The next call
 	//     needs Again.
 	Move(ctx context.Context, m Move) error
 	// TrashFolder makes the folder for what one operation takes out of a folder, and returns its
 	// path. It is <folder>/.filebridge-trash/<operation>, or another one if the server refuses that;
 	// IsTrash knows them all. It is no error if it exists. The error is path_not_found if the folder
-	// itself is missing, which can be on a disk that is not mounted.
+	// itself is missing, which can be on a disk that is not mounted, and ErrAtWork as for Move.
 	TrashFolder(ctx context.Context, folder wire.Location, operation string) (path string, err error)
 	// Tidy removes a folder that TrashFolder has made, if nothing is in it any more. Whether that
 	// has worked is not important.
@@ -103,10 +109,16 @@ var (
 	ErrCannotMove = errors.New("the server cannot give it that place")
 	ErrNotMoved   = errors.New("it is still at its old place")
 	ErrPartly     = errors.New("the server has moved only a part of it")
+	ErrNotShown   = errors.New("the server shows it neither at its old place nor at its new one")
+	ErrAtWork     = errors.New("the server has not answered the last request yet")
 )
 
-// Refused marks an error of Move after which nothing has happened for certain.
-type Refused struct{ Err error }
+// Refused marks an error of Move after which nothing has happened for certain. If it is lasting, the
+// next try gets the same answer, unless the user does something about it.
+type Refused struct {
+	Err     error
+	Lasting bool
+}
 
 func (r *Refused) Error() string { return r.Err.Error() }
 func (r *Refused) Unwrap() error { return r.Err }
@@ -180,6 +192,9 @@ type Names struct {
 	IgnoreCase bool
 	// VirtualFolders is true for object stores, where MakeFolder may do nothing.
 	VirtualFolders bool
+	// HidesLinks is true if the server may not show a symbolic link that leads nowhere, and says that
+	// there is nothing.
+	HidesLinks bool
 	// Slash is how names at the target write the character ／, or "" if a name stays as it is.
 	// In a path, a ／ alone can also stand for a slash in a name, which only some services
 	// allow, and with a quote sign, as ‛／, it is always the character itself. One backend

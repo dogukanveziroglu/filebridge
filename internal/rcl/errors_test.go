@@ -18,6 +18,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
+	"github.com/cloudsoda/go-smb2"
 	webdav "github.com/rclone/rclone/backend/webdav/api"
 	"github.com/rclone/rclone/fs"
 	"golang.org/x/crypto/ssh"
@@ -57,7 +58,9 @@ func TestMapError(t *testing.T) {
 		{"ftp login", &textproto.Error{Code: 530, Msg: "Login incorrect."}, wire.CodeRemoteAuthFailed},
 		{"ssh login", sshLoginError(t), wire.CodeRemoteAuthFailed},
 		{"sftp request not sent", fmt.Errorf("failed to send packet: %w", io.EOF), wire.CodeRemoteUnreachable},
+		{"ssh cut at its start", fmt.Errorf("couldn't connect SSH: %w", fmt.Errorf("ssh: handshake failed: %w", io.EOF)), wire.CodeRemoteUnreachable},
 
+		{"smb connection lost", &os.LinkError{Op: "rename", Old: "a", New: "b", Err: &smb2.TransportError{Err: io.EOF}}, wire.CodeRemoteUnreachable},
 		{"no answer", &url.Error{Op: "Put", URL: "http://x", Err: io.EOF}, wire.CodeRemoteUnreachable},
 		{"webdav 429", &webdav.Error{StatusCode: 429}, wire.CodeRemoteUnreachable},
 		{"webdav 503", &webdav.Error{StatusCode: 503}, wire.CodeRemoteUnreachable},

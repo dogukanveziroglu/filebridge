@@ -158,13 +158,13 @@ func slashIn(provider string, encoding encoder.MultiEncoder) string {
 const realSlash = "‛／"
 
 // withoutTwins takes out all entries that share their path with another one, because the path
-// leads to only one of them. It returns how many there were, and one of their names. That
+// leads to only one of them, and returns their names, one for each. That
 // happens if two names become one path, and with services such as Google Drive, where a folder
 // can have several files of the same name.
 //
 // A file and a folder with the same path stay. Object stores can have both, and what is asked
 // about the one is never answered for the other.
-func withoutTwins(f fs.Fs, entries []wire.Entry) (rest []wire.Entry, twins int, name string) {
+func withoutTwins(f fs.Fs, entries []wire.Entry) (rest []wire.Entry, twins []string) {
 	type key struct {
 		path     string
 		isFolder bool
@@ -174,7 +174,7 @@ func withoutTwins(f fs.Fs, entries []wire.Entry) (rest []wire.Entry, twins int, 
 		seen[key{e.Path, e.Kind == wire.Folder}]++
 	}
 	if len(seen) == len(entries) {
-		return entries, 0, ""
+		return entries, nil
 	}
 	isObjectStore := !f.Features().CanHaveEmptyDirectories
 	rest = slices.DeleteFunc(entries, func(e wire.Entry) bool {
@@ -188,10 +188,10 @@ func withoutTwins(f fs.Fs, entries []wire.Entry) (rest []wire.Entry, twins int, 
 			seen[k]--
 			return true
 		}
-		twins, name = twins+1, e.Name
+		twins = append(twins, e.Name)
 		return true
 	})
-	return rest, twins, name
+	return rest, twins
 }
 
 // isPlain reports whether no encoding of rclone changes a name, so that no other name can look
@@ -200,6 +200,10 @@ func isPlain(name string) bool {
 	const all = ^encoder.MultiEncoder(encoder.EncodeRaw)
 	return all.Encode(name) == name && all.Decode(name) == name
 }
+
+// HasSlash reports whether a name has a character in it that some server or system takes for a slash.
+// rclone writes one in a name as ／.
+func HasSlash(name string) bool { return strings.ContainsAny(encoder.Standard.Decode(name), `/\`) }
 
 // encodingOf reads the option "encoding" of a backend. See httpClient.
 func encodingOf(backend reflect.Value) encoder.MultiEncoder {

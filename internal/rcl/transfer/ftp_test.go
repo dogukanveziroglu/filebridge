@@ -26,6 +26,12 @@ type ftpConfig struct {
 	hidesDots   bool // keeps quiet about names that start with a dot, unless it is asked for all
 	ignoresCase bool // as with a disk that was formatted for Windows
 	noRename    bool
+	// onRename runs instead of a rename, and calls do to have it done. It returns the answer of the
+	// server; without one, the connection ends.
+	onRename func(do func() error) string
+	// drops is asked before the server makes a folder or lists one, with the command and the name. If it
+	// returns true, the connection ends.
+	drops func(command, name string) bool
 }
 
 // ftpServer serves a folder the way vsftpd does: it has no commands that describe one file,
@@ -94,6 +100,9 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 	say("220 ready")
 	for lines := bufio.NewScanner(c); lines.Scan(); {
 		command, argument, _ := strings.Cut(lines.Text(), " ")
+		if (command == "MKD" || command == "LIST") && config.drops != nil && config.drops(command, argument) {
+			return
+		}
 		switch command {
 		case "USER":
 			say("331 password")
@@ -118,7 +127,7 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 			} else {
 				say("257 %q", argument)
 			}
-		case "DELE":
+		case "DELE", "RMD":
 			result(os.Remove(onDisk(argument)))
 		case "RNFR":
 			from = onDisk(argument)
@@ -128,7 +137,16 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 				say("550 failed")
 				break
 			}
-			result(os.Rename(from, onDisk(argument)))
+			do := func() error { return os.Rename(from, onDisk(argument)) }
+			if config.onRename == nil {
+				result(do())
+				break
+			}
+			answer := config.onRename(do)
+			if answer == "" {
+				return
+			}
+			say("%s", answer)
 		case "EPSV":
 			// A connection from a command that was refused may still wait at the old port.
 			_ = data.Close()
@@ -264,6 +282,58 @@ func TestHiddenNames(t *testing.T) {
 	copyTo(t, files, source.at(".htaccess"), open.at("one.htaccess"))
 	copyTo(t, files, source.at(".htaccess"), open.at(".other"))
 	open.wantFile(t, ".other", "new")
+}
+
+// The same for a thing that gets such a name. A server that shows names with a dot is one that can be
+// asked.
+func TestMoveToHiddenNames(t *testing.T) {
+	t.Parallel()
+	files := New(runtime)
+	silent, open := ftpServer(t, ftpConfig{hidesDots: true}), ftpServer(t, ftpConfig{})
+	hidden, err := connections.Connection(silent.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := maps.Clone(hidden.Options)
+	options["force_list_hidden"] = "true"
+	all := &target{id: connect(t, "ftp", "", options)}
+	for _, to := range []*target{silent, open} {
+		to.write("site/.htaccess", "the only rules")
+		to.write("site/new", "new")
+		to.write("site/folder/x", "X")
+		to.write("up/.htaccess", "other rules")
+		to.write("plain/a", "A")
+	}
+	before := tree(t, silent.root)
+	for _, m := range []queue.Move{
+		newMove(silent, "site/new", "site/.htaccess", wire.File), newMove(silent, "up/.htaccess", "site/.htaccess", wire.File),
+		newMove(silent, "site/folder", "site/.git", wire.Folder), newMove(silent, "site/new", "plain/.new", wire.File),
+	} {
+		err := files.Move(t.Context(), m)
+		wantRefused(t, err, wire.CodeRemoteError)
+		if !strings.Contains(err.Error(), rcl.WhyHidden) {
+			t.Errorf("the user cannot know why: %v", err)
+		}
+	}
+	for _, to := range []*target{open, all} {
+		for _, from := range []string{"site/new", "up/.htaccess"} {
+			if err := files.Move(t.Context(), newMove(to, from, "site/.htaccess", wire.File)); err != queue.ErrExists {
+				t.Errorf("%s: got error %v, want ErrExists", from, err)
+			}
+		}
+	}
+	wantTree(t, silent.root, before)
+	wantTree(t, open.root, before)
+	// The option says that the server shows them, and so do a name with a dot in the folder and the
+	// thing itself.
+	for _, m := range []queue.Move{
+		newMove(all, "site/new", "plain/.new", wire.File), newMove(open, "site/new", "site/.new", wire.File),
+		newMove(open, "up/.htaccess", "plain/.htaccess", wire.File),
+	} {
+		if err := files.Move(t.Context(), m); err != nil {
+			t.Errorf("%s to %s: %v", m.From, m.To, err)
+		}
+	}
 }
 
 // Such a server does not show a folder that is empty and whose name starts with a dot. Nothing can

@@ -271,3 +271,39 @@ func TestMisbehaviour(t *testing.T) {
 		t.Fatalf("after the key change: %v", err)
 	}
 }
+
+func TestProgram(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a", "b"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answers := 0
+	key := NewKey(t, ssh.KeyAlgoED25519)
+	s := Start(t, Config{Dir: dir, Program: OpenSSH(t), HostKeys: []ssh.Signer{key}, OnRename: func() bool {
+		answers++
+		return answers < 3
+	}})
+	c, err := dial(s, ssh.Password(Password), key.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	client, err := sftp.NewClient(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Rename("a", "b"); err == nil {
+		t.Error("a file was replaced")
+	}
+	if err := client.PosixRename("a", "b"); err != nil {
+		t.Error(err)
+	}
+	if err := client.Rename("b", "c"); !errors.Is(err, sftp.ErrSSHFxConnectionLost) {
+		t.Errorf("got error %v, want a lost connection", err)
+	}
+	if got := files(t, c, "."); !slices.Equal(got, []string{"c"}) {
+		t.Errorf("%q", got)
+	}
+}

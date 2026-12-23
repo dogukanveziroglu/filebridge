@@ -279,8 +279,24 @@ func TestTwoNamesWithOnePath(t *testing.T) {
 			t.Errorf("%s: %+v, %v", path, e, err)
 		}
 	}
-	_, err = r.List(t.Context(), "c_chosen", "twins")
-	wantCode(t, err, wire.CodeRemoteError)
+	if l, err := r.List(t.Context(), "c_chosen", "twins"); err != nil || l.Complete || len(l.Entries) != 0 || len(l.Warnings) != 1 {
+		t.Errorf("only twins: %+v, %v", l, err)
+	}
+	// They say nothing about other names.
+	for _, path := range []string{"dir/gone", "twins/gone"} {
+		_, err = r.Stat(t.Context(), "c_chosen", path)
+		wantCode(t, err, wire.CodePathNotFound)
+	}
+	for dir, want := range map[string][]string{"dir": {"a‛‛b", "c‛‛d", "good", "x‛‛y"}, "twins": {"a‛‛b"}} {
+		_ = r.Use(t.Context(), []string{"c_chosen"}, func(ctx context.Context, b []*Backend) error {
+			all, isAll, err := b[0].NamesIn(ctx, dir)
+			slices.Sort(all)
+			if all = slices.Compact(all); err != nil || !isAll || !slices.Equal(all, want) {
+				t.Errorf("%s: %q, %t, %v", dir, all, isAll, err)
+			}
+			return nil
+		})
+	}
 	// This name leads nowhere. That is an error, and never another file.
 	err = r.Use(t.Context(), []string{"c_chosen"}, func(ctx context.Context, b []*Backend) error {
 		_, _, err := b[0].Find(ctx, "dir/c‛‛d")

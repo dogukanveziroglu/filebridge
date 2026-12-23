@@ -2,10 +2,12 @@ package rcl
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -27,6 +30,7 @@ import (
 	davapi "github.com/rclone/rclone/backend/webdav/api"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/accounting"
+	"github.com/rclone/rclone/fs/fserrors"
 	"github.com/rclone/rclone/lib/encoder"
 	"github.com/rclone/rclone/lib/rest"
 )
@@ -180,14 +184,92 @@ func (e final) Unwrap() error      { return e.error }
 // asks it to replace what is there, even a whole folder (backend/webdav/webdav.go:1264).
 // Without the header the server would do the same, but rclone only leaves it out when it puts
 // the parts of its own upload together.
+//
+// It also sees to it that rclone sends a MOVE only once. rclone would repeat it after a lost answer
+// and after many statuses (backend/webdav/webdav.go:286). If the first one has worked, the second one
+// says that the name is taken, and a server that replaces things in spite of the header would delete
+// what the first one has moved, and then find nothing to move.
 type keepTarget struct{ next http.RoundTripper }
 
 func (k keepTarget) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Header.Get("Overwrite") == "T" {
-		req = req.Clone(req.Context())
-		req.Header.Set("Overwrite", "F")
+	if req.Header.Get("Overwrite") != "T" {
+		return k.next.RoundTrip(req)
 	}
-	return k.next.RoundTrip(req)
+	req = req.Clone(req.Context())
+	req.Header.Set("Overwrite", "F")
+	resp, err := k.next.RoundTrip(req)
+	if req.Method != "MOVE" {
+		return resp, err
+	}
+	if op := (*net.OpError)(nil); errors.As(err, &op) && op.Op == "dial" {
+		return nil, err // nothing was sent
+	}
+	watched, _ := req.Context().Value(moveKey{}).(*DAVMove)
+	if err != nil {
+		watched.note(0)
+		return nil, fserrors.NoLowLevelRetryError(err)
+	}
+	watched.note(resp.StatusCode)
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther:
+		// Go would ask the other address with GET, and rclone would take the answer to that for a
+		// success. So it does with a 207.
+	default:
+		if !isUnclear(resp.StatusCode) {
+			return resp, nil
+		}
+	}
+	_ = resp.Body.Close()
+	return nil, fserrors.NoLowLevelRetryError(&davapi.Error{Status: resp.Status, StatusCode: resp.StatusCode})
+}
+
+// isUnclear reports whether nobody knows what a WebDAV server has done if it answers a MOVE with this
+// status. 207 means that it could not do all of it. A server or a gateway can also give up waiting
+// while the work goes on.
+func isUnclear(status int) bool {
+	switch status {
+	case http.StatusMultiStatus, http.StatusLocked, http.StatusTooEarly, http.StatusTooManyRequests:
+		return true
+	case http.StatusNotImplemented:
+		return false // it does not know the request at all
+	}
+	return status >= 500 || status == 0
+}
+
+// DAVMove is what has become of the MOVE that one call of a WebDAV backend has sent.
+type DAVMove struct {
+	mu     sync.Mutex
+	sent   bool
+	status int
+}
+
+type moveKey struct{}
+
+// WatchMove returns a context for one rename. The error that rclone makes of it does not say whether it
+// comes from the rename, or from a question before or after it.
+func WatchMove(ctx context.Context) (context.Context, *DAVMove) {
+	m := &DAVMove{}
+	return context.WithValue(ctx, moveKey{}, m), m
+}
+
+func (m *DAVMove) note(status int) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sent, m.status = true, status
+}
+
+// Answer returns the status of the answer, and whether the MOVE was sent at all. The status is 0 if
+// nobody knows what the server has done.
+func (m *DAVMove) Answer() (status int, sent bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if isUnclear(m.status) {
+		return 0, m.sent
+	}
+	return m.status, m.sent
 }
 
 type listWatcher struct {
@@ -371,7 +453,7 @@ func checkKeys(req *http.Request, body []byte) (usable []byte, lost, err error) 
 	return body, lost, nil
 }
 
-// rclone hides the values that httpClient, onDisk and encodingOf read. Its version is pinned, and
+// rclone hides the values that httpClient, isOn, onDisk, encodingOf and openShare read. Its version is pinned, and
 // tests fail when the names change.
 
 // httpClient returns the client in a private field of a backend, or in a field of that
@@ -393,6 +475,11 @@ func httpClient(backend any, fields ...string) *http.Client {
 func pathOnDisk(f *local.Fs, path string) string {
 	root, encoding := onDisk(f)
 	return filepath.Join(root, filepath.FromSlash(encoding.FromStandardPath(path)))
+}
+
+// isOn returns a switch of a backend, by the name of its field in rclone.
+func isOn(f fs.Fs, option string) bool {
+	return reflect.ValueOf(f).Elem().FieldByName("opt").FieldByName(option).Bool()
 }
 
 // onDisk returns the root of a local backend, and how it changes names.

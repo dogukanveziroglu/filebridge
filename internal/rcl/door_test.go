@@ -3,13 +3,17 @@ package rcl
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -118,6 +122,42 @@ func TestUseTimeLimit(t *testing.T) {
 	wg.Wait()
 	Progress(t.Context()) // outside of Use, both do nothing
 	Patience(t.Context(), time.Hour)
+}
+
+// A server may be silent for longer while it lists a folder for the queue, but not for the user.
+func TestFolderThatTakesLong(t *testing.T) {
+	const limit = 300 * time.Millisecond
+	r, s := testRuntime(t, func(l *limits) { l.call = limit })
+	server := trustedServer(t, s, "c_1", testssh.Config{OnList: func(string) { time.Sleep(3 * limit) }})
+	server.Mkdir("/big")
+	server.WriteFile("/big/a", "A")
+	for begin := time.Now(); ; time.Sleep(10 * time.Millisecond) { // see TestUseTimeLimit
+		if _, err := r.Stat(t.Context(), "c_1", ""); err == nil {
+			break
+		} else if time.Since(begin) > time.Minute {
+			t.Fatal(err)
+		}
+	}
+	_, err := r.List(t.Context(), "c_1", "big")
+	wantCode(t, err, wire.CodeRemoteTimeout)
+	if listing, err := r.List(Unhurried(t.Context()), "c_1", "big"); err != nil || len(listing.Entries) != 1 {
+		t.Errorf("in the background: %+v, %v", listing, err)
+	}
+	err = r.UseSoon(t.Context(), "c_1", func(ctx context.Context, b *Backend) error {
+		names, _, err := b.NamesIn(ctx, "big")
+		if err == nil && !slices.Equal(names, []string{"a"}) {
+			err = fmt.Errorf("the names are %q", names)
+		}
+		return err
+	})
+	if err != nil {
+		t.Errorf("for a step of the queue: %v", err)
+	}
+	err = r.UseSoon(t.Context(), "c_1", func(ctx context.Context, _ *Backend) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	wantCode(t, err, wire.CodeRemoteTimeout)
 }
 
 // A server can compute a hash for longer than an API call may take. That is no reason to
@@ -323,5 +363,150 @@ func TestRenameOnDisk(t *testing.T) {
 	}
 	if to, err := os.Readlink(filepath.Join(dir, "link")); err != nil || to != "nowhere" {
 		t.Errorf("%q, %v", to, err)
+	}
+}
+
+// Some file systems, such as NFS, have no call that refuses a name that is taken.
+func TestRenameWithoutTheCall(t *testing.T) {
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, name) }
+	write(t, dir, "from", "taken", "folder/", "folder/x", "empty/")
+	if err := os.Symlink("nowhere", at("link")); err != nil {
+		t.Fatal(err)
+	}
+	rename := func(from, to string) error {
+		return renameWith(func(string, string) error { return errors.ErrUnsupported }, at(from), at(to))
+	}
+	for _, from := range []string{"from", "folder"} {
+		for _, to := range []string{"taken", "empty", "link"} {
+			if err := rename(from, to); !errors.Is(err, os.ErrExist) {
+				t.Errorf("%s to %s: %v", from, to, err)
+			}
+		}
+	}
+	for from, want := range map[string]struct {
+		to  string
+		err error
+	}{
+		"gone": {"new", os.ErrNotExist}, "from": {"gone/new", os.ErrNotExist}, "folder": {"folder/new", syscall.EINVAL},
+	} {
+		if err := rename(from, want.to); !errors.Is(err, want.err) {
+			t.Errorf("%s to %s: got error %v, want %v", from, want.to, err, want.err)
+		}
+	}
+	for _, name := range []string{"from", "folder"} {
+		if err := rename(name, "new-"+name); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestLook(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	dir := t.TempDir()
+	write(t, dir, "folder/", "folder/file", "file")
+	for name, to := range map[string]string{"link": "folder", "dead": "nowhere"} {
+		if err := os.Symlink(to, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	trustedServer(t, s, "c_sftp", testssh.Config{Dir: dir})
+	_ = s.Add(store.Connection{ID: "c_disk", Type: "local", Root: dir})
+	_ = s.Add(store.Connection{ID: "c_follows", Type: "local", Root: dir, Options: map[string]string{"copy_links": "true"}})
+	_ = s.Add(store.Connection{ID: "c_translates", Type: "local", Root: dir, Options: map[string]string{"links": "true"}})
+	for id, want := range map[string]map[string]wire.EntryKind{
+		"c_disk":       {"folder": wire.Folder, "file": wire.File, "folder/file": wire.File, "link": wire.Link, "dead": wire.Link},
+		"c_follows":    {"folder": wire.Folder, "file": wire.File, "link": wire.Folder, "dead": wire.Link},
+		"c_translates": {"file": wire.File, "link": wire.Link},
+		"c_sftp":       {"folder": wire.Folder, "file": wire.File, "folder/file": wire.File, "link": wire.Folder, "dead": wire.Link},
+	} {
+		err := r.Use(t.Context(), []string{id}, func(ctx context.Context, b []*Backend) error {
+			for path, kind := range want {
+				e, err := b[0].Look(ctx, path)
+				if err != nil || e.Kind != kind || e.Path != path || e.Name != path[strings.LastIndex(path, "/")+1:] {
+					t.Errorf("%s, %s: %+v, %v", id, path, e, err)
+				}
+				if kind == wire.File && (e.Size == nil || e.MTime == nil) {
+					t.Errorf("%s, %s: %+v", id, path, e)
+				}
+			}
+			for _, path := range []string{"gone", "gone/file", "folder/gone"} {
+				if _, err := b[0].Look(ctx, path); wire.CodeOf(err) != wire.CodePathNotFound {
+					t.Errorf("%s, %s: %v", id, path, err)
+				}
+			}
+			// The listing shows a name that is not on the disk.
+			if _, err := b[0].Look(ctx, "dead"+fs.LinkSuffix); id == "c_translates" && wire.CodeOf(err) != wire.CodeRemoteError {
+				t.Errorf("%s: %v", id, err)
+			}
+			names, isAll, err := b[0].NamesIn(ctx, "")
+			slices.Sort(names)
+			if want := []string{"dead", "file", "folder", "link"}; id != "c_translates" && (!slices.Equal(names, want) || isAll == (id == "c_follows")) {
+				t.Errorf("%s: %q, %t, %v", id, names, isAll, err)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Errorf("%s: %v", id, err)
+		}
+	}
+}
+
+// Nobody may look at what the links lead to, but they can be moved and deleted all the same.
+func TestLookAtLinksToDeniedFiles(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("no folder is closed for root")
+	}
+	r, s := testRuntime(t, nil)
+	dir := t.TempDir()
+	write(t, dir, "closed/", "closed/file", "open")
+	for _, name := range []string{"file", "gone"} {
+		if err := os.Symlink("closed/"+name, filepath.Join(dir, "to "+name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(filepath.Join(dir, "closed"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "closed"), 0o700) })
+	trustedServer(t, s, "c_sftp", testssh.Config{Dir: dir})
+	_ = r.Use(t.Context(), []string{"c_sftp"}, func(ctx context.Context, b []*Backend) error {
+		for _, path := range []string{"to file", "to gone"} {
+			if e, err := b[0].Look(ctx, path); err != nil || e.Kind != wire.Link || e.Path != path {
+				t.Errorf("%s: %+v, %v", path, e, err)
+			}
+		}
+		// The list of the closed folder is refused as well.
+		if _, err := b[0].Look(ctx, "closed/file"); b[0].CodeOf(err) != wire.CodeRemoteDenied {
+			t.Error(err)
+		}
+		return nil
+	})
+}
+
+// Everything in the folder leads nowhere, so there is nothing to list, but the names are known.
+func TestLookAmongDeadLinks(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	dir := t.TempDir()
+	if err := os.Symlink("nowhere", filepath.Join(dir, "dead")); err != nil {
+		t.Fatal(err)
+	}
+	trustedServer(t, s, "c_sftp", testssh.Config{Dir: dir})
+	_ = r.Use(t.Context(), []string{"c_sftp"}, func(ctx context.Context, b []*Backend) error {
+		if e, err := b[0].Look(ctx, "dead"); err != nil || e.Kind != wire.Link {
+			t.Errorf("%+v, %v", e, err)
+		}
+		if _, err := b[0].Look(ctx, "gone"); wire.CodeOf(err) != wire.CodePathNotFound {
+			t.Error(err)
+		}
+		if names, isAll, err := b[0].NamesIn(ctx, ""); err != nil || !isAll || !slices.Equal(names, []string{"dead"}) {
+			t.Errorf("%q, %t, %v", names, isAll, err)
+		}
+		return nil
+	})
+	_, err := r.Stat(t.Context(), "c_sftp", "dead")
+	wantCode(t, err, wire.CodeRemoteError)
+	if l, err := r.List(t.Context(), "c_sftp", ""); err != nil || l.Complete || len(l.Entries) != 0 || len(l.Warnings) != 1 {
+		t.Errorf("the list is %+v, %v", l, err)
 	}
 }

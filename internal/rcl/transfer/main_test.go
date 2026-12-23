@@ -71,6 +71,8 @@ func run(m *testing.M) int {
 			panic(err)
 		}
 	}
+	// The first use of it changes it, also when a test server closes, while rclone may be copying it.
+	http.DefaultTransport.(*http.Transport).CloseIdleConnections()
 	runtime, err = rcl.Start(rcl.Config{
 		ConfigDir: dir("config"), CacheDir: dir("cache"),
 		Store: connections, Logger: slog.New(slog.DiscardHandler), Redactor: redact.New(),
@@ -80,6 +82,7 @@ func run(m *testing.M) int {
 	}
 	code := m.Run()
 	stopS3()
+	defer stopSMB()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if err := runtime.Close(ctx); err != nil {
@@ -161,7 +164,11 @@ func sftpServer(t testing.TB, config testssh.Config) (*target, *testssh.Server) 
 // webDAV serves a folder. before may answer a request instead of the server.
 func webDAV(t testing.TB, before func(root string, w http.ResponseWriter, r *http.Request) bool) *target {
 	t.Helper()
-	root := t.TempDir()
+	return webDAVOn(t, t.TempDir(), before)
+}
+
+func webDAVOn(t testing.TB, root string, before func(root string, w http.ResponseWriter, r *http.Request) bool) *target {
+	t.Helper()
 	handler := &webdav.Handler{FileSystem: webdav.Dir(root), LockSystem: webdav.NewMemLS()}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if before == nil || !before(root, w, r) {

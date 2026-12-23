@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/rclone/rclone/backend/local"
 )
@@ -42,4 +43,34 @@ func (b *Backend) Mount(path string) (string, error) {
 	}
 	mount, err := mountPoint(name)
 	return mount, mapError(err)
+}
+
+// MountIn returns a place in a folder of the local disk where another disk is mounted, or the folder
+// itself if that is one, or "" if there is none. Who moves or deletes such a folder takes the disk
+// along. For all other backends it is empty.
+func (b *Backend) MountIn(path string) (string, error) {
+	disk, ok := b.Fs.(*local.Fs)
+	if !ok {
+		return "", nil
+	}
+	path, err := ownPath(disk, path)
+	if err != nil {
+		return "", err
+	}
+	name, err := filepath.Abs(pathOnDisk(disk, path))
+	if err != nil {
+		return "", mapError(err)
+	}
+	// The folder is moved and not what a link leads to, so only the way to it is followed.
+	above, err := filepath.EvalSymlinks(filepath.Dir(name))
+	if err != nil {
+		return "", mapError(err)
+	}
+	mount, err := mountIn(filepath.Join(above, filepath.Base(name)))
+	return mount, mapError(err)
+}
+
+// isIn reports whether a path of this computer is a folder or something below it.
+func isIn(folder, path string) bool {
+	return path == folder || strings.HasPrefix(path, strings.TrimSuffix(folder, "/")+"/")
 }
