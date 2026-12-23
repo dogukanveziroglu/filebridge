@@ -96,11 +96,15 @@ func (s *Service) outcome(it item, back string, err error) statement {
 		// All others go first when the gate opens. It may be this item that ends the connection
 		// each time.
 		notBefore, reason = time.Now(), s.payload(err)
+	case errors.Is(err, ErrAtWork): // for as long as it takes
+		notBefore, reason = time.Now().Add(retryPauses[len(retryPauses)-1]), s.payload(err)
+	case errors.As(err, new(leftOut)):
+		next, reason = skipped, s.payload(err)
 	default:
 		reason = s.payload(err)
 		attempts++
 		switch {
-		case reason.Code == wire.CodeBadRequest && (it.state != stateScan || it.kind == dir):
+		case it.how == byCopy && reason.Code == wire.CodeBadRequest && (it.state != stateScan || it.kind == dir):
 			next = skipped // the target cannot have a file of that name, or the folder is one of the engine
 		case hopeless(reason.Code) || errors.As(err, new(lasting)) || attempts > len(retryPauses):
 			next = failed
@@ -120,7 +124,8 @@ func unsettled(err error) bool {
 // hopeless is true for errors that the next attempt would get again.
 func hopeless(code wire.Code) bool {
 	switch code {
-	case wire.CodeNotFound, wire.CodePathNotFound, wire.CodeNotAFolder, wire.CodeBadRequest:
+	case wire.CodeNotFound, wire.CodePathNotFound, wire.CodeNotAFolder, wire.CodeBadRequest,
+		wire.CodeExists, wire.CodeChanged, wire.CodeCannotMove:
 		return true
 	}
 	return false
@@ -303,7 +308,7 @@ func (s *Service) findSource(ctx context.Context, r *run, c *chosen, at wire.Loc
 // placeChosen decides where one thing goes that the user has chosen.
 func placeChosen(t transfer, names *folder, found wire.Entry, it *item) error {
 	if found.Kind == wire.Folder && it.source.Connection == t.target.Connection && within(t.target.Path, it.source.Path, names.ignoreCase) {
-		return wire.Errorf(wire.CodeBadRequest, "%s", intoItself(it.source))
+		return wire.Errorf(wire.CodeBadRequest, "%s", intoItself(it.source, t.operation))
 	}
 	it.kind, it.size, it.mtime, it.reason = string(found.Kind), found.Size, found.MTime, nil
 	if it.source.Path == "" {
@@ -319,9 +324,8 @@ func placeChosen(t transfer, names *folder, found wire.Entry, it *item) error {
 // It is gone soon, and nobody wants a copy of it.
 func skipUnfinished(tx *sql.Tx, it *item) error {
 	_, name := split(it.source.Path)
-	id, isPartial := strings.CutSuffix(name, ".partial")
-	_, id, isOurs := strings.Cut(id, "fb-")
-	if it.state != queued || !isPartial || !isOurs {
+	id, isPartial := partialID(name)
+	if it.state != queued || !isPartial {
 		return nil
 	}
 	ours, err := has(tx, "SELECT 1 FROM uploads WHERE id = ?", id)
@@ -497,6 +501,10 @@ func (s *Service) readFolder(ctx context.Context, r *run, t transfer, m *memory,
 	if err != nil {
 		return err
 	}
+	// Before anything else, because leadsBack compares the listing with what was written down.
+	listing.Entries = slices.DeleteFunc(slices.Clone(listing.Entries), func(e wire.Entry) bool {
+		return e.Kind == wire.Folder && IsTrash(e.Name)
+	})
 	if above, err := s.leadsBack(ctx, r, it, listing); err != nil {
 		return err
 	} else if above != nil {

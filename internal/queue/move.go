@@ -1,0 +1,994 @@
+package queue
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// A move, a delete and a restore give one thing after the other a new place, each with one rename at
+// the server. Before a rename, a row in uploads says what is about to happen. It goes away together
+// with the result. So a step that was interrupted, or whose answer was lost, is found again, and the
+// next call finds out what has become of it. For a delete, the same transaction writes the row in the
+// table trash, so that nothing is ever in the trash without the database knowing where.
+//
+// For a copy, the queue may try again whenever it is in doubt. Here the thing is the only one there
+// is, and in doubt nothing may be done before somebody has looked at both places.
+
+// mostMoves is the number of things that are moved side by side, beside the files that are copied.
+const mostMoves = 8
+
+// moves returns the items of a move or a delete.
+func moves(t transfer, sources []wire.Source) []item {
+	items := make([]item, len(sources))
+	for i, source := range sources {
+		it := item{how: byMove, state: queued, source: source.Location, kind: storedKind(source.Kind), size: source.Size}
+		it.seen = seen{Kind: source.Kind, Size: source.Size}
+		if source.MTime != nil {
+			it.mtime, it.seen.MTime = source.MTime, packTime(source.MTime).(string)
+		}
+		it.targetPath = join(t.target.Path, t.nameOf(source.Location))
+		if t.operation == wire.OperationDelete {
+			// It keeps its name there, so that anybody can see what it was. If two names differ only in case
+			// or in their Unicode form, the second one waits a moment for the first, see beginMove.
+			it.how = toTrash
+			_, it.targetPath = split(source.Path)
+		}
+		items[i] = it
+	}
+	return items
+}
+
+// byServer is what a moved item has for the proof of a copy.
+const byServer = "moved"
+
+const noteLimit = 3 * time.Second
+
+// noteDisk writes down where the disk with the target folder of a move is mounted, if that is on this
+// computer. A move can wait for hours, and by then the folder can be the empty one below that disk. A
+// server is not asked, because it can be offline.
+func (s *Service) noteDisk(ctx context.Context, t *transfer, items []item) error {
+	if t.target.Connection != wire.LocalID || !slices.ContainsFunc(items, t.leavesFolder) {
+		return nil
+	}
+	// The user waits for the answer, and a dead network drive never gives one.
+	ctx, cancel := context.WithTimeout(ctx, noteLimit)
+	defer cancel()
+	mount, err := s.files.Folder(ctx, t.target)
+	switch code := wire.CodeOf(err); {
+	case err == nil:
+		t.mount = sql.NullString{String: mount, Valid: true}
+	case ctx.Err() != nil:
+		return wire.Errorf(wire.CodeRemoteTimeout, "the disk with the folder %q does not answer", shown(t.target)).WithField("target")
+	case code != wire.CodePathNotFound && code != wire.CodeNotAFolder: // these turn out later, as for every other transfer
+		return wire.Errorf(code, "%s", message(aboutTarget(err))).WithField("target")
+	}
+	return nil
+}
+
+// checkMove refuses a source that no move or delete can have.
+func checkMove(n *wire.NewTransfer, source wire.Source) error {
+	refuse := func(field, format string, args ...any) error {
+		return wire.Errorf(wire.CodeBadRequest, format, args...).WithField(field)
+	}
+	switch source.Kind {
+	case "", wire.File, wire.Folder, wire.Link, wire.Special:
+	default:
+		return refuse("sources", "there is no kind %q", source.Kind)
+	}
+	switch {
+	case source.Path == "":
+		return refuse("sources", "a whole connection cannot be moved or deleted")
+	case n.Operation == wire.OperationDelete && isInTrash(source.Path):
+		return refuse("sources", "%q is in the trash already", shown(source.Location))
+	case n.Operation == wire.OperationMove && source.Connection != n.Target.Connection:
+		return refuse("target", "things can only be moved within one connection; to another one, copy them and delete the originals")
+	}
+	return nil
+}
+
+// checkName refuses a new name that is none, or that the engine would take for one of its own.
+func checkName(n wire.NewTransfer) error {
+	refuse := func(format string, args ...any) error {
+		return wire.Errorf(wire.CodeBadRequest, format, args...).WithField("name")
+	}
+	_, isPartial := partialID(n.Name)
+	switch {
+	case n.Name == "":
+	case n.Operation != wire.OperationMove:
+		return refuse("only a move can give something a new name")
+	case len(n.Sources) != 1:
+		return refuse("only one thing at a time can get a new name")
+	case n.Name == "." || n.Name == ".." || strings.ContainsAny(n.Name, "/\x00"):
+		return refuse("%q is not a name", n.Name)
+	case isPartial || IsTrash(n.Name):
+		return refuse("the name %q is for filebridge itself", n.Name)
+	}
+	return nil
+}
+
+// foldersOf returns the folders in which a transfer makes something appear or disappear.
+func foldersOf(t transfer, sources []wire.Location) []wire.Location {
+	folders, known := []wire.Location{}, map[wire.Location]bool{}
+	add := func(at wire.Location) {
+		if !known[at] {
+			known[at] = true
+			folders = append(folders, at)
+		}
+	}
+	if !t.copies() {
+		for _, at := range sources { // of a restore, these are the old places
+			add(above(at))
+		}
+	}
+	if t.target.Connection != "" {
+		add(t.target)
+	}
+	return folders
+}
+
+// move shares the places for moves between the transfers, in the way of upload. A step that has made no
+// progress for some time waits for a frozen server, and counts only for its own transfer.
+func (p *pass) move(jobs []job) {
+	running, total := map[int64]int{}, 0
+	for r := range p.runs {
+		if r.kind != moving {
+			continue
+		}
+		running[r.transfer]++
+		if left := quietLimit - p.now.Sub(r.moved); left > 0 {
+			total++
+			p.wait = min(p.wait, left)
+		}
+	}
+	for ; total < mostMoves; total++ {
+		var best *run
+		for _, j := range jobs {
+			if j.stage != queued || j.copies() || running[j.n] >= mostMoves {
+				continue
+			}
+			i := slices.IndexFunc(j.steps, func(st step) bool { return !p.busy[st.item] && p.ready(st) })
+			if i >= 0 && (best == nil || running[j.n] < running[best.transfer] ||
+				running[j.n] == running[best.transfer] && p.memory[j.n].served < p.memory[best.transfer].served) {
+				best = j.steps[i].run
+			}
+		}
+		if best == nil {
+			return
+		}
+		p.served++
+		p.memory[best.transfer].served = p.served
+		running[best.transfer]++
+		p.busy[best.item] = true
+		p.start(best, func(ctx context.Context) { p.moveItem(ctx, best) })
+	}
+}
+
+// moveItem gives one thing its new place, from queued to done.
+func (s *Service) moveItem(ctx context.Context, r *run) {
+	var t transfer
+	var it item
+	err := s.begun(r, s.write(r, func(tx *sql.Tx) (err error) {
+		if it, err = r.begin(tx, queued); err != nil {
+			return err
+		}
+		t, err = transferByNumber(tx, it.transfer)
+		return err
+	}))
+	if err != nil {
+		return
+	}
+	s.show(r, wire.ItemMoving)
+	u, isTried, err := s.triedMove(r, t, &it)
+	isTried = isTried && s.goesOn(r, it, u)
+	if err == nil && !isTried {
+		u, err = s.prepareMove(ctx, r, t, &it)
+	}
+	if err == nil {
+		err = s.beginMove(r, t, &it, &u)
+	}
+	switch {
+	case errors.Is(err, errWaits):
+		return
+	case errors.Is(err, errNeverLeft):
+		s.neverLeft(r, it)
+		return
+	}
+	if err != nil {
+		s.conclude(r, it, queued, err, sqlf("UPDATE items SET kind = ? WHERE n = ?", it.kind, it.n))
+		if it.how == toTrash {
+			s.tidy(r, u.Target)
+		}
+		return
+	}
+	if isTried {
+		s.settleMove(r, t, it, u)
+		return
+	}
+	s.finishMove(r, t, it, u, false, false)
+}
+
+// alive notes that a server has answered a step for a move.
+func (s *Service) alive(r *run) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r.moved = time.Now()
+}
+
+// lookAt asks what is at a path. The error is path_not_found only if there is certainly nothing.
+func (s *Service) lookAt(ctx context.Context, r *run, at wire.Location) (found wire.Entry, err error) {
+	err = s.ask(ctx, r, func() (err error) {
+		found, err = s.files.Look(ctx, at)
+		return err
+	}, at.Connection)
+	if err == nil {
+		s.alive(r)
+	}
+	return found, err
+}
+
+func isMissing(err error) bool {
+	return wire.CodeOf(err) == wire.CodePathNotFound && !errors.As(err, new(held))
+}
+
+// triedMove returns the move that was given up for an item although nobody knows how it has ended, if
+// there is one and the user tries it again now. It goes on where it has stopped.
+func (s *Service) triedMove(r *run, t transfer, it *item) (u upload, isTried bool, err error) {
+	if it.seen.Tried == "" {
+		return u, false, nil
+	}
+	if it.trash != 0 {
+		if _, err := s.nextFromTrash(r, t, it); err != nil {
+			return u, false, err
+		}
+	}
+	u = moveOf(t, *it)
+	u.Item, u.Seen = it.seen.Tried, entry(it.source.Path, it.size, it.mtime)
+	if it.how != toTrash {
+		return u, true, nil
+	}
+	err = s.read(r, func(tx *sql.Tx) error {
+		err := tx.QueryRow("SELECT place FROM trash WHERE id = ?", u.Item).Scan(&u.Target.Path)
+		if isTried = err == nil; errors.Is(err, sql.ErrNoRows) {
+			err = nil // it was there and has come back since
+		}
+		return err
+	})
+	return u, isTried, err
+}
+
+// goesOn reports whether a move that was given up goes on where it has stopped. If something else seems to
+// be at the old place, or something was at both, the user has read that and wants to try again. Then it is
+// a new move, unless the server has come to its end since.
+func (s *Service) goesOn(r *run, it item, u upload) bool {
+	if !it.seen.Left {
+		if found, err := s.lookAt(s.ctx, r, u.Source); err != nil || !u.looksOther(found, it) {
+			return true
+		}
+	}
+	err := s.askMove(r, it, u, true, true)
+	return !errors.Is(err, ErrNotMoved) && !errors.Is(err, ErrPartly) && !errors.Is(err, ErrExists)
+}
+
+// moveOf returns the move of an item, without its id. For a delete, the target is not yet the right one.
+func moveOf(t transfer, it item) upload {
+	return upload{transfer: t.n, item: it.n, step: it.how, Upload: Upload{Source: it.source, Target: it.goal(t)}}
+}
+
+// prepareMove looks at a thing and makes sure that there is a folder for its new place.
+func (s *Service) prepareMove(ctx context.Context, r *run, t transfer, it *item) (u upload, err error) {
+	var row trashRow
+	if it.trash != 0 {
+		if row, err = s.nextFromTrash(r, t, it); err != nil {
+			return u, err
+		}
+	}
+	u = moveOf(t, *it)
+	found, err := s.lookAt(ctx, r, it.source)
+	if isMissing(err) && t.leavesFolder(*it) {
+		// If their disk has gone, the thing and its new folder are both missing, and nothing has failed.
+		if gone := s.needTarget(ctx, r, t); gone != nil {
+			return u, gone
+		}
+	}
+	if isMissing(err) && it.trash != 0 {
+		if s.hasNeverLeft(ctx, r, row) {
+			return u, errNeverLeft
+		}
+		return u, wire.Errorf(wire.CodePathNotFound,
+			"%q is not at its place in the trash, which is %q; perhaps the trash was emptied, another program has renamed a folder above it, or its disk is not mounted",
+			shown(wire.Location{Connection: row.connection, Path: row.path}), shown(it.source))
+	}
+	if err == nil && !isLinkOnServer(it.source, found) {
+		err = it.seen.compare(found)
+	}
+	if err != nil {
+		return u, err
+	}
+	it.kind, it.size, it.mtime = storedKind(found.Kind), found.Size, found.MTime
+	u.Seen = entry(it.source.Path, it.size, it.mtime)
+
+	switch {
+	case it.how == toTrash:
+		folder, err := s.trashFolder(ctx, r, t, above(it.source))
+		if u.Target.Path = join(folder, it.targetPath); err == nil && it.seen.Left {
+			err = s.otherPlace(ctx, r, it, &u)
+		}
+		return u, err
+	case it.trash != 0:
+		// Only now, because the thing in the trash proves that this is the right disk.
+		return u, s.folderAgain(ctx, r, t, above(u.Target))
+	case !t.leavesFolder(*it):
+		return u, nil
+	}
+	if it.kind == tree {
+		// The names were compared when the transfer was made, but not by the rules of the server.
+		rules, err := s.rules(ctx, r, it.source.Connection)
+		if err != nil {
+			return u, err
+		}
+		if within(t.target.Path, it.source.Path, rules.IgnoreCase) {
+			return u, wire.Errorf(wire.CodeBadRequest, "%s", intoItself(it.source, t.operation))
+		}
+	}
+	return u, s.needTarget(ctx, r, t)
+}
+
+// errNeverLeft means that something in the list of the trash is still at its old place.
+var errNeverLeft = errors.New("it has never left its old place")
+
+// hasNeverLeft reports whether something that is not at its place in the trash is still at its old place.
+// That is in the list only if nobody could say how its deletion has ended.
+func (s *Service) hasNeverLeft(ctx context.Context, r *run, row trashRow) bool {
+	var it item
+	err := s.read(r, func(tx *sql.Tx) (err error) {
+		it, err = scanItem(tx.QueryRow("SELECT "+itemColumns+" FROM items WHERE n = (SELECT item FROM trash WHERE n = ?) AND state = 'failed'", row.n))
+		return err
+	})
+	if err != nil {
+		return false
+	}
+	at := wire.Location{Connection: row.connection, Path: row.path}
+	u := upload{Upload: Upload{Source: at, Seen: entry(at.Path, it.size, it.mtime)}}
+	found, err := s.lookAt(ctx, r, at)
+	return err == nil && u.isSame(found, it)
+}
+
+// neverLeft writes down that there is nothing to put back.
+func (s *Service) neverLeft(r *run, it item) {
+	_, name := split(it.targetPath)
+	_ = s.write(r, func(tx *sql.Tx) error {
+		if err := warn(tx, it.transfer, mostWarnings, fmt.Sprintf("%q is still at its old place, so there was nothing to put back.", name)); err != nil {
+			return err
+		}
+		return exec(tx,
+			sqlf("UPDATE items SET state = 'done', verified = ?, error = NULL, not_before = 0, starts = 0 WHERE n = ? AND state = 'queued'", byServer, it.n),
+			sqlf("DELETE FROM trash WHERE n = ?", it.trash))
+	})
+	s.tidy(r, it.source)
+}
+
+// isLinkOnServer reports whether something is a symbolic link on a server whose target is not there. As long
+// as it was, the server has shown the target in its place. It can have gone a moment ago, with the same
+// transfer, and the link itself has nothing that could have changed.
+func isLinkOnServer(at wire.Location, found wire.Entry) bool {
+	return found.Kind == wire.Link && at.Connection != wire.LocalID
+}
+
+// otherPlace finds another name in the trash for something of which an earlier try may have left a part
+// there. The list of the trash has that part under the name that it has.
+func (s *Service) otherPlace(ctx context.Context, r *run, it *item, u *upload) (err error) {
+	_, name := split(it.source.Path)
+	u.Target.Path, err = s.newName(ctx, r, *it, *u, name, it.kind, []string{it.targetPath}, true, func(tx *sql.Tx, path, _ string) error {
+		_, it.targetPath = split(path)
+		it.seen.Left = false
+		return exec(tx, sqlf("UPDATE items SET target_path = ?, seen = ? WHERE n = ?", it.targetPath, packSeen(it.seen), it.n))
+	})
+	return err
+}
+
+// compare returns an error if something is not what the client has shown.
+func (c seen) compare(found wire.Entry) error {
+	mtime, _ := unpackTime(sql.NullString{String: c.MTime, Valid: c.MTime != ""})
+	switch {
+	case c.Kind != "" && c.Kind != found.Kind:
+	case found.Kind != wire.File: // the time of a folder changes with everything that is done in it
+		return nil
+	case c.Size != nil && found.Size != nil && *c.Size != *found.Size:
+	case mtime != nil && found.MTime != nil && !isSameTime(*mtime, *found.MTime):
+	default:
+		return nil
+	}
+	return errChanged(found.Path)
+}
+
+func errChanged(path string) error {
+	_, name := split(path)
+	return wire.Errorf(wire.CodeChanged, "%q is not the same any more as when it was chosen, so nothing was done with it; look at it and choose it again", name)
+}
+
+// isSameTime compares two times of one file. Some answers of a server have only full seconds.
+func isSameTime(a, b time.Time) bool {
+	if a.Nanosecond() != 0 && b.Nanosecond() != 0 {
+		return a.Equal(b)
+	}
+	return a.Sub(b).Abs() < time.Second
+}
+
+// leavesFolder reports whether an item goes into another folder of its connection. Then that folder
+// needs a look before and after the rename: if its disk is not mounted, the only copy of the thing would
+// disappear below it. What stays in its folder proves the disk by itself.
+func (t transfer) leavesFolder(it item) bool {
+	return t.operation == wire.OperationMove && above(it.source) != t.target
+}
+
+// beginMove writes down a move before the server is asked for it.
+func (s *Service) beginMove(r *run, t transfer, it *item, u *upload) error {
+	rules, err := s.rules(s.ctx, r, u.Source.Connection)
+	if err != nil {
+		return err
+	}
+	busy := false
+	err = s.write(r, func(tx *sql.Tx) (err error) {
+		name := key(u.Target.Path, rules.IgnoreCase)
+		if busy, err = has(tx, "SELECT 1 FROM uploads WHERE target_connection = ? AND target_key = ?", u.Target.Connection, name); err != nil || busy {
+			return err
+		}
+		err = expectOne(tx.Exec(`UPDATE items SET state = 'copying', kind = ?, source_path = ?, size = ?, mtime = ? WHERE n = ? AND state = 'queued' AND `+transferIsActive,
+			it.kind, it.source.Path, packSize(it.size), packTime(it.mtime), it.n))
+		if err != nil {
+			return err
+		}
+		if u.Item == "" {
+			u.Item = strings.ToLower(rand.Text())
+		}
+		err = tx.QueryRow(`INSERT INTO uploads (id, transfer, item, step, source_connection, source_path, size, mtime, target_connection, target_path, target_key)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`,
+			u.Item, u.transfer, u.item, u.step, u.Source.Connection, u.Source.Path, packSize(it.size), packTime(it.mtime),
+			u.Target.Connection, u.Target.Path, name).Scan(&u.n)
+		if err != nil || u.step != toTrash {
+			return err
+		}
+		return writeTrash(tx, t, *it, *u)
+	})
+	switch {
+	case err != nil:
+		return err
+	case busy:
+		return s.wait(r, *it)
+	}
+	it.state = copying
+	return nil
+}
+
+// errWaits means that something else has to happen first, and that the item has a time for its next try.
+var errWaits = errors.New("something else has to happen first")
+
+// wait gives an item that time and returns errWaits.
+func (s *Service) wait(r *run, it item) error {
+	err := s.write(r, func(tx *sql.Tx) error {
+		return exec(tx, sqlf("UPDATE items SET starts = 0, not_before = ? WHERE n = ?", time.Now().Add(takenPause).UnixMilli(), it.n))
+	})
+	if err != nil {
+		return err
+	}
+	return errWaits
+}
+
+// finishMove has the server give a thing its new place, and writes down what has become of it. Neither a
+// pause nor a cancellation stops that. again and ask are those of Move.
+func (s *Service) finishMove(r *run, t transfer, it item, u upload, again, ask bool) {
+	var taken []string // the names that somebody else has
+	var refused *Refused
+	for {
+		err := s.askMove(r, it, u, again, ask)
+		// What was found on another disk than the right one says nothing.
+		if !unsettled(err) && !errors.As(err, new(held)) && !errors.Is(err, ErrNotMoved) {
+			switch isAway, gone := s.isAway(r, t, it); {
+			case isAway:
+				s.bringBack(r, t, it, u, gone)
+				return
+			case gone != nil:
+				s.unclear(r, t, it, u, gone)
+				return
+			}
+		}
+		if err == nil && again {
+			err = s.proveMove(r, it, u)
+		}
+		switch {
+		case err == nil:
+			s.moved(r, t, it, u, "")
+			return
+		case again && errors.Is(err, ErrExists) && !s.isStillThere(r, it, u):
+			// It can be the thing that is at the new place, and something else has its old name.
+			err = errBothPlaces
+		case errors.Is(err, ErrNotMoved), ask && errors.Is(err, ErrExists):
+			s.notMoved(r, t, it, u, nil)
+			return
+		case errors.Is(err, ErrExists):
+			_, name := split(u.Target.Path)
+			taken = append(taken, name)
+			if err = s.nameInUse(r, t, &it, &u, taken); err != nil {
+				s.notMoved(r, t, it, u, err)
+				return
+			}
+			again = false // nothing has happened so far
+			continue
+		case errors.Is(err, ErrCannotMove):
+			s.notMoved(r, t, it, u, errCannotMove(u, err))
+			return
+		case errors.As(err, &refused):
+			if refused.Lasting || wire.CodeOf(err) != wire.CodeInUse && !isOutage(err) {
+				err = lasting{err}
+			}
+			s.notMoved(r, t, it, u, err)
+			return
+		case isMissing(err):
+			s.missing(r, t, it, u, err)
+			return
+		case errors.Is(err, ErrNotShown):
+			s.notShown(r, t, it, u)
+			return
+		case errors.Is(err, ErrPartly):
+			err = errBothPlaces
+		}
+		s.unclear(r, t, it, u, err)
+		return
+	}
+}
+
+// askMove calls Move for an upload. again and ask are those of Move.
+func (s *Service) askMove(r *run, it item, u upload, again, ask bool) error {
+	defer s.alive(r)
+	return s.ask(s.ctx, r, func() error {
+		return s.files.Move(s.ctx, Move{
+			Item: u.Item, Connection: u.Source.Connection, From: u.Source.Path, To: u.Target.Path, Kind: it.entryKind(), Again: again, Ask: ask,
+		})
+	}, u.Source.Connection)
+}
+
+// isStillThere is for the answer that something has the new name, some time after the move. It reports
+// whether the thing is certainly at its old place. In the trash, nobody else uses the new name.
+func (s *Service) isStillThere(r *run, it item, u upload) bool {
+	if u.step == toTrash {
+		return false
+	}
+	found, err := s.lookAt(s.ctx, r, u.Source)
+	return err == nil && u.isSame(found, it)
+}
+
+// proveMove is for the answer that something is only at its new place, some time after the move. Without
+// the disk it is on, its old place is empty too, and the new one can have something on the disk below. Then
+// the old folder is missing as well.
+func (s *Service) proveMove(r *run, it item, u upload) error {
+	if found, err := s.lookAt(s.ctx, r, u.Target); err == nil && u.isSame(found, it) {
+		return nil
+	}
+	_, err := s.folder(s.ctx, r, above(u.Source))
+	if isMissing(err) {
+		return wire.Errorf(wire.CodeRemoteError, "the folder %q is missing too, so its disk may not be mounted", shown(above(u.Source)))
+	}
+	return err
+}
+
+// entryKind is the kind of an item that is moved, for Move.
+func (it item) entryKind() wire.EntryKind {
+	if kind := shownKind(it.kind); kind != nil {
+		return *kind
+	}
+	return "" // the item is gone with its transfer, and Move is only asked how it has ended
+}
+
+func errCannotMove(u upload, err error) error {
+	if wire.CodeOf(err) == wire.CodeCannotMove {
+		return err // it says more
+	}
+	if u.step == toTrash {
+		return wire.Errorf(wire.CodeCannotMove, "this connection cannot rename %q, so it cannot go to the trash", shown(u.Source))
+	}
+	return wire.Errorf(wire.CodeCannotMove, "the server cannot give %q the place %q; the two can be on different disks", shown(u.Source), shown(u.Target))
+}
+
+// settleMove finds out what has become of a move that was interrupted or whose answer was lost. If the
+// thing is still at its old place and the transfer still wants it, it is moved now.
+func (s *Service) settleMove(r *run, t transfer, it item, u upload) {
+	ask := t.state != active || it.n == 0
+	if u.step == toTrash {
+		s.mu.Lock()
+		r.folder = above(u.Target)
+		s.mu.Unlock()
+	}
+	r.silent = r.silent || it.reason != nil && waits(it.reason.Code)
+	found, err := s.lookAt(s.ctx, r, u.Source)
+	if saysNothing(err) { // after any other error, Move finds out more
+		s.unclear(r, t, it, u, err)
+		return
+	}
+	// Without the disk, a thing that has arrived looks like one that has gone.
+	isStill := err == nil && u.isSame(found, it)
+	if t.leavesFolder(it) {
+		isAway, gone := s.isAway(r, t, it)
+		if gone == nil && !ask {
+			gone = s.needTarget(s.ctx, r, t)
+		}
+		switch {
+		case isAway:
+			s.bringBack(r, t, it, u, gone)
+			return
+		case gone != nil && !isStill:
+			s.unclear(r, t, it, u, gone)
+			return
+		case gone != nil:
+			ask = true // it stays where it is until the folder is back
+		}
+	}
+	if err == nil && !isStill {
+		// Somebody can have used the old name again after the thing had gone.
+		there, thereErr := s.lookAt(s.ctx, r, u.Target)
+		switch {
+		case saysNothing(thereErr):
+			s.unclear(r, t, it, u, thereErr)
+			return
+		case thereErr == nil && u.isSame(there, it):
+			s.moved(r, t, it, u, "")
+			return
+		case u.looksOther(found, it):
+			s.settleChanged(r, t, it, u)
+			return
+		}
+	}
+	s.finishMove(r, t, it, u, true, ask)
+}
+
+// settleChanged is settleMove if something else seems to have the old place, and what is at the new one is
+// not certainly the thing. What is at the old place now is not moved.
+func (s *Service) settleChanged(r *run, t transfer, it item, u upload) {
+	err := s.askMove(r, it, u, true, true) // which waits until the last call has really ended
+	switch {
+	case errors.Is(err, ErrNotMoved):
+		rules, rulesErr := s.rules(s.ctx, r, u.Source.Connection)
+		if rulesErr != nil {
+			s.unclear(r, t, it, u, rulesErr)
+			return
+		}
+		if u.step == toTrash && !rules.HidesLinks { // nobody takes anything out of there
+			s.notMoved(r, t, it, u, errChanged(u.Source.Path))
+			return
+		}
+		// It can have been moved, and then taken away by somebody who waits for new files there.
+		err = wire.Errorf(wire.CodeRemoteError, "something else has its old name by now, and nothing can be seen at its new place")
+	case err == nil || errors.Is(err, ErrPartly) || errors.Is(err, ErrExists):
+		err = errBothPlaces
+	}
+	s.unclear(r, t, it, u, err)
+}
+
+// saysNothing is true for errors after which nobody knows anything about a thing, not even a guess.
+func saysNothing(err error) bool {
+	return unsettled(err) || isOutage(err) || errors.As(err, new(held))
+}
+
+// isSame reports whether something is certainly what the first look has seen. A rename changes neither
+// the size of a file nor the time of a file or a folder.
+func (u upload) isSame(found wire.Entry, it item) bool {
+	return !u.isOther(found, it) && u.Seen.MTime != nil && found.MTime != nil && isSameTime(*u.Seen.MTime, *found.MTime)
+}
+
+// isOther reports whether something is certainly not what the first look has seen. The time of a folder
+// says nothing then, because it changes with everything that is done in the folder.
+func (u upload) isOther(found wire.Entry, it item) bool {
+	if it.kind != "" && storedKind(found.Kind) != it.kind && !isLinkOnServer(u.Source, found) { // it is empty if the item is gone
+		return true
+	}
+	return found.Kind == wire.File && (u.Seen.Size != nil && found.Size != nil && *u.Seen.Size != *found.Size ||
+		u.Seen.MTime != nil && found.MTime != nil && !isSameTime(*u.Seen.MTime, *found.MTime))
+}
+
+// looksOther reports whether something may be another thing than the first look has seen. For a folder,
+// that is only a guess.
+func (u upload) looksOther(found wire.Entry, it item) bool {
+	return u.isOther(found, it) || u.Seen.MTime != nil && found.MTime != nil && !isSameTime(*u.Seen.MTime, *found.MTime)
+}
+
+// isAway reports whether the disk with the target folder of a move is certainly not mounted, and closes
+// the gate of the transfer then. Only this computer can say so. Another error means that it cannot say so
+// now.
+func (s *Service) isAway(r *run, t transfer, it item) (bool, error) {
+	if t.mount.String == "" || it.n == 0 || !t.leavesFolder(it) {
+		return false, nil
+	}
+	mount, err := s.folder(s.ctx, r, t.target)
+	switch {
+	case t.isElsewhere(mount):
+		return true, s.waitForTarget(r, t, errElsewhere(t))
+	case mount == "" && err != nil:
+		return false, aboutTarget(err)
+	}
+	return false, nil
+}
+
+// bringBack is for a move whose disk is away. If the thing has already gone to its target folder, it can
+// be on the disk below, where nobody would find it once the right one is back. So it gets its old place
+// again, or another name beside that. The transfer waits then, and the move begins anew. If nothing can
+// be seen, the row stays until the disk is back.
+func (s *Service) bringBack(r *run, t transfer, it item, u upload, gone error) {
+	// Before the last call has ended, no look says anything.
+	err := s.askMove(r, it, u, true, true)
+	if !slices.ContainsFunc([]error{nil, ErrNotMoved, ErrNotShown, ErrExists, ErrPartly}, func(known error) bool { return errors.Is(err, known) }) {
+		s.unclear(r, t, it, u, gone)
+		return
+	}
+	found, err := s.lookAt(s.ctx, r, u.Source)
+	if err == nil && u.isSame(found, it) {
+		s.notMoved(r, t, it, u, gone)
+		return
+	}
+	isTaken := err == nil
+	if isTaken || isMissing(err) {
+		found, err = s.lookAt(s.ctx, r, u.Target)
+	}
+	if err != nil || !u.isSame(found, it) {
+		s.unclear(r, t, it, u, gone)
+		return
+	}
+	if isTaken {
+		beside := u
+		beside.Target = u.Source
+		_, name := split(u.Source.Path)
+		u.Source.Path, err = s.newName(s.ctx, r, it, beside, name, it.kind, []string{name}, true, func(tx *sql.Tx, path, _ string) error {
+			_, given := split(path)
+			warning := fmt.Sprintf("The disk of the target was not mounted, so %q was brought back from there. Something else has its name by now, and it is called %q.", name, given)
+			if err := warn(tx, u.transfer, mostWarnings, warning); err != nil {
+				return err
+			}
+			renamed := u
+			renamed.Target.Path = path
+			if _, err := moveTrash(tx, renamed, it, false, nil); err != nil {
+				return err
+			}
+			return exec(tx,
+				sqlf("UPDATE uploads SET source_path = ? WHERE n = ?", path, u.n),
+				sqlf("UPDATE items SET source_path = ? WHERE n = ?", path, it.n))
+		})
+		if err != nil {
+			s.unclear(r, t, it, u, gone)
+			return
+		}
+		it.source = u.Source
+	}
+	back := u
+	back.Source, back.Target = u.Target, u.Source
+	if err := s.askMove(r, it, back, true, false); err != nil {
+		s.log.Error("something was moved to the disk below that of its target, and cannot be brought back yet", "transfer", t.id, "error", err)
+		s.unclear(r, t, it, u, gone)
+		return
+	}
+	s.notMoved(r, t, it, u, gone)
+}
+
+// missing is for a thing that the server cannot find at its old place, or whose new folder it cannot
+// find. Nothing has happened then.
+func (s *Service) missing(r *run, t transfer, it item, u upload, err error) {
+	if _, lookErr := s.lookAt(s.ctx, r, u.Source); lookErr != nil {
+		s.notMoved(r, t, it, u, lookErr) // it has gone just now, or nobody can say so
+		return
+	}
+	s.forgetFolder(t, it, u)
+	var gone error
+	if t.leavesFolder(it) {
+		gone = s.needTarget(s.ctx, r, t)
+	}
+	if gone == nil {
+		gone = wire.Errorf(wire.CodeRemoteError, "the folder for %q is gone: %s", shown(u.Target), message(err))
+	}
+	s.notMoved(r, t, it, u, gone)
+}
+
+// notShown is for a thing that is at neither place after the server was asked for the rename. A relative
+// link leads nowhere at its new place, and then most servers do not show it. So the thing counts as
+// moved, with a warning. But if its old folder has gone too, it is rather the disk that is missing, and
+// so it is on this computer, where every link can be seen.
+func (s *Service) notShown(r *run, t transfer, it item, u upload) {
+	mount, err := s.folder(s.ctx, r, above(u.Source))
+	if err == nil && mount != "" {
+		err = wire.Errorf(wire.CodeRemoteError, "it is at neither place, so its disk may not be mounted")
+	}
+	if err != nil {
+		s.unclear(r, t, it, u, err)
+		return
+	}
+	s.moved(r, t, it, u, fmt.Sprintf("%q was moved to %q, but cannot be seen there. Most servers do not show a symbolic link that leads nowhere; otherwise its disk may not be mounted.",
+		shown(u.Source), shown(u.Target)))
+}
+
+// moved writes down that a thing is at its new place.
+func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
+	rules, err := s.rules(s.ctx, r, u.Source.Connection)
+	if err != nil {
+		s.unclear(r, t, it, u, err)
+		return
+	}
+	others, err := s.namesakes(r, u, it, rules.IgnoreCase)
+	if err != nil {
+		s.unclear(r, t, it, u, err)
+		return
+	}
+	var from []string // the transfers from whose trash something has gone
+	err = s.write(r, func(tx *sql.Tx) (err error) {
+		err = exec(tx,
+			sqlf("UPDATE items SET state = 'done', verified = ?, error = NULL, not_before = 0, starts = 0, seen = NULL WHERE n = ?", byServer, u.item),
+			sqlf("DELETE FROM uploads WHERE n = ?", u.n),
+			sqlf("UPDATE trash SET upload = 0 WHERE id = ? AND upload = ?", u.Item, u.n))
+		if err == nil && (warning == "" || !isInTrash(u.Source.Path)) { // it may still be there
+			from, err = moveTrash(tx, u, it, rules.IgnoreCase, others)
+		}
+		if err == nil && warning != "" {
+			err = warn(tx, u.transfer, mostWarnings, warning)
+		}
+		return err
+	})
+	if err != nil {
+		return // the row is still there, and settle finds the thing at its new place
+	}
+	for _, id := range from {
+		s.changed(id)
+	}
+	if u.step == byMove && isInTrash(u.Source.Path) {
+		s.tidy(r, u.Source)
+	}
+}
+
+// notMoved writes down that a thing has certainly stayed at its old place, and why. Without a reason,
+// nobody wants the move any more, or not now.
+func (s *Service) notMoved(r *run, t transfer, it item, u upload, err error) {
+	if err == nil {
+		err = errInterrupted
+	}
+	it.seen.Tried = ""
+	_ = s.write(r, func(tx *sql.Tx) error {
+		return exec(tx,
+			sqlf("DELETE FROM uploads WHERE n = ?", u.n),
+			sqlf("DELETE FROM trash WHERE id = ? AND upload = ?", u.Item, u.n),
+			sqlf("UPDATE items SET seen = ? WHERE n = ?", packSeen(it.seen), it.n),
+			s.outcome(it, queued, err))
+	})
+	if u.step == toTrash {
+		s.tidy(r, u.Target)
+	}
+}
+
+// errBothPlaces is for ErrPartly. A server that moves a folder file by file, or that copies a file to
+// another disk and then deletes it, can take a while.
+var errBothPlaces = wire.Errorf(wire.CodeRemoteError, "there is something at both places; the server may have moved only a part so far")
+
+// unclear is for a move of which nobody knows how it has ended. The next try looks at both places. After
+// the last one, the item has failed. If a thing may be in the trash, its row there stays, so that
+// somebody can look for it.
+func (s *Service) unclear(r *run, t transfer, it item, u upload, err error) {
+	if s.postpone(r, u, err) {
+		return
+	}
+	// As long as the disk of the target is away, the thing can be below it, and nobody but the queue
+	// would bring it back.
+	if isAway, gone := s.isAway(r, t, it); isAway && s.postpone(r, u, gone) {
+		return
+	}
+	code := wire.CodeOf(err)
+	if !isOutage(err) {
+		code = wire.CodeRemoteError // clients take the others for a proof that nothing has happened
+	}
+	reason := s.payload(wire.Errorf(code, "nobody knows whether %q was moved; look for it %s: %s", shown(u.Source), u.whereToLook(), message(err)))
+	it.seen.Tried, it.seen.Left = u.Item, errors.Is(err, errBothPlaces)
+	s.log.Warn("the end of a move is not known", "transfer", t.id, "from", u.Source.Path, "to", u.Target.Path, "error", err)
+	_ = s.write(r, func(tx *sql.Tx) error {
+		if t.state == cancelled { // whose files nobody looks at any more
+			if err := warn(tx, t.n, mostWarnings, fmt.Sprintf("Nobody knows whether %q was moved. Look for it %s.", shown(u.Source), u.whereToLook())); err != nil {
+				return err
+			}
+		}
+		return exec(tx,
+			sqlf("DELETE FROM uploads WHERE n = ?", u.n),
+			sqlf("UPDATE trash SET upload = 0 WHERE id = ? AND upload = ?", u.Item, u.n),
+			sqlf("UPDATE items SET state = 'failed', error = ?, attempts = ?, not_before = 0, starts = 0, seen = ? WHERE n = ?",
+				packReason(reason), u.tries+1, packSeen(it.seen), u.item))
+	})
+}
+
+// whereToLook names the places at which a thing can be if nobody knows how its move has ended.
+func (u upload) whereToLook() string {
+	_, from := split(u.Source.Path)
+	_, to := split(u.Target.Path)
+	if above(u.Source) != above(u.Target) || key(from, true) != key(to, true) {
+		return fmt.Sprintf("there and at %q", shown(u.Target))
+	}
+	// Only the spelling changes. On some servers, that takes a name in between.
+	between := "fb-" + u.Item + ".partial"
+	if strings.HasPrefix(to, ".") {
+		between = "." + between
+	}
+	return fmt.Sprintf("there, at %q, and under the name %q in the same folder", shown(u.Target), between)
+}
+
+// nameInUse finds another name for a thing whose name is taken, or returns an error if it must not have
+// another one.
+func (s *Service) nameInUse(r *run, t transfer, it *item, u *upload, taken []string) error {
+	if t.leavesFolder(*it) {
+		// It can be a name on the disk below that of the target.
+		if gone := s.needTarget(s.ctx, r, t); gone != nil {
+			return gone
+		}
+	}
+	var wanted string
+	switch {
+	case it.how == toTrash:
+		_, wanted = split(it.source.Path)
+	case it.trash != 0:
+		_, wanted = split(it.targetPath)
+		if err := s.read(r, func(tx *sql.Tx) error {
+			row, err := trashByNumber(tx, it.trash)
+			_, wanted = split(row.path)
+			return err
+		}); err != nil {
+			return err
+		}
+	default:
+		wanted = t.nameOf(it.source)
+		if t.onConflict != wire.KeepBoth {
+			err := wire.Errorf(wire.CodeExists, "%q exists already", shown(u.Target))
+			if t.onConflict == wire.Skip {
+				return leftOut{err}
+			}
+			return err
+		}
+	}
+	if len(taken) > mostNames {
+		return errNoName(*u)
+	}
+	path, err := s.newName(s.ctx, r, *it, *u, wanted, it.kind, taken, len(taken) > 1, func(tx *sql.Tx, path, targetKey string) error {
+		_, given := split(path)
+		target := path
+		if it.how == toTrash {
+			target = given // see item.targetPath
+			if err := exec(tx, sqlf("UPDATE trash SET place = ?, place_key = ? WHERE id = ?", path, key(path, true), u.Item)); err != nil {
+				return err
+			}
+		} else if err := warn(tx, t.n, mostNewNames, fmt.Sprintf("%q exists already there, so it is called %q now.", wanted, given)); err != nil {
+			return err
+		}
+		// If the transfer was paused or cancelled meanwhile, the thing stays where it is.
+		if err := expectOne(tx.Exec("UPDATE items SET target_path = ? WHERE n = ? AND "+transferIsActive, target, it.n)); err != nil {
+			return err
+		}
+		return exec(tx, sqlf("UPDATE uploads SET target_path = ?, target_key = ? WHERE n = ?", path, targetKey, u.n))
+	})
+	if err != nil {
+		return err
+	}
+	u.Target.Path = path
+	if it.targetPath = path; it.how == toTrash {
+		_, it.targetPath = split(path)
+	}
+	return nil
+}
+
+// leftOut marks an error after which the item is skipped and has not failed.
+type leftOut struct{ error }
+
+func (l leftOut) Unwrap() error { return l.error }
+
+// nameOf is the name that something gets in the target folder of a move, if it is free.
+func (t transfer) nameOf(source wire.Location) string {
+	if t.name != "" {
+		return t.name
+	}
+	_, name := split(source.Path)
+	return name
+}

@@ -147,7 +147,8 @@ ALTER TABLE transfers ADD COLUMN target_has TEXT NOT NULL DEFAULT '';
 -- the trash. Such a step is in the state copying too. Its kind can be 'tree', a folder that is moved
 -- as a whole, or 'unknown', as long as nobody has looked.
 ALTER TABLE items ADD COLUMN how TEXT NOT NULL DEFAULT 'copy';
--- JSON; what a client has shown of something that the user chose.
+-- JSON; what a client has shown of something that the user chose, and what the next try has to know
+-- of a move that was given up although nobody knows how it has ended.
 ALTER TABLE items ADD COLUMN seen TEXT;
 -- The row of the table trash that the item brings back, or 0.
 ALTER TABLE items ADD COLUMN trash INTEGER NOT NULL DEFAULT 0;
@@ -168,6 +169,7 @@ CREATE TABLE trash (
 	connection        TEXT NOT NULL,
 	path              TEXT NOT NULL, -- where it was
 	place             TEXT NOT NULL, -- where it is
+	place_key         TEXT NOT NULL, -- place without case, to find what is inside of a folder
 	kind              TEXT NOT NULL,
 	size              INTEGER,
 	created_at        INTEGER NOT NULL,
@@ -176,4 +178,5 @@ CREATE TABLE trash (
 ) STRICT;
 CREATE INDEX trash_by_transfer ON trash (transfer);
 CREATE INDEX trash_by_connection ON trash (connection);
+CREATE INDEX trash_by_place ON trash (connection, place_key);
 `

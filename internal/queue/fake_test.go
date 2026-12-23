@@ -29,8 +29,14 @@ type fakeFiles struct {
 	// call has changed something, then with "after " in front. What it returns ends the call.
 	hook       func(ctx context.Context, call string) error
 	unverified bool // uploads do not say how they were verified
-	// dead is set when the engine has crashed. Nothing changes any more.
+	// dead is set when the engine has crashed. Nothing changes any more. era counts the crashes.
 	dead bool
+	era  int
+	// late says how long a server goes on with a rename after the engine has given it up.
+	late func(Move) time.Duration
+	// refuse can make a server refuse a rename that would be possible.
+	refuse func(Move) error
+	items  map[string]chan struct{} // see alone
 }
 
 // server is one connection.
@@ -50,14 +56,19 @@ type server struct {
 	marks   bool   // with direct: every file says which upload it is from
 	// folderTime is the time of all folders, if it is set.
 	folderTime *time.Time
+	// exact is true if "é" in two forms are two names, as on most servers with Linux.
+	exact bool
 	// below is the disk below the mount point, while this one is mounted there.
 	below *server
+	renaming
 }
 
 // swapDisk unmounts the disk, or mounts it again. The connection stays as it is.
 func (v *server) swapDisk() {
 	v.files, v.below.files = v.below.files, v.files
 	v.folders, v.below.folders = v.below.folders, v.folders
+	v.others, v.below.others = v.below.others, v.others
+	v.stamps, v.below.stamps = v.below.stamps, v.stamps
 	v.mount, v.below.mount = v.below.mount, v.mount
 }
 
@@ -122,7 +133,7 @@ func (v *server) entry(path string) (wire.Entry, bool) {
 		e.Kind = wire.EntryKind(kind)
 		return e, true
 	}
-	e.Kind, e.MTime = wire.Folder, v.folderTime
+	e.Kind, e.MTime = wire.Folder, v.timeOf(path)
 	return e, v.folders[path] || v.links[path] != ""
 }
 
@@ -153,7 +164,8 @@ func (v *server) holder(path string) string {
 	dir, name := split(path)
 	for _, paths := range []func(func(string) bool){keys(v.files), keys(v.folders), keys(v.others)} {
 		for other := range paths {
-			if otherDir, otherName := split(other); other != "" && otherDir == dir && key(otherName, v.names.IgnoreCase) == key(name, v.names.IgnoreCase) {
+			if otherDir, otherName := split(other); other != "" && otherDir == dir &&
+				(otherName == name || !v.exact && key(otherName, v.names.IgnoreCase) == key(name, v.names.IgnoreCase)) {
 				return other
 			}
 		}
@@ -176,7 +188,7 @@ var randomName = regexp.MustCompile(`fb-[a-z2-7]{26}\.partial`)
 
 // begin notes a call and returns with the lock held, if the call can go on.
 func (f *fakeFiles) begin(ctx context.Context, name string, at wire.Location) (*server, error) {
-	call := fmt.Sprintf("%s %s:%s", name, at.Connection, randomName.ReplaceAllString(at.Path, "marker"))
+	call := fmt.Sprintf("%s %s:%s", name, at.Connection, plainPath(at.Path))
 	f.mu.Lock()
 	f.calls = append(f.calls, call)
 	f.mu.Unlock()
@@ -303,14 +315,17 @@ func (f *fakeFiles) Folder(ctx context.Context, at wire.Location) (string, error
 		return "", err
 	}
 	defer f.mu.Unlock()
-	path := v.actual(v.follow(at.Path))
+	path, mount := v.actual(v.follow(at.Path)), v.mount
+	if v.outside != "" && !within(path, v.outside, false) {
+		mount = "/"
+	}
 	if v.files[path] != nil {
-		return v.mount, wire.Errorf(wire.CodeNotAFolder, "%q is a file", at.Path)
+		return mount, wire.Errorf(wire.CodeNotAFolder, "%q is a file", at.Path)
 	}
 	if !v.folders[path] && !v.names.VirtualFolders {
-		return v.mount, v.missing(at.Path)
+		return mount, v.missing(at.Path)
 	}
-	return v.mount, nil
+	return mount, nil
 }
 
 // Has implements Files.

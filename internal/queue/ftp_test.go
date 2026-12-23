@@ -10,27 +10,30 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
 // startFTP serves a folder the way vsftpd does: it has no command that describes one file, the list
-// of a missing folder is empty, and names that start with a dot are not shown.
+// of a missing folder is empty, and names that start with a dot are not shown. After the first rename
+// of something with "lost" in its name, the connection breaks before the answer.
 func startFTP(t *testing.T, root string) (address string) {
 	control := httptest.NewUnstartedServer(nil).Listener // on a free port of 127.0.0.1
 	t.Cleanup(func() { _ = control.Close() })
+	hasLost := &atomic.Bool{}
 	go func() {
 		for {
 			c, err := control.Accept()
 			if err != nil {
 				return
 			}
-			go serveFTP(c, root)
+			go serveFTP(c, root, hasLost)
 		}
 	}()
 	return control.Addr().String()
 }
 
-func serveFTP(c net.Conn, root string) {
+func serveFTP(c net.Conn, root string, hasLost *atomic.Bool) {
 	defer func() { _ = c.Close() }()
 	data := httptest.NewUnstartedServer(nil).Listener
 	defer func() { _ = data.Close() }()
@@ -76,7 +79,11 @@ func serveFTP(c net.Conn, root string) {
 			from = onDisk(name)
 			say("350 and to?")
 		case "RNTO":
-			result("250 done", os.Rename(from, onDisk(name)))
+			err := os.Rename(from, onDisk(name))
+			if err == nil && strings.Contains(name, "lost") && hasLost.CompareAndSwap(false, true) {
+				return
+			}
+			result("250 done", err)
 		case "EPSV":
 			// A connection from a command that was refused may still wait at the old port.
 			_ = data.Close()

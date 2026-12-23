@@ -1,11 +1,13 @@
 package queue
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,12 +35,50 @@ const (
 	failed     = string(wire.ItemFailed)
 )
 
+// What a step does with an item, in the columns how and step. What the user has chosen for a move,
+// a delete or a restore is one item each, from queued over copying to done. Clients see that as moving.
+const (
+	byCopy  = "copy"
+	byMove  = "move" // within its connection, also back from the trash
+	toTrash = "trash"
+)
+
+// The kinds of such an item that are not the same as in the API.
+const (
+	tree    = "tree"    // a folder that is moved as a whole
+	unknown = "unknown" // nobody has looked yet
+)
+
+func storedKind(kind wire.EntryKind) string {
+	switch kind {
+	case "":
+		return unknown
+	case wire.Folder:
+		return tree
+	}
+	return string(kind)
+}
+
+// shownKind is the opposite of storedKind.
+func shownKind(kind string) *wire.EntryKind {
+	switch kind {
+	case "", unknown:
+		return nil
+	case tree:
+		return new(wire.Folder)
+	}
+	return new(wire.EntryKind(kind))
+}
+
 // transfer is a row of the table transfers.
 type transfer struct {
 	n            int64
 	id           string
-	connections  []string // of the sources, each once
-	target       wire.Location
+	operation    wire.Operation
+	connections  []string       // of the sources, each once
+	target       wire.Location  // empty for a delete and a restore
+	name         string         // the new name of the only source, or ""
+	targetHas    string         // the name of something that the client has seen in the target folder, or ""
 	mount        sql.NullString // of the disk with the target folder; see internal/state
 	emptied      int            // see internal/state
 	marker       string         // the path of the file by which the target folder is known, or ""; see mark
@@ -53,7 +93,7 @@ type transfer struct {
 	bytes        wire.ByteCounts
 }
 
-const transferColumns = `n, id, connections, target_connection, target_path, target_mount, emptied, on_conflict, state,
+const transferColumns = `n, id, operation, connections, target_connection, target_path, name, target_has, target_mount, emptied, on_conflict, state,
 	warnings, more_warnings, outdated, created_at, finished_at, total, done, skipped, failed, bytes_total, bytes_done,
 	coalesce((SELECT target_path FROM uploads WHERE transfer = transfers.n AND item = 0 AND receipt IS NOT NULL), '')`
 
@@ -65,7 +105,7 @@ func scanTransfer(row scanner) (transfer, error) {
 	var connections, warnings string
 	var createdAt int64
 	var finishedAt sql.NullInt64
-	err := row.Scan(&t.n, &t.id, &connections, &t.target.Connection, &t.target.Path, &t.mount, &t.emptied, &t.onConflict, &t.state,
+	err := row.Scan(&t.n, &t.id, &t.operation, &connections, &t.target.Connection, &t.target.Path, &t.name, &t.targetHas, &t.mount, &t.emptied, &t.onConflict, &t.state,
 		&warnings, &t.moreWarnings, &t.outdated, &createdAt, &finishedAt,
 		&t.files.Total, &t.files.Done, &t.files.Skipped, &t.files.Failed, &t.bytes.Total, &t.bytes.Done, &t.marker)
 	if err != nil {
@@ -77,6 +117,27 @@ func scanTransfer(row scanner) (transfer, error) {
 		t.finishedAt = &at
 	}
 	return t, damaged(errors.Join(json.Unmarshal([]byte(connections), &t.connections), json.Unmarshal([]byte(warnings), &t.warnings)))
+}
+
+// copies reports whether the transfer copies. The others give things another place, with one request
+// for each, and need neither the planner nor a marker.
+func (t transfer) copies() bool { return t.operation == wire.OperationCopy }
+
+// needs returns the connections of a step that works with a source. No step may have the empty name of
+// a target that does not exist, because that is the gate of the database.
+func (t transfer) needs(source string) []string {
+	if t.copies() {
+		return []string{source, t.target.Connection}
+	}
+	return []string{source}
+}
+
+// allConnections returns those of the sources and that of the target.
+func (t transfer) allConnections() []string {
+	if t.target.Connection == "" {
+		return slices.Clone(t.connections)
+	}
+	return appendNew(slices.Clone(t.connections), t.target.Connection)
 }
 
 func appendNew(list []string, s string) []string {
@@ -110,37 +171,62 @@ type item struct {
 	existed       bool
 	problem       *wire.ErrorPayload
 	outdated      bool // it was skipped although the file at the target differs; only the transfer counts that
+	how           string
+	seen          seen
+	trash         int64 // the number of what the item brings back from the trash, or 0
+}
+
+// seen is what a client has shown of something that the user chose. It is all empty if nobody has.
+type seen struct {
+	Kind  wire.EntryKind `json:"kind,omitempty"`
+	Size  *int64         `json:"size,omitempty"`
+	MTime string         `json:"mtime,omitempty"` // as in packTime
+	// Tried is the id of a Move that was given up although nobody knows how it has ended. Left says that
+	// the last one was given up because there was something at both places.
+	Tried string `json:"tried,omitempty"`
+	Left  bool   `json:"left,omitempty"`
 }
 
 const itemColumns = `n, transfer, parent, place, kind, source_connection, source_path, target_path,
-	state, size, mtime, verified, attempts, renames, error, inside, existed, problem`
+	state, size, mtime, verified, attempts, renames, error, inside, existed, problem, how, seen, trash`
 
 func scanItem(row scanner) (item, error) {
 	var it item
 	var size sql.NullInt64
-	var mtime, reason, problem sql.NullString
+	var mtime, reason, problem, shown sql.NullString
 	err := row.Scan(&it.n, &it.transfer, &it.parent, &it.place, &it.kind, &it.source.Connection, &it.source.Path, &it.targetPath,
-		&it.state, &size, &mtime, &it.verified, &it.attempts, &it.renames, &reason, &it.inside, &it.existed, &problem)
+		&it.state, &size, &mtime, &it.verified, &it.attempts, &it.renames, &reason, &it.inside, &it.existed, &problem, &it.how, &shown, &it.trash)
 	if err != nil {
 		return item{}, err
 	}
 	if size.Valid {
 		it.size = &size.Int64
 	}
-	var errs [3]error
+	var errs [4]error
 	it.mtime, errs[0] = unpackTime(mtime)
 	it.reason, errs[1] = unpackReason(reason)
 	it.problem, errs[2] = unpackReason(problem)
+	if shown.Valid {
+		errs[3] = json.Unmarshal([]byte(shown.String), &it.seen)
+	}
 	return it, damaged(errors.Join(errs[:]...))
 }
 
 // insertItem adds an item with its values and returns its number.
-const insertItem = `INSERT INTO items (transfer, parent, place, kind, source_connection, source_path, target_path, state, size, mtime, error, inside, existed)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`
+const insertItem = `INSERT INTO items (transfer, parent, place, kind, source_connection, source_path, target_path, state, size, mtime, error, inside, existed,
+	verified, how, seen, trash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`
 
 func (it item) values() []any {
 	return []any{it.transfer, it.parent, it.place, it.kind, it.source.Connection, it.source.Path, it.targetPath,
-		it.state, packSize(it.size), packTime(it.mtime), packReason(it.reason), it.inside, it.existed}
+		it.state, packSize(it.size), packTime(it.mtime), packReason(it.reason), it.inside, it.existed,
+		it.verified, cmp.Or(it.how, byCopy), packSeen(it.seen), it.trash}
+}
+
+func packSeen(s seen) any {
+	if s == (seen{}) {
+		return nil
+	}
+	return packJSON(s)
 }
 
 func itemByNumber(tx *sql.Tx, n int64) (item, error) {
@@ -159,22 +245,26 @@ func (it item) contents() int64 {
 }
 
 // upload is a row of the table uploads.
+//
+// It can also be a move that has begun, see step. Then Item is that of the Move, and Seen is what Look
+// has said about the thing.
 type upload struct {
 	n, transfer, item int64 // the item is 0 for a marker
 	Upload
+	step    string
 	receipt *Receipt
 	tries   int
 }
 
 const uploadColumns = `n, transfer, item, id, source_connection, source_path, size, mtime,
-	target_connection, target_path, receipt, tries`
+	target_connection, target_path, receipt, tries, step`
 
 func scanUpload(row scanner) (upload, error) {
 	var u upload
 	var size sql.NullInt64
 	var mtime, receipt sql.NullString
 	err := row.Scan(&u.n, &u.transfer, &u.item, &u.Item, &u.Source.Connection, &u.Source.Path, &size, &mtime,
-		&u.Target.Connection, &u.Target.Path, &receipt, &u.tries)
+		&u.Target.Connection, &u.Target.Path, &receipt, &u.tries, &u.step)
 	if err != nil {
 		return upload{}, err
 	}

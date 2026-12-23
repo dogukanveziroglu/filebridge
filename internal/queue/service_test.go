@@ -99,7 +99,7 @@ func (b *bench) until(id, what string, ok func(wire.Transfer) bool) wire.Transfe
 			return t
 		}
 		if time.Since(begin) > 24*time.Hour {
-			b.t.Fatalf("the transfer is never %s: %+v", what, t)
+			b.t.Fatalf("the transfer is never %s: %+v, %+v", what, t, t.Reason)
 		}
 		time.Sleep(min(50*time.Millisecond+time.Since(begin)/20, time.Minute))
 	}
@@ -133,7 +133,7 @@ func (b *bench) wantTree(connection string, want map[string]string) {
 // the database nor to a server. Then the engine starts again.
 func (b *bench) crash() {
 	b.t.Helper()
-	b.files.set(func() { b.files.dead = true })
+	b.files.set(func() { b.files.dead = true; b.files.era++ })
 	if err := b.db.Close(); err != nil {
 		b.t.Error(err)
 	}

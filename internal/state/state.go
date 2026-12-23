@@ -350,7 +350,7 @@ func keptWarnings(dir string) ([]string, error) {
 		}
 	}
 	for i, name := range kept {
-		kept[i] = fmt.Sprintf("The list of transfers was damaged, and a new one was started. Transfers that had not finished are lost, and unfinished copies can be left at their targets; their names contain fb- and end with .partial. The damaged list is in %s; this warning ends when you delete that file.", filepath.Join(dir, name))
+		kept[i] = fmt.Sprintf("The list of transfers and of the trash was damaged, and a new one was started. Transfers that had not finished are lost, and unfinished copies can be left at their targets; their names contain fb- and end with .partial. What was deleted before can only be put back by hand: it is still in folders called .filebridge-trash or filebridge-trash, beside its old place. The damaged list is in %s; this warning ends when you delete that file.", filepath.Join(dir, name))
 	}
 	return kept, nil
 }

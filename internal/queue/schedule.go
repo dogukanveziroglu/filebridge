@@ -26,6 +26,7 @@ type runKind int
 const (
 	planning runKind = iota // looks at the target, reads a folder or makes one; one per transfer
 	uploading
+	moving   // gives one thing another place in its connection, see move.go
 	settling // gives an upload its final name or deletes its rest; goes on after a pause and a cancellation
 )
 
@@ -33,13 +34,15 @@ const (
 type run struct {
 	kind        runKind
 	transfer    int64
-	id          string // of the transfer
-	item        int64  // for a look at the target and for its marker, the number of the transfer with a minus
-	upload      int64  // only for settling and for a marker
-	notBefore   int64  // of the item or the upload when the scheduler has seen it, as in the database
-	connections []string
-	silent      bool // the last try of the item, or of a connection, got no answer or lost the connection
+	id          string   // of the transfer
+	item        int64    // for a look at the target and for its marker, the number of the transfer with a minus
+	upload      int64    // only for settling and for a marker
+	notBefore   int64    // of the item or the upload when the scheduler has seen it, as in the database
+	connections []string // that the step talks to
+	silent      bool     // the last try of the item, or of a connection, got no answer or lost the connection
 	cancel      context.CancelFunc
+	// folder is the one in the trash that a move uses. Guarded by the lock of the service.
+	folder wire.Location
 	// stopped is the gate that the step has found closed or has closed itself. All that is
 	// left for it is to write that down. Guarded by the lock of the service.
 	stopped *gate
@@ -113,6 +116,7 @@ func (s *Service) startSteps() time.Duration {
 		p.plan(j)
 	}
 	p.upload(jobs)
+	p.move(jobs)
 	p.explain(jobs)
 	return p.wait
 }
@@ -158,18 +162,21 @@ func findNext(tx *sql.Tx, t transfer) (job, error) {
 	// as a second connection to the same server, the copy would otherwise find itself and never
 	// end.
 	for _, stage := range []string{stateScan, stateMake, queued} {
-		kind := planning
+		kind, most := planning, 2*workers // some may be busy
 		if stage == queued {
 			kind = uploading
+			if !t.copies() {
+				kind, most = moving, 2*mostMoves
+			}
 		}
 		for _, connection := range t.connections {
 			steps, err := list(tx, func(row scanner) (step, error) {
-				r := &run{kind: kind, transfer: t.n, id: t.id, connections: []string{connection, t.target.Connection}}
+				r := &run{kind: kind, transfer: t.n, id: t.id, connections: t.needs(connection)}
 				var reason string
 				err := row.Scan(&r.item, &r.notBefore, &reason)
 				return step{r, time.UnixMilli(r.notBefore), reason}, err
 			}, `SELECT n, not_before, coalesce(error, '') FROM items INDEXED BY items_to_do WHERE transfer = ? AND state = '`+stage+`' AND source_connection = ?
-				ORDER BY not_before, n LIMIT ?`, t.n, connection, 2*workers) // some may be busy
+				ORDER BY not_before, n LIMIT ?`, t.n, connection, most)
 			if err != nil {
 				return job{}, err
 			}
@@ -326,6 +333,8 @@ func (p *pass) plan(j job) {
 		do = func(context.Context) { p.settle(r) }
 	case j.ends:
 		do = func(context.Context) { p.finish(r, j.transfer) }
+	case !j.copies():
+		return // see move
 	case j.stage != "" && j.stage != stateScan && !m.target:
 		r.connections = []string{j.target.Connection}
 		do = func(ctx context.Context) { p.look(ctx, r, j.transfer, m) }
@@ -362,7 +371,7 @@ func (p *pass) upload(jobs []job) {
 	for ; total < 2*workers; total++ {
 		var best *run
 		for _, j := range jobs {
-			if j.stage != queued || !p.memory[j.n].target || copying[j.n] >= workers || total >= workers && copying[j.n] > 0 {
+			if j.stage != queued || !j.copies() || !p.memory[j.n].target || copying[j.n] >= workers || total >= workers && copying[j.n] > 0 {
 				continue
 			}
 			i := slices.IndexFunc(j.steps, func(st step) bool { return !p.busy[st.item] && p.ready(st) })
