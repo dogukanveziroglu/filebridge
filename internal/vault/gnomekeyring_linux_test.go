@@ -29,7 +29,13 @@ func TestGnomeKeyring(t *testing.T) {
 }
 
 func runOnPrivateBus(t *testing.T, test string) {
-	home := t.TempDir()
+	// Not t.TempDir, which has the name of the test in it: the path of a socket has room for only 107
+	// bytes, and the keyring has one below this folder.
+	home, err := os.MkdirTemp("", "fb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
 	env := []string{insideBus + "=1", "PATH=" + os.Getenv("PATH"), "HOME=" + home, "LC_ALL=C.UTF-8"}
 	for _, name := range []string{"XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"} {
 		dir := filepath.Join(home, strings.ToLower(name))

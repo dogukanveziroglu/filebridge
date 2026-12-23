@@ -159,8 +159,11 @@ jobs:
         run: |
           sudo mkdir /ram
           sudo mount -t tmpfs -o size=4g,mode=1777 tmpfs /ram
-          echo "TMPDIR=/ram" >> "$GITHUB_ENV"
-          echo "GOTMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          # Only for the tests: what Go builds is too large for it. The path has to be short, because
+          # sockets are below it.
+          echo "GOFLAGS=-exec=/ram/in-memory" >> "$GITHUB_ENV"
+          printf '#!/bin/sh\nTMPDIR=/ram GOTMPDIR=/ram exec "$@"\n' > /ram/in-memory
+          chmod +x /ram/in-memory
       # -count=1 because Go does not notice when a test that runs other programs has to run
       # again. "others" includes the licence list (internal/licences) and is everything that is
       # in no other part, so a new package cannot be forgotten.

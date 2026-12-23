@@ -65,3 +65,8 @@
 - **Found, for the speed phase:** a small file waits about four times for the disk (23,342 flushes for 6,075 files), half of them for the database of the queue. The same copy took 14 s in memory, 53 s on an NVMe disk and 3 minutes on a computer of GitHub.
 - **CI:** the Linux tests write to memory, and builds with the race detector have their own cache.
 - **Result:** all Go tests pass locally with the race detector; the new tests fail without the fix.
+
+## 2026-12-23 13:02 — The Linux tests did not run in memory
+- **Correction:** the setting of the entry before sent them to the disk. Go puts the folders of tests below `GOTMPDIR` if it is set. So nothing became faster, and the longer path broke the test of the GNOME keyring, whose socket did not fit.
+- **Done:** only the tests get `/ram` as their folder, Go itself keeps the disk. The keyring test has a short folder of its own now, because it failed below any long `TMPDIR`.
+- **Result:** reproduced and fixed locally. The files of the largest part need 1.4 GB of the 4 GB.
