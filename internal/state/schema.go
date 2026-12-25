@@ -192,6 +192,10 @@ ALTER TABLE trash ADD COLUMN mtime TEXT;
 ALTER TABLE trash ADD COLUMN erased INTEGER NOT NULL DEFAULT 0;
 -- JSON; why the last try to bring it back or to delete it for good has failed.
 ALTER TABLE trash ADD COLUMN problem TEXT;
+-- If a server has shown a symbolic link on the way to it as the folder to which that leads: the place of the last
+-- such link. The thing is in the trash of another folder then, and no folder around the link takes it along.
+-- Otherwise ''.
+ALTER TABLE trash ADD COLUMN behind TEXT NOT NULL DEFAULT '';
 
 -- The moves that were given up although nobody knows how they have ended. The thing can be at either
 -- place, or in part at both, and with it everything in the trash that is inside of it or around it. A

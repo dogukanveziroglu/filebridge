@@ -451,6 +451,7 @@ func TestDoubtsAfterAnUpdate(t *testing.T) {
 			b.prepare = nil
 			for _, statement := range []string{
 				"DROP TABLE doubts", "ALTER TABLE trash DROP COLUMN mtime", "ALTER TABLE trash DROP COLUMN erased", "ALTER TABLE trash DROP COLUMN problem",
+				"ALTER TABLE trash DROP COLUMN behind",
 				"PRAGMA user_version = 2",
 			} {
 				b.mustWrite(statement)

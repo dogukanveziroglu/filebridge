@@ -71,8 +71,9 @@ func (s *Service) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Trans
 func (q *request) takesAlong() (changes []statement) {
 	for _, it := range q.items {
 		if it.how == toErase && it.inside > 0 {
-			changes = append(changes, sqlf("UPDATE trash SET restore = ? WHERE "+isInside+" AND place > ? AND place < ?",
-				append(append([]any{q.n}, inside(it.source)...), it.source.Path+"/", it.source.Path+"0")...)) // which comes after the slash
+			from, to := it.source.Path+"/", it.source.Path+"0" // which comes after the slash
+			changes = append(changes, sqlf("UPDATE trash SET restore = ? WHERE "+isInside+" AND place > ? AND place < ? AND NOT (behind = ? OR behind > ? AND behind < ?)",
+				append(append([]any{q.n}, inside(it.source)...), from, to, it.source.Path, from, to)...))
 		}
 	}
 	return changes
@@ -295,7 +296,7 @@ func perFolder(ask func(folder wire.Location) bool) func(wire.Location) bool {
 // what it leads to.
 func canHold(kind string) bool { return kind == tree || kind == unknown }
 
-// insideOf returns a function that reports whether an entry is inside of one of these. It goes by the exact
+// insideOf returns a function that reports whether an entry goes along with one of these. It goes by the exact
 // spelling: a server can have Foo and foo side by side.
 func insideOf(rows []trashRow) func(trashRow) bool {
 	holders := map[wire.Location]bool{}
@@ -304,15 +305,24 @@ func insideOf(rows []trashRow) func(trashRow) bool {
 			holders[e.at()] = true
 		}
 	}
-	isInside := perFolder(func(folder wire.Location) bool {
-		for at := folder; at.Path != ""; at = above(at) {
+	find := func(e trashRow) bool {
+		for at := above(e.at()); at.Path != "" && e.goesWith(at.Path); at = above(at) {
 			if holders[at] {
 				return true
 			}
 		}
 		return false
+	}
+	// Thousands of entries can be side by side.
+	isInside := perFolder(func(folder wire.Location) bool {
+		return find(trashRow{connection: folder.Connection, place: folder.Path + "/x"})
 	})
-	return func(e trashRow) bool { return isInside(above(e.at())) }
+	return func(e trashRow) bool {
+		if e.behind != "" {
+			return find(e)
+		}
+		return isInside(above(e.at()))
+	}
 }
 
 // outermost leaves out what goes with another one of the entries, and brings those of one folder together,
@@ -489,7 +499,7 @@ func (e *erasure) read(tx *sql.Tx, which string) (missing []*thing, err error) {
 		switch th := e.names[name]; {
 		case th == nil || !isBelow: // also if only the spelling differs: to the server it can be the same
 			e.whole = false
-		case isInside && canHold(th.kind):
+		case isInside && canHold(th.kind) && row.goesWith(th.place):
 			th.inside = append(th.inside, row)
 		}
 	}
@@ -781,12 +791,14 @@ func (s *Service) erase(ctx context.Context, r *run, e *erasure) error {
 
 // isLink writes down that there is a symbolic link at a place, which the server has shown as the folder that
 // it leads to. It can be a thing, or inside of one. What the list has behind it is in the trash of that
-// folder, and does not go with the thing.
+// folder, and does not go with the thing. That has to be known for ever: after an interruption, the link can be gone, and
+// then nobody says it once more.
 func (s *Service) isLink(r *run, th *thing, place string) error {
 	err := s.write(r, func(tx *sql.Tx) error {
 		return exec(tx,
-			sqlf("UPDATE trash SET kind = ? WHERE n = ? AND place = ?", string(wire.Link), th.n, place),
-			sqlf("UPDATE trash SET erased = 0 WHERE erased = ? AND "+isInside, append([]any{th.n}, inside(wire.Location{Connection: th.connection, Path: place})...)...))
+			sqlf("UPDATE trash SET kind = ?, erased = iif(erased = n, 0, erased) WHERE n = ? AND place = ?", string(wire.Link), th.n, place), // a link goes as a whole
+			sqlf("UPDATE trash SET erased = iif(erased = ?1, 0, erased), behind = iif(length(behind) < length(?2), ?2, behind) WHERE connection = ?3 AND place_key >= ?4 AND place_key < ?5 AND place > ?6 AND place < ?7",
+				append(append([]any{th.n, place}, inside(wire.Location{Connection: th.connection, Path: place})...), place+"/", place+"0")...)) // which comes after the slash
 	})
 	if err != nil {
 		return err
@@ -1048,8 +1060,9 @@ func (s *Service) settleErase(r *run, it item, u upload) {
 	if waits(wire.CodeOf(err)) {
 		u.tries = min(u.tries, len(retryPauses)-1) // it can be silent because it is at work, so nobody gives up
 	}
-	// With any other error, it has at least answered. That can be the same for ever, and then nothing in
-	// this folder could ever be put back.
+	// Any other error says that no request is known to be at work, see Erase.Ask. It can be the same for ever, and
+	// then nothing in this folder could ever be put back. What a request can have been for keeps its mark in the
+	// trash, so nobody can put that back anyhow.
 	if err != nil && !isRefused(err) && s.postpone(r, u, err) {
 		// After a crash, the items are in the queue again. There they would hide those of other folders.
 		_ = s.writeNews(r, &e, nil, e.change("state = 'copying'", nil, "state = 'queued'"))

@@ -318,6 +318,95 @@ func TestEraseLinkListedAsAFolder(t *testing.T) {
 	}
 }
 
+// The connection is lost after the server has said that there is a link inside of a folder. What is behind the link stays
+// in the list, also if the link has gone by the time of the next try. And what only has a name like that of the link
+// goes with the folder.
+func TestEraseInterruptedAtALink(t *testing.T) {
+	const link = "c_1:.filebridge-trash/op/home/sub/data"
+	for _, cancels := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t)
+			v := b.files.servers[there]
+			v.put("disk/y", "precious")
+			v.put("home/sub/data (2)/z", "z")
+			v.put("home/sub/data (2)/other", "other")
+			v.links = map[string]string{"home/sub/data": "disk"}
+			b.finish(b.remove(at(there, "home/sub/data/y"), at(there, "home/sub/data (2)/z")).ID)
+			b.finish(b.remove(at(there, "home")).ID)
+			id := b.entry("home/sub/data/y").ID
+			if e := b.entry("home"); e.Holds != 2 {
+				t.Errorf("before anybody knows of the link: %+v", e)
+			}
+			b.files.hook = func(_ context.Context, call string) error {
+				if call == "after unlink "+link {
+					return errTimeout
+				}
+				return nil
+			}
+			erase := b.empty()
+			time.Sleep(time.Second) // before the next try
+			if e := b.entry("home/sub/data (2)/z"); !e.Incomplete {
+				t.Errorf("a part of the folder is gone, and what goes with it counts as whole: %+v", e)
+			}
+			if e := b.entry("home"); e.Holds != 1 || len(v.links) != 0 {
+				t.Errorf("got %+v, and the links %v", e, v.links)
+			}
+			if cancels {
+				if _, err := b.Cancel(t.Context(), erase.ID); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(10 * time.Minute) // until the server has said that it is done
+				erase = b.erase("home")
+			}
+			b.finish(erase.ID)
+			if e := one(t, b.trash("")); e.ID != id || e.Incomplete {
+				t.Errorf("cancelled %v: got %+v", cancels, e)
+			}
+			if got, want := b.without(there), map[string]string{"disk/": "", "disk/.filebridge-trash/op/y": "precious"}; !maps.Equal(got, want) {
+				t.Errorf("cancelled %v: got %v", cancels, got)
+			}
+			b.clean(t)
+		})
+	}
+}
+
+// The folder with the link comes back, and is deleted once more. The list still knows that the link is on the way.
+func TestLinkGoesWithItsFolder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		v.put("disk/y", "precious")
+		v.put("home/sub/x", "x")
+		v.links = map[string]string{"home/sub/data": "disk"}
+		b.finish(b.remove(at(there, "home/sub/data/y"), at(there, "home/sub/x")).ID)
+		b.finish(b.remove(at(there, "home")).ID)
+		b.files.set(func() { v.disks = map[string]bool{b.placeOf("home") + "/sub": true} }) // so nothing is deleted
+		b.finish(b.erase("home").ID)
+		behind := func(what, want string) {
+			t.Helper()
+			var place, link string
+			err := b.db.Read(t.Context(), func(tx *sql.Tx) error {
+				return tx.QueryRow("SELECT place, behind FROM trash WHERE path = 'home/sub/data/y'").Scan(&place, &link)
+			})
+			if err != nil || plainPath(link) != want || !strings.HasPrefix(place, link+"/") {
+				t.Errorf("%s: %s is behind %q, want %q, %v", what, plainPath(place), plainPath(link), want, err)
+			}
+		}
+		behind("after an erase that was refused", ".filebridge-trash/op/home/sub/data")
+		b.files.set(func() { v.disks = nil })
+		b.finish(b.restoreOne("home").ID)
+		behind("when it is back", "home/sub/data")
+		b.finish(b.remove(at(there, "home/sub")).ID)
+		behind("in the trash of its folder", "home/.filebridge-trash/op/sub/data")
+		if e := b.entry("home/sub"); e.Holds != 1 {
+			t.Errorf("only x goes with it: %+v", e)
+		}
+		if got := b.totals(wire.TrashFilter{}); got.Things != 3 || got.Holds != 0 {
+			t.Errorf("got %+v", got)
+		}
+	})
+}
+
 // The same with a link that the list shows as one, as on this computer.
 func TestEraseLinkToATrash(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

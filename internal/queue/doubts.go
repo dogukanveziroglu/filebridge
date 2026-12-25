@@ -260,7 +260,7 @@ func (d doubt) hasEntries(tx *sql.Tx) (bool, error) {
 		rows, err := inTrashOf(tx, at)
 		for around := above(at); err == nil && !d.isPart() && around.Path != ""; around = above(around) {
 			var some []trashRow
-			some, err = list(tx, scanPlace, "SELECT n, path, place FROM trash WHERE connection = ? AND place_key = ?", around.Connection, key(around.Path, true))
+			some, err = list(tx, scanPlace, "SELECT "+placeColumns+" FROM trash WHERE connection = ? AND place_key = ?", around.Connection, key(around.Path, true))
 			rows = append(rows, some...)
 		}
 		if err != nil {

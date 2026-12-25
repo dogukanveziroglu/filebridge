@@ -34,9 +34,10 @@ type trashRow struct {
 	restore    int64      // the last transfer that was asked to bring it back or to delete it for good, perhaps with a folder around it
 	erased     int64      // if a part of it can be gone for good, the number of the entry that was to be deleted then
 	problem    *wire.ErrorPayload
+	behind     string // the last symbolic link on the way to it that the server has shown as a folder, or empty
 }
 
-const trashColumns = "n, id, transfer, transfer_id, connection, path, place, kind, size, mtime, created_at, upload, restore, erased, problem"
+const trashColumns = "n, id, transfer, transfer_id, connection, path, place, kind, size, mtime, created_at, upload, restore, erased, problem, behind"
 
 func scanTrash(row scanner) (trashRow, error) {
 	var e trashRow
@@ -44,7 +45,7 @@ func scanTrash(row scanner) (trashRow, error) {
 	var mtime, problem sql.NullString
 	var createdAt int64
 	err := row.Scan(&e.n, &e.id, &e.transfer, &e.transferID, &e.connection, &e.path, &e.place, &e.kind, &size, &mtime, &createdAt, &e.upload, &e.restore,
-		&e.erased, &problem)
+		&e.erased, &problem, &e.behind)
 	if err != nil {
 		return trashRow{}, err
 	}
@@ -60,6 +61,12 @@ func scanTrash(row scanner) (trashRow, error) {
 
 // at is its place in the trash.
 func (e trashRow) at() wire.Location { return wire.Location{Connection: e.connection, Path: e.place} }
+
+// goesWith reports whether it is inside of something at a place, in this spelling, and goes along with that. Behind a link,
+// it is somewhere else.
+func (e trashRow) goesWith(place string) bool {
+	return strings.HasPrefix(e.place, place+"/") && (e.behind == "" || !isIn(e.behind, place))
+}
 
 // was is its old place.
 func (e trashRow) was() wire.Location { return wire.Location{Connection: e.connection, Path: e.path} }
@@ -105,10 +112,14 @@ func (it item) tellTrash() []statement {
 
 // inTrashOf returns what is in the trash at a path or below it, and perhaps some more.
 func inTrashOf(tx *sql.Tx, at wire.Location) ([]trashRow, error) {
-	return list(tx, scanPlace, "SELECT n, path, place FROM trash WHERE "+isInside, inside(at)...)
+	return list(tx, scanPlace, "SELECT "+placeColumns+" FROM trash WHERE "+isInside, inside(at)...)
 }
 
-func scanPlace(row scanner) (e trashRow, err error) { return e, row.Scan(&e.n, &e.path, &e.place) }
+const placeColumns = "n, path, place, behind"
+
+func scanPlace(row scanner) (e trashRow, err error) {
+	return e, row.Scan(&e.n, &e.path, &e.place, &e.behind)
+}
 
 const isInside = "connection = ? AND place_key >= ? AND place_key < ?"
 
@@ -259,10 +270,17 @@ func moveTrash(tx *sql.Tx, u upload, it item, ignoreCase bool, others map[string
 		if oldPath != "" && within(path, oldPath, ignoreCase) && !others[headOf(path, oldPath)] {
 			path = rebase(path, oldPath, newPath)
 		}
+		behind := e.behind
+		if isIn(behind, u.Source.Path) { // the link has moved along
+			behind = rebase(behind, u.Source.Path, u.Target.Path)
+		}
+		if !strings.HasPrefix(place, behind+"/") {
+			behind = ""
+		}
 		if err := exec(tx,
 			// What was wrong was about its last place. Whoever takes everything off the list that is missing must
 			// not take this.
-			sqlf("UPDATE trash SET place = ?, place_key = ?, path = ?, problem = NULL WHERE n = ?", place, key(place, true), path, e.n),
+			sqlf("UPDATE trash SET place = ?, place_key = ?, path = ?, problem = NULL, behind = ? WHERE n = ?", place, key(place, true), path, behind, e.n),
 			onlyOne(wire.Location{Connection: u.Target.Connection, Path: place}, "n", e.n)); err != nil {
 			return nil, err
 		}
@@ -307,7 +325,7 @@ func pathOf(tx *sql.Tx, at wire.Location, itself bool) (path string, err error) 
 		around = above(at)
 	}
 	for ; isInTrash(around.Path); around = above(around) {
-		rows, err := list(tx, scanPlace, "SELECT n, path, place FROM trash WHERE connection = ? AND place_key = ? AND place = ?", around.Connection, key(around.Path, true), around.Path)
+		rows, err := list(tx, scanPlace, "SELECT "+placeColumns+" FROM trash WHERE connection = ? AND place_key = ? AND place = ?", around.Connection, key(around.Path, true), around.Path)
 		if err != nil {
 			return "", err
 		}
@@ -795,8 +813,7 @@ func (s *Service) Trash(ctx context.Context, which wire.TrashFilter, cursor stri
 	return page, err
 }
 
-// holds returns how many other entries are inside of each of these. It goes through the trash only once,
-// because folders that were deleted one after the other can be inside of each other.
+// holds returns how many other entries go along with each of these.
 func holds(tx *sql.Tx, rows []trashRow) (inside map[wire.Location]int64, err error) {
 	inside = map[wire.Location]int64{}
 	for _, e := range rows {
@@ -804,23 +821,50 @@ func holds(tx *sql.Tx, rows []trashRow) (inside map[wire.Location]int64, err err
 			inside[e.at()] = 0
 		}
 	}
-	if len(inside) == 0 {
-		return nil, nil
+	type group struct {
+		folder wire.Location
+		behind string
 	}
-	folders := map[wire.Location]int64{} // how many are side by side
-	_, err = list(tx, func(row scanner) (at wire.Location, err error) {
-		err = row.Scan(&at.Connection, &at.Path)
-		folders[above(at)]++
-		return at, err
-	}, "SELECT connection, place FROM trash")
-	for folder, n := range folders {
-		for at := folder; at.Path != ""; at = above(at) {
+	groups := map[group]int64{}  // how many are side by side
+	if len(inside) > trashPage { // to ask for each of them would take longer than to go through the trash once
+		_, err = list(tx, func(row scanner) (e trashRow, err error) {
+			err = row.Scan(&e.connection, &e.place, &e.behind)
+			groups[group{above(e.at()), e.behind}]++
+			return e, err
+		}, "SELECT connection, place, behind FROM trash")
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		for folder := range inside {
+			// Folders that were deleted one after the other can be inside of each other. Then the outer one is enough.
+			isInner := false
+			for at := above(folder); at.Path != "" && !isInner; at = above(at) {
+				_, isInner = inside[at]
+			}
+			if isInner {
+				continue
+			}
+			parts, err := inTrashOf(tx, folder)
+			if err != nil {
+				return nil, err
+			}
+			for _, e := range parts {
+				if e.connection = folder.Connection; strings.HasPrefix(e.place, folder.Path+"/") {
+					groups[group{above(e.at()), e.behind}]++
+				}
+			}
+		}
+	}
+	for g, n := range groups {
+		one := trashRow{place: g.folder.Path + "/x", behind: g.behind}
+		for at := g.folder; at.Path != "" && one.goesWith(at.Path); at = above(at) {
 			if _, isAsked := inside[at]; isAsked {
 				inside[at] += n
 			}
 		}
 	}
-	return inside, err
+	return inside, nil
 }
 
 // InTrash returns how many things are in the trash of a connection.
