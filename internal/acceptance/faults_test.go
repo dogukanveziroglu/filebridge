@@ -320,7 +320,6 @@ func TestServerKeyChangesDuringACopy(t *testing.T) {
 	e.halfWay(id, 5)
 
 	server.SetHostKeys(testssh.NewKey(t, ssh.KeyAlgoED25519))
-	logins := server.LoginAttempts()
 	server.DropConnections()
 	// The engine may first see a lost connection, and the key only with the next try.
 	asks := func(t wire.Transfer) bool { return isWaiting(t) && t.Reason.Code == wire.CodeTrustRequired }
@@ -334,7 +333,7 @@ func TestServerKeyChangesDuringACopy(t *testing.T) {
 	if got := e.transfer(http.MethodGet, id, ""); !asks(got) {
 		t.Errorf("without an answer: %+v", got)
 	}
-	if n := server.LoginAttempts() - logins; n != 0 {
+	if n := server.LoginAttemptsWithNewKeys(); n != 0 {
 		t.Errorf("%d login attempts at a server with a changed key", n)
 	}
 	if err := e.trust(challenge, wire.DecisionReplace); err != nil {

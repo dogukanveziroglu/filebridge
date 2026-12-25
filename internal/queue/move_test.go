@@ -352,9 +352,12 @@ func TestRefusedByTheServer(t *testing.T) {
 					tr = b.move(at(there, "t"), at(there, "d"))
 				}
 				if test.state == wire.ItemDone {
-					b.until(tr.ID, "waiting", func(t wire.Transfer) bool { return t.State == wire.TransferWaiting })
-					if len(b.trash("")) != 0 || b.count("SELECT count(*) FROM uploads") != 0 {
-						t.Errorf("%v: it can still have happened", test.err)
+					// The gate of a connection closes a moment before the step writes down that nothing has happened.
+					b.until(tr.ID, "waiting without anything begun", func(t wire.Transfer) bool {
+						return isWaiting(t) && b.count("SELECT count(*) FROM uploads") == 0
+					})
+					if n := b.count("SELECT count(*) FROM trash"); n != 0 {
+						t.Errorf("%v: %d can still be in the trash", test.err, n)
 					}
 				}
 				tr = b.finish(tr.ID)
