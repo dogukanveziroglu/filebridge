@@ -255,15 +255,16 @@ func TestDiskThatIsMountedMeanwhile(t *testing.T) {
 			return
 		}
 		// Over SFTP, the engine moves these folders one right after the other before it empties them. So the server
-		// waits before it moves the sixth, and by then nobody will look at the others again.
+		// moves five and waits with all others, and by then nobody will look at these again.
 		l := p.fill()
-		var moves atomic.Int32
+		var moves, moved atomic.Int32
 		arrived, release := make(chan struct{}), make(chan struct{})
-		p.server.watch(func(r request, _ func()) bool {
+		p.server.watch(func(r request, do func()) bool {
 			if r.method == "Rename" && len(path.Base(r.path)) == 3 {
-				if n := moves.Add(1); n == 6 {
-					close(arrived)
-				} else if n < 6 {
+				if moves.Add(1) <= 5 {
+					if do(); moved.Add(1) == 5 {
+						close(arrived)
+					}
 					return true
 				}
 				select {
@@ -277,7 +278,7 @@ func TestDiskThatIsMountedMeanwhile(t *testing.T) {
 		select {
 		case <-arrived:
 		case <-time.After(time.Minute):
-			t.Error("the engine has not moved six folders")
+			t.Error("the engine has not moved five folders")
 		}
 		cover(l)
 		close(release)
