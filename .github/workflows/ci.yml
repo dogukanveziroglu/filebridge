@@ -108,7 +108,7 @@ jobs:
 
   # In parts that run at the same time, see scripts/test.sh. The race detector makes SQLite many
   # times slower. So on macOS, the tests that use it most run without it; on Linux, everything runs
-  # with it.
+  # with it. GitHub runs up to 20 jobs of an account at the same time, and 5 of them on macOS.
   test:
     needs: screens
     name: test (${{ matrix.os }}, ${{ matrix.parts }})
@@ -116,16 +116,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, parts: queue-1 state, race: -race }
-          - { os: ubuntu-latest, parts: queue-2, race: -race }
-          - { os: ubuntu-latest, parts: queue-3, race: -race }
-          - { os: ubuntu-latest, parts: queue-4 queue-5, race: -race }
-          - { os: ubuntu-latest, parts: programs, race: -race }
+          - { os: ubuntu-latest, parts: queue-1-of-4 state, race: -race }
+          - { os: ubuntu-latest, parts: queue-2-of-4, race: -race }
+          - { os: ubuntu-latest, parts: queue-3-of-4, race: -race }
+          - { os: ubuntu-latest, parts: queue-4-of-4, race: -race }
+          - { os: ubuntu-latest, parts: programs-1-of-2, race: -race }
+          - { os: ubuntu-latest, parts: programs-2-of-2, race: -race }
           - { os: ubuntu-latest, parts: rcl, race: -race }
           - { os: ubuntu-latest, parts: others, race: -race }
           - { os: macos-latest, parts: queue state }
           - { os: macos-latest, parts: programs }
-          - { os: macos-latest, parts: rcl others, race: -race }
+          - { os: macos-latest, parts: rcl-files, race: -race }
+          - { os: macos-latest, parts: rcl-rest others, race: -race }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -145,25 +147,23 @@ jobs:
       # Fails if there are none, and a test of the built screens would be skipped.
       - run: go generate ./internal/webui
       # One test starts a process without a network, and others one with a disk of its own. Ubuntu
-      # forbids that by default. The vaults and the servers for the tests need these programs. The
-      # files of the tests go to memory.
+      # forbids that by default. The files of the tests go to memory.
       - if: runner.os == 'Linux'
+        id: linux
         run: |
           sudo sysctl -e -w kernel.apparmor_restrict_unprivileged_userns=0
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends dbus-daemon gnome-keyring openssh-sftp-server samba
           sudo mkdir /ram
           sudo mount -t tmpfs -o size=4g,mode=1777 tmpfs /ram
           echo "TEST_TMPDIR=/ram" >> "$GITHUB_ENV"
-      # Apache and two FTP servers for the tests, which run them without root. As packages, the last two exclude
-      # each other. AppArmor lets ProFTPD at its own place read nothing of the tests.
-      - if: runner.os == 'Linux' && contains(matrix.parts, 'rcl')
-        run: |
-          sudo apt-get install --yes --no-install-recommends apache2-bin vsftpd
-          sudo cp /usr/sbin/vsftpd /usr/local/sbin/vsftpd
-          sudo apt-get install --yes --no-install-recommends proftpd-core
-          sudo cp /usr/sbin/proftpd /usr/local/sbin/proftpd
-          sudo ln -s /usr/lib/proftpd /usr/local/lib/proftpd
+          echo "image=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      # The vaults and the servers for the tests. What is missing on the computer depends on its image.
+      - if: runner.os == 'Linux'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/packages
+          key: packages-${{ steps.linux.outputs.image }}-${{ hashFiles('scripts/ci-packages.sh') }}
+      - if: runner.os == 'Linux'
+        run: scripts/ci-packages.sh ~/packages ${{ contains(matrix.parts, 'rcl') && 'servers' || '' }}
       - env:
           RACE: ${{ matrix.race }}
           LOGS: ${{ runner.temp }}/logs
@@ -183,18 +183,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { goos: linux, goarch: amd64, vet: true }
-          - { goos: linux, goarch: arm64 }
-          - { goos: darwin, goarch: arm64, vet: true }
-          - { goos: darwin, goarch: amd64 }
-          - { goos: windows, goarch: amd64 }
+        # Go looks at everything for the first system of each.
+        systems: [linux/amd64 linux/arm64, darwin/arm64 darwin/amd64 windows/amd64]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       CGO_ENABLED: "0"
-      GOOS: ${{ matrix.goos }}
-      GOARCH: ${{ matrix.goarch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -207,10 +201,15 @@ jobs:
         with:
           name: screens
           path: internal/webui/dist
-      - run: go build -o /dev/null ./cmd/filebridge
-      # Here, because it needs the packages as they were just built, and not those of the tests.
-      - if: matrix.vet
-        run: go vet ./...
+      # "go vet" is here, because it needs the packages as they were just built, and not those of the tests.
+      - run: |
+          for system in ${{ matrix.systems }}; do
+            echo "::group::$system"
+            export GOOS=${system%/*} GOARCH=${system#*/}
+            go build -o /dev/null ./cmd/filebridge
+            [ "$system" != "$(echo ${{ matrix.systems }} | cut -d' ' -f1)" ] || go vet ./...
+            echo "::endgroup::"
+          done
 
   vulnerabilities:
     runs-on: ubuntu-latest

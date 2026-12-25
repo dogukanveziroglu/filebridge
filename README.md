@@ -44,8 +44,8 @@ What it cannot do yet:
 - connect without encryption (plain FTP, `http://`), except to this computer,
 - keep connections or show this computer on Windows, where it only compiles.
 
-The tests run on Linux and macOS, with servers that are made for them. Nothing has been tried
-with real cloud services yet.
+The tests run on Linux and macOS, with servers that are made for them and with real ones:
+OpenSSH, Samba, Apache, vsftpd and ProFTPD. Nothing has been tried with real cloud services yet.
 
 ## Build
 
