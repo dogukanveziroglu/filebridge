@@ -7,7 +7,8 @@ const address = 'http://127.0.0.1:5199'
 
 export default defineConfig({
   testDir: 'e2e',
-  testMatch: real ? ['engine.spec.ts', 'copy.spec.ts', 'moves.spec.ts', 'tabs.spec.ts'] : 'fake.spec.ts',
+  testIgnore: real ? 'fake.spec.ts' : undefined,
+  testMatch: real ? '*.spec.ts' : 'fake.spec.ts',
   // Pictures of what has failed.
   outputDir: 'node_modules/e2e-results',
   forbidOnly: true,
