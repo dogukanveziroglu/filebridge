@@ -38,7 +38,7 @@ test('sign in, add a server, approve its key, look at its files and copy them', 
   const question = page.getByRole('dialog', { name: `Is this ${server.host}:${server.port}?` })
   await expect(question).toContainText(server.fingerprint)
   expect((await ask<Server>('server')).logins).toBe(0)
-  await question.getByRole('button', { name: 'Trust this key' }).click()
+  await question.getByRole('button', { name: 'Trust this key' }).press('Enter')
   const connection = page.getByRole('listitem', { name: 'Test server' })
   await expect(connection.getByText('Works', { exact: true })).toBeVisible()
 
@@ -93,7 +93,7 @@ test('sign in, add a server, approve its key, look at its files and copy them', 
 
   await page.getByRole('link', { name: 'Connections' }).click()
   await page.getByRole('button', { name: 'Delete Test server' }).click()
-  await page.getByRole('button', { name: 'Delete connection' }).click()
+  await page.getByRole('button', { name: 'Delete connection' }).press('Enter')
   await expect(page.getByText('No servers yet')).toBeVisible()
 
   expect(problems).toEqual([])

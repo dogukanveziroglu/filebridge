@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useEngine, useEngineState } from '../../engine/hooks'
 import { PagedList, type PagesView } from '../../engine/pages'
-import type { Transfer, TrashEntry } from '../../engine/types'
+import type { Transfer, TrashEntry, TrashTotals } from '../../engine/types'
 
-export interface TrashView extends PagesView<TrashEntry> {
+/** `head` has the numbers of everything that matches, and not only of the rows that were read. */
+export interface TrashView extends PagesView<TrashEntry, TrashTotals> {
   loadMore: () => void
   retry: () => void
 }
@@ -13,11 +14,11 @@ export function useTrash(connection: string | null): TrashView {
   const { client } = useEngine()
   const list = useMemo(
     () =>
-      new PagedList<TrashEntry>(
+      new PagedList<TrashEntry, TrashTotals>(
         [
           async (cursor, signal) => {
-            const { entries, next } = await client.trash({ connection, cursor }, signal)
-            return { items: entries, next }
+            const { entries, next, totals } = await client.trash({ connection, cursor }, signal)
+            return { items: entries, next, head: totals }
           },
         ],
         newestFirst,
@@ -32,6 +33,15 @@ export function useTrash(connection: string | null): TrashView {
   // oxlint-disable-next-line react/exhaustive-effect-dependencies
   useEffect(() => list.touch(), [list, signs])
   useEffect(() => list.open(), [list])
+  // Another tab or program can take entries off the list, and no transfer tells it. Whoever comes back to
+  // this tab sees what there is by then.
+  useEffect(() => {
+    const look = () => {
+      if (document.visibilityState === 'visible') list.touch()
+    }
+    document.addEventListener('visibilitychange', look)
+    return () => document.removeEventListener('visibilitychange', look)
+  }, [list])
   return { ...view, loadMore: list.loadMore, retry: list.retry }
 }
 
@@ -43,6 +53,6 @@ function newestFirst(_: readonly TrashEntry[], fresh: readonly TrashEntry[]): Tr
 function signsOf(transfers: readonly Transfer[] | null): string {
   return (transfers ?? [])
     .filter(({ operation }) => operation !== 'copy')
-    .map(({ id, state, files, in_trash: inTrash }) => `${id} ${state} ${files.done} ${inTrash}`)
+    .map(({ id, state, files, in_trash: inTrash }) => `${id} ${state} ${files.done} ${files.failed} ${inTrash}`)
     .join()
 }

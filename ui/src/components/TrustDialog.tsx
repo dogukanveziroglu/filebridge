@@ -8,6 +8,7 @@ import { sentence, visibleText } from '../lib/text'
 import { Button } from './Button'
 import { Dialog } from './Dialog'
 import { TextField } from './Field'
+import { useOwnClick } from './ownClick'
 import styles from './TrustDialog.module.css'
 
 /** What has to be typed before a key is replaced. The command line tool asks for the same word. */
@@ -30,6 +31,7 @@ export function TrustDialog(props: TrustDialogProps) {
 
 function NewKey({ challenge, onAnswered, onClose }: TrustDialogProps) {
   const { busy, error, outdated, send } = useAnswer(challenge, 'accept', onAnswered)
+  const isOwnClick = useOwnClick(!busy)
   const address = visibleText(challenge.address)
   return (
     <Dialog
@@ -45,7 +47,13 @@ function NewKey({ challenge, onAnswered, onClose }: TrustDialogProps) {
               Ask the server again
             </Button>
           ) : (
-            <Button variant="primary" busy={busy} onClick={() => void send()}>
+            <Button
+              variant="primary"
+              busy={busy}
+              onClick={(event) => {
+                if (isOwnClick(event)) void send()
+              }}
+            >
               Trust this key
             </Button>
           )}

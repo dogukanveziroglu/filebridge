@@ -278,8 +278,8 @@ function describeFinished(transfer: Transfer, failure: ErrorPayload | undefined)
     return { text: `${text}, with warnings`, tone: 'warn' }
   }
   if (files.total === 0) return { text: isCopy ? 'There were no files to copy' : nothingToDo, tone: 'warn' }
-  // Somebody has put it back already, or has moved it.
-  if (operation === 'delete' && inTrash === 0) return { text: `${countOf(transfer, files.done)} deleted, and not in the trash any more`, tone: null }
+  // Somebody has put it back already, or has moved it or deleted it for good.
+  if (operation === 'delete' && inTrash === 0) return { text: `${countOf(transfer, files.done)} deleted, and nothing is left to put back`, tone: null }
   return { text, tone: status.tone === 'ok' ? 'ok' : 'warn' }
 }
 

@@ -28,11 +28,12 @@ const pairs: [front: string, back: string, least: number][] = [
   ...rows.flatMap((back): [string, string, number][] => [
     ['text', back, 4.5],
     ['text-muted', back, 4.5],
+    // The notes in the trash.
+    ...states.map((state): [string, string, number] => [state, back, 4.5]),
   ]),
   ...surfaces.flatMap((back): [string, string, number][] => [
     ['accent', back, 4.5],
     ['line-strong', back, 3],
-    ...states.map((state): [string, string, number] => [state, back, 4.5]),
   ]),
   ...states.flatMap((state): [string, string, number][] => [
     [state, `${state}-soft`, 4.5],

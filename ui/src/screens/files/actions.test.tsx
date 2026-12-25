@@ -517,6 +517,27 @@ test('Ctrl+Z leads to the trash if the last deletion was taken off the list', as
   await row('Left', 'empty')
 })
 
+test('Ctrl+Z does not put back something older if what was deleted last is gone for good', async () => {
+  show(documents, `${backup}:`)
+  await deleteOne('empty')
+  await work(1)
+  await noRow('Left', 'empty')
+  await deleteOne('Contracts')
+  await work(2)
+  await noRow('Left', 'Contracts')
+  const [last] = fake.trash.page({}, null).entries
+  act(() => void fake.transfers.eraseTrash({ ids: [last?.id ?? ''] }))
+  await work(3)
+  await waitFor(() => expect(store.getState().transfers.data?.find(({ id }) => id === last?.transfer)?.in_trash).toBe(0))
+  await user.keyboard('{Control>}z{/Control}')
+  expect(await screen.findByText(/^Nothing of the last deletion is left to put back\./)).toBeTruthy()
+  expect(restores()).toEqual([])
+  // Once this is said, the key goes on to the one before.
+  await user.keyboard('{Control>}z{/Control}')
+  await work(4)
+  await row('Left', 'empty')
+})
+
 test('Ctrl+Z does not put back something older if the answer to the last deletion was lost', async () => {
   show(documents, `${backup}:`)
   await deleteOne('empty')
@@ -773,6 +794,6 @@ test('every operation has its own words in the line', () => {
   expect(text(aMove({ files: files(3, 1, 1, 1) }), payload('changed', 'it is another file now'))).toBe(
     '1 entry moved, 1 skipped, 1 failed: It is another file now.',
   )
-  expect(describeTransfer(aDelete({ in_trash: 0 }))).toEqual({ text: '2 entries deleted, and not in the trash any more', tone: null })
+  expect(describeTransfer(aDelete({ in_trash: 0 }))).toEqual({ text: '2 entries deleted, and nothing is left to put back', tone: null })
   expect(describeTransfer(aMove({ warnings: ['w'] }))).toEqual({ text: '2 entries moved, with warnings', tone: 'warn' })
 })

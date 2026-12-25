@@ -14,7 +14,15 @@
   color: var(--text-muted);
 }
 
-/* On its way back. The icon says it too. */
+/* The way back is one button, and the end is two others. */
+.forGood {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin-left: var(--s4);
+}
+
+/* On its way back, or to its end. The note says it too. */
 .leaving,
 .leaving .quiet {
   color: var(--text-disabled);
@@ -22,6 +30,52 @@
 
 .note {
   display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s1);
+  font-size: var(--small);
+}
+
+.neutral {
+  color: var(--text-muted);
+}
+
+.warn {
+  color: var(--warn);
+}
+
+.danger {
+  color: var(--danger);
+}
+
+.erasures {
+  flex: none;
+  max-height: 148px;
+  overflow-y: auto;
+}
+
+.erasure {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s1) 0;
+  border-top: 1px solid var(--line);
+}
+
+.erasure > svg {
+  flex: none;
+  color: var(--danger);
+}
+
+.erasure > p {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.erasure > a {
   flex: none;
 }
 
@@ -45,4 +99,52 @@
 .facts dd {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.problem {
+  display: grid;
+  gap: var(--s1);
+  justify-items: start;
+}
+
+/* At the other end than the buttons that delete nothing. */
+.first {
+  margin-right: auto;
+}
+
+/* Two lines for the numbers, whether they are needed now or not, so that the list keeps its height. */
+@media (max-width: 719px) {
+  .erasure {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .erasure > svg {
+    align-self: flex-start;
+    margin-top: 1px;
+  }
+
+  .erasure > p {
+    display: -webkit-box;
+    flex-basis: calc(100% - 16px - var(--s2));
+    height: 2lh;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+  }
+}
+
+/* The name comes first. The tooltip and screen readers have the words of the icon. */
+@media (max-width: 899px) {
+  .noteText {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .forGood {
+    margin-left: 0;
+  }
 }

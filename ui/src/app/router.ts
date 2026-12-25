@@ -83,13 +83,17 @@ export function useQuery(name: ScreenName): URLSearchParams {
   return useSyncExternalStore(subscribe, () => queries[name])
 }
 
-/** The properties of a link to a screen: it works like any link, but without loading the page. */
-export function linkTo(name: ScreenName, query?: Query) {
+/**
+ * The properties of a link to a screen: it works like any link, but without loading the page. `onFollow` is
+ * called when the user goes there, and not for a new tab.
+ */
+export function linkTo(name: ScreenName, query?: Query, onFollow?: () => void) {
   return {
     href: addressOf(name, query),
     onClick: (event: MouseEvent) => {
       if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
       event.preventDefault()
+      onFollow?.()
       navigate(name, query)
     },
   }

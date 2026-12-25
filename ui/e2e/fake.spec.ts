@@ -1,4 +1,4 @@
-import { expect, type Page, test } from '@playwright/test'
+import { expect, type Locator, type Page, test } from '@playwright/test'
 
 // Copying, moving and deleting, with the fake engine. The unit tests know every case; these prove that a real browser
 // comes from one pane to the other and through the life of a transfer.
@@ -45,7 +45,7 @@ test('a transfer can be paused, resumed, cancelled and removed', async ({ page }
   await page.getByRole('button', { name: 'Cancel' }).click()
   const question = page.getByRole('dialog', { name: 'Cancel this transfer?' })
   await expect(question.getByRole('button', { name: 'Keep the transfer' })).toBeFocused()
-  await question.getByRole('button', { name: 'Cancel the transfer' }).click()
+  await question.getByRole('button', { name: 'Cancel the transfer' }).press('Enter')
   await expect(state(page)).toContainText('Cancelled')
 
   await page.getByRole('button', { name: 'Remove from the list' }).click()
@@ -118,11 +118,145 @@ test('what was deleted comes back, with a key and from the trash', async ({ page
   await expect(row(page, 'Left', 'empty.txt')).toBeVisible()
 })
 
+test('one entry goes for good, and then everything that a connection has in the trash', async ({ page }) => {
+  await page.goto('/trash')
+  const entries = page.getByRole('grid', { name: 'Trash' })
+  await entries.getByRole('row', { name: /^blurred/ }).click()
+  await page.keyboard.press('Delete')
+  const one = page.getByRole('dialog', { name: 'Delete "blurred.jpg" for good?' })
+  await expect(one).toContainText('It has 4.70 MB.')
+  await expect(one.getByRole('button', { name: 'Keep it' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(one).toHaveCount(0)
+  // The keys go on from the list.
+  await expect(entries).toBeFocused()
+  await page.keyboard.press('Delete')
+  await one.getByRole('button', { name: 'Delete for good' }).press('Enter')
+  await expect(entries.getByRole('row', { name: /^blurred/ })).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'All connections' }).click()
+  await page.getByRole('menuitemradio', { name: 'This computer' }).click()
+  await expect(entries.getByRole('row')).toHaveCount(6) // with the header
+  await page.getByRole('button', { name: 'Empty the trash' }).press('Enter')
+  const all = page.getByRole('dialog', { name: 'Delete 5 things for good?' })
+  await expect(all).toContainText('This empties the trash of "This computer".')
+  await expect(all).toContainText('Nobody has counted the other 2, such as folders.')
+  await expect(all.getByRole('button', { name: 'Keep them' })).toBeFocused()
+  await all.getByRole('button', { name: 'Delete for good' }).press('Enter')
+  // What cannot go is still there and says why.
+  await expect(page.getByText('Deleting for good has failed for 2 entries.')).toBeVisible()
+  await expect(entries.getByRole('row')).toHaveCount(3)
+  await expect(entries.getByRole('row', { name: /^Old phone/ })).toContainText('A part of it may be gone')
+  await expect(entries.getByRole('row', { name: /^holiday/ })).toContainText('Not found at its place')
+  await expect(page.getByRole('button', { name: 'Empty the trash' })).toBeFocused()
+})
+
+test('what is being deleted for good can be stopped', async ({ page }) => {
+  await page.goto('/trash')
+  const line = page.getByRole('group', { name: 'Deleting for good' })
+  await expect(line).toContainText(/[\d,]+ files and folders gone since it last started/)
+  await line.getByRole('button', { name: 'Stop' }).press('Enter')
+  await expect(page.getByText(/^Stopped\. What is not deleted yet stays in the trash/)).toBeVisible()
+  await expect(line).toHaveCount(0)
+  await expect(page.getByRole('row', { name: /^2019 Raw/ })).toContainText('A part of it may be gone')
+  await expect(page.getByRole('grid', { name: 'Trash' })).toBeFocused()
+})
+
 /** What the page has in its console, for a situation that no click brings about. */
 declare const fake: {
   offline: boolean
-  transfers: { create: (request: unknown, bytesPerSecond?: number) => unknown }
+  transfers: {
+    create: (request: unknown, bytesPerSecond?: number) => unknown
+    list: () => { operation: string }[]
+    restoreTrash: (ids: string[]) => { id: string }
+    control: (id: string, action: string) => unknown
+  }
+  trash: { page: (filter: { connection?: string }, cursor: null) => { entries: { id: string; path: string }[] } }
   connections: { id: string; fails?: [code: string, message: string] }[]
+}
+
+const erases = (page: Page) => page.evaluate(() => fake.transfers.list().filter(({ operation }) => operation === 'erase').length)
+
+/** The second click of a double click comes when there is a question at the place of the first one. */
+async function doubleClick(page: Page, x: number, y: number, question: Locator): Promise<void> {
+  await page.mouse.click(x, y)
+  await expect(question).toBeVisible()
+  await page.mouse.click(x, y, { clickCount: 2 })
+}
+
+test('a double click on "Delete for good" in the menu does not answer the question', async ({ page }) => {
+  await page.goto('/trash')
+  const entries = page.getByRole('grid', { name: 'Trash' })
+  await entries.getByRole('row', { name: /^blurred/ }).click()
+  await page.keyboard.press('Delete')
+  const question = page.getByRole('dialog', { name: /^Delete ".*" for good\?$/ })
+  const yes = await middleOf(question.getByRole('button', { name: 'Delete for good' }))
+  await question.getByRole('button', { name: 'Keep it' }).press('Enter')
+
+  // Where the menu has to open so that its item is at the place of the button.
+  const item = page.getByRole('menuitem', { name: 'Delete for good' })
+  await page.mouse.click(yes.x, yes.y, { button: 'right' })
+  const from = await middleOf(item)
+  await page.keyboard.press('Escape')
+  await page.mouse.click(2 * yes.x - from.x, 2 * yes.y - from.y, { button: 'right' })
+  const at = await middleOf(item)
+  expect(Math.hypot(at.x - yes.x, at.y - yes.y)).toBeLessThan(5)
+
+  const before = await erases(page)
+  await doubleClick(page, yes.x, yes.y, question)
+  await question.getByRole('button', { name: 'Keep it' }).press('Enter')
+  await expect(question).toHaveCount(0)
+  expect(await erases(page)).toBe(before)
+})
+
+test('a double click does not agree to numbers that have just changed', async ({ page }) => {
+  await page.goto('/trash?connection=local')
+  const holiday = page.getByRole('row', { name: /^holiday/ })
+  await expect(holiday).toBeVisible()
+  // Another tab brings something back, and changes its mind while the question is open.
+  const restore = await page.evaluate(() => {
+    const ids = fake.trash.page({ connection: 'local' }, null).entries.filter(({ path }) => path.endsWith('holiday.mov')).map(({ id }) => id)
+    const { id } = fake.transfers.restoreTrash(ids)
+    fake.transfers.control(id, 'pause')
+    return id
+  })
+  await expect(holiday).toContainText('being put back')
+  await page.getByRole('button', { name: 'Empty the trash' }).press('Enter')
+  const old = page.getByRole('dialog', { name: 'Delete 4 things for good?' })
+  await expect(old).toContainText('This does not touch 1 other thing')
+  await page.evaluate((id) => fake.transfers.control(id, 'cancel'), restore)
+
+  const before = await erases(page)
+  const { x, y } = await middleOf(old.getByRole('button', { name: 'Delete for good' }))
+  // Whoever has read the first question may click on it.
+  await page.waitForTimeout(600)
+  const now = page.getByRole('dialog', { name: 'Delete 5 things for good?' })
+  await doubleClick(page, x, y, now)
+  await expect(now).toContainText('The trash has changed meanwhile.')
+  await now.getByRole('button', { name: 'Keep them' }).press('Enter')
+  await expect(now).toHaveCount(0)
+  expect(await erases(page)).toBe(before)
+})
+
+test('a link in a question takes the focus along to the screen that it leads to', async ({ page }) => {
+  await page.goto('/connections')
+  await page.getByRole('button', { name: 'Delete Backup server' }).press('Enter')
+  await page.getByRole('link', { name: 'empty the trash of this connection' }).press('Enter')
+  await expect(page.getByRole('heading', { name: 'Trash' })).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(page.getByRole('button', { name: 'Backup server' })).toBeFocused()
+
+  // The same way from a transfer.
+  await page.goto('/transfers')
+  await page.getByRole('listitem').filter({ hasText: 'Old phone' }).getByRole('button', { name: 'Open the trash' }).press('Enter')
+  await expect(page).toHaveURL(/\/trash\?connection=local$/)
+  await expect(page.getByRole('heading', { name: 'Trash' })).toBeFocused()
+})
+
+async function middleOf(element: Locator): Promise<{ x: number; y: number }> {
+  const box = await element.boundingBox()
+  if (!box) throw new Error('it is not visible')
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
 }
 
 /** Whether the list of a pane shows the focus, on the current row or else on itself. */

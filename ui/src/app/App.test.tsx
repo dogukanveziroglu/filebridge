@@ -5,6 +5,7 @@ import { EngineProvider } from '../engine/hooks'
 import { EngineStore } from '../engine/store'
 import { FakeEngine } from '../fake/engine'
 import { addTransfers } from '../fake/scenario'
+import { daysAgo, file } from '../fake/tree'
 import { memorySession } from '../test/engine'
 import { App } from './App'
 import { navigate } from './router'
@@ -138,11 +139,26 @@ test('every screen remembers its address', async () => {
   expect(new URLSearchParams(window.location.search).get('left')).toBe('local:home/a.b?&ç')
 })
 
+test('a link in a screen gives the focus to the title of the one that it leads to, and the navigation keeps it', async () => {
+  const user = userEvent.setup()
+  await open()
+  fake.trash.put('c_k3v7m2q9ab4x', 'photos/a.jpg', file(5), daysAgo(3))
+  const connections = screen.getByRole('link', { name: 'Connections' })
+  act(() => connections.focus())
+  await user.keyboard('{Enter}')
+  expect(document.activeElement).toBe(connections)
+  await user.click(screen.getByRole('button', { name: 'Delete Backup server' }))
+  const link = await screen.findByRole('link', { name: 'empty the trash of this connection' })
+  act(() => link.focus())
+  await user.keyboard('{Enter}')
+  expect(document.activeElement).toBe(await screen.findByRole('heading', { name: 'Trash' }))
+})
+
 test('the bar at the bottom sums up the transfers', async () => {
   await open()
   expect(transferLink().textContent).toBe('No transfers running')
   act(() => addTransfers(fake))
-  await waitFor(() => expect(transferLink().textContent).toMatch(/2 running · 1 waiting · 1 paused.*1 needs you · 5 failed/))
+  await waitFor(() => expect(transferLink().textContent).toMatch(/3 running · 1 waiting · 1 paused.*1 needs you · 7 failed/))
   expect(transferLink().getAttribute('href')).toBe('/transfers')
 })
 

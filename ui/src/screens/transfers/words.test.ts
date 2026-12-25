@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import type { Code, Connection, Details, ErrorPayload, ItemState, Transfer, TransferState } from '../../engine/types'
 import { emptyText, filterNamed, filters, filtersFor } from './filters'
-import { aDelete, aMove, aRename, aRestore, aTransfer, anItem } from './samples'
+import { aDelete, aMove, anErase, anItem, aRename, aRestore, aTransfer } from './samples'
 import {
   cancelText,
   conflictText,
@@ -11,6 +11,7 @@ import {
   needsALook,
   numbersOf,
   originOf,
+  pauseNote,
   placeName,
   problemsOf,
   progressOf,
@@ -280,6 +281,13 @@ describe('what is not a copy', () => {
     ['accent', 'Renaming', aRename({ ...now, files: files(1, 0) })],
     ['accent', 'Deleting', aDelete(now)],
     ['accent', 'Putting back', aRestore(now)],
+    ['accent', 'Deleting for good', anErase(now)],
+    ['ok', 'Deleted for good', anErase()],
+    ['neutral', 'Deleted for good, some skipped', anErase({ files: files(3, 2, 1) })],
+    ['danger', 'Not complete', anErase({ files: files(4, 3, 0, 1) })],
+    // The largest part of the folder can be gone.
+    ['danger', 'Failed', anErase({ files: files(1, 0, 0, 1) })],
+    ['neutral', 'Cancelled', anErase({ state: 'cancelled', files: files(2, 1) })],
     ['ok', 'Moved', aMove()],
     ['ok', 'Renamed', aRename()],
     ['ok', 'In the trash', aDelete()],
@@ -295,7 +303,7 @@ describe('what is not a copy', () => {
     ['danger', 'Nothing was deleted', aDelete({ files: files(1, 0, 0, 1), in_trash: 0 })],
     ['danger', 'Not certain', aDelete({ files: files(2, 0, 0, 2), in_trash: 2 })],
     // Somebody has put it back, and nobody should look for it in the trash.
-    ['neutral', 'Not in the trash any more', aDelete({ in_trash: 0 })],
+    ['neutral', 'Nothing left to put back', aDelete({ in_trash: 0 })],
     ['ok', 'Finished', aMove({ operation: 'polish' as never })],
   ])('%s: %s', (tone, text, transfer) => {
     expect(statusOf(transfer)).toMatchObject({ tone, text })
@@ -312,12 +320,27 @@ describe('what is not a copy', () => {
     expect(numbersOf(aDelete({ files: files(3, 1, 0, 2), in_trash: 2 })).join(', ')).toBe('1 of 3 entries, 1 may be in the trash')
   })
 
+  test('of an erase, nobody knows how far it is, only how much is gone', () => {
+    expect(numbersOf(anErase({ ...now, erased: 12_345 })).join(', ')).toBe('3 of 500 entries, 12,345 files and folders gone since it last started')
+    expect(numbersOf(anErase({ ...now, erased: 1 })).join(', ')).toBe('3 of 500 entries, 1 file or folder gone since it last started')
+    expect(numbersOf(anErase(now)).join(', ')).toBe('3 of 500 entries')
+    expect(numbersOf(anErase()).join(', ')).toBe('2 entries')
+    expect(progressOf(anErase(now))).toBeNull()
+    expect(progressOf(anErase())).toBeNull()
+  })
+
+  test('an erase has only its first things in the list', () => {
+    expect(titleOf(anErase({ files: files(50_003, 0) }), connections)).toBe('a.jpg and 50,002 others')
+    expect(titleOf(anErase(), connections)).toBe('a.jpg and 2024')
+  })
+
   test('where it comes from and where it goes', () => {
     const route = (transfer: Transfer) => routeOf(transfer, connections).map(({ word, place }) => `${word} ${place}`).join(', ')
     expect(route(aMove())).toBe('From Backup server: photos, to Backup server: archive')
     expect(route(aRename())).toBe('In Backup server: photos, new name b.jpg')
     expect(route(aDelete())).toBe('From Backup server: photos, to the trash')
     expect(route(aRestore())).toBe('From the trash, to Backup server: photos')
+    expect(route(anErase())).toBe('From the trash')
     const folders = ['a', 'b'].map((path) => ({ connection: 'c_1', path }))
     expect(route(aRestore({ folders }))).toBe('From the trash, to 2 folders')
     expect(titleOf(aRestore(), connections)).toBe('a.jpg and 2024')
@@ -336,6 +359,9 @@ describe('what is not a copy', () => {
     ['ok', 'In the trash', aDelete(), { target: null, trashed: place('photos/.filebridge-trash/x/a.jpg') }],
     ['neutral', 'Not in the trash any more', aDelete(), { target: null }],
     ['ok', 'Put back', aRestore(), {}],
+    ['accent', 'Deleting for good', anErase(now), { state: 'erasing', target: null }],
+    ['ok', 'Deleted for good', anErase(), { target: null, verified: '' }],
+    ['neutral', 'Still in the trash', anErase(), { state: 'cancelled', target: null }],
     ['neutral', 'Not moved', aMove(), { state: 'cancelled' }],
     ['neutral', 'Not deleted', aDelete(), { state: 'cancelled', target: null }],
     ['neutral', 'Not put back', aRestore(), { state: 'cancelled' }],
@@ -354,6 +380,11 @@ describe('what is not a copy', () => {
     expect(folderOf(back, aRestore())).toBe('photos')
   })
 
+  test('the folder of something that is deleted for good is the one that it was in', () => {
+    const gone = anItem({ source: place('photos/.filebridge-trash/x/a.jpg'), target: null })
+    expect(folderOf(gone, anErase())).toBe('photos')
+  })
+
   test('what a cancelled one leaves behind, without a promise about the step that has begun', () => {
     const step = 'What the server is doing now may still be finished.'
     expect(cancelText(aDelete({ files: files(20, 12) }))).toBe(
@@ -364,6 +395,15 @@ describe('what is not a copy', () => {
     expect(cancelText(aMove({ files: files(20, 12) }))).toBe(`12 entries moved so far stay at the target. ${step} Everything else stays where it is.`)
     expect(cancelText(aRename({ files: files(1, 0) }))).toBe(`${step} Everything else stays where it is.`)
     expect(cancelText(aRestore({ files: files(20, 0) }))).toBe(`${step} Everything else stays in the trash.`)
+    const part = 'stays in the trash; of a folder that is just being deleted, a part can be gone.'
+    expect(cancelText(anErase({ files: files(20, 3) }))).toBe(`3 entries are gone for good. Everything else ${part}`)
+    expect(cancelText(anErase({ files: files(20, 1) }))).toBe(`1 entry is gone for good. Everything else ${part}`)
+    expect(cancelText(anErase({ files: files(20, 0) }))).toBe(`What is not deleted yet ${part}`)
+  })
+
+  test('what a pause costs', () => {
+    expect(pauseNote(aMove())).toBeUndefined()
+    expect(pauseNote(anErase())).toBe('What is left cannot be put back before this is cancelled.')
   })
 
   test('the filters speak of entries, and there is none for what cannot happen', () => {
@@ -372,6 +412,11 @@ describe('what is not a copy', () => {
     expect(filters.copied.label(aDelete())).toBe('In the trash')
     expect(filters.running.states).toContain('moving')
     expect(emptyText('copied', aDelete(now))).toBe('No entry was moved to the trash so far')
+    expect(filtersFor(anErase({ state: 'cancelled' }), 'all')).toEqual(['all', 'failed', 'copied', 'cancelled'])
+    expect(filters.cancelled.label(anErase())).toBe('Still in the trash')
+    expect(filters.running.states).toContain('erasing')
+    expect(emptyText('running', anErase(now))).toBe('Nothing is being deleted now')
+    expect(emptyText('copied', anErase(now))).toBe('No entry was deleted for good so far')
   })
 })
 

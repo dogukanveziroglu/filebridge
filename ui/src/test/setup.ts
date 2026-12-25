@@ -14,6 +14,10 @@ afterEach(() => {
   sessionStorage.clear()
 })
 
+// The click of a test comes at once, and a question leaves out what comes before anybody can have read it. So
+// every event is a second late here. The test of that gives its clicks a time of their own.
+Object.defineProperty(Event.prototype, 'timeStamp', { configurable: true, get: () => performance.now() + 1000 })
+
 // happy-dom has no popovers. The tests only need to know which ones are shown.
 if (!('showPopover' in HTMLElement.prototype)) {
   Object.assign(HTMLElement.prototype, {

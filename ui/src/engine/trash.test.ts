@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { isInTrash, isTemporary, isTrash } from './trash'
+import { folderBefore, isInTrash, isTemporary, isTrash } from './trash'
 
 test('the names of the trash are known in every form that the engine gives them', () => {
   const trash = ['.filebridge-trash', 'filebridge-trash', '.Filebridge-Trash', '.filebridge-trash-2026-12-23_140322_k3v9']
@@ -7,6 +7,14 @@ test('the names of the trash are known in every form that the engine gives them'
   for (const name of ['filebridge-trashes', 'my.filebridge-trash', 'trash', '']) expect(isTrash(name)).toBe(false)
   expect(isInTrash('photos/.filebridge-trash/2026/a.jpg')).toBe(true)
   expect(isInTrash('photos/a.jpg')).toBe(false)
+})
+
+test('the place in a trash says where something was', () => {
+  expect(folderBefore('photos/2024/.filebridge-trash/2026-12-23_140322_k3v9/a.jpg')).toBe('photos/2024')
+  expect(folderBefore('filebridge-trash/2026-12-23_140322_k3v9/a.jpg')).toBe('')
+  expect(folderBefore('shared/.filebridge-trash-2026-12-23_140322_k3v9/a.jpg')).toBe('shared')
+  // Its folder was deleted after it.
+  expect(folderBefore('docs/.filebridge-trash/2/Offer/.filebridge-trash/1/report.docx')).toBe('docs/Offer')
 })
 
 test('unfinished files are known by their names', () => {

@@ -1,19 +1,26 @@
 import { type EngineError, toEngineError } from './errors'
 
 /** A long list of the engine, as far as it has been read. */
-export interface PagesView<T> {
+export interface PagesView<T, Head = never> {
   /** Null until something has been read: unknown, which is not the same as nothing. */
   items: readonly T[] | null
+  /** What the first page says about the whole list. */
+  head: Head | null
   /** How many full pages `items` has. */
   pages: number
   /** There is more than `items` has. */
   more: boolean
+  /** When the engine was asked for `items`, as performance.now() has it. What has happened since can be missing. */
+  since: number
   /** The last attempt failed, so `items` can be old. */
   error: EngineError | null
 }
 
 /** Reads one page of a part of the list. Null is the cursor of its first page. */
-export type Part<T> = (cursor: string | null, signal: AbortSignal) => Promise<{ items: readonly T[]; next: string | null }>
+export type Part<T, Head = never> = (
+  cursor: string | null,
+  signal: AbortSignal,
+) => Promise<{ items: readonly T[]; next: string | null; head?: Head | null }>
 
 /** Where a page begins: the list shows one part after the other. */
 interface Position {
@@ -49,10 +56,10 @@ export function inPlace<T extends { id: string }>(shown: readonly T[], fresh: re
  * that something in it has changed, because there are no events for single rows. A reading that
  * begins after the last sign is the final one.
  */
-export class PagedList<T extends { id: string }> {
-  private view: PagesView<T> = { items: null, pages: 0, more: false, error: null }
+export class PagedList<T extends { id: string }, Head = never> {
+  private view: PagesView<T, Head> = { items: null, head: null, pages: 0, more: false, since: 0, error: null }
   private readonly listeners = new Set<() => void>()
-  private readonly parts: readonly Part<T>[]
+  private readonly parts: readonly Part<T, Head>[]
   private readonly order: typeof inPlace<T>
   private readonly waits: Waits
 
@@ -65,13 +72,13 @@ export class PagedList<T extends { id: string }> {
   private wake: () => void = () => {}
 
   /** `order` puts fresh rows together with the ones that are shown. */
-  constructor(parts: readonly Part<T>[], order: typeof inPlace<T> = inPlace, waits: Waits = { every: 1000, retry: 5000 }) {
+  constructor(parts: readonly Part<T, Head>[], order: typeof inPlace<T> = inPlace, waits: Waits = { every: 1000, retry: 5000 }) {
     this.parts = parts
     this.order = order
     this.waits = waits
   }
 
-  getView = (): PagesView<T> => this.view
+  getView = (): PagesView<T, Head> => this.view
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -131,9 +138,12 @@ export class PagedList<T extends { id: string }> {
     const fresh: T[] = again ? [] : [...shown]
     let pages = again ? 0 : this.view.pages
     let next = again ? start : this.next
+    let head = this.view.head
+    const since = again ? performance.now() : this.view.since
     while (next !== null && pages < this.wanted) {
       const page = await this.parts[next.part]?.(next.cursor, signal)
       for (const item of page?.items ?? []) fresh.push(item)
+      if (page?.head) head = page.head
       if (page && page.next !== null) {
         next = { part: next.part, cursor: page.next }
         // Only full ones count, or a part with three rows would need a page of its own.
@@ -145,7 +155,7 @@ export class PagedList<T extends { id: string }> {
     // Another round can run by now, if the view was closed and opened again.
     if (signal.aborted) return
     this.next = next
-    this.set({ items: this.order(shown, fresh), pages, more: next !== null, error: null })
+    this.set({ items: this.order(shown, fresh), head, pages, more: next !== null, since, error: null })
   }
 
   private pause(ms: number | null, signal: AbortSignal): Promise<void> {
@@ -161,7 +171,7 @@ export class PagedList<T extends { id: string }> {
     })
   }
 
-  private set(view: PagesView<T>): void {
+  private set(view: PagesView<T, Head>): void {
     this.view = view
     for (const listener of this.listeners) listener()
   }

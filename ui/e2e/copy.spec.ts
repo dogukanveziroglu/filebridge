@@ -104,7 +104,7 @@ test('copy in both directions, whatever happens meanwhile', async ({ page }) => 
     await grows(page, 'film\\.mov')
     expect(await ask<boolean>('partial')).toBe(true)
     await page.getByRole('button', { name: 'Cancel' }).click()
-    await page.getByRole('dialog').getByRole('button', { name: 'Cancel the transfer' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Cancel the transfer' }).press('Enter')
     await expect(state(page)).toContainText('Cancelled')
     await expect(file(page, 'film\\.mov')).toContainText('Not copied')
     await expect.poll(() => ask<boolean>('partial')).toBe(false)

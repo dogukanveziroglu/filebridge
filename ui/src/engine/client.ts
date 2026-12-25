@@ -6,7 +6,10 @@ import type {
   ConnectionChange,
   Engine,
   Entry,
+  EraseTrash,
   ErrorBody,
+  ForgetTrash,
+  ForgottenTrash,
   Hello,
   ItemState,
   Listing,
@@ -143,6 +146,16 @@ export class EngineClient {
   /** Makes a transfer that brings back these entries of the trash. */
   restoreTrash(body: RestoreTrash): Promise<Transfer> {
     return this.json('POST', '/v1/trash/restore', { body })
+  }
+
+  /** Makes a transfer that deletes entries of the trash for good. */
+  eraseTrash(body: EraseTrash): Promise<Transfer> {
+    return this.json('POST', '/v1/trash/erase', { body })
+  }
+
+  /** Takes entries off the list of the trash. It touches no file. */
+  forgetTrash(body: ForgetTrash): Promise<ForgottenTrash> {
+    return this.json('POST', '/v1/trash/forget', { body })
   }
 
   async deleteTransfer(id: string): Promise<void> {

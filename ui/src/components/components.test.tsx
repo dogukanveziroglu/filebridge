@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { expect, test, vi } from 'vitest'
@@ -189,6 +189,91 @@ test('a confirmation stays open while it runs, and when it fails', async () => {
   expect(onClose).toHaveBeenCalledOnce()
 })
 
+test('a question stays open if there is something else to ask by now', async () => {
+  const user = userEvent.setup()
+  const onClose = vi.fn<() => void>()
+  const onConfirm = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(false).mockResolvedValue(true)
+  render(<ConfirmDialog title="Delete 2 things?" confirm="Delete" danger onConfirm={onConfirm} onClose={onClose} />)
+  const button = screen.getByRole('button', { name: 'Delete' })
+  await user.click(button)
+  expect(onConfirm).toHaveBeenCalledOnce()
+  expect(onClose).not.toHaveBeenCalled()
+  expect(button.getAttribute('aria-busy')).toBeNull()
+  await user.click(button)
+  expect(onClose).toHaveBeenCalledOnce()
+})
+
+/** A click as a browser sends it, at a time. `detail` says which one of a double click it is, and is 0 for a key. */
+async function clickAt(button: HTMLElement, time: number, detail = 1) {
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(time)
+  const event = new MouseEvent('click', { bubbles: true, cancelable: true, detail })
+  Object.defineProperty(event, 'timeStamp', { value: time })
+  await act(async () => void fireEvent(button, event))
+  clock.mockRestore()
+}
+
+test('a click that was meant for what was there before does not answer a question', async () => {
+  const onConfirm = vi.fn<() => Promise<boolean>>().mockResolvedValue(false)
+  render(<ConfirmDialog title="Delete “A”?" confirm="Delete" danger onConfirm={onConfirm} onClose={() => {}} />)
+  const start = performance.now()
+  const button = screen.getByRole('button', { name: 'Delete' })
+  await clickAt(button, start + 100)
+  // Somebody has made the time for a double click longer.
+  await clickAt(button, start + 900, 2)
+  await clickAt(button, start + 1200, 3)
+  expect(onConfirm).not.toHaveBeenCalled()
+  await clickAt(button, start + 5000)
+  expect(onConfirm).toHaveBeenCalledOnce()
+
+  // There is another question from then on, at the same place.
+  expect(button.getAttribute('aria-busy')).toBeNull()
+  await clickAt(button, start + 5200)
+  await clickAt(button, start + 5900, 2)
+  expect(onConfirm).toHaveBeenCalledOnce()
+  // Whoever works with the keys has to go to this button first.
+  await clickAt(button, start + 5200, 0)
+  expect(onConfirm).toHaveBeenCalledTimes(2)
+})
+
+test('the keys begin at the button that does nothing, also when the first answer has led to an error', async () => {
+  const user = userEvent.setup()
+  const onClose = vi.fn<() => void>()
+  const onConfirm = vi.fn<() => Promise<void>>().mockRejectedValue(new EngineError({ code: 'in_use', message: 'it is in use', retryable: false }))
+  render(<ConfirmDialog title="Delete “A”?" confirm="Delete" danger onConfirm={onConfirm} onClose={onClose} />)
+  await user.keyboard('{Tab}{Enter}')
+  await screen.findByRole('alert')
+  await user.keyboard('{Enter}')
+  expect(onConfirm).toHaveBeenCalledOnce()
+  expect(onClose).toHaveBeenCalledOnce()
+})
+
+test('without an answer, no button of a question says that everything stays', async () => {
+  const user = userEvent.setup()
+  const onConfirm = vi.fn<() => Promise<void>>()
+  onConfirm.mockRejectedValueOnce(new EngineError({ code: 'engine_unreachable', message: 'no answer', retryable: true }))
+  onConfirm.mockRejectedValueOnce(new EngineError({ code: 'store_save_failed', message: 'the disk is full', retryable: false }))
+  render(<ConfirmDialog title="Delete “A”?" confirm="Delete" dismiss="Keep it" danger onConfirm={onConfirm} onClose={() => {}} />)
+  await user.click(screen.getByRole('button', { name: 'Delete' }))
+  expect(await screen.findByText('It may have happened all the same, so look at the list before you try again.')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Keep it' })).toBeNull()
+  expect(document.activeElement?.textContent).toBe('Close')
+  // The next one is a refusal, so nothing has happened.
+  await user.click(screen.getByRole('button', { name: 'Delete' }))
+  expect(await screen.findByText('The disk is full.')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Keep it' })).toBeTruthy()
+  expect(screen.queryByText(/all the same/)).toBeNull()
+})
+
+test('a screen reader is told what a question says', () => {
+  render(
+    <ConfirmDialog title="Delete “A”?" confirm="Delete" danger onConfirm={() => {}} onClose={() => {}}>
+      <p>Nobody can bring it back.</p>
+    </ConfirmDialog>,
+  )
+  const told = document.getElementById(screen.getByRole('dialog').getAttribute('aria-describedby') ?? '')
+  expect(told?.textContent).toBe('Nobody can bring it back.')
+})
+
 test('messages go away by themselves, errors do not', async () => {
   vi.useFakeTimers()
   try {
@@ -289,6 +374,9 @@ test.each([
   const approve = screen.getByRole<HTMLButtonElement>('button', { name: button })
   expect(approve.disabled).toBe(word !== '')
   if (word) await user.type(screen.getByRole('textbox'), word)
+  // The second half of a double click on the button before trusts nobody.
+  else await clickAt(approve, performance.now() + 900, 2)
+  expect(approve.getAttribute('aria-busy')).toBeNull()
   await user.click(approve)
   await waitFor(() => expect(onRetry).toHaveBeenCalledOnce())
   expect((await store.client.check(connection)).complete).toBe(true)

@@ -1,6 +1,7 @@
 import type { Tone } from '../../components/Badge'
 import { errorTitle } from '../../engine/errors'
 import { needsUser } from '../../engine/store'
+import { folderBefore } from '../../engine/trash'
 import type { Connection, ErrorPayload, Location, Operation, Transfer, TransferItem } from '../../engine/types'
 import type { IconName } from '../../icons/Icon'
 import { formatBytes, formatCount, formatDuration, formatPercent, formatSpeed, formatTime, plural, unknown } from '../../lib/format'
@@ -144,7 +145,8 @@ export function unclearOf({ operation, files, in_trash: inTrash }: Transfer): nu
 function failedText(transfer: Transfer): string {
   if (unclearOf(transfer) > 0) return 'Not certain'
   const { operation } = transfer
-  // Of a move that has failed, nobody knows here whether the server has refused it or has not answered.
+  // Of a move that has failed, nobody knows here whether the server has refused it or has not answered. Of
+  // a folder that could not be deleted for good, the largest part can be gone.
   return operation === 'copy' || operation === 'delete' ? wordsFor(transfer).nothingDone : 'Failed'
 }
 
@@ -173,16 +175,14 @@ export function statusOf(transfer: Transfer): Status {
       }
       if (files.total === 0) return { tone: 'neutral', icon: 'info', text: nothingToDo }
       if (files.done === 0) return { tone: 'neutral', icon: 'info', text: 'All skipped' }
-      if (operation === 'delete' && transfer.in_trash === 0) return { tone: 'neutral', icon: 'info', text: noLongerThere }
+      // It was put back, or somebody has moved it or deleted it for good, perhaps only a part of it.
+      if (operation === 'delete' && transfer.in_trash === 0) return { tone: 'neutral', icon: 'info', text: 'Nothing left to put back' }
       if (files.skipped > 0) return { tone: 'neutral', icon: 'info', text: `${done}, some skipped` }
       return { tone: 'ok', icon: 'ok', text: done }
     default:
       return { tone: 'warn', icon: 'info', text: unknownState(state) }
   }
 }
-
-// It was put back, or somebody has moved it.
-const noLongerThere = 'Not in the trash any more'
 
 function unknownState(state: string): string {
   return `Unknown state "${visibleText(state)}"`
@@ -191,10 +191,11 @@ function unknownState(state: string): string {
 /**
  * How much of a transfer is done, from 0 to 1, or null while nobody knows how much there is.
  * It is 1 only when no file is left, because the bytes are there before the last file is
- * verified, and because a size can be unknown.
+ * verified, and because a size can be unknown. Of an erase nobody knows it: a folder counts as one, and
+ * can take longer than all the rest.
  */
-export function progressOf({ scanned, files, bytes }: Transfer): number | null {
-  if (!scanned || files.total === 0) return null
+export function progressOf({ operation, scanned, files, bytes }: Transfer): number | null {
+  if (!scanned || files.total === 0 || operation === 'erase') return null
   if (files.done === files.total) return 1
   const part = bytes.total > 0 ? bytes.done / bytes.total : files.done / files.total
   return Math.min(0.99, part)
@@ -211,7 +212,7 @@ export function problemsOf({ files, warnings }: Transfer): { tone: Tone; text: s
 
 /** The numbers of a transfer: files, bytes and, while it runs, percent, speed and time left. */
 export function numbersOf(transfer: Transfer): string[] {
-  const { state, scanned, files, bytes, speed, eta, operation, in_trash: inTrash } = transfer
+  const { state, scanned, files, bytes, speed, eta, operation, erased, in_trash: inTrash } = transfer
   const progress = progressOf(transfer)
   const active = state === 'active'
   const all = state === 'finished' && files.done === files.total
@@ -221,6 +222,8 @@ export function numbersOf(transfer: Transfer): string[] {
   return [
     !hasEnded(transfer) && progress !== null && formatPercent(progress),
     files.total > 0 && (scanned ? count : `${count} found${hasEnded(transfer) ? '' : ' so far'}`),
+    // With all that was inside of the folders. After a pause or a break it begins at 0 again.
+    erased > 0 && goneText(erased),
     operation === 'delete' && hasEnded(transfer) && inTrash > 0 && inTrash < files.done && `${formatCount(inTrash)} still in the trash`,
     unclear > 0 && `${formatCount(unclear)} may be in the trash`,
     // "11.6 GB of 11.6 GB" would hide that a small file is missing.
@@ -231,13 +234,18 @@ export function numbersOf(transfer: Transfer): string[] {
   ].filter((part) => part !== false)
 }
 
+const goneText = (n: number) =>
+  `${n === 1 ? '1 file or folder' : `${formatCount(n)} files and folders`} gone since it last started`
+
 function timeLeft(seconds: number): string {
   return seconds < 5 ? 'a few seconds left' : `about ${formatDuration(seconds)} left`
 }
 
-/** What a pause costs. For a large file, that can be hours. Nothing else than a copy does things by halves. */
+/** What a pause costs. For a large file, that can be hours. */
 export function pauseNote({ operation }: Transfer): string | undefined {
-  return operation === 'copy' ? 'Files that are only half copied begin again from the start.' : undefined
+  if (operation === 'copy') return 'Files that are only half copied begin again from the start.'
+  if (operation === 'erase') return 'What is left cannot be put back before this is cancelled.'
+  return undefined
 }
 
 // Of a rename that has begun, nobody can say how it ends.
@@ -262,6 +270,11 @@ export function cancelText(transfer: Transfer): string {
       )
     case 'restore':
       return cancelled(some && `${count} ${are} back already.`, 'Everything else stays in the trash.')
+    case 'erase':
+      return (
+        (some ? `${count} ${are} gone for good. Everything else` : 'What is not deleted yet') +
+        ' stays in the trash; of a folder that is just being deleted, a part can be gone.'
+      )
     default:
       return cancelled(some && `${count} moved so far ${stay} at the target.`, 'Everything else stays where it is.')
   }
@@ -351,12 +364,14 @@ export function placeName({ connection, path }: Location, connections: Connectio
 }
 
 /** What it is about: "report.pdf", "report.pdf and notes.txt" or "report.pdf and 5 others". */
-export function titleOf({ sources }: Transfer, connections: Connections): string {
+export function titleOf({ sources, operation, files }: Transfer, connections: Connections): string {
   // An empty path is the whole connection.
   const names = sources.map(({ connection, path }) => baseName(path) || connectionName(connection, connections))
   const [first = 'Nothing', second] = names
   if (second === undefined) return first
-  return names.length === 2 ? `${first} and ${second}` : `${first} and ${names.length - 1} others`
+  // An erase does not have all of its sources here.
+  const all = operation === 'erase' ? files.total : names.length
+  return all === 2 ? `${first} and ${second}` : `${first} and ${formatCount(all - 1)} others`
 }
 
 /** What stands in the place of a folder that nobody has chosen. */
@@ -365,7 +380,7 @@ export const theTrash = 'the trash'
 /** Where the sources of a transfer are: the deepest folder that has all of them. */
 export function originOf({ sources, operation }: Transfer, connections: Connections): string {
   const [first] = sources
-  if (operation === 'restore') return theTrash
+  if (operation === 'restore' || operation === 'erase') return theTrash
   if (!first) return unknown
   if (sources.some(({ connection }) => connection !== first.connection)) {
     return plural(new Set(sources.map(({ connection }) => connection)).size, 'connection')
@@ -388,12 +403,15 @@ export function targetOf({ target, operation, folders }: Transfer, connections: 
 export function routeOf(transfer: Transfer, connections: Connections): { word: string; place: string }[] {
   const origin = originOf(transfer, connections)
   if (doingOf(transfer) === 'rename') return [{ word: 'In', place: origin }, { word: 'new name', place: transfer.name }]
+  if (transfer.operation === 'erase') return [{ word: 'From', place: origin }]
   return [{ word: 'From', place: origin }, { word: 'to', place: targetOf(transfer, connections) }]
 }
 
 /** The folder of a file as the user knows it: from the chosen folder downwards. */
 export function folderOf({ source, target }: TransferItem, { sources, operation }: Transfer): string {
-  if (operation === 'restore' && target) return parentOf(target.path) // and not where it is in the trash
+  // And not where it is in the trash.
+  if (operation === 'restore' && target) return parentOf(target.path)
+  if (operation === 'erase') return folderBefore(source.path)
   const folder = parentOf(source.path)
   for (const { connection, path } of sources) {
     if (connection !== source.connection || !`${source.path}/`.startsWith(`${path}/`)) continue
@@ -421,9 +439,11 @@ export function itemStatus(item: TransferItem, transfer: Transfer): Status {
       return { tone: 'accent', icon: 'transfers', text: 'Putting it in place' }
     case 'moving':
       return { tone: 'accent', icon: 'transfers', text: movingText[doingOf(transfer)] ?? running }
+    case 'erasing':
+      return { tone: 'accent', icon: 'trash', text: running }
     case 'done': {
       if (!isVerified(item, transfer)) return { tone: 'warn', icon: 'warning', text: `${done}, not verified` }
-      if (transfer.operation === 'delete' && item.trashed === null) return { tone: 'neutral', icon: 'info', text: noLongerThere }
+      if (transfer.operation === 'delete' && item.trashed === null) return { tone: 'neutral', icon: 'info', text: 'Not in the trash any more' }
       const name = item.target && baseName(item.target.path)
       if (doingOf(transfer) === 'rename') return { tone: 'ok', icon: 'ok', text: `${done} to "${name}"` }
       const renamed = name !== null && name !== baseName(item.source.path)

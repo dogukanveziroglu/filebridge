@@ -71,6 +71,22 @@ export function files(count: number, name: (n: number) => string, middle: number
   return children
 }
 
+/**
+ * Deletes something with everything in it, as long as there is work left. What is in a folder with trouble
+ * stays, and so do the folders above it: `stuck` gets the paths, which begin with the name.
+ */
+export function remove(parent: FakeFolder, name: string, work: { left: number; stuck: string[] }, path = name): void {
+  const node = parent.children.get(name)
+  if (node?.kind === 'folder') {
+    if (node.trouble.fails) work.stuck.push(path)
+    else for (const child of node.children.keys()) if (work.left > 0) remove(node, child, work, `${path}/${child}`)
+    if (node.trouble.fails || node.children.size > 0) return
+  }
+  if (work.left <= 0) return
+  parent.children.delete(name)
+  work.left--
+}
+
 /** The node at a path, or null. The empty path is the root. */
 export function find(root: FakeFolder, path: string): FakeNode | null {
   let node: FakeNode = root
