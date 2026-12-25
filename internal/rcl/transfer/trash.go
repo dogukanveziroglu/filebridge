@@ -186,6 +186,16 @@ func (t *Files) Tidy(ctx context.Context, at wire.Location) {
 		if err != nil || !isOperation(path) {
 			return err
 		}
+		// TrashFolder can be about to make a folder in the outer one.
+		around := folderOf(at.Path)
+		if queue.IsTrash(nameOf(around)) {
+			around = folderOf(around)
+		}
+		leave, err := t.reserve(ctx, at.Connection, below(around, queue.TrashName))
+		if err != nil {
+			return err
+		}
+		defer leave()
 		if isFTP(b) {
 			return tidyFTP(ctx, b, path)
 		}
