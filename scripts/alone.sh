@@ -11,10 +11,15 @@
 # Nothing leads out of that network. What the tests build with Go has to be downloaded before, see download
 # in test.sh.
 
-# An empty folder for all runs, in which only the command sees its disk. The path is short, because sockets
-# are below it.
-disk=/tmp/fb-tests
-mkdir -p "$disk" || exit 1
+# An empty folder for all runs of this user, in which only the command sees its disk. The path is short, because
+# sockets are below it. If it belonged to somebody else, they could put another folder in its place while the
+# tests build and run programs there.
+disk=/tmp/fb-$(id -u)
+mkdir -p -m 700 "$disk"
+if [ -L "$disk" ] || [ ! -d "$disk" ] || [ ! -O "$disk" ]; then
+	echo "$0: $disk is no folder of this user" >&2
+	exit 1
+fi
 umask 022 # as in the CI, so that tests which depend on it do not fail only there
 exec unshare --user --map-current-user --keep-caps --net --mount-proc --pid --fork --kill-child sh -c '
 	disk=$1
