@@ -68,7 +68,9 @@ programs() {
 	start programs packages ./internal/acceptance ./cmd/filebridge
 	if linux; then
 		need programs TestUnmountedDisk TestNoSpaceOnTheDisk TestCopyWaitsForTheVault TestFirstStartOnADesktop TestVaultThatDoesNotAnswer \
-			TestFolderWithAMountedDiskStays TestMoveToADiskThatIsNotMounted
+			TestFolderWithAMountedDiskStays TestMoveToADiskThatIsNotMounted TestDiskInTheTrashStays TestDiskThatWasInTheTrash \
+			TestDiskThatIsMountedMeanwhile TestTrashOnADiskThatIsNotMounted TestTrashOnADiskThatCannotBeWritten \
+			TestPartThatCannotBeDeletedOnThisComputer TestPartThatCannotBeDeleted
 	fi
 }
 

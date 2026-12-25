@@ -127,7 +127,11 @@ func inventory(t *testing.T, root string, busy ...string) tree {
 		if err != nil {
 			return err
 		}
-		text := fmt.Sprintf("%s number %d", info.Mode(), info.Sys().(*syscall.Stat_t).Ino)
+		mode := info.Mode()
+		if mode.IsDir() && operationFolder.MatchString(d.Name()) {
+			mode &^= 0o077 // an erase over SFTP takes the rights of all others there, because it works in it
+		}
+		text := fmt.Sprintf("%s number %d", mode, info.Sys().(*syscall.Stat_t).Ino)
 		switch {
 		case info.Mode().IsRegular():
 			content, err := describe(full)

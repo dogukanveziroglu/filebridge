@@ -14,35 +14,47 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-// startWithDisks starts an engine in a world of its own, in which a script has mounted disks that
-// nobody else sees. In the script, $0 is the folder base. The place that is returned shows base as
-// the engine sees it.
-func startWithDisks(t *testing.T, base, script string) *place {
-	t.Helper()
-	world := func(script string) func(c *exec.Cmd) {
-		return func(c *exec.Cmd) {
-			// The engine takes the place of the shell.
-			c.Args = append([]string{"sh", "-c", script + "\n" + `exec "$@"`, base, c.Path}, c.Args[1:]...)
-			c.Path = "/bin/sh"
-			c.SysProcAttr = &syscall.SysProcAttr{
-				Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
-				UidMappings: []syscall.SysProcIDMap{{HostID: os.Getuid(), Size: 1}},
-				GidMappings: []syscall.SysProcIDMap{{HostID: os.Getgid(), Size: 1}},
-			}
+// inOwnWorld makes a program run in a world of its own, in which a script has mounted disks that nobody
+// else sees. In the script, $0 is the folder base. The program takes the place of the shell.
+func inOwnWorld(base, script string) func(c *exec.Cmd) {
+	return func(c *exec.Cmd) {
+		c.Args = append([]string{"sh", "-c", script + "\n" + `exec "$@"`, base, c.Path}, c.Args[1:]...)
+		c.Path = "/bin/sh"
+		c.SysProcAttr = &syscall.SysProcAttr{
+			Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
+			UidMappings: []syscall.SysProcIDMap{{HostID: os.Getuid(), Size: 1}},
+			GidMappings: []syscall.SysProcIDMap{{HostID: os.Getgid(), Size: 1}},
 		}
 	}
+}
+
+// needDisks skips the test where the system does not allow that.
+func needDisks(t *testing.T, base string) {
+	t.Helper()
 	try := exec.Command("true")
-	world(`mount -t tmpfs tmpfs "$0" || exit 1`)(try)
+	inOwnWorld(base, `mount -t tmpfs tmpfs "$0" || exit 1`)(try)
 	if out, err := try.CombinedOutput(); err != nil {
 		t.Skipf("this system does not allow a process with a disk of its own: %v %s", err, out)
 	}
+}
+
+// startWithDisks starts an engine in such a world. The place that is returned shows base as the engine
+// sees it.
+func startWithDisks(t *testing.T, base, script string) *place {
+	t.Helper()
+	needDisks(t, base)
 	e := prepare(t)
 	e.init()
-	e.wrap = world(script)
+	e.wrap = inOwnWorld(base, script)
 	e.launch()
 	p := onThisComputer(e, base)
-	p.root = filepath.Join(fmt.Sprintf("/proc/%d/root", e.process.Process.Pid), base)
+	p.root = seenBy(e.process.Process.Pid, base)
 	return p
+}
+
+// seenBy is the path of a folder in the world of a process.
+func seenBy(pid int, folder string) string {
+	return filepath.Join(fmt.Sprintf("/proc/%d/root", pid), folder)
 }
 
 // A folder with a mounted disk in it would take the disk along. Its content would then be in the
