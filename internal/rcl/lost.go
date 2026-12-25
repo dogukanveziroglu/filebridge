@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -137,7 +136,7 @@ func hiddenByLocal(f fs.Fs, path string) error {
 
 // watchLists puts a check below a backend that sees the lists of the server before the
 // backend does. It counts what the backend will leave out as an error of the call, and
-// refuses an answer that is no list. For webdav, it also puts keepTarget there.
+// refuses an answer that is no list. For webdav, it also puts keepTarget and deleteOnce there.
 func watchLists(provider string, f fs.Fs) error {
 	var client *http.Client
 	var watcher listWatcher
@@ -146,7 +145,7 @@ func watchLists(provider string, f fs.Fs) error {
 		client = httpClient(f.(*webdav.Fs), "srv", "c")
 		watcher = listWatcher{isList: isPropfind, check: checkMembers}
 		if client != nil {
-			client.Transport = keepTarget{client.Transport}
+			client.Transport = deleteOnce{keepTarget{client.Transport}}
 		}
 	case "s3":
 		client = httpClient(f.(*s3.Fs), "srv")
@@ -201,8 +200,8 @@ func (k keepTarget) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Method != "MOVE" {
 		return resp, err
 	}
-	if op := (*net.OpError)(nil); errors.As(err, &op) && op.Op == "dial" {
-		return nil, err // nothing was sent
+	if WasNotSent(err) {
+		return nil, err
 	}
 	watched, _ := req.Context().Value(moveKey{}).(*DAVMove)
 	if err != nil {

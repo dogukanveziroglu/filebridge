@@ -806,7 +806,7 @@ func TestDiscardLooksWhetherItIsGone(t *testing.T) {
 	source := localDisk(t)
 	source.write("a", "A")
 	for name, to := range map[string]*target{
-		"ftp": ftpServer(t, ftpConfig{keeps: true}), "207": answers(http.StatusMultiStatus),
+		"ftp": ftpServer(t, ftpConfig{keeps: true}), "204": answers(http.StatusNoContent), "207": answers(http.StatusMultiStatus),
 		"302": answers(http.StatusFound), "307": answers(http.StatusTemporaryRedirect),
 	} {
 		u := newUpload(t, files, source.at("a"), to.at("a"))
@@ -818,7 +818,7 @@ func TestDiscardLooksWhetherItIsGone(t *testing.T) {
 			t.Errorf("%s: got error %v, but the file is still there", name, err)
 		}
 	}
-	if other.Load() != 2 {
-		t.Errorf("%d requests went to the other address, so the test tests something else", other.Load())
+	if other.Load() != 0 {
+		t.Errorf("%d requests went to the other address", other.Load())
 	}
 }
