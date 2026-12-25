@@ -188,16 +188,18 @@ func (s *Service) add(ctx context.Context, prepare func(*sql.Tx) (request, error
 				}
 			}
 		}
+		// The user expects a try now, also if the last one has failed. Nobody else can see the transfer
+		// yet: if a step of it began before this, there would be two tries.
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.recheck(withStore(q.allConnections())...)
 		return nil
 	})
 	if err != nil {
 		return wire.Transfer{}, err
 	}
 	s.changed(id)
-	// The user expects a try now, also if the last one has failed.
-	s.mu.Lock()
-	s.recheck(withStore(q.allConnections())...)
-	s.mu.Unlock()
+	s.nudge()
 	return s.Get(ctx, id)
 }
 
@@ -690,24 +692,23 @@ func (it *item) findAgain(tx *sql.Tx) error {
 // So its pauses end, and its connections are tried again, whether or not it has worked with them since
 // the start.
 func (s *Service) goOn(ctx context.Context, id string, check func(*sql.Tx, transfer) error, changes ...statement) (wire.Transfer, error) {
-	var t transfer
-	err := s.update(ctx, id, func(tx *sql.Tx, found transfer) ([]statement, error) {
-		t = found
+	err := s.update(ctx, id, func(tx *sql.Tx, t transfer) ([]statement, error) {
 		if check != nil {
 			if err := check(tx, t); err != nil {
 				return nil, err
 			}
 		}
+		if t.state != cancelled {
+			// Before anybody can see the change, as in add.
+			s.lookFirst(t.n)
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.recheck(append(withStore(t.allConnections()), database, t.id)...)
+		}
 		return append(changes, sqlf("UPDATE items SET not_before = 0 WHERE transfer = ? AND state IN ('scan', 'make', 'queued') AND not_before > 0", t.n)), nil
 	})
 	if err != nil {
 		return wire.Transfer{}, err
-	}
-	if t.state != cancelled {
-		s.lookFirst(t.n)
-		s.mu.Lock()
-		s.recheck(append(withStore(t.allConnections()), database, t.id)...)
-		s.mu.Unlock()
 	}
 	return s.Get(ctx, id)
 }

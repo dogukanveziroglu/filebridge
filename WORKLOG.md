@@ -169,3 +169,11 @@
 - **Also:** `kodus-config.yml` and three rules for Kody, which reviews every push. CodeRabbit looks once at each pull request.
 - **Result:** the corrected test passes, also if it is made to come too late three times in a row. Both new tests fail when they should.
 - **Files:** `internal/acceptance/movemounts_linux_test.go`, `imports_test.go`, `internal/state/released_test.go`, `kodus-config.yml`, `.kody/rules/`
+
+## 2026-12-25 04:48 — One try too many at a locked store
+- **Found (CI, macOS):** a new transfer opens the closed gates of its connections for one try, but only after it was written down. If its first step had begun in that moment, there was a second try. So a wrong password could be sent twice, or a locked store could ask for its password twice.
+- **Proof:** with a pause of one second at that place, the tests for wrong passwords and for unknown server keys fail each time. Without it, 720 runs here found nothing.
+- **Done:** the gates are opened in the same transaction that writes the transfer, before anybody can see it. The same goes for resuming and trying again.
+- **Also (CodeRabbit, right):** the test for the functions of rclone reads import paths in all their spellings.
+- **Result:** all tests of the queue pass with the race detector, and those for the gates also with the pause.
+- **Files:** `internal/queue/service.go`, `internal/acceptance/imports_test.go`
