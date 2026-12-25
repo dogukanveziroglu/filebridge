@@ -355,6 +355,38 @@ func TestEditEndsAbandonedAttempts(t *testing.T) {
 	})
 }
 
+// The latest attempt has not found out yet what the connection refers to, but the one before has.
+func TestEditWhileAnAttemptBegins(t *testing.T) {
+	r, s := testRuntime(t, func(l *limits) { l.call = 200 * time.Millisecond })
+	server := trustedServer(t, s, "c_ssh", testssh.Config{})
+	s.add("c_top", "alias", map[string]string{"remote": "c_ssh:"})
+	server.SilenceNext(100)
+	goOn := make(chan struct{})
+	var isSlow atomic.Bool
+	r.store = &slowStore{s, func() {
+		if isSlow.Load() {
+			<-goOn
+		}
+	}}
+	wantCode(t, openOnly(r, "c_top"), wire.CodeRemoteTimeout)
+	eventually(t, "the first attempt to come to the server", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.generations["c_top"].last.refersTo("c_ssh")
+	})
+	isSlow.Store(true)
+	wantCode(t, openOnly(r, "c_top"), wire.CodeRemoteTimeout)
+	r.Invalidate("c_ssh")
+	r.mu.Lock()
+	if len(r.generations) != 0 {
+		t.Error("an attempt with the old connection still counts")
+	}
+	r.mu.Unlock()
+	server.SilenceNext(0)
+	close(goOn)
+	server.DropConnections()
+}
+
 // slowStore calls read after it has read a connection and before it returns it.
 type slowStore struct {
 	*fakeStore

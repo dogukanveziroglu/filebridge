@@ -35,11 +35,11 @@ const maxUsers = 500
 type generation struct {
 	current *backend // nil until an opening has succeeded
 	opening *opening // the attempt that new requests join, or nil
-	// last is the latest attempt, whatever has become of it. It knows the id, and what
-	// the connection refers to.
+	// last is the latest attempt, whatever has become of it. It knows the id, and as soon as
+	// it has come so far, what the connection refers to. Until then the ones before it do.
 	last      *opening
-	abandoned int // attempts that nobody waits for any more and that are still running
-	stuck     int // backends that were replaced because of isStuck and have not closed yet
+	abandoned []*opening // attempts that nobody waits for any more and that are still running
+	stuck     int        // backends that were replaced because of isStuck and have not closed yet
 }
 
 // backend is an open backend and the calls that use it.
@@ -122,7 +122,7 @@ func (r *Runtime) acquire(ctx context.Context, id string, asked time.Time, limit
 			g.forget()
 		}
 		if g.opening == nil {
-			if g.abandoned >= maxAbandoned {
+			if len(g.abandoned) >= maxAbandoned {
 				r.mu.Unlock()
 				return nil, wire.Errorf(wire.CodeRemoteTimeout, "the server has not answered several earlier attempts, which are still running")
 			}
@@ -253,7 +253,7 @@ func (r *Runtime) open(g *generation, o *opening) {
 	kept := false
 	switch {
 	case o.forgotten:
-		g.abandoned--
+		g.abandoned = slices.DeleteFunc(g.abandoned, func(other *opening) bool { return other == o })
 	case err != nil:
 		o.err = err
 	default:
@@ -312,8 +312,8 @@ func (r *Runtime) newFs(o *opening) (fs.Fs, error) {
 func (g *generation) forget() {
 	g.opening.forgotten = true
 	close(g.opening.done)
+	g.abandoned = append(g.abandoned, g.opening)
 	g.opening = nil
-	g.abandoned++
 }
 
 // retire ends the use of what a generation holds. It closes in the background after its
@@ -335,12 +335,12 @@ func (r *Runtime) retire(g *generation) {
 // tidy removes a generation from the table when it holds nothing any more. The caller
 // holds Runtime.mu.
 func (r *Runtime) tidy(g *generation) {
-	if g.current == nil && g.opening == nil && g.abandoned == 0 && g.stuck == 0 && r.generations[g.last.id] == g {
+	if g.current == nil && g.opening == nil && len(g.abandoned) == 0 && g.stuck == 0 && r.generations[g.last.id] == g {
 		delete(r.generations, g.last.id)
 	}
 }
 
-// retireIf retires every generation whose last opening matches, whatever state it is in.
+// retireIf retires every generation of which an opening matches, whatever state it is in.
 func (r *Runtime) retireIf(match func(*opening) bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -348,7 +348,7 @@ func (r *Runtime) retireIf(match func(*opening) bool) {
 		return
 	}
 	for id, g := range r.generations {
-		if match(g.last) {
+		if match(g.last) || slices.ContainsFunc(g.abandoned, match) {
 			delete(r.generations, id)
 			r.retire(g)
 		}
