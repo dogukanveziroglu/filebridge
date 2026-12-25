@@ -3,6 +3,7 @@ package rcl
 import (
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cloudsoda/go-smb2"
@@ -42,6 +43,7 @@ func TestConnectionsOfSFTP(t *testing.T) {
 	}
 	want(backend, "absRoot", reflect.TypeFor[string]())
 	want(backend, "poolMu", reflect.TypeFor[sync.Mutex]())
+	want(backend, "sessions", reflect.TypeFor[atomic.Int32]())
 	want(backend, "pool", nil)
 	pool, _ := backend.FieldByName("pool")
 	want(pool.Type.Elem().Elem(), "sftpClient", reflect.TypeFor[*pkgsftp.Client]())

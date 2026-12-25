@@ -1,0 +1,192 @@
+package testssh
+
+import (
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"github.com/pkg/sftp"
+)
+
+// Links says what a server makes of the symbolic links in Config.Dir. No server that somebody has read
+// follows a link when it gets the request to remove a file.
+type Links int
+
+const (
+	// NoHabit leaves the folder to the server of package sftp, without the functions of Config.
+	NoHabit Links = iota
+	// Honest servers, such as OpenSSH, call a link a link wherever they are not asked to follow it.
+	Honest
+	// LikeProFTPD shows links in lists and has READLINK, but takes a link for what it leads to when it
+	// describes it with LSTAT, renames it, removes it as a folder or changes its permissions
+	// (contrib/mod_sftp/fxp.c of ProFTPD 1.3.9).
+	LikeProFTPD
+	// ListsTargets shows links in lists as what they lead to, like the servers that begin with the example of
+	// paramiko. LSTAT is honest.
+	ListsTargets
+	// NoLstat is ListsTargets, and LSTAT follows links too, as with a handler for package sftp that has none.
+	NoLstat
+	// NoReadlink is NoLstat without READLINK, so that nothing shows a link.
+	NoReadlink
+)
+
+// disk serves a folder with the habit of a server. It changes nothing outside of the folder.
+type disk struct {
+	root  string // without links
+	links Links
+	cfg   *Config
+	fail  func(format string, args ...any)
+}
+
+func (d disk) handlers() sftp.Handlers {
+	return sftp.Handlers{FileGet: d, FilePut: d, FileCmd: d, FileList: d}
+}
+
+func followed(path string) string {
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		return target
+	}
+	return path
+}
+
+// owns reports whether a place is in the folder of the test, whatever links are on the way to it.
+func (d disk) owns(path string) bool {
+	return strings.HasPrefix(followed(filepath.Dir(path))+"/", d.root+"/")
+}
+
+func (d disk) Fileread(r *sftp.Request) (io.ReaderAt, error) { return os.Open(r.Filepath) }
+
+func (d disk) Filewrite(r *sftp.Request) (io.WriterAt, error) {
+	if !d.owns(r.Filepath) {
+		return nil, os.ErrPermission
+	}
+	return os.OpenFile(r.Filepath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+}
+
+func (d disk) Filecmd(r *sftp.Request) error {
+	at := r.Filepath
+	if d.links == LikeProFTPD && r.Method != "Remove" {
+		at = followed(at)
+	}
+	if !d.owns(at) || r.Target != "" && !d.owns(r.Target) {
+		d.fail("testssh: %s of %q would change something outside of the test", r.Method, at)
+		return sftp.ErrSSHFxOpUnsupported
+	}
+	err := d.command(r, at)
+	if number := syscall.Errno(0); errors.As(err, &number) {
+		if number == syscall.ENOTDIR || number == syscall.ELOOP {
+			number = syscall.ENOENT // OpenSSH says so too (sftp-server.c, errno_to_portable)
+		}
+		return number
+	}
+	return err
+}
+
+func (d disk) command(r *sftp.Request, at string) error {
+	switch r.Method {
+	case "Remove":
+		info, err := os.Lstat(at)
+		switch {
+		case err != nil:
+			return err
+		case info.IsDir():
+			return sftp.ErrSSHFxFailure
+		case d.cfg.KeepsLinks && info.Mode()&os.ModeSymlink != 0:
+			return os.ErrPermission
+		}
+		return os.Remove(at)
+	case "Rmdir":
+		return syscall.Rmdir(at)
+	case "Rename":
+		if _, err := os.Lstat(r.Target); err == nil {
+			return sftp.ErrSSHFxFailure
+		}
+		return os.Rename(at, r.Target)
+	case "Mkdir":
+		return os.Mkdir(at, 0o755)
+	case "Setstat":
+		if r.AttrFlags().Permissions {
+			return os.Chmod(at, r.Attributes().FileMode().Perm())
+		}
+		return nil // the size and the times of a new file
+	}
+	return sftp.ErrSSHFxOpUnsupported
+}
+
+func (d disk) PosixRename(*sftp.Request) error { return sftp.ErrSSHFxOpUnsupported }
+
+// StatVFS says no more than the number of the disk.
+func (d disk) StatVFS(r *sftp.Request) (*sftp.StatVFS, error) {
+	if d.cfg.OnDisk == nil {
+		return nil, sftp.ErrSSHFxOpUnsupported
+	}
+	return &sftp.StatVFS{Fsid: d.cfg.OnDisk(r.Filepath)}, nil
+}
+
+func (d disk) Lstat(r *sftp.Request) (sftp.ListerAt, error) {
+	look := os.Lstat
+	if d.links != Honest && d.links != ListsTargets {
+		look = os.Stat
+	}
+	info, err := look(r.Filepath)
+	if err != nil {
+		return nil, err
+	}
+	return entries{info}, nil
+}
+
+func (d disk) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
+	switch r.Method {
+	case "Stat":
+		info, err := os.Stat(r.Filepath)
+		if err != nil {
+			return nil, err
+		}
+		return entries{info}, nil
+	case "Readlink":
+		if d.links == NoReadlink {
+			return nil, sftp.ErrSSHFxOpUnsupported
+		}
+		info, err := os.Lstat(r.Filepath)
+		if err != nil {
+			return nil, err
+		}
+		target, err := os.Readlink(r.Filepath)
+		if err != nil {
+			return nil, sftp.ErrSSHFxBadMessage
+		}
+		return entries{entry{info, target}}, nil
+	case "List":
+		return d.list(r.Filepath)
+	}
+	return nil, sftp.ErrSSHFxOpUnsupported
+}
+
+func (d disk) list(folder string) (sftp.ListerAt, error) {
+	names, err := os.ReadDir(folder)
+	if err != nil {
+		return nil, err
+	}
+	all := entries{}
+	for _, name := range names {
+		info, err := name.Info()
+		if err != nil {
+			continue // deleted meanwhile
+		}
+		if d.links != Honest && d.links != LikeProFTPD {
+			if target, err := os.Stat(filepath.Join(folder, name.Name())); err == nil {
+				info = target
+			}
+		}
+		all = append(all, entry{info, name.Name()})
+	}
+	if above, err := os.Stat(filepath.Dir(folder)); err == nil {
+		for _, name := range d.cfg.AlsoLists {
+			all = append(all, entry{above, name})
+		}
+	}
+	return all, nil
+}

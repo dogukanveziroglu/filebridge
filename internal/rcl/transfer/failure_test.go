@@ -782,3 +782,43 @@ func TestRenameOnDiskReplacesNothing(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A server refuses to delete a temporary file, or does nothing, and rclone says that it is gone. Then the
+// queue would forget a file that stays there for ever.
+func TestDiscardLooksWhetherItIsGone(t *testing.T) {
+	t.Parallel()
+	var other atomic.Int32 // requests to the other address
+	answers := func(status int) *target {
+		return webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool {
+			switch {
+			case r.URL.Path == "/other":
+				other.Add(1)
+				return true
+			case r.Method != "DELETE":
+				return false
+			}
+			w.Header().Set("Location", "/other")
+			w.WriteHeader(status)
+			return true
+		})
+	}
+	files := New(runtime)
+	source := localDisk(t)
+	source.write("a", "A")
+	for name, to := range map[string]*target{
+		"ftp": ftpServer(t, ftpConfig{keeps: true}), "207": answers(http.StatusMultiStatus),
+		"302": answers(http.StatusFound), "307": answers(http.StatusTemporaryRedirect),
+	} {
+		u := newUpload(t, files, source.at("a"), to.at("a"))
+		if _, err := files.Upload(t.Context(), u, ignore); err != nil {
+			t.Fatal(err)
+		}
+		err := files.Discard(t.Context(), u)
+		if wire.CodeOf(err) != wire.CodeRemoteError || !strings.Contains(err.Error(), "fb-"+u.Item+".partial") {
+			t.Errorf("%s: got error %v, but the file is still there", name, err)
+		}
+	}
+	if other.Load() != 2 {
+		t.Errorf("%d requests went to the other address, so the test tests something else", other.Load())
+	}
+}

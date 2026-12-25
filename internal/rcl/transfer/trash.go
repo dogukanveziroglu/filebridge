@@ -9,7 +9,6 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
-	"github.com/rclone/rclone/backend/ftp"
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/sftp"
 )
@@ -97,12 +96,12 @@ func below(folder, name string) string {
 	return folder + "/" + name
 }
 
-// removesOnlyEmpty reports whether Rmdir certainly leaves a folder with something in it alone. WebDAV
-// deletes a folder with everything in it, and so can Samba with what it does not show, such as a link
-// that leads nowhere. For most others nobody has looked.
+// removesOnlyEmpty reports whether Rmdir certainly leaves a folder with something in it alone. WebDAV and
+// some FTP servers delete a folder with everything in it, and so can Samba with what it does not show, such
+// as a link that leads nowhere. For most others nobody has looked.
 func removesOnlyEmpty(b *rcl.Backend) bool {
 	switch b.Fs.(type) {
-	case *local.Fs, *sftp.Fs, *ftp.Fs:
+	case *local.Fs, *sftp.Fs:
 		return true
 	}
 	return false
@@ -134,7 +133,7 @@ func makeTrash(ctx context.Context, b *rcl.Backend, folder, name string) (err er
 			return err
 		}
 		makeErr := b.Fs.Mkdir(ctx, path)
-		if makeErr == nil && (isGone || isFTP(b)) { // FTP can never say more, and removes only empty ones
+		if makeErr == nil && isGone {
 			made = append(made, path)
 		}
 		if err := checkTrash(ctx, b, path); err != nil {

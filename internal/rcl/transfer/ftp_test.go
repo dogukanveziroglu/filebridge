@@ -32,6 +32,9 @@ type ftpConfig struct {
 	// drops is asked before the server makes a folder or lists one, with the command and the name. If it
 	// returns true, the connection ends.
 	drops func(command, name string) bool
+	// keeps makes the server refuse to delete a file, and takesAll makes it delete a folder with
+	// everything in it when it is asked to remove an empty one.
+	keeps, takesAll bool
 }
 
 // ftpServer serves a folder the way vsftpd does: it has no commands that describe one file,
@@ -127,7 +130,17 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 			} else {
 				say("257 %q", argument)
 			}
-		case "DELE", "RMD":
+		case "DELE":
+			if config.keeps {
+				say("550 failed")
+				break
+			}
+			result(os.Remove(onDisk(argument)))
+		case "RMD":
+			if config.takesAll {
+				result(os.RemoveAll(onDisk(argument)))
+				break
+			}
 			result(os.Remove(onDisk(argument)))
 		case "RNFR":
 			from = onDisk(argument)

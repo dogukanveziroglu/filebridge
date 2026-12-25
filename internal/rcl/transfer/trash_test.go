@@ -67,7 +67,7 @@ func TestTrashFolder(t *testing.T) {
 		want := maps.Clone(before)
 		want["docs/"+name+"/2026-12-23_140322_k3v9/a"] = "in the trash"
 		switch kind := t.Name()[strings.LastIndex(t.Name(), "/")+1:]; kind {
-		case "webdav", "smb": // that could take along what is in it
+		case "webdav", "smb", "ftp": // that could take along what is in it
 		case "local":
 			delete(want, name+"/")
 			fallthrough
@@ -302,6 +302,29 @@ func (t *Files) calls(to *target, path string) int {
 		return i.calls
 	}
 	return 0
+}
+
+// Some FTP servers, such as SwiFTP, delete a folder with everything in it when somebody asks for an empty one
+// to be removed. What another operation has put into it would be gone for good.
+func TestEmptyTrashStaysOnFTP(t *testing.T) {
+	t.Parallel()
+	var to *target
+	to = ftpServer(t, ftpConfig{takesAll: true, drops: func(command, name string) bool {
+		if command != "MKD" || !strings.HasSuffix(name, "/op2") {
+			return false
+		}
+		to.write("new/filebridge-trash/op3/a", "the only one")
+		return true
+	}})
+	to.write("docs/filebridge-trash/op1/a", "the only one")
+	folder(t, to.root, "new")
+	files := New(runtime)
+	files.Tidy(t.Context(), to.at("docs/filebridge-trash/op1"))
+	to.wantFile(t, "docs/filebridge-trash/op1/a", "the only one")
+	if _, err := files.TrashFolder(t.Context(), to.at("new"), "op2"); err == nil {
+		t.Error("the folder was not made")
+	}
+	to.wantFile(t, "new/filebridge-trash/op3/a", "the only one")
 }
 
 // A server can keep quiet about what is in a folder, and then delete it with the folder.

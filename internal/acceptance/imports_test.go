@@ -103,6 +103,78 @@ func TestOnlyKnownFunctionsOfRclone(t *testing.T) {
 	}
 }
 
+// deleting are the names of functions that delete something or give it another place, of rclone, of the
+// libraries of its backends and of Go.
+var deleting = []string{
+	"CleanUp", "Delete", "DirMove", "Move", "PosixRename", "Purge", "Remove", "RemoveAll", "RemoveDirectory", "Rename",
+	"RenamexNp", "Renameat", "Renameat2", "MoveFileEx", "Rmdir", "Unlink", "Unlinkat",
+}
+
+// whereItIsSafe has every function in internal/rcl that uses one of them, and why nothing of the user can be
+// lost there. Some follow links, go into mounted disks, delete a folder with what is in it, or replace what has
+// the new name, and a server can do any of that although the function says otherwise.
+var whereItIsSafe = map[string]string{
+	"door.go IsDirect":                  "only asks whether the backend can rename",
+	"door.go renameWith":                "replaces nothing: where the system has no such call, it looks before",
+	"open.go newFs":                     "forgets an opening in a map of this process",
+	"rename_darwin.go renameNoReplace":  "the system refuses it if something has the name",
+	"rename_linux.go renameNoReplace":   "the system refuses it if something has the name",
+	"rename_windows.go renameNoReplace": "the system refuses it if something has the name",
+	"transfer/move.go send":             "one rename, after a look at both places and at links that the server follows",
+	"transfer/move.go elsewhere":        "one rename, only of backends that do not replace what has the name",
+	"transfer/trash.go makeTrash":       "only folders that this call has made, and only where the server refuses that if something is in them",
+	"transfer/trash.go Tidy":            "only folders of the trash, and only where the server refuses that if something is in them",
+	"transfer/upload.go rename":         "gives a proven copy its name after a look whether it is free",
+	"transfer/upload.go remove":         "only for discard, which knows that the upload has written the file",
+	"transfer/upload.go discardHidden":  "gives the temporary file of an upload a name that the server shows",
+}
+
+// Whoever deletes in internal/rcl has to say here why it is safe. The functions are looked for by their names
+// alone, so that nobody can store one in a variable without being seen.
+func TestDeletingIsExplained(t *testing.T) {
+	folder := filepath.Join(root, "internal", "rcl")
+	found := map[string]bool{}
+	err := filepath.WalkDir(folder, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		files := token.NewFileSet()
+		f, err := parser.ParseFile(files, path, nil, 0)
+		if err != nil {
+			return err
+		}
+		for _, decl := range f.Decls {
+			name := "outside of a function"
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				name = fn.Name.Name
+			}
+			place := filepath.ToSlash(strings.TrimPrefix(path, folder+string(filepath.Separator))) + " " + name
+			ast.Inspect(decl, func(n ast.Node) bool {
+				used, ok := n.(*ast.SelectorExpr)
+				if !ok || !slices.Contains(deleting, used.Sel.Name) {
+					return true
+				}
+				if pkg, ok := used.X.(*ast.Ident); ok && pkg.Name == "queue" {
+					return true // queue.Move only describes a rename
+				}
+				if found[place] = true; whereItIsSafe[place] == "" {
+					t.Errorf("%s: %q is not in the table of this test, and uses %s", files.Position(used.Pos()), place, used.Sel.Name)
+				}
+				return true
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for place := range whereItIsSafe {
+		if !found[place] {
+			t.Errorf("%q deletes nothing any more; take it out of the table", place)
+		}
+	}
+}
+
 // Clients of the engine must not carry rclone with them, not even through another package.
 func TestCriterion2ClientsAreFreeOfRclone(t *testing.T) {
 	const module = "github.com/dogukanveziroglu/filebridge/internal/"
