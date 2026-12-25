@@ -126,8 +126,8 @@ jobs:
           - { os: ubuntu-latest, parts: others, race: -race }
           - { os: macos-latest, parts: queue state }
           - { os: macos-latest, parts: programs }
-          - { os: macos-latest, parts: rcl, race: -race }
-          - { os: macos-latest, parts: others, race: -race }
+          - { os: macos-latest, parts: rcl-files, race: -race }
+          - { os: macos-latest, parts: rcl-rest others, race: -race }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -184,7 +184,7 @@ jobs:
       fail-fast: false
       matrix:
         # Go looks at everything for the first system of each.
-        systems: [linux/amd64 linux/arm64 windows/amd64, darwin/arm64 darwin/amd64]
+        systems: [linux/amd64 linux/arm64, darwin/arm64 darwin/amd64 windows/amd64]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

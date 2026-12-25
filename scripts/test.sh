@@ -132,9 +132,12 @@ programs() { # NUMBER OF
 	fi
 }
 
-rcl() {
-	start rcl packages ./internal/rcl/...
-	if linux; then
+# rcl has two halves, which a slow computer does not run at the same time: what filebridge makes of rclone, and
+# the work with files on the disk and on servers.
+rcl() { # [HALF]
+	[ "${1:-}" = files ] || start rcl-rest packages $(go list ./internal/rcl/... | grep -v '/transfer$')
+	[ "${1:-}" = rest ] || start rcl-files packages ./internal/rcl/transfer
+	if linux && [ $# = 0 ]; then
 		need rcl TestNoServerIsNoSuccess TestMoveOnSMB TestMoveRefusedByOpenSSH TestLookAtLinksOnSMB TestMoveWithDisks \
 			TestMoveWithADiskThatHasAnotherPath TestEraseLeavesDisksAlone TestEraseWithoutStatx TestEraseWhereNobodyKnowsTheDisks \
 			TestEraseBelowADisk TestEraseWithDisks TestEraseWithADiskThatHasAnotherPath TestEraseWhileDisksAreMounted \
@@ -170,6 +173,7 @@ for part; do
 		number=${part#*-}
 		"${part%%-*}" "${number%%-*}" "${part##*-}"
 		;;
+	rcl-files | rcl-rest) rcl "${part#rcl-}" ;;
 	state | rcl | others) $part ;;
 	*) echo "there is no part $part" >&2 && exit 2 ;;
 	esac
