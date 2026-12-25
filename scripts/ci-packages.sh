@@ -4,8 +4,9 @@
 #	scripts/ci-packages.sh FOLDER          for all tests
 #	scripts/ci-packages.sh FOLDER servers  also Apache and two FTP servers, which the tests run without root
 #
-# The workflow keeps FOLDER between the runs, for as long as the image of the runner is the same. The servers of
-# Ubuntu are very slow now and then: 19 MB have taken more than three minutes, and everybody waits for the last job.
+# The workflow keeps FOLDER between the runs, one for each of the two, for as long as the image of the runner is
+# the same. The servers of Ubuntu are very slow now and then: 19 MB have taken more than three minutes, and
+# everybody waits for the last job.
 set -euo pipefail
 folder=$1
 
@@ -21,8 +22,10 @@ get() {
 if [ ! -e "$folder/complete" ]; then
 	as_root apt-get update
 	get "$folder/all" dbus-daemon gnome-keyring openssh-sftp-server samba
-	get "$folder/servers" apache2-bin vsftpd
-	get "$folder/proftpd" proftpd-core # it excludes vsftpd
+	if [ "${2:-}" = servers ]; then
+		get "$folder/servers" apache2-bin vsftpd
+		get "$folder/proftpd" proftpd-core # it excludes vsftpd
+	fi
 	sudo chown -R "$(id -u)" "$folder"
 	touch "$folder/complete"
 fi

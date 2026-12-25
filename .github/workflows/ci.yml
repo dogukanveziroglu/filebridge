@@ -108,7 +108,8 @@ jobs:
 
   # In parts that run at the same time, see scripts/test.sh. The race detector makes SQLite many
   # times slower. So on macOS, the tests that use it most run without it; on Linux, everything runs
-  # with it. GitHub runs up to 20 jobs of an account at the same time, and 5 of them on macOS.
+  # with it. The tests with files on servers need twice as long on macOS with it, so they have it there only
+  # after a merge. GitHub runs up to 20 jobs of an account at the same time, and 5 of them on macOS.
   test:
     needs: screens
     name: test (${{ matrix.os }}, ${{ matrix.parts }})
@@ -126,7 +127,7 @@ jobs:
           - { os: ubuntu-latest, parts: others, race: -race }
           - { os: macos-latest, parts: queue state }
           - { os: macos-latest, parts: programs }
-          - { os: macos-latest, parts: rcl-files, race: -race }
+          - { os: macos-latest, parts: rcl-files, race: "${{ github.event_name == 'push' && '-race' || '' }}" }
           - { os: macos-latest, parts: rcl-rest others, race: -race }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -161,7 +162,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/packages
-          key: packages-${{ steps.linux.outputs.image }}-${{ hashFiles('scripts/ci-packages.sh') }}
+          key: packages-${{ steps.linux.outputs.image }}-${{ hashFiles('scripts/ci-packages.sh') }}${{ contains(matrix.parts, 'rcl') && '-servers' || '' }}
       - if: runner.os == 'Linux'
         run: scripts/ci-packages.sh ~/packages ${{ contains(matrix.parts, 'rcl') && 'servers' || '' }}
       - env:
