@@ -153,8 +153,16 @@ func TestMoveToADiskThatIsNotMounted(t *testing.T) {
 	if reason := p.leftAlone(only); reason.Code != wire.CodeCannotMove {
 		t.Errorf("from one disk to another: %+v", reason)
 	}
-	// The engine stands still while the disk goes. On a busy computer it can be done with all of them
-	// before this test notices that it has begun. Then they go back in the same way.
+	// The engine stands still while the disk goes. It is quick, so this test looks at the disk itself to
+	// see that it has begun. If it is done with all of them all the same, they go back in the same way.
+	arrived := func(folder string) int {
+		t.Helper()
+		names, err := os.ReadDir(p.disk("keep/" + folder))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(names)
+	}
 	signal := func(s syscall.Signal) {
 		t.Helper()
 		if err := p.process.Process.Signal(s); err != nil {
@@ -168,13 +176,13 @@ func TestMoveToADiskThatIsNotMounted(t *testing.T) {
 			sources = append(sources, p.at("usb/"+from+"/"+name))
 		}
 		id = p.move("usb/"+to, wire.Sources(sources...)...)
-		p.await(id, "under way", func(t wire.Transfer) bool { return t.Files.Done >= 5 })
-		signal(syscall.SIGSTOP)
-		left, err := os.ReadDir(p.disk("keep/" + from))
-		if err != nil {
-			t.Fatal(err)
+		for deadline := time.Now().Add(time.Minute); arrived(to) < 5; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the move has not begun")
+			}
 		}
-		if len(left) > 0 {
+		signal(syscall.SIGSTOP)
+		if arrived(from) > 0 {
 			break
 		}
 		signal(syscall.SIGCONT)

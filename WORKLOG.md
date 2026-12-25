@@ -177,3 +177,9 @@
 - **Also (CodeRabbit, right):** the test for the functions of rclone reads import paths in all their spellings.
 - **Result:** all tests of the queue pass with the race detector, and those for the gates also with the pause.
 - **Files:** `internal/queue/service.go`, `internal/acceptance/imports_test.go`
+
+## 2026-12-25 04:52 — The disk test stops the engine in time
+- **Found:** the test that pulls a disk failed a second time on `main`, for the same reason: it asked the engine how far it was, and by the time of the answer all files had been moved.
+- **Done:** the test looks at the disk itself and stops the engine as soon as the first files have arrived. If all of them have been moved all the same, they go back and it begins again.
+- **Result:** six runs here stopped the engine after 16 to 18 of 2,000 files. With a pause that makes the test come too late three times in a row, it passes too.
+- **Files:** `internal/acceptance/movemounts_linux_test.go`
