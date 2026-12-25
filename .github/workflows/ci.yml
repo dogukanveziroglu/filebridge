@@ -156,12 +156,14 @@ jobs:
           sudo mount -t tmpfs -o size=4g,mode=1777 tmpfs /ram
           echo "TEST_TMPDIR=/ram" >> "$GITHUB_ENV"
       # Apache and two FTP servers for the tests, which run them without root. As packages, the last two exclude
-      # each other.
+      # each other. AppArmor lets ProFTPD at its own place read nothing of the tests.
       - if: runner.os == 'Linux' && contains(matrix.parts, 'rcl')
         run: |
           sudo apt-get install --yes --no-install-recommends apache2-bin vsftpd
           sudo cp /usr/sbin/vsftpd /usr/local/sbin/vsftpd
           sudo apt-get install --yes --no-install-recommends proftpd-core
+          sudo cp /usr/sbin/proftpd /usr/local/sbin/proftpd
+          sudo ln -s /usr/lib/proftpd /usr/local/lib/proftpd
       - env:
           RACE: ${{ matrix.race }}
           LOGS: ${{ runner.temp }}/logs

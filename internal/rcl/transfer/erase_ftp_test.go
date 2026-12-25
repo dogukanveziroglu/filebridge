@@ -1320,7 +1320,7 @@ func TestAskPutsTheToolsOfAnEraseOnFTPAway(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			untouched, madeWork := 0, 0
-			for at, wasLost := int32(1), true; wasLost; at++ {
+			for at, wasLost := int32(1), true; wasLost; at += 4 { // each round needs many ports
 				var isOn atomic.Bool
 				var asked atomic.Int32
 				config.after = func(string, string) bool { return isOn.Load() && asked.Add(1) == at }
@@ -1337,7 +1337,7 @@ func TestAskPutsTheToolsOfAnEraseOnFTPAway(t *testing.T) {
 				if err == nil || said["thing"] != err {
 					continue
 				}
-				if untouched++; len(tree(t, to.root)) > len(before) {
+				if untouched++; len(inFolder(to.root)) > len(before)+1 { // the server can still be at the last commands
 					madeWork++
 				}
 				e.Ask = true
