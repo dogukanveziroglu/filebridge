@@ -269,6 +269,11 @@ func longStarted() *Files {
 	return files
 }
 
+// forget makes it five minutes since a request to delete a file has got no answer.
+func (s *davServer) forget(files *Files, name string) {
+	files.items[idOfName(s.id, davTrash)].lost[name] = time.Now().Add(-goesOnFor)
+}
+
 // erase calls Erase. Whatever goes wrong in it, only what belongs to the test can be deleted, see take.
 func (s *davServer) erase(ctx context.Context, files *Files, ask bool, things ...queue.Erased) erased {
 	s.t.Helper()
@@ -954,12 +959,17 @@ func TestEraseAfterALostAnswerOnWebDAV(t *testing.T) {
 		}
 		s.erase(t.Context(), files, true, s.thing("b")).wantGone(t) // nobody has asked for that one
 
-		// The next call gets an answer for the same file, so nobody has to wait any more.
+		// The next call is refused. That says nothing about the first request, so a has no end yet.
 		isLost.Store(false)
+		got := s.erase(t.Context(), files, false, s.things("a", "b")...)
+		if _, hasEnded := got.ended["a"]; !errors.Is(got.err, queue.ErrAtWork) || hasEnded || wire.CodeOf(got.ended["b"]) != wire.CodeRemoteDenied {
+			t.Errorf("%+v", got)
+		}
+		s.forget(files, "a")
+		s.erase(t.Context(), files, true, s.things("a", "b")...).wantGone(t)
 		if got := s.erase(t.Context(), files, false, s.things("a", "b")...); got.err != nil || len(got.ended) != 2 {
 			t.Errorf("%+v", got)
 		}
-		s.erase(t.Context(), files, true, s.things("a", "b")...).wantGone(t)
 
 		// The server has done it. So no request is open, and the rest can go on at once.
 		isDone.Store(true)
@@ -1173,7 +1183,7 @@ func TestEraseBehindASlowGateway(t *testing.T) {
 		}
 
 		// After five minutes, somebody else must have locked it.
-		files.items[idOfName(s.id, davTrash)].unanswered = time.Now().Add(-goesOnFor)
+		s.forget(files, "a")
 		s.erase(t.Context(), files, true, things...).wantGone(t) // none of them
 		s.erase(t.Context(), files, true).wantGone(t)
 		got := s.erase(t.Context(), files, false, things[0])
@@ -1184,6 +1194,131 @@ func TestEraseBehindASlowGateway(t *testing.T) {
 		s.erase(t.Context(), New(runtime), false, things...).wantGone(t, "a", "b")
 		s.erase(t.Context(), New(runtime), true).wantGone(t) // nothing is there that a request could be about
 	})
+}
+
+// goesOn makes a server that is behind a gateway which gives up at once. It deletes the files only after release.
+func (s *davServer) goesOn(t *testing.T) (release func()) {
+	t.Helper()
+	wait := make(chan struct{})
+	var server sync.WaitGroup
+	s.hook = func(w http.ResponseWriter, r *http.Request, do http.HandlerFunc) bool {
+		if r.Method != "DELETE" {
+			return false
+		}
+		r = r.Clone(context.WithoutCancel(r.Context()))
+		server.Go(func() {
+			<-wait
+			do(nowhereToWrite{}, r)
+		})
+		w.WriteHeader(http.StatusGatewayTimeout)
+		return true
+	}
+	release = sync.OnceFunc(func() {
+		close(wait)
+		server.Wait()
+	})
+	t.Cleanup(release)
+	return release
+}
+
+// The server can still be at work on each request without an answer, and not only on the last one. The engine before
+// this one can have sent the first of them.
+func TestEraseAfterTwoLostAnswersOnWebDAV(t *testing.T) {
+	t.Parallel()
+	for _, isCrash := range []bool{false, true} {
+		everyDAV(t, func(t *testing.T, s *davServer) {
+			for _, name := range []string{"a", "b", "c"} {
+				s.write(davTrash+"/"+name, name)
+			}
+			release := s.goesOn(t)
+			files, a, b := longStarted(), s.thing("a"), s.thing("b")
+			wantCode(t, s.erase(t.Context(), files, false, a).err, wire.CodeRemoteTimeout)
+			if isCrash {
+				files = New(runtime)
+			}
+			wantCode(t, s.erase(t.Context(), files, false, b).err, wire.CodeRemoteTimeout)
+			for _, things := range [][]queue.Erased{{a}, {b}, nil} {
+				if got := s.erase(t.Context(), files, true, things...); !errors.Is(got.err, queue.ErrAtWork) || len(got.ended) != 0 {
+					t.Errorf("after a crash %v: a question about %d things: %+v", isCrash, len(things), got)
+				}
+			}
+			if !isCrash {
+				s.erase(t.Context(), files, true, s.thing("c")).wantGone(t) // nobody has asked for that one
+			}
+			release()
+			s.erase(t.Context(), files, true, a, b).wantGone(t, "a", "b")
+		})
+	}
+}
+
+// The engine knows of a request without an answer, and gets another refusal instead of what it wants to know. That says
+// nothing about the request.
+func TestEraseAfterALostAnswerAndARefusalOnWebDAV(t *testing.T) {
+	t.Parallel()
+	for what, isIt := range map[string]func(r *http.Request) bool{
+		"what it is": func(r *http.Request) bool { return r.Method == "OPTIONS" || r.URL.Path == "/status.php" },
+		"the list":   func(r *http.Request) bool { return r.Method == "PROPFIND" && r.Header.Get("Depth") == "1" },
+		"the file":   func(r *http.Request) bool { return r.Header.Get(checks) != "" },
+		"the second": func(r *http.Request) bool { return r.Method == "DELETE" },
+	} {
+		everyDAV(t, func(t *testing.T, s *davServer) {
+			s.write(davTrash+"/a", "A")
+			s.write(davTrash+"/b", "B")
+			release := s.goesOn(t)
+			files, a, b := longStarted(), s.thing("a"), s.thing("b")
+			wantCode(t, s.erase(t.Context(), files, false, a).err, wire.CodeRemoteTimeout)
+			var status atomic.Int32
+			s.hook = func(w http.ResponseWriter, r *http.Request, _ http.HandlerFunc) bool {
+				isRefused := status.Load() != 0 && isIt(r)
+				if isRefused {
+					w.WriteHeader(int(status.Load()))
+				}
+				return isRefused
+			}
+			for _, refusal := range []int{403, 404} {
+				status.Store(int32(refusal))
+				for _, ask := range []bool{true, false} {
+					got := s.erase(t.Context(), files, ask, a)
+					if !errors.Is(got.err, queue.ErrAtWork) || len(got.ended) != 0 {
+						t.Errorf("%s, %d, ask %v: %+v", what, refusal, ask, got)
+					}
+				}
+				if got := s.erase(t.Context(), files, true); !errors.Is(got.err, queue.ErrAtWork) {
+					t.Errorf("%s, %d, without things: %v", what, refusal, got.err)
+				}
+				if got := s.erase(t.Context(), files, false, b); errors.Is(got.err, queue.ErrAtWork) {
+					t.Errorf("%s, %d, for another file: %v", what, refusal, got.err)
+				}
+			}
+			// This one has to reach the user, or the engine would send a wrong password again and again.
+			if status.Store(401); what != "the file" {
+				wantCode(t, s.erase(t.Context(), files, false, a).err, wire.CodeRemoteAuthFailed)
+			}
+			status.Store(0)
+			release()
+			s.erase(t.Context(), files, true, a).wantGone(t, "a")
+		})
+	}
+}
+
+// Apache refuses to delete a file, and somebody puts a link in its place, which it does not list. So the list
+// says nothing about the name.
+func TestEraseWhenAFileBecomesALinkOnApache(t *testing.T) {
+	t.Parallel()
+	s := newDAVServer(t, serveApache)
+	s.write(davTrash+"/a", "A")
+	s.hook = func(w http.ResponseWriter, r *http.Request, _ http.HandlerFunc) bool {
+		if r.Method != "DELETE" {
+			return false
+		}
+		if err := os.Remove(filepath.Join(s.root, davTrash, "a")); err != nil {
+			t.Error(err)
+		}
+		link(t, s.root, davTrash+"/a", "nowhere")
+		w.WriteHeader(http.StatusForbidden)
+		return true
+	}
+	s.erase(t.Context(), longStarted(), false, s.thing("a")).wantStays(t, "a", wire.CodeCannotErase, "symbolic link")
 }
 
 // Between two looks at the folder there are many deletions, and each look sees all of them.

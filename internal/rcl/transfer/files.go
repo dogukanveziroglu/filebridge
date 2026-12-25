@@ -9,6 +9,7 @@ package transfer
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -64,8 +65,9 @@ type item struct {
 	// on with it. isSlow says that it is probably doing that. See renaming.stillAtWork.
 	unanswered time.Time
 	isSlow     bool
-	// about is the name of the file if the request was to delete one, see davErasing.
-	about string
+	// lost is for a folder in the trash: when requests to delete files in it have ended without an answer, by the names
+	// of the files. See davErasing.
+	lost map[string]time.Time
 }
 
 // forget is called when nothing is left to do about the file under the final name.
@@ -73,7 +75,20 @@ func (i *item) forget() { i.wrote, i.sure, i.suspect = "", false, false }
 
 // isNeeded reports whether a later call has to know what this one has learned.
 func (i *item) isNeeded() bool {
-	return i.wrote != "" || i.suspect || !i.proven.IsZero() || i.unused || time.Since(i.unanswered) < goesOnFor
+	return i.wrote != "" || i.suspect || !i.proven.IsZero() || i.unused || time.Since(i.unanswered) < goesOnFor ||
+		i.mayDelete()
+}
+
+// mayDelete reports whether the server can still be at work on a request of this engine to delete one of these files,
+// or any at all if there is no name. Only the time ends that: the answer to a second request for the same file says
+// nothing about the first one, which can still wait behind a gateway.
+func (i *item) mayDelete(names ...string) bool {
+	for name, since := range i.lost {
+		if time.Since(since) < goesOnFor && (len(names) == 0 || slices.Contains(names, name)) {
+			return true
+		}
+	}
+	return false
 }
 
 // take waits until no other call works on the upload. A call that has ended for its caller

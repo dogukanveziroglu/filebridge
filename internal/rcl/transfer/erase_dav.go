@@ -26,11 +26,12 @@ import (
 type davErasing struct {
 	*erasing
 	server  rcl.DAVServer
-	last    *item // knows of a request without an answer
+	last    *item // knows of the requests without an answer
 	things  []*davThing
 	shown   map[string]wire.Entry // what the last look into the folder has shown
 	hasSent bool                  // something that can change the server
 	stop    error                 // why this call sends nothing more
+	waits   bool                  // for the end of an earlier request, before it says why a file is still there
 }
 
 type davThing struct {
@@ -38,6 +39,7 @@ type davThing struct {
 	name      string // as the connection writes it
 	wasSeen   bool   // the server has shown it during this call
 	canBeGone bool   // the server was asked to delete it, and has not refused
+	isDeleted bool   // the server says so
 	why       error  // it is still there; nil if the next call has to go on with it
 }
 
@@ -54,29 +56,44 @@ func (w *erasing) onWebDAV(ctx context.Context) error {
 		}
 		d.things = append(d.things, &davThing{Erased: t, name: nameOf(path)})
 	}
-	var err error
-	d.server, err = w.b.DAVServer(ctx, w.folder)
+	err := d.run(ctx)
+	switch {
+	case err == nil, d.isAboutAll(err): // the user has to hear of a wrong login before it is tried too often
+		return err
+	case d.last.mayDelete(d.names()...): // whatever the server says or refuses to say this time
+		return errStillAtIt
+	case w.Ask && wire.CodeOf(err) == wire.CodeCannotErase:
+		return nil // nothing is ever sent to another server, so also the engine before this one has not asked it
+	}
+	return err
+}
+
+// names are those of the things. If there are none, the call is about everything.
+func (d *davErasing) names() (names []string) {
+	for _, t := range d.things {
+		names = append(names, t.name)
+	}
+	return names
+}
+
+func (d *davErasing) run(ctx context.Context) (err error) {
+	d.server, err = d.b.DAVServer(ctx, d.folder)
 	isOther := wire.CodeOf(err) == wire.CodeCannotErase
-	if err != nil && !(isOther && w.Ask) {
+	if err != nil && !(isOther && d.Ask) {
 		return err
 	}
 	if err := d.look(ctx); err != nil {
 		return err
 	}
-	if w.Ask {
-		// Nothing was ever sent to another server, so nobody has to wait for it. And what it does not show can be a
-		// link that leads nowhere.
-		if isOther {
-			return nil
-		}
+	if isOther {
+		return err // what this server does not show can be a link that leads nowhere
+	}
+	if d.Ask {
 		if err := d.report(ctx, d.things); err != nil {
 			return err
 		}
-		names := make([]string, len(d.things))
-		for i, t := range d.things {
-			names[i] = t.name
-		}
-		if len(names) == 0 { // then it is about everything that a request can have been for
+		names := d.names()
+		if len(names) == 0 { // everything that a request can have been for
 			names = slices.Collect(maps.Keys(d.shown))
 		}
 		if slices.ContainsFunc(names, d.mayGoOn) {
@@ -111,6 +128,9 @@ func (w *erasing) onWebDAV(ctx context.Context) error {
 		}
 		left = left[tried:]
 	}
+	if d.waits {
+		return errStillAtIt
+	}
 	return nil
 }
 
@@ -124,16 +144,11 @@ func (d *davErasing) isShown(t *davThing) bool {
 	return isShown
 }
 
-// mayGoOn reports whether the server can still be at work on a request to delete a file. Only the engine that has
-// sent it knows which one that is. After a restart, it can be any file that is still there.
+// mayGoOn reports whether the server can still be at work on a request to delete something that it shows. Only the engine
+// that has sent it knows which file that was. For some time after a start, it can be any file.
 func (d *davErasing) mayGoOn(name string) bool {
-	since := d.last.unanswered
-	if since.IsZero() {
-		since = d.files.started
-	} else if d.last.about != name {
-		return false
-	}
-	return d.shown[name].Kind == wire.File && time.Since(since) < goesOnFor
+	found, isShown := d.shown[name]
+	return isShown && d.last.mayDelete(name) || found.Kind == wire.File && time.Since(d.files.started) < goesOnFor
 }
 
 // look reads the folder of the operation. One answer shows both that something is gone and that the folder
@@ -192,10 +207,7 @@ func (d *davErasing) report(ctx context.Context, things []*davThing) error {
 	hasAsked, deleted := false, int64(0)
 	for _, t := range things {
 		isThere := d.isShown(t)
-		switch {
-		case t.wasSeen && !isThere:
-			deleted++
-		case !t.wasSeen:
+		if !isThere && !t.isDeleted { // it can also be a link now, which the list does not show
 			var err error
 			if isThere, err = d.isHidden(ctx, t); err != nil {
 				return err
@@ -205,7 +217,13 @@ func (d *davErasing) report(ctx context.Context, things []*davThing) error {
 		switch {
 		case !isThere:
 			gone = append(gone, t)
-		case t.why != nil && !d.Ask:
+			if t.wasSeen {
+				deleted++
+			}
+		case t.why == nil || d.Ask:
+		case d.last.mayDelete(t.name): // whatever the reason is, it can still go
+			d.waits = true
+		default:
 			d.ended(t.Name, t.canBeGone, d.reason(t))
 		}
 	}
@@ -299,17 +317,17 @@ func (d *davErasing) send(ctx context.Context, t *davThing) error {
 	outlives, end := d.files.runtime.Outlive(ctx)
 	defer end()
 	status, err := d.b.DeleteOnDAV(outlives, d.folder+"/"+t.name)
-	t.canBeGone = !hasRefused(status)
+	t.canBeGone, t.isDeleted = !hasRefused(status), err == nil
 	switch {
 	case status == http.StatusLocked && d.mayGoOn(t.name):
 		d.stop = errStillAtIt // it is probably its own work on the last request that has locked it
 	case hasAnswered(status):
-		if d.last.about == t.name {
-			d.last.unanswered = time.Time{}
-		}
 		d.wentAway(ctx, 0) // only a look knows more
 	case !rcl.WasNotSent(err):
-		d.last.unanswered, d.last.about = time.Now(), t.name
+		if d.last.lost == nil {
+			d.last.lost = make(map[string]time.Time)
+		}
+		d.last.lost[t.name] = time.Now()
 		if !d.isAboutAll(err) {
 			d.stop = wire.Errorf(wire.CodeRemoteTimeout, "nobody knows whether the server has got the request: %w", err)
 		}
