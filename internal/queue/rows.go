@@ -357,6 +357,11 @@ func packJSON(v any) string {
 	return string(data)
 }
 
+func scanNumber(row scanner) (n int64, err error) {
+	err = row.Scan(&n)
+	return n, err
+}
+
 // list runs a query and reads all its rows.
 func list[T any](tx *sql.Tx, scan func(scanner) (T, error), query string, args ...any) ([]T, error) {
 	rows, err := tx.Query(query, args...)

@@ -467,6 +467,11 @@ func shutdownHasher(f *hasher.Fs, shutdown func(context.Context) error) func(con
 // add records an open backend. Wrappers shut their base down themselves, so each
 // Shutdown is made to work only once.
 func (o *opening) add(f fs.Fs) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if slices.Contains(o.opened, f) { // an alias gives back the backend that it leads to
+		return
+	}
 	if features := f.Features(); features.Shutdown != nil {
 		shutdown := features.Shutdown
 		if h, ok := f.(*hasher.Fs); ok {
@@ -478,8 +483,6 @@ func (o *opening) add(f fs.Fs) {
 			return err
 		}
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
 	o.opened = append(o.opened, f)
 }
 

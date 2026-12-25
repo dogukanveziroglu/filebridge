@@ -679,9 +679,10 @@ func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 		if err := q.refuse(tx); err != nil {
 			return err
 		}
+		chosen := chosenBy{}
 		for i, e := range rows { // as long as another transfer works there, only that one counts
 			if again[i].how == toErase && e.n != 0 {
-				if err := again[i].isStillChosen(tx, t.n, e); err != nil {
+				if err := again[i].isStillChosen(tx, t.n, e, chosen); err != nil {
 					return err
 				}
 			}
@@ -706,9 +707,27 @@ func asked(transfer int64, some string) statement {
 	return sqlf("UPDATE trash SET restore = ?, problem = NULL WHERE n IN (SELECT trash FROM items WHERE transfer = ?"+some+")", transfer, transfer)
 }
 
+// chosenBy has the entries that some erases were asked for, by the numbers of the transfers.
+type chosenBy map[int64]map[int64]bool
+
+// has reports whether an erase was asked for an entry. It reads the items of each transfer only once.
+func (c chosenBy) has(tx *sql.Tx, transfer, entry int64) (bool, error) {
+	if c[transfer] == nil {
+		entries, err := list(tx, scanNumber, "SELECT trash FROM items WHERE transfer = ? AND how = 'erase'", transfer)
+		if err != nil {
+			return false, err
+		}
+		c[transfer] = make(map[int64]bool, len(entries))
+		for _, n := range entries {
+			c[transfer][n] = true
+		}
+	}
+	return c[transfer][entry], nil
+}
+
 // isStillChosen returns an error if another try of an erase would delete something that nobody has chosen for this
 // transfer. The entry can have what another erase has found at its place since, and other things can be inside of it.
-func (it item) isStillChosen(tx *sql.Tx, transfer int64, e trashRow) error {
+func (it item) isStillChosen(tx *sql.Tx, transfer int64, e trashRow, chosen chosenBy) error {
 	isSame := e.problem == nil || e.problem.Code != wire.CodeChanged
 	if !isSame && e.erased != 0 {
 		// A restore looks at nothing if a part can be gone, and gives the same code, see errErased.
@@ -724,14 +743,22 @@ func (it item) isStillChosen(tx *sql.Tx, transfer int64, e trashRow) error {
 	if !isSame {
 		return wire.Errorf(wire.CodeChanged, "something else is in the place of %q since it was chosen, so nothing was deleted; look at the trash, and choose it there again", shown(e.was()))
 	}
-	// See takesAlong. What goes along was seen as well if a later erase was asked for the same thing.
 	goesAlong, args := goesWith(e.at())
-	isOther, err := has(tx, "SELECT 1 FROM (SELECT DISTINCT restore FROM trash WHERE "+goesAlong+" AND restore <> ?) AS one WHERE NOT EXISTS (SELECT 1 FROM items WHERE transfer = one.restore AND trash = ? AND how = 'erase')",
-		append(args, transfer, e.n)...)
-	if err == nil && isOther {
-		err = wire.Errorf(wire.CodeChanged, "by now, other things that were deleted would go with %q than when it was chosen, so nothing was deleted; look at the trash, and choose it there again", shown(e.was()))
+	others, err := list(tx, scanNumber, "SELECT DISTINCT restore FROM trash WHERE "+goesAlong+" AND restore <> ?", append(args, transfer)...) // see takesAlong
+	if err != nil {
+		return err
 	}
-	return err
+	for _, other := range others {
+		// What goes along was seen as well if a later erase was asked for the same thing.
+		isSeen, err := chosen.has(tx, other, e.n)
+		if err != nil {
+			return err
+		}
+		if !isSeen {
+			return wire.Errorf(wire.CodeChanged, "by now, other things that were deleted would go with %q than when it was chosen, so nothing was deleted; look at the trash, and choose it there again", shown(e.was()))
+		}
+	}
+	return nil
 }
 
 // findAgain brings the places of what some items of a transfer have in the trash up to date, and returns the entries.

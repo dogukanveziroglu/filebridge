@@ -325,6 +325,35 @@ func TestCallEndsDuringAProbe(t *testing.T) {
 	}
 }
 
+// An alias is not a backend of its own: rclone gives back the one that it leads to. So a hasher below it is recorded
+// twice, and still has to be shut down once.
+func TestCloseAnAliasOfAHasher(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	trustedServer(t, s, "c_ssh", testssh.Config{}) // a hasher of the local disk has nothing to shut down
+	s.add("c_hasher", "hasher", map[string]string{"remote": "c_ssh:"})
+	s.add("c_top", "alias", map[string]string{"remote": "c_hasher:"})
+	s.add("c_other", "alias", map[string]string{"remote": "c_hasher:"})
+	for _, id := range []string{"c_top", "c_other", "c_hasher"} {
+		if err := openOnly(r, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- r.Close(t.Context()) }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("it is never closed")
+	}
+	if !hashers.TryLock() {
+		t.Fatal("no other hasher can be closed any more")
+	}
+	hashers.Unlock()
+}
+
 // After an edit nothing may be left of the old connection, also not the attempts to open
 // it, and also not for a connection that refers to it.
 func TestEditEndsAbandonedAttempts(t *testing.T) {
