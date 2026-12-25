@@ -375,9 +375,9 @@ func (e *thingOnSFTP) run() (isThere bool, err error) {
 	if !e.areStillThere() || !e.begins(e.thing.Name) {
 		return true, nil
 	}
-	folder, isGone := e.takeFile(e.place, e.shown)
+	folder, _, hasDeleted := e.takeFile(e.place, e.shown)
 	// The server has shown a link as what it leads to, or as nothing if that is not there now.
-	if isGone && (found == nil || found.isFolder()) && len(e.thing.Holds) > 0 {
+	if hasDeleted && (found == nil || found.isFolder()) && len(e.thing.Holds) > 0 {
 		if err := e.link(e.thing.Name, ""); err != nil {
 			e.end(err)
 			return true, nil
@@ -515,29 +515,30 @@ func (e *thingOnSFTP) deleted() {
 // take deletes something, or moves it into work if it is a folder with something in it. It reports whether
 // nothing is at the place any more.
 func (e *thingOnSFTP) take(at, shown string) bool {
-	folder, isGone := e.takeFile(at, shown)
+	folder, isGone, _ := e.takeFile(at, shown)
 	return isGone || folder != nil && e.takeFolder(at, shown, folder.mode)
 }
 
-// takeFile deletes something that is no folder. A folder is left alone and returned.
-func (e *thingOnSFTP) takeFile(at, shown string) (folder *onServer, isGone bool) {
+// takeFile deletes something that is no folder. A folder is left alone and returned. isGone without hasDeleted says that
+// nothing was at the place.
+func (e *thingOnSFTP) takeFile(at, shown string) (folder *onServer, isGone, hasDeleted bool) {
 	refusal := e.ask(func() error { return rcl.RemoveOnSFTP(e.c, at) })
 	if refusal == nil {
 		e.deleted()
-		return nil, true
+		return nil, true, true
 	}
 	found, err := e.look(at)
 	switch {
 	case err != nil:
 		e.stays(at, shown, err)
 	case found.isFolder():
-		return found, false
+		return found, false, false
 	case found == nil && (errors.Is(refusal, os.ErrNotExist) || e.hasNoLink(at)):
-		return nil, true
+		return nil, true, false
 	default:
 		e.stays(at, shown, refusal)
 	}
-	return nil, false
+	return nil, false, false
 }
 
 // takeFolder deletes a folder if it is empty, and else moves it into work.

@@ -351,6 +351,14 @@ func TestEraseTellsOfADeadLinkThatNothingShows(t *testing.T) {
 	if len(n.links) != 1 || n.links["shortcut:"] != 1 {
 		t.Errorf("links: %v", n.links)
 	}
+	// An earlier call has deleted a folder. The server cannot say that it was none, but nobody may call it a link.
+	n, err = to.erase(t, queue.Erase{Folder: to.at(inTrash), Operation: operation, Things: []queue.Erased{
+		{ID: "e2", Name: "folder", Kind: wire.Folder, Holds: []string{".filebridge-trash/2026-12-24_100000_a"}},
+	}})
+	n.wantGone(t, err, "folder")
+	if len(n.links) != 0 {
+		t.Errorf("a folder that was gone is called a link: %v", n.links)
+	}
 }
 
 // On a full disk a part of the thing goes first, before there is a folder to delete it in. If the call is interrupted
