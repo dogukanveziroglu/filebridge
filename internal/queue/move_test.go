@@ -143,7 +143,7 @@ func TestMoveWhenTheNameIsTaken(t *testing.T) {
 				}
 			}
 			got := b.files.servers[there].everything()
-			if len(want.tree) == 8 && got["t/a (2).b"] == "2" { // they are moved side by side
+			if want.tree["t/a (2).b"] != "" && got["t/a (2).b"] == "2" { // they are moved side by side
 				got["t/a (2).b"], got["t/a (3).b"] = got["t/a (3).b"], got["t/a (2).b"]
 			}
 			if !maps.Equal(got, want.tree) {
