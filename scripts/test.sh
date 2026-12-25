@@ -79,7 +79,7 @@ TestCorruptedUploads 50 TestTransfersAfterARestart 40
 share() { # FOLDER NUMBER OF
 	local files
 	files=$(go list -f '{{join .TestGoFiles " "}} {{join .XTestGoFiles " "}}' "./$1") || return 1
-	(cd "$1" && grep -hoE '^func Test[^a-z(][^(]*' $files) | cut -c6- | grep -vx TestMain |
+	(cd "$1" && grep -hoE '^func Test([^a-z(][^(]*)?[(]' $files) | cut -c6- | tr -d '(' | grep -vx TestMain |
 		SECONDS_OF=$seconds awk -v folder="$1:" '
 			BEGIN {
 				n = split(ENVIRON["SECONDS_OF"], word)
