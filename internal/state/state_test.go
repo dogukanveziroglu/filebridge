@@ -220,11 +220,14 @@ func TestTimesOfAnOldDatabase(t *testing.T) {
 			(1, 'file',    1, 't_1', 1, 'c', 'a', 't/a', 'T/A', 'file', 0),
 			(2, 'folder',  1, 't_1', 2, 'c', 'b', 't/b', 'T/B', 'tree', 0),
 			(3, 'no time', 1, 't_1', 3, 'c', 'c', 't/c', 'T/C', 'file', 0),
-			(4, 'removed', 9, 't_9', 9, 'c', 'd', 't/d', 'T/D', 'file', 0);
+			(4, 'removed', 9, 't_9', 9, 'c', 'd', 't/d', 'T/D', 'file', 0),
+			(5, 'first',   1, 't_1', 4, 'c', 'e', 't/e', 'T/E', 'file', 0),
+			(6, 'again',   1, 't_1', 4, 'c', 'e', 'u/e', 'U/E', 'file', 0);
 		INSERT INTO items (n, transfer, kind, source_connection, source_path, target_path, state, how, mtime) VALUES
 			(1, 1, 'file', 'c', 'a', 'a', 'done', 'trash', '2026-12-24T10:00:00Z'),
 			(2, 1, 'tree', 'c', 'b', 'b', 'done', 'trash', '2026-12-24T11:00:00Z'),
-			(3, 1, 'file', 'c', 'c', 'c', 'done', 'trash', NULL)`)
+			(3, 1, 'file', 'c', 'c', 'c', 'done', 'trash', NULL),
+			(4, 1, 'file', 'c', 'e', 'e', 'done', 'trash', '2026-12-24T12:00:00Z')`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +236,7 @@ func TestTimesOfAnOldDatabase(t *testing.T) {
 	}
 	var got string
 	err = db.write.QueryRow("SELECT group_concat(format('%s %s', id, coalesce(mtime, '-')), ', ' ORDER BY n) FROM trash").Scan(&got)
-	if want := "file 2026-12-24T10:00:00Z, folder -, no time -, removed -"; err != nil || got != want {
+	if want := "file 2026-12-24T10:00:00Z, folder -, no time -, removed -, first -, again 2026-12-24T12:00:00Z"; err != nil || got != want {
 		t.Errorf("got %s, want %s, %v", got, want, err)
 	}
 }

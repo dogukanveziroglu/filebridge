@@ -32,7 +32,7 @@ type fakeQueue struct {
 	created   *wire.NewTransfer
 	calls     []string
 	fail      map[string]error // the calls that fail
-	asked     func()           // called by Get, if set
+	asked     func()           // called by Get at its end, if set
 }
 
 func (q *fakeQueue) call(name string) (wire.Transfer, error) {
@@ -75,14 +75,14 @@ func (q *fakeQueue) List(context.Context) ([]wire.Transfer, error) {
 }
 
 func (q *fakeQueue) Get(_ context.Context, id string) (wire.Transfer, error) {
-	if q.asked != nil {
-		q.asked()
-	}
 	t, err := q.call("get " + id)
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	if len(q.steps) > 1 {
 		q.steps = q.steps[1:]
+	}
+	q.mu.Unlock()
+	if q.asked != nil { // last, because what it does can lead to the next question at once
+		q.asked()
 	}
 	return t, err
 }

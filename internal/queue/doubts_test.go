@@ -195,7 +195,8 @@ func TestEraseWhatIsNowhere(t *testing.T) {
 		if got, err := b.ForgetEntries(t.Context(), wire.ForgetTrash{Missing: true}); err != nil || got.Removed != 0 {
 			t.Errorf("got %+v, %v", got, err)
 		}
-		if got, err := b.ForgetEntries(t.Context(), wire.ForgetTrash{IDs: []string{b.entry("d").ID, b.entry("d/x").ID}}); err != nil || got.Removed != 2 {
+		if got, err := b.ForgetEntries(t.Context(), wire.ForgetTrash{IDs: []string{b.entry("d").ID, b.entry("d/x").ID}}); err != nil || got.Removed != 2 ||
+			!got.Entries[0].Unclear || !got.Entries[1].Unclear { // whoever looks for them has to know that
 			t.Errorf("got %+v, %v", got, err)
 		}
 		b.clean(t)

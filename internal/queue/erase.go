@@ -583,8 +583,12 @@ func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer) erro
 		if busy, err = has(tx, "SELECT 1 FROM uploads WHERE target_connection = ? AND target_key = ?", e.folder.Connection, key(e.folder.Path, true)); err != nil || busy {
 			return err
 		}
-		if busy, err = e.hasTheWay(tx); err != nil || busy {
+		if busy, err = e.hasTheWay(tx); err != nil {
 			return err
+		}
+		if busy { // each of the others would find the same, after one more question to the server
+			later := time.Now().Add(takenPause).UnixMilli()
+			return exec(tx, e.change("not_before = ?", []any{later}, "state = 'queued' AND not_before < ?", later))
 		}
 		var from []string
 		if from, moved, err = settleAll(tx, answers); err != nil || moved != nil {
@@ -1106,6 +1110,10 @@ func (s *Service) ForgetEntries(ctx context.Context, f wire.ForgetTrash) (forgot
 		if err != nil {
 			return err
 		}
+		doubts, err := findDoubts(tx)
+		if err != nil {
+			return err
+		}
 		var left places
 		for _, e := range rows {
 			id, err := takeOff(tx, e)
@@ -1115,7 +1123,7 @@ func (s *Service) ForgetEntries(ctx context.Context, f wire.ForgetTrash) (forgot
 			from[id] = true
 			left.add(e.at())
 			one := e.show()
-			one.Transfer = id
+			one.Transfer, one.Unclear = id, doubts.about(e) != nil
 			forgotten.Entries = append(forgotten.Entries, one)
 		}
 		forgotten.Removed = len(rows)

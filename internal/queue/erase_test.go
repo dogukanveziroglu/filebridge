@@ -396,23 +396,34 @@ func TestLinkGoesWithItsFolder(t *testing.T) {
 		b.files.set(func() { v.disks = nil })
 		b.finish(b.restoreOne("home").ID)
 		behind("when it is back", "home/sub/data")
-		b.finish(b.remove(at(there, "home/sub")).ID)
+		var many []wire.Location
+		for i := range 20 {
+			many = append(many, at(there, fmt.Sprint("home/more ", i)))
+			b.files.set(func() { v.put(many[i].Path, "more") })
+		}
+		b.finish(b.remove(append(many, at(there, "home/sub"))...).ID)
 		behind("in the trash of its folder", "home/.filebridge-trash/op/sub/data")
 		if e := b.entry("home/sub"); e.Holds != 1 {
 			t.Errorf("only x goes with it: %+v", e)
 		}
-		if got := b.totals(wire.TrashFilter{}); got.Things != 3 || got.Holds != 0 {
+		if got := b.totals(wire.TrashFilter{}); got.Things != 23 || got.Holds != 0 {
 			t.Errorf("got %+v", got)
 		}
-		// Without the link, nobody would find y any more. So that goes first, however long it takes.
+		// Without the link, nobody would find y any more. So that goes first, however long it takes. Meanwhile the
+		// server is asked about the other folder once a second, and not once more for each thing in it.
 		b.files.hook = func(_ context.Context, call string) error {
 			if strings.HasPrefix(call, "erase ") && strings.HasSuffix(call, "/data/.filebridge-trash/op") {
 				time.Sleep(time.Minute)
 			}
 			return nil
 		}
-		if tr := b.finish(b.empty().ID); tr.Files != (wire.FileCounts{Total: 2, Done: 2}) || len(b.trash("")) != 0 {
+		const asks = "folder c_1:home/.filebridge-trash/op"
+		before := b.files.count(asks)
+		if tr := b.finish(b.empty().ID); tr.Files != (wire.FileCounts{Total: 22, Done: 22}) || len(b.trash("")) != 0 {
 			t.Errorf("got %+v, and the list has %q", tr.Files, b.inTrash())
+		}
+		if n := b.files.count(asks) - before; n < 50 || n > 70 {
+			t.Errorf("in a minute, the server was asked %d times", n)
 		}
 		if got, want := b.without(there), map[string]string{"disk/": "", "home/": ""}; !maps.Equal(got, want) {
 			t.Errorf("got %v, want %v", got, want)

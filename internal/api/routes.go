@@ -225,13 +225,18 @@ func (s *server) trash(r *http.Request) (any, error) {
 		return nil, err
 	}
 	page, err := s.Transfers.Trash(r.Context(), which, q.Get("cursor"))
-	entries := make([]wire.TrashEntry, len(page.Entries))
-	for i, e := range page.Entries {
+	page.Entries = s.entries(page.Entries)
+	return page, err
+}
+
+// entries returns entries of the trash without what a client must not see.
+func (s *server) entries(all []wire.TrashEntry) []wire.TrashEntry {
+	entries := make([]wire.TrashEntry, len(all))
+	for i, e := range all {
 		e.Problem = s.reason(e.Problem)
 		entries[i] = e
 	}
-	page.Entries = entries
-	return page, err
+	return entries
 }
 
 // checkID refuses an empty id of a connection. A variable that a script has not set must not stand for all
@@ -295,7 +300,9 @@ func (s *server) forgetTrash(r *http.Request) (any, error) {
 	if err := checkID(chosen.Connection); err != nil {
 		return nil, err
 	}
-	return s.Transfers.ForgetEntries(r.Context(), chosen)
+	forgotten, err := s.Transfers.ForgetEntries(r.Context(), chosen)
+	forgotten.Entries = s.entries(forgotten.Entries)
+	return forgotten, err
 }
 
 // transfer is t as clients may see it.

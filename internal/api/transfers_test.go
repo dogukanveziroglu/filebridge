@@ -484,7 +484,7 @@ func (q *fakeQueue) EraseTrash(_ context.Context, e wire.EraseTrash) (wire.Trans
 func (q *fakeQueue) ForgetEntries(_ context.Context, f wire.ForgetTrash) (wire.ForgottenTrash, error) {
 	q.forget = f
 	_, err := q.note("forget")
-	return wire.ForgottenTrash{Removed: 7, Entries: []wire.TrashEntry{}}, err
+	return wire.ForgottenTrash{Removed: 7, Entries: q.trash.Entries}, err
 }
 
 func TestTrashRoutes(t *testing.T) {
@@ -634,6 +634,10 @@ func TestFilterOfTheTrash(t *testing.T) {
 	// The text of a problem can repeat what a server has said.
 	if page.Entries[0].Problem == nil || page.Entries[0].Problem.Message != "cannot open [redacted]" || strings.Contains(w.Body.String(), password) || page.Entries[1].Problem != nil {
 		t.Errorf("got %s", w.Body)
+	}
+	w = f.do(http.MethodPost, "/v1/trash/forget", `{"missing":true}`, nil)
+	if got := answer[wire.ForgottenTrash](t, w, http.StatusOK); len(got.Entries) != 2 || got.Entries[0].Problem.Message != "cannot open [redacted]" || strings.Contains(w.Body.String(), password) {
+		t.Errorf("forget says %s", w.Body)
 	}
 	if problem.Message != "cannot open "+password {
 		t.Error("the entry of the queue was changed")
