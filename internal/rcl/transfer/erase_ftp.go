@@ -1,0 +1,902 @@
+package transfer
+
+import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/queue"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// FTP has no request that tells a folder from a link to one, or whether a disk is mounted in it, and no list is
+// certainly complete. So things are deleted only on servers of which we know what they do:
+//
+//   - vsftpd says its name. Its lists have everything and show every link as one, and it tells where the current
+//     folder really is. It never says why it refuses something.
+//   - ProFTPD and Pure-FTPd give numbers to the folders in their lists, and say why they refuse something. With
+//     some settings they show a link as what it leads to, or do not show it at all, and a list can end too early.
+//
+// DELE takes away a link and never what it leads to, and RMD an empty folder and nothing else. A few other
+// servers delete a folder with everything in it, so every call tries RMD with a folder of its own first. With the
+// words for a folder that is not empty, the servers of the second kind then prove that something is a real folder,
+// no link and no place where a disk is mounted.
+//
+// A folder is emptied in a work folder beside it. There nobody else can put a link in the place of something. And
+// that it can be moved there is the only proof on vsftpd that it is not the place of a mounted disk.
+
+// ftpSession is a connection to a server for work in the folder of one operation.
+type ftpSession struct {
+	*rcl.FTPConnection
+	backend  *rcl.Backend
+	remote   string // the folder of the operation, as the connection writes it
+	base     string // the same, as the server writes it
+	top      string // the folder that has the trash; "" for the root of the server
+	isVsftpd bool
+	listings []string // to list a folder, until everything in it was seen
+	notEmpty string   // the answer to RMD for a folder with something in it, see withoutPath
+}
+
+// dialFTP opens the connection. It does not look at the folder of the operation.
+func dialFTP(ctx context.Context, b *rcl.Backend, folder string) (*ftpSession, error) {
+	conn, err := b.TakeFTP(ctx, folder)
+	if err != nil {
+		return nil, err
+	}
+	s := &ftpSession{FTPConnection: conn, backend: b, remote: folder}
+	if err := s.arrive(); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *ftpSession) arrive() error {
+	full := s.backend.FTPPath(s.remote)
+	above := folderOf(full)
+	if queue.IsTrash(nameOf(above)) && !queue.IsTrash(nameOf(full)) {
+		above = folderOf(above)
+	}
+	inside := strings.TrimPrefix(strings.TrimPrefix(full, above), "/")
+	if !strings.HasPrefix(full, "/") {
+		above = "./" + above // a name can begin with a dash or a tilde
+	}
+	answers, err := s.Send("CWD "+cmp.Or(above, "/"), "PWD", "STAT")
+	if err != nil {
+		return err
+	}
+	if !answers[0].IsDone() {
+		return wire.Errorf(answers[0].CodeOr(wire.CodePathNotFound), "the server does not open the folder in which %q was; perhaps its disk is not mounted: %s", s.backend.Shown(s.remote), answers[0])
+	}
+	top, ok := currentFolder(answers[1])
+	if !ok {
+		return wire.Errorf(wire.CodeCannotErase, "the server does not say which folder is the current one: %s", answers[1])
+	}
+	s.top = strings.TrimSuffix(top, "/")
+	s.base = s.top + "/" + inside
+	s.isVsftpd = answers[2].IsDone() && strings.Contains(answers[2].Text, "vsFTPd")
+	return nil
+}
+
+// currentFolder reads the answer to PWD, in which a quote sign in a name is written twice.
+func currentFolder(answer rcl.FTPAnswer) (path string, ok bool) {
+	first, last := strings.Index(answer.Text, `"`), strings.LastIndex(answer.Text, `"`)
+	if answer.Code != 257 || last <= first+1 {
+		return "", false
+	}
+	return strings.ReplaceAll(answer.Text[first+1:last], `""`, `"`), true
+}
+
+// prove finds out which server this is, and makes sure that no link leads to the folder of the operation, and
+// that RMD can be trusted. Nothing may be deleted before that.
+func (s *ftpSession) prove() error {
+	folders := []string{s.base} // those of the trash
+	if above := folderOf(s.base); above != s.top {
+		folders = append(folders, above)
+	}
+	var commands []string
+	for _, folder := range folders {
+		commands = append(commands, "MLST "+folder)
+	}
+	answers, err := s.Send(commands...)
+	if err != nil {
+		return err
+	}
+	for i, folder := range folders {
+		for line := range strings.Lines(answers[i].Text) {
+			if facts, _ := cutFacts(strings.TrimSpace(line)); isLinkIn(facts) {
+				return s.isElsewhere(folder, answers[i])
+			}
+		}
+	}
+	if err := s.enter(s.base); err != nil {
+		return err
+	}
+	if s.isVsftpd {
+		s.listings = []string{rcl.FTPAll}
+		return s.tryRMD(folders)
+	}
+	s.listings = []string{rcl.FTPFacts, rcl.FTPAll} // the first one can leave out links that lead nowhere
+	has, isOff := s.HasFacts()
+	list := ftpList{}
+	if has {
+		if list, err = s.read(s.base, rcl.FTPFacts); err != nil {
+			return err
+		}
+	}
+	switch {
+	case isOff:
+		return wire.Errorf(wire.CodeCannotErase, "the option disable_mlsd of the connection is on, and without these lists filebridge cannot find out how this FTP server deletes, so everything stays")
+	case list.number == "":
+		return wire.Errorf(wire.CodeCannotErase, "filebridge knows only of vsftpd, ProFTPD and Pure-FTPd how they delete, and this is another FTP server, so everything stays; delete it on the server, and take it off the list")
+	}
+	return s.tryRMD(folders)
+}
+
+// tryRMD finds out whether RMD leaves a folder alone that has something in it. It tries that with a folder of its
+// own, also with one that an earlier call has left behind. Then it asks for the end of the folders of the trash,
+// which are not empty: only a real folder gets the same answer, and a link another one.
+func (s *ftpSession) tryRMD(folders []string) error {
+	outer := s.base + "/fb-empty.partial"
+	inner := outer + "/fb-empty.partial"
+	first, err := s.Send("MKD "+outer, "MKD "+inner, "RMD "+outer)
+	if err != nil {
+		return err
+	}
+	made, full := first[0], first[2]
+	if full.IsDone() {
+		folders = nil
+	}
+	var commands []string
+	for _, folder := range folders { // while the outer one is there
+		commands = append(commands, "RMD "+folder)
+	}
+	answers, err := s.Send(append(commands, "RMD "+inner, "RMD "+inner, "RMD "+outer)...)
+	if err != nil {
+		return err
+	}
+	last := answers[len(folders):]
+	if full.IsDone() || !last[0].IsDone() || !last[2].IsDone() { // it was not there, or RMD is not allowed
+		return wire.Errorf(made.CodeOr(wire.CodeCannotErase), "filebridge cannot make sure that this FTP server deletes only empty folders, so everything stays; it has tried that with folders of its own, which also fails if the disk is full, or if this account may not make and delete folders: %s; %s; %s", made, full, last[2])
+	}
+	s.notEmpty = withoutPath(full, outer)
+	if s.isVsftpd {
+		return nil
+	}
+	if withoutPath(last[1], inner) == s.notEmpty { // for a folder that is not there
+		return wire.Errorf(wire.CodeCannotErase, "the FTP server does not say why it refuses to delete a folder, so nobody can tell a folder from a link to one, and everything stays; delete it on the server, and take it off the list")
+	}
+	for i, folder := range folders {
+		if withoutPath(answers[i], folder) != s.notEmpty {
+			return s.isElsewhere(folder, answers[i])
+		}
+	}
+	return nil
+}
+
+// withoutPath is an answer in words that are the same for every path.
+func withoutPath(answer rcl.FTPAnswer, path string) string {
+	return strings.ReplaceAll(answer.String(), path, "")
+}
+
+// isElsewhere is the error for a folder that does not prove to be a real one.
+func (s *ftpSession) isElsewhere(path string, answer rcl.FTPAnswer) error {
+	return wire.Errorf(wire.CodeChanged, "%q does not seem to be a real folder; perhaps it is a link to another one: %s", s.name(path), answer)
+}
+
+// name is a path of the server as the user knows it.
+func (s *ftpSession) name(path string) string {
+	if inside, isInside := strings.CutPrefix(path, s.base); isInside {
+		return s.backend.Shown(s.remote + inside)
+	}
+	return s.backend.Shown(folderOf(s.remote))
+}
+
+// enter makes a folder the current one. A server that tells the real path shows here that there is a link.
+func (s *ftpSession) enter(path string) error {
+	answers, err := s.Send("CWD "+path, "PWD")
+	if err != nil {
+		return err
+	}
+	if !answers[0].IsDone() {
+		return wire.Errorf(answers[0].CodeOr(wire.CodePathNotFound), "the server does not open the folder %q; perhaps its disk is not mounted: %s", s.name(path), answers[0])
+	}
+	if is, ok := currentFolder(answers[1]); !ok || is != path {
+		return s.isElsewhere(path, answers[1])
+	}
+	return nil
+}
+
+// ftpEntry is something in a folder as the server shows it.
+type ftpEntry struct {
+	name string
+	// kind is Folder also for a link that the server shows as what it leads to. File is everything that is
+	// neither a folder nor a link.
+	kind  wire.EntryKind
+	size  *int64
+	mtime *time.Time
+}
+
+// ftpList is the list of a folder.
+type ftpList struct {
+	entries []ftpEntry
+	// hasItself says that the folder is in its own list, as ".". It is missing if the server could not read
+	// the folder, and some say nothing else about that.
+	hasItself bool
+	// number stands for the folder, and above for the one that it is in, if the server gives numbers.
+	number, above string
+}
+
+// look reads a folder.
+func (s *ftpSession) look(path, way string) (ftpList, error) {
+	if way == rcl.FTPAll { // this one takes no path
+		if err := s.enter(path); err != nil {
+			return ftpList{}, err
+		}
+	}
+	list, err := s.read(path, way)
+	if err == nil && !list.hasItself && way == s.listings[0] {
+		err = wire.Errorf(wire.CodeRemoteDenied, "the server does not show what is in the folder %q; perhaps nobody may read it", s.name(path))
+	}
+	return list, err
+}
+
+// read asks for a list, with FTPAll for that of the current folder, which has to be the one with the path.
+func (s *ftpSession) read(path, way string) (ftpList, error) {
+	at := path
+	if way == rcl.FTPAll {
+		at = ""
+	}
+	lines, err := s.List(way, at)
+	if refused := (*rcl.FTPRefused)(nil); errors.As(err, &refused) {
+		return ftpList{}, wire.Errorf(refused.CodeOr(wire.CodeRemoteDenied), "the server does not send the list of the folder %q: %s", s.name(path), refused)
+	}
+	if err != nil {
+		return ftpList{}, err
+	}
+	return readFTPList(lines), nil
+}
+
+// readFTPList reads the lines of a list. It leaves out what nobody understands, and names that would lead
+// out of the folder.
+func readFTPList(lines []string) ftpList {
+	var list ftpList
+	for _, line := range lines {
+		facts, name := cutFacts(line)
+		entry, ok := ftpEntry{name: name, kind: wire.File}, true
+		switch strings.ToLower(facts["type"]) {
+		case "":
+			if entry, ok = readLongLine(line); entry.name == "." {
+				list.hasItself = true
+			}
+		case "cdir":
+			list.hasItself, list.number = true, facts["unique"]
+			continue
+		case "pdir":
+			list.above = facts["unique"]
+			continue
+		case "dir":
+			entry.kind = wire.Folder
+		default:
+			if isLinkIn(facts) {
+				entry.kind = wire.Link
+			}
+			if size, err := strconv.ParseInt(facts["size"], 10, 64); err == nil {
+				entry.size = &size
+			}
+			modified, _, _ := strings.Cut(facts["modify"], ".")
+			if t, err := time.Parse("20060102150405", modified); err == nil {
+				entry.mtime = &t
+			}
+		}
+		if ok && entry.name != "" && entry.name != "." && entry.name != ".." && !strings.Contains(entry.name, "/") {
+			list.entries = append(list.entries, entry)
+		}
+	}
+	return list
+}
+
+// isLinkIn reports whether the facts are those of a link. There are two ways to write that.
+func isLinkIn(facts map[string]string) bool {
+	kind := strings.ToLower(facts["type"])
+	return strings.HasPrefix(kind, "os.unix=slink") || strings.HasPrefix(kind, "os.unix=symlink")
+}
+
+// cutFacts reads a line of a list for programs, such as "type=file;size=5; name". There are no facts if it
+// is none.
+func cutFacts(line string) (facts map[string]string, name string) {
+	before, name, _ := strings.Cut(line, "; ")
+	facts = map[string]string{}
+	for fact := range strings.SplitSeq(strings.TrimSuffix(before, ";"), ";") {
+		key, value, isFact := strings.Cut(fact, "=")
+		if !isFact || strings.Contains(key, " ") {
+			return nil, ""
+		}
+		facts[strings.ToLower(key)] = value
+	}
+	return facts, name
+}
+
+// longLine is a line of the lists that are made for people. Owners can have a space in their names, so only the
+// date shows where the name begins.
+var longLine = regexp.MustCompile(`^(\S)\S{9,11}\s+\d+\s+(?:.*?\s)??(\d+)\s+(?:[^\s\d]\S*\s+\d{1,2}|\d{1,2}\s+[^\s\d]\S*)\s+(?:\d{1,2}:\d{2}|\d{4}) (.+)$`)
+
+func readLongLine(line string) (entry ftpEntry, ok bool) {
+	m := longLine.FindStringSubmatch(line)
+	if m == nil {
+		return ftpEntry{}, false
+	}
+	entry = ftpEntry{name: m[3], kind: wire.File}
+	size, err := strconv.ParseInt(m[2], 10, 64)
+	switch {
+	case m[1] == "d":
+		entry.kind = wire.Folder
+	case m[1] == "l":
+		// Then comes what it leads to. The size of a link is the length of that, and tells which arrow it is if
+		// there is one in a name.
+		const arrow = " -> "
+		end := int64(len(entry.name)-len(arrow)) - size
+		if err != nil || end < 0 || !strings.HasPrefix(entry.name[end:], arrow) {
+			end = int64(strings.Index(entry.name, arrow))
+		}
+		if end < 0 {
+			return ftpEntry{}, false
+		}
+		entry.name, entry.kind = entry.name[:end], wire.Link
+	case m[1] == "-" && err == nil:
+		entry.size = &size
+	}
+	return entry, true
+}
+
+// tidyFTP removes the empty folder of an operation, and the trash above it if nothing else is in there. Nobody
+// calls it again. So if the connection is lost, it tries once more, or what prove has made could stay for ever.
+func tidyFTP(ctx context.Context, b *rcl.Backend, folder string) error {
+	err := tidyFTPOnce(ctx, b, folder)
+	if err != nil && b.CodeOf(err).Retryable() {
+		err = tidyFTPOnce(ctx, b, folder)
+	}
+	return err
+}
+
+func tidyFTPOnce(ctx context.Context, b *rcl.Backend, folder string) error {
+	s, err := dialFTP(ctx, b, folder)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	if err := s.prove(); err != nil {
+		return err
+	}
+	commands := []string{"CWD " + cmp.Or(s.top, "/"), "RMD " + s.base}
+	if above := folderOf(s.base); above != s.top {
+		commands = append(commands, "RMD "+above)
+	}
+	_, err = s.Send(commands...)
+	return err
+}
+
+// ftpErase is one call of Erase on an FTP server.
+type ftpErase struct {
+	*erasing
+	*ftpSession
+	prefix string // of the names in the work folders, another one in every call
+	moved  int
+}
+
+// ftpThing is one thing to delete.
+type ftpThing struct {
+	queue.Erased
+	path   string // on the server
+	work   string // the folder in which a folder is emptied
+	number string // of the work folder, if the server gives numbers
+	// tried says that this call has done what it can, and isDeleted that the server has said yes to it.
+	tried, isDeleted bool
+	// wasCleared says that this call has emptied the work folder of an earlier one.
+	wasCleared bool
+	wasMoved   bool  // it is in the work folder, or was, perhaps only a part of it
+	stays      int   // how many files and folders cannot be deleted
+	why        error // the reason for the first of them
+}
+
+func (t *ftpThing) stay(why error) {
+	if t.stays++; t.why == nil {
+		t.why = why
+	}
+}
+
+func (t *ftpThing) reason() error {
+	switch {
+	case t.stays == 1:
+		return t.why
+	case t.stays > 1:
+		return wire.Errorf(wire.CodeOf(t.why), "%d files and folders cannot be deleted, the first one for this reason: %s", t.stays, textOf(t.why))
+	}
+	return wire.Errorf(wire.CodeRemoteError, "the server says that it has deleted %q, but still shows it", t.Name)
+}
+
+// onFTP deletes things on an FTP server.
+func (w *erasing) onFTP(ctx context.Context) error {
+	s, err := dialFTP(ctx, w.b, w.folder)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	if err := s.prove(); err != nil {
+		if w.Ask && wire.CodeOf(err) == wire.CodeCannotErase {
+			return nil // the server is not at work, and nobody can tell what is gone
+		}
+		return err
+	}
+	open := make([]*ftpThing, 0, len(w.Things))
+	for _, t := range w.Things {
+		path, err := w.b.Path(below(w.folder, t.Name))
+		if err == nil && (folderOf(path) != w.folder || !itemID.MatchString(t.ID)) {
+			err = wire.Errorf(wire.CodeInternal, "%q cannot be a thing in the trash", t.Name)
+		}
+		name := ""
+		if err == nil {
+			if name = nameOf(w.b.FTPPath(path)); !rcl.CanSendFTP(name) {
+				err = errFTPName(w.b.Shown(path))
+			}
+		}
+		if err == nil {
+			open = append(open, &ftpThing{Erased: t, path: s.base + "/" + name, work: s.base + "/fb-" + t.ID + ".partial"})
+		} else if !w.Ask {
+			w.ended(t.Name, false, err)
+		}
+	}
+	e := &ftpErase{erasing: w, ftpSession: s, prefix: strings.ToLower(rand.Text()[:8])}
+	err = e.erase(ctx, open)
+	switch wire.CodeOf(err) {
+	case wire.CodePathNotFound, wire.CodeChanged, wire.CodeCannotErase: // they mean that nothing has happened
+		return wire.Errorf(wire.CodeRemoteError, "the trash has changed while things in it were deleted: %s", textOf(err))
+	}
+	return err
+}
+
+func errFTPName(path string) error {
+	return wire.Errorf(wire.CodeRemoteError, "the name of %q has a character that cannot be sent to an FTP server; delete it on the server", path)
+}
+
+const (
+	// commandsAtOnce is how many commands are sent before the first answer. If the connection is lost, the
+	// server can still carry out so many. Each of them takes a moment and names one place in the trash, so
+	// nobody has to wait for that.
+	commandsAtOnce = 32
+	// thingsPerLook is after how many things a look tells which of them are gone. Until then, the caller hears
+	// only their number. If there are very many, it is a tenth of them, because every look shows them all.
+	thingsPerLook = 100
+)
+
+// erase tries once to delete each thing. Only a look after that tells which of them are gone.
+func (e *ftpErase) erase(ctx context.Context, open []*ftpThing) error {
+	for {
+		shown, err := e.shown(open)
+		if err != nil {
+			return err
+		}
+		var gone, missing, begun, later []*ftpThing
+		var next []ftpItem
+		var tools []string
+		atOnce := max(thingsPerLook, len(open)/10)
+		for _, t := range open {
+			entry, isThere := shown[nameOf(t.path)]
+			_, hasWork := shown[nameOf(t.work)]
+			switch {
+			case !isThere && !hasWork && t.isDeleted:
+				gone = append(gone, t)
+			case !isThere && !hasWork:
+				missing = append(missing, t)
+			case e.Ask:
+				if isThere && hasWork { // the last call was perhaps interrupted before it has moved anything there
+					tools = append(tools, "RMD "+t.work)
+				}
+			case t.tried, hasWork && t.wasCleared:
+				e.ended(t.Name, hasWork, t.reason())
+			case len(begun)+len(next) >= atOnce:
+				later = append(later, t)
+			case hasWork:
+				begun = append(begun, t)
+			case t.wasMoved: // and is gone, so this is another one
+				e.ended(t.Name, false, wire.Errorf(wire.CodeChanged, "something else is at the place of %q by now", t.Name))
+			default:
+				err := e.check(t.Erased, wire.Entry{Kind: entry.kind, Size: entry.size, MTime: entry.mtime})
+				if err == nil {
+					var ends error
+					if err, ends = e.tellLinks(t.Erased, func(path string) (bool, error) {
+						return e.isLink(strings.TrimSuffix(t.path+"/"+path, "/"))
+					}); ends != nil {
+						return ends
+					}
+				}
+				if err != nil {
+					e.ended(t.Name, false, err)
+				} else {
+					next = append(next, ftpItem{t, t.path, entry.kind == wire.Folder})
+				}
+			}
+		}
+		if err := e.areGone(gone); err != nil {
+			return err
+		}
+		for some := range slices.Chunk(tools, commandsAtOnce) { // refused if something is in it
+			if _, err := e.Send(some...); err != nil {
+				return err
+			}
+		}
+		if len(begun)+len(next) == 0 {
+			return e.settle(missing)
+		}
+		for _, t := range begun {
+			if err := e.clear(ctx, t); err != nil {
+				return err
+			}
+		}
+		full, err := e.take(ctx, next)
+		if err != nil {
+			return err
+		}
+		for _, item := range full { // what the server has refused has changed nothing
+			e.rests(item.thing.Name)
+		}
+		for _, item := range full {
+			if err := e.whole(ctx, item.thing); err != nil {
+				return err
+			}
+		}
+		open = slices.Concat(begun, later, missing)
+		for _, item := range next {
+			open = append(open, item.thing)
+		}
+	}
+}
+
+// isLink reports whether something that the server shows is a link. Everything above it is a real folder, and if this
+// is one too, there is something in it.
+func (e *ftpErase) isLink(path string) (bool, error) {
+	switch err := e.enter(path); wire.CodeOf(err) {
+	case wire.CodeChanged:
+		return true, nil
+	case wire.CodePathNotFound:
+		return false, nil // a link that leads nowhere has nothing behind it
+	default:
+		if err != nil || e.isVsftpd {
+			return false, err
+		}
+	}
+	// With some settings, the others do not say where the current folder really is.
+	list, err := e.look(path, e.listings[0])
+	if err != nil || len(list.entries) == 0 {
+		return false, err
+	}
+	answers, err := e.Send("CWD "+e.base, "RMD "+path)
+	switch {
+	case err != nil:
+		return false, err
+	case answers[1].IsDone(), withoutPath(answers[1], path) == e.notEmpty: // it can have become empty meanwhile
+		return false, nil
+	case strings.Contains(strings.ToLower(answers[1].Text), "not a directory"):
+		return true, nil
+	}
+	return false, wire.Errorf(wire.CodeInUse, "nobody can tell whether %q is a real folder, so nothing around it is deleted; perhaps a disk is mounted there, or it belongs to somebody else: %s", e.name(path), answers[1])
+}
+
+// shown returns what the server shows in the folder of the operation, by the names. It asks in the next way as
+// long as a thing is missing.
+func (e *ftpErase) shown(open []*ftpThing) (map[string]ftpEntry, error) {
+	all := map[string]ftpEntry{}
+	for _, way := range e.listings {
+		list, err := e.look(e.base, way)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range list.entries {
+			if _, isKnown := all[entry.name]; !isKnown {
+				all[entry.name] = entry
+			}
+		}
+		if !slices.ContainsFunc(open, func(t *ftpThing) bool { _, isThere := all[nameOf(t.path)]; return !isThere }) {
+			break
+		}
+	}
+	return all, nil
+}
+
+// areGone ends things that the server does not have any more, if their folder is still there: without its
+// disk, everything seems to be gone.
+func (e *ftpErase) areGone(things []*ftpThing) error {
+	if len(things) == 0 {
+		return nil
+	}
+	if err := e.enter(e.base); err != nil {
+		return err
+	}
+	for _, t := range things {
+		e.ended(t.Name, false, nil)
+	}
+	return nil
+}
+
+// settle ends the things that no list shows and that this call has not deleted. The lists of vsftpd have
+// everything. The others are asked for the names, with renames that change nothing. Only the answer that a name
+// gets which nobody has means that a thing is gone, and only if the server allows renames at all.
+func (e *ftpErase) settle(things []*ftpThing) error {
+	if e.isVsftpd || len(things) == 0 {
+		return e.areGone(things)
+	}
+	nobody := e.base + "/fb-" + e.prefix + ".partial"
+	answers, err := e.Send("RNFR "+e.base, "RNTO "+e.base, "RNFR "+nobody)
+	if err != nil {
+		return err
+	}
+	canTell, words := hasName(answers[0]) && answers[2].Code/100 == 5, withoutPath(answers[2], nobody)
+	var gone, hidden []*ftpThing
+	for some := range slices.Chunk(things, commandsAtOnce/4) {
+		var commands []string
+		for _, t := range some {
+			commands = append(commands, "RNFR "+t.path, "RNTO "+t.path, "RNFR "+t.work, "RNTO "+t.work)
+		}
+		answers, err := e.Send(commands...)
+		if err != nil {
+			return err
+		}
+		for i, t := range some {
+			atPath, atWork := answers[4*i], answers[4*i+2]
+			t.wasMoved = t.wasMoved || hasName(atWork)
+			switch {
+			case canTell && withoutPath(atPath, t.path) == words && withoutPath(atWork, t.work) == words:
+				gone = append(gone, t)
+				continue
+			case t.stays > 0:
+				t.why = t.reason()
+			case hasName(atPath), hasName(atWork):
+				t.why = wire.Errorf(wire.CodeRemoteError, "%q is still there, but the server does not show it, so nobody can tell what it is; perhaps it is a link that leads nowhere, or too many things are beside it; delete it on the server, and take it off the list", t.Name)
+			default:
+				t.why = wire.Errorf(wire.CodeRemoteError, "the server does not show %q, and nobody can tell whether it is still there; look for it on the server, and take it off the list if it is gone", t.Name)
+			}
+			hidden = append(hidden, t)
+		}
+	}
+	if err := e.areGone(gone); err != nil || e.Ask {
+		return err
+	}
+	for _, t := range hidden {
+		e.ended(t.Name, t.wasMoved, t.why)
+	}
+	return nil
+}
+
+// hasName reports whether an answer to RNFR says that something has the name.
+func hasName(answer rcl.FTPAnswer) bool { return answer.Code/100 == 3 }
+
+// ftpItem is something that take deletes: a thing, or a part of one.
+type ftpItem struct {
+	thing    *ftpThing
+	path     string
+	isFolder bool // or a link that the server shows as one
+}
+
+// take deletes files, links and empty folders. It returns the folders that have something in them.
+func (e *ftpErase) take(ctx context.Context, items []ftpItem) (full []ftpItem, err error) {
+	for some := range slices.Chunk(items, commandsAtOnce/2) {
+		var commands []string
+		for _, item := range some {
+			if item.path == item.thing.path {
+				if item.thing.tried = true; !e.begins(item.thing.Name) {
+					return nil, cmp.Or(context.Cause(ctx), context.Canceled)
+				}
+			}
+			commands = append(commands, "DELE "+item.path)
+			if item.isFolder {
+				commands = append(commands, "RMD "+item.path)
+			}
+		}
+		answers, err := e.Send(commands...)
+		if err != nil {
+			return nil, err
+		}
+		gone := int64(0)
+		for _, item := range some {
+			answer := answers[0]
+			answers = answers[1:]
+			if item.isFolder {
+				if !answer.IsDone() { // it is no link
+					answer = answers[0]
+				}
+				answers = answers[1:]
+			}
+			switch t := item.thing; {
+			case answer.IsDone():
+				if item.path != t.work { // which was no part of the thing
+					gone++
+				}
+				t.isDeleted = t.isDeleted || item.path == t.path
+			case !item.isFolder:
+				t.stay(wire.Errorf(wire.CodeRemoteDenied, "the server refuses to delete %q: %s", e.name(item.path), answer))
+			case withoutPath(answer, item.path) == e.notEmpty:
+				full = append(full, item)
+			default:
+				t.stay(wire.Errorf(wire.CodeInUse, "the server refuses to delete the folder %q; perhaps a disk is mounted there, or it is a link or belongs to somebody else: %s", e.name(item.path), answer))
+			}
+		}
+		if gone > 0 {
+			e.wentAway(ctx, gone)
+		}
+	}
+	return full, nil
+}
+
+// whole deletes a folder that has something in it.
+func (e *ftpErase) whole(ctx context.Context, t *ftpThing) error {
+	answers, err := e.Send("MKD "+t.work, "RNFR "+t.work, "RNTO "+t.work)
+	if err != nil {
+		return err
+	}
+	if !answers[0].IsDone() {
+		if hasName(answers[1]) && !t.wasCleared { // no list has shown what an earlier call has left there
+			t.tried = false
+			return e.clear(ctx, t)
+		}
+		t.stay(wire.Errorf(wire.CodeRemoteDenied, "the server refuses to make a folder beside %q, which is needed to delete it: %s", e.name(t.path), answers[0]))
+		return nil
+	}
+	if !e.begins(t.Name) {
+		return cmp.Or(context.Cause(ctx), context.Canceled)
+	}
+	// The server need not know SITE CHMOD. If it does, nobody else can put a link into the work folder.
+	answers, err = e.Send("SITE CHMOD 700 "+t.work, "RNFR "+t.path, "RNTO "+e.newName(t))
+	if err != nil {
+		return err
+	}
+	if !answers[2].IsDone() {
+		t.stay(e.cannotMove(t.path, answers[1], answers[2]))
+		_, err := e.Send("RMD " + t.work)
+		return err
+	}
+	t.wasMoved = true
+	if err := e.remove(ctx, t, t.work); err != nil {
+		return err
+	}
+	t.isDeleted = t.stays == 0
+	return nil
+}
+
+// clear deletes the work folder that an earlier call has left, with everything in it. If something was in it, the
+// thing had been moved there. Otherwise the next look tells whether it is still at its place.
+func (e *ftpErase) clear(ctx context.Context, t *ftpThing) error {
+	if t.wasCleared = true; !e.begins(t.Name) {
+		return cmp.Or(context.Cause(ctx), context.Canceled)
+	}
+	full, err := e.take(ctx, []ftpItem{{t, t.work, true}}) // somebody can have put a link there
+	if err == nil && len(full) > 0 {
+		err = e.remove(ctx, t, t.work)
+	}
+	t.tried = t.stays > 0
+	return err
+}
+
+// newName returns a path in the work folder that nothing has.
+func (e *ftpErase) newName(t *ftpThing) string {
+	e.moved++
+	return fmt.Sprintf("%s/%s-%d", t.work, e.prefix, e.moved)
+}
+
+func (e *ftpErase) cannotMove(path string, from, to rcl.FTPAnswer) error {
+	if !hasName(from) {
+		to = from
+	}
+	return wire.Errorf(wire.CodeInUse, "the server refuses to move the folder %q, so it is not deleted; perhaps a disk is mounted there, or it belongs to somebody else: %s", e.name(path), to)
+}
+
+// remove deletes the work folder of a thing or a folder in it, with everything in it. It is a real folder, and has
+// been moved to where it is. What is further below comes up into the work folder first. So no path gets longer
+// than a server takes, and after an interruption all that is left is in the work folder.
+func (e *ftpErase) remove(ctx context.Context, t *ftpThing, path string) error {
+	seen := map[string]bool{}
+	before := t.stays
+	for way := 0; ; way++ {
+		isLast := way >= len(e.listings)-1
+		list, err := e.look(path, e.listings[min(way, len(e.listings)-1)])
+		switch wire.CodeOf(err) {
+		case wire.CodeRemoteDenied, wire.CodePathNotFound, wire.CodeChanged:
+			t.stay(wire.Errorf(wire.CodeRemoteDenied, "%s", textOf(err)))
+			return nil
+		}
+		switch {
+		case err != nil:
+			return err
+		case path == t.work:
+			t.number = cmp.Or(t.number, list.number) // the last way does not tell it
+		case t.number != "" && list.above != "" && list.above != t.number:
+			t.stay(wire.Errorf(wire.CodeRemoteDenied, "%q does not seem to be a real folder; perhaps it is a link to another one", e.name(path)))
+			return nil
+		}
+		// Links go before anything here gets another place. After that, those to something beside them would lead
+		// nowhere, and some servers do not show such links.
+		items := e.unseen(t, path, list.entries, seen)
+		isNew := len(items) > 0
+		t.wasMoved = t.wasMoved || isNew
+		full, err := e.take(ctx, items)
+		if err != nil {
+			return err
+		}
+		if path != t.work {
+			err = e.moveUp(t, full)
+		} else {
+			for _, item := range full {
+				if err = e.remove(ctx, t, item.path); err != nil {
+					break
+				}
+			}
+		}
+		if err != nil {
+			return err
+		}
+		// Some servers do not delete the current folder, or end the connection after that.
+		answers, err := e.Send("CWD "+e.base, "RMD "+path)
+		if err != nil {
+			return err
+		}
+		if answers[1].IsDone() {
+			if path != t.work {
+				e.wentAway(ctx, 1)
+			}
+			if t.stays = before; before == 0 { // somebody else has deleted what was refused
+				t.why = nil
+			}
+			return nil
+		}
+		if isLast && !isNew {
+			if t.stays == before {
+				t.stay(wire.Errorf(wire.CodeRemoteError, "the server refuses to delete the folder %q, although it shows nothing in it; perhaps there is a link that leads nowhere, which some servers do not show; delete it on the server: %s", e.name(path), answers[1]))
+			}
+			return nil
+		}
+	}
+}
+
+// unseen returns what is new in the list of a folder.
+func (e *ftpErase) unseen(t *ftpThing, path string, entries []ftpEntry, seen map[string]bool) (items []ftpItem) {
+	for _, entry := range entries {
+		if seen[entry.name] {
+			continue
+		}
+		seen[entry.name] = true
+		item := ftpItem{t, path + "/" + entry.name, entry.kind == wire.Folder}
+		if rcl.CanSendFTP(entry.name) {
+			items = append(items, item)
+		} else {
+			t.stay(errFTPName(e.name(item.path)))
+		}
+	}
+	return items
+}
+
+// moveUp moves folders into the work folder of the thing.
+func (e *ftpErase) moveUp(t *ftpThing, folders []ftpItem) error {
+	for some := range slices.Chunk(folders, commandsAtOnce/2) {
+		var commands []string
+		for _, item := range some {
+			commands = append(commands, "RNFR "+item.path, "RNTO "+e.newName(t))
+		}
+		answers, err := e.Send(commands...)
+		if err != nil {
+			return err
+		}
+		for i, item := range some {
+			if !answers[2*i+1].IsDone() {
+				t.stay(e.cannotMove(item.path, answers[2*i], answers[2*i+1]))
+			}
+		}
+	}
+	return nil
+}

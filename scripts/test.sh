@@ -76,7 +76,11 @@ rcl() {
 	start rcl packages ./internal/rcl/...
 	if linux; then
 		need rcl TestNoServerIsNoSuccess TestMoveOnSMB TestMoveRefusedByOpenSSH TestLookAtLinksOnSMB TestMoveWithDisks \
-			TestMoveWithADiskThatHasAnotherPath
+			TestMoveWithADiskThatHasAnotherPath TestEraseLeavesDisksAlone TestEraseWithoutStatx TestEraseWhereNobodyKnowsTheDisks \
+			TestEraseBelowADisk TestEraseWithDisks TestEraseWithADiskThatHasAnotherPath TestEraseWhileDisksAreMounted \
+			TestEraseWhenADiskComesAlong TestEraseOnAFullDisk TestEraseOnSMB TestEraseWithADiskOnSMB \
+			TestEraseOnAFullDiskOverSMB TestEraseWithDisksOnWebDAV TestEraseOnRealApache \
+			TestEraseOnFTP/real_vsftpd TestEraseOnFTP/real_proftpd
 	fi
 }
 
@@ -87,7 +91,7 @@ others() {
 	all=$(go list ./... | grep -v -E '/(internal/(queue|state|acceptance|rcl)|cmd/filebridge)(/|$)') || exit 1
 	start others packages $all
 	if linux; then
-		need others TestGnomeKeyring TestUnlock TestPlacesInTheWorldOfAnotherProgram
+		need others TestGnomeKeyring TestUnlock TestPlacesInTheWorldOfAnotherProgram TestPlacesThatAreMountedTwice
 	elif [ -n "${FILEBRIDGE_TEST_KEYCHAIN:-}" ]; then
 		need others TestKeychain
 		# The program is built without cgo, the race detector needs it, and the calls into the
@@ -122,7 +126,7 @@ done
 if [ "${CI:-}" = true ]; then
 	for entry in "${needed[@]+"${needed[@]}"}"; do
 		log=$LOGS/${entry% *}.out test=${entry#* }
-		if ! grep -q "^--- PASS: $test " "$log" || grep -qE -e "--- SKIP: $test[/ ]" "$log"; then
+		if ! grep -q "^ *--- PASS: $test " "$log" || grep -qE -e "--- SKIP: $test[/ ]" "$log"; then
 			failed=1
 			echo "FAIL  $test did not run or was skipped, at least in part"
 		fi

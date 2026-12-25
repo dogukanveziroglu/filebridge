@@ -11,7 +11,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
@@ -32,9 +34,28 @@ type ftpConfig struct {
 	// drops is asked before the server makes a folder or lists one, with the command and the name. If it
 	// returns true, the connection ends.
 	drops func(command, name string) bool
-	// keeps makes the server refuse to delete a file, and takesAll makes it delete a folder with
-	// everything in it when it is asked to remove an empty one.
-	keeps, takesAll bool
+	// keeps makes the server refuse to delete a file.
+	keeps bool
+	// facts makes it a server with lists for programs, "proftpd" or "pure-ftpd". They have numbers for
+	// folders. The first one leaves out links that lead nowhere. The second one tells where links lead to, and
+	// for it, the folder above a link is the one with the link.
+	facts string
+	// isUnknown: it does not say which program it is, and gives no numbers either.
+	isUnknown bool
+	// followsLinks: its lists show what a link leads to, or nothing if that is nowhere, and the current folder
+	// has the path by which somebody has come, also through a link.
+	followsLinks bool
+	// takesAll: RMD deletes a folder with everything in it.
+	takesAll bool
+	// keepsLinks: DELE refuses to delete a link, as some servers that look at what it leads to. sameWords: then
+	// RMD says that the link is a folder that is not empty. vague: every refusal has the same words.
+	keepsLinks, sameWords, vague bool
+	// atMost is how many names are in a list, if it is not 0.
+	atMost int
+	// before can answer a command in place of the server, or wait. after is asked once the server has done
+	// what a command says. If it returns true, the connection ends without the answer.
+	before func(command, argument string) (answer string)
+	after  func(command, argument string) bool
 }
 
 // ftpServer serves a folder the way vsftpd does: it has no commands that describe one file,
@@ -64,17 +85,26 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 	data := httptest.NewUnstartedServer(nil).Listener
 	defer func() { _ = data.Close() }()
 	folder, from := "/", ""
-	say := func(format string, args ...any) { fmt.Fprintf(c, format+"\r\n", args...) }
+	command, argument := "", ""
+	say := func(format string, args ...any) {
+		if config.after != nil && config.after(command, argument) {
+			_ = c.Close()
+			return
+		}
+		fmt.Fprintf(c, format+"\r\n", args...)
+	}
 	onDisk := func(name string) string {
 		if !path.IsAbs(name) {
 			name = path.Join(folder, name)
 		}
 		at := root
 		for part := range strings.SplitSeq(strings.Trim(path.Clean(name), "/"), "/") {
-			entries, _ := os.ReadDir(at)
-			for _, entry := range entries {
-				if config.ignoresCase && strings.EqualFold(entry.Name(), part) {
-					part = entry.Name()
+			if config.ignoresCase {
+				entries, _ := os.ReadDir(at)
+				for _, entry := range entries {
+					if strings.EqualFold(entry.Name(), part) {
+						part = entry.Name()
+					}
 				}
 			}
 			at = filepath.Join(at, part)
@@ -82,7 +112,9 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 		return at
 	}
 	result := func(err error) {
-		if err != nil {
+		if reason := syscall.Errno(0); errors.As(err, &reason) && config.facts != "" && !config.vague {
+			say("550 %s: %s", argument, reason) // as those servers do
+		} else if err != nil {
 			say("550 failed")
 		} else {
 			say("250 done")
@@ -100,13 +132,96 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 			say("226 done")
 		}
 	}
+	// real is the path behind all links.
+	realRoot, _ := filepath.EvalSymlinks(root)
+	real := func(name string) string {
+		at, err := filepath.EvalSymlinks(onDisk(name))
+		if err != nil || config.followsLinks || config.facts == "pure-ftpd" {
+			at = onDisk(name)
+		}
+		return "/" + strings.Trim(filepath.ToSlash(strings.TrimPrefix(strings.TrimPrefix(at, realRoot), root)), "/")
+	}
+	// number stands for a file or a folder, whatever way leads there.
+	number := func(at string) string {
+		if there, err := filepath.EvalSymlinks(at); err == nil {
+			at = there
+		}
+		if config.isUnknown {
+			return ""
+		}
+		return fmt.Sprintf("unique=%x;", at)
+	}
+	// factsOf describes something in a list for programs, or "" if the server leaves it out.
+	factsOf := func(at, name string) string {
+		info, err := os.Lstat(at)
+		if err != nil {
+			return ""
+		}
+		kind := "file"
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, err := os.Stat(at)
+			to, _ := os.Readlink(at)
+			switch {
+			case config.followsLinks && err == nil:
+				info = target
+			case config.facts == "pure-ftpd":
+				if kind = "OS.unix=slink:" + to; strings.ContainsAny(to, ";\r\n") {
+					kind = "OS.unix=symlink"
+				}
+			case err != nil:
+				return ""
+			default:
+				kind = "OS.unix=symlink"
+			}
+		}
+		if info.IsDir() {
+			kind = "dir"
+		}
+		return fmt.Sprintf("type=%s;size=%d;modify=%s;%s %s", kind, info.Size(), info.ModTime().UTC().Format("20060102150405"), number(at), name)
+	}
 	say("220 ready")
 	for lines := bufio.NewScanner(c); lines.Scan(); {
-		command, argument, _ := strings.Cut(lines.Text(), " ")
+		command, argument, _ = strings.Cut(lines.Text(), " ")
 		if (command == "MKD" || command == "LIST") && config.drops != nil && config.drops(command, argument) {
 			return
 		}
+		if config.before != nil {
+			if answer := config.before(command, argument); answer != "" {
+				say("%s", answer)
+				continue
+			}
+		}
+		if config.facts == "" && (command == "FEAT" || strings.HasPrefix(command, "MLS")) {
+			say("502 unknown")
+			continue
+		}
 		switch command {
+		case "FEAT":
+			say("211-Features:\r\n MLST type*;size*;modify*;unique*;\r\n211 End")
+		case "STAT":
+			if config.facts == "" && !config.isUnknown {
+				say("211-FTP server status:\r\n     vsFTPd 3.0.5 - secure, fast, stable\r\n211 End of status")
+			} else {
+				say("211 all is well")
+			}
+		case "SITE":
+			change, name, _ := strings.Cut(strings.TrimPrefix(argument, "CHMOD "), " ")
+			mode, err := strconv.ParseUint(change, 8, 9)
+			if err == nil {
+				err = os.Chmod(onDisk(name), os.FileMode(mode))
+			}
+			result(err)
+		case "MLST":
+			at := onDisk(argument)
+			if there, err := filepath.EvalSymlinks(at); err == nil && config.facts == "proftpd" {
+				at = there
+			}
+			facts := factsOf(at, real(argument))
+			if facts == "" {
+				say("550 failed")
+				break
+			}
+			say("250-Here it is:\r\n %s\r\n250 End", facts)
 		case "USER":
 			say("331 password")
 		case "PASS":
@@ -114,14 +229,11 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 		case "TYPE", "OPTS", "NOOP":
 			say("200 ok")
 		case "PWD":
-			say("257 %q", folder)
+			say(`257 "%s"`, strings.ReplaceAll(folder, `"`, `""`))
 		case "CWD":
-			info, err := os.Stat(onDisk(argument))
-			if err == nil && !info.IsDir() {
-				err = os.ErrNotExist
-			}
+			_, err := os.Stat(onDisk(argument) + "/.") // only a folder that one may enter has that
 			if err == nil {
-				folder = "/" + strings.TrimPrefix(filepath.ToSlash(strings.TrimPrefix(onDisk(argument), root)), "/")
+				folder = real(argument)
 			}
 			result(err)
 		case "MKD":
@@ -130,23 +242,42 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 			} else {
 				say("257 %q", argument)
 			}
-		case "DELE":
-			if config.keeps {
+		case "DELE", "RMD":
+			at := onDisk(argument)
+			info, err := os.Lstat(at)
+			switch {
+			case err != nil:
+			case command == "DELE" && config.keeps:
+				err = syscall.EPERM
+			case command == "RMD" && !info.IsDir():
+				if err = syscall.ENOTDIR; config.sameWords {
+					err = syscall.ENOTEMPTY
+				}
+			case command == "RMD" && at == onDisk(folder) && len(namesIn(at)) == 0: // some keep the current folder
+				err = syscall.EBUSY
+			case command == "DELE" && info.IsDir(), command == "DELE" && config.keepsLinks && info.Mode()&os.ModeSymlink != 0:
+				err = syscall.EISDIR
+			case info.IsDir() && config.takesAll:
+				err = os.RemoveAll(at)
+			default:
+				err = os.Remove(at)
+			}
+			result(err)
+		case "RNFR":
+			// vsftpd says about a link that leads nowhere that there is nothing.
+			from = onDisk(argument)
+			_, err := os.Lstat(from)
+			if config.facts == "" && err == nil {
+				_, err = os.Stat(from)
+			}
+			if err != nil {
+				from = ""
 				say("550 failed")
 				break
 			}
-			result(os.Remove(onDisk(argument)))
-		case "RMD":
-			if config.takesAll {
-				result(os.RemoveAll(onDisk(argument)))
-				break
-			}
-			result(os.Remove(onDisk(argument)))
-		case "RNFR":
-			from = onDisk(argument)
 			say("350 and to?")
 		case "RNTO":
-			if config.noRename {
+			if config.noRename || from == "" {
 				say("550 failed")
 				break
 			}
@@ -165,15 +296,38 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 			_ = data.Close()
 			data = httptest.NewUnstartedServer(nil).Listener
 			say("229 (|||%d|)", data.Addr().(*net.TCPAddr).Port)
-		case "LIST":
-			argument, all := strings.CutPrefix(argument, "-a ")
-			entries, err := os.ReadDir(onDisk(argument))
-			if err != nil {
+		case "LIST", "MLSD":
+			argument, all := strings.CutPrefix(argument+" ", "-a ")
+			argument = strings.TrimSuffix(argument, " ")
+			at := onDisk(argument)
+			entries, err := os.ReadDir(at)
+			if err != nil && (command == "MLSD" || !errors.Is(err, os.ErrPermission)) { // LIST says nothing about that
 				say("550 failed")
 				break
 			}
+			if config.atMost > 0 {
+				entries = entries[:min(len(entries), config.atMost)]
+			}
 			transfer(func(conn net.Conn) error {
-				if all {
+				if command == "MLSD" {
+					if there, err := filepath.EvalSymlinks(at); err == nil && !config.isUnknown {
+						above, kind := filepath.Dir(there), "pdir"
+						if config.facts == "pure-ftpd" {
+							above = filepath.Dir(at)
+							if info, err := os.Lstat(above); err == nil && info.Mode()&os.ModeSymlink != 0 && !config.followsLinks {
+								kind = "OS.unix=slink:"
+							}
+						}
+						fmt.Fprintf(conn, "type=cdir;%s .\r\ntype=%s;%s ..\r\n", number(there), kind, number(above))
+					}
+					for _, entry := range entries {
+						if line := factsOf(filepath.Join(at, entry.Name()), entry.Name()); line != "" {
+							fmt.Fprintf(conn, "%s\r\n", line)
+						}
+					}
+					return nil
+				}
+				if all && err == nil {
 					fmt.Fprint(conn, "drwxr-xr-x    1 0        0        0 Jan 02  2006 .\r\n")
 					fmt.Fprint(conn, "drwxr-xr-x    1 0        0        0 Jan 02  2006 ..\r\n")
 				}
@@ -182,11 +336,18 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 					if err != nil || config.hidesDots && !all && strings.HasPrefix(info.Name(), ".") {
 						continue
 					}
-					kind := "-"
+					kind, name := "-", info.Name()
+					if info.Mode()&os.ModeSymlink != 0 {
+						if to, _ := os.Readlink(filepath.Join(at, name)); !config.followsLinks {
+							kind, name = "l", name+" -> "+to
+						} else if info, err = os.Stat(filepath.Join(at, name)); err != nil {
+							continue
+						}
+					}
 					if info.IsDir() {
 						kind = "d"
 					}
-					fmt.Fprintf(conn, "%srw-r--r--    1 0        0        %d %s %s\r\n", kind, info.Size(), info.ModTime().UTC().Format("Jan 02  2006"), info.Name())
+					fmt.Fprintf(conn, "%srw-r--r--    1 0        0        %d %s %s\r\n", kind, info.Size(), info.ModTime().UTC().Format("Jan 02  2006"), name)
 				}
 				return nil
 			})
@@ -216,6 +377,11 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 			say("502 unknown")
 		}
 	}
+}
+
+func namesIn(folder string) []os.DirEntry {
+	entries, _ := os.ReadDir(folder)
+	return entries
 }
 
 func TestFTP(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
+	"github.com/rclone/rclone/backend/ftp"
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/sftp"
 	"github.com/rclone/rclone/backend/smb"
@@ -92,6 +93,8 @@ func (w *erasing) run(ctx context.Context) error {
 		return w.onSMB(ctx)
 	case *webdav.Fs:
 		return w.onWebDAV(ctx)
+	case *ftp.Fs:
+		return w.onFTP(ctx)
 	}
 	return wire.Errorf(wire.CodeCannotErase, "filebridge cannot delete anything for good over this connection yet")
 }

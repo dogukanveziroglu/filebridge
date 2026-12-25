@@ -67,7 +67,7 @@ func TestTrashFolder(t *testing.T) {
 		want := maps.Clone(before)
 		want["docs/"+name+"/2026-12-23_140322_k3v9/a"] = "in the trash"
 		switch kind := t.Name()[strings.LastIndex(t.Name(), "/")+1:]; kind {
-		case "webdav", "smb", "ftp": // that could take along what is in it
+		case "webdav", "smb": // that could take along what is in it
 		default:
 			delete(want, name+"/")
 			delete(want, name+"/2026-12-23_140322_k3v9/")

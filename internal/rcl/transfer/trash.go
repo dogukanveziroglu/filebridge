@@ -186,6 +186,9 @@ func (t *Files) Tidy(ctx context.Context, at wire.Location) {
 		if err != nil || !isOperation(path) {
 			return err
 		}
+		if isFTP(b) {
+			return tidyFTP(ctx, b, path)
+		}
 		if !removesOnlyEmpty(b) {
 			return nil
 		}

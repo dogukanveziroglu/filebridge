@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cloudsoda/go-smb2"
 	pkgsftp "github.com/pkg/sftp"
 	"github.com/rclone/rclone/backend/sftp"
 	"github.com/rclone/rclone/backend/smb"
@@ -26,6 +27,18 @@ func TestConnectionsOfSMB(t *testing.T) {
 		if a, b := theirs.Field(i), ours.Field(i); a.Name != b.Name || a.Type != b.Type || a.Offset != b.Offset {
 			t.Errorf("%v is not %v", a, b)
 		}
+	}
+	// The number of requests, see SMBShare.Sent.
+	in := reflect.TypeFor[smb2.Share]()
+	for _, name := range []string{"treeConn", "session", "conn"} {
+		field, _ := in.FieldByName(name)
+		if field.Type == nil || field.Type.Kind() != reflect.Pointer {
+			t.Fatalf("%s of %s is %v", name, in, field.Type)
+		}
+		in = field.Type.Elem()
+	}
+	if field, _ := in.FieldByName("sequenceWindow"); field.Type != reflect.TypeFor[uint64]() {
+		t.Errorf("sequenceWindow of %s is %v", in, field.Type)
 	}
 }
 

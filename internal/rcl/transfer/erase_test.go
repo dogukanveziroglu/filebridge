@@ -735,7 +735,7 @@ func TestEraseWithoutTheRight(t *testing.T) {
 
 func TestEraseIsNotPossibleEverywhere(t *testing.T) {
 	t.Parallel()
-	for name, to := range map[string]*target{"webdav": webDAV(t, nil), "ftp": ftpServer(t, ftpConfig{}), "service": service(t, nil)} {
+	for name, to := range map[string]*target{"webdav": webDAV(t, nil), "ftp": ftpServer(t, ftpConfig{isUnknown: true}), "service": service(t, nil)} {
 		to.write(inTrash+"/a", "A")
 		n, err := to.erase(t, to.things(t, "a"))
 		if wire.CodeOf(err) != wire.CodeCannotErase || len(n.ended) != 0 {
