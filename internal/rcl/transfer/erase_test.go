@@ -294,6 +294,36 @@ func TestEraseTellsOfLinks(t *testing.T) {
 	})
 }
 
+// The way to a link goes through folders whose names the connection writes in another way than the server.
+func TestEraseTellsOfLinksBehindStrangeNames(t *testing.T) {
+	t.Parallel()
+	const trash = ".filebridge-trash/2026-12-24_100000_a"
+	everyEraser(t, func(t *testing.T, to *target) {
+		in := filepath.Join(to.root, inTrash, "home")
+		want := map[string]int{}
+		for _, name := range []string{"plain", "tab\tx", "line\nx", "a\u201b\uff0fb", "a\uff0fb", "a\u201bb", "a\u201b\u201bb", "\u2409", "back\\slash", "space ", "dot.", "%2F"} {
+			to.write(inTrash+"/home/"+name+"/file", "x")
+			link(t, in, name+"/link", to.root+"/far")
+		}
+		to.write("far/"+trash+"/x", "x")
+		listing, err := New(runtime).List(t.Context(), to.at(inTrash+"/home"))
+		if err != nil || len(listing.Entries) != 12 {
+			t.Fatalf("%d entries, %v", len(listing.Entries), err)
+		}
+		e := to.things(t, "home")
+		for _, entry := range listing.Entries {
+			e.Things[0].Holds = append(e.Things[0].Holds, entry.Name+"/link/"+trash)
+			want["home:"+entry.Name+"/link"] = 1
+		}
+		n, err := to.erase(t, e)
+		n.wantGone(t, err, "home")
+		if !maps.Equal(n.links, want) {
+			t.Errorf("links: %v, want %v", n.links, want)
+		}
+		to.wantFile(t, "far/"+trash+"/x", "x")
+	})
+}
+
 // Where nobody can see whether there is a link on the way, the thing stays.
 func TestEraseWithoutKnowingTheLinks(t *testing.T) {
 	t.Parallel()

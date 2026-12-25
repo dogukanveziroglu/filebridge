@@ -337,7 +337,7 @@ func (e *thingOnSFTP) run() (isThere bool, err error) {
 		if err != nil || found != nil || work != nil || !e.hasNoLink(e.place) {
 			return true, nil // or nobody can say, and then the next call finds out
 		}
-		return false, e.confirm()
+		return e.confirm() != nil, nil
 	case err != nil:
 		return true, err
 	}
@@ -359,7 +359,8 @@ func (e *thingOnSFTP) run() (isThere bool, err error) {
 	}
 	if found != nil {
 		stays, err := e.tellLinks(e.thing, func(path string) (bool, error) {
-			found, err := e.look(strings.TrimSuffix(e.place+"/"+path, "/"))
+			// The path is as the connection writes it. The server can have another name for the same place.
+			found, err := e.look(e.at(strings.TrimSuffix(e.shown+"/"+path, "/")))
 			return found != nil && found.Kind == wire.Link, err
 		})
 		if err != nil {
@@ -375,7 +376,8 @@ func (e *thingOnSFTP) run() (isThere bool, err error) {
 		return true, nil
 	}
 	folder, isGone := e.takeFile(e.place, e.shown)
-	if isGone && found.isFolder() && len(e.thing.Holds) > 0 { // the server has shown a link as what it leads to
+	// The server has shown a link as what it leads to, or as nothing if that is not there now.
+	if isGone && (found == nil || found.isFolder()) && len(e.thing.Holds) > 0 {
 		if err := e.link(e.thing.Name, ""); err != nil {
 			e.end(err)
 			return true, nil
@@ -699,7 +701,7 @@ func (e *thingOnSFTP) makeWork() error {
 // folder, and that is when people empty the trash. So the thing itself is work for a moment. If the call ends
 // there, goOn gives it its place back. Nothing can be tried out on such a disk, so the server has to be OpenSSH.
 func (e *thingOnSFTP) makeRoom() (hasWorked bool) {
-	if !e.areStillThere() {
+	if !e.areStillThere() || !e.begins(e.thing.Name) {
 		return false
 	}
 	if e.ask(func() error { return e.c.RemoveDirectory(e.place) }) == nil {

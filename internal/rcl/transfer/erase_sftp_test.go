@@ -336,6 +336,77 @@ func TestEraseTellsOfALinkThatNothingShows(t *testing.T) {
 	to.wantFile(t, "docs/films/"+trash+"/x", "X")
 }
 
+// The same if the link leads nowhere just now, because the disk with the folder is not mounted. What is in the trash
+// there would go off the list otherwise.
+func TestEraseTellsOfADeadLinkThatNothingShows(t *testing.T) {
+	t.Parallel()
+	needsLinks(t)
+	to, _ := sftpOn(t, testssh.Config{Links: testssh.NoReadlink})
+	folder(t, to.root, inTrash)
+	link(t, to.root, inTrash+"/shortcut", "../../not mounted")
+	n, err := to.erase(t, queue.Erase{Folder: to.at(inTrash), Operation: operation, Things: []queue.Erased{
+		{ID: "e1", Name: "shortcut", Kind: wire.Folder, Holds: []string{".filebridge-trash/2026-12-24_100000_a"}},
+	}})
+	n.wantGone(t, err, "shortcut")
+	if len(n.links) != 1 || n.links["shortcut:"] != 1 {
+		t.Errorf("links: %v", n.links)
+	}
+}
+
+// On a full disk a part of the thing goes first, before there is a folder to delete it in. If the call is interrupted
+// there, it must not say that it has not touched the thing.
+func TestEraseSaysNothingOfWhatMakesRoom(t *testing.T) {
+	t.Parallel()
+	needsLinks(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	to, _ := sftpOn(t, testssh.Config{Links: testssh.Honest, OnCommand: func(method, path, _ string, do func() error) error {
+		if method == "Mkdir" {
+			return sftp.ErrSSHFxFailure
+		}
+		err := do()
+		if method == "Remove" && err == nil {
+			cancel()
+		}
+		return err
+	}})
+	to.write(inTrash+"/thing/a", "A")
+	to.write(inTrash+"/thing/b", "B")
+	e, n, files := to.things(t, "thing"), &news{}, New(runtime)
+	checkOwn(t, to.root)
+	if err := files.Erase(ctx, e, n.erasing(t)); err == nil {
+		t.Fatal("the call has not noticed that it was cancelled")
+	}
+	e.Ask = true // waits for the end of the last request
+	if err := files.Erase(t.Context(), e, (&news{}).erasing(t)); err != nil {
+		t.Fatal(err)
+	}
+	if left := len(tree(t, filepath.Join(to.root, inTrash))); left != 2 {
+		t.Fatalf("%d things are left, so the test tests something else", left)
+	}
+	if err, hasEnded := n.ended["thing"]; hasEnded {
+		t.Errorf("a part of the thing is gone, and it has ended with: %v", err)
+	}
+}
+
+// A question only tells what is gone. Something can get the name between its two looks.
+func TestAskSaysNothingOfWhatIsThere(t *testing.T) {
+	t.Parallel()
+	needsLinks(t)
+	var to *target
+	var looks atomic.Int32
+	to, _ = sftpOn(t, testssh.Config{Links: testssh.Honest, OnStat: func(path string) {
+		if strings.HasSuffix(path, "/thing") && looks.Add(1) == 2 {
+			to.write(inTrash+"/thing", "new")
+		}
+	}})
+	folder(t, to.root, inTrash)
+	n, err := to.erase(t, queue.Erase{Folder: to.at(inTrash), Operation: operation, Ask: true, Things: []queue.Erased{{ID: "e1", Name: "thing"}}})
+	if err != nil || len(n.ended) != 0 || !to.isThere(inTrash+"/thing") {
+		t.Errorf("%v, %v", err, n.ended)
+	}
+}
+
 // On some servers nobody can find out whether a folder is a link: they describe what it leads to, and refuse to
 // remove it as a file. rclone is one, with "serve sftp --copy-links". There, folders stay.
 func TestEraseOnlyWhereLinksAreShown(t *testing.T) {

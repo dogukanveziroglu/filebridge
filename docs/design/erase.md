@@ -18,6 +18,7 @@ A walk of our own over a connection of rclone's backend, which stays open meanwh
 - If the server says the numbers of its disks, the engine looks through the thing first, and all of it stays, with `in_use`, if it finds another disk inside. It does not find each one: a part of the same disk has the same number, nobody may read some folders, and the engine gives up a list after ten seconds and the search after 200,000 folders. What it has missed turns up at the move: then that folder stays, and the rest goes.
 - On a full disk nobody can make a folder, and that is when people empty the trash. If the server answers like OpenSSH, the engine deletes a part of the thing first.
 - "No such file" as the answer to a deletion proves nothing; only a look does.
+- If the connection is lost, the server can still carry out what it has already got, up to 32 requests. Each names one place in the trash. The engine does not wait for that, because nothing says how long it takes.
 
 ## SMB
 
