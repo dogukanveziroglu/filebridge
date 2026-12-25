@@ -76,12 +76,18 @@ func (s *Service) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Trans
 func (q *request) takesAlong() (changes []statement) {
 	for _, it := range q.items {
 		if it.how == toErase && it.inside > 0 {
-			from, to := it.source.Path+"/", it.source.Path+"0" // which comes after the slash
-			changes = append(changes, sqlf("UPDATE trash SET restore = ? WHERE "+isInside+" AND place > ? AND place < ? AND NOT (behind = ? OR behind > ? AND behind < ?)",
-				append(append([]any{q.n}, inside(it.source)...), from, to, it.source.Path, from, to)...))
+			goesAlong, args := goesWith(it.source)
+			changes = append(changes, sqlf("UPDATE trash SET restore = ? WHERE "+goesAlong, append([]any{q.n}, args...)...))
 		}
 	}
 	return changes
+}
+
+// goesWith returns a condition for the entries that go along with a thing in the trash, with its arguments. What is behind
+// a link does not.
+func goesWith(at wire.Location) (condition string, args []any) {
+	from, to := at.Path+"/", at.Path+"0" // which comes after the slash
+	return isInside + " AND place > ? AND place < ? AND NOT (behind = ? OR behind > ? AND behind < ?)", append(inside(at), from, to, at.Path, from, to)
 }
 
 // entries returns the entries of the trash with these ids. No transfer may be on its way with one of them.

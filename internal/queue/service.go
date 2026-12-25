@@ -670,7 +670,7 @@ func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 		if len(again) == 0 && t.operation == wire.OperationErase {
 			return wire.Errorf(wire.CodeChanged, "somebody has to look at what has failed first, so nothing was deleted; look at the trash, and choose it there again")
 		}
-		if err := findAgain(tx, again); err != nil {
+		if err := findAgain(tx, t.n, again); err != nil {
 			return err
 		}
 		q := request{transfer: t, items: again}
@@ -698,9 +698,28 @@ func asked(transfer int64, some string) statement {
 	return sqlf("UPDATE trash SET restore = ?, problem = NULL WHERE n IN (SELECT trash FROM items WHERE transfer = ?"+some+")", transfer, transfer)
 }
 
-// findAgain brings the places of what some items have in the trash up to date. They change with the
+// isStillChosen returns an error if another try of an erase would delete something that nobody has chosen for this
+// transfer. The entry can have what another erase has found at its place since, and other things can be inside of it.
+func (it item) isStillChosen(tx *sql.Tx, transfer int64, e trashRow) error {
+	isSame := e.problem == nil || e.problem.Code != wire.CodeChanged
+	if e.kind == file {
+		isSame = isSame && it.kind == file && it.size != nil == (e.size != nil) && (it.size == nil || *it.size == *e.size) &&
+			it.mtime != nil == (e.mtime != nil) && (it.mtime == nil || isSameTime(*it.mtime, *e.mtime))
+	}
+	if !isSame {
+		return wire.Errorf(wire.CodeChanged, "something else is in the place of %q since it was chosen, so nothing was deleted; look at the trash, and choose it there again", shown(e.was()))
+	}
+	goesAlong, args := goesWith(e.at())
+	isOther, err := has(tx, "SELECT 1 FROM trash WHERE "+goesAlong+" AND restore <> ?", append(args, transfer)...) // see takesAlong
+	if err == nil && isOther {
+		err = wire.Errorf(wire.CodeChanged, "by now, other things that were deleted would go with %q than when it was chosen, so nothing was deleted; look at the trash, and choose it there again", shown(e.was()))
+	}
+	return err
+}
+
+// findAgain brings the places of what some items of a transfer have in the trash up to date. They change with the
 // folders above them.
-func findAgain(tx *sql.Tx, items []item) error {
+func findAgain(tx *sql.Tx, transfer int64, items []item) error {
 	rows := make([]trashRow, len(items))
 	for i, it := range items {
 		if it.trash == 0 {
@@ -721,8 +740,9 @@ func findAgain(tx *sql.Tx, items []item) error {
 		case e.n == 0:
 			continue // if it is gone, that turns out later
 		case it.how == toErase:
-			if holds, target = inside[e.at()], above(e.at()).Path; holds > it.inside {
-				return wire.Errorf(wire.CodeChanged, "by now, %d other things that were deleted would go with %q, and there were %d when it was chosen, so nothing was deleted; look at the trash, and choose it there again", holds, shown(e.was()), it.inside)
+			holds, target = inside[e.at()], above(e.at()).Path
+			if err := it.isStillChosen(tx, transfer, e); err != nil {
+				return err
 			}
 		case it.seen.Tried != "":
 			// The last try can have got there, also if that is another name.

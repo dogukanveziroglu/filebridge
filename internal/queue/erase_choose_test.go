@@ -873,6 +873,63 @@ func TestRetryIsNoNewChoice(t *testing.T) {
 	})
 }
 
+// An erase has failed for a reason that another try can help with. Before that, a second erase finds something else in the
+// place of the thing, or it finds out that another one of the list is inside of it. So the first one has to be asked for
+// again, too.
+func TestRetryAfterAnotherErase(t *testing.T) {
+	for _, chosenAgain := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t)
+			v := b.files.servers[there]
+			v.put("d/a", "a")
+			b.finish(b.remove(at(there, "d/a")).ID)
+			place := b.entry("d/a").Place
+			b.files.set(func() { v.stuck = map[string]bool{place: true} })
+			first := b.finish(b.erase("d/a").ID)
+			b.files.set(func() { v.files[place] = &data{text: "something else", mtime: time.Now()} })
+			b.finish(b.erase("d/a").ID) // which refuses it
+			if chosenAgain { // but it cannot be deleted
+				b.finish(b.erase("d/a").ID)
+			}
+			b.files.set(func() { v.stuck = nil })
+			if it := one(t, b.items(first.ID, wire.ItemFailed)); it.Error.Code != wire.CodeRemoteDenied {
+				t.Fatalf("got %+v", it.Error)
+			}
+			_, err := b.Retry(t.Context(), first.ID)
+			wantCode(t, err, wire.CodeChanged)
+			if !b.hasFile("something else") {
+				t.Errorf("chosen again %v: another try has deleted what this transfer was not asked for", chosenAgain)
+			}
+			b.finish(b.erase("d/a").ID)
+			b.clean(t)
+		})
+	}
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		for _, path := range []string{"k/a", "k/b", "k/c"} {
+			v.put(path, path)
+		}
+		b.finish(b.remove(at(there, "k/a"), at(there, "k/b")).ID)
+		b.finish(b.remove(at(there, "k")).ID)
+		b.files.set(func() { v.stuck = map[string]bool{b.placeOf("k") + "/c": true} })
+		first := b.finish(b.erase("k").ID)
+		if first.Files.Failed != 1 {
+			t.Fatalf("got %+v", first.Files)
+		}
+		b.files.set(func() { v.stuck = nil })
+		// As many are inside as before, but another transfer has asked for one of them since.
+		b.mustWrite("UPDATE trash SET restore = 77 WHERE path = 'k/b'")
+		_, err := b.Retry(t.Context(), first.ID)
+		wantCode(t, err, wire.CodeChanged)
+		b.finish(b.erase("k").ID)
+		if len(b.trash("")) != 0 {
+			t.Errorf("the list has %q", b.inTrash())
+		}
+		b.clean(t)
+	})
+}
+
 func TestForgetEntries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBench(t)
