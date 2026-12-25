@@ -86,10 +86,14 @@ func Open(db *state.DB, files Files, logger *slog.Logger) (*Service, error) {
 	const pause = `not_before = iif(starts < 2, 0, ? + min(? << min(starts - 2, 16), ?))`
 	pauses := []any{time.Now().UnixMilli(), firstPause.Milliseconds(), longestPause.Milliseconds()}
 	err := db.Write(ctx, func(tx *sql.Tx) error {
-		return exec(tx,
+		err := exec(tx,
 			sqlf(`UPDATE items SET state = iif(state = 'copying', 'queued', state), `+pause+`
 				WHERE state = 'copying' OR starts > 0 OR not_before > 0`, pauses...),
 			sqlf(`UPDATE uploads SET `+pause, pauses...))
+		if err != nil {
+			return err
+		}
+		return leaveParts(tx, func(doubt) bool { return true }) // a version before may have left the whole things alone
 	})
 	if err != nil {
 		stop()
@@ -185,7 +189,7 @@ func (s *Service) add(ctx context.Context, prepare func(*sql.Tx) (request, error
 				return err
 			}
 		}
-		if err := exec(tx, asked(q.n, "")); err != nil {
+		if err := exec(tx, append(q.takesAlong(), asked(q.n, ""))...); err != nil {
 			return err
 		}
 		// The user expects a try now, also if the last one has failed. Nobody else can see the transfer
@@ -671,7 +675,8 @@ func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 		if err := q.refuse(tx); err != nil {
 			return err
 		}
-		return exec(tx, asked(t.n, " AND state = 'failed'"))
+		q.items = slices.DeleteFunc(q.items, func(it item) bool { return it.state != failed })
+		return exec(tx, append(q.takesAlong(), asked(t.n, " AND state = 'failed'"))...)
 	}
 	return s.goOn(ctx, id, check,
 		sqlf(`UPDATE items SET state = iif(kind = 'file' OR how <> 'copy', 'queued', 'scan'), attempts = 0, renames = 0, not_before = 0, starts = 0, error = NULL, problem = NULL
@@ -714,6 +719,9 @@ func findAgain(tx *sql.Tx, items []item) error {
 			// The last try can have got there, also if that is another name.
 			if err := tx.QueryRow("SELECT target FROM doubts WHERE id = ?", it.seen.Tried).Scan(&target); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
+			}
+			if isInTrash(target) { // but what it got there was deleted since, see triedGoal
+				target = e.path
 			}
 		}
 		if it.source.Path == e.place && it.targetPath == target && it.inside == holds {

@@ -201,7 +201,7 @@ func (s *Service) moveItem(ctx context.Context, r *run) {
 	case errors.Is(err, errWaits):
 		return
 	case errors.Is(err, errNeverLeft):
-		s.neverLeft(r, it)
+		s.neverLeft(r, it, u)
 		return
 	}
 	if err != nil {
@@ -247,24 +247,59 @@ func (s *Service) triedMove(r *run, t transfer, it *item) (u upload, isTried boo
 	if it.seen.Tried == "" {
 		return u, false, nil
 	}
+	goal := ""
 	if it.trash != 0 {
-		if _, err := s.nextFromTrash(r, t, it); err != nil {
+		row, err := s.nextFromTrash(r, t, it)
+		if err == nil {
+			it.targetPath = row.path
+			goal, err = s.triedGoal(r, *it)
+		}
+		if err != nil {
 			return u, false, err
+		}
+		if !isInTrash(goal) {
+			it.targetPath = goal
 		}
 	}
 	u = moveOf(t, *it)
+	if goal != "" {
+		u.Target.Path = goal
+	}
 	u.Item, u.Seen = it.seen.Tried, entry(it.source.Path, it.size, it.mtime)
 	if it.how != toTrash {
 		return u, true, nil
 	}
 	err = s.read(r, func(tx *sql.Tx) error {
-		err := tx.QueryRow("SELECT place FROM trash WHERE id = ?", u.Item).Scan(&u.Target.Path)
-		if isTried = err == nil; errors.Is(err, sql.ErrNoRows) {
-			err = nil // it was there and has come back since
+		var isErased bool
+		err := tx.QueryRow("SELECT place, erased <> 0 FROM trash WHERE id = ?", u.Item).Scan(&u.Target.Path, &isErased)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // it was there and has come back since
 		}
+		if err != nil {
+			return err
+		}
+		// If its erase has begun since, or if nobody knows where that place is itself, the entry stays as it is, and
+		// this is a new move.
+		isElsewhere, err := isInDoubt(tx, u)
+		isTried = !isElsewhere && !isErased
+		it.seen.Left = it.seen.Left || !isTried
 		return err
 	})
 	return u, isTried, err
+}
+
+// triedGoal returns the place to which the last try of a restore was to bring something. It changes with the folders above
+// it, and can be in the trash by now. Then the thing can have come back and be there again, but nobody brings it there.
+func (s *Service) triedGoal(r *run, it item) (path string, err error) {
+	path = it.targetPath
+	err = s.read(r, func(tx *sql.Tx) error {
+		err := tx.QueryRow("SELECT target FROM doubts WHERE id = ?", it.seen.Tried).Scan(&path)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	return path, err
 }
 
 // goesOn reports whether a move that was given up goes on where it has stopped. If something else seems to
@@ -302,8 +337,13 @@ func (s *Service) prepareMove(ctx context.Context, r *run, t transfer, it *item)
 		}
 	}
 	if isMissing(err) && it.trash != 0 {
-		if s.hasNeverLeft(ctx, r, row) {
-			return u, errNeverLeft
+		switch stays, err := s.hasNeverLeft(ctx, r, row); {
+		case errors.Is(err, errWaits): // it has got there a moment ago
+			return u, s.wait(r, *it)
+		case err != nil:
+			return u, err
+		case stays:
+			return upload{Upload: Upload{Item: row.id, Source: row.was(), Target: row.at()}}, errNeverLeft
 		}
 		return u, wire.Errorf(wire.CodePathNotFound,
 			"%q is not at its place in the trash, which is %q; perhaps the trash was emptied, another program has renamed a folder above it, or its disk is not mounted",
@@ -348,33 +388,59 @@ func (s *Service) prepareMove(ctx context.Context, r *run, t transfer, it *item)
 var errNeverLeft = errors.New("it has never left its old place")
 
 // hasNeverLeft reports whether something that is not at its place in the trash is still at its old place.
-// That is in the list only if nobody could say how its deletion has ended.
-func (s *Service) hasNeverLeft(ctx context.Context, r *run, row trashRow) bool {
+// That is in the list only if nobody could say how its deletion has ended. The server can still be at it, and then a
+// look at the old place proves nothing. So the error is ErrAtWork as long as that is so, and errWaits if the thing has
+// arrived since.
+func (s *Service) hasNeverLeft(ctx context.Context, r *run, row trashRow) (bool, error) {
 	var it item
+	at, isElsewhere := row.was(), false
+	u := upload{Upload: Upload{Item: row.id, Source: at, Target: row.at()}}
 	err := s.read(r, func(tx *sql.Tx) (err error) {
 		it, err = scanItem(tx.QueryRow("SELECT "+itemColumns+" FROM items WHERE n = (SELECT item FROM trash WHERE n = ?) AND state = 'failed'", row.n))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil // it was removed with its transfer
+		}
+		if err == nil {
+			u.Seen = entry(at.Path, it.size, it.mtime)
+			isElsewhere, err = isInDoubt(tx, u)
+		}
 		return err
 	})
-	if err != nil {
-		return false
+	if err != nil || it.n == 0 || isElsewhere {
+		return false, err
 	}
-	at := wire.Location{Connection: row.connection, Path: row.path}
-	u := upload{Upload: Upload{Source: at, Seen: entry(at.Path, it.size, it.mtime)}}
+	switch a := (answer{err: s.askMove(r, it, u, true, true)}); {
+	case a.err == nil:
+		return false, errWaits
+	case !a.isClear():
+		return false, a.err
+	case !errors.Is(a.err, ErrNotMoved):
+		return false, nil
+	}
 	found, err := s.lookAt(ctx, r, at)
-	return err == nil && u.isSame(found, it)
+	if saysNothing(err) {
+		return false, err
+	}
+	return err == nil && u.isSame(found, it), nil
 }
 
-// neverLeft writes down that there is nothing to put back.
-func (s *Service) neverLeft(r *run, it item) {
+// neverLeft writes down that there is nothing to put back, because a deletion has not happened.
+func (s *Service) neverLeft(r *run, it item, u upload) {
 	_, name := split(it.targetPath)
 	_ = s.write(r, func(tx *sql.Tx) error {
 		if err := warn(tx, it.transfer, mostWarnings, fmt.Sprintf("%q is still at its old place, so there was nothing to put back.", name)); err != nil {
 			return err
 		}
-		return exec(tx,
+		err := exec(tx,
 			sqlf("UPDATE items SET state = 'done', verified = ?, error = NULL, not_before = 0, starts = 0 WHERE n = ? AND state = 'queued'", byServer, it.n),
-			sqlf("DELETE FROM doubts WHERE id = (SELECT id FROM trash WHERE n = ?)", it.trash),
 			sqlf("DELETE FROM trash WHERE n = ?", it.trash))
+		if err == nil {
+			err = hasStayed(tx, u)
+		}
+		if err != nil {
+			return err
+		}
+		return dropDoubts(tx, func(d doubt) bool { return d.source == it.source || d.target == it.source })
 	})
 	s.tidy(r, it.source)
 }
@@ -604,7 +670,7 @@ func errCannotMove(u upload, err error) error {
 // settleMove finds out what has become of a move that was interrupted or whose answer was lost. If the
 // thing is still at its old place and the transfer still wants it, it is moved now.
 func (s *Service) settleMove(r *run, t transfer, it item, u upload) {
-	ask := t.state != active || it.n == 0
+	ask := t.state != active || it.n == 0 || u.step == byMove && isInTrash(u.Target.Path)
 	if u.step == toTrash {
 		s.mu.Lock()
 		r.folder = above(u.Target)
@@ -820,6 +886,9 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 		s.unclear(r, t, it, u, err)
 		return
 	}
+	if it.seen.Tried == u.Item {
+		u.last = it.seen.Last
+	}
 	others, err := s.namesakes(r, u, it, rules.IgnoreCase)
 	if err != nil {
 		s.unclear(r, t, it, u, err)
@@ -837,6 +906,9 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 		}
 		if err == nil && (warning == "" || !isInTrash(u.Source.Path)) { // it may still be there
 			from, err = moveTrash(tx, u, it, rules.IgnoreCase, others)
+		}
+		if err == nil && (len(from) > 0 || it.seen.Tried != "") {
+			err = dropDoubts(tx, nil)
 		}
 		if err == nil && warning != "" {
 			err = warn(tx, u.transfer, mostWarnings, warning)
@@ -860,16 +932,25 @@ func (s *Service) notMoved(r *run, t transfer, it item, u upload, err error) {
 	if err == nil {
 		err = errInterrupted
 	}
+	wasTried := it.seen.Tried != ""
 	it.seen.Tried = ""
 	changes := []statement{
 		sqlf("DELETE FROM uploads WHERE n = ?", u.n),
 		sqlf("DELETE FROM trash WHERE id = ? AND upload = ?", u.Item, u.n),
-		sqlf("DELETE FROM doubts WHERE id = ?", u.Item),
 		sqlf("UPDATE items SET seen = ? WHERE n = ?", packSeen(it.seen), it.n),
 		s.outcome(it, queued, err),
 	}
 	changes = append(changes, it.tellTrash()...)
-	_ = s.write(r, func(tx *sql.Tx) error { return exec(tx, changes...) })
+	_ = s.write(r, func(tx *sql.Tx) error {
+		err := exec(tx, changes...)
+		if err == nil {
+			err = hasStayed(tx, u)
+		}
+		if err != nil || !wasTried {
+			return err
+		}
+		return dropDoubts(tx, nil)
+	})
 	if u.step == toTrash {
 		s.tidy(r, u.Target)
 	}
@@ -900,6 +981,9 @@ func (s *Service) unclear(r *run, t transfer, it item, u upload, err error) {
 	rules, rulesErr := s.rules(s.ctx, r, u.Source.Connection)
 	s.log.Warn("the end of a move is not known", "transfer", t.id, "from", u.Source.Path, "to", u.Target.Path, "error", err)
 	_ = s.write(r, func(tx *sql.Tx) error {
+		if err := tx.QueryRow("SELECT coalesce(max(n), -1) FROM trash").Scan(&it.seen.Last); err != nil {
+			return err
+		}
 		if t.state == cancelled { // whose files nobody looks at any more
 			if err := warn(tx, t.n, mostWarnings, fmt.Sprintf("Nobody knows whether %q was moved. Look for it %s.", shown(u.Source), u.whereToLook())); err != nil {
 				return err

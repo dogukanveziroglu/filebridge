@@ -66,6 +66,18 @@ func (s *Service) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Trans
 	return t, err
 }
 
+// takesAlong writes the transfer down in the entries inside of the things that are to go for good. So nobody has to
+// count them later: another one can have got there meanwhile, and one that was there can have gone.
+func (q *request) takesAlong() (changes []statement) {
+	for _, it := range q.items {
+		if it.how == toErase && it.inside > 0 {
+			changes = append(changes, sqlf("UPDATE trash SET restore = ? WHERE "+isInside+" AND place > ? AND place < ?",
+				append(append([]any{q.n}, inside(it.source)...), it.source.Path+"/", it.source.Path+"0")...)) // which comes after the slash
+		}
+	}
+	return changes
+}
+
 // entries returns the entries of the trash with these ids. No transfer may be on its way with one of them.
 func entries(tx *sql.Tx, ids []string) ([]trashRow, error) {
 	if len(ids) == 0 {
@@ -394,7 +406,6 @@ func findGroup(tx *sql.Tx, transfer int64, folder wire.Location, item int64) (gr
 type thing struct {
 	trashRow
 	item    int64      // or 0 if the transfer was removed
-	holds   int64      // how many entries were inside of it when it was chosen
 	isTwice bool       // whether another entry has the same place
 	inside  []trashRow // the entries that go with it
 	marked  []int64    // those of its entries that say since this step that a part can be gone
@@ -430,10 +441,10 @@ func (e *erasure) read(tx *sql.Tx, which string) (missing []*thing, err error) {
 	_, err = list(tx, func(row scanner) (n int64, err error) {
 		th := &thing{}
 		th.connection = e.folder.Connection
-		err = row.Scan(&th.item, &th.n, &th.place, &th.holds)
+		err = row.Scan(&th.item, &th.n, &th.place)
 		items[th.n] = th
 		return th.n, err
-	}, "SELECT n, trash, source_path, inside FROM items WHERE "+inGroup+" AND "+cmp.Or(which, "state <> 'done'"), e.args()...)
+	}, "SELECT n, trash, source_path FROM items WHERE "+inGroup+" AND "+cmp.Or(which, "state <> 'done'"), e.args()...)
 	if err != nil {
 		return nil, err
 	}
@@ -533,15 +544,19 @@ func (e *erasure) doubts(tx *sql.Tx) (some doubts, err error) {
 			isNeeded[d.id] = true
 		}
 	}
+	isNeeded = all.connected(func(d doubt) bool { return isNeeded[d.id] })
 	return slices.DeleteFunc(all, func(d doubt) bool { return !isNeeded[d.id] }), nil
 }
 
 // beginErase writes down what the server is about to be asked for. From then on, a part of each folder can
 // be gone, and of everything inside of it. Before that, it writes down what has turned out about the doubts.
 func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer) error {
-	busy := false
+	busy, moved := false, (*doubt)(nil)
 	err := s.writeNews(r, e, func(tx *sql.Tx) (err error) {
 		if busy, err = has(tx, "SELECT 1 FROM uploads WHERE target_connection = ? AND target_key = ?", e.folder.Connection, key(e.folder.Path, true)); err != nil || busy {
+			return err
+		}
+		if moved, err = areMoved(tx, answers); err != nil || moved != nil {
 			return err
 		}
 		for i := range answers {
@@ -550,6 +565,9 @@ func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer) erro
 				return err
 			}
 			e.hasNews(from...)
+		}
+		if err := dropDoubts(tx, nil); err != nil {
+			return err
 		}
 		claim := e.change("state = 'copying', starts = starts + (n <> ?)", []any{it.n}, "state = 'queued' AND (not_before <= ? OR n = ?) AND "+transferIsActive, time.Now().UnixMilli(), it.n)
 		result, err := tx.Exec(claim.query, claim.args...)
@@ -599,13 +617,14 @@ func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer) erro
 		return err
 	case busy:
 		return s.wait(r, it)
+	case moved != nil:
+		return wire.Errorf(wire.CodeInUse, "another transfer is just moving something around %q or %q, so nobody can say what is there", shown(moved.source), shown(moved.target))
 	}
 	return nil
 }
 
 // refuse returns an error if a thing has to stay as it is.
 func (th *thing) refuse(folder wire.Location, left doubts) error {
-	more := int64(len(th.inside)) - th.holds
 	switch some := left.about(th.trashRow); {
 	case some != nil:
 		return some[0].refuse(th.trashRow)
@@ -613,7 +632,7 @@ func (th *thing) refuse(folder wire.Location, left doubts) error {
 		return wire.Errorf(wire.CodeChanged, "the folder %q is not the one for what was deleted together with %q, so nothing was deleted", shown(folder), shown(th.was()))
 	case th.isTwice: // earlier versions have written that down
 		return wire.Errorf(wire.CodeChanged, "the list has %q twice, so nothing was deleted; take one of them off the list", shown(th.at()))
-	case more > 0: // nobody could see before that they go too
+	case slices.ContainsFunc(th.inside, func(e trashRow) bool { return e.restore != th.restore }): // nobody could see before that it goes too
 		return wire.Errorf(wire.CodeChanged, "%q holds more than could be seen when it was chosen, namely %d other things that were deleted, so it was left alone; look at the trash again", shown(th.was()), len(th.inside))
 	}
 	return nil
@@ -865,6 +884,14 @@ func (s *Service) writeNews(r *run, e *erasure, first func(tx *sql.Tx) error, mo
 			}
 			e.hasNews(ids...)
 		}
+		if len(gone) > 0 {
+			// If one of the two places is gone for good, the thing can only be at the other one.
+			if err := dropDoubts(tx, func(d doubt) bool {
+				return slices.ContainsFunc(e.news, func(th *thing) bool { return th.err == nil && d.hasPlaceIn(th.at()) })
+			}); err != nil {
+				return err
+			}
+		}
 		return exec(tx, more...)
 	})
 	if err != nil {
@@ -1037,7 +1064,9 @@ func (s *Service) ForgetEntries(ctx context.Context, f wire.ForgetTrash) (forgot
 			from[id] = true
 		}
 		forgotten.Removed = len(rows)
-		return nil
+		return dropDoubts(tx, func(d doubt) bool { // whoever does that knows where it is, or does not care
+			return slices.ContainsFunc(rows, func(e trashRow) bool { return e.at() == d.source || e.at() == d.target })
+		})
 	})
 	if err != nil {
 		return wire.ForgottenTrash{}, err

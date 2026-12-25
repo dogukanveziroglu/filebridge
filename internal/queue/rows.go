@@ -186,9 +186,11 @@ type seen struct {
 	Size  *int64         `json:"size,omitempty"`
 	MTime string         `json:"mtime,omitempty"` // as in packTime
 	// Tried is the id of a Move that was given up although nobody knows how it has ended. Left says that
-	// the last one was given up because there was something at both places.
+	// the last one was given up because there was something at both places. Last is the highest number in the
+	// table trash then, or -1 if that was empty.
 	Tried string `json:"tried,omitempty"`
 	Left  bool   `json:"left,omitempty"`
+	Last  int64  `json:"last,omitempty"`
 }
 
 const itemColumns = `n, transfer, parent, place, kind, source_connection, source_path, target_path,
@@ -259,6 +261,9 @@ type upload struct {
 	step    string
 	receipt *Receipt
 	tries   int
+	// last is the highest number in the table trash when the move was given up, or 0 if that has never happened. What
+	// is newer need not have gone along, see namesakes.
+	last int64
 }
 
 const uploadColumns = `n, transfer, item, id, source_connection, source_path, size, mtime,

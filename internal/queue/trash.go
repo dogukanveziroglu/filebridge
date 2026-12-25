@@ -31,7 +31,7 @@ type trashRow struct {
 	mtime      *time.Time // the same
 	createdAt  time.Time  // when it has got there
 	upload     int64      // its row in uploads, as long as nobody knows whether it has got there
-	restore    int64      // the last transfer that was asked to bring it back or to delete it for good
+	restore    int64      // the last transfer that was asked to bring it back or to delete it for good, perhaps with a folder around it
 	erased     int64      // if a part of it can be gone for good, the number of the entry that was to be deleted then
 	problem    *wire.ErrorPayload
 }
@@ -105,9 +105,10 @@ func (it item) tellTrash() []statement {
 
 // inTrashOf returns what is in the trash at a path or below it, and perhaps some more.
 func inTrashOf(tx *sql.Tx, at wire.Location) ([]trashRow, error) {
-	return list(tx, func(row scanner) (e trashRow, err error) { return e, row.Scan(&e.n, &e.path, &e.place) },
-		"SELECT n, path, place FROM trash WHERE "+isInside, inside(at)...)
+	return list(tx, scanPlace, "SELECT n, path, place FROM trash WHERE "+isInside, inside(at)...)
 }
+
+func scanPlace(row scanner) (e trashRow, err error) { return e, row.Scan(&e.n, &e.path, &e.place) }
 
 const isInside = "connection = ? AND place_key >= ? AND place_key < ?"
 
@@ -120,11 +121,14 @@ func inside(at wire.Location) []any {
 // namesakes returns the paths in the table trash that only look like the path of something that was
 // moved. A server can have "é" in two forms side by side, or names that differ only in case, and
 // then the two are not the same. The one that was moved has gone, so what is still there is another one.
+//
+// If the move was given up before somebody has found out how it has ended, a new folder can have had the old
+// place meanwhile. So the folders of later operations are among these paths too, unless they are at the new place.
 func (s *Service) namesakes(r *run, u upload, it item, ignoreCase bool) (map[string]bool, error) {
 	if holdsNothing(it.kind) && (it.trash != 0 || !isInTrash(u.Source.Path)) {
 		return nil, nil // see moveTrash
 	}
-	source, others := u.Source.Path, map[string]bool{}
+	source, others, newer := u.Source.Path, map[string]bool{}, map[string]bool{}
 	err := s.read(r, func(tx *sql.Tx) error {
 		rows, err := inTrashOf(tx, u.Source)
 		for _, e := range rows {
@@ -133,7 +137,11 @@ func (s *Service) namesakes(r *run, u upload, it item, ignoreCase bool) (map[str
 					others[head] = true
 				}
 			}
+			if u.last != 0 && e.n > u.last && e.n != it.trash && within(e.place, source, ignoreCase) {
+				newer[operationOn(e.place, strings.Count(source, "/"))] = true
+			}
 		}
+		delete(newer, "")
 		return err
 	})
 	if err != nil {
@@ -145,6 +153,13 @@ func (s *Service) namesakes(r *run, u upload, it item, ignoreCase bool) (map[str
 			return nil, err
 		}
 		others[path] = isThere || err != nil
+	}
+	for path := range newer {
+		isThere, err := s.has(s.ctx, r, wire.Location{Connection: u.Source.Connection, Path: rebase(path, u.Source.Path, u.Target.Path)})
+		if saysNothing(err) {
+			return nil, err
+		}
+		others[path] = !isThere
 	}
 	return others, nil
 }
@@ -172,7 +187,8 @@ func moveTrash(tx *sql.Tx, u upload, it item, ignoreCase bool, others map[string
 			return nil, err
 		}
 	}
-	if !holdsNothing(it.kind) || it.trash == 0 && isInTrash(u.Source.Path) {
+	isAlone := holdsNothing(it.kind)
+	if !isAlone || it.trash == 0 && isInTrash(u.Source.Path) {
 		inside, err := inTrashOf(tx, u.Source)
 		if err != nil {
 			return nil, err
@@ -186,17 +202,24 @@ func moveTrash(tx *sql.Tx, u upload, it item, ignoreCase bool, others map[string
 			}
 		}
 	}
+	isWithin := goesAlong(u, ignoreCase, others)
 	goesAlong := func(path string) bool {
-		return within(path, u.Source.Path, ignoreCase) && !others[headOf(path, u.Source.Path)]
+		return isWithin(path) && !(isAlone && strings.Count(path, "/") > strings.Count(u.Source.Path, "/"))
 	}
 	if err := followDoubts(tx, u, goesAlong); err != nil {
 		return nil, err
 	}
+	var oldPath, newPath string // of the folder of what has moved along
+	if u.step == byMove && len(rows) > 0 {
+		if oldPath, newPath, err = pathsOf(tx, u); err != nil {
+			return nil, err
+		}
+	}
 	for _, e := range rows {
 		place, path := u.Target.Path, e.path
 		if e.n != it.trash {
-			if !goesAlong(e.place) {
-				continue
+			if !goesAlong(e.place) || u.step == toTrash && e.place == u.Source.Path {
+				continue // what was deleted later has an entry of its own, see isApart
 			}
 			place = rebase(e.place, u.Source.Path, u.Target.Path)
 		}
@@ -219,8 +242,8 @@ func moveTrash(tx *sql.Tx, u upload, it item, ignoreCase bool, others map[string
 		}
 		// It goes back into its folder also if that has another name now. But if the folder goes to the
 		// trash or comes from there, the old path is still the right one.
-		if u.step == byMove && goesAlong(path) {
-			path = rebase(path, u.Source.Path, u.Target.Path)
+		if oldPath != "" && within(path, oldPath, ignoreCase) && !others[headOf(path, oldPath)] {
+			path = rebase(path, oldPath, newPath)
 		}
 		if err := exec(tx,
 			// What was wrong was about its last place. Whoever takes everything off the list that is missing must
@@ -231,6 +254,54 @@ func moveTrash(tx *sql.Tx, u upload, it item, ignoreCase bool, others map[string
 		}
 	}
 	return from, nil
+}
+
+// goesAlong returns a function that reports whether a path gets another one with a move.
+func goesAlong(u upload, ignoreCase bool, others map[string]bool) func(path string) bool {
+	return func(path string) bool {
+		switch {
+		case !within(path, u.Source.Path, ignoreCase):
+			return false
+		case len(others) == 0:
+			return true
+		}
+		return !others[headOf(path, u.Source.Path)] && !others[operationOn(path, strings.Count(u.Source.Path, "/"))]
+	}
+}
+
+// pathsOf returns both places of a move as the paths that they had before they or anything around them was deleted. If
+// only a folder of an operation was found, as a part of what was moved, they are those of the folder with that trash.
+// But for something that comes back from the trash, the first one is its place there.
+func pathsOf(tx *sql.Tx, u upload) (from, to string, err error) {
+	from, to = u.Source.Path, u.Target.Path
+	isPart := isOperation(from) && isOperation(to)
+	if isPart {
+		from, to = trashOwner(from), trashOwner(to)
+	}
+	if from, err = pathOf(tx, wire.Location{Connection: u.Source.Connection, Path: from}, isPart); err == nil {
+		to, err = pathOf(tx, wire.Location{Connection: u.Target.Connection, Path: to}, true)
+	}
+	return from, to, err
+}
+
+// pathOf returns the path that something had before the folder around it was deleted, or with itself, before it was
+// deleted itself. By the time that somebody finds out about a move, both its places can be in the trash.
+func pathOf(tx *sql.Tx, at wire.Location, itself bool) (path string, err error) {
+	around := at
+	if !itself {
+		around = above(at)
+	}
+	for ; isInTrash(around.Path); around = above(around) {
+		rows, err := list(tx, scanPlace, "SELECT n, path, place FROM trash WHERE connection = ? AND place_key = ? AND place = ?", around.Connection, key(around.Path, true), around.Path)
+		if err != nil {
+			return "", err
+		}
+		if len(rows) > 0 {
+			at.Path = rebase(at.Path, around.Path, rows[0].path)
+			around = at
+		}
+	}
+	return at.Path, nil
 }
 
 // takeOff removes an entry and returns the transfer that has put the thing there, or "" if that is gone.
@@ -272,6 +343,29 @@ func isOperation(path string) bool {
 	}
 	_, id, _ := strings.Cut(name, "trash-")
 	return IsTrash(name) && operation.MatchString(id)
+}
+
+// trashOwner returns the folder to whose trash a folder of an operation belongs.
+func trashOwner(operation string) string {
+	folder, _ := split(operation)
+	if owner, name := split(folder); IsTrash(name) {
+		return owner
+	}
+	return folder
+}
+
+// operationOn returns the first folder of an operation on the way to a place, or "" if there is none. The first names
+// of the path do not count, as many as skip says.
+func operationOn(place string, skip int) string {
+	for i, c := range place + "/" {
+		if c != '/' {
+			continue
+		}
+		if skip--; skip < 0 && isOperation(place[:i]) {
+			return place[:i]
+		}
+	}
+	return ""
 }
 
 // operationName is the name of the folder in which a transfer collects what it deletes in one place. It

@@ -352,9 +352,11 @@ func TestDoubtsThatEnd(t *testing.T) {
 			back := b.finish(b.restoreOne("Foo").ID)
 			b.wantEntry("after the restore", "Foo", ".filebridge-trash/op/Foo", true)
 			b.wantEntry("after the restore", "foo", ".filebridge-trash/op/foo", false)
+			b.finish(b.erase("foo").ID) // which says nothing about the other one
+			b.wantEntry("after an erase", "Foo", ".filebridge-trash/op/Foo", true)
 			b.again(back.ID)
-			if tr := b.finish(b.empty().ID); tr.Files.Done != 1 || len(b.trash("")) != 0 {
-				t.Errorf("got %+v", tr.Files)
+			if len(b.trash("")) != 0 || v.files["Foo"] == nil {
+				t.Errorf("in the trash are %q", b.inTrash())
 			}
 			b.clean(t)
 		})
