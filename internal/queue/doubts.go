@@ -24,10 +24,11 @@ import (
 // Two things can find out: the next try of the move, and an erase of an entry that somebody has chosen
 // by itself. A doubt also goes with the last entry that depends on it.
 type doubt struct {
+	n              int64  // what was given up later, for the first time, has a higher number
 	id             string // that of the Move; in a part, something follows that makes it unique
 	step           string // as in upload
 	source, target wire.Location
-	last           int64 // the highest number of an entry that it can be about, and allEntries in a part
+	last           int64 // the highest number of an entry then, and allEntries in a part
 	ignoreCase     bool
 	from, to       string    // the paths of both places, in the form in which they are compared
 	folded         [2]string // the same without case, to compare them with those of other doubts
@@ -48,10 +49,10 @@ func (d doubt) item() string {
 // doubts are all of them at some time. There are hardly ever any.
 type doubts []doubt
 
-const doubtColumns = "id, step, connection, source, target, ignore_case, last"
+const doubtColumns = "rowid, id, step, connection, source, target, ignore_case, last"
 
 func scanDoubt(row scanner) (d doubt, err error) {
-	err = row.Scan(&d.id, &d.step, &d.source.Connection, &d.source.Path, &d.target.Path, &d.ignoreCase, &d.last)
+	err = row.Scan(&d.n, &d.id, &d.step, &d.source.Connection, &d.source.Path, &d.target.Path, &d.ignoreCase, &d.last)
 	d.target.Connection = d.source.Connection
 	return d.at(d.source.Path, d.target.Path), err
 }
@@ -69,7 +70,8 @@ func findDoubts(tx *sql.Tx) (doubts, error) {
 }
 
 // about returns those that an entry depends on. If both places are inside of it, it does not: wherever
-// the thing is, it goes with this one. Nor does it if it is inside of one of them, unless that is a part.
+// the thing is, it goes with this one. Nor does it if it is inside of one of them, unless that is a part, or if it has
+// got to one of them later, because that is certain. But one that came later can hold what has another entry.
 func (all doubts) about(e trashRow) (some doubts) {
 	if len(all) == 0 {
 		return nil
@@ -80,13 +82,17 @@ func (all doubts) about(e trashRow) (some doubts) {
 		if d.ignoreCase {
 			place = folded
 		}
-		if d.source.Connection == e.connection && e.n <= d.last &&
-			(isIn(d.from, place) != isIn(d.to, place) || d.isPart() && (isIn(place, d.from) || isIn(place, d.to))) {
+		if d.source.Connection == e.connection && (e.n <= d.last || d.from != place && d.to != place && d.hasEntry()) &&
+			(isIn(d.from, place) != isIn(d.to, place) && !d.isProven() || d.isPart() && (isIn(place, d.from) || isIn(place, d.to))) {
 			some = append(some, d)
 		}
 	}
 	return some
 }
+
+// hasEntry reports whether a doubt is about something that has an entry of its own: it was to go to the trash, or to come
+// back from there.
+func (d doubt) hasEntry() bool { return d.step != byMove || isOperation(above(d.source).Path) }
 
 // isInside reports whether a place of one doubt is inside of a place of another move, so that nobody knows where it is
 // itself. With orSame, the two can also be the same.
@@ -115,14 +121,19 @@ func (d doubt) hasPlaceIn(at wire.Location) bool {
 	return d.source.Connection == at.Connection && (isIn(d.from, around) || isIn(d.to, around))
 }
 
-// connected returns the ids of those for which isNeeded is true, and of those that they depend on in turn: a part on
-// the whole, and a place on what is known about the folders around it.
+// needs reports whether a doubt depends on another one: a part on the whole, and a place on what is known about the
+// folders around it.
+func (d doubt) needs(other doubt) bool {
+	return other.id == d.item() && other.id != d.id || d.isInside(other, true)
+}
+
+// connected returns the ids of those for which isNeeded is true, and of those that they need in turn.
 func (all doubts) connected(isNeeded func(doubt) bool) map[string]bool {
 	ids := map[string]bool{}
 	var some doubts
 	for i := -1; i < len(some); i++ {
 		for _, d := range all {
-			if !ids[d.id] && (i < 0 && isNeeded(d) || i >= 0 && (d.id == some[i].item() || some[i].isInside(d, true))) {
+			if !ids[d.id] && (i < 0 && isNeeded(d) || i >= 0 && some[i].needs(d)) {
 				ids[d.id] = true
 				some = append(some, d)
 			}
@@ -132,25 +143,33 @@ func (all doubts) connected(isNeeded func(doubt) bool) map[string]bool {
 }
 
 // leaveDoubt writes down that a move was given up without knowing its end. It matters only if something is in
-// the trash.
-func leaveDoubt(tx *sql.Tx, u upload, ignoreCase bool) error {
-	err := exec(tx, sqlf(`INSERT OR REPLACE INTO doubts (id, item, step, connection, source, target, ignore_case, last)
-		SELECT ?, ?, ?, ?, ?, ?, ?, last FROM (SELECT max(n) AS last FROM trash WHERE connection = ?) WHERE last IS NOT NULL`,
+// the trash. kind is that of the item. There can be thousands of these moves one after the other, so nobody goes through
+// all doubts for each of them without need.
+func leaveDoubt(tx *sql.Tx, u upload, kind string, ignoreCase bool) error {
+	// After another try without an answer it keeps its number: nearly always the first one has done it, before everything
+	// that was given up since.
+	err := exec(tx, sqlf(`INSERT INTO doubts (id, item, step, connection, source, target, ignore_case, last)
+		SELECT ?, ?, ?, ?, ?, ?, ?, last FROM (SELECT max(n) AS last FROM trash WHERE connection = ?) WHERE last IS NOT NULL
+		ON CONFLICT (id) DO UPDATE SET source = excluded.source, target = excluded.target, ignore_case = excluded.ignore_case, last = excluded.last`,
 		u.Item, u.item, u.step, u.Source.Connection, u.Source.Path, u.Target.Path, ignoreCase, u.Source.Connection))
 	if err != nil {
 		return err
 	}
-	if err := leaveParts(tx, func(d doubt) bool { return d.id == u.Item }); err != nil {
+	if !holdsNothing(kind) {
+		err = leaveParts(tx, "SELECT "+doubtColumns+" FROM doubts WHERE id = ? OR last = ? ORDER BY rowid", u.Item, int64(allEntries))
+	}
+	if err != nil || u.step == toTrash { // which has an entry
 		return err
 	}
-	return dropDoubts(tx, nil)
+	return dropDoubts(tx, u.places())
 }
 
-// leaveParts writes down the parts of some doubts, see doubt.
-func leaveParts(tx *sql.Tx, which func(d doubt) bool) error {
-	all, err := findDoubts(tx)
+// leaveParts writes down the parts of the whole things that a query finds, see doubt. It has to find the parts of all
+// others too.
+func leaveParts(tx *sql.Tx, query string, args ...any) error {
+	all, err := list(tx, scanDoubt, query, args...)
 	for i := 0; err == nil && i < len(all); i++ {
-		if d := all[i]; !d.isPart() && which(d) {
+		if d := all[i]; !d.isPart() {
 			err = d.leaveParts(tx, all)
 		}
 	}
@@ -168,12 +187,8 @@ func (d doubt) leaveParts(tx *sql.Tx, all doubts) error {
 			parts[operationOn(e.place, strings.Count(d.source.Path, "/"))] = true
 		}
 	}
-	for _, other := range all { // what is perhaps there because of another move
-		for _, at := range []wire.Location{other.source, other.target} {
-			if other.isPart() && at.Connection == d.source.Connection && isIn(key(at.Path, d.ignoreCase), d.from) {
-				parts[at.Path] = true
-			}
-		}
+	for _, path := range all.partsIn(d.source, d.ignoreCase) { // what is perhaps there because of another move
+		parts[path] = true
 	}
 	delete(parts, "") // the entry that was to come back
 	for path := range parts {
@@ -195,24 +210,44 @@ func (d doubt) leaveParts(tx *sql.Tx, all doubts) error {
 	return nil
 }
 
-// dropDoubts removes those on which no entry depends any more, and those about a whole thing for which isOver is true. It
-// has to come after every change that takes entries off the list.
-func dropDoubts(tx *sql.Tx, isOver func(doubt) bool) error {
+// partsIn returns the places in a folder at which a part can be.
+func (all doubts) partsIn(at wire.Location, ignoreCase bool) (paths []string) {
+	around := key(at.Path, ignoreCase)
+	for _, d := range all {
+		for _, place := range []wire.Location{d.source, d.target} {
+			if d.isPart() && place.Connection == at.Connection && isIn(key(place.Path, ignoreCase), around) {
+				paths = append(paths, place.Path)
+			}
+		}
+	}
+	return paths
+}
+
+// dropDoubts removes those on which no entry depends any more. It has to come after every change that takes entries off
+// the list or ends a doubt, with the places of these. Everything else was needed before, and still is.
+func dropDoubts(tx *sql.Tx, changed places) error {
 	all, err := findDoubts(tx)
 	if err != nil || len(all) == 0 {
 		return err
 	}
-	open := slices.DeleteFunc(slices.Clone(all), func(d doubt) bool { return isOver != nil && !d.isPart() && isOver(d) })
-	ids := open.connected(func(d doubt) bool {
-		isNeeded := false
-		if err == nil {
+	near := all.connected(func(d doubt) bool {
+		_, isSource := changed.meet(d.source)
+		_, isTarget := changed.meet(d.target)
+		return isSource || isTarget
+	})
+	needed := all.connected(func(d doubt) bool {
+		if err != nil || !near[d.id] {
+			return false
+		}
+		isNeeded := slices.ContainsFunc(all, func(other doubt) bool { return !near[other.id] && other.needs(d) })
+		if !isNeeded {
 			isNeeded, err = d.hasEntries(tx)
 		}
 		return isNeeded
 	})
-	for _, d := range all {
-		if err == nil && !ids[d.id] {
-			err = exec(tx, sqlf("DELETE FROM doubts WHERE id = ?", d.id))
+	for id := range near {
+		if err == nil && !needed[id] {
+			err = exec(tx, sqlf("DELETE FROM doubts WHERE id = ?", id))
 		}
 	}
 	return err
@@ -247,56 +282,86 @@ func isInDoubt(tx *sql.Tx, u upload) (bool, error) {
 	return slices.ContainsFunc(all, func(other doubt) bool { return d.isInside(other, false) }), err
 }
 
-// goesWith reports whether a doubt is about something that is where the thing of a move is, at both of its places. If one
-// of them has got another place since, it is asked for by itself.
+// goesWith reports whether a part is where the thing of a move is, at both of its places. If one of them has got another
+// place since, it is asked for by itself.
 func (d doubt) goesWith(u upload) bool {
 	return d.isPart() && d.item() == u.Item && within(d.source.Path, u.Source.Path, true) &&
 		key(rebase(d.source.Path, u.Source.Path, u.Target.Path), true) == d.folded[1]
 }
 
-// hasStayed removes the doubts about a move that has certainly not happened.
-func hasStayed(tx *sql.Tx, u upload) error {
-	all, err := findDoubts(tx)
-	for _, d := range all {
-		if err == nil && (d.id == u.Item || d.goesWith(u)) {
-			err = exec(tx, sqlf("DELETE FROM doubts WHERE id = ?", d.id))
+// endDoubts removes some doubts, and adds their places to those for dropDoubts.
+func endDoubts(tx *sql.Tx, changed *places, which string, args ...any) error {
+	some, err := list(tx, scanDoubt, "DELETE FROM doubts WHERE "+which+" RETURNING "+doubtColumns, args...)
+	for i := 0; err == nil && i < len(some); i++ {
+		changed.add(some[i].source)
+		changed.add(some[i].target)
+		if some[i].isPart() { // the whole can have other places by now, and be there only for this
+			var whole doubts
+			whole, err = list(tx, scanDoubt, "SELECT "+doubtColumns+" FROM doubts WHERE id = ?", some[i].item())
+			some = append(some, whole...)
 		}
 	}
 	return err
 }
 
-// followDoubts changes the places of the doubts after something has got a new place, like moveTrash.
-func followDoubts(tx *sql.Tx, u upload, goesAlong func(path string) bool) error {
+// hasStayed ends the doubts about a move that has certainly not happened. If that is only known about a part, it says
+// nothing about the whole.
+func hasStayed(tx *sql.Tx, u upload, changed *places) error {
+	all, err := list(tx, scanDoubt, "SELECT "+doubtColumns+" FROM doubts WHERE id = ? OR id > ? AND id < ?", u.Item, u.Item+"/", u.Item+"0") // which comes after the slash
+	for _, d := range all {
+		if err == nil && (d.goesWith(u) || !d.isPart() && u.last != allEntries) {
+			err = endDoubts(tx, changed, "id = ?", d.id)
+		}
+	}
+	return err
+}
+
+// followDoubts changes the places of the doubts after something has got a new place, like moveTrash. Those that end with
+// that add their places to changed.
+func followDoubts(tx *sql.Tx, u upload, goesAlong func(path string) bool, changed *places) error {
 	all, err := findDoubts(tx)
 	for _, d := range all {
 		now := d.follow(u, goesAlong)
-		change := sqlf("UPDATE doubts SET source = ?, target = ? WHERE id = ?", now.source.Path, now.target.Path, d.id)
 		switch {
-		case now == d:
-			continue
-		case now.isOver():
-			change = sqlf("DELETE FROM doubts WHERE id = ?", d.id)
-		}
-		if err := exec(tx, change); err != nil {
+		case err != nil:
 			return err
+		case now.isOver():
+			err = endDoubts(tx, changed, "id = ?", d.id)
+		case now != d:
+			err = exec(tx, sqlf("UPDATE doubts SET source = ?, target = ? WHERE id = ?", now.source.Path, now.target.Path, d.id))
 		}
 	}
 	return err
 }
 
-// follow returns the doubt with the places that it has after something has got a new place. If it is not older than the
-// move, it is about what was there later, unless that is in a folder of an operation that has gone along.
+// isProven reports whether something was certainly deleted, because a later move has taken it out of the trash. Then only
+// that is open which was perhaps in it.
+func (d doubt) isProven() bool {
+	return d.step == toTrash && !d.isPart() && !isOperation(above(d.target).Path)
+}
+
+// follow returns the doubt with the places that it has after something has got a new place. If that is found out only
+// later, something else can be at the old place by then. So a folder of an operation there says whether it has gone along,
+// also with the other place in the same folder. Without one, a doubt that is newer than that about the move is about what
+// was there later.
 func (d doubt) follow(u upload, goesAlong func(path string) bool) doubt {
-	places := [2]string{d.source.Path, d.target.Path}
-	isLater := u.last != 0 && !d.isPart() && d.last >= u.last
-	for i, path := range places {
-		if d.source.Connection == u.Source.Connection && goesAlong(path) {
-			places[i] = rebase(path, u.Source.Path, u.Target.Path)
-			isLater = isLater && operationOn(path, strings.Count(u.Source.Path, "/")) == ""
-		}
-	}
-	if isLater {
+	if d.source.Connection != u.Source.Connection {
 		return d
+	}
+	places := [2]string{d.source.Path, d.target.Path}
+	goes, isKnown := [2]bool{goesAlong(places[0]), goesAlong(places[1])}, [2]bool{}
+	if !goes[0] && !goes[1] { // as nearly always, and there can be thousands
+		return d
+	}
+	for i, path := range places {
+		isKnown[i] = u.last == 0 || within(path, u.Source.Path, d.ignoreCase) && operationOn(path, strings.Count(u.Source.Path, "/")) != ""
+	}
+	for i, path := range places {
+		switch other := 1 - i; {
+		case !goes[i], !isKnown[i] && isKnown[other] && !goes[other], !isKnown[i] && !isKnown[other] && d.n > u.doubt:
+			continue
+		}
+		places[i] = rebase(path, u.Source.Path, u.Target.Path)
 	}
 	return d.at(places[0], places[1])
 }
@@ -310,6 +375,8 @@ type answer struct {
 	doubt
 	err    error
 	others map[string]bool // see namesakes
+	// isMissing says, with errApart, that there is nothing at either of them.
+	isMissing bool
 }
 
 // errApart means that both places are in the trash by now. Whatever is at each of them belongs to an entry of its own,
@@ -330,7 +397,8 @@ func (a answer) isClear() bool {
 //
 // Where a thing is turns out only after it is known where the folder around it is, or where a later move has brought it.
 // So these come first, and as long as nobody knows about them, nobody is asked about the thing. The answers have to be
-// settled in their order.
+// settled in their order. But if each of them waits for another one, such as after two folders were to go into each other,
+// a part is asked for all the same: whatever is around it, its name is right.
 func (s *Service) askAbout(ctx context.Context, r *run, all doubts, isLast bool) (answers []answer, err error) {
 	open, unknown := slices.Clone(all), doubts(nil)
 	order := map[string]int{}
@@ -348,18 +416,26 @@ func (s *Service) askAbout(ctx context.Context, r *run, all doubts, isLast bool)
 			return !slices.ContainsFunc(open, isAround) && !slices.ContainsFunc(unknown, isAround)
 		})
 		if i < 0 {
+			i = slices.IndexFunc(open, doubt.isPart)
+		}
+		if i < 0 {
 			return answers, nil
 		}
 		d := open[i]
 		open = slices.Delete(open, i, i+1)
-		a := answer{doubt: d, err: s.askMove(r, item{}, d.move(), true, true)}
+		a := answer{doubt: d}
+		if !d.isProven() {
+			a.err = s.askTried(r, item{}, d.move())
+		}
 		switch {
-		case saysNothing(a.err) || !isLast && !a.isClear():
-			return nil, a.err
-		case d.isApart() && a.err != nil && !errors.Is(a.err, ErrNotMoved):
-			a.err = errApart
+		case d.isProven():
 		case a.err == nil && operationOn(d.target.Path, 0) == "": // its name is random, and proves the disk
 			a.err = s.proveMove(r, item{}, d.move())
+		case !d.isApart():
+		case errors.Is(a.err, ErrPartly), errors.Is(a.err, ErrExists):
+			a.err = errApart
+		case a.err != nil && !errors.Is(a.err, ErrNotMoved) && !saysNothing(a.err):
+			a.isMissing, a.err = s.isEmpty(r, d, a.err)
 		}
 		if a.err == nil {
 			a.others, a.err = s.namesakes(r, d.move(), item{}, d.ignoreCase)
@@ -373,6 +449,13 @@ func (s *Service) askAbout(ctx context.Context, r *run, all doubts, isLast bool)
 			for i := range open {
 				open[i] = open[i].follow(d.move(), goesAlong(d.move(), d.ignoreCase, a.others))
 			}
+			unknown = slices.DeleteFunc(unknown, func(other doubt) bool {
+				now := other.follow(d.move(), goesAlong(d.move(), d.ignoreCase, a.others))
+				if now != other { // this move had taken it away, so the look at its old place has said nothing
+					open = append(open, now)
+				}
+				return now != other
+			})
 			open = slices.DeleteFunc(open, doubt.isOver)
 		case errors.Is(a.err, ErrNotMoved): // nor has anything in it
 			open = slices.DeleteFunc(open, func(part doubt) bool { return part.goesWith(d.move()) })
@@ -380,6 +463,28 @@ func (s *Service) askAbout(ctx context.Context, r *run, all doubts, isLast bool)
 			unknown = append(unknown, d)
 		}
 	}
+}
+
+// isEmpty looks at both places of a doubt that are in the trash. If there is nothing, and the folder of the operation
+// proves the disk, the answer is errApart, and otherwise the error that there was before.
+func (s *Service) isEmpty(r *run, d doubt, before error) (bool, error) {
+	own := d.target
+	if d.step != toTrash {
+		own = d.source // it was to come back from there
+	}
+	for _, at := range []wire.Location{d.source, d.target} {
+		if _, err := s.lookAt(s.ctx, r, at); saysNothing(err) {
+			return false, err
+		} else if !isMissing(err) {
+			return false, before
+		}
+	}
+	if _, err := s.folder(s.ctx, r, above(own)); saysNothing(err) {
+		return false, err
+	} else if err != nil {
+		return false, before
+	}
+	return true, errApart
 }
 
 // settles reports whether an answer ends the doubt.
@@ -406,12 +511,34 @@ func areMoved(tx *sql.Tx, answers []answer) (*doubt, error) {
 	return nil, err
 }
 
+// settleAll writes down some answers, and returns the transfers that have news. If the server can have been asked in the
+// middle of a move, it does nothing, and moved is the first answer around whose places that is.
+func settleAll(tx *sql.Tx, answers []answer) (from []string, moved *doubt, err error) {
+	if moved, err = areMoved(tx, answers); err != nil || moved != nil || len(answers) == 0 {
+		return nil, moved, err
+	}
+	var changed places
+	for i := range answers {
+		some, err := answers[i].settle(tx, &changed)
+		if err != nil {
+			return nil, nil, err
+		}
+		from = append(from, some...)
+	}
+	return from, nil, dropDoubts(tx, changed)
+}
+
+// errBusy is for the first of them.
+func (d doubt) errBusy() error {
+	return wire.Errorf(wire.CodeInUse, "another transfer is just moving something around %q or %q, so nobody can say what is there", shown(d.source), shown(d.target))
+}
+
 func (d doubt) move() upload {
-	return upload{step: d.step, last: d.last, Upload: Upload{Item: d.item(), Source: d.source, Target: d.target}}
+	return upload{step: d.step, last: d.last, doubt: d.n, Upload: Upload{Item: d.item(), Source: d.source, Target: d.target}}
 }
 
 // settle writes down where the thing is, and returns the transfers that have news.
-func (a *answer) settle(tx *sql.Tx) (from []string, err error) {
+func (a *answer) settle(tx *sql.Tx, changed *places) (from []string, err error) {
 	if !a.settles() {
 		return nil, nil
 	}
@@ -423,16 +550,21 @@ func (a *answer) settle(tx *sql.Tx) (from []string, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := exec(tx, sqlf("DELETE FROM doubts WHERE id = ?", a.id)); err != nil {
+	if err := endDoubts(tx, changed, "id = ?", a.id); err != nil {
 		return nil, err
 	}
 	switch {
 	case a.err == nil:
-		return moveTrash(tx, a.move(), item{}, a.ignoreCase, a.others)
+		return moveTrash(tx, a.move(), item{}, a.ignoreCase, a.others, changed)
 	case errors.Is(a.err, errApart):
-		return nil, nil
+		if a.isMissing { // the entry of the other place, if there is one, was certain before
+			reason := wire.Errorf(wire.CodePathNotFound, "nothing can be seen at its place in the trash; another program can have taken it away, or it has never got there")
+			err = exec(tx, sqlf("UPDATE trash SET problem = ? WHERE connection = ? AND place IN (?, ?) AND n <= ?",
+				packReason(&wire.ErrorPayload{Code: reason.Code, Message: reason.Message}), a.source.Connection, a.source.Path, a.target.Path, a.last))
+		}
+		return nil, err
 	}
-	if err := hasStayed(tx, a.move()); err != nil {
+	if err := hasStayed(tx, a.move(), changed); err != nil {
 		return nil, err
 	}
 	// What was to go to the trash has never left.

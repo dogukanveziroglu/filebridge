@@ -261,9 +261,9 @@ type upload struct {
 	step    string
 	receipt *Receipt
 	tries   int
-	// last is the highest number in the table trash when the move was given up, or 0 if that has never happened. What
-	// is newer need not have gone along, see namesakes.
-	last int64
+	// last is the highest number in the table trash when the move was given up, or 0 if that has never happened. If it has,
+	// what is at the old place now need not have gone along, see namesakes. doubt is the number of the doubt about it.
+	last, doubt int64
 }
 
 const uploadColumns = `n, transfer, item, id, source_connection, source_path, size, mtime,

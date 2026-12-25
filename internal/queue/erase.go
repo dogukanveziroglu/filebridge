@@ -568,19 +568,11 @@ func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer) erro
 		if busy, err = has(tx, "SELECT 1 FROM uploads WHERE target_connection = ? AND target_key = ?", e.folder.Connection, key(e.folder.Path, true)); err != nil || busy {
 			return err
 		}
-		if moved, err = areMoved(tx, answers); err != nil || moved != nil {
+		var from []string
+		if from, moved, err = settleAll(tx, answers); err != nil || moved != nil {
 			return err
 		}
-		for i := range answers {
-			from, err := answers[i].settle(tx)
-			if err != nil {
-				return err
-			}
-			e.hasNews(from...)
-		}
-		if err := dropDoubts(tx, nil); err != nil {
-			return err
-		}
+		e.hasNews(from...)
 		claim := e.change("state = 'copying', starts = starts + (n <> ?)", []any{it.n}, "state = 'queued' AND (not_before <= ? OR n = ?) AND "+transferIsActive, time.Now().UnixMilli(), it.n)
 		result, err := tx.Exec(claim.query, claim.args...)
 		if err != nil {
@@ -630,7 +622,7 @@ func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer) erro
 	case busy:
 		return s.wait(r, it)
 	case moved != nil:
-		return wire.Errorf(wire.CodeInUse, "another transfer is just moving something around %q or %q, so nobody can say what is there", shown(moved.source), shown(moved.target))
+		return moved.errBusy()
 	}
 	return nil
 }
@@ -654,7 +646,10 @@ func (th *thing) refuse(folder wire.Location, left doubts) error {
 func (th *thing) find(tx *sql.Tx, answers []answer) error {
 	row, err := trashByNumber(tx, th.n)
 	if err == nil {
-		th.trashRow = row
+		if th.trashRow = row; row.problem != nil { // see settle
+			th.end(false, wire.Errorf(row.problem.Code, "%s", row.problem.Message))
+			return nil
+		}
 		th.end(false, wire.Errorf(wire.CodeChanged, "%q is at %q by now, so nothing was deleted; look at the trash again", shown(row.was()), shown(row.at())))
 		return nil
 	}
@@ -896,11 +891,15 @@ func (s *Service) writeNews(r *run, e *erasure, first func(tx *sql.Tx) error, mo
 			}
 			e.hasNews(ids...)
 		}
+		// That one of the two places is empty by now does not say that the thing has ever been at the other one.
+		var emptied places
+		for _, th := range e.news {
+			if th.err == nil {
+				emptied.add(th.at())
+			}
+		}
 		if len(gone) > 0 {
-			// If one of the two places is gone for good, the thing can only be at the other one.
-			if err := dropDoubts(tx, func(d doubt) bool {
-				return slices.ContainsFunc(e.news, func(th *thing) bool { return th.err == nil && d.hasPlaceIn(th.at()) })
-			}); err != nil {
+			if err := dropDoubts(tx, emptied); err != nil {
 				return err
 			}
 		}
@@ -1068,17 +1067,17 @@ func (s *Service) ForgetEntries(ctx context.Context, f wire.ForgetTrash) (forgot
 		if err != nil {
 			return err
 		}
+		var left places
 		for _, e := range rows {
 			id, err := takeOff(tx, e)
 			if err != nil {
 				return err
 			}
 			from[id] = true
+			left.add(e.at())
 		}
 		forgotten.Removed = len(rows)
-		return dropDoubts(tx, func(d doubt) bool { // whoever does that knows where it is, or does not care
-			return slices.ContainsFunc(rows, func(e trashRow) bool { return e.at() == d.source || e.at() == d.target })
-		})
+		return dropDoubts(tx, left)
 	})
 	if err != nil {
 		return wire.ForgottenTrash{}, err

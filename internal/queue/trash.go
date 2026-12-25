@@ -122,13 +122,15 @@ func inside(at wire.Location) []any {
 // moved. A server can have "é" in two forms side by side, or names that differ only in case, and
 // then the two are not the same. The one that was moved has gone, so what is still there is another one.
 //
-// If the move was given up before somebody has found out how it has ended, a new folder can have had the old
-// place meanwhile. So the folders of later operations are among these paths too, unless they are at the new place.
+// If the move was given up before somebody has found out how it has ended, another folder can have had the old place
+// meanwhile, with an old trash in it. So the folders of operations are among these paths too, unless they are at the
+// new place and only there: one operation can have a folder in both.
 func (s *Service) namesakes(r *run, u upload, it item, ignoreCase bool) (map[string]bool, error) {
 	if holdsNothing(it.kind) && (it.trash != 0 || !isInTrash(u.Source.Path)) {
 		return nil, nil // see moveTrash
 	}
-	source, others, newer := u.Source.Path, map[string]bool{}, map[string]bool{}
+	source, others, operations := u.Source.Path, map[string]bool{}, map[string]bool{}
+	wasGivenUp := u.last != 0 && u.last != allEntries // a part has been asked for by itself
 	err := s.read(r, func(tx *sql.Tx) error {
 		rows, err := inTrashOf(tx, u.Source)
 		for _, e := range rows {
@@ -137,11 +139,18 @@ func (s *Service) namesakes(r *run, u upload, it item, ignoreCase bool) (map[str
 					others[head] = true
 				}
 			}
-			if u.last != 0 && e.n > u.last && e.n != it.trash && within(e.place, source, ignoreCase) {
-				newer[operationOn(e.place, strings.Count(source, "/"))] = true
+			if wasGivenUp && e.n != it.trash && within(e.place, source, ignoreCase) {
+				operations[operationOn(e.place, strings.Count(source, "/"))] = true
 			}
 		}
-		delete(newer, "")
+		if err != nil || !wasGivenUp {
+			return err
+		}
+		all, err := findDoubts(tx)
+		for _, path := range all.partsIn(u.Source, ignoreCase) {
+			operations[path] = true
+		}
+		delete(operations, "")
 		return err
 	})
 	if err != nil {
@@ -154,8 +163,20 @@ func (s *Service) namesakes(r *run, u upload, it item, ignoreCase bool) (map[str
 		}
 		others[path] = isThere || err != nil
 	}
-	for path := range newer {
+	isUsed := false // whether something is at the old place
+	if len(operations) > 0 {
+		if isUsed, err = s.has(s.ctx, r, u.Source); saysNothing(err) {
+			return nil, err
+		}
+		isUsed = isUsed || err != nil
+	}
+	for path := range operations {
 		isThere, err := s.has(s.ctx, r, wire.Location{Connection: u.Source.Connection, Path: rebase(path, u.Source.Path, u.Target.Path)})
+		if isThere && isUsed {
+			var isLeft bool
+			isLeft, err = s.has(s.ctx, r, wire.Location{Connection: u.Source.Connection, Path: path})
+			isThere = !isLeft && err == nil
+		}
 		if saysNothing(err) {
 			return nil, err
 		}
@@ -176,8 +197,8 @@ func headOf(path, other string) string {
 
 // moveTrash changes the table after something has got a new place. What is in a trash inside of it has
 // moved along, except for what is in one of the others. What has left the trash has no row any more, and
-// the transfers that have put that there are returned, because they have news.
-func moveTrash(tx *sql.Tx, u upload, it item, ignoreCase bool, others map[string]bool) (from []string, err error) {
+// the transfers that have put that there are returned, because they have news. changed is for dropDoubts.
+func moveTrash(tx *sql.Tx, u upload, it item, ignoreCase bool, others map[string]bool, changed *places) (from []string, err error) {
 	var rows []trashRow
 	if it.trash != 0 { // whose row can have an older place, if something above it was moved meanwhile
 		own, err := trashByNumber(tx, it.trash)
@@ -206,7 +227,7 @@ func moveTrash(tx *sql.Tx, u upload, it item, ignoreCase bool, others map[string
 	goesAlong := func(path string) bool {
 		return isWithin(path) && !(isAlone && strings.Count(path, "/") > strings.Count(u.Source.Path, "/"))
 	}
-	if err := followDoubts(tx, u, goesAlong); err != nil {
+	if err := followDoubts(tx, u, goesAlong, changed); err != nil {
 		return nil, err
 	}
 	var oldPath, newPath string // of the folder of what has moved along
@@ -224,15 +245,8 @@ func moveTrash(tx *sql.Tx, u upload, it item, ignoreCase bool, others map[string
 			place = rebase(e.place, u.Source.Path, u.Target.Path)
 		}
 		// What has come back can be in the trash again by the time that somebody finds out. Then it is there as
-		// a part of a folder, or it has a newer entry.
-		folder, _ := split(place)
-		isBack := !isOperation(folder)
-		if !isBack && u.step == byMove && place == u.Target.Path {
-			if isBack, err = has(tx, "SELECT 1 FROM trash WHERE connection = ? AND place_key = ? AND place = ? AND n > ?", u.Target.Connection, key(place, true), place, e.n); err != nil {
-				return nil, err
-			}
-		}
-		if isBack {
+		// a part of a folder, or it has got a newer entry, which can be gone for good since.
+		if folder, _ := split(place); !isOperation(folder) || u.step == byMove && place == u.Target.Path {
 			id, err := takeOff(tx, e)
 			if err != nil {
 				return nil, err
@@ -258,9 +272,10 @@ func moveTrash(tx *sql.Tx, u upload, it item, ignoreCase bool, others map[string
 
 // goesAlong returns a function that reports whether a path gets another one with a move.
 func goesAlong(u upload, ignoreCase bool, others map[string]bool) func(path string) bool {
+	source := key(u.Source.Path, ignoreCase)
 	return func(path string) bool {
 		switch {
-		case !within(path, u.Source.Path, ignoreCase):
+		case !isIn(key(path, ignoreCase), source):
 			return false
 		case len(others) == 0:
 			return true

@@ -597,6 +597,7 @@ func TestForgetWhenThePlaceIsKnown(t *testing.T) {
 		b.finish(b.move(at(there, "new"), at(there, "top")).ID)
 		b.files.before("look c_1:top/.filebridge-trash/op/g", func() error { time.Sleep(time.Minute); return nil })
 		back := b.restoreOne("top/g")
+		time.Sleep(time.Second) // now it waits for the answer about the old place
 		b.finish(b.erase("top/k/h").ID)
 		b.finish(back.ID)
 		if e := b.wantEntry("in the end", "new/top/g", "new/top/.filebridge-trash/op/g", false); e.Problem != nil {

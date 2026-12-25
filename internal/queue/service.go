@@ -93,7 +93,7 @@ func Open(db *state.DB, files Files, logger *slog.Logger) (*Service, error) {
 		if err != nil {
 			return err
 		}
-		return leaveParts(tx, func(doubt) bool { return true }) // a version before may have left the whole things alone
+		return leaveParts(tx, "SELECT "+doubtColumns+" FROM doubts ORDER BY rowid") // a version before may have left the whole things alone
 	})
 	if err != nil {
 		stop()

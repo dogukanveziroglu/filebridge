@@ -473,12 +473,13 @@ func TestRestoreBeforeALateRename(t *testing.T) {
 				return 3 * time.Minute
 			}
 		})
-		b.files.errorsAt("look c_1:a", nil, errTimeout, errTimeout, errTimeout, errTimeout) // it has much to do
+		// It has much to do. How many questions there are depends on which of the two goes first.
+		b.files.errorsAt("look c_1:a", append([]error{nil}, slices.Repeat([]error{errTimeout}, 10)...)...)
 		b.finish(b.remove(at(there, "a"), at(there, "b")).ID)
 		if e := b.entry("a"); !e.Unclear {
 			t.Fatalf("got %+v", e)
 		}
-		b.files.set(func() { b.files.late = nil })
+		b.files.set(func() { b.files.late, b.files.hook = nil, nil })
 		back := b.finish(b.restoreOne("a").ID)
 		if it := one(t, b.items(back.ID, "")); it.State != wire.ItemDone || it.Attempts != 0 || len(back.Warnings) != 0 {
 			t.Errorf("got %+v, %+v, %q", it, it.Error, back.Warnings)
@@ -618,11 +619,13 @@ func TestEraseTheFirstOfTwo(t *testing.T) {
 				case "everything":
 					b.finish(b.empty().ID) // which leaves the first one
 				}
-				if order != "first" { // whatever has become of the second one, the first one is not in doubt any more
-					if e := one(t, b.trash("")); e.ID != first || e.Unclear {
+				if order != "first" { // that the second one is gone says nothing about the first one
+					if e := one(t, b.trash("")); e.ID != first || !e.Unclear {
 						t.Errorf("%s: got %+v", what, e)
 					}
-					b.finish(b.empty().ID)
+					if it := b.eraseOne(first); it.State != wire.ItemDone {
+						t.Errorf("%s: %s, %+v", what, it.State, it.Error)
+					}
 				}
 				want := []wire.ItemState{wire.ItemDone, wire.ItemDone}
 				if !happened {

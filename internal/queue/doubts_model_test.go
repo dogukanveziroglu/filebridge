@@ -17,10 +17,11 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-// TestDoubtModel is for a server that often gives no answer, and a user who goes on all the same: he makes new
-// folders with the names of those that he has deleted, tries again, puts back, and deletes for good. Nothing may go
-// for good that he has not chosen and seen, everything in the trash is in the list, and in the end nobody is in doubt
-// about something that a look can tell. In TestMoveModel, nobody touches what is in doubt.
+// TestDoubtModel is for a server that often gives no answer, an engine that crashes now and then, and a user who goes on
+// all the same: he makes new folders with the names of those that he has deleted, tries again, puts back, and deletes for
+// good. Nothing may go for good that he has not chosen and seen, everything in the trash is in the list, what is not
+// unclear is at its place, and in the end nobody is in doubt about something that a look can tell. In TestMoveModel,
+// nobody touches what is in doubt.
 // FILEBRIDGE_MODEL_RUNS sets the number of runs, and FILEBRIDGE_MODEL_FIRST the first one.
 func TestDoubtModel(t *testing.T) {
 	t.Parallel()
@@ -50,6 +51,8 @@ type doubtModel struct {
 	things  map[*data]bool // every file that somebody wants to have
 	// lost are the files that no list has to have, because the user has taken them off.
 	lost map[*data]bool
+	// missing are the entries of which the list has once said that nothing is at their place.
+	missing map[string]bool
 	// What the user has seen of the trash some time ago: the question for all of it, and the entries with their files.
 	question wire.EraseTrash
 	seen     map[string][]*data
@@ -64,7 +67,7 @@ type doubtModel struct {
 }
 
 func newDoubtModel(t *testing.T, seed uint64) *doubtModel {
-	m := &doubtModel{bench: newBench(t), random: rand.New(rand.NewPCG(seed, 7)), things: map[*data]bool{}, lost: map[*data]bool{}}
+	m := &doubtModel{bench: newBench(t), random: rand.New(rand.NewPCG(seed, 7)), things: map[*data]bool{}, lost: map[*data]bool{}, missing: map[string]bool{}}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("what has happened:\n%s", strings.Join(m.history, "\n"))
@@ -73,6 +76,9 @@ func newDoubtModel(t *testing.T, seed uint64) *doubtModel {
 	v := m.files.servers[there]
 	v.stamps = map[string]time.Time{}
 	v.names.IgnoreCase, v.piecewise = seed%2 == 0, seed%5 == 0
+	if seed%3 == 0 { // the trash of somebody else
+		v.closed = map[string]bool{"k/.filebridge-trash": true, ".filebridge-trash": seed%6 == 0}
+	}
 	for _, path := range []string{"k/a", "k/b", "k/sub/c", "m/d", "m/sub/e", "t/f"} {
 		m.put(there, path)
 	}
@@ -258,7 +264,7 @@ func (m *doubtModel) wish(files map[string][]*data) {
 func (m *doubtModel) step() {
 	ctx := m.t.Context()
 	what := pick(m, []string{"put", "put", "put", "delete", "delete", "delete", "delete", "move", "rename", "retry", "retry", "retry", "restore", "restore",
-		"erase", "erase", "look", "erase all", "erase all", "forget", "remove", "change"})
+		"erase", "erase", "look", "erase all", "erase all", "forget", "remove", "change", "crash", "crash"})
 	if rest := time.Until(m.late); rest > 0 {
 		what = pick(m, []string{"retry", "restore", "erase", what})
 		if !slices.Contains([]string{"retry", "restore", "erase"}, what) {
@@ -302,7 +308,7 @@ func (m *doubtModel) step() {
 	case what == "delete" && len(paths) > 0:
 		tr, err = m.Create(ctx, wire.NewTransfer{Operation: wire.OperationDelete, Sources: wire.Sources(at(connection, pick(m, paths)), at(connection, pick(m, paths)))})
 	case what == "move" && len(paths) > 0:
-		tr, err = m.Create(ctx, wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(at(connection, pick(m, paths))), Target: new(at(connection, pick(m, []string{"", "m", "t"})))})
+		tr, err = m.Create(ctx, wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(at(connection, pick(m, paths))), Target: new(at(connection, pick(m, []string{"", "k", "m", "m/sub", "t", "t/k"})))})
 	case what == "rename" && len(paths) > 0:
 		source := at(connection, pick(m, paths))
 		tr, err = m.Create(ctx, wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(source), Target: new(above(source)), Name: pick(m, []string{"k", "m", "sub", "n"})})
@@ -310,6 +316,10 @@ func (m *doubtModel) step() {
 		id := pick(m, m.ids)
 		if m.get(id).Operation == wire.OperationErase {
 			break // whoever tries that again has seen the reason
+		}
+		if m.count(`SELECT count(*) FROM items JOIN transfers ON transfers.n = items.transfer WHERE id = ? AND items.state = 'failed'
+			AND NOT EXISTS (SELECT 1 FROM doubts WHERE id = json_extract(items.seen, '$.tried'))`, id) > 0 {
+			time.Sleep(time.Until(m.late)) // that is a new move, see above
 		}
 		tr, err = m.Retry(ctx, id)
 	case what == "restore" && len(some) > 0:
@@ -326,6 +336,8 @@ func (m *doubtModel) step() {
 		tr, err = m.EraseTrash(ctx, m.question)
 	case what == "forget":
 		m.forget()
+	case what == "crash":
+		m.crash()
 	case what == "remove" && len(m.ids) > 0:
 		id := pick(m, m.ids)
 		if err = m.Remove(ctx, id); err == nil {
@@ -348,6 +360,11 @@ func (m *doubtModel) step() {
 		m.t.Error(err)
 	}
 	if err == nil && tr.ID != "" {
+		if m.random.IntN(6) == 0 {
+			time.Sleep(time.Duration(m.random.IntN(40)) * time.Second)
+			m.note("  crash")
+			m.crash()
+		}
 		m.finishOne(tr.ID)
 		if !slices.Contains(m.ids, tr.ID) {
 			m.ids = append(m.ids, tr.ID)
@@ -415,6 +432,13 @@ func (m *doubtModel) check(when string) {
 		if m.files.broken != nil {
 			m.t.Errorf("%s: %q", when, m.files.broken)
 		}
+		for _, e := range rows {
+			_, isThere := m.files.servers[e.connection].entry(e.place)
+			m.missing[e.id] = m.missing[e.id] || e.problem != nil && e.problem.Code == wire.CodePathNotFound
+			if !isThere && !m.missing[e.id] && len(all.about(e)) == 0 {
+				m.t.Errorf("%s: nobody is in doubt about %s, and nothing is there", when, e.place)
+			}
+		}
 		found := map[*data]int{}
 		for connection, v := range m.files.servers {
 			for path, d := range v.files {
@@ -480,7 +504,7 @@ func (m *doubtModel) unknown() {
 	isOpen := func(d doubt) bool {
 		_, err := m.files.Look(m.t.Context(), d.source)
 		_, other := m.files.Look(m.t.Context(), d.target)
-		return (err == nil) == (other == nil) && !d.isApart()
+		return (err == nil) == (other == nil) && !d.isApart() && !d.isProven()
 	}
 	needed := all.connected(func(d doubt) bool {
 		return slices.ContainsFunc(rows, func(e trashRow) bool { return len(doubts{d}.about(e)) > 0 })
