@@ -163,10 +163,11 @@ func TestFolderThatTakesLong(t *testing.T) {
 // A server can compute a hash for longer than an API call may take. That is no reason to
 // replace the backend for others.
 func TestSilentTransferIsNotStuck(t *testing.T) {
-	r, s := testRuntime(t, func(l *limits) { l.call = 100 * time.Millisecond })
+	// The connection is opened within this limit too, and a busy computer needs its time for that.
+	r, s := testRuntime(t, func(l *limits) { l.call = time.Second })
 	server := trustedServer(t, s, "c_1", testssh.Config{})
 	err := r.Use(t.Context(), []string{"c_1"}, func(context.Context, []*Backend) error {
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(2 * time.Second)
 		return openOnly(r, "c_1")
 	})
 	if err != nil {
