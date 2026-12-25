@@ -702,6 +702,37 @@ func TestEraseOnFTPTellsOfLinks(t *testing.T) {
 	}
 }
 
+// Such a name is on the way to another entry of the trash. Only that thing stays, and the others go.
+func TestEraseOnFTPWithNamesInAThingThatCannotBeSent(t *testing.T) {
+	if system.GOOS == "darwin" {
+		t.Skip("the disks of a Mac take only names in UTF-8")
+	}
+	t.Parallel()
+	everyFTP(t, func(t *testing.T, to *target, _ string) {
+		for _, name := range []string{"a/in/Ha\xff/x", "a/y", "z"} {
+			to.write(ftpTrash+"/"+name, "x")
+		}
+		staysInside(t, to.root)
+		before := tree(t, filepath.Join(to.root, ftpTrash, "a"))
+		for call := range 2 {
+			news, err := eraseThings(t.Context(), t, New(runtime), to, queue.Erase{
+				Folder: to.at(ftpTrash), Operation: ftpOperation, Things: []queue.Erased{
+					{ID: idOnFTP("a"), Name: "a", Kind: wire.Folder, Holds: []string{"in/Ha\xff"}}, {ID: idOnFTP("z"), Name: "z", Kind: wire.File},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stays := news.ended["a"]; stays == nil || !strings.Contains(stays.Error(), `/a/in/Ha\xff"`) || news.partly["a"] {
+				t.Errorf("%v, partly %t", stays, news.partly["a"])
+			}
+			delete(news.ended, "a")
+			news.want(t, []int64{1, 0}[call], "z")
+		}
+		wantTree(t, filepath.Join(to.root, ftpTrash, "a"), before)
+	})
+}
+
 // Somebody empties a folder on the way to other entries after the list, so the question whether it is a link deletes it.
 // If nobody waits any more, the call must not say that it has not touched the thing.
 func TestEraseOnFTPSaysNothingOfAFolderThatAQuestionMayHaveDeleted(t *testing.T) {
@@ -806,6 +837,39 @@ func TestEraseOnFTPSaysNothingOfAFolderThatAQuestionMayHaveDeleted(t *testing.T)
 					news.want(t, c.gone, "thing")
 				} else if wantCode(t, news.ended["thing"], c.code); news.gone != c.gone || !news.partly["thing"] {
 					t.Errorf("%+v", news)
+				}
+			})
+		}
+	}
+}
+
+// A question has deleted a folder of a thing, and then somebody takes the rest away. Without renames, nobody can tell what
+// has become of that.
+func TestEraseOnFTPOfAThingThatDisappearsAfterAQuestion(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"proftpd", "pure-ftpd"} {
+		for emptied, partly := range map[string]bool{"thing/inner": true, "nothing": false} {
+			t.Run(kind+", "+emptied, func(t *testing.T) {
+				t.Parallel()
+				var to *target
+				var e queue.Erase
+				to, e = emptiesOnQuestion(t, ftpKinds[kind], emptied, func(command string) string {
+					if command == "DELE thing" {
+						if err := os.Rename(filepath.Join(to.root, ftpTrash, "thing"), filepath.Join(to.root, "taken away")); err != nil {
+							t.Error(err)
+						}
+					}
+					if strings.HasPrefix(command, "RNFR ") {
+						return "550 Rename/move failure"
+					}
+					return ""
+				}, "filebridge-trash/2026-12-24_090000_aaaabbbbcccc")
+				news, err := eraseThings(t.Context(), t, New(runtime), to, e)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if news.ended["thing"] == nil || news.partly["thing"] != partly {
+					t.Errorf("the thing has ended with %v, partly %t, want %t", news.ended["thing"], news.partly["thing"], partly)
 				}
 			})
 		}
@@ -1373,7 +1437,8 @@ func TestEraseOnFTPBesideAnotherAccount(t *testing.T) {
 					for _, path := range []string{"precious/a", "precious/deep/b", ftpTrash + "/thing/a", ftpTrash + "/thing/sub/b", ftpTrash + "/file"} {
 						to.write(path, "content of "+path)
 					}
-					for path, mode := range map[string]os.FileMode{"docs": 0o755, folderOf(ftpTrash): 0o755, ftpTrash: c.base} {
+					// The root is above precious, so a link there shows its permissions.
+					for path, mode := range map[string]os.FileMode{"": 0o755, "docs": 0o755, folderOf(ftpTrash): 0o755, ftpTrash: c.base} {
 						if err := os.Chmod(filepath.Join(to.root, path), mode); err != nil {
 							t.Fatal(err)
 						}
@@ -1414,29 +1479,34 @@ func TestEraseOnFTPInAFolderThatBecomesALink(t *testing.T) {
 	}
 	for name, config := range kinds {
 		for _, place := range []string{ftpTrash, folderOf(ftpTrash)} {
-			t.Run(name+", "+nameOf(place), func(t *testing.T) {
-				t.Parallel()
-				config := config // of this test alone
-				var to *target
-				var isDone atomic.Bool
-				config.after = func(command, argument string) bool {
-					if command == "DELE" && strings.HasSuffix(argument, "/thing") && !isDone.Swap(true) {
-						at := filepath.Join(to.root, place)
-						if err := errors.Join(os.Rename(at, at+"-away"), os.Symlink(filepath.Join(to.root, "precious"), at)); err != nil {
-							t.Error(err)
+			for _, begun := range []string{"thing", "fb-" + idOnFTP("thing") + ".partial"} { // the second one by an earlier call
+				t.Run(name+", "+nameOf(place)+", "+begun, func(t *testing.T) {
+					t.Parallel()
+					config := config // of this test alone
+					var to *target
+					var isDone atomic.Bool
+					config.after = func(command, argument string) bool {
+						if command == "DELE" && strings.HasSuffix(argument, "/"+begun) && !isDone.Swap(true) {
+							at := filepath.Join(to.root, place)
+							if err := errors.Join(os.Rename(at, at+"-away"), os.Symlink(filepath.Join(to.root, "precious"), at)); err != nil {
+								t.Error(err)
+							}
 						}
+						return false
 					}
-					return false
-				}
-				to = ftpServer(t, config)
-				to.write(ftpTrash+"/thing/a", "x")
-				to.write("precious"+strings.TrimPrefix(ftpTrash, place)+"/thing/a", "A")
-				want := tree(t, filepath.Join(to.root, "precious"))
-				news, err := eraseOnFTP(t.Context(), t, New(runtime), to, false, "thing")
-				wantCode(t, err, wire.CodeRemoteError)
-				news.want(t, 0)
-				wantTree(t, filepath.Join(to.root, "precious"), want)
-			})
+					to = ftpServer(t, config)
+					to.write(ftpTrash+"/"+begun+"/a", "x")
+					to.write("precious"+strings.TrimPrefix(ftpTrash, place)+"/"+begun+"/a", "A")
+					want := tree(t, filepath.Join(to.root, "precious"))
+					news, err := eraseOnFTP(t.Context(), t, New(runtime), to, false, "thing")
+					wantCode(t, err, wire.CodeRemoteError)
+					news.want(t, 0)
+					wantTree(t, filepath.Join(to.root, "precious"), want)
+					if !isDone.Load() {
+						t.Error("nothing was exchanged")
+					}
+				})
+			}
 		}
 	}
 }

@@ -530,6 +530,7 @@ type ftpErase struct {
 	*ftpSession
 	prefix string // of the names in the work folders, another one in every call
 	moved  int
+	others *ftpOthers // nil as long as nobody has asked
 }
 
 // ftpThing is one thing to delete.
@@ -651,10 +652,16 @@ func (e *ftpErase) erase(ctx context.Context, open []*ftpThing) error {
 				e.ended(t.Name, false, wire.Errorf(wire.CodeChanged, "something else is at the place of %q by now", t.Name))
 			default:
 				err := e.check(t.Erased, wire.Entry{Kind: entry.kind, Size: entry.size, MTime: entry.mtime})
+				var badName error
 				if err == nil {
 					var ends error
 					if err, ends = e.tellLinks(t.Erased, func(path string) (bool, error) {
-						return e.isLink(ctx, t, strings.TrimSuffix(t.path+"/"+path, "/"))
+						path = strings.TrimSuffix(t.path+"/"+path, "/")
+						if !rcl.CanSendFTP(path) {
+							badName = errFTPName(e.name(path))
+							return false, badName
+						}
+						return e.isLink(ctx, t, path)
 					}); ends != nil {
 						return ends
 					}
@@ -662,7 +669,7 @@ func (e *ftpErase) erase(ctx context.Context, open []*ftpThing) error {
 				switch {
 				case err == nil:
 					next = append(next, ftpItem{t, t.path, entry.kind == wire.Folder})
-				case isUnseen(err), wire.CodeOf(err) == wire.CodeInUse:
+				case err == badName, isUnseen(err), wire.CodeOf(err) == wire.CodeInUse:
 					e.ended(t.Name, t.hasLess, err)
 				default: // not about this thing, and nobody knows what has become of it
 					return err
@@ -834,7 +841,7 @@ func (e *ftpErase) settle(things []*ftpThing) error {
 		return err
 	}
 	for _, t := range hidden {
-		e.ended(t.Name, t.wasMoved, t.why)
+		e.ended(t.Name, t.wasMoved || t.hasLess, t.why)
 	}
 	return nil
 }
@@ -909,26 +916,59 @@ func (e *ftpErase) isShut(answer rcl.FTPAnswer, work string) (bool, error) {
 	if answer.IsDone() {
 		return true, nil
 	}
-	const all, write = 0o077, 0o022 // of others
-	list, err := e.look(work, e.listings[0])
-	switch {
-	case isUnseen(err): // nobody can tell
-		return false, nil
-	case err != nil, (list.mode|list.modeAbove)&write != 0:
-		return false, err
-	case list.modeAbove&all == 0:
-		return true, nil
+	if e.others == nil {
+		var err error
+		if e.others, err = e.askForOthers(); err != nil {
+			return false, err
+		}
 	}
-	// Whoever may write further up can only exchange everything there at once, and has to know the names in it for that.
+	if e.others.canWrite {
+		return false, nil
+	}
+	list, err := e.look(work, e.listings[0])
+	if isUnseen(err) || err == nil && list.mode&writeOfOthers != 0 {
+		return false, nil
+	}
+	return err == nil && (!e.others.canLook || !e.others.canExchange), err
+}
+
+// ftpOthers is what other accounts may do with the folder of the operation, if nobody can say it: everything.
+type ftpOthers struct {
+	canLook, canWrite bool // into it, and in it
+	canExchange       bool // it, or the trash around it, for something else
+}
+
+// These are permissions of other accounts.
+const (
+	allOfOthers   = 0o077
+	writeOfOthers = 0o022
+)
+
+// askForOthers begins above: a link in the place of a folder shows the permissions of what it leads to, and only where
+// others may not write, they cannot have put one there.
+func (e *ftpErase) askForOthers() (*ftpOthers, error) {
 	around := e.base
 	if above := folderOf(around); above != e.top {
 		around = above
 	}
-	list, err = e.look(around, e.listings[0])
-	if isUnseen(err) {
-		return false, nil
+	var lists []ftpList
+	for _, folder := range []string{around, e.base} {
+		list, err := e.look(folder, e.listings[0])
+		if isUnseen(err) {
+			return &ftpOthers{true, true, true}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		lists = append(lists, list)
 	}
-	return err == nil && (list.mode&all == 0 || (list.mode|list.modeAbove)&write == 0), err
+	trash, base := lists[0], lists[1].mode
+	return &ftpOthers{
+		canLook: base&allOfOthers != 0, canWrite: base&writeOfOthers != 0,
+		// Whoever may write further up can only exchange everything there at once, and has to know the names in it for
+		// that.
+		canExchange: trash.mode&allOfOthers != 0 && (trash.mode|trash.modeAbove)&writeOfOthers != 0,
+	}, nil
 }
 
 // whole deletes a folder that has something in it.
@@ -993,15 +1033,31 @@ func (e *ftpErase) clear(ctx context.Context, t *ftpThing) error {
 	}
 	full, err := e.take(ctx, []ftpItem{{t, t.work, true}}) // somebody can have put a link there
 	if err == nil && len(full) > 0 {
-		var isShut bool
-		if isShut, err = e.isShut(answers[0], t.work); isShut {
-			err = e.remove(ctx, t, t.work)
-		} else if err == nil {
-			t.stay(errOpen)
-		}
+		err = e.empty(ctx, t, answers[0])
 	}
 	t.tried = t.stays > 0
 	return err
+}
+
+// empty deletes a work folder with something in it for clear. answer is that to closes.
+func (e *ftpErase) empty(ctx context.Context, t *ftpThing, answer rcl.FTPAnswer) error {
+	// As in whole: by now, somebody can have put a link in the place of the folder of the operation.
+	answers, err := e.Send(e.askForReal()...)
+	if err == nil {
+		err = e.areReal(answers)
+	}
+	if err != nil {
+		return err
+	}
+	isShut, err := e.isShut(answer, t.work)
+	if err != nil {
+		return err
+	}
+	if !isShut {
+		t.stay(errOpen)
+		return nil
+	}
+	return e.remove(ctx, t, t.work)
 }
 
 // clearHidden asks for the work folders of things that the server has just deleted at once. An earlier call can have
