@@ -4,17 +4,24 @@
 #	scripts/test.sh               all of them at the same time, for a computer with many cores
 #	scripts/test.sh queue rcl     only these; in the CI, every part has a computer of its own
 #
-# RACE= switches the race detector off, which makes SQLite many times slower. The files of the
-# tests go to $TEST_TMPDIR. It should be in memory and have a short path: every copied file waits
-# several times until it is on the disk, and sockets are below it. The logs go to $LOGS.
+# RACE= switches the race detector off, which makes SQLite many times slower. The logs go to $LOGS.
+#
+# On Linux, each part has a network and a disk in memory of its own and leaves nothing behind, see
+# scripts/alone.sh. Where that is not possible, and in the CI, the files of the tests go to
+# $TEST_TMPDIR. It should be in memory and have a short path: every copied file waits several times
+# until it is on the disk, and sockets are below it.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 RACE=${RACE--race}
 LOGS=${LOGS:-$(mktemp -d)}
 mkdir -p "$LOGS" && LOGS=$(cd "$LOGS" && pwd) || exit 1
 
+linux() { [ "$(uname)" = Linux ]; }
+
 wrapper=
-if [ -n "${TEST_TMPDIR:-}" ]; then
+if linux && [ -z "${GITHUB_ACTIONS:-}" ] && scripts/alone.sh true 2>/dev/null; then
+	wrapper=$PWD/scripts/alone.sh
+elif [ -n "${TEST_TMPDIR:-}" ]; then
 	# Only for the tests. What Go builds is too large for it.
 	wrapper=$LOGS/with-tmpdir
 	printf '#!/bin/sh\nTMPDIR="%s" GOTMPDIR="%s" exec "$@"\n' "$TEST_TMPDIR" "$TEST_TMPDIR" >"$wrapper"
@@ -44,8 +51,6 @@ packages() { go test $RACE -count=1 -timeout 25m -v ${wrapper:+-exec "$wrapper"}
 queue_tests() { # PATTERN SKIPPED
 	cd internal/queue && $wrapper "$LOGS/queue.test" -test.v -test.count=1 -test.timeout=25m "-test.run=$1" "-test.skip=$2"
 }
-
-linux() { [ "$(uname)" = Linux ]; }
 
 # The tests of the queue do not run side by side by themselves, so several processes share them.
 queue() { # NUMBER...

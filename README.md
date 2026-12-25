@@ -207,7 +207,9 @@ as above.
 
 Run them with `go test ./...`, or with `scripts/test.sh`, which also looks for data races and
 uses all cores (about a minute and a half with 32 of them). They use temporary folders and
-servers on this computer only, and never your keyring. `-short` leaves out those that wait for real time limits. Those for
+servers on this computer only, and never your keyring. On Linux, the script also gives them a
+network and a disk in memory of their own, so nothing of them stays, whatever ends them
+([scripts/alone.sh](scripts/alone.sh)). `-short` leaves out those that wait for real time limits. Those for
 the Linux keyring need `dbus-daemon` and `gnome-keyring-daemon`, or they are skipped. The
 tests of the screens, also those in a real browser, are described in
 [ui/README.md](ui/README.md).
