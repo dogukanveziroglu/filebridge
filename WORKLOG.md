@@ -162,3 +162,29 @@
 - **Found (second review bot, right):** the correction for lost connections went by the code of the error, and a gateway that gives up with 503 or 429 has the same code as a lost connection. So a rename could be sent again while the server behind the gateway is still at it.
 - **Done:** it goes by whether there was an answer at all (`Backend.WasLost`).
 - **Files:** `internal/rcl/door.go`, `internal/rcl/transfer/move.go`, `internal/rcl/errors_test.go`
+
+## 2026-12-25 04:39 — Two guards, a test that was too slow, and the settings of the second review bot
+- **Found (CI of main, one job):** the test that pulls a disk in the middle of a move failed, because the engine had moved all 2,000 files before the test noticed that it had begun. The test moves them back now and begins again, until some are left.
+- **Done:** a test keeps the tables of released versions as they are. If only a comment in them changed, every database would count as damaged, and the lists of transfers and of the trash would begin anew. Another test allows only those functions of rclone that somebody has read, because many of them replace or delete files by themselves.
+- **Also:** `kodus-config.yml` and three rules for Kody, which reviews every push. CodeRabbit looks once at each pull request.
+- **Result:** the corrected test passes, also if it is made to come too late three times in a row. Both new tests fail when they should.
+- **Files:** `internal/acceptance/movemounts_linux_test.go`, `imports_test.go`, `internal/state/released_test.go`, `kodus-config.yml`, `.kody/rules/`
+
+## 2026-12-25 04:48 — One try too many at a locked store
+- **Found (CI, macOS):** a new transfer opens the closed gates of its connections for one try, but only after it was written down. If its first step had begun in that moment, there was a second try. So a wrong password could be sent twice, or a locked store could ask for its password twice.
+- **Proof:** with a pause of one second at that place, the tests for wrong passwords and for unknown server keys fail each time. Without it, 720 runs here found nothing.
+- **Done:** the gates are opened in the same transaction that writes the transfer, before anybody can see it. The same goes for resuming and trying again.
+- **Also (CodeRabbit, right):** the test for the functions of rclone reads import paths in all their spellings.
+- **Result:** all tests of the queue pass with the race detector, and those for the gates also with the pause.
+- **Files:** `internal/queue/service.go`, `internal/acceptance/imports_test.go`
+
+## 2026-12-25 04:52 — The disk test stops the engine in time
+- **Found:** the test that pulls a disk failed a second time on `main`, for the same reason: it asked the engine how far it was, and by the time of the answer all files had been moved.
+- **Done:** the test looks at the disk itself and stops the engine as soon as the first files have arrived. If all of them have been moved all the same, they go back and it begins again.
+- **Result:** six runs here stopped the engine after 16 to 18 of 2,000 files. With a pause that makes the test come too late three times in a row, it passes too.
+- **Files:** `internal/acceptance/movemounts_linux_test.go`
+
+## 2026-12-25 04:58 — Two right answers after a cut connection
+- **Found (CI):** the test that cuts the connection during a copy wants "the server cannot be reached" as the reason why the transfer waits. rclone opens connections one after the other, with pauses of up to two seconds after a failure, so on a slow computer the first step was out of time before it was its turn, and the reason was "no answer in time".
+- **Done:** the test takes both. Both close the connection for a while and cost no attempt.
+- **Files:** `internal/acceptance/faults_test.go`

@@ -247,8 +247,10 @@ func TestCutConnectionDuringACopy(t *testing.T) {
 	e.halfWay(id, 40)
 	c.setCut(true)
 	got := e.await(id, "waiting", isWaiting)
-	if got.Reason == nil || got.Reason.Code != wire.CodeRemoteUnreachable || !got.Reason.Retryable {
-		t.Errorf("the reason is %+v", got.Reason)
+	// rclone opens connections one after the other, with longer pauses after each failure. So on a slow
+	// computer, the first step can be out of time before it is its turn.
+	if r := got.Reason; r == nil || r.Code != wire.CodeRemoteUnreachable && r.Code != wire.CodeRemoteTimeout || !r.Retryable {
+		t.Errorf("the reason is %+v", r)
 	}
 	done := got.Files.Done
 	time.Sleep(time.Second)
