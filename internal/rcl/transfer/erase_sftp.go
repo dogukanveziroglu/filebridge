@@ -1091,17 +1091,3 @@ func isName(name string) bool {
 func errName(name string) error {
 	return fmt.Errorf("the server shows the name %q, which nothing can have", name)
 }
-
-// each calls fn for all of them, with at most n at a time.
-func each[T any](all []T, n int, fn func(T)) {
-	var workers sync.WaitGroup
-	var next atomic.Int64
-	for range min(n, len(all)) {
-		workers.Go(func() {
-			for i := next.Add(1) - 1; i < int64(len(all)); i = next.Add(1) - 1 {
-				fn(all[i])
-			}
-		})
-	}
-	workers.Wait()
-}

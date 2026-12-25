@@ -108,44 +108,58 @@ func TestOnlyKnownFunctionsOfRclone(t *testing.T) {
 var deleting = []string{
 	"CleanUp", "Delete", "DirMove", "Move", "PosixRename", "Purge", "Remove", "RemoveAll", "RemoveDirectory", "Rename",
 	"RenamexNp", "Renameat", "Renameat2", "MoveFileEx", "Rmdir", "Unlink", "Unlinkat",
-	"RemoveOnSFTP", "remove", "removeFile", "unlinkAt",
+	"DeleteOnDAV", "MethodDelete", "RemoveOnSFTP", "remove", "removeFile", "unlinkAt",
 }
+
+// deletingFTP are the commands of FTP that do the same. They are sent as texts.
+var deletingFTP = []string{"DELE ", "RMD ", "RNTO "}
 
 // whereItIsSafe has every function in internal/rcl that uses one of them, and why nothing of the user can be
 // lost there. Some follow links, go into mounted disks, delete a folder with what is in it, or replace what has
 // the new name, and a server can do any of that although the function says otherwise.
 var whereItIsSafe = map[string]string{
-	"door.go IsDirect":                  "only asks whether the backend can rename",
-	"door.go renameWith":                "replaces nothing: where the system has no such call, it looks before",
-	"erase_unix.go leave":               "a folder that the walk has emptied, after a look that its name still leads to it",
-	"erase_unix.go unlinkAt":            "one name in an open folder; the system never follows a link for it",
-	"erase_unix.go visit":               "a name in an open folder that the walk has come to from the trash, on the same disk",
-	"open.go newFs":                     "forgets an opening in a map of this process",
-	"rename_darwin.go renameNoReplace":  "the system refuses it if something has the name",
-	"rename_linux.go renameNoReplace":   "the system refuses it if something has the name",
-	"rename_windows.go renameNoReplace": "the system refuses it if something has the name",
-	"sftp.go RemoveOnSFTP":              "one request, for which no server that somebody has read follows a link",
-	"transfer/erase_sftp.go empty":      "removes a folder in work, on a server that refuses that if something is in it, see testRmdir",
-	"transfer/erase_sftp.go goOn":       "gives a thing its place back that makeRoom has taken from there",
-	"transfer/erase_sftp.go makeRoom":   "moves a thing in the trash to the name of work, which is free, and back, and removes it if it is empty; only with OpenSSH, which refuses it otherwise",
-	"transfer/erase_sftp.go moveToWork": "moves a folder in the trash to a name in work that nobody else has",
-	"transfer/erase_sftp.go removeWork": "removes work after a look, on a server that refuses that if something is in it; before testRmdir knows that, it only has what that has made",
-	"transfer/erase_sftp.go takeFile":   "one file or link in the trash or in work",
-	"transfer/erase_sftp.go takeFolder": "a folder after a look that it is no link, on a server that shows links and refuses it if something is in it",
-	"transfer/erase_sftp.go testLinks":  "a link that it has made in work",
-	"transfer/erase_sftp.go putAway":    "the link of testLinks in work, by its name, after a look that nothing else has ever got there",
-	"transfer/erase_sftp.go removeTest": "folders that testRmdir has made in work, with nothing of the user in them",
-	"transfer/erase_sftp.go testRmdir":  "a folder that it has made in work, with nothing of the user in it",
-	"transfer/move.go send":             "one rename, after a look at both places and at links that the server follows",
-	"transfer/move.go Move":             "only hands a queue.Move on",
-	"transfer/move.go elsewhere":        "one rename, only of backends that do not replace what has the name",
-	"transfer/trash.go makeTrash":       "only folders that this call has made, and only where the server refuses that if something is in them",
-	"transfer/trash.go Tidy":            "only folders of the trash, and only where the server refuses that if something is in them",
-	"transfer/upload.go rename":         "gives a proven copy its name after a look whether it is free",
-	"transfer/upload.go remove":         "one file; its callers know that an upload has written it",
-	"transfer/upload.go discard":        "only a file of which this process knows that it was written by the upload",
-	"transfer/upload.go discardPartial": "only the temporary name of the upload, which has its id",
-	"transfer/upload.go discardHidden":  "only the temporary names of the upload, of which the server shows one",
+	"dav_once.go RoundTrip":              "sends no request of its own; it only looks at the answer to each DELETE",
+	"door.go IsDirect":                   "only asks whether the backend can rename",
+	"door.go renameWith":                 "replaces nothing: where the system has no such call, it looks before",
+	"erase_unix.go leave":                "a folder that the walk has emptied, after a look that its name still leads to it",
+	"erase_unix.go unlinkAt":             "one name in an open folder; the system never follows a link for it",
+	"erase_unix.go visit":                "a name in an open folder that the walk has come to from the trash, on the same disk",
+	"open.go newFs":                      "forgets an opening in a map of this process",
+	"rename_darwin.go renameNoReplace":   "the system refuses it if something has the name",
+	"rename_linux.go renameNoReplace":    "the system refuses it if something has the name",
+	"rename_windows.go renameNoReplace":  "the system refuses it if something has the name",
+	"sftp.go RemoveOnSFTP":               "one request, for which no server that somebody has read follows a link",
+	"transfer/erase_sftp.go empty":       "removes a folder in work, on a server that refuses that if something is in it, see testRmdir",
+	"transfer/erase_sftp.go goOn":        "gives a thing its place back that makeRoom has taken from there",
+	"transfer/erase_sftp.go makeRoom":    "moves a thing in the trash to the name of work, which is free, and back, and removes it if it is empty; only with OpenSSH, which refuses it otherwise",
+	"transfer/erase_sftp.go moveToWork":  "moves a folder in the trash to a name in work that nobody else has",
+	"transfer/erase_sftp.go putAway":     "the link of testLinks in work, by its name, after a look that nothing else has ever got there",
+	"transfer/erase_sftp.go removeTest":  "folders that testRmdir has made in work, with nothing of the user in them",
+	"transfer/erase_sftp.go removeWork":  "removes work after a look, on a server that refuses that if something is in it; before testRmdir knows that, it only has what that has made",
+	"transfer/erase_sftp.go takeFile":    "one file or link in the trash or in work",
+	"transfer/erase_sftp.go takeFolder":  "a folder after a look that it is no link, on a server that shows links and refuses it if something is in it",
+	"transfer/erase_sftp.go testLinks":   "a link that it has made in work",
+	"transfer/erase_sftp.go testRmdir":   "a folder that it has made in work, with nothing of the user in it",
+	"transfer/erase_smb.go askAbout":     "the empty file that it has made for the question",
+	"transfer/erase_smb.go askFull":      "a file and a folder that it has made itself",
+	"transfer/erase_smb.go inside":       "the empty file that it has made for the question",
+	"transfer/erase_smb.go removeEnd":    "a link that the question has just found, by its own name",
+	"transfer/erase_smb.go removeFile":   "a name that a list has just shown, and that leads nowhere else or is shown as a link",
+	"transfer/erase_smb.go removeFolder": "names in a folder that it has just looked at again",
+	"transfer/erase_smb.go removeThings": "only hands the chosen names on, which the questions have been about",
+	"transfer/erase_smb.go rename":       "one rename; its callers know that the new name is one of ours, or is that of what is to go",
+	"transfer/erase_smb.go replace":      "a file of ours that has got the name of what was to go",
+	"transfer/erase_smb.go run":          "the empty file and folder of this call, and those of an earlier one that have the name of a thing",
+	"transfer/move.go Move":              "only hands a queue.Move on",
+	"transfer/move.go elsewhere":         "one rename, only of backends that do not replace what has the name",
+	"transfer/move.go send":              "one rename, after a look at both places and at links that the server follows",
+	"transfer/trash.go Tidy":             "only folders of the trash, and only where the server refuses that if something is in them",
+	"transfer/trash.go makeTrash":        "only folders that this call has made, and only where the server refuses that if something is in them",
+	"transfer/upload.go discard":         "only a file of which this process knows that it was written by the upload",
+	"transfer/upload.go discardHidden":   "only the temporary names of the upload, of which the server shows one",
+	"transfer/upload.go discardPartial":  "only the temporary name of the upload, which has its id",
+	"transfer/upload.go remove":          "one file; its callers know that an upload has written it",
+	"transfer/upload.go rename":          "gives a proven copy its name after a look whether it is free",
 }
 
 // Whoever deletes in internal/rcl has to say here why it is safe. The functions are looked for by their names
@@ -175,12 +189,22 @@ func TestDeletingIsExplained(t *testing.T) {
 						return false // queue.Move only describes a rename
 					}
 				}
-				used, ok := n.(*ast.Ident)
-				if !ok || used == declared || !slices.Contains(deleting, used.Name) {
+				uses := ""
+				switch n := n.(type) {
+				case *ast.Ident:
+					if n != declared && slices.Contains(deleting, n.Name) {
+						uses = n.Name
+					}
+				case *ast.BasicLit:
+					if slices.ContainsFunc(deletingFTP, func(command string) bool { return strings.HasPrefix(n.Value, `"`+command) }) {
+						uses = n.Value
+					}
+				}
+				if uses == "" {
 					return true
 				}
 				if found[place] = true; whereItIsSafe[place] == "" {
-					t.Errorf("%s: %q is not in the table of this test, and uses %s", files.Position(used.Pos()), place, used.Name)
+					t.Errorf("%s: %q is not in the table of this test, and uses %s", files.Position(n.Pos()), place, uses)
 				}
 				return true
 			})

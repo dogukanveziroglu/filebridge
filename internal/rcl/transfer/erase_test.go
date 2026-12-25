@@ -369,6 +369,38 @@ func TestEraseEndsWhatItHasNotBegunWith(t *testing.T) {
 	})
 }
 
+// inFolder is what is in the folder of an operation. What nobody may read is left out.
+func inFolder(root string) map[string]string {
+	all := map[string]string{}
+	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		content, _ := os.ReadFile(path)
+		all[filepath.ToSlash(strings.TrimPrefix(path, root))] = fmt.Sprintf("%s %q", entry.Type(), content)
+		return nil
+	})
+	return all
+}
+
+// takeUntouched takes the things out of ended with which an interrupted call has not begun, as it says with its own
+// error. Nothing may have happened to them since before.
+func takeUntouched(t testing.TB, root string, before map[string]string, ended map[string]error, err error) {
+	t.Helper()
+	now := inFolder(root)
+	for name, end := range ended {
+		if err == nil || end != err {
+			continue
+		}
+		delete(ended, name)
+		for path, content := range before {
+			if (path == "/"+name || strings.HasPrefix(path, "/"+name+"/")) && now[path] != content {
+				t.Errorf("the call says that it has not touched %q, and %s was %s and is %s", name, path, content, now[path])
+			}
+		}
+	}
+}
+
 func TestNothingBeginsAfterTheEndOfTheCall(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -1270,7 +1302,7 @@ func TestEraseSettles(t *testing.T) {
 		folder(t, to.root, inTrash)
 		n := &news{}
 		err := runtime.UseSoon(t.Context(), to.id, func(ctx context.Context, b *rcl.Backend) error {
-			w := &erasing{Erase: to.things(t, "a", "b"), runtime: runtime, b: b, folder: inTrash, on: n.erasing(t), begun: map[string]bool{}}
+			w := &erasing{Erase: to.things(t, "a", "b"), files: &Files{runtime: runtime}, b: b, folder: inTrash, on: n.erasing(t), begun: map[string]bool{}}
 			trash, err := b.OpenTrash(w.folder, len(w.ways()))
 			if err != nil {
 				return err

@@ -4,10 +4,10 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
-	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -16,6 +16,8 @@ import (
 type smbProxy struct {
 	// request can change a request. If it returns false, the connection ends before the server sees it.
 	request func(p smbPacket) bool
+	// last ends the connection right after a request, if it returns true. Nobody hears the answer.
+	last func(p smbPacket) bool
 	// answer can return a channel. The answer waits until that is closed, and others go by.
 	answer func(p smbPacket) <-chan struct{}
 }
@@ -27,10 +29,13 @@ type smbPacket []byte
 const (
 	smbLogoff  = 0x02
 	smbCreate  = 0x05
+	smbClose   = 0x06
+	smbList    = 0x0e
 	smbSetInfo = 0x11
 )
 
 func (p smbPacket) command() uint16 { return binary.LittleEndian.Uint16(p[4+12:]) }
+func (p smbPacket) status() uint32  { return binary.LittleEndian.Uint32(p[4+8:]) } // of an answer
 func (p smbPacket) message() uint64 { return binary.LittleEndian.Uint64(p[4+24:]) }
 
 // asksForLink reports whether a request to open something is about a link itself and not about its target.
@@ -39,6 +44,65 @@ func (p smbPacket) asksForLink() bool {
 }
 
 const smbOpenLink = 0x00200000
+
+// isRename reports whether a request gives something another name.
+func (p smbPacket) isRename() bool {
+	const renameInfo = 10
+	return p.command() == smbSetInfo && p[4+64+3] == renameInfo
+}
+
+// isDeletion reports whether a request deletes something.
+func (p smbPacket) isDeletion() bool {
+	return p.command() == smbSetInfo && p[4+64+3] == smbDeleteInfo && p[4+64+32] != 0
+}
+
+const smbDeleteInfo = 13
+
+// makes reports whether a request can make a file or a folder.
+func (p smbPacket) makes() bool {
+	const onlyOpens = 1
+	return p.command() == smbCreate && binary.LittleEndian.Uint32(p[4+64+36:]) != onlyOpens
+}
+
+// deny makes a request to rename or delete something one to delete it, or not to, if its only byte is 0. The
+// server says yes and does nothing.
+func (p smbPacket) deny() {
+	p[4+64+3], p[4+64+32] = smbDeleteInfo, 0
+	binary.LittleEndian.PutUint32(p[4+64+4:], 1)
+}
+
+// deletes returns the path of what somebody opens only to delete it, or to give it another name.
+func (p smbPacket) deletes() string {
+	const deleteAccess = 0x00010000
+	if p.command() != smbCreate || binary.LittleEndian.Uint32(p[4+64+24:]) != deleteAccess {
+		return ""
+	}
+	return p.opens()
+}
+
+// opens returns the path in a request to open something.
+func (p smbPacket) opens() string {
+	if p.command() != smbCreate {
+		return ""
+	}
+	return p.text(4+int(binary.LittleEndian.Uint16(p[4+64+44:])), int(binary.LittleEndian.Uint16(p[4+64+46:])))
+}
+
+// newName returns the path in a request to give something another name.
+func (p smbPacket) newName() string {
+	if !p.isRename() {
+		return ""
+	}
+	return p.text(4+64+32+20, int(binary.LittleEndian.Uint32(p[4+64+32+16:])))
+}
+
+func (p smbPacket) text(from, length int) string {
+	text := make([]uint16, length/2)
+	for i := range text {
+		text[i] = binary.LittleEndian.Uint16(p[from+2*i:])
+	}
+	return string(utf16.Decode(text))
+}
 
 func readSMB(from io.Reader) (smbPacket, error) {
 	p := make([]byte, 4)
@@ -51,7 +115,11 @@ func readSMB(from io.Reader) (smbPacket, error) {
 }
 
 func (x *smbProxy) listen(t testing.TB, server string) string {
-	listener := httptest.NewUnstartedServer(nil).Listener
+	t.Helper()
+	listener, err := listenSMB()
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _ = listener.Close() })
 	go func() {
 		for {
@@ -104,7 +172,7 @@ func (x *smbProxy) serve(client net.Conn, address string) {
 		if err != nil || x.request != nil && !x.request(p) {
 			return
 		}
-		if _, err := server.Write(p); err != nil {
+		if _, err := server.Write(p); err != nil || x.last != nil && x.last(p) {
 			return
 		}
 	}

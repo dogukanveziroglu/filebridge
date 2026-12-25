@@ -13,6 +13,7 @@ import (
 
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/sftp"
+	"github.com/rclone/rclone/backend/smb"
 )
 
 // This file deletes for good what is in the trash. Nobody can undo that, and rclone's own ways to delete
@@ -21,7 +22,7 @@ import (
 
 // Erase implements queue.Files.
 func (t *Files) Erase(ctx context.Context, e queue.Erase, on queue.Erasing) (err error) {
-	w := &erasing{Erase: e, runtime: t.runtime, on: on, said: time.Now(), begun: map[string]bool{}}
+	w := &erasing{Erase: e, files: t, on: on, said: time.Now(), begun: map[string]bool{}}
 	defer func() { w.stop(ctx, err) }()
 	var waits atomic.Bool
 	err = t.runtime.UseSoon(ctx, e.Folder.Connection, func(ctx context.Context, b *rcl.Backend) error {
@@ -66,9 +67,9 @@ func isFolderOf(path, operation string) bool {
 // erasing is one call of Erase.
 type erasing struct {
 	queue.Erase
-	runtime *rcl.Runtime
-	b       *rcl.Backend
-	folder  string // as the connection writes it
+	files  *Files
+	b      *rcl.Backend
+	folder string // as the connection writes it
 
 	mu     sync.Mutex
 	on     queue.Erasing
@@ -86,6 +87,8 @@ func (w *erasing) run(ctx context.Context) error {
 		return w.onDisk(ctx)
 	case *sftp.Fs:
 		return w.onSFTP(ctx)
+	case *smb.Fs:
+		return w.onSMB(ctx)
 	}
 	return wire.Errorf(wire.CodeCannotErase, "filebridge cannot delete anything for good over this connection yet")
 }
@@ -187,7 +190,7 @@ func (w *erasing) tell() {
 // ended says what has become of a thing, see queue.Erasing.
 func (w *erasing) ended(name string, partly bool, err error) {
 	if err != nil {
-		err = w.runtime.Clean(err)
+		err = w.files.runtime.Clean(err)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -256,4 +259,23 @@ func (w *erasing) check(t queue.Erased, found wire.Entry) error {
 // errOther is for something that is at the place of a thing and is not the thing.
 func errOther(name string) error {
 	return wire.Errorf(wire.CodeChanged, "something else is at the place of %q in the trash; put it back and delete it again, or take it off the list", name)
+}
+
+// each calls fn for all of them, with at most n at a time.
+func each[T any](all []T, n int, fn func(T)) {
+	sideBySide(len(all), n, func(i int) { fn(all[i]) })
+}
+
+// sideBySide calls fn for the numbers below count, with at most n at a time.
+func sideBySide(count, n int, fn func(i int)) {
+	var workers sync.WaitGroup
+	var next atomic.Int64
+	for range min(n, count) {
+		workers.Go(func() {
+			for i := next.Add(1) - 1; i < int64(count); i = next.Add(1) - 1 {
+				fn(int(i))
+			}
+		})
+	}
+	workers.Wait()
 }
