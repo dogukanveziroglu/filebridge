@@ -807,8 +807,11 @@ func TestEraseWaitsForTheLastCall(t *testing.T) {
 		t.Errorf("the first call: %v", err)
 	}
 	for _, e.Ask = range []bool{true, false} {
-		n := &news{}
-		err := files.Erase(soon(t), e, n.erasing(t))
+		var n *news
+		err := shortly(t, isStillAtIt, func(ctx context.Context) error {
+			n = &news{}
+			return files.Erase(ctx, e, n.erasing(t))
+		})
 		// This call has not touched it, but the first one has.
 		if !errors.Is(err, queue.ErrAtWork) || wire.CodeOf(err) != wire.CodeRemoteTimeout || !e.Ask && n.ended["a"] != err || e.Ask && len(n.ended) != 0 {
 			t.Errorf("ask %t: %v, %v", e.Ask, err, n.ended)

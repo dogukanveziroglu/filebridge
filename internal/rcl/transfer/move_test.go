@@ -496,17 +496,9 @@ func TestMoveWaitsForTheLastCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.Again, m.Ask = true, true
-	for limit := 300 * time.Millisecond; ; limit *= 3 {
-		short, stop := context.WithTimeout(t.Context(), limit)
-		err := files.Move(short, m)
-		stop()
-		wantUnclear(t, err)
-		if errors.Is(err, queue.ErrAtWork) {
-			break
-		}
-		if limit > 10*time.Second { // a busy computer can need a while until the call waits
-			t.Fatalf("the queue cannot know that the server is still at it: %v", err)
-		}
+	err := shortly(t, isStillAtIt, func(ctx context.Context) error { return files.Move(ctx, m) })
+	if wantUnclear(t, err); !isStillAtIt(err) {
+		t.Errorf("the queue cannot know that the server is still at it: %v", err)
 	}
 	answer := make(chan error)
 	go func() { answer <- files.Move(t.Context(), m) }()
