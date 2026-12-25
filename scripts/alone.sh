@@ -3,15 +3,24 @@
 #
 #	go test -exec "$PWD/scripts/alone.sh" ./internal/rcl/...
 #
-# Whatever ends the command, also a time limit or a crash, takes all of that with it: no program that it has
-# started goes on, and no file of it stays. And tests that run at the same time do not take each other's
-# ports. One run of internal/rcl leaves 18,000 connections that wait for a minute, of the 28,000 that one
-# network can have.
+# Whatever ends the command, also a time limit or a crash, takes all of that with it: no program that it
+# has started goes on, and none of its temporary files stays. And tests that run at the same time do not
+# take each other's ports. One run of internal/rcl leaves 18,000 connections that wait for a minute, of the
+# 28,000 that one network can have.
 #
-# The disk stands in front of /mnt, but only for the command. What is really there is out of its reach.
+# Nothing leads out of that network. What the tests build with Go has to be downloaded before, see download
+# in test.sh.
+
+# An empty folder for all runs, in which only the command sees its disk. The path is short, because sockets
+# are below it.
+disk=/tmp/fb-tests
+mkdir -p "$disk" || exit 1
+umask 022 # as in the CI, so that tests which depend on it do not fail only there
 exec unshare --user --map-current-user --keep-caps --net --mount-proc --pid --fork --kill-child sh -c '
+	disk=$1
+	shift
 	ip link set lo up &&
-	mount -t tmpfs -o size=8g,mode=1777 tmpfs /mnt &&
-	TMPDIR=/mnt GOTMPDIR=/mnt setpriv --inh-caps=-all --ambient-caps=-all "$@"
+	mount -t tmpfs -o size=8g,mode=1777 tmpfs "$disk" &&
+	TMPDIR=$disk GOTMPDIR=$disk setpriv --inh-caps=-all --ambient-caps=-all "$@"
 	exit $? # The shell has to stay, because it collects the programs that nobody waits for.
-' sh "$@"
+' sh "$disk" "$@"

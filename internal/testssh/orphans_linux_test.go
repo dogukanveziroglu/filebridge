@@ -1,7 +1,6 @@
 package testssh
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -42,7 +41,12 @@ func TestEndWithTests(t *testing.T) {
 			if _, err := fmt.Sscanf(string(out), "program %d", &program); err != nil {
 				t.Fatalf("%v: %s", err, out)
 			}
-			for start := time.Now(); !errors.Is(syscall.Kill(program, 0), syscall.ESRCH); time.Sleep(10 * time.Millisecond) {
+			for start := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+				// Something that has ended can stay in the list of processes until somebody collects it, but
+				// without a command. In a container, that is perhaps never.
+				if command, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", program)); err != nil || len(command) == 0 {
+					break
+				}
 				if time.Since(start) > 20*time.Second {
 					t.Fatal("the program goes on")
 				}

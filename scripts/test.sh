@@ -18,9 +18,18 @@ mkdir -p "$LOGS" && LOGS=$(cd "$LOGS" && pwd) || exit 1
 
 linux() { [ "$(uname)" = Linux ]; }
 
+# download gets all modules that the tests need when they call Go themselves: they look at the program for every
+# system, and build all of rclone.
+download() {
+	local rclone
+	go mod download && rclone=$(go list -m -f '{{.Dir}}' github.com/rclone/rclone) &&
+		(cd "$rclone" && go list -buildvcs=false -deps . >/dev/null)
+}
+
 wrapper=
 if linux && [ -z "${GITHUB_ACTIONS:-}" ] && scripts/alone.sh true 2>/dev/null; then
 	wrapper=$PWD/scripts/alone.sh
+	download || exit 1
 elif [ -n "${TEST_TMPDIR:-}" ]; then
 	# Only for the tests. What Go builds is too large for it.
 	wrapper=$LOGS/with-tmpdir
