@@ -70,6 +70,9 @@ func TestOpen(t *testing.T) {
 		if mode := pragma(t, pool, "journal_mode"); mode != "wal" {
 			t.Errorf("the journal mode is %s", mode)
 		}
+		if place := pragma(t, pool, "temp_store"); place != "2" {
+			t.Errorf("temp_store is %s, want 2, which is MEMORY", place)
+		}
 	}
 	if level := pragma(t, db.write, "synchronous"); level != "2" {
 		t.Errorf("synchronous is %s, want 2, which is FULL", level)
