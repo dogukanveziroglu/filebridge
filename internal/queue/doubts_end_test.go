@@ -162,7 +162,10 @@ func TestEntriesAreNotOnlyCounted(t *testing.T) {
 				b.files.failing("move", 100, errBadLuck)
 				tr = b.finish(b.erase("k").ID)
 				b.files.set(func() { b.files.hook = nil })
-				tr = b.again(tr.ID)
+				if it := one(t, b.items(tr.ID, "")); it.State != wire.ItemFailed || !strings.Contains(it.Error.Message, "perhaps not all of") {
+					t.Errorf("the first try: %s, %+v", it.State, it.Error)
+				}
+				tr = b.finish(b.erase("k").ID)
 			} else {
 				tr = b.finish(b.erase("k").ID)
 			}
@@ -170,8 +173,10 @@ func TestEntriesAreNotOnlyCounted(t *testing.T) {
 				t.Errorf("retry %v: %s, %+v", retry, it.State, it.Error)
 			}
 			b.wantPlace(fmt.Sprint("retry ", retry), inside, ".filebridge-trash/op/k/.filebridge-trash/op/a", "precious")
-			if tr = b.again(tr.ID); tr.Files.Done != 1 || len(b.trash("")) != 0 {
-				t.Errorf("retry %v: now everybody has seen it, but %+v", retry, tr.Files)
+			_, err := b.Retry(t.Context(), tr.ID) // nobody says that he has seen it by now
+			wantCode(t, err, wire.CodeChanged)
+			if tr = b.finish(b.erase("k").ID); tr.Files.Done != 1 || len(b.trash("")) != 0 {
+				t.Errorf("retry %v: chosen again: %+v", retry, tr.Files)
 			}
 			b.clean(t)
 		})

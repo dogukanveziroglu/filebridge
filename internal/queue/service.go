@@ -668,7 +668,7 @@ func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 			return err
 		}
 		if len(again) == 0 && t.operation == wire.OperationErase {
-			return wire.Errorf(wire.CodeChanged, "by now, something else is in the place of what was to be deleted, or more of it than you have seen, so nothing was deleted; look at the trash, and choose it there again")
+			return wire.Errorf(wire.CodeChanged, "somebody has to look at what has failed first, so nothing was deleted; look at the trash, and choose it there again")
 		}
 		if err := findAgain(tx, again); err != nil {
 			return err
