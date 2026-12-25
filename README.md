@@ -22,17 +22,20 @@ What it can do now:
   the reason,
 - rename things, move them to another folder of the same connection, make folders, and delete
   things into a trash, from which they can be put back at any time,
+- delete for good what is in the trash, on this computer and over SFTP and SMB, and in part over
+  FTP and WebDAV,
 - keep connections and their passwords in an encrypted file,
 - ask before it trusts an SSH server, and stop when the key of the server has changed.
 
-Nothing is ever replaced and nothing is ever deleted for good. The few cases in which a server or
-a disk does not let us keep that are listed in the [engine design](docs/design/engine.md),
-section 11.
+Nothing is ever replaced, and nothing is deleted for good before you ask for that in the trash. The
+few cases in which a server or a disk does not let us keep that are listed in the
+[engine design](docs/design/engine.md), section 11.
 
 What it cannot do yet:
 
 - replace a file, or move something from one connection to another,
-- delete anything for good or empty the trash: what is in there still takes up space,
+- delete anything for good at an online service, folders over WebDAV, and anything on FTP and WebDAV
+  servers that it does not know: there, what is in the trash still takes up space,
 - move, rename or delete in object stores such as S3, which have no real folders,
 - open or preview a file,
 - mount a connection as a disk or folder,
@@ -109,13 +112,24 @@ What you delete goes into a folder beside it, `.filebridge-trash`, or `filebridg
 server does not allow or show names with a dot. The server only gives it another place, so this is
 quick, also for large folders. *Trash* lists everything that was deleted, and puts it back.
 
-- It still takes up space. filebridge cannot empty the trash yet; to free the space, delete these
-  folders with another program.
+- It takes up space until you delete it for good, with `filebridge trash empty` or, for single things,
+  `filebridge trash delete`. The web screens cannot do that yet. A folder goes with everything in it, and
+  a symbolic link as a link: what it leads to stays. Nobody can bring back what is deleted for good, so
+  you are asked first, with the number of things and their size.
+- Some servers delete what a link leads to, or a mounted disk with the folder around it, and say
+  nothing about it. So filebridge deletes only what it can prove to be yours. That works on this
+  computer and over SFTP and SMB, on the FTP servers vsftpd, ProFTPD and Pure-FTPd, and for single
+  files over WebDAV on Apache and Nextcloud. Everything else stays, with the reason. To free that space,
+  delete these folders on the server itself. When filebridge has tried to delete or put back something
+  that you have removed yourself, you can take it off the list. No file is touched by that.
+- A folder in which a disk is mounted stays completely. If only a part of a folder can be deleted, the
+  rest of it stays in the list, with the reason, and cannot be put back any more.
 - If the folder belongs to somebody else, yours has a longer name: `.filebridge-trash-` and the time.
 - When you copy a folder, what is in its trash is not copied with it.
 - Whoever can read a file on a server can still read it in the trash. That includes a web server that
   shows the folder.
-- If you remove a connection, filebridge forgets what is in its trash. The files stay on the server.
+- If you remove a connection, filebridge forgets what is in its trash. The files stay on the server, so
+  empty its trash first.
 
 ## The same on the command line
 
@@ -139,6 +153,11 @@ copied at a pause, or when the engine stops, begin again from the start.
 ./filebridge rm c_abcdefghijkl:backup/old.txt   # to the trash; says how to put it back
 ./filebridge trash                          # what is in there, with the ID of each thing
 ./filebridge trash restore ID
+./filebridge trash empty                    # deletes everything in there for good, after a question
+./filebridge trash empty --older-than 30d --yes    # without a question, for example every night
+./filebridge trash delete ID                # only this one
+./filebridge trash forget ID                # takes off the list what you have deleted yourself
+./filebridge trash forget --missing c_abcdefghijkl   # everything there that filebridge has looked for in vain
 ./filebridge transfers                      # everything that was asked for, the newest first
 ./filebridge transfers t_abcdefghijkl       # one of them, with what was not done and why
 ./filebridge transfers restore t_abcdefghijkl   # puts back what it has deleted
@@ -153,6 +172,8 @@ copied at a pause, or when the engine stops, begin again from the start.
 ```
 
 `mv`, `rename`, `rm` and `restore` follow the work to its end like `cp`, with the same exit codes.
+So do `trash empty` and `trash delete`, but Ctrl+C ends them for good, and the rest stays in the trash.
+To have nothing to delete is no error, but it is one if another transfer still works with all of it.
 Without a `/` at its end, the name of a symbolic link means the link itself. `rm` and `mv` take no
 other form, so that they never touch what it leads to.
 

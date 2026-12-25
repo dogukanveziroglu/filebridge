@@ -197,3 +197,13 @@
 - **Result:** eight reviews tried to break it and reported 85 problems. Each one is corrected, was shown to be no fault, or is in the list of accepted risks (section 11 of the design). All parts of `scripts/test.sh` pass with the race detector, as in CI.
 - **Open:** not tested with a real Nextcloud, a Mac disk or Windows. Pure-FTPd is not on CI, because its package needs root.
 - **Files:** `internal/rcl/erase*.go`, `internal/rcl/transfer/erase*.go`, `internal/engine/own.go`, `internal/queue/files.go`
+
+## 2026-12-25 11:45 — Emptying the trash: the queue, the API and the commands
+- **Done:** `filebridge trash empty`, `trash delete` and `trash forget`, with the routes and the queue behind them. The question before an erase names the number and the size. What gets into the trash while somebody reads it stays.
+- **Rules:** what another transfer works with stays. A folder of which a part may be gone can only be deleted, not put back; what an interrupted erase has not touched can still be put back. If a rename was given up without knowing its end, the new table `doubts` keeps both places until somebody finds out, and nothing around them is deleted before.
+- **Found on the way (also in `main`):** when a restore was tried again whose thing had got another name, the engine looked at the first name and wrote down a wrong place. Corrected, with a test.
+- **Found by the acceptance tests of the joined program:** the number of files that are gone stood still while the server was busy with a large one; a trash folder that was taken away in the middle gave the wrong reason over SFTP; 15 folders that nobody had touched could not be put back after a cancellation.
+- **Result:** reviews of the queue, the API and the commands reported 30 problems, all corrected. All parts of `scripts/test.sh` pass with the race detector, and 350 random runs of the model of the queue.
+- **Update:** the database gets a new version by itself. An older filebridge cannot open it any more.
+- **Open:** the screens come with the next pull request.
+- **Files:** `internal/queue/erase.go`, `doubts.go`, `internal/api/routes.go`, `internal/engine/core.go`, `cmd/filebridge/erase.go`, `internal/acceptance/erase*_test.go`
