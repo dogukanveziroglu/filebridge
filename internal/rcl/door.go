@@ -407,7 +407,11 @@ func (b *Backend) Flush(path string) error {
 	if err != nil {
 		return err
 	}
-	err = f.Sync()
+	return flushAndClose(f)
+}
+
+func flushAndClose(f *os.File) error {
+	err := f.Sync()
 	if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, syscall.EINVAL) {
 		err = nil // some file systems, mostly those in a network, have no such call
 	}

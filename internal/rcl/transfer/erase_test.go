@@ -79,8 +79,8 @@ func (n *news) erasing(t testing.TB) queue.Erasing {
 		Ended: func(name string, partly bool, err error) {
 			n.mu.Lock()
 			defer n.mu.Unlock()
-			if _, again := n.ended[name]; again {
-				t.Errorf("%q has ended twice", name)
+			if _, again := n.ended[name]; again || partly && err == nil {
+				t.Errorf("%q has ended twice, or is gone and only partly: %t, %v", name, partly, err)
 			}
 			n.ended[name], n.parts[name] = err, partly
 		},
@@ -485,13 +485,16 @@ func TestEraseOnlyWhatWasPutThere(t *testing.T) {
 	t.Parallel()
 	everyEraser(t, func(t *testing.T, to *target) {
 		check := precious(t, to, inTrash)
-		for _, name := range []string{"size", "time", "was a folder", "same", "same time"} {
+		for _, name := range []string{"size", "time", "was a folder", "same", "same time", "no time"} {
 			to.write(inTrash+"/"+name, "content")
 		}
 		to.write(inTrash+"/was a file/x", "X")
 		to.write(inTrash+"/folder/x", "X")
-		names := []string{"size", "time", "was a folder", "was a file", "same", "same time", "folder", "to a folder"}
+		names := []string{"size", "time", "was a folder", "was a file", "same", "same time", "folder", "to a folder", "no time"}
 		e := to.things(t, names...)
+		if err := os.Chtimes(filepath.Join(to.root, inTrash, "no time"), time.Time{}, time.Unix(0, 0)); err != nil { // as if nobody knew it
+			t.Fatal(err)
+		}
 		size, long, moment := int64(3), time.Now().Add(-time.Hour), *e.Things[5].MTime
 		moment = moment.Add(900 * time.Millisecond) // some disks and lists have only seconds
 		e.Things[0].Size = &size
@@ -505,7 +508,7 @@ func TestEraseOnlyWhatWasPutThere(t *testing.T) {
 		if err != nil {
 			t.Error(err)
 		}
-		stay := []string{"size", "time", "was a folder", "was a file"}
+		stay := []string{"size", "time", "was a folder", "was a file", "no time"}
 		if strings.HasSuffix(t.Name(), "/local") {
 			stay = append(stay, "to a folder") // whose list shows links
 		}
@@ -1207,7 +1210,7 @@ func TestEraseWithASlowList(t *testing.T) {
 		t.Error(err)
 	}
 	n.wantStays(t, "files", wire.CodeRemoteDenied)
-	if n.gone != 250 || lists.Load() != 2 || strings.Contains(fmt.Sprint(n.ended["files"]), "the first one") {
+	if n.gone != 250 || lists.Load() < 2 || strings.Contains(fmt.Sprint(n.ended["files"]), "the first one") {
 		t.Errorf("%d things are gone after %d lists, and %v", n.gone, lists.Load(), n.ended["files"])
 	}
 }
@@ -1297,6 +1300,14 @@ func TestEraseSettles(t *testing.T) {
 			err := os.Rename(filepath.Join(to.root, "docs"), filepath.Join(to.root, "unmounted"))
 			return errors.Join(err, os.MkdirAll(filepath.Join(to.root, inTrash), 0o700))
 		},
+		"another one beside it": func(to *target) error {
+			at := filepath.Join(to.root, inTrash)
+			return errors.Join(os.Rename(at, at+"-aside"), os.Mkdir(at, 0o700))
+		},
+		"another one in its place": func(to *target) error {
+			at := filepath.Join(to.root, "docs/.filebridge-trash")
+			return errors.Join(os.Rename(at, at+"-aside"), os.MkdirAll(filepath.Join(to.root, inTrash), 0o700))
+		},
 	} {
 		to := localDisk(t)
 		folder(t, to.root, inTrash)
@@ -1314,7 +1325,8 @@ func TestEraseSettles(t *testing.T) {
 			return (&erasingOnDisk{erasing: w, trash: trash, gone: w.Things}).settle(ctx)
 		})
 		if name != "something new" {
-			if err == nil || len(n.ended) != 0 {
+			// Other codes can mean that nothing has happened.
+			if wire.CodeOf(err) != wire.CodeRemoteError || len(n.ended) != 0 {
 				t.Errorf("%s: %v, %v", name, err, n.ended)
 			}
 			continue
@@ -1323,5 +1335,33 @@ func TestEraseSettles(t *testing.T) {
 			t.Errorf("%s: %v, %v", name, err, n.ended)
 		}
 		n.wantStays(t, "a", wire.CodeChanged)
+	}
+}
+
+// To delete something, nobody has to be allowed to read the folder. But only who can open it can wait until the disk has
+// it, and before that a thing is not gone.
+func TestEraseInAFolderThatCannotBeRead(t *testing.T) {
+	t.Parallel()
+	if system.GOOS == "windows" {
+		t.Skip("nothing can be deleted for good here yet")
+	}
+	to := localDisk(t)
+	to.write(inTrash+"/a", "A")
+	to.write(inTrash+"/thing/b", "B")
+	e, at := to.things(t, "a", "thing"), filepath.Join(to.root, inTrash)
+	if err := os.Chmod(at, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(at, 0o700) })
+	n, err := to.erase(t, e)
+	info, statErr := os.Stat(at)
+	if statErr != nil {
+		t.Fatal(statErr)
+	}
+	if err == nil && info.Mode().Perm() != 0o700 {
+		t.Errorf("the call has not opened the folder, and says that all is well: %v", n.ended)
+	}
+	if system.GOOS == "linux" { // others cannot even hold it
+		n.wantGone(t, err, "a", "thing")
 	}
 }

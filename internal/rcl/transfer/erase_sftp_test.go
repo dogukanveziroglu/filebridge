@@ -516,50 +516,60 @@ func TestEraseThatGetsNowhere(t *testing.T) {
 }
 
 // Where the server does not let anybody change permissions, a folder can be deleted if nobody else may write
-// into a new one. Otherwise the reason is the true one, and nothing new is left in the trash.
+// into a new one. Otherwise the reason is the true one, and nothing new is left in the trash. In which words the server
+// refuses it is all the same.
 func TestEraseWithoutPermissions(t *testing.T) {
 	t.Parallel()
 	needsLinks(t)
-	for _, test := range []struct {
-		mode   os.FileMode // of new folders
-		others string      // a folder on the way in which others may write
-	}{{0o755, ""}, {0o775, ""}, {0o777, ""}, {0o755, inTrash}, {0o755, "docs/.filebridge-trash"}, {0o755, "docs"}} {
-		to, _ := sftpOn(t, testssh.Config{Links: testssh.Honest, OnCommand: func(method, path, _ string, do func() error) error {
-			switch method {
-			case "Setstat":
-				return syscall.EPERM
-			case "Mkdir":
-				return errors.Join(do(), os.Chmod(path, test.mode))
-			}
-			return do()
-		}})
-		to.write(inTrash+"/thing/sub/a", "A")
-		modes := map[string]os.FileMode{inTrash: 0o755}
-		if test.others != "" {
-			modes[test.others] = 0o770
+	for _, refusal := range []error{syscall.EPERM, sftp.ErrSSHFxOpUnsupported, sftp.ErrSSHFxFailure} {
+		for _, test := range []struct {
+			mode   os.FileMode // of new folders
+			others string      // a folder on the way in which others may write
+		}{{0o755, ""}, {0o775, ""}, {0o777, ""}, {0o755, inTrash}, {0o755, "docs/.filebridge-trash"}, {0o755, "docs"}} {
+			t.Run(fmt.Sprintf("%v, %v, %s", refusal, test.mode, test.others), func(t *testing.T) {
+				t.Parallel()
+				eraseWithoutPermissions(t, refusal, test.mode, test.others)
+			})
 		}
-		for path, mode := range modes {
-			if err := os.Chmod(filepath.Join(to.root, path), mode); err != nil {
-				t.Fatal(err)
-			}
-		}
-		n, err := to.erase(t, to.things(t, "thing"))
-		if test.mode == 0o755 && test.others == "" {
-			n.wantGone(t, err, "thing")
-			wantTree(t, filepath.Join(to.root, inTrash), map[string]string{})
-			// The rest of an earlier call goes as well.
-			to.write(inTrash+"/fb-e1.partial/fb-old-1/a", "A")
-			n, err = to.erase(t, queue.Erase{Folder: to.at(inTrash), Operation: operation, Things: []queue.Erased{{ID: "e1", Name: "thing", Kind: wire.Folder}}})
-			n.wantGone(t, err, "thing")
-			wantTree(t, filepath.Join(to.root, inTrash), map[string]string{})
-			continue
-		}
-		if err != nil {
-			t.Error(err)
-		}
-		n.wantReason(t, "thing", wire.CodeRemoteDenied, "other accounts may change")
-		wantTree(t, filepath.Join(to.root, inTrash), map[string]string{"thing/": "", "thing/sub/": "", "thing/sub/a": "A"})
 	}
+}
+
+func eraseWithoutPermissions(t *testing.T, refusal error, newMode os.FileMode, others string) {
+	to, _ := sftpOn(t, testssh.Config{Links: testssh.Honest, OnCommand: func(method, path, _ string, do func() error) error {
+		switch method {
+		case "Setstat":
+			return refusal
+		case "Mkdir":
+			return errors.Join(do(), os.Chmod(path, newMode))
+		}
+		return do()
+	}})
+	to.write(inTrash+"/thing/sub/a", "A")
+	modes := map[string]os.FileMode{inTrash: 0o755}
+	if others != "" {
+		modes[others] = 0o770
+	}
+	for path, mode := range modes {
+		if err := os.Chmod(filepath.Join(to.root, path), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := to.erase(t, to.things(t, "thing"))
+	if newMode == 0o755 && others == "" {
+		n.wantGone(t, err, "thing")
+		wantTree(t, filepath.Join(to.root, inTrash), map[string]string{})
+		// The rest of an earlier call goes as well.
+		to.write(inTrash+"/fb-e1.partial/fb-old-1/a", "A")
+		n, err = to.erase(t, queue.Erase{Folder: to.at(inTrash), Operation: operation, Things: []queue.Erased{{ID: "e1", Name: "thing", Kind: wire.Folder}}})
+		n.wantGone(t, err, "thing")
+		wantTree(t, filepath.Join(to.root, inTrash), map[string]string{})
+		return
+	}
+	if err != nil {
+		t.Error(err)
+	}
+	n.wantReason(t, "thing", wire.CodeRemoteDenied, "other accounts may change")
+	wantTree(t, filepath.Join(to.root, inTrash), map[string]string{"thing/": "", "thing/sub/": "", "thing/sub/a": "A"})
 }
 
 // A call has ended while the thing itself had the name of work, see makeRoom.

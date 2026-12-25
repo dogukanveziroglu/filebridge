@@ -27,6 +27,9 @@ func (*TrashOnDisk) IsLink(string) (bool, error) { return false, errors.ErrUnsup
 // Check always returns errors.ErrUnsupported.
 func (*TrashOnDisk) Check() error { return errors.ErrUnsupported }
 
+// Flush always returns errors.ErrUnsupported.
+func (*TrashOnDisk) Flush() error { return errors.ErrUnsupported }
+
 // Erase always returns errors.ErrUnsupported.
 func (*TrashOnDisk) Erase(context.Context, string, func() bool, func(int64)) (partly bool, stays, err error) {
 	return false, nil, errors.ErrUnsupported

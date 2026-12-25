@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"hash/crc32"
 	"io"
 	"os"
 	"slices"
@@ -126,6 +127,8 @@ type smbThing struct {
 	*smbName
 	info   os.FileInfo
 	chosen *queue.Erased // or nil
+	// hasChanged says that a question of enter has perhaps changed something in it.
+	hasChanged bool
 }
 
 func (d *smbErase) run() error {
@@ -147,7 +150,7 @@ func (d *smbErase) run() error {
 		case id != "": // an earlier call has begun with this thing
 			moved[id] = name
 		case isOurs:
-			things = append(things, &smbThing{newSMBName(info), info, nil})
+			things = append(things, &smbThing{smbName: newSMBName(info), info: info})
 		}
 	}
 	var missing, replaced []*queue.Erased // our empty folder has the name of these, because the last call ended then
@@ -172,7 +175,7 @@ func (d *smbErase) run() error {
 		if n.isMoved = isMoved; !isMoved {
 			n.ours = d.newName(t.ID)
 		}
-		things = append(things, &smbThing{n, info, t})
+		things = append(things, &smbThing{smbName: n, info: info, chosen: t})
 	}
 	if d.Ask {
 		things = nil
@@ -231,16 +234,24 @@ func (d *smbErase) newName(id string) string {
 // idIn returns the ID of a thing in a name of ours, or "" if it has none.
 func (d *smbErase) idIn(name string) (id string, isOurs bool) {
 	rest, isOurs := strings.CutPrefix(name, d.ownNames())
-	return rest[:max(strings.LastIndex(rest, "-"), 0)], isOurs
+	if !isOurs { // the thing of a user can have a hyphen in its name too
+		return "", false
+	}
+	return rest[:max(strings.LastIndex(rest, "-"), 0)], true
 }
 
-// smbOurTime is the time that our empty folder shows. If a call ends while the folder has the name of a thing,
-// see askMissing, the next one knows by it that this is not the thing.
-var smbOurTime = time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+// smbOurTime is the time that our empty folder shows in an operation, somewhere between 1981 and 2000. If a call ends
+// while the folder has the name of a thing, see askMissing, the next one knows by it that this is not the thing. An empty
+// folder of the user can have any time, but hardly just this one.
+func smbOurTime(operation string) time.Time {
+	const years = 19 * 365 * 24 * 60 * 60
+	since := time.Date(1981, 1, 1, 0, 0, 0, 0, time.UTC)
+	return since.Add(time.Duration(crc32.ChecksumIEEE([]byte(operation))%years) * time.Second)
+}
 
 // isOurEmpty reports whether something with the name of a thing is our empty folder.
 func (d *smbErase) isOurEmpty(name string, info os.FileInfo) bool {
-	if !info.IsDir() || info.ModTime().Sub(smbOurTime).Abs() > 2*time.Second {
+	if !info.IsDir() || info.ModTime().Sub(smbOurTime(d.Operation)).Abs() > 2*time.Second {
 		return false
 	}
 	list, status := d.list(smbPath(d.at, name))
@@ -546,9 +557,20 @@ func (d *smbErase) renamePatiently(from, to string) smbStatus {
 //   - 0: an empty folder. It is gone, and ours has its name until takeBack.
 //   - smbNameTaken: a link. It can have got another name in the same folder.
 //   - smbDenied: a disk can be mounted there.
-func (d *smbErase) askAbout(folder string, n *smbName) smbStatus {
+func (d *smbErase) askAbout(folder string, n *smbName) (status smbStatus) {
+	// The folder can be empty by now, and nobody may wait for the answer any more.
+	if !d.beginsWith(d.entered) {
+		return smbOver
+	}
+	defer func() {
+		if t := d.entered; t != nil && t.chosen != nil {
+			if t.hasChanged = t.hasChanged || status == 0 || status == smbOver || n.isMoved; !t.hasChanged {
+				d.rests(t.chosen.Name)
+			}
+		}
+	}()
 	path := smbPath(folder, n.name)
-	status := d.rename(d.empty, path)
+	status = d.rename(d.empty, path)
 	if status != smbNameTaken {
 		return status
 	}
@@ -565,9 +587,6 @@ func (d *smbErase) askAbout(folder string, n *smbName) smbStatus {
 	file := smbPath(folder, name)
 	if status = d.makeFile(file); status != 0 {
 		return status
-	}
-	if !d.beginsWith(d.entered) {
-		return smbOver
 	}
 	// Samba opens what a link leads to for that, and somebody can look at it.
 	isHere := false // it leads to the folder that it is in, see inside
@@ -624,7 +643,6 @@ func (d *smbErase) enter(folder string, n *smbName) error {
 		n.link = hiddenLink
 		return nil
 	case 0: // it is empty by now
-		d.beginsWith(d.entered)
 		d.takeBack(path, n)
 		return nil
 	case smbDenied:
@@ -1053,7 +1071,8 @@ func (d *smbErase) makeEmpty() smbStatus {
 	d.empty = smbPath(d.at, d.newName(""))
 	status := d.ask(func() error { return d.share.Mkdir(d.empty, 0o700) })
 	if status == 0 {
-		_ = d.ask(func() error { return d.share.Chtimes(d.empty, smbOurTime, smbOurTime) })
+		ours := smbOurTime(d.Operation)
+		_ = d.ask(func() error { return d.share.Chtimes(d.empty, ours, ours) })
 	}
 	return status
 }

@@ -159,7 +159,7 @@ func serveApache(s *davServer, w http.ResponseWriter, r *http.Request) {
 		if !info.IsDir() && !s.isOther {
 			text = `<executable xmlns="http://apache.org/dav/props/">F</executable>`
 		}
-		answerCheck(w, r, text)
+		answerCheck(w, r, info, text)
 	case r.Method == "DELETE" && err != nil:
 		w.WriteHeader(http.StatusNotFound)
 	case r.Method == "DELETE":
@@ -194,14 +194,14 @@ func (f fileWithoutLinks) Readdir(count int) ([]fs.FileInfo, error) {
 
 func serveNextcloud(s *davServer, w http.ResponseWriter, r *http.Request) {
 	path := s.onDisk(r)
-	_, err := os.Stat(path)
+	info, err := os.Stat(path)
 	switch {
 	case r.URL.Path == "/status.php":
 		_, _ = fmt.Fprintf(w, `{"installed":true,"version":%q}`, s.version)
 	case r.Method == "OPTIONS":
 		w.Header().Set("DAV", "1, 3, extended-mkcol, nextcloud-checksum-update")
 	case r.Header.Get(checks) != "" && err == nil:
-		answerCheck(w, r, `<mount-type xmlns="http://nextcloud.org/ns">`+s.mounts[filepath.Base(path)]+`</mount-type>`)
+		answerCheck(w, r, info, `<mount-type xmlns="http://nextcloud.org/ns">`+s.mounts[filepath.Base(path)]+`</mount-type>`)
 	case r.Method == "DELETE" && err != nil:
 		w.WriteHeader(http.StatusNotFound)
 	case r.Method == "DELETE":
@@ -222,7 +222,13 @@ func serveNextcloud(s *davServer, w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func answerCheck(w http.ResponseWriter, r *http.Request, prop string) {
+func answerCheck(w http.ResponseWriter, r *http.Request, info fs.FileInfo, prop string) {
+	if info.IsDir() {
+		prop += "<d:resourcetype><d:collection/></d:resourcetype>"
+	} else {
+		prop += fmt.Sprintf("<d:resourcetype/><d:getcontentlength>%d</d:getcontentlength>", info.Size())
+	}
+	prop += "<d:getlastmodified>" + info.ModTime().UTC().Format(http.TimeFormat) + "</d:getlastmodified>"
 	w.WriteHeader(http.StatusMultiStatus)
 	_, _ = fmt.Fprintf(w, `<d:multistatus xmlns:d="DAV:"><d:response><d:href>%s</d:href><d:propstat><d:prop>%s</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>`, r.URL.EscapedPath(), prop)
 }
@@ -628,6 +634,44 @@ func TestEraseOnlyTheThingsOnWebDAV(t *testing.T) {
 		}
 		wantTree(t, s.base, without(before, served("right")...))
 	})
+}
+
+// Somebody exchanges a file while the one before it is deleted. The list is older than that.
+func TestEraseOnlyTheThingsAtTheLastMomentOnWebDAV(t *testing.T) {
+	t.Parallel()
+	exchange := map[string]func(s *davServer, path string) error{ // Apache says nothing about a folder without a slash
+		"another size": func(s *davServer, _ string) error { s.write(davTrash+"/b", "another text"); return nil },
+		"another time": func(_ *davServer, path string) error {
+			return os.Chtimes(path, time.Time{}, time.Now().Add(-time.Hour))
+		},
+		"without a time": func(_ *davServer, path string) error { return os.Chtimes(path, time.Time{}, time.Unix(0, 0)) },
+		"a folder":       func(_ *davServer, path string) error { return errors.Join(os.Remove(path), os.Mkdir(path, 0o700)) },
+	}
+	for what, change := range exchange {
+		everyDAV(t, func(t *testing.T, s *davServer) {
+			s.write(davTrash+"/a", "A")
+			s.write(davTrash+"/b", "B")
+			b := s.thing("b")
+			s.hook = func(w http.ResponseWriter, r *http.Request, do http.HandlerFunc) bool {
+				if r.Method != "DELETE" {
+					return false
+				}
+				do(w, r)
+				if err := change(s, filepath.Join(s.root, davTrash, "b")); err != nil {
+					t.Error(err)
+				}
+				return true
+			}
+			got := s.erase(t.Context(), New(runtime), false, s.thing("a"), b)
+			if err, hasEnded := got.ended["a"]; !hasEnded || err != nil {
+				t.Errorf("%s: %+v", what, got)
+			}
+			if err := got.ended["b"]; err == nil || got.partly["b"] || wire.CodeOf(err) != wire.CodeChanged && what != "a folder" {
+				t.Errorf("%s: %+v", what, got)
+			}
+			s.wantSent("a")
+		})
+	}
 }
 
 // A name that leads to another folder would delete something else.
@@ -1118,17 +1162,23 @@ func TestEraseBehindASlowGateway(t *testing.T) {
 					t.Errorf("%s, ask %v: %+v", what, ask, got)
 				}
 			}
+			// Without things, it is only about the server.
+			if got := s.erase(t.Context(), files, true); !errors.Is(got.err, queue.ErrAtWork) {
+				t.Errorf("%s, without things: %v", what, got.err)
+			}
 		}
 
 		// After five minutes, somebody else must have locked it.
 		files.items[idOfName(s.id, davTrash)].unanswered = time.Now().Add(-goesOnFor)
 		s.erase(t.Context(), files, true, things...).wantGone(t) // none of them
+		s.erase(t.Context(), files, true).wantGone(t)
 		got := s.erase(t.Context(), files, false, things[0])
 		got.wantStays(t, "a", wire.CodeRemoteError, "423 Locked")
 
 		release()
 		eventually(t, "the server deletes the file", func() bool { _, isThere := s.read(davTrash + "/a"); return !isThere })
 		s.erase(t.Context(), New(runtime), false, things...).wantGone(t, "a", "b")
+		s.erase(t.Context(), New(runtime), true).wantGone(t) // nothing is there that a request could be about
 	})
 }
 

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -225,6 +226,7 @@ func TestCheckDAVFile(t *testing.T) {
 		props  string
 		status int
 		code   wire.Code
+		kind   wire.EntryKind // or a file
 	}{
 		"apache": {server: ApacheDAV, props: prop(isFile, "200 OK") + prop(isOwn, "404 Not Found")},
 		// The module for the disk is loaded, but another one has the folder, such as that of Subversion or iRODS.
@@ -235,6 +237,7 @@ func TestCheckDAVFile(t *testing.T) {
 		"nextcloud, silent":        {server: NextcloudDAV, props: prop(isFile+isOwn, "404 Not Found"), code: wire.CodeCannotErase},
 		// Every client can store this property on a Nextcloud.
 		"nextcloud like an apache": {server: NextcloudDAV, props: prop(isFile, "200 OK"), code: wire.CodeCannotErase},
+		"nextcloud, folder":        {server: NextcloudDAV, props: prop(isOwn+`<D:resourcetype><D:collection/></D:resourcetype>`, "200 OK"), kind: wire.Folder},
 		"nothing":                  {server: ApacheDAV, status: 404, code: wire.CodePathNotFound},
 		"forbidden":                {server: ApacheDAV, status: 403, code: wire.CodeRemoteDenied},
 		"redirect":                 {server: ApacheDAV, status: 307, code: wire.CodeRemoteError},
@@ -244,18 +247,27 @@ func TestCheckDAVFile(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				question, _ := io.ReadAll(r.Body)
 				if r.Method != "PROPFIND" || r.URL.Path != "/a b" || r.Header.Get("Depth") != "0" ||
-					!strings.Contains(string(question), `<executable xmlns="http://apache.org/dav/props/"/><mount-type xmlns="http://nextcloud.org/ns"/>`) {
+					!strings.Contains(string(question), `<executable xmlns="http://apache.org/dav/props/"/><mount-type xmlns="http://nextcloud.org/ns"/><d:resourcetype/><d:getcontentlength/><d:getlastmodified/>`) {
 					t.Errorf("%s %s, Depth %s: %s", r.Method, r.URL.Path, r.Header.Get("Depth"), question)
 				}
 				w.Header().Set("Location", "/elsewhere")
 				w.WriteHeader(cmp.Or(test.status, http.StatusMultiStatus))
-				_, _ = io.WriteString(w, `<D:multistatus xmlns:D="DAV:"><D:response><D:href>/a%20b</D:href>`+test.props+`</D:response></D:multistatus>`)
+				const others = `<D:resourcetype/><D:getcontentlength>5</D:getcontentlength><D:getlastmodified>Sun, 06 Nov 1994 08:49:37 GMT</D:getlastmodified>`
+				props := test.props + prop(others, "200 OK") + prop(`<D:getcontentlength>6</D:getcontentlength>`, "404 Not Found")
+				_, _ = io.WriteString(w, `<D:multistatus xmlns:D="DAV:"><D:response><D:href>/a%20b</D:href>`+props+`</D:response></D:multistatus>`)
 			}))
 			defer server.Close()
 			id := s.add("c_"+strings.NewReplacer(" ", "_", ",", "").Replace(name), "webdav", map[string]string{"url": server.URL, "vendor": "other"})
-			err := r.UseSoon(t.Context(), id, func(ctx context.Context, b *Backend) error { return b.CheckDAVFile(ctx, test.server, "a b") })
+			var found wire.Entry
+			err := r.UseSoon(t.Context(), id, func(ctx context.Context, b *Backend) (err error) {
+				found, err = b.CheckDAVFile(ctx, test.server, "a b")
+				return err
+			})
 			if (err == nil) != (test.code == "") || err != nil && wire.CodeOf(err) != test.code {
 				t.Error(err)
+			}
+			if err == nil && (found.Kind != cmp.Or(test.kind, wire.File) || *found.Size != 5 || !found.MTime.Equal(time.Date(1994, 11, 6, 8, 49, 37, 0, time.UTC))) {
+				t.Errorf("found %+v", found)
 			}
 		})
 	}

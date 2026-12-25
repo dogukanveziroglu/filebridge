@@ -188,3 +188,21 @@ func TestEraseBelowADisk(t *testing.T) {
 		t.Error("the thing on the disk is gone")
 	}
 }
+
+// The disk may still have what was deleted, and nobody can find out. An error has to say so.
+func TestFlushOfATrashWithoutAnAnswer(t *testing.T) {
+	if !withOwnDisks(t) {
+		return
+	}
+	dir := t.TempDir()
+	put(t, dir, trash+"/a")
+	inOwnTrash(t, dir, func(open *TrashOnDisk) {
+		if err := open.Flush(); err != nil {
+			t.Error(err)
+		}
+		refuseCalls(t, unix.EIO, unix.SYS_FSYNC)
+		if err := open.Flush(); err == nil || !strings.Contains(err.Error(), "nobody can tell") {
+			t.Errorf("got error %v", err)
+		}
+	})
+}

@@ -1,14 +1,16 @@
 package transfer
 
 import (
+	"context"
 	"encoding/binary"
 	"io"
 	"net"
+	"reflect"
 	"sync"
 	"testing"
-	"time"
 	"unicode/utf16"
 
+	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -27,7 +29,6 @@ type smbProxy struct {
 type smbPacket []byte
 
 const (
-	smbLogoff  = 0x02
 	smbCreate  = 0x05
 	smbClose   = 0x06
 	smbList    = 0x0e
@@ -184,20 +185,13 @@ func TestLookWhileConnectionsAreClosed(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
 	asked := map[uint64]bool{} // the requests about a link itself
-	signedOff := make(chan struct{})
+	isAsked, areClosed, once := make(chan struct{}), make(chan struct{}), sync.Once{}
 	x := &smbProxy{
 		request: func(p smbPacket) bool {
 			mu.Lock()
 			defer mu.Unlock()
 			if p.asksForLink() {
 				asked[p.message()] = true
-			}
-			if p.command() == smbLogoff {
-				select {
-				case <-signedOff:
-				default:
-					close(signedOff)
-				}
 			}
 			return true
 		},
@@ -207,23 +201,43 @@ func TestLookWhileConnectionsAreClosed(t *testing.T) {
 			if p.command() != smbCreate || !asked[p.message()] {
 				return nil
 			}
-			wait := make(chan struct{})
-			go func() {
-				defer close(wait)
-				select {
-				case <-signedOff:
-					time.Sleep(50 * time.Millisecond) // until the client has closed the connection
-				case <-time.After(500 * time.Millisecond):
-				}
-			}()
-			return wait
+			once.Do(func() { close(isAsked) })
+			return areClosed
 		},
 	}
 	address, _ := startSMB(t)
 	to := smbShareAt(t, "data", x.listen(t, address), map[string]string{"idle_timeout": "100ms"})
 	link(t, to.root, "nowhere", "gone")
-	entry, err := New(runtime).Look(t.Context(), to.at("nowhere"))
-	if err != nil || entry.Kind != wire.Link {
-		t.Errorf("%+v, %v", entry, err)
+	var look sync.WaitGroup
+	look.Go(func() {
+		entry, err := New(runtime).Look(t.Context(), to.at("nowhere"))
+		if err != nil || entry.Kind != wire.Link {
+			t.Errorf("%+v, %v", entry, err)
+		}
+	})
+	defer look.Wait()
+	defer close(areClosed)
+	awaits(t, "the server is asked", isAsked)
+	// After this list there is at least one connection that rclone keeps, and it closes all of these at once.
+	if _, err := New(runtime).List(t.Context(), to.at("")); err != nil {
+		t.Fatal(err)
 	}
+	eventually(t, "rclone closes its connections", func() bool { return keptOnSMB(t, to) == 0 })
+}
+
+// keptOnSMB returns how many connections rclone keeps for the next request. While it closes them, this waits.
+func keptOnSMB(t testing.TB, to *target) (number int) {
+	t.Helper()
+	err := runtime.UseSoon(t.Context(), to.id, func(_ context.Context, b *rcl.Backend) error {
+		value := reflect.ValueOf(b.Fs).Elem()
+		mu := (*sync.Mutex)(value.FieldByName("poolMu").Addr().UnsafePointer())
+		mu.Lock()
+		defer mu.Unlock()
+		number = value.FieldByName("pool").Len()
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return number
 }

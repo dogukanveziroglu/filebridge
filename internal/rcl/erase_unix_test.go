@@ -229,6 +229,47 @@ func TestEraseWhatSomebodyRescues(t *testing.T) {
 	}
 }
 
+// The same with a folder that the walk has closed, because it is far below it. Nobody holds that one any more, and all
+// the open ones are still where they were in it.
+func TestEraseWhatSomebodyRescuesFromAbove(t *testing.T) {
+	t.Parallel()
+	// The walk has the first folders of a thing open, and the last ones. It closes 7 of these.
+	const levels, all = alwaysOpen + mostOpen + 7, 3 * batch
+	for _, level := range []int{alwaysOpen - 1, alwaysOpen, alwaysOpen + 1, alwaysOpen + 3, alwaysOpen + 6, alwaysOpen + 7} {
+		dir := t.TempDir()
+		deepest := trash + "/thing" + strings.Repeat("/d", levels-1)
+		put(t, dir, deepest+"/")
+		for i := range all {
+			put(t, dir, fmt.Sprintf("%s/%d", deepest, i))
+		}
+		from, saved := filepath.Join(dir, trash, "thing"+strings.Repeat("/d", level)), filepath.Join(dir, "saved")
+		inside := saved + strings.Repeat("/d", levels-1-level)
+		count := func(folder string) int {
+			names, _ := os.ReadDir(folder) // it can be gone
+			return len(names)
+		}
+		left := 0
+		inOwnTrash(t, dir, func(open *TrashOnDisk) {
+			_, stays, err := open.Erase(&hooked{t.Context(), func(int) {
+				if left > 0 {
+					return
+				}
+				if n := count(filepath.Join(dir, deepest)); n < all { // the walk deletes
+					if left = n; os.Rename(from, saved) != nil {
+						t.Fatal("it cannot be moved")
+					}
+				}
+			}, new(int)}, "thing", yes, quiet)
+			if err != nil || wire.CodeOf(stays) != wire.CodeChanged || !strings.Contains(fmt.Sprint(stays), "thing"+strings.Repeat("/d", level)+`"`) {
+				t.Errorf("level %d: %v, %v", level, stays, err)
+			}
+		})
+		if n := count(inside); left == 0 || n < left-batch {
+			t.Errorf("level %d: there were %d files when it was moved, and now there are %d", level, left, n)
+		}
+	}
+}
+
 // hooked is a context that calls a function each time when somebody asks for its end.
 type hooked struct {
 	context.Context

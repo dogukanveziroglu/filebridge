@@ -96,7 +96,7 @@ func (d *erasingOnDisk) settle(ctx context.Context) error {
 		return nil
 	}
 	d.wentAway(ctx, 0) // the disk may need a while
-	if err := flushFolder(d.b, d.folder); err != nil {
+	if err := d.trash.Flush(); err != nil {
 		return err
 	}
 	ends := make([]error, len(things))

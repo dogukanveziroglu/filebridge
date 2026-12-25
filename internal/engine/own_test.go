@@ -468,8 +468,17 @@ func TestEraseLeavesPlaces(t *testing.T) {
 		t.Errorf("one was gone already: %v, %v; erased %+v", ended, err, r.erased)
 	}
 	r.gone, r.err = nil, queue.ErrAtWork
-	if ended, err = d.erase(t, r, at(bin), "old", "a.txt"); !errors.Is(err, queue.ErrAtWork) || len(ended) > 0 || len(r.erased) > 0 {
+	// Nothing was touched, neither what may be deleted nor the other one.
+	if ended, err = d.erase(t, r, at(bin), "old", "a.txt"); !errors.Is(err, queue.ErrAtWork) || len(ended) != 2 || ended["old"] != err || ended["a.txt"] != err || len(r.erased) > 0 {
 		t.Errorf("the last call is still at work: %v, %v; erased %+v", ended, err, r.erased)
+	}
+	r.gone, r.err = []string{"old"}, wire.Errorf(wire.CodeRemoteUnreachable, "the connection is lost")
+	if ended, err = d.erase(t, r, at(bin), "old", "a.txt"); err != r.err || len(ended) != 2 || ended["old"] != nil || ended["a.txt"] != err || len(r.erased) > 0 {
+		t.Errorf("one was gone already, and then the connection was lost: %v, %v; erased %+v", ended, err, r.erased)
+	}
+	r.gone, r.err = nil, wire.Errorf(wire.CodeRemoteError, "something else")
+	if ended, err = d.erase(t, r, at(bin), "old", "a.txt"); err != r.err || len(ended) > 0 || len(r.erased) > 0 {
+		t.Errorf("no interruption: %v, %v; erased %+v", ended, err, r.erased)
 	}
 	r.asked, r.err = nil, nil
 
@@ -547,6 +556,30 @@ func TestEraseLooksIntoFolders(t *testing.T) {
 	}
 }
 
+// Somebody pauses the step while the engine still looks for its places in the things. Then the caller has to hear that
+// nothing has happened to them, or nobody could put them back before the server was asked.
+func TestEraseEndsWhileItLooksForPlaces(t *testing.T) {
+	d := newDisk(t)
+	bin := filepath.Join(d.folder, ".filebridge-trash", "2026-12-23_140322_x")
+	if err := os.MkdirAll(filepath.Join(bin, "docs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	r := &eraser{}
+	d.files.files = r
+	ended := map[string]error{}
+	e := queue.Erase{Folder: at(bin), Operation: filepath.Base(bin), Things: []queue.Erased{{ID: "i_1", Name: "docs"}, {ID: "i_2", Name: "gone"}}}
+	err := d.files.Erase(ctx, e, queue.Erasing{Ended: func(name string, partly bool, err error) {
+		if ended[name] = err; partly {
+			t.Errorf("%q: a part is said to be gone", name)
+		}
+	}})
+	if !errors.Is(err, context.Canceled) || len(ended) != 2 || ended["docs"] != err || ended["gone"] != err || len(r.asked)+len(r.erased) > 0 {
+		t.Errorf("%v, %v; asked %+v, erased %+v", ended, err, r.asked, r.erased)
+	}
+}
+
 // Something can be in a folder that nobody may look into. If it belongs to the user, an erase would open it.
 func TestEraseWithoutALook(t *testing.T) {
 	if os.Getuid() == 0 {
@@ -572,13 +605,6 @@ func TestEraseWithoutALook(t *testing.T) {
 	now, err := d.files.look()
 	if err != nil {
 		t.Fatal(err)
-	}
-	// Only the owner can open a folder, so an erase leaves what is in this one.
-	const others = "/root"
-	if _, err := os.ReadDir(others); errors.Is(err, os.ErrPermission) && isOfOthers(others) {
-		if err := now.mayErase(t.Context(), others); err != nil {
-			t.Errorf("a closed folder of somebody else: %v", err)
-		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

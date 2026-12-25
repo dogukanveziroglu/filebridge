@@ -36,7 +36,10 @@ func (s *eraseSMB) isRecent(t testing.TB, share string) bool {
 		t.Fatal(err)
 	}
 	info, err := past.Lstat("a-file")
-	return err == nil && info.Sys().(*smb2.FileStat).ChangeTime.After(old.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Sys().(*smb2.FileStat).ChangeTime.After(old.Add(time.Hour))
 }
 
 // Samba takes a name for another one if only the case is different and nothing has exactly this name. Nobody has
@@ -235,7 +238,7 @@ func TestEraseWhatHasANameOfOursOnSMB(t *testing.T) {
 	chosen, refused := []queue.Erased{{ID: "e-file", Name: "file", Kind: wire.File}}, atomic.Int64{}
 	for _, isLong := range []bool{false, true} {
 		s.folder(t, at+"/file")
-		if err := os.Chtimes(filepath.Join(s.base, at, "file"), smbOurTime, smbOurTime); err != nil {
+		if err := os.Chtimes(filepath.Join(s.base, at, "file"), smbOurTime(smbOperation), smbOurTime(smbOperation)); err != nil {
 			t.Fatal(err)
 		}
 		if file, err = s.open(t, "data").Open(onShare("file")); err != nil {
@@ -256,6 +259,141 @@ func TestEraseWhatHasANameOfOursOnSMB(t *testing.T) {
 		s.erase(t, t.Context(), to, &r, queue.Erase{Things: chosen, Ask: true})
 		r.want(t, map[string]string{"file": "gone"})
 		s.wantIn(t, at, name+"e-two-abcdefghij")
+	}
+}
+
+// These only look like something that an earlier call has left.
+func TestEraseKeepsWhatIsNotOursOnSMB(t *testing.T) {
+	t.Parallel()
+	s := startEraseSMB(t, map[string]string{"data": ""})
+	at := "shares/data/" + smbTrash
+	to, r := s.connection(t, "data", s.address), smbEnds{}
+	s.write(t, at+"/e-one-backup", "precious")
+	s.write(t, at+"/one", "x")
+	s.erase(t, t.Context(), to, &r, queue.Erase{Things: things("one")})
+	r.want(t, map[string]string{"one": "gone"})
+	s.wantIn(t, at, "e-one-backup")
+
+	s.folder(t, at+"/dated")
+	old := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+	if err := os.Chtimes(filepath.Join(s.base, at, "dated"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	s.erase(t, t.Context(), to, &r, queue.Erase{Things: things("dated"), Ask: true})
+	r.want(t, map[string]string{})
+	s.wantIn(t, at, "dated", "e-one-backup")
+
+	// Other operations have other times.
+	seen := map[int64]bool{}
+	for i := range 1000 {
+		time := smbOurTime(fmt.Sprintf("2026-12-23_140322_%04dqx2m7abc", i))
+		if seen[time.Unix()/10] || time.Year() < 1981 || time.Year() > 2000 {
+			t.Fatalf("operation %d has the time %v", i, time)
+		}
+		seen[time.Unix()/10] = true
+	}
+}
+
+// The folder becomes empty after the engine has read it, so its question about the folder deletes it. If nobody waits for
+// the answer any more, the call must not say that it has not touched the thing.
+func TestEraseSaysNothingOfAFolderThatItMayHaveReplacedOnSMB(t *testing.T) {
+	t.Parallel()
+	s := startEraseSMB(t, map[string]string{"data": ""})
+	at := "shares/data/" + smbTrash
+	for _, thing := range []struct{ path, inside string }{{"thing", "thing/x"}, {"thing/sub", "thing/sub/x"}} {
+		for _, name := range []string{thing.inside, "earlier/x", "later"} { // for the one before, the question has an answer
+			s.write(t, at+"/"+name, "x")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var mu sync.Mutex
+		asked, message, over := 0, uint64(0), make(chan struct{})
+		x := &smbProxy{
+			request: func(p smbPacket) bool {
+				mu.Lock()
+				defer mu.Unlock()
+				if p.newName() != onShare(thing.path) {
+					return true
+				}
+				if asked++; asked == 2 { // the first question is where the name leads to
+					message = p.message()
+					if err := os.Remove(filepath.Join(s.base, at, thing.inside)); err != nil {
+						t.Error(err)
+					}
+				}
+				return true
+			},
+			answer: func(p smbPacket) <-chan struct{} {
+				mu.Lock()
+				defer mu.Unlock()
+				if message == 0 || p.message() != message {
+					return nil
+				}
+				if p.status() != 0 {
+					t.Errorf("the folder is not replaced: %x", p.status())
+				}
+				cancel()
+				return over
+			},
+		}
+		var told []string
+		r := smbEnds{ending: func(name string) { told = append(told, name) }}
+		to := s.connection(t, "data", x.listen(t, s.address))
+		s.erase(t, ctx, to, &r, queue.Erase{Things: things("earlier", "thing", "later")})
+		if !errors.Is(r.err, context.Canceled) || !slices.Equal(told, []string{"earlier", "later"}) {
+			t.Errorf("%s: %v, and the call says that it has not touched %q", thing.path, r.err, told)
+		}
+		close(over)
+		r.ending = nil
+		s.erase(t, t.Context(), to, &r, queue.Erase{Things: things("earlier", "thing", "later")})
+		r.want(t, map[string]string{"earlier": "gone", "thing": "gone", "later": "gone"})
+		s.wantIn(t, at)
+	}
+}
+
+// The engine makes files in a thing to ask about what is in it, on XFS also about a folder. Nobody waits any more when the
+// server has made one. The next call knows only the names that are beside the things, so this one has to delete it.
+func TestEraseLeavesNoFileInAThingOnXFSOverSMB(t *testing.T) {
+	t.Parallel()
+	s := startEraseSMB(t, map[string]string{"data": ""})
+	at, address := "shares/data/"+smbTrash, s.asXFS(t)
+	for last := 1; last <= 2; last++ {
+		s.write(t, at+"/thing/sub/x", "x")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var mu sync.Mutex
+		made, message, over := 0, uint64(0), make(chan struct{})
+		x := &smbProxy{
+			request: func(p smbPacket) bool {
+				mu.Lock()
+				defer mu.Unlock()
+				if p.makes() && strings.HasPrefix(p.opens(), onShare("thing/fb-"+smbOperation)) {
+					if made++; made == last {
+						message = p.message()
+					}
+				}
+				return true
+			},
+			answer: func(p smbPacket) <-chan struct{} {
+				mu.Lock()
+				defer mu.Unlock()
+				if message == 0 || p.message() != message {
+					return nil
+				}
+				cancel()
+				return over
+			},
+		}
+		var r smbEnds
+		s.erase(t, ctx, s.connection(t, "data", x.listen(t, address)), &r, queue.Erase{Things: things("thing")})
+		if !errors.Is(r.err, context.Canceled) {
+			t.Errorf("the call was not cancelled after file %d: %v, %v", last, r.err, r.ends)
+		}
+		close(over)
+		eventually(t, "only the thing is there", func() bool {
+			entries, err := os.ReadDir(filepath.Join(s.base, at, "thing"))
+			return err == nil && len(entries) == 1 && entries[0].Name() == "sub"
+		})
 	}
 }
 
@@ -296,7 +434,7 @@ func TestEraseAsksOneAfterTheOtherOnSMB(t *testing.T) {
 	t.Parallel()
 	s := startEraseSMB(t, map[string]string{"data": ""})
 	var mu sync.Mutex
-	held, isAsked, once := map[uint64]bool{}, make(chan struct{}), sync.Once{}
+	held, isAsked, goesOn, once := map[uint64]bool{}, make(chan struct{}), make(chan struct{}), sync.Once{}
 	x := &smbProxy{
 		request: func(p smbPacket) bool {
 			mu.Lock()
@@ -310,30 +448,34 @@ func TestEraseAsksOneAfterTheOtherOnSMB(t *testing.T) {
 			if p.command() == smbSetInfo && p.status() == smbSharingViolation && held[p.message()] {
 				once.Do(func() {
 					close(isAsked)
-					hold := make(chan struct{})
-					time.AfterFunc(2*time.Second, func() { close(hold) }) // longer than anybody is patient
-					wait = hold
+					wait = goesOn
 				})
 			}
 			return wait
 		},
 	}
 	to := s.connection(t, "data", x.listen(t, s.address))
-	var wg sync.WaitGroup
-	for i := range 2 {
-		operation := fmt.Sprintf("2026-12-23_140322_%02dqx2m7abc", i)
+	erase := func(operation string) {
 		folder := "folder/.filebridge-trash/" + operation
 		s.write(t, "shares/data/"+folder+"/thing/x", "x")
-		wg.Go(func() {
-			if i > 0 {
-				<-isAsked
-			}
-			var r smbEnds
-			s.erase(t, t.Context(), to, &r, queue.Erase{Folder: wire.Location{Path: folder}, Operation: operation, Things: things("thing")})
-			r.want(t, map[string]string{"thing": "gone"})
-		})
+		var r smbEnds
+		s.erase(t, t.Context(), to, &r, queue.Erase{Folder: wire.Location{Path: folder}, Operation: operation, Things: things("thing")})
+		r.want(t, map[string]string{"thing": "gone"})
 	}
-	wg.Wait()
+	var calls sync.WaitGroup
+	defer calls.Wait()
+	defer close(goesOn)
+	calls.Go(func() { erase("2026-12-23_140322_00qx2m7abc") })
+	awaits(t, "the first call asks", isAsked)
+	var isOver atomic.Bool
+	calls.Go(func() { defer isOver.Store(true); erase("2026-12-23_140322_01qx2m7abc") })
+	// It would be over without waiting for its turn, and without its thing.
+	eventually(t, "the second call waits or is over", func() bool {
+		trash := s.files.reserved(to.id, "folder/.filebridge-trash")
+		s.files.mu.Lock()
+		defer s.files.mu.Unlock()
+		return isOver.Load() || trash != nil && trash.calls > 1
+	})
 }
 
 // asXFS returns the address of something that makes the disk of the server answer as XFS does. It says that a name

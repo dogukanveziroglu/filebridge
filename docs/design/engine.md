@@ -442,7 +442,7 @@ An entry of the trash can seem to be inside of a thing, because the list has sho
 **The evidence.** Before the first deletion, the engine makes sure that this is the thing which was put there:
 1. The folder of the operation is directly in a trash, or is one, and has the time and the id of the transfer in the row. Another folder at the same path, on another disk or after the connection has got another user, does not have it.
 2. None of the folders of the trash is a symbolic link. In a folder that several accounts share, another one could lead the engine somewhere else.
-3. The kind is that of the row, and for a file the size and the time too. A link on a server counts as the thing whatever the row says, because the list had shown it as what it leads to.
+3. The kind is that of the row, and for a file the size and the time too. vsftpd does not say the time exactly, so there only the kind and the size count. A link on a server counts as the thing whatever the row says, because the list had shown it as what it leads to.
 4. On this computer, the thing is no place of the engine and has none inside, at any path at which its disk is mounted (see "The places of the engine" above). The engine looks at everything in the thing right before. A folder of the user that nobody may read keeps the whole thing; one of somebody else does not, because the engine cannot delete anything in there either.
 
 **How each kind of connection deletes** is in [erase.md](erase.md). In short:
@@ -541,11 +541,11 @@ Accepted risks:
 - A server can keep older versions or copies of its own. Nobody sees that from outside.
 - Between the question whose a file is and its deletion, another account that may write into the folder can exchange the file for something else. The moment is one request long. The folders of the trash themselves are looked at only after up to 500 files.
 - On an FTP server other than vsftpd, ProFTPD and Pure-FTPd, nothing in the trash can be deleted for good. The same is true if the server lets nobody make a folder, for example because the disk or the quota is full: the proof needs one.
-- If another account has put a link in the place of the folder of an operation, and the server hides that (ProFTPD with `ShowSymlinks off`, Pure-FTPd with `-b` and a virtual chroot), an empty folder is made behind the link and removed again. Nothing else happens there.
+- If another account has put a link in the place of the folder of an operation, and the server hides that (ProFTPD with `ShowSymlinks off`, Pure-FTPd with `-b` and a virtual chroot), an empty folder is made behind the link and removed again. The same is so for a link with the name `fb-empty.partial` in that folder, and an empty folder that already has this name behind it is removed too. Nothing else happens there.
 - ProFTPD with `ShowSymlinks off` never shows a link that leads nowhere. Such a link in the trash stays. A folder that has one stays in part, and so does a folder with links from one folder in it to another, as in `node_modules/.bin`: while it is being deleted, these come to lead nowhere. The reason names the place.
 - If the connection to an FTP server is lost during an erase, the server can still carry out up to 32 commands that it already has. Each names one place in the trash, so nothing else can be hit, but a thing that somebody puts back in that moment can be gone.
 - Over FTP, a disk that is mounted deep inside of a deleted folder is noticed only when the engine gets there. What is on it stays, but what was beside it is gone.
-- If an account may make folders and not delete them, or the connection is lost at the wrong moment, the empty `fb-empty.partial` can stay in the trash.
+- If an account may make folders and not delete them, or the connection is lost at the wrong moment, the empty `fb-empty.partial` or the empty trash folder itself can stay.
 - With the option `concurrency` at 1, everything else on that FTP server waits as long as an erase lasts.
 - Copies do not keep permission bits, so a private file of the local disk becomes readable as the umask allows.
 - If the engine crashes during an S3 upload in parts, the parts stay on the server, invisible, and can cost money. rclone's clean-up would also delete unfinished uploads of other programs, so it is not used.

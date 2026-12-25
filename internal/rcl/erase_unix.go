@@ -88,21 +88,51 @@ func (f *frame) rewind() {
 // notInPlace returns the first folder, from the end, that is not in the one before it any more, and why. The
 // walk holds the folders and not their names, so it would follow them to wherever somebody moves them.
 func notInPlace(frames []frame) (int, error) {
-	for i := len(frames) - 1; i > 0; i-- {
-		if frames[i].fd < 0 {
+	for i := len(frames) - 1; i > 0; {
+		up := 1
+		for frames[i-up].fd < 0 { // closed, but the way up from an open one goes through it all the same
+			up++
+		}
+		if above, err := lookAbove(frames[i].fd, up); err == nil && above.isSame(frames[i-up].node) {
+			i -= up
 			continue
 		}
-		above, err := lookAt(frames[i].fd, "..")
-		switch {
-		case err != nil:
-			return i, err
-		case above.disk != frames[i-1].node.disk:
-			return i - 1, ErrDisk // which was mounted over it a moment ago
-		case !above.isSame(frames[i-1].node):
-			return i, ErrMoved
+		for n := range up {
+			switch above, err := lookAbove(frames[i].fd, n+1); {
+			case err != nil:
+				return i - n, err
+			case above.disk != frames[i-n-1].node.disk:
+				return i - n - 1, ErrDisk // which was mounted over it a moment ago
+			case !above.isSame(frames[i-n-1].node):
+				return i - n, ErrMoved
+			}
 		}
+		i -= up // somebody has put it back
 	}
 	return -1, nil
+}
+
+// mostAbove is how many folders one path goes up. Longer ones would be too long for the system.
+const mostAbove = 256
+
+// lookAbove describes the folder that is so many levels above an open one.
+func lookAbove(fd, levels int) (node, error) {
+	from := fd
+	for ; levels > mostAbove; levels -= mostAbove {
+		next, err := openAt(from, strings.Repeat("../", mostAbove), toHold)
+		if from != fd {
+			_ = unix.Close(from)
+		}
+		if err != nil {
+			return node{}, err
+		}
+		from = next
+	}
+	n, err := lookAt(from, strings.Repeat("../", levels-1)+"..")
+	if from != fd {
+		_ = unix.Close(from)
+	}
+	return n, err
 }
 
 // TrashOnDisk is the folder of one operation in a trash of this computer. It stays open, so nothing else is
@@ -227,13 +257,41 @@ func (t *TrashOnDisk) Check() error {
 		}
 		_ = unix.Close(fd)
 	}
-	if err == nil {
-		_, err = notInPlace(t.frames)
+	for i := 1; err == nil && i < len(t.frames); i++ {
+		var n node
+		// By its name: somebody can have moved it to beside its place, and put another one there.
+		if n, err = lookAt(t.frames[i-1].fd, t.frames[i].name); err == nil && !n.isSame(t.frames[i].node) {
+			err = ErrMoved
+		}
 	}
 	if err != nil {
 		return t.errAway(err)
 	}
 	return nil
+}
+
+// Flush returns when the disk has the names that are in the folder now, so that no power failure brings back what was
+// deleted. Whoever may delete something need not be allowed to read the folder, but that is needed here. So the
+// user gets this right if the folder is his own.
+func (t *TrashOnDisk) Flush() error {
+	open := func() (int, error) { return openAt(t.fd(), ".", unix.O_RDONLY) }
+	fd, err := open()
+	if last := len(t.frames) - 1; errors.Is(err, unix.EACCES) && t.Check() == nil {
+		if allow(t.frames[last-1].fd, t.frames[last].name, t.frames[last].node.disk) == nil {
+			fd, err = open()
+		}
+	}
+	if err == nil {
+		err = flushAndClose(os.NewFile(uintptr(fd), t.path))
+	}
+	if err == nil {
+		return nil
+	}
+	code := errorCode(err)
+	if code == wire.CodePathNotFound { // which would say that nothing has happened
+		code = wire.CodeRemoteError
+	}
+	return wire.Errorf(code, "nobody can tell whether the disk has already deleted what was in %q: %w", shown(t.disk, t.path), err)
 }
 
 func (t *TrashOnDisk) errAway(err error) error {

@@ -148,7 +148,7 @@ func (o *ownFiles) Erase(ctx context.Context, e queue.Erase, on queue.Erasing) e
 		return nil
 	})
 	if err != nil { // the function can still be running, so refused cannot be read
-		return err
+		return interrupted(ctx, e.Things, on, err)
 	}
 	if len(refused) == 0 {
 		return o.files.Erase(ctx, e, on)
@@ -162,19 +162,30 @@ func (o *ownFiles) Erase(ctx context.Context, e queue.Erase, on queue.Erasing) e
 		delete(refused, name)
 		on.Ended(name, partly, err)
 	}})
+	last.Things = slices.DeleteFunc(last.Things, func(thing queue.Erased) bool { return refused[thing.Name] == nil }) // which has ended
 	if err != nil {
-		return err
+		return interrupted(ctx, append(last.Things, e.Things...), on, err)
 	}
 	for _, thing := range last.Things {
-		if err := refused[thing.Name]; err != nil {
-			on.Ended(thing.Name, false, err)
-		}
+		on.Ended(thing.Name, false, refused[thing.Name])
 	}
 	if len(e.Things) == 0 {
 		return nil
 	}
 	e.Whole = false // what stays is in the folder too
 	return o.files.Erase(ctx, e, on)
+}
+
+// interrupted returns the error that has ended an Erase before it has touched any of these things. If that was only an
+// interruption, it says so for each of them, see queue.Erasing.
+func interrupted(ctx context.Context, things []queue.Erased, on queue.Erasing, err error) error {
+	switch code := wire.CodeOf(err); {
+	case ctx.Err() != nil, code == wire.CodeRemoteUnreachable, code == wire.CodeRemoteTimeout, errors.Is(err, queue.ErrAtWork):
+		for _, thing := range things {
+			on.Ended(thing.Name, false, err)
+		}
+	}
+	return err
 }
 
 // Stat implements queue.Files.

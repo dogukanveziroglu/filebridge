@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -101,20 +102,25 @@ func canSkipTrash(version string) bool {
 	return n[0] > 30 || n[0] == 30 && (n[1] > 0 || n[2] >= 6) || n[0] == 29 && (n[1] > 0 || n[2] >= 12)
 }
 
-// CheckDAVFile returns nil only if the server says that it has a file on a disk of its own. What DAVServer has found
-// out is not enough for that: an Apache can also pass a folder on to Subversion, and a Nextcloud to a server with
-// SMB, or to somebody who shares the file. The error is path_not_found if the server says that there is
-// nothing, and cannot_erase if it does not say whose the file is.
-func (b *Backend) CheckDAVFile(ctx context.Context, server DAVServer, path string) error {
+// CheckDAVFile returns an entry only if the server says that it has a file on a disk of its own. What DAVServer has
+// found out is not enough for that: an Apache can also pass a folder on to Subversion, and a Nextcloud to a server with
+// SMB, or to somebody who shares the file. The entry has the kind, the size and the time that the file has at this
+// moment. The error is path_not_found if the server says that there is nothing, and cannot_erase if it does not say
+// whose the file is.
+func (b *Backend) CheckDAVFile(ctx context.Context, server DAVServer, path string) (wire.Entry, error) {
 	// Only mod_dav_fs has the first property, and only for a file (dav_fs_insert_prop in repos.c).
 	const question = `<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop>` +
-		`<executable xmlns="http://apache.org/dav/props/"/><mount-type xmlns="http://nextcloud.org/ns"/></d:prop></d:propfind>`
+		`<executable xmlns="http://apache.org/dav/props/"/><mount-type xmlns="http://nextcloud.org/ns"/>` +
+		`<d:resourcetype/><d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>`
 	var answer struct {
 		Props []struct {
 			Status string `xml:"status"`
 			Prop   struct {
-				Executable *string `xml:"http://apache.org/dav/props/ executable"`
-				Mount      *string `xml:"http://nextcloud.org/ns mount-type"`
+				Executable *string      `xml:"http://apache.org/dav/props/ executable"`
+				Mount      *string      `xml:"http://nextcloud.org/ns mount-type"`
+				Folder     *struct{}    `xml:"DAV: resourcetype>collection"`
+				Size       *int64       `xml:"DAV: getcontentlength"`
+				Modified   *davapi.Time `xml:"DAV: getlastmodified"`
 			} `xml:"prop"`
 		} `xml:"response>propstat"`
 	}
@@ -122,24 +128,36 @@ func (b *Backend) CheckDAVFile(ctx context.Context, server DAVServer, path strin
 		Method: "PROPFIND", Path: path, Body: strings.NewReader(question), ExtraHeaders: map[string]string{"Depth": "0"},
 	})
 	if httpStatus(err) == http.StatusNotFound {
-		return wire.Errorf(wire.CodePathNotFound, "%q does not exist", path)
+		return wire.Entry{}, wire.Errorf(wire.CodePathNotFound, "%q does not exist", path)
 	}
 	if err != nil {
-		return err
+		return wire.Entry{}, err
 	}
 	if err := xml.Unmarshal(body, &answer); err != nil {
-		return wire.Errorf(wire.CodeRemoteError, "the server did not answer what it knows about %q: %w", path, err)
+		return wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "the server did not answer what it knows about %q: %w", path, err)
 	}
+	found, isOwn := wire.Entry{Kind: wire.File}, false
 	for _, props := range answer.Props {
 		if !strings.Contains(props.Status, " 200 ") {
 			continue
 		}
-		if mount := props.Prop.Mount; server == ApacheDAV && props.Prop.Executable != nil ||
-			server == NextcloudDAV && mount != nil && strings.TrimSpace(*mount) == "" {
-			return nil
+		prop := props.Prop
+		isOwn = isOwn || server == ApacheDAV && prop.Executable != nil ||
+			server == NextcloudDAV && prop.Mount != nil && strings.TrimSpace(*prop.Mount) == ""
+		if prop.Folder != nil {
+			found.Kind = wire.Folder
+		}
+		if prop.Size != nil {
+			found.Size = prop.Size
+		}
+		if t := (*time.Time)(prop.Modified); t != nil && t.Unix() != 0 { // as in modTime
+			found.MTime = t
 		}
 	}
-	return wire.Errorf(wire.CodeCannotErase, "the server does not say that it has %q on its own disk. If it passes everything on to another server, that one can delete what a symbolic link leads to. Delete it on the server itself, and take it off the list", path)
+	if !isOwn {
+		return wire.Entry{}, wire.Errorf(wire.CodeCannotErase, "the server does not say that it has %q on its own disk. If it passes everything on to another server, that one can delete what a symbolic link leads to. Delete it on the server itself, and take it off the list", path)
+	}
+	return found, nil
 }
 
 // DeleteOnDAV sends one DELETE for a file, once, and follows no redirect. Without a slash at the end of its address,

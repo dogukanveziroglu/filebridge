@@ -212,11 +212,11 @@ func (s *erasingOnSFTP) closeTrash() error {
 		found, err := s.look(at)
 		if err == nil && found.isFolder() && found.mode&0o077 != 0 {
 			refusal := s.ask(func() error { return s.c.Chmod(at, found.mode.Perm()&0o700) })
-			if errors.Is(refusal, os.ErrPermission) && s.canOthersWrite() {
+			if refusal != nil && s.canOthersWrite() { // whatever it says, others may still do so
 				s.closeErr = errOpen
 				return
 			}
-			found, err = s.look(at) // some servers have no permissions
+			found, err = s.look(at) // the disk of some servers has no permissions, and they say yes all the same
 		}
 		if err == nil && !found.isFolder() {
 			err = wire.Errorf(wire.CodeChanged, "%q is not there any more, or a link leads to it", s.folder)
@@ -291,7 +291,7 @@ func (s *erasingOnSFTP) erase(t queue.Erased) {
 		e.areStillThere() // if all of the trash has gone away meanwhile, that is no reason about this thing
 	}
 	if s.ctx.Err() == nil && (err != nil || !isThere) {
-		s.ended(t.Name, e.partly.Load(), err)
+		s.ended(t.Name, err != nil && e.partly.Load(), err)
 	}
 }
 
@@ -839,10 +839,10 @@ func (e *thingOnSFTP) closeWork() error {
 	switch {
 	case !isOwn:
 		return wire.Errorf(wire.CodeRemoteDenied, "the folder %q in the trash belongs to somebody else", nameOf(e.work))
-	case errors.Is(err, os.ErrPermission) && work.mode&0o022 != 0:
+	case err != nil && work.mode&0o022 != 0:
 		return errOpen
 	}
-	return nil // some servers have no permissions
+	return nil // nobody else may write there, or the disk has no permissions and the server says yes all the same
 }
 
 // removeWork removes work if it is empty. The error is ErrMoved if it is not there any more.

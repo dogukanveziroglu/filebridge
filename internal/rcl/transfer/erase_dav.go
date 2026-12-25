@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -69,7 +70,14 @@ func (w *erasing) onWebDAV(ctx context.Context) error {
 				return err
 			}
 		}
-		if slices.ContainsFunc(d.things, d.mayGoOn) {
+		names := make([]string, len(d.things))
+		for i, t := range d.things {
+			names[i] = t.name
+		}
+		if len(names) == 0 { // then it is about everything that a request can have been for
+			names = slices.Collect(maps.Keys(d.shown))
+		}
+		if slices.ContainsFunc(names, d.mayGoOn) {
 			return errStillAtIt
 		}
 		return nil
@@ -116,14 +124,14 @@ func (d *davErasing) isShown(t *davThing) bool {
 
 // mayGoOn reports whether the server can still be at work on a request to delete a file. Only the engine that has
 // sent it knows which one that is. After a restart, it can be any file that is still there.
-func (d *davErasing) mayGoOn(t *davThing) bool {
+func (d *davErasing) mayGoOn(name string) bool {
 	since := d.last.unanswered
 	if since.IsZero() {
 		since = d.files.started
-	} else if d.last.about != t.name {
+	} else if d.last.about != name {
 		return false
 	}
-	return d.shown[t.name].Kind == wire.File && time.Since(since) < goesOnFor
+	return d.shown[name].Kind == wire.File && time.Since(since) < goesOnFor
 }
 
 // look reads the folder of the operation. One answer shows both that something is gone and that the folder
@@ -216,7 +224,7 @@ func (d *davErasing) report(ctx context.Context, things []*davThing) error {
 // isHidden asks for a thing that the list of the folder does not have, and says why it stays if it can be there.
 // Apache lists no links, but describes what they lead to, and refuses that if they lead nowhere.
 func (d *davErasing) isHidden(ctx context.Context, t *davThing) (bool, error) {
-	err := d.b.CheckDAVFile(ctx, d.server, d.folder+"/"+t.name)
+	_, err := d.b.CheckDAVFile(ctx, d.server, d.folder+"/"+t.name)
 	switch {
 	case d.isAboutAll(err):
 		return false, err
@@ -264,7 +272,11 @@ func (d *davErasing) erase(ctx context.Context, t *davThing) error {
 	if found.Kind != wire.File {
 		return wire.Errorf(wire.CodeCannotErase, "over WebDAV, filebridge deletes only files for good, because nobody can see from here whether %q is a symbolic link, or has one or another disk in it. The server could empty what is there. Delete it on the server itself, in %q, and take it off the list", t.Name, d.folder)
 	}
-	err := d.b.CheckDAVFile(ctx, d.server, d.folder+"/"+t.name)
+	// The list can be from before hundreds of deletions.
+	found, err := d.b.CheckDAVFile(ctx, d.server, d.folder+"/"+t.name)
+	if err == nil {
+		err = d.check(t.Erased, found)
+	}
 	if err == nil {
 		err = d.send(ctx, t)
 	}
@@ -287,7 +299,7 @@ func (d *davErasing) send(ctx context.Context, t *davThing) error {
 	status, err := d.b.DeleteOnDAV(outlives, d.folder+"/"+t.name)
 	t.canBeGone = !hasRefused(status)
 	switch {
-	case status == http.StatusLocked && d.mayGoOn(t):
+	case status == http.StatusLocked && d.mayGoOn(t.name):
 		d.stop = errStillAtIt // it is probably its own work on the last request that has locked it
 	case hasAnswered(status):
 		if d.last.about == t.name {
