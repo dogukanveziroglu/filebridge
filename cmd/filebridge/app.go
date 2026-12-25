@@ -185,7 +185,7 @@ func (a *app) report(ctx context.Context, err error) int {
 		say(a.errOut, "This is about the option: %s\n", e.Details.Field)
 	}
 	if e.Details != nil && e.Details.Transfer != "" {
-		say(a.errOut, "The other transfer: %s\n", a.command("transfers", e.Details.Transfer))
+		say(a.errOut, "The other transfer: %s\nGive it up with: %s\n", a.command("transfers", e.Details.Transfer), a.command("transfers", "cancel", e.Details.Transfer))
 	}
 	return exitError
 }

@@ -500,7 +500,7 @@ func TestFoldersAndPlacesOfTheEngine(t *testing.T) {
 	if r := command("transfers", "--json"); r.out != "[]\n" {
 		t.Errorf("there are transfers: %s", r.out)
 	}
-	if r := command("trash", id); r.code != exitOK || r.out != "Nothing is in the trash.\n" {
+	if r := command("trash", id); r.code != exitOK || r.out != "Nothing of "+id+" is in the trash.\n" {
 		t.Errorf("trash: %+v", r)
 	}
 	command("engine", "stop")

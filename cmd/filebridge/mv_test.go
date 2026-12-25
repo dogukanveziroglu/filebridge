@@ -302,9 +302,33 @@ func TestTrash(t *testing.T) {
 	}
 	r = f.run(t, "", "trash", "c_1")
 	contains(t, "one connection", r.out, "e_3", "!e_2")
-	if r := f.run(t, "", "trash", "c_empty"); r.code != exitOK || r.out != "Nothing is in the trash.\n" {
+
+	failed := &wire.ErrorPayload{Code: wire.CodePathNotFound, Message: "it is not at its place \x1b[2J"}
+	for note, change := range map[string]func(e *wire.TrashEntry){
+		"":                          func(*wire.TrashEntry) {},
+		" (on its way back)":        func(e *wire.TrashEntry) { e.Restoring = true },
+		" (being deleted for good)": func(e *wire.TrashEntry) { e.Erasing, e.Incomplete = true, true },
+		" (nobody knows whether all of it is there)":   func(e *wire.TrashEntry) { e.Unclear = true },
+		" (1 more thing of this list is inside of it)": func(e *wire.TrashEntry) { e.Holds = 1 },
+		" (a part of it can be gone, so it can only be deleted for good; 12 more things of this list are inside of it; the last try has failed: it is not at its place \\x1b[2J)": func(e *wire.TrashEntry) {
+			e.Incomplete, e.Holds, e.Problem = true, 12, failed
+		},
+	} {
+		noted := folder
+		change(&noted)
+		f.queue.trash["c_1"] = wire.Trash{Entries: []wire.TrashEntry{noted}}
+		if r := f.run(t, "", "trash", "c_1"); !strings.HasSuffix(r.out, "c_1:bin/docs"+note+"\n") {
+			t.Errorf("want the note %q: %s", note, r.out)
+		}
+	}
+	if r := f.run(t, "", "trash", "c_empty"); r.code != exitOK || r.out != "Nothing of c_empty is in the trash.\n" {
 		t.Errorf("an empty trash: %+v", r)
 	}
+	f.queue.trash[""] = wire.Trash{}
+	if r := f.run(t, "", "trash"); r.code != exitOK || r.out != "Nothing is in the trash.\n" {
+		t.Errorf("nothing at all: %+v", r)
+	}
+	f.queue.trash[""] = wire.Trash{Entries: []wire.TrashEntry{folder, file}, Next: ptr("+2")}
 	if r := f.run(t, "", "trash", ""); r.code != exitUsage {
 		t.Errorf("an empty id: %+v", r)
 	}
@@ -359,6 +383,8 @@ func TestListOfAllOperations(t *testing.T) {
 	f := startFake(t)
 	renamed := taking(wire.OperationMove, wire.TransferFinished, 1)
 	renamed.Name, renamed.Sources = "b.txt", renamed.Sources[:1]
+	emptied := taking(wire.OperationErase, wire.TransferFinished, 0)
+	emptied.Files = wire.FileCounts{Total: 50000, Done: 50000}
 	for what, test := range map[string]struct {
 		transfer wire.Transfer
 		row, to  string
@@ -367,6 +393,7 @@ func TestListOfAllOperations(t *testing.T) {
 		"rename":  {renamed, "c_1:docs  c_1:archive/b.txt\n", "To:      c_1:archive/b.txt\n"},
 		"delete":  {taking(wire.OperationDelete, wire.TransferFinished, 3), "c_1:docs and 2 more  the trash\n", "To:      the trash\n"},
 		"restore": {taking(wire.OperationRestore, wire.TransferFinished, 3), "c_1:docs and 2 more  where they were\n", "To:      where they were\n"},
+		"erase":   {emptied, "c_1:docs and 49999 more  -\n", "From:    c_1:b.txt\n         and 49997 more\nTo:      -\n"},
 	} {
 		f.queue.set(test.transfer)
 		r := f.run(t, "", "transfers")

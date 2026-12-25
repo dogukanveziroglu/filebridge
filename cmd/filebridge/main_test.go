@@ -39,6 +39,7 @@ const (
 type fakeEngine struct {
 	home      string
 	stopped   func()
+	asked     func() // called by Engine, if set
 	created   *wire.NewConnection
 	changed   map[string]string // by the last Update
 	deleted   string
@@ -54,6 +55,9 @@ type fakeEngine struct {
 }
 
 func (f *fakeEngine) Engine() wire.Engine {
+	if f.asked != nil {
+		f.asked()
+	}
 	return wire.Engine{API: 1, EngineVersion: "1.2.3", RcloneVersion: "v1", PID: 42, Store: "ready", Warnings: []string{"not encrypted"}}
 }
 
@@ -253,6 +257,12 @@ func TestExitCodes(t *testing.T) {
 		{"mkdir", 2},
 		{"trash a b", 2},
 		{"trash restore", 2},
+		{"trash empty --yes a b", 2},
+		{"trash empty --yes --all", 2},
+		{"trash empty --yes --older-than", 2},
+		{"trash delete --yes", 2},
+		{"trash forget", 2},
+		{"trash forget --missing a b", 2},
 		{"transfers restore", 2},
 		{"transfers restore t_1 t_2", 2},
 		{"transfers t_1 t_2", 2},

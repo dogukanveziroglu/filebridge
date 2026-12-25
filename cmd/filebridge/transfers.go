@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -106,7 +107,7 @@ func (a *app) listTransfers(ctx context.Context) error {
 		if len(t.Sources) > 0 {
 			from = printPlace(t.Sources[0])
 		}
-		if more := len(t.Sources) - 1; more > 0 {
+		if more := sourcesOf(t) - 1; more > 0 {
 			from += fmt.Sprintf(" and %d more", more)
 		}
 		// "finished" alone would look like a success.
@@ -122,6 +123,14 @@ func (a *app) listTransfers(ctx context.Context) error {
 			size, t.CreatedAt.Local().Format(timeFormat), from, printTarget(t))
 	}
 	return w.Flush()
+}
+
+// sourcesOf is how many things the user has chosen. A transfer that empties the trash names only some of them.
+func sourcesOf(t wire.Transfer) int64 {
+	if t.Operation == wire.OperationErase {
+		return t.Files.Total
+	}
+	return int64(len(t.Sources))
 }
 
 // showProblems prints what was not done, and gets the transfer for that. With --json it prints both.
@@ -144,13 +153,16 @@ func (a *app) showProblems(ctx context.Context, id string) (t wire.Transfer, fai
 
 // showTransfer prints a transfer and what was not done.
 func (a *app) showTransfer(ctx context.Context, id string) (wire.Transfer, error) {
-	t, _, err := a.showProblems(ctx, id)
+	t, failed, err := a.showProblems(ctx, id)
 	if err != nil || a.json {
 		return t, err
 	}
 	a.warn(t.Warnings)
 	for _, source := range t.Sources {
 		say(a.out, "From:    %s\n", printPlace(source))
+	}
+	if more := sourcesOf(t) - int64(len(t.Sources)); more > 0 {
+		say(a.out, "         and %d more\n", more)
 	}
 	say(a.out, "To:      %s\n", printTarget(t))
 	say(a.out, "Created: %s\n", t.CreatedAt.Local().Format(timeFormat))
@@ -161,13 +173,16 @@ func (a *app) showTransfer(ctx context.Context, id string) (wire.Transfer, error
 	if t.Reason != nil {
 		a.explainTrust(&wire.Error{Code: t.Reason.Code, Message: t.Reason.Message, Details: t.Reason.Details})
 	}
-	a.sayWhatNext(t)
+	a.sayWhatNext(t, failed)
 	return t, nil
 }
 
 // sayWhatNext names the commands for what has failed and for what is in the trash.
-func (a *app) sayWhatNext(t wire.Transfer) {
-	if t.Files.Failed > 0 {
+func (a *app) sayWhatNext(t wire.Transfer, failed []wire.TransferItem) {
+	canHelp := func(item wire.TransferItem) bool { // some things a server will never do
+		return item.Error == nil || item.Error.Code != wire.CodeCannotErase && item.Error.Code != wire.CodeCannotMove
+	}
+	if slices.ContainsFunc(failed, canHelp) {
 		say(a.out, "Try the failed %s again with: %s\n", things(t), a.command("transfers", "retry", t.ID))
 	}
 	if t.InTrash == 0 {
@@ -223,6 +238,8 @@ func printTarget(t wire.Transfer) string {
 		return printPlace(*t.Target)
 	case t.Operation == wire.OperationDelete:
 		return "the trash"
+	case t.Operation == wire.OperationErase:
+		return "-"
 	}
 	return "where they were"
 }

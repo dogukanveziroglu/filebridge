@@ -91,10 +91,10 @@ func (a *app) rmCommand() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "rm PATH...",
 		Short: "Move files and folders to the trash",
-		Long: `Move files and folders to the trash. This frees no space: the trash is a folder beside each
-thing, .filebridge-trash or filebridge-trash, and this version cannot empty it. If that folder
-belongs to somebody else, its name goes on with the time. Whoever can read a file on a server can
-still read it there.
+		Long: `Move files and folders to the trash, which is a folder beside each thing, .filebridge-trash or
+filebridge-trash. If that folder belongs to somebody else, its name goes on with the time. Whoever can
+read a file on a server can still read it there. This frees no space before the things are deleted for
+good, with "filebridge trash empty" or "filebridge trash delete".
 
 Paths are written as for "filebridge cp". A folder goes there with everything that is in it, and
 a symbolic link as a link. At the end, the command says how to put the things back; "filebridge
@@ -182,7 +182,7 @@ func parseName(connection, name string) (string, error) {
 	return name, nil
 }
 
-// showOutcome prints what a move, a delete or a restore has done at its end.
+// showOutcome prints what a transfer that is no copy has done at its end.
 func (a *app) showOutcome(ctx context.Context, id string) (wire.Transfer, error) {
 	t, failed, err := a.showProblems(ctx, id)
 	if err != nil || a.json {
@@ -205,8 +205,15 @@ func (a *app) showOutcome(ctx context.Context, id string) (wire.Transfer, error)
 		}
 	case t.Operation == wire.OperationRestore:
 		say(a.out, "Put back: %d\n", t.Files.Done)
+	case t.Operation == wire.OperationErase:
+		say(a.out, "Deleted for good: %d\n", t.Files.Done)
 	}
-	a.sayWhatNext(t)
+	a.sayWhatNext(t, failed)
+	if t.Operation == wire.OperationErase {
+		if err := a.sayHowToForget(ctx, failed); err != nil {
+			return t, err
+		}
+	}
 	noFolder := func(item wire.TransferItem) bool {
 		e := item.Error
 		return e != nil && (e.Code == wire.CodePathNotFound || e.Code == wire.CodeNotAFolder) && e.Details != nil && e.Details.Field == "target"
