@@ -6,7 +6,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/cloudsoda/go-smb2"
 	pkgsftp "github.com/pkg/sftp"
 	"github.com/rclone/rclone/backend/sftp"
 	"github.com/rclone/rclone/backend/smb"
@@ -15,21 +14,18 @@ import (
 // The tests with a server are in internal/rcl/transfer. These also fail without one if rclone
 // gives the fields other names.
 func TestConnectionsOfSMB(t *testing.T) {
-	backend := reflect.TypeFor[smb.Fs]()
-	want := func(in reflect.Type, name string, kind reflect.Type) {
-		t.Helper()
-		if field, ok := in.FieldByName(name); !ok || kind != nil && field.Type != kind {
-			t.Fatalf("%s of %s is %v", name, in, field.Type)
-		}
+	pool, ok := reflect.TypeFor[smb.Fs]().FieldByName("pool")
+	if !ok {
+		t.Fatal("rclone has no pool any more")
 	}
-	want(backend, "poolMu", reflect.TypeFor[sync.Mutex]())
-	want(backend, "pool", nil)
-	pool, _ := backend.FieldByName("pool")
-	connection := pool.Type.Elem().Elem()
-	want(connection, "shareName", reflect.TypeFor[string]())
-	want(connection, "smbShare", reflect.TypeFor[*smb2.Share]())
-	if share := openShare(&smb.Fs{}, "share"); share != nil {
-		t.Error("there is a share without a connection")
+	theirs, ours := pool.Type.Elem().Elem(), reflect.TypeFor[smbConn]()
+	if theirs.NumField() != ours.NumField() {
+		t.Fatalf("%v has other fields than %v", theirs, ours)
+	}
+	for i := range ours.NumField() {
+		if a, b := theirs.Field(i), ours.Field(i); a.Name != b.Name || a.Type != b.Type || a.Offset != b.Offset {
+			t.Errorf("%v is not %v", a, b)
+		}
 	}
 }
 

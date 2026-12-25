@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"net/http/httptest"
@@ -148,16 +149,26 @@ func stopSMB() {
 // smbShare is a new folder in a share. through is nil, or stands between the client and the server.
 func smbShare(t testing.TB, share string, through *cutter) *target {
 	t.Helper()
-	address, shares := startSMB(t)
+	address, _ := startSMB(t)
 	if through != nil {
 		address = through.listen(t, address)
 	}
+	return smbShareAt(t, share, address, nil)
+}
+
+// smbShareAt is smbShare with the address of something that stands before the server, and with options for
+// the connection.
+func smbShareAt(t testing.TB, share, address string, more map[string]string) *target {
+	t.Helper()
+	_, shares := startSMB(t)
 	folder := fmt.Sprintf("t%d", number.Add(1))
 	root := filepath.Join(shares, share, folder)
 	if err := os.Mkdir(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return onDisk(t, connect(t, "smb", share+"/"+folder, smbOptions(address)), root)
+	options := smbOptions(address)
+	maps.Copy(options, more)
+	return onDisk(t, connect(t, "smb", share+"/"+folder, options), root)
 }
 
 // smbSession signs in to an SMB server past rclone.

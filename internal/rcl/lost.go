@@ -453,7 +453,7 @@ func checkKeys(req *http.Request, body []byte) (usable []byte, lost, err error) 
 	return body, lost, nil
 }
 
-// rclone hides the values that httpClient, isOn, onDisk, encodingOf and openShare read. Its version is pinned, and
+// rclone hides the values that httpClient, isOn, onDisk, encodingOf and openClient read. Its version is pinned, and
 // tests fail when the names change.
 
 // httpClient returns the client in a private field of a backend, or in a field of that
