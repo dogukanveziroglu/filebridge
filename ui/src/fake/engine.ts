@@ -8,6 +8,7 @@ import type {
   Entry,
   EraseTrash,
   ForgetTrash,
+  ForgottenTrash,
   Listing,
   Location,
   NewConnection,
@@ -189,8 +190,8 @@ export class FakeEngine {
         return { status: 200, body: this.trash.page(this.filter(Object.fromEntries(query)), query.get('cursor')) }
       case 'POST /trash/*':
         if (id === 'restore') return { status: 201, body: this.transfers.restoreTrash(fields(body, 'ids').ids as string[]) }
-        if (id === 'erase') return { status: 201, body: this.erase(fields(body, 'ids', 'all') as EraseTrash) }
-        if (id === 'forget') return { status: 200, body: { removed: this.forget(fields(body, 'ids', 'missing', 'connection') as ForgetTrash) } }
+        if (id === 'erase') return { status: 201, body: this.erase(fields(body, 'ids', 'holds', 'all') as EraseTrash) }
+        if (id === 'forget') return { status: 200, body: this.forget(fields(body, 'ids', 'missing', 'connection') as ForgetTrash) }
         break
       case 'POST /transfers/*':
         if (id !== 'clear') break
@@ -328,13 +329,14 @@ export class FakeEngine {
     return this.transfers.create(transfer)
   }
 
-  private erase({ ids, all }: EraseTrash): object {
-    if (all === undefined) return this.transfers.eraseTrash({ ...(ids && { ids }) })
+  private erase({ ids, holds, all }: EraseTrash): object {
+    const chosen = { ...(ids && { ids }), ...(holds && { holds }) }
+    if (all === undefined) return this.transfers.eraseTrash(chosen)
     const { seen } = fields(all, 'connection', 'before', 'seen') as AllTrash
-    return this.transfers.eraseTrash({ ...(ids && { ids }), all: { ...this.filter(all), seen } })
+    return this.transfers.eraseTrash({ ...chosen, all: { ...this.filter(all), seen } })
   }
 
-  private forget(which: ForgetTrash): number {
+  private forget(which: ForgetTrash): ForgottenTrash {
     this.filter(which)
     return this.transfers.forgetTrash(which)
   }

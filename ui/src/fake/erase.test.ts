@@ -195,6 +195,20 @@ test('a part that cannot be deleted stays, and its transfer cannot put the folde
   expect(await entries()).toEqual([])
 })
 
+test('another try leaves alone what is not what was chosen', async () => {
+  await remove(local(`${documents}/empty.txt`))
+  const [entry] = await entries()
+  const place = entry?.place ?? ''
+  const above = node(place.slice(0, place.lastIndexOf('/')))
+  if (above?.kind === 'folder') above.children.set('empty.txt', file(5))
+  const erased = await run(erase(entry?.id ?? ''))
+  expect(await errors(erased)).toEqual(['changed'])
+  await expect(client.controlTransfer(erased.id, 'retry')).rejects.toMatchObject({ code: 'changed' })
+  expect(node(place)).toMatchObject({ size: 5 })
+  await run(erase(entry?.id ?? ''))
+  expect(node(place)).toBeNull()
+})
+
 test('nobody can say that something is gone while the folder of its operation is missing', async () => {
   await remove(local('media/usb'), local('srv/backup'))
   const media = node('media')
@@ -300,9 +314,23 @@ test('entries with a problem can be taken off the list, one by one or all that a
   await client.controlTransfer(id, 'cancel')
   // Whoever asks for the way back has a new try before him.
   await expect(client.forgetTrash({ ids: [usb] })).rejects.toMatchObject({ code: 'bad_request' })
-  expect(await client.forgetTrash({ missing: true, connection: 'local' })).toEqual({ removed: 1 })
+  // It is the last time that somebody says where it is.
+  const place = expect.stringMatching(/^srv\/\.filebridge-trash\/[^/]+\/backup$/)
+  expect(await client.forgetTrash({ missing: true, connection: 'local' })).toMatchObject({ removed: 1, entries: [{ id: srv, path: 'srv/backup', place }] })
   expect((await entries()).map((entry) => entry.id)).not.toContain(srv)
   expect(node('srv/.filebridge-trash')).not.toBeNull()
+})
+
+test('nothing goes along with a chosen entry that the user has not seen', async () => {
+  await remove(local(`${documents}/empty.txt`))
+  await remove(local(documents))
+  const id = await idOf('Documents')
+  for (const holds of [{}, { [id]: 0 }, { x_99: 5 }]) {
+    await expect(client.eraseTrash({ ids: [id], holds })).rejects.toMatchObject({ code: 'changed' })
+  }
+  expect(await names()).toEqual(['Documents', 'empty.txt'])
+  await run(client.eraseTrash({ ids: [id], holds: { [id]: 1 } }))
+  expect(await names()).toEqual([])
 })
 
 test('what the engine refuses at once', async () => {
@@ -312,6 +340,7 @@ test('what the engine refuses at once', async () => {
   await refused({})
   await refused({ ids: [] })
   await refused({ ids: [await idOf('empty.txt')], all: { seen } })
+  await refused({ holds: {}, all: { seen } })
   await refused({ all: { seen: '' } })
   // A script with an empty variable must not mean all of them.
   await refused({ all: { connection: '', seen } })

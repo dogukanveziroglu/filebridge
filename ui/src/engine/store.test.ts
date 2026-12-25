@@ -500,7 +500,7 @@ test('what was deleted for good cannot be put back by the transfer that has dele
   await vi.waitFor(() => expect(of(id)?.in_trash).toBe(1))
 
   fake.trash.setProblem(third, { code: 'path_not_found', message: 'gone', retryable: false })
-  expect(await store.forgetTrash({ ids: [third] })).toEqual({ removed: 1 })
+  expect(await store.forgetTrash({ ids: [third] })).toMatchObject({ removed: 1, entries: [{ id: third }] })
   await vi.waitFor(() => expect(of(id)?.in_trash).toBe(0))
 })
 

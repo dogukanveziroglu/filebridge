@@ -1,6 +1,7 @@
 import type {
   EraseTrash,
   ForgetTrash,
+  ForgottenTrash,
   ItemState,
   Location,
   NewTransfer,
@@ -137,16 +138,17 @@ export class FakeTransfers {
   }
 
   /** Deletes entries of the trash for good, or everything that the user has seen counted. */
-  eraseTrash({ ids, all }: EraseTrash): Transfer {
-    if ((ids === undefined) === (all === undefined)) throw new Failure('bad_request', 'either ids or all is needed')
+  eraseTrash({ ids, holds, all }: EraseTrash): Transfer {
+    if ((ids === undefined) === (all === undefined) || (all && holds)) throw new Failure('bad_request', 'either ids or all is needed')
     if (ids?.length === 0) throw new Failure('bad_request', 'ids must not be empty', { field: 'ids' })
-    return this.beginInTrash('erase', all ? this.trash.seen(all) : this.trash.free(ids ?? []))
+    return this.beginInTrash('erase', all ? this.trash.seen(all) : this.trash.free(ids ?? [], holds))
   }
 
-  /** Takes entries off the list of the trash. The result is their number. */
-  forgetTrash({ ids, missing, connection }: ForgetTrash): number {
+  /** Takes entries off the list of the trash, and says for the last time where they are. */
+  forgetTrash({ ids, missing, connection }: ForgetTrash): ForgottenTrash {
     if ((ids === undefined) === !missing) throw new Failure('bad_request', 'either ids or missing is needed')
-    return this.trash.drop(ids ?? this.trash.missing(connection))
+    const entries = this.trash.drop(ids ?? this.trash.missing(connection))
+    return { removed: entries.length, entries }
   }
 
   private beginInTrash(operation: 'restore' | 'erase', entries: readonly Kept[]): Transfer {
@@ -228,8 +230,12 @@ export class FakeTransfers {
       this.stop(job, 'cancelled', { state: 'cancelled', reason: null, finished_at: new Date().toISOString() })
     }
     if (action === 'retry' && state !== 'cancelled') {
+      // What is not what somebody has chosen to delete for good has to be chosen again.
+      const stays = ({ error }: TransferItem) => job.transfer.operation === 'erase' && error?.code === 'changed'
+      const failed = job.items.filter((item) => item.state === 'failed')
+      if (failed.length > 0 && failed.every(stays)) throw new Failure('changed', 'look at the trash, and choose there again what is to be deleted')
       for (const [n, item] of job.items.entries()) {
-        if (item.state !== 'failed') continue
+        if (item.state !== 'failed' || stays(item)) continue
         Object.assign(item, { state: 'queued', error: null, bytes: 0 })
         this.trash.setProblem(job.entries[n]?.id ?? '', null)
       }

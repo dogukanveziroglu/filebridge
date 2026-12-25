@@ -40,6 +40,7 @@ test('the most important note of an entry comes first', () => {
 test('the numbers of some entries count what goes with them once, and only if it was not chosen', () => {
   const [outer, inner, inmost] = [folder('t/1/a', 3), folder('t/1/a/t/2/b', 1), entry('t/1/a/t/2/b/t/3/c')]
   expect(numbersOf([entry('t/1/x'), folder('t/1/y')])).toEqual({ things: 2, bytes: 1000, unsized: 1, left: 0, holds: 0 })
+  expect(numbersOf([entry('t/1/link', { kind: 'link', size: null }), folder('t/1/link/t/2/b', 5)]).holds).toBe(5)
   expect(numbersOf([outer]).holds).toBe(3)
   expect(numbersOf([inner]).holds).toBe(1)
   expect(numbersOf([outer, inner]).holds).toBe(2)

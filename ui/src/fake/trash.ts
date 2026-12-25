@@ -1,5 +1,6 @@
 import type {
   AllTrash,
+  EraseTrash,
   ErrorPayload,
   ItemState,
   Location,
@@ -131,12 +132,16 @@ export class FakeTrash {
     })
   }
 
-  /** The same, if nobody works with them. */
-  free(ids: readonly string[]): Kept[] {
+  /** The same, if nobody works with them, and if no more goes along with them than the user has seen. */
+  free(ids: readonly string[], seen?: EraseTrash['holds']): Kept[] {
     const entries = this.withIds(ids)
     const inside = this.inside()
     for (const entry of entries) {
       const other = this.worker(entry, inside)
+      const now = inside.get(entry.id)?.length ?? 0
+      if (!other && seen && now > (seen[entry.id] ?? 0)) {
+        throw new Failure('changed', `by now, ${now} other things that were deleted would go with "${nameOf(entry.path)}"; look at the trash again`)
+      }
       if (!other) continue
       const what = { restore: 'is on its way back already', erase: 'is being deleted for good' }[other.operation as string]
       throw new Failure('in_use', `"${other.name}" ${what ?? 'is still in use by another transfer'}`, { transfer: other.id })
@@ -167,12 +172,12 @@ export class FakeTrash {
   }
 
   /** Takes entries off the list, and leaves everything where it is. */
-  drop(ids: readonly string[]): number {
+  drop(ids: readonly string[]): TrashEntry[] {
     const entries = this.free(ids)
     const fine = entries.find(({ problem }) => problem === null)
     if (fine) throw new Failure('bad_request', `"${nameOf(fine.path)}" has no problem, so it stays in the list`, { field: 'ids' })
     for (const { id } of entries) this.entries.delete(id)
-    return entries.length
+    return entries.map((entry) => ({ ...entry, holds: 0, restoring: false, erasing: false }))
   }
 
   countIn(connection: string): number {

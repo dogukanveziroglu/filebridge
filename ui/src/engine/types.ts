@@ -297,6 +297,8 @@ export interface RestoreTrash {
 /** Has either `ids` or `all`. */
 export interface EraseTrash {
   ids?: string[]
+  /** The `holds` of these entries that the user has seen, by id. If one has more by now, the error is `changed`. */
+  holds?: Record<string, number>
   all?: AllTrash
 }
 
@@ -318,8 +320,10 @@ export interface ForgetTrash {
   connection?: string
 }
 
+/** Afterwards, nothing says any more where these things were. */
 export interface ForgottenTrash {
   removed: number
+  entries: TrashEntry[]
 }
 
 export interface NewFolder {

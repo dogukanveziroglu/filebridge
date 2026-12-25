@@ -370,6 +370,26 @@ test('any other refusal is in the question, which stays open', async () => {
   await waitFor(() => expect(erases()).toHaveLength(1))
 })
 
+test('what has turned out to be inside of an entry since the question does not go with it', async () => {
+  const id = put('srv/photos', folder({ 'a.jpg': file(5) }))
+  show()
+  await user.click(await row('photos'))
+  await press('Delete for good')
+  expect(screen.getByRole('dialog').textContent).not.toContain('inside of it')
+  const [photos] = fake.trash.withIds([id])
+  put(`${photos?.place}/b.jpg`)
+  await answer('Delete for good')
+  expect((await within(screen.getByRole('dialog')).findByRole('alert')).textContent).toContain('look at the trash again')
+  expect(erases()).toEqual([])
+
+  await answer('Keep it')
+  await waitFor(async () => expect((await row('photos')).textContent).toContain('1 other entry inside'))
+  await press('Delete for good')
+  expect(screen.getByRole('dialog').textContent).toMatch(/1 more thing .+ inside of it and goes too/)
+  await answer('Delete for good')
+  await waitFor(() => expect(erases()).toHaveLength(1))
+})
+
 test('if the answer is lost, nothing says that the thing stays, and the list says what has become of it', async () => {
   await withoutEvents(60_000)
   put('srv/a.txt')

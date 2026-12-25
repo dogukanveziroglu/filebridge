@@ -49,9 +49,10 @@ export type Numbers = Omit<TrashTotals, 'seen'>
 
 const placeOf = ({ connection }: TrashEntry, path: string) => `${connection}:${path}`
 
-/** The numbers of some entries. What is inside of one of them, and is none of them, goes with it. */
+/** The numbers of some entries. What is inside of one of them, and is none of them, goes with it. A link holds nothing. */
 export function numbersOf(entries: readonly TrashEntry[]): Numbers {
-  const places = new Set(entries.map((entry) => placeOf(entry, entry.place)))
+  const holders = entries.filter(({ kind }) => kind === null || kind === 'folder')
+  const places = new Set(holders.map((entry) => placeOf(entry, entry.place)))
   const isInside = (entry: TrashEntry) => {
     const parts = entry.place.split('/')
     return parts.some((_, n) => n > 0 && places.has(placeOf(entry, parts.slice(0, n).join('/'))))

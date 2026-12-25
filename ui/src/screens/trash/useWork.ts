@@ -5,7 +5,7 @@ import { toast } from '../../components/Toast'
 import { failureOf, whenEnded } from '../../engine/ended'
 import { type EngineError, errorTitle, isAbort, isUnsure, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
-import type { AllTrash, Transfer, TrashEntry } from '../../engine/types'
+import type { AllTrash, EraseTrash, Transfer, TrashEntry } from '../../engine/types'
 import { formatCount, plural } from '../../lib/format'
 import { sentence } from '../../lib/text'
 import { countOf, wordsFor } from '../transfers/words'
@@ -102,7 +102,7 @@ export function useWork(readAgain: () => void) {
    * is lost, the question is over too: what it says can be old by now, and a second yes would be to something
    * else. The lines at the bottom show what goes on meanwhile.
    */
-  const erase = async (what: { ids: string[] } | { all: AllTrash }) => {
+  const erase = async (what: Required<Pick<EraseTrash, 'ids' | 'holds'>> | { all: AllTrash }) => {
     const ids = 'ids' in what ? what.ids : []
     try {
       const { id } = await engine.eraseTrash(what)

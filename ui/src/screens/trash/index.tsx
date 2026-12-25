@@ -237,7 +237,8 @@ export function TrashScreen() {
         <EraseQuestion
           name={onlyName(question.entries)}
           numbers={numbersOf(question.entries)}
-          onConfirm={() => erase({ ids: question.entries.map(({ id }) => id) })}
+          // Nothing goes that these numbers do not have.
+          onConfirm={() => erase({ ids: question.entries.map(({ id }) => id), holds: Object.fromEntries(question.entries.map(({ id, holds }) => [id, holds])) })}
           onClose={() => setQuestion(null)}
         />
       )}
