@@ -1,8 +1,9 @@
 // Package transfer copies files between open backends and proves each copy, and gives things another
 // place in their connection. It implements queue.Files. See docs/design/engine.md, section 8.
 //
-// It never replaces a file at the target and never deletes one at the source. All it ever
-// deletes is what its own uploads have written, and empty folders that it has made for the trash.
+// It never replaces a file at the target and never deletes one at the source. All it ever deletes is
+// what its own uploads have written, empty folders that it has made for the trash, and with Erase what is in
+// the trash.
 package transfer
 
 import (

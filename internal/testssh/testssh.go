@@ -51,13 +51,21 @@ type Config struct {
 	// Links lets this package serve Dir with the functions below, which are otherwise for files in memory, and
 	// with the habit of a certain server.
 	Links Links
-	// KeepsLinks makes a server with a habit refuse to remove links.
-	KeepsLinks bool
+	// Garbles makes a server with a habit show names that are not UTF-8 with U+FFFD in place of the wrong bytes, as
+	// servers in Java do. It does not know these names in requests.
+	Garbles bool
+	// NoLink is what READLINK of a server with a habit says of something that is no link, and with NoReadlink of
+	// everything. The default is that of OpenSSH, "bad message", and with NoReadlink "unsupported".
+	NoLink error
+	// Owner returns the number of the account that has a path, for LSTAT of a server with a habit.
+	Owner func(path string) uint32
 	// AlsoLists has names that a server with a habit adds to every list, as those of folders. They can be any
 	// text.
 	AlsoLists []string
 	// OnDisk returns the number of the disk that has a path, for STATVFS of a server with a habit.
 	OnDisk func(path string) uint64
+	// OnNames runs before a server with a habit sends more names of a folder, 100 at a time.
+	OnNames func(path string, offset int64)
 	// OnRename runs when Program has renamed something, or refused to, and before the client gets
 	// to know. If it returns false, the client gets no answer, and the connection ends.
 	OnRename func() bool

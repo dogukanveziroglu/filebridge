@@ -117,7 +117,13 @@ func (r *Runtime) explain(ctx context.Context, err error, openings ...*opening) 
 			}
 		}
 	}
-	err = mapError(lostFTP(err, openings...))
+	return r.Clean(lostFTP(err, openings...))
+}
+
+// Clean makes a wire.Error of an error, without any secret that a server repeats in its text. Use does
+// that with the error that it returns. All others that get to the queue need it too.
+func (r *Runtime) Clean(err error) error {
+	err = mapError(err)
 	var known *wire.Error
 	if errors.As(err, &known) {
 		if text := wire.Shorten(r.redactor.String(known.Message)); text != known.Message {

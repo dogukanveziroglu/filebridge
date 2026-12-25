@@ -50,6 +50,7 @@ const titles: Record<Code | LocalCode, string> = {
   exists: 'The name is taken',
   changed: 'It is not the same any more',
   cannot_move: 'It cannot be moved there',
+  cannot_erase: 'It cannot be deleted for good here',
   option_invalid: 'A setting is not valid',
   option_denied: 'A setting is not allowed',
   setup_required: 'This provider needs a sign-in that is not available yet',

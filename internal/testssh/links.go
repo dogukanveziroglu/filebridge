@@ -1,6 +1,7 @@
 package testssh
 
 import (
+	"cmp"
 	"errors"
 	"io"
 	"os"
@@ -68,8 +69,14 @@ func (d disk) Filewrite(r *sftp.Request) (io.WriterAt, error) {
 
 func (d disk) Filecmd(r *sftp.Request) error {
 	at := r.Filepath
-	if d.links == LikeProFTPD && r.Method != "Remove" {
+	if d.links == LikeProFTPD && r.Method != "Remove" && r.Method != "Symlink" {
 		at = followed(at)
+	}
+	if r.Method == "Symlink" {
+		at = r.Target // the link; the path is where it leads to
+		if _, err := os.Lstat(at); err == nil {
+			return sftp.ErrSSHFxFailure
+		}
 	}
 	if !d.owns(at) || r.Target != "" && !d.owns(r.Target) {
 		d.fail("testssh: %s of %q would change something outside of the test", r.Method, at)
@@ -94,8 +101,6 @@ func (d disk) command(r *sftp.Request, at string) error {
 			return err
 		case info.IsDir():
 			return sftp.ErrSSHFxFailure
-		case d.cfg.KeepsLinks && info.Mode()&os.ModeSymlink != 0:
-			return os.ErrPermission
 		}
 		return os.Remove(at)
 	case "Rmdir":
@@ -107,6 +112,8 @@ func (d disk) command(r *sftp.Request, at string) error {
 		return os.Rename(at, r.Target)
 	case "Mkdir":
 		return os.Mkdir(at, 0o755)
+	case "Symlink":
+		return os.Symlink(r.Filepath, at)
 	case "Setstat":
 		if r.AttrFlags().Permissions {
 			return os.Chmod(at, r.Attributes().FileMode().Perm())
@@ -135,8 +142,20 @@ func (d disk) Lstat(r *sftp.Request) (sftp.ListerAt, error) {
 	if err != nil {
 		return nil, err
 	}
+	if d.cfg.Owner != nil {
+		info = owned{info, d.cfg.Owner(r.Filepath)}
+	}
 	return entries{info}, nil
 }
+
+// owned is a file or folder of a certain account.
+type owned struct {
+	os.FileInfo
+	owner uint32
+}
+
+func (o owned) Uid() uint32 { return o.owner }
+func (o owned) Gid() uint32 { return 0 }
 
 func (d disk) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 	switch r.Method {
@@ -148,7 +167,7 @@ func (d disk) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 		return entries{info}, nil
 	case "Readlink":
 		if d.links == NoReadlink {
-			return nil, sftp.ErrSSHFxOpUnsupported
+			return nil, cmp.Or[error](d.cfg.NoLink, sftp.ErrSSHFxOpUnsupported)
 		}
 		info, err := os.Lstat(r.Filepath)
 		if err != nil {
@@ -156,7 +175,7 @@ func (d disk) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 		}
 		target, err := os.Readlink(r.Filepath)
 		if err != nil {
-			return nil, sftp.ErrSSHFxBadMessage
+			return nil, cmp.Or[error](d.cfg.NoLink, sftp.ErrSSHFxBadMessage)
 		}
 		return entries{entry{info, target}}, nil
 	case "List":
@@ -181,12 +200,30 @@ func (d disk) list(folder string) (sftp.ListerAt, error) {
 				info = target
 			}
 		}
-		all = append(all, entry{info, name.Name()})
+		shown := name.Name()
+		if d.cfg.Garbles {
+			shown = strings.ToValidUTF8(shown, "\ufffd")
+		}
+		all = append(all, entry{info, shown})
 	}
 	if above, err := os.Stat(filepath.Dir(folder)); err == nil {
 		for _, name := range d.cfg.AlsoLists {
 			all = append(all, entry{above, name})
 		}
 	}
+	if d.cfg.OnNames != nil {
+		return watchedNames{all, func(offset int64) { d.cfg.OnNames(folder, offset) }}, nil
+	}
 	return all, nil
+}
+
+// watchedNames runs a function before it gives away the names from a place in the list on.
+type watchedNames struct {
+	entries
+	before func(offset int64)
+}
+
+func (w watchedNames) ListAt(to []os.FileInfo, offset int64) (int, error) {
+	w.before(offset)
+	return w.entries.ListAt(to, offset)
 }

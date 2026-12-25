@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -353,6 +354,285 @@ func TestRefusalAfterALostAnswer(t *testing.T) {
 		t.Errorf("a connection that is gone: %v", err)
 	} else if _, ok := errors.AsType[*queue.Refused](err); ok {
 		t.Error("a connection that is gone counts as a refusal")
+	}
+}
+
+// eraser stands for what deletes for good. It notes what gets through the checks, and touches nothing.
+type eraser struct {
+	queue.Files
+	asked, erased []queue.Erase
+	gone          []string // the things that an earlier call has taken
+	err           error    // the answer to a question
+}
+
+func (r *eraser) Erase(_ context.Context, e queue.Erase, on queue.Erasing) error {
+	if !e.Ask {
+		r.erased = append(r.erased, e)
+		for _, thing := range e.Things {
+			on.Ended(thing.Name, false, nil)
+		}
+		return nil
+	}
+	r.asked = append(r.asked, e)
+	for _, thing := range e.Things {
+		if slices.Contains(r.gone, thing.Name) {
+			on.Ended(thing.Name, false, nil)
+		}
+	}
+	return r.err
+}
+
+func namesOf(e queue.Erase) (names []string) {
+	for _, thing := range e.Things {
+		names = append(names, thing.Name)
+	}
+	return names
+}
+
+// erase asks the guard to delete these things in a folder for good, and returns how each one has ended.
+func (d *disk) erase(t *testing.T, r *eraser, folder wire.Location, things ...string) (ended map[string]error, err error) {
+	t.Helper()
+	d.files.files = r
+	r.asked, r.erased = nil, nil
+	e := queue.Erase{Folder: folder, Operation: filepath.Base(folder.Path), Whole: true}
+	for _, name := range things {
+		e.Things = append(e.Things, queue.Erased{ID: "i_" + name, Name: name})
+	}
+	ended = map[string]error{}
+	err = d.files.Erase(t.Context(), e, queue.Erasing{Gone: func(int64) {}, Ended: func(name string, partly bool, err error) {
+		if _, twice := ended[name]; twice || partly {
+			t.Errorf("%q: ended twice, or in part: %v", name, err)
+		}
+		ended[name] = err
+	}})
+	return ended, err
+}
+
+// Nothing brings back what is deleted for good, so a place of the engine stays wherever another program has
+// put it. The other things beside it go all the same.
+func TestEraseLeavesPlaces(t *testing.T) {
+	d := newDisk(t)
+	const operation = "2026-12-23_140322_x"
+	bin := filepath.Join(d.folder, ".filebridge-trash", operation)
+	config, state := d.places[0], d.places[1]
+	if err := errors.Join(
+		os.MkdirAll(filepath.Join(bin, "docs", "deep"), 0o700),
+		os.MkdirAll(filepath.Join(bin, "old", "deep"), 0o700),
+		os.WriteFile(filepath.Join(bin, "a.txt"), nil, 0o600),
+		os.Symlink(d.home, filepath.Join(bin, "link to home")),
+		os.Symlink("nowhere", filepath.Join(bin, "dead link")),
+		os.Symlink(state, filepath.Join(bin, "link to state")),
+	); err != nil {
+		t.Fatal(err)
+	}
+	fine := []string{"docs", "a.txt", "link to home", "dead link", "gone already"}
+	r := &eraser{}
+	ended, err := d.erase(t, r, at(bin), fine...)
+	if err != nil || len(ended) != len(fine) || len(r.asked) > 0 || len(r.erased) != 1 || !slices.Equal(namesOf(r.erased[0]), fine) || !r.erased[0].Whole {
+		t.Errorf("nothing of the engine: %v, %v; asked %+v, erased %+v", ended, err, r.asked, r.erased)
+	}
+
+	// The connections go into the trash with the folder above them, and the link to them leads there. The key
+	// goes there too, and nothing leads to it any more.
+	if err := errors.Join(
+		os.Rename(filepath.Join(d.home, "dotfiles"), filepath.Join(bin, "dotfiles")),
+		os.Remove(config),
+		os.Symlink(filepath.Join(bin, "dotfiles", "filebridge"), config),
+		os.Rename(d.keyFile, filepath.Join(bin, "old", "deep", "key")),
+	); err != nil {
+		t.Fatal(err)
+	}
+	own := map[string]string{"dotfiles": config, "link to state": state, "old": d.keyFile}
+	all := append([]string{"old", "link to state", "dotfiles"}, fine...)
+	for _, folder := range []wire.Location{at(bin), {Connection: "c_home", Path: "link to other/.filebridge-trash/" + operation}} {
+		ended, err = d.erase(t, r, folder, all...)
+		if err != nil || len(ended) != len(all) {
+			t.Fatalf("%+v: %v, %v", folder, ended, err)
+		}
+		for name, err := range ended {
+			if place := own[name]; place == "" && err != nil || place != "" && (wire.CodeOf(err) != wire.CodeBadRequest || !strings.Contains(err.Error(), place)) {
+				t.Errorf("%q: %v", name, err)
+			}
+		}
+		if len(r.erased) != 1 || !slices.Equal(namesOf(r.erased[0]), fine) || r.erased[0].Whole || r.erased[0].Operation != operation || r.erased[0].Folder != folder {
+			t.Errorf("erased %+v", r.erased)
+		}
+		if len(r.asked) != 1 || !slices.Equal(namesOf(r.asked[0]), all[:3]) {
+			t.Errorf("asked %+v", r.asked)
+		}
+	}
+
+	// An earlier call can have taken something before it was refused, or still be at it.
+	r.gone = []string{"old"}
+	if ended, err = d.erase(t, r, at(bin), "old", "dotfiles"); err != nil || len(ended) != 2 || ended["old"] != nil || ended["dotfiles"] == nil || len(r.erased) > 0 {
+		t.Errorf("one was gone already: %v, %v; erased %+v", ended, err, r.erased)
+	}
+	r.gone, r.err = nil, queue.ErrAtWork
+	if ended, err = d.erase(t, r, at(bin), "old", "a.txt"); !errors.Is(err, queue.ErrAtWork) || len(ended) > 0 || len(r.erased) > 0 {
+		t.Errorf("the last call is still at work: %v, %v; erased %+v", ended, err, r.erased)
+	}
+	r.asked, r.err = nil, nil
+
+	// A question deletes nothing, and a server has no places of the engine.
+	question := queue.Erase{Folder: at(bin), Things: []queue.Erased{{Name: "dotfiles"}}, Ask: true}
+	if err := d.files.Erase(t.Context(), question, queue.Erasing{}); err != nil || len(r.asked) != 1 {
+		t.Errorf("a question: %v, asked %+v", err, r.asked)
+	}
+	if ended, err = d.erase(t, r, wire.Location{Connection: "c_server", Path: bin[1:]}, "dotfiles"); err != nil || len(ended) != 1 || len(r.erased) != 1 || !r.erased[0].Whole {
+		t.Errorf("a server: %v, %v", ended, err)
+	}
+	if ended, err = d.erase(t, r, wire.Location{Connection: "c_gone", Path: "x"}, "a"); wire.CodeOf(err) != wire.CodeNotFound || len(ended)+len(r.erased) > 0 {
+		t.Errorf("a connection that is gone: %v, %v", ended, err)
+	}
+
+	// The folder of the operation itself was exchanged for a link.
+	if err := errors.Join(os.Rename(bin, bin+"2"), os.Symlink(d.home, bin)); err != nil {
+		t.Fatal(err)
+	}
+	if ended, err = d.erase(t, r, at(bin), ".local", "docs"); err != nil || ended[".local"] == nil || ended["docs"] != nil {
+		t.Errorf("a link to the home folder: %v, %v", ended, err)
+	}
+}
+
+func TestOtherPaths(t *testing.T) {
+	base := t.TempDir()
+	in := func(name string) string { return filepath.Join(base, name) }
+	// A link stands for the second place of a disk.
+	if err := errors.Join(os.MkdirAll(in("a/x/y"), 0o700), os.Symlink("a", in("second")), os.Symlink("a/x", in("third")), os.MkdirAll(in("ab/x"), 0o700)); err != nil {
+		t.Skipf("no links here: %v", err)
+	}
+	table := []mount{{"9", "/", in("a")}, {"1", "/", in("a")}, {"2", "/", base}, {"1", "/", in("second")}, {"1", "/x", in("third")},
+		{"1", "/", in("nowhere")}, {"1", "/x/yy", in("ab")}, {"1", "/", in("ab")}, {"9", "/", in("second")}}
+	for name, want := range map[string][]string{
+		"a/x/y": {in("second/x/y"), in("third/y")}, "a/x": {in("second/x")}, "ab": nil, "a/missing": nil,
+	} {
+		if got := otherPaths(table, in(name)); !slices.Equal(got, want) {
+			t.Errorf("%s: got %q, want %q", name, got, want)
+		}
+	}
+}
+
+// The system does not always say at which other paths something can be found, so an erase looks at everything in
+// a folder.
+func TestEraseLooksIntoFolders(t *testing.T) {
+	d := newDisk(t)
+	link := filepath.Join(d.folder, "links", "deep", "link")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(link), 0o700), os.Symlink(d.places[1], link)); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ needed, folder, reason string }{
+		{d.home, filepath.Dir(d.home), "what the test needs"},
+		{link, filepath.Join(d.folder, "links"), "what the test needs"},
+		{d.home, filepath.Join(d.home, ".local"), d.places[1]},
+		{d.home, filepath.Dir(d.keyFile), d.keyFile},
+	} {
+		now, err := d.files.look()
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Lstat(test.needed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now.steps = []step{{info, "what the test needs"}} // and not the folders above
+		if err := now.mayLeave(test.folder); err != nil {
+			t.Errorf("%s: the folder itself is needed: %v", test.folder, err)
+		}
+		if err := now.mayErase(t.Context(), test.folder); wire.CodeOf(err) != wire.CodeBadRequest || !strings.Contains(err.Error(), test.reason) {
+			t.Errorf("%s: %v", test.folder, err)
+		}
+		if err := now.mayErase(t.Context(), filepath.Join(d.folder, "docs")); err != nil {
+			t.Errorf("a folder that nobody needs: %v", err)
+		}
+	}
+}
+
+// Something can be in a folder that nobody may look into. If it belongs to the user, an erase would open it.
+func TestEraseWithoutALook(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("for root there are no closed folders")
+	}
+	d := newDisk(t)
+	bin := filepath.Join(d.folder, "filebridge-trash", "2026-12-23_140322_x")
+	closed := filepath.Join(bin, "docs", "closed")
+	if err := os.MkdirAll(filepath.Join(closed, "deep"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(closed, 0o700) })
+	r := &eraser{}
+	for mode, isRefused := range map[os.FileMode]bool{0: true, 0o300: true, 0o400: true, 0o500: false, 0o700: false} {
+		if err := os.Chmod(closed, mode); err != nil {
+			t.Fatal(err)
+		}
+		ended, err := d.erase(t, r, at(bin), "docs")
+		if err != nil || len(ended) != 1 || (wire.CodeOf(ended["docs"]) == wire.CodeBadRequest) != isRefused || (len(r.erased) == 0) != isRefused {
+			t.Errorf("with the rights %v: %v, %v", mode, ended, err)
+		}
+	}
+	now, err := d.files.look()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the owner can open a folder, so an erase leaves what is in this one.
+	const others = "/root"
+	if _, err := os.ReadDir(others); errors.Is(err, os.ErrPermission) && isOfOthers(others) {
+		if err := now.mayErase(t.Context(), others); err != nil {
+			t.Errorf("a closed folder of somebody else: %v", err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := now.mayErase(ctx, bin); !errors.Is(err, context.Canceled) {
+		t.Errorf("after a pause, the search goes on: %v", err)
+	}
+}
+
+// The user or another program empties ~/.cache while the engine runs. Many disks give the number of a deleted
+// folder to the next one, which can be any folder of the user.
+func TestFoldersAfterADeletedPlace(t *testing.T) {
+	d := newDisk(t)
+	bin := filepath.Join(d.folder, ".filebridge-trash", "2026-12-23_140322_x")
+	cache := d.places[2]
+	was := d.files.first[cache]
+	if err := errors.Join(os.MkdirAll(bin, 0o700), os.RemoveAll(filepath.Dir(cache))); err != nil {
+		t.Fatal(err)
+	}
+	isOpen := func(folder *os.File) bool {
+		info, err := folder.Stat()
+		return err == nil && os.SameFile(info, was)
+	}
+	if !slices.ContainsFunc(d.files.held, isOpen) {
+		t.Error("nothing keeps the number of the deleted folder")
+	}
+	var things []string
+	for i := range 20 {
+		name := fmt.Sprint("photos ", i)
+		if err := os.MkdirAll(filepath.Join(bin, name, "2019"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		things = append(things, name)
+	}
+	for _, again := range []bool{false, true} { // the cache folder is made again
+		if again {
+			if err := os.MkdirAll(cache, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ended, err := d.erase(t, &eraser{}, at(bin), things...)
+		if err != nil || len(ended) != len(things) {
+			t.Errorf("%v, %v", ended, err)
+		}
+		for name, err := range ended {
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			if err := d.files.check(t.Context(), at(filepath.Join(bin, name, "2019"))); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+	}
+	if err := d.files.check(t.Context(), at(cache)); wire.CodeOf(err) != wire.CodeBadRequest {
+		t.Errorf("the new cache folder: %v", err)
 	}
 }
 

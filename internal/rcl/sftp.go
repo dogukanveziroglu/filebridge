@@ -8,10 +8,12 @@ import (
 	"reflect"
 	"sync"
 	"sync/atomic"
+	_ "unsafe" // for go:linkname
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	pkgsftp "github.com/pkg/sftp"
+	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/sftp"
 	"github.com/rclone/rclone/fs"
 )
@@ -28,30 +30,81 @@ func lstatOnSFTP(ctx context.Context, f *sftp.Fs, name string) (os.FileInfo, err
 // FollowsLink reports whether something is a link that an SFTP server takes for what it leads to when it
 // describes it. ProFTPD does the same when it gives a link another name: it moves the file or folder that
 // the link leads to. For all other backends it is false.
-func (b *Backend) FollowsLink(ctx context.Context, name string) (bool, error) {
+func (b *Backend) FollowsLink(ctx context.Context, path string) (bool, error) {
+	info, isLink, err := b.lookOnSFTP(ctx, path)
+	switch {
+	case errors.Is(err, errors.ErrUnsupported):
+		return false, nil
+	case err != nil && IsAnswerOfSFTP(err):
+		info, err = nil, nil // the target says enough
+	}
+	return isLink && (info == nil || info.Mode()&os.ModeSymlink == 0), err
+}
+
+// IsFolder reports whether something on the local disk or on an SFTP server is a folder, and not a link to one.
+// For all other backends the error is errors.ErrUnsupported.
+func (b *Backend) IsFolder(ctx context.Context, path string) (bool, error) {
+	if _, ok := b.Fs.(*local.Fs); ok {
+		name, err := b.OnDisk(path)
+		if err != nil {
+			return false, err
+		}
+		info, err := os.Lstat(name)
+		return err == nil && info.IsDir(), err
+	}
+	info, isLink, err := b.lookOnSFTP(ctx, path)
+	return !isLink && info != nil && info.IsDir(), err
+}
+
+// lookOnSFTP describes something on an SFTP server without following a link. There is no info if the server
+// says that there is nothing. isLink says that it has a target, which only a link has, whatever info says.
+func (b *Backend) lookOnSFTP(ctx context.Context, path string) (info os.FileInfo, isLink bool, err error) {
 	f, ok := b.Fs.(*sftp.Fs)
 	if !ok {
-		return false, nil
+		return nil, false, errors.ErrUnsupported
 	}
-	name, err := b.Path(name)
-	if err != nil {
-		return false, err
+	if path, err = b.Path(path); err != nil {
+		return nil, false, err
 	}
 	defer keepOpen(f)()
-	client, info, err := askSFTP(ctx, f, name)
+	client, info, err := askSFTP(ctx, f, path)
 	if client == nil {
-		return false, err
+		return nil, false, err
 	}
-	if err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return false, nil
+	_, linkErr := client.ReadLink(pathOnSFTP(f, path))
+	switch {
+	case linkErr != nil && !IsAnswerOfSFTP(linkErr):
+		return nil, false, linkErr
+	case errors.Is(err, os.ErrNotExist):
+		return nil, linkErr == nil, nil
 	}
-	// Only a link has a target, whatever the server has just said about it.
-	_, err = client.ReadLink(pathOnSFTP(f, name))
-	if err != nil && !IsAnswerOfSFTP(err) {
-		return false, err
-	}
-	return err == nil, nil
+	return info, linkErr == nil, err
 }
+
+// WithSFTP runs fn with a connection to the SFTP server, which stays open until fn returns. Others use it at
+// the same time. at returns the path that the server knows for one in the connection. path is where to look
+// first, to see whether the connection still works. For all other backends the error is
+// errors.ErrUnsupported.
+func (b *Backend) WithSFTP(ctx context.Context, path string, fn func(c *pkgsftp.Client, at func(path string) string) error) error {
+	f, ok := b.Fs.(*sftp.Fs)
+	if !ok {
+		return errors.ErrUnsupported
+	}
+	defer keepOpen(f)()
+	client, _, err := askSFTP(ctx, f, path)
+	if client == nil {
+		return err
+	}
+	return fn(client, func(path string) string { return pathOnSFTP(f, path) })
+}
+
+// RemoveOnSFTP sends one request to remove a file. Every server that somebody has read deletes a link itself
+// then, and never what it leads to. The method of the library asks for a folder next if the server refuses,
+// and there some follow links.
+func RemoveOnSFTP(c *pkgsftp.Client, path string) error { return removeFile(c, path) }
+
+//go:linkname removeFile github.com/pkg/sftp.(*Client).removeFile
+func removeFile(c *pkgsftp.Client, path string) error
 
 // askSFTP describes something without following a link, and returns the connection that has answered. The
 // caller has to call keepOpen before. If there is no connection, there is an error and no client.

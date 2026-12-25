@@ -33,6 +33,9 @@ type ownFiles struct {
 
 	mu    sync.Mutex
 	first map[string]fs.FileInfo // what the places were when they were first seen
+	// held are the folders among them. They stay open as long as the engine runs, so that no other folder gets
+	// the number of one that somebody deletes.
+	held []*os.File
 }
 
 // newOwnFiles also remembers what the places are now. Another program can give one of them another
@@ -86,7 +89,7 @@ func (o *ownFiles) Move(ctx context.Context, m queue.Move) error {
 	if m.Ask { // changes nothing
 		return o.files.Move(ctx, m)
 	}
-	err := o.onDisk(ctx, m.Connection, []string{m.From, m.To}, func(now *places, names []string) error {
+	err := o.onDisk(ctx, m.Connection, []string{m.From, m.To}, func(_ context.Context, now *places, names []string) error {
 		if err := now.mayLeave(names[0]); err != nil {
 			return err
 		}
@@ -120,6 +123,58 @@ func (o *ownFiles) Tidy(ctx context.Context, at wire.Location) {
 	if o.check(ctx, at) == nil {
 		o.files.Tidy(ctx, at)
 	}
+}
+
+// Erase implements queue.Files. As for Move, everything is checked right before each call. What is refused
+// here stays, and the others go.
+func (o *ownFiles) Erase(ctx context.Context, e queue.Erase, on queue.Erasing) error {
+	if e.Ask { // deletes nothing
+		return o.files.Erase(ctx, e, on)
+	}
+	paths := make([]string, len(e.Things))
+	for i, thing := range e.Things {
+		paths[i] = e.Folder.Path + "/" + thing.Name
+	}
+	refused := map[string]error{} // by the name of the thing
+	err := o.onDisk(ctx, e.Folder.Connection, paths, func(ctx context.Context, now *places, names []string) error {
+		for i, name := range names {
+			err := now.mayErase(ctx, name)
+			if _, isRefusal := errors.AsType[*wire.Error](err); isRefusal {
+				refused[e.Things[i].Name] = err
+			} else if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil { // the function can still be running, so refused cannot be read
+		return err
+	}
+	if len(refused) == 0 {
+		return o.files.Erase(ctx, e, on)
+	}
+	// The last call was perhaps allowed to take them. It can still be at work, or have done it.
+	last := e
+	last.Ask = true
+	last.Things = slices.DeleteFunc(slices.Clone(e.Things), func(thing queue.Erased) bool { return refused[thing.Name] == nil })
+	e.Things = slices.DeleteFunc(slices.Clone(e.Things), func(thing queue.Erased) bool { return refused[thing.Name] != nil })
+	err = o.files.Erase(ctx, last, queue.Erasing{Gone: on.Gone, Ended: func(name string, partly bool, err error) {
+		delete(refused, name)
+		on.Ended(name, partly, err)
+	}})
+	if err != nil {
+		return err
+	}
+	for _, thing := range last.Things {
+		if err := refused[thing.Name]; err != nil {
+			on.Ended(thing.Name, false, err)
+		}
+	}
+	if len(e.Things) == 0 {
+		return nil
+	}
+	e.Whole = false // what stays is in the folder too
+	return o.files.Erase(ctx, e, on)
 }
 
 // Stat implements queue.Files.
@@ -160,7 +215,7 @@ func (o *ownFiles) Discard(ctx context.Context, u queue.Upload) error {
 // check returns bad_request for a path that leads to a place of the engine. Then the queue skips
 // what is there, with this text as the reason.
 func (o *ownFiles) check(ctx context.Context, at wire.Location) error {
-	return o.onDisk(ctx, at.Connection, []string{at.Path}, func(now *places, names []string) error {
+	return o.onDisk(ctx, at.Connection, []string{at.Path}, func(_ context.Context, now *places, names []string) error {
 		return now.mayUse(names[0])
 	})
 }
@@ -174,7 +229,7 @@ func (o *ownFiles) refused(ctx context.Context, field, connection string, paths 
 		may = (*places).mayUse
 	}
 	var reason error
-	err := o.onDisk(ctx, connection, paths, func(now *places, names []string) error {
+	err := o.onDisk(ctx, connection, paths, func(_ context.Context, now *places, names []string) error {
 		for _, name := range names {
 			if e, ok := errors.AsType[*wire.Error](may(now, name)); ok {
 				reason = e.WithField(field)
@@ -191,7 +246,7 @@ func (o *ownFiles) refused(ctx context.Context, field, connection string, paths 
 
 // onDisk calls fn with the full names of paths of a connection and with the places as they are now. It
 // does nothing for a connection that does not lead to the local disk.
-func (o *ownFiles) onDisk(ctx context.Context, connection string, paths []string, fn func(now *places, names []string) error) error {
+func (o *ownFiles) onDisk(ctx context.Context, connection string, paths []string, fn func(ctx context.Context, now *places, names []string) error) error {
 	if connection != wire.LocalID {
 		// Not with an open backend: to use one without asking its server would look like an answer.
 		c, err := o.store.Connection(connection)
@@ -202,7 +257,7 @@ func (o *ownFiles) onDisk(ctx context.Context, connection string, paths []string
 			return nil
 		}
 	}
-	return o.runtime.Use(ctx, []string{connection}, func(_ context.Context, b []*rcl.Backend) error {
+	return o.runtime.Use(ctx, []string{connection}, func(ctx context.Context, b []*rcl.Backend) error {
 		names := make([]string, len(paths))
 		for i, path := range paths {
 			var err error
@@ -214,15 +269,22 @@ func (o *ownFiles) onDisk(ctx context.Context, connection string, paths []string
 		if err != nil {
 			return err
 		}
-		return fn(now, names)
+		return fn(ctx, now, names)
 	})
 }
 
 // places is what the disk has at one moment.
 type places struct {
-	own []place
-	// needed is everything on the ways to the places and to the home folder, with both.
-	needed []step
+	own  []place
+	ways []way
+	// steps are those of all ways, see needed.
+	steps []step
+}
+
+// way is the path to something that has to be found again: a place, or the home folder.
+type way struct {
+	path string
+	to   string // for the user
 }
 
 // place is a folder or a file that belongs to the engine.
@@ -235,10 +297,10 @@ type place struct {
 	gone string
 }
 
-// step is a folder, a file or a link on the way to something that has to be found again.
+// step is a folder, a file or a link on a way, or what is at its end.
 type step struct {
 	info fs.FileInfo // not embedded: os.SameFile takes no other type for it, and says nothing
-	to   string      // for the user
+	to   string      // as in way
 }
 
 func placeAt(path string) (place, error) {
@@ -254,7 +316,7 @@ func (p place) is(here fs.FileInfo) bool {
 	if p.now != nil && os.SameFile(here, p.now) {
 		return true
 	}
-	// A file system gives the number of a deleted file to the next one.
+	// A file system gives the number of a deleted file to the next one, see also ownFiles.held.
 	return p.first != nil && os.SameFile(here, p.first) &&
 		(here.IsDir() || here.Size() == p.first.Size() && here.ModTime().Equal(p.first.ModTime()))
 }
@@ -263,12 +325,8 @@ func (p place) is(here fs.FileInfo) bool {
 // that appears later.
 func (o *ownFiles) look() (*places, error) {
 	now := &places{}
-	need := func(path, to string) (real string) {
-		here, rest := follow(path, func(info fs.FileInfo) { now.needed = append(now.needed, step{info, to}) })
-		return filepath.Join(here, rest)
-	}
-	if o.home != "" {
-		need(o.home, "your home folder") // first, because most people know it better than the places
+	if o.home != "" { // first, because most people know it better than the places
+		now.ways = append(now.ways, way{o.home, "your home folder"})
 	}
 	for _, path := range o.places() {
 		if path == "" {
@@ -278,19 +336,62 @@ func (o *ownFiles) look() (*places, error) {
 		if err != nil {
 			return nil, err
 		}
-		o.mu.Lock()
-		if o.first[path] == nil && p.now != nil {
-			o.first[path] = p.now
-		}
-		p.first = o.first[path]
-		o.mu.Unlock()
-		real := need(path, fmt.Sprintf("%q, which belongs to the engine of filebridge itself", path))
+		p.first = o.remember(path, p.now)
 		if p.now == nil && p.first != nil {
-			p.gone = real
+			here, rest := follow(path, func(fs.FileInfo) {})
+			p.gone = filepath.Join(here, rest)
 		}
 		now.own = append(now.own, p)
+		now.ways = append(now.ways, way{path, fmt.Sprintf("%q, which belongs to the engine of filebridge itself", path)})
 	}
 	return now, nil
+}
+
+// remember returns what a place was when it was first seen, which can be now.
+func (o *ownFiles) remember(path string, now fs.FileInfo) (first fs.FileInfo) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.first[path] != nil || now == nil {
+		return o.first[path]
+	}
+	if now.IsDir() {
+		if folder, err := os.Open(path); err == nil {
+			o.held = append(o.held, folder)
+			if info, err := folder.Stat(); err == nil {
+				now = info // that of the open one, whatever has the path by now
+			}
+		}
+	}
+	o.first[path] = now
+	return now
+}
+
+// needed returns every step of the ways, also of those that lead to the same ends elsewhere.
+func (p *places) needed() []step {
+	if p.steps == nil {
+		disks := mounts()
+		for _, way := range p.ways {
+			pass := func(info fs.FileInfo) { p.steps = append(p.steps, step{info, way.to}) }
+			here, _ := follow(way.path, pass)
+			for _, other := range otherPaths(disks, here) {
+				follow(other, pass)
+			}
+		}
+	}
+	return p.steps
+}
+
+// needs says for the user what would be lost with something, or "" if that is nothing.
+func (p *places) needs(here fs.FileInfo) string {
+	for _, step := range p.needed() {
+		if os.SameFile(here, step.info) {
+			return step.to
+		}
+	}
+	if i := slices.IndexFunc(p.own, func(one place) bool { return one.is(here) }); i >= 0 {
+		return fmt.Sprintf("what was at %q and belongs to the engine of filebridge itself", p.own[i].path)
+	}
+	return ""
 }
 
 // mayUse refuses a path that leads to a place of the engine or to something in it. It follows links. A
@@ -312,7 +413,7 @@ func (p *places) mayUse(name string) error {
 		}
 	}
 	if own != "" {
-		return wire.Errorf(wire.CodeBadRequest, "%q belongs to the engine of filebridge itself; nothing is copied or moved from there or to there", own)
+		return wire.Errorf(wire.CodeBadRequest, "%q belongs to the engine of filebridge itself; nothing is copied, moved or deleted there", own)
 	}
 	return nil
 }
@@ -336,7 +437,7 @@ func meansWhatItSays(name string) error {
 			return nil
 		}
 	}
-	return wire.Errorf(wire.CodeBadRequest, "%q leads to another place than it says; nothing is copied or moved from there or to there", name)
+	return wire.Errorf(wire.CodeBadRequest, "%q leads to another place than it says; nothing is copied, moved or deleted there", name)
 }
 
 // mayLeave refuses what mayUse refuses, and everything that is needed to find a place of the engine or
@@ -352,12 +453,42 @@ func (p *places) mayLeave(name string) error {
 	if err != nil {
 		return err
 	}
-	for _, step := range p.needed {
-		if os.SameFile(info, step.info) {
-			return wire.Errorf(wire.CodeBadRequest, "%q cannot be moved or deleted: it is, or leads to, %s", name, step.to)
-		}
+	if lost := p.needs(info); lost != "" {
+		return wire.Errorf(wire.CodeBadRequest, "%q cannot be moved or deleted: it is, or leads to, %s", name, lost)
 	}
 	return nil
+}
+
+// mayErase refuses what mayLeave refuses, and a folder that has something like that anywhere in it. The ways do
+// not always show it: another program can have moved a place there while the engine runs, and a folder of a
+// server can be mounted twice without a sign of that.
+func (p *places) mayErase(ctx context.Context, name string) error {
+	if err := p.mayLeave(name); err != nil {
+		return err
+	}
+	return filepath.WalkDir(name, func(path string, _ fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		rcl.Progress(ctx)
+		closed := path
+		here, lookErr := os.Lstat(path)
+		if lookErr != nil {
+			closed, err = filepath.Dir(path), lookErr
+		}
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil
+		case errors.Is(err, fs.ErrPermission) && isOfOthers(closed):
+			return nil // an erase cannot look into it either, so it leaves what is in there
+		case err != nil:
+			return wire.Errorf(wire.CodeBadRequest, "%q cannot be deleted, because nobody can say whether something that filebridge needs is in it: %w", name, err)
+		}
+		if lost := p.needs(here); lost != "" {
+			return wire.Errorf(wire.CodeBadRequest, "%q cannot be deleted: %q in it is, or leads to, %s", name, path, lost)
+		}
+		return nil
+	})
 }
 
 // follow goes to a path, through every link on the way, and shows pass everything that it meets: the

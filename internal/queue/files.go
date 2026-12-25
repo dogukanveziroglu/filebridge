@@ -1,12 +1,13 @@
-// Package queue copies files between connections, gives them other places in their own, and puts
-// them into the trash and back. Its database is the only truth about what has been asked, what is
-// done and what comes next. See docs/design/engine.md, section 8.
+// Package queue copies files between connections, gives them other places in their own, puts them
+// into the trash and back, and deletes for good what is there. Its database is the only truth about
+// what has been asked, what is done and what comes next. See docs/design/engine.md, section 8.
 package queue
 
 import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -86,6 +87,89 @@ type Files interface {
 	// Tidy removes a folder that TrashFolder has made, if nothing is in it any more. Whether that
 	// has worked is not important.
 	Tidy(ctx context.Context, at wire.Location)
+
+	// Erase deletes things for good that are side by side in one folder that TrashFolder has made. A
+	// folder goes with everything in it. Nobody can undo that, so in every doubt a thing stays:
+	//
+	//   - Nothing on the way from the trash to a thing may be a symbolic link. A link in the place of a
+	//     thing or inside of it is deleted itself, never what it leads to. If a server does not say
+	//     what is a link, and nobody can find out, the folder stays.
+	//   - If a disk is mounted in a folder, all of it stays, with in_use. Where a server does not say so
+	//     before, only the folder with the disk stays, and the rest goes.
+	//   - What is not the thing of the list, by its kind, or the size and the time of a file, stays,
+	//     with changed. A link on a server can have been listed as what it leads to.
+	//
+	// Erase calls on.Ended for each thing that it is done with. After a call that has ended early it can
+	// be called again, and goes on with what is left. Meanwhile the rest of a folder can be scattered over
+	// names of the engine in the same place, made from the ID, so nobody can put it back any more. The
+	// order of the things is not fixed. The errors:
+	//
+	//   - path_not_found: the folder itself is not there; perhaps its disk is not mounted. changed: it
+	//     is not the one of the operation, or a link leads to it. cannot_erase: this connection cannot
+	//     do it. After these, nothing has happened.
+	//   - ErrAtWork: an earlier request there has not ended yet.
+	//   - Every other error: things without an end can be gone, or a part of them.
+	//
+	// If ctx ends, Erase sends nothing more, but a server can go on with what it was asked for, also
+	// after a restart of the engine. So after every call that has not come to its end, somebody has to
+	// call again, at least with Ask, before anything else is done in the folder.
+	Erase(ctx context.Context, e Erase, on Erasing) error
+}
+
+// Erase says what to delete for good.
+type Erase struct {
+	// Folder is the one in the trash that belongs to one operation, and Operation the name of that,
+	// as TrashFolder has got it. The two have to fit together.
+	Folder    wire.Location
+	Operation string
+	Things    []Erased
+	// Whole says that the list of the trash has nothing else in the folder. Some servers can delete
+	// a folder only together with everything beside it. But something can be there that no list has: the
+	// user has taken it off, or another program has put it there. So whoever deletes the whole folder
+	// has to list it before, and if anything is there that is not one of the things, all of them stay, with
+	// cannot_erase.
+	Whole bool
+	// Ask only finds out how the last call has ended, and deletes nothing but empty folders that this one
+	// has made for its work. The error is ErrAtWork as long as the server can still be at it, and nil
+	// afterwards. Any other error, except for a lost connection, says that no request is known to be at work.
+	// Ended is called for each thing that is gone, and not for those that are still there. Without things, it
+	// is only about the server.
+	Ask bool
+}
+
+// Erased is one thing in the trash as the list has it.
+type Erased struct {
+	ID    string // of its entry, unique for ever
+	Name  string
+	Kind  wire.EntryKind // "" if nobody knows
+	Size  *int64         // of a file, if somebody knows
+	MTime *time.Time     // the same
+	// Holds are the folders inside of it in which other entries of the trash are, as paths from it, such as
+	// "a/.filebridge-trash/<operation>". These entries go with it, except for what is behind a link, see
+	// Erasing.
+	Holds []string
+}
+
+// Erasing gets the news of an Erase, one call at a time.
+type Erasing struct {
+	// Gone is called now and then with the number of files and folders that are gone since the call
+	// has begun. That is also the sign that the server still answers.
+	Gone func(things int64)
+	// Ended is called once for a thing. err is nil only if, after the last request, a look has found
+	// nothing at its place, and a look after that has found the folder still there: without its disk,
+	// everything seems to be gone. Otherwise err says why the thing is there. partly says that a part of
+	// it can be gone.
+	//
+	// If the call was only interrupted, because ctx has ended, the connection was lost or an earlier call is
+	// still at work, Ended is also called with that error for each thing that this call has certainly not
+	// touched, and will not touch any more. What an earlier one has begun with is another matter.
+	Ended func(name string, partly bool, err error)
+	// Link is called for each symbolic link on the way to one of the Holds of a thing, before anything of
+	// the thing is deleted or gets another name. path is that of the link from the thing, and "" if the
+	// thing itself is one. The link goes, but what is behind it is in the trash of the folder that it leads
+	// to, and stays, and so do the entries of that. After an error nothing is done with the thing, and Erase
+	// ends with that error.
+	Link func(name, path string) error
 }
 
 // Move is one thing that gets another place in its connection.
