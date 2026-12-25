@@ -251,6 +251,7 @@ func TestAdviceForManyThings(t *testing.T) {
 		{"both", func() { fail(wire.CodeCannotErase, "c_1", 1); fail(wire.CodePathNotFound, wire.LocalID, 1) },
 			[]string{"transfers retry t_1\n", "with: ", "trash forget e_0\n", "trash forget e_1\n"}},
 		{"something else", func() { fail(wire.CodeRemoteDenied, "c_1", 1) }, []string{"transfers retry t_1\n", "!forget"}},
+		{"not what was chosen", func() { fail(wire.CodeChanged, "c_1", 2) }, []string{"!retry", "!forget"}},
 	} {
 		entries, failed = nil, nil
 		test.fail()

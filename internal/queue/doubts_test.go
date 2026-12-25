@@ -66,8 +66,10 @@ func TestEraseFolderWithATrashAfterADoubt(t *testing.T) {
 				t.Errorf("%s: got %+v", chosen, e)
 			}
 			b.wantEntry(chosen, "top/g", ".filebridge-trash/op/top/.filebridge-trash/op/g", false)
-			// Now everybody has seen that.
-			if tr = b.again(tr.ID); tr.Files.Done != 1 || len(b.inTrash()) != map[string]int{"top": 0, "top/g": 1}[chosen] {
+			// The list shows that, but nobody says that he has looked at it.
+			_, err := b.Retry(t.Context(), tr.ID)
+			wantCode(t, err, wire.CodeChanged)
+			if tr = b.finish(b.erase(chosen).ID); tr.Files.Done != 1 || len(b.inTrash()) != map[string]int{"top": 0, "top/g": 1}[chosen] {
 				t.Errorf("%s: got %+v, and in the trash are %q", chosen, tr.Files, b.inTrash())
 			}
 			b.clean(t)

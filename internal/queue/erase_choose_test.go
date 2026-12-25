@@ -835,6 +835,44 @@ func TestEraseHoldsMoreThanSeen(t *testing.T) {
 	})
 }
 
+// Another program has put something else in the place of a deleted file, so an erase leaves it alone. Another try of the
+// same transfer does not say that somebody has looked at it: it is only for what has failed for another reason.
+func TestRetryIsNoNewChoice(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		for _, path := range []string{"d/a", "d/b", "e/c"} {
+			v.put(path, path)
+		}
+		b.finish(b.remove(at(there, "d/a"), at(there, "d/b"), at(there, "e/c")).ID)
+		b.files.set(func() {
+			v.files[b.placeOf("d/a")] = &data{text: "something else", mtime: time.Now()}
+			v.stuck = map[string]bool{b.placeOf("d/b"): true}
+		})
+		erase := b.finish(b.erase("d/a", "d/b", "e/c").ID)
+		if erase.Files != (wire.FileCounts{Total: 3, Done: 1, Failed: 2}) {
+			t.Fatalf("got %+v", erase.Files)
+		}
+		b.files.set(func() { v.stuck = nil })
+		if tr := b.again(erase.ID); tr.Files != (wire.FileCounts{Total: 3, Done: 2, Failed: 1}) {
+			t.Errorf("got %+v", tr.Files)
+		}
+		it, e := one(t, b.items(erase.ID, wire.ItemFailed)), b.entry("d/a")
+		if it.Error.Code != wire.CodeChanged || e.Problem == nil || e.Problem.Code != wire.CodeChanged {
+			t.Errorf("got %+v and %+v", it.Error, e)
+		}
+		_, err := b.Retry(t.Context(), erase.ID)
+		wantCode(t, err, wire.CodeChanged)
+		if !b.hasFile("something else") {
+			t.Error("another try has deleted what nobody has chosen")
+		}
+		if tr := b.finish(b.erase("d/a").ID); tr.Files.Done != 1 || b.hasFile("something else") {
+			t.Errorf("chosen again: got %+v", tr.Files)
+		}
+		b.clean(t)
+	})
+}
+
 func TestForgetEntries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBench(t)

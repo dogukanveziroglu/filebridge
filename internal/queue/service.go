@@ -663,9 +663,12 @@ func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 		}
 		// Another transfer can have been made for the same things meanwhile. What has failed inside of
 		// a folder counts with the folder.
-		again, err := list(tx, scanItem, "SELECT "+itemColumns+" FROM items WHERE transfer = ? AND place = 0 AND parent = 0 AND (state = 'failed' OR how = 'copy' AND kind = 'folder')", t.n)
+		again, err := list(tx, scanItem, "SELECT "+itemColumns+" FROM items WHERE transfer = ? AND place = 0 AND parent = 0 AND ("+failedAgain+" OR how = 'copy' AND kind = 'folder')", t.n)
 		if err != nil {
 			return err
+		}
+		if len(again) == 0 && t.operation == wire.OperationErase {
+			return wire.Errorf(wire.CodeChanged, "by now, something else is in the place of what was to be deleted, or more of it than you have seen, so nothing was deleted; look at the trash, and choose it there again")
 		}
 		if err := findAgain(tx, again); err != nil {
 			return err
@@ -676,14 +679,18 @@ func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 			return err
 		}
 		q.items = slices.DeleteFunc(q.items, func(it item) bool { return it.state != failed })
-		return exec(tx, append(q.takesAlong(), asked(t.n, " AND state = 'failed'"))...)
+		return exec(tx, append(q.takesAlong(), asked(t.n, " AND "+failedAgain))...)
 	}
 	return s.goOn(ctx, id, check,
 		sqlf(`UPDATE items SET state = iif(kind = 'file' OR how <> 'copy', 'queued', 'scan'), attempts = 0, renames = 0, not_before = 0, starts = 0, error = NULL, problem = NULL
-			WHERE state = 'failed' AND transfer = (SELECT n FROM transfers WHERE id = ? AND state <> 'cancelled')`, id),
+			WHERE `+failedAgain+` AND transfer = (SELECT n FROM transfers WHERE id = ? AND state <> 'cancelled')`, id),
 		sqlf(`UPDATE transfers SET state = 'active', finished_at = NULL WHERE id = ? AND state = 'finished'
 			AND EXISTS (SELECT 1 FROM items WHERE transfer = transfers.n AND state IN ('scan', 'queued'))`, id))
 }
+
+// failedAgain are the items that another try is for. If something in the trash is not what the user has chosen to delete
+// for good, he has to look at it and choose it again: another try of the transfer does not say that he has.
+const failedAgain = "(state = 'failed' AND NOT (how = 'erase' AND coalesce(error ->> '$.code', '') = 'changed'))"
 
 // asked writes a transfer down as the last one that was asked to bring back what is in the trash, or to
 // delete it for good. Its items can be limited to some of them.
@@ -714,7 +721,9 @@ func findAgain(tx *sql.Tx, items []item) error {
 		case e.n == 0:
 			continue // if it is gone, that turns out later
 		case it.how == toErase:
-			holds, target = inside[e.at()], above(e.at()).Path // everybody can see by now what it holds
+			if holds, target = inside[e.at()], above(e.at()).Path; holds > it.inside {
+				return wire.Errorf(wire.CodeChanged, "by now, %d other things that were deleted would go with %q, and there were %d when it was chosen, so nothing was deleted; look at the trash, and choose it there again", holds, shown(e.was()), it.inside)
+			}
 		case it.seen.Tried != "":
 			// The last try can have got there, also if that is another name.
 			if err := tx.QueryRow("SELECT target FROM doubts WHERE id = ?", it.seen.Tried).Scan(&target); err != nil && !errors.Is(err, sql.ErrNoRows) {

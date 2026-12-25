@@ -627,6 +627,20 @@ func TestTrashFolderWhileAnotherIsTidied(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		const trash = "docs/.filebridge-trash"
+		leave, err := files.reserve(t.Context(), to.id, trash) // as TrashFolder does it
+		if err != nil {
+			t.Fatal(err)
+		}
+		var waits sync.WaitGroup
+		waits.Go(func() { files.Tidy(t.Context(), to.at(last)) })
+		eventually(t, "the one that tidies", func() bool { return files.calls(to, trash) == 2 })
+		if _, err := os.Lstat(filepath.Join(to.root, last)); err != nil {
+			t.Errorf("it was removed while another folder was being made: %v", err)
+		}
+		leave()
+		waits.Wait()
+
 		for i := range 100 {
 			var tidied sync.WaitGroup
 			tidied.Go(func() { files.Tidy(t.Context(), to.at(last)) })

@@ -56,6 +56,7 @@ type doubtModel struct {
 	// What the user has seen of the trash some time ago: the question for all of it, and the entries with their files.
 	question wire.EraseTrash
 	seen     map[string][]*data
+	agreed   map[string]map[string][]*data // the same for each erase, as it was chosen
 
 	late time.Time // when the servers have ended all work, also what was given up
 
@@ -67,7 +68,7 @@ type doubtModel struct {
 }
 
 func newDoubtModel(t *testing.T, seed uint64) *doubtModel {
-	m := &doubtModel{bench: newBench(t), random: rand.New(rand.NewPCG(seed, 7)), things: map[*data]bool{}, lost: map[*data]bool{}, missing: map[string]bool{}}
+	m := &doubtModel{bench: newBench(t), random: rand.New(rand.NewPCG(seed, 7)), things: map[*data]bool{}, lost: map[*data]bool{}, missing: map[string]bool{}, agreed: map[string]map[string][]*data{}}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("what has happened:\n%s", strings.Join(m.history, "\n"))
@@ -315,7 +316,7 @@ func (m *doubtModel) step() {
 	case what == "retry" && len(m.ids) > 0:
 		id := pick(m, m.ids)
 		if m.get(id).Operation == wire.OperationErase {
-			break // whoever tries that again has seen the reason
+			m.wish(m.agreed[id]) // that is no new choice
 		}
 		if m.count(`SELECT count(*) FROM items JOIN transfers ON transfers.n = items.transfer WHERE id = ? AND items.state = 'failed'
 			AND NOT EXISTS (SELECT 1 FROM doubts WHERE id = json_extract(items.seen, '$.tried'))`, id) > 0 {
@@ -327,13 +328,18 @@ func (m *doubtModel) step() {
 		tr, err = m.RestoreTrash(ctx, some)
 	case what == "erase" && len(some) > 0:
 		rows, _, _ := m.trashNow()
-		m.wish(m.shown(slices.DeleteFunc(rows, func(e trashRow) bool { return !slices.Contains(some, e.id) })))
-		tr, err = m.EraseTrash(ctx, wire.EraseTrash{IDs: some})
+		files := m.shown(slices.DeleteFunc(rows, func(e trashRow) bool { return !slices.Contains(some, e.id) }))
+		m.wish(files)
+		if tr, err = m.EraseTrash(ctx, wire.EraseTrash{IDs: some}); err == nil {
+			m.agreed[tr.ID] = files
+		}
 	case what == "look":
 		m.look()
 	case what == "erase all" && m.seen != nil:
 		m.wish(m.seen)
-		tr, err = m.EraseTrash(ctx, m.question)
+		if tr, err = m.EraseTrash(ctx, m.question); err == nil {
+			m.agreed[tr.ID] = m.seen
+		}
 	case what == "forget":
 		m.forget()
 	case what == "crash":
