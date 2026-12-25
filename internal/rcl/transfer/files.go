@@ -60,10 +60,12 @@ type item struct {
 	// unused says that the upload has failed before it wrote anything, so that Discard has nothing
 	// to look for. A server cannot always say so.
 	unused bool
-	// unanswered is when the last rename was sent if it has ended without an answer, on a server that may go
+	// unanswered is when the last request was sent if it has ended without an answer, on a server that may go
 	// on with it. isSlow says that it is probably doing that. See renaming.stillAtWork.
 	unanswered time.Time
 	isSlow     bool
+	// about is the name of the file if the request was to delete one, see davErasing.
+	about string
 }
 
 // forget is called when nothing is left to do about the file under the final name.
@@ -114,8 +116,18 @@ func (t *Files) isBusy(id string) bool {
 // reserve waits until no other call gives something a name. All of them look first whether the name is
 // free, but most servers replace what has got it since then.
 func (t *Files) reserve(ctx context.Context, connection, path string) (leave func(), err error) {
-	_, leave, err = t.take(ctx, connection+"\x00"+folded(path)) // no item has such an id
+	_, leave, err = t.take(ctx, idOfName(connection, path))
 	return leave, err
+}
+
+// idOfName is for Files.items. No item has such an id.
+func idOfName(connection, path string) string { return connection + "\x00" + folded(path) }
+
+// reserved returns what is known about a name that the caller has reserved.
+func (t *Files) reserved(connection, path string) *item {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.items[idOfName(connection, path)]
 }
 
 // folded returns the same text for all names that a disk can take for one, because they differ only in

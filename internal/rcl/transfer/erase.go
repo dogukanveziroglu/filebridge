@@ -14,6 +14,7 @@ import (
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/sftp"
 	"github.com/rclone/rclone/backend/smb"
+	"github.com/rclone/rclone/backend/webdav"
 )
 
 // This file deletes for good what is in the trash. Nobody can undo that, and rclone's own ways to delete
@@ -89,6 +90,8 @@ func (w *erasing) run(ctx context.Context) error {
 		return w.onSFTP(ctx)
 	case *smb.Fs:
 		return w.onSMB(ctx)
+	case *webdav.Fs:
+		return w.onWebDAV(ctx)
 	}
 	return wire.Errorf(wire.CodeCannotErase, "filebridge cannot delete anything for good over this connection yet")
 }

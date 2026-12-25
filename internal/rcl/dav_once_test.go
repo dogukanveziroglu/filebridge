@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -64,5 +65,36 @@ func TestDeleteIsSentOnce(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The status alone does not tell the user who has locked a file, or why a part is still there.
+func TestWhyNothingWasDeleted(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	for i, test := range []struct {
+		status     int
+		body, want string
+	}{
+		{423, `<?xml version="1.0"?><d:error xmlns:d="DAV:" xmlns:s="http://sabredav.org/ns"><s:exception>OCA\DAV\FileLocked</s:exception><s:message>"a" is locked by Anna</s:message></d:error>`, `"a" is locked by Anna`},
+		{207, `<multistatus xmlns="DAV:"><response><href>/a</href><status>HTTP/1.1 424 Failed Dependency</status></response><response><href>/b</href><status>HTTP/1.1 200 OK</status></response></multistatus>`, "424 Failed Dependency"},
+		{503, "<html><p>Try again<br></html>", "503 Service Unavailable"},
+		{423, strings.Repeat("x", 1<<20), "423 Locked"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(test.status)
+			_, _ = io.WriteString(w, test.body)
+		}))
+		id := s.add(fmt.Sprintf("c_why%d", i), "webdav", map[string]string{"url": server.URL, "vendor": "other"})
+		err := r.UseSoon(t.Context(), id, func(ctx context.Context, b *Backend) error {
+			status, err := b.DeleteOnDAV(ctx, "a")
+			if status != test.status {
+				t.Errorf("status %d, want %d", status, test.status)
+			}
+			return err
+		})
+		if err == nil || !strings.Contains(err.Error(), test.want) || len(err.Error()) > 200 {
+			t.Errorf("%d: %v", test.status, err)
+		}
+		server.Close()
 	}
 }

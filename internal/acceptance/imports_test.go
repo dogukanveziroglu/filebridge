@@ -118,6 +118,7 @@ var deletingFTP = []string{"DELE ", "RMD ", "RNTO "}
 // lost there. Some follow links, go into mounted disks, delete a folder with what is in it, or replace what has
 // the new name, and a server can do any of that although the function says otherwise.
 var whereItIsSafe = map[string]string{
+	"dav_delete.go DeleteOnDAV":          "one DELETE without a slash at the end, for a file of which the server has said right before that it has it itself",
 	"dav_once.go RoundTrip":              "sends no request of its own; it only looks at the answer to each DELETE",
 	"door.go IsDirect":                   "only asks whether the backend can rename",
 	"door.go renameWith":                 "replaces nothing: where the system has no such call, it looks before",
@@ -129,6 +130,7 @@ var whereItIsSafe = map[string]string{
 	"rename_linux.go renameNoReplace":    "the system refuses it if something has the name",
 	"rename_windows.go renameNoReplace":  "the system refuses it if something has the name",
 	"sftp.go RemoveOnSFTP":               "one request, for which no server that somebody has read follows a link",
+	"transfer/erase_dav.go send":         "only hands the path of one file in the trash on to DeleteOnDAV",
 	"transfer/erase_sftp.go empty":       "removes a folder in work, on a server that refuses that if something is in it, see testRmdir",
 	"transfer/erase_sftp.go goOn":        "gives a thing its place back that makeRoom has taken from there",
 	"transfer/erase_sftp.go makeRoom":    "moves a thing in the trash to the name of work, which is free, and back, and removes it if it is empty; only with OpenSSH, which refuses it otherwise",
