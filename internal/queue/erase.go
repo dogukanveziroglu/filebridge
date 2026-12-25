@@ -172,11 +172,8 @@ type selection struct {
 
 // selectTrash finds everything that matches and can be deleted now. With seen, what is newer does not match.
 func selectTrash(tx *sql.Tx, which wire.TrashFilter, seen *count) (all selection, err error) {
-	query, args := "SELECT "+trashColumns+" FROM trash", []any(nil)
-	if which.Connection != nil {
-		query, args = query+" WHERE connection = ?", append(args, *which.Connection)
-	}
-	rows, err := list(tx, scanTrash, query+" ORDER BY n DESC", args...)
+	// Those of other connections too, because what was counted must not have anything in between that was not.
+	rows, err := list(tx, scanTrash, "SELECT "+trashColumns+" FROM trash ORDER BY n DESC")
 	if err != nil {
 		return all, err
 	}
@@ -195,7 +192,7 @@ func selectTrash(tx *sql.Tx, which wire.TrashFilter, seen *count) (all selection
 		return err != nil
 	})
 	matches := func(e trashRow) bool {
-		return (which.Before == nil || e.createdAt.UnixMilli() < which.Before.UnixMilli()) && (seen == nil || seen.isOlder(e))
+		return (which.Connection == nil || e.connection == *which.Connection) && (which.Before == nil || e.createdAt.UnixMilli() < which.Before.UnixMilli()) && (seen == nil || seen.isOlder(e))
 	}
 	var others []trashRow
 	var now count
@@ -921,7 +918,9 @@ func (s *Service) lookAgain(ctx context.Context, r *run, e *erasure) (changes []
 		if found.Kind == wire.File {
 			size, mtime = packSize(found.Size), packTime(found.MTime)
 		}
-		changes = append(changes, sqlf("UPDATE trash SET kind = ?, size = ?, mtime = ? WHERE n = ?", storedKind(found.Kind), size, mtime, th.n))
+		// Whoever has seen the old one has not seen this. So it is newer than everything that was there, see count.
+		changes = append(changes, sqlf(`UPDATE trash SET created_at = iif(kind = ?1 AND size IS ?2 AND mtime IS ?3, created_at, max(?4, (SELECT max(created_at) + 1 FROM trash))),
+			kind = ?1, size = ?2, mtime = ?3 WHERE n = ?5`, storedKind(found.Kind), size, mtime, time.Now().UnixMilli(), th.n))
 	}
 	return changes
 }

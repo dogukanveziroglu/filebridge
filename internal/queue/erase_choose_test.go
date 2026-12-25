@@ -210,6 +210,69 @@ func TestEraseOnlyWhatWasSeen(t *testing.T) {
 	})
 }
 
+// What was counted of one connection says nothing about the others, also if the request leaves out for which one that was.
+func TestEraseOnlyTheConnectionThatWasSeen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		for _, at := range []wire.Location{at(there, "a"), at(here, "mine"), at(there, "b"), at(here, "newest")} {
+			b.files.servers[at.Connection].put(at.Path, at.Path)
+			b.finish(b.remove(at).ID)
+		}
+		seen := b.all(trashOfConnection(there))
+		for _, which := range []wire.TrashFilter{{}, trashOfConnection(here)} {
+			_, err := b.EraseTrash(t.Context(), wire.EraseTrash{All: &wire.AllTrash{TrashFilter: which, Seen: seen.All.Seen}})
+			wantCode(t, err, wire.CodeChanged)
+		}
+		tr, err := b.EraseTrash(t.Context(), seen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tr = b.finish(tr.ID); tr.Files.Done != 2 || !slices.Equal(b.inTrash(), []string{"mine", "newest"}) {
+			t.Errorf("got %+v, and in the trash are %q", tr.Files, b.inTrash())
+		}
+	})
+}
+
+// Two pages are open. In one of them, an erase finds something else at the place of an entry, and the list takes that.
+// The other page has not shown it.
+func TestEraseOnlyTheContentThatWasSeen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		v.put("a", "a")
+		v.put("b", "b")
+		b.finish(b.remove(at(there, "a"), at(there, "b")).ID)
+		b.mustWrite("UPDATE trash SET created_at = created_at + 3600000 WHERE path = 'b'") // somebody has set the clock back since
+		question, e := b.all(wire.TrashFilter{}), b.entry("a")
+		wantFailed := func() {
+			t.Helper()
+			if it := one(t, b.items(b.finish(b.erase("a").ID).ID, wire.ItemFailed)); it.Error.Code != wire.CodeChanged {
+				t.Errorf("got %+v", it.Error)
+			}
+		}
+		b.files.failing("erase", 1, wire.Errorf(wire.CodeChanged, "not the folder of the operation"))
+		if wantFailed(); !b.entry("a").DeletedAt.Equal(e.DeletedAt) {
+			t.Errorf("nothing else is there, but the time is %v", b.entry("a").DeletedAt)
+		}
+		b.files.set(func() { v.files[e.Place] = &data{text: "something else, and longer", mtime: time.Unix(5, 0)} })
+		wantFailed()
+		if got := b.entry("a"); *got.Size == *e.Size || !got.DeletedAt.After(e.DeletedAt) {
+			t.Errorf("got %+v", got)
+		}
+		tr, err := b.EraseTrash(t.Context(), question)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tr = b.finish(tr.ID); tr.Files.Total != 1 || !slices.Equal(b.inTrash(), []string{"a"}) {
+			t.Errorf("got %+v, and in the trash are %q", tr.Files, b.inTrash())
+		}
+		if tr = b.finish(b.empty().ID); tr.Files.Done != 1 || len(b.trash("")) != 0 {
+			t.Errorf("got %+v", tr.Files)
+		}
+		b.clean(t)
+	})
+}
+
 // With everything, what another transfer works with stays, and what is chosen by its id is refused.
 func TestEraseBesideOthers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
