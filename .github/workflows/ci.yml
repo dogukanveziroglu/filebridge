@@ -108,8 +108,7 @@ jobs:
 
   # In parts that run at the same time, see scripts/test.sh. The race detector makes SQLite many
   # times slower. So on macOS, the tests that use it most run without it; on Linux, everything runs
-  # with it. The tests with files on servers need twice as long on macOS with it, so they have it there only
-  # after a merge. GitHub runs up to 20 jobs of an account at the same time, and 5 of them on macOS.
+  # with it. GitHub runs up to 20 jobs of an account at the same time, and 5 of them on macOS.
   test:
     needs: screens
     name: test (${{ matrix.os }}, ${{ matrix.parts }})
@@ -127,7 +126,7 @@ jobs:
           - { os: ubuntu-latest, parts: others, race: -race }
           - { os: macos-latest, parts: queue state }
           - { os: macos-latest, parts: programs }
-          - { os: macos-latest, parts: rcl-files, race: "${{ github.event_name == 'push' && '-race' || '' }}" }
+          - { os: macos-latest, parts: rcl-files, race: -race }
           - { os: macos-latest, parts: rcl-rest others, race: -race }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -139,8 +138,11 @@ jobs:
         with:
           go-version-file: go.mod
           # The race detector needs a build of its own, so it gets a cache of its own: the name of
-          # a cache comes from the content of these files.
-          cache-dependency-path: ${{ matrix.race && 'go.*' || 'go.sum' }}
+          # a cache comes from the content of these files. So do the tests with files on servers, because
+          # they build all of rclone for its S3 server, and only the first job fills a cache.
+          cache-dependency-path: |
+            ${{ matrix.race && 'go.*' || 'go.sum' }}
+            ${{ (matrix.parts == 'rcl' || matrix.parts == 'rcl-files') && 'internal/rcl/transfer/main_test.go' || '' }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: screens

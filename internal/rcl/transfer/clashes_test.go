@@ -104,10 +104,8 @@ func TestMoveWaitsForTheName(t *testing.T) {
 		cancel()
 	}()
 	wantUnclear(t, files.Move(ctx, newMove(to, "a", "new", wire.File)))
-	short, stop := context.WithTimeout(t.Context(), 300*time.Millisecond)
-	defer stop()
 	m := newMove(to, "b", "New", wire.File) // some servers would take that for the same
-	if err := files.Move(short, m); !errors.Is(err, queue.ErrAtWork) {
+	if err := shortly(t, isStillAtIt, func(ctx context.Context) error { return files.Move(ctx, m) }); !isStillAtIt(err) {
 		t.Errorf("the same name: %v", err)
 	}
 	if err := files.Move(t.Context(), newMove(to, "b", "other", wire.File)); err != nil {

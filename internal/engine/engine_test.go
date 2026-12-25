@@ -99,6 +99,14 @@ func start(t *testing.T, ctx context.Context, opts Options, c *fakeCore) (wire.E
 	case info := <-ready:
 		return info, done
 	case err := <-done:
+		select {
+		case info := <-ready: // it has started, and was to stop at once
+			ended := make(chan error, 1)
+			ended <- err
+			close(ended)
+			return info, ended
+		default:
+		}
 		t.Fatalf("the engine did not start: %v", err)
 	case <-time.After(10 * time.Second):
 		t.Fatal("the engine did not start in time")

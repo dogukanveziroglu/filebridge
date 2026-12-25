@@ -1411,7 +1411,11 @@ func TestEraseOnFTPStops(t *testing.T) {
 	if err := <-done; err == nil { // although the server has not answered
 		t.Error("there is no error after a pause")
 	}
-	if _, err := eraseOnFTP(soon(t), t, files, to, true, names...); !errors.Is(err, queue.ErrAtWork) {
+	err := shortly(t, isStillAtIt, func(ctx context.Context) error {
+		_, err := eraseOnFTP(ctx, t, files, to, true, names...)
+		return err
+	})
+	if !isStillAtIt(err) {
 		t.Errorf("got error %v, want ErrAtWork", err)
 	}
 	close(release)

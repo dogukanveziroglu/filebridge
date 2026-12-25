@@ -1027,7 +1027,7 @@ func TestStepThatCrashes(t *testing.T) {
 		for i := range 5 {
 			begin := time.Now()
 			<-crashed
-			pauses = append(pauses, time.Since(begin))
+			pauses = append(pauses, time.Since(begin).Round(time.Millisecond)) // the database waits for a microsecond if it is busy
 			if i == 4 {
 				break
 			}

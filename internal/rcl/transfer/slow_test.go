@@ -53,12 +53,24 @@ func (nowhereToWrite) Header() http.Header            { return http.Header{} }
 func (nowhereToWrite) Write(text []byte) (int, error) { return len(text), nil }
 func (nowhereToWrite) WriteHeader(int)                {}
 
-func soon(t *testing.T) context.Context {
+// shortly makes a call that gets no answer in time. If it has not even come as far as isEnough wants, because the computer
+// is busy, there is another one with more time.
+func shortly(t *testing.T, isEnough func(error) bool, call func(ctx context.Context) error) (err error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
-	t.Cleanup(cancel)
-	return ctx
+	for limit := 300 * time.Millisecond; limit < 30*time.Second; limit *= 3 {
+		ctx, stop := context.WithTimeout(t.Context(), limit)
+		err = call(ctx)
+		if stop(); isEnough(err) {
+			break
+		}
+	}
+	return err
 }
+
+func isStillAtIt(err error) bool { return errors.Is(err, queue.ErrAtWork) }
+
+// wasSent reports whether the server can have got something.
+func wasSent(err error) bool { return !errors.As(err, new(*queue.Refused)) }
 
 // A server moves a large folder file by file. The request goes on when its caller has given up, and
 // everybody else waits for its answer. Before that, what is at the old place proves nothing.
@@ -69,11 +81,12 @@ func TestMoveOutlivesItsCall(t *testing.T) {
 	folder(t, to.root, "new")
 	files := New(runtime)
 	m := newMove(to, "docs", "new/docs", wire.Folder)
-	wantUnclear(t, files.Move(soon(t), m))
+	move := func(ctx context.Context) error { return files.Move(ctx, m) }
+	wantUnclear(t, shortly(t, wasSent, move))
 	m.Again = true
 	for _, ask := range []bool{false, true} {
 		m.Ask = ask
-		if err := files.Move(soon(t), m); !errors.Is(err, queue.ErrAtWork) || wire.CodeOf(err) != wire.CodeRemoteTimeout {
+		if err := shortly(t, isStillAtIt, move); !isStillAtIt(err) || wire.CodeOf(err) != wire.CodeRemoteTimeout {
 			t.Errorf("ask %v: %v", ask, err)
 		}
 	}
@@ -114,7 +127,7 @@ func TestMoveHasArrivedWithoutAnAnswer(t *testing.T) {
 	for name, to := range map[string]*target{"sftp": sftp, "webdav": dav} {
 		files := New(runtime)
 		m := newMove(to, "a", "b", wire.File)
-		wantUnclear(t, files.Move(soon(t), m))
+		wantUnclear(t, shortly(t, wasSent, func(ctx context.Context) error { return files.Move(ctx, m) }))
 		for _, ask := range []bool{true, false} {
 			m.Again, m.Ask = true, ask
 			if err := files.Move(t.Context(), m); err != nil {
@@ -260,7 +273,11 @@ func TestTrashFolderWaits(t *testing.T) {
 	if _, err := files.TrashFolder(ctx, to.at("docs"), "op1"); err == nil || errors.Is(err, queue.ErrAtWork) {
 		t.Errorf("the first one: %v", err)
 	}
-	if _, err := files.TrashFolder(soon(t), to.at("docs"), "op2"); !errors.Is(err, queue.ErrAtWork) {
+	err := shortly(t, isStillAtIt, func(ctx context.Context) error {
+		_, err := files.TrashFolder(ctx, to.at("docs"), "op2")
+		return err
+	})
+	if !isStillAtIt(err) {
 		t.Errorf("the second one: %v", err)
 	}
 	release()

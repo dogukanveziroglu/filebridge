@@ -243,9 +243,11 @@ func startS3(t testing.TB) (address, root string) {
 			// Without its folder, which has another name each time, Go finds in its cache what it has built before.
 			build := exec.Command("go", "build", "-buildvcs=false", "-trimpath", "-ldflags=-s -w", "-o", program, ".")
 			build.Dir, build.Env = source, environment
+			begin := time.Now()
 			if out, err := build.CombinedOutput(); err != nil {
 				return fmt.Errorf("cannot build rclone: %w\n%s", err, out)
 			}
+			t.Logf("rclone was built in %v", time.Since(begin))
 			p.root = filepath.Join(scratch, "s3")
 			if err := os.Mkdir(p.root, 0o700); err != nil {
 				return err
