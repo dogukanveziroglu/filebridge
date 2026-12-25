@@ -97,7 +97,7 @@ func (f *fakeFiles) Erase(ctx context.Context, e Erase, on Erasing) error {
 	var gone int64
 	for i, thing := range e.Things {
 		path := folder + "/" + thing.Name
-		if err := f.eraseThing(ctx, v, at, path, e, thing, on, &gone); err != nil {
+		if err := f.eraseThing(ctx, v, wire.Location{Connection: at.Connection, Path: folder}, path, e, thing, on, &gone); err != nil {
 			if v.tells {
 				for _, other := range e.Things[i+1:] {
 					on.Ended(other.Name, false, err)

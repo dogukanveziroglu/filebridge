@@ -792,13 +792,8 @@ func (s *Service) Trash(ctx context.Context, which wire.TrashFilter, cursor stri
 			return err
 		}
 		for _, e := range rows {
-			one := wire.TrashEntry{
-				ID: e.id, Connection: e.connection, Path: e.path, Place: e.place, Kind: shownKind(e.kind), DeletedAt: e.createdAt,
-				Incomplete: e.erased != 0, Unclear: doubts.about(e) != nil, Problem: e.problem, Holds: held[e.at()],
-			}
-			if e.kind == file {
-				one.Size = e.size
-			}
+			one := e.show()
+			one.Unclear, one.Holds = doubts.about(e) != nil, held[e.at()]
 			if t := askers[e.restore]; t.id != "" {
 				one.Erasing = t.erases()
 				one.Restoring = !one.Erasing
@@ -811,6 +806,18 @@ func (s *Service) Trash(ctx context.Context, which wire.TrashFilter, cursor stri
 		return nil
 	})
 	return page, err
+}
+
+// show returns an entry as clients see it, without what only other tables know.
+func (e trashRow) show() wire.TrashEntry {
+	one := wire.TrashEntry{
+		ID: e.id, Connection: e.connection, Path: e.path, Place: e.place, Kind: shownKind(e.kind), DeletedAt: e.createdAt,
+		Incomplete: e.erased != 0, Problem: e.problem,
+	}
+	if e.kind == file {
+		one.Size = e.size
+	}
+	return one
 }
 
 // holds returns how many other entries go along with each of these.

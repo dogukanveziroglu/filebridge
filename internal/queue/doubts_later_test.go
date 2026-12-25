@@ -3,6 +3,7 @@ package queue
 import (
 	"database/sql"
 	"fmt"
+	"runtime"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -387,9 +388,10 @@ func TestFoldersThatGoIntoEachOther(t *testing.T) {
 // makes everything unclear, and that must not take much longer than what goes well.
 func TestManyDoubts(t *testing.T) {
 	const many = 300
-	took := map[string]time.Duration{}
+	took := map[string]uint64{} // the allocations, which do not depend on the speed of the computer
 	for _, how := range []string{"well", "badly"} {
-		begin := time.Now() // outside, because time stands still in there
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
 		synctest.Test(t, func(t *testing.T) {
 			b := newBench(t)
 			var all []wire.Location
@@ -408,10 +410,12 @@ func TestManyDoubts(t *testing.T) {
 				t.Errorf("%s: got %+v", how, tr.Files)
 			}
 		})
-		took[how] = time.Since(begin)
+		runtime.ReadMemStats(&after)
+		took[how] = after.Mallocs - before.Mallocs
 	}
-	if took["badly"] > 5*took["well"] { // it is about twice as much
-		t.Errorf("without answers it takes %v, and otherwise %v", took["badly"], took["well"])
+	t.Logf("without answers it takes %d allocations, and otherwise %d", took["badly"], took["well"])
+	if took["badly"] > 5*took["well"] { // it is about three times as much
+		t.Errorf("without answers it takes %d allocations, and otherwise %d", took["badly"], took["well"])
 	}
 }
 

@@ -108,40 +108,22 @@ only its disk is away, connect that instead.`,
 			return cobra.MinimumNArgs(1)(cmd, args)
 		}),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			which, missed := wire.ForgetTrash{IDs: args}, []wire.TrashEntry(nil)
+			which := wire.ForgetTrash{IDs: args}
 			if missing {
 				connection, err := connectionIn(args)
 				if err != nil {
 					return err
 				}
 				which = wire.ForgetTrash{Missing: true, Connection: connection}
-				// Afterwards, nothing says any more where these things were.
-				for e, err := range a.entries(cmd.Context(), wire.TrashFilter{Connection: connection}) {
-					if err != nil {
-						return err
-					}
-					if e.Problem != nil && e.Problem.Code == wire.CodePathNotFound {
-						missed = append(missed, e)
-					}
-				}
 			}
 			var forgotten wire.ForgottenTrash
 			if err := a.show(cmd.Context(), http.MethodPost, "/v1/trash/forget", which, &forgotten); err != nil || a.json {
 				return err
 			}
-			// What another transfer works with, or what can also be somewhere else, has stayed.
-			if len(missed) > 0 {
-				stays := map[string]bool{}
-				for e, err := range a.entries(cmd.Context(), wire.TrashFilter{Connection: which.Connection}) {
-					if err != nil {
-						return err
-					}
-					stays[e.ID] = true
+			if missing { // nobody has named them, and no list has them any more
+				for _, e := range forgotten.Entries {
+					say(a.out, "%s, in the trash at %s\n", oldPlace(e), placeNow(e))
 				}
-				missed = slices.DeleteFunc(missed, func(e wire.TrashEntry) bool { return stays[e.ID] })
-			}
-			for _, e := range missed {
-				say(a.out, "%s, in the trash at %s\n", oldPlace(e), placeNow(e))
 			}
 			a.done(fmt.Sprintf("Taken off the list: %d", forgotten.Removed))
 			return nil
@@ -311,22 +293,25 @@ func (a *app) deleteFromTrash(ctx context.Context, ids []string, yes, detach boo
 	if err := a.canAsk("trash delete", yes); err != nil {
 		return err
 	}
+	what := wire.EraseTrash{IDs: ids}
 	if !yes {
 		chosen, err := a.findInTrash(ctx, ids)
 		if err != nil {
 			return err
 		}
+		what.Holds = map[string]int64{}
 		things := make([]string, len(chosen))
 		for i, e := range chosen {
 			// The same place can have been deleted several times.
 			things[i] = oldPlace(e) + ", deleted " + e.DeletedAt.Local().Format(timeFormat) + notes(e)
+			what.Holds[e.ID] = e.Holds
 		}
 		a.sayWhatGoes(totalsOf(chosen), " for good", things)
 		if err := a.askToErase(ctx); err != nil {
 			return err
 		}
 	}
-	return a.transfer(ctx, wire.OperationErase, "/v1/trash/erase", wire.EraseTrash{IDs: ids}, detach)
+	return a.transfer(ctx, wire.OperationErase, "/v1/trash/erase", what, detach)
 }
 
 // findInTrash returns these entries, each once.
@@ -352,7 +337,7 @@ func (a *app) findInTrash(ctx context.Context, ids []string) (found []wire.Trash
 }
 
 // sayHowToForget names the commands for what an erase could not delete, and will not be able to: things that are
-// missing, and those of a server on which the engine deletes nothing for good.
+// missing, and those that it cannot delete on this server.
 func (a *app) sayHowToForget(ctx context.Context, failed []wire.TransferItem) error {
 	why := map[wire.Location]wire.Code{} // by the place in the trash
 	for _, item := range failed {
@@ -395,7 +380,7 @@ func (a *app) sayHowToForget(ctx context.Context, failed []wire.TransferItem) er
 		say(a.out, "That also takes off what was missing at another time, such as the things on a disk that was away. See them first with: %s\n", a.command("trash"))
 	}
 	if stuck := ids[wire.CodeCannotErase]; len(stuck) > 0 {
-		say(a.out, "filebridge cannot delete anything for good there yet. To free the space, delete the folders of the trash with another program. Then take the things off the list with: %s\n", forget(stuck))
+		say(a.out, "Some things cannot be deleted for good with filebridge, for the reasons above. To free their space, delete them in the trash with another program. Then take them off the list with: %s\n", forget(stuck))
 	}
 	return nil
 }

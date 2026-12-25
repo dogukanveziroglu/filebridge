@@ -31,7 +31,7 @@ import (
 
 // EraseTrash makes a transfer that deletes entries of the trash for good.
 func (s *Service) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Transfer, error) {
-	if e.All != nil && len(e.IDs) > 0 { // whoever has chosen some things does not mean all of them
+	if e.All != nil && (len(e.IDs) > 0 || e.Holds != nil) { // whoever has chosen some things does not mean all of them
 		return wire.Transfer{}, wire.Errorf(wire.CodeBadRequest, "either some things can be deleted for good, or all, but not both").WithField("ids")
 	}
 	t, err := s.add(ctx, func(tx *sql.Tx) (request, error) {
@@ -45,11 +45,16 @@ func (s *Service) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Trans
 		if err != nil {
 			return request{}, err
 		}
-		rows = outermost(rows)
 		inside, err := holds(tx, rows)
 		if err != nil {
 			return request{}, err
 		}
+		for _, one := range rows {
+			if now, seen := inside[one.at()], e.Holds[one.id]; e.Holds != nil && now > seen {
+				return request{}, wire.Errorf(wire.CodeChanged, "by now, %d other things that were deleted would go with %q, and you have seen %d, so nothing was deleted; look at the trash again", now, shown(one.was()), seen)
+			}
+		}
+		rows = outermost(rows)
 		q := request{transfer: transfer{operation: wire.OperationErase}, chosen: firstPlaces(rows)}
 		for _, e := range rows {
 			q.items = append(q.items, item{
@@ -578,6 +583,9 @@ func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer) erro
 		if busy, err = has(tx, "SELECT 1 FROM uploads WHERE target_connection = ? AND target_key = ?", e.folder.Connection, key(e.folder.Path, true)); err != nil || busy {
 			return err
 		}
+		if busy, err = e.hasTheWay(tx); err != nil || busy {
+			return err
+		}
 		var from []string
 		if from, moved, err = settleAll(tx, answers); err != nil || moved != nil {
 			return err
@@ -635,6 +643,15 @@ func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer) erro
 		return moved.errBusy()
 	}
 	return nil
+}
+
+// hasTheWay reports whether the transfer still has to delete something that can only be found through a link in this
+// folder. So that goes first.
+func (e *erasure) hasTheWay(tx *sql.Tx) (bool, error) {
+	// Hardly any folder has such things, and with the plus the items are only read if one has.
+	return has(tx, "SELECT 1 FROM trash WHERE "+isInside+` AND behind > ? AND behind < ?
+		AND +n IN (SELECT trash FROM items WHERE transfer = ? AND state IN ('queued', 'copying'))`,
+		append(inside(e.folder), e.folder.Path+"/", e.folder.Path+"0", e.transfer)...) // which comes after the slash
 }
 
 // refuse returns an error if a thing has to stay as it is.
@@ -766,7 +783,9 @@ func (s *Service) erase(ctx context.Context, r *run, e *erasure) error {
 		one.Holds = slices.Compact(one.Holds)
 		call.Things = append(call.Things, one)
 	}
-	return s.ask(ctx, r, func() error {
+	isAsked := false
+	err := s.ask(ctx, r, func() error {
+		isAsked = true
 		return s.files.Erase(ctx, call, Erasing{
 			Gone: func(things int64) {
 				s.wentAway(r, things)
@@ -787,6 +806,12 @@ func (s *Service) erase(ctx context.Context, r *run, e *erasure) error {
 			},
 		})
 	}, e.folder.Connection)
+	if !isAsked { // another step has found out meanwhile that only the user can open the connection
+		for _, th := range e.things {
+			th.untouched = true
+		}
+	}
+	return err
 }
 
 // isLink writes down that there is a symbolic link at a place, which the server has shown as the folder that
@@ -1075,6 +1100,7 @@ func (s *Service) settleErase(r *run, it item, u upload) {
 // go: everything else would stay where no list has it.
 func (s *Service) ForgetEntries(ctx context.Context, f wire.ForgetTrash) (forgotten wire.ForgottenTrash, err error) {
 	from := map[string]bool{} // the transfers with news
+	forgotten.Entries = []wire.TrashEntry{}
 	err = s.db.Write(ctx, func(tx *sql.Tx) error {
 		rows, err := forgettable(tx, f)
 		if err != nil {
@@ -1088,6 +1114,9 @@ func (s *Service) ForgetEntries(ctx context.Context, f wire.ForgetTrash) (forgot
 			}
 			from[id] = true
 			left.add(e.at())
+			one := e.show()
+			one.Transfer = id
+			forgotten.Entries = append(forgotten.Entries, one)
 		}
 		forgotten.Removed = len(rows)
 		return dropDoubts(tx, left)

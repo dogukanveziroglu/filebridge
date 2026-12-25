@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -195,6 +196,10 @@ func TestEraseAtTheTerminal(t *testing.T) {
 			}
 			if agrees != (len(f.queue.erases) == 1) || agrees != (r.code == exitOK) {
 				t.Errorf("%s, %q: got %+v, sent %+v", test.name, typed, r, f.queue.erases)
+			}
+			// The engine has to know what the user has agreed to.
+			if want := map[string]int64{"e_1": 2, "e_2": 0, "e_3": 0}; agrees && test.name == "chosen ones" && !maps.Equal(f.queue.erases[0].Holds, want) {
+				t.Errorf("sent %+v, want %v", f.queue.erases[0], want)
 			}
 			if !agrees {
 				contains(t, test.name, r.errOut, "nothing was deleted")

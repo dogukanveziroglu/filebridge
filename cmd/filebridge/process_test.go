@@ -656,6 +656,8 @@ func TestDamagedListOfTransfers(t *testing.T) {
 	engine, _ := startEngine(t, folder)
 	r := (&fakeEngine{home: folder}).run(t, "", "status")
 	contains(t, "status", r.out, "Warning: The list of transfers and of the trash was damaged", file+".damaged-")
+	(&fakeEngine{home: folder}).run(t, "", "engine", "stop") // it says that at its start, but not before somebody can ask it
+	engine.waitForExit(t, exitOK)
 	contains(t, "engine", engine.out.String(), "NOTICE: The list of transfers and of the trash was damaged")
 	kept, _ := filepath.Glob(file + ".damaged-*")
 	if len(kept) != 1 {

@@ -246,7 +246,7 @@ func TestAdviceForManyThings(t *testing.T) {
 		{"many", func() { fail(wire.CodePathNotFound, "c_1", 8); fail(wire.CodePathNotFound, wire.LocalID, 3) },
 			[]string{"trash forget --missing c_1\n", "trash forget --missing local\n", "missing at another time", "!forget e_0"}},
 		{"a server that cannot do it", func() { fail(wire.CodeCannotErase, "c_1", 2) },
-			[]string{"!retry", "delete the folders of the trash with another program", "trash forget e_0 e_1\n", "!yourself"}},
+			[]string{"!retry", "for the reasons above", "delete them in the trash with another program", "trash forget e_0 e_1\n", "!yourself"}},
 		{"many there", func() { fail(wire.CodeCannotErase, "c_1", 11) }, []string{"!retry", "trash forget ID...\n"}},
 		{"both", func() { fail(wire.CodeCannotErase, "c_1", 1); fail(wire.CodePathNotFound, wire.LocalID, 1) },
 			[]string{"transfers retry t_1\n", "with: ", "trash forget e_0\n", "trash forget e_1\n"}},
@@ -353,32 +353,20 @@ func TestForget(t *testing.T) {
 			t.Errorf("%q: got %+v, sent %+v", test.args, r, f.queue.forget)
 		}
 	}
-	if r := f.run(t, "", "trash", "forget", "e_1", "--json"); r.out != `{"removed":2}`+"\n" {
-		t.Errorf("--json: %+v", r)
-	}
 
-	// With --missing, nobody has named the things, and afterwards no list has them any more.
-	missing, denied, elsewhere := binned("e_1", "docs", wire.Folder, nil), binned("e_2", "b", wire.File, nil), binned("e_3", "srv/a", wire.File, nil)
-	missing.Problem, denied.Problem = &wire.ErrorPayload{Code: wire.CodePathNotFound}, &wire.ErrorPayload{Code: wire.CodeRemoteDenied}
-	elsewhere.Connection, elsewhere.Problem = wire.LocalID, missing.Problem
-	const inOne, inOther = "c_1:docs/, in the trash at c_1:bin/docs\n", "/srv/a, in the trash at /bin/srv/a\n"
-	for _, test := range []struct {
-		args  []string
-		keeps string // what has stayed, because another transfer works with it, for example
-		want  string
-	}{{nil, "", inOne + inOther}, {[]string{"c_1"}, "", inOne}, {nil, "e_1", inOther}} {
-		f.queue.keeps = map[string]bool{test.keeps: true}
-		f.queue.trash = map[string]wire.Trash{
-			"":    {Entries: []wire.TrashEntry{missing, denied}, Next: ptr("+1")},
-			"+1":  {Entries: []wire.TrashEntry{elsewhere, binned("e_4", "c", wire.File, nil)}},
-			"c_1": {Entries: []wire.TrashEntry{missing, denied}},
-		}
-		if r := f.run(t, "", append([]string{"trash", "forget", "--missing"}, test.args...)...); r.code != exitOK || r.out != test.want+"Taken off the list: 2\n" {
-			t.Errorf("%+v: got %+v", test, r)
-		}
+	// With --missing, nobody has named the things, and afterwards no list has them any more. So the engine says it.
+	folder, elsewhere := binned("e_1", "docs", wire.Folder, nil), binned("e_3", "srv/a", wire.File, nil)
+	elsewhere.Connection = wire.LocalID
+	f.queue.forgotten = []wire.TrashEntry{folder, elsewhere}
+	const want = "c_1:docs/, in the trash at c_1:bin/docs\n/srv/a, in the trash at /bin/srv/a\nTaken off the list: 2\n"
+	if r := f.run(t, "", "trash", "forget", "--missing"); r.code != exitOK || r.out != want {
+		t.Errorf("--missing: %+v", r)
 	}
-	if r := f.run(t, "", "trash", "forget", "--missing", "--json"); r.out != `{"removed":2}`+"\n" {
-		t.Errorf("--missing --json: %+v", r)
+	if r := f.run(t, "", "trash", "forget", "e_1", "e_3"); r.code != exitOK || r.out != "Taken off the list: 2\n" {
+		t.Errorf("with ids: %+v", r)
+	}
+	if r := f.run(t, "", "trash", "forget", "e_1", "--json"); !strings.HasPrefix(r.out, `{"removed":2,"entries":[{"id":"e_1",`) {
+		t.Errorf("--json: %+v", r)
 	}
 
 	f.queue.fail = map[string]error{"forget": wire.Errorf(wire.CodeBadRequest, "e_1 has no problem")}

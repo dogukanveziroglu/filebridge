@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -792,6 +793,48 @@ func TestEraseUnclear(t *testing.T) {
 }
 
 // Only what has a problem can be taken off the list, and nobody takes off what is on its way.
+// Nobody knows whether a folder has got into the trash, so the list shows nothing inside of it. That turns out while
+// the user still reads the question. What he has not seen then must not go with it.
+func TestEraseHoldsMoreThanSeen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		for _, path := range []string{"k/a", "k/b", "k/c"} {
+			b.files.servers[there].put(path, path)
+		}
+		b.finish(b.remove(at(there, "k/a"), at(there, "k/c")).ID)
+		b.unanswered(true)
+		b.finish(b.remove(at(there, "k")).ID)
+		k := b.entry("k")
+		erase := func(e wire.EraseTrash) error {
+			_, err := b.EraseTrash(t.Context(), e)
+			return err
+		}
+		if k.Holds != 0 || !k.Unclear {
+			t.Fatalf("got %+v", k)
+		}
+		b.eraseOne(b.entry("k/a").ID) // which finds it out, and leaves k/a alone
+		if now := b.entry("k"); now.Holds != 2 || now.Unclear {
+			t.Fatalf("got %+v", now)
+		}
+		for _, seen := range []map[string]int64{{k.ID: k.Holds}, {k.ID: 1}, {}, {"other": 7}} {
+			wantCode(t, erase(wire.EraseTrash{IDs: []string{k.ID}, Holds: seen}), wire.CodeChanged)
+		}
+		wantCode(t, erase(wire.EraseTrash{All: &wire.AllTrash{Seen: b.totals(wire.TrashFilter{}).Seen}, Holds: map[string]int64{}}), wire.CodeBadRequest)
+		time.Sleep(time.Minute)
+		if got := b.inTrash(); len(got) != 3 {
+			t.Errorf("the list has %q", got)
+		}
+		tr, err := b.EraseTrash(t.Context(), wire.EraseTrash{IDs: []string{k.ID}, Holds: map[string]int64{k.ID: 3}}) // one has gone since
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tr = b.finish(tr.ID); tr.Files.Done != 1 || len(b.trash("")) != 0 {
+			t.Errorf("got %+v, and the list has %q", tr.Files, b.inTrash())
+		}
+		b.clean(t)
+	})
+}
+
 func TestForgetEntries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBench(t)
@@ -805,7 +848,20 @@ func TestForgetEntries(t *testing.T) {
 		b.finish(b.remove(at(there, "c"), at(there, "stuck")).ID)
 		b.finish(b.remove(at(here, "x")).ID)
 		forget := func(f wire.ForgetTrash) (int, error) {
+			before := map[string]wire.TrashEntry{}
+			for _, e := range b.trash("") {
+				before[e.ID] = e
+			}
 			got, err := b.ForgetEntries(t.Context(), f)
+			if len(got.Entries) != got.Removed {
+				t.Errorf("%d are gone, and named are %+v", got.Removed, got.Entries)
+			}
+			for _, e := range got.Entries { // it is the last time that somebody says where they are
+				old := before[e.ID]
+				if old.Holds = 0; !reflect.DeepEqual(e, old) || e.Place == "" || e.Transfer == "" || slices.ContainsFunc(b.trash(""), func(left wire.TrashEntry) bool { return left.ID == e.ID }) {
+					t.Errorf("got %+v, and the list had %+v", e, old)
+				}
+			}
 			return got.Removed, err
 		}
 		ids := func(paths ...string) (ids []string) {

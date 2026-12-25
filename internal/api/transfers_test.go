@@ -484,7 +484,7 @@ func (q *fakeQueue) EraseTrash(_ context.Context, e wire.EraseTrash) (wire.Trans
 func (q *fakeQueue) ForgetEntries(_ context.Context, f wire.ForgetTrash) (wire.ForgottenTrash, error) {
 	q.forget = f
 	_, err := q.note("forget")
-	return wire.ForgottenTrash{Removed: 7}, err
+	return wire.ForgottenTrash{Removed: 7, Entries: []wire.TrashEntry{}}, err
 }
 
 func TestTrashRoutes(t *testing.T) {
@@ -541,8 +541,13 @@ func TestEraseRoutes(t *testing.T) {
 			t.Errorf("everything: sent %+v", all)
 		}
 
+		answer[wire.Transfer](t, send("/v1/trash/erase", `{"ids":["e_1","e_2"],"holds":{"e_1":3}}`), http.StatusCreated)
+		if e := f.queue.erase; len(e.IDs) != 2 || len(e.Holds) != 1 || e.Holds["e_1"] != 3 {
+			t.Errorf("sent %+v", e)
+		}
+
 		for body, connection := range map[string]string{`{"missing":true}`: "", `{"missing":true,"connection":"c_1"}`: "c_1"} {
-			if w := send("/v1/trash/forget", body); w.Code != http.StatusOK || w.Body.String() != `{"removed":7}` {
+			if w := send("/v1/trash/forget", body); w.Code != http.StatusOK || w.Body.String() != `{"removed":7,"entries":[]}` {
 				t.Errorf("%s: got %d %s", body, w.Code, w.Body)
 			}
 			if got := f.queue.forget; !got.Missing || got.IDs != nil || (got.Connection != nil) != (connection != "") || got.Connection != nil && *got.Connection != connection {

@@ -1132,3 +1132,45 @@ func TestEraseBesideAServerAtWork(t *testing.T) {
 		b.clean(t)
 	})
 }
+
+// While the engine asks whether the folder is there, another transfer finds out that the password is wrong. So the
+// request to delete is never sent, and nothing may count as half gone.
+func TestEraseThatWasNeverSent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		v.put("d/a", "a")
+		v.put("e", "e")
+		b.finish(b.remove(at(there, "d")).ID)
+		b.files.waiting("folder c_1:.filebridge-trash/op")
+		erase := b.erase("d")
+		time.Sleep(500 * time.Millisecond)
+		b.files.failing("list c_1:", 1, wire.Errorf(wire.CodeRemoteAuthFailed, "wrong password"))
+		other := b.create("", at(here, ""), at(there, "e"))
+		time.Sleep(time.Minute)
+		for _, id := range []string{erase.ID, other.ID} {
+			if tr := b.get(id); tr.State != wire.TransferWaiting || tr.Reason.Code != wire.CodeRemoteAuthFailed {
+				t.Fatalf("got %s, %+v", tr.State, tr.Reason)
+			}
+		}
+		if n := b.files.count("erase "); n != 0 {
+			t.Fatalf("the server was asked %d times to delete", n)
+		}
+		if e := b.entry("d"); e.Incomplete {
+			t.Errorf("nothing was sent, and the list has %+v", e)
+		}
+		if _, err := b.Cancel(t.Context(), erase.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Resume(t.Context(), other.ID); err != nil {
+			t.Fatal(err)
+		}
+		b.finish(other.ID)
+		time.Sleep(time.Minute)
+		b.finish(b.restoreOne("d").ID)
+		if got := b.without(there); got["d/a"] != "a" {
+			t.Errorf("got %v", got)
+		}
+		b.clean(t)
+	})
+}

@@ -499,7 +499,7 @@ func TestAnswerToADeletionIsLost(t *testing.T) {
 				})
 				p.allGone(p.erase(l.chosen...), l)
 				if arrived.Load() < number {
-					t.Logf("only %d requests of this kind have arrived, so this test proves nothing about them", arrived.Load())
+					t.Errorf("only %d requests of this kind have arrived, so this proves nothing about them", arrived.Load())
 				}
 			})
 		}

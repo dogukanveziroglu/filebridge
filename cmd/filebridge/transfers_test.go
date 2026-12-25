@@ -20,19 +20,19 @@ import (
 
 // fakeQueue has one transfer, which takes the next step whenever somebody asks for it.
 type fakeQueue struct {
-	mu      sync.Mutex
-	steps   []wire.Transfer               // the last one stays
-	pages   map[string]wire.TransferItems // by state and cursor
-	trash   map[string]wire.Trash         // by connection and cursor
-	which   wire.TrashFilter              // by the last Trash
-	erases  []wire.EraseTrash
-	forget  *wire.ForgetTrash
-	keeps   map[string]bool // the missing entries that ForgetEntries leaves in the list
-	refuse  func() error    // the answer of EraseTrash, if set
-	created *wire.NewTransfer
-	calls   []string
-	fail    map[string]error // the calls that fail
-	asked   func()           // called by Get, if set
+	mu        sync.Mutex
+	steps     []wire.Transfer               // the last one stays
+	pages     map[string]wire.TransferItems // by state and cursor
+	trash     map[string]wire.Trash         // by connection and cursor
+	which     wire.TrashFilter              // by the last Trash
+	erases    []wire.EraseTrash
+	forget    *wire.ForgetTrash
+	forgotten []wire.TrashEntry // what ForgetEntries has taken off the list
+	refuse    func() error      // the answer of EraseTrash, if set
+	created   *wire.NewTransfer
+	calls     []string
+	fail      map[string]error // the calls that fail
+	asked     func()           // called by Get, if set
 }
 
 func (q *fakeQueue) call(name string) (wire.Transfer, error) {
@@ -584,11 +584,5 @@ func (q *fakeQueue) EraseTrash(_ context.Context, e wire.EraseTrash) (wire.Trans
 
 func (q *fakeQueue) ForgetEntries(_ context.Context, f wire.ForgetTrash) (wire.ForgottenTrash, error) {
 	q.forget = &f
-	for which, page := range q.trash {
-		page.Entries = slices.DeleteFunc(slices.Clone(page.Entries), func(e wire.TrashEntry) bool {
-			return f.Missing && !q.keeps[e.ID] && e.Problem != nil && e.Problem.Code == wire.CodePathNotFound
-		})
-		q.trash[which] = page
-	}
-	return wire.ForgottenTrash{Removed: 2}, q.fail["forget"]
+	return wire.ForgottenTrash{Removed: 2, Entries: q.forgotten}, q.fail["forget"]
 }

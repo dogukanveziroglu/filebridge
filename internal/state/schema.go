@@ -187,6 +187,7 @@ CREATE INDEX trash_by_place ON trash (connection, place_key);
 const eraseTables = `
 -- The time of a file, as in items. NULL if nobody knows.
 ALTER TABLE trash ADD COLUMN mtime TEXT;
+UPDATE trash SET mtime = items.mtime FROM items WHERE items.n = trash.item AND trash.kind = 'file';
 -- If a part of it can be gone for good, the number of the entry that was to be deleted then: this one,
 -- or a folder around it. Otherwise 0. It cannot be brought back any more.
 ALTER TABLE trash ADD COLUMN erased INTEGER NOT NULL DEFAULT 0;

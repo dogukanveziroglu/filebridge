@@ -245,8 +245,12 @@ type RestoreTrash struct {
 
 // EraseTrash is the body of POST /v1/trash/erase, with either IDs or All.
 type EraseTrash struct {
-	IDs []string  `json:"ids,omitempty"`
-	All *AllTrash `json:"all,omitempty"`
+	IDs []string `json:"ids,omitempty"`
+	// Holds is what the user has seen of these, by id: how many other entries go along with each, see
+	// TrashEntry.Holds. If one has more by now, the error is "changed" and nothing happens. Without it, nobody has
+	// looked.
+	Holds map[string]int64 `json:"holds,omitzero"`
+	All   *AllTrash        `json:"all,omitempty"`
 }
 
 // TrashFilter chooses entries of the trash.
@@ -275,9 +279,11 @@ type ForgetTrash struct {
 	Connection *string `json:"connection,omitzero"`
 }
 
-// ForgottenTrash is the answer to POST /v1/trash/forget.
+// ForgottenTrash is the answer to POST /v1/trash/forget. Afterwards, nothing says any more where these things
+// were.
 type ForgottenTrash struct {
-	Removed int `json:"removed"`
+	Removed int          `json:"removed"`
+	Entries []TrashEntry `json:"entries"`
 }
 
 // NewFolder is the body of POST /v1/connections/{id}/folders. With Parents, the folders above are

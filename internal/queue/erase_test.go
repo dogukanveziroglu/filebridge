@@ -404,6 +404,20 @@ func TestLinkGoesWithItsFolder(t *testing.T) {
 		if got := b.totals(wire.TrashFilter{}); got.Things != 3 || got.Holds != 0 {
 			t.Errorf("got %+v", got)
 		}
+		// Without the link, nobody would find y any more. So that goes first, however long it takes.
+		b.files.hook = func(_ context.Context, call string) error {
+			if strings.HasPrefix(call, "erase ") && strings.HasSuffix(call, "/data/.filebridge-trash/op") {
+				time.Sleep(time.Minute)
+			}
+			return nil
+		}
+		if tr := b.finish(b.empty().ID); tr.Files != (wire.FileCounts{Total: 2, Done: 2}) || len(b.trash("")) != 0 {
+			t.Errorf("got %+v, and the list has %q", tr.Files, b.inTrash())
+		}
+		if got, want := b.without(there), map[string]string{"disk/": "", "home/": ""}; !maps.Equal(got, want) {
+			t.Errorf("got %v, want %v", got, want)
+		}
+		b.clean(t)
 	})
 }
 

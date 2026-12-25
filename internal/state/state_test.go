@@ -207,6 +207,37 @@ func TestDoubtsOfAnOldDatabase(t *testing.T) {
 	}
 }
 
+// The time of a file proves that it is still the one that was deleted. Before the update, only its item had that.
+func TestTimesOfAnOldDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), fileName)
+	db := &DB{write: connect(path, 1, "_txlock=immediate"), read: connect(path, 1)}
+	t.Cleanup(func() { db.Close() })
+	if err := db.prepare(migrations[:2]); err != nil {
+		t.Fatal(err)
+	}
+	_, err := db.write.Exec(`
+		INSERT INTO trash (n, id, transfer, transfer_id, item, connection, path, place, place_key, kind, created_at) VALUES
+			(1, 'file',    1, 't_1', 1, 'c', 'a', 't/a', 'T/A', 'file', 0),
+			(2, 'folder',  1, 't_1', 2, 'c', 'b', 't/b', 'T/B', 'tree', 0),
+			(3, 'no time', 1, 't_1', 3, 'c', 'c', 't/c', 'T/C', 'file', 0),
+			(4, 'removed', 9, 't_9', 9, 'c', 'd', 't/d', 'T/D', 'file', 0);
+		INSERT INTO items (n, transfer, kind, source_connection, source_path, target_path, state, how, mtime) VALUES
+			(1, 1, 'file', 'c', 'a', 'a', 'done', 'trash', '2026-12-24T10:00:00Z'),
+			(2, 1, 'tree', 'c', 'b', 'b', 'done', 'trash', '2026-12-24T11:00:00Z'),
+			(3, 1, 'file', 'c', 'c', 'c', 'done', 'trash', NULL)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.prepare(migrations); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	err = db.write.QueryRow("SELECT group_concat(format('%s %s', id, coalesce(mtime, '-')), ', ' ORDER BY n) FROM trash").Scan(&got)
+	if want := "file 2026-12-24T10:00:00Z, folder -, no time -, removed -"; err != nil || got != want {
+		t.Errorf("got %s, want %s, %v", got, want, err)
+	}
+}
+
 func TestNewerVersion(t *testing.T) {
 	dir := t.TempDir()
 	db := open1(t, dir)
