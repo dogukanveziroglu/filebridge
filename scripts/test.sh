@@ -79,7 +79,7 @@ TestCorruptedUploads 50 TestTransfersAfterARestart 40
 share() { # FOLDER NUMBER OF
 	local files
 	files=$(go list -f '{{join .TestGoFiles " "}} {{join .XTestGoFiles " "}}' "./$1") || return 1
-	(cd "$1" && grep -hoE '^func Test[A-Z0-9][A-Za-z0-9_]*' $files) | cut -c6- | grep -vx TestMain |
+	(cd "$1" && grep -hoE '^func Test([^a-z(][^(]*)?[(]' $files) | cut -c6- | tr -d '(' | grep -vx TestMain |
 		SECONDS_OF=$seconds awk -v folder="$1:" '
 			BEGIN {
 				n = split(ENVIRON["SECONDS_OF"], word)
@@ -92,10 +92,12 @@ share() { # FOLDER NUMBER OF
 }
 
 # all_shares fails if the workflow has not all of them. Nobody would miss the tests of the others.
-all_shares() { # NAME OF
+all_shares() { # NAME NUMBER OF
 	local number
-	for number in $(seq "$2"); do
-		grep -q "parts: [^,}]*$1-$number-of-$2[ ,]" .github/workflows/ci.yml || { echo "no computer has $1-$number-of-$2" >&2 && exit 2; }
+	[ "$2" -le "$3" ] || { echo "there is no $1-$2-of-$3" >&2 && exit 2; }
+	for number in $(seq "$3"); do
+		grep -qE "^ *- [{] os: ubuntu-latest, parts: [^,}]*$1-$number-of-$3[ ,].*race: -race" .github/workflows/ci.yml ||
+			{ echo "no computer has $1-$number-of-$3" >&2 && exit 2; }
 	done
 }
 
@@ -169,8 +171,8 @@ for part; do
 	case $part in
 	queue | programs) $part 1 1 ;;
 	queue-[1-9]-of-[1-9] | programs-[1-9]-of-[1-9])
-		all_shares "${part%%-*}" "${part##*-}"
 		number=${part#*-}
+		all_shares "${part%%-*}" "${number%%-*}" "${part##*-}"
 		"${part%%-*}" "${number%%-*}" "${part##*-}"
 		;;
 	rcl-files | rcl-rest) rcl "${part#rcl-}" ;;
