@@ -888,7 +888,7 @@ func TestRetryAfterAnotherErase(t *testing.T) {
 			first := b.finish(b.erase("d/a").ID)
 			b.files.set(func() { v.files[place] = &data{text: "something else", mtime: time.Now()} })
 			b.finish(b.erase("d/a").ID) // which refuses it
-			if chosenAgain { // but it cannot be deleted
+			if chosenAgain {            // but it cannot be deleted
 				b.finish(b.erase("d/a").ID)
 			}
 			b.files.set(func() { v.stuck = nil })
@@ -926,6 +926,81 @@ func TestRetryAfterAnotherErase(t *testing.T) {
 		if len(b.trash("")) != 0 {
 			t.Errorf("the list has %q", b.inTrash())
 		}
+		b.clean(t)
+	})
+}
+
+// An erase has deleted a part of a folder. Then an old restore is tried again, and says that nothing can come back any
+// more. That is the last thing that the list says about the folder, but nothing else is in its place.
+func TestRetryAfterARestore(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		v.put("d/a", "a")
+		v.put("d/b", "b")
+		b.finish(b.remove(at(there, "d")).ID)
+		b.files.failing("move", 1, &Refused{Err: errBadLuck, Lasting: true})
+		back := b.finish(b.restoreOne("d").ID)
+		b.files.set(func() { v.stuck = map[string]bool{b.placeOf("d") + "/b": true} })
+		erase := b.finish(b.erase("d").ID)
+		if back = b.again(back.ID); back.Files.Failed != 1 || !b.entry("d").Incomplete {
+			t.Fatalf("got %+v", back.Files)
+		}
+		b.files.set(func() { v.stuck = nil })
+		if erase = b.again(erase.ID); erase.Files.Done != 1 || len(b.trash("")) != 0 {
+			t.Errorf("got %+v, and the list has %q", erase.Files, b.inTrash())
+		}
+		b.clean(t)
+	})
+}
+
+// Two erases of the same folder could not delete it. When that is possible again, it does not matter which one is tried
+// again: they would delete the same things, and the user has seen all of them.
+func TestRetryOfTheFirstOfTwo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		v.put("k/a", "a")
+		v.put("k/b", "b")
+		b.finish(b.remove(at(there, "k/a")).ID)
+		b.finish(b.remove(at(there, "k")).ID)
+		b.files.set(func() { v.stuck = map[string]bool{b.placeOf("k") + "/b": true} })
+		first, second := b.finish(b.erase("k").ID), b.finish(b.erase("k").ID)
+		if first.Files.Failed != 1 || second.Files.Failed != 1 {
+			t.Fatalf("got %+v and %+v", first.Files, second.Files)
+		}
+		b.files.set(func() { v.stuck = nil })
+		if first = b.again(first.ID); first.Files.Done != 1 || len(b.trash("")) != 0 {
+			t.Errorf("got %+v, and the list has %q", first.Files, b.inTrash())
+		}
+		b.clean(t)
+	})
+}
+
+// Another transfer still works with something in the folder that an erase could not delete. So the user hears which one
+// that is, and not that he has to choose the folder again: that would be refused too.
+func TestRetryDuringAnotherTransfer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		v.put("k/a", "a")
+		v.put("k/b", "b")
+		b.finish(b.remove(at(there, "k/a")).ID)
+		b.finish(b.remove(at(there, "k")).ID)
+		b.files.set(func() { v.stuck = map[string]bool{b.placeOf("k") + "/b": true} })
+		first := b.finish(b.erase("k").ID)
+		if first.Files.Failed != 1 {
+			t.Fatalf("got %+v", first.Files)
+		}
+		b.files.set(func() { v.stuck, v.down = nil, errUnreachable })
+		second := b.erase("k")
+		time.Sleep(time.Minute)
+		_, err := b.Retry(t.Context(), first.ID)
+		if e := wantCode(t, err, wire.CodeInUse); e.Details == nil || e.Details.Transfer != second.ID {
+			t.Errorf("got %+v", e.Details)
+		}
+		b.files.set(func() { v.down = nil })
+		b.finish(second.ID)
 		b.clean(t)
 	})
 }
