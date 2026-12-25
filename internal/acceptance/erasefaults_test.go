@@ -31,12 +31,13 @@ import (
 
 // load is a trash with a large folder and many small things that shall go, and with others that stay.
 type load struct {
-	trash  string            // the folder of the operation
-	chosen []wire.TrashEntry // what an erase gets
-	files  int               // how many files are in that
-	before tree              // when the things were still at their old places
-	full   tree              // when they were in the trash
-	kept   map[string]string // the entries that nobody has chosen, by their old paths
+	trash   string            // the folder of the operation
+	folders []string          // in the large one, in the order in which the system lists them
+	chosen  []wire.TrashEntry // what an erase gets
+	files   int               // how many files are in that
+	before  tree              // when the things were still at their old places
+	full    tree              // when they were in the trash
+	kept    map[string]string // the entries that nobody has chosen, by their old paths
 }
 
 // fill deletes many things. It can be called again when they are gone.
@@ -78,6 +79,14 @@ func (p *place) fill() *load {
 	id := p.remove(p.sources(chosen...)...)
 	p.wholeWithWarnings(id, len(chosen))
 	l.trash = p.trashOf("things", id)
+	large, err := os.Open(p.disk(l.trash + "/large"))
+	if err == nil {
+		l.folders, err = large.Readdirnames(-1)
+		err = errors.Join(err, large.Close())
+	}
+	if err != nil {
+		p.t.Fatal(err)
+	}
 	l.kept = map[string]string{}
 	for _, entry := range p.inTrash(chosen...) {
 		if strings.HasPrefix(entry.Path, "things/next to it") {
@@ -96,27 +105,42 @@ func (p *place) left(l *load) int {
 	return filesIn(p.t, p.disk(l.trash)) - 2 // those next to it
 }
 
-// filesIn counts the files below a folder from which somebody may take them away right now.
-func filesIn(t *testing.T, folder string) (files int) {
+// lookIn calls look for everything below a folder from which somebody may take things away right now.
+func lookIn(t *testing.T, folder string, look func(full string, d fs.DirEntry)) {
 	t.Helper()
-	err := filepath.WalkDir(folder, func(_ string, d fs.DirEntry, err error) error {
-		if err == nil && d.Type().IsRegular() {
-			files++
-		}
+	err := filepath.WalkDir(folder, func(full string, d fs.DirEntry, err error) error {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
+		}
+		if err == nil && full != folder {
+			look(full, d)
 		}
 		return err
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// filesIn counts the files below such a folder.
+func filesIn(t *testing.T, folder string) (files int) {
+	t.Helper()
+	lookIn(t, folder, func(_ string, d fs.DirEntry) {
+		if d.Type().IsRegular() {
+			files++
+		}
+	})
 	return files
 }
 
-// awaitLeft waits until no more than some files of the load are left, or until the transfer has ended.
+// awaitLeft waits until no more than some files of the load are left, or until the transfer has ended. On this
+// computer that is a guess.
 func (p *place) awaitLeft(id string, l *load, files int) {
 	p.t.Helper()
+	if p.server == nil {
+		p.awaitFolderGone(id, l, len(l.folders)*(l.files-files)/l.files)
+		return
+	}
 	for deadline := time.Now().Add(8 * time.Minute); ; {
 		begin := time.Now()
 		left := p.left(l)
@@ -132,6 +156,28 @@ func (p *place) awaitLeft(id string, l *load, files int) {
 		}
 		// The engine needs the processor too, above all on a slow computer.
 		time.Sleep(time.Since(begin))
+	}
+}
+
+// awaitFolderGone waits until one of the many folders of the load is gone, or until the transfer has ended. The
+// engine takes them in the order in which the system lists them, and nobody can count the files as fast as it
+// deletes them.
+func (p *place) awaitFolderGone(id string, l *load, i int) {
+	p.t.Helper()
+	folder := p.disk(l.trash + "/large/" + l.folders[min(max(i, 0), len(l.folders)-1)])
+	for begin, asked := time.Now(), time.Now(); ; time.Sleep(50 * time.Microsecond) {
+		if _, err := os.Lstat(folder); errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+		if time.Since(asked) < 50*time.Millisecond {
+			continue
+		}
+		asked = time.Now()
+		if tr := p.transfer(http.MethodGet, id, ""); tr.State != wire.TransferActive && tr.State != wire.TransferWaiting {
+			return
+		} else if time.Since(begin) > 8*time.Minute {
+			p.t.Fatalf("%s is still there: %s", folder, summary(tr))
+		}
 	}
 }
 
@@ -830,7 +876,8 @@ func TestDeleteForGoodWhatNeverGotThere(t *testing.T) {
 		t.Errorf("the thing has never left its place: %s, %+v", summary(tr), p.items(erase, ""))
 	}
 	p.wantTrash(nil)
-	now := inventory(t, p.root).withoutTrash()
+	p.awaitGone("docs/.filebridge-trash")
+	now := inventory(t, p.root)
 	now.anyTime("docs")
 	compareTrees(t, "the disk", now, before)
 }

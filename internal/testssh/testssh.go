@@ -107,6 +107,8 @@ type Server struct {
 	silence  int           // how many new connections to ignore
 	accepted int
 	logins   int
+	keys     int // how often SetHostKeys was called
+	newKeys  int // the logins since then, on connections with these keys
 	wrong    int
 	closed   bool
 }
@@ -196,6 +198,8 @@ func (s *Server) SetHostKeys(keys ...ssh.Signer) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.hostKeys = keys
+	s.keys++
+	s.newKeys = 0
 }
 
 // DropConnections closes all open connections, like a restart of the server.
@@ -265,6 +269,14 @@ func (s *Server) LoginAttempts() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.logins
+}
+
+// LoginAttemptsWithNewKeys returns how many of them have arrived on connections that have seen the keys of
+// the last SetHostKeys. One with the old keys can still be at its login then.
+func (s *Server) LoginAttemptsWithNewKeys() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.newKeys
 }
 
 // WrongPasswords returns how many of the login requests had a wrong password. Some servers lock an
@@ -387,7 +399,7 @@ func (s *Server) accept() {
 
 // sshConfig is called with the lock held.
 func (s *Server) sshConfig() *ssh.ServerConfig {
-	errRefused := errors.New("login refused")
+	errRefused, keys := errors.New("login refused"), s.keys
 	config := &ssh.ServerConfig{
 		PasswordCallback: func(meta ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 			if s.cfg.OnLogin != nil {
@@ -409,6 +421,9 @@ func (s *Server) sshConfig() *ssh.ServerConfig {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.logins++
+			if keys == s.keys {
+				s.newKeys++
+			}
 			if method == "password" && err != nil {
 				s.wrong++
 			}

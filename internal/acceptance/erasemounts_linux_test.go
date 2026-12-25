@@ -1,6 +1,7 @@
 package acceptance
 
 import (
+	"io/fs"
 	"net/http"
 	"os/exec"
 	"path"
@@ -220,9 +221,21 @@ func TestDiskThatIsMountedMeanwhile(t *testing.T) {
 		cover := func(l *load) {
 			precious = inventory(t, p.disk("precious"))
 			// The engine works in some folder now. All others that are left get the disk.
-			mount(`find "$0/$1" -type d -name '[0-9][0-9][0-9]' -prune -exec mount --bind "$0/precious" {} \;`, l.trash)
-			if n := filesNamed(t, p.disk(l.trash), "y.txt"); n < 5 {
-				t.Errorf("only %d disks are mounted", n)
+			var folders []string
+			lookIn(t, p.disk(l.trash), func(full string, d fs.DirEntry) {
+				if numbered, _ := path.Match("[0-9][0-9][0-9]", d.Name()); numbered && d.IsDir() {
+					folders = append(folders, strings.TrimPrefix(full, p.root+"/"))
+				}
+			})
+			mount(`for folder; do mount --bind "$0/precious" "$0/$folder"; done`, folders...)
+			mounted := 0
+			lookIn(t, p.disk(l.trash), func(_ string, d fs.DirEntry) {
+				if d.Name() == "y.txt" {
+					mounted++
+				}
+			})
+			if mounted < 5 {
+				t.Errorf("only %d disks are mounted", mounted)
 			}
 		}
 		check := func(id string, l *load) {
@@ -253,7 +266,10 @@ func TestDiskThatIsMountedMeanwhile(t *testing.T) {
 				} else if n < 6 {
 					return true
 				}
-				<-release
+				select {
+				case <-release:
+				case <-t.Context().Done(): // or a test that has failed would wait for its server for ever
+				}
 			}
 			return true
 		})
@@ -267,16 +283,6 @@ func TestDiskThatIsMountedMeanwhile(t *testing.T) {
 		close(release)
 		check(id, l)
 	})
-}
-
-func filesNamed(t *testing.T, folder, name string) (n int) {
-	t.Helper()
-	for at := range inventory(t, folder) {
-		if path.Base(at) == name {
-			n++
-		}
-	}
-	return n
 }
 
 // The disk with the trash itself is away. Its folder is there and empty, so nothing is at any place. That is
