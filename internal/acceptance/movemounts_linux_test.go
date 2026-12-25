@@ -139,11 +139,11 @@ func TestMoveToADiskThatIsNotMounted(t *testing.T) {
 		}
 	}
 	const files = 2000
-	things, sources := map[string]string{}, []string{}
+	things, names := map[string]string{}, []string{}
 	for i := range files {
 		name := fmt.Sprintf("%04d.jpg", i)
 		things["in/"+name] = name
-		sources = append(sources, "usb/in/"+name)
+		names = append(names, name)
 	}
 	put(t, p.disk("keep"), things)
 	before := inventory(t, p.disk("keep"))
@@ -153,21 +153,42 @@ func TestMoveToADiskThatIsNotMounted(t *testing.T) {
 	if reason := p.leftAlone(only); reason.Code != wire.CodeCannotMove {
 		t.Errorf("from one disk to another: %+v", reason)
 	}
-	id := p.move("usb/out", p.sources(sources...)...)
-	p.halfWay(id, 5)
-	// Otherwise a quick computer is done with all of them before the disk has gone.
+	// The engine stands still while the disk goes. On a busy computer it can be done with all of them
+	// before this test notices that it has begun. Then they go back in the same way.
 	signal := func(s syscall.Signal) {
 		t.Helper()
 		if err := p.process.Process.Signal(s); err != nil {
 			t.Fatal(err)
 		}
 	}
-	signal(syscall.SIGSTOP)
+	from, to, id := "in", "out", ""
+	for try := 1; ; try++ {
+		var sources []wire.Location
+		for _, name := range names {
+			sources = append(sources, p.at("usb/"+from+"/"+name))
+		}
+		id = p.move("usb/"+to, wire.Sources(sources...)...)
+		p.await(id, "under way", func(t wire.Transfer) bool { return t.Files.Done >= 5 })
+		signal(syscall.SIGSTOP)
+		left, err := os.ReadDir(p.disk("keep/" + from))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(left) > 0 {
+			break
+		}
+		signal(syscall.SIGCONT)
+		if try == 10 {
+			t.Fatalf("the engine was always done with all %d files before it could be stopped", files)
+		}
+		p.whole(id, files)
+		from, to = to, from
+	}
 	ask("pull", "pulled")
 	signal(syscall.SIGCONT)
 	// Without it, the system would allow both.
 	p.transfer(http.MethodPost, only, "/retry")
-	late := p.move("usb/out", p.sources("wedding.mp4")...) // the folder is missing now
+	late := p.move("usb/"+to, p.sources("wedding.mp4")...) // the folder is missing now
 	lost := func(what, id string) int64 {
 		t.Helper()
 		got := p.await(id, "waiting", hasStopped)
@@ -207,9 +228,13 @@ func TestMoveToADiskThatIsNotMounted(t *testing.T) {
 		t.Errorf("when the disk is back: %+v", reason)
 	}
 	var ways []rename
-	for name := range things {
-		ways = append(ways, rename{name, "out/" + filepath.Base(name)})
+	for _, name := range names {
+		if to == "out" { // otherwise they are where they were
+			ways = append(ways, rename{"in/" + name, "out/" + name})
+		}
 	}
+	before.anyTime("in")
+	before.anyTime("out")
 	wantInventory(t, p.disk("keep"), before.after(t, nil, ways...))
 	wantTree(t, filepath.Join(base, "usb"), tree{})
 	stays()

@@ -162,3 +162,10 @@
 - **Found (second review bot, right):** the correction for lost connections went by the code of the error, and a gateway that gives up with 503 or 429 has the same code as a lost connection. So a rename could be sent again while the server behind the gateway is still at it.
 - **Done:** it goes by whether there was an answer at all (`Backend.WasLost`).
 - **Files:** `internal/rcl/door.go`, `internal/rcl/transfer/move.go`, `internal/rcl/errors_test.go`
+
+## 2026-12-25 04:39 — Two guards, a test that was too slow, and the settings of the second review bot
+- **Found (CI of main, one job):** the test that pulls a disk in the middle of a move failed, because the engine had moved all 2,000 files before the test noticed that it had begun. The test moves them back now and begins again, until some are left.
+- **Done:** a test keeps the tables of released versions as they are. If only a comment in them changed, every database would count as damaged, and the lists of transfers and of the trash would begin anew. Another test allows only those functions of rclone that somebody has read, because many of them replace or delete files by themselves.
+- **Also:** `kodus-config.yml` and three rules for Kody, which reviews every push. CodeRabbit looks once at each pull request.
+- **Result:** the corrected test passes, also if it is made to come too late three times in a row. Both new tests fail when they should.
+- **Files:** `internal/acceptance/movemounts_linux_test.go`, `imports_test.go`, `internal/state/released_test.go`, `kodus-config.yml`, `.kody/rules/`
