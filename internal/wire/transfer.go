@@ -199,7 +199,7 @@ type TrashEntry struct {
 	// Holds is how many other entries are inside of it. They go with it.
 	Holds int64 `json:"holds"`
 	// Restoring is true while a transfer is on its way that brings it back, and Erasing while one is
-	// that deletes it for good.
+	// that deletes it for good, by itself or with a folder around it.
 	Restoring bool `json:"restoring"`
 	Erasing   bool `json:"erasing"`
 	// Incomplete is true for a folder of which a part can be gone, because an erase has begun with it
