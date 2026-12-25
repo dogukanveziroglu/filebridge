@@ -126,6 +126,12 @@ func Patience(ctx context.Context, extra time.Duration) {
 	}
 }
 
+// WithLimit returns a context with the time limit of Use: it ends once nobody has called Progress for so long. The tests
+// of other packages use it to see whether their work shows enough signs of life.
+func WithLimit(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+	return withIdleLimit(ctx, limit)
+}
+
 // Hashes returns the kinds of hashes that the backend knows. Fs.Hashes must not be called
 // directly: the sftp backend asks the server on the first call, without a lock.
 func (b *Backend) Hashes() hash.Set { return b.hashes() }
@@ -350,6 +356,13 @@ func lookOnDisk(f *local.Fs, path, name string) (wire.Entry, error) {
 	return entry, nil
 }
 
+// ListsLinks reports whether listings show a symbolic link as a link, and not as what it leads to. Only
+// the local disk does.
+func (b *Backend) ListsLinks() bool {
+	f, ok := b.Fs.(*local.Fs)
+	return ok && !isOn(f, "FollowSymlinks")
+}
+
 // NamesIn returns every name that the server shows in a folder, also those that a listing leaves out
 // because nobody can open what has them, or because several things have the same one. isAll says that
 // there are certainly no others.
@@ -394,7 +407,11 @@ func (b *Backend) Flush(path string) error {
 	if err != nil {
 		return err
 	}
-	err = f.Sync()
+	return flushAndClose(f)
+}
+
+func flushAndClose(f *os.File) error {
+	err := f.Sync()
 	if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, syscall.EINVAL) {
 		err = nil // some file systems, mostly those in a network, have no such call
 	}

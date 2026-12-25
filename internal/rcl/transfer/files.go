@@ -1,13 +1,15 @@
 // Package transfer copies files between open backends and proves each copy, and gives things another
 // place in their connection. It implements queue.Files. See docs/design/engine.md, section 8.
 //
-// It never replaces a file at the target and never deletes one at the source. All it ever
-// deletes is what its own uploads have written, and empty folders that it has made for the trash.
+// It never replaces a file at the target and never deletes one at the source. All it ever deletes is
+// what its own uploads have written, empty folders that it has made for the trash, and with Erase what is in
+// the trash.
 package transfer
 
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -59,10 +61,13 @@ type item struct {
 	// unused says that the upload has failed before it wrote anything, so that Discard has nothing
 	// to look for. A server cannot always say so.
 	unused bool
-	// unanswered is when the last rename was sent if it has ended without an answer, on a server that may go
+	// unanswered is when the last request was sent if it has ended without an answer, on a server that may go
 	// on with it. isSlow says that it is probably doing that. See renaming.stillAtWork.
 	unanswered time.Time
 	isSlow     bool
+	// lost is for a folder in the trash: when requests to delete files in it have ended without an answer, by the names
+	// of the files. See davErasing.
+	lost map[string]time.Time
 }
 
 // forget is called when nothing is left to do about the file under the final name.
@@ -70,7 +75,20 @@ func (i *item) forget() { i.wrote, i.sure, i.suspect = "", false, false }
 
 // isNeeded reports whether a later call has to know what this one has learned.
 func (i *item) isNeeded() bool {
-	return i.wrote != "" || i.suspect || !i.proven.IsZero() || i.unused || time.Since(i.unanswered) < goesOnFor
+	return i.wrote != "" || i.suspect || !i.proven.IsZero() || i.unused || time.Since(i.unanswered) < goesOnFor ||
+		i.mayDelete()
+}
+
+// mayDelete reports whether the server can still be at work on a request of this engine to delete one of these files,
+// or any at all if there is no name. Only the time ends that: the answer to a second request for the same file says
+// nothing about the first one, which can still wait behind a gateway.
+func (i *item) mayDelete(names ...string) bool {
+	for name, since := range i.lost {
+		if time.Since(since) < goesOnFor && (len(names) == 0 || slices.Contains(names, name)) {
+			return true
+		}
+	}
+	return false
 }
 
 // take waits until no other call works on the upload. A call that has ended for its caller
@@ -113,8 +131,18 @@ func (t *Files) isBusy(id string) bool {
 // reserve waits until no other call gives something a name. All of them look first whether the name is
 // free, but most servers replace what has got it since then.
 func (t *Files) reserve(ctx context.Context, connection, path string) (leave func(), err error) {
-	_, leave, err = t.take(ctx, connection+"\x00"+folded(path)) // no item has such an id
+	_, leave, err = t.take(ctx, idOfName(connection, path))
 	return leave, err
+}
+
+// idOfName is for Files.items. No item has such an id.
+func idOfName(connection, path string) string { return connection + "\x00" + folded(path) }
+
+// reserved returns what is known about a name that the caller has reserved.
+func (t *Files) reserved(connection, path string) *item {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.items[idOfName(connection, path)]
 }
 
 // folded returns the same text for all names that a disk can take for one, because they differ only in

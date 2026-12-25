@@ -443,3 +443,16 @@ func eventually(t testing.TB, what string, ok func() bool) {
 		}
 	}
 }
+
+// awaits is eventually for a channel that somebody closes.
+func awaits(t testing.TB, what string, done <-chan struct{}) {
+	t.Helper()
+	eventually(t, what, func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	})
+}

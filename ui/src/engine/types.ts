@@ -283,6 +283,7 @@ export type Code =
   | 'exists'
   | 'changed'
   | 'cannot_move'
+  | 'cannot_erase'
   | 'option_invalid'
   | 'option_denied'
   | 'setup_required'

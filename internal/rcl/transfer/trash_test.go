@@ -68,10 +68,8 @@ func TestTrashFolder(t *testing.T) {
 		want["docs/"+name+"/2026-12-23_140322_k3v9/a"] = "in the trash"
 		switch kind := t.Name()[strings.LastIndex(t.Name(), "/")+1:]; kind {
 		case "webdav", "smb": // that could take along what is in it
-		case "local":
-			delete(want, name+"/")
-			fallthrough
 		default:
+			delete(want, name+"/")
 			delete(want, name+"/2026-12-23_140322_k3v9/")
 		}
 		wantTree(t, to.root, want)
@@ -107,17 +105,41 @@ func TestTrashOfAnotherAccount(t *testing.T) {
 // Somebody else could decide with a link where deleted things go.
 func TestTrashIsNoLink(t *testing.T) {
 	t.Parallel()
-	to := localDisk(t)
-	folder(t, to.root, "elsewhere")
-	folder(t, to.root, "docs")
-	link(t, to.root, "docs/.filebridge-trash", "../elsewhere")
-	path, err := New(runtime).TrashFolder(t.Context(), to.at("docs"), "op1")
-	if err != nil || path != "docs/.filebridge-trash-op1" {
-		t.Errorf("%q, %v", path, err)
+	for name, to := range map[string]*target{"local": localDisk(t), "openssh": openSSH(t, nil)} {
+		folder(t, to.root, "elsewhere")
+		folder(t, to.root, "docs")
+		link(t, to.root, "docs/.filebridge-trash", "../elsewhere")
+		path, err := New(runtime).TrashFolder(t.Context(), to.at("docs"), "op1")
+		if err != nil || path != "docs/.filebridge-trash-op1" {
+			t.Errorf("%s: %q, %v", name, path, err)
+		}
+		if got := tree(t, filepath.Join(to.root, "elsewhere")); len(got) != 0 {
+			t.Errorf("%s: %q", name, got)
+		}
 	}
-	if got := tree(t, filepath.Join(to.root, "elsewhere")); len(got) != 0 {
-		t.Errorf("%q", got)
-	}
+}
+
+// Whoever cleans up must not take away a link that somebody has put there.
+func TestTidyLeavesLinksAlone(t *testing.T) {
+	t.Parallel()
+	everyDisk(t, func(t *testing.T, to *target) {
+		folder(t, to.root, "elsewhere/op1")
+		folder(t, to.root, "one/.filebridge-trash")
+		folder(t, to.root, "two")
+		link(t, to.root, "one/.filebridge-trash/op1", "../../elsewhere/op1")
+		link(t, to.root, "two/.filebridge-trash", "../elsewhere")
+		folder(t, to.root, "three/.filebridge-trash-op1")
+		before := tree(t, to.root)
+		files := New(runtime)
+		for _, path := range []string{"one/.filebridge-trash/op1", "three/.filebridge-trash", "three", "gone/.filebridge-trash/op1"} {
+			files.Tidy(t.Context(), to.at(path))
+		}
+		wantTree(t, to.root, before)
+		files.Tidy(t.Context(), to.at("two/.filebridge-trash/op1")) // only the empty folder behind the link
+		if !to.isThere("two/.filebridge-trash") || !to.isThere("elsewhere") {
+			t.Errorf("%q", tree(t, to.root))
+		}
+	})
 }
 
 func TestTrashWithoutADot(t *testing.T) {
@@ -302,6 +324,29 @@ func (t *Files) calls(to *target, path string) int {
 		return i.calls
 	}
 	return 0
+}
+
+// Some FTP servers, such as SwiFTP, delete a folder with everything in it when somebody asks for an empty one
+// to be removed. What another operation has put into it would be gone for good.
+func TestEmptyTrashStaysOnFTP(t *testing.T) {
+	t.Parallel()
+	var to *target
+	to = ftpServer(t, ftpConfig{takesAll: true, drops: func(command, name string) bool {
+		if command != "MKD" || !strings.HasSuffix(name, "/op2") {
+			return false
+		}
+		to.write("new/filebridge-trash/op3/a", "the only one")
+		return true
+	}})
+	to.write("docs/filebridge-trash/op1/a", "the only one")
+	folder(t, to.root, "new")
+	files := New(runtime)
+	files.Tidy(t.Context(), to.at("docs/filebridge-trash/op1"))
+	to.wantFile(t, "docs/filebridge-trash/op1/a", "the only one")
+	if _, err := files.TrashFolder(t.Context(), to.at("new"), "op2"); err == nil {
+		t.Error("the folder was not made")
+	}
+	to.wantFile(t, "new/filebridge-trash/op3/a", "the only one")
 }
 
 // A server can keep quiet about what is in a folder, and then delete it with the folder.

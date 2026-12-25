@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -258,6 +259,9 @@ func (f *fakeFiles) TrashFolder(ctx context.Context, folder wire.Location, opera
 	f.mu.Unlock()
 	return path, cmp.Or(err, f.pass(ctx, "after trash "+folder.Connection+":"+folder.Path))
 }
+
+// Erase implements Files. Nothing in the queue asks for it yet.
+func (f *fakeFiles) Erase(context.Context, Erase, Erasing) error { return errors.ErrUnsupported }
 
 // Tidy implements Files.
 func (f *fakeFiles) Tidy(ctx context.Context, at wire.Location) {

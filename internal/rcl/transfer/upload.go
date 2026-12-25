@@ -586,7 +586,7 @@ func discard(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item, hasSo
 		if !i.suspect && !hasSource() {
 			return kept
 		}
-		if err := o.Remove(ctx); err != nil {
+		if err := remove(ctx, b, o); err != nil {
 			return err
 		}
 	case unknown:
@@ -607,7 +607,7 @@ func discardPartial(ctx context.Context, b *rcl.Backend, u queue.Upload) error {
 		return err
 	}
 	if o != nil {
-		return o.Remove(ctx)
+		return remove(ctx, b, o)
 	}
 	if hasVirtualFolders(b) {
 		return nil
@@ -632,7 +632,7 @@ func discardHidden(ctx context.Context, b *rcl.Backend, name, shown string) erro
 	if o, err := lookAt(ctx, b, shown); err != nil {
 		return err
 	} else if o != nil { // from an earlier try
-		if err := o.Remove(ctx); err != nil {
+		if err := remove(ctx, b, o); err != nil {
 			return err
 		}
 	}
@@ -651,5 +651,25 @@ func discardHidden(ctx context.Context, b *rcl.Backend, name, shown string) erro
 	if err != nil {
 		return err
 	}
-	return o.Remove(ctx)
+	return remove(ctx, b, o)
+}
+
+// remove deletes a file that an upload has written. rclone says that this has worked although an FTP server
+// has refused it (backend/ftp/ftp.go:1496), or a WebDAV server has answered with a list of what it could not
+// delete, or with another address. So there, somebody has to look.
+func remove(ctx context.Context, b *rcl.Backend, o fs.Object) error {
+	if err := o.Remove(ctx); err != nil {
+		return err
+	}
+	if !isFTP(b) && !b.Any(isWebDAV) {
+		return nil
+	}
+	left, err := lookAt(ctx, b, o.Remote())
+	switch {
+	case errors.Is(err, queue.ErrExists):
+		return nil // a folder of somebody else
+	case err == nil && left != nil:
+		return wire.Errorf(wire.CodeRemoteError, "the server still has %q, although it was asked to delete it", o.Remote())
+	}
+	return err
 }

@@ -110,7 +110,9 @@ func connect(path string, connections int, options ...string) *sql.DB {
 	if runtime.GOOS == "windows" {
 		path = "/" + path // file:///C:/...
 	}
-	options = append([]string{"_pragma=busy_timeout(5000)", "_pragma=journal_mode(WAL)"}, options...)
+	// Otherwise SQLite writes parts of the tables into the folder of the system for temporary files. It deletes them
+	// at once, but not if the engine is killed in that moment.
+	options = append([]string{"_pragma=busy_timeout(5000)", "_pragma=journal_mode(WAL)", "_pragma=temp_store(MEMORY)"}, options...)
 	name := url.URL{Scheme: "file", Path: path, OmitHost: true, RawQuery: strings.Join(options, "&")}
 	connector, err := sqlite.NewConnector(name.String())
 	if err != nil {

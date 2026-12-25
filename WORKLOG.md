@@ -188,3 +188,12 @@
 - **Found (CI):** the test that cuts the connection during a copy wants "the server cannot be reached" as the reason why the transfer waits. rclone opens connections one after the other, with pauses of up to two seconds after a failure, so on a slow computer the first step was out of time before it was its turn, and the reason was "no answer in time".
 - **Done:** the test takes both. Both close the connection for a while and cost no attempt.
 - **Files:** `internal/acceptance/faults_test.go`
+
+## 2026-12-25 11:35 — Deleting for good on every kind of server
+- **Done:** `queue.Files.Erase` deletes things in the trash for good, on this computer and over SFTP, SMB, WebDAV and FTP. Nothing asks for it yet: the queue, the commands and the screens come with the next two pull requests. How each server does it, and why, is in `docs/design/erase.md`.
+- **Rule:** nobody can undo it, so what cannot be proven stays, with a reason. That is why WebDAV deletes only files, only on Apache and Nextcloud, and FTP works only with vsftpd, ProFTPD and Pure-FTPd.
+- **Found on the way:** rclone took a refused deletion for a success over FTP and WebDAV, so a temporary file could stay for ever; a question about a link on SMB could wait for ever; over an SFTP server like ProFTPD, deleting a link moved the folder that it leads to. All three have a correction of their own.
+- **Guards:** a test names every function that deletes or renames something, with the reason why that is safe there. CI runs the tests with real vsftpd, ProFTPD and Apache servers.
+- **Result:** eight reviews tried to break it and reported 85 problems. Each one is corrected, was shown to be no fault, or is in the list of accepted risks (section 11 of the design). All parts of `scripts/test.sh` pass with the race detector, as in CI.
+- **Open:** not tested with a real Nextcloud, a Mac disk or Windows. Pure-FTPd is not on CI, because its package needs root.
+- **Files:** `internal/rcl/erase*.go`, `internal/rcl/transfer/erase*.go`, `internal/engine/own.go`, `internal/queue/files.go`

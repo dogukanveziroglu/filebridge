@@ -8,7 +8,7 @@ const statuses: Record<number, Code[]> = {
   404: ['not_found', 'path_not_found'],
   409: ['trust_required', 'not_a_folder', 'store_uninitialised', 'in_use', 'exists', 'changed'],
   421: ['bad_host'],
-  422: ['option_invalid', 'option_denied', 'setup_required', 'cannot_move'],
+  422: ['option_invalid', 'option_denied', 'setup_required', 'cannot_move', 'cannot_erase'],
   423: ['store_locked', 'store_wrong_key'],
   502: ['remote_auth_failed', 'remote_denied', 'remote_error'],
   503: ['remote_unreachable', 'engine_stopping'],

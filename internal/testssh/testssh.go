@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -47,6 +48,24 @@ type Config struct {
 	// Program serves the files in Dir in place of this package. It is a real SFTP server that speaks
 	// on its standard input and output, such as the one of OpenSSH; see OpenSSH.
 	Program string
+	// Links lets this package serve Dir with the functions below, which are otherwise for files in memory, and
+	// with the habit of a certain server.
+	Links Links
+	// Garbles makes a server with a habit show names that are not UTF-8 with U+FFFD in place of the wrong bytes, as
+	// servers in Java do. It does not know these names in requests.
+	Garbles bool
+	// NoLink is what READLINK of a server with a habit says of something that is no link, and with NoReadlink of
+	// everything. The default is that of OpenSSH, "bad message", and with NoReadlink "unsupported".
+	NoLink error
+	// Owner returns the number of the account that has a path, for LSTAT of a server with a habit.
+	Owner func(path string) uint32
+	// AlsoLists has names that a server with a habit adds to every list, as those of folders. They can be any
+	// text.
+	AlsoLists []string
+	// OnDisk returns the number of the disk that has a path, for STATVFS of a server with a habit.
+	OnDisk func(path string) uint64
+	// OnNames runs before a server with a habit sends more names of a folder, 100 at a time.
+	OnNames func(path string, offset int64)
 	// OnRename runs when Program has renamed something, or refused to, and before the client gets
 	// to know. If it returns false, the client gets no answer, and the connection ends.
 	OnRename func() bool
@@ -65,7 +84,8 @@ type Config struct {
 	OnRead  func(path string, offset int64) error
 	OnWrite func(path string, offset int64, data []byte) error
 	// OnCommand runs instead of a change in memory other than writing, and calls do to have
-	// it done. The method is Rename, PosixRename, Remove, Mkdir or another one of sftp.Request.
+	// it done. The method is Rename, PosixRename, Remove, Rmdir, Mkdir, Setstat or another one of
+	// sftp.Request.
 	OnCommand func(method, path, target string, do func() error) error
 	// HasSums makes the server know the programs md5sum and sha1sum, for files in memory.
 	HasSums bool
@@ -110,17 +130,24 @@ func Start(t testing.TB, cfg Config) *Server {
 		conns:    make(map[*conn]bool),
 	}
 	s.files = s.memory
+	if cfg.Links != NoHabit {
+		root, err := filepath.EvalSymlinks(cfg.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.files = disk{root, cfg.Links, &s.cfg, t.Errorf}.handlers()
+	}
 	if cfg.OnList != nil || cfg.OnStat != nil {
-		s.files.FileList = watchedLister{s.memory.FileList, cfg.OnList, cfg.OnStat}
+		s.files.FileList = watchedLister{s.files.FileList, cfg.OnList, cfg.OnStat}
 	}
 	if cfg.OnRead != nil {
-		s.files.FileGet = watchedReader{s.memory.FileGet, cfg.OnRead}
+		s.files.FileGet = watchedReader{s.files.FileGet, cfg.OnRead}
 	}
 	if cfg.OnWrite != nil {
-		s.files.FilePut = watchedWriter{s.memory.FilePut, cfg.OnWrite}
+		s.files.FilePut = watchedWriter{s.files.FilePut, cfg.OnWrite}
 	}
 	if cfg.OnCommand != nil {
-		s.files.FileCmd = watchedCommander{s.memory.FileCmd, cfg.OnCommand}
+		s.files.FileCmd = watchedCommander{s.files.FileCmd, cfg.OnCommand}
 	}
 	s.wg.Go(s.accept)
 	t.Cleanup(s.Close)
@@ -557,7 +584,7 @@ func (s *Server) serveSFTP(channel ssh.Channel) {
 		s.runProgram(channel)
 		return
 	}
-	if s.cfg.Dir == "" {
+	if s.cfg.Dir == "" || s.cfg.Links != NoHabit {
 		_ = sftp.NewRequestServer(channel, s.files).Serve()
 		return
 	}
@@ -727,6 +754,14 @@ func (w watchedCommander) PosixRename(r *sftp.Request) error {
 	return w.onCommand(r.Method, r.Filepath, r.Target, func() error {
 		return w.FileCmder.(sftp.PosixRenameFileCmder).PosixRename(r)
 	})
+}
+
+// StatVFS asks the files for their disk, if they have one.
+func (w watchedCommander) StatVFS(r *sftp.Request) (*sftp.StatVFS, error) {
+	if files, ok := w.FileCmder.(sftp.StatVFSFileCmder); ok {
+		return files.StatVFS(r)
+	}
+	return nil, sftp.ErrSSHFxOpUnsupported
 }
 
 // conn is a connection that stops moving data while the server is frozen.

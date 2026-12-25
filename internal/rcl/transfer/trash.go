@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync/atomic"
 
@@ -9,7 +10,6 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
-	"github.com/rclone/rclone/backend/ftp"
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/sftp"
 )
@@ -97,12 +97,12 @@ func below(folder, name string) string {
 	return folder + "/" + name
 }
 
-// removesOnlyEmpty reports whether Rmdir certainly leaves a folder with something in it alone. WebDAV
-// deletes a folder with everything in it, and so can Samba with what it does not show, such as a link
-// that leads nowhere. For most others nobody has looked.
+// removesOnlyEmpty reports whether Rmdir certainly leaves a folder with something in it alone. WebDAV and
+// some FTP servers delete a folder with everything in it, and so can Samba with what it does not show, such
+// as a link that leads nowhere. For most others nobody has looked.
 func removesOnlyEmpty(b *rcl.Backend) bool {
 	switch b.Fs.(type) {
-	case *local.Fs, *sftp.Fs, *ftp.Fs:
+	case *local.Fs, *sftp.Fs:
 		return true
 	}
 	return false
@@ -134,7 +134,7 @@ func makeTrash(ctx context.Context, b *rcl.Backend, folder, name string) (err er
 			return err
 		}
 		makeErr := b.Fs.Mkdir(ctx, path)
-		if makeErr == nil && (isGone || isFTP(b)) { // FTP can never say more, and removes only empty ones
+		if makeErr == nil && isGone {
 			made = append(made, path)
 		}
 		if err := checkTrash(ctx, b, path); err != nil {
@@ -150,17 +150,24 @@ func makeTrash(ctx context.Context, b *rcl.Backend, folder, name string) (err er
 	return nil
 }
 
-// checkTrash returns nil only if the server shows the folder. On the local disk it must not be a link:
-// whoever has made that would decide where deleted things go.
+// checkTrash returns nil only if the server shows the folder. On the local disk and over SFTP it must not be a
+// link: whoever has made that would decide where deleted things go, and Erase leaves them alone.
 func checkTrash(ctx context.Context, b *rcl.Backend, path string) error {
 	if _, ok := b.Fs.(*local.Fs); ok {
-		entry, err := b.Look(ctx, path)
-		if err == nil && entry.Kind != wire.Folder {
-			err = wire.Errorf(wire.CodeNotAFolder, "%q is not a folder", path)
+		if _, err := b.Look(ctx, path); err != nil {
+			return err
 		}
+	} else if err := b.CheckFolder(ctx, path); err != nil {
 		return err
 	}
-	return b.CheckFolder(ctx, path)
+	isFolder, err := b.IsFolder(ctx, path)
+	switch {
+	case errors.Is(err, errors.ErrUnsupported):
+		return nil
+	case err == nil && !isFolder:
+		err = wire.Errorf(wire.CodeNotAFolder, "%q is not a folder", path)
+	}
+	return err
 }
 
 // isInOperation reports whether a path is directly in a folder that TrashFolder has made. Such a folder
@@ -179,15 +186,24 @@ func (t *Files) Tidy(ctx context.Context, at wire.Location) {
 		if err != nil || !isOperation(path) {
 			return err
 		}
+		if isFTP(b) {
+			return tidyFTP(ctx, b, path)
+		}
 		if !removesOnlyEmpty(b) {
 			return nil
 		}
-		if err := b.Fs.Rmdir(ctx, path); err != nil {
-			return err
+		folders := []string{path}
+		if above := folderOf(path); queue.IsTrash(nameOf(above)) {
+			folders = append(folders, above)
 		}
-		above := folderOf(path)
-		if _, ok := b.Fs.(*local.Fs); ok && queue.IsTrash(nameOf(above)) {
-			return b.Fs.Rmdir(ctx, above) // only if it is empty
+		for _, folder := range folders {
+			// Somebody else can have put a link in its place.
+			if isFolder, err := b.IsFolder(ctx, folder); err != nil || !isFolder {
+				return err
+			}
+			if err := b.Fs.Rmdir(ctx, folder); err != nil {
+				return err // something is in it
+			}
 		}
 		return nil
 	})

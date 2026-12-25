@@ -2,7 +2,9 @@ package engine
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -78,5 +80,100 @@ func TestPlacesInTheWorldOfAnotherProgram(t *testing.T) {
 	}
 	if _, err := d.files.List(t.Context(), at(world+d.places[1])); wire.CodeOf(err) != wire.CodeBadRequest {
 		t.Errorf("a folder of the engine that has the same path there: %v", err)
+	}
+}
+
+// withDisks runs a test once more as a program that may mount disks of its own, and reports whether this
+// is that program.
+func withDisks(t *testing.T) bool {
+	t.Helper()
+	const inside = "FILEBRIDGE_TEST_WITH_DISKS"
+	if os.Getenv(inside) != "" {
+		return true
+	}
+	c := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
+	c.Env = append(os.Environ(), inside+"=1")
+	c.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
+		UidMappings: []syscall.SysProcIDMap{{HostID: os.Getuid(), Size: 1}},
+		GidMappings: []syscall.SysProcIDMap{{HostID: os.Getgid(), Size: 1}},
+	}
+	out, err := c.CombinedOutput()
+	if exit := (*exec.ExitError)(nil); err != nil && !errors.As(err, &exit) {
+		t.Skipf("this system does not allow a program with disks of its own: %v", err)
+	}
+	if err != nil {
+		t.Errorf("%v\n%s", err, out)
+	} else if !strings.Contains(string(out), "--- PASS") {
+		t.Skipf("%s", out)
+	}
+	return false
+}
+
+// In a container, the folder of the engine is often a volume, and the folder with those of all programs is
+// another one: -v /srv/apps/filebridge:/config -v /srv:/data. So each place has a second path, and the folders
+// above it there are on no way to the places. A home folder can be mounted like that too.
+func TestPlacesThatAreMountedTwice(t *testing.T) {
+	if !withDisks(t) {
+		return
+	}
+	d := newDisk(t)
+	apps, homes := filepath.Join(d.folder, "all apps"), filepath.Join(d.folder, "homes")
+	state, me := filepath.Join(apps, "filebridge", "state"), filepath.Join(homes, "me")
+	key := filepath.Join(d.folder, "secrets", "key")
+	hidden, cover, home := filepath.Join(d.folder, "hidden"), filepath.Join(d.folder, "cover"), filepath.Join(filepath.Dir(d.home), "you")
+	for _, folder := range []string{state, me, filepath.Dir(key), filepath.Join(apps, "other"), filepath.Join(hidden, "run"), filepath.Join(cover, "run"), home} {
+		if err := os.MkdirAll(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(key, []byte("key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The last one hides the second path of a place.
+	for _, m := range [][2]string{{state, d.places[1]}, {key, d.keyFile}, {me, home}, {filepath.Join(hidden, "run"), d.places[3]}, {cover, hidden}} {
+		if err := syscall.Mount(m[0], m[1], "", syscall.MS_BIND, ""); err != nil {
+			t.Skipf("no disk can be mounted: %v", err)
+		}
+		t.Cleanup(func() { syscall.Unmount(m[1], syscall.MNT_DETACH) })
+	}
+	t.Setenv("HOME", home)
+	d.files = newOwnFiles(d.passed, d.connections, d.runtime, func() []string { return d.places })
+
+	const operation = "2026-12-23_140322_x"
+	bin := filepath.Join(d.folder, ".filebridge-trash", operation)
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	move := func(path string) error {
+		return d.files.Move(t.Context(), queue.Move{Item: "i", Connection: wire.LocalID, From: path[1:], To: d.folder[1:] + "/x"})
+	}
+	for _, path := range []string{state, filepath.Dir(state), apps, me, homes, key, filepath.Dir(key)} {
+		wantRefused(t, path, move(path))
+	}
+	for _, path := range []string{filepath.Join(apps, "other"), filepath.Join(cover, "run"), filepath.Join(d.folder, "docs")} {
+		if err := move(path); err != nil {
+			t.Errorf("a folder that nobody needs: %v", err)
+		}
+	}
+	// Another program puts them into the trash, and the engine still works in them.
+	things := []string{"all apps", "homes", "secrets", "docs"}
+	for _, name := range things {
+		if err := os.Rename(filepath.Join(d.folder, name), filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &eraser{}
+	ended, err := d.erase(t, r, at(bin), things...)
+	if err != nil || len(ended) != len(things) {
+		t.Errorf("%v, %v", ended, err)
+	}
+	for name, err := range ended {
+		if isFine := name == "docs"; isFine && err != nil || !isFine && wire.CodeOf(err) != wire.CodeBadRequest {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if len(r.erased) != 1 || len(r.erased[0].Things) != 1 {
+		t.Errorf("let through: %+v", r.erased)
 	}
 }

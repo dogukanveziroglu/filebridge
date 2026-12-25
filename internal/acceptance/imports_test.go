@@ -103,6 +103,139 @@ func TestOnlyKnownFunctionsOfRclone(t *testing.T) {
 	}
 }
 
+// deleting are the names of functions that delete something or give it another place: of rclone, of the
+// libraries of its backends, of Go, and of internal/rcl itself.
+var deleting = []string{
+	"CleanUp", "Delete", "DirMove", "Move", "PosixRename", "Purge", "Remove", "RemoveAll", "RemoveDirectory", "Rename",
+	"RenamexNp", "Renameat", "Renameat2", "MoveFileEx", "Rmdir", "Unlink", "Unlinkat",
+	"DeleteOnDAV", "MethodDelete", "RemoveOnSFTP", "remove", "removeFile", "unlinkAt",
+}
+
+// deletingFTP are the commands of FTP that do the same. They are sent as texts.
+var deletingFTP = []string{"DELE ", "RMD ", "RNTO "}
+
+// whereItIsSafe has every function in internal/rcl that uses one of them, and why nothing of the user can be
+// lost there. Some follow links, go into mounted disks, delete a folder with what is in it, or replace what has
+// the new name, and a server can do any of that although the function says otherwise.
+var whereItIsSafe = map[string]string{
+	"dav_delete.go DeleteOnDAV":          "one DELETE without a slash at the end, for a file of which the server has said right before that it has it itself",
+	"dav_once.go RoundTrip":              "sends no request of its own; it only looks at the answer to each DELETE",
+	"door.go IsDirect":                   "only asks whether the backend can rename",
+	"door.go renameWith":                 "replaces nothing: where the system has no such call, it looks before",
+	"erase_unix.go leave":                "a folder that the walk has emptied, after a look that its name still leads to it",
+	"erase_unix.go unlinkAt":             "one name in an open folder; the system never follows a link for it",
+	"erase_unix.go visit":                "a name in an open folder that the walk has come to from the trash, on the same disk",
+	"open.go newFs":                      "forgets an opening in a map of this process",
+	"rename_darwin.go renameNoReplace":   "the system refuses it if something has the name",
+	"rename_linux.go renameNoReplace":    "the system refuses it if something has the name",
+	"rename_windows.go renameNoReplace":  "the system refuses it if something has the name",
+	"sftp.go RemoveOnSFTP":               "one request, for which no server that somebody has read follows a link",
+	"transfer/erase_dav.go send":         "only hands the path of one file in the trash on to DeleteOnDAV",
+	"transfer/erase_ftp.go askForReal":   "the folders of the trash while something is in them, once the server has refused RMD for such a folder of its own",
+	"transfer/erase_ftp.go clearHidden":  "asks for the work folder of a thing that is gone, on a server that refuses it if something is in there",
+	"transfer/erase_ftp.go clearTry":     "folders with the name of those of tryRMD in which the lists show nothing else",
+	"transfer/erase_ftp.go empty":        "what has the name of the work folder of a thing and is no link: only this file gives such names, and remove lets the server prove first that it is in the trash",
+	"transfer/erase_ftp.go erase":        "asks for the work folder of a thing that is at its place, on a server that refuses it if something is in there",
+	"transfer/erase_ftp.go isLink":       "asks about a folder of a thing in the trash in which a list has just shown something, on a server that takes only empty ones",
+	"transfer/erase_ftp.go moveUp":       "moves folders of a thing to names in the work folder that nothing has",
+	"transfer/erase_ftp.go remove":       "the work folder, or a folder that the server has moved there, on a server that refuses RMD if something is in it, see tryRMD; the files in the work folder only after a new proof",
+	"transfer/erase_ftp.go settle":       "renames that give something the name that it has",
+	"transfer/erase_ftp.go take":         "DELE and RMD for names in the trash, on a server for which DELE takes away a link itself and RMD an empty folder",
+	"transfer/erase_ftp.go tidyFTPOnce":  "the folders of the trash, on a server that has just refused RMD for a full folder",
+	"transfer/erase_ftp.go tryRMD":       "folders that the server has just made for it; on ProFTPD and Pure-FTPd a list has shown before that nothing had the name",
+	"transfer/erase_ftp.go whole":        "moves a folder of the trash to a name in the work folder that nothing has, and removes that one if it is empty",
+	"transfer/erase_sftp.go empty":       "removes a folder in work, on a server that refuses that if something is in it, see testRmdir",
+	"transfer/erase_sftp.go goOn":        "gives a thing its place back that makeRoom has taken from there",
+	"transfer/erase_sftp.go makeRoom":    "moves a thing in the trash to the name of work, which is free, and back, and removes it if it is empty; only with OpenSSH, which refuses it otherwise",
+	"transfer/erase_sftp.go moveToWork":  "moves a folder in the trash to a name in work that nobody else has",
+	"transfer/erase_sftp.go putAway":     "the link of testLinks in work, by its name, after a look that nothing else has ever got there",
+	"transfer/erase_sftp.go removeTest":  "folders that testRmdir has made in work, with nothing of the user in them",
+	"transfer/erase_sftp.go removeWork":  "removes work after a look, on a server that refuses that if something is in it; before testRmdir knows that, it only has what that has made",
+	"transfer/erase_sftp.go takeFile":    "one file or link in the trash or in work",
+	"transfer/erase_sftp.go takeFolder":  "a folder after a look that it is no link, on a server that shows links and refuses it if something is in it",
+	"transfer/erase_sftp.go testLinks":   "a link that it has made in work",
+	"transfer/erase_sftp.go testRmdir":   "a folder that it has made in work, with nothing of the user in it",
+	"transfer/erase_smb.go askAbout":     "the empty file that it has made for the question",
+	"transfer/erase_smb.go askFull":      "a file and a folder that it has made itself",
+	"transfer/erase_smb.go inside":       "the empty file that it has made for the question",
+	"transfer/erase_smb.go removeEnd":    "a link that the question has just found, by its own name",
+	"transfer/erase_smb.go removeFile":   "a name that the lists of this call have shown, and that led nowhere else then or is shown as a link; a chosen file is looked at once more",
+	"transfer/erase_smb.go removeFolder": "names in a folder that it has just looked at again",
+	"transfer/erase_smb.go removeThings": "only hands the chosen names on, which the questions have been about",
+	"transfer/erase_smb.go rename":       "one rename; its callers know that the new name is one of ours, that of what is to go, or free after a look",
+	"transfer/erase_smb.go replace":      "a file of ours that has got the name of what was to go, after a look at that",
+	"transfer/erase_smb.go run":          "the empty file and folder of this call, and those of an earlier one that have the name of a thing",
+	"transfer/move.go Move":              "only hands a queue.Move on",
+	"transfer/move.go elsewhere":         "one rename, only of backends that do not replace what has the name",
+	"transfer/move.go send":              "one rename, after a look at both places and at links that the server follows",
+	"transfer/trash.go Tidy":             "only folders of the trash, and only where the server refuses that if something is in them",
+	"transfer/trash.go makeTrash":        "only folders that this call has made, and only where the server refuses that if something is in them",
+	"transfer/upload.go discard":         "only a file of which this process knows that it was written by the upload",
+	"transfer/upload.go discardHidden":   "only the temporary names of the upload, of which the server shows one",
+	"transfer/upload.go discardPartial":  "only the temporary name of the upload, which has its id",
+	"transfer/upload.go remove":          "one file; its callers know that an upload has written it",
+	"transfer/upload.go rename":          "gives a proven copy its name after a look whether it is free",
+}
+
+// Whoever deletes in internal/rcl has to say here why it is safe. The functions are looked for by their names
+// alone, so that nobody can store one in a variable without being seen.
+func TestDeletingIsExplained(t *testing.T) {
+	folder := filepath.Join(root, "internal", "rcl")
+	found := map[string]bool{}
+	err := filepath.WalkDir(folder, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		files := token.NewFileSet()
+		f, err := parser.ParseFile(files, path, nil, 0)
+		if err != nil {
+			return err
+		}
+		for _, decl := range f.Decls {
+			name := "outside of a function"
+			var declared *ast.Ident
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				name, declared = fn.Name.Name, fn.Name
+			}
+			place := filepath.ToSlash(strings.TrimPrefix(path, folder+string(filepath.Separator))) + " " + name
+			ast.Inspect(decl, func(n ast.Node) bool {
+				if used, ok := n.(*ast.SelectorExpr); ok {
+					if pkg, ok := used.X.(*ast.Ident); ok && pkg.Name == "queue" {
+						return false // queue.Move only describes a rename
+					}
+				}
+				uses := ""
+				switch n := n.(type) {
+				case *ast.Ident:
+					if n != declared && slices.Contains(deleting, n.Name) {
+						uses = n.Name
+					}
+				case *ast.BasicLit:
+					if slices.ContainsFunc(deletingFTP, func(command string) bool { return strings.HasPrefix(n.Value, `"`+command) }) {
+						uses = n.Value
+					}
+				}
+				if uses == "" {
+					return true
+				}
+				if found[place] = true; whereItIsSafe[place] == "" {
+					t.Errorf("%s: %q is not in the table of this test, and uses %s", files.Position(n.Pos()), place, uses)
+				}
+				return true
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for place := range whereItIsSafe {
+		if !found[place] {
+			t.Errorf("%q deletes nothing any more; take it out of the table", place)
+		}
+	}
+}
+
 // Clients of the engine must not carry rclone with them, not even through another package.
 func TestCriterion2ClientsAreFreeOfRclone(t *testing.T) {
 	const module = "github.com/dogukanveziroglu/filebridge/internal/"

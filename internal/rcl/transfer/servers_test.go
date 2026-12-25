@@ -1,12 +1,14 @@
 package transfer
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"net/http/httptest"
@@ -14,6 +16,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,11 +60,8 @@ func openSSHOn(t testing.TB, root string, onRename func() bool) *target {
 // it hides in it.
 var smbd struct {
 	sync.Mutex
-	command *exec.Cmd
-	stop    io.Closer // its input: it ends when that does, also if the tests have crashed
-	address string
-	shares  string // the folder with the shares
-	err     error
+	*smbServer
+	err error
 }
 
 func startSMB(t testing.TB) (address, shares string) {
@@ -69,68 +69,10 @@ func startSMB(t testing.TB) (address, shares string) {
 	p := &smbd
 	p.Lock()
 	defer p.Unlock()
-	if p.command == nil && p.err == nil {
-		p.err = func() error {
-			program, err := exec.LookPath("smbd")
-			if err != nil {
-				return err
-			}
-			me, err := user.Current()
-			if err != nil {
-				return err
-			}
-			base := filepath.Join(scratch, "smb")
-			p.shares = filepath.Join(base, "shares")
-			for _, folder := range []string{"run", "shares/data", "shares/clean", "shares/veto"} {
-				if err := os.MkdirAll(filepath.Join(base, folder), 0o700); err != nil {
-					return err
-				}
-			}
-			run := filepath.Join(base, "run")
-			settings := "[global]\nserver role = standalone server\nmap to guest = Bad User\nguest account = " + me.Username +
-				"\ninterfaces = 127.0.0.1/8\nbind interfaces only = yes" +
-				"\nrpc start on demand helpers = no" + // they would go on for a while after the tests
-				"\ndisable netbios = yes\ndisable spoolss = yes\nload printers = no\nlog level = 0\nlog file = " + run + "/log\n"
-			for _, name := range []string{"private dir", "lock directory", "state directory", "cache directory", "pid directory"} {
-				settings += name + " = " + run + "\n"
-			}
-			settings += "ncalrpc dir = " + run + "/n\n"
-			for share, more := range map[string]string{
-				"data": "", "veto": "veto files = /.*/\n", "clean": "veto files = /._*/.DS_Store/\ndelete veto files = yes\n",
-			} {
-				settings += "[" + share + "]\npath = " + filepath.Join(p.shares, share) + "\nguest ok = yes\nread only = no\n" + more
-			}
-			file := filepath.Join(base, "smb.conf")
-			if err := os.WriteFile(file, []byte(settings), 0o600); err != nil {
-				return err
-			}
-			for range 10 {
-				// It cannot choose a free port itself. The servers of the other tests have higher ones.
-				port := strconv.Itoa(20000 + rand.IntN(10000))
-				p.address = net.JoinHostPort("127.0.0.1", port)
-				p.command = exec.Command(program, "--foreground", "--configfile="+file, "--log-basename="+run, "--option=smb ports="+port)
-				if p.stop, err = p.command.StdinPipe(); err == nil {
-					err = p.command.Start()
-				}
-				if err != nil {
-					p.command = nil
-					return err
-				}
-				for start := time.Now(); time.Since(start) < 20*time.Second; time.Sleep(20 * time.Millisecond) {
-					var session *smb2.Session
-					if session, err = smbSession(p.address); err == nil {
-						return session.Logoff()
-					}
-					if errors.As(err, new(*smb2.TransportError)) {
-						break // somebody else has the port
-					}
-				}
-				_ = p.stop.Close()
-				_ = p.command.Wait()
-			}
-			p.command = nil
-			return fmt.Errorf("it has not started: %w", err)
-		}()
+	if p.smbServer == nil && p.err == nil {
+		p.smbServer, p.err = runSMB(filepath.Join(scratch, "smb"), "", map[string]string{
+			"data": "", "veto": "veto files = /.*/", "clean": "veto files = /._*/.DS_Store/\ndelete veto files = yes",
+		})
 	}
 	if p.err != nil {
 		t.Skipf("there is no SMB server: %v", p.err)
@@ -139,25 +81,134 @@ func startSMB(t testing.TB) (address, shares string) {
 }
 
 func stopSMB() {
-	if p := &smbd; p.command != nil {
-		_ = p.stop.Close()
-		_ = p.command.Wait()
+	if smbd.smbServer != nil {
+		smbd.close()
 	}
+}
+
+// smbServer is Samba in a process of its own.
+type smbServer struct {
+	command *exec.Cmd
+	stop    io.Closer // its input: it ends when that does, also if the tests have crashed
+	address string
+	shares  string // the folder with the shares
+}
+
+func (s *smbServer) close() {
+	_ = s.stop.Close()
+	_ = s.command.Wait()
+}
+
+// smbPorts has every port that listenSMB has returned, so that no two servers of one process get the same.
+var smbPorts sync.Map
+
+// listenSMB opens a port below those that the system gives to the servers of the other tests. They are not in a
+// row, because another process can have taken many of its own in a row.
+func listenSMB() (listener net.Listener, err error) {
+	for range 100 {
+		port := strconv.Itoa(20000 + rand.IntN(10000))
+		if _, isTaken := smbPorts.LoadOrStore(port, true); isTaken {
+			continue
+		}
+		if listener, err = net.Listen("tcp", net.JoinHostPort("127.0.0.1", port)); err == nil {
+			return listener, nil
+		}
+	}
+	return nil, cmp.Or(err, errors.New("no port is left"))
+}
+
+// runSMB starts Samba with its files in a folder. global is more text for its settings, and shares has that
+// for each share. before is a command that starts the server.
+func runSMB(base, global string, shares map[string]string, before ...string) (*smbServer, error) {
+	program, err := exec.LookPath("smbd")
+	if err != nil {
+		return nil, err
+	}
+	me, err := user.Current()
+	if err != nil {
+		return nil, err
+	}
+	run := filepath.Join(base, "run")
+	settings := "[global]\nserver role = standalone server\nmap to guest = Bad User\nguest account = " + me.Username +
+		"\ninterfaces = 127.0.0.1/8\nbind interfaces only = yes" +
+		"\nrpc start on demand helpers = no" + // they would go on for a while after the tests
+		"\ndisable netbios = yes\ndisable spoolss = yes\nload printers = no\nlog level = 0\nlog file = " + run + "/log\n"
+	for _, name := range []string{"private dir", "lock directory", "state directory", "cache directory", "pid directory"} {
+		settings += name + " = " + run + "\n"
+	}
+	settings += "ncalrpc dir = " + run + "/n\n" + global + "\n"
+	s := &smbServer{shares: filepath.Join(base, "shares")}
+	folders := []string{run}
+	for share, more := range shares {
+		path := filepath.Join(s.shares, share)
+		folders = append(folders, path)
+		settings += "[" + share + "]\npath = " + path + "\nguest ok = yes\nread only = no\n" + more + "\n"
+	}
+	for _, folder := range folders {
+		if err := os.MkdirAll(folder, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	file := filepath.Join(base, "smb.conf")
+	if err := os.WriteFile(file, []byte(settings), 0o600); err != nil {
+		return nil, err
+	}
+	var last error
+	for range 10 {
+		// It cannot choose a free port itself. Two of them can also share a port without an error, and then each
+		// gets some of the connections.
+		listener, err := listenSMB()
+		if err != nil {
+			return nil, err
+		}
+		s.address = listener.Addr().String()
+		_, port, _ := net.SplitHostPort(s.address)
+		_ = listener.Close()
+		words := append(slices.Clone(before), program, "--foreground", "--configfile="+file, "--log-basename="+run, "--option=smb ports="+port)
+		s.command = exec.Command(words[0], words[1:]...)
+		if s.stop, err = s.command.StdinPipe(); err == nil {
+			err = s.command.Start()
+		}
+		if err != nil {
+			return nil, err
+		}
+		for start := time.Now(); time.Since(start) < 20*time.Second; time.Sleep(20 * time.Millisecond) {
+			var session *smb2.Session
+			if session, last = smbSession(s.address); last == nil {
+				return s, session.Logoff()
+			}
+			if errors.As(last, new(*smb2.TransportError)) {
+				break // somebody else has the port
+			}
+		}
+		s.close()
+	}
+	return nil, fmt.Errorf("it has not started: %w", last)
 }
 
 // smbShare is a new folder in a share. through is nil, or stands between the client and the server.
 func smbShare(t testing.TB, share string, through *cutter) *target {
 	t.Helper()
-	address, shares := startSMB(t)
+	address, _ := startSMB(t)
 	if through != nil {
 		address = through.listen(t, address)
 	}
+	return smbShareAt(t, share, address, nil)
+}
+
+// smbShareAt is smbShare with the address of something that stands before the server, and with options for
+// the connection.
+func smbShareAt(t testing.TB, share, address string, more map[string]string) *target {
+	t.Helper()
+	_, shares := startSMB(t)
 	folder := fmt.Sprintf("t%d", number.Add(1))
 	root := filepath.Join(shares, share, folder)
 	if err := os.Mkdir(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return onDisk(t, connect(t, "smb", share+"/"+folder, smbOptions(address)), root)
+	options := smbOptions(address)
+	maps.Copy(options, more)
+	return onDisk(t, connect(t, "smb", share+"/"+folder, options), root)
 }
 
 // smbSession signs in to an SMB server past rclone.

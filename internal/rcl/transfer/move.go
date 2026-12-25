@@ -452,7 +452,7 @@ func (r *renaming) judge(ctx context.Context, v verdict, err error) error {
 	case moved:
 		return r.confirm(ctx)
 	case unsent:
-		if r.again {
+		if r.again || errors.Is(err, queue.ErrCannotMove) {
 			return err
 		}
 		return certain(err)
@@ -631,6 +631,11 @@ func (r *renaming) send(ctx context.Context) (verdict, error) {
 	case *local.Fs:
 		return r.onDisk(ctx)
 	case *sftp.Fs, *smb.Fs, *ftp.Fs:
+		if follows, err := r.b.FollowsLink(ctx, r.from); err != nil {
+			return unsent, err
+		} else if follows {
+			return unsent, cannotMove(fmt.Sprintf("%q is a link, and this server would move what it leads to; delete or move the link with another program", r.from))
+		}
 		if err := r.begin(ctx); err != nil {
 			return unclear, err
 		}

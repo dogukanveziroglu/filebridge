@@ -25,6 +25,7 @@ const (
 	CodeExists             Code = "exists"
 	CodeChanged            Code = "changed"
 	CodeCannotMove         Code = "cannot_move"
+	CodeCannotErase        Code = "cannot_erase"
 	CodeOptionInvalid      Code = "option_invalid"
 	CodeOptionDenied       Code = "option_denied"
 	CodeSetupRequired      Code = "setup_required"
@@ -56,7 +57,7 @@ func (c Code) Status() int {
 		return http.StatusNotFound
 	case CodeTrustRequired, CodeNotAFolder, CodeStoreUninitialised, CodeInUse, CodeExists, CodeChanged:
 		return http.StatusConflict
-	case CodeOptionInvalid, CodeOptionDenied, CodeSetupRequired, CodeCannotMove:
+	case CodeOptionInvalid, CodeOptionDenied, CodeSetupRequired, CodeCannotMove, CodeCannotErase:
 		return http.StatusUnprocessableEntity
 	case CodeStoreLocked, CodeStoreWrongKey:
 		return http.StatusLocked
