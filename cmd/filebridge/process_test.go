@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -193,6 +194,16 @@ func TestEngineTerminalIsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer slow.Close()
+	// Connections are taken in their order. So as soon as a later one has an answer, the engine knows of this one.
+	later, err := net.Dial("tcp", strings.TrimPrefix(file.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer later.Close()
+	fmt.Fprint(later, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+	if _, err := io.ReadAll(later); err != nil {
+		t.Fatal(err)
+	}
 	// The shell sends the signal, and the system does, too.
 	for range 10 {
 		if err := p.Process.Signal(syscall.SIGHUP); err != nil {

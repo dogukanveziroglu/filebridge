@@ -30,10 +30,12 @@ func (b *Backend) Mount(path string) (string, error) {
 	}
 	for {
 		// A link leads to the disk of its target.
-		real, err := filepath.EvalSymlinks(name)
+		mount, err := filepath.EvalSymlinks(name)
 		if err == nil {
-			name = real
-			break
+			mount, err = mountPoint(mount) // where it can have gone since, perhaps with its disk
+		}
+		if err == nil {
+			return mount, nil
 		}
 		above := filepath.Dir(name)
 		if !errors.Is(err, os.ErrNotExist) || above == name {
@@ -41,8 +43,6 @@ func (b *Backend) Mount(path string) (string, error) {
 		}
 		name = above
 	}
-	mount, err := mountPoint(name)
-	return mount, mapError(err)
 }
 
 // MountIn returns a place in a folder of the local disk where another disk is mounted, or the folder

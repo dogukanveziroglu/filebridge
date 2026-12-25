@@ -13,6 +13,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/backend/ftp"
+	"github.com/rclone/rclone/backend/hasher"
 	"github.com/rclone/rclone/fs"
 )
 
@@ -448,11 +449,29 @@ func (o *opening) refusal() error {
 	return o.refused
 }
 
+// hashers is locked while a hasher is shut down: rclone looks into a table of all of them without a lock of its own.
+var hashers sync.Mutex
+
+// shutdownHasher shuts the base down first, because that can take as long as its server.
+func shutdownHasher(f *hasher.Fs, shutdown func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) (err error) {
+		if do := f.UnWrap().Features().Shutdown; do != nil {
+			err = do(ctx)
+		}
+		hashers.Lock()
+		defer hashers.Unlock()
+		return errors.Join(err, shutdown(ctx))
+	}
+}
+
 // add records an open backend. Wrappers shut their base down themselves, so each
 // Shutdown is made to work only once.
 func (o *opening) add(f fs.Fs) {
 	if features := f.Features(); features.Shutdown != nil {
 		shutdown := features.Shutdown
+		if h, ok := f.(*hasher.Fs); ok {
+			shutdown = shutdownHasher(h, shutdown)
+		}
 		var once sync.Once
 		features.Shutdown = func(ctx context.Context) (err error) {
 			once.Do(func() { err = shutdown(ctx) })
