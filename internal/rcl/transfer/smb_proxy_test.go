@@ -20,6 +20,9 @@ type smbProxy struct {
 	request func(p smbPacket) bool
 	// last ends the connection right after a request, if it returns true. Nobody hears the answer.
 	last func(p smbPacket) bool
+	// notices, if there is one, is closed when the server shall notice the end of its connections. A server does not
+	// hear of it when the network goes away.
+	notices <-chan struct{}
 	// answer can return a channel. The answer waits until that is closed, and others go by.
 	answer func(p smbPacket) <-chan struct{}
 }
@@ -140,7 +143,13 @@ func (x *smbProxy) serve(client net.Conn, address string) {
 	if err != nil {
 		return
 	}
-	defer func() { _ = server.Close() }()
+	defer func() {
+		if x.notices != nil {
+			_ = client.Close()
+			<-x.notices
+		}
+		_ = server.Close()
+	}()
 	go func() {
 		defer func() { _ = client.Close() }()
 		var mu sync.Mutex

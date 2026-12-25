@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
@@ -35,11 +36,12 @@ import (
 // A server whose answers are not these, as those of Windows, is left alone.
 //
 // If nothing has exactly the name in a request, Samba takes something whose name differs only in the case,
-// and does not say so. So a request to delete something names only what a list has just shown, and nothing
-// is asked for twice. What is in no list, such as a link that leads nowhere, stays, also if it was chosen.
+// and does not say so. So a request to delete something names only what the lists of this call have shown, and
+// nothing is asked for twice. What is in no list, such as a link that leads nowhere, stays, also if it was chosen.
 //
-// First everything is read and asked about, and nothing is deleted. Then exactly these names are deleted. A
-// link disappears from the lists as soon as what it leads to is gone, and nobody could delete it any more.
+// First everything is read and asked about. Until then only a folder goes that has become empty since its list, and
+// on XFS links get names of ours. Then exactly the names of the lists are deleted. A link disappears from the lists as
+// soon as what it leads to is gone, and nobody could delete it any more.
 
 // onSMB deletes things on an SMB server.
 func (w *erasing) onSMB(ctx context.Context) error {
@@ -48,6 +50,9 @@ func (w *erasing) onSMB(ctx context.Context) error {
 		defer stop(nil)
 		err := (&smbErase{erasing: w, ctx: ctx, stop: stop, share: share, at: below}).run()
 		if ctx.Err() != nil {
+			if !w.Ask {
+				w.files.reserved(w.Folder.Connection, w.folder).unanswered = time.Now()
+			}
 			return context.Cause(ctx)
 		}
 		return err
@@ -79,14 +84,16 @@ type smbName struct {
 	name       string
 	isFolder   bool // or a link that the server shows as a folder
 	isReadOnly bool
+	size       int64
+	mtime      time.Time
 	link       smbLink
 	in         []*smbName // of a folder
 	unread     error      // why nobody knows what is in the folder
 	isGone     bool
 	stays      error // why it cannot be deleted
-	// ours is a name of ours that a thing can get, and isMoved says that it has got one.
-	ours    string
-	isMoved bool
+	// ours is a name of ours that a thing can get. isMoved says that something has one, and old is its name before that.
+	ours, old string
+	isMoved   bool
 }
 
 type smbLink uint8
@@ -99,7 +106,16 @@ const (
 )
 
 func newSMBName(info os.FileInfo) *smbName {
-	return &smbName{name: info.Name(), isFolder: info.IsDir(), isReadOnly: info.Mode()&0o200 == 0}
+	return &smbName{
+		name: info.Name(), old: info.Name(), isFolder: info.IsDir(), isReadOnly: info.Mode()&0o200 == 0,
+		size: info.Size(), mtime: info.ModTime(),
+	}
+}
+
+// isStill reports whether a look shows what the list has shown. The time of a folder says nothing: a link looks like the
+// one that it leads to.
+func (n *smbName) isStill(info os.FileInfo) bool {
+	return info.IsDir() == n.isFolder && (n.isFolder || info.Size() == n.size && info.ModTime().Equal(n.mtime))
 }
 
 // isTree reports whether removeFolder is for this name, and not removeFile.
@@ -150,7 +166,9 @@ func (d *smbErase) run() error {
 		case id != "": // an earlier call has begun with this thing
 			moved[id] = name
 		case isOurs:
-			things = append(things, &smbThing{smbName: newSMBName(info), info: info})
+			n := newSMBName(info)
+			n.isMoved = true
+			things = append(things, &smbThing{smbName: n, info: info})
 		}
 	}
 	var missing, replaced []*queue.Erased // our empty folder has the name of these, because the last call ended then
@@ -172,12 +190,15 @@ func (d *smbErase) run() error {
 			continue
 		}
 		n := newSMBName(info)
-		if n.isMoved = isMoved; !isMoved {
+		if n.isMoved, n.old = isMoved, d.share.OnServer(t.Name); !isMoved {
 			n.ours = d.newName(t.ID)
 		}
 		things = append(things, &smbThing{smbName: n, info: info, chosen: t})
 	}
 	if d.Ask {
+		if d.mayGoOn(things, list) {
+			return errStillAtIt
+		}
 		things = nil
 	}
 	if len(things)+len(missing)+len(replaced) == 0 {
@@ -198,14 +219,17 @@ func (d *smbErase) run() error {
 		return err
 	}
 	for _, t := range replaced {
-		// The server can still have it open for the last connection.
-		path, own := smbPath(d.at, d.share.OnServer(t.Name)), smbPath(d.at, d.newName(""))
-		if status := d.renamePatiently(path, own); status != 0 {
+		// The server can still have it open for the last connection. If somebody has put a file there by now, that cannot
+		// take the place of a folder.
+		path := smbPath(d.at, d.share.OnServer(t.Name))
+		switch status := d.renamePatiently(path, d.empty); status {
+		case 0:
+			missing = append(missing, t)
+		case smbNameTaken:
+			d.stays(t, true, errCame(t.Name))
+		default:
 			d.stays(t, true, d.why(status, path))
-			continue
 		}
-		_ = d.share.Remove(own)
-		missing = append(missing, t)
 	}
 	if err := d.lookAt(things, seen); err != nil {
 		return err
@@ -216,6 +240,40 @@ func (d *smbErase) run() error {
 		}
 	}
 	return d.findMissing(append(missing, d.removeThings(things)...))
+}
+
+// mayGoOn reports whether the server still has to delete something for the last call. It does that when it closes the file,
+// and if only the network has gone away, it can take minutes until it does. Another program can have the file open too, for as
+// long as it likes, so nobody waits for more than goesOnFor. Without things, the question is about everything in the list.
+func (d *smbErase) mayGoOn(things []*smbThing, list []os.FileInfo) bool {
+	since := d.files.reserved(d.Folder.Connection, d.folder).unanswered
+	if since.IsZero() {
+		since = d.files.started // the last call can be from the engine before this one
+	}
+	if time.Since(since) >= goesOnFor {
+		return false
+	}
+	var names []string
+	for _, t := range things {
+		if t.chosen != nil {
+			names = append(names, t.name)
+		}
+	}
+	if len(d.Things) == 0 {
+		for _, info := range list {
+			names = append(names, info.Name())
+		}
+	}
+	var isPending atomic.Bool
+	each(names, smbWorkers, func(name string) {
+		if isPending.Load() {
+			return
+		}
+		if _, status := d.look(smbPath(d.at, name)); status == smbDeletePending {
+			isPending.Store(true)
+		}
+	})
+	return isPending.Load()
 }
 
 // ownNames is how all names begin that this file gives to something in the folder of the operation.
@@ -338,8 +396,8 @@ func (d *smbErase) prepare(file string) error {
 	return nil
 }
 
-// lookAt finds out what the things are and what is in them, and why some of them have to stay. It deletes
-// nothing.
+// lookAt finds out what the things are and what is in them, and why some of them have to stay. It deletes nothing but
+// folders that have become empty since their list.
 func (d *smbErase) lookAt(things []*smbThing, seen map[string]os.FileInfo) error {
 	names := make([]*smbName, len(things))
 	for i, t := range things {
@@ -355,9 +413,12 @@ func (d *smbErase) lookAt(things []*smbThing, seen map[string]os.FileInfo) error
 	for _, t := range things {
 		if err := d.isAnother(t, t.info); err != nil && t.link != shownLink && t.stays == nil {
 			// A link looks like what it leads to, and that can have changed.
-			if d.isLink(smbPath(d.at, t.name)) {
+			switch {
+			case d.isLink(smbPath(d.at, t.name)):
 				t.link = shownLink
-			} else {
+			case t.isMoved && t.chosen != nil && d.beginsWith(t): // it has got the name in the place of the thing
+				d.giveBack(d.at, t.smbName)
+			default:
 				t.stays = err
 			}
 		}
@@ -375,9 +436,9 @@ func (d *smbErase) lookAt(things []*smbThing, seen map[string]os.FileInfo) error
 	return nil
 }
 
-// beginsWith is begins for a thing, and for something of ours.
+// beginsWith is begins for a thing, and for something of ours. When the connection is lost, nothing begins any more.
 func (d *smbErase) beginsWith(t *smbThing) bool {
-	return t == nil || t.chosen == nil || d.begins(t.chosen.Name)
+	return t == nil || t.chosen == nil || d.ctx.Err() == nil && d.begins(t.chosen.Name)
 }
 
 // tellLinksIn says which links are on the way to other entries of the trash that are inside of a thing. One of which
@@ -421,8 +482,13 @@ func (d *smbErase) checkDouble(t *smbThing, same []string) {
 
 // isAnother returns an error if what the server says about a thing is not that of the one which the user has chosen.
 func (d *smbErase) isAnother(t *smbThing, info os.FileInfo) error {
-	if t.chosen == nil || t.isMoved {
+	switch isEmpty := !info.IsDir() && info.Size() == 0; {
+	case t.isMoved && isEmpty: // our own file, see replace
 		return nil
+	case t.chosen == nil && info.IsDir(): // enter looks at what is in it
+		return nil
+	case t.chosen == nil: // nothing of ours has any content
+		return errCame(t.name)
 	}
 	size, mtime := info.Size(), info.ModTime()
 	found := wire.Entry{Kind: wire.File, Size: &size, MTime: &mtime}
@@ -477,7 +543,8 @@ func (d *smbErase) sort(folder string, all []*smbName) (status smbStatus) {
 		case answers[i] == isInside:
 		case d.isLink(path):
 			rest[i].link = shownLink
-		case d.isRecent && answers[i] == smbDenied: // since 4.22, the answer is also no if another program has it open
+		// Since 4.22, the answer is also no if another program has it open.
+		case answers[i] == smbDeletePending || d.isRecent && answers[i] == smbDenied:
 			rest[i].link, rest[i].stays = elsewhere, d.why(smbSharingViolation, path)
 		default:
 			rest[i].link, rest[i].stays = elsewhere, d.errLeads(path)
@@ -571,7 +638,7 @@ func (d *smbErase) renamePatiently(from, to string) smbStatus {
 //
 //   - smbNotEmpty: a folder with something in it, on the same disk.
 //   - 0: an empty folder. It is gone, and ours has its name until takeBack.
-//   - smbNameTaken: a link. It can have got another name in the same folder.
+//   - smbNameTaken: a link. It can have got a name of ours in the same folder.
 //   - smbDenied: a disk can be mounted there.
 func (d *smbErase) askAbout(folder string, n *smbName) (status smbStatus) {
 	// The folder can be empty by now, and nobody may wait for the answer any more.
@@ -597,8 +664,9 @@ func (d *smbErase) askAbout(folder string, n *smbName) (status smbStatus) {
 	default:
 		return full
 	}
-	// A folder never takes the place of a file, and a link does. It cannot get its name back: if there is a similar
-	// one, Samba would take that for it. The name has no ID, because at first the file is not the thing.
+	// A folder never takes the place of a file, and a link does. So does a file that somebody has put there since the
+	// list, see replace. It keeps this name, because Samba could take a similar one for the old one, and a look before
+	// that would need more requests. The name has no ID, because at first the file is not the thing.
 	name := d.newName("")
 	file := smbPath(folder, name)
 	if status = d.makeFile(file); status != 0 {
@@ -625,12 +693,15 @@ func (d *smbErase) askAbout(folder string, n *smbName) (status smbStatus) {
 	return status
 }
 
+// smbFullName is the name of the file in the folder of askFull.
+const smbFullName = "x"
+
 // askFull returns what the disk of the server says if a folder shall take the place of one with something in it.
 // Mostly this is smbNotEmpty, but XFS says smbNameTaken as for everything else.
 func (d *smbErase) askFull() smbStatus {
 	if d.full == 0 {
 		folder := smbPath(d.at, d.newName(""))
-		file := smbPath(folder, "x")
+		file := smbPath(folder, smbFullName)
 		d.full = cmp.Or(d.ask(func() error { return d.share.Mkdir(folder, 0o700) }), d.makeFile(file))
 		if d.full == 0 {
 			d.full = d.rename(d.empty, folder)
@@ -655,6 +726,11 @@ func (d *smbErase) enter(folder string, n *smbName) error {
 	}
 	switch status = d.askAbout(folder, n); status {
 	case smbNotEmpty:
+		// Only a link to a folder gets a name of ours, or a folder that askFull has made.
+		if n.isMoved && (d.entered.chosen != nil || len(list) > 1 || list[0].Name() != smbFullName) {
+			d.giveBack(folder, n)
+			return nil
+		}
 	case smbNameTaken:
 		n.link = hiddenLink
 		return nil
@@ -693,6 +769,7 @@ func (d *smbErase) removeThings(things []*smbThing) (missing []*queue.Erased) {
 	var mu sync.Mutex
 	end := func(t *smbThing) {
 		why, places, isPartly := t.left()
+		isPartly = isPartly || t.hasChanged // t.in is empty if all of it stays
 		switch {
 		case t.chosen == nil:
 		case places > 1:
@@ -764,7 +841,7 @@ func (d *smbErase) removeFolder(folder string, n *smbName) {
 		d.takeBack(path, n)
 		return
 	case smbNameTaken:
-		n.stays = errCame(d.shown(path))
+		d.giveBack(folder, n)
 		return
 	default:
 		n.stays = d.why(status, path)
@@ -830,33 +907,71 @@ func (d *smbErase) removeFile(folder string, n *smbName) {
 	}
 	// These go in no other way than under a file of ours: a link that the server shows as a folder, a file with
 	// the attribute "read-only", and a link that the server does not show any more.
-	if d.isLink(path) { // our file would go where it leads to
-		n.link = shownLink
-		d.removeFile(folder, n)
-		return
-	}
 	if n.ours != "" { // if the call ends in between, the next one must not take our file for the thing
-		if status := d.renamePatiently(path, smbPath(d.at, n.ours)); status != 0 {
+		switch status := d.renamePatiently(path, smbPath(d.at, n.ours)); status {
+		case 0:
+			n.name, n.ours, n.isMoved = n.ours, "", true
+			path = smbPath(d.at, n.name)
+		case smbNotFound:
+			return
+		default:
 			n.stays = d.why(status, path)
 			return
 		}
-		n.name, n.ours, n.isMoved = n.ours, "", true
-		path = smbPath(d.at, n.name)
 	}
-	if status := d.replace(path); status != 0 {
+	switch status := d.replace(path, n); {
+	case status == 0:
+		d.isGone(n)
+	case n.link == shownLink:
+		d.removeFile(folder, n)
+	case status == smbNameTaken:
+		d.giveBack(folder, n)
+	default:
 		n.stays = d.why(status, path)
-		return
 	}
-	d.isGone(n)
 }
 
-// replace gives a name to a file of ours and deletes that.
-func (d *smbErase) replace(path string) smbStatus {
+// giveBack leaves something alone that is not what the list has shown, and gives it its old name back if it has one of ours
+// by now. Samba would replace what has that name, also if only the case is different.
+func (d *smbErase) giveBack(folder string, n *smbName) {
+	path, old := smbPath(folder, n.name), smbPath(folder, n.old)
+	if n.isMoved {
+		_, status := d.look(old)
+		if status != smbNotFound || d.renamePatiently(path, old) != 0 {
+			n.stays = wire.Errorf(wire.CodeChanged, "something else has come to the place of %q meanwhile, and its name is %q now", d.shown(old), d.shown(path))
+			return
+		}
+		n.name, n.isMoved = n.old, false
+	}
+	n.stays = errCame(d.shown(old))
+}
+
+// replace gives the name of n to a file of ours and deletes that. The answer is smbNameTaken if something else has the name.
+func (d *smbErase) replace(path string, n *smbName) smbStatus {
 	file := smbPath(d.at, d.newName(""))
 	if status := d.makeFile(file); status != 0 {
 		return status
 	}
-	if status := d.rename(file, path); status != 0 {
+	// Until now, somebody can have put something else there. If it has a name of ours, nobody else knows that, so this look
+	// shows what has really got it. A file in a folder never gets one, because Samba gives what it renames the attribute
+	// "archive", and if that is a link that it does not show, what the link leads to gets it.
+	//
+	// Samba refuses the rename while another request of this call has something open that leads to the same place.
+	status := d.patiently(func() smbStatus {
+		info, status := d.look(path)
+		switch {
+		case status == 0 && isSMBLink(info): // our file would go where it leads to
+			n.link = shownLink
+			return smbNameTaken
+		case !n.isMoved, status == smbNotFound: // or a link to something that has gone before it
+		case status != 0:
+			return status
+		case !n.isStill(info):
+			return smbNameTaken
+		}
+		return d.rename(file, path) // which says smbNameTaken if it is a folder
+	})
+	if status != 0 {
 		_ = d.share.Remove(file)
 		return status
 	}
@@ -886,12 +1001,12 @@ func (d *smbErase) confirm(t *smbThing) {
 		}
 		d.report(t.chosen, false, nil)
 	case 0:
-		// The look can also have found another thing, whose name differs only in the case.
+		// The look can also have found another thing, whose name differs only in the case. That can be gone too by now.
 		list, status := d.list(d.at)
 		if status != 0 {
 			d.stop(d.why(status, d.at))
 		}
-		if isListed, isAlike := smbFind(list, name); isAlike && !isListed {
+		if isListed, isAlike := smbFind(list, name); !isListed && (isAlike || look(path) == smbNotFound) {
 			d.report(t.chosen, false, nil)
 		} else {
 			d.report(t.chosen, true, errCame(t.chosen.Name))

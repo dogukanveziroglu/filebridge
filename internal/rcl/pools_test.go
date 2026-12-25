@@ -40,6 +40,9 @@ func TestConnectionsOfSMB(t *testing.T) {
 	if field, _ := in.FieldByName("sequenceWindow"); field.Type != reflect.TypeFor[uint64]() {
 		t.Errorf("sequenceWindow of %s is %v", in, field.Type)
 	}
+	if field, _ := in.FieldByName("m"); field.Type != reflect.TypeFor[sync.Mutex]() {
+		t.Errorf("m of %s is %v", in, field.Type)
+	}
 }
 
 func TestConnectionsOfSFTP(t *testing.T) {

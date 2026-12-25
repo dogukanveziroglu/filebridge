@@ -744,32 +744,40 @@ func TestEraseAFolderThatBecomesALinkOnSMB(t *testing.T) {
 	}
 }
 
-// Somebody exchanges a file with the attribute "read-only" for a link after the walk has looked at it. A file of ours
-// would replace what the link leads to.
+// Somebody exchanges a file with the attribute "read-only" for a link after the walk has looked at it, or even when our
+// file is there already that shall take its place. It would replace what the link leads to.
 func TestEraseAFileThatBecomesALinkOnSMB(t *testing.T) {
 	t.Parallel()
 	s := startEraseSMB(t, map[string]string{"data": ""})
 	at := "shares/data/" + smbTrash
-	s.write(t, at+"/thing/file", "x")
 	s.write(t, "shares/data/real/x", "precious")
-	if err := s.open(t, "data").Chmod(onShare("thing/file"), 0o444); err != nil {
-		t.Fatal(err)
-	}
 	before := s.state(t, "shares/data/real")
-	var asked atomic.Int64
-	x := &smbProxy{request: func(p smbPacket) bool {
-		if p.newName() == onShare("thing") && asked.Add(1) == 3 { // where it leads to, what it is, and what it is by now
+	for _, isLate := range []bool{false, true} {
+		s.write(t, at+"/thing/file", "x")
+		if err := s.open(t, "data").Chmod(onShare("thing/file"), 0o444); err != nil {
+			t.Fatal(err)
+		}
+		exchange := sync.OnceFunc(func() {
 			was := filepath.Join(s.base, at, "thing/file")
 			if err := errors.Join(os.Remove(was), os.Symlink("../../../../real/x", was)); err != nil {
 				t.Error(err)
 			}
-		}
-		return true
-	}}
-	var r smbEnds
-	s.erase(t, t.Context(), s.connection(t, "data", x.listen(t, s.address)), &r, queue.Erase{Things: things("thing")})
-	r.want(t, map[string]string{"thing": "gone"})
-	wantUntouched(t, before, s.state(t, "shares/data/real"))
+		})
+		var asked atomic.Int64
+		x := &smbProxy{request: func(p smbPacket) bool {
+			if p.newName() == onShare("thing") {
+				asked.Add(1)
+			}
+			if asked.Load() == 3 && (!isLate || p.makes()) { // where it leads to, what it is, and what it is by now
+				exchange()
+			}
+			return true
+		}}
+		var r smbEnds
+		s.erase(t, t.Context(), s.connection(t, "data", x.listen(t, s.address)), &r, queue.Erase{Things: things("thing")})
+		r.want(t, map[string]string{"thing": "gone"})
+		wantUntouched(t, before, s.state(t, "shares/data/real"))
+	}
 }
 
 // Somebody looks at something in the moment of its deletion. The server says yes, but it stays until that has

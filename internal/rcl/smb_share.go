@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync"
 	_ "unsafe" // for go:linkname
 
 	"github.com/cloudsoda/go-smb2"
@@ -43,10 +44,16 @@ func (s *SMBShare) Remove(path string) error { return removeOnce(s.Share, path) 
 func removeOnce(s *smb2.Share, path string) error
 
 // Sent returns how many requests this connection has sent. No request may be on its way.
+//
+// If the server has refused to close a file, the library asks once more by itself, whenever Go collects the memory, and
+// nobody can tell from outside that this has happened. So the number can be too large by one for each of these files.
 func (s *SMBShare) Sent() uint64 {
-	value := reflect.ValueOf(s.Share)
+	conn := reflect.ValueOf(s.Share)
 	for _, name := range []string{"treeConn", "session", "conn"} {
-		value = value.Elem().FieldByName(name)
+		conn = conn.Elem().FieldByName(name)
 	}
-	return value.Elem().FieldByName("sequenceWindow").Uint()
+	mu := (*sync.Mutex)(conn.Elem().FieldByName("m").Addr().UnsafePointer())
+	mu.Lock()
+	defer mu.Unlock()
+	return conn.Elem().FieldByName("sequenceWindow").Uint()
 }
