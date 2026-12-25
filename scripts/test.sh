@@ -83,7 +83,7 @@ share() { # FOLDER NUMBER OF
 		SECONDS_OF=$seconds awk -v folder="$1:" '
 			BEGIN {
 				n = split(ENVIRON["SECONDS_OF"], word)
-				for (i = 1; i <= n; i++) if (word[i] ~ /:$/) isHere = word[i] == folder; else if (isHere) known[word[i]] = word[++i]
+				for (i = 1; i <= n; i++) if (word[i] ~ /:$/) isHere = word[i] == folder; else if (isHere) { known[word[i]] = word[i + 1]; i++ }
 			}
 			{ print ($1 in known ? known[$1] : 1.5), $1 }' | sort -k1,1nr -k2,2 |
 		awk -v number="$2" -v of="$3" -v elsewhere="$LOGS/elsewhere" '
@@ -192,7 +192,7 @@ if [ "${CI:-}" = true ]; then
 		test=${entry#* }
 		# Another computer can have it.
 		if [ -e "$LOGS/elsewhere" ] && grep -qx "${test%%/*}" "$LOGS/elsewhere"; then continue; fi
-		if ! cat "$LOGS/${entry% *}"*.out | grep -q "^ *--- PASS: $test " || cat "$LOGS/${entry% *}"*.out | grep -qE -e "--- SKIP: $test[/ ]"; then
+		if ! grep -q "^ *--- PASS: $test " "$LOGS/${entry% *}"*.out || grep -qE -e "--- SKIP: $test[/ ]" "$LOGS/${entry% *}"*.out; then
 			failed=1
 			echo "FAIL  $test did not run or was skipped, at least in part"
 		fi
