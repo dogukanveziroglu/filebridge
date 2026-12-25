@@ -1,5 +1,8 @@
 import type { Sort } from '../../components/VirtualList'
-import type { Entry } from '../../engine/types'
+import { isTrash } from '../../engine/trash'
+import type { Entry, Location, Transfer } from '../../engine/types'
+import { doingOf } from '../transfers/words'
+import { parentOf } from './place'
 
 export interface Row {
   key: string
@@ -9,6 +12,8 @@ export interface Row {
    * another entry has the same name, which Google Drive and object stores allow.
    */
   problem: 'bytes' | 'twice' | null
+  /** What a transfer is doing with it, such as "being deleted". Soon it will not be here any more. */
+  leaving?: string
 }
 
 /** Gives every entry a key of its own, also if two of them have the same name. */
@@ -75,16 +80,65 @@ export function fold(text: string): string {
 
 export interface Visible {
   rows: readonly Row[]
-  /** How many are left out because they are hidden files. */
+  /** How many are left out because they are hidden files. A trash is not counted. */
   hidden: number
+  /** True if a trash of filebridge is here and left out. */
+  trash: boolean
   /** How many are left out because the filter does not match. */
   filtered: number
 }
 
-/** The rows to show. Hidden files are those whose name begins with a dot. */
+/**
+ * The rows to show. Hidden files are those whose name begins with a dot, and a trash of filebridge
+ * under each of its names. The user has not made it, so it does not count as something of his.
+ */
 export function visibleRows(rows: readonly Row[], filter: string, showHidden: boolean): Visible {
-  const all = showHidden ? rows : rows.filter(({ entry }) => !entry.name.startsWith('.'))
+  const own = showHidden ? rows : rows.filter(({ entry }) => !isTrashFolder(entry))
+  const all = showHidden ? rows : own.filter(({ entry }) => !entry.name.startsWith('.'))
   const wanted = fold(filter)
   const matching = wanted === '' ? all : all.filter(({ entry }) => fold(entry.name).includes(wanted))
-  return { rows: matching, hidden: rows.length - all.length, filtered: all.length - matching.length }
+  return {
+    rows: matching,
+    hidden: own.length - all.length,
+    trash: own.length < rows.length,
+    filtered: all.length - matching.length,
+  }
+}
+
+export function isTrashFolder({ kind, name }: Entry): boolean {
+  return kind === 'folder' && isTrash(name)
+}
+
+export type Leaving = ReadonlyMap<string, string>
+
+const doing: Partial<Record<string, string>> = {
+  delete: 'being deleted',
+  move: 'being moved',
+  rename: 'being renamed',
+}
+
+/**
+ * The paths in a folder that a transfer takes away, and what it does with them. A restore takes nothing
+ * away: its sources are old places, and what is there now has only the same name.
+ */
+export function leavingFrom(place: Location | null, transfers: readonly Transfer[] | null): Leaving {
+  const paths = new Map<string, string>()
+  if (!place) return paths
+  for (const transfer of transfers ?? []) {
+    const word = doing[doingOf(transfer)]
+    if (word === undefined || transfer.finished_at !== null) continue
+    for (const { connection, path } of transfer.sources) {
+      if (connection === place.connection && parentOf(path) === place.path) paths.set(path, word)
+    }
+  }
+  return paths
+}
+
+/** The same rows, with a note at those that go away. */
+export function markLeaving(rows: readonly Row[], leaving: Leaving): readonly Row[] {
+  if (leaving.size === 0) return rows
+  return rows.map((row) => {
+    const word = leaving.get(row.entry.path)
+    return word === undefined ? row : { ...row, leaving: word }
+  })
 }

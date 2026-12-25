@@ -48,14 +48,26 @@ export function NoRows({ pane, onGo }: { pane: PaneState; onGo: (path: string) =
         <Icon name="warning" />
         <h3>No entries to show</h3>
         <p>That does not mean that the folder is empty: it could not be read completely.</p>
+        {list.trash && <p>{inTheTrash}</p>}
         <Button icon="refresh" onClick={view.reload}>
           Try again
         </Button>
       </div>
     )
   }
-  return <EmptyState icon="folder" title="This folder is empty" />
+  if (!list.trash) return <EmptyState icon="folder" title="This folder is empty" />
+  return (
+    <EmptyState
+      icon="folder"
+      title="This folder is empty"
+      action={<Button onClick={() => navigate('trash', { connection: place.connection })}>Open the trash</Button>}
+    >
+      {inTheTrash}
+    </EmptyState>
+  )
 }
+
+const inTheTrash = 'What was deleted here is in the trash.'
 
 /** Without a place, because the connections are not known or because there are none. */
 function NoPlace() {

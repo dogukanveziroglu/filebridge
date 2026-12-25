@@ -13,17 +13,23 @@ export interface ButtonProps extends Common {
   busy?: boolean
   /** Sends the form around it. */
   submit?: boolean
+  /**
+   * Why the button cannot be used now. It becomes the tooltip. The focus can still reach it, or
+   * nobody without a mouse would learn the reason.
+   */
+  off?: string | undefined
 }
 
-export function Button({ variant, icon, busy = false, submit = false, className, children, onClick, ...rest }: ButtonProps) {
+export function Button({ variant, icon, busy = false, submit = false, off, className, children, onClick, ...rest }: ButtonProps) {
   return (
     <button
       {...rest}
+      {...(off !== undefined && { 'data-tip': off, 'aria-description': off })}
       type={submit ? 'submit' : 'button'}
-      className={cx(styles['button'], variant && styles[variant], className)}
+      className={cx(styles['button'], variant && styles[variant], off !== undefined && styles['off'], className)}
       aria-busy={busy || undefined}
-      aria-disabled={busy || undefined}
-      onClick={busy ? ignore : onClick}
+      aria-disabled={busy || off !== undefined || undefined}
+      onClick={busy || off !== undefined ? ignore : onClick}
     >
       {busy ? <Spinner /> : icon && <Icon name={icon} />}
       {children}

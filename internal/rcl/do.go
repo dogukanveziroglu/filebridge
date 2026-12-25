@@ -3,6 +3,7 @@ package rcl
 import (
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"time"
 
@@ -116,7 +117,7 @@ func (r *Runtime) explain(ctx context.Context, err error, openings ...*opening) 
 			}
 		}
 	}
-	err = mapError(err)
+	err = mapError(lostFTP(err, openings...))
 	var known *wire.Error
 	if errors.As(err, &known) {
 		if text := wire.Shorten(r.redactor.String(known.Message)); text != known.Message {
@@ -124,6 +125,15 @@ func (r *Runtime) explain(ctx context.Context, err error, openings ...*opening) 
 			clean.Message = text
 			return &clean
 		}
+	}
+	return err
+}
+
+// lostFTP gives a lost connection to an FTP server its own code. The library says no more about it than
+// that the answer has ended.
+func lostFTP(err error, openings ...*opening) error {
+	if errors.Is(err, io.EOF) && !errors.As(err, new(*wire.Error)) && slices.ContainsFunc(openings, (*opening).isFTP) {
+		return wire.Errorf(wire.CodeRemoteUnreachable, "the server has closed the connection: %w", err)
 	}
 	return err
 }

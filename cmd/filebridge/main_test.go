@@ -48,6 +48,8 @@ type fakeEngine struct {
 	challenge *wire.Challenge // open, until Trust answers it
 	decision  string
 	noScreens bool
+	folders   []wire.NewFolder // that NewFolder was asked for, with the connection in front of the path
+	refused   map[string]error // the answers of NewFolder, in the same way
 	queue     fakeQueue
 }
 
@@ -110,6 +112,17 @@ func (f *fakeEngine) Files(_ context.Context, _, path string) (wire.Listing, err
 			Details: &wire.Details{Challenge: f.challenge}}
 	}
 	return f.listing, nil
+}
+
+func (f *fakeEngine) NewFolder(_ context.Context, id string, n wire.NewFolder) (wire.Entry, error) {
+	if f.challenge != nil {
+		return wire.Entry{}, &wire.Error{Code: wire.CodeTrustRequired, Message: "the server key is not trusted",
+			Details: &wire.Details{Challenge: f.challenge}}
+	}
+	entry := wire.Entry{Path: n.Path, Kind: wire.Folder}
+	n.Path = id + ":" + n.Path
+	f.folders = append(f.folders, n)
+	return entry, f.refused[n.Path]
 }
 
 func (f *fakeEngine) Trust(_ context.Context, id, decision string) error {
@@ -230,6 +243,18 @@ func TestExitCodes(t *testing.T) {
 		{"cp", 2},
 		{"cp a", 2},
 		{"cp a c_1: --move", 2},
+		{"mv", 2},
+		{"mv a", 2},
+		{"mv a c_1: --force", 2},
+		{"rename c_1:a", 2},
+		{"rename c_1:a b c", 2},
+		{"rm", 2},
+		{"rm -r c_1:a", 2},
+		{"mkdir", 2},
+		{"trash a b", 2},
+		{"trash restore", 2},
+		{"transfers restore", 2},
+		{"transfers restore t_1 t_2", 2},
 		{"transfers t_1 t_2", 2},
 		{"transfers pause", 2},
 		{"transfers clear t_1", 2},

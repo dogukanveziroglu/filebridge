@@ -23,6 +23,7 @@ type fakeQueue struct {
 	mu      sync.Mutex
 	steps   []wire.Transfer               // the last one stays
 	pages   map[string]wire.TransferItems // by state and cursor
+	trash   map[string]wire.Trash         // by connection and cursor
 	created *wire.NewTransfer
 	calls   []string
 	fail    map[string]error // the calls that fail
@@ -114,7 +115,7 @@ func ptr[T any](v T) *T { return &v }
 func transferIn(state wire.TransferState, done int64) wire.Transfer {
 	return wire.Transfer{ID: "t_1", State: state, Scanned: true,
 		Sources:   []wire.Location{{Connection: "c_1", Path: "docs"}, {Connection: "c_1", Path: "a.txt"}},
-		Target:    wire.Location{Connection: wire.LocalID, Path: "srv/copy"},
+		Target:    &wire.Location{Connection: wire.LocalID, Path: "srv/copy"},
 		Files:     wire.FileCounts{Total: 10, Done: done},
 		Bytes:     wire.ByteCounts{Total: 2048, Done: done * 100},
 		CreatedAt: time.Date(2026, 12, 22, 21, 0, 0, 0, time.UTC),
@@ -241,7 +242,7 @@ func TestCopy(t *testing.T) {
 	if r.code != exitOK {
 		t.Errorf("exit code %d; %s", r.code, r.errOut)
 	}
-	want := &wire.NewTransfer{OnConflict: wire.KeepBoth, Target: scanning.Target, Sources: scanning.Sources}
+	want := &wire.NewTransfer{OnConflict: wire.KeepBoth, Target: scanning.Target, Sources: wire.Sources(scanning.Sources...)}
 	if !reflect.DeepEqual(f.queue.created, want) {
 		t.Errorf("sent %+v, want %+v", f.queue.created, want)
 	}
@@ -434,8 +435,8 @@ func TestTransfers(t *testing.T) {
 	f.queue.finishWithProblems()
 	created := time.Date(2026, 12, 22, 21, 0, 0, 0, time.UTC).Local().Format(timeFormat)
 	r := f.run(t, "", "transfers")
-	if want := "ID   STATE                          COPIED  SIZE     CREATED              FROM                 TO\n" +
-		"t_1  finished, 2 skipped, 3 failed  5/10    2.0 KiB  " + created + "  c_1:docs and 1 more  /srv/copy\n"; r.code != exitOK || r.out != want {
+	if want := "ID   WHAT  STATE                          DONE  SIZE     CREATED              FROM                 TO\n" +
+		"t_1  copy  finished, 2 skipped, 3 failed  5/10  2.0 KiB  " + created + "  c_1:docs and 1 more  /srv/copy\n"; r.code != exitOK || r.out != want {
 		t.Errorf("got  %d\n%s\nwant\n%s", r.code, r.out, want)
 	}
 	// To look at problems is not a failure.
@@ -539,4 +540,19 @@ func TestDescribeTransfer(t *testing.T) {
 			t.Errorf("%d: got %q, want %q", size, got, want)
 		}
 	}
+}
+
+func (q *fakeQueue) Restore(_ context.Context, id string) (wire.Transfer, error) {
+	return q.call("restore " + id)
+}
+
+func (q *fakeQueue) Trash(_ context.Context, connection, cursor string) (wire.Trash, error) {
+	if err := q.fail["trash"]; err != nil {
+		return wire.Trash{}, err
+	}
+	return q.trash[connection+cursor], nil
+}
+
+func (q *fakeQueue) RestoreTrash(_ context.Context, ids []string) (wire.Transfer, error) {
+	return q.call("restore trash " + strings.Join(ids, " "))
 }

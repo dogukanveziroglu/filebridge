@@ -96,7 +96,7 @@ func TestConnectionWithAnUnfinishedCopy(t *testing.T) {
 			e.transfer(http.MethodPost, id, "/cancel")
 
 			remove := func() error { return e.do(http.MethodDelete, "/v1/connections/"+to, nil, nil) }
-			if e := wantCode(t, remove(), wire.CodeInUse); !strings.Contains(e.Message, "unfinished copy") {
+			if e := wantCode(t, remove(), wire.CodeInUse); !strings.Contains(e.Message, " at the target") {
 				t.Errorf("the message is %q", e.Message)
 			}
 			if !returns {

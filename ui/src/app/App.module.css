@@ -16,6 +16,7 @@
 .top nav {
   display: flex;
   flex: 1;
+  flex-wrap: wrap;
   align-self: stretch;
   gap: 2px;
   min-width: 0;
@@ -43,6 +44,18 @@
 
 .link:focus-visible {
   outline-offset: -3px;
+}
+
+/* As narrow as a page at 400 percent. With a wide font, the last link goes to a second line. */
+@media (max-width: 400px) {
+  .top {
+    gap: var(--s1);
+    padding: 0 var(--s1);
+  }
+
+  .link {
+    padding: 0 6px;
+  }
 }
 
 .shell > main {

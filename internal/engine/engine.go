@@ -268,6 +268,7 @@ type core interface {
 	Delete(id string, force bool) error
 	Check(ctx context.Context, id string) (wire.Check, error)
 	Files(ctx context.Context, id, path string) (wire.Listing, error)
+	NewFolder(ctx context.Context, id string, n wire.NewFolder) (wire.Entry, error)
 	Trust(ctx context.Context, challengeID, decision string) error
 	Transfers() api.Transfers
 	// StoreOpened is called once the store can be used, at the start or later.

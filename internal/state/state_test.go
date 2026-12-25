@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -103,7 +104,7 @@ func TestFailedWriteChangesNothing(t *testing.T) {
 		}
 		return failure
 	})
-	if !errors.Is(err, failure) || pragma(t, db.write, "user_version") != "1" {
+	if !errors.Is(err, failure) || pragma(t, db.write, "user_version") != strconv.Itoa(len(migrations)) {
 		t.Errorf("got %v and the version %s", err, pragma(t, db.write, "user_version"))
 	}
 	err = db.Read(t.Context(), func(tx *sql.Tx) error {

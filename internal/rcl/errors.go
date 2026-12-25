@@ -16,6 +16,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
+	"github.com/cloudsoda/go-smb2"
 	"github.com/pkg/sftp"
 	webdav "github.com/rclone/rclone/backend/webdav/api"
 	"github.com/rclone/rclone/fs"
@@ -117,6 +118,14 @@ func isUnreachable(err error) bool {
 		if errors.Is(err, lost) {
 			return true
 		}
+	}
+	if errors.As(err, new(*smb2.TransportError)) { // it does not say what has happened
+		return true
+	}
+	// The connection has ended while SSH was still agreeing on its keys. Many servers do that when too
+	// many begin at the same time.
+	if isHandshakeError(err) && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+		return true
 	}
 	// The server has closed the connection before its answer.
 	var request *url.Error

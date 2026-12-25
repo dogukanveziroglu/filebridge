@@ -12,6 +12,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
+	"github.com/rclone/rclone/backend/ftp"
 	"github.com/rclone/rclone/fs"
 )
 
@@ -414,15 +415,22 @@ func (o *opening) mark(ctx context.Context) context.Context {
 	return context.WithValue(ctx, openingKey{}, o)
 }
 
-// gaps returns the reasons for the connection that ctx is marked with.
-func gaps(ctx context.Context) []string {
-	o, ok := ctx.Value(openingKey{}).(*opening)
-	if !ok {
-		return nil
+// marked returns the opening that ctx is marked with, or nothing.
+func marked(ctx context.Context) []*opening {
+	if o, ok := ctx.Value(openingKey{}).(*opening); ok {
+		return []*opening{o}
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return slices.Clone(o.gaps)
+	return nil
+}
+
+// gaps returns the reasons for the connection that ctx is marked with.
+func gaps(ctx context.Context) (reasons []string) {
+	for _, o := range marked(ctx) {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		reasons = slices.Clone(o.gaps)
+	}
+	return reasons
 }
 
 // refuse records the first reason why the guard refused a part of the connection.
@@ -454,6 +462,18 @@ func (o *opening) add(f fs.Fs) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.opened = append(o.opened, f)
+}
+
+// any reports whether one of the open backends matches.
+func (o *opening) any(match func(f fs.Fs) bool) bool {
+	o.mu.Lock()
+	opened := slices.Clone(o.opened)
+	o.mu.Unlock()
+	return slices.ContainsFunc(opened, match)
+}
+
+func (o *opening) isFTP() bool {
+	return o.any(func(f fs.Fs) bool { _, ok := f.(*ftp.Fs); return ok })
 }
 
 // shutdown closes every backend of the opening. It can take as long as the slowest

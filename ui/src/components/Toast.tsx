@@ -31,8 +31,8 @@ export function toast(message: Message): void {
 }
 
 /** For an action without a place of its own for the error, such as an item of a menu. */
-export function toastError(error: EngineError): void {
-  toast({ text: `${errorTitle(error)}. ${sentence(error.message)}`, tone: 'danger' })
+export function toastError(error: EngineError, more: Pick<Message, 'action'> = {}): void {
+  toast({ text: `${errorTitle(error)}. ${sentence(error.message)}`, tone: 'danger', ...more })
 }
 
 const close = (id: number) => set(shown.filter((message) => message.id !== id))

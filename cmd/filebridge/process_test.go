@@ -63,6 +63,7 @@ func startCommand(t *testing.T, folder string, command *exec.Cmd) *process {
 	p.Env = append(os.Environ(), "FILEBRIDGE_TEST_MAIN=1", "FILEBRIDGE_HOME="+folder, "HOME="+t.TempDir(),
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus") // keeps the vault of the user out
 	p.Stdout, p.Stderr = &p.out, &p.out
+	testssh.InheritNothing(command)
 	if err := p.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -437,6 +438,75 @@ func TestCopyFromStartToEnd(t *testing.T) {
 		"event: transfer_removed\ndata: {\"id\":\""+waiting[1]+"\"}\n", "<nil>", "!"+testssh.Password)
 }
 
+// Folders are made at a server and on this computer, and what the engine needs stays where it is. This
+// is a real engine, so everything that is named here is in a folder of the test.
+func TestFoldersAndPlacesOfTheEngine(t *testing.T) {
+	remote, local, folder := t.TempDir(), t.TempDir(), t.TempDir()
+	server := testssh.Start(t, testssh.Config{Dir: remote})
+	keyFile := initStore(t, folder)
+	engine, _ := startEngine(t, folder)
+	command := func(args ...string) result {
+		t.Helper()
+		return (&fakeEngine{home: folder}).run(t, "", args...)
+	}
+	id, _ := addServer(t, folder, server)
+
+	r := command("mkdir", id+":new")
+	challenge := regexp.MustCompile(` trust ([^ ]+)\n`).FindStringSubmatch(r.errOut)
+	if r.code != exitError || challenge == nil || server.LoginAttempts() != 0 {
+		t.Fatalf("a server nobody trusts: %+v, %d login attempts", r, server.LoginAttempts())
+	}
+	if r := command("trust", challenge[1]); r.code != exitOK {
+		t.Fatalf("trust: %+v", r)
+	}
+	if err := os.WriteFile(filepath.Join(remote, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		args []string
+		code int
+		text string
+	}{
+		{[]string{id + ":new", id + ":new/ş b", filepath.Join(local, "here")}, exitOK, ""},
+		{[]string{id + ":new"}, exitError, "(exists)"},
+		{[]string{"-p", id + ":new", id + ":a/b/c"}, exitOK, ""},
+		{[]string{"-p", id + ":file"}, exitError, "(exists)"},
+		{[]string{id + ":gone/x"}, exitError, "(path_not_found)"},
+		{[]string{id + ":.filebridge-trash"}, exitError, "uses itself"},
+		{[]string{filepath.Join(folder, "config", "x")}, exitError, "belongs to the engine"},
+	} {
+		if r := command(append([]string{"mkdir"}, test.args...)...); r.code != test.code || !strings.Contains(r.errOut, test.text) {
+			t.Errorf("mkdir %q: %+v", test.args, r)
+		}
+	}
+	for _, path := range []string{filepath.Join(remote, "new", "ş b"), filepath.Join(remote, "a", "b", "c"), filepath.Join(local, "here")} {
+		if info, err := os.Stat(path); err != nil || !info.IsDir() {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+
+	// Refused before there is a transfer.
+	for _, args := range [][]string{
+		{"rm", folder}, {"rm", filepath.Join(folder, "config")}, {"rm", keyFile}, {"rm", filepath.Dir(keyFile)}, {"rm", id + ":"},
+		{"mv", folder, local}, {"mv", filepath.Join(local, "here"), filepath.Join(folder, "state")}, {"rename", folder, "x"},
+		{"rename", filepath.Join(local, "here"), ".filebridge-trash"}, {"rm", id + ":a/.filebridge-trash/x"},
+	} {
+		r := command(args...)
+		if r.code != exitError {
+			t.Errorf("%q: %+v", args, r)
+		}
+		contains(t, fmt.Sprintf("%q", args), r.errOut, "(bad_request)", "!queue", "!can only copy")
+	}
+	if r := command("transfers", "--json"); r.out != "[]\n" {
+		t.Errorf("there are transfers: %s", r.out)
+	}
+	if r := command("trash", id); r.code != exitOK || r.out != "Nothing is in the trash.\n" {
+		t.Errorf("trash: %+v", r)
+	}
+	command("engine", "stop")
+	engine.waitForExit(t, exitOK)
+}
+
 // Ctrl+C pauses a transfer, even if the server is frozen. Its connection cannot be deleted
 // before the transfer is cancelled.
 func TestInterruptedCopyToAFrozenServer(t *testing.T) {
@@ -585,8 +655,8 @@ func TestDamagedListOfTransfers(t *testing.T) {
 	initStore(t, folder)
 	engine, _ := startEngine(t, folder)
 	r := (&fakeEngine{home: folder}).run(t, "", "status")
-	contains(t, "status", r.out, "Warning: The list of transfers was damaged", file+".damaged-")
-	contains(t, "engine", engine.out.String(), "NOTICE: The list of transfers was damaged")
+	contains(t, "status", r.out, "Warning: The list of transfers and of the trash was damaged", file+".damaged-")
+	contains(t, "engine", engine.out.String(), "NOTICE: The list of transfers and of the trash was damaged")
 	kept, _ := filepath.Glob(file + ".damaged-*")
 	if len(kept) != 1 {
 		t.Fatalf("kept %q", kept)

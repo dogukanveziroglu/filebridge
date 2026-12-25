@@ -14,6 +14,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha1"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"hash"
@@ -21,6 +22,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"os/exec"
 	"path"
 	"strings"
 	"sync"
@@ -42,14 +44,22 @@ type Config struct {
 	// Without it the server keeps its files in memory, below "/", so that names a
 	// local file system would merge or refuse can be tested.
 	Dir string
+	// Program serves the files in Dir in place of this package. It is a real SFTP server that speaks
+	// on its standard input and output, such as the one of OpenSSH; see OpenSSH.
+	Program string
+	// OnRename runs when Program has renamed something, or refused to, and before the client gets
+	// to know. If it returns false, the client gets no answer, and the connection ends.
+	OnRename func() bool
 	// HostKeys default to one new ed25519 key.
 	HostKeys []ssh.Signer
 	// AuthorizedKey may log in as User, in addition to Password.
 	AuthorizedKey ssh.PublicKey
-	// OnLogin runs before the server answers a password, and OnList before it lists a
-	// folder in memory. A function that waits makes the server slow at that point.
+	// OnLogin runs before the server answers a password, OnList before it lists a folder in memory, and
+	// OnStat before it describes one file or folder there. A function that waits makes the server slow at
+	// that point.
 	OnLogin func()
 	OnList  func(path string)
+	OnStat  func(path string)
 	// OnRead and OnWrite run before the server reads or stores a part of a file in memory.
 	// They can wait, or return an error for the client. OnWrite may change the data.
 	OnRead  func(path string, offset int64) error
@@ -100,8 +110,8 @@ func Start(t testing.TB, cfg Config) *Server {
 		conns:    make(map[*conn]bool),
 	}
 	s.files = s.memory
-	if cfg.OnList != nil {
-		s.files.FileList = watchedLister{s.memory.FileList, cfg.OnList}
+	if cfg.OnList != nil || cfg.OnStat != nil {
+		s.files.FileList = watchedLister{s.memory.FileList, cfg.OnList, cfg.OnStat}
 	}
 	if cfg.OnRead != nil {
 		s.files.FileGet = watchedReader{s.memory.FileGet, cfg.OnRead}
@@ -458,7 +468,95 @@ func (s *Server) run(command string) (answer string, ok bool) {
 	return hex.EncodeToString(sum.Sum(nil)) + "  " + path, true
 }
 
+// OpenSSH returns the SFTP server of OpenSSH, or skips the test if this computer has none.
+func OpenSSH(t testing.TB) string {
+	t.Helper()
+	for _, path := range []string{
+		"/usr/lib/openssh/sftp-server", "/usr/libexec/openssh/sftp-server",
+		"/usr/lib/ssh/sftp-server", "/usr/libexec/sftp-server",
+	} {
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
+	}
+	t.Skip("OpenSSH is not installed")
+	return ""
+}
+
+// runProgram lets Program serve one client. It ends with the connection.
+func (s *Server) runProgram(channel ssh.Channel) {
+	c := exec.Command(s.cfg.Program)
+	c.Dir = s.cfg.Dir
+	InheritNothing(c)
+	in, err := c.StdinPipe()
+	if err != nil {
+		s.t.Errorf("testssh: %v", err)
+		return
+	}
+	out, err := c.StdoutPipe()
+	if err == nil {
+		err = c.Start()
+	}
+	if err != nil {
+		s.t.Errorf("testssh: %v", err)
+		return
+	}
+	var mu sync.Mutex
+	renames := make(map[[4]byte]bool) // the ids of those without an answer
+	s.wg.Go(func() {
+		defer func() { _ = in.Close() }()
+		_ = copyPackets(in, channel, func(packet []byte) bool {
+			const rename, extended = 18, 200 // SSH_FXP_RENAME, SSH_FXP_EXTENDED
+			if kind := packet[4]; len(packet) >= 9 && (kind == rename || kind == extended && bytes.Contains(packet, []byte("posix-rename"))) {
+				mu.Lock()
+				defer mu.Unlock()
+				renames[[4]byte(packet[5:9])] = true
+			}
+			return true
+		})
+	})
+	_ = copyPackets(channel, out, func(packet []byte) bool {
+		if len(packet) < 9 || s.cfg.OnRename == nil {
+			return true
+		}
+		id := [4]byte(packet[5:9])
+		mu.Lock()
+		isRename := renames[id]
+		delete(renames, id)
+		mu.Unlock()
+		return !isRename || s.cfg.OnRename()
+	})
+	_ = channel.Close()
+	_, _ = io.Copy(io.Discard, out)
+	_ = c.Wait()
+}
+
+// copyPackets hands SFTP packets on until one side ends or pass says no. Each begins with four bytes
+// for the length of the rest, one for the kind, and mostly four for an id.
+func copyPackets(to io.Writer, from io.Reader, pass func(packet []byte) bool) error {
+	for {
+		packet := make([]byte, 4)
+		if _, err := io.ReadFull(from, packet); err != nil {
+			return err
+		}
+		packet = append(packet, make([]byte, binary.BigEndian.Uint32(packet))...)
+		if _, err := io.ReadFull(from, packet[4:]); err != nil {
+			return err
+		}
+		if len(packet) > 4 && !pass(packet) {
+			return nil
+		}
+		if _, err := to.Write(packet); err != nil {
+			return err
+		}
+	}
+}
+
 func (s *Server) serveSFTP(channel ssh.Channel) {
+	if s.cfg.Program != "" {
+		s.runProgram(channel)
+		return
+	}
 	if s.cfg.Dir == "" {
 		_ = sftp.NewRequestServer(channel, s.files).Serve()
 		return
@@ -548,17 +646,27 @@ func (e entries) ListAt(to []os.FileInfo, offset int64) (int, error) {
 	return n, nil
 }
 
-// watchedLister runs a function before it lists a folder.
+// watchedLister runs a function before it lists a folder or describes something.
 type watchedLister struct {
 	sftp.FileLister
-	onList func(path string)
+	onList, onStat func(path string)
 }
 
 func (l watchedLister) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
-	if r.Method == "List" {
+	if r.Method == "List" && l.onList != nil {
 		l.onList(r.Filepath)
 	}
+	if r.Method == "Stat" && l.onStat != nil {
+		l.onStat(r.Filepath)
+	}
 	return l.FileLister.Filelist(r)
+}
+
+func (l watchedLister) Lstat(r *sftp.Request) (sftp.ListerAt, error) {
+	if l.onStat != nil {
+		l.onStat(r.Filepath)
+	}
+	return l.FileLister.(sftp.LstatFileLister).Lstat(r)
 }
 
 type watchedReader struct {

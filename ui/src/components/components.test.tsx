@@ -18,6 +18,23 @@ import { SplitPane } from './SplitPane'
 import { Tabs } from './Tabs'
 import { toast, Toasts } from './Toast'
 
+test('a button that cannot be used can say why, also to those without a mouse', async () => {
+  const user = userEvent.setup()
+  const onClick = vi.fn<() => void>()
+  render(
+    <Button off="There is nothing here." onClick={onClick}>
+      Go
+    </Button>,
+  )
+  await user.tab()
+  const button = screen.getByRole('button', { name: 'Go' })
+  expect(document.activeElement).toBe(button)
+  expect(button.getAttribute('aria-disabled')).toBe('true')
+  expect(button.getAttribute('aria-description')).toBe('There is nothing here.')
+  await user.click(button)
+  expect(onClick).not.toHaveBeenCalled()
+})
+
 test('a busy button keeps the focus and ignores clicks', async () => {
   const user = userEvent.setup()
   const onClick = vi.fn<() => void>()

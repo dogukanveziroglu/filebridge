@@ -28,8 +28,9 @@ func (a *app) connectionsCommand() *cobra.Command {
 		Short: "Remove a connection; files on the server are not touched",
 		Long: `Remove a connection. Files on the server are not touched.
 
-This is refused while a transfer uses the connection, and while the engine still has to delete
-an unfinished copy there. With --force, the unfinished copy stays on the server.`,
+This is refused while a transfer uses the connection, while the engine still has to delete an
+unfinished copy there, and while something that was deleted there is in the trash. With --force,
+the unfinished copy and the trash stay on the server, and filebridge cannot put anything back.`,
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			rest := ""
@@ -40,10 +41,16 @@ an unfinished copy there. With --force, the unfinished copy stays on the server.
 			if err == nil {
 				a.done("Removed.")
 			}
+			// A transfer that uses the connection has to end first.
+			if e := (*wire.Error)(nil); errors.As(err, &e) && e.Code == wire.CodeInUse && e.Details == nil {
+				hinted := *e
+				hinted.Message = strings.TrimSuffix(e.Message, ".") + fmt.Sprintf(". To remove the connection anyway and leave everything there as it is, use: filebridge connections rm --force %s", args[0])
+				return &hinted
+			}
 			return err
 		},
 	}
-	rm.Flags().BoolVar(&force, "force", false, "also if an unfinished copy stays on the server, which may never answer again")
+	rm.Flags().BoolVar(&force, "force", false, "also if an unfinished copy or something in the trash stays on the server")
 	c.AddCommand(
 		&cobra.Command{Use: "list", Short: "List all connections", Args: usage(cobra.NoArgs), RunE: list},
 		a.connectionsAddCommand(),

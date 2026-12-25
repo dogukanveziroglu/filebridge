@@ -4,6 +4,7 @@ import { readEvents, type ServerEvent } from './events'
 import { withPlace } from './places'
 import { isProof, newNonce } from './proof'
 import { type HeldSession, markUsed, type SessionStore, wasUsed } from './session'
+import { isInTrash } from './trash'
 import type {
   ClearedTransfers,
   Connection,
@@ -209,14 +210,22 @@ export class EngineStore {
     return changed
   }
 
-  async deleteConnection(id: string): Promise<void> {
-    await this.client.deleteConnection(id)
+  async deleteConnection(id: string, force = false): Promise<void> {
+    await this.client.deleteConnection(id, force)
     this.changeConnections((all) => all.filter((c) => c.id !== id))
   }
 
   startTransfer(transfer: NewTransfer): Promise<Transfer> {
     return this.replaying(() => this.client.createTransfer(transfer), this.putTransfer)
   }
+
+  /** Brings back what a transfer has put into the trash. The result is another transfer. */
+  restoreTransfer = (id: string): Promise<Transfer> =>
+    this.replaying(() => this.client.restoreTransfer(id), this.putTransfer)
+
+  /** Brings back some entries of the trash, with one transfer. */
+  restoreTrash = (ids: string[]): Promise<Transfer> =>
+    this.replaying(() => this.client.restoreTrash({ ids }), this.putTransfer)
 
   pauseTransfer = (id: string): Promise<Transfer> => this.control(id, 'pause')
   resumeTransfer = (id: string): Promise<Transfer> => this.control(id, 'resume')
@@ -502,10 +511,15 @@ export class EngineStore {
   private putTransfer = (transfer: Transfer): void => {
     const { data, error } = this.state.transfers
     if (data === null) return // the list is on its way
-    const known = data.some((t) => t.id === transfer.id)
+    const before = data.find((t) => t.id === transfer.id)
     this.set({
-      transfers: { data: known ? data.map((t) => (t.id === transfer.id ? transfer : t)) : [transfer, ...data], error },
+      transfers: { data: before ? data.map((t) => (t.id === transfer.id ? transfer : t)) : [transfer, ...data], error },
     })
+    // Others have put these things into the trash, and how many they still have there is old now.
+    const ended = transfer.finished_at !== null && before?.finished_at !== transfer.finished_at
+    const fromTrash = transfer.operation === 'restore' || transfer.sources.some(({ path }) => isInTrash(path))
+    const signal = this.running?.signal
+    if (ended && fromTrash && signal) void this.loadTransfers(signal)
   }
 
   private dropTransfer(id: string): void {

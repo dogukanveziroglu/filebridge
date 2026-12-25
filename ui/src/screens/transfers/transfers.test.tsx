@@ -405,3 +405,72 @@ test('a connection that another program has made is read as soon as a transfer u
   await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
   expect(read).toHaveBeenCalledTimes(2)
 })
+
+const gone = local('home/user/Downloads/driver-package.zip')
+
+test('what a transfer has deleted can be put back from the list and from its details', async () => {
+  fake.transfers.create({ operation: 'delete', sources: [gone, contracts] })
+  await step(2)
+  show()
+  const title = 'driver-package.zip and Contracts'
+  expect(rowOf(title).getByRole('link').textContent).toContain('From This computer: home/userto the trash')
+  expect(rowOf(title).getByText('In the trash')).toBeTruthy()
+  await user.click(screen.getByRole('link', { name: title }))
+  expect(detail()).toContain('ToThe trash')
+  expect(detail()).not.toContain('If a name exists already')
+
+  // The place in the trash is what one needs if everything else fails.
+  const list = await screen.findByRole('grid', { name: 'Entries of this transfer' })
+  await user.click(within(await within(list).findByRole('row', { name: /^driver/ })).getByRole('button', { name: 'Details' }))
+  const dialog = screen.getByRole('dialog', { name: 'driver-package.zip' })
+  expect(dialog.textContent).toMatch(/In the trashThis computer: home\/user\/Downloads\/\.filebridge-trash\/[^/]+\/driver-package\.zip/)
+  expect(dialog.textContent).toContain('Moved by the server itself, so there was nothing to compare')
+  expect(within(dialog).queryByText('To')).toBeNull()
+  await user.click(within(dialog).getAllByRole('button', { name: 'Close' })[0] ?? dialog)
+
+  // The way back is another transfer, and that is the one to look at now.
+  await user.click(screen.getByRole('button', { name: 'Put back' }))
+  await waitFor(() => expect(window.location.search).toBe(`?id=${fake.transfers.list()[0]?.id}`))
+  await step(2)
+  expect(detail()).toContain('Put back · 2 entries')
+  expect(detail()).toContain('To2 folders')
+  await user.click(screen.getByRole('link', { name: 'All transfers' }))
+  await waitFor(() => expect(screen.getByText('Not in the trash any more')).toBeTruthy())
+  expect(screen.queryByRole('button', { name: 'Put back' })).toBeNull()
+})
+
+test('the questions about a deletion do not speak of copies', async () => {
+  const sources = Array.from({ length: 12 }, (_, n) => local(`home/user/Pictures/2025 Mountains/IMG_${String(n + 1).padStart(5, '0')}.jpg`))
+  fake.transfers.create({ operation: 'delete', sources })
+  await step(2) // eight of them
+  show()
+  expect(screen.getByRole('button', { name: 'Pause' }).getAttribute('aria-description')).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(screen.getByRole('dialog').textContent).toContain('8 entries are in the trash already and stay there. You can put them back.')
+  await user.click(screen.getByRole('button', { name: 'Cancel the transfer' }))
+  // What is there can still come back.
+  expect(await screen.findByRole('button', { name: 'Put back' })).toBeTruthy()
+})
+
+test('removing a deletion from the list says that the trash stays', async () => {
+  fake.transfers.create({ operation: 'delete', sources: [gone, local('home/user/nothing')] })
+  await step(2)
+  show()
+  await user.click(screen.getByRole('button', { name: 'Remove from the list' }))
+  const dialog = screen.getByRole('dialog', { name: 'Remove this transfer from the list?' })
+  expect(dialog.textContent).toContain('1 of 2 entries failed.')
+  expect(dialog.textContent).toContain('What is in the trash stays there, and you find it under “Trash”.')
+  await user.click(within(dialog).getByRole('button', { name: 'Remove from the list' }))
+  await screen.findByRole('heading', { name: 'No transfers' })
+  expect(fake.trash.page(null, null).entries).toHaveLength(1)
+})
+
+test('a rename shows the old and the new name', async () => {
+  fake.transfers.create({ operation: 'move', sources: [gone], target: local('home/user/Downloads'), name: 'driver.zip' })
+  await step(2)
+  show()
+  expect(rowOf('driver-package.zip').getByRole('link').textContent).toContain('In This computer: home/user/Downloadsnew name driver.zip')
+  await user.click(screen.getByRole('link', { name: 'driver-package.zip' }))
+  expect(await screen.findByText('Renamed to "driver.zip"')).toBeTruthy()
+  expect(detail()).toContain('If a name exists alreadyDo nothing')
+})

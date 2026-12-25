@@ -659,6 +659,91 @@ func TestSourceGetsAnotherSize(t *testing.T) {
 	}
 }
 
+// A WebDAV server can lock a new file for a moment, or be busy. That must not cost an attempt. rclone sends
+// a MOVE only once, see keepTarget, so Commit sends it again, after a look.
+func TestCommitOnABusyServer(t *testing.T) {
+	t.Parallel()
+	source := localDisk(t)
+	source.write("a", "A")
+	const always = 100
+	for status, want := range map[int]struct{ bad, moves int32 }{
+		http.StatusLocked: {1, 2}, http.StatusTooManyRequests: {1, 2}, http.StatusInternalServerError: {2, 3},
+		http.StatusServiceUnavailable: {always, mostRenames}, http.StatusForbidden: {always, 1}, 0: {1, 2},
+	} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			t.Parallel()
+			var moves atomic.Int32
+			to := webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != "MOVE" || moves.Add(1) > want.bad {
+					return false
+				}
+				if status == 0 {
+					panic(http.ErrAbortHandler)
+				}
+				w.WriteHeader(status)
+				return true
+			})
+			files := New(runtime)
+			u := newUpload(t, files, source.at("a"), to.at("a"))
+			r, err := files.Upload(t.Context(), u, ignore)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = files.Commit(t.Context(), u, r)
+			if n := moves.Load(); n != want.moves {
+				t.Errorf("%d requests were sent, want %d", n, want.moves)
+			}
+			if want.bad != always {
+				if err != nil {
+					t.Error(err)
+				}
+				wantTree(t, to.root, map[string]string{"a": "A"})
+				return
+			}
+			if err == nil {
+				t.Error("it has its name although the server has refused that")
+			}
+			wantTree(t, to.root, map[string]string{partial(u): "A"}) // the next call can go on
+		})
+	}
+}
+
+// Between two requests, the server has done the first one after all, or somebody else has the name.
+func TestCommitLooksBeforeItSendsAgain(t *testing.T) {
+	t.Parallel()
+	source := localDisk(t)
+	source.write("a", "A")
+	for name, content := range map[string]string{"done": "A", "taken": "other"} {
+		var moves atomic.Int32
+		to := webDAV(t, func(root string, w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != "MOVE" {
+				return false
+			}
+			moves.Add(1)
+			if name == "done" {
+				serve(root, r)
+			} else if err := os.WriteFile(filepath.Join(root, "a"), []byte(content), 0o600); err != nil {
+				t.Error(err)
+			}
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return true
+		})
+		files := New(runtime)
+		u := newUpload(t, files, source.at("a"), to.at("a"))
+		r, err := files.Upload(t.Context(), u, ignore)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := files.Commit(t.Context(), u, r); name == "done" && err != nil || name == "taken" && err != queue.ErrExists {
+			t.Errorf("%s: %v", name, err)
+		}
+		if n := moves.Load(); n != 1 {
+			t.Errorf("%s: %d requests were sent", name, n)
+		}
+		to.wantFile(t, "a", content)
+	}
+}
+
 // Another program makes a file right before the rename. That no look can show, so the
 // system itself has to refuse.
 func TestRenameOnDiskReplacesNothing(t *testing.T) {

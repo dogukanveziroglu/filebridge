@@ -253,7 +253,7 @@ func TestTexts(t *testing.T) {
 			t.Errorf("got %q", got)
 		}
 		// Nobody knows yet that it is a file.
-		_, err := b.Create(t.Context(), wire.NewTransfer{Sources: []wire.Location{at(here, "home/a")}, Target: at(here, "home/a")})
+		_, err := b.Create(t.Context(), wire.NewTransfer{Sources: wire.Sources(at(here, "home/a")), Target: new(at(here, "home/a"))})
 		if e := wantCode(t, err, wire.CodeBadRequest); e.Message != `"/home/a" cannot be copied into itself` {
 			t.Errorf("got %q", e.Message)
 		}
@@ -418,7 +418,7 @@ func TestIntoItself(t *testing.T) {
 		source.put("d/e/a", "a")
 		source.names.IgnoreCase = true
 		for target, from := range map[string]string{"d": "d", "d/e": "d", "e": ""} {
-			_, err := b.Create(t.Context(), wire.NewTransfer{Sources: []wire.Location{at(here, from)}, Target: at(here, target)})
+			_, err := b.Create(t.Context(), wire.NewTransfer{Sources: wire.Sources(at(here, from)), Target: new(at(here, target))})
 			wantCode(t, err, wire.CodeBadRequest)
 		}
 		// This one needs the rules of the server.
@@ -565,9 +565,9 @@ func TestRefusedTransfers(t *testing.T) {
 		b := newBench(t)
 		good := []wire.Location{at(here, "a")}
 		for name, n := range map[string]wire.NewTransfer{
-			"sources":     {Target: at(there, "")},
-			"target":      {Sources: good},
-			"on_conflict": {Sources: good, Target: at(there, ""), OnConflict: "replace"},
+			"sources":     {Target: new(at(there, ""))},
+			"target":      {Sources: wire.Sources(good...)},
+			"on_conflict": {Sources: wire.Sources(good...), Target: new(at(there, "")), OnConflict: "replace"},
 		} {
 			_, err := b.Create(t.Context(), n)
 			if e := wantCode(t, err, wire.CodeBadRequest); e.Details == nil || e.Details.Field != name {
@@ -575,9 +575,9 @@ func TestRefusedTransfers(t *testing.T) {
 			}
 		}
 		for _, bad := range []wire.Location{at("", "a"), at(here, "/a"), at(here, "a/")} {
-			_, err := b.Create(t.Context(), wire.NewTransfer{Sources: []wire.Location{bad}, Target: at(there, "")})
+			_, err := b.Create(t.Context(), wire.NewTransfer{Sources: wire.Sources(bad), Target: new(at(there, ""))})
 			wantCode(t, err, wire.CodeBadRequest)
-			_, err = b.Create(t.Context(), wire.NewTransfer{Sources: good, Target: bad})
+			_, err = b.Create(t.Context(), wire.NewTransfer{Sources: wire.Sources(good...), Target: &bad})
 			wantCode(t, err, wire.CodeBadRequest)
 		}
 		if all, err := b.List(t.Context()); err != nil || len(all) != 0 {

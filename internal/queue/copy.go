@@ -263,7 +263,11 @@ func (s *Service) settle(r *run) {
 	if err != nil {
 		return
 	}
-	if u.item == 0 {
+	switch {
+	case u.step != byCopy:
+		s.settleMove(r, t, it, u)
+		return
+	case u.item == 0:
 		s.unmark(r, t, u)
 		return
 	}
@@ -419,6 +423,8 @@ func (s *Service) postpone(r *run, u upload, err error) bool {
 	case unsettled(err):
 	case errors.As(err, new(held)):
 		notBefore = time.Now()
+	case errors.Is(err, ErrAtWork): // for as long as it takes
+		notBefore = time.Now().Add(retryPauses[len(retryPauses)-1])
 	case wire.CodeOf(err) == wire.CodeNotFound || tries >= len(retryPauses):
 		return false
 	default:
@@ -426,7 +432,7 @@ func (s *Service) postpone(r *run, u upload, err error) bool {
 		tries++
 	}
 	changes := []statement{sqlf("UPDATE uploads SET tries = ?, not_before = ?, starts = 0 WHERE n = ?", tries, packMoment(notBefore), u.n)}
-	if tries > u.tries {
+	if tries > u.tries || errors.Is(err, ErrAtWork) {
 		// The table uploads has no room for the reason.
 		changes = append(changes, sqlf("UPDATE items SET error = ? WHERE n = ? AND state IN ('queued', 'copying', 'committing')", packReason(s.payload(err)), u.item))
 	}
@@ -447,9 +453,14 @@ func (s *Service) renameItem(ctx context.Context, r *run, t transfer, it item, u
 		return
 	}
 	_, name := split(u.Target.Path)
-	_, err := s.newName(ctx, r, it, u, []string{name}, it.renames > 0, func(path, _ string) []statement {
-		return []statement{forget,
-			sqlf("UPDATE items SET state = 'queued', target_path = ?, renames = renames + 1, not_before = 0, starts = 0 WHERE n = ?", path, it.n)}
+	_, wanted := split(it.source.Path)
+	_, err := s.newName(ctx, r, it, u, wanted, file, []string{name}, it.renames > 0, func(tx *sql.Tx, path, _ string) error {
+		it.targetPath = path
+		if err := tellName(tx, it); err != nil {
+			return err
+		}
+		return exec(tx, forget,
+			sqlf("UPDATE items SET state = 'queued', target_path = ?, renames = renames + 1, not_before = 0, starts = 0 WHERE n = ?", path, it.n))
 	})
 	if err != nil {
 		s.conclude(r, it, queued, err, forget)
@@ -458,10 +469,15 @@ func (s *Service) renameItem(ctx context.Context, r *run, t transfer, it item, u
 
 // renameUpload gives an upload that is complete another final name.
 func (s *Service) renameUpload(r *run, it item, u *upload, inUse []string) error {
-	path, err := s.newName(s.ctx, r, it, *u, inUse, len(inUse) > 1, func(path, key string) []statement {
-		return []statement{
+	_, wanted := split(it.source.Path)
+	path, err := s.newName(s.ctx, r, it, *u, wanted, file, inUse, len(inUse) > 1, func(tx *sql.Tx, path, key string) error {
+		it.targetPath = path
+		if err := tellName(tx, it); err != nil {
+			return err
+		}
+		return exec(tx,
 			sqlf("UPDATE uploads SET target_path = ?, target_key = ? WHERE n = ?", path, key, u.n),
-			sqlf("UPDATE items SET target_path = ? WHERE n = ?", path, it.n)}
+			sqlf("UPDATE items SET target_path = ? WHERE n = ?", path, it.n))
 	})
 	if err == nil {
 		u.Target.Path = path
@@ -482,11 +498,11 @@ type nearby struct {
 	until time.Time
 }
 
-// newName finds another name for a file whose name is taken. Free means that nobody has it at
-// the target, that the transfer has not given it to another file, and that no other upload
-// goes there. again says that the last such name was taken too, so what is remembered is out of
-// date. save returns the statements that write the name down.
-func (s *Service) newName(ctx context.Context, r *run, it item, u upload, inUse []string, again bool, save func(path, key string) []statement) (path string, err error) {
+// newName finds another name for something of a kind whose wanted name is taken. Free means that
+// nobody has it at the target, that the transfer has not given it to another file, and that no other
+// upload goes there. again says that the last such name was taken too, so what is remembered is out of
+// date. save writes the name down.
+func (s *Service) newName(ctx context.Context, r *run, it item, u upload, wanted, kind string, inUse []string, again bool, save func(tx *sql.Tx, path, key string) error) (path string, err error) {
 	near := s.nearby(it.transfer)
 	select {
 	case near.turn <- struct{}{}:
@@ -516,10 +532,9 @@ func (s *Service) newName(ctx context.Context, r *run, it item, u upload, inUse 
 	for _, name := range inUse {
 		near.names.add(taken{name: name, kind: file, existed: true})
 	}
-	_, name := split(it.source.Path)
 	err = s.write(r, func(tx *sql.Tx) error {
 		for {
-			path = join(parent, near.names.free(name, file))
+			path = join(parent, near.names.free(wanted, kind))
 			uploadKey := key(path, near.names.ignoreCase)
 			busy, err := has(tx, "SELECT 1 FROM uploads WHERE target_connection = ? AND target_key = ?", u.Target.Connection, uploadKey)
 			if err != nil {
@@ -530,12 +545,7 @@ func (s *Service) newName(ctx context.Context, r *run, it item, u upload, inUse 
 			if busy {
 				continue
 			}
-			renamed := it
-			renamed.targetPath = path
-			if err := tellName(tx, renamed); err != nil {
-				return err
-			}
-			return exec(tx, save(path, uploadKey)...)
+			return save(tx, path, uploadKey)
 		}
 	})
 	if err != nil {

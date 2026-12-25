@@ -1,0 +1,48 @@
+/* Only a handle for the script: what is in it belongs to the layout of the screen. */
+.list {
+  display: contents;
+}
+
+.about {
+  flex: none;
+  padding-bottom: var(--s2);
+  color: var(--text-muted);
+}
+
+.quiet {
+  min-width: 0;
+  color: var(--text-muted);
+}
+
+/* On its way back. The icon says it too. */
+.leaving,
+.leaving .quiet {
+  color: var(--text-disabled);
+}
+
+.note {
+  display: flex;
+  flex: none;
+}
+
+.summary {
+  flex: none;
+  padding-top: var(--s2);
+  border-top: 1px solid var(--line);
+  color: var(--text-muted);
+}
+
+.facts {
+  display: grid;
+  gap: var(--s2);
+}
+
+.facts dt {
+  color: var(--text-muted);
+  font-size: var(--small);
+}
+
+.facts dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

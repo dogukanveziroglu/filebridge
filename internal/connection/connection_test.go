@@ -34,9 +34,11 @@ type fake struct {
 	listErr     error
 	transfers   []wire.Transfer
 	queueErr    error
-	// unfinished has a part of the name of a half-copied file, by connection.
+	// unfinished is what is still to do, by connection.
 	unfinished    map[string]string
 	unfinishedErr error
+	inTrash       map[string]int // by connection
+	trashErr      error
 }
 
 func (f *fake) record(call string) { f.calls = append(f.calls, call) }
@@ -118,11 +120,17 @@ type fakeQueue struct{ *fake }
 
 func (q fakeQueue) List(context.Context) ([]wire.Transfer, error) { return q.transfers, q.queueErr }
 
-func (q fakeQueue) Unfinished(_ context.Context, id string) (path, mark string, err error) {
-	if q.unfinished[id] == "" {
-		return "", "", q.unfinishedErr
-	}
-	return "docs/a.txt", q.unfinished[id], nil
+func (q fakeQueue) Unfinished(_ context.Context, id string) (string, error) {
+	return q.unfinished[id], q.unfinishedErr
+}
+
+func (q fakeQueue) InTrash(_ context.Context, id string) (int, error) {
+	return q.inTrash[id], q.trashErr
+}
+
+func (q fakeQueue) ForgetTrash(_ context.Context, id string) error {
+	q.record("forget the trash of " + id)
+	return q.trashErr
 }
 
 // newService returns a service on a fake whose Prepare obscures the password. The
@@ -521,7 +529,7 @@ func TestDelete(t *testing.T) {
 	if err := s.Delete("c_1", false); err != nil {
 		t.Fatal(err)
 	}
-	wantCalls(t, f, "delete c_1", "invalidate c_1")
+	wantCalls(t, f, "delete c_1", "invalidate c_1", "forget the trash of c_1")
 	_, err := s.Get("c_1")
 	wantCode(t, err, wire.CodeNotFound)
 	wantCode(t, s.Delete("c_1", false), wire.CodeNotFound)
@@ -530,7 +538,7 @@ func TestDelete(t *testing.T) {
 func TestDeleteWithTransfers(t *testing.T) {
 	const id = "c_1"
 	as := func(state wire.TransferState, source, target string) wire.Transfer {
-		return wire.Transfer{ID: "t_1", State: state, Target: wire.Location{Connection: target},
+		return wire.Transfer{ID: "t_1", State: state, Target: &wire.Location{Connection: target},
 			Sources: []wire.Location{{Connection: "c_3"}, {Connection: source}}}
 	}
 	for _, test := range []struct {
@@ -560,7 +568,7 @@ func TestDeleteWithTransfers(t *testing.T) {
 				}
 				return
 			}
-			if e := wantCode(t, err, wire.CodeInUse); !strings.Contains(e.Message, "t_1") {
+			if e := wantCode(t, err, wire.CodeInUse); !strings.Contains(e.Message, "t_1") || e.Details == nil || e.Details.Transfer != "t_1" {
 				t.Errorf("the message does not name the transfer: %s", e.Message)
 			}
 			wantCode(t, s.Delete(id, true), wire.CodeInUse) // force is not meant for this
@@ -583,22 +591,70 @@ func TestDeleteWithAnUnfinishedCopy(t *testing.T) {
 	if err := f.Store.Add(store.Connection{ID: id, Type: "test"}); err != nil {
 		t.Fatal(err)
 	}
-	f.unfinished = map[string]string{id: "mark4711"}
+	f.unfinished = map[string]string{id: "Something is half-copied."}
 	e := wantCode(t, s.Delete(id, false), wire.CodeInUse)
-	for _, text := range []string{"docs/a.txt", "mark4711", "force"} {
-		if !strings.Contains(e.Message, text) {
-			t.Errorf("the message has no %q: %s", text, e.Message)
-		}
+	if e.Message != "Something is half-copied." {
+		t.Errorf("the message is %q", e.Message)
 	}
 	f.unfinished, f.unfinishedErr = nil, wire.Errorf(wire.CodeInternal, "the database cannot be read")
 	wantCode(t, s.Delete(id, false), wire.CodeInternal)
 	wantCalls(t, f)
 
-	f.unfinished, f.unfinishedErr = map[string]string{id: "mark4711"}, nil
+	f.unfinished, f.unfinishedErr = map[string]string{id: "Something is half-copied."}, nil
 	if err := s.Delete(id, true); err != nil {
 		t.Errorf("with force: %v", err)
 	}
-	wantCalls(t, f, "delete "+id, "invalidate "+id)
+	wantCalls(t, f, "delete "+id, "invalidate "+id, "forget the trash of "+id)
+}
+
+// Without the connection, nobody can put back what is in the trash.
+func TestDeleteWithATrash(t *testing.T) {
+	const id = "c_1"
+	s, f := newService()
+	for _, one := range []string{id, "c_2"} {
+		if err := f.Store.Add(store.Connection{ID: one, Type: "test"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.inTrash = map[string]int{id: 4711}
+	e := wantCode(t, s.Delete(id, false), wire.CodeInUse)
+	for _, text := range []string{"4711", "trash"} {
+		if !strings.Contains(e.Message, text) {
+			t.Errorf("the message has no %q: %s", text, e.Message)
+		}
+	}
+	wantCalls(t, f)
+	if err := s.Delete("c_2", false); err != nil {
+		t.Errorf("the trash of another connection: %v", err)
+	}
+
+	f.calls, f.trashErr = nil, wire.Errorf(wire.CodeInternal, "the database cannot be read")
+	f.inTrash = nil
+	wantCode(t, s.Delete(id, false), wire.CodeInternal)
+	wantCalls(t, f)
+
+	// A connection that is still there must keep its list.
+	f.inTrash, f.trashErr = map[string]int{id: 1}, nil
+	f.deleteErr = wire.Errorf(wire.CodeStoreSaveFailed, "disk full")
+	wantCode(t, s.Delete(id, true), wire.CodeStoreSaveFailed)
+	wantCalls(t, f, "delete "+id)
+
+	f.calls, f.deleteErr = nil, nil
+	if err := s.Delete(id, true); err != nil {
+		t.Errorf("with force: %v", err)
+	}
+	wantCalls(t, f, "delete "+id, "invalidate "+id, "forget the trash of "+id)
+
+	// The caller has to learn that the list is wrong, and that the connection is gone all the same.
+	f.calls, f.trashErr = nil, wire.Errorf(wire.CodeInternal, "disk full")
+	if err := f.Store.Add(store.Connection{ID: id, Type: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if e := wantCode(t, s.Delete(id, true), wire.CodeInternal); !strings.Contains(e.Message, "is deleted") {
+		t.Errorf("got %q", e.Message)
+	}
+	_, err := s.Get(id)
+	wantCode(t, err, wire.CodeNotFound)
 }
 
 func TestCheckAndFiles(t *testing.T) {

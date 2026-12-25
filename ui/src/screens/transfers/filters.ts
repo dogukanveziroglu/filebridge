@@ -1,10 +1,10 @@
 import type { ItemState, Transfer } from '../../engine/types'
-import { hasEnded } from './words'
+import { hasEnded, wordsFor } from './words'
 
 export type FilterName = 'all' | 'failed' | 'skipped' | 'copied' | 'running' | 'queued' | 'cancelled'
 
 interface Filter {
-  label: string
+  label: (transfer: Transfer) => string
   /** The states that the engine is asked for; undefined means all of them. */
   states: readonly (ItemState | undefined)[]
   /** What the engine has counted. It has no numbers for the other filters. */
@@ -12,13 +12,14 @@ interface Filter {
 }
 
 export const filters: Record<FilterName, Filter> = {
-  all: { label: 'All', states: [undefined], count: ({ files }) => files.total },
-  failed: { label: 'Failed', states: ['failed'], count: ({ files }) => files.failed },
-  skipped: { label: 'Skipped', states: ['skipped'], count: ({ files }) => files.skipped },
-  copied: { label: 'Copied', states: ['done'], count: ({ files }) => files.done },
-  running: { label: 'Running', states: ['copying', 'verifying', 'committing'] },
-  queued: { label: 'Queued', states: ['queued'] },
-  cancelled: { label: 'Not copied', states: ['cancelled'] },
+  all: { label: () => 'All', states: [undefined], count: ({ files }) => files.total },
+  failed: { label: () => 'Failed', states: ['failed'], count: ({ files }) => files.failed },
+  skipped: { label: () => 'Skipped', states: ['skipped'], count: ({ files }) => files.skipped },
+  // "copied" is what the address says for everything that is done, whatever the transfer does.
+  copied: { label: (transfer) => wordsFor(transfer).done, states: ['done'], count: ({ files }) => files.done },
+  running: { label: () => 'Running', states: ['copying', 'verifying', 'committing', 'moving'] },
+  queued: { label: () => 'Queued', states: ['queued'] },
+  cancelled: { label: (transfer) => wordsFor(transfer).left, states: ['cancelled'] },
 }
 
 const names: readonly FilterName[] = ['all', 'failed', 'skipped', 'copied', 'running', 'queued', 'cancelled']
@@ -32,6 +33,8 @@ export function filterNamed(name: string | null): FilterName {
 export function filtersFor(transfer: Transfer, present: FilterName): FilterName[] {
   return names.filter((name) => {
     if (name === present) return true
+    // Only a rule for names, or something that cannot be copied, makes a transfer skip anything.
+    if (name === 'skipped') return transfer.operation === 'copy' || transfer.on_conflict === 'skip' || transfer.files.skipped > 0
     if (name === 'running' || name === 'queued') return !hasEnded(transfer)
     return name !== 'cancelled' || transfer.state === 'cancelled'
   })
@@ -40,23 +43,25 @@ export function filtersFor(transfer: Transfer, present: FilterName): FilterName[
 /** What stands in the place of the files when a filter has none. */
 export function emptyText(filter: FilterName, transfer: Transfer): string {
   const soFar = hasEnded(transfer) ? '' : ' so far'
+  const one = transfer.operation === 'copy' ? 'file' : 'entry'
+  const { counted } = wordsFor(transfer)
   switch (filter) {
     case 'all':
-      if (transfer.scanned) return 'There are no files in this transfer'
+      if (transfer.scanned) return transfer.operation === 'copy' ? 'There are no files in this transfer' : 'There is nothing in this transfer'
       return hasEnded(transfer) ? 'The folders were not read, so no files are known' : 'No files found so far'
     case 'failed':
-      return `No file has failed${soFar}`
+      return `No ${one} has failed${soFar}`
     case 'skipped':
-      return `No file was skipped${soFar}`
+      return `No ${one} was skipped${soFar}`
     case 'copied':
-      return `No file was copied${soFar}`
+      return `No ${one} was ${counted}${soFar}`
     case 'running':
-      return 'No file is being copied now'
+      return transfer.operation === 'copy' ? 'No file is being copied now' : 'Nothing is being moved now'
     case 'queued':
-      return 'No file is waiting for its turn'
+      return `No ${one} is waiting for its turn`
     case 'cancelled':
       return transfer.scanned
-        ? 'No file was left when it was cancelled'
+        ? `No ${one} was left when it was cancelled`
         : 'The folders were not read to the end, so nobody knows which files were left'
   }
 }

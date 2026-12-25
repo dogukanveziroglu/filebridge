@@ -47,26 +47,37 @@ queue_tests() { # PATTERN SKIPPED
 
 linux() { [ "$(uname)" = Linux ]; }
 
-queue() {
-	# Its tests do not run side by side by themselves, so several processes share them.
+# The tests of the queue do not run side by side by themselves, so several processes share them.
+queue() { # NUMBER...
+	local number
 	go test -c $RACE -o "$LOGS/queue.test" ./internal/queue || exit 1
-	start queue-1 queue_tests '^TestRealBackend$' '^$'
-	start queue-2 queue_tests '^Test[A-L]' '^$'
-	start queue-3 queue_tests '^Test[M-R]' '^TestRealBackend$'
-	start queue-4 queue_tests '^Test[^A-R]' '^$'
-	start state packages ./internal/state
+	for number; do
+		case $number in
+		1) start queue-1 queue_tests '^TestRealBackend$' '^$' ;;
+		2) start queue-2 queue_tests '^Test[A-L]' '^$' ;;
+		3) start queue-3 queue_tests '^Test[M-R]' '^TestRealBackend$' ;;
+		4) start queue-4 queue_tests '^TestS' '^$' ;;
+		5) start queue-5 queue_tests '^Test[^A-S]' '^$' ;;
+		esac
+	done
 }
+
+state() { start state packages ./internal/state; }
 
 programs() {
 	start programs packages ./internal/acceptance ./cmd/filebridge
 	if linux; then
-		need programs TestUnmountedDisk TestNoSpaceOnTheDisk TestCopyWaitsForTheVault TestFirstStartOnADesktop TestVaultThatDoesNotAnswer
+		need programs TestUnmountedDisk TestNoSpaceOnTheDisk TestCopyWaitsForTheVault TestFirstStartOnADesktop TestVaultThatDoesNotAnswer \
+			TestFolderWithAMountedDiskStays TestMoveToADiskThatIsNotMounted
 	fi
 }
 
 rcl() {
 	start rcl packages ./internal/rcl/...
-	if linux; then need rcl TestNoServerIsNoSuccess; fi
+	if linux; then
+		need rcl TestNoServerIsNoSuccess TestMoveOnSMB TestMoveRefusedByOpenSSH TestLookAtLinksOnSMB TestMoveWithDisks \
+			TestMoveWithADiskThatHasAnotherPath
+	fi
 }
 
 # others is everything that is in no other part, so a new package cannot be forgotten. That
@@ -76,7 +87,7 @@ others() {
 	all=$(go list ./... | grep -v -E '/(internal/(queue|state|acceptance|rcl)|cmd/filebridge)(/|$)') || exit 1
 	start others packages $all
 	if linux; then
-		need others TestGnomeKeyring TestUnlock
+		need others TestGnomeKeyring TestUnlock TestPlacesInTheWorldOfAnotherProgram
 	elif [ -n "${FILEBRIDGE_TEST_KEYCHAIN:-}" ]; then
 		need others TestKeychain
 		# The program is built without cgo, the race detector needs it, and the calls into the
@@ -86,10 +97,12 @@ others() {
 	fi
 }
 
-[ $# -gt 0 ] || set -- queue programs rcl others
+[ $# -gt 0 ] || set -- queue state programs rcl others
 for part; do
 	case $part in
-	queue | programs | rcl | others) $part ;;
+	queue) queue 1 2 3 4 5 ;;
+	queue-[1-5]) queue "${part#queue-}" ;;
+	state | programs | rcl | others) $part ;;
 	*) echo "there is no part $part" >&2 && exit 2 ;;
 	esac
 done
@@ -102,7 +115,8 @@ for i in "${!pids[@]}"; do
 	else
 		failed=1
 		echo "FAIL  $name, see $LOGS/$name.out"
-		grep -E '^(FAIL|panic:|--- FAIL)|^ +--- FAIL|_test\.go:[0-9]+:|WARNING: DATA RACE' "$LOGS/$name.out" | cut -c1-400
+		# Some of the names in the tests are not UTF-8, and on macOS cut would stop there.
+		LC_ALL=C grep -aE '^(FAIL|panic:|--- FAIL)|^ +--- FAIL|_test\.go:[0-9]+:|WARNING: DATA RACE' "$LOGS/$name.out" | LC_ALL=C cut -c1-400
 	fi
 done
 if [ "${CI:-}" = true ]; then

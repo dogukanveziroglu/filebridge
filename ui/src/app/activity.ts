@@ -4,20 +4,20 @@ import { needsALook } from '../screens/transfers/words'
 
 /** What all transfers together are doing. */
 export interface Activity {
-  /** Transfers that copy or read folders now. */
+  /** Transfers that do something now. */
   active: number
   /** Waiting for something that comes back by itself, such as a server. */
   waiting: number
   /** Waiting until the user does something. */
   stuck: number
   paused: number
-  /** Files that have failed, in transfers that are still in the list. */
+  /** Files and other entries that have failed, in transfers that are still in the list. */
   failed: number
   /** Transfers without failed files that have a warning, or that did not look at everything. */
   warned: number
   /**
    * The part of the active transfers that is done, never 1 because they still run. Null while a
-   * folder is still being read.
+   * folder is still being read. Only copies count: what the server does by itself has no bytes.
    */
   progress: number | null
   /** Bytes per second. */

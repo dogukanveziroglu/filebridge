@@ -70,6 +70,11 @@ func (t *Files) Commit(ctx context.Context, u queue.Upload, r queue.Receipt) err
 	}
 	return plain(t.runtime.Use(ctx, []string{u.Target.Connection}, func(ctx context.Context, b []*rcl.Backend) error {
 		return t.alone(ctx, b[0], u, func(u queue.Upload, i *item) error {
+			leave, err := t.reserve(ctx, u.Target.Connection, u.Target.Path)
+			if err != nil {
+				return err
+			}
+			defer leave()
 			if err := commit(ctx, b[0], u, r, i); err != nil {
 				return err
 			}
@@ -414,6 +419,13 @@ func ownerOf(ctx context.Context, b *rcl.Backend, o fs.Object, id string, i *ite
 // right size without its content. No server restarts that fast.
 const commitSoon = 10 * time.Second
 
+// commitPause is how long commit waits before it sends a rename again, and mostRenames is how many it
+// sends. Some WebDAV servers lock a new file for a moment, or are busy.
+const (
+	commitPause = 500 * time.Millisecond
+	mostRenames = 3
+)
+
 // wallClock is the time without what Go adds to compare times, which stands still while the computer
 // sleeps.
 func wallClock() time.Time { return time.Now().Round(0) }
@@ -441,6 +453,8 @@ func commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r queue.Receipt
 			i.proven = time.Time{}
 			return wire.Errorf(wire.CodeRemoteError, "%w and before it got its name", queue.ErrDamaged)
 		}
+	}
+	for try := 1; o != nil; try++ {
 		final, err := holder(ctx, b, to)
 		if err != nil {
 			return err
@@ -448,6 +462,7 @@ func commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r queue.Receipt
 		if final != nil {
 			return queue.ErrExists
 		}
+		ctx, watched := rcl.WatchMove(ctx)
 		renameErr := rename(ctx, b, o, from, to)
 		if renameErr == nil {
 			final, err := lookAt(ctx, b, to)
@@ -463,10 +478,19 @@ func commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r queue.Receipt
 		if o, err = lookAt(ctx, b, from); err != nil {
 			return renameErr
 		}
-		if o != nil {
-			if final, err := lookAt(ctx, b, to); errors.Is(err, queue.ErrExists) || final != nil {
-				return queue.ErrExists
-			}
+		if o == nil {
+			break
+		}
+		if final, err := lookAt(ctx, b, to); errors.Is(err, queue.ErrExists) || final != nil {
+			return queue.ErrExists
+		}
+		// rclone would send it again at once, without a look. See keepTarget.
+		if status, isSent := watched.Answer(); try == mostRenames || !isSent || status != 0 {
+			return renameErr
+		}
+		select {
+		case <-time.After(commitPause):
+		case <-ctx.Done():
 			return renameErr
 		}
 	}
@@ -494,23 +518,18 @@ func commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r queue.Receipt
 // Nearly every server replaces it, and for some rclone deletes it first, so all callers have
 // looked before. Where rclone has a way that is safe in the last moment too, it is used.
 func rename(ctx context.Context, b *rcl.Backend, o fs.Object, from, to string) error {
-	if _, ok := b.Fs.(*local.Fs); ok {
+	features := b.Fs.Features()
+	switch b.Fs.(type) {
+	case *local.Fs:
 		err := b.RenameOnDisk(from, to)
 		if errors.Is(err, os.ErrExist) {
 			return queue.ErrExists
 		}
-		if !errors.Is(err, errors.ErrUnsupported) {
-			return err
-		}
-	}
-	features := b.Fs.Features()
-	switch b.Fs.(type) {
-	case *local.Fs, *sftp.Fs:
-		// DirMove also renames files. The one of local, for a disk without such a call, looks
-		// at the name itself first, and sees the links that NewObject does not show. The one
-		// of sftp sends the simple rename, which the protocol does not allow to replace a file,
-		// although some servers do it. Move would delete that file, or ask the server to
-		// replace it (backend/sftp/sftp.go:1977).
+		return err
+	case *sftp.Fs:
+		// DirMove also renames files. It sends the simple rename, which the protocol does not allow
+		// to replace a file, although some servers do it. Move would delete that file, or ask the
+		// server to replace it (backend/sftp/sftp.go:1977).
 		err := features.DirMove(ctx, b.Fs, from, to)
 		if errors.Is(err, fs.ErrorDirExists) || errors.Is(err, fs.ErrorIsFile) {
 			return queue.ErrExists

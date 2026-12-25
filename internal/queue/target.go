@@ -65,7 +65,7 @@ func (s *Service) needTarget(ctx context.Context, r *run, t transfer) error {
 		return s.waitForTarget(r, t, errElsewhere(t))
 	case err != nil && found == tracesGone && wire.CodeOf(err) != wire.CodePathNotFound:
 		return s.waitForMarker(r, t, t.marker) // which says more
-	case err != nil && t.mount.Valid:
+	case err != nil && (t.mount.Valid || t.targetHas != "" && wire.CodeOf(err) == wire.CodePathNotFound):
 		return s.waitForTarget(r, t, aboutTarget(err))
 	case err != nil:
 		return aboutTarget(err)
@@ -75,16 +75,47 @@ func (s *Service) needTarget(ctx context.Context, r *run, t transfer) error {
 			return err
 		}
 	}
+	// A copy has a marker later. Nothing else tells the folder of a move from the one below its disk.
+	if found != tracesGone && (!t.mount.Valid || !t.copies()) {
+		if err := s.needSeen(ctx, r, t); err != nil {
+			return err
+		}
+	}
 	switch {
 	case found == tracesGone:
 		return s.waitForMarker(r, t, t.marker)
 	case !t.mount.Valid:
-		return s.write(r, func(tx *sql.Tx) error {
+		err := s.write(r, func(tx *sql.Tx) error {
 			return exec(tx, sqlf("UPDATE transfers SET target_mount = ? WHERE n = ?", mount, t.n))
 		})
+		if err != nil {
+			return err
+		}
 	}
 	s.open(t.id)
 	return nil
+}
+
+// needSeen makes sure that the target folder has what the client has seen in it. If that is gone, the
+// transfer waits until it is back or the user says that the folder is the right one, see Pause.
+func (s *Service) needSeen(ctx context.Context, r *run, t transfer) error {
+	if t.targetHas == "" {
+		return nil
+	}
+	found, err := s.has(ctx, r, wire.Location{Connection: t.target.Connection, Path: join(t.target.Path, t.targetHas)})
+	switch {
+	case err != nil:
+		return aboutTarget(err)
+	case found:
+		return s.emptied(r, t, userPaused, notEmptied)
+	case t.emptied == userPaused && t.state == active:
+		return s.write(r, func(tx *sql.Tx) error {
+			return exec(tx, sqlf("UPDATE transfers SET target_has = '', emptied = 0 WHERE n = ?", t.n))
+		})
+	}
+	defer s.setEmptied(t.id, true)
+	return s.waitForTarget(r, t, wire.Errorf(wire.CodePathNotFound,
+		"%q is not in the target folder any more, so another disk or none may be mounted; if the folder is the right one, pause the transfer and resume it", t.targetHas))
 }
 
 // sameDisk is for the steps that change something in the target folder, before or after they do
@@ -144,7 +175,7 @@ const (
 // trace looks for the marker of a transfer. If it has none, because the target takes none or because
 // its last one was deleted when it had finished, some of its files have to do.
 func (s *Service) trace(ctx context.Context, r *run, t transfer) (finding, error) {
-	if t.emptied == takenAway {
+	if t.emptied == takenAway || !t.copies() {
 		return noTrace, nil
 	}
 	paths := []string{t.marker}
@@ -200,16 +231,18 @@ func (s *Service) has(ctx context.Context, r *run, at wire.Location) (found bool
 func (s *Service) isListed(ctx context.Context, at wire.Location) (bool, error) {
 	folder := above(at)
 	listing, err := s.files.List(ctx, folder)
-	switch wire.CodeOf(err) {
-	case wire.CodePathNotFound:
-		return false, nil
-	case wire.CodeRemoteError:
+	if wire.CodeOf(err) == wire.CodeRemoteError && folder.Path != "" {
 		// Nor does such a server tell a missing folder from one that nobody may read.
-		if folder.Path != "" {
-			if found, aboveErr := s.isListed(ctx, folder); aboveErr == nil && !found {
-				return false, nil
-			}
+		if found, aboveErr := s.isListed(ctx, folder); aboveErr == nil && !found {
+			return false, nil
+		} else if found {
+			// It can have been missing a moment ago. Another file that is just copied makes it again,
+			// also on the disk below.
+			listing, err = s.files.List(ctx, folder)
 		}
+	}
+	if wire.CodeOf(err) == wire.CodePathNotFound {
+		return false, nil
 	}
 	_, name := split(at.Path)
 	return slices.ContainsFunc(listing.Entries, func(e wire.Entry) bool { return key(e.Name, true) == key(name, true) }), err
@@ -398,5 +431,5 @@ func aboutTarget(err error) error {
 	if unsettled(err) || errors.As(err, new(held)) {
 		return err
 	}
-	return wire.Errorf(wire.CodeOf(err), "the target cannot be used: %s", message(err))
+	return wire.Errorf(wire.CodeOf(err), "the target cannot be used: %s", message(err)).WithField("target")
 }

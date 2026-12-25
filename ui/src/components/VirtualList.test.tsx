@@ -192,3 +192,19 @@ test('without items it shows what the caller says', () => {
   expect(screen.getByText('This folder is empty')).toBeTruthy()
   expect(list().getAttribute('aria-activedescendant')).toBeNull()
 })
+
+test('a row can be made the current one, once for each time that it is asked for', async () => {
+  const user = userEvent.setup()
+  const { rerender } = render(<List items={many} />)
+  await user.tab()
+  const goTo = { key: 'i500' }
+  rerender(<List items={many} goTo={goTo} />)
+  expect(current()).toBe('file 500')
+  await user.keyboard('{Shift>}{ArrowDown}{/Shift}')
+  expect(selection).toEqual(['i500', 'i501'])
+  // The same wish does not come back with the next change of the rows.
+  rerender(<List items={many.slice(0, 1000)} goTo={goTo} />)
+  expect(current()).toBe('file 501')
+  rerender(<List items={many} goTo={{ key: 'i500' }} />)
+  expect(current()).toBe('file 500')
+})

@@ -1,0 +1,396 @@
+package queue
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"fmt"
+	"maps"
+	"math/rand/v2"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// renaming is what a server does when it is asked to rename something.
+type renaming struct {
+	noMove bool // it cannot rename
+	// piecewise says that a rename can stop half-way, as with some WebDAV servers. If it cannot, and
+	// something is at both places, the one at the new place is of somebody else.
+	piecewise bool
+	// noDot refuses names with a dot in front, and closed are folders in which nobody can make another
+	// one, such as the trash of somebody else.
+	noDot  bool
+	closed map[string]bool
+	// relative has links that can only be seen in the folder that is written here.
+	relative map[string]string
+	// stamps are the times of the folders, if each one is to have its own.
+	stamps map[string]time.Time
+	// outside is the mount point if the server has things on the disk below, too, see unplug. With
+	// oneWay, nothing can leave the disk by a rename. In truth, nothing could go there either.
+	outside string
+	oneWay  bool
+}
+
+// unplug is swapDisk for a server on which only the folder outside is on the disk. Everything else stays
+// where it is, and is there on both sides.
+func (v *server) unplug() {
+	v.swapDisk()
+	isInside := func(path string) bool { return within(path, v.outside, false) }
+	share(v.files, v.below.files, isInside)
+	share(v.folders, v.below.folders, isInside)
+	share(v.others, v.below.others, isInside)
+	share(v.stamps, v.below.stamps, isInside)
+}
+
+// share gives now what is on the common disk, as old has it.
+func share[V any](now, old map[string]V, isInside func(string) bool) {
+	maps.DeleteFunc(now, func(path string, _ V) bool { return !isInside(path) })
+	for path, value := range old {
+		if !isInside(path) {
+			now[path] = value
+		}
+	}
+}
+
+// randomOperation matches the name of the folder for one delete.
+var randomOperation = regexp.MustCompile(`\d{4}-\d\d-\d\d_\d{6}_[a-z0-9]+`)
+
+// plainPath is a path without what is different in every run.
+func plainPath(path string) string {
+	return randomOperation.ReplaceAllString(randomName.ReplaceAllString(path, "marker"), "op")
+}
+
+// isShown is false for a link that leads nowhere at the place where it is now.
+func (v *server) isShown(path string) bool {
+	folder, isRelative := v.relative[path]
+	dir, _ := split(path)
+	return !isRelative || folder == dir
+}
+
+// rename gives a file or a folder with everything in it another path.
+func (v *server) rename(from, to string) {
+	change(v.files, from, to)
+	change(v.folders, from, to)
+	change(v.others, from, to)
+	change(v.links, from, to)
+	change(v.hidden, from, to)
+	change(v.closed, from, to)
+	change(v.stamps, from, to)
+	change(v.relative, from, to)
+}
+
+func change[V any](all map[string]V, from, to string) {
+	for path, value := range maps.Clone(all) {
+		if path == from || strings.HasPrefix(path, from+"/") {
+			delete(all, path)
+			defer func() { all[to+strings.TrimPrefix(path, from)] = value }()
+		}
+	}
+}
+
+func (f *fakeFiles) Look(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	at = f.real(at)
+	v, err := f.begin(ctx, "look", at)
+	if err != nil {
+		return wire.Entry{}, err
+	}
+	defer f.mu.Unlock()
+	path := v.actual(at.Path)
+	e, found := v.entry(path)
+	if !found || !v.isShown(path) {
+		return e, v.missing(at.Path)
+	}
+	return e, nil
+}
+
+// alone waits until no other call for the same item is at work, also if nobody waits for that one any more.
+func (f *fakeFiles) alone(ctx context.Context, item string) (leave func(), err error) {
+	f.mu.Lock()
+	if f.items == nil {
+		f.items = map[string]chan struct{}{}
+	}
+	turn := f.items[item]
+	if turn == nil {
+		turn = make(chan struct{}, 1)
+		f.items[item] = turn
+	}
+	f.mu.Unlock()
+	select {
+	case turn <- struct{}{}:
+		return func() { <-turn }, nil
+	case <-ctx.Done():
+		return nil, wire.Errorf(wire.CodeRemoteTimeout, "%w", ctx.Err())
+	case <-time.After(30 * time.Second):
+		return nil, wire.Errorf(wire.CodeRemoteTimeout, "%w", ErrAtWork)
+	}
+}
+
+// Move implements Files.
+func (f *fakeFiles) Move(ctx context.Context, m Move) error {
+	leave, err := f.alone(ctx, m.Item)
+	if err != nil {
+		return err
+	}
+	isLate := false
+	defer func() {
+		if !isLate {
+			leave()
+		}
+	}()
+	from := f.real(wire.Location{Connection: m.Connection, Path: m.From})
+	to := f.real(wire.Location{Connection: m.Connection, Path: m.To})
+	v, err := f.begin(ctx, "move", from)
+	if err != nil {
+		return err
+	}
+	if m.Kind == "" && !m.Ask {
+		f.broken = append(f.broken, "a move without a kind: "+m.From)
+	}
+	err, ready := v.check(m, from.Path, to.Path)
+	if ready && f.refuse != nil {
+		err = f.refuse(m)
+		ready = err == nil
+	}
+	var late time.Duration
+	if ready && f.late != nil {
+		late = f.late(m)
+	}
+	switch {
+	case !ready:
+	case late > 0:
+		// The engine gives up, but the server is still at it.
+		isLate = true
+		era := f.era
+		go func() {
+			defer leave()
+			time.Sleep(late)
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if f.era != era {
+				return // the connection of an engine that has crashed is closed
+			}
+			if _, ready := v.check(Move{}, from.Path, to.Path); ready {
+				v.rename(v.actual(from.Path), v.goal(to.Path))
+			}
+		}()
+		err = wire.Errorf(wire.CodeRemoteTimeout, "no answer in time")
+	default:
+		v.rename(v.actual(from.Path), v.goal(to.Path))
+	}
+	f.mu.Unlock()
+	return cmp.Or(err, f.pass(ctx, fmt.Sprintf("after move %s:%s", from.Connection, plainPath(from.Path))))
+}
+
+// goal is the path that something gets, with its folder as the server writes it.
+func (v *server) goal(path string) string {
+	dir, name := split(path)
+	return join(v.actual(dir), name)
+}
+
+// check is what Move does before it asks for the rename. The result is true if that can be done.
+func (v *server) check(m Move, from, to string) (error, bool) {
+	from, to = v.actual(from), v.goal(to)
+	_, isThere := v.entry(from)
+	isThere = isThere && v.isShown(from)
+	holder := v.holder(to)
+	hasArrived := holder != "" && holder != from && v.isShown(holder)
+	dir, _ := split(to)
+	switch {
+	case v.noMove:
+		return ErrCannotMove, false
+	case v.oneWay && v.mount != "/" && within(from, v.outside, false) && !within(to, v.outside, false):
+		return ErrCannotMove, false
+	case m.Again && !isThere && hasArrived:
+		return nil, false
+	case m.Again && isThere && hasArrived && v.piecewise:
+		return ErrPartly, false
+	case m.Again && isThere && hasArrived:
+		return ErrExists, false
+	case m.Again && !isThere && !v.folders[dir]:
+		return wire.Errorf(wire.CodeRemoteError, "neither the thing nor its new folder is there"), false
+	case m.Again && !isThere:
+		return ErrNotShown, false
+	case !isThere:
+		return missing(from), false
+	case m.Ask:
+		return ErrNotMoved, false
+	case !v.folders[dir]:
+		return missing(dir), false
+	case holder != "" && holder != from:
+		return ErrExists, false
+	}
+	return nil, true
+}
+
+// TrashFolder implements Files.
+func (f *fakeFiles) TrashFolder(ctx context.Context, folder wire.Location, operation string) (string, error) {
+	folder = f.real(folder)
+	v, err := f.begin(ctx, "trash", folder)
+	if err != nil {
+		return "", err
+	}
+	name := TrashName
+	if v.noDot {
+		name = VisibleTrashName
+	}
+	dir := v.actual(folder.Path)
+	path := join(dir, name)
+	switch {
+	case v.noMove:
+		err = ErrCannotMove
+	case !v.folders[dir]:
+		err = missing(folder.Path)
+	case v.closed[dir]:
+		err = wire.Errorf(wire.CodeRemoteDenied, "nobody may write here")
+	case v.closed[path]:
+		path += "-" + operation
+		v.folders[path] = true
+	default:
+		v.folders[path] = true
+		path = join(path, operation)
+		v.folders[path] = true
+	}
+	f.mu.Unlock()
+	return path, cmp.Or(err, f.pass(ctx, "after trash "+folder.Connection+":"+folder.Path))
+}
+
+// Tidy implements Files.
+func (f *fakeFiles) Tidy(ctx context.Context, at wire.Location) {
+	at = f.real(at)
+	v, err := f.begin(ctx, "tidy", at)
+	if err != nil {
+		return
+	}
+	defer f.mu.Unlock()
+	if !randomOperation.MatchString(at.Path) {
+		f.broken = append(f.broken, "a folder of the user was to be removed: "+at.Path)
+	}
+	for _, paths := range []func(func(string) bool){keys(v.files), keys(v.folders), keys(v.others)} {
+		for path := range paths {
+			if strings.HasPrefix(path, at.Path+"/") {
+				return
+			}
+		}
+	}
+	delete(v.folders, at.Path)
+	delete(v.stamps, at.Path)
+}
+
+// timeOf returns the time of a folder.
+func (v *server) timeOf(folder string) *time.Time {
+	if v.stamps == nil {
+		return v.folderTime
+	}
+	at, found := v.stamps[folder]
+	if !found {
+		at = time.Unix(rand.Int64N(1<<30), 1)
+		v.stamps[folder] = at
+	}
+	return &at
+}
+
+// everything is tree with links and other things, and without what is different in every run.
+func (v *server) everything() map[string]string {
+	all := map[string]string{}
+	for path, text := range v.tree() {
+		all[plainPath(path)] = text
+	}
+	for path, kind := range v.others {
+		all[plainPath(path)] = "<" + kind + ">"
+	}
+	return all
+}
+
+// wantAll compares everything at a connection, also links and what is in the trash.
+func (b *bench) wantAll(connection string, want map[string]string) {
+	b.t.Helper()
+	b.files.mu.Lock()
+	defer b.files.mu.Unlock()
+	if got := b.files.servers[connection].everything(); !maps.Equal(got, want) {
+		b.t.Errorf("%s has\n%v, want\n%v", connection, got, want)
+	}
+}
+
+// request makes a transfer.
+func (b *bench) request(n wire.NewTransfer) wire.Transfer {
+	b.t.Helper()
+	tr, err := b.Create(b.t.Context(), n)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return tr
+}
+
+// move moves things into a folder of their connection.
+func (b *bench) move(target wire.Location, sources ...wire.Location) wire.Transfer {
+	b.t.Helper()
+	return b.request(wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(sources...), Target: &target})
+}
+
+// remove puts things into the trash.
+func (b *bench) remove(sources ...wire.Location) wire.Transfer {
+	b.t.Helper()
+	return b.request(wire.NewTransfer{Operation: wire.OperationDelete, Sources: wire.Sources(sources...)})
+}
+
+func (b *bench) putBack(id string) wire.Transfer {
+	b.t.Helper()
+	tr, err := b.Restore(b.t.Context(), id)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return tr
+}
+
+func (b *bench) trash(connection string) []wire.TrashEntry {
+	b.t.Helper()
+	page, err := b.Trash(b.t.Context(), connection, "")
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return page.Entries
+}
+
+// clean makes sure that the queue has kept its promises and that nothing is left to do.
+func (b *bench) clean(t *testing.T) {
+	t.Helper()
+	b.files.set(func() {
+		if b.files.broken != nil {
+			t.Errorf("broken promises: %q", b.files.broken)
+		}
+	})
+	if n := b.count("SELECT count(*) FROM uploads WHERE step <> 'copy'"); n != 0 {
+		t.Errorf("%d moves are left", n)
+	}
+	// Clients take these codes for a proof that nothing has happened.
+	proofs := []wire.Code{wire.CodeExists, wire.CodeChanged, wire.CodeCannotMove, wire.CodePathNotFound, wire.CodeNotAFolder, wire.CodeRemoteDenied, wire.CodeBadRequest, wire.CodeInUse}
+	err := b.db.Read(b.t.Context(), func(tx *sql.Tx) error {
+		_, err := list(tx, func(row scanner) (it item, err error) {
+			var text sql.NullString
+			if err = row.Scan(&text); err == nil {
+				it.reason, err = unpackReason(text)
+			}
+			if err == nil && strings.Contains(it.reason.Message, "nobody knows") && slices.Contains(proofs, it.reason.Code) {
+				t.Errorf("the code %s says too much: %s", it.reason.Code, it.reason.Message)
+			}
+			return it, err
+		}, "SELECT error FROM items WHERE state = 'failed'")
+		return err
+	})
+	if err != nil {
+		t.Error(err)
+	}
+}
+
+func (b *bench) count(query string, args ...any) (n int) {
+	b.t.Helper()
+	if err := b.db.Read(b.t.Context(), func(tx *sql.Tx) error { return tx.QueryRow(query, args...).Scan(&n) }); err != nil {
+		b.t.Fatal(err)
+	}
+	return n
+}

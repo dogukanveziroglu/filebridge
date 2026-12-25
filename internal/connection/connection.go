@@ -5,6 +5,7 @@ package connection
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -42,10 +43,14 @@ type Catalog interface {
 type Queue interface {
 	// List returns all transfers.
 	List(ctx context.Context) ([]wire.Transfer, error)
-	// Unfinished returns the path of a copy for which the queue still has something to do at
-	// the connection, and a part of the name that it has until then. Both are empty if there
-	// is none. Its transfer can have been cancelled or removed.
-	Unfinished(ctx context.Context, connection string) (path, mark string, err error)
+	// Unfinished says what the queue still has to do at the connection, as a text for the user, or ""
+	// if that is nothing. The transfer can have been cancelled or removed.
+	Unfinished(ctx context.Context, connection string) (what string, err error)
+	// InTrash returns how many things are in the trash of the connection. Without the connection,
+	// nobody can put them back.
+	InTrash(ctx context.Context, connection string) (int, error)
+	// ForgetTrash removes them from the list of the trash, and touches no file.
+	ForgetTrash(ctx context.Context, connection string) error
 }
 
 // Service implements the connection routes of the API.
@@ -186,7 +191,7 @@ func saysWho(typ, name string) bool {
 
 // Delete removes a connection. The built-in one cannot be deleted, and neither can one that
 // an unfinished transfer uses. Without the connection, nobody could delete a half-copied file
-// at the server any more, so only force leaves one behind.
+// at the server any more, or put back what is in the trash there, so only force leaves them behind.
 func (s *Service) Delete(id string, force bool) error {
 	if s.isLocal(id) {
 		return wire.Errorf(wire.CodeBadRequest, "the built-in connection cannot be deleted")
@@ -202,10 +207,15 @@ func (s *Service) Delete(id string, force bool) error {
 		return err
 	}
 	s.runtime.Invalidate(id)
+	// Not before, because a connection that cannot be deleted keeps its trash.
+	if err := s.queue.ForgetTrash(context.Background(), id); err != nil {
+		return errors.Join(wire.Errorf(wire.CodeInternal, "the connection is deleted, but the list of the trash still names what was deleted there"), err)
+	}
 	return nil
 }
 
-// unused returns in_use if a transfer still needs the connection.
+// unused returns in_use if a transfer still needs the connection, or, without force, if something
+// would stay behind there.
 func (s *Service) unused(id string, force bool) error {
 	ctx := context.Background() // reads only the engine's own database
 	all, err := s.queue.List(ctx)
@@ -217,19 +227,27 @@ func (s *Service) unused(id string, force bool) error {
 			continue
 		}
 		uses := func(at wire.Location) bool { return at.Connection == id }
-		if uses(t.Target) || slices.ContainsFunc(t.Sources, uses) {
-			return wire.Errorf(wire.CodeInUse, "the transfer %s uses this connection; cancel it or wait for its end", t.ID)
+		if t.Target != nil && uses(*t.Target) || slices.ContainsFunc(t.Sources, uses) {
+			err := wire.Errorf(wire.CodeInUse, "the transfer %s uses this connection; cancel it or wait for its end", t.ID)
+			err.Details = &wire.Details{Transfer: t.ID}
+			return err
 		}
 	}
 	if force {
 		return nil
 	}
-	path, mark, err := s.queue.Unfinished(ctx, id)
-	if err != nil || mark == "" {
+	what, err := s.queue.Unfinished(ctx, id)
+	if err != nil {
 		return err
 	}
-	return wire.Errorf(wire.CodeInUse, "an unfinished copy of %q may still be there, with %q in its name; the engine cleans it up as soon as the server answers. "+
-		"To remove the connection anyway and leave the copy there, use: filebridge connections rm --force %s", path, mark, id)
+	if what != "" {
+		return wire.Errorf(wire.CodeInUse, "%s", what)
+	}
+	inTrash, err := s.queue.InTrash(ctx, id)
+	if err != nil || inTrash == 0 {
+		return err
+	}
+	return wire.Errorf(wire.CodeInUse, "things that are in the trash of this connection: %d; without it, filebridge cannot put them back", inTrash)
 }
 
 // Check opens the connection and lists its root.

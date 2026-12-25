@@ -17,20 +17,24 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-// killsVariable makes TestKilledDuringACopy kill more often than ten times.
+// killsVariable makes the tests that kill the engine at random moments do it more often than ten
+// times.
 const killsVariable = "FILEBRIDGE_ACCEPTANCE_KILLS"
+
+func kills() int {
+	if n, err := strconv.Atoi(os.Getenv(killsVariable)); err == nil {
+		return n
+	}
+	return 10
+}
 
 // Whenever the engine is killed, the next one finishes the copy: every file has arrived once
 // and as it is, and nothing else is there.
 func TestKilledDuringACopy(t *testing.T) {
 	t.Parallel()
-	kills := 10
-	if n, err := strconv.Atoi(os.Getenv(killsVariable)); err == nil {
-		kills = n
-	}
 	source := t.TempDir()
 	want := makeTree(t, source, 300, 20<<20)
-	for i := range kills {
+	for i := range kills() {
 		way := []string{"from the disk to a server", "from a server to the disk", "between two servers"}[i%3]
 		t.Run(fmt.Sprintf("%s %d", way, i), func(t *testing.T) {
 			t.Parallel()

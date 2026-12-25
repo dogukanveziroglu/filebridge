@@ -118,11 +118,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, parts: queue, race: -race }
+          - { os: ubuntu-latest, parts: queue-1 state, race: -race }
+          - { os: ubuntu-latest, parts: queue-2, race: -race }
+          - { os: ubuntu-latest, parts: queue-3, race: -race }
+          - { os: ubuntu-latest, parts: queue-4 queue-5, race: -race }
           - { os: ubuntu-latest, parts: programs, race: -race }
           - { os: ubuntu-latest, parts: rcl, race: -race }
           - { os: ubuntu-latest, parts: others, race: -race }
-          - { os: macos-latest, parts: queue }
+          - { os: macos-latest, parts: queue state }
           - { os: macos-latest, parts: programs }
           - { os: macos-latest, parts: rcl others, race: -race }
     runs-on: ${{ matrix.os }}
@@ -144,12 +147,13 @@ jobs:
       # Fails if there are none, and a test of the built screens would be skipped.
       - run: go generate ./internal/webui
       # One test starts a process without a network, and others one with a disk of its own. Ubuntu
-      # forbids that by default. The vaults need these programs. The files of the tests go to memory.
+      # forbids that by default. The vaults and the servers for the tests need these programs. The
+      # files of the tests go to memory.
       - if: runner.os == 'Linux'
         run: |
           sudo sysctl -e -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends dbus-daemon gnome-keyring
+          sudo apt-get install --yes --no-install-recommends dbus-daemon gnome-keyring openssh-sftp-server samba
           sudo mkdir /ram
           sudo mount -t tmpfs -o size=4g,mode=1777 tmpfs /ram
           echo "TEST_TMPDIR=/ram" >> "$GITHUB_ENV"

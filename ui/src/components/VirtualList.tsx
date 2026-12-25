@@ -61,6 +61,8 @@ export interface VirtualListProps<T> {
   onSort?: (sort: Sort) => void
   /** The current row at the start, for example the folder that the user comes back from. */
   initialKey?: string
+  /** Makes a row the current one, once for every new object. The row has to be there by then. */
+  goTo?: { key: string } | undefined
   /** More attributes for a row, for example to drag it. */
   rowProps?: (item: T) => RowProps
   /** What stands there without items. The caller knows whether the folder is really empty. */
@@ -92,6 +94,7 @@ export function VirtualList<T>({
   sort,
   onSort,
   initialKey,
+  goTo,
   rowProps,
   empty,
 }: VirtualListProps<T>) {
@@ -146,6 +149,19 @@ export function VirtualList<T>({
     revealed.current = true
     revealActive()
   }, [ready])
+
+  const goThere = useEffectEvent((key: string) => {
+    const index = indexes.get(key)
+    if (index === undefined) return
+    setCurrent({ key, index })
+    anchor.current = key
+    reveal(index)
+  })
+  const last = useRef(goTo) // that of another list is no wish for this one
+  useLayoutEffect(() => {
+    if (goTo && goTo !== last.current) goThere(goTo.key)
+    last.current = goTo
+  }, [goTo])
 
   /** The first row becomes the current one, but nothing is selected without the user. */
   const begin = () => {

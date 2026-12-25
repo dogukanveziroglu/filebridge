@@ -33,6 +33,11 @@ export function nameOf(path: string): string {
   return path.slice(path.lastIndexOf('/') + 1)
 }
 
+/** The path of something with this name in a folder. */
+export function pathIn({ path }: Location, name: string): string {
+  return path === '' ? name : `${path}/${name}`
+}
+
 interface Named {
   place: Location | null
   /** The connection in words. */

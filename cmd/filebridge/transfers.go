@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -16,7 +17,7 @@ import (
 func (a *app) transfersCommand() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "transfers [ID]",
-		Short: "List all transfers, or show one with the files that were not copied",
+		Short: "List all transfers, or show one with what was not done",
 		Long: `List all transfers, the newest first. With an ID, show one transfer and the files that
 were skipped or have failed, with the reasons.
 
@@ -51,13 +52,14 @@ with the skipped and the failed files, if there are any.`,
 		}
 	}
 	c.AddCommand(
+		a.transfersRestoreCommand(),
 		action("pause", "Pause a transfer", `Pause a transfer. "filebridge transfers resume" goes on with it.
 
 Files that have arrived stay. Those that are being copied, up to four at a time, begin anew
 later, however much of them has arrived.`),
 		action("resume", "Go on with a paused transfer; one that waits tries again at once", ""),
-		action("cancel", "Give a transfer up; files that were copied stay", ""),
-		action("retry", "Try the failed files again", ""),
+		action("cancel", "Give a transfer up; what was done stays", ""),
+		action("retry", "Try again what has failed", ""),
 		&cobra.Command{
 			Use:   "rm ID",
 			Short: "Remove a transfer that has ended from the list; files are not touched",
@@ -75,7 +77,8 @@ later, however much of them has arrived.`),
 			Short: "Remove all transfers from the list that have finished without a problem",
 			Long: `Remove all transfers from the list that have finished without a problem. Those that
 were cancelled, that have a warning or in which files have failed stay until they are removed
-with "filebridge transfers rm". Skipped files are no problem. No file is touched.`,
+with "filebridge transfers rm". Skipped files are no problem. No file is touched, and what a
+transfer has put into the trash can still be put back with "filebridge trash".`,
 			Args: usage(cobra.NoArgs),
 			RunE: func(cmd *cobra.Command, _ []string) error {
 				var cleared wire.ClearedTransfers
@@ -97,7 +100,7 @@ func (a *app) listTransfers(ctx context.Context) error {
 		return err
 	}
 	w := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
-	say(w, "ID\tSTATE\tCOPIED\tSIZE\tCREATED\tFROM\tTO\n")
+	say(w, "ID\tWHAT\tSTATE\tDONE\tSIZE\tCREATED\tFROM\tTO\n")
 	for _, t := range all {
 		from := ""
 		if len(t.Sources) > 0 {
@@ -107,37 +110,49 @@ func (a *app) listTransfers(ctx context.Context) error {
 			from += fmt.Sprintf(" and %d more", more)
 		}
 		// "finished" alone would look like a success.
-		state := strings.Join(append([]string{string(t.State)}, notCopied(t)...), ", ")
-		say(w, "%s\t%s\t%d/%d\t%s\t%s\t%s\t%s\n", t.ID, state, t.Files.Done, t.Files.Total,
-			formatSize(t.Bytes.Total), t.CreatedAt.Local().Format(timeFormat), from, printPlace(t.Target))
+		state := strings.Join(append([]string{string(t.State)}, notDone(t)...), ", ")
+		what, size := cmp.Or(string(t.Operation), string(wire.OperationCopy)), formatSize(t.Bytes.Total)
+		if !isCopy(t) {
+			size = "-"
+		}
+		if t.Name != "" {
+			what = "rename"
+		}
+		say(w, "%s\t%s\t%s\t%d/%d\t%s\t%s\t%s\t%s\n", t.ID, what, state, t.Files.Done, t.Files.Total,
+			size, t.CreatedAt.Local().Format(timeFormat), from, printTarget(t))
 	}
 	return w.Flush()
 }
 
-// showTransfer prints a transfer and the files that were not copied.
-func (a *app) showTransfer(ctx context.Context, id string) (wire.Transfer, error) {
-	var t wire.Transfer
+// showProblems prints what was not done, and gets the transfer for that. With --json it prints both.
+func (a *app) showProblems(ctx context.Context, id string) (t wire.Transfer, failed []wire.TransferItem, err error) {
 	if err := a.show(ctx, http.MethodGet, transferPath(id, ""), nil, &t); err != nil {
-		return t, err
+		return t, nil, err
 	}
 	if t.Files.Skipped > 0 {
-		if err := a.printItems(ctx, id, wire.ItemSkipped); err != nil {
-			return t, err
+		if _, err := a.printItems(ctx, id, wire.ItemSkipped); err != nil {
+			return t, nil, err
 		}
 	}
 	if t.Files.Failed > 0 {
-		if err := a.printItems(ctx, id, wire.ItemFailed); err != nil {
-			return t, err
+		if failed, err = a.printItems(ctx, id, wire.ItemFailed); err != nil {
+			return t, nil, err
 		}
 	}
-	if a.json {
-		return t, nil
+	return t, failed, nil
+}
+
+// showTransfer prints a transfer and what was not done.
+func (a *app) showTransfer(ctx context.Context, id string) (wire.Transfer, error) {
+	t, _, err := a.showProblems(ctx, id)
+	if err != nil || a.json {
+		return t, err
 	}
 	a.warn(t.Warnings)
 	for _, source := range t.Sources {
 		say(a.out, "From:    %s\n", printPlace(source))
 	}
-	say(a.out, "To:      %s\n", printPlace(t.Target))
+	say(a.out, "To:      %s\n", printTarget(t))
 	say(a.out, "Created: %s\n", t.CreatedAt.Local().Format(timeFormat))
 	if t.FinishedAt != nil {
 		say(a.out, "Ended:   %s\n", t.FinishedAt.Local().Format(timeFormat))
@@ -146,20 +161,43 @@ func (a *app) showTransfer(ctx context.Context, id string) (wire.Transfer, error
 	if t.Reason != nil {
 		a.explainTrust(&wire.Error{Code: t.Reason.Code, Message: t.Reason.Message, Details: t.Reason.Details})
 	}
-	if t.Files.Failed > 0 {
-		say(a.out, "Try the failed files again with: %s\n", a.command("transfers", "retry", t.ID))
-	}
+	a.sayWhatNext(t)
 	return t, nil
 }
 
+// sayWhatNext names the commands for what has failed and for what is in the trash.
+func (a *app) sayWhatNext(t wire.Transfer) {
+	if t.Files.Failed > 0 {
+		say(a.out, "Try the failed %s again with: %s\n", things(t), a.command("transfers", "retry", t.ID))
+	}
+	if t.InTrash == 0 {
+		return
+	}
+	back := a.command("transfers", "restore", t.ID)
+	if t.State != wire.TransferFinished && t.State != wire.TransferCancelled {
+		say(a.out, "To put it back, first end the transfer with: %s\n", a.command("transfers", "cancel", t.ID))
+		say(a.out, "Then put it back with: %s\n", back)
+		return
+	}
+	say(a.out, "Put it back with: %s\n", back)
+}
+
+func things(t wire.Transfer) string {
+	if isCopy(t) {
+		return "files"
+	}
+	return "entries"
+}
+
 // printItems prints all files of a transfer that are in one state, with the reasons.
-func (a *app) printItems(ctx context.Context, id string, state wire.ItemState) error {
+func (a *app) printItems(ctx context.Context, id string, state wire.ItemState) (all []wire.TransferItem, err error) {
 	query := url.Values{"state": {string(state)}}
 	for {
 		var page wire.TransferItems
 		if err := a.show(ctx, http.MethodGet, transferPath(id, "/items?"+query.Encode()), nil, &page); err != nil {
-			return err
+			return nil, err
 		}
+		all = append(all, page.Items...)
 		if !a.json {
 			for _, item := range page.Items {
 				reason := "no reason is known"
@@ -170,8 +208,29 @@ func (a *app) printItems(ctx context.Context, id string, state wire.ItemState) e
 			}
 		}
 		if page.Next == nil {
-			return nil
+			return all, nil
 		}
 		query.Set("cursor", *page.Next)
 	}
+}
+
+// printTarget is where a transfer puts things.
+func printTarget(t wire.Transfer) string {
+	switch {
+	case t.Target != nil && t.Name != "":
+		return printPlace(wire.Location{Connection: t.Target.Connection, Path: strings.TrimPrefix(t.Target.Path+"/"+t.Name, "/")})
+	case t.Target != nil:
+		return printPlace(*t.Target)
+	case t.Operation == wire.OperationDelete:
+		return "the trash"
+	}
+	return "where they were"
+}
+
+// newName is the name that a transfer gives to its only source.
+func newName(t wire.Transfer) string {
+	if t.Target != nil && t.Target.Connection == wire.LocalID {
+		return toDisk(t.Name)
+	}
+	return t.Name
 }

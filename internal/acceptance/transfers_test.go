@@ -32,7 +32,7 @@ import (
 func (e *engine) copy(onConflict string, target wire.Location, sources ...wire.Location) string {
 	e.t.Helper()
 	var t wire.Transfer
-	err := e.do(http.MethodPost, "/v1/transfers", wire.NewTransfer{Sources: sources, Target: target, OnConflict: onConflict}, &t)
+	err := e.do(http.MethodPost, "/v1/transfers", wire.NewTransfer{Sources: wire.Sources(sources...), Target: &target, OnConflict: onConflict}, &t)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -51,14 +51,20 @@ func (e *engine) transfer(method, id, action string) wire.Transfer {
 
 func (e *engine) await(id, what string, ok func(wire.Transfer) bool) wire.Transfer {
 	e.t.Helper()
-	// Far more than it needs: a computer of the CI with few cores runs many copies at once.
-	for deadline := time.Now().Add(5 * time.Minute); ; time.Sleep(5 * time.Millisecond) {
+	// Far more than it needs: a computer of the CI with few cores runs many copies at once. And if the
+	// system does not say that a connection has ended, rclone waits for five minutes.
+	for deadline := time.Now().Add(8 * time.Minute); ; time.Sleep(5 * time.Millisecond) {
 		t := e.transfer(http.MethodGet, id, "")
 		if ok(t) {
 			return t
 		}
 		if time.Now().After(deadline) {
-			e.t.Fatalf("the transfer is never %s: %+v, failed %+v", what, t, e.items(id, wire.ItemFailed))
+			for _, it := range e.items(id, "") {
+				if it.State != wire.ItemDone {
+					e.t.Logf("%q: %s after %d attempts, %+v", it.Source.Path, it.State, it.Attempts, it.Error)
+				}
+			}
+			e.t.Fatalf("the transfer is never %s: %s", what, summary(t))
 		}
 	}
 }
@@ -337,8 +343,8 @@ func TestImpossiblePaths(t *testing.T) {
 	for _, path := range []string{"..", "a/../b", "a/./b", `a\..\b`, "a/．．/b", "a\x00b", "/a", "a/"} {
 		bad := wire.Location{Connection: wire.LocalID, Path: path}
 		for field, n := range map[string]wire.NewTransfer{
-			"sources": {Sources: []wire.Location{good, bad}, Target: wire.Location{Connection: wire.LocalID, Path: "b"}},
-			"target":  {Sources: []wire.Location{good}, Target: bad},
+			"sources": {Sources: wire.Sources(good, bad), Target: &wire.Location{Connection: wire.LocalID, Path: "b"}},
+			"target":  {Sources: wire.Sources(good), Target: &bad},
 		} {
 			err := wantCode(t, e.do(http.MethodPost, "/v1/transfers", n, nil), wire.CodeBadRequest)
 			if err.Details == nil || err.Details.Field != field {

@@ -445,7 +445,7 @@ func TestCleaningThatIsNotDone(t *testing.T) {
 			t.Fatal(err)
 		}
 		time.Sleep(time.Second)
-		if got := b.get(tr.ID).Warnings; len(got) != 1 || !strings.HasPrefix(got[0], `An unfinished copy of "/home/a" may still be at the target.`) {
+		if got := b.get(tr.ID).Warnings; len(got) != 1 || !strings.HasPrefix(got[0], `An unfinished copy of "/home/a" may still be at the target, with "`) {
 			t.Errorf("without the server: %q", got)
 		}
 		a := b.listen(0)
@@ -870,12 +870,14 @@ func TestCancelAndRemoveWhileOffline(t *testing.T) {
 		}
 		unfinished := func(connection, want string) {
 			t.Helper()
-			path, id, err := b.Unfinished(t.Context(), connection)
-			if err != nil || path != want || (id != "") != (want != "") {
-				t.Errorf("unfinished at %s: %q, %q, %v; want %q", connection, path, id, err, want)
+			what, err := b.Unfinished(t.Context(), connection)
+			if err != nil || !strings.HasPrefix(what, want) || want == "" && what != "" {
+				t.Errorf("unfinished at %s: %q, %v; want %q", connection, what, err, want)
 			}
 		}
-		unfinished(there, "a")
+		ours := b.files.temporary()
+		slices.Sort(ours) // the other one is called other.partial
+		unfinished(there, `An unfinished copy of "/a" may still be at the target, with "`+strings.TrimSuffix(strings.TrimPrefix(ours[0], "fb-"), ".partial"))
 		unfinished(here, "")
 		b.files.set(func() { b.files.servers[there].down = nil })
 		time.Sleep(longestPause + time.Second)

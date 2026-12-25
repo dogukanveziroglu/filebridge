@@ -8,7 +8,7 @@ import { EmptyState, Loading } from '../../components/States'
 import { TrustDialog } from '../../components/TrustDialog'
 import { toEngineError } from '../../engine/errors'
 import { useConnections, useEngine, useTransfers } from '../../engine/hooks'
-import type { Connection } from '../../engine/types'
+import type { Connection, Transfer } from '../../engine/types'
 import { plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
 import { challengeIn, useChecks } from './checks'
@@ -246,37 +246,73 @@ function ConnectionList({
           }}
         />
       )}
-      {deleting && (
-        <ConfirmDialog
-          danger
-          title={`Delete “${visibleText(deleting.label)}”?`}
-          confirm="Delete connection"
-          onClose={() => setDeleting(null)}
-          onConfirm={async () => {
-            try {
-              await engine.deleteConnection(deleting.id)
-            } catch (err) {
-              // Another program was faster, so the list is old.
-              if (toEngineError(err).code !== 'not_found') throw err
-              engine.refresh()
-            }
-          }}
-        >
-          <p>filebridge forgets the connection and its password. The files on the server stay as they are.</p>
-          <InUse id={deleting.id} />
-        </ConfirmDialog>
-      )}
+      {deleting && <DeleteDialog key={deleting.id} connection={deleting} onClose={() => setDeleting(null)} />}
     </Screen>
   )
+}
+
+/**
+ * Asks before a connection is deleted. The engine refuses if something is left there that only it
+ * knows of. Then the dialog shows the reason, and the same button deletes the connection anyway.
+ */
+function DeleteDialog({ connection: { id, label }, onClose }: { connection: Connection; onClose: () => void }) {
+  const engine = useEngine()
+  const [anyway, setAnyway] = useState(false)
+  return (
+    <ConfirmDialog
+      danger
+      title={`Delete “${visibleText(label)}”?`}
+      confirm={anyway ? 'Delete anyway' : 'Delete connection'}
+      onClose={onClose}
+      onConfirm={async () => {
+        try {
+          await engine.deleteConnection(id, anyway)
+        } catch (err) {
+          const { code, details } = toEngineError(err)
+          // Nothing gets past a transfer that has not ended.
+          if (code === 'in_use' && details?.transfer === undefined && usedBy(id, engine.getState().transfers.data) === 0) setAnyway(true)
+          // Another program was faster, so the list is old.
+          if (code !== 'not_found') throw err
+          engine.refresh()
+        }
+      }}
+    >
+      <p>filebridge forgets the connection and its password. The files on the server stay as they are.</p>
+      <InUse id={id} />
+      <InTrash id={id} />
+    </ConfirmDialog>
+  )
+}
+
+/** Says what becomes of the things that were deleted there. Without the connection, nobody can put them back. */
+function InTrash({ id }: { id: string }) {
+  const [{ data, error }] = useRead((client, signal) => client.trash({ connection: id }, signal))
+  if (!data && !error) return null
+  const count = data?.entries.length
+  if (count === 0) return null
+  const what =
+    count === undefined
+      ? 'If something that you have deleted there is still in the trash, it stays'
+      : `${data?.next ? 'More than ' : ''}${plural(count, 'entry', 'entries')} that you have deleted there ${count === 1 ? 'is still in the trash. It stays' : 'are still in the trash. They stay'}`
+  return (
+    <p>
+      {what} on the server, in folders with “filebridge-trash” in their name, but filebridge cannot put {count === undefined || count === 1 ? 'it' : 'them'} back any more.
+    </p>
+  )
+}
+
+/** How many transfers that have not ended need a connection. */
+function usedBy(id: string, transfers: readonly Transfer[] | null): number | undefined {
+  return transfers?.filter(
+    ({ state, sources, target }) =>
+      state !== 'finished' && state !== 'cancelled' && [target, ...sources].some((place) => place?.connection === id),
+  ).length
 }
 
 /** Warns when transfers still need the connection, or when nobody can tell. */
 function InUse({ id }: { id: string }) {
   const { data, error } = useTransfers()
-  const open = data?.filter(
-    ({ state, sources, target }) =>
-      state !== 'finished' && state !== 'cancelled' && [target, ...sources].some((place) => place.connection === id),
-  ).length
+  const open = usedBy(id, data)
   if (open) {
     return <p>{plural(open, 'unfinished transfer')} still {open === 1 ? 'needs' : 'need'} it, so it cannot be deleted yet.</p>
   }

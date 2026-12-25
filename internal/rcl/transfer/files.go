@@ -1,8 +1,8 @@
-// Package transfer copies files between open backends and proves each copy. It implements
-// queue.Files. See docs/design/engine.md, section 8.
+// Package transfer copies files between open backends and proves each copy, and gives things another
+// place in their connection. It implements queue.Files. See docs/design/engine.md, section 8.
 //
 // It never replaces a file at the target and never deletes one at the source. All it ever
-// deletes is what its own uploads have written.
+// deletes is what its own uploads have written, and empty folders that it has made for the trash.
 package transfer
 
 import (
@@ -17,8 +17,10 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/backend/ftp"
+	"github.com/rclone/rclone/backend/smb"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/operations"
+	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -26,18 +28,21 @@ import (
 type Files struct {
 	runtime *rcl.Runtime
 
+	started time.Time
+
 	mu    sync.Mutex
-	items map[string]*item // the uploads that calls work on, and those that isNeeded
+	items map[string]*item // the uploads and moves that calls work on, and those that isNeeded
 }
 
 var _ queue.Files = (*Files)(nil)
 
 // New returns the files of all connections of r.
 func New(r *rcl.Runtime) *Files {
-	return &Files{runtime: r, items: make(map[string]*item)}
+	return &Files{runtime: r, started: time.Now(), items: make(map[string]*item)}
 }
 
-// item is what this process knows about an upload.
+// item is what this process knows about an upload or a move. For a name (see reserve) it only lets one
+// call wait for another.
 type item struct {
 	turn  chan struct{} // has room for the one call that may work on the upload
 	calls int           // those that work or wait; guarded by Files.mu
@@ -54,6 +59,10 @@ type item struct {
 	// unused says that the upload has failed before it wrote anything, so that Discard has nothing
 	// to look for. A server cannot always say so.
 	unused bool
+	// unanswered is when the last rename was sent if it has ended without an answer, on a server that may go
+	// on with it. isSlow says that it is probably doing that. See renaming.stillAtWork.
+	unanswered time.Time
+	isSlow     bool
 }
 
 // forget is called when nothing is left to do about the file under the final name.
@@ -61,7 +70,7 @@ func (i *item) forget() { i.wrote, i.sure, i.suspect = "", false, false }
 
 // isNeeded reports whether a later call has to know what this one has learned.
 func (i *item) isNeeded() bool {
-	return i.wrote != "" || i.suspect || !i.proven.IsZero() || i.unused
+	return i.wrote != "" || i.suspect || !i.proven.IsZero() || i.unused || time.Since(i.unanswered) < goesOnFor
 }
 
 // take waits until no other call works on the upload. A call that has ended for its caller
@@ -93,6 +102,29 @@ func (t *Files) take(ctx context.Context, id string) (*item, func(), error) {
 	}
 }
 
+// isBusy reports whether a call works on an upload or a move now.
+func (t *Files) isBusy(id string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	i := t.items[id]
+	return i != nil && len(i.turn) > 0
+}
+
+// reserve waits until no other call gives something a name. All of them look first whether the name is
+// free, but most servers replace what has got it since then.
+func (t *Files) reserve(ctx context.Context, connection, path string) (leave func(), err error) {
+	_, leave, err = t.take(ctx, connection+"\x00"+folded(path)) // no item has such an id
+	return leave, err
+}
+
+// folded returns the same text for all names that a disk can take for one, because they differ only in
+// case or in the form of their characters.
+func folded(name string) string {
+	return norm.NFC.String(cases.Fold().String(norm.NFC.String(name)))
+}
+
+func isAlike(a, b string) bool { return folded(a) == folded(b) }
+
 // Stat implements queue.Files.
 func (t *Files) Stat(ctx context.Context, at wire.Location) (wire.Entry, error) {
 	return t.runtime.Stat(ctx, at.Connection, at.Path)
@@ -100,7 +132,7 @@ func (t *Files) Stat(ctx context.Context, at wire.Location) (wire.Entry, error) 
 
 // List implements queue.Files.
 func (t *Files) List(ctx context.Context, at wire.Location) (wire.Listing, error) {
-	return t.runtime.List(ctx, at.Connection, at.Path)
+	return t.runtime.List(rcl.Unhurried(ctx), at.Connection, at.Path)
 }
 
 // Names implements queue.Files.
@@ -111,6 +143,7 @@ func (t *Files) Names(ctx context.Context, connection string) (queue.Names, erro
 		names = queue.Names{
 			IgnoreCase:     b[0].Fs.Features().CaseInsensitive || isFTP(b[0]),
 			VirtualFolders: hasVirtualFolders(b[0]),
+			HidesLinks:     isFTP(b[0]) || b[0].Any(isWebDAV),
 			Slash:          b[0].Slash(),
 		}
 		return nil
@@ -125,8 +158,7 @@ func (t *Files) Names(ctx context.Context, connection string) (queue.Names, erro
 // the bucket of an object store: a missing root can be a disk that is not mounted, and the
 // files would go to the disk below it.
 func (t *Files) MakeFolder(ctx context.Context, at wire.Location) error {
-	return t.runtime.Use(ctx, []string{at.Connection}, func(ctx context.Context, backends []*rcl.Backend) error {
-		b := backends[0]
+	return t.runtime.UseSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) error {
 		if at.Path != "" {
 			path, err := b.Path(at.Path)
 			if err != nil {
@@ -139,6 +171,14 @@ func (t *Files) MakeFolder(ctx context.Context, at wire.Location) error {
 		}
 		if at.Path == "" {
 			return b.CheckFolder(ctx, "")
+		}
+		if isTop(b, at.Path) {
+			// rclone says that every share is there and that it can make one, without asking.
+			_, err := b.Fs.List(ctx, at.Path)
+			if err != nil && b.CodeOf(err) == wire.CodeRemoteError {
+				return wire.Errorf(wire.CodeBadRequest, "%q would be a share or another part of the connection itself, and cannot be made here: %w", at.Path, err)
+			}
+			return err
 		}
 		switch _, err := b.Fs.NewObject(ctx, at.Path); {
 		case err == nil:
@@ -194,11 +234,20 @@ func lookAt(ctx context.Context, b *rcl.Backend, path string) (fs.Object, error)
 
 // holder is lookAt for a name that a file is about to get. Many FTP servers cannot be asked
 // about a name, so rclone looks for exactly this name in the list of the folder. But the disk
-// of the server may ignore case, and "a.txt" would replace "A.txt".
+// of the server may ignore case, and "a.txt" would replace "A.txt". SFTP and SMB servers say that there is
+// nothing if a link leads nowhere. Samba would write the file to where that leads, and OpenSSH refuses to
+// give it the name without a reason.
 func holder(ctx context.Context, b *rcl.Backend, path string) (fs.Object, error) {
 	o, err := lookAt(ctx, b, path)
-	if err != nil || o != nil || !isFTP(b) {
+	if err != nil || o != nil {
 		return o, err
+	}
+	if !isFTP(b) {
+		isTaken, err := b.HasDeadLink(ctx, path)
+		if err == nil && isTaken {
+			err = queue.ErrExists
+		}
+		return nil, err
 	}
 	entries, err := b.Fs.List(ctx, folderOf(path))
 	if errors.Is(err, fs.ErrorDirNotFound) {
@@ -209,7 +258,7 @@ func holder(ctx context.Context, b *rcl.Backend, path string) (fs.Object, error)
 	}
 	rcl.Progress(ctx)
 	for _, entry := range entries {
-		if strings.EqualFold(norm.NFC.String(entry.Remote()), norm.NFC.String(path)) {
+		if isAlike(entry.Remote(), path) {
 			return nil, queue.ErrExists // also if it is a folder, which lookAt does not see there
 		}
 	}
@@ -220,3 +269,5 @@ func holder(ctx context.Context, b *rcl.Backend, path string) (fs.Object, error)
 func isFTP(b *rcl.Backend) bool {
 	return b.Any(func(f fs.Fs) bool { _, ok := f.(*ftp.Fs); return ok })
 }
+
+func isSMB(f fs.Fs) bool { _, ok := f.(*smb.Fs); return ok }

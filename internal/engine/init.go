@@ -33,18 +33,26 @@ func Init(ctx context.Context, dirs home.Dirs, keyFiles vault.Source, path strin
 // checkOutside refuses a key file in a folder of the engine: whoever gets a copy of the
 // folder would have the key as well.
 func checkOutside(dirs home.Dirs, path string) error {
-	place, err := filepath.EvalSymlinks(path)
+	real, err := filepath.EvalSymlinks(path)
 	if errors.Is(err, fs.ErrNotExist) { // the file is still to be made
-		place, err = filepath.EvalSymlinks(filepath.Dir(path))
+		real, err = filepath.EvalSymlinks(filepath.Dir(path))
 		if errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("there is no folder %s for the key file", filepath.Dir(path))
 		}
-		place = filepath.Join(place, filepath.Base(path))
+		real = filepath.Join(real, filepath.Base(path))
 	}
 	if err != nil {
 		return fmt.Errorf("cannot use this place for the key file: %w", err)
 	}
-	own, err := placeAbove(filepath.Dir(place), []string{dirs.Config, dirs.State, dirs.Cache, dirs.Runtime, dirs.Root})
+	var places []place
+	for _, dir := range []string{dirs.Config, dirs.State, dirs.Cache, dirs.Runtime, dirs.Root} {
+		p, err := placeAt(dir)
+		if err != nil {
+			return err
+		}
+		places = append(places, p)
+	}
+	own, err := placeAbove(filepath.Dir(real), places)
 	if err == nil && own != "" {
 		err = fmt.Errorf("the key file must not be in %s, which belongs to the engine: a copy of this folder would then hold the key too", own)
 	}

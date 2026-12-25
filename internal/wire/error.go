@@ -22,6 +22,9 @@ const (
 	CodeNotAFolder         Code = "not_a_folder"
 	CodeStoreUninitialised Code = "store_uninitialised"
 	CodeInUse              Code = "in_use"
+	CodeExists             Code = "exists"
+	CodeChanged            Code = "changed"
+	CodeCannotMove         Code = "cannot_move"
 	CodeOptionInvalid      Code = "option_invalid"
 	CodeOptionDenied       Code = "option_denied"
 	CodeSetupRequired      Code = "setup_required"
@@ -51,9 +54,9 @@ func (c Code) Status() int {
 		return http.StatusMisdirectedRequest
 	case CodeNotFound, CodePathNotFound:
 		return http.StatusNotFound
-	case CodeTrustRequired, CodeNotAFolder, CodeStoreUninitialised, CodeInUse:
+	case CodeTrustRequired, CodeNotAFolder, CodeStoreUninitialised, CodeInUse, CodeExists, CodeChanged:
 		return http.StatusConflict
-	case CodeOptionInvalid, CodeOptionDenied, CodeSetupRequired:
+	case CodeOptionInvalid, CodeOptionDenied, CodeSetupRequired, CodeCannotMove:
 		return http.StatusUnprocessableEntity
 	case CodeStoreLocked, CodeStoreWrongKey:
 		return http.StatusLocked
@@ -93,6 +96,8 @@ type Error struct {
 type Details struct {
 	Field     string     `json:"field,omitempty"`
 	Challenge *Challenge `json:"challenge,omitempty"`
+	// Transfer is the id of the transfer that is in the way, for in_use.
+	Transfer string `json:"transfer,omitempty"`
 }
 
 // Errorf builds an Error. A %w verb in format sets the cause.

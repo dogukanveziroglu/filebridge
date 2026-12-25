@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
+	"github.com/rclone/rclone/backend/ftp"
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/sftp"
 	"github.com/rclone/rclone/backend/smb"
@@ -40,6 +42,45 @@ func newBackend(o *opening, f fs.Fs) *Backend {
 // copy of a file: fn has to call Progress for every sign of life. Like Do, it returns when ctx
 // ends, even if fn has not, and its error is always a wire.Error, or an OpenError around one.
 func (r *Runtime) Use(ctx context.Context, ids []string, fn func(ctx context.Context, backends []*Backend) error) error {
+	return r.useFor(ctx, ids, func([]*Backend) time.Duration { return r.limits.transfer }, fn)
+}
+
+// UseSoon is Use for a request that a server answers at once, with the time limit of an API call. Only
+// the list of a folder gets more time, see Unhurried.
+func (r *Runtime) UseSoon(ctx context.Context, id string, fn func(ctx context.Context, b *Backend) error) error {
+	limit := func(b []*Backend) time.Duration {
+		if b[0].Any(func(f fs.Fs) bool { _, ok := f.(*ftp.Fs); return ok }) {
+			return r.limits.call + folderPatience // rclone lists a folder for every question about something in it
+		}
+		return r.limits.call
+	}
+	return r.useFor(Unhurried(ctx), []string{id}, limit, func(ctx context.Context, b []*Backend) error { return fn(ctx, b[0]) })
+}
+
+// folderPatience is how much longer than for an API call a server may be silent while it lists a folder.
+// OpenSSH sends the names of 50,000 files in 500 answers, and rclone says nothing before the last one.
+const folderPatience = 2 * time.Minute
+
+type unhurriedKey struct{}
+
+// Unhurried returns a context in which the server gets more time to list a folder. It is for work in the
+// background. A user who looks at an empty window rather hears at once that a server does not answer.
+func Unhurried(ctx context.Context) context.Context {
+	return context.WithValue(ctx, unhurriedKey{}, true)
+}
+
+// Outlive returns a context for a request whose answer somebody has to know. It goes on when its call has
+// ended for the caller, until the runtime closes. rclone gives up after five minutes without an answer.
+func (r *Runtime) Outlive(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
+	unhook := context.AfterFunc(r.running, func() { cancel(context.Cause(r.running)) })
+	return ctx, func() {
+		unhook()
+		cancel(nil)
+	}
+}
+
+func (r *Runtime) useFor(ctx context.Context, ids []string, limit func([]*Backend) time.Duration, fn func(ctx context.Context, backends []*Backend) error) error {
 	var calls []*call
 	var backends []*Backend
 	for _, id := range ids {
@@ -52,7 +93,7 @@ func (r *Runtime) Use(ctx context.Context, ids []string, fn func(ctx context.Con
 		}
 		calls, backends = append(calls, c), append(backends, c.door)
 	}
-	ctx, cancel := withIdleLimit(ctx, r.limits.transfer)
+	ctx, cancel := withIdleLimit(ctx, limit(backends))
 	defer cancel()
 	return r.run(ctx, calls, func(ctx context.Context) error { return fn(ctx, backends) })
 }
@@ -89,14 +130,20 @@ func Patience(ctx context.Context, extra time.Duration) {
 // directly: the sftp backend asks the server on the first call, without a lock.
 func (b *Backend) Hashes() hash.Set { return b.hashes() }
 
+// CodeOf returns the code that an error of this backend gets when Use returns it.
+func (b *Backend) CodeOf(err error) wire.Code {
+	return wire.CodeOf(mapError(lostFTP(err, b.opening)))
+}
+
+// WasLost reports whether an error says that the connection has ended without an answer. A server or a
+// gateway that says that it has no time now gets the same code, but it has answered.
+func (b *Backend) WasLost(err error) bool {
+	return isUnreachable(lostFTP(err, b.opening)) && httpStatus(err) == 0
+}
+
 // Any reports whether the backend, or one that it is built on, matches. The features of a
 // wrapper do not tell everything about what is below.
-func (b *Backend) Any(match func(f fs.Fs) bool) bool {
-	b.opening.mu.Lock()
-	opened := slices.Clone(b.opening.opened)
-	b.opening.mu.Unlock()
-	return slices.ContainsFunc(opened, match)
-}
+func (b *Backend) Any(match func(f fs.Fs) bool) bool { return b.opening.any(match) }
 
 // IsDirect reports whether files are uploaded directly to their final name. That is safe in
 // object stores, where a file appears when it is complete. Everywhere else a half-written
@@ -106,6 +153,12 @@ func (b *Backend) Any(match func(f fs.Fs) bool) bool {
 func (b *Backend) IsDirect() bool {
 	features := b.Fs.Features()
 	return features.Move == nil || features.BucketBased && !b.ShowsUploads()
+}
+
+// MayHideDots reports whether an FTP server may keep quiet about names that start with a dot. See
+// WhyHidden.
+func (b *Backend) MayHideDots() bool {
+	return b.Any(func(f fs.Fs) bool { _, ok := f.(*ftp.Fs); return ok && !isOn(f, "ForceListHidden") })
 }
 
 // ShowsUploads reports whether a half-written file is certainly visible.
@@ -134,7 +187,8 @@ func (b *Backend) CheckFolder(ctx context.Context, path string) error {
 
 // Has asks the server for one file or folder, with one request and without reading a folder. It
 // is false only if the server says that there is no such item. The error is
-// errors.ErrUnsupported if the backend has no such request.
+// errors.ErrUnsupported if the backend has no such request. On the local disk and on SFTP and SMB
+// servers, a link that leads nowhere is there too.
 //
 // rclone has one only for files. What it answers about a folder is up to the backend, and "not
 // found" can mean "no file", or come from a list of the folder above. So this is a list of the
@@ -155,7 +209,7 @@ func (b *Backend) Has(ctx context.Context, path string) (bool, error) {
 		}
 		return err == nil, err
 	case *smb.Fs:
-		if !strings.Contains(strings.Trim(f.Root()+"/"+path, "/"), "/") {
+		if isShare(f, path) {
 			return false, errors.ErrUnsupported // a share: rclone says yes without asking
 		}
 	case *sftp.Fs, *webdav.Fs:
@@ -167,9 +221,157 @@ func (b *Backend) Has(ctx context.Context, path string) (bool, error) {
 	case err == nil, errors.Is(err, fs.ErrorIsDir):
 		return true, nil
 	case errors.Is(err, fs.ErrorObjectNotFound):
-		return false, nil
+		return b.HasDeadLink(ctx, path)
 	}
 	return false, err
+}
+
+// HasDeadLink reports whether something has a path of which an SFTP or SMB server says that there is
+// nothing. That is a link that leads nowhere.
+func (b *Backend) HasDeadLink(ctx context.Context, path string) (bool, error) {
+	if path == "" {
+		return false, nil
+	}
+	path, err := b.Path(path)
+	if err != nil {
+		return false, err
+	}
+	_, err = lstatOnServer(ctx, b.Fs, path)
+	if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// lstatOnServer describes something on a server without following a link, if there is such a request.
+func lstatOnServer(ctx context.Context, f fs.Fs, path string) (os.FileInfo, error) {
+	switch f := f.(type) {
+	case *sftp.Fs:
+		return lstatOnSFTP(ctx, f, path)
+	case *smb.Fs:
+		if !isShare(f, path) {
+			return lstatOnSMB(ctx, f, path)
+		}
+	}
+	return nil, errors.ErrUnsupported
+}
+
+// Look describes one file or folder without reading the folder that it is in, if the server can say it
+// in another way. A symbolic link of the local disk is a link, and so is one on an SFTP or SMB server
+// whose target nobody can see. The error is path_not_found only if there is certainly nothing; for
+// that, most servers have to list the folder. See also IsUnseen.
+func (b *Backend) Look(ctx context.Context, path string) (wire.Entry, error) {
+	path, err := b.Path(path)
+	if err != nil {
+		return wire.Entry{}, err
+	}
+	ctx = b.opening.mark(ctx)
+	name, start := path[strings.LastIndex(path, "/")+1:], time.Now()
+	ask := false
+	switch f := b.Fs.(type) {
+	case *local.Fs:
+		return lookOnDisk(f, path, name)
+	case *sftp.Fs, *webdav.Fs:
+		ask = true
+	case *smb.Fs:
+		ask = !isShare(f, path) // see Has
+	}
+	var denied error
+	if ask {
+		o, err := b.Fs.NewObject(ctx, path)
+		switch {
+		case err == nil && !o.Storable():
+			return withRawPath(wire.Entry{Name: name, Path: path, Kind: wire.Special}), nil
+		case err == nil:
+			return newEntry(ctx, b.Fs, o, name, start), nil
+		case errors.Is(err, fs.ErrorIsDir):
+			return withRawPath(wire.Entry{Name: name, Path: path, Kind: wire.Folder}), nil
+		case errorCode(err) == wire.CodeRemoteDenied:
+			denied = err // perhaps only what a link leads to
+		case !isNotFound(err):
+			return wire.Entry{}, err
+		}
+		progress(ctx) // the server has just answered
+		info, err := lstatOnServer(ctx, b.Fs, path)
+		switch {
+		case errors.Is(err, errors.ErrUnsupported):
+		case err == nil && info.Mode()&os.ModeSymlink != 0:
+			return withRawPath(wire.Entry{Name: name, Path: path, Kind: wire.Link}), nil
+		case denied != nil:
+			return wire.Entry{}, denied
+		case errors.Is(err, os.ErrNotExist):
+			return wire.Entry{}, errMissing(b.Fs, path)
+		case err != nil:
+			return wire.Entry{}, err
+		default:
+			return wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "%q is there but cannot be opened", path)
+		}
+	}
+	entry, _, err := find(ctx, b.Fs, path)
+	if err != nil && denied != nil {
+		return wire.Entry{}, denied
+	}
+	return entry, err
+}
+
+// lookOnDisk is Look for the local disk.
+func lookOnDisk(f *local.Fs, path, name string) (wire.Entry, error) {
+	info, err := os.Lstat(pathOnDisk(f, path))
+	if err == nil && info.Mode()&os.ModeSymlink != 0 && isOn(f, "FollowSymlinks") {
+		// The listing shows what the link leads to, if that is there.
+		if target, statErr := os.Stat(pathOnDisk(f, path)); statErr == nil {
+			info = target
+		}
+	}
+	switch {
+	case errors.Is(err, os.ErrNotExist) && strings.HasSuffix(name, fs.LinkSuffix) && isOn(f, "TranslateSymlinks"):
+		return wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "%q stands for a link, which can only be read and copied while the option links of the connection is on", shown(f, path))
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.ENAMETOOLONG):
+		return wire.Entry{}, wire.Errorf(wire.CodePathNotFound, "%q does not exist", shown(f, path))
+	case err != nil:
+		return wire.Entry{}, err
+	}
+	entry := withRawPath(wire.Entry{Name: name, Path: path, Kind: wire.Special})
+	switch mode := info.Mode(); {
+	case mode.IsRegular():
+		size := info.Size()
+		entry.Kind, entry.Size = wire.File, &size
+	case mode.IsDir():
+		entry.Kind = wire.Folder
+	case mode&os.ModeSymlink != 0:
+		entry.Kind = wire.Link
+		return entry, nil
+	default:
+		return entry, nil
+	}
+	if t := info.ModTime().UTC(); t.Unix() != 0 { // as in modTime
+		entry.MTime = &t
+	}
+	return entry, nil
+}
+
+// NamesIn returns every name that the server shows in a folder, also those that a listing leaves out
+// because nobody can open what has them, or because several things have the same one. isAll says that
+// there are certainly no others.
+func (b *Backend) NamesIn(ctx context.Context, dir string) (names []string, isAll bool, err error) {
+	ctx = b.opening.mark(ctx)
+	if dir, err = ownPath(b.Fs, dir); err != nil {
+		return nil, false, err
+	}
+	listing, err := contentsOf(ctx, b.Fs, dir)
+	if err != nil && !listing.hasOnlyLeftOut() {
+		return nil, false, err
+	}
+	names = slices.Concat(listing.dead, listing.twins)
+	for _, entry := range listing.Entries {
+		names = append(names, entry.Name)
+	}
+	return names, listing.allNames, nil
+}
+
+// isShare reports whether a path is a share and not something in one.
+func isShare(f *smb.Fs, path string) bool {
+	return !strings.Contains(strings.Trim(f.Root()+"/"+path, "/"), "/")
 }
 
 // Flush returns when a file or a folder of the local disk survives a power failure; for a
@@ -199,17 +401,50 @@ func (b *Backend) Flush(path string) error {
 	return errors.Join(err, f.Close())
 }
 
-// RenameOnDisk gives a file of the local disk another name in its folder. If that name is
-// taken, also by a link to nowhere, the error is os.ErrExist and nothing has changed, even if
-// it was taken a moment ago. rclone can only look first and then replace what is there. The
-// error is errors.ErrUnsupported if the file system has no such call; NFS, for example.
+// IsSame reports whether two paths of the local disk are one name in one folder, although they are not
+// written alike, because one of them goes through a link. For all other backends it is false.
+func (b *Backend) IsSame(one, other string) bool {
+	disk, ok := b.Fs.(*local.Fs)
+	nameOf := func(path string) string { return path[strings.LastIndex(path, "/")+1:] }
+	if !ok || nameOf(one) != nameOf(other) {
+		return false
+	}
+	first, err := os.Stat(filepath.Dir(pathOnDisk(disk, one)))
+	if err != nil {
+		return false
+	}
+	second, err := os.Stat(filepath.Dir(pathOnDisk(disk, other)))
+	return err == nil && os.SameFile(first, second)
+}
+
+// RenameOnDisk gives something on the local disk another place on the same disk. If that name is
+// taken, also by a link to nowhere, the error is os.ErrExist and nothing has changed, even if it was
+// taken a moment ago. Only a file system that has no such call, such as NFS, is asked before. Every
+// error has the number that the system gives. It makes no folder. The error is
+// errors.ErrUnsupported if the backend is not the local disk.
 func (b *Backend) RenameOnDisk(from, to string) error {
 	disk, ok := b.Fs.(*local.Fs)
 	if !ok {
 		return errors.ErrUnsupported
 	}
-	from, to = pathOnDisk(disk, from), pathOnDisk(disk, to)
-	if err := renameNoReplace(from, to); err != nil {
+	return renameWith(renameNoReplace, pathOnDisk(disk, from), pathOnDisk(disk, to))
+}
+
+func renameWith(noReplace func(from, to string) error, from, to string) error {
+	err := noReplace(from, to)
+	if errors.Is(err, errors.ErrUnsupported) {
+		// The simple call replaces a file, but not a folder with something in it. It also tells
+		// this case from others that have the same number.
+		switch _, lookErr := os.Lstat(to); {
+		case lookErr == nil:
+			err = os.ErrExist
+		case !errors.Is(lookErr, os.ErrNotExist):
+			err = lookErr
+		default:
+			return os.Rename(from, to)
+		}
+	}
+	if err != nil {
 		return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
 	}
 	return nil

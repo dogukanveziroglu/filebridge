@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/dogukanveziroglu/filebridge/internal/store"
@@ -24,6 +25,7 @@ import (
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/accounting"
 	"github.com/rclone/rclone/fs/config/obscure"
+	"github.com/rclone/rclone/fs/fserrors"
 )
 
 func davMember(href, status string) string {
@@ -460,5 +462,65 @@ func TestPathOnDisk(t *testing.T) {
 	})
 	if err != nil {
 		t.Error(err)
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestKeepTarget(t *testing.T) {
+	answer := func(status int, err error) http.RoundTripper {
+		return keepTarget{roundTrip(func(r *http.Request) (*http.Response, error) {
+			if got := r.Header.Get("Overwrite"); got != "" && got != "F" {
+				t.Errorf("the server gets %q", got)
+			}
+			if err != nil {
+				return nil, err
+			}
+			return &http.Response{StatusCode: status, Status: http.StatusText(status), Body: http.NoBody}, nil
+		})}
+	}
+	send := func(method, overwrite string, to http.RoundTripper) (*DAVMove, error) {
+		ctx, watched := WatchMove(t.Context())
+		r, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1/a", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if overwrite != "" {
+			r.Header.Set("Overwrite", overwrite)
+		}
+		_, err = to.RoundTrip(r)
+		return watched, err
+	}
+	for status, known := range map[int]int{
+		201: 201, 204: 204, 307: 307, 403: 403, 404: 404, 412: 412, 501: 501, 301: 301, 302: 302, 303: 303,
+		207: 0, 423: 0, 425: 0, 429: 0, 500: 0, 502: 0, 503: 0, 504: 0, 507: 0, 509: 0,
+	} {
+		watched, err := send("MOVE", "T", answer(status, nil))
+		got, isSent := watched.Answer()
+		if got != known || !isSent {
+			t.Errorf("%d: the answer is %d, %t", status, got, isSent)
+		}
+		isError := known == 0 || status >= 301 && status <= 303 // the rest is up to rclone
+		if (err != nil) != isError || isError && (fserrors.ShouldRetry(err) || httpStatus(err) != status) {
+			t.Errorf("%d: %v", status, err)
+		}
+		// These are not ours: a copy, and the last step of an upload in parts.
+		for _, other := range [][2]string{{"COPY", "T"}, {"MOVE", ""}} {
+			if _, err := send(other[0], other[1], answer(status, nil)); err != nil {
+				t.Errorf("%q, %d: %v", other, status, err)
+			}
+		}
+	}
+	reset := &net.OpError{Op: "read", Err: syscall.ECONNRESET}
+	watched, err := send("MOVE", "T", answer(0, reset))
+	if got, isSent := watched.Answer(); got != 0 || !isSent || fserrors.ShouldRetry(err) || !errors.Is(err, syscall.ECONNRESET) {
+		t.Errorf("a lost answer: %d, %t, %v", got, isSent, err)
+	}
+	refused := &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}
+	watched, err = send("MOVE", "T", answer(0, refused))
+	if _, isSent := watched.Answer(); isSent || err != refused {
+		t.Errorf("no connection: %t, %v", isSent, err)
 	}
 }

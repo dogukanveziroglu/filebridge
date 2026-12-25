@@ -80,15 +80,16 @@ export function Files({ transfer, filter }: { transfer: Transfer; filter: Filter
     if (error) return <ErrorPanel title="The files of this transfer could not be read" error={error} onRetry={list.retry} />
     return <Loading>Reading the files…</Loading>
   }
+  const isCopy = transfer.operation === 'copy'
   const expected = filters[filter].count?.(transfer) ?? 0
   return (
     <SharedContext value={shared}>
       {error && <OldNote error={error} onRetry={list.retry} />}
       <VirtualList
-        label="Files of this transfer"
+        label={isCopy ? 'Files of this transfer' : 'Entries of this transfer'}
         items={rows}
         // Only copied files are verified, and the reasons of the others need the room.
-        columns={filter === 'all' || filter === 'copied' ? columnsWithCheck : columns}
+        columns={isCopy && (filter === 'all' || filter === 'copied') ? columnsWithCheck : columns}
         keyOf={keyOf}
         textOf={textOf}
         onOpen={(row) => {
@@ -121,7 +122,7 @@ function Folder({ item }: { item: TransferItem }) {
 
 function State({ item }: { item: TransferItem }) {
   const { transfer, show } = useShared()
-  const { tone, icon, text } = itemStatus(item)
+  const { tone, icon, text } = itemStatus(item, transfer)
   const reason = itemReason(item, transfer, true)
   return (
     <>
@@ -130,7 +131,7 @@ function State({ item }: { item: TransferItem }) {
       </span>
       <Name>{reason === null ? text : `${text}: ${reason}`}</Name>
       {/* Enter does the same for the current row, so this is not one more stop for the Tab key. */}
-      {reason !== null && (
+      {(reason !== null || item.trashed) && (
         <IconButton icon="more" label="Details" tabIndex={-1} className={cx(styles['details'])} onClick={() => show(item)} />
       )}
     </>
@@ -140,7 +141,7 @@ function State({ item }: { item: TransferItem }) {
 /** Everything about one file, where long names and reasons have room. */
 function FileDialog({ item, transfer, onClose }: { item: TransferItem; transfer: Transfer; onClose: () => void }) {
   const connections = useConnections().data
-  const { tone, icon, text } = itemStatus(item)
+  const { tone, icon, text } = itemStatus(item, transfer)
   const reason = itemReason(item, transfer)
   return (
     <Dialog
@@ -166,11 +167,22 @@ function FileDialog({ item, transfer, onClose }: { item: TransferItem; transfer:
         )}
         <dt>From</dt>
         <dd>{visibleText(placeName(item.source, connections))}</dd>
-        <dt>To</dt>
-        <dd>{visibleText(placeName(item.target, connections))}</dd>
+        {item.target && (
+          <>
+            <dt>To</dt>
+            <dd>{visibleText(placeName(item.target, connections))}</dd>
+          </>
+        )}
+        {item.trashed && (
+          <>
+            {/* The server has not said whether something that has failed got there. */}
+            <dt>{item.state === 'failed' ? 'Perhaps in the trash' : 'In the trash'}</dt>
+            <dd>{visibleText(placeName(item.trashed, connections))}</dd>
+          </>
+        )}
         <dt>Size</dt>
         <dd>{formatBytes(item.size)}</dd>
-        {item.state === 'done' && (
+        {item.state === 'done' && (transfer.operation === 'copy' || item.verified !== '') && (
           <>
             <dt>Verified</dt>
             <dd>{verifiedText(item)}</dd>

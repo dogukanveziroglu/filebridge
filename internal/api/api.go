@@ -32,6 +32,8 @@ type Backend interface {
 	Delete(id string, force bool) error
 	Check(ctx context.Context, id string) (wire.Check, error)
 	Files(ctx context.Context, id, path string) (wire.Listing, error)
+	// NewFolder makes a folder and returns it as a listing shows it.
+	NewFolder(ctx context.Context, id string, n wire.NewFolder) (wire.Entry, error)
 	Trust(ctx context.Context, challengeID, decision string) error
 }
 
@@ -57,6 +59,13 @@ type Transfers interface {
 	// for each one, and removed after one was removed. The calls come one after the other,
 	// and end when the queue is closed.
 	Subscribe(changed func(wire.Transfer), removed func(id string))
+
+	// Restore makes a transfer that brings back what another one has put into the trash.
+	Restore(ctx context.Context, id string) (wire.Transfer, error)
+	// Trash returns one page of what is in the trash of a connection, or of all of them if it is empty.
+	Trash(ctx context.Context, connection, cursor string) (wire.Trash, error)
+	// RestoreTrash makes a transfer that brings back these entries of the trash.
+	RestoreTrash(ctx context.Context, ids []string) (wire.Transfer, error)
 }
 
 // Credentials belong to one client.

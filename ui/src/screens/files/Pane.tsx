@@ -5,24 +5,25 @@ import { Menu, type MenuItem, type Point } from '../../components/Menu'
 import { Name } from '../../components/Name'
 import { type Column, VirtualList } from '../../components/VirtualList'
 import { useConnections } from '../../engine/hooks'
-import type { EntryKind, Location } from '../../engine/types'
+import type { EntryKind, Location, Operation } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { cx } from '../../lib/cx'
 import { useKeptFocus } from '../../lib/focus'
 import { formatBytes, formatCount, formatTime, plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
 import { ListNotes, NoRows } from './Contents'
-import { type Picked, refusal } from './copy'
 import { beginDrag, type Drag, isDrag } from './drag'
 import styles from './Files.module.css'
+import { NameDialog } from './NameDialog'
 import { PathBar } from './PathBar'
-import { parentOf, placeText, type Side, startOf } from './place'
-import type { Row } from './rows'
+import { nameOf, parentOf, placeText, samePlace, type Side, startOf } from './place'
+import { type Picked, refusal } from './requests'
+import { isTrashFolder, type Row } from './rows'
 import type { PaneState } from './usePane'
 
 const problems: Record<NonNullable<Row['problem']>, string> = {
   bytes: 'This name is not valid text. filebridge can show it, but not open or copy it yet.',
-  twice: 'Another entry has the same name. filebridge cannot tell them apart and does not copy them.',
+  twice: 'Another entry has the same name. filebridge cannot tell them apart, so it leaves both alone.',
 }
 
 // What the icon says to those who see it. A file needs no word.
@@ -38,11 +39,20 @@ const columns: readonly Column<Row>[] = [
     title: 'Name',
     width: 'minmax(120px, 1fr)',
     sortable: true,
-    render: ({ entry, problem }) => (
+    render: ({ entry, problem, leaving }) => (
       <>
-        <Icon name={entry.kind} className={styles[entry.kind === 'folder' ? 'folder' : 'file']} />
+        <Icon
+          name={isTrashFolder(entry) ? 'trash' : entry.kind}
+          className={styles[entry.kind === 'folder' ? 'folder' : 'file']}
+        />
         <Name>{entry.name}</Name>
         {kinds[entry.kind] && <span className="visually-hidden">, {kinds[entry.kind]}</span>}
+        {leaving && (
+          <span className={styles['note']} data-tip={`This is ${leaving}`}>
+            <Icon name="waiting" />
+            <span className="visually-hidden">, {leaving}</span>
+          </span>
+        )}
         {problem && (
           <span className={styles['problem']} data-tip={problems[problem]}>
             <Icon name="warning" />
@@ -75,7 +85,8 @@ const textOf = (row: Row) => row.entry.name
 
 const paneId = (side: Side) => `files-${side}`
 
-const listOf = (side: Side) => document.getElementById(paneId(side))?.querySelector<HTMLElement>('[role="grid"]')
+/** The list of a pane. */
+export const listOf = (side: Side) => document.getElementById(paneId(side))?.querySelector<HTMLElement>('[role="grid"]')
 
 /** Gives the focus to the list of a pane. */
 export function focusList(side: Side): void {
@@ -89,16 +100,42 @@ export interface PaneProps {
   onActive: () => void
   /** What the folder of this pane is called. */
   name: string
-  /** Where the button and the key copy to: the name of the other pane. */
+  /** Where the buttons copy and move to: the name of the other pane. */
   targetName: string
-  copying: boolean
+  /** Both panes show the same connection. */
+  canMove: boolean
+  /** Whether the engine has not answered yet to exactly this, with the rows that are selected now. */
+  isBusy: (operation: Operation) => boolean
   onCopy: () => void
+  onMove: () => void
+  onDelete: () => void
+  /** Both throw if the name cannot be used. */
+  onRename: (row: Row, name: string) => Promise<void>
+  onNewFolder: (name: string) => Promise<void>
   onOther: () => void
   drag: { get: () => Drag | null; set: (drag: Drag | null) => void }
   onDrop: (picked: Picked, target: Location) => void
 }
 
-export function Pane({ pane, active, onActive, name, targetName, copying, onCopy, onOther, drag, onDrop }: PaneProps) {
+const noMove = 'Moving between two connections comes later. Copy it, look at the copy, and then delete the original.'
+
+export function Pane({
+  pane,
+  active,
+  onActive,
+  name,
+  targetName,
+  canMove,
+  isBusy,
+  onCopy,
+  onMove,
+  onDelete,
+  onRename,
+  onNewFolder,
+  onOther,
+  drag,
+  onDrop,
+}: PaneProps) {
   const { side, place, view, list, chosen, selected, growing } = pane
   const box = useRef<HTMLDivElement>(null)
   const filterField = useRef<HTMLInputElement>(null)
@@ -107,6 +144,8 @@ export function Pane({ pane, active, onActive, name, targetName, copying, onCopy
   // The key of the folder that a drop would go into, or "" for the folder of the pane.
   const [over, setOver] = useState<string | null>(null)
   const [menu, setMenu] = useState<{ row: Row | null; at: Point } | null>(null)
+  // The dialog for another name, or without a row for that of a new folder.
+  const [asking, setAsking] = useState<{ row: Row | null; place: Location | null } | null>(null)
 
   // Every folder has a new list, and the focus has to go along to it.
   const follow = useRef(false)
@@ -139,10 +178,31 @@ export function Pane({ pane, active, onActive, name, targetName, copying, onCopy
     if (entry.kind === 'folder' && problem !== 'bytes') goTo(entry.path)
   }
 
+  // The one row that can get another name.
+  const [first] = chosen
+  const named = chosen.length === 1 && !growing && first?.problem === null ? first : null
+  const canAdd = place !== null && view.folder !== null
+  const rename = () => {
+    if (named) setAsking({ row: named, place })
+  }
+  const addFolder = () => {
+    if (canAdd) setAsking({ row: null, place })
+  }
+  /** The buttons for this cannot be used without a selection, and would lose the focus with it. */
+  const withSelection = (action: () => void) => () => {
+    focusList(side)
+    action()
+  }
+  const [copy, move, remove] = [withSelection(onCopy), withSelection(onMove), withSelection(onDelete)]
+
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.target !== event.currentTarget) return
     const command = event.ctrlKey || event.metaKey
-    if (command && event.key === 'Enter') onCopy()
+    if (command && event.key === 'Enter') copy()
+    // A Mac has no key for Delete, and its file manager uses this one.
+    else if (event.key === 'Delete' || (event.metaKey && event.key === 'Backspace')) remove()
+    else if (event.key === 'F2') rename()
+    else if (event.key === 'F7') addFolder()
     else if (command && event.key.toLowerCase() === 'f') filterField.current?.focus()
     else if (command) return
     else if (event.altKey && event.key === 'ArrowLeft') along(pane.back)
@@ -167,7 +227,7 @@ export function Pane({ pane, active, onActive, name, targetName, copying, onCopy
     if (event.defaultPrevented) return
     const held = drag.get()
     const target = targetOf(row)
-    if (isDrag(event, held) && target && refusal(held, target) === null) {
+    if (isDrag(event, held) && target && refusal(held, { operation: 'copy', target }) === null) {
       event.preventDefault()
       event.dataTransfer.dropEffect = 'copy'
       setOver(row?.key ?? '')
@@ -177,7 +237,7 @@ export function Pane({ pane, active, onActive, name, targetName, copying, onCopy
     if (event.defaultPrevented) return
     const held = drag.get()
     const target = targetOf(row)
-    if (!isDrag(event, held) || !target || refusal(held, target) !== null) return
+    if (!isDrag(event, held) || !target || refusal(held, { operation: 'copy', target }) !== null) return
     event.preventDefault()
     setOver(null)
     drag.set(null)
@@ -273,9 +333,10 @@ export function Pane({ pane, active, onActive, name, targetName, copying, onCopy
         sort={pane.sort}
         onSort={pane.setSort}
         {...(pane.initialKey !== undefined && { initialKey: pane.initialKey })}
+        goTo={pane.arrived}
         rowProps={(row) => ({
-          draggable: true,
-          className: cx(over === row.key && styles['overRow']),
+          draggable: row.leaving === undefined,
+          className: cx(over === row.key && styles['overRow'], row.leaving !== undefined && styles['leaving']),
           onDragStart: (event) => pull(event, row),
           onDragEnd: () => {
             drag.set(null)
@@ -288,24 +349,100 @@ export function Pane({ pane, active, onActive, name, targetName, copying, onCopy
       />
       <div className={styles['foot']}>
         <Summary pane={pane} />
-        <Button
-          icon={side === 'left' ? 'right' : 'left'}
-          {...(active && chosen.length > 0 && { variant: 'primary' as const })}
-          disabled={chosen.length === 0}
-          busy={copying}
-          data-tip="Ctrl+Enter"
-          className={styles['copy']}
-          onClick={onCopy}
-        >
-          <Name>{`Copy to ${targetName}`}</Name>
-        </Button>
+        <div role="group" aria-label="Actions" className={styles['actions']}>
+          <span className={styles['buttons']}>
+            <IconButton icon="newFolder" label="New folder" tip="New folder (F7)" disabled={!canAdd} onClick={addFolder} />
+            <IconButton icon="edit" label="Rename" tip="Rename (F2)" disabled={!named} onClick={rename} />
+            <IconButton
+              icon="trash"
+              label="Delete"
+              tip="Delete (Del)"
+              disabled={chosen.length === 0}
+              busy={isBusy('delete')}
+              onClick={remove}
+            />
+          </span>
+          <Button
+            disabled={canMove && chosen.length === 0}
+            busy={isBusy('move')}
+            off={canMove ? undefined : noMove}
+            aria-label={`Move to ${visibleText(targetName)}`}
+            data-tip={`Move to ${visibleText(targetName)}`}
+            onClick={move}
+          >
+            Move
+          </Button>
+          <Button
+            icon={side === 'left' ? 'right' : 'left'}
+            {...(active && chosen.length > 0 && { variant: 'primary' as const })}
+            disabled={chosen.length === 0}
+            busy={isBusy('copy')}
+            data-tip="Ctrl+Enter"
+            className={styles['copy']}
+            onClick={copy}
+          >
+            <Name>{`Copy to ${targetName}`}</Name>
+          </Button>
+        </div>
       </div>
       <div ref={dragImage} aria-hidden="true" className={styles['dragImage']} />
       {menu && (
-        <RowMenu {...menu} pane={pane} targetName={targetName} onOpen={open} onCopy={onCopy} onClose={() => setMenu(null)} />
+        <RowMenu
+          {...menu}
+          pane={pane}
+          targetName={targetName}
+          canMove={canMove}
+          canRename={named !== null}
+          canAdd={canAdd}
+          onOpen={open}
+          onCopy={copy}
+          onMove={move}
+          onRename={rename}
+          onDelete={remove}
+          onNewFolder={addFolder}
+          onClose={() => setMenu(null)}
+        />
+      )}
+      {/* The back button of the browser can change the folder below the dialog. Its question was about the old one. */}
+      {asking && samePlace(asking.place, place) && (
+        <AskName
+          row={asking.row}
+          pane={pane}
+          onSubmit={(typed) => (asking.row ? onRename(asking.row, typed) : onNewFolder(typed))}
+          onClose={(isDone) => {
+            if (isDone) follow.current = true // to the row with the new name
+            // The one that has closed itself late must not take the next one with it.
+            setAsking((now) => (now === asking ? null : now))
+          }}
+        />
       )}
     </section>
   )
+}
+
+/** Asks for the new name of a row, or without one for that of a new folder. */
+function AskName({
+  row,
+  pane: { place, server, view },
+  onSubmit,
+  onClose,
+}: {
+  row: Row | null
+  pane: PaneState
+  onSubmit: (name: string) => Promise<void>
+  onClose: (isDone: boolean) => void
+}) {
+  const others = new Set(view.folder?.entries.map(({ name }) => name))
+  if (row) others.delete(row.entry.name)
+  const common = { others, onSubmit, onClose }
+  if (row) {
+    const { name, kind } = row.entry
+    return (
+      <NameDialog {...common} title={`Rename "${visibleText(name)}"`} label="New name" confirm="Rename" name={name} isFile={kind !== 'folder'} />
+    )
+  }
+  const folder = place?.path ? nameOf(place.path) : server
+  return <NameDialog {...common} title={`New folder in "${visibleText(folder)}"`} label="Name" confirm="Create" />
 }
 
 /**
@@ -317,21 +454,42 @@ function RowMenu({
   at,
   pane: { place, list, chosen, selectAll, view },
   targetName,
+  canMove,
+  canRename,
+  canAdd,
   onOpen,
   onCopy,
+  onMove,
+  onRename,
+  onDelete,
+  onNewFolder,
   onClose,
 }: {
   row: Row | null
   at: Point
   pane: PaneState
   targetName: string
+  canMove: boolean
+  canRename: boolean
+  canAdd: boolean
   onOpen: (row: Row) => void
   onCopy: () => void
+  onMove: () => void
+  onRename: () => void
+  onDelete: () => void
+  onNewFolder: () => void
   onClose: () => void
 }) {
+  const nothing = !row || chosen.length === 0
+  const target = visibleText(targetName)
   const items: MenuItem[] = [
-    { label: `Copy to ${visibleText(targetName)}`, icon: 'copy', shortcut: 'Ctrl+Enter', disabled: !row || chosen.length === 0, onSelect: onCopy },
+    { label: `Copy to ${target}`, icon: 'copy', shortcut: 'Ctrl+Enter', disabled: nothing, onSelect: onCopy },
+    { label: `Move to ${target}`, icon: 'moveTo', disabled: nothing || !canMove, onSelect: onMove },
     'separator',
+    { label: 'Rename', icon: 'edit', shortcut: 'F2', disabled: nothing || !canRename, onSelect: onRename },
+    { label: 'Delete', icon: 'trash', shortcut: 'Del', disabled: nothing, onSelect: onDelete },
+    'separator',
+    { label: 'New folder', icon: 'newFolder', shortcut: 'F7', disabled: !canAdd, onSelect: onNewFolder },
     { label: 'Select all', shortcut: 'Ctrl+A', disabled: list.rows.length === 0, onSelect: selectAll },
     { label: 'Reload', icon: 'refresh', disabled: !place, onSelect: view.reload },
   ]

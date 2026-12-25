@@ -59,6 +59,10 @@ func TestRealBackend(t *testing.T) {
 	})
 	t.Run("all", func(t *testing.T) { // so that the runtime closes after the parallel ones
 		t.Run("damaged", func(t *testing.T) { commitDamaged(t, runtime) })
+		t.Run("answer lost over FTP", func(t *testing.T) {
+			t.Parallel()
+			moveOverFTP(t, runtime, connectServer(t, runtime, connections, "c_lost", "ftp"))
+		})
 		n := 0
 		for _, server := range []string{"sftp", "webdav", "ftp"} {
 			for _, earlier := range []bool{false, true} {
@@ -166,8 +170,7 @@ type real struct {
 	id string
 }
 
-// startCopy copies everything in the folder source to usb/backup.
-func startCopy(t *testing.T, runtime *rcl.Runtime, connection, source, onConflict string) real {
+func openQueue(t *testing.T, runtime *rcl.Runtime) *queue.Service {
 	t.Helper()
 	db, err := state.Open(t.TempDir())
 	if err != nil {
@@ -179,6 +182,13 @@ func startCopy(t *testing.T, runtime *rcl.Runtime, connection, source, onConflic
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = q.Close(context.Background()) })
+	return q
+}
+
+// startCopy copies everything in the folder source to usb/backup.
+func startCopy(t *testing.T, runtime *rcl.Runtime, connection, source, onConflict string) real {
+	t.Helper()
+	q := openQueue(t, runtime)
 	entries, err := os.ReadDir(source)
 	if err != nil {
 		t.Fatal(err)
@@ -187,11 +197,32 @@ func startCopy(t *testing.T, runtime *rcl.Runtime, connection, source, onConflic
 	for _, entry := range entries {
 		from = append(from, wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(filepath.ToSlash(filepath.Join(source, entry.Name())), "/")})
 	}
-	tr, err := q.Create(t.Context(), wire.NewTransfer{Sources: from, Target: wire.Location{Connection: connection, Path: "usb/backup"}, OnConflict: onConflict})
+	tr, err := q.Create(t.Context(), wire.NewTransfer{Sources: wire.Sources(from...), Target: &wire.Location{Connection: connection, Path: "usb/backup"}, OnConflict: onConflict})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return real{q, tr.ID}
+}
+
+// moveOverFTP moves a file and loses the answer. Such a server never says for certain that something is
+// missing, and the file is at its new place all the same.
+func moveOverFTP(t *testing.T, runtime *rcl.Runtime, disk string) {
+	write(t, filepath.Join(disk, "lost.txt"), "text")
+	q := openQueue(t, runtime)
+	tr, err := q.Create(t.Context(), wire.NewTransfer{
+		Operation: wire.OperationMove, Sources: wire.Sources(wire.Location{Connection: "c_lost", Path: "usb/lost.txt"}),
+		Target: &wire.Location{Connection: "c_lost", Path: "usb/backup"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr = (real{q, tr.ID}).until(t, "finished", isFinished); tr.Files.Done != 1 {
+		page, err := q.Items(t.Context(), tr.ID, "", "")
+		t.Errorf("got %+v, %v", page, err)
+	}
+	if text, err := os.ReadFile(filepath.Join(disk, "backup", "lost.txt")); err != nil || string(text) != "text" {
+		t.Errorf("%q, %v", text, err)
+	}
 }
 
 func (r real) until(t *testing.T, what string, ok func(wire.Transfer) bool) wire.Transfer {

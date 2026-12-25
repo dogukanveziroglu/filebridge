@@ -958,8 +958,8 @@ func TestMarker(t *testing.T) {
 			}
 			time.Sleep(time.Second)
 			gone(b, "after Cancel")
-			if path, _, err := b.Unfinished(t.Context(), there); err != nil || path != "" {
-				t.Errorf("unfinished: %q, %v", path, err)
+			if what, err := b.Unfinished(t.Context(), there); err != nil || what != "" {
+				t.Errorf("unfinished: %q, %v", what, err)
 			}
 		})
 	})
