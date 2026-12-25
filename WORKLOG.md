@@ -183,3 +183,8 @@
 - **Done:** the test looks at the disk itself and stops the engine as soon as the first files have arrived. If all of them have been moved all the same, they go back and it begins again.
 - **Result:** six runs here stopped the engine after 16 to 18 of 2,000 files. With a pause that makes the test come too late three times in a row, it passes too.
 - **Files:** `internal/acceptance/movemounts_linux_test.go`
+
+## 2026-12-25 04:58 — Two right answers after a cut connection
+- **Found (CI):** the test that cuts the connection during a copy wants "the server cannot be reached" as the reason why the transfer waits. rclone opens connections one after the other, with pauses of up to two seconds after a failure, so on a slow computer the first step was out of time before it was its turn, and the reason was "no answer in time".
+- **Done:** the test takes both. Both close the connection for a while and cost no attempt.
+- **Files:** `internal/acceptance/faults_test.go`
