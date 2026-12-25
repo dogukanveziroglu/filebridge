@@ -223,3 +223,10 @@
 - **A real fault, found by a test that fails now and then:** after an edit of a connection, attempts with the old settings could go on counting, if the latest attempt had only just begun. Then the connection was refused, although the server answers.
 - **Result:** the changed tests pass with the race detector, each at least twice.
 - **Files:** `internal/acceptance/erasemounts_linux_test.go`, `erasefaults_test.go`, `internal/rcl/open.go`, `internal/testssh/testssh.go`
+
+## 2026-12-25 12:46 — The temporary files of SQLite stay in memory
+- **Found (CI, macOS):** a test kills the engine in the middle of a move, and afterwards a file of SQLite was in the folder of the system for temporary files. SQLite deletes such a file right after it has made it, but the kill came in between. It can hold parts of the tables, such as names of files.
+- **Done:** the database keeps what it needs for a moment in memory (`temp_store`).
+- **Also (CI, Linux):** the test with the disks, which had waited for ever, failed once more, now after 21 seconds and with the reason: it made its list while the server was still moving the first five folders. It waits for them now. With a server that is a little slow, the old test failed in five of nine runs, and the new one in none.
+- **Open:** rclone makes an empty file there too, to measure how exactly the disk keeps times, and deletes it at once. The engine gets a folder of its own for such files with the next pull request.
+- **Files:** `internal/state/state.go`, `internal/acceptance/erasemounts_linux_test.go`
