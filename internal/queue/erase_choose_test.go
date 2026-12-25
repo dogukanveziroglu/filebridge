@@ -273,6 +273,83 @@ func TestEraseOnlyTheContentThatWasSeen(t *testing.T) {
 	})
 }
 
+// The other content can also be at the place of an entry inside of a folder that the old page has chosen, or of the only
+// entry that there is.
+func TestEraseWhatHasChangedSince(t *testing.T) {
+	for _, filter := range []bool{false, true} { // which leaves out the entry inside of the folder
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t)
+			v := b.files.servers[there]
+			v.put("k/a", "a")
+			v.put("k/b", "b")
+			b.finish(b.remove(at(there, "k/a")).ID)
+			b.finish(b.remove(at(there, "k")).ID)
+			which := wire.TrashFilter{}
+			if filter {
+				b.mustWrite("UPDATE trash SET created_at = created_at + 3600000 WHERE path = 'k/a'")
+				which.Before = new(time.Now().Add(time.Minute))
+			}
+			question := b.all(which)
+			b.files.set(func() {
+				v.files[b.trash("")[1].Place] = &data{text: "something else, and longer", mtime: time.Unix(5, 0)}
+			})
+			b.eraseOne(b.entry("k/a").ID)
+			_, err := b.EraseTrash(t.Context(), question)
+			wantCode(t, err, wire.CodeChanged)
+			if got := b.totals(which); got.Things+got.Holds != 2 {
+				t.Errorf("filter %v: got %+v", filter, got)
+			}
+			// Now everybody can see it.
+			if tr, err := b.EraseTrash(t.Context(), b.all(which)); err != nil || b.finish(tr.ID).Files.Done != 1 || len(b.trash("")) != 0 {
+				t.Errorf("filter %v: %v, and in the trash are %q", filter, err, b.inTrash())
+			}
+			b.clean(t)
+		})
+	}
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		v.put("a", "a")
+		v.put("b", "b")
+		b.finish(b.remove(at(there, "a")).ID)
+		question := b.all(wire.TrashFilter{})
+		b.files.set(func() {
+			v.files[b.trash("")[0].Place] = &data{text: "something else, and longer", mtime: time.Unix(5, 0)}
+		})
+		b.eraseOne(b.entry("a").ID)
+		_, err := b.EraseTrash(t.Context(), question)
+		wantCode(t, err, wire.CodeChanged)
+		b.finish(b.empty().ID)
+		_, err = b.EraseTrash(t.Context(), question)
+		wantCode(t, err, wire.CodeBadRequest) // there is really nothing
+		b.finish(b.remove(at(there, "b")).ID)
+		_, err = b.EraseTrash(t.Context(), question)
+		wantCode(t, err, wire.CodeChanged)
+		b.clean(t)
+	})
+}
+
+// Two transfers have deleted things of two connections at the same time. What a client has to send for one of the two does
+// not grow with their number, because a request has a limit.
+func TestSeenStaysSmall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		b.fillTrash(there, 1000)
+		b.fillTrash(here, 1000)
+		b.mustWrite("UPDATE trash SET n = n + 1000000")
+		b.mustWrite("UPDATE trash SET n = 2 * (n - 1000000) WHERE connection = 'c_1'")
+		b.mustWrite("UPDATE trash SET n = 2 * (n - 1001000) + 1 WHERE connection = 'local'")
+		question := b.all(trashOfConnection(there))
+		if len(question.All.Seen) > 100 {
+			t.Errorf("it has %d bytes", len(question.All.Seen))
+		}
+		tr, err := b.EraseTrash(t.Context(), question)
+		if err != nil || tr.Files.Total != 1000 {
+			t.Errorf("%+v, %v", tr.Files, err)
+		}
+	})
+}
+
 // With everything, what another transfer works with stays, and what is chosen by its id is refused.
 func TestEraseBesideOthers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

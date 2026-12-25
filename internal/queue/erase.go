@@ -111,11 +111,12 @@ func entries(tx *sql.Tx, ids []string) ([]trashRow, error) {
 }
 
 // count is what a client has seen of the trash: how many things there were, the highest number and the
-// latest time among them, and all their numbers. What has got there since has a higher number or, if it
-// was on its way for long, a later time.
+// latest time among them and what is inside of them, and all their numbers. What has got there since has a
+// higher number or, if it was on its way for long, a later time.
 type count struct {
 	things, number, time int64
 	spans                []span // the highest first
+	connection           string // the only one that was counted, or empty
 }
 
 // span are the numbers of some entries that were counted, with nothing in between that was not.
@@ -124,7 +125,6 @@ type span struct{ first, last int64 }
 // add counts an entry. The one with the highest number comes first, and follows says that the one before
 // this in the list was counted too.
 func (c *count) add(e trashRow, follows bool) {
-	c.things++
 	c.number, c.time = max(c.number, e.n), max(c.time, e.createdAt.UnixMilli())
 	if follows && c.spans != nil {
 		c.spans[len(c.spans)-1].first = e.n
@@ -136,8 +136,11 @@ func (c *count) add(e trashRow, follows bool) {
 // isOlder reports whether an entry was there already.
 func (c count) isOlder(e trashRow) bool { return e.n <= c.number && e.createdAt.UnixMilli() <= c.time }
 
-// has reports whether an entry was counted.
+// has reports whether an entry was counted, with the content that it has now.
 func (c count) has(e trashRow) bool {
+	if !c.isOlder(e) || c.connection != "" && c.connection != e.connection {
+		return false
+	}
 	_, found := slices.BinarySearchFunc(c.spans, e.n, func(s span, n int64) int {
 		if n > s.last {
 			return 1
@@ -153,10 +156,14 @@ func (c count) String() string {
 	for _, s := range c.spans {
 		fmt.Fprintf(&text, "-%d.%d", s.first, s.last)
 	}
+	if c.connection != "" {
+		text.WriteString("@" + c.connection)
+	}
 	return text.String()
 }
 
 func parseCount(text string) (c count, err error) {
+	text, connection, _ := strings.Cut(text, "@")
 	parts := strings.Split(text, "-")
 	if len(parts) < 3 {
 		return c, errors.New("it needs three numbers")
@@ -166,7 +173,7 @@ func parseCount(text string) (c count, err error) {
 		err = cmp.Or(err, wrong)
 		return n
 	}
-	c = count{things: number(parts[0]), number: number(parts[1]), time: number(parts[2])}
+	c = count{things: number(parts[0]), number: number(parts[1]), time: number(parts[2]), connection: connection}
 	for _, part := range parts[3:] {
 		first, last, _ := strings.Cut(part, ".")
 		c.spans = append(c.spans, span{number(first), number(last)})
@@ -177,6 +184,7 @@ func parseCount(text string) (c count, err error) {
 // selection is what an erase of everything that matches takes.
 type selection struct {
 	rows   []trashRow
+	held   []trashRow // those that do not match, and go with one that does
 	totals wire.TrashTotals
 	// busy is the error of something that stays because another transfer works with it, if there is any.
 	busy error
@@ -184,8 +192,13 @@ type selection struct {
 
 // selectTrash finds everything that matches and can be deleted now. With seen, what is newer does not match.
 func selectTrash(tx *sql.Tx, which wire.TrashFilter, seen *count) (all selection, err error) {
-	// Those of other connections too, because what was counted must not have anything in between that was not.
-	rows, err := list(tx, scanTrash, "SELECT "+trashColumns+" FROM trash ORDER BY n DESC")
+	now := count{}
+	query, args := "SELECT "+trashColumns+" FROM trash", []any(nil)
+	if which.Connection != nil {
+		now.connection = *which.Connection
+		query, args = query+" WHERE connection = ?", append(args, now.connection)
+	}
+	rows, err := list(tx, scanTrash, query+" ORDER BY n DESC", args...)
 	if err != nil {
 		return all, err
 	}
@@ -204,29 +217,28 @@ func selectTrash(tx *sql.Tx, which wire.TrashFilter, seen *count) (all selection
 		return err != nil
 	})
 	matches := func(e trashRow) bool {
-		return (which.Connection == nil || e.connection == *which.Connection) && (which.Before == nil || e.createdAt.UnixMilli() < which.Before.UnixMilli()) && (seen == nil || seen.isOlder(e))
+		return (which.Before == nil || e.createdAt.UnixMilli() < which.Before.UnixMilli()) && (seen == nil || seen.isOlder(e))
 	}
-	var others []trashRow
-	var now count
-	follows := false
-	for _, e := range rows {
-		isLeft := e.upload != 0 || !matches(e) || doubts.about(e) != nil || isBusy(above(e.at()))
-		if !isLeft {
+	isLeft := make([]bool, len(rows))
+	for i, e := range rows {
+		if isLeft[i] = e.upload != 0 || !matches(e) || doubts.about(e) != nil || isBusy(above(e.at())); !isLeft[i] {
 			all.rows = append(all.rows, e)
-			now.add(e, follows)
-		} else if e.upload == 0 {
-			others = append(others, e)
 		}
-		follows = !isLeft
 	}
-	isInside := insideOf(all.rows)
-	for _, e := range others {
+	isInside, follows := insideOf(all.rows), false
+	for i, e := range rows {
+		isHeld := isLeft[i] && e.upload == 0 && isInside(e)
 		switch {
-		case isInside(e):
-			all.totals.Holds++
-		case matches(e):
+		case isHeld:
+			all.held = append(all.held, e)
+		case isLeft[i] && e.upload == 0 && matches(e):
 			all.totals.Left++
 		}
+		isCounted := isHeld || !isLeft[i]
+		if isCounted {
+			now.add(e, follows)
+		}
+		follows = isCounted
 	}
 	for _, e := range all.rows {
 		if e.kind == file && e.size != nil {
@@ -235,7 +247,8 @@ func selectTrash(tx *sql.Tx, which wire.TrashFilter, seen *count) (all selection
 			all.totals.Unsized++
 		}
 	}
-	all.totals.Things, all.totals.Seen = now.things, now.String()
+	now.things = int64(len(all.rows))
+	all.totals.Things, all.totals.Holds, all.totals.Seen = now.things, int64(len(all.held)), now.String()
 	return all, nil
 }
 
@@ -324,15 +337,14 @@ func everything(tx *sql.Tx, which wire.AllTrash) ([]trashRow, error) {
 	}
 	all, err := selectTrash(tx, which.TrashFilter, &seen)
 	if err == nil && all.totals.Things == 0 {
-		// Whoever has seen that nothing can be deleted wants to know why.
+		// Whoever has seen that nothing can be deleted wants to know why, or what is there by now.
 		all, err = selectTrash(tx, which.TrashFilter, nil)
-		all.rows, all.totals.Things = nil, 0
 	}
 	isNew := func(e trashRow) bool { return !seen.has(e) }
 	switch {
 	case err != nil:
 		return nil, err
-	case slices.ContainsFunc(all.rows, isNew): // such as one with which another transfer has worked
+	case slices.ContainsFunc(all.rows, isNew), slices.ContainsFunc(all.held, isNew): // such as one with which another transfer has worked
 		return nil, wire.Errorf(wire.CodeChanged, "by now this would delete something that was not among the %d things that you have seen counted, so nothing was deleted; look at the trash again", seen.things)
 	case all.totals.Things > 0:
 		return all.rows, nil
