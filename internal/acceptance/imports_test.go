@@ -69,10 +69,14 @@ func TestOnlyKnownFunctionsOfRclone(t *testing.T) {
 			return err
 		}
 		for _, spec := range f.Imports {
-			switch spec.Path.Value {
-			case `"` + module + `sync"`:
+			imported, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				return err
+			}
+			switch imported {
+			case module + "sync":
 				t.Errorf("%s imports the sync of rclone, which moves and deletes files", path)
-			case `"` + module + `operations"`:
+			case module + "operations":
 				if spec.Name != nil {
 					t.Errorf("%s gives the package operations another name, so nobody can see here what it uses", path)
 				}
