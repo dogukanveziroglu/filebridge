@@ -1210,6 +1210,9 @@ func TestEraseOnFTPNotNow(t *testing.T) {
 
 // The byte 0xff cannot be sent, and is a letter in names from old computers. Only what has it stays.
 func TestEraseOnFTPWithNamesThatCannotBeSent(t *testing.T) {
+	if system.GOOS == "darwin" {
+		t.Skip("the disks of a Mac take only names in UTF-8")
+	}
 	t.Parallel()
 	everyFTP(t, func(t *testing.T, to *target, _ string) {
 		files := New(runtime)

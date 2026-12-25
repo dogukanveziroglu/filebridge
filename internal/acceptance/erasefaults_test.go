@@ -392,14 +392,13 @@ func TestCancelledWhileTheServerIsDeleting(t *testing.T) {
 		var removed atomic.Int32
 		arrived, release := make(chan struct{}), make(chan struct{})
 		p.server.watch(func(r request, do func()) bool {
-			if r.method != "Remove" {
-				return true
+			n := removed.Load()
+			if r.method == "Remove" {
+				if n = removed.Add(1); n == 100 {
+					close(arrived)
+				}
 			}
-			n := removed.Add(1)
-			if n == 100 {
-				close(arrived)
-			}
-			if n >= 100 {
+			if n >= 100 { // whatever it is, or folders would go away while the test counts
 				select {
 				case <-release:
 				case <-t.Context().Done():

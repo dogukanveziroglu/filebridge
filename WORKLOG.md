@@ -198,7 +198,7 @@
 - **Open:** not tested with a real Nextcloud, a Mac disk or Windows. Pure-FTPd is not on CI, because its package needs root.
 - **Files:** `internal/rcl/erase*.go`, `internal/rcl/transfer/erase*.go`, `internal/engine/own.go`, `internal/queue/files.go`
 
-## 2026-12-25 11:45 — Emptying the trash: the queue, the API and the commands
+## 2026-12-25 11:30 — Emptying the trash: the queue, the API and the commands
 - **Done:** `filebridge trash empty`, `trash delete` and `trash forget`, with the routes and the queue behind them. The question before an erase names the number and the size. What gets into the trash while somebody reads it stays.
 - **Rules:** what another transfer works with stays. A folder of which a part may be gone can only be deleted, not put back; what an interrupted erase has not touched can still be put back. If a rename was given up without knowing its end, the new table `doubts` keeps both places until somebody finds out, and nothing around them is deleted before.
 - **Found on the way (also in `main`):** when a restore was tried again whose thing had got another name, the engine looked at the first name and wrote down a wrong place. Corrected, with a test.
