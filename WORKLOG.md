@@ -207,3 +207,11 @@
 - **Update:** the database gets a new version by itself. An older filebridge cannot open it any more.
 - **Open:** the screens come with the next pull request.
 - **Files:** `internal/queue/erase.go`, `doubts.go`, `internal/api/routes.go`, `internal/engine/core.go`, `cmd/filebridge/erase.go`, `internal/acceptance/erase*_test.go`
+
+## 2026-12-25 12:00 — Emptying the trash from the web screens
+- **Done:** the page "Trash" deletes the chosen entries for good, empties the trash of one connection or of all, and takes entries off the list that somebody else has deleted. The question before names how many things go, how large the files are, what is inside of them and goes too, and what stays. While something is being deleted, a line below the list says how far it is, and has a button "Stop".
+- **Safe against a slip of the hand:** the focus is on "Keep it", and the button that deletes takes no click in the first half second. If the trash has changed since the question was asked, nothing is deleted and the question comes again with the new numbers.
+- **Found on the way:** the browser test for moving and deleting was never run on CI, because its name was missing in a list. CI takes all of them now and fails if one is missing.
+- **Result:** a review with a real browser reported 15 problems, all corrected. 649 tests of the screens, 17 in a browser with the fake engine and 5 with the program itself pass.
+- **Next:** replacing files.
+- **Files:** `ui/src/screens/trash/`, `ui/src/fake/trash.ts`, `ui/e2e/trash.spec.ts`, `internal/acceptance/browser_test.go`
