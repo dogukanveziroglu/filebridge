@@ -360,8 +360,7 @@ func readLongLine(line string) (entry ftpEntry, ok bool) {
 // tidyFTP removes the empty folder of an operation, and the trash above it if nothing else is in there. Nobody
 // calls it again. So if the connection is lost, it tries once more, or what prove has made could stay for ever. The
 // server can have done everything already. That does no harm: the second try looks for the folder and tries out RMD
-// again before it asks for anything, and RMD takes only empty folders. What was sent over the lost connection can also
-// be done just then, and be in the way of the second try. So there is a third one a moment later.
+// again before it asks for anything, and RMD takes only empty folders.
 func tidyFTP(ctx context.Context, b *rcl.Backend, folder string) error {
 	err := tidyFTPOnce(ctx, b, folder)
 	if err == nil || !b.CodeOf(err).Retryable() {
@@ -370,6 +369,7 @@ func tidyFTP(ctx context.Context, b *rcl.Backend, folder string) error {
 	if err = tidyFTPOnce(ctx, b, folder); err == nil || b.CodeOf(err) == wire.CodePathNotFound {
 		return err
 	}
+	// What was sent over the lost connection can have been done just then, and in the way of the second try.
 	select {
 	case <-time.After(time.Second):
 		return tidyFTPOnce(ctx, b, folder)
