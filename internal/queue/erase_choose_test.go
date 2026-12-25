@@ -1,0 +1,781 @@
+package queue
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+func (b *bench) totals(which wire.TrashFilter) wire.TrashTotals {
+	b.t.Helper()
+	page, err := b.Trash(b.t.Context(), which, "")
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return *page.Totals
+}
+
+// inTrash are the old paths of everything in the list, in the order of the alphabet.
+func (b *bench) inTrash() (paths []string) {
+	b.t.Helper()
+	for _, e := range b.trash("") {
+		paths = append(paths, e.Path)
+	}
+	slices.Sort(paths)
+	return paths
+}
+
+func TestTotalsOfTheTrash(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v, w := b.files.servers[there], b.files.servers[here]
+		if got := b.totals(wire.TrashFilter{}); got.Seen == "" || got.Things != 0 {
+			t.Errorf("of an empty trash: %+v", got)
+		}
+		_, err := b.EraseTrash(t.Context(), b.all(wire.TrashFilter{}))
+		wantCode(t, err, wire.CodeBadRequest)
+
+		v.put("d/in", "12345")
+		v.put("d/a", "a")
+		v.put("k", "123")
+		w.put("x", "1234567")
+		b.finish(b.remove(at(there, "d/in")).ID)
+		time.Sleep(time.Hour)
+		middle := time.Now()
+		time.Sleep(time.Hour)
+		b.finish(b.remove(at(there, "d"), at(there, "k")).ID)
+		b.finish(b.remove(at(here, "x")).ID)
+
+		for _, test := range []struct {
+			which wire.TrashFilter
+			want  wire.TrashTotals
+		}{
+			{wire.TrashFilter{}, wire.TrashTotals{Things: 4, Bytes: 15, Unsized: 1}},
+			{trashOfConnection(there), wire.TrashTotals{Things: 3, Bytes: 8, Unsized: 1}},
+			{trashOfConnection(here), wire.TrashTotals{Things: 1, Bytes: 7}},
+			{wire.TrashFilter{Before: &middle}, wire.TrashTotals{Things: 1, Bytes: 5}},
+			{wire.TrashFilter{Before: new(time.Unix(0, 0))}, wire.TrashTotals{}},
+			{trashOfConnection("c_9"), wire.TrashTotals{}},
+		} {
+			got := b.totals(test.which)
+			if got.Seen = ""; got != test.want {
+				t.Errorf("%+v: got %+v, want %+v", test.which, got, test.want)
+			}
+		}
+		page, err := b.Trash(t.Context(), wire.TrashFilter{Before: &middle}, "")
+		if err != nil || len(page.Entries) != 1 || page.Entries[0].Path != "d/in" {
+			t.Errorf("before the middle: %+v, %v", page.Entries, err)
+		}
+		if e := b.entry("d"); e.Holds != 1 {
+			t.Errorf("got %+v", e)
+		}
+
+		// If only the folder matches, what is inside goes along and is named.
+		b.mustWrite("UPDATE trash SET created_at = created_at - 7200000 WHERE path = 'd'")
+		b.mustWrite("UPDATE trash SET created_at = created_at + 7200000 WHERE path = 'd/in'")
+		if got := b.totals(wire.TrashFilter{Before: &middle}); got.Things != 1 || got.Holds != 1 || got.Bytes != 0 || got.Unsized != 1 {
+			t.Errorf("the folder without its content: %+v", got)
+		}
+		tr, err := b.EraseTrash(t.Context(), b.all(wire.TrashFilter{Before: &middle}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tr = b.finish(tr.ID); tr.Files.Total != 1 || !slices.Equal(b.inTrash(), []string{"k", "x"}) {
+			t.Errorf("got %+v, and in the trash are %q", tr.Files, b.inTrash())
+		}
+		// Later pages have no totals.
+		if page, err := b.Trash(t.Context(), wire.TrashFilter{}, "1"); err != nil || page.Totals != nil {
+			t.Errorf("got %+v, %v", page, err)
+		}
+		b.clean(t)
+	})
+}
+
+// What gets into the trash after the user has seen the totals stays there, also if it was on its way for long.
+func TestEraseOnlyWhatWasSeen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		for _, path := range []string{"old", "late", "new", "back"} {
+			v.put(path, path)
+		}
+		b.files.set(func() {
+			b.files.late = func(m Move) time.Duration {
+				if m.From == "late" {
+					return time.Hour
+				}
+				return 0
+			}
+		})
+		b.remove(at(there, "late"))
+		time.Sleep(time.Minute)
+		b.finish(b.remove(at(there, "old"), at(there, "back")).ID)
+		question := b.all(wire.TrashFilter{})
+		if got := b.totals(wire.TrashFilter{}); got.Things != 2 {
+			t.Fatalf("got %+v", got)
+		}
+		b.finish(b.remove(at(there, "new")).ID)
+		b.mustWrite("UPDATE trash SET created_at = 0 WHERE path = 'new'") // somebody has set the clock back
+		time.Sleep(2 * time.Hour)
+		if e := b.entry("late"); time.Since(e.DeletedAt) > 90*time.Minute {
+			t.Errorf("it has arrived after an hour, but its time is %v", e.DeletedAt)
+		}
+		// What is less than before is no surprise.
+		b.finish(b.restoreOne("back").ID)
+		tr, err := b.EraseTrash(t.Context(), question)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tr = b.finish(tr.ID); tr.Files.Total != 1 || !slices.Equal(b.inTrash(), []string{"late", "new"}) {
+			t.Errorf("got %+v, and in the trash are %q", tr.Files, b.inTrash())
+		}
+		b.clean(t)
+	})
+	// The number alone does not tell that one of the things has gone, and that another one is free by now with
+	// which a transfer has worked.
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		for _, path := range []string{"a/x", "b/precious", "c/x", "d/x"} {
+			v.put(path, path)
+			b.finish(b.remove(at(there, path)).ID)
+		}
+		b.files.set(func() { v.down = errUnreachable })
+		back := b.restoreOne("b/precious")
+		question := b.all(wire.TrashFilter{})
+		if got := b.totals(wire.TrashFilter{}); got.Things != 3 || got.Left != 1 {
+			t.Errorf("got %+v", got)
+		}
+		if _, err := b.Cancel(t.Context(), back.ID); err != nil {
+			t.Fatal(err)
+		}
+		b.files.set(func() { v.down = nil })
+		time.Sleep(time.Hour)
+		b.finish(b.restoreOne("c/x").ID)
+		_, err := b.EraseTrash(t.Context(), question)
+		wantCode(t, err, wire.CodeChanged)
+		b.finish(b.restoreOne("b/precious").ID)
+		tr, err := b.EraseTrash(t.Context(), question)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tr = b.finish(tr.ID); tr.Files.Done != 2 || len(b.trash("")) != 0 {
+			t.Errorf("got %+v", tr.Files)
+		}
+		b.clean(t)
+	})
+	// The totals did not count what another transfer was working with.
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		v.put("d/a", "a")
+		v.put("e/b", "b")
+		b.finish(b.remove(at(there, "d/a")).ID)
+		b.finish(b.remove(at(there, "e/b")).ID)
+		b.files.set(func() { v.down = errUnreachable })
+		back := b.restoreOne("d/a")
+		question := b.all(wire.TrashFilter{})
+		if got := b.totals(wire.TrashFilter{}); got.Things != 1 || got.Left != 1 {
+			t.Errorf("got %+v", got)
+		}
+		if _, err := b.Cancel(t.Context(), back.ID); err != nil {
+			t.Fatal(err)
+		}
+		before := b.count("SELECT count(*) FROM transfers")
+		_, err := b.EraseTrash(t.Context(), question)
+		wantCode(t, err, wire.CodeChanged)
+		if n := b.count("SELECT count(*) FROM transfers"); n != before {
+			t.Error("there is a new transfer all the same")
+		}
+		for _, seen := range []string{"", "2", "a-b-c", "1-2-x", "1-2-3-x", "1-2-3-4", "1-2-3-4.x"} {
+			_, err := b.EraseTrash(t.Context(), wire.EraseTrash{All: &wire.AllTrash{Seen: seen}})
+			if e := wantCode(t, err, wire.CodeBadRequest); e.Details == nil || e.Details.Field != "seen" {
+				t.Errorf("%q: got %+v", seen, e.Details)
+			}
+		}
+		for _, e := range []wire.EraseTrash{{}, {IDs: []string{b.entry("e/b").ID}, All: b.all(wire.TrashFilter{}).All}} {
+			_, err := b.EraseTrash(t.Context(), e)
+			if e := wantCode(t, err, wire.CodeBadRequest); e.Details == nil || e.Details.Field != "ids" {
+				t.Errorf("got %+v", e.Details)
+			}
+		}
+		_, err = b.EraseTrash(t.Context(), wire.EraseTrash{IDs: []string{b.entry("e/b").ID, "unknown"}})
+		wantCode(t, err, wire.CodeNotFound)
+	})
+}
+
+// With everything, what another transfer works with stays, and what is chosen by its id is refused.
+func TestEraseBesideOthers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		for _, path := range []string{"restored/a", "restored/b", "outer/d/in", "outer/d/x", "open/1", "open/2", "beside/3", "free/a"} {
+			v.put(path, path)
+		}
+		b.finish(b.remove(at(there, "restored/a"), at(there, "restored/b")).ID)
+		b.finish(b.remove(at(there, "outer/d/in")).ID)
+		b.finish(b.remove(at(there, "outer/d")).ID)
+		b.finish(b.remove(at(there, "free/a")).ID)
+		b.files.before("move c_1:open/2", func() error { return &Refused{Err: wire.Errorf(wire.CodeInUse, "somebody has it open")} })
+		deleting := b.remove(at(there, "open/1"), at(there, "open/2"), at(there, "beside/3"))
+		b.until(deleting.ID, "done with two", func(t wire.Transfer) bool { return t.Files.Done == 2 })
+		b.files.set(func() { v.down = errUnreachable })
+		one := b.restoreOne("restored/a")
+		two := b.restoreOne("outer/d/in")
+		if got := b.totals(wire.TrashFilter{}); got.Things != 1 || got.Left != 6 {
+			t.Errorf("got %+v", got)
+		}
+		for path, other := range map[string]string{"restored/a": one.ID, "restored/b": one.ID, "outer/d": two.ID, "outer/d/in": two.ID, "open/1": deleting.ID, "beside/3": deleting.ID} {
+			_, err := b.EraseTrash(t.Context(), wire.EraseTrash{IDs: []string{b.entry("free/a").ID, b.entry(path).ID}})
+			if e := wantCode(t, err, wire.CodeInUse); e.Details == nil || e.Details.Transfer != other {
+				t.Errorf("%s: got %v, %+v", path, err, e.Details)
+			}
+		}
+		tr := b.empty()
+		if tr.Files.Total != 1 || !b.entry("free/a").Erasing {
+			t.Errorf("got %+v", tr.Files)
+		}
+		// By now, somebody works with everything.
+		_, err := b.EraseTrash(t.Context(), b.all(wire.TrashFilter{}))
+		if err == nil || wire.CodeOf(err) != wire.CodeInUse {
+			t.Errorf("got %v", err)
+		}
+	})
+}
+
+// A copy leaves out every trash that it finds, so it goes on while the trash is emptied, and the other way
+// round. Everything else that takes something away is in the way of an erase.
+func TestEraseInTheWay(t *testing.T) {
+	t.Parallel()
+	erasing := func(path string) waitingFor {
+		return waitingFor{"erase " + path, func(b *bench) (wire.Transfer, error) {
+			return b.EraseTrash(b.t.Context(), wire.EraseTrash{IDs: []string{b.entry(path).ID}})
+		}}
+	}
+	// in is a path in the folder of the operation in the trash of d.
+	in := func(name string, make func(path string) waitingFor) waitingFor {
+		return waitingFor{make("op/" + name).name, func(b *bench) (wire.Transfer, error) {
+			folder, _ := split(b.entry("d/a").Place)
+			return make(strings.TrimSuffix(folder+"/"+name, "/")).make(b)
+		}}
+	}
+	for _, test := range []struct {
+		one, other waitingFor
+		refused    bool
+	}{
+		{erasing("d/a"), newCopy(at(there, "d"), at(here, "")), false},
+		{erasing("d/a"), newCopy(at(there, ""), at(here, "")), false},
+		{erasing("d/a"), newCopy(at(here, "d"), at(there, "")), false},
+		{erasing("d/a"), newCopy(at(here, "x"), at(there, "d")), false},
+		{erasing("d/a"), newCopy(at(there, "d/.filebridge-trash"), at(here, "")), true},
+		{erasing("d/a"), newCopy(at(here, "d/.filebridge-trash"), at(there, "d")), true}, // it would go into the same one
+		{erasing("d/a"), newCopy(at(here, "d/.filebridge-trash"), at(there, "e")), false},
+		{erasing("d/a"), in("a", func(path string) waitingFor { return newCopy(at(there, path), at(here, "")) }), true},
+		{erasing("d/a"), in("", func(path string) waitingFor { return newCopy(at(there, path), at(here, "")) }), true},
+		{erasing("d/a"), in("b", func(path string) waitingFor { return newCopy(at(there, path), at(here, "")) }), true},
+		{erasing("d/a"), waitingFor{"copy d and its trash", func(b *bench) (wire.Transfer, error) {
+			return b.Create(b.t.Context(), wire.NewTransfer{Sources: wire.Sources(at(there, "d"), at(there, "d/.filebridge-trash")), Target: new(at(here, ""))})
+		}}, true},
+		{erasing("d/a"), newMove("e", "", "d"), true},
+		{erasing("d/a"), newMove("", "old", "d/.filebridge-trash"), true},
+		{erasing("d/a"), in("b", func(path string) waitingFor { return newMove("e", "", path) }), true},
+		{erasing("d/a"), newMove("e", "", "d/y"), false},
+		{erasing("d/a"), newDelete("d"), true},
+		{erasing("d/a"), newDelete("d/y"), false},
+		{erasing("d/a"), erasing("d/a"), true},
+		{erasing("d/a"), erasing("d/b"), true}, // which is in the same folder of the trash
+		{erasing("d/a"), erasing("e/c"), false},
+		{erasing("d/a"), waitingFor{"restore d/b", func(b *bench) (wire.Transfer, error) {
+			return b.RestoreTrash(b.t.Context(), []string{b.entry("d/b").ID})
+		}}, true},
+		{erasing("d/a"), waitingFor{"restore e/c", func(b *bench) (wire.Transfer, error) {
+			return b.RestoreTrash(b.t.Context(), []string{b.entry("e/c").ID})
+		}}, false},
+	} {
+		for _, reverse := range []bool{false, true} {
+			one, other := test.one, test.other
+			if reverse {
+				one, other = other, one
+			}
+			what := fmt.Sprintf("%s, then %s", one.name, other.name)
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t)
+				for _, path := range []string{"d/a", "d/b", "d/y", "e/c"} {
+					b.files.servers[there].put(path, path)
+				}
+				b.files.servers[here].put("d/.filebridge-trash/x", "x")
+				b.finish(b.remove(at(there, "d/a"), at(there, "d/b"), at(there, "e/c")).ID)
+				b.files.set(func() { b.files.servers[there].down, b.files.servers[here].down = errUnreachable, errUnreachable })
+				first, err := one.make(b)
+				if err != nil {
+					t.Fatalf("%s: %v", what, err)
+				}
+				_, err = other.make(b)
+				if !test.refused {
+					if err != nil {
+						t.Errorf("%s: %v", what, err)
+					}
+					return
+				}
+				if err == nil {
+					t.Fatalf("%s: nobody has refused that", what)
+				}
+				if e := wantCode(t, err, wire.CodeInUse); e.Details == nil || e.Details.Transfer != first.ID {
+					t.Errorf("%s: got %v, %+v", what, err, e.Details)
+				}
+				if _, err := b.Cancel(t.Context(), first.ID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := other.make(b); err != nil {
+					t.Errorf("%s, after a cancellation: %v", what, err)
+				}
+			})
+		}
+	}
+}
+
+// A file that is just copied out of the trash is in the way too, although its transfer was cancelled.
+func TestEraseBesideAnUpload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		b.files.servers[there].put("d/a", "a")
+		b.files.servers[there].put("d/b", "a longer content")
+		b.finish(b.remove(at(there, "d/a")).ID)
+		b.files.before("put", func() error { b.files.set(func() { b.files.servers[here].down = errUnreachable }); return nil })
+		b.create("", at(here, ""), at(there, "d/b"))
+		time.Sleep(time.Second)
+		if n := b.count("SELECT count(*) FROM uploads WHERE step = 'copy' AND item <> 0"); n != 1 {
+			t.Fatalf("%d uploads", n)
+		}
+		b.finish(b.erase("d/a").ID) // which is beside the file
+	})
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		b.files.servers[there].put("d/a", "a longer content")
+		b.finish(b.remove(at(there, "d/a")).ID)
+		b.files.before("put", func() error { b.files.set(func() { b.files.servers[here].down = errUnreachable }); return nil })
+		tr := b.create("", at(here, ""), at(there, b.entry("d/a").Place))
+		time.Sleep(time.Second)
+		if _, err := b.Cancel(t.Context(), tr.ID); err != nil {
+			t.Fatal(err)
+		}
+		_, err := b.EraseTrash(t.Context(), wire.EraseTrash{IDs: []string{b.entry("d/a").ID}})
+		if e := wantCode(t, err, wire.CodeInUse); e.Details == nil || e.Details.Transfer != tr.ID {
+			t.Errorf("got %v", err)
+		}
+	})
+}
+
+// A delete that is tried again uses the same folder in the trash. If that is just being emptied, the thing
+// would be gone for good a moment later.
+func TestRetriedDeleteAndErase(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		v.put("d/a", "a")
+		v.put("d/x", "precious")
+		b.files.failing("move c_1:d/x", 1, &Refused{Err: errBadLuck, Lasting: true})
+		deleted := b.finish(b.remove(at(there, "d/a"), at(there, "d/x")).ID)
+		b.files.set(func() { v.down = errUnreachable })
+		tr := b.erase("d/a")
+		_, err := b.Retry(t.Context(), deleted.ID)
+		if e := wantCode(t, err, wire.CodeInUse); e.Details.Transfer != tr.ID {
+			t.Errorf("got %v", err)
+		}
+		if _, err := b.Cancel(t.Context(), tr.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Retry(t.Context(), deleted.ID); err != nil {
+			t.Fatal(err)
+		}
+		_, err = b.EraseTrash(t.Context(), wire.EraseTrash{IDs: []string{b.entry("d/a").ID}})
+		if e := wantCode(t, err, wire.CodeInUse); e.Details.Transfer != deleted.ID {
+			t.Errorf("got %v", err)
+		}
+		b.files.set(func() { v.down = nil })
+		b.finish(deleted.ID)
+		b.finish(b.erase("d/a").ID)
+		if e := one(t, b.trash("")); e.Path != "d/x" || v.files[e.Place].text != "precious" {
+			t.Errorf("got %+v", e)
+		}
+		b.clean(t)
+	})
+}
+
+// A delete ends without an answer, somebody changes the file, and the delete is tried again. If the first
+// one had not happened, the second one goes to the same place, and there is only one entry for it.
+func TestOneEntryForAPlace(t *testing.T) {
+	for _, happened := range []bool{false, true} {
+		for _, unclear := range []bool{false, true} {
+			what := fmt.Sprintf("happened %v, unclear again %v", happened, unclear)
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t)
+				v := b.files.servers[there]
+				v.put("d/x", "version 1")
+				prefix := "move"
+				if happened {
+					prefix = "after move"
+				}
+				b.files.failing(prefix, 3, errBadLuck)
+				tr := b.finish(b.remove(at(there, "d/x")).ID)
+				if e := one(t, b.trash("")); tr.Files.Failed != 1 || !e.Unclear {
+					t.Fatalf("%s: got %+v, %+v", what, tr.Files, e)
+				}
+				time.Sleep(time.Hour)
+				b.files.set(func() { v.files["d/x"] = &data{text: "version 2, which is longer", mtime: time.Now()} })
+				if unclear {
+					// The first question is whether the last one has ended.
+					b.files.set(func() { b.files.hook = nil })
+					asked := false
+					b.files.before("after move", func() error {
+						if !asked {
+							asked = true
+							return nil
+						}
+						return errBadLuck
+					})
+				}
+				if _, err := b.Retry(t.Context(), tr.ID); err != nil {
+					t.Fatal(err)
+				}
+				b.finish(tr.ID)
+				entries := b.trash("")
+				want := map[string]string{".filebridge-trash/op/x": "version 2, which is longer"}
+				if happened {
+					want = map[string]string{".filebridge-trash/op/x": "version 1", ".filebridge-trash/op/x (2)": "version 2, which is longer"}
+				}
+				if len(entries) != len(want) {
+					t.Errorf("%s: got %+v", what, entries)
+				}
+				for _, e := range entries {
+					if got := v.files[e.Place]; got == nil || got.text != want[strings.TrimPrefix(plainPath(e.Place), "d/")] {
+						t.Errorf("%s: got %+v with %+v", what, e, got)
+					}
+					if isOld := time.Since(e.DeletedAt) > time.Minute; isOld != (happened && strings.HasSuffix(e.Place, "/x")) {
+						t.Errorf("%s: %s has the time %v", what, plainPath(e.Place), e.DeletedAt)
+					}
+				}
+				b.clean(t)
+			})
+		}
+	}
+}
+
+// An entry can be wrong because another program has deleted a folder with its trash. If another folder gets
+// that name, what is in its trash has the same place, when both were deleted together.
+func TestOneEntryAfterARename(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		v.put("d/x", "of d")
+		v.put("e/x", "of e")
+		b.finish(b.remove(at(there, "d/x"), at(there, "e/x")).ID)
+		b.files.set(func() {
+			for _, path := range v.inside("d") {
+				b.files.unlink(v, path)
+			}
+		})
+		b.finish(b.request(wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(at(there, "e")), Target: new(at(there, "")), Name: "d"}).ID)
+		if e := one(t, b.trash("")); e.Path != "d/x" || v.files[e.Place].text != "of e" {
+			t.Errorf("got %+v", e)
+		}
+		b.clean(t)
+	})
+}
+
+// An earlier version can have written down two entries for a place. Nothing is deleted before one of them is
+// off the list.
+func TestEraseWithTwoEntries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		b.files.servers[there].put("d/x", "x")
+		b.finish(b.remove(at(there, "d/x")).ID)
+		b.mustWrite(`INSERT INTO trash (id, transfer, transfer_id, item, connection, path, place, place_key, kind, size, created_at)
+			SELECT 'second', transfer, transfer_id, item, connection, path, place, place_key, kind, size, created_at FROM trash`)
+		for _, ids := range [][]string{{"second"}, {"second", b.trash("")[1].ID}} {
+			tr, err := b.EraseTrash(t.Context(), wire.EraseTrash{IDs: ids})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr = b.finish(tr.ID)
+			if it := b.items(tr.ID, wire.ItemFailed); len(it) != len(ids) || it[0].Error.Code != wire.CodeChanged || b.files.count("erase") != 0 {
+				t.Errorf("got %+v", tr.Files)
+			}
+		}
+		if _, err := b.ForgetEntries(t.Context(), wire.ForgetTrash{IDs: []string{"second"}}); err != nil {
+			t.Fatal(err)
+		}
+		if tr := b.finish(b.empty().ID); tr.Files.Done != 1 {
+			t.Errorf("got %+v", tr.Files)
+		}
+		b.clean(t)
+	})
+}
+
+// Nobody knows whether something has got into the trash, or back. Then it is not deleted with everything
+// else, and whoever chooses it reads where it is.
+func TestEraseUnclear(t *testing.T) {
+	t.Run("it has never left", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t)
+			v := b.files.servers[there]
+			v.put("d/x", "secret")
+			v.put("d/y", "y")
+			b.files.failing("move c_1:d/x", 3, errBadLuck)
+			deleted := b.finish(b.remove(at(there, "d/x"), at(there, "d/y")).ID)
+			if got := b.totals(wire.TrashFilter{}); got.Things != 1 || got.Left != 1 || !b.entry("d/x").Unclear || b.entry("d/y").Unclear {
+				t.Errorf("got %+v", got)
+			}
+			b.finish(b.empty().ID)
+			_, err := b.EraseTrash(t.Context(), b.all(wire.TrashFilter{}))
+			wantCode(t, err, wire.CodeBadRequest)
+			tr := b.finish(b.erase("d/x").ID)
+			it := one(t, b.items(tr.ID, wire.ItemSkipped))
+			if it.Error.Code != wire.CodeChanged || !strings.Contains(it.Error.Message, "it is at \"d/x\" and not at its place in the trash") || len(b.trash("")) != 0 {
+				t.Errorf("got %+v, and in the trash %+v", it.Error, b.trash(""))
+			}
+			b.wantTree(there, map[string]string{"d/": "", "d/x": "secret", "d/.filebridge-trash/": ""})
+			if got := b.get(deleted.ID); got.InTrash != 0 {
+				t.Errorf("got %+v", got)
+			}
+			b.clean(t)
+		})
+	})
+	t.Run("it has arrived", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t)
+			b.files.servers[there].put("d/x", "x")
+			b.files.failing("after move", 3, errBadLuck)
+			b.finish(b.remove(at(there, "d/x")).ID)
+			if tr := b.finish(b.erase("d/x").ID); tr.Files.Done != 1 || len(b.trash("")) != 0 {
+				t.Errorf("got %+v", tr.Files)
+			}
+			b.wantTree(there, map[string]string{"d/": "", "d/.filebridge-trash/": ""})
+			b.clean(t)
+		})
+	})
+	t.Run("a part is back", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t)
+			v := b.files.servers[there]
+			v.piecewise = true
+			v.put("d/a", "a")
+			v.put("d/b", "b")
+			b.finish(b.remove(at(there, "d")).ID)
+			place := b.entry("d").Place
+			b.files.before("move", func() error {
+				b.files.set(func() { // it has moved one of two
+					if d := v.files[place+"/a"]; d != nil {
+						v.folders["d"], v.files["d/a"] = true, d
+						delete(v.files, place+"/a")
+					}
+				})
+				return errBadLuck
+			})
+			back := b.finish(b.restoreOne("d").ID)
+			b.files.set(func() { b.files.hook = nil })
+			if e := b.entry("d"); back.Files.Failed != 1 || !e.Unclear || e.Problem == nil {
+				t.Errorf("got %+v, %+v", back.Files, e)
+			}
+			if got := b.totals(wire.TrashFilter{}); got.Things != 0 || got.Left != 1 {
+				t.Errorf("got %+v", got)
+			}
+			tr := b.finish(b.erase("d").ID)
+			if it := one(t, b.items(tr.ID, wire.ItemFailed)); it.Error.Code != wire.CodeChanged || b.files.count("erase") != 0 || b.entry("d").Problem.Code != wire.CodeChanged {
+				t.Errorf("got %+v", it.Error)
+			}
+			if v.files["d/a"] == nil || v.files[place+"/b"] == nil {
+				t.Error("a part is gone")
+			}
+			b.clean(t)
+		})
+	})
+	t.Run("the end is known later", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t)
+			v := b.files.servers[there]
+			v.put("d/x", "x")
+			v.put("e/y", "y")
+			b.files.failing("move c_1:d/x", 3, errBadLuck)
+			tr := b.finish(b.remove(at(there, "d/x"), at(there, "e/y")).ID)
+			if _, err := b.Retry(t.Context(), tr.ID); err != nil {
+				t.Fatal(err)
+			}
+			if tr = b.finish(tr.ID); tr.Files.Done != 2 || b.entry("d/x").Unclear {
+				t.Errorf("got %+v, %+v", tr.Files, b.entry("d/x"))
+			}
+			// A restore that was given up, and that turns out not to have happened.
+			b.files.failing("move", 3, errBadLuck)
+			back := b.finish(b.restoreOne("d/x").ID)
+			if !b.entry("d/x").Unclear {
+				t.Errorf("got %+v", b.entry("d/x"))
+			}
+			b.files.failing("move", 1, &Refused{Err: errBadLuck, Lasting: true})
+			if _, err := b.Retry(t.Context(), back.ID); err != nil {
+				t.Fatal(err)
+			}
+			if b.finish(back.ID); b.entry("d/x").Unclear || b.entry("d/x").Problem == nil {
+				t.Errorf("got %+v", b.entry("d/x"))
+			}
+			b.clean(t)
+		})
+	})
+	t.Run("somebody has moved it out by hand", func(t *testing.T) {
+		for _, inside := range []string{"", "/sub", "folder"} {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t)
+				v := b.files.servers[there]
+				v.put("d/sub/a", "a")
+				v.put("saved/", "")
+				b.finish(b.remove(at(there, "d")).ID)
+				place := b.entry("d").Place + inside
+				if inside == "folder" {
+					place, _ = split(b.entry("d").Place)
+				}
+				b.files.failing("move", 3, errBadLuck)
+				if tr := b.finish(b.move(at(there, "saved"), at(there, place)).ID); tr.Files.Failed != 1 {
+					t.Fatalf("got %+v", tr.Files)
+				}
+				if got := b.totals(wire.TrashFilter{}); got.Things != 0 || got.Left != 1 {
+					t.Errorf("%q: got %+v", inside, got)
+				}
+				b.clean(t)
+			})
+		}
+	})
+}
+
+// Only what has a problem can be taken off the list, and nobody takes off what is on its way.
+func TestForgetEntries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v, w := b.files.servers[there], b.files.servers[here]
+		for _, path := range []string{"a", "b", "c", "d/in", "d/x", "stuck"} {
+			v.put(path, path)
+		}
+		w.put("x", "x")
+		b.finish(b.remove(at(there, "d/in")).ID)
+		deleted := b.finish(b.remove(at(there, "a"), at(there, "b"), at(there, "d")).ID)
+		b.finish(b.remove(at(there, "c"), at(there, "stuck")).ID)
+		b.finish(b.remove(at(here, "x")).ID)
+		forget := func(f wire.ForgetTrash) (int, error) {
+			got, err := b.ForgetEntries(t.Context(), f)
+			return got.Removed, err
+		}
+		ids := func(paths ...string) (ids []string) {
+			for _, path := range paths {
+				ids = append(ids, b.entry(path).ID)
+			}
+			return ids
+		}
+		_, err := forget(wire.ForgetTrash{IDs: ids("a")})
+		wantCode(t, err, wire.CodeBadRequest)
+		_, err = forget(wire.ForgetTrash{})
+		wantCode(t, err, wire.CodeBadRequest)
+		if n, err := forget(wire.ForgetTrash{Missing: true}); err != nil || n != 0 {
+			t.Errorf("nobody has looked yet: %d, %v", n, err)
+		}
+
+		// Somebody deletes the folders of the trash himself.
+		b.files.set(func() {
+			v.stuck = map[string]bool{b.placeOf("stuck"): true}
+			for _, path := range []string{"a", "x"} {
+				folder := above(at("", b.placeOf(path))).Path
+				for _, v := range []*server{v, w} {
+					for _, path := range v.inside(folder) {
+						b.files.unlink(v, path)
+					}
+				}
+			}
+		})
+		tr := b.finish(b.empty().ID)
+		if tr.Files != (wire.FileCounts{Total: 6, Done: 1, Failed: 5}) {
+			t.Errorf("got %+v", tr.Files)
+		}
+		// Without a problem, the first one keeps the others too.
+		_, err = forget(wire.ForgetTrash{IDs: ids("a", "d/in")})
+		wantCode(t, err, wire.CodeBadRequest)
+		if n := len(b.trash("")); n != 6 {
+			t.Errorf("%d are left", n)
+		}
+		calls := b.files.count("")
+		time.Sleep(time.Second)
+		news := b.listen(0)
+		if n, err := forget(wire.ForgetTrash{IDs: append(ids("a", "a"), "unknown")}); err != nil || n != 1 {
+			t.Errorf("got %d, %v", n, err)
+		}
+		time.Sleep(time.Second)
+		news.mu.Lock()
+		if !slices.ContainsFunc(news.changed, func(tr wire.Transfer) bool { return tr.ID == deleted.ID && tr.InTrash == 2 }) {
+			t.Error("nobody was told")
+		}
+		news.mu.Unlock()
+		if n, err := forget(wire.ForgetTrash{Missing: true, Connection: new(here)}); err != nil || n != 1 {
+			t.Errorf("got %d, %v", n, err)
+		}
+
+		// What is on its way stays, and then the rest is an answer all the same.
+		b.files.set(func() { v.down = errUnreachable })
+		again := b.erase("b")
+		_, err = forget(wire.ForgetTrash{IDs: ids("b")})
+		if e := wantCode(t, err, wire.CodeInUse); e.Details.Transfer != again.ID {
+			t.Errorf("got %v", err)
+		}
+		b.mustWrite("UPDATE trash SET problem = (SELECT problem FROM trash WHERE path = 'd') WHERE path = 'b'")
+		if n, err := forget(wire.ForgetTrash{Missing: true}); err != nil || n != 0 { // d is in the same folder as b
+			t.Errorf("got %d, %v", n, err)
+		}
+		if _, err := b.Cancel(t.Context(), again.ID); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := forget(wire.ForgetTrash{Missing: true}); err != nil || n != 2 {
+			t.Errorf("got %d, %v", n, err)
+		}
+		// What is inside of it has a place of its own, and the last one is there.
+		if got := b.inTrash(); !slices.Equal(got, []string{"d/in", "stuck"}) || b.files.count("") > calls+2 {
+			t.Errorf("in the trash are %q after %d calls", got, b.files.count("")-calls)
+		}
+		b.clean(t)
+	})
+	// A delete is tried again. If the thing had no entry, nobody would find it in the trash.
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		b.files.servers[there].put("d/x", "x")
+		b.files.failing("move", 3, errBadLuck)
+		tr := b.finish(b.remove(at(there, "d/x")).ID)
+		e := b.entry("d/x")
+		b.mustWrite(`UPDATE trash SET problem = '{"code":"path_not_found"}'`)
+		b.files.waiting("move")
+		if _, err := b.Retry(t.Context(), tr.ID); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(500 * time.Millisecond)
+		_, err := b.ForgetEntries(t.Context(), wire.ForgetTrash{IDs: []string{e.ID}})
+		wantCode(t, err, wire.CodeInUse)
+		b.finish(tr.ID)
+		b.clean(t)
+	})
+}
+
+// On a full disk, the trash cannot be emptied, because nobody can write down what goes. The answer says so.
+func TestEraseOnAFullDisk(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		b.fillTrash(there, 500)
+		pages := b.count("PRAGMA page_count")
+		b.mustWrite(fmt.Sprintf("PRAGMA max_page_count = %d", pages))
+		_, err := b.EraseTrash(context.Background(), b.all(wire.TrashFilter{}))
+		if e := wantCode(t, err, wire.CodeInternal); !strings.Contains(e.Message, "the disk of this computer is full") || !strings.Contains(e.Message, "has deleted nothing") {
+			t.Errorf("got %v", err)
+		}
+		b.mustWrite("PRAGMA max_page_count = 1000000")
+		b.finish(b.empty().ID)
+		b.clean(t)
+	})
+}

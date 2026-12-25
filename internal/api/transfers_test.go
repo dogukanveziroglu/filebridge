@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -20,6 +22,9 @@ import (
 type fakeQueue struct {
 	call     string
 	trash    wire.Trash
+	which    wire.TrashFilter // by the last Trash
+	erase    wire.EraseTrash
+	forget   wire.ForgetTrash
 	created  wire.NewTransfer
 	transfer wire.Transfer
 	items    wire.TransferItems
@@ -457,13 +462,29 @@ func (q *fakeQueue) Restore(_ context.Context, id string) (wire.Transfer, error)
 	return q.note("restore", id)
 }
 
-func (q *fakeQueue) Trash(_ context.Context, connection, cursor string) (wire.Trash, error) {
+func (q *fakeQueue) Trash(_ context.Context, which wire.TrashFilter, cursor string) (wire.Trash, error) {
+	q.which = which
+	connection := "all"
+	if which.Connection != nil {
+		connection = *which.Connection
+	}
 	_, err := q.note("trash", connection, cursor)
 	return q.trash, err
 }
 
 func (q *fakeQueue) RestoreTrash(_ context.Context, ids []string) (wire.Transfer, error) {
 	return q.note("restore trash", ids)
+}
+
+func (q *fakeQueue) EraseTrash(_ context.Context, e wire.EraseTrash) (wire.Transfer, error) {
+	q.erase = e
+	return q.note("erase")
+}
+
+func (q *fakeQueue) ForgetEntries(_ context.Context, f wire.ForgetTrash) (wire.ForgottenTrash, error) {
+	q.forget = f
+	_, err := q.note("forget")
+	return wire.ForgottenTrash{Removed: 7}, err
 }
 
 func TestTrashRoutes(t *testing.T) {
@@ -492,6 +513,140 @@ func TestTrashRoutes(t *testing.T) {
 	f = newFixture()
 	for _, body := range []string{`{}`, `{"ids":[]}`, `{"ids":["e_1"],"to":"x"}`, `{"id":"e_1"}`} {
 		wantError(t, f.do(http.MethodPost, "/v1/trash/restore", body, nil), wire.CodeBadRequest)
+	}
+	if f.queue.call != "" {
+		t.Errorf("the queue was called: %s", f.queue.call)
+	}
+}
+
+// What an erase takes, nobody can bring back. So nothing in the request may be left to a guess.
+func TestEraseRoutes(t *testing.T) {
+	for _, page := range []bool{false, true} {
+		f, user := newFixture(), token
+		if page {
+			user = f.session(t)
+		}
+		f.queue.transfer.ID = "t_2"
+		send := func(path, body string) *httptest.ResponseRecorder { return f.do(http.MethodPost, path, body, as(user)) }
+		made := answer[wire.Transfer](t, send("/v1/trash/erase", `{"ids":["e_1","e_2"]}`), http.StatusCreated)
+		if made.ID != "t_2" || made.Sources == nil || f.queue.call != "erase" || !slices.Equal(f.queue.erase.IDs, []string{"e_1", "e_2"}) || f.queue.erase.All != nil {
+			t.Errorf("got %+v after %+v", made, f.queue.erase)
+		}
+		answer[wire.Transfer](t, send("/v1/trash/erase", `{"all":{"connection":"c_1","before":"2026-12-23T10:00:00+03:00","seen":"9-5"}}`), http.StatusCreated)
+		if all := f.queue.erase.All; all == nil || all.Connection == nil || *all.Connection != "c_1" || all.Before == nil || all.Before.UTC().Hour() != 7 || all.Seen != "9-5" || f.queue.erase.IDs != nil {
+			t.Errorf("sent %+v", f.queue.erase)
+		}
+		answer[wire.Transfer](t, send("/v1/trash/erase", `{"all":{"seen":"9-5"}}`), http.StatusCreated)
+		if all := f.queue.erase.All; all.Connection != nil || all.Before != nil {
+			t.Errorf("everything: sent %+v", all)
+		}
+
+		for body, connection := range map[string]string{`{"missing":true}`: "", `{"missing":true,"connection":"c_1"}`: "c_1"} {
+			if w := send("/v1/trash/forget", body); w.Code != http.StatusOK || w.Body.String() != `{"removed":7}` {
+				t.Errorf("%s: got %d %s", body, w.Code, w.Body)
+			}
+			if got := f.queue.forget; !got.Missing || got.IDs != nil || (got.Connection != nil) != (connection != "") || got.Connection != nil && *got.Connection != connection {
+				t.Errorf("%s: sent %+v", body, got)
+			}
+		}
+		send("/v1/trash/forget", `{"ids":["e_1"]}`)
+		if got := f.queue.forget; got.Missing || !slices.Equal(got.IDs, []string{"e_1"}) {
+			t.Errorf("sent %+v", got)
+		}
+	}
+
+	f := newFixture()
+	f.queue.err = &wire.Error{Code: wire.CodeInUse, Message: "another transfer works with it", Details: &wire.Details{Transfer: "t_3"}}
+	for path, body := range map[string]string{"/v1/trash/erase": `{"ids":["e_1"]}`, "/v1/trash/forget": `{"missing":true}`} {
+		if e := wantError(t, f.do(http.MethodPost, path, body, nil), wire.CodeInUse); e.Details == nil || e.Details.Transfer != "t_3" {
+			t.Errorf("%s: the answer does not name the other transfer: %+v", path, e)
+		}
+	}
+
+	f = newFixture()
+	for _, test := range []struct{ path, body, field string }{
+		{"erase", `{}`, ""},
+		{"erase", `{"ids":[]}`, "ids"},
+		{"erase", `{"ids":["e_1"],"all":{"seen":"9-5"}}`, ""},
+		{"erase", `{"ids":[],"all":{"seen":"9-5"}}`, ""},
+		// What a script sends for a variable that it has not set.
+		{"erase", `{"ids":null,"all":null}`, "ids"},
+		{"erase", `{"ids":null,"all":{"seen":"9-5"}}`, "ids"},
+		{"erase", `{"ids":["e_1"],"all":null}`, "all"},
+		{"erase", `{"ids":["e_1",null]}`, "ids"},
+		{"erase", `{"all":{"connection":null,"seen":"9-5"}}`, "connection"},
+		{"erase", `{"all":{"seen":"9-5","connection":"c_1","before":null}}`, "before"},
+		{"erase", `{"all":{"seen":null}}`, "seen"},
+		{"erase", `null`, ""},
+		{"erase", `{"all":true}`, ""},
+		{"erase", `{"all":{}}`, "seen"},
+		{"erase", `{"all":{"connection":"c_1"}}`, "seen"},
+		{"erase", `{"all":{"connection":"","seen":"9-5"}}`, "connection"},
+		{"erase", `{"all":{"connection":"c_1","before":"yesterday","seen":"9-5"}}`, ""},
+		{"erase", `{"all":{"connection":"c_1","before":"","seen":"9-5"}}`, ""},
+		{"erase", `{"all":{"seen":"9-5","replaced":true}}`, ""}, // a filter that is not known would make it more
+		{"erase", `{"all":{"seen":"9-5","Connection":"c_1"}}`, ""},
+		{"erase", `{"all":{"seen":"9-5"},"connection":"c_1"}`, ""},
+		{"erase", `{"ids":["e_1"],"path":"a"}`, ""},
+		{"forget", `{}`, ""},
+		{"forget", `{"ids":[]}`, "ids"},
+		{"forget", `{"missing":false}`, ""},
+		{"forget", `{"missing":null,"ids":["e_1"]}`, "missing"},
+		{"forget", `{"missing":true,"ids":null}`, "ids"},
+		{"forget", `{"missing":true,"connection":null}`, "connection"},
+		{"forget", `{"ids":["e_1"],"missing":true}`, ""},
+		{"forget", `{"ids":["e_1"],"connection":"c_1"}`, "connection"},
+		{"forget", `{"missing":true,"connection":""}`, "connection"},
+		{"forget", `{"missing":true,"before":"2026-12-23T10:00:00Z"}`, ""},
+	} {
+		e := wantError(t, f.do(http.MethodPost, "/v1/trash/"+test.path, test.body, nil), wire.CodeBadRequest)
+		if test.field != "" && (e.Details == nil || e.Details.Field != test.field) {
+			t.Errorf("%s %s: got %+v, want the field %s", test.path, test.body, e, test.field)
+		}
+	}
+	for _, path := range []string{"erase", "forget"} {
+		wantError(t, f.do(http.MethodPost, "/v1/trash/"+path, "", nil), wire.CodeBadRequest)
+		wantError(t, f.do(http.MethodPost, "/v1/trash/"+path+"?connection=c_1", `{"missing":true}`, nil), wire.CodeBadRequest)
+	}
+	if f.queue.call != "" {
+		t.Errorf("the queue was called: %s", f.queue.call)
+	}
+}
+
+func TestFilterOfTheTrash(t *testing.T) {
+	f := newFixture()
+	totals := wire.TrashTotals{Things: 3, Bytes: 2048, Unsized: 1, Left: 4, Holds: 5, Seen: "9-3"}
+	problem := &wire.ErrorPayload{Code: wire.CodeRemoteError, Message: "cannot open " + password}
+	f.queue.trash = wire.Trash{Entries: []wire.TrashEntry{{ID: "e_1", Problem: problem}, {ID: "e_2"}}, Totals: &totals}
+	w := f.do(http.MethodGet, "/v1/trash?before=2026-12-23T10:00:00.5%2B03:00", "", nil)
+	page := answer[wire.Trash](t, w, http.StatusOK)
+	if before := f.queue.which.Before; before == nil || !before.Equal(time.Date(2026, 12, 23, 7, 0, 0, 5e8, time.UTC)) || f.queue.which.Connection != nil {
+		t.Errorf("asked for %+v", f.queue.which)
+	}
+	if page.Totals == nil || *page.Totals != totals {
+		t.Errorf("got the totals %+v", page.Totals)
+	}
+	// The text of a problem can repeat what a server has said.
+	if page.Entries[0].Problem == nil || page.Entries[0].Problem.Message != "cannot open [redacted]" || strings.Contains(w.Body.String(), password) || page.Entries[1].Problem != nil {
+		t.Errorf("got %s", w.Body)
+	}
+	if problem.Message != "cannot open "+password {
+		t.Error("the entry of the queue was changed")
+	}
+
+	f.do(http.MethodGet, "/v1/trash", "", nil)
+	if f.queue.which.Connection != nil || f.queue.which.Before != nil {
+		t.Errorf("without a filter: asked for %+v", f.queue.which)
+	}
+	f = newFixture()
+	for query, field := range map[string]string{
+		"connection=": "connection", "before=": "before", "before=30d": "before", "before=2026-12-23": "before",
+		"before=2026-12-23T10:00:00+03:00": "before", // a plus sign means a space here
+		"replaced=true":                    "replaced", "Before=2026-12-23T10:00:00Z": "Before",
+	} {
+		if e := wantError(t, f.do(http.MethodGet, "/v1/trash?"+query, "", nil), wire.CodeBadRequest); e.Details == nil || e.Details.Field != field {
+			t.Errorf("%s: got %+v", query, e)
+		}
 	}
 	if f.queue.call != "" {
 		t.Errorf("the queue was called: %s", f.queue.call)

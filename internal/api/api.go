@@ -62,10 +62,14 @@ type Transfers interface {
 
 	// Restore makes a transfer that brings back what another one has put into the trash.
 	Restore(ctx context.Context, id string) (wire.Transfer, error)
-	// Trash returns one page of what is in the trash of a connection, or of all of them if it is empty.
-	Trash(ctx context.Context, connection, cursor string) (wire.Trash, error)
+	// Trash returns one page of what is in the trash and matches.
+	Trash(ctx context.Context, which wire.TrashFilter, cursor string) (wire.Trash, error)
 	// RestoreTrash makes a transfer that brings back these entries of the trash.
 	RestoreTrash(ctx context.Context, ids []string) (wire.Transfer, error)
+	// EraseTrash makes a transfer that deletes entries of the trash for good.
+	EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Transfer, error)
+	// ForgetEntries takes entries off the list of the trash, and touches no file.
+	ForgetEntries(ctx context.Context, f wire.ForgetTrash) (wire.ForgottenTrash, error)
 }
 
 // Credentials belong to one client.

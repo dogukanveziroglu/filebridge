@@ -22,29 +22,47 @@ type trashRow struct {
 	n          int64
 	id         string // the same as that of the Move that has brought it there
 	transfer   int64  // which can be gone
+	transferID string
 	connection string
 	path       string // where it was
 	place      string // where it is
 	kind       string
-	size       *int64
-	createdAt  time.Time
-	upload     int64 // its row in uploads, as long as nobody knows whether it has got there
-	restore    int64 // the last transfer that was asked to bring it back
+	size       *int64     // of a file
+	mtime      *time.Time // the same
+	createdAt  time.Time  // when it has got there
+	upload     int64      // its row in uploads, as long as nobody knows whether it has got there
+	restore    int64      // the last transfer that was asked to bring it back or to delete it for good
+	erased     int64      // if a part of it can be gone for good, the number of the entry that was to be deleted then
+	problem    *wire.ErrorPayload
 }
 
-const trashColumns = "n, id, transfer, connection, path, place, kind, size, created_at, upload, restore"
+const trashColumns = "n, id, transfer, transfer_id, connection, path, place, kind, size, mtime, created_at, upload, restore, erased, problem"
 
 func scanTrash(row scanner) (trashRow, error) {
 	var e trashRow
 	var size sql.NullInt64
+	var mtime, problem sql.NullString
 	var createdAt int64
-	err := row.Scan(&e.n, &e.id, &e.transfer, &e.connection, &e.path, &e.place, &e.kind, &size, &createdAt, &e.upload, &e.restore)
+	err := row.Scan(&e.n, &e.id, &e.transfer, &e.transferID, &e.connection, &e.path, &e.place, &e.kind, &size, &mtime, &createdAt, &e.upload, &e.restore,
+		&e.erased, &problem)
+	if err != nil {
+		return trashRow{}, err
+	}
 	if size.Valid {
 		e.size = &size.Int64
 	}
 	e.createdAt = time.UnixMilli(createdAt).UTC()
-	return e, err
+	var errs [2]error
+	e.mtime, errs[0] = unpackTime(mtime)
+	e.problem, errs[1] = unpackReason(problem)
+	return e, damaged(errors.Join(errs[:]...))
 }
+
+// at is its place in the trash.
+func (e trashRow) at() wire.Location { return wire.Location{Connection: e.connection, Path: e.place} }
+
+// was is its old place.
+func (e trashRow) was() wire.Location { return wire.Location{Connection: e.connection, Path: e.path} }
 
 func trashByNumber(tx *sql.Tx, n int64) (trashRow, error) {
 	return scanTrash(tx.QueryRow("SELECT "+trashColumns+" FROM trash WHERE n = ?", n))
@@ -53,9 +71,36 @@ func trashByNumber(tx *sql.Tx, n int64) (trashRow, error) {
 // writeTrash writes down that a thing is about to go to the trash. The row is there already if an
 // earlier try was given up.
 func writeTrash(tx *sql.Tx, t transfer, it item, u upload) error {
-	return exec(tx, sqlf(`INSERT INTO trash (id, transfer, transfer_id, item, connection, path, place, place_key, kind, size, created_at, upload)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET place = excluded.place, place_key = excluded.place_key, upload = excluded.upload`,
-		u.Item, t.n, t.id, it.n, u.Source.Connection, u.Source.Path, u.Target.Path, key(u.Target.Path, true), it.kind, packSize(it.size), time.Now().UnixMilli(), u.n))
+	var mtime any
+	if it.kind == file { // that of a folder changes with everything that is done in it
+		mtime = packTime(it.mtime)
+	}
+	return exec(tx, sqlf(`INSERT INTO trash (id, transfer, transfer_id, item, connection, path, place, place_key, kind, size, mtime, created_at, upload)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET place = excluded.place, place_key = excluded.place_key, upload = excluded.upload`,
+		u.Item, t.n, t.id, it.n, u.Source.Connection, u.Source.Path, u.Target.Path, key(u.Target.Path, true), it.kind, packSize(it.size), mtime, time.Now().UnixMilli(), u.n))
+}
+
+// arrived writes down that a thing has got into the trash, or that it was given up to find out, see doubt.
+func arrived(tx *sql.Tx, u upload) error {
+	return exec(tx,
+		sqlf("UPDATE trash SET upload = 0, created_at = ? WHERE id = ? AND upload = ?", time.Now().UnixMilli(), u.Item, u.n),
+		onlyOne(u.Target, "id", u.Item))
+}
+
+// onlyOne removes all entries with a place but the one that has just got there. A rename replaces nothing,
+// so the others are wrong, and whoever deletes one of them for good would delete this one. That is not
+// known before the rename: if there is something, the new thing gets another name.
+func onlyOne(at wire.Location, column string, value any) statement {
+	return sqlf("DELETE FROM trash WHERE connection = ? AND place_key = ? AND place = ? AND "+column+" <> ?", at.Connection, key(at.Path, true), at.Path, value)
+}
+
+// tellTrash is the change of the entry that an item brings back: it has the reason if that has failed. If
+// the entry has got another place meanwhile, the reason is not about that.
+func (it item) tellTrash() []statement {
+	if it.trash == 0 {
+		return nil
+	}
+	return []statement{sqlf("UPDATE trash SET problem = (SELECT error FROM items WHERE n = ? AND state IN ('failed', 'skipped')) WHERE n = ? AND place = ?", it.n, it.trash, it.source.Path)}
 }
 
 // inTrashOf returns what is in the trash at a path or below it, and perhaps some more.
@@ -144,6 +189,9 @@ func moveTrash(tx *sql.Tx, u upload, it item, ignoreCase bool, others map[string
 	goesAlong := func(path string) bool {
 		return within(path, u.Source.Path, ignoreCase) && !others[headOf(path, u.Source.Path)]
 	}
+	if err := followDoubts(tx, u, goesAlong); err != nil {
+		return nil, err
+	}
 	for _, e := range rows {
 		place, path := u.Target.Path, e.path
 		if e.n != it.trash {
@@ -152,12 +200,17 @@ func moveTrash(tx *sql.Tx, u upload, it item, ignoreCase bool, others map[string
 			}
 			place = rebase(e.place, u.Source.Path, u.Target.Path)
 		}
-		if !isInTrash(place) {
-			var id string
-			err := tx.QueryRow("SELECT coalesce((SELECT id FROM transfers WHERE n = trash.transfer), '') FROM trash WHERE n = ?", e.n).Scan(&id)
-			if err == nil {
-				err = exec(tx, sqlf("DELETE FROM trash WHERE n = ?", e.n))
+		// What has come back can be in the trash again by the time that somebody finds out. Then it is there as
+		// a part of a folder, or it has a newer entry.
+		folder, _ := split(place)
+		isBack := !isOperation(folder)
+		if !isBack && u.step == byMove && place == u.Target.Path {
+			if isBack, err = has(tx, "SELECT 1 FROM trash WHERE connection = ? AND place_key = ? AND place = ? AND n > ?", u.Target.Connection, key(place, true), place, e.n); err != nil {
+				return nil, err
 			}
+		}
+		if isBack {
+			id, err := takeOff(tx, e)
 			if err != nil {
 				return nil, err
 			}
@@ -169,11 +222,24 @@ func moveTrash(tx *sql.Tx, u upload, it item, ignoreCase bool, others map[string
 		if u.step == byMove && goesAlong(path) {
 			path = rebase(path, u.Source.Path, u.Target.Path)
 		}
-		if err := exec(tx, sqlf("UPDATE trash SET place = ?, place_key = ?, path = ? WHERE n = ?", place, key(place, true), path, e.n)); err != nil {
+		if err := exec(tx,
+			// What was wrong was about its last place. Whoever takes everything off the list that is missing must
+			// not take this.
+			sqlf("UPDATE trash SET place = ?, place_key = ?, path = ?, problem = NULL WHERE n = ?", place, key(place, true), path, e.n),
+			onlyOne(wire.Location{Connection: u.Target.Connection, Path: place}, "n", e.n)); err != nil {
 			return nil, err
 		}
 	}
 	return from, nil
+}
+
+// takeOff removes an entry and returns the transfer that has put the thing there, or "" if that is gone.
+func takeOff(tx *sql.Tx, e trashRow) (transfer string, err error) {
+	err = tx.QueryRow("SELECT coalesce((SELECT id FROM transfers WHERE n = trash.transfer), '') FROM trash WHERE n = ?", e.n).Scan(&transfer)
+	if err == nil {
+		err = exec(tx, sqlf("DELETE FROM trash WHERE n = ?", e.n))
+	}
+	return transfer, err
 }
 
 // rebase returns the path of something inside of a folder after that has gone from one path to another.
@@ -320,8 +386,9 @@ func soon(err error) error {
 
 // tidy removes the folder of an operation if the last thing in it has gone. Something that the
 // database does not know can still be in it, and then it stays.
-func (s *Service) tidy(r *run, thing wire.Location) {
-	folder := above(thing)
+func (s *Service) tidy(r *run, thing wire.Location) { s.tidyFolder(r, above(thing)) }
+
+func (s *Service) tidyFolder(r *run, folder wire.Location) {
 	if !isOperation(folder.Path) {
 		return
 	}
@@ -363,7 +430,7 @@ func (s *Service) tidy(r *run, thing wire.Location) {
 }
 
 // Restore makes a transfer that brings back what another one has put into the trash, except for what is
-// on its way back already.
+// on its way already or not complete any more.
 func (s *Service) Restore(ctx context.Context, id string) (wire.Transfer, error) {
 	return s.restore(ctx, func(tx *sql.Tx) ([]trashRow, error) {
 		t, err := scanTransfer(tx.QueryRow("SELECT "+transferColumns+" FROM transfers WHERE id = ?", id))
@@ -373,21 +440,21 @@ func (s *Service) Restore(ctx context.Context, id string) (wire.Transfer, error)
 		if err != nil {
 			return nil, err
 		}
-		rows, err := list(tx, scanTrash, "SELECT "+trashColumns+" FROM trash WHERE transfer = ? AND upload = 0 ORDER BY item, n", t.n)
+		rows, err := list(tx, scanTrash, "SELECT "+trashColumns+" FROM trash WHERE transfer = ? AND upload = 0 AND erased = 0 ORDER BY item, n", t.n)
 		if err != nil {
 			return nil, err
 		}
 		if len(rows) == 0 {
-			return nil, wire.Errorf(wire.CodeBadRequest, "nothing of this transfer is in the trash")
+			return nil, wire.Errorf(wire.CodeBadRequest, "nothing of this transfer is in the trash that can be put back")
 		}
-		restoring, err := restoring(tx, rows)
+		askers, err := findAskers(tx, rows)
 		if err != nil {
 			return nil, err
 		}
-		other := restoring[rows[0].restore]
-		rows = slices.DeleteFunc(rows, func(e trashRow) bool { return restoring[e.restore] != "" })
+		first := askers.refuse(rows[0])
+		rows = slices.DeleteFunc(rows, func(e trashRow) bool { return askers.refuse(e) != nil })
 		if len(rows) == 0 {
-			return nil, inUse(other, "everything that this transfer has put into the trash is on its way back already")
+			return nil, first
 		}
 		return rows, nil
 	})
@@ -395,62 +462,62 @@ func (s *Service) Restore(ctx context.Context, id string) (wire.Transfer, error)
 
 // RestoreTrash makes a transfer that brings back these entries of the trash.
 func (s *Service) RestoreTrash(ctx context.Context, ids []string) (wire.Transfer, error) {
-	if len(ids) == 0 {
-		return wire.Transfer{}, wire.Errorf(wire.CodeBadRequest, "nothing was chosen").WithField("ids")
-	}
 	return s.restore(ctx, func(tx *sql.Tx) ([]trashRow, error) {
-		rows, seen := make([]trashRow, 0, len(ids)), map[string]bool{}
-		for _, id := range ids {
-			if seen[id] {
-				continue
-			}
-			seen[id] = true
-			e, err := scanTrash(tx.QueryRow("SELECT "+trashColumns+" FROM trash WHERE id = ?", id))
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil, wire.Errorf(wire.CodeNotFound, "nothing in the trash has the id %q; it may be back already", id)
-			}
-			if err != nil {
-				return nil, err
-			}
-			rows = append(rows, e)
-		}
-		restoring, err := restoring(tx, rows)
+		rows, err := entries(tx, ids)
 		if err != nil {
 			return nil, err
 		}
 		for _, e := range rows {
-			at := shown(wire.Location{Connection: e.connection, Path: e.path})
-			if other := restoring[e.restore]; other != "" {
-				return nil, inUse(other, "%q is on its way back already", at)
-			}
-			if e.upload != 0 {
-				var other string
-				if err := tx.QueryRow("SELECT coalesce((SELECT id FROM transfers WHERE n = ?), '')", e.transfer).Scan(&other); err != nil {
-					return nil, err
-				}
-				return nil, inUse(other, "%q is still on its way to the trash", at)
+			if e.erased != 0 {
+				return nil, errErased(e)
 			}
 		}
 		return rows, nil
 	})
 }
 
-// restoring returns the ids of the transfers that are on their way to bring some of these back, by their
-// numbers.
-func restoring(tx *sql.Tx, rows []trashRow) (map[int64]string, error) {
-	ids := map[int64]string{0: ""}
+func errErased(e trashRow) error {
+	return wire.Errorf(wire.CodeChanged, "a part of %q can be gone, because deleting it for good has begun; it cannot be put back any more", shown(e.was()))
+}
+
+// askers are the transfers that are on their way to bring back something in the trash or to delete it for
+// good, by their numbers, and those that have put something there of which nobody knows yet whether it
+// has arrived.
+type askers map[int64]transfer
+
+func findAskers(tx *sql.Tx, rows []trashRow) (askers, error) {
+	all := askers{0: {}}
 	for _, e := range rows {
-		if _, known := ids[e.restore]; known {
-			continue
+		for _, n := range []int64{e.restore, e.transfer} {
+			if _, known := all[n]; known || n == e.transfer && e.upload == 0 {
+				continue
+			}
+			t, err := transferByNumber(tx, n)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			if n == e.restore && t.state != active && t.state != paused {
+				t = transfer{}
+			}
+			all[n] = t
 		}
-		var id string
-		err := tx.QueryRow("SELECT coalesce((SELECT id FROM transfers WHERE n = ? AND state IN ('active', 'paused')), '')", e.restore).Scan(&id)
-		if err != nil {
-			return nil, err
-		}
-		ids[e.restore] = id
 	}
-	return ids, nil
+	return all, nil
+}
+
+// refuse returns in_use if one of them is on its way with an entry, or if that has not even got into the
+// trash.
+func (all askers) refuse(e trashRow) error {
+	t := all[e.restore]
+	switch {
+	case t.erases():
+		return inUse(t.id, "%q is being deleted for good", shown(e.was()))
+	case t.id != "":
+		return inUse(t.id, "%q is on its way back already", shown(e.was()))
+	case e.upload != 0:
+		return inUse(all[e.transfer].id, "%q is still on its way to the trash", shown(e.was()))
+	}
+	return nil
 }
 
 // restore makes a transfer that brings back what choose returns.
@@ -499,7 +566,9 @@ func (s *Service) nextFromTrash(r *run, t transfer, it *item) (e trashRow, err e
 	case e.n == 0:
 		return e, wire.Errorf(wire.CodePathNotFound, "%q is not in the trash any more", shown(wire.Location{Connection: it.source.Connection, Path: it.targetPath}))
 	}
-	it.source.Path = e.place
+	if it.source.Path = e.place; e.erased != 0 { // since the last try
+		return e, errErased(e)
+	}
 	return e, nil
 }
 
@@ -550,8 +619,8 @@ func (s *Service) outerItem(r *run, t transfer, item int64) (int64, error) {
 	return outer[item], nil
 }
 
-// Trash returns one page of what is in the trash of a connection, or of all of them if it is empty.
-func (s *Service) Trash(ctx context.Context, connection, cursor string) (wire.Trash, error) {
+// Trash returns one page of what is in the trash and matches.
+func (s *Service) Trash(ctx context.Context, which wire.TrashFilter, cursor string) (wire.Trash, error) {
 	page := wire.Trash{Entries: []wire.TrashEntry{}}
 	before := int64(math.MaxInt64)
 	if cursor != "" {
@@ -561,8 +630,11 @@ func (s *Service) Trash(ctx context.Context, connection, cursor string) (wire.Tr
 		}
 	}
 	query, args := "SELECT "+trashColumns+" FROM trash WHERE upload = 0 AND n < ?", []any{before}
-	if connection != "" {
-		query, args = query+" AND connection = ?", append(args, connection)
+	if which.Connection != nil {
+		query, args = query+" AND connection = ?", append(args, *which.Connection)
+	}
+	if which.Before != nil {
+		query, args = query+" AND created_at < ?", append(args, which.Before.UnixMilli())
 	}
 	err := s.db.Read(ctx, func(tx *sql.Tx) error {
 		rows, err := list(tx, scanTrash, query+" ORDER BY n DESC LIMIT ?", append(args, trashPage+1)...)
@@ -573,31 +645,73 @@ func (s *Service) Trash(ctx context.Context, connection, cursor string) (wire.Tr
 			rows = rows[:trashPage]
 			page.Next = new(strconv.FormatInt(rows[trashPage-1].n, 10))
 		}
-		restoring, err := restoring(tx, rows)
+		if cursor == "" {
+			all, err := selectTrash(tx, which, nil)
+			if err != nil {
+				return err
+			}
+			page.Totals = &all.totals
+		}
+		askers, err := findAskers(tx, rows)
 		if err != nil {
 			return err
 		}
-		ids := map[int64]string{}
+		doubts, err := findDoubts(tx)
+		if err != nil {
+			return err
+		}
+		held, err := holds(tx, rows)
+		if err != nil {
+			return err
+		}
 		for _, e := range rows {
-			id, known := ids[e.transfer]
-			if !known {
-				if err := tx.QueryRow("SELECT coalesce((SELECT id FROM transfers WHERE n = ?), '')", e.transfer).Scan(&id); err != nil {
-					return err
-				}
-				ids[e.transfer] = id
-			}
 			one := wire.TrashEntry{
-				ID: e.id, Connection: e.connection, Path: e.path, Place: e.place, Kind: shownKind(e.kind),
-				DeletedAt: e.createdAt, Transfer: id, Restoring: restoring[e.restore] != "",
+				ID: e.id, Connection: e.connection, Path: e.path, Place: e.place, Kind: shownKind(e.kind), DeletedAt: e.createdAt,
+				Incomplete: e.erased != 0, Unclear: doubts.about(e) != nil, Problem: e.problem, Holds: held[e.at()],
 			}
 			if e.kind == file {
 				one.Size = e.size
+			}
+			if t := askers[e.restore]; t.id != "" {
+				one.Erasing = t.erases()
+				one.Restoring = !one.Erasing
+			}
+			if err := tx.QueryRow("SELECT coalesce((SELECT id FROM transfers WHERE n = ?), '')", e.transfer).Scan(&one.Transfer); err != nil {
+				return err
 			}
 			page.Entries = append(page.Entries, one)
 		}
 		return nil
 	})
 	return page, err
+}
+
+// holds returns how many other entries are inside of each of these. It goes through the trash only once,
+// because folders that were deleted one after the other can be inside of each other.
+func holds(tx *sql.Tx, rows []trashRow) (inside map[wire.Location]int64, err error) {
+	inside = map[wire.Location]int64{}
+	for _, e := range rows {
+		if canHold(e.kind) {
+			inside[e.at()] = 0
+		}
+	}
+	if len(inside) == 0 {
+		return nil, nil
+	}
+	folders := map[wire.Location]int64{} // how many are side by side
+	_, err = list(tx, func(row scanner) (at wire.Location, err error) {
+		err = row.Scan(&at.Connection, &at.Path)
+		folders[above(at)]++
+		return at, err
+	}, "SELECT connection, place FROM trash")
+	for folder, n := range folders {
+		for at := folder; at.Path != ""; at = above(at) {
+			if _, isAsked := inside[at]; isAsked {
+				inside[at] += n
+			}
+		}
+	}
+	return inside, err
 }
 
 // InTrash returns how many things are in the trash of a connection.
@@ -617,7 +731,7 @@ func (s *Service) ForgetTrash(ctx context.Context, connection string) error {
 		if err != nil {
 			return err
 		}
-		return exec(tx, sqlf("DELETE FROM trash WHERE connection = ?", connection))
+		return exec(tx, sqlf("DELETE FROM trash WHERE connection = ?", connection), sqlf("DELETE FROM doubts WHERE connection = ?", connection))
 	})
 	for _, id := range from {
 		s.changed(id)

@@ -11,6 +11,7 @@ export function aTransfer(change: Partial<Transfer> = {}): Transfer {
     on_conflict: 'keep_both',
     folders: [{ connection: 'c_1', path: 'photos' }],
     in_trash: 0,
+    erased: 0,
     state: 'finished',
     reason: null,
     scanned: true,
@@ -80,4 +81,9 @@ export function aDelete(change: Partial<Transfer> = {}): Transfer {
 /** The way back of the same two. */
 export function aRestore(change: Partial<Transfer> = {}): Transfer {
   return aDelete({ operation: 'restore', in_trash: 0, ...change })
+}
+
+/** The same two are gone for good. */
+export function anErase(change: Partial<Transfer> = {}): Transfer {
+  return aDelete({ operation: 'erase', in_trash: 0, folders: [], ...change })
 }

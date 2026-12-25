@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -41,8 +42,10 @@ func (s *server) routes() []route {
 		{pattern: "POST /v1/transfers/{id}/cancel", status: ok, handle: s.oneTransfer(s.Transfers.Cancel)},
 		{pattern: "POST /v1/transfers/{id}/retry", status: ok, handle: s.oneTransfer(s.Transfers.Retry)},
 		{pattern: "POST /v1/transfers/{id}/restore", status: http.StatusCreated, handle: s.oneTransfer(s.Transfers.Restore)},
-		{pattern: "GET /v1/trash", status: ok, handle: s.trash, query: []string{"connection", "cursor"}},
+		{pattern: "GET /v1/trash", status: ok, handle: s.trash, query: []string{"connection", "before", "cursor"}},
 		{pattern: "POST /v1/trash/restore", status: http.StatusCreated, handle: s.restoreTrash, body: true},
+		{pattern: "POST /v1/trash/erase", status: http.StatusCreated, handle: s.eraseTrash, body: true},
+		{pattern: "POST /v1/trash/forget", status: ok, handle: s.forgetTrash, body: true},
 		{pattern: "GET /v1/events", stream: s.stream},
 	}
 }
@@ -207,9 +210,37 @@ func (s *server) transferItems(r *http.Request) (any, error) {
 
 func (s *server) trash(r *http.Request) (any, error) {
 	q := r.URL.Query()
-	page, err := s.Transfers.Trash(r.Context(), q.Get("connection"), q.Get("cursor"))
-	page.Entries = list(page.Entries)
+	var which wire.TrashFilter
+	if q.Has("connection") {
+		which.Connection = new(q.Get("connection"))
+	}
+	if q.Has("before") {
+		before, err := time.Parse(time.RFC3339, q.Get("before"))
+		if err != nil {
+			return nil, wire.Errorf(wire.CodeBadRequest, "before must be a time such as 2026-12-23T10:00:00Z").WithField("before")
+		}
+		which.Before = &before
+	}
+	if err := checkID(which.Connection); err != nil {
+		return nil, err
+	}
+	page, err := s.Transfers.Trash(r.Context(), which, q.Get("cursor"))
+	entries := make([]wire.TrashEntry, len(page.Entries))
+	for i, e := range page.Entries {
+		e.Problem = s.reason(e.Problem)
+		entries[i] = e
+	}
+	page.Entries = entries
 	return page, err
+}
+
+// checkID refuses an empty id of a connection. A variable that a script has not set must not stand for all
+// connections.
+func checkID(id *string) error {
+	if id != nil && *id == "" {
+		return wire.Errorf(wire.CodeBadRequest, "the id of the connection is empty; leave it out for all connections").WithField("connection")
+	}
+	return nil
 }
 
 func (s *server) restoreTrash(r *http.Request) (any, error) {
@@ -218,10 +249,53 @@ func (s *server) restoreTrash(r *http.Request) (any, error) {
 		return nil, err
 	}
 	if len(chosen.IDs) == 0 {
-		return nil, wire.Errorf(wire.CodeBadRequest, "name at least one entry of the trash").WithField("ids")
+		return nil, errNoEntry
 	}
 	t, err := s.Transfers.RestoreTrash(r.Context(), chosen.IDs)
 	return s.transfer(t), err
+}
+
+var errNoEntry = wire.Errorf(wire.CodeBadRequest, "name at least one entry of the trash").WithField("ids")
+
+// eraseTrash takes nothing for granted, because nobody can bring back what goes by mistake.
+func (s *server) eraseTrash(r *http.Request) (any, error) {
+	var chosen wire.EraseTrash
+	if err := decodeWithoutNull(r, &chosen); err != nil {
+		return nil, err
+	}
+	switch all := chosen.All; {
+	case (chosen.IDs == nil) == (all == nil):
+		return nil, wire.Errorf(wire.CodeBadRequest, "send either ids or all")
+	case all == nil && len(chosen.IDs) == 0:
+		return nil, errNoEntry
+	case all != nil && all.Seen == "":
+		return nil, wire.Errorf(wire.CodeBadRequest, "seen is missing; it comes with the totals of the trash that the user has seen").WithField("seen")
+	case all != nil:
+		if err := checkID(all.Connection); err != nil {
+			return nil, err
+		}
+	}
+	t, err := s.Transfers.EraseTrash(r.Context(), chosen)
+	return s.transfer(t), err
+}
+
+func (s *server) forgetTrash(r *http.Request) (any, error) {
+	var chosen wire.ForgetTrash
+	if err := decodeWithoutNull(r, &chosen); err != nil {
+		return nil, err
+	}
+	switch {
+	case (chosen.IDs == nil) == !chosen.Missing:
+		return nil, wire.Errorf(wire.CodeBadRequest, "send either ids or missing")
+	case !chosen.Missing && len(chosen.IDs) == 0:
+		return nil, errNoEntry
+	case !chosen.Missing && chosen.Connection != nil:
+		return nil, wire.Errorf(wire.CodeBadRequest, "a connection goes only with missing").WithField("connection")
+	}
+	if err := checkID(chosen.Connection); err != nil {
+		return nil, err
+	}
+	return s.Transfers.ForgetEntries(r.Context(), chosen)
 }
 
 // transfer is t as clients may see it.

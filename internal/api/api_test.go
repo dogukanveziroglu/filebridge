@@ -553,7 +553,7 @@ func TestEmptyListsAreNotNull(t *testing.T) {
 		"POST /v1/connections/c_1/check": `{"complete":true,"warnings":[]}`,
 		"GET /v1/transfers":              `[]`,
 		"GET /v1/transfers/t_1/items":    `{"items":[],"next":null}`,
-		"GET /v1/trash":                  `{"entries":[],"next":null}`,
+		"GET /v1/trash":                  `{"entries":[],"next":null,"totals":null}`,
 	} {
 		method, path, _ := strings.Cut(target, " ")
 		if w := f.do(method, path, "", nil); w.Body.String() != want {

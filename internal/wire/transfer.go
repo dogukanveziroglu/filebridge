@@ -12,12 +12,13 @@ type Location struct {
 // Operation is what a transfer does with its sources.
 type Operation string
 
-// The operations. None of them deletes anything for good.
+// The operations. Only an erase deletes anything for good.
 const (
 	OperationCopy    Operation = "copy"    // the default
 	OperationMove    Operation = "move"    // gives things another place in their connection, or another name
 	OperationDelete  Operation = "delete"  // puts things into the trash
 	OperationRestore Operation = "restore" // brings things back from the trash; made by the routes for that
+	OperationErase   Operation = "erase"   // deletes for good what is in the trash; made by the route for that
 )
 
 // The answers to "the name exists already at the target". Nothing is ever replaced.
@@ -79,22 +80,26 @@ const (
 type Transfer struct {
 	ID        string    `json:"id"`
 	Operation Operation `json:"operation"`
-	// Sources are what the user has chosen. For a restore, they are the places from which the things
-	// were deleted.
+	// Sources are what the user has chosen. For a restore and an erase, they are the places from
+	// which the things were deleted. An erase can have very many, and shows only the first ones;
+	// Files.Total is how many there are.
 	Sources []Location `json:"sources"`
-	// Target is null for a delete and a restore.
+	// Target is null for a delete, a restore and an erase.
 	Target     *Location `json:"target"`
 	Name       string    `json:"name"`        // the new name of the only source, or ""
-	OnConflict string    `json:"on_conflict"` // "" for a delete and a restore
+	OnConflict string    `json:"on_conflict"` // "" without a target
 	// Folders are those in which something appears or disappears, each once. Who shows one of
 	// them reads it again when the transfer has ended. A restore can also make them again, and then
-	// they appear in the folders above.
+	// they appear in the folders above. An erase has none.
 	Folders []Location `json:"folders"`
 	// InTrash is how many things of this transfer are in the trash and can be put back. A folder
 	// counts as one.
-	InTrash int64         `json:"in_trash"`
-	State   TransferState `json:"state"`
-	Reason  *ErrorPayload `json:"reason"`
+	InTrash int64 `json:"in_trash"`
+	// Erased is how many files and folders an erase has deleted since it has begun or gone on, with
+	// all that was inside of the folders. It is 0 when nothing is being deleted.
+	Erased int64         `json:"erased"`
+	State  TransferState `json:"state"`
+	Reason *ErrorPayload `json:"reason"`
 	// Scanned is false while the folders are still being read, and Files and Bytes grow.
 	Scanned    bool       `json:"scanned"`
 	Files      FileCounts `json:"files"`
@@ -135,7 +140,8 @@ const (
 	ItemCopying    ItemState = "copying"
 	ItemVerifying  ItemState = "verifying"
 	ItemCommitting ItemState = "committing"
-	ItemMoving     ItemState = "moving" // the server renames it: to its new place, to the trash or back
+	ItemMoving     ItemState = "moving"  // the server renames it: to its new place, to the trash or back
+	ItemErasing    ItemState = "erasing" // it is being deleted for good
 	ItemDone       ItemState = "done"
 	ItemSkipped    ItemState = "skipped"
 	ItemFailed     ItemState = "failed"
@@ -147,8 +153,8 @@ const (
 type TransferItem struct {
 	ID     string     `json:"id"`
 	Kind   *EntryKind `json:"kind"`   // null as long as nobody has looked
-	Source Location   `json:"source"` // for a restore, the place in the trash
-	Target *Location  `json:"target"` // null for a delete
+	Source Location   `json:"source"` // for a restore and an erase, the place in the trash
+	Target *Location  `json:"target"` // null for a delete and an erase
 	// Trashed is where a deleted thing is now. It is null when the thing is not in the trash, or
 	// not any more.
 	Trashed *Location `json:"trashed"`
@@ -190,19 +196,88 @@ type TrashEntry struct {
 	Size       *int64     `json:"size"` // only of a file
 	DeletedAt  time.Time  `json:"deleted_at"`
 	Transfer   string     `json:"transfer"` // the id of the transfer that has put it there, or ""
-	// Restoring is true while a transfer is on its way that brings it back.
+	// Holds is how many other entries are inside of it. They go with it.
+	Holds int64 `json:"holds"`
+	// Restoring is true while a transfer is on its way that brings it back, and Erasing while one is
+	// that deletes it for good.
 	Restoring bool `json:"restoring"`
+	Erasing   bool `json:"erasing"`
+	// Incomplete is true for a folder of which a part can be gone, because an erase has begun with it
+	// and not come to its end, and for everything inside of it. It cannot be put back any more, only
+	// deleted for good.
+	Incomplete bool `json:"incomplete"`
+	// Unclear is true if nobody knows whether it has got here, and whether all of it has.
+	Unclear bool `json:"unclear"`
+	// Problem is why the last try to put it back or to delete it for good has failed.
+	Problem *ErrorPayload `json:"problem"`
 }
 
-// Trash is one page of GET /v1/trash?connection=&cursor=, the newest first.
+// Trash is one page of GET /v1/trash?connection=&before=&cursor=, the newest first. The first two are
+// those of TrashFilter.
 type Trash struct {
 	Entries []TrashEntry `json:"entries"`
 	Next    *string      `json:"next"`
+	// Totals are about all entries that match, and not only about this page. Pages after the first
+	// have none.
+	Totals *TrashTotals `json:"totals"`
+}
+
+// TrashTotals say what an erase of all entries that match would take.
+type TrashTotals struct {
+	// Things also counts those that are inside of others that match. The transfer has no items for them.
+	Things int64 `json:"things"`
+	Bytes  int64 `json:"bytes"` // of the files
+	// Unsized is how many of them have no known size, such as all folders.
+	Unsized int64 `json:"unsized"`
+	// Left are those that would stay, because another transfer works with them or nobody knows
+	// whether all of them is there. The other numbers do not count them.
+	Left int64 `json:"left"`
+	// Holds is how many entries do not match and are inside of one that does. They go with it.
+	Holds int64 `json:"holds"`
+	// Seen stands for exactly these entries. An erase of all of them has to send it.
+	Seen string `json:"seen"`
 }
 
 // RestoreTrash is the body of POST /v1/trash/restore.
 type RestoreTrash struct {
 	IDs []string `json:"ids"`
+}
+
+// EraseTrash is the body of POST /v1/trash/erase, with either IDs or All.
+type EraseTrash struct {
+	IDs []string  `json:"ids,omitempty"`
+	All *AllTrash `json:"all,omitempty"`
+}
+
+// TrashFilter chooses entries of the trash.
+type TrashFilter struct {
+	// Connection is null for the entries of all connections. An empty one is sent as it is, and
+	// refused: it is the variable of a script that was not set, and must not mean all of them.
+	Connection *string    `json:"connection,omitzero"`
+	Before     *time.Time `json:"before,omitzero"` // only what was deleted before
+}
+
+// AllTrash is everything in the trash that matches, as GET /v1/trash shows it with the same filter.
+type AllTrash struct {
+	TrashFilter
+	// Seen is that of the totals which the user has seen. If something would go that they have not counted,
+	// the error is "changed" and nothing happens.
+	Seen string `json:"seen"`
+}
+
+// ForgetTrash is the body of POST /v1/trash/forget, with either IDs or Missing. It takes entries off
+// the list and touches no file. All of them must have a problem.
+type ForgetTrash struct {
+	IDs []string `json:"ids,omitempty"`
+	// Missing stands for all entries that were not found at their places in the trash, of one
+	// connection if that is set.
+	Missing    bool    `json:"missing,omitempty"`
+	Connection *string `json:"connection,omitzero"`
+}
+
+// ForgottenTrash is the answer to POST /v1/trash/forget.
+type ForgottenTrash struct {
+	Removed int `json:"removed"`
 }
 
 // NewFolder is the body of POST /v1/connections/{id}/folders. With Parents, the folders above are

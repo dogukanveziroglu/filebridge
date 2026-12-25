@@ -11,6 +11,7 @@ import (
 var released = []string{
 	"9408ec56d15bd651eb850d611a67fe42c00a9a616fc01103fdd3a7e17d250aec",
 	"381450cc361c65141660c20294ad42d9e6072dafa0190167edfee2d479b576be",
+	"f116553a05b1e761aa15c7b06ac4d30dcfdc6b582f7f0cac707ebf5a05e890a5",
 }
 
 // At every start, the text of the tables is compared with that of a new database, and SQLite keeps the

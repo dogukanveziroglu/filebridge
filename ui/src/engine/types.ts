@@ -132,8 +132,11 @@ export interface Location {
   path: string
 }
 
-/** What a transfer does. A restore is only made by restoreTransfer and restoreTrash. */
-export type Operation = 'copy' | 'move' | 'delete' | 'restore'
+/**
+ * What a transfer does. A restore is only made by restoreTransfer and restoreTrash, and an erase, which
+ * deletes for good, only by eraseTrash.
+ */
+export type Operation = 'copy' | 'move' | 'delete' | 'restore' | 'erase'
 
 /** What happens if the name exists already at the target. `fail` is only for a move. */
 export type OnConflict = 'keep_both' | 'skip' | 'fail'
@@ -163,8 +166,9 @@ export type TransferState = 'active' | 'waiting' | 'paused' | 'finished' | 'canc
 export interface Transfer {
   id: string
   operation: Operation
+  /** What the user has chosen. An erase shows only the first ones: `files.total` is how many there are. */
   sources: Location[]
-  /** Null for a delete and a restore. */
+  /** Null for a delete, a restore and an erase. */
   target: Location | null
   name: string
   on_conflict: string
@@ -172,6 +176,8 @@ export interface Transfer {
   folders: Location[]
   /** How many of its things are in the trash and can be put back. */
   in_trash: number
+  /** How many files and folders an erase has deleted since it has begun or gone on. */
+  erased: number
   state: TransferState
   reason: ErrorPayload | null
   scanned: boolean
@@ -207,6 +213,7 @@ export type ItemState =
   | 'verifying'
   | 'committing'
   | 'moving'
+  | 'erasing'
   | 'done'
   | 'skipped'
   | 'failed'
@@ -216,8 +223,9 @@ export interface TransferItem {
   id: string
   /** Null as long as nobody has looked. */
   kind: EntryKind | null
+  /** For a restore and an erase, the place in the trash. */
   source: Location
-  /** Null for a delete. */
+  /** Null for a delete and an erase. */
   target: Location | null
   /** Where a deleted thing is now. Null if it is not in the trash, or not any more. */
   trashed: Location | null
@@ -246,18 +254,72 @@ export interface TrashEntry {
   deleted_at: string
   /** The transfer that has put it there, or "". It can be gone from the list. */
   transfer: string
+  /** How many other entries are inside of it. They go with it. */
+  holds: number
   /** A transfer is on its way that brings it back. */
   restoring: boolean
+  /** A transfer is on its way that deletes it for good. */
+  erasing: boolean
+  /** A part of this folder can be gone. It cannot be put back any more, only deleted for good. */
+  incomplete: boolean
+  /** Nobody knows whether it has got here, and whether all of it has. */
+  unclear: boolean
+  /** Why the last try to put it back or to delete it for good has failed. */
+  problem: ErrorPayload | null
 }
 
-/** One page of the trash, the newest first. */
+/** One page of the trash, the newest first. Only the first page has the totals. */
 export interface Trash {
   entries: TrashEntry[]
   next: string | null
+  totals: TrashTotals | null
+}
+
+/** What an erase of all entries that match would take. */
+export interface TrashTotals {
+  things: number
+  /** Of the files. */
+  bytes: number
+  /** How many of them have no known size, such as all folders. */
+  unsized: number
+  /** Those that would stay. The other numbers do not count them. */
+  left: number
+  /** How many entries do not match and are inside of one that does. They go with it. */
+  holds: number
+  /** Stands for exactly these entries. An erase of all of them has to send it. */
+  seen: string
 }
 
 export interface RestoreTrash {
   ids: string[]
+}
+
+/** Has either `ids` or `all`. */
+export interface EraseTrash {
+  ids?: string[]
+  all?: AllTrash
+}
+
+export interface TrashFilter {
+  /** Without it, those of all connections. */
+  connection?: string
+  before?: string
+}
+
+export interface AllTrash extends TrashFilter {
+  /** That of the totals which the user has seen. */
+  seen: string
+}
+
+/** Has either `ids` or `missing`, which stands for all entries that were not found at their places. */
+export interface ForgetTrash {
+  ids?: string[]
+  missing?: boolean
+  connection?: string
+}
+
+export interface ForgottenTrash {
+  removed: number
 }
 
 export interface NewFolder {

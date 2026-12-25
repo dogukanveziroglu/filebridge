@@ -134,6 +134,7 @@ export class FakeTransfers {
       ...what,
       folders: what.folders.filter((place, n, all) => all.findIndex((each) => isSame(each, place)) === n),
       in_trash: 0,
+      erased: 0,
       state: 'active',
       reason: null,
       scanned: !copy,

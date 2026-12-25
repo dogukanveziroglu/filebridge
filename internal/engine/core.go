@@ -113,7 +113,9 @@ type behind interface {
 	Create(ctx context.Context, n wire.NewTransfer) (wire.Transfer, error)
 	Restore(ctx context.Context, id string) (wire.Transfer, error)
 	RestoreTrash(ctx context.Context, ids []string) (wire.Transfer, error)
-	Trash(ctx context.Context, connection, cursor string) (wire.Trash, error)
+	Trash(ctx context.Context, which wire.TrashFilter, cursor string) (wire.Trash, error)
+	EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Transfer, error)
+	ForgetEntries(ctx context.Context, f wire.ForgetTrash) (wire.ForgottenTrash, error)
 }
 
 // Create refuses paths that no server can have, connections that do not exist, and what must not be
@@ -176,15 +178,46 @@ func (t *transfers) RestoreTrash(ctx context.Context, ids []string) (wire.Transf
 
 // Trash refuses connections that do not exist: an empty list would say that nothing was deleted there.
 // The list itself can also be read while the store is locked.
-func (t *transfers) Trash(ctx context.Context, connection, cursor string) (wire.Trash, error) {
+func (t *transfers) Trash(ctx context.Context, which wire.TrashFilter, cursor string) (wire.Trash, error) {
 	t.core.using.RLock() // or the list could be empty because the connection is just being deleted
 	defer t.core.using.RUnlock()
-	if connection != "" {
-		if _, err := t.core.Get(connection); wire.CodeOf(err) == wire.CodeNotFound {
-			return wire.Trash{}, err
+	if err := t.exists(which.Connection); err != nil {
+		return wire.Trash{}, err
+	}
+	return t.behind.Trash(ctx, which, cursor)
+}
+
+// EraseTrash implements api.Transfers, with the checks of Restore and Trash.
+func (t *transfers) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Transfer, error) {
+	t.core.using.RLock()
+	defer t.core.using.RUnlock()
+	if e.All != nil {
+		if err := t.exists(e.All.Connection); err != nil {
+			return wire.Transfer{}, err
 		}
 	}
-	return t.behind.Trash(ctx, connection, cursor)
+	return t.behind.EraseTrash(ctx, e)
+}
+
+// ForgetEntries implements api.Transfers, like EraseTrash.
+func (t *transfers) ForgetEntries(ctx context.Context, f wire.ForgetTrash) (wire.ForgottenTrash, error) {
+	t.core.using.RLock()
+	defer t.core.using.RUnlock()
+	if err := t.exists(f.Connection); err != nil {
+		return wire.ForgottenTrash{}, err
+	}
+	return t.behind.ForgetEntries(ctx, f)
+}
+
+// exists returns not_found if there is certainly no such connection. Nil stands for all of them.
+func (t *transfers) exists(connection *string) error {
+	if connection == nil {
+		return nil
+	}
+	if _, err := t.core.Get(*connection); wire.CodeOf(err) == wire.CodeNotFound {
+		return err
+	}
+	return nil
 }
 
 // Clear keeps what somebody may still have to look at: failures, warnings and transfers that

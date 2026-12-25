@@ -36,11 +36,13 @@ const (
 )
 
 // What a step does with an item, in the columns how and step. What the user has chosen for a move,
-// a delete or a restore is one item each, from queued over copying to done. Clients see that as moving.
+// a delete, a restore or an erase is one item each, from queued over copying to done. Clients see that
+// as moving or erasing.
 const (
 	byCopy  = "copy"
 	byMove  = "move" // within its connection, also back from the trash
 	toTrash = "trash"
+	toErase = "erase" // out of the trash, for good
 )
 
 // The kinds of such an item that are not the same as in the API.
@@ -76,7 +78,7 @@ type transfer struct {
 	id           string
 	operation    wire.Operation
 	connections  []string       // of the sources, each once
-	target       wire.Location  // empty for a delete and a restore
+	target       wire.Location  // empty for a delete, a restore and an erase
 	name         string         // the new name of the only source, or ""
 	targetHas    string         // the name of something that the client has seen in the target folder, or ""
 	mount        sql.NullString // of the disk with the target folder; see internal/state
@@ -119,9 +121,11 @@ func scanTransfer(row scanner) (transfer, error) {
 	return t, damaged(errors.Join(json.Unmarshal([]byte(connections), &t.connections), json.Unmarshal([]byte(warnings), &t.warnings)))
 }
 
-// copies reports whether the transfer copies. The others give things another place, with one request
-// for each, and need neither the planner nor a marker.
+// copies reports whether the transfer copies. The others give things another place or delete them, and
+// need neither the planner nor a marker.
 func (t transfer) copies() bool { return t.operation == wire.OperationCopy }
+
+func (t transfer) erases() bool { return t.operation == wire.OperationErase }
 
 // needs returns the connections of a step that works with a source. No step may have the empty name of
 // a target that does not exist, because that is the gate of the database.
@@ -167,13 +171,13 @@ type item struct {
 	attempts      int
 	renames       int
 	reason        *wire.ErrorPayload
-	inside        int64
+	inside        int64 // see internal/state
 	existed       bool
 	problem       *wire.ErrorPayload
 	outdated      bool // it was skipped although the file at the target differs; only the transfer counts that
 	how           string
 	seen          seen
-	trash         int64 // the number of what the item brings back from the trash, or 0
+	trash         int64 // the number of what the item brings back from the trash or deletes for good, or 0
 }
 
 // seen is what a client has shown of something that the user chose. It is all empty if nobody has.
@@ -247,7 +251,8 @@ func (it item) contents() int64 {
 // upload is a row of the table uploads.
 //
 // It can also be a move that has begun, see step. Then Item is that of the Move, and Seen is what Look
-// has said about the thing.
+// has said about the thing. For an erase, Source and Target are the folder in which it deletes, and item is
+// one of those that it is about.
 type upload struct {
 	n, transfer, item int64 // the item is 0 for a marker
 	Upload

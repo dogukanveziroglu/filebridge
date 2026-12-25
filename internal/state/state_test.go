@@ -163,6 +163,47 @@ func TestMigrations(t *testing.T) {
 	}
 }
 
+// Before there were doubts, only the items knew of a move that was given up without knowing its end. After the
+// update, nothing that depends on one may count as certain.
+func TestDoubtsOfAnOldDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), fileName)
+	db := &DB{write: connect(path, 1, "_txlock=immediate"), read: connect(path, 1)}
+	t.Cleanup(func() { db.Close() })
+	if err := db.prepare(migrations[:2]); err != nil {
+		t.Fatal(err)
+	}
+	err := db.Write(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`
+			INSERT INTO trash (n, id, transfer, transfer_id, item, connection, path, place, place_key, kind, created_at) VALUES
+				(1, 'deleted',  1, 't_1', 1, 'c', 'd',   't/d',     'T/D',     'tree', 0),
+				(2, 'other',    1, 't_1', 2, 'c', 'e',   't/e',     'T/E',     'tree', 0),
+				(3, 'restored', 1, 't_1', 3, 'c', 'f/x', 'new/t/x', 'NEW/T/X', 'file', 0);
+			INSERT INTO items (n, transfer, kind, source_connection, source_path, target_path, state, how, trash, seen) VALUES
+				(1, 1, 'tree', 'c', 'd',     'd',     'failed',   'trash', 0, '{"tried":"deleted"}'),
+				(2, 1, 'tree', 'c', 'e',     'e',     'done',     'trash', 0, NULL),
+				(3, 1, 'file', 'c', 'f/x',   'x',     'done',     'trash', 0, NULL),
+				(4, 2, 'file', 'c', 'f/t/x', 'f/x (2)', 'failed', 'move',  3, '{"kind":"file","tried":"b","left":true}'),
+				(5, 3, 'tree', 'c', 'g',     'h/g',   'failed',   'move',  0, '{"tried":"c"}'),
+				(6, 3, 'tree', 'c', 'i',     'h/i',   'failed',   'move',  0, '{"kind":"folder"}'),
+				(7, 4, 'tree', 'c', 'j',     'j',     'failed',   'trash', 0, '{"tried":"came back"}'),
+				(8, 5, 'tree', 'k', 'l',     'm/l',   'failed',   'move',  0, '{"tried":"d"}'),
+				(9, 6, 'file', 'c', 'n',     'n',     'queued',   'copy',  0, NULL)`)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.prepare(migrations); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	err = db.write.QueryRow("SELECT group_concat(format('%s %d %s %s:%s>%s %d %d', id, item, step, connection, source, target, ignore_case, last), char(10) ORDER BY item) FROM doubts").Scan(&got)
+	want := "deleted 1 trash c:d>t/d 1 3\nb 4 move c:new/t/x>f/x (2) 1 3\nc 5 move c:g>h/g 1 3"
+	if err != nil || got != want { // there is no trash at k
+		t.Errorf("got\n%s\nwant\n%s\n%v", got, want, err)
+	}
+}
+
 func TestNewerVersion(t *testing.T) {
 	dir := t.TempDir()
 	db := open1(t, dir)
@@ -660,4 +701,26 @@ func TestWriteTogetherOnFullDisk(t *testing.T) {
 	if err := db.WriteTogether(insert("four")); err != nil {
 		t.Errorf("afterwards: %v", err)
 	}
+}
+
+// Whoever cannot write something down wants to say why.
+func TestIsFull(t *testing.T) {
+	db := open1(t, t.TempDir())
+	addTransfer(t, db, "first")
+	if err := db.Write(t.Context(), func(tx *sql.Tx) error { _, err := tx.Exec("PRAGMA max_page_count = 1"); return err }); err != nil {
+		t.Fatal(err)
+	}
+	err := db.Write(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.Exec("INSERT INTO sources (transfer, list) VALUES (1, ?)", strings.Repeat("x", 1<<20))
+		return err
+	})
+	if !IsFull(err) || !IsFull(fmt.Errorf("wrapped: %w", err)) {
+		t.Errorf("a full disk: %v", err)
+	}
+	for _, err := range []error{nil, errors.New("something else"), ErrDamaged} {
+		if IsFull(err) {
+			t.Errorf("%v is not about a full disk", err)
+		}
+	}
+	addTransfer(t, db, "second") // which needs no more room
 }

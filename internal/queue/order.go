@@ -13,6 +13,10 @@ import (
 // time it begins. So a new transfer is refused if something goes away that is the same as, above or
 // below something that a transfer which has not ended reads, writes or takes away. It does not matter
 // which of the two takes it away.
+//
+// An erase takes its things away and works in the folder of their operation. But a copy leaves out every
+// trash that it finds. So these two are only in the way of each other where something that the copy has
+// chosen is itself in a trash.
 
 // place is a path as it is compared here: without case, because nobody has asked the server for its
 // rules yet. That can refuse too much, but never too little.
@@ -71,23 +75,34 @@ type request struct {
 	items    []item
 
 	touches, takes places // everything, and what goes away
+	inTrash        places // of a copy, everything that is in a trash
 }
 
 // use notes the places that the request works with.
 func (q *request) use() {
+	operation := "a new one"
+	if q.id != "" { // a delete that is tried again uses the same folder in the trash
+		operation = q.operationName()
+	}
 	for _, it := range q.items {
-		goes := it.how != byCopy
-		q.touches.add(it.source)
-		if goes {
-			q.takes.add(it.source)
-		}
+		q.add(it.source, it.how != byCopy)
 		if it.how != toTrash {
-			q.touches.add(it.goal(q.transfer))
+			q.add(it.goal(q.transfer), it.how == toErase)
 			continue
 		}
-		for _, at := range trashOf(it.source, "a new one") {
-			q.touches.add(at)
+		for _, at := range trashOf(it.source, operation) {
+			q.add(at, false)
 		}
+	}
+}
+
+func (q *request) add(at wire.Location, goes bool) {
+	q.touches.add(at)
+	if goes {
+		q.takes.add(at)
+	}
+	if q.copies() && isInTrash(at.Path) {
+		q.inTrash.add(at)
 	}
 }
 
@@ -103,7 +118,8 @@ func trashOf(source wire.Location, operation string) (folders []wire.Location) {
 	return folders
 }
 
-// goal is where an item goes, but not for one that is deleted.
+// goal is where an item goes, but not for one that is deleted. For one that is deleted for good, it is the
+// folder of the operation.
 func (it item) goal(t transfer) wire.Location {
 	at := wire.Location{Connection: t.target.Connection, Path: it.targetPath}
 	if !t.copies() {
@@ -126,24 +142,51 @@ const openItems = `SELECT transfers.id, transfers.created_at, items.how, items.s
 const openUploads = `SELECT coalesce((SELECT id FROM transfers WHERE n = uploads.transfer), ''), 0, step, source_connection, source_path, target_connection, target_path
 	FROM uploads WHERE transfer <> ?`
 
-// refuse returns in_use if another transfer is in the way of the request.
-func (q *request) refuse(tx *sql.Tx) error {
+// openTrash is what the transfers that have not ended have put into the trash. They still use the folders
+// there.
+const openTrash = `SELECT transfers.id, 0, 'trash', '', '', trash.connection, trash.place
+	FROM transfers CROSS JOIN trash INDEXED BY trash_by_transfer ON trash.transfer = transfers.n
+	WHERE transfers.state IN ('active', 'paused') AND transfers.n <> ?`
+
+// work is what another transfer does with one thing.
+type work struct {
+	id     string // of the transfer, or "" if it was removed
+	how    string
+	source wire.Location   // its connection is empty if there is none
+	goals  []wire.Location // where it goes, or can go
+}
+
+// others calls fn for everything that the other transfers do, as far as it can be in the way of the
+// request, until the first error.
+func (q *request) others(tx *sql.Tx, fn func(work) error) error {
 	onlyTaking := ""
-	if len(q.takes.at) == 0 {
+	if q.copies() {
 		// Two copies are never in the way of each other, and there can be large ones.
 		onlyTaking = " AND %s <> 'copy'"
 	}
-	for _, query := range []string{
+	queries := []string{
 		openItems + strings.ReplaceAll(onlyTaking, "%s", "transfers.operation"),
 		openUploads + strings.ReplaceAll(onlyTaking, "%s", "step"),
-	} {
+	}
+	if q.erases() {
+		queries = append(queries, openTrash)
+	}
+	for _, query := range queries {
 		rows, err := tx.Query(query, q.n)
 		if err != nil {
 			return err
 		}
-		if err := q.compare(rows); err != nil {
+		if err := eachWork(rows, fn); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// refuse returns in_use if another transfer is in the way of the request.
+func (q *request) refuse(tx *sql.Tx) error {
+	if err := q.others(tx, q.compare); err != nil {
+		return err
 	}
 	for _, at := range q.takes.at {
 		// It is not at the name of its upload, so the paths do not tell.
@@ -163,36 +206,64 @@ func (q *request) refuse(tx *sql.Tx) error {
 	return nil
 }
 
-func (q *request) compare(rows *sql.Rows) error {
+func eachWork(rows *sql.Rows, fn func(work) error) error {
 	defer rows.Close()
 	for rows.Next() {
-		var id, how string
+		var w work
 		var createdAt int64
-		var source, target wire.Location
-		if err := rows.Scan(&id, &createdAt, &how, &source.Connection, &source.Path, &target.Connection, &target.Path); err != nil {
+		var target wire.Location
+		if err := rows.Scan(&w.id, &createdAt, &w.how, &w.source.Connection, &w.source.Path, &target.Connection, &target.Path); err != nil {
 			return err
 		}
-		if source.Connection != "" {
-			if at, found := q.takes.meet(source); found {
-				return errInTheWay(id, at, true)
-			}
-			if how != byCopy {
-				if at, found := q.touches.meet(source); found {
-					return errInTheWay(id, at, false)
-				}
-			}
+		w.goals = []wire.Location{target}
+		if w.how == toTrash && createdAt != 0 { // then the target is only a name; an upload has the real place
+			w.goals = trashOf(w.source, transfer{id: w.id, createdAt: time.UnixMilli(createdAt)}.operationName())
 		}
-		targets := []wire.Location{target}
-		if how == toTrash && createdAt != 0 { // then the target is only a name; an upload has the real place
-			targets = trashOf(source, transfer{id: id, createdAt: time.UnixMilli(createdAt)}.operationName())
-		}
-		for _, target := range targets {
-			if at, found := q.takes.meet(target); found {
-				return errInTheWay(id, at, true)
-			}
+		if err := fn(w); err != nil {
+			return err
 		}
 	}
 	return rows.Err()
+}
+
+// places are those at which something else must not go away.
+func (w work) places() []wire.Location {
+	if w.source.Connection == "" {
+		return w.goals
+	}
+	return append([]wire.Location{w.source}, w.goals...)
+}
+
+// goes are those of its places from which something goes away.
+func (w work) goes() []wire.Location {
+	switch w.how {
+	case byCopy:
+		return nil
+	case toErase:
+		return w.places()
+	}
+	return w.places()[:len(w.places())-len(w.goals)]
+}
+
+// isBesideErase reports whether a place of a copy is of no interest for an erase.
+func (w work) isBesideErase(at wire.Location) bool { return w.how == byCopy && !isInTrash(at.Path) }
+
+func (q *request) compare(w work) error {
+	touches := &q.touches
+	if q.copies() && w.how == toErase {
+		touches = &q.inTrash
+	}
+	for _, at := range w.places() {
+		if mine, found := q.takes.meet(at); found && !(q.erases() && w.isBesideErase(at)) {
+			return errInTheWay(w.id, mine, true)
+		}
+	}
+	for _, at := range w.goes() {
+		if mine, found := touches.meet(at); found {
+			return errInTheWay(w.id, mine, false)
+		}
+	}
+	return nil
 }
 
 func errInTheWay(transfer string, at wire.Location, takes bool) error {

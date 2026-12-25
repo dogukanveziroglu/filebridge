@@ -133,10 +133,11 @@ func moveWithCrash(t *testing.T, piecewise bool, point string) (points []string)
 	return points
 }
 
-// TestMoveModel makes random moves, renames, deletes, restores and copies on overlapping paths, with
-// answers that are lost, servers that finish too late, a disk that comes and goes, an engine that
-// crashes, and a user who pauses and cancels. In the end, everything that has ever existed is at exactly
-// one place, and what is in the trash can be put back. FILEBRIDGE_MODEL_RUNS sets the number of runs.
+// TestMoveModel makes random moves, renames, deletes, restores, erases and copies on overlapping paths,
+// with answers that are lost, servers that finish too late, files that cannot be deleted, a disk that comes
+// and goes, an engine that crashes, and a user who pauses and cancels. In the end, everything that has ever
+// existed is at exactly one place, which the database can name, or was deleted for good because the user
+// has chosen it. What is in the trash can be put back. FILEBRIDGE_MODEL_RUNS sets the number of runs.
 func TestMoveModel(t *testing.T) {
 	t.Parallel()
 	runs, err := strconv.Atoi(cmp.Or(os.Getenv("FILEBRIDGE_MODEL_RUNS"), "16"))
@@ -170,12 +171,18 @@ type moveModel struct {
 	full    bool            // whether most changes of the database fail
 	away    bool            // whether the disk at "usb" of this computer is away
 	asked   map[string]bool // the transfers that were tried again in the end
+	steps   int             // how many different steps there are; the last ones are erases
+	// question is what the user was shown before everything in the trash is to go, and shown has the ids of
+	// the entries that were counted.
+	question wire.EraseTrash
+	shown    map[string]bool
 }
 
 func newMoveModel(t *testing.T, seed uint64) *moveModel {
 	m := &moveModel{
 		bench: newBench(t), random: rand.New(rand.NewPCG(seed, 2)), luck: rand.New(rand.NewPCG(seed, 3)),
 		things: map[*data]string{}, crashed: make(chan bool, 1), trouble: true, crashAt: -1, asked: map[string]bool{},
+		steps: 45 + 10*int(seed%2),
 	}
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -194,6 +201,11 @@ func newMoveModel(t *testing.T, seed uint64) *moveModel {
 	m.files.servers[there].names.IgnoreCase = seed%2 == 0
 	m.files.servers[there].noDot = seed%5 == 0
 	m.files.servers[there].piecewise = seed%3 == 0
+	m.files.servers[there].byItself = seed%4 >= 2
+	m.files.servers[there].takes = time.Duration(seed%5) * time.Second
+	m.files.servers[here].tells = seed%7 < 4
+	m.files.servers[here].scatters, m.files.servers[there].scatters = seed%3 == 1, seed%5 < 2
+	m.files.wished, m.files.erased = map[*data]bool{}, map[*data]bool{}
 	for _, connection := range []string{here, there} {
 		for _, path := range []string{"a", "b", "d/a", "d/b", "d/e/a", "d/e/c", "k/a", "k/l/m", "usb/a", "usb/f/b"} {
 			m.put(connection, path)
@@ -279,6 +291,119 @@ func (m *moveModel) some(connection string) (some []wire.Location) {
 	return some
 }
 
+// inside returns the files at some places and below them. If a disk is away, the user means what the list
+// says all the same. The caller holds the lock of the files.
+func (m *moveModel) inside(places ...wire.Location) map[*data]bool {
+	all := map[*data]bool{}
+	for _, at := range places {
+		v := m.files.servers[at.Connection]
+		for path, d := range v.files {
+			if within(path, at.Path, v.names.IgnoreCase) {
+				all[d] = true
+			}
+		}
+		if v.below == nil {
+			continue
+		}
+		for path, d := range v.below.files { // which is up to date only for the disk itself, see unplug
+			if within(path, v.outside, false) && within(path, at.Path, false) {
+				all[d] = true
+			}
+		}
+	}
+	return all
+}
+
+// wish notes for what a transfer takes away whether it may be deleted for good now.
+func (m *moveModel) wish(operation wire.Operation, items []wire.TransferItem) {
+	if operation == wire.OperationCopy {
+		return
+	}
+	var places []wire.Location
+	for _, it := range items {
+		places = append(places, it.Source)
+	}
+	for _, e := range m.trash("") { // the rest of a folder can have another name
+		if slices.Contains(places, at(e.Connection, e.Place)) {
+			places = append(places, at(e.Connection, partialOf(e.Place, e.ID)))
+		}
+	}
+	m.files.set(func() {
+		for d := range m.inside(places...) {
+			m.files.wished[d] = operation == wire.OperationErase
+		}
+	})
+}
+
+// ask looks at the trash before everything in it is to go.
+func (m *moveModel) ask() {
+	m.shown = map[string]bool{}
+	err := m.db.Read(m.t.Context(), func(tx *sql.Tx) error {
+		all, err := selectTrash(tx, wire.TrashFilter{}, nil)
+		m.question.All = &wire.AllTrash{Seen: all.totals.Seen}
+		for _, e := range all.rows {
+			m.shown[e.id] = true
+		}
+		return err
+	})
+	if err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+// eraseSome deletes some things in the trash for good, or everything that the user has seen there, perhaps
+// some time ago.
+func (m *moveModel) eraseSome() (wire.Transfer, error) {
+	entries := m.trash("")
+	if len(entries) == 0 {
+		return wire.Transfer{}, nil
+	}
+	if m.random.IntN(3) > 0 {
+		var e wire.EraseTrash
+		for range 1 + m.random.IntN(4) {
+			e.IDs = append(e.IDs, entries[m.random.IntN(len(entries))].ID)
+		}
+		return m.EraseTrash(m.t.Context(), e)
+	}
+	if m.question.All == nil || m.random.IntN(2) == 0 {
+		m.ask()
+	}
+	tr, err := m.EraseTrash(m.t.Context(), m.question)
+	if err != nil {
+		return tr, err
+	}
+	err = m.db.Read(m.t.Context(), func(tx *sql.Tx) error {
+		_, err := list(tx, func(row scanner) (id string, err error) {
+			if err = row.Scan(&id); err == nil && !m.shown[id] {
+				m.t.Errorf("the user has not seen that %s is to go", id)
+			}
+			return id, err
+		}, "SELECT trash.id FROM trash JOIN items ON items.trash = trash.n JOIN transfers ON transfers.n = items.transfer WHERE transfers.id = ?", tr.ID)
+		return err
+	})
+	return tr, err
+}
+
+// protect makes a file in the trash one that nobody can delete, or a folder there one with a mounted disk,
+// or ends that for all of them.
+func (m *moveModel) protect(protected bool) {
+	m.files.set(func() {
+		for _, v := range m.files.servers {
+			v.stuck, v.disks = map[string]bool{}, map[string]bool{}
+			if !protected {
+				continue
+			}
+			paths := slices.DeleteFunc(append(slices.Collect(maps.Keys(v.files)), slices.Collect(maps.Keys(v.folders))...), func(path string) bool { return !isInTrash(path) })
+			slices.Sort(paths)
+			if len(paths) > 0 {
+				path := paths[m.random.IntN(len(paths))]
+				v.stuck[path] = v.files[path] != nil
+				v.disks[path] = v.folders[path]
+			}
+		}
+	})
+}
+
 // note writes something down for whoever has to find out why a run has failed.
 func (m *moveModel) note(format string, args ...any) {
 	m.files.set(func() {
@@ -337,6 +462,7 @@ func (m *moveModel) run() {
 	})
 	m.recover()
 	m.fill(false)
+	m.protect(false)
 	time.Sleep(2 * longestPause)
 	m.files.set(func() { m.unplug(false) })
 	if m.away {
@@ -355,11 +481,30 @@ func (m *moveModel) run() {
 	// Whatever is in the trash comes back.
 	stuck := map[wire.Location]bool{}
 	for page := 0; ; page++ {
-		var ids []string
+		var ids, incomplete []string
 		for _, e := range m.trash("") {
-			if m.isAt(e.Connection, e.Place) && !stuck[at(e.Connection, e.Place)] {
+			if e.Incomplete {
+				incomplete = append(incomplete, e.ID)
+			} else if m.isAt(e.Connection, e.Place) && !stuck[at(e.Connection, e.Place)] {
 				ids = append(ids, e.ID)
 			}
+		}
+		if len(incomplete) > 0 { // it can only be deleted
+			tr, err := m.EraseTrash(m.t.Context(), wire.EraseTrash{IDs: incomplete})
+			if err != nil {
+				m.t.Fatal(err)
+			}
+			m.wish(tr.Operation, m.items(tr.ID, ""))
+			m.finish(tr.ID)
+			for _, it := range m.items(tr.ID, wire.ItemFailed) {
+				if it.Error.Code != wire.CodePathNotFound { // its folder is gone with the one around it
+					m.t.Errorf("not everything is gone: %+v, %+v", it, it.Error)
+				}
+			}
+			if tr := m.get(tr.ID); tr.Files.Done == 0 && len(ids) == 0 {
+				break
+			}
+			continue
 		}
 		if len(ids) == 0 || page == 5 {
 			break
@@ -488,11 +633,11 @@ func (m *moveModel) step() {
 	defer m.files.set(func() { m.trouble = true })
 	var tr wire.Transfer
 	var err error
-	n := m.random.IntN(40)
+	n := m.random.IntN(m.steps)
 	if open := m.unknown(); open != "" {
 		// The user reads that nobody knows where something is. Until that is found out, nobody moves
-		// anything else, and nobody throws the transfer away that says so.
-		id, n = open, []int{28, 29, 30, 31, 32, 33, 34, 35, 36, 38}[m.random.IntN(10)]
+		// anything else, and nobody throws the transfer away that says so. But he can delete things for good.
+		id, n = open, []int{28, 29, 30, 31, 32, 33, 34, 35, 36, 38, 40, 41, 42, 43, 44}[m.random.IntN(15)]
 	}
 	switch {
 	case n < 7:
@@ -536,6 +681,12 @@ func (m *moveModel) step() {
 		if time.Now().After(m.plugged) {
 			m.files.set(func() { m.unplug(!m.away) })
 		}
+	case n == 40:
+		m.protect(m.random.IntN(3) > 0)
+	case n == 41:
+		m.ask()
+	case n > 41:
+		tr, err = m.eraseSome()
 	case id == "":
 	case n < 37:
 		_, err = m.Pause(ctx, id)
@@ -548,7 +699,14 @@ func (m *moveModel) step() {
 	case n < 39:
 		_, err = m.Resume(ctx, id)
 		if err == nil {
-			_, err = m.Retry(ctx, id)
+			again, failed := wire.Transfer{}, map[string]bool{}
+			for _, it := range m.items(id, wire.ItemFailed) {
+				failed[it.ID] = true
+			}
+			if again, err = m.Retry(ctx, id); err == nil {
+				// By now they have the places that the list has.
+				m.wish(again.Operation, slices.DeleteFunc(m.items(id, ""), func(it wire.TransferItem) bool { return !failed[it.ID] }))
+			}
 		}
 	default:
 		err = m.Remove(ctx, id)
@@ -556,10 +714,18 @@ func (m *moveModel) step() {
 	m.note("STEP %s: %s %+v to %+v %q %s, %v", id, tr.Operation, tr.Sources, tr.Target, tr.Name, tr.ID, err)
 	if tr.ID != "" && err == nil {
 		m.ids = append(m.ids, tr.ID)
+		m.wish(tr.Operation, m.items(tr.ID, ""))
+	}
+	if tr.Operation == wire.OperationErase && m.random.IntN(3) == 0 {
+		// Whoever is shocked stops it soon.
+		time.Sleep(time.Duration(m.random.IntN(3000)) * time.Millisecond)
+		if _, err := m.Cancel(ctx, tr.ID); err != nil && !m.full {
+			m.t.Error(err)
+		}
 	}
 	if err != nil && !m.full {
 		switch wire.CodeOf(err) {
-		case wire.CodeBadRequest, wire.CodeInUse, wire.CodeNotFound, wire.CodeRemoteTimeout, wire.CodeRemoteUnreachable:
+		case wire.CodeBadRequest, wire.CodeInUse, wire.CodeNotFound, wire.CodeRemoteTimeout, wire.CodeRemoteUnreachable, wire.CodeChanged:
 		default:
 			m.t.Error(err)
 		}
@@ -584,7 +750,9 @@ func (m *moveModel) check(when string) {
 	entries := m.trash("")
 	isNamed := func(connection, path string) bool {
 		ignoreCase := m.files.servers[connection].names.IgnoreCase
-		return slices.ContainsFunc(entries, func(e wire.TrashEntry) bool { return e.Connection == connection && within(path, e.Place, ignoreCase) })
+		return slices.ContainsFunc(entries, func(e wire.TrashEntry) bool {
+			return e.Connection == connection && (within(path, e.Place, ignoreCase) || e.Incomplete && within(path, partialOf(e.Place, e.ID), ignoreCase))
+		})
 	}
 	m.files.set(func() {
 		found := map[*data][]string{}
@@ -601,6 +769,9 @@ func (m *moveModel) check(when string) {
 			}
 		}
 		for d, name := range m.things {
+			if m.files.erased[d] && len(found[d]) == 0 { // see unlink, which notes what nobody wanted to be deleted
+				continue
+			}
 			if len(found[d]) != 1 {
 				m.t.Errorf("%s, %s (%q) is at %q", when, name, d.text, found[d])
 			}

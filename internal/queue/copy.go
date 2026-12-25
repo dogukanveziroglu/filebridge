@@ -264,6 +264,9 @@ func (s *Service) settle(r *run) {
 		return
 	}
 	switch {
+	case u.step == toErase:
+		s.settleErase(r, it, u)
+		return
 	case u.step != byCopy:
 		s.settleMove(r, t, it, u)
 		return

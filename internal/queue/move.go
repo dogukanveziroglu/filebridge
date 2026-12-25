@@ -117,6 +117,9 @@ func checkName(n wire.NewTransfer) error {
 // foldersOf returns the folders in which a transfer makes something appear or disappear.
 func foldersOf(t transfer, sources []wire.Location) []wire.Location {
 	folders, known := []wire.Location{}, map[wire.Location]bool{}
+	if t.erases() {
+		return folders // what goes away is in a trash
+	}
 	add := func(at wire.Location) {
 		if !known[at] {
 			known[at] = true
@@ -151,7 +154,7 @@ func (p *pass) move(jobs []job) {
 	for ; total < mostMoves; total++ {
 		var best *run
 		for _, j := range jobs {
-			if j.stage != queued || j.copies() || running[j.n] >= mostMoves {
+			if j.stage != queued || j.copies() || j.erases() || running[j.n] >= mostMoves {
 				continue
 			}
 			i := slices.IndexFunc(j.steps, func(st step) bool { return !p.busy[st.item] && p.ready(st) })
@@ -370,6 +373,7 @@ func (s *Service) neverLeft(r *run, it item) {
 		}
 		return exec(tx,
 			sqlf("UPDATE items SET state = 'done', verified = ?, error = NULL, not_before = 0, starts = 0 WHERE n = ? AND state = 'queued'", byServer, it.n),
+			sqlf("DELETE FROM doubts WHERE id = (SELECT id FROM trash WHERE n = ?)", it.trash),
 			sqlf("DELETE FROM trash WHERE n = ?", it.trash))
 	})
 	s.tidy(r, it.source)
@@ -826,7 +830,11 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 		err = exec(tx,
 			sqlf("UPDATE items SET state = 'done', verified = ?, error = NULL, not_before = 0, starts = 0, seen = NULL WHERE n = ?", byServer, u.item),
 			sqlf("DELETE FROM uploads WHERE n = ?", u.n),
-			sqlf("UPDATE trash SET upload = 0 WHERE id = ? AND upload = ?", u.Item, u.n))
+			// If earlier tries of a delete have left a part in the trash, that has an entry of its own.
+			sqlf("DELETE FROM doubts WHERE id = ? OR ? AND item = ?", u.Item, u.step == toTrash, u.item))
+		if err == nil && u.step == toTrash {
+			err = arrived(tx, u)
+		}
 		if err == nil && (warning == "" || !isInTrash(u.Source.Path)) { // it may still be there
 			from, err = moveTrash(tx, u, it, rules.IgnoreCase, others)
 		}
@@ -853,13 +861,15 @@ func (s *Service) notMoved(r *run, t transfer, it item, u upload, err error) {
 		err = errInterrupted
 	}
 	it.seen.Tried = ""
-	_ = s.write(r, func(tx *sql.Tx) error {
-		return exec(tx,
-			sqlf("DELETE FROM uploads WHERE n = ?", u.n),
-			sqlf("DELETE FROM trash WHERE id = ? AND upload = ?", u.Item, u.n),
-			sqlf("UPDATE items SET seen = ? WHERE n = ?", packSeen(it.seen), it.n),
-			s.outcome(it, queued, err))
-	})
+	changes := []statement{
+		sqlf("DELETE FROM uploads WHERE n = ?", u.n),
+		sqlf("DELETE FROM trash WHERE id = ? AND upload = ?", u.Item, u.n),
+		sqlf("DELETE FROM doubts WHERE id = ?", u.Item),
+		sqlf("UPDATE items SET seen = ? WHERE n = ?", packSeen(it.seen), it.n),
+		s.outcome(it, queued, err),
+	}
+	changes = append(changes, it.tellTrash()...)
+	_ = s.write(r, func(tx *sql.Tx) error { return exec(tx, changes...) })
 	if u.step == toTrash {
 		s.tidy(r, u.Target)
 	}
@@ -887,6 +897,7 @@ func (s *Service) unclear(r *run, t transfer, it item, u upload, err error) {
 	}
 	reason := s.payload(wire.Errorf(code, "nobody knows whether %q was moved; look for it %s: %s", shown(u.Source), u.whereToLook(), message(err)))
 	it.seen.Tried, it.seen.Left = u.Item, errors.Is(err, errBothPlaces)
+	rules, rulesErr := s.rules(s.ctx, r, u.Source.Connection)
 	s.log.Warn("the end of a move is not known", "transfer", t.id, "from", u.Source.Path, "to", u.Target.Path, "error", err)
 	_ = s.write(r, func(tx *sql.Tx) error {
 		if t.state == cancelled { // whose files nobody looks at any more
@@ -894,11 +905,19 @@ func (s *Service) unclear(r *run, t transfer, it item, u upload, err error) {
 				return err
 			}
 		}
-		return exec(tx,
+		if u.step == toTrash {
+			if err := arrived(tx, u); err != nil {
+				return err
+			}
+		}
+		if err := leaveDoubt(tx, u, rulesErr != nil || rules.IgnoreCase); err != nil {
+			return err
+		}
+		return exec(tx, append([]statement{
 			sqlf("DELETE FROM uploads WHERE n = ?", u.n),
-			sqlf("UPDATE trash SET upload = 0 WHERE id = ? AND upload = ?", u.Item, u.n),
 			sqlf("UPDATE items SET state = 'failed', error = ?, attempts = ?, not_before = 0, starts = 0, seen = ? WHERE n = ?",
-				packReason(reason), u.tries+1, packSeen(it.seen), u.item))
+				packReason(reason), u.tries+1, packSeen(it.seen), u.item),
+		}, it.tellTrash()...)...)
 	})
 }
 

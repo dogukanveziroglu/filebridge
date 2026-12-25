@@ -38,7 +38,7 @@ function goStructs(): Record<string, string[]> {
   const structs: Record<string, string[]> = {}
   for (const [, name = '', body = ''] of go.matchAll(/^type (\w+) struct \{\n([\s\S]*?)^\}/gm)) {
     if (notForBrowsers.includes(name)) continue
-    const fields = [...body.matchAll(/^\t\w+\s+(\S+)\s+`json:"(\w+)(,omitempty)?"`/gm)].map(
+    const fields = [...body.matchAll(/^\t\w+\s+(\S+)\s+`json:"(\w+)(,omit(?:empty|zero))?"`/gm)].map(
       ([, type = '', field = '', empty]) => {
         const optional = empty !== undefined
         return `${field}${optional ? '?' : ''}: ${narrower[`${name}.${field}`] ?? typeOf(type, optional)}`

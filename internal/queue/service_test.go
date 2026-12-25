@@ -52,7 +52,7 @@ func (b *bench) open() {
 	if b.prepare != nil {
 		b.prepare()
 	}
-	b.Service, err = Open(db, b.files, slog.New(slog.DiscardHandler))
+	b.Service, err = Open(b.db, b.files, slog.New(slog.DiscardHandler))
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func wantCode(t *testing.T, err error, want wire.Code) *wire.Error {
 	return e
 }
 
-func one(t *testing.T, items []wire.TransferItem) wire.TransferItem {
+func one[T any](t *testing.T, items []T) T {
 	t.Helper()
 	if len(items) != 1 {
 		t.Fatalf("got %d items, want one: %+v", len(items), items)

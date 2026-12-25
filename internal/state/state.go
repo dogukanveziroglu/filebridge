@@ -313,6 +313,12 @@ func isDamage(err error) bool {
 	return errors.Is(err, ErrDamaged)
 }
 
+// IsFull reports whether something could not be written because the disk is full.
+func IsFull(err error) bool {
+	var e *sqlite.Error
+	return errors.As(err, &e) && e.Code()&0xff == sqlite3.SQLITE_FULL
+}
+
 // moveAside renames the database and the files that belong to it, and takes the mark away. If
 // it is interrupted after the first one, open sees a log without a database or the mark, and
 // it is called again.

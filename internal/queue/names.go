@@ -109,8 +109,13 @@ func writeSlash(name, slash string) string {
 
 // within reports whether a path is dir or something below it.
 func within(at, dir string, ignoreCase bool) bool {
-	at, dir = key(at, ignoreCase), key(dir, ignoreCase)
-	return dir == "" || at == dir || strings.HasPrefix(at, dir+"/")
+	return isIn(key(at, ignoreCase), key(dir, ignoreCase))
+}
+
+// isIn is within for the keys of two paths.
+func isIn(at, dir string) bool {
+	rest, found := strings.CutPrefix(at, dir)
+	return found && (dir == "" || rest == "" || rest[0] == '/')
 }
 
 // join adds a name to the path of a folder, which is empty for the root of a connection.
