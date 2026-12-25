@@ -353,7 +353,7 @@ func (d *smbErase) lookAt(things []*smbThing, seen map[string]os.FileInfo) error
 		byID[smbID(info)] = append(byID[smbID(info)], name)
 	}
 	for _, t := range things {
-		if err := d.isAnother(t); err != nil && t.link != shownLink && t.stays == nil {
+		if err := d.isAnother(t, t.info); err != nil && t.link != shownLink && t.stays == nil {
 			// A link looks like what it leads to, and that can have changed.
 			if d.isLink(smbPath(d.at, t.name)) {
 				t.link = shownLink
@@ -419,17 +419,33 @@ func (d *smbErase) checkDouble(t *smbThing, same []string) {
 	}
 }
 
-// isAnother returns an error if a thing is not the one that the user has chosen.
-func (d *smbErase) isAnother(t *smbThing) error {
+// isAnother returns an error if what the server says about a thing is not that of the one which the user has chosen.
+func (d *smbErase) isAnother(t *smbThing, info os.FileInfo) error {
 	if t.chosen == nil || t.isMoved {
 		return nil
 	}
-	size, mtime := t.info.Size(), t.info.ModTime()
+	size, mtime := info.Size(), info.ModTime()
 	found := wire.Entry{Kind: wire.File, Size: &size, MTime: &mtime}
-	if t.isFolder {
+	if info.IsDir() {
 		found.Kind = wire.Folder
 	}
 	return d.check(*t.chosen, found)
+}
+
+// lookAgain finds out whether a chosen file is still there right before it goes. Since the list, somebody can have put
+// another one in its place: many other things may have come before it.
+func (d *smbErase) lookAgain(t *smbThing) {
+	if t.chosen == nil || t.isMoved || t.stays != nil {
+		return
+	}
+	path := smbPath(d.at, t.name)
+	switch info, status := d.look(path); {
+	case status == smbNotFound: // or a link that leads nowhere by now; the answer to the deletion tells
+	case status != 0:
+		t.stays = d.why(status, path)
+	case !isSMBLink(info): // which looks like what it leads to
+		t.stays = d.isAnother(t, info)
+	}
 }
 
 // sort finds out which of the names in a folder are links, and which ones the server would follow to somewhere
@@ -692,9 +708,11 @@ func (d *smbErase) removeThings(things []*smbThing) (missing []*queue.Erased) {
 		}
 	}
 	sideBySide(len(things), smbWorkers, func(i int) {
-		if t := things[i]; !t.isTree() && d.beginsWith(t) {
-			d.removeFile(d.at, t.smbName)
-			end(t)
+		if t := things[i]; !t.isTree() {
+			if d.lookAgain(t); d.beginsWith(t) {
+				d.removeFile(d.at, t.smbName)
+				end(t)
+			}
 		}
 	})
 	for _, t := range things {

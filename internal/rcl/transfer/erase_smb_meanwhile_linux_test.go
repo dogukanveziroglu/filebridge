@@ -631,6 +631,93 @@ func TestEraseWhatHasJustComeOnSMB(t *testing.T) {
 	s.wantIn(t, at, "Thing", "other", "t", "thing")
 }
 
+// Many files are chosen, and somebody writes a new one in the place of the last while the first ones go. The list that the
+// engine has read by then has the old one.
+func TestEraseOnlyTheThingsAtTheLastMomentOnSMB(t *testing.T) {
+	t.Parallel()
+	s := startEraseSMB(t, map[string]string{"usual": "", "wide": "wide links = yes", "old": ""})
+	const many = 2 * smbWorkers // so the last one comes after some that are gone
+	for _, share := range []string{"usual", "wide", "old"} {
+		for _, last := range []string{"file", "read-only", "link", "becomes a link"} {
+			at := "shares/" + share + "/" + smbTrash
+			s.write(t, "shares/"+share+"/real", "a target of just this size")
+			before := time.Now().Add(-time.Hour).Truncate(time.Second)
+			var chosen []queue.Erased
+			want := map[string]string{last: "changed"}
+			for i := range many {
+				name := fmt.Sprintf("%02d", i)
+				if i == many-1 {
+					name = last
+				}
+				if name == "link" {
+					s.link(t, at+"/link", "../../../real")
+				} else {
+					s.write(t, at+"/"+name, "x")
+					if err := os.Chtimes(filepath.Join(s.base, at, name), before, before); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if name != last {
+					want[name] = "gone"
+				}
+				info, err := os.Stat(filepath.Join(s.base, at, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				size, mtime := info.Size(), info.ModTime()
+				chosen = append(chosen, queue.Erased{ID: fmt.Sprintf("e%d", i), Name: name, Kind: wire.File, Size: &size, MTime: &mtime})
+			}
+			if last == "read-only" {
+				if err := s.open(t, share).Chmod(onShare(last), 0o444); err != nil {
+					t.Fatal(err)
+				}
+			}
+			isLink := last == "becomes a link"
+			if isLink && share == "usual" { // the others show what it leads to
+				want[last] = "gone"
+			}
+			if last == "link" && share == "old" { // which would delete what it leads to
+				want[last] = "cannot_erase"
+			}
+			exchange := sync.OnceFunc(func() { // as a program that writes a new file and then gives it the name
+				path := filepath.Join(s.base, at, last)
+				err := os.WriteFile(path+".new", []byte("somebody else's"), 0o600)
+				if isLink {
+					err = errors.Join(err, os.Remove(path+".new"), os.Symlink("../../../real", path+".new"))
+				}
+				if err := errors.Join(err, os.Rename(path+".new", path)); err != nil {
+					t.Error(err)
+				}
+			})
+			look := func(p smbPacket) {
+				if p.deletes() != "" && want[strings.TrimPrefix(p.deletes(), onShare(""))] == "gone" {
+					exchange()
+				}
+			}
+			address := (&smbProxy{request: func(p smbPacket) bool { look(p); return true }}).listen(t, s.address)
+			if share == "old" {
+				address = s.asOld(t, look)
+			}
+			var r smbEnds
+			s.erase(t, t.Context(), s.connection(t, share, address), &r, queue.Erase{Things: chosen})
+			r.want(t, want)
+			if want[last] == "gone" {
+				s.wantIn(t, at)
+			} else if s.wantIn(t, at, last); !isLink {
+				if text, err := os.ReadFile(filepath.Join(s.base, at, last)); err != nil || string(text) != "somebody else's" {
+					t.Errorf("%s, %s: %q, %v", share, last, text, err)
+				}
+			}
+			if text, err := os.ReadFile(filepath.Join(s.base, "shares", share, "real")); err != nil || len(text) != 26 {
+				t.Errorf("%s, %s: the target is %q, %v", share, last, text, err)
+			}
+			if err := os.RemoveAll(filepath.Join(s.base, at)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 // Somebody else takes a part of the things away during the call.
 func TestEraseWhatSomebodyElseTakesAwayOnSMB(t *testing.T) {
 	t.Parallel()
