@@ -161,6 +161,7 @@ func (e *engine) launch() {
 	process, done := e.command("engine", "run", "--debug"), make(chan struct{})
 	if e.wrap != nil {
 		e.wrap(process)
+		testssh.EndWithTests(process)
 	}
 	process.Stdout, process.Stderr = log, log
 	if err := process.Start(); err != nil {
@@ -196,6 +197,7 @@ func (e *engine) command(args ...string) *exec.Cmd {
 	c := exec.Command(program, args...)
 	c.Env, c.Dir = e.env, e.outside
 	testssh.InheritNothing(c)
+	testssh.EndWithTests(c)
 	return c
 }
 

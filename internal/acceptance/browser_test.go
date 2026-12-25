@@ -110,6 +110,7 @@ func (s *screens) browse(name string, answers map[string]func() any) {
 	browser.Env = append(os.Environ(), "FILEBRIDGE_E2E="+control.URL)
 	var out bytes.Buffer
 	browser.Stdout, browser.Stderr = &out, &out
+	testssh.EndWithTests(browser)
 	if err := browser.Start(); err != nil {
 		s.t.Fatal(err)
 	}

@@ -64,6 +64,7 @@ func startCommand(t *testing.T, folder string, command *exec.Cmd) *process {
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus") // keeps the vault of the user out
 	p.Stdout, p.Stderr = &p.out, &p.out
 	testssh.InheritNothing(command)
+	testssh.EndWithTests(command)
 	if err := p.Start(); err != nil {
 		t.Fatal(err)
 	}

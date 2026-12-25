@@ -201,6 +201,26 @@ var s3Process struct {
 	err     error
 }
 
+// copyWithPause makes a copy of rclone whose S3 server rests when nobody asks it for anything. It has to look
+// into its folders for every request, because the tests put files there past it. But with --dir-cache-time 0,
+// rclone also cleans up its lists without a pause as soon as somebody has written a file, and takes more than
+// one processor for that. In the copy it waits a second in between.
+func copyWithPause(rclone, folder string) error {
+	if err := os.CopyFS(folder, os.DirFS(rclone)); err != nil {
+		return err
+	}
+	name := filepath.Join(folder, "vfs", "dir.go")
+	source, err := os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	const reset = "cleanupTimer.Reset("
+	if !strings.Contains(string(source), reset) {
+		return errors.New("rclone cleans up its lists in another way now")
+	}
+	return os.WriteFile(name, []byte(strings.ReplaceAll(string(source), reset, reset+"time.Second + ")), 0o600)
+}
+
 // startS3 starts rclone's own S3 server as another process. Its package cannot be imported,
 // because it needs modules that filebridge does not have.
 func startS3(t testing.TB) (address, root string) {
@@ -212,13 +232,17 @@ func startS3(t testing.TB) (address, root string) {
 		p.err = func() error {
 			list := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/rclone/rclone")
 			list.Env = environment
-			source, err := list.Output()
+			rclone, err := list.Output()
 			if err != nil {
 				return fmt.Errorf("cannot find rclone: %w", err)
 			}
-			program := filepath.Join(scratch, "rclone")
-			build := exec.Command("go", "build", "-buildvcs=false", "-ldflags=-s -w", "-o", program, ".")
-			build.Dir, build.Env = strings.TrimSpace(string(source)), environment
+			source, program := filepath.Join(scratch, "source"), filepath.Join(scratch, "rclone")
+			if err := copyWithPause(strings.TrimSpace(string(rclone)), source); err != nil {
+				return fmt.Errorf("cannot change rclone: %w", err)
+			}
+			// Without its folder, which has another name each time, Go finds in its cache what it has built before.
+			build := exec.Command("go", "build", "-buildvcs=false", "-trimpath", "-ldflags=-s -w", "-o", program, ".")
+			build.Dir, build.Env = source, environment
 			if out, err := build.CombinedOutput(); err != nil {
 				return fmt.Errorf("cannot build rclone: %w\n%s", err, out)
 			}

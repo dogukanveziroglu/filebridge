@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/store"
+	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -44,6 +45,7 @@ func startDesktop(t *testing.T) *desktop {
 	write(t, config, []byte(strings.Replace(busConfig, "FOLDER", folder, 1)))
 	bus := exec.Command("dbus-daemon", "--config-file="+config, "--print-address", "--nofork", "--nopidfile")
 	bus.Env = d.env
+	testssh.EndWithTests(bus)
 	out, err := bus.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
