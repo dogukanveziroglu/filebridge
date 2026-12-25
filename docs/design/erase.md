@@ -1,0 +1,74 @@
+# How things are deleted for good
+
+This belongs to `engine.md`, section 8, "Deleting for good". There are the rules for all connections; here is how each kind of connection keeps them. The code is in `internal/rcl/transfer/erase_*.go`.
+
+The difficulty is the same everywhere: a request that seems to delete a file or a folder can act on what a symbolic link leads to, or on a disk that is mounted inside of the folder. No protocol says for certain which folder is a link. So for each kind of server somebody has read the sources and tried out what it does, and what cannot be proven stays, with a reason that names the place. *Tested* means that a test in this repository shows it.
+
+## This computer
+
+The engine opens each folder from the one above it, without following links, and compares the number of the mount, not that of the device: a folder that is mounted on another one of the same disk has the same device, and a btrfs subvolume has another one. Before the first deletion it counts what is there. If a disk is mounted anywhere inside, all of it stays, with `in_use` and the place. It gives itself the right to write into folders that belong to the user, as those of Go modules, and leaves locked files and those of others alone. If somebody moves a folder out of the trash meanwhile, the engine notices that and stops. The folder of the operation is flushed to the disk before the row goes. *Rejected:* `os.RemoveAll`, which empties disks that are mounted inside (*tested*).
+
+## SFTP
+
+A walk of our own over a connection of rclone's backend, which stays open meanwhile. Every request names a whole path, so between a look and a request somebody can exchange a folder for a link, and some servers follow a link where others do not.
+- A file or a link goes with one `REMOVE`, which never follows a link. Everything gets this request first, whatever the server says that it is.
+- Before anybody looks into a folder, it is moved into one that only we can change, `fb-<id>.partial` beside it in the trash, and emptied there; its own folders come up into the same one. A server refuses this move for a place where a disk is mounted, also a part of the same disk, which has the same number in `statvfs` (*tested*). It is moved twice, because a disk can be mounted in just the moment of the first move and come along. Afterwards nobody can exchange the folder for a link any more.
+- For that, the folder of the operation gets the mode 0700 before the first folder is deleted, and keeps it. If the server refuses that and others may write there, folders stay with `remote_denied`.
+- Not every server shows a link as one, and a few delete a folder with everything in it when they are asked to remove an empty one. So the engine tries both out with things of its own, once in each call. If one of them is not as it should be, folders stay with `cannot_erase`, and files and links beside them still go.
+- If the server says the numbers of its disks, the engine looks through the thing first, and all of it stays, with `in_use`, if another disk is inside. What the numbers do not show turns up at the move: then that folder stays, and the rest goes.
+- On a full disk nobody can make a folder, and that is when people empty the trash. If the server answers like OpenSSH, the engine deletes a part of the thing first.
+- "No such file" as the answer to a deletion proves nothing; only a look does.
+
+## SMB
+
+No Samba says for certain what is a link. Up to 4.21 it shows a link as what it leads to, later versions do so with `wide links`, and nobody can ask for the version. 4.20 and 4.21 even delete what a link leads to (*tested* with a proxy that makes 4.23 behave like them; the sources say the same). Nothing shows a mounted disk either. So the engine asks with two renames that cannot happen:
+- *It gives a folder the name of something in itself.* Samba refuses that with a sharing violation if the name, after all links, leads to something directly in this folder. It goes by the id of the folder. A file of the engine is open in the folder meanwhile, so nothing can move, whatever the name leads to. If another program has the folder open, the same answer comes one step earlier. The engine counts the requests to tell the two apart.
+- *It gives an empty folder of its own the name of a folder.* Only the system of the server decides about that. It has different answers for a folder with something in it, for a link and for a folder where a disk is mounted, and it replaces only an empty folder. An empty folder goes in this way too, because Samba's own request can delete what it hides, and can follow a hidden link (*tested* with `delete veto files`). XFS has one answer for a full folder and for a link (*tested* with a proxy; the sources of Linux say the same). There a file of the engine decides: only a link can take its place, and it keeps the new name until it is deleted.
+
+First everything is read and asked about, and nothing is deleted. If a disk may be mounted in a thing, or a name in it leads somewhere else and the server does not show it as a link, all of it stays. Then exactly the names that were read go. Links to other parts of the same folder would disappear from the lists otherwise, as soon as these parts are gone. Folders in which no list shows anything, or that nobody may read, come first, because only the question that deletes them shows a disk there. Before the contents of a folder go, the engine looks at it once more. A file goes with one request; the library's second try, which takes away the attribute "read-only", is not used, because it follows links. A read-only file, or a link that the server does not show as one, is first replaced by a file of the engine.
+
+*Names.* If nothing has exactly the name in a request, Samba takes something whose name differs only in the case, and does not say so (*tested*: a link that nobody had chosen was deleted, and with the proxy for 4.20 also a file outside of the trash). So a request to delete something names only what a list has just shown, and nothing is asked for twice.
+
+*What is gone.* That a thing is in no list proves nothing, because no list shows a link that leads nowhere. The engine gives its empty folder the name of the thing for a moment: only if nothing is there, that works. The folder has a fixed time, by which the next call knows it if this one ends in between. A thing that has to be replaced first gets a name of the engine with the ID of its entry, and the next call goes on with that.
+
+What stays, with a reason that names the place:
+- a link that leads nowhere or out of the share, chosen or in a folder, and the folder around it. Most relative links lead nowhere from the trash;
+- a whole thing with a link that 4.20 or 4.21 would follow, and since 4.22 a whole thing in which another program has something open;
+- two things side by side that are the same for the server, if it does not show which of them is the link. Hard links to one file are the same case. The user puts one of them back and deletes them one after the other.
+
+Before it begins, the engine tries both questions with things of its own. A server with other answers, such as Windows, gets `cannot_erase`. That needs room for an empty file and an empty folder. On a full disk nothing can be deleted, and the reason says so.
+
+Erases in the same trash ask one after the other, because Samba refuses the question of one while another has the trash open. If somebody else has it open, the engine tries again for 0.6 seconds, and then says `in_use`. Before Samba 4.23 it also has to ask about the folder around the trash. For about three round trips in each operation, nobody else can list that folder or give something in it another name. From 4.23 on, which the engine knows by the times that the server shows, it leaves that folder alone.
+
+The walk has a connection of its own, taken out of rclone's pool, because a request on a connection that rclone closes never gets an answer. No request is cancelled: the library would mix it with the next one. 10,000 files take 2 to 6 seconds on this computer. On a line with 20 ms, one operation with one file takes about 1.3 seconds, each further folder about 0.6 seconds, and 10,000 files in 100 folders one to two minutes. *Rejected:* `RemoveAll` of the library, which deletes files outside of the trash with wide links and on 4.20 and 4.21 (*tested*); going by the times that a server shows for anything that is deleted, because a changed Samba can get them wrong; deleting a chosen link that no list shows, because no answer says which name Samba has found.
+
+The empty folder of the operation stays on SMB.
+
+## WebDAV
+
+Only files are deleted for good. Folders stay, with `cannot_erase`. A server shows a link as the file or the folder that it leads to, and a disk that is mounted in a folder as a folder like any other, and nothing in the protocol tells them apart. A walk of our own would empty what links lead to, without any error (*tested* with the server of Go), and one `DELETE` of a folder empties the disks in it (*tested* with models of Apache and Nextcloud after their sources, and a real mounted disk). *Rejected:* finding a disk by a rename, as over SFTP. Where the system refuses that, Nextcloud copies what is on the disk and then deletes it there (read in its source).
+
+A file goes with one `DELETE`, and only on two kinds of servers, of which is known that they take away a link itself and not what it leads to. Right before each deletion, the server has to say that it has this file itself:
+- *Apache* (mod_dav_fs), by its mark in the header `DAV`. That only says that the module is loaded; another one, such as that of Subversion, can have the folder. So the engine asks for the property `executable` of Apache, which only this module gives, and only for a file of its own. Apache does not list links (*tested* with 2.4.66), so what it lists is none. With that the engine makes sure at every look that no folder of the trash is one. A chosen link stays, with that reason.
+- *Nextcloud*, by its mark and by the version in its `status.php`. A header asks it to leave out its own trash. It knows that from 29.0.12, 30.0.6 and 31 on; an older one would keep the file and say nothing about it. The property `nc:mount-type` has to say that the file is on the disk of the Nextcloud: it can also be on another server, or belong to somebody who shares it.
+
+With every other server everything stays, with `cannot_erase`. nginx empties the folders that links lead to, rclone and the plain folders of sabre/dav can do it, and a server written in Go does not say whether it passes everything on to another one, as OpenList does. A server can also pass the deletion of a file on to Samba, which deletes what a link leads to.
+
+No answer proves anything. rclone takes 207 and redirects for a success, so the engine makes errors of them for every `DELETE`, and sends each one only once. After up to 500 files, a look at the folder of the operation decides. A file that the list does not show is asked for by its name, and only 404 means that it is gone. A folder that is not there gets `path_not_found`, because the engine has not deleted it. If a request has got no answer, nobody says for five minutes that it is over, unless this file is gone, and a lock on the file means that the server is still at it. After a restart the engine does not know which file that was, so it can be any that is still there.
+
+The folder of the operation is never deleted. It proves that the disk is there when nothing else is, also after a crash.
+
+## FTP
+
+No request tells a folder from a link to one, many servers show a link as what it leads to, and no list is certainly complete: ProFTPD leaves out links that lead nowhere, and Pure-FTPd ends a list after 10,000 names and calls that a success (*tested*). So things are deleted only on servers of which we know what they do: vsftpd, which says its name in the answer to `STAT`, and those that number folders in `MLSD`, which are ProFTPD and Pure-FTPd. On others everything stays, also files, with `cannot_erase`. The engine uses a connection of its own, which it takes from rclone's backend and never gives back, and reads the lists as the server has written them.
+- *Before the first deletion*, every call makes a folder with another one in it, `fb-empty.partial`, in the folder of the operation. The server has to refuse `RMD` for the outer one, because a few servers delete a folder with everything in it. While it is there, the folders of the trash are not empty either, so they are asked for with `RMD` too: a real folder gets the words for "not empty", and a link others (*tested*). If a missing folder gets the same words as a full one, they prove nothing, and everything stays. vsftpd always says the same, but there the path after `CWD` is the real one, and the lists show every link.
+- A file or a link goes with one `DELE`, which takes away the link itself on these servers. Folders get `DELE` and `RMD` where they are: a link and an empty folder go, and a place where a disk is mounted gets other words than a full folder, also one of the same disk (*tested*).
+- A folder with something in it is moved into `fb-<id>.partial` beside it, which only this account may open, and emptied there. Folders further below come up into the same folder. A server refuses to move the place where a disk is mounted; on vsftpd that is the only proof. The engine moves nothing before the server has said that it has made this folder: somebody can have put a link there.
+- A folder that cannot be moved stays, with `in_use` and its place; the rest of the thing goes.
+- *What counts as gone.* Something that this call has deleted and that no list shows. Everything else that no list shows is asked for by its name, with a rename that changes nothing: it is gone only if the answer is the one for a name that nobody has, and if the server allows renames at all. A list without the folder itself in it, as ".", is none: some servers send an empty one if nobody may read the folder. The folder of the operation is looked for last.
+- An answer that begins with a 4 means "not now". The call ends with `remote_unreachable` and is tried again.
+- Up to 32 commands are sent before the first answer, and the results come after every 100 things, or after a tenth of very many. 10,000 files in 550 folders took between 73 and 84 seconds with 20 ms of delay on the control connection. *Rejected:* rclone's `Purge`, which empties folders that a link leads to (*tested*).
+
+## Everything else
+
+The online services and all wrappers get `cannot_erase`: some of them have shortcuts to folders of other people, and rclone knows the one of OneDrive only by the id of the original, so a request to delete the shortcut would delete that. Others have a trash of their own. Nobody has looked at them closely enough yet.
