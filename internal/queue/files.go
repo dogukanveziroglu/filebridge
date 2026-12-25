@@ -131,7 +131,8 @@ type Erase struct {
 	Whole bool
 	// Ask only finds out how the last call has ended, and deletes nothing but empty folders that this one
 	// has made for its work. The error is ErrAtWork as long as the server can still be at it, and nil
-	// afterwards. Any other error, except for a lost connection, says that no request is known to be at work.
+	// afterwards. Any other error, except for a lost connection or a refused login, says that no request is
+	// known to be at work.
 	// Ended is called for each thing that is gone, and not for those that are still there. Without things, it
 	// is only about the server.
 	Ask bool

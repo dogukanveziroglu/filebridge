@@ -1321,8 +1321,10 @@ func TestEraseSettles(t *testing.T) {
 	if system.GOOS == "windows" {
 		t.Skip("nothing can be deleted for good here yet")
 	}
+	const question = "something new, for a question"
 	for name, change := range map[string]func(to *target) error{
 		"something new": func(to *target) error { to.write(inTrash+"/a", "new"); return nil },
+		question:        func(to *target) error { to.write(inTrash+"/a", "new"); return nil },
 		"taken away": func(to *target) error {
 			return os.Rename(filepath.Join(to.root, "docs"), filepath.Join(to.root, "unmounted"))
 		},
@@ -1344,6 +1346,7 @@ func TestEraseSettles(t *testing.T) {
 		n := &news{}
 		err := runtime.UseSoon(t.Context(), to.id, func(ctx context.Context, b *rcl.Backend) error {
 			w := &erasing{Erase: to.things(t, "a", "b"), files: &Files{runtime: runtime}, b: b, folder: inTrash, on: n.erasing(t), begun: map[string]bool{}}
+			w.Ask = name == question
 			trash, err := b.OpenTrash(w.folder, len(w.ways()))
 			if err != nil {
 				return err
@@ -1354,6 +1357,10 @@ func TestEraseSettles(t *testing.T) {
 			}
 			return (&erasingOnDisk{erasing: w, trash: trash, gone: w.Things}).settle(ctx)
 		})
+		if name == question { // which names only what is gone
+			n.wantGone(t, err, "b")
+			continue
+		}
 		if name != "something new" {
 			// Other codes can mean that nothing has happened.
 			if wire.CodeOf(err) != wire.CodeRemoteError || len(n.ended) != 0 {

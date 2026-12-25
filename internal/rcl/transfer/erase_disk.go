@@ -117,7 +117,9 @@ func (d *erasingOnDisk) settle(ctx context.Context) error {
 		return err
 	}
 	for i, t := range things {
-		d.ended(t.Name, ends[i] != nil, ends[i])
+		if ends[i] == nil || !d.Ask { // a question names only what is gone
+			d.ended(t.Name, ends[i] != nil, ends[i])
+		}
 	}
 	return nil
 }
