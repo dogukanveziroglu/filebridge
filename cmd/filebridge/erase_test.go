@@ -319,6 +319,8 @@ func TestTotalsOfChosenThings(t *testing.T) {
 	outer.Holds, inner.Holds = 4, 2
 	elsewhere := outer
 	elsewhere.Connection, elsewhere.Holds = "c_2", 1
+	link, behind := binned("e_5", "shortcut", wire.Link, nil), binned("e_6", "shortcut/bin/c", wire.Folder, nil)
+	behind.Holds = 3
 	for _, test := range []struct {
 		chosen []wire.TrashEntry
 		want   wire.TrashTotals
@@ -327,6 +329,7 @@ func TestTotalsOfChosenThings(t *testing.T) {
 		{[]wire.TrashEntry{outer}, wire.TrashTotals{Things: 1, Unsized: 1, Holds: 4}},
 		{[]wire.TrashEntry{deep, outer, inner, beside}, wire.TrashTotals{Things: 4, Bytes: 12, Unsized: 2, Holds: 2}},
 		{[]wire.TrashEntry{inner, elsewhere}, wire.TrashTotals{Things: 2, Unsized: 2, Holds: 3}},
+		{[]wire.TrashEntry{link, behind}, wire.TrashTotals{Things: 2, Unsized: 2, Holds: 3}},
 	} {
 		if got := totalsOf(test.chosen); got != test.want {
 			t.Errorf("got %+v, want %+v", got, test.want)
@@ -358,15 +361,20 @@ func TestForget(t *testing.T) {
 	missing, denied, elsewhere := binned("e_1", "docs", wire.Folder, nil), binned("e_2", "b", wire.File, nil), binned("e_3", "srv/a", wire.File, nil)
 	missing.Problem, denied.Problem = &wire.ErrorPayload{Code: wire.CodePathNotFound}, &wire.ErrorPayload{Code: wire.CodeRemoteDenied}
 	elsewhere.Connection, elsewhere.Problem = wire.LocalID, missing.Problem
-	f.queue.trash = map[string]wire.Trash{
-		"":    {Entries: []wire.TrashEntry{missing, denied}, Next: ptr("+1")},
-		"+1":  {Entries: []wire.TrashEntry{elsewhere, binned("e_4", "c", wire.File, nil)}},
-		"c_1": {Entries: []wire.TrashEntry{missing, denied}},
-	}
 	const inOne, inOther = "c_1:docs/, in the trash at c_1:bin/docs\n", "/srv/a, in the trash at /bin/srv/a\n"
-	for want, args := range map[string][]string{inOne + inOther: {}, inOne: {"c_1"}} {
-		if r := f.run(t, "", append([]string{"trash", "forget", "--missing"}, args...)...); r.code != exitOK || r.out != want+"Taken off the list: 2\n" {
-			t.Errorf("%q: got %+v", args, r)
+	for _, test := range []struct {
+		args  []string
+		keeps string // what has stayed, because another transfer works with it, for example
+		want  string
+	}{{nil, "", inOne + inOther}, {[]string{"c_1"}, "", inOne}, {nil, "e_1", inOther}} {
+		f.queue.keeps = map[string]bool{test.keeps: true}
+		f.queue.trash = map[string]wire.Trash{
+			"":    {Entries: []wire.TrashEntry{missing, denied}, Next: ptr("+1")},
+			"+1":  {Entries: []wire.TrashEntry{elsewhere, binned("e_4", "c", wire.File, nil)}},
+			"c_1": {Entries: []wire.TrashEntry{missing, denied}},
+		}
+		if r := f.run(t, "", append([]string{"trash", "forget", "--missing"}, test.args...)...); r.code != exitOK || r.out != test.want+"Taken off the list: 2\n" {
+			t.Errorf("%+v: got %+v", test, r)
 		}
 	}
 	if r := f.run(t, "", "trash", "forget", "--missing", "--json"); r.out != `{"removed":2}`+"\n" {

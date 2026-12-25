@@ -27,7 +27,8 @@ type fakeQueue struct {
 	which   wire.TrashFilter              // by the last Trash
 	erases  []wire.EraseTrash
 	forget  *wire.ForgetTrash
-	refuse  func() error // the answer of EraseTrash, if set
+	keeps   map[string]bool // the missing entries that ForgetEntries leaves in the list
+	refuse  func() error    // the answer of EraseTrash, if set
 	created *wire.NewTransfer
 	calls   []string
 	fail    map[string]error // the calls that fail
@@ -583,5 +584,11 @@ func (q *fakeQueue) EraseTrash(_ context.Context, e wire.EraseTrash) (wire.Trans
 
 func (q *fakeQueue) ForgetEntries(_ context.Context, f wire.ForgetTrash) (wire.ForgottenTrash, error) {
 	q.forget = &f
+	for which, page := range q.trash {
+		page.Entries = slices.DeleteFunc(slices.Clone(page.Entries), func(e wire.TrashEntry) bool {
+			return f.Missing && !q.keeps[e.ID] && e.Problem != nil && e.Problem.Code == wire.CodePathNotFound
+		})
+		q.trash[which] = page
+	}
 	return wire.ForgottenTrash{Removed: 2}, q.fail["forget"]
 }

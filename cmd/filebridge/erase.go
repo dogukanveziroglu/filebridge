@@ -108,7 +108,7 @@ only its disk is away, connect that instead.`,
 			return cobra.MinimumNArgs(1)(cmd, args)
 		}),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			which, places := wire.ForgetTrash{IDs: args}, []string(nil)
+			which, missed := wire.ForgetTrash{IDs: args}, []wire.TrashEntry(nil)
 			if missing {
 				connection, err := connectionIn(args)
 				if err != nil {
@@ -121,7 +121,7 @@ only its disk is away, connect that instead.`,
 						return err
 					}
 					if e.Problem != nil && e.Problem.Code == wire.CodePathNotFound {
-						places = append(places, oldPlace(e)+", in the trash at "+placeNow(e))
+						missed = append(missed, e)
 					}
 				}
 			}
@@ -129,8 +129,19 @@ only its disk is away, connect that instead.`,
 			if err := a.show(cmd.Context(), http.MethodPost, "/v1/trash/forget", which, &forgotten); err != nil || a.json {
 				return err
 			}
-			for _, place := range places {
-				say(a.out, "%s\n", place)
+			// What another transfer works with, or what can also be somewhere else, has stayed.
+			if len(missed) > 0 {
+				stays := map[string]bool{}
+				for e, err := range a.entries(cmd.Context(), wire.TrashFilter{Connection: which.Connection}) {
+					if err != nil {
+						return err
+					}
+					stays[e.ID] = true
+				}
+				missed = slices.DeleteFunc(missed, func(e wire.TrashEntry) bool { return stays[e.ID] })
+			}
+			for _, e := range missed {
+				say(a.out, "%s, in the trash at %s\n", oldPlace(e), placeNow(e))
 			}
 			a.done(fmt.Sprintf("Taken off the list: %d", forgotten.Removed))
 			return nil
@@ -389,11 +400,13 @@ func (a *app) sayHowToForget(ctx context.Context, failed []wire.TransferItem) er
 	return nil
 }
 
-// totalsOf adds up entries as the engine does it for the whole trash.
+// totalsOf adds up entries as the engine does it for the whole trash. A link holds nothing, whatever it leads to.
 func totalsOf(chosen []wire.TrashEntry) (totals wire.TrashTotals) {
 	places := map[wire.Location]bool{}
 	for _, e := range chosen {
-		places[wire.Location{Connection: e.Connection, Path: e.Place}] = true
+		if e.Kind == nil || *e.Kind == wire.Folder {
+			places[wire.Location{Connection: e.Connection, Path: e.Place}] = true
+		}
 	}
 	for _, e := range chosen {
 		totals.Things++
