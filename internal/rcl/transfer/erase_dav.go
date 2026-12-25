@@ -64,11 +64,13 @@ func (w *erasing) onWebDAV(ctx context.Context) error {
 		return err
 	}
 	if w.Ask {
-		// Nothing was ever sent to another server. What it does not show can be a link that leads nowhere.
-		if !isOther {
-			if err := d.report(ctx, d.things); err != nil {
-				return err
-			}
+		// Nothing was ever sent to another server, so nobody has to wait for it. And what it does not show can be a
+		// link that leads nowhere.
+		if isOther {
+			return nil
+		}
+		if err := d.report(ctx, d.things); err != nil {
+			return err
 		}
 		names := make([]string, len(d.things))
 		for i, t := range d.things {

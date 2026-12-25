@@ -509,8 +509,12 @@ func TestEraseOnUnknownWebDAV(t *testing.T) {
 			if len(got.ended) != 0 {
 				t.Errorf("%+v", got)
 			}
-			// No request was ever sent. So the engine does not say of what the server does not show that it is gone.
-			s.erase(t.Context(), longStarted(), true, things...).wantGone(t)
+			// No request was ever sent, also not by the engine before this one. So nobody waits for its end, and what the
+			// server does not show does not count as gone.
+			for _, files := range []*Files{longStarted(), New(runtime)} {
+				s.erase(t.Context(), files, true, things...).wantGone(t)
+				s.erase(t.Context(), files, true).wantGone(t)
+			}
 			s.wantSent()
 			wantTree(t, s.base, before)
 		})
