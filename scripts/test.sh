@@ -3,6 +3,7 @@
 #
 #	scripts/test.sh               all of them at the same time, for a computer with many cores
 #	scripts/test.sh queue rcl     only these; in the CI, every part has a computer of its own
+#	scripts/test.sh queue-2-of-4  the share of the second one of four computers; "programs" has shares too
 #
 # RACE= switches the race detector off, which makes SQLite many times slower. The logs go to $LOGS.
 #
@@ -57,29 +58,74 @@ need() { # NAME TEST...
 # -count=1 because Go does not notice when a test that runs other programs has to run again.
 packages() { go test $RACE -count=1 -timeout 25m -v ${wrapper:+-exec "$wrapper"} "$@"; }
 
-queue_tests() { # PATTERN SKIPPED
-	cd internal/queue && $wrapper "$LOGS/queue.test" -test.v -test.count=1 -test.timeout=25m "-test.run=$1" "-test.skip=$2"
+# How long the longest tests need, in seconds of a processor for those of the queue. All others count as one or
+# two. This only decides who gets which test: if it is wrong, one computer is done later than the others.
+seconds='
+internal/queue:
+TestUnmountAtEveryPoint 344 TestCrashAtEveryPoint 185 TestRealBackend 135 TestMoveCrashAtEveryPoint 129 TestMoveModel 118
+TestModel 51 TestLostAnswer 37 TestDeleteManyFiles 33 TestSameCopySeveralTimes 25 TestInTheWay 23 TestManyFilesOfOneFolder 21
+TestPauseAndCancelMoves 16 TestManyInTheWay 13 TestMoveWithoutTheDatabase 13 TestReasonBetweenTwoTries 11
+TestUnmountBeforeTheRename 10 TestDamagedList 10
+
+internal/acceptance:
+TestKilledDuringAMove 620 TestKilledDuringACopy 380 TestPutBackAfterACancelledRestore 180 TestAnswerToARenameIsLost 180
+TestPutBackLater 160 TestMoveRenameDeleteAndPutBack 150 TestCopyInAllDirections 150 TestCutConnectionDuringACopy 110
+TestNoSpaceOnTheDisk 75 TestMoveToADiskThatIsNotMounted 60 TestTransfersInEachOthersWay 55 TestNoSpaceOnTheServer 50
+TestCorruptedUploads 50 TestTransfersAfterARestart 40
+'
+
+# share prints the tests of a folder that are for one of several computers, the longest first. Each test goes to
+# the computer that has the least to do so far. So every one goes somewhere, also if nobody has named it here.
+share() { # FOLDER NUMBER OF
+	local files
+	files=$(go list -f '{{join .TestGoFiles " "}} {{join .XTestGoFiles " "}}' "./$1") || return 1
+	(cd "$1" && grep -hoE '^func Test[A-Z0-9][A-Za-z0-9_]*' $files) | cut -c6- | grep -vx TestMain |
+		SECONDS_OF=$seconds awk -v folder="$1:" '
+			BEGIN {
+				n = split(ENVIRON["SECONDS_OF"], word)
+				for (i = 1; i <= n; i++) if (word[i] ~ /:$/) isHere = word[i] == folder; else if (isHere) known[word[i]] = word[++i]
+			}
+			{ print ($1 in known ? known[$1] : 1.5), $1 }' | sort -k1,1nr -k2,2 |
+		awk -v number="$2" -v of="$3" -v elsewhere="$LOGS/elsewhere" '
+			{ least = 1; for (i = 2; i <= of; i++) if (sum[i] < sum[least]) least = i
+			  sum[least] += $1; if (least == number) print $2; else print $2 >>elsewhere }'
 }
 
-# The tests of the queue do not run side by side by themselves, so several processes share them.
-queue() { # NUMBER...
+# all_shares fails if the workflow has not all of them. Nobody would miss the tests of the others.
+all_shares() { # NAME OF
 	local number
-	go test -c $RACE -o "$LOGS/queue.test" ./internal/queue || exit 1
-	for number; do
-		case $number in
-		1) start queue-1 queue_tests '^TestRealBackend$' '^$' ;;
-		2) start queue-2 queue_tests '^Test[A-L]' '^$' ;;
-		3) start queue-3 queue_tests '^Test[M-R]' '^TestRealBackend$' ;;
-		4) start queue-4 queue_tests '^TestS' '^$' ;;
-		5) start queue-5 queue_tests '^Test[^A-S]' '^$' ;;
-		esac
+	for number in $(seq "$2"); do
+		grep -q "parts: [^,}]*$1-$number-of-$2[ ,]" .github/workflows/ci.yml || { echo "no computer has $1-$number-of-$2" >&2 && exit 2; }
 	done
+}
+
+# The tests of the queue do not run side by side by themselves. So each one is a process of its own, and as many
+# run at the same time as there are processors.
+queue_tests() { # NUMBER OF
+	local results=$LOGS/queue-$1-of-$2 tests result=0
+	tests=$(share internal/queue "$1" "$2") && mkdir -p "$results" && cd internal/queue || return 1
+	echo "$tests" | xargs -P "$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" -n 1 sh -c \
+		'$1 "$2" -test.v -test.count=1 -test.timeout=25m "-test.run=^$4\$" >"$3/$4.out" 2>&1' \
+		sh "$wrapper" "$LOGS/queue.test" "$results" || result=1
+	cat "$results"/*.out
+	return $result
+}
+
+queue() { # NUMBER OF
+	go test -c $RACE -o "$LOGS/queue.test" ./internal/queue || exit 1
+	start "queue-$1-of-$2" queue_tests "$1" "$2"
 }
 
 state() { start state packages ./internal/state; }
 
-programs() {
-	start programs packages ./internal/acceptance ./cmd/filebridge
+acceptance_tests() { # NUMBER OF
+	local tests
+	tests=$(share internal/acceptance "$1" "$2") && packages -run "^($(echo $tests | tr ' ' '|'))\$" ./internal/acceptance
+}
+
+programs() { # NUMBER OF
+	start "programs-$1-of-$2" acceptance_tests "$1" "$2"
+	[ "$1" != "$2" ] || start commands packages ./cmd/filebridge
 	if linux; then
 		need programs TestUnmountedDisk TestNoSpaceOnTheDisk TestCopyWaitsForTheVault TestFirstStartOnADesktop TestVaultThatDoesNotAnswer \
 			TestFolderWithAMountedDiskStays TestMoveToADiskThatIsNotMounted
@@ -118,9 +164,13 @@ others() {
 [ $# -gt 0 ] || set -- queue state programs rcl others
 for part; do
 	case $part in
-	queue) queue 1 2 3 4 5 ;;
-	queue-[1-5]) queue "${part#queue-}" ;;
-	state | programs | rcl | others) $part ;;
+	queue | programs) $part 1 1 ;;
+	queue-[1-9]-of-[1-9] | programs-[1-9]-of-[1-9])
+		all_shares "${part%%-*}" "${part##*-}"
+		number=${part#*-}
+		"${part%%-*}" "${number%%-*}" "${part##*-}"
+		;;
+	state | rcl | others) $part ;;
 	*) echo "there is no part $part" >&2 && exit 2 ;;
 	esac
 done
@@ -139,8 +189,10 @@ for i in "${!pids[@]}"; do
 done
 if [ "${CI:-}" = true ]; then
 	for entry in "${needed[@]+"${needed[@]}"}"; do
-		log=$LOGS/${entry% *}.out test=${entry#* }
-		if ! grep -q "^ *--- PASS: $test " "$log" || grep -qE -e "--- SKIP: $test[/ ]" "$log"; then
+		test=${entry#* }
+		# Another computer can have it.
+		if [ -e "$LOGS/elsewhere" ] && grep -qx "${test%%/*}" "$LOGS/elsewhere"; then continue; fi
+		if ! cat "$LOGS/${entry% *}"*.out | grep -q "^ *--- PASS: $test " || cat "$LOGS/${entry% *}"*.out | grep -qE -e "--- SKIP: $test[/ ]"; then
 			failed=1
 			echo "FAIL  $test did not run or was skipped, at least in part"
 		fi
