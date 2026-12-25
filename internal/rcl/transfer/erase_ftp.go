@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -30,7 +31,8 @@ import (
 // words for a folder that is not empty, the servers of the second kind then prove that something is a real folder,
 // no link and no place where a disk is mounted.
 //
-// A folder is emptied in a work folder beside it. There nobody else can put a link in the place of something. And
+// A folder is emptied in a work folder beside it. There nobody else can put a link in the place of something, and not in
+// the place of the work folder either, because the folder of the operation is closed first, see closes and isShut. And
 // that it can be moved there is the only proof on vsftpd that it is not the place of a mounted disk.
 
 // ftpSession is a connection to a server for work in the folder of one operation.
@@ -41,6 +43,7 @@ type ftpSession struct {
 	base     string // the same, as the server writes it
 	top      string // the folder that has the trash; "" for the root of the server
 	isVsftpd bool
+	folders  []string // those of the trash: that of the operation, and the one around it if that is the trash
 	listings []string // to list a folder, until everything in it was seen
 	notEmpty string   // the answer to RMD for a folder with something in it, see withoutPath
 	missing  string   // the same for one that is not there
@@ -99,19 +102,19 @@ func currentFolder(answer rcl.FTPAnswer) (path string, ok bool) {
 // prove finds out which server this is, and makes sure that no link leads to the folder of the operation, and
 // that RMD can be trusted. Nothing may be deleted before that.
 func (s *ftpSession) prove() error {
-	folders := []string{s.base} // those of the trash
+	s.folders = []string{s.base}
 	if above := folderOf(s.base); above != s.top {
-		folders = append(folders, above)
+		s.folders = append(s.folders, above)
 	}
 	var commands []string
-	for _, folder := range folders {
+	for _, folder := range s.folders {
 		commands = append(commands, "MLST "+folder)
 	}
 	answers, err := s.Send(commands...)
 	if err != nil {
 		return err
 	}
-	for i, folder := range folders {
+	for i, folder := range s.folders {
 		for line := range strings.Lines(answers[i].Text) {
 			if facts, _ := cutFacts(strings.TrimSpace(line)); isLinkIn(facts) {
 				return s.isElsewhere(folder, answers[i])
@@ -123,7 +126,7 @@ func (s *ftpSession) prove() error {
 	}
 	if s.isVsftpd {
 		s.listings = []string{rcl.FTPAll}
-		return s.tryRMD(folders)
+		return s.tryRMD(nil)
 	}
 	s.listings = []string{rcl.FTPFacts, rcl.FTPAll} // the first one can leave out links that lead nowhere
 	has, isOff := s.HasFacts()
@@ -139,52 +142,74 @@ func (s *ftpSession) prove() error {
 	case list.number == "":
 		return wire.Errorf(wire.CodeCannotErase, "filebridge knows only of vsftpd, ProFTPD and Pure-FTPd how they delete, and this is another FTP server, so everything stays; delete it on the server, and take it off the list")
 	}
-	return s.tryRMD(folders)
+	return s.tryRMD(list.entries)
 }
 
+// ftpTry is the name of the folder of tryRMD, and of the one in it.
+const ftpTry = "fb-empty.partial"
+
 // tryRMD finds out whether RMD leaves a folder alone that has something in it. It tries that with a folder of its
-// own. Then it asks for the end of the folders of the trash, which are not empty: only a real folder gets the same
-// answer, and a link another one.
-func (s *ftpSession) tryRMD(folders []string) error {
-	outer := s.base + "/fb-empty.partial"
-	inner := outer + "/fb-empty.partial"
-	// That RMD was refused proves something only if inner is still there. And only what the server has just made is
-	// certainly no link that somebody else has put there.
-	var first []rcl.FTPAnswer
+// own. While that is there, areReal can ask about the folders of the trash. listed is what a list has just shown in the
+// folder of the operation.
+func (s *ftpSession) tryRMD(listed []ftpEntry) error {
+	outer := s.base + "/" + ftpTry
+	inner := outer + "/" + ftpTry
+	// Something with the name can be a link of somebody else, and nobody knows yet what this server does with it. So the
+	// first RMD waits until the server has made the folder. ProFTPD says that it has also if something has the name.
+	isTaken, isLink := false, false
+	for _, entry := range listed {
+		if entry.name == ftpTry {
+			isTaken, isLink = true, entry.kind == wire.Link
+		}
+	}
+	var made []rcl.FTPAnswer
 	for try := 1; ; try++ {
+		if isTaken {
+			if err := s.clearTry(outer, inner, isLink); err != nil {
+				return err
+			}
+		}
 		var err error
-		if first, err = s.Send("MKD "+outer, "MKD "+inner, "RMD "+outer, "CWD "+inner, "CWD "+s.base); err != nil {
+		if made, err = s.Send("MKD "+outer, "MKD "+inner, "CWD "+outer, "CWD "+s.base); err != nil {
 			return err
 		}
-		if first[0].IsDone() || !first[1].IsDone() && !first[3].IsDone() {
+		if isTaken = !made[0].IsDone() && made[2].IsDone(); !isTaken {
 			break
 		}
-		if isCleared, err := s.clearTry(outer, inner, first[1], first[2]); err != nil {
-			return err
-		} else if !isCleared || try == 2 {
+		if made[1].IsDone() { // perhaps where a link leads to
+			if _, err := s.Send("RMD " + inner); err != nil {
+				return err
+			}
+		}
+		if try == 2 {
 			break
 		}
 	}
 	code, wrong := wire.CodeCannotErase, []string{} // the answers that are not as they should be
 	expect := func(answers []rcl.FTPAnswer, hundreds ...int) {
-		for i, answer := range answers {
-			if answer.Code/100 != hundreds[i] {
+		for i, hundred := range hundreds {
+			if answer := answers[i]; answer.Code/100 != hundred {
 				code, wrong = answer.CodeOr(code), append(wrong, answer.String())
 			}
 		}
 	}
-	made, full := first[0].IsDone(), first[2]
-	expect(first, 2, 2, 5, 2, 2)
+	expect(made, 2, 2)
+	var tried []rcl.FTPAnswer
+	if len(wrong) == 0 {
+		var err error
+		if tried, err = s.Send("RMD "+outer, "CWD "+inner, "CWD "+s.base); err != nil {
+			return err
+		}
+		expect(tried, 5, 2, 2) // that it was refused proves something only if inner is still there
+	}
 	isProven := len(wrong) == 0
 	var commands []string
-	if isProven && !s.isVsftpd { // which has shown where they are, and always says the same
-		for _, folder := range folders { // while the outer one is there
-			commands = append(commands, "RMD "+folder)
-		}
+	if isProven {
+		commands = s.askForReal()
 	}
 	asked := len(commands)
 	var answers, last []rcl.FTPAnswer
-	if made {
+	if made[0].IsDone() {
 		var err error
 		if answers, err = s.Send(append(commands, "RMD "+inner, "RMD "+inner, "RMD "+outer)...); err != nil {
 			return err
@@ -197,14 +222,32 @@ func (s *ftpSession) tryRMD(folders []string) error {
 	if len(wrong) > 0 {
 		return wire.Errorf(code, "filebridge cannot make sure that this FTP server deletes only empty folders, so everything stays; it has tried that with folders of its own, which also fails if the disk is full, or if this account may not make and delete folders: %s", strings.Join(wrong, "; "))
 	}
-	s.notEmpty, s.missing = withoutPath(full, outer), withoutPath(last[1], inner)
-	if s.isVsftpd {
-		return nil
-	}
-	if s.missing == s.notEmpty {
+	s.notEmpty, s.missing = withoutPath(tried[0], outer), withoutPath(last[1], inner)
+	if s.missing == s.notEmpty && !s.isVsftpd { // which always says the same
 		return wire.Errorf(wire.CodeCannotErase, "the FTP server does not say why it refuses to delete a folder, so nobody can tell a folder from a link to one, and everything stays; delete it on the server, and take it off the list")
 	}
-	for i, folder := range folders {
+	return s.areReal(answers)
+}
+
+// askForReal returns the commands for areReal. There has to be something in the folder of the operation, and RMD has to be
+// known to leave such a folder alone.
+func (s *ftpSession) askForReal() (commands []string) {
+	if s.isVsftpd {
+		return []string{"CWD " + s.base, "PWD"}
+	}
+	for _, folder := range s.folders {
+		commands = append(commands, "RMD "+folder)
+	}
+	return commands
+}
+
+// areReal returns an error unless the folders of the trash are real ones: vsftpd shows where they are, and of the others
+// only a real folder gets the words for one that is not empty, and a link others.
+func (s *ftpSession) areReal(answers []rcl.FTPAnswer) error {
+	if s.isVsftpd {
+		return s.isEntered(s.base, answers)
+	}
+	for i, folder := range s.folders {
 		if withoutPath(answers[i], folder) != s.notEmpty {
 			return s.isElsewhere(folder, answers[i])
 		}
@@ -212,24 +255,30 @@ func (s *ftpSession) tryRMD(folders []string) error {
 	return nil
 }
 
-// clearTry is for tryRMD if something has the name of outer already. It removes both folders if an earlier call has left
-// them, and otherwise only inner if that was made just now: a link of somebody else can lead there. The last two are the
-// answers to MKD for inner and to RMD for outer.
-func (s *ftpSession) clearTry(outer, inner string, made, full rcl.FTPAnswer) (isCleared bool, err error) {
-	err = s.enter(outer)
-	if code := wire.CodeOf(err); err != nil && code != wire.CodeChanged && code != wire.CodePathNotFound {
-		return false, err
+// clearTry removes the folders of tryRMD that an earlier call has left. What has the name can also lead somewhere else, and
+// this server can delete everything there. So the lists have to show first that there is nothing to lose. isLink says that
+// one has shown a link.
+func (s *ftpSession) clearTry(outer, inner string, isLink bool) error {
+	list, err := s.look(outer, s.listings[0])
+	if err == nil && len(list.entries) == 1 { // the inner one, or the next look fails
+		list, err = s.look(inner, s.listings[0])
 	}
-	isOurs := err == nil && !isNoFolder(full)
-	commands := []string{"CWD " + s.base}
-	if isOurs || made.IsDone() {
-		commands = append(commands, "RMD "+inner)
+	code, why := wire.CodeCannotErase, "something else is in it"
+	switch {
+	case isLink:
+		why = "it is a link"
+	case isUnseen(err):
+		why = textOf(err)
+	case err != nil:
+		return err
+	case len(list.entries) == 0:
+		answers, err := s.Send("CWD "+s.base, "RMD "+inner, "RMD "+outer)
+		if err != nil || answers[2].IsDone() {
+			return err
+		}
+		code, why = answers[2].CodeOr(code), answers[2].String()
 	}
-	if isOurs {
-		commands = append(commands, "RMD "+outer)
-	}
-	_, err = s.Send(commands...)
-	return isOurs, err
+	return wire.Errorf(code, "filebridge has to make a folder with the name %q first, and cannot delete what has this name; delete it on the server: %s", s.name(outer), why)
 }
 
 // isNoFolder reports whether a server has refused RMD because there is no folder, but a link to one, for example.
@@ -245,7 +294,7 @@ func withoutPath(answer rcl.FTPAnswer, path string) string {
 
 // isElsewhere is the error for a folder that does not prove to be a real one.
 func (s *ftpSession) isElsewhere(path string, answer rcl.FTPAnswer) error {
-	return wire.Errorf(wire.CodeChanged, "%q does not seem to be a real folder; perhaps it is a link to another one: %s", s.name(path), answer)
+	return wire.Errorf(answer.CodeOr(wire.CodeChanged), "%q does not seem to be a real folder; perhaps it is a link to another one: %s", s.name(path), answer)
 }
 
 // name is a path of the server as the user knows it.
@@ -262,6 +311,11 @@ func (s *ftpSession) enter(path string) error {
 	if err != nil {
 		return err
 	}
+	return s.isEntered(path, answers)
+}
+
+// isEntered is for the answers to the commands of enter.
+func (s *ftpSession) isEntered(path string, answers []rcl.FTPAnswer) error {
 	if !answers[0].IsDone() {
 		return wire.Errorf(answers[0].CodeOr(wire.CodePathNotFound), "the server does not open the folder %q; perhaps its disk is not mounted: %s", s.name(path), answers[0])
 	}
@@ -289,6 +343,9 @@ type ftpList struct {
 	hasItself bool
 	// number stands for the folder, and above for the one that it is in, if the server gives numbers.
 	number, above string
+	// mode has the permissions of the folder, and modeAbove those of the one that it is in. If the server does not
+	// tell them, everybody may do everything there.
+	mode, modeAbove os.FileMode
 }
 
 // look reads a folder.
@@ -303,6 +360,12 @@ func (s *ftpSession) look(path, way string) (ftpList, error) {
 		err = wire.Errorf(wire.CodeRemoteDenied, "the server does not show what is in the folder %q; perhaps nobody may read it", s.name(path))
 	}
 	return list, err
+}
+
+// isUnseen reports whether an error of look is about the folder, and not about the connection.
+func isUnseen(err error) bool {
+	code := wire.CodeOf(err)
+	return code == wire.CodeRemoteDenied || code == wire.CodePathNotFound || code == wire.CodeChanged
 }
 
 // read asks for a list, with FTPAll for that of the current folder, which has to be the one with the path.
@@ -321,23 +384,42 @@ func (s *ftpSession) read(path, way string) (ftpList, error) {
 	return readFTPList(lines), nil
 }
 
+// readMode reads the permissions of a folder, which look like 0755 or drwxr-xr-x.
+func readMode(text string) (mode os.FileMode) {
+	if number, err := strconv.ParseUint(text, 8, 16); err == nil {
+		return os.FileMode(number) & 0o777
+	}
+	if len(text) != 10 {
+		return 0o777
+	}
+	for _, letter := range text[1:] {
+		if mode <<= 1; letter != '-' {
+			mode |= 1
+		}
+	}
+	return mode
+}
+
 // readFTPList reads the lines of a list. It leaves out what nobody understands, and names that would lead
 // out of the folder.
 func readFTPList(lines []string) ftpList {
-	var list ftpList
+	list := ftpList{mode: 0o777, modeAbove: 0o777}
 	for _, line := range lines {
 		facts, name := cutFacts(line)
 		entry, ok := ftpEntry{name: name, kind: wire.File}, true
 		switch strings.ToLower(facts["type"]) {
 		case "":
-			if entry, ok = readLongLine(line); entry.name == "." {
-				list.hasItself = true
+			switch entry, ok = readLongLine(line); entry.name {
+			case ".":
+				list.hasItself, list.mode = true, readMode(line[:10])
+			case "..":
+				list.modeAbove = readMode(line[:10])
 			}
 		case "cdir":
-			list.hasItself, list.number = true, facts["unique"]
+			list.hasItself, list.number, list.mode = true, facts["unique"], readMode(facts["unix.mode"])
 			continue
 		case "pdir":
-			list.above = facts["unique"]
+			list.above, list.modeAbove = facts["unique"], readMode(facts["unix.mode"])
 			continue
 		case "dir":
 			entry.kind = wire.Folder
@@ -461,6 +543,7 @@ type ftpThing struct {
 	// wasCleared says that this call has emptied the work folder of an earlier one.
 	wasCleared bool
 	wasMoved   bool  // it is in the work folder, or was, perhaps only a part of it
+	hasLess    bool  // isLink has deleted a folder of it
 	stays      int   // how many files and folders cannot be deleted
 	why        error // the reason for the first of them
 }
@@ -559,7 +642,7 @@ func (e *ftpErase) erase(ctx context.Context, open []*ftpThing) error {
 					tools = append(tools, "RMD "+t.work)
 				}
 			case t.tried, hasWork && t.wasCleared:
-				e.ended(t.Name, hasWork, t.reason())
+				e.ended(t.Name, hasWork || t.hasLess, t.reason())
 			case len(begun)+len(next) >= atOnce:
 				later = append(later, t)
 			case hasWork:
@@ -571,15 +654,18 @@ func (e *ftpErase) erase(ctx context.Context, open []*ftpThing) error {
 				if err == nil {
 					var ends error
 					if err, ends = e.tellLinks(t.Erased, func(path string) (bool, error) {
-						return e.isLink(strings.TrimSuffix(t.path+"/"+path, "/"))
+						return e.isLink(ctx, t, strings.TrimSuffix(t.path+"/"+path, "/"))
 					}); ends != nil {
 						return ends
 					}
 				}
-				if err != nil {
-					e.ended(t.Name, false, err)
-				} else {
+				switch {
+				case err == nil:
 					next = append(next, ftpItem{t, t.path, entry.kind == wire.Folder})
+				case isUnseen(err), wire.CodeOf(err) == wire.CodeInUse:
+					e.ended(t.Name, t.hasLess, err)
+				default: // not about this thing, and nobody knows what has become of it
+					return err
 				}
 			}
 		}
@@ -604,7 +690,7 @@ func (e *ftpErase) erase(ctx context.Context, open []*ftpThing) error {
 			return err
 		}
 		for _, item := range full { // what the server has refused has changed nothing
-			e.rests(item.thing.Name)
+			e.rests(item.thing)
 		}
 		if err := e.clearHidden(ctx, next); err != nil {
 			return err
@@ -621,9 +707,16 @@ func (e *ftpErase) erase(ctx context.Context, open []*ftpThing) error {
 	}
 }
 
-// isLink reports whether something that the server shows is a link. Everything above it is a real folder, and if this
-// is one too, there is something in it.
-func (e *ftpErase) isLink(path string) (bool, error) {
+// rests takes back that something can have happened to a thing.
+func (e *ftpErase) rests(t *ftpThing) {
+	if !t.hasLess {
+		e.erasing.rests(t.Name)
+	}
+}
+
+// isLink reports whether a path in a thing that the server shows is a link. Everything above it is a real folder, and if
+// this is one too, there is something in it.
+func (e *ftpErase) isLink(ctx context.Context, t *ftpThing, path string) (bool, error) {
 	switch err := e.enter(path); wire.CodeOf(err) {
 	case wire.CodeChanged:
 		return true, nil
@@ -639,16 +732,26 @@ func (e *ftpErase) isLink(path string) (bool, error) {
 	if err != nil || len(list.entries) == 0 {
 		return false, err
 	}
+	if !e.begins(t.Name) { // it can be empty by now, and then this deletes it
+		return false, cmp.Or(context.Cause(ctx), context.Canceled)
+	}
 	answers, err := e.Send("CWD "+e.base, "RMD "+path)
-	switch {
-	case err != nil:
+	if err != nil {
 		return false, err
-	case answers[1].IsDone(), withoutPath(answers[1], path) == e.notEmpty: // it can have become empty meanwhile
+	}
+	if answers[1].IsDone() {
+		t.hasLess, t.isDeleted = true, path == t.path
+		e.wentAway(ctx, 1)
+		return false, nil
+	}
+	e.rests(t)
+	switch {
+	case withoutPath(answers[1], path) == e.notEmpty:
 		return false, nil
 	case isNoFolder(answers[1]):
 		return true, nil
 	}
-	return false, wire.Errorf(wire.CodeInUse, "nobody can tell whether %q is a real folder, so nothing around it is deleted; perhaps a disk is mounted there, or it belongs to somebody else: %s", e.name(path), answers[1])
+	return false, wire.Errorf(answers[1].CodeOr(wire.CodeInUse), "nobody can tell whether %q is a real folder, so nothing around it is deleted; perhaps a disk is mounted there, or it belongs to somebody else: %s", e.name(path), answers[1])
 }
 
 // shown returns what the server shows in the folder of the operation, by the names. It asks in the next way as
@@ -796,24 +899,71 @@ func (e *ftpErase) take(ctx context.Context, items []ftpItem) (full []ftpItem, e
 	return full, nil
 }
 
+// closes begins the commands for a work folder. Whoever may write around it could put a link in its place, so the folder
+// of the operation gets closed for all other accounts first, and stays so.
+func (e *ftpErase) closes() string { return "SITE CHMOD 700 " + e.base }
+
+// isShut reports whether no other account can put a link in the place of a work folder or of something in it. answer is
+// that to closes. If the server has refused, the permissions have to tell.
+func (e *ftpErase) isShut(answer rcl.FTPAnswer, work string) (bool, error) {
+	if answer.IsDone() {
+		return true, nil
+	}
+	const all, write = 0o077, 0o022 // of others
+	list, err := e.look(work, e.listings[0])
+	switch {
+	case isUnseen(err): // nobody can tell
+		return false, nil
+	case err != nil, (list.mode|list.modeAbove)&write != 0:
+		return false, err
+	case list.modeAbove&all == 0:
+		return true, nil
+	}
+	// Whoever may write further up can only exchange everything there at once, and has to know the names in it for that.
+	around := e.base
+	if above := folderOf(around); above != e.top {
+		around = above
+	}
+	list, err = e.look(around, e.listings[0])
+	if isUnseen(err) {
+		return false, nil
+	}
+	return err == nil && (list.mode&all == 0 || (list.mode|list.modeAbove)&write == 0), err
+}
+
 // whole deletes a folder that has something in it.
 func (e *ftpErase) whole(ctx context.Context, t *ftpThing) error {
-	answers, err := e.Send("MKD "+t.work, "RNFR "+t.work, "RNTO "+t.work)
+	// That the server says yes to MKD does not mean that nothing was there, see tryRMD. So the rename asks first.
+	commands := []string{e.closes(), "RNFR " + t.work, "RNTO " + t.work, "MKD " + t.work}
+	answers, err := e.Send(append(commands, e.askForReal()...)...)
 	if err != nil {
 		return err
 	}
-	if !answers[0].IsDone() {
-		if hasName(answers[1]) && !t.wasCleared { // no list has shown what an earlier call has left there
-			t.tried = false
-			return e.clear(ctx, t)
-		}
-		t.stay(wire.Errorf(wire.CodeRemoteDenied, "the server refuses to make a folder beside %q, which is needed to delete it: %s", e.name(t.path), answers[0]))
+	switch isThere, made := hasName(answers[1]), answers[3]; {
+	case isThere && !t.wasCleared: // what an earlier call has left, or a link of somebody else, and no list has shown it
+		t.tried = false
+		return e.clear(ctx, t)
+	case isThere, !made.IsDone():
+		t.stay(wire.Errorf(wire.CodeRemoteDenied, "the server refuses to make a folder beside %q, which is needed to delete it: %s", e.name(t.path), made))
 		return nil
+	}
+	// Since the look at the beginning, somebody can have put a link in the place of the folder of the operation.
+	if err := e.areReal(answers[len(commands):]); err != nil {
+		_, _ = e.Send("RMD " + t.work)
+		return err
+	}
+	isShut, err := e.isShut(answers[0], t.work)
+	if err != nil {
+		return err
+	}
+	if !isShut {
+		t.stay(errOpen)
+		_, err := e.Send("CWD "+e.base, "RMD "+t.work)
+		return err
 	}
 	if !e.begins(t.Name) {
 		return cmp.Or(context.Cause(ctx), context.Canceled)
 	}
-	// The server need not know SITE CHMOD. If it does, nobody else can put a link into the work folder.
 	answers, err = e.Send("SITE CHMOD 700 "+t.work, "RNFR "+t.path, "RNTO "+e.newName(t))
 	if err != nil {
 		return err
@@ -837,9 +987,18 @@ func (e *ftpErase) clear(ctx context.Context, t *ftpThing) error {
 	if t.wasCleared = true; !e.begins(t.Name) {
 		return cmp.Or(context.Cause(ctx), context.Canceled)
 	}
+	answers, err := e.Send(e.closes())
+	if err != nil {
+		return err
+	}
 	full, err := e.take(ctx, []ftpItem{{t, t.work, true}}) // somebody can have put a link there
 	if err == nil && len(full) > 0 {
-		err = e.remove(ctx, t, t.work)
+		var isShut bool
+		if isShut, err = e.isShut(answers[0], t.work); isShut {
+			err = e.remove(ctx, t, t.work)
+		} else if err == nil {
+			t.stay(errOpen)
+		}
 	}
 	t.tried = t.stays > 0
 	return err
@@ -902,12 +1061,10 @@ func (e *ftpErase) remove(ctx context.Context, t *ftpThing, path string) error {
 	for way := 0; ; way++ {
 		isLast := way >= len(e.listings)-1
 		list, err := e.look(path, e.listings[min(way, len(e.listings)-1)])
-		switch wire.CodeOf(err) {
-		case wire.CodeRemoteDenied, wire.CodePathNotFound, wire.CodeChanged:
+		switch {
+		case isUnseen(err):
 			t.stay(wire.Errorf(wire.CodeRemoteDenied, "%s", textOf(err)))
 			return nil
-		}
-		switch {
 		case err != nil:
 			return err
 		case path == t.work:

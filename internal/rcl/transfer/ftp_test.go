@@ -37,16 +37,20 @@ type ftpConfig struct {
 	// keeps makes the server refuse to delete a file.
 	keeps bool
 	// facts makes it a server with lists for programs, "proftpd" or "pure-ftpd". They have numbers for
-	// folders. The first one leaves out links that lead nowhere. The second one tells where links lead to, and
-	// for it, the folder above a link is the one with the link.
+	// folders. The first one leaves out links that lead nowhere, and says that it has made a folder also if something
+	// has the name, as version 1.3.9 does. The second one tells where links lead to, and for it, the folder above a
+	// link is the one with the link.
 	facts string
 	// isUnknown: it does not say which program it is, and gives no numbers either.
 	isUnknown bool
 	// followsLinks: its lists show what a link leads to, or nothing if that is nowhere, and the current folder
 	// has the path by which somebody has come, also through a link.
 	followsLinks bool
-	// takesAll: RMD deletes a folder with everything in it.
+	// takesAll: RMD deletes a folder with everything in it, also one that a link leads to.
 	takesAll bool
+	// newMode is that of the folders that it makes, if it is not 0700. noChmod: nobody can change it.
+	newMode os.FileMode
+	noChmod bool
 	// keepsLinks: DELE refuses to delete a link, as some servers that look at what it leads to. sameWords: then
 	// RMD says that the link is a folder that is not empty. vague: every refusal has the same words.
 	keepsLinks, sameWords, vague bool
@@ -207,7 +211,9 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 		case "SITE":
 			change, name, _ := strings.Cut(strings.TrimPrefix(argument, "CHMOD "), " ")
 			mode, err := strconv.ParseUint(change, 8, 9)
-			if err == nil {
+			if config.noChmod {
+				err = syscall.EPERM
+			} else if err == nil {
 				err = os.Chmod(onDisk(name), os.FileMode(mode))
 			}
 			result(err)
@@ -237,7 +243,11 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 			}
 			result(err)
 		case "MKD":
-			if err := os.Mkdir(onDisk(argument), 0o700); err != nil {
+			err := os.Mkdir(onDisk(argument), 0o700)
+			if err == nil && config.newMode != 0 {
+				err = os.Chmod(onDisk(argument), config.newMode)
+			}
+			if err != nil && (config.facts != "proftpd" || !errors.Is(err, os.ErrExist)) {
 				say("550 failed")
 			} else {
 				say("257 %q", argument)
@@ -249,6 +259,11 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 			case err != nil:
 			case command == "DELE" && config.keeps:
 				err = syscall.EPERM
+			case command == "RMD" && config.takesAll:
+				for _, entry := range namesIn(at) {
+					err = errors.Join(err, os.RemoveAll(filepath.Join(at, entry.Name())))
+				}
+				err = errors.Join(err, os.Remove(at))
 			case command == "RMD" && !info.IsDir():
 				if err = syscall.ENOTDIR; config.sameWords {
 					err = syscall.ENOTEMPTY
@@ -257,8 +272,6 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 				err = syscall.EBUSY
 			case command == "DELE" && info.IsDir(), command == "DELE" && config.keepsLinks && info.Mode()&os.ModeSymlink != 0:
 				err = syscall.EISDIR
-			case info.IsDir() && config.takesAll:
-				err = os.RemoveAll(at)
 			default:
 				err = os.Remove(at)
 			}
@@ -318,7 +331,8 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 								kind = "OS.unix=slink:"
 							}
 						}
-						fmt.Fprintf(conn, "type=cdir;%s .\r\ntype=%s;%s ..\r\n", number(there), kind, number(above))
+						fmt.Fprintf(conn, "type=cdir;%sUNIX.mode=%04o; .\r\n", number(there), permissionsOf(there))
+						fmt.Fprintf(conn, "type=%s;%sUNIX.mode=%04o; ..\r\n", kind, number(above), permissionsOf(above))
 					}
 					for _, entry := range entries {
 						if line := factsOf(filepath.Join(at, entry.Name()), entry.Name()); line != "" {
@@ -328,8 +342,8 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 					return nil
 				}
 				if all && err == nil {
-					fmt.Fprint(conn, "drwxr-xr-x    1 0        0        0 Jan 02  2006 .\r\n")
-					fmt.Fprint(conn, "drwxr-xr-x    1 0        0        0 Jan 02  2006 ..\r\n")
+					fmt.Fprintf(conn, "d%s    1 0        0        0 Jan 02  2006 .\r\n", permissionsOf(at).String()[1:])
+					fmt.Fprintf(conn, "d%s    1 0        0        0 Jan 02  2006 ..\r\n", permissionsOf(filepath.Dir(at)).String()[1:])
 				}
 				for _, entry := range entries {
 					info, err := entry.Info()
@@ -382,6 +396,15 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 func namesIn(folder string) []os.DirEntry {
 	entries, _ := os.ReadDir(folder)
 	return entries
+}
+
+// permissionsOf returns the permissions of a folder.
+func permissionsOf(folder string) os.FileMode {
+	info, err := os.Stat(folder)
+	if err != nil {
+		return 0
+	}
+	return info.Mode().Perm()
 }
 
 func TestFTP(t *testing.T) {
