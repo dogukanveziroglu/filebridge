@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	system "runtime"
 	"slices"
 	"strings"
@@ -699,6 +700,278 @@ func TestEraseOnFTPTellsOfLinks(t *testing.T) {
 			t.Parallel()
 			test(t, start(t), true) // the others lead nowhere as soon as the folder is moved, and stay
 		})
+	}
+}
+
+// rclone shows a space at the end of a name that has another character on the server. So the place in Holds has to be
+// translated too, and the user hears the name that the list has.
+func TestEraseOnFTPTellsOfLinksBehindOddNames(t *testing.T) {
+	t.Parallel()
+	const trash = ".filebridge-trash/2026-12-24_100000_a"
+	everyFTP(t, func(t *testing.T, to *target, _ string) {
+		to.write("far/"+trash+"/x", "X")
+		to.write(ftpTrash+"/home/space␠/a", "x")
+		to.write(ftpTrash+"/other", "x")
+		link(t, to.root, ftpTrash+"/home/space␠/link", filepath.Join(to.root, "far"))
+		staysInside(t, to.root)
+		news, err := eraseThings(t.Context(), t, New(runtime), to, queue.Erase{
+			Folder: to.at(ftpTrash), Operation: ftpOperation, Things: []queue.Erased{
+				{ID: idOnFTP("home"), Name: "home", Holds: []string{"space /link/" + trash}}, {ID: idOnFTP("other"), Name: "other", Holds: []string{"space /Ha\xff"}},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stays := news.ended["other"]; stays == nil || !strings.Contains(stays.Error(), `/other/space /Ha\xff"`) {
+			t.Errorf("the user cannot know what stays: %v", stays)
+		}
+		delete(news.ended, "other")
+		news.want(t, 4, "home")
+		if want := map[string]int{"home:space /link": 1}; !maps.Equal(news.links, want) {
+			t.Errorf("links: %v, want %v", news.links, want)
+		}
+		to.wantFile(t, "far/"+trash+"/x", "X")
+	})
+}
+
+// The disk to which a link leads is not mounted now, or nobody may open the folder. What is behind the link stays all the
+// same, so the caller has to hear of it.
+func TestEraseOnFTPTellsOfLinksThatCannotBeOpened(t *testing.T) {
+	t.Parallel()
+	const trash = ".filebridge-trash/2026-12-24_100000_a"
+	test := func(t *testing.T, to *target, leadsTo string) {
+		opensFolders(t, to)
+		to.write("closed/"+trash+"/x", "X")
+		to.write(ftpTrash+"/home/in/a", "x")
+		for _, name := range []string{"home/in/link", "link"} {
+			link(t, to.root, ftpTrash+"/"+name, filepath.Join(to.root, leadsTo))
+		}
+		staysInside(t, to.root)
+		if err := os.Chmod(filepath.Join(to.root, "closed"), 0); err != nil {
+			t.Fatal(err)
+		}
+		news, err := eraseThings(t.Context(), t, New(runtime), to, queue.Erase{
+			Folder: to.at(ftpTrash), Operation: ftpOperation, Things: []queue.Erased{
+				{ID: idOnFTP("home"), Name: "home", Holds: []string{"gone/" + trash, "in/link/" + trash, "gone/" + trash + "2"}}, {ID: idOnFTP("link"), Name: "link", Holds: []string{trash}},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		news.want(t, 5, "home", "link")
+		if want := map[string]int{"home:in/link": 1, "link:": 1}; !maps.Equal(news.links, want) {
+			t.Errorf("links: %v, want %v", news.links, want)
+		}
+	}
+	for _, leadsTo := range []string{"not mounted", "closed"} {
+		if leadsTo == "closed" && (os.Geteuid() == 0 || system.GOOS == "windows") {
+			continue // no folder is
+		}
+		t.Run(leadsTo, func(t *testing.T) {
+			everyFTP(t, func(t *testing.T, to *target, _ string) { test(t, to, leadsTo) })
+			for name, start := range ftpWithoutLinks {
+				if leadsTo == "closed" { // no list shows the others, so they stay
+					t.Run(name+" without links", func(t *testing.T) {
+						t.Parallel()
+						test(t, start(t), leadsTo)
+					})
+				}
+			}
+		})
+	}
+}
+
+// The server does not open a folder on the way, but a list shows it. So a link can be in it, and nobody may say that there is
+// none.
+func TestEraseOnFTPWithAClosedFolderOnTheWay(t *testing.T) {
+	t.Parallel()
+	const trash = ".filebridge-trash/2026-12-24_100000_a"
+	fill := func(t *testing.T, to *target) queue.Erase {
+		to.write("far/"+trash+"/x", "X")
+		to.write(ftpTrash+"/home/in/a", "x")
+		to.write(ftpTrash+"/file", "x")
+		link(t, to.root, ftpTrash+"/home/in/link", filepath.Join(to.root, "far"))
+		staysInside(t, to.root)
+		return queue.Erase{Folder: to.at(ftpTrash), Operation: ftpOperation, Things: []queue.Erased{
+			{ID: idOnFTP("home"), Name: "home", Holds: []string{"in/link/" + trash}}, {ID: idOnFTP("file"), Name: "file"},
+		}}
+	}
+	for name, config := range ftpKindsWithoutLinks() {
+		t.Run("for a moment, "+name, func(t *testing.T) {
+			t.Parallel()
+			var isDone atomic.Bool
+			config.before = func(command, argument string) string {
+				if command == "CWD" && strings.HasSuffix(argument, "/home/in") && !isDone.Swap(true) {
+					return "550 Too many open files"
+				}
+				return ""
+			}
+			to := ftpServer(t, config)
+			news, err := eraseThings(t.Context(), t, New(runtime), to, fill(t, to))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if news.want(t, 5, "home", "file"); news.links["home:in/link"] != 1 {
+				t.Errorf("links: %v", news.links)
+			}
+		})
+	}
+	t.Run("for ever", func(t *testing.T) {
+		if os.Geteuid() == 0 || system.GOOS == "windows" {
+			t.Skip("no folder is closed")
+		}
+		everyFTP(t, func(t *testing.T, to *target, _ string) {
+			e := fill(t, to)
+			opensFolders(t, to)
+			if err := os.Chmod(filepath.Join(to.root, ftpTrash, "home/in"), 0); err != nil {
+				t.Fatal(err)
+			}
+			news, err := eraseThings(t.Context(), t, New(runtime), to, e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stays := news.ended["home"]; wire.CodeOf(stays) != wire.CodeRemoteDenied || news.partly["home"] || !strings.Contains(stays.Error(), `/home/in"`) {
+				t.Errorf("the user cannot know what stays: %v", stays)
+			}
+			delete(news.ended, "home")
+			news.want(t, 1, "file")
+		})
+	})
+}
+
+// The server ends the connection when it is asked about a folder on the way. After that, an answer could be that to an older
+// question, so nothing more is sent, and everything stays.
+func TestEraseOnFTPEndsWithTheConnection(t *testing.T) {
+	t.Parallel()
+	for name, config := range ftpKinds {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			isOver, after := false, []string{}
+			config.before = func(command, argument string) string {
+				mu.Lock()
+				defer mu.Unlock()
+				if isOver {
+					after = append(after, command+" "+argument)
+				}
+				if command == "CWD" && strings.HasSuffix(argument, "/home/in") {
+					isOver = true
+					return "421 Timeout" // and it still reads what comes, unlike a real one
+				}
+				return ""
+			}
+			to := ftpServer(t, config)
+			for _, name := range []string{"a", "home/in/x", "z/y"} {
+				to.write(ftpTrash+"/"+name, "x")
+			}
+			staysInside(t, to.root)
+			before := tree(t, to.root)
+			said := map[string]error{}
+			err := New(runtime).Erase(t.Context(), queue.Erase{Folder: to.at(ftpTrash), Operation: ftpOperation, Things: []queue.Erased{
+				{ID: idOnFTP("a"), Name: "a"}, {ID: idOnFTP("home"), Name: "home", Holds: []string{"in/other"}}, {ID: idOnFTP("z"), Name: "z", Holds: []string{"other"}},
+			}}, queue.Erasing{Gone: func(int64) {}, Ended: func(name string, _ bool, err error) { said[name] = err }, Link: func(string, string) error { return nil }})
+			if wantCode(t, err, wire.CodeRemoteUnreachable); len(said) != 3 {
+				t.Errorf("the call does not say of all things that it has not touched them: %v", said)
+			}
+			wantTree(t, to.root, before)
+			mu.Lock()
+			defer mu.Unlock()
+			after = slices.DeleteFunc(after, func(command string) bool { return command == "PWD " || command == "QUIT " }) // the first came with the question
+			if len(after) > 0 {
+				t.Errorf("%q was sent after the end", after)
+			}
+		})
+	}
+}
+
+// The server is busy with a folder on the way to other entries. Only that thing waits, and the call says so.
+func TestEraseOnFTPWithABusyFolderOnTheWay(t *testing.T) {
+	t.Parallel()
+	for kind, config := range ftpKinds {
+		for _, busy := range []string{"CWD", "MLSD", "RMD"} {
+			if kind == "vsftpd" && busy != "CWD" {
+				continue // it is not asked for these
+			}
+			t.Run(kind+", "+busy, func(t *testing.T) {
+				t.Parallel()
+				config := config // of this test alone
+				var isFree atomic.Bool
+				config.before = func(command, argument string) string {
+					if command == busy && strings.HasSuffix(argument, "/home/in") && !isFree.Load() {
+						return "450 Input/output error"
+					}
+					return ""
+				}
+				to := ftpServer(t, config)
+				for _, name := range []string{"a", "b/c", "home/in/x", "z"} {
+					to.write(ftpTrash+"/"+name, "x")
+				}
+				staysInside(t, to.root)
+				e := queue.Erase{Folder: to.at(ftpTrash), Operation: ftpOperation, Things: []queue.Erased{
+					{ID: idOnFTP("a"), Name: "a"}, {ID: idOnFTP("b"), Name: "b"}, {ID: idOnFTP("home"), Name: "home", Holds: []string{"in/other"}}, {ID: idOnFTP("z"), Name: "z"},
+				}}
+				for range 2 {
+					news, err := eraseThings(t.Context(), t, New(runtime), to, e)
+					if wantCode(t, err, wire.CodeRemoteUnreachable); !strings.Contains(err.Error(), "Input/output error") {
+						t.Errorf("the user cannot know why: %v", err)
+					}
+					news.want(t, news.gone, "a", "b", "z")
+					to.wantFile(t, ftpTrash+"/home/in/x", "x")
+				}
+				isFree.Store(true)
+				news, err := eraseThings(t.Context(), t, New(runtime), to, e)
+				if err != nil {
+					t.Fatal(err)
+				}
+				news.want(t, 3, "a", "b", "home", "z")
+			})
+		}
+	}
+}
+
+// The server has no time to delete one thing. That is no reason for ever, so the code says that it can be tried again.
+func TestEraseOnFTPWithABusyThing(t *testing.T) {
+	t.Parallel()
+	for name, config := range ftpKinds {
+		for _, c := range []struct{ busy, thing string }{
+			{"DELE file", "file"}, {"RMD empty", "empty"}, {"DELE x", "folder"}, {"MKD fb-" + idOnFTP("folder") + ".partial", "folder"},
+			{"RMD fb-" + idOnFTP("folder") + ".partial", "folder"},
+		} {
+			t.Run(name+", "+c.busy, func(t *testing.T) {
+				t.Parallel()
+				config := config // of this test alone
+				var isFree atomic.Bool
+				config.before = func(command, argument string) string {
+					if command+" "+nameOf(argument) == c.busy && !isFree.Load() {
+						return "450 Busy"
+					}
+					return ""
+				}
+				to := ftpServer(t, config)
+				to.write(ftpTrash+"/file", "x")
+				to.write(ftpTrash+"/folder/x", "x")
+				folder(t, to.root, ftpTrash+"/empty")
+				open := []string{"file", "folder", "empty"}
+				news, err := eraseOnFTP(t.Context(), t, New(runtime), to, false, open...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range open {
+					if err := news.ended[name]; name == c.thing {
+						if wantCode(t, err, wire.CodeRemoteUnreachable); !strings.Contains(err.Error(), "450 Busy") {
+							t.Errorf("the user cannot know why: %v", err)
+						}
+					} else if err != nil {
+						t.Errorf("%s: %v", name, err)
+					}
+				}
+				isFree.Store(true)
+				if news, err = eraseOnFTP(t.Context(), t, New(runtime), to, false, c.thing); err != nil || news.ended[c.thing] != nil {
+					t.Errorf("%v, %v", err, news.ended)
+				}
+				wantTree(t, to.root, map[string]string{"docs/": "", "docs/filebridge-trash/": "", ftpTrash + "/": ""})
+			})
+		}
 	}
 }
 
@@ -1496,12 +1769,19 @@ func TestEraseOnFTPInAFolderThatBecomesALink(t *testing.T) {
 					}
 					to = ftpServer(t, config)
 					to.write(ftpTrash+"/"+begun+"/a", "x")
-					to.write("precious"+strings.TrimPrefix(ftpTrash, place)+"/"+begun+"/a", "A")
-					want := tree(t, filepath.Join(to.root, "precious"))
+					his := "precious" + strings.TrimPrefix(ftpTrash, place)
+					to.write(his+"/"+begun+"/a", "A")
+					if err := os.Chmod(filepath.Join(to.root, his), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					mode, want := permissionsOf(filepath.Join(to.root, his)), tree(t, filepath.Join(to.root, "precious"))
 					news, err := eraseOnFTP(t.Context(), t, New(runtime), to, false, "thing")
 					wantCode(t, err, wire.CodeRemoteError)
 					news.want(t, 0)
 					wantTree(t, filepath.Join(to.root, "precious"), want)
+					if is := permissionsOf(filepath.Join(to.root, his)); is != mode {
+						t.Errorf("the other folder has the mode %o now", is)
+					}
 					if !isDone.Load() {
 						t.Error("nothing was exchanged")
 					}
@@ -1583,7 +1863,7 @@ func TestEraseOnFTPWithoutCHMOD(t *testing.T) {
 	}
 }
 
-// The folder of the operation stays as it is if no folder has to be deleted.
+// The folder of the operation stays as it is if no folder has to be deleted, and otherwise it is closed once.
 func TestEraseOnFTPClosesTheTrashOnlyForFolders(t *testing.T) {
 	t.Parallel()
 	if system.GOOS == "windows" {
@@ -1592,9 +1872,17 @@ func TestEraseOnFTPClosesTheTrashOnlyForFolders(t *testing.T) {
 	for name, config := range ftpKinds {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			var closed atomic.Int32
+			config.before = func(command, argument string) string {
+				if command == "SITE" && strings.HasSuffix(argument, "/"+ftpOperation) {
+					closed.Add(1)
+				}
+				return ""
+			}
 			to := ftpServer(t, config)
-			to.write(ftpTrash+"/file", "x")
-			to.write(ftpTrash+"/thing/a", "x")
+			for _, name := range []string{"file", "thing/a", "one/a", "two/a", "fb-" + idOnFTP("begun") + ".partial/x-1/a"} {
+				to.write(ftpTrash+"/"+name, "x")
+			}
 			folder(t, to.root, ftpTrash+"/empty")
 			at := filepath.Join(to.root, ftpTrash)
 			if err := os.Chmod(at, 0o775); err != nil {
@@ -1611,6 +1899,10 @@ func TestEraseOnFTPClosesTheTrashOnlyForFolders(t *testing.T) {
 				if mode := permissionsOf(at); mode != c.mode {
 					t.Errorf("after %s, the folder of the operation has the mode %o", c.thing, mode)
 				}
+			}
+			closed.Store(0)
+			if news, err := eraseOnFTP(t.Context(), t, New(runtime), to, false, "one", "two", "begun"); err != nil || len(news.ended) != 3 || closed.Load() != 1 {
+				t.Errorf("%v, %v; the folder was closed %d times", err, news.ended, closed.Load())
 			}
 		})
 	}
@@ -1834,20 +2126,21 @@ func TestEraseOnFTPWithoutRenames(t *testing.T) {
 	refuses := func(answer, names string) func(t *testing.T) *target {
 		return func(t *testing.T) *target {
 			return ftpServer(t, ftpConfig{facts: "pure-ftpd", atMost: 7, before: func(command, argument string) string {
-				if command == "RNFR" && strings.Contains(argument, names) {
+				if command == "RNFR" && regexp.MustCompile(names).MatchString(argument) {
 					return answer
 				}
 				return ""
 			}})
 		}
 	}
-	for name, start := range map[string]func(t *testing.T) *target{
-		"all":            refuses("550 Rename/move failure", ""),
-		"some names":     refuses("550 Forbidden filename", "/file "),
-		"not now":        refuses("450 Busy", ftpOperation+"/"),
-		"real pure-ftpd": func(t *testing.T) *target { return realFTP(t, "pure-ftpd", "-L 9:5 -G") },
+	for kind, start := range map[string]func(t *testing.T) *target{
+		"all":                                   refuses("550 Rename/move failure", ""),
+		"some names":                            refuses("550 Forbidden filename", "/file "),
+		"not now":                               refuses("450 Busy", ftpOperation+"/"),
+		"not now, about a name that nobody has": refuses("450 Busy", `/fb-\w{8}\.partial$`),
+		"real pure-ftpd":                        func(t *testing.T) *target { return realFTP(t, "pure-ftpd", "-L 9:5 -G") },
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			files := New(runtime)
 			to := start(t)
@@ -1869,6 +2162,10 @@ func TestEraseOnFTPWithoutRenames(t *testing.T) {
 				if _, isThere := to.read(ftpTrash + "/" + name); isThere == (news.ended[name] == nil) {
 					t.Errorf("%q is there: %v, and has ended with %v", name, isThere, news.ended[name])
 				}
+			}
+			news, err = eraseOnFTP(t.Context(), t, files, to, false, "nothing")
+			if end := news.ended["nothing"]; err != nil || wire.CodeOf(end).Retryable() != strings.HasPrefix(kind, "not now") {
+				t.Errorf("a name that is not there has ended with %v, %v", end, err)
 			}
 		})
 	}
@@ -2348,6 +2645,10 @@ func TestReadFTPList(t *testing.T) {
 	}
 	list := readFTPList([]string{"type=cdir;unique=1g2; .", "type=pdir;unique=1g3; ..", "type=dir;unique=1g4; x"})
 	if list.number != "1g2" || list.above != "1g3" || !list.hasItself || len(list.entries) != 1 {
+		t.Errorf("%+v", list)
+	}
+	list = readFTPList([]string{"drwx------    2 1000     users        4096 Dec 25 10:31 .", "drwxr-xr-x    9 0        0            4096 Dec 25 10:31 .."})
+	if list.number != "1000 users" || list.above != "0 0" {
 		t.Errorf("%+v", list)
 	}
 	for text, want := range map[string][2]os.FileMode{

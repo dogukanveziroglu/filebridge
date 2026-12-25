@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -51,6 +52,8 @@ type ftpConfig struct {
 	// newMode is that of the folders that it makes, if it is not 0700. noChmod: nobody can change it.
 	newMode os.FileMode
 	noChmod bool
+	// owner says whose a folder is in the lists for people. Without it, everything belongs to one account.
+	owner func(path string) int
 	// keepsLinks: DELE refuses to delete a link, as some servers that look at what it leads to. sameWords: then
 	// RMD says that the link is a folder that is not empty. vague: every refusal has the same words.
 	keepsLinks, sameWords, vague bool
@@ -145,15 +148,24 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 		}
 		return "/" + strings.Trim(filepath.ToSlash(strings.TrimPrefix(strings.TrimPrefix(at, realRoot), root)), "/")
 	}
-	// number stands for a file or a folder, whatever way leads there.
+	// number stands for a file or a folder, whatever way leads there, and stays if it gets another name.
+	var numbered []os.FileInfo
 	number := func(at string) string {
-		if there, err := filepath.EvalSymlinks(at); err == nil {
-			at = there
-		}
-		if config.isUnknown {
+		info, err := os.Stat(at)
+		if err != nil || config.isUnknown {
 			return ""
 		}
-		return fmt.Sprintf("unique=%x;", at)
+		i := slices.IndexFunc(numbered, func(other os.FileInfo) bool { return os.SameFile(other, info) })
+		if i < 0 {
+			i, numbered = len(numbered), append(numbered, info)
+		}
+		return fmt.Sprintf("unique=%dg1;", i+1)
+	}
+	owner := func(at string) int {
+		if config.owner == nil {
+			return 0
+		}
+		return config.owner(strings.TrimPrefix(at, root))
 	}
 	// factsOf describes something in a list for programs, or "" if the server leaves it out.
 	factsOf := func(at, name string) string {
@@ -342,8 +354,9 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 					return nil
 				}
 				if all && err == nil {
-					fmt.Fprintf(conn, "d%s    1 0        0        0 Jan 02  2006 .\r\n", permissionsOf(at).String()[1:])
-					fmt.Fprintf(conn, "d%s    1 0        0        0 Jan 02  2006 ..\r\n", permissionsOf(filepath.Dir(at)).String()[1:])
+					for name, folder := range map[string]string{".": at, "..": filepath.Dir(at)} {
+						fmt.Fprintf(conn, "d%s    1 %-8d 0        0 Jan 02  2006 %s\r\n", permissionsOf(folder).String()[1:], owner(folder), name)
+					}
 				}
 				for _, entry := range entries {
 					info, err := entry.Info()

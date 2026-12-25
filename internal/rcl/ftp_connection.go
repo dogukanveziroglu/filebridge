@@ -26,6 +26,7 @@ type FTPConnection struct {
 	ctx  context.Context
 	conn *ftplib.ServerConn
 	end  func()
+	lost error // the first error after which the next answer can be that to an older command
 }
 
 // FTPAnswer is the answer of a server to one command.
@@ -143,6 +144,9 @@ func (c *FTPConnection) Send(commands ...string) ([]FTPAnswer, error) {
 	if c.ctx.Err() != nil {
 		return nil, context.Cause(c.ctx)
 	}
+	if c.lost != nil {
+		return nil, c.lost
+	}
 	for _, command := range commands {
 		if !CanSendFTP(command) {
 			return nil, wire.Errorf(wire.CodeRemoteError, "a name has a character that cannot be sent to an FTP server")
@@ -150,24 +154,33 @@ func (c *FTPConnection) Send(commands ...string) ([]FTPAnswer, error) {
 	}
 	control := c.control()
 	if _, err := control.W.WriteString(strings.Join(commands, "\r\n") + "\r\n"); err != nil {
-		return nil, whyLost(err)
+		return nil, c.loses(err)
 	}
 	if err := control.W.Flush(); err != nil {
-		return nil, whyLost(err)
+		return nil, c.loses(err)
 	}
 	answers := make([]FTPAnswer, 0, len(commands))
 	for range commands {
 		code, text, err := control.ReadResponse(0)
 		if err != nil && !errors.As(err, new(*textproto.Error)) {
-			return nil, whyLost(err)
+			return nil, c.loses(err)
 		}
 		if code == closing {
-			return nil, whyLost(&textproto.Error{Code: code, Msg: text})
+			return nil, c.loses(&textproto.Error{Code: code, Msg: text})
 		}
 		progress(c.ctx)
 		answers = append(answers, FTPAnswer{code, text})
 	}
 	return answers, nil
+}
+
+// IsLost reports whether nothing can be sent any more. An answer that begins with a 4 is no reason for that.
+func (c *FTPConnection) IsLost() bool { return c.lost != nil }
+
+// loses ends the use of the connection.
+func (c *FTPConnection) loses(err error) error {
+	c.lost = whyLost(err)
+	return c.lost
 }
 
 // CanSendFTP reports whether a name can be a part of a command. A line break would begin another command, and
@@ -203,6 +216,9 @@ func (c *FTPConnection) List(way, path string) ([]string, error) {
 	if c.ctx.Err() != nil {
 		return nil, context.Cause(c.ctx)
 	}
+	if c.lost != nil {
+		return nil, c.lost
+	}
 	// The library copies everything to the first of these, and the other two choose the command.
 	options := reflect.ValueOf(c.conn).Elem().FieldByName("options").Elem()
 	output := (*io.Writer)(options.FieldByName("debugOutput").Addr().UnsafePointer())
@@ -217,7 +233,7 @@ func (c *FTPConnection) List(way, path string) ([]string, error) {
 		return nil, &FTPRefused{FTPAnswer{said.Code, said.Msg}}
 	}
 	if err != nil {
-		return nil, whyLost(err)
+		return nil, c.loses(err)
 	}
 	progress(c.ctx)
 	return strings.FieldsFunc(raw.String(), func(r rune) bool { return r == '\r' || r == '\n' }), nil
@@ -246,4 +262,9 @@ func (c *FTPConnection) hasMLSD() *bool {
 // FTPPath returns a path of an FTP backend as rclone sends it.
 func (b *Backend) FTPPath(remote string) string {
 	return encodingOf(reflect.ValueOf(b.Fs)).FromStandardPath(path.Join(b.Fs.Root(), remote))
+}
+
+// FromFTPPath returns a path from a list of the server as rclone shows it.
+func (b *Backend) FromFTPPath(path string) string {
+	return encodingOf(reflect.ValueOf(b.Fs)).ToStandardPath(path)
 }
