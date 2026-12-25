@@ -1,0 +1,32 @@
+# How Kody (kodus.io) reviews pull requests. The comment "@kody review" asks for a review of what is new.
+#
+# Kody reads this file from the main branch, and only while "Prefer kodus-config.yml settings" is on for
+# this repository in its web app. Everything that is not here has the value from the web app. With a
+# syntax error in this file, Kody reviews nothing. A misspelled key or a value of the wrong type gives no
+# error.
+#
+# CodeRabbit looks once at a pull request, see .coderabbit.yaml. Kody also looks at every push after
+# that. The rules of the project for Kody are in .kody/rules.
+
+# Pushes to a draft are not finished work. Both reviewers begin when a pull request is ready.
+runOnDraft: false
+
+# Corrections have had faults of their own, so every push to a pull request that is ready is reviewed.
+# A push during a running review is left out: if the last commit has no check of Kody, comment "@kody review".
+reviewCadence:
+  type: automatic
+
+# The author writes the description. The default replaces it.
+summary:
+  generatePRSummary: false
+
+# Kody answers only if somebody writes "@kody". Otherwise an AI model decides for some of the replies in
+# its threads whether they are meant for Kody.
+conversation:
+  implicitReplies: false
+
+# It reviews and does not write code. A commit with one click would also skip the tests before the push.
+enableCommittableSuggestions: false
+
+# "ignorePaths" is missing on purpose: a list in this file replaces the one in the web app, which has about
+# 1,100 patterns.
