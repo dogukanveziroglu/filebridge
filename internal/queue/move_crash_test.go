@@ -167,14 +167,15 @@ type moveModel struct {
 	// plugged is until when the disk of this computer stays where it is, for the same reason: without it,
 	// nobody finds out either.
 	plugged time.Time
-	full    bool // whether most changes of the database fail
-	away    bool // whether the disk at "usb" of this computer is away
+	full    bool            // whether most changes of the database fail
+	away    bool            // whether the disk at "usb" of this computer is away
+	asked   map[string]bool // the transfers that were tried again in the end
 }
 
 func newMoveModel(t *testing.T, seed uint64) *moveModel {
 	m := &moveModel{
 		bench: newBench(t), random: rand.New(rand.NewPCG(seed, 2)), luck: rand.New(rand.NewPCG(seed, 3)),
-		things: map[*data]string{}, crashed: make(chan bool, 1), trouble: true, crashAt: -1,
+		things: map[*data]string{}, crashed: make(chan bool, 1), trouble: true, crashAt: -1, asked: map[string]bool{},
 	}
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -427,13 +428,14 @@ func (m *moveModel) tryAll() (again bool) {
 			}
 			continue
 		}
-		// What is at neither place now was taken away by somebody else, and no other try would find it.
+		// What was at neither place can have been on the disk that was away then. If one more try does not find
+		// it, somebody else has taken it away.
 		if !slices.ContainsFunc(m.items(id, wire.ItemFailed), func(it wire.TransferItem) bool {
-			return strings.Contains(it.Error.Message, "nobody knows") && !strings.Contains(it.Error.Message, "at neither place")
+			return strings.Contains(it.Error.Message, "nobody knows") && (!strings.Contains(it.Error.Message, "at neither place") || !m.asked[id])
 		}) {
 			continue
 		}
-		again = true
+		again, m.asked[id] = true, true
 		if _, err := m.Retry(m.t.Context(), id); err != nil && wire.CodeOf(err) != wire.CodeInUse {
 			m.t.Error(err)
 		}

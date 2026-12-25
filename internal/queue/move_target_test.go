@@ -422,7 +422,10 @@ func TestBroughtBackBesideItsOldName(t *testing.T) {
 			}
 		})
 		tr := b.move(at(here, "usb/films"), at(here, "home/film"))
-		got := b.until(tr.ID, "waiting", isWaiting)
+		b.until(tr.ID, "waiting, with everything brought back", func(t wire.Transfer) bool {
+			return isWaiting(t) && b.count("SELECT count(*) FROM uploads") == 0
+		})
+		got := b.get(tr.ID)
 		b.wantFilm("without the disk", "home/film (2)/a")
 		if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], `called "film (2)"`) {
 			t.Errorf("the warnings are %q", got.Warnings)
@@ -610,5 +613,36 @@ func TestMoveToADiskWithoutAnAnswer(t *testing.T) {
 		if all, err := b.List(t.Context()); err != nil || len(all) != 0 {
 			t.Errorf("%d transfers, %v", len(all), err)
 		}
+	})
+}
+
+// The answer to a rename is lost, and then its disk is away for longer than the queue tries to find out.
+// When the disk is back, Retry finds the thing at its new place, and what is in a trash inside of it too.
+func TestRetryWhenTheDiskIsBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		disk := b.localDisk()
+		disk.put("usb/f/old", "old")
+		disk.put("usb/f/b", "b")
+		b.finish(b.remove(at(here, "usb/f/old")).ID)
+		b.files.errorsAt("after move", errTimeout)
+		tr := b.request(wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(at(here, "usb/f")), Target: new(at(here, "usb")), Name: "d"})
+		b.until(tr.ID, "waiting", isWaiting)
+		b.files.set(disk.unplug)
+		tr = b.finish(tr.ID)
+		if it := one(t, b.items(tr.ID, wire.ItemFailed)); !strings.Contains(it.Error.Message, "nobody knows") || !strings.Contains(it.Error.Message, "at neither place") {
+			t.Errorf("without the disk: %+v", it.Error)
+		}
+		b.files.set(disk.unplug)
+		if _, err := b.Retry(t.Context(), tr.ID); err != nil {
+			t.Fatal(err)
+		}
+		if tr = b.finish(tr.ID); tr.Files.Done != 1 {
+			t.Errorf("with the disk: %+v, %+v", tr, b.items(tr.ID, "")[0].Error)
+		}
+		if e := b.trash(here); len(e) != 1 || e[0].Path != "usb/d/old" || plainPath(e[0].Place) != "usb/d/.filebridge-trash/op/old" {
+			t.Errorf("in the trash: %+v", e)
+		}
+		b.clean(t)
 	})
 }
