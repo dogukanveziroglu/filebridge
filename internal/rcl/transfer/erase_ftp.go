@@ -43,6 +43,7 @@ type ftpSession struct {
 	isVsftpd bool
 	listings []string // to list a folder, until everything in it was seen
 	notEmpty string   // the answer to RMD for a folder with something in it, see withoutPath
+	missing  string   // the same for one that is not there
 }
 
 // dialFTP opens the connection. It does not look at the folder of the operation.
@@ -142,36 +143,65 @@ func (s *ftpSession) prove() error {
 }
 
 // tryRMD finds out whether RMD leaves a folder alone that has something in it. It tries that with a folder of its
-// own, also with one that an earlier call has left behind. Then it asks for the end of the folders of the trash,
-// which are not empty: only a real folder gets the same answer, and a link another one.
+// own. Then it asks for the end of the folders of the trash, which are not empty: only a real folder gets the same
+// answer, and a link another one.
 func (s *ftpSession) tryRMD(folders []string) error {
 	outer := s.base + "/fb-empty.partial"
 	inner := outer + "/fb-empty.partial"
-	first, err := s.Send("MKD "+outer, "MKD "+inner, "RMD "+outer)
-	if err != nil {
-		return err
+	// That RMD was refused proves something only if inner is still there. And only what the server has just made is
+	// certainly no link that somebody else has put there.
+	var first []rcl.FTPAnswer
+	for try := 1; ; try++ {
+		var err error
+		if first, err = s.Send("MKD "+outer, "MKD "+inner, "RMD "+outer, "CWD "+inner, "CWD "+s.base); err != nil {
+			return err
+		}
+		if first[0].IsDone() || !first[1].IsDone() && !first[3].IsDone() {
+			break
+		}
+		if isCleared, err := s.clearTry(outer, inner, first[1], first[2]); err != nil {
+			return err
+		} else if !isCleared || try == 2 {
+			break
+		}
 	}
-	made, full := first[0], first[2]
-	if full.IsDone() {
-		folders = nil
+	code, wrong := wire.CodeCannotErase, []string{} // the answers that are not as they should be
+	expect := func(answers []rcl.FTPAnswer, hundreds ...int) {
+		for i, answer := range answers {
+			if answer.Code/100 != hundreds[i] {
+				code, wrong = answer.CodeOr(code), append(wrong, answer.String())
+			}
+		}
 	}
+	made, full := first[0].IsDone(), first[2]
+	expect(first, 2, 2, 5, 2, 2)
+	isProven := len(wrong) == 0
 	var commands []string
-	for _, folder := range folders { // while the outer one is there
-		commands = append(commands, "RMD "+folder)
+	if isProven && !s.isVsftpd { // which has shown where they are, and always says the same
+		for _, folder := range folders { // while the outer one is there
+			commands = append(commands, "RMD "+folder)
+		}
 	}
-	answers, err := s.Send(append(commands, "RMD "+inner, "RMD "+inner, "RMD "+outer)...)
-	if err != nil {
-		return err
+	asked := len(commands)
+	var answers, last []rcl.FTPAnswer
+	if made {
+		var err error
+		if answers, err = s.Send(append(commands, "RMD "+inner, "RMD "+inner, "RMD "+outer)...); err != nil {
+			return err
+		}
+		last = answers[asked:]
 	}
-	last := answers[len(folders):]
-	if full.IsDone() || !last[0].IsDone() || !last[2].IsDone() { // it was not there, or RMD is not allowed
-		return wire.Errorf(made.CodeOr(wire.CodeCannotErase), "filebridge cannot make sure that this FTP server deletes only empty folders, so everything stays; it has tried that with folders of its own, which also fails if the disk is full, or if this account may not make and delete folders: %s; %s; %s", made, full, last[2])
+	if isProven {
+		expect(last, 2, 5, 2)
 	}
-	s.notEmpty = withoutPath(full, outer)
+	if len(wrong) > 0 {
+		return wire.Errorf(code, "filebridge cannot make sure that this FTP server deletes only empty folders, so everything stays; it has tried that with folders of its own, which also fails if the disk is full, or if this account may not make and delete folders: %s", strings.Join(wrong, "; "))
+	}
+	s.notEmpty, s.missing = withoutPath(full, outer), withoutPath(last[1], inner)
 	if s.isVsftpd {
 		return nil
 	}
-	if withoutPath(last[1], inner) == s.notEmpty { // for a folder that is not there
+	if s.missing == s.notEmpty {
 		return wire.Errorf(wire.CodeCannotErase, "the FTP server does not say why it refuses to delete a folder, so nobody can tell a folder from a link to one, and everything stays; delete it on the server, and take it off the list")
 	}
 	for i, folder := range folders {
@@ -180,6 +210,32 @@ func (s *ftpSession) tryRMD(folders []string) error {
 		}
 	}
 	return nil
+}
+
+// clearTry is for tryRMD if something has the name of outer already. It removes both folders if an earlier call has left
+// them, and otherwise only inner if that was made just now: a link of somebody else can lead there. The last two are the
+// answers to MKD for inner and to RMD for outer.
+func (s *ftpSession) clearTry(outer, inner string, made, full rcl.FTPAnswer) (isCleared bool, err error) {
+	err = s.enter(outer)
+	if code := wire.CodeOf(err); err != nil && code != wire.CodeChanged && code != wire.CodePathNotFound {
+		return false, err
+	}
+	isOurs := err == nil && !isNoFolder(full)
+	commands := []string{"CWD " + s.base}
+	if isOurs || made.IsDone() {
+		commands = append(commands, "RMD "+inner)
+	}
+	if isOurs {
+		commands = append(commands, "RMD "+outer)
+	}
+	_, err = s.Send(commands...)
+	return isOurs, err
+}
+
+// isNoFolder reports whether a server has refused RMD because there is no folder, but a link to one, for example.
+// Not every server says so.
+func isNoFolder(answer rcl.FTPAnswer) bool {
+	return strings.Contains(strings.ToLower(answer.Text), "not a directory")
 }
 
 // withoutPath is an answer in words that are the same for every path.
@@ -358,7 +414,9 @@ func readLongLine(line string) (entry ftpEntry, ok bool) {
 }
 
 // tidyFTP removes the empty folder of an operation, and the trash above it if nothing else is in there. Nobody
-// calls it again. So if the connection is lost, it tries once more, or what prove has made could stay for ever.
+// calls it again. So if the connection is lost, it tries once more, or what prove has made could stay for ever. The
+// server can have done everything already. That does no harm: the second try looks for the folder and tries out RMD
+// again before it asks for anything, and RMD takes only empty folders.
 func tidyFTP(ctx context.Context, b *rcl.Backend, folder string) error {
 	err := tidyFTPOnce(ctx, b, folder)
 	if err != nil && b.CodeOf(err).Retryable() {
@@ -548,6 +606,9 @@ func (e *ftpErase) erase(ctx context.Context, open []*ftpThing) error {
 		for _, item := range full { // what the server has refused has changed nothing
 			e.rests(item.thing.Name)
 		}
+		if err := e.clearHidden(ctx, next); err != nil {
+			return err
+		}
 		for _, item := range full {
 			if err := e.whole(ctx, item.thing); err != nil {
 				return err
@@ -584,7 +645,7 @@ func (e *ftpErase) isLink(path string) (bool, error) {
 		return false, err
 	case answers[1].IsDone(), withoutPath(answers[1], path) == e.notEmpty: // it can have become empty meanwhile
 		return false, nil
-	case strings.Contains(strings.ToLower(answers[1].Text), "not a directory"):
+	case isNoFolder(answers[1]):
 		return true, nil
 	}
 	return false, wire.Errorf(wire.CodeInUse, "nobody can tell whether %q is a real folder, so nothing around it is deleted; perhaps a disk is mounted there, or it belongs to somebody else: %s", e.name(path), answers[1])
@@ -782,6 +843,41 @@ func (e *ftpErase) clear(ctx context.Context, t *ftpThing) error {
 	}
 	t.tried = t.stays > 0
 	return err
+}
+
+// clearHidden asks for the work folders of things that the server has just deleted at once. An earlier call can have
+// moved the thing there, and something else has its place by now. The lists of vsftpd would have shown that. Only
+// folders are ever moved there, and one with something in it needs its work folder anyway, see whole.
+func (e *ftpErase) clearHidden(ctx context.Context, items []ftpItem) error {
+	if e.isVsftpd {
+		return nil
+	}
+	items = slices.DeleteFunc(slices.Clone(items), func(item ftpItem) bool {
+		return !item.thing.isDeleted || item.thing.Kind == wire.File
+	})
+	for some := range slices.Chunk(items, commandsAtOnce) {
+		var commands []string
+		for _, item := range some {
+			commands = append(commands, "RMD "+item.thing.work)
+		}
+		answers, err := e.Send(commands...)
+		if err != nil {
+			return err
+		}
+		for i, item := range some {
+			switch t, answer := item.thing, answers[i]; {
+			case answer.IsDone(), withoutPath(answer, t.work) == e.missing:
+			case withoutPath(answer, t.work) == e.notEmpty:
+				if err := e.clear(ctx, t); err != nil {
+					return err
+				}
+				t.isDeleted = t.stays == 0
+			default:
+				t.isDeleted = false // settle asks in another way
+			}
+		}
+	}
+	return nil
 }
 
 // newName returns a path in the work folder that nothing has.

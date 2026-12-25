@@ -290,8 +290,12 @@ func TestEraseKeepsEverythingOnOtherFTPServers(t *testing.T) {
 		"facts without numbers": {isUnknown: true, facts: "proftpd"}, "RMD deletes everything": {takesAll: true},
 		"RMD deletes everything, with numbers": {takesAll: true, facts: "pure-ftpd"},
 		"always the same words":                {facts: "pure-ftpd", followsLinks: true, keepsLinks: true, vague: true},
-		"MKD is not allowed": {before: func(command, _ string) string {
-			if command == "MKD" {
+		"MKD is not allowed":                   {before: refusesMKD("550 not allowed", 0)},
+		// The folder to try RMD with is not there, so that RMD is refused for it proves nothing.
+		"RMD deletes everything, MKD is not allowed":       {takesAll: true, facts: "pure-ftpd", before: refusesMKD("550 not allowed", 0)},
+		"RMD deletes everything, MKD is allowed only once": {takesAll: true, facts: "pure-ftpd", before: refusesMKD("550 not allowed", 1)},
+		"RMD deletes everything but an empty folder": {takesAll: true, facts: "pure-ftpd", before: func(command, argument string) string {
+			if strings.HasPrefix(argument, "/"+ftpTrash+"/fb-empty.partial") && (command == "RMD" || command == "MKD" && strings.Count(argument, "fb-empty") == 2) {
 				return "550 not allowed"
 			}
 			return ""
@@ -314,8 +318,12 @@ func TestEraseKeepsEverythingOnOtherFTPServers(t *testing.T) {
 			link(t, to.root, ftpTrash+"/folder/link", filepath.Join(to.root, "precious"))
 			folder(t, to.root, ftpTrash+"/empty")
 			before := tree(t, to.root)
-			if name == "RMD is not allowed" { // what is left of the attempt
-				before[ftpTrash+"/fb-empty.partial/"], before[ftpTrash+"/fb-empty.partial/fb-empty.partial/"] = "", ""
+			switch name { // what is left of the attempt
+			case "RMD is not allowed":
+				before[ftpTrash+"/fb-empty.partial/fb-empty.partial/"] = ""
+				fallthrough
+			case "RMD deletes everything but an empty folder":
+				before[ftpTrash+"/fb-empty.partial/"] = ""
 			}
 			for _, ask := range []bool{false, true} {
 				news, err := eraseOnFTP(t.Context(), t, files, to, ask, "folder", "file", "link", "empty", "nothing")
@@ -327,6 +335,131 @@ func TestEraseKeepsEverythingOnOtherFTPServers(t *testing.T) {
 				news.want(t, 0)
 				files.Tidy(t.Context(), to.at(ftpTrash))
 				wantTree(t, to.root, before)
+			}
+		})
+	}
+}
+
+// refusesMKD makes a server refuse to make more than some folders on a connection of an erase.
+func refusesMKD(answer string, most int32) func(command, argument string) string {
+	var made atomic.Int32
+	return func(command, _ string) string {
+		switch command {
+		case "STAT": // the first thing that is asked on such a connection
+			made.Store(0)
+		case "MKD":
+			if made.Add(1) > most {
+				return answer
+			}
+		}
+		return ""
+	}
+}
+
+// Another account has put a link where the engine makes the folder to try RMD with, and it leads to one that is not
+// empty. That RMD does not delete the link says nothing about folders.
+func TestEraseOnFTPTriesRMDWithAFolderOfItsOwn(t *testing.T) {
+	t.Parallel()
+	for name, config := range map[string]ftpConfig{
+		"vsftpd": {}, "proftpd": {facts: "proftpd"}, "links look like folders": {facts: "pure-ftpd", followsLinks: true},
+		"always the same words": {facts: "pure-ftpd", followsLinks: true, vague: true},
+	} {
+		for _, isThere := range []bool{false, true} { // where the link leads to
+			for _, takesAll := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, there %t, RMD deletes everything %t", name, isThere, takesAll), func(t *testing.T) {
+					t.Parallel()
+					config := config // of this test alone
+					config.takesAll = takesAll
+					files, to := New(runtime), ftpServer(t, config)
+					to.write(ftpTrash+"/folder/file", "x")
+					to.write("docs/filebridge-trash/2026-12-24_090000_aaaabbbbcccc/x", "x")
+					to.write("precious/a", "A")
+					if isThere {
+						folder(t, to.root, "precious/fb-empty.partial")
+					}
+					link(t, to.root, ftpTrash+"/fb-empty.partial", filepath.Join(to.root, "precious"))
+					before := tree(t, to.root)
+					if name == "always the same words" { // nobody can tell that this empty folder of the engine is another one
+						delete(before, "precious/fb-empty.partial/")
+					}
+					for _, ask := range []bool{false, true} {
+						news, err := eraseOnFTP(t.Context(), t, files, to, ask, "folder")
+						if ask && err != nil {
+							t.Errorf("Ask: %v", err)
+						} else if !ask {
+							wantCode(t, err, wire.CodeCannotErase)
+						}
+						news.want(t, 0)
+						files.Tidy(t.Context(), to.at(ftpTrash))
+						wantTree(t, to.root, before)
+					}
+				})
+			}
+		}
+	}
+}
+
+// The connection was lost while an earlier call has removed these folders again. Any part of them can be left.
+func TestEraseOnFTPAfterAnInterruptedTry(t *testing.T) {
+	t.Parallel()
+	for _, left := range []string{"/fb-empty.partial", "/fb-empty.partial/fb-empty.partial"} {
+		everyFTP(t, func(t *testing.T, to *target, _ string) {
+			to.write(ftpTrash+"/a", "A")
+			folder(t, to.root, ftpTrash+left)
+			news, err := eraseOnFTP(t.Context(), t, New(runtime), to, false, "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			news.want(t, 1, "a")
+			wantTree(t, to.root, map[string]string{"docs/": "", "docs/filebridge-trash/": "", ftpTrash + "/": ""})
+		})
+	}
+}
+
+// There is no room for the folder at the moment.
+func TestEraseOnFTPWithoutRoomForAFolder(t *testing.T) {
+	t.Parallel()
+	for name, config := range ftpKinds {
+		for _, most := range []int32{0, 1} {
+			t.Run(fmt.Sprintf("%s after %d", name, most), func(t *testing.T) {
+				t.Parallel()
+				config := config // of this test alone
+				config.before = refusesMKD("452 No space left", most)
+				to := ftpServer(t, config)
+				to.write(ftpTrash+"/file", "x")
+				before := tree(t, to.root)
+				news, err := eraseOnFTP(t.Context(), t, New(runtime), to, false, "file")
+				if wantCode(t, err, wire.CodeRemoteUnreachable); !strings.Contains(err.Error(), "No space left") {
+					t.Errorf("the user cannot know why: %v", err)
+				}
+				news.want(t, 0)
+				wantTree(t, to.root, before)
+			})
+		}
+	}
+}
+
+// A server that is busy has not said that it leaves a full folder alone.
+func TestEraseOnFTPWhereRMDIsBusy(t *testing.T) {
+	t.Parallel()
+	for name, config := range ftpKinds {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			config.takesAll = true
+			config.before = func(command, argument string) string {
+				if command == "RMD" && strings.HasSuffix(argument, ftpOperation+"/fb-empty.partial") {
+					return "450 Busy"
+				}
+				return ""
+			}
+			to := ftpServer(t, config)
+			to.write(ftpTrash+"/folder/file", "x")
+			for _, ask := range []bool{false, true} {
+				news, err := eraseOnFTP(t.Context(), t, New(runtime), to, ask, "folder")
+				wantCode(t, err, wire.CodeRemoteUnreachable)
+				news.want(t, 0)
+				New(runtime).Tidy(t.Context(), to.at(ftpTrash))
+				to.wantFile(t, ftpTrash+"/folder/file", "x")
 			}
 		})
 	}
@@ -662,6 +795,33 @@ func TestTidyOnFTPGoesOn(t *testing.T) {
 				New(runtime).Tidy(t.Context(), to.at(ftpTrash))
 				wasLost = answers.Load() >= at
 				wantTree(t, to.root, map[string]string{"docs/": ""})
+			}
+		})
+	}
+}
+
+// The server has removed the folder, and its answer is lost. By the second try, something new has the name.
+func TestTidyOnFTPLooksAgain(t *testing.T) {
+	t.Parallel()
+	for name, config := range ftpKinds {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var to *target
+			var tries atomic.Int32
+			config.after = func(command, argument string) bool {
+				if command != "RMD" || !strings.HasSuffix(argument, "/"+ftpOperation) || to.isThere(ftpTrash) {
+					return false
+				}
+				tries.Add(1)
+				to.write(ftpTrash+"/new", "N")
+				return true
+			}
+			to = ftpServer(t, config)
+			folder(t, to.root, ftpTrash)
+			New(runtime).Tidy(t.Context(), to.at(ftpTrash))
+			to.wantFile(t, ftpTrash+"/new", "N")
+			if tries.Load() != 1 {
+				t.Errorf("the folder was removed %d times", tries.Load())
 			}
 		})
 	}
@@ -1064,6 +1224,59 @@ func TestEraseOnFTPAfterAnEmptyBeginning(t *testing.T) {
 	}
 	t.Run("pure-ftpd", func(t *testing.T) { test(t, ftpServer(t, ftpConfig{facts: "pure-ftpd", atMost: 7})) })
 	t.Run("real pure-ftpd", func(t *testing.T) { test(t, realFTP(t, "pure-ftpd", "-L 9:5")) })
+}
+
+// An earlier call has moved a thing into its work folder, which no list shows, and by now something empty has its place.
+// That this can be deleted does not mean that the thing is gone.
+func TestEraseOnFTPWithAHiddenBeginning(t *testing.T) {
+	t.Parallel()
+	for name, config := range map[string]ftpConfig{
+		"pure-ftpd": {facts: "pure-ftpd"}, "proftpd": {facts: "proftpd"}, "without renames": {facts: "pure-ftpd", noRename: true},
+	} {
+		for _, isKept := range []bool{false, true} {
+			for _, isLink := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, kept %t, link %t", name, isKept, isLink), func(t *testing.T) {
+					t.Parallel()
+					config := config // of this test alone
+					files := New(runtime)
+					config.atMost = 7
+					config.before = func(command, argument string) string {
+						if isKept && command == "DELE" && strings.HasSuffix(argument, "/x-1/a") {
+							return "550 Operation not permitted"
+						}
+						return ""
+					}
+					to := ftpServer(t, config)
+					work := ftpTrash + "/fb-" + idOnFTP("a thing") + ".partial"
+					to.write(work+"/x-1/a", "x")
+					to.write("precious/a", "A")
+					for i := range 20 { // in front of the work folder
+						to.write(fmt.Sprintf("%s/c%02d", ftpTrash, i), "x")
+					}
+					if folder(t, to.root, ftpTrash+"/a thing"); isLink {
+						if err := os.Remove(filepath.Join(to.root, ftpTrash, "a thing")); err != nil {
+							t.Fatal(err)
+						}
+						link(t, to.root, ftpTrash+"/a thing", filepath.Join(to.root, "precious"))
+					}
+					staysInside(t, to.root)
+					thing := queue.Erased{ID: idOnFTP("a thing"), Name: "a thing", Kind: wire.Folder}
+					news, err := eraseThings(t.Context(), t, files, to, queue.Erase{Folder: to.at(ftpTrash), Operation: ftpOperation, Things: []queue.Erased{thing}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, isThere := to.read(work + "/x-1/a")
+					if hasEnded, isGone := len(news.ended) == 1, news.ended["a thing"] == nil; !hasEnded || isGone == isThere || isThere && !news.partly["a thing"] {
+						t.Errorf("the rest is there: %t; %+v", isThere, news)
+					}
+					if isThere != isKept && !config.noRename {
+						t.Errorf("the rest is there: %t", isThere)
+					}
+					to.wantFile(t, "precious/a", "A")
+				})
+			}
+		}
+	}
 }
 
 // The lists end too early, and the server refuses renames for another reason than a missing name. So nobody can ask
