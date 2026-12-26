@@ -1149,6 +1149,37 @@ func TestEraseOnFTPOfAThingThatDisappearsAfterAQuestion(t *testing.T) {
 	}
 }
 
+// A folder can go between two questions of the engine about it. A request of a call that was cancelled can do that too, because the
+// server has it already.
+func TestEraseOnFTPWithAFolderThatGoesDuringAQuestion(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"proftpd", "pure-ftpd"} { // vsftpd shows where a folder is
+		for _, name := range []string{"thing/inner", "thing"} {
+			t.Run(kind+", "+name, func(t *testing.T) {
+				t.Parallel()
+				var to *target
+				var isDone atomic.Bool
+				to, e := emptiesOnQuestion(t, ftpKinds[kind], "nothing", func(command string) string {
+					if command == rcl.FTPFacts+" "+name && !isDone.Swap(true) {
+						if err := os.RemoveAll(filepath.Join(to.root, ftpTrash, filepath.FromSlash(name))); err != nil {
+							t.Error(err)
+						}
+					}
+					return ""
+				}, "filebridge-trash/2026-12-24_090000_aaaabbbbcccc")
+				news, err := eraseThings(t.Context(), t, New(runtime), to, e)
+				if err != nil {
+					t.Fatal(err)
+				}
+				news.want(t, news.gone, "thing")
+				if !isDone.Load() {
+					t.Error("nobody has asked for the folder")
+				}
+			})
+		}
+	}
+}
+
 // emptiesOnQuestion starts a server with a thing. Right before the server is asked with RMD about the one folder, this is
 // emptied. before sees each command with the path from the folder of the operation.
 func emptiesOnQuestion(t *testing.T, config ftpConfig, emptied string, before func(command string) string, trash string) (*target, queue.Erase) {
