@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
@@ -935,27 +936,33 @@ func TestReplaceWhereTheModeIsMissing(t *testing.T) {
 	}
 }
 
-// If the old file goes in the last moment, nothing is replaced, and there is nothing to say about its permissions.
-func TestReplaceNothingWhereTheModeIsMissing(t *testing.T) {
+// Where new files are private, the copy needs nothing to become one. But it can have got the permissions of an old file, which then
+// goes away without being replaced.
+func TestReplaceNothingWhereNewFilesArePrivate(t *testing.T) {
 	t.Parallel()
-	const lstat = 7
-	var old atomic.Pointer[string] // the file that goes as soon as the server has described it
-	to := trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnAnswer: func(request byte, packet []byte) []byte {
-		if request != lstat {
+	program := filepath.Join(t.TempDir(), "server")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\numask 077\nexec "+testssh.OpenSSH(t)+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	name, place := filepath.Join(root, "a"), "" // where the old file is, and where it is to go
+	var refuses atomic.Bool
+	to := trusted(t, testssh.Config{Dir: root, Program: program, OnAnswer: func(_ byte, packet []byte) []byte {
+		const status, denied = 101, 3
+		if packet[4] != status || !refuses.Load() || os.Rename(place, name) != nil {
 			return packet
 		}
-		short := withoutMode(packet)
-		if name := old.Load(); name != nil && len(short) < len(packet) && binary.BigEndian.Uint64(packet[13:]) == uint64(len(theOld)) {
-			old.Store(nil)
-			if err := os.Remove(*name); err != nil {
-				t.Error(err)
-			}
-		}
-		return short
+		// The server has just moved it, and now it is back, as if that had been refused.
+		refused := bytes.Clone(packet)
+		binary.BigEndian.PutUint32(refused[9:], denied)
+		return refused
 	}})
 	source, files := localDisk(t), New(runtime)
-	source.write("a", theNew+" and longer")
+	source.write("a", theNew)
 	to.write("a", theOld)
+	if err := os.Chmod(name, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	folder, err := files.TrashFolder(t.Context(), to.at(""), "op1")
 	if err != nil {
 		t.Fatal(err)
@@ -966,16 +973,81 @@ func TestReplaceNothingWhereTheModeIsMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name := filepath.Join(to.root, "a")
-	old.Store(&name)
+	place = filepath.Join(root, filepath.FromSlash(folder), "a")
+	refuses.Store(true)
+	if kept, err := files.Replace(t.Context(), u, r, queue.Old{Place: folder + "/a"}); err == nil {
+		t.Fatalf("%+v", kept)
+	}
+	if mode := modeOf(t, filepath.Join(to.root, partial(u))); mode != 0o644 {
+		t.Errorf("the copy has the mode %o, so this test proves nothing", mode)
+	}
+	refuses.Store(false)
+	if err := os.Rename(name, name+" of before"); err != nil {
+		t.Fatal(err)
+	}
 	kept, err := files.Replace(t.Context(), u, r, queue.Old{Place: folder + "/a"})
 	if err != nil || kept.Old != nil || kept.Warning != "" {
 		t.Errorf("%+v, %v", kept, err)
 	}
-	if old.Load() != nil {
-		t.Error("the old file has not gone")
+	if mode := modeOf(t, name); mode != 0o600 {
+		t.Errorf("the new file has the mode %o", mode)
 	}
-	to.wantFile(t, "a", theNew+" and longer")
+}
+
+// If the old file goes in the last moment, nothing is replaced, and there is nothing to say about its permissions.
+func TestReplaceNothingWhereTheModeIsMissing(t *testing.T) {
+	t.Parallel()
+	for name, isRestarted := range map[string]bool{"one engine": false, "a new engine": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const lstat = 7
+			var old atomic.Pointer[string] // the file that goes as soon as the server has described it
+			to := trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnAnswer: func(request byte, packet []byte) []byte {
+				if request != lstat {
+					return packet
+				}
+				short := withoutMode(packet)
+				if name := old.Load(); name != nil && len(short) < len(packet) && binary.BigEndian.Uint64(packet[13:]) == uint64(len(theOld)) {
+					old.Store(nil)
+					if err := os.Remove(*name); err != nil {
+						t.Error(err)
+					}
+				}
+				return short
+			}})
+			source, files := localDisk(t), New(runtime)
+			source.write("a", theNew+" and longer")
+			to.write("a", theOld)
+			folder, err := files.TrashFolder(t.Context(), to.at(""), "op1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := newUpload(t, files, source.at("a"), to.at("a"))
+			u.Replaces = true
+			r, err := files.Upload(t.Context(), u, ignore)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if isRestarted {
+				// Nobody waits any more for what the engine before could have sent.
+				files = New(runtime)
+				files.heard[to.id] = time.Now().Add(-time.Hour)
+				if err := os.Chmod(filepath.Join(to.root, partial(u)), 0o644); err != nil { // or nobody would know what a new file gets there
+					t.Fatal(err)
+				}
+			}
+			file := filepath.Join(to.root, "a")
+			old.Store(&file)
+			kept, err := files.Replace(t.Context(), u, r, queue.Old{Place: folder + "/a"})
+			if err != nil || kept.Old != nil || kept.Warning != "" {
+				t.Errorf("%+v, %v", kept, err)
+			}
+			if old.Load() != nil {
+				t.Error("the old file has not gone")
+			}
+			to.wantFile(t, "a", theNew+" and longer")
+		})
+	}
 }
 
 // Another account can put a link in the place of the folder that a cut upload leaves. What it leads to belongs to the user.

@@ -454,7 +454,7 @@ func (x *replacing) say(what action) (*queue.Kept, bool, error) {
 	case sayExists:
 		return kept, true, queue.ErrExists
 	case sayEdited:
-		return kept, true, wire.Errorf(wire.CodeChanged, "the new version of %q has had its name, and somebody has changed it since; the old version is at %q", name, x.b.Shown(x.place))
+		return kept, true, wire.Errorf(wire.CodeChanged, "something else has the name of %q, and the new version is gone; perhaps it had the name before, and somebody has changed it since; the old version is at %q", name, x.b.Shown(x.place))
 	case sayChanged:
 		return kept, true, wire.Errorf(wire.CodeChanged, "%q is not the file any more that would be replaced", name)
 	case sayDamaged:
@@ -486,7 +486,10 @@ func (x *replacing) finish() (*queue.Kept, bool, error) {
 	if err := x.flush(); err != nil {
 		return nil, true, err
 	}
-	warning, isUnseen := x.item.warning, x.inTrash == nil && hidesLinks(x.b) && x.mayBeThere()
+	warning, isUnseen := "", x.inTrash == nil && hidesLinks(x.b) && x.mayBeThere()
+	if x.item.hasOld { // otherwise nothing was replaced, and what it says is about an old file
+		warning = x.item.warning
+	}
 	if isUnseen || x.inTrash == nil && x.item.isThere(x.place) {
 		warning = fmt.Sprintf("the old version of %q cannot be seen at %q; it can be there as a link that leads nowhere, or somebody has taken it away before", x.b.Shown(x.name), x.b.Shown(x.place))
 	}
@@ -714,7 +717,10 @@ func (x *replacing) takeRights(ctx context.Context, from *rcl.Rights, next actio
 	if from == nil || from.Equal(x.item.rights) {
 		return nil
 	}
-	warning, err := x.b.TakeRights(ctx, from, x.temp)
+	before, warning, err := x.b.TakeRights(ctx, from, x.temp)
+	if x.item.before == nil {
+		x.item.before = before
+	}
 	if errors.Is(err, rcl.ErrTooOpen) {
 		x.refused, x.no = refuse(wire.CodeRemoteDenied, "the new version of %q cannot get the permissions of the old one: %s", x.b.Shown(x.name), textOf(err)), next
 		return nil
@@ -943,7 +949,12 @@ func openForAll(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item) er
 		return nil
 	}
 	if i.isKnown {
-		i.rights, i.warning = nil, "" // it can still turn out to replace a file
+		if i.before != nil {
+			if _, _, err := b.TakeRights(ctx, i.before, partial(u)); err != nil {
+				return err
+			}
+		}
+		i.rights, i.before = nil, nil // it can still turn out to replace a file
 		if i.newMode == 0 {
 			return nil
 		}
