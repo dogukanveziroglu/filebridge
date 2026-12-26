@@ -261,7 +261,7 @@ func (b *Backend) SetMode(ctx context.Context, name string, mode fs.FileMode) er
 // TakeRights gives a file the owner, the group, the access list and the bits that another one has, and never
 // more than those. It can be called again. If the file has to stay more open than the other one, the error is
 // ErrTooOpen. If somebody can do less with it, warning says why. Its owner can read it in any case; otherwise
-// nobody could prove it any more. before is what it had until then.
+// nobody could prove it any more. before is what it had until then, or nil if the server does not say that.
 func (b *Backend) TakeRights(ctx context.Context, was *Rights, name string) (before *Rights, warning string, err error) {
 	file, err := b.open(ctx, name)
 	if err != nil {
@@ -272,8 +272,11 @@ func (b *Backend) TakeRights(ctx context.Context, was *Rights, name string) (bef
 	if err != nil {
 		return nil, "", err
 	}
+	if now.mode != 0 {
+		before = &now
+	}
 	warning, err = takeRights(*was, file)
-	return &now, warning, err
+	return before, warning, err
 }
 
 func takeRights(was Rights, file opened) (warning string, err error) {
