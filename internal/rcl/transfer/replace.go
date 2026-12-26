@@ -693,7 +693,12 @@ func (x *replacing) lookAtPlace(ctx context.Context) (placeState, error) {
 
 // lookAtFolder tells an empty place from one whose folder is missing.
 func (x *replacing) lookAtFolder(ctx context.Context) (placeState, error) {
-	err := x.b.CheckFolder(ctx, folderOf(x.place))
+	folder := folderOf(x.place)
+	// CheckFolder lists it on an FTP server, with all files that were replaced before.
+	if kind, err := x.b.SureKindOnFTP(ctx, folder); err != nil || kind == wire.Folder {
+		return placeEmpty, err
+	}
+	err := x.b.CheckFolder(ctx, folder)
 	if wire.CodeOf(err) == wire.CodePathNotFound || err != nil && isFTP(x.b) && rcl.IsUnseen(err) { // which can never say more
 		return placeGone, nil
 	}

@@ -833,19 +833,90 @@ func TestReplaceATwinOnSMB(t *testing.T) {
 // files would take hours.
 func TestReplaceListsNoTrash(t *testing.T) {
 	t.Parallel()
-	var lists atomic.Int32
-	to := webDAV(t, func(_ string, _ http.ResponseWriter, r *http.Request) bool {
-		if r.Method == "PROPFIND" && r.Header.Get("Depth") != "0" && strings.Contains(r.URL.Path, queue.TrashName) {
-			lists.Add(1)
+	for name, start := range map[string]func(t *testing.T, onList func(path string)) *target{
+		"WebDAV": func(t *testing.T, onList func(path string)) *target {
+			return webDAV(t, func(_ string, _ http.ResponseWriter, r *http.Request) bool {
+				if r.Method == "PROPFIND" && r.Header.Get("Depth") != "0" {
+					onList(r.URL.Path)
+				}
+				return false
+			})
+		},
+		"proftpd":   func(t *testing.T, onList func(path string)) *target { return ftpThatTells(t, "proftpd", onList) },
+		"pure-ftpd": func(t *testing.T, onList func(path string)) *target { return ftpThatTells(t, "pure-ftpd", onList) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var lists atomic.Int32
+			s := newScene(t, start(t, func(path string) {
+				if isInTrash(path) {
+					lists.Add(1)
+				}
+			}))
+			lists.Store(0)
+			kept, err := s.files.Replace(t.Context(), s.u, s.r, s.old)
+			s.wantReplaced(t, kept, err)
+			if n := lists.Load(); n != 0 {
+				t.Errorf("the server has listed the trash %d times", n)
+			}
+		})
+	}
+}
+
+// isInTrash reports whether a path leads into a trash. On some FTP servers, its name has no dot.
+func isInTrash(path string) bool {
+	return strings.Contains(path, "/"+strings.TrimPrefix(queue.TrashName, ".")) || strings.Contains(path, queue.TrashName)
+}
+
+// ftpThatTells starts an FTP server that knows facts about a single file, and tells which folders are listed.
+func ftpThatTells(t *testing.T, kind string, onList func(path string)) *target {
+	return ftpServer(t, ftpConfig{facts: kind, before: func(command, argument string) string {
+		if command == "MLSD" || command == "LIST" {
+			onList(argument)
 		}
-		return false
-	})
-	s := newScene(t, to)
-	lists.Store(0)
-	kept, err := s.files.Replace(t.Context(), s.u, s.r, s.old)
-	s.wantReplaced(t, kept, err)
-	if n := lists.Load(); n != 0 {
-		t.Errorf("the server has listed the trash %d times", n)
+		return ""
+	}})
+}
+
+// The facts about a file that somebody may start, and about a link, are the same on ProFTPD. So there the list has to tell them apart.
+func TestReplaceAFileThatCouldBeALink(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"proftpd", "pure-ftpd"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			var lists atomic.Int32
+			s := newScene(t, ftpThatTells(t, kind, func(string) { lists.Add(1) }))
+			if err := os.Chmod(s.onDisk("a.txt"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			lists.Store(0)
+			kept, err := s.files.Replace(t.Context(), s.u, s.r, s.old)
+			s.wantReplaced(t, kept, err)
+			if lists.Load() == 0 {
+				t.Error("nobody has looked whether it is a link")
+			}
+		})
+		t.Run(kind+", exchanged by a link", func(t *testing.T) {
+			t.Parallel()
+			var s *scene
+			var isDone atomic.Bool
+			s = newScene(t, ftpServer(t, ftpConfig{facts: kind, before: func(command, argument string) string {
+				if command == "RNTO" && isInTrash(argument) && !isDone.Swap(true) {
+					// In the last moment, somebody puts a link to a file of the same size and time in the place of the old one.
+					if err := errors.Join(os.Rename(s.onDisk("a.txt"), s.onDisk("other")), os.Symlink(s.onDisk("other"), s.onDisk("a.txt"))); err != nil {
+						t.Error(err)
+					}
+				}
+				return ""
+			}}))
+			_, err := s.files.Replace(t.Context(), s.u, s.r, s.old)
+			if wire.CodeOf(err) != wire.CodeChanged {
+				t.Errorf("the link counts as the old file: %v", err)
+			}
+			if leadsTo, err := os.Readlink(s.onDisk("a.txt")); leadsTo != s.onDisk("other") {
+				t.Errorf("the link is not back at its place: %q, %v", leadsTo, err)
+			}
+		})
 	}
 }
 

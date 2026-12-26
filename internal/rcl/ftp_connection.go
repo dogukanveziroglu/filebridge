@@ -308,35 +308,35 @@ func (b *Backend) KindOnFTP(ctx context.Context, name string) (wire.EntryKind, e
 	return wire.File, nil
 }
 
-// kindOf asks for the facts about a path, without the list of its folder if they are enough. It returns "" if the server has none.
-func (c *FTPConnection) kindOf(path string) (wire.EntryKind, error) {
-	if hasFacts, _ := c.HasFacts(); !hasFacts {
+// SureKindOnFTP is KindOnFTP without any list, so it does not take longer in a large folder. It returns "" if the server does not say
+// enough about a single name, and for all other backends.
+func (b *Backend) SureKindOnFTP(ctx context.Context, name string) (wire.EntryKind, error) {
+	f, ok := b.Fs.(*ftp.Fs)
+	if !ok {
 		return "", nil
 	}
-	answers, err := c.Send("MLST " + path)
-	if err != nil || !answers[0].IsDone() {
+	name, err := b.Path(name)
+	if err != nil {
 		return "", err
 	}
-	kind := wire.EntryKind("")
-	for line := range strings.Lines(answers[0].Text) {
-		facts, _ := CutFTPFacts(strings.TrimSpace(line))
-		switch is := strings.ToLower(facts["type"]); {
-		case is == "":
-			continue
-		case is == "dir", is == "cdir", is == "pdir":
-			return wire.Folder, nil
-		case IsFTPLink(facts):
-			return wire.Link, nil
-		}
-		// ProFTPD says "file" here for a link too, and only the list says "link". But the mode is that of the link, and
-		// every system lets its owner start one.
-		if mode, err := strconv.ParseUint(facts["unix.mode"], 8, 32); err == nil && mode&0o100 == 0 {
-			return wire.File, nil
-		}
-		kind = wire.File
+	conn, err := getFTPConnection(f, ctx)
+	if err != nil {
+		return "", err
 	}
-	if kind == "" {
-		return "", nil
+	kind, isSure, err := (&FTPConnection{ctx: ctx, conn: conn}).factsOf(b.FTPPath(name))
+	putFTPConnection(f, &conn, err)
+	if err != nil || !isSure {
+		return "", err
+	}
+	progress(ctx)
+	return kind, nil
+}
+
+// kindOf asks for the facts about a path, without the list of its folder if they are enough. It returns "" if the server has none.
+func (c *FTPConnection) kindOf(path string) (wire.EntryKind, error) {
+	kind, isSure, err := c.factsOf(path)
+	if err != nil || kind == "" || isSure {
+		return kind, err
 	}
 	i := strings.LastIndex(path, "/")
 	folder := path[:max(i, 0)]
@@ -353,6 +353,35 @@ func (c *FTPConnection) kindOf(path string) (wire.EntryKind, error) {
 		}
 	}
 	return kind, nil
+}
+
+// factsOf asks for the facts about a path. The kind is "" if the server has none, and a file that can also be a link is not sure.
+func (c *FTPConnection) factsOf(path string) (kind wire.EntryKind, isSure bool, err error) {
+	if hasFacts, _ := c.HasFacts(); !hasFacts {
+		return "", false, nil
+	}
+	answers, err := c.Send("MLST " + path)
+	if err != nil || !answers[0].IsDone() {
+		return "", false, err
+	}
+	for line := range strings.Lines(answers[0].Text) {
+		facts, _ := CutFTPFacts(strings.TrimSpace(line))
+		switch is := strings.ToLower(facts["type"]); {
+		case is == "":
+			continue
+		case is == "dir", is == "cdir", is == "pdir":
+			return wire.Folder, true, nil
+		case IsFTPLink(facts):
+			return wire.Link, true, nil
+		}
+		// ProFTPD says "file" here for a link too, and only the list says "link". But the mode is that of the link, and
+		// every system lets its owner start one.
+		if mode, err := strconv.ParseUint(facts["unix.mode"], 8, 32); err == nil && mode&0o100 == 0 {
+			return wire.File, true, nil
+		}
+		kind = wire.File
+	}
+	return kind, false, nil
 }
 
 // IsFTPLink reports whether the facts are those of a link. There are two ways to write that.
