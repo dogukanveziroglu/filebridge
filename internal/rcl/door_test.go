@@ -85,9 +85,8 @@ func TestUseTimeLimit(t *testing.T) {
 	lasts := func(fn func(ctx context.Context)) (time.Duration, error) {
 		ctx, cancel := context.WithTimeout(t.Context(), tooLate)
 		defer cancel()
-		begin := time.Now()
+		begin := time.Now() // before the clock of Use, which the function can come after
 		err := r.Use(ctx, []string{"c_1"}, func(ctx context.Context, _ []*Backend) error {
-			begin = time.Now()
 			fn(ctx)
 			<-ctx.Done()
 			return ctx.Err()

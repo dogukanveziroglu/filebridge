@@ -13,6 +13,7 @@ import (
 	"os/user"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -98,6 +99,9 @@ func (s realServer) start(e *engine) *place {
 	program, err := exec.LookPath(s.program)
 	if err != nil {
 		e.t.Skip(err)
+	}
+	if s.program == "smbd" && runtime.GOOS == "darwin" {
+		e.t.Skip("the smbd of macOS is another program")
 	}
 	root := e.t.TempDir()
 	mark := "mark-" + strconv.FormatUint(rand.Uint64(), 36)
