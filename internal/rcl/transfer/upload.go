@@ -277,7 +277,7 @@ func put(ctx context.Context, to *rcl.Backend, src *source, name string, direct 
 		// gets the name.
 		ci.UploadHeaders = []*fs.HTTPOption{{Key: "If-None-Match", Value: "*"}}
 	}
-	o, err := operations.Copy(ctx, to.Fs, nil, name, src)
+	o, err := operations.Copy(ctx, toFTP(to.Fs), nil, name, src)
 	if status(err) == http.StatusNotImplemented && ci.UploadHeaders != nil {
 		ci.UploadHeaders = nil // some servers do not know such conditions
 		src.again()

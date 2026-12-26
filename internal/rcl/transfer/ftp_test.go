@@ -3,6 +3,7 @@ package transfer
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
@@ -67,6 +69,8 @@ type ftpConfig struct {
 	// what a command says. If it returns true, the connection ends without the answer.
 	before func(command, argument string) (answer string)
 	after  func(command, argument string) bool
+	// tls: everything is encrypted from the beginning.
+	tls *tls.Config
 }
 
 // ftpServer serves a folder the way vsftpd does: it has no commands that describe one file,
@@ -85,12 +89,15 @@ func ftpServer(t testing.TB, config ftpConfig) *target {
 			if err != nil {
 				return
 			}
+			if config.tls != nil {
+				c = tls.Server(c, config.tls)
+			}
 			go serveFTP(c, root, config)
 		}
 	}()
 	host, port, _ := net.SplitHostPort(control.Addr().String())
 	return onDisk(t, connect(t, "ftp", "", map[string]string{
-		"host": host, "port": port, "user": "u", "pass": obscure.MustObscure("ftp-pass-1"),
+		"host": host, "port": port, "user": "u", "pass": obscure.MustObscure("ftp-pass-1"), "tls": strconv.FormatBool(config.tls != nil),
 	}), root)
 }
 
@@ -142,7 +149,17 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 		say("150 here it comes")
 		conn, err := data.Accept()
 		if err == nil {
-			err = errors.Join(fn(conn), conn.Close())
+			if config.tls != nil {
+				// This one never goes on with another session, because then Go would send its tickets earlier than OpenSSL does.
+				own := config.tls.Clone()
+				own.SetSessionTicketKeys([][32]byte{[32]byte([]byte(text(32)))})
+				encrypted := tls.Server(conn, own)
+				conn, err = encrypted, encrypted.Handshake()
+			}
+			if err == nil {
+				err = fn(conn)
+			}
+			err = errors.Join(err, conn.Close())
 		}
 		if err != nil {
 			say("451 failed")
@@ -259,7 +276,7 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 			say("331 password")
 		case "PASS":
 			say("230 logged in")
-		case "TYPE", "OPTS", "NOOP":
+		case "TYPE", "OPTS", "NOOP", "PBSZ", "PROT":
 			say("200 ok")
 		case "PWD":
 			say(`257 "%s"`, strings.ReplaceAll(folder, `"`, `""`))
@@ -403,6 +420,9 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 				f, err := os.Create(onDisk(argument))
 				if err != nil {
 					return err
+				}
+				if config.tls != nil {
+					time.Sleep(time.Second) // The client has sent everything by now, or tried to. Most of it still waits on its side.
 				}
 				_, err = io.Copy(f, conn)
 				return errors.Join(err, f.Close())
