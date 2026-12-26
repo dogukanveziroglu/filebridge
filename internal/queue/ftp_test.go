@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 )
 
 // startFTP serves a folder the way vsftpd does: it has no command that describes one file, the list
@@ -21,7 +23,7 @@ func startFTP(t *testing.T, root string) (address string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = control.Close() })
+	t.Cleanup(func() { testssh.CloseForGood(control) })
 	hasLost := &atomic.Bool{}
 	go func() {
 		for {

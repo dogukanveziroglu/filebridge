@@ -255,7 +255,7 @@ func (c *cutter) listen(t testing.TB, server string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = listener.Close() })
+	t.Cleanup(func() { testssh.CloseForGood(listener) })
 	go func() {
 		for {
 			client, err := listener.Accept()

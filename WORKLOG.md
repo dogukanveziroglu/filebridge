@@ -277,3 +277,10 @@
 - **Done:** after its end, a file is not read again. The comparison at the end of each copy finds such a change anyway, and takes the old version away again.
 - **Result:** the test failed in 7 to 21 of 2,400 runs on few processors, and in none of 2,345 with the correction. A new test needs no luck.
 - **Files:** `internal/rcl/transfer/source.go`
+
+## 2026-12-26 22:43 — A port that belongs to another test a moment later
+- **Found (the CI of `main`, and once on this computer two days ago):** a test ended with "some connections did not close in time", 20 seconds after everything else was done.
+- **Reason:** when the server of a test has closed, its client tries once more. If the system has given the port to the server of another test by then, and that one does not speak SSH, the two wait for each other for minutes. With a stranger who takes the port on purpose, the same test fails with the same words after the same 21.82 seconds.
+- **Done:** the servers for SSH and FTP keep their port until the tests end, without listening there. The client is refused at once.
+- **Lesson:** the program was right. But the first time, nobody could say why, and a test that fails without a reason is not finished.
+- **Files:** `internal/testssh/port_unix.go`

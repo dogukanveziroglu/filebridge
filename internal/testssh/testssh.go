@@ -386,7 +386,7 @@ func (s *Server) Close() {
 	s.mu.Lock()
 	s.closed = true
 	s.mu.Unlock()
-	_ = s.listener.Close()
+	CloseForGood(s.listener)
 	s.DropConnections()
 	s.wg.Wait()
 }

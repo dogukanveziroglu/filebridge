@@ -19,6 +19,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/fs/config/obscure"
@@ -77,7 +78,7 @@ func ftpServer(t testing.TB, config ftpConfig) *target {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = control.Close() })
+	t.Cleanup(func() { testssh.CloseForGood(control) })
 	go func() {
 		for {
 			c, err := control.Accept()
