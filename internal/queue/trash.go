@@ -35,9 +35,10 @@ type trashRow struct {
 	erased     int64      // if a part of it can be gone for good, the number of the entry that was to be deleted then
 	problem    *wire.ErrorPayload
 	behind     string // the last symbolic link on the way to it that the server has shown as a folder, or empty
+	replaced   bool   // it is the old version of a file whose name a copy has got
 }
 
-const trashColumns = "n, id, transfer, transfer_id, connection, path, place, kind, size, mtime, created_at, upload, restore, erased, problem, behind"
+const trashColumns = "n, id, transfer, transfer_id, connection, path, place, kind, size, mtime, created_at, upload, restore, erased, problem, behind, replaced"
 
 func scanTrash(row scanner) (trashRow, error) {
 	var e trashRow
@@ -45,7 +46,7 @@ func scanTrash(row scanner) (trashRow, error) {
 	var mtime, problem sql.NullString
 	var createdAt int64
 	err := row.Scan(&e.n, &e.id, &e.transfer, &e.transferID, &e.connection, &e.path, &e.place, &e.kind, &size, &mtime, &createdAt, &e.upload, &e.restore,
-		&e.erased, &problem, &e.behind)
+		&e.erased, &problem, &e.behind, &e.replaced)
 	if err != nil {
 		return trashRow{}, err
 	}
@@ -401,6 +402,13 @@ func operationOn(place string, skip int) string {
 	return ""
 }
 
+// isMadeByUs reports whether a folder has exactly the name of a trash. IsTrash is also true for every other name that
+// begins like that.
+func isMadeByUs(name string) bool {
+	folded := key(name, true)
+	return folded == key(TrashName, true) || folded == key(VisibleTrashName, true) || IsTrash(name) && operation.MatchString(operationIn(strings.ToLower(name)))
+}
+
 // operationName is the name of the folder in which a transfer collects what it deletes in one place. It
 // says when that was, also to people and after the database is lost.
 func (t transfer) operationName() string {
@@ -566,6 +574,9 @@ func (s *Service) Restore(ctx context.Context, id string) (wire.Transfer, error)
 		}
 		if err != nil {
 			return nil, err
+		}
+		if t.copies() {
+			return nil, wire.Errorf(wire.CodeBadRequest, "a copy cannot be undone as a whole; the old versions of files that it has replaced are in the trash, and can be put back from there one by one")
 		}
 		rows, err := list(tx, scanTrash, "SELECT "+trashColumns+" FROM trash WHERE transfer = ? AND upload = 0 AND erased = 0 ORDER BY item, n", t.n)
 		if err != nil {
@@ -763,6 +774,9 @@ func (s *Service) Trash(ctx context.Context, which wire.TrashFilter, cursor stri
 	if which.Before != nil {
 		query, args = query+" AND created_at < ?", append(args, which.Before.UnixMilli())
 	}
+	if which.Replaced != nil {
+		query, args = query+" AND replaced = ?", append(args, *which.Replaced)
+	}
 	err := s.db.Read(ctx, func(tx *sql.Tx) error {
 		rows, err := list(tx, scanTrash, query+" ORDER BY n DESC LIMIT ?", append(args, trashPage+1)...)
 		if err != nil {
@@ -812,7 +826,7 @@ func (s *Service) Trash(ctx context.Context, which wire.TrashFilter, cursor stri
 func (e trashRow) show() wire.TrashEntry {
 	one := wire.TrashEntry{
 		ID: e.id, Connection: e.connection, Path: e.path, Place: e.place, Kind: shownKind(e.kind), DeletedAt: e.createdAt,
-		Incomplete: e.erased != 0, Problem: e.problem,
+		Incomplete: e.erased != 0, Problem: e.problem, Replaced: e.replaced,
 	}
 	if e.kind == file {
 		one.Size = e.size
@@ -882,7 +896,8 @@ func (s *Service) InTrash(ctx context.Context, connection string) (n int, err er
 	return n, err
 }
 
-// ForgetTrash removes what is in the trash of a connection from the list, and touches no file.
+// ForgetTrash removes what is in the trash of a connection from the list, and touches no file. If one of
+// the files is still on its way there, its transfer says where it can be.
 func (s *Service) ForgetTrash(ctx context.Context, connection string) error {
 	var from []string
 	err := s.db.Write(ctx, func(tx *sql.Tx) (err error) {
@@ -890,6 +905,19 @@ func (s *Service) ForgetTrash(ctx context.Context, connection string) error {
 			"SELECT DISTINCT transfers.id FROM trash JOIN transfers ON transfers.n = trash.transfer WHERE connection = ?", connection)
 		if err != nil {
 			return err
+		}
+		open, err := replacements(tx, "target_connection = ?", connection)
+		if err != nil {
+			return err
+		}
+		for _, one := range open {
+			t, err := transferByNumber(tx, one.transfer)
+			if err != nil {
+				return err
+			}
+			if err := s.doubtful(tx, t, one.upload, one.old, wire.Errorf(wire.CodeNotFound, "the connection was deleted"), copyNeeded); err != nil {
+				return err
+			}
 		}
 		return exec(tx, sqlf("DELETE FROM trash WHERE connection = ?", connection), sqlf("DELETE FROM doubts WHERE connection = ?", connection))
 	})

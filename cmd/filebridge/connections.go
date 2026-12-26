@@ -29,7 +29,7 @@ func (a *app) connectionsCommand() *cobra.Command {
 		Long: `Remove a connection. Files on the server are not touched.
 
 This is refused while a transfer uses the connection, while the engine still has to delete an
-unfinished copy there, and while something that was deleted there is in the trash. With --force,
+unfinished copy there, and while something is in the trash of the connection. With --force,
 the unfinished copy and the trash stay on the server, and filebridge can neither put anything back
 nor delete it for good.`,
 		Args: usage(cobra.ExactArgs(1)),

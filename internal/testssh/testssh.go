@@ -76,6 +76,8 @@ type Config struct {
 	// OnRequest decides what becomes of each packet from a client before Program gets it. After four bytes
 	// for the length of the rest there is one for the kind of the request.
 	OnRequest func(packet []byte) Fate
+	// OnAnswer returns what the client gets in place of an answer of Program to a request of that kind.
+	OnAnswer func(request byte, packet []byte) []byte
 	// HostKeys default to one new ed25519 key.
 	HostKeys []ssh.Signer
 	// AuthorizedKey may log in as User, in addition to Password.
@@ -567,6 +569,7 @@ func (s *Server) runProgram(channel ssh.Channel) {
 	var mu sync.Mutex
 	// The ids of requests without an answer: of renames, and of those whose answer gets lost.
 	renames, mute := make(map[[4]byte]bool), make(map[[4]byte]bool)
+	kinds := make(map[[4]byte]byte)
 	var fate Fate
 	var last []byte // the request that has met its fate
 	var to io.Writer = in
@@ -594,14 +597,27 @@ func (s *Server) runProgram(channel ssh.Channel) {
 			mute[id] = fate.Mute
 			const rename, extended = 18, 200 // SSH_FXP_RENAME, SSH_FXP_EXTENDED
 			kind := packet[4]
+			kinds[id] = kind
 			renames[id] = kind == rename || kind == extended && bytes.Contains(packet, []byte("posix-rename"))
 			return true
 		})
 	})
+	var back io.Writer = channel
+	if s.cfg.OnAnswer != nil {
+		back = changing{channel, func(packet []byte) []byte {
+			if len(packet) < 9 {
+				return packet
+			}
+			mu.Lock()
+			kind := kinds[[4]byte(packet[5:9])]
+			mu.Unlock()
+			return s.cfg.OnAnswer(kind, packet)
+		}}
+	}
 	answers := make(chan struct{})
 	s.wg.Go(func() {
 		defer close(answers)
-		_ = copyPackets(channel, out, func(packet []byte) bool {
+		_ = copyPackets(back, out, func(packet []byte) bool {
 			if len(packet) < 9 {
 				return true
 			}
@@ -639,6 +655,19 @@ func (r replacing) Write(packet []byte) (int, error) {
 	other = append(append(other, extended), packet[5:9]...)
 	other = append(binary.BigEndian.AppendUint32(other, uint32(len(name))), name...)
 	if _, err := r.Writer.Write(append(other, packet[9:]...)); err != nil {
+		return 0, err
+	}
+	return len(packet), nil
+}
+
+// changing hands on what change makes of each packet.
+type changing struct {
+	io.Writer
+	change func(packet []byte) []byte
+}
+
+func (c changing) Write(packet []byte) (int, error) {
+	if _, err := c.Writer.Write(c.change(packet)); err != nil {
 		return 0, err
 	}
 	return len(packet), nil

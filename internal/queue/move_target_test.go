@@ -589,6 +589,75 @@ func TestPutBackOnADiskThatGoesAway(t *testing.T) {
 	})
 }
 
+// A connection that the user has made for a folder leads to a disk of this computer too, and on Windows all of them do. Where that
+// disk is mounted is written down when the move is made. So if it has gone before the first step, nothing goes to the folder
+// below it, and nothing fails.
+func TestDiskThatGoesBeforeTheFirstStep(t *testing.T) {
+	for _, target := range []string{"usb", "usb/films"} { // the first one is there without the disk too
+		for _, connection := range []string{here, "c_own"} {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t)
+				disk := b.localDisk()
+				b.files.aliases = map[string]wire.Location{"c_own": at(here, "")}
+				goOn := make(chan struct{})
+				b.files.hook = func(_ context.Context, call string) error {
+					if strings.HasPrefix(call, "look") {
+						<-goOn
+					}
+					return nil
+				}
+				tr := b.move(at(connection, target), at(connection, "home/film"))
+				synctest.Wait()
+				b.files.set(func() { disk.unplug(); b.files.hook = nil })
+				close(goOn)
+				if tr = b.until(tr.ID, "waiting", isWaiting); tr.Files.Failed != 0 || tr.Reason.Code != wire.CodePathNotFound {
+					t.Errorf("%s at %s, without the disk: %+v, %+v", target, connection, tr, tr.Reason)
+				}
+				b.wantFilm("without the disk", "home/film/a")
+				b.files.set(disk.unplug)
+				if tr = b.finish(tr.ID); tr.Files.Done != 1 {
+					t.Errorf("%s at %s, with the disk: %+v", target, connection, tr)
+				}
+				b.wantFilm("with the disk", target+"/film/a")
+			})
+		}
+	}
+}
+
+// Several things begin to move at once, before any of them has seen the target folder. If it goes away after the first one has, all
+// others wait for it too.
+func TestFolderThatGoesDuringTheFirstSteps(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		server := b.files.servers[there]
+		server.put("a/1", "1")
+		server.put("a/2", "2")
+		server.put("t/old", "old")
+		begun, goOn := make(chan struct{}), make(chan struct{})
+		b.files.hook = func(_ context.Context, call string) error {
+			switch {
+			case call == "look "+there+":a/2":
+				close(begun)
+				<-goOn
+			case strings.HasPrefix(call, "folder"):
+				<-begun
+			}
+			return nil
+		}
+		tr := b.move(at(there, "t"), at(there, "a/1"), at(there, "a/2"))
+		b.until(tr.ID, "half done", func(t wire.Transfer) bool { return t.Files.Done == 1 })
+		b.files.set(func() { server.rename("t", "elsewhere"); b.files.hook = nil })
+		close(goOn)
+		if tr = b.until(tr.ID, "waiting", isWaiting); tr.Files.Failed != 0 {
+			t.Errorf("without the folder: %+v, %+v", tr, b.items(tr.ID, wire.ItemFailed))
+		}
+		b.files.set(func() { server.rename("elsewhere", "t") })
+		if tr = b.finish(tr.ID); tr.Files.Done != 2 {
+			t.Errorf("with the folder: %+v", tr)
+		}
+	})
+}
+
 // If nobody can say where the disk of the target is mounted, a move is refused at once.
 func TestMoveToADiskWithoutAnAnswer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

@@ -533,11 +533,17 @@ func TestEraseRoutes(t *testing.T) {
 			t.Errorf("got %+v after %+v", made, f.queue.erase)
 		}
 		answer[wire.Transfer](t, send("/v1/trash/erase", `{"all":{"connection":"c_1","before":"2026-12-23T10:00:00+03:00","seen":"9-5"}}`), http.StatusCreated)
-		if all := f.queue.erase.All; all == nil || all.Connection == nil || *all.Connection != "c_1" || all.Before == nil || all.Before.UTC().Hour() != 7 || all.Seen != "9-5" || f.queue.erase.IDs != nil {
+		if all := f.queue.erase.All; all == nil || all.Connection == nil || *all.Connection != "c_1" || all.Before == nil || all.Before.UTC().Hour() != 7 || all.Seen != "9-5" || all.Replaced != nil || f.queue.erase.IDs != nil {
 			t.Errorf("sent %+v", f.queue.erase)
 		}
+		for text, replaced := range map[string]bool{"true": true, "false": false} {
+			answer[wire.Transfer](t, send("/v1/trash/erase", `{"all":{"replaced":`+text+`,"seen":"9-5"}}`), http.StatusCreated)
+			if all := f.queue.erase.All; all == nil || all.Replaced == nil || *all.Replaced != replaced {
+				t.Errorf("replaced is %s: sent %+v", text, all)
+			}
+		}
 		answer[wire.Transfer](t, send("/v1/trash/erase", `{"all":{"seen":"9-5"}}`), http.StatusCreated)
-		if all := f.queue.erase.All; all.Connection != nil || all.Before != nil {
+		if all := f.queue.erase.All; all.Connection != nil || all.Before != nil || all.Replaced != nil {
 			t.Errorf("everything: sent %+v", all)
 		}
 
@@ -589,7 +595,13 @@ func TestEraseRoutes(t *testing.T) {
 		{"erase", `{"all":{"connection":"","seen":"9-5"}}`, "connection"},
 		{"erase", `{"all":{"connection":"c_1","before":"yesterday","seen":"9-5"}}`, ""},
 		{"erase", `{"all":{"connection":"c_1","before":"","seen":"9-5"}}`, ""},
-		{"erase", `{"all":{"seen":"9-5","replaced":true}}`, ""}, // a filter that is not known would make it more
+		{"erase", `{"all":{"seen":"9-5","kind":"file"}}`, ""}, // a filter that is not known would make it more
+		{"erase", `{"all":{"seen":"9-5","replaced":null}}`, "replaced"},
+		{"erase", `{"all":{"seen":"9-5","replaced":"true"}}`, ""},
+		{"erase", `{"all":{"seen":"9-5","replaced":1}}`, ""},
+		{"erase", `{"all":{"seen":"9-5","Replaced":true}}`, ""},
+		{"erase", `{"all":{"seen":"9-5"},"replaced":true}`, ""},
+		{"erase", `{"ids":["e_1"],"replaced":true}`, ""},
 		{"erase", `{"all":{"seen":"9-5","Connection":"c_1"}}`, ""},
 		{"erase", `{"all":{"seen":"9-5"},"connection":"c_1"}`, ""},
 		{"erase", `{"ids":["e_1"],"path":"a"}`, ""},
@@ -620,9 +632,9 @@ func TestEraseRoutes(t *testing.T) {
 
 func TestFilterOfTheTrash(t *testing.T) {
 	f := newFixture()
-	totals := wire.TrashTotals{Things: 3, Bytes: 2048, Unsized: 1, Left: 4, Holds: 5, Seen: "9-3"}
+	totals := wire.TrashTotals{Things: 3, Replaced: 2, Bytes: 2048, Unsized: 1, Left: 4, Holds: 5, Seen: "9-3"}
 	problem := &wire.ErrorPayload{Code: wire.CodeRemoteError, Message: "cannot open " + password}
-	f.queue.trash = wire.Trash{Entries: []wire.TrashEntry{{ID: "e_1", Problem: problem}, {ID: "e_2"}}, Totals: &totals}
+	f.queue.trash = wire.Trash{Entries: []wire.TrashEntry{{ID: "e_1", Problem: problem}, {ID: "e_2", Replaced: true}}, Totals: &totals}
 	w := f.do(http.MethodGet, "/v1/trash?before=2026-12-23T10:00:00.5%2B03:00", "", nil)
 	page := answer[wire.Trash](t, w, http.StatusOK)
 	if before := f.queue.which.Before; before == nil || !before.Equal(time.Date(2026, 12, 23, 7, 0, 0, 5e8, time.UTC)) || f.queue.which.Connection != nil {
@@ -630,6 +642,9 @@ func TestFilterOfTheTrash(t *testing.T) {
 	}
 	if page.Totals == nil || *page.Totals != totals {
 		t.Errorf("got the totals %+v", page.Totals)
+	}
+	if page.Entries[0].Replaced || !page.Entries[1].Replaced {
+		t.Errorf("got the entries %+v", page.Entries)
 	}
 	// The text of a problem can repeat what a server has said.
 	if page.Entries[0].Problem == nil || page.Entries[0].Problem.Message != "cannot open [redacted]" || strings.Contains(w.Body.String(), password) || page.Entries[1].Problem != nil {
@@ -643,15 +658,22 @@ func TestFilterOfTheTrash(t *testing.T) {
 		t.Error("the entry of the queue was changed")
 	}
 
+	for query, replaced := range map[string]bool{"replaced=true": true, "connection=c_1&replaced=false&cursor=x": false} {
+		answer[wire.Trash](t, f.do(http.MethodGet, "/v1/trash?"+query, "", nil), http.StatusOK)
+		if which := f.queue.which; which.Replaced == nil || *which.Replaced != replaced || which.Before != nil {
+			t.Errorf("%s: asked for %+v", query, which)
+		}
+	}
 	f.do(http.MethodGet, "/v1/trash", "", nil)
-	if f.queue.which.Connection != nil || f.queue.which.Before != nil {
+	if f.queue.which != (wire.TrashFilter{}) {
 		t.Errorf("without a filter: asked for %+v", f.queue.which)
 	}
 	f = newFixture()
 	for query, field := range map[string]string{
 		"connection=": "connection", "before=": "before", "before=30d": "before", "before=2026-12-23": "before",
 		"before=2026-12-23T10:00:00+03:00": "before", // a plus sign means a space here
-		"replaced=true":                    "replaced", "Before=2026-12-23T10:00:00Z": "Before",
+		"Before=2026-12-23T10:00:00Z":      "Before",
+		"replaced=":                        "replaced", "replaced=1": "replaced", "replaced=True": "replaced", "replaced=no": "replaced", "replaced=true&replaced=false": "replaced", "Replaced=true": "Replaced",
 	} {
 		if e := wantError(t, f.do(http.MethodGet, "/v1/trash?"+query, "", nil), wire.CodeBadRequest); e.Details == nil || e.Details.Field != field {
 			t.Errorf("%s: got %+v", query, e)
@@ -701,6 +723,19 @@ func TestDecodeMove(t *testing.T) {
 		wantError(t, f.do(http.MethodPost, "/v1/transfers", body, nil), wire.CodeBadRequest)
 		if f.queue.call != "" {
 			t.Errorf("the queue was called: %s", f.queue.call)
+		}
+	}
+}
+
+// Only the queue knows which rules there are for names that exist, so the API passes on every word.
+func TestRuleForNamesThatExist(t *testing.T) {
+	f := newFixture()
+	f.queue.transfer = wire.Transfer{ID: "t_1", OnConflict: wire.Update, Files: wire.FileCounts{Total: 12, Done: 12, Replaced: 3, Unchanged: 9988}}
+	for _, rule := range []string{wire.Replace, wire.Update, "something else"} {
+		body := `{"sources":[{"connection":"local","path":"a"}],"target":{"connection":"c_1","path":""},"on_conflict":"` + rule + `"}`
+		made := answer[wire.Transfer](t, f.do(http.MethodPost, "/v1/transfers", body, nil), http.StatusCreated)
+		if f.queue.created.OnConflict != rule || made.OnConflict != wire.Update || made.Files != f.queue.transfer.Files {
+			t.Errorf("%s: sent %+v, got %+v", rule, f.queue.created, made)
 		}
 	}
 }

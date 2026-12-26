@@ -20,7 +20,9 @@ func (a *app) transfersCommand() *cobra.Command {
 		Use:   "transfers [ID]",
 		Short: "List all transfers, or show one with what was not done",
 		Long: `List all transfers, the newest first. With an ID, show one transfer and the files that
-were skipped or have failed, with the reasons.
+were skipped or have failed, with the reasons. Files that "filebridge cp --update" has found
+unchanged are only counted. If more files have got a new name than the warnings have room for,
+all of these are named too.
 
 With --json, the answers of the engine follow each other: first the transfer, then pages
 with the skipped and the failed files, if there are any.`,
@@ -111,7 +113,7 @@ func (a *app) listTransfers(ctx context.Context) error {
 			from += fmt.Sprintf(" and %d more", more)
 		}
 		// "finished" alone would look like a success.
-		state := strings.Join(append([]string{string(t.State)}, notDone(t)...), ", ")
+		state := strings.Join(append([]string{string(t.State)}, otherNumbers(t)...), ", ")
 		what, size := cmp.Or(string(t.Operation), string(wire.OperationCopy)), formatSize(t.Bytes.Total)
 		if !isCopy(t) {
 			size = "-"
@@ -158,6 +160,9 @@ func (a *app) showTransfer(ctx context.Context, id string) (wire.Transfer, error
 		return t, err
 	}
 	a.warn(t.Warnings)
+	if err := a.sayNewNames(ctx, t); err != nil {
+		return t, err
+	}
 	for _, source := range t.Sources {
 		say(a.out, "From:    %s\n", printPlace(source))
 	}
@@ -185,6 +190,15 @@ func (a *app) sayWhatNext(t wire.Transfer, failed []wire.TransferItem) {
 	}
 	if slices.ContainsFunc(failed, canHelp) {
 		say(a.out, "Try the failed %s again with: %s\n", things(t), a.command("transfers", "retry", t.ID))
+	}
+	if isCopy(t) {
+		// The new files would stay if the old versions were put back, so there is no command for all of them.
+		// What has become of them since, only the trash knows.
+		if t.Files.Replaced > 0 && t.Target != nil {
+			say(a.out, "%s went to the trash. See what is there with: %s\n",
+				oldVersions(t.Files.Replaced), a.command("trash", t.Target.Connection, "--replaced"))
+		}
+		return
 	}
 	if t.InTrash == 0 {
 		return
@@ -229,6 +243,40 @@ func (a *app) printItems(ctx context.Context, id string, state wire.ItemState) (
 		query.Set("cursor", *page.Next)
 	}
 }
+
+// moreWarnings is how the warning begins that says how many others there are. A warning has no code.
+const moreWarnings = "Warnings that are not shown here: "
+
+// sayNewNames names everything that has got another name, if the warnings had no room for all of it.
+func (a *app) sayNewNames(ctx context.Context, t wire.Transfer) error {
+	if !slices.ContainsFunc(t.Warnings, func(warning string) bool { return strings.HasPrefix(warning, moreWarnings) }) {
+		return nil
+	}
+	query, n := url.Values{}, 0
+	for {
+		var page wire.TransferItems
+		if _, err := a.call(ctx, http.MethodGet, transferPath(t.ID, "/items?"+query.Encode()), nil, &page); err != nil {
+			return err
+		}
+		for _, item := range page.Items {
+			was := item.Source
+			if t.Operation == wire.OperationRestore && n < len(t.Sources) {
+				was = t.Sources[n] // the source is the place in the trash, where it can have another name
+			}
+			n++
+			if item.State != wire.ItemDone || item.Target == nil || nameOf(was) == nameOf(*item.Target) {
+				continue
+			}
+			say(a.out, "new name: %s: it is at %s\n", printPlace(was), printPlace(*item.Target))
+		}
+		if page.Next == nil {
+			return nil
+		}
+		query.Set("cursor", *page.Next)
+	}
+}
+
+func nameOf(at wire.Location) string { return at.Path[strings.LastIndex(at.Path, "/")+1:] }
 
 // printTarget is where a transfer puts things.
 func printTarget(t wire.Transfer) string {

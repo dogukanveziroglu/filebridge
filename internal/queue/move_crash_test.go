@@ -133,11 +133,12 @@ func moveWithCrash(t *testing.T, piecewise bool, point string) (points []string)
 	return points
 }
 
-// TestMoveModel makes random moves, renames, deletes, restores, erases and copies on overlapping paths,
-// with answers that are lost, servers that finish too late, files that cannot be deleted, a disk that comes
-// and goes, an engine that crashes, and a user who pauses and cancels. In the end, everything that has ever
-// existed is at exactly one place, which the database can name, or was deleted for good because the user
-// has chosen it. What is in the trash can be put back. FILEBRIDGE_MODEL_RUNS sets the number of runs.
+// TestMoveModel makes random moves, renames, deletes, restores, erases and copies on overlapping paths, also
+// copies that replace files, with answers that are lost, servers that finish too late, files that cannot be
+// deleted, a disk that comes and goes, an engine that crashes, and a user who pauses and cancels. In the end,
+// everything that has ever existed is at exactly one place, which the database can name, or was deleted for
+// good because the user has chosen it. What is in the trash can be put back. FILEBRIDGE_MODEL_RUNS sets the
+// number of runs.
 func TestMoveModel(t *testing.T) {
 	t.Parallel()
 	runs, err := strconv.Atoi(cmp.Or(os.Getenv("FILEBRIDGE_MODEL_RUNS"), "16"))
@@ -196,7 +197,8 @@ func newMoveModel(t *testing.T, seed uint64) *moveModel {
 	v.oneWay = true // a disk that is away would look like a thing that has gone
 	v.folders["usb"], v.below.folders["usb"] = true, true
 	for _, v := range []*server{v, v.below, m.files.servers[there]} {
-		v.stamps = map[string]time.Time{}
+		v.stamps, v.timeStep = map[string]time.Time{}, time.Second
+		v.lateStep = func(string) time.Duration { return m.late() }
 	}
 	m.files.servers[there].names.IgnoreCase = seed%2 == 0
 	m.files.servers[there].noDot = seed%5 == 0
@@ -215,12 +217,7 @@ func newMoveModel(t *testing.T, seed uint64) *moveModel {
 	m.prepare = func() { m.fill(false) }
 	m.files.set(func() {
 		m.files.hook = m.interfere
-		m.files.late = func(Move) time.Duration {
-			if !m.trouble || m.luck.IntN(12) > 0 {
-				return 0
-			}
-			return time.Duration(m.luck.IntN(60)) * time.Second
-		}
+		m.files.late = func(Move) time.Duration { return m.late() }
 		m.files.refuse = func(Move) error {
 			if !m.trouble || m.luck.IntN(12) > 0 {
 				return nil
@@ -229,6 +226,15 @@ func newMoveModel(t *testing.T, seed uint64) *moveModel {
 		}
 	})
 	return m
+}
+
+// late says how long a server goes on with a rename after the engine has given it up. The caller holds the
+// lock of the files.
+func (m *moveModel) late() time.Duration {
+	if !m.trouble || m.luck.IntN(12) > 0 {
+		return 0
+	}
+	return time.Duration(m.luck.IntN(60)) * time.Second
 }
 
 // put makes a file with a content that nobody else has, if the name is free.
@@ -665,7 +671,8 @@ func (m *moveModel) step() {
 		if connection == here && within(folder.Path, "usb", false) {
 			return // TestModel has copies to disks that go away
 		}
-		tr, err = m.Create(ctx, wire.NewTransfer{Sources: wire.Sources(m.some([]string{here, there}[m.random.IntN(2)])...), Target: &folder})
+		conflict := []string{wire.KeepBoth, wire.Replace, wire.Update}[m.random.IntN(3)]
+		tr, err = m.Create(ctx, wire.NewTransfer{Sources: wire.Sources(m.some([]string{here, there}[m.random.IntN(2)])...), Target: &folder, OnConflict: conflict})
 	case n < 28:
 		m.put(connection, []string{"a", "new", "d/a", "k/b", "usb/a", "d/e/x"}[m.random.IntN(6)])
 	case n < 30:
@@ -814,6 +821,7 @@ func (m *moveModel) check(when string) {
 				m.t.Errorf("%+v is still to do", it)
 			}
 		}
+		m.countHidden(&files, tr)
 		if files != tr.Files {
 			m.t.Errorf("%s counts %+v, but its items are %+v", id, tr.Files, files)
 		}

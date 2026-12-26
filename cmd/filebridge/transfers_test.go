@@ -23,7 +23,7 @@ type fakeQueue struct {
 	mu        sync.Mutex
 	steps     []wire.Transfer               // the last one stays
 	pages     map[string]wire.TransferItems // by state and cursor
-	trash     map[string]wire.Trash         // by connection and cursor
+	trash     map[string]wire.Trash         // by connection, "deleted" or "replaced" if only that is asked for, and cursor
 	which     wire.TrashFilter              // by the last Trash
 	erases    []wire.EraseTrash
 	forget    *wire.ForgetTrash
@@ -276,14 +276,188 @@ func TestCopyWithProblems(t *testing.T) {
 		"5 of 10 files copied", "2 skipped, 3 failed", "transfers retry t_1\n")
 	contains(t, "errors", r.errOut, "not everything was copied")
 
-	for name, end := range map[string]wire.Transfer{
-		"only skipped":     {ID: "t_1", State: wire.TransferFinished, Files: wire.FileCounts{Total: 1, Skipped: 1}},
-		"cancelled":        {ID: "t_1", State: wire.TransferCancelled, Files: wire.FileCounts{Total: 1}},
-		"cancelled, empty": {ID: "t_1", State: wire.TransferCancelled},
+}
+
+// A script goes by the exit code alone.
+func TestExitCodesOfTransfers(t *testing.T) {
+	f := startFake(t)
+	const finished, cancelled, paused = wire.TransferFinished, wire.TransferCancelled, wire.TransferPaused
+	cp, mv := []string{"cp", "c_1:docs", "/srv/copy"}, []string{"mv", "c_1:docs", "c_1:archive"}
+	for name, test := range map[string]struct {
+		state wire.TransferState
+		files wire.FileCounts
+		want  int
+	}{
+		"everything":                   {finished, wire.FileCounts{Total: 3, Done: 3}, exitOK},
+		"nothing to do":                {finished, wire.FileCounts{}, exitOK},
+		"some were replaced":           {finished, wire.FileCounts{Total: 3, Done: 3, Replaced: 2}, exitOK},
+		"some are unchanged":           {finished, wire.FileCounts{Total: 3, Done: 3, Unchanged: 9997}, exitOK},
+		"all are unchanged":            {finished, wire.FileCounts{Unchanged: 10000}, exitOK},
+		"only skipped":                 {finished, wire.FileCounts{Total: 1, Skipped: 1}, exitSkipped},
+		"one is skipped":               {finished, wire.FileCounts{Total: 3, Done: 2, Skipped: 1, Replaced: 1, Unchanged: 5}, exitSkipped},
+		"skipped and unchanged":        {finished, wire.FileCounts{Total: 1, Skipped: 1, Unchanged: 9999}, exitSkipped},
+		"failed":                       {finished, wire.FileCounts{Total: 1, Failed: 1}, exitError},
+		"failed and skipped":           {finished, wire.FileCounts{Total: 3, Done: 1, Skipped: 1, Failed: 1}, exitError},
+		"something is not known":       {finished, wire.FileCounts{Total: 3, Done: 1, Skipped: 1}, exitError},
+		"cancelled":                    {cancelled, wire.FileCounts{Total: 1}, exitError},
+		"cancelled, empty":             {cancelled, wire.FileCounts{}, exitError},
+		"cancelled, one is skipped":    {cancelled, wire.FileCounts{Total: 1, Skipped: 1}, exitError},
+		"cancelled, all are unchanged": {cancelled, wire.FileCounts{Unchanged: 10000}, exitError},
 	} {
+		for _, args := range [][]string{cp, mv, append(cp, "--skip-existing"), append(mv, "--skip-existing"), append(cp, "--update"), append(cp, "--json")} {
+			end := transferIn(test.state, 0)
+			if args[0] == "mv" {
+				end = taking(wire.OperationMove, test.state, 0)
+			}
+			end.Files = test.files
+			f.queue.set(end)
+			r := f.run(t, "", args...)
+			if r.code != test.want {
+				t.Errorf("%s, %q: got %+v, want the code %d", name, args, r, test.want)
+			}
+			said := strings.Contains(r.errOut, "nothing has failed, but 1 thing was skipped")
+			if said != (test.want == exitSkipped) || strings.Contains(r.errOut, "not everything was") != (test.want == exitError) {
+				t.Errorf("%s, %q: %s", name, args, r.errOut)
+			}
+		}
+	}
+
+	// Only cp and mv have choices that leave something out. Elsewhere, somebody expects that all of it is done.
+	for operation, args := range map[wire.Operation][]string{
+		wire.OperationDelete:  {"rm", "c_1:docs"},
+		wire.OperationRestore: {"trash", "restore", "e_1"},
+		wire.OperationErase:   {"trash", "delete", "e_1", "--yes"},
+	} {
+		end := taking(operation, finished, 2)
+		end.Files.Skipped = 1
 		f.queue.set(end)
-		if r := f.run(t, "", "cp", "c_1:docs", "/srv/copy"); r.code != exitError {
-			t.Errorf("%s: %+v", name, r)
+		if r := f.run(t, "", args...); r.code != exitError {
+			t.Errorf("%q: %+v", args, r)
+		}
+	}
+	renamed := taking(wire.OperationMove, finished, 0)
+	renamed.Name, renamed.Files = "b.txt", wire.FileCounts{Total: 1, Skipped: 1}
+	f.queue.set(renamed)
+	if r := f.run(t, "", "rename", "c_1:a.txt", "b.txt"); r.code != exitError {
+		t.Errorf("rename: %+v", r)
+	}
+
+	// Ctrl+C has come after the end, so nothing was interrupted.
+	end := transferIn(finished, 8)
+	end.Files.Skipped = 2
+	f.queue.set(transferIn(wire.TransferActive, 3), end)
+	if r := f.interrupt(t, cp...); r.code != exitSkipped || strings.Contains(r.errOut, "interrupted") {
+		t.Errorf("interrupted after the end: %+v", r)
+	}
+	end.State = paused
+	f.queue.set(transferIn(wire.TransferActive, 3), end)
+	if r := f.interrupt(t, cp...); r.code != exitError || !strings.HasSuffix(r.errOut, "filebridge: interrupted\n") {
+		t.Errorf("interrupted before the end: %+v", r)
+	}
+	for _, test := range []struct {
+		operation  wire.Operation
+		name, want string
+		args       []string
+	}{
+		{wire.OperationCopy, "", "not everything was copied", cp},
+		{wire.OperationMove, "", "not everything was moved", mv},
+		{wire.OperationMove, "b.txt", "it was not renamed", []string{"rename", "c_1:a.txt", "b.txt"}},
+		{wire.OperationErase, "", "not everything was deleted for good", []string{"trash", "delete", "e_1", "--yes"}},
+	} {
+		end := taking(test.operation, finished, 1)
+		end.Name, end.Files.Failed = test.name, 2
+		f.queue.set(taking(test.operation, wire.TransferActive, 1), end)
+		if r := f.interrupt(t, test.args...); r.code != exitError || r.errOut[strings.LastIndex(r.errOut, "filebridge: "):] != "filebridge: "+test.want+"\n" || strings.Contains(r.errOut, "interrupted") {
+			t.Errorf("%q, interrupted after the end: %+v", test.args, r)
+		}
+	}
+}
+
+func TestCopyThatReplaces(t *testing.T) {
+	f := startFake(t)
+	running, end := transferIn(wire.TransferActive, 4), transferIn(wire.TransferFinished, 10)
+	running.Files.Replaced, running.Files.Unchanged = 1, 9988
+	end.Files.Replaced, end.Files.Unchanged = 3, 9988
+	end.Target.Connection = "c_2"
+	for option, rule := range map[string]string{"--replace": wire.Replace, "--update": wire.Update} {
+		f.queue.set(running, running, end)
+		r := f.run(t, "", "cp", option, "c_1:docs", "c_2:srv/copy")
+		if r.code != exitOK || f.queue.created.OnConflict != rule || f.queue.created.Operation != "" {
+			t.Errorf("%s: got %+v, sent %+v", option, r, f.queue.created)
+		}
+		if want := "19%, 4 of 10 files copied, 400 B of 2.0 KiB, 1 replaced, 9988 unchanged\n" +
+			"finished, 10 of 10 files copied, 1000 B of 2.0 KiB, 3 replaced, 9988 unchanged\n"; r.errOut != want {
+			t.Errorf("progress:\n%s\nwant:\n%s", r.errOut, want)
+		}
+		contains(t, "summary", r.out, "t_1: finished, 10 of 10 files copied, 1000 B of 2.0 KiB, 3 replaced, 9988 unchanged\n",
+			"3 old versions of files went to the trash. See what is there with: filebridge --home "+f.home+" trash c_2 --replaced\n", "!Put it back", "!restore")
+	}
+	r := f.run(t, "", "transfers")
+	contains(t, "the list", r.out, "copy  finished, 3 replaced, 9988 unchanged  10/10  2.0 KiB")
+	r = f.run(t, "", "transfers", "t_1")
+	contains(t, "one transfer", r.out, "3 replaced, 9988 unchanged\n", "trash c_2 --replaced\n")
+	r = f.run(t, "", "transfers", "t_1", "--json")
+	var got wire.Transfer
+	if err := json.Unmarshal([]byte(r.out), &got); err != nil || got.Files != end.Files {
+		t.Errorf("--json: got %q, %v", r.out, err)
+	}
+
+	// The old versions are there also if the copy was given up, or not everything has worked. That it could be
+	// put back in one step would not be true, whatever an engine says.
+	end.State, end.InTrash = wire.TransferCancelled, 1
+	end.Files = wire.FileCounts{Total: 10, Done: 4, Replaced: 1, Failed: 2}
+	f.queue.set(end)
+	f.queue.pages = map[string]wire.TransferItems{"failed": {Items: []wire.TransferItem{{Source: end.Sources[1], Error: &wire.ErrorPayload{Code: wire.CodeCannotMove, Message: "no trash there"}}}}}
+	r = f.run(t, "", "cp", "--replace", "c_1:docs", "c_2:srv/copy")
+	if r.code != exitError {
+		t.Errorf("got %+v", r)
+	}
+	contains(t, "summary of a part", r.out, "failed: c_1:a.txt: no trash there\n", "1 replaced, 2 failed\n", "1 old version of a file went to the trash.", "!Put it back", "!retry")
+
+	for _, options := range [][]string{{"--replace", "--update"}, {"--skip-existing", "--replace"}, {"--update", "--skip-existing"}, {"--update", "--skip-existing", "--replace"}} {
+		f.queue.created = nil
+		r := f.run(t, "", append([]string{"cp", "c_1:docs", "c_2:"}, options...)...)
+		if r.code != exitUsage || f.queue.created != nil {
+			t.Errorf("%q: got %+v, sent %+v", options, r, f.queue.created)
+		}
+		contains(t, "errors", r.errOut, "only one of --skip-existing, --replace and --update")
+	}
+	// Nothing but a copy replaces anything.
+	for _, args := range [][]string{{"mv", "c_1:docs", "c_1:"}, {"rename", "c_1:a", "b"}, {"trash", "restore", "e_1"}} {
+		for _, option := range []string{"--replace", "--update"} {
+			if r := f.run(t, "", append(args, option)...); r.code != exitUsage || f.queue.created != nil {
+				t.Errorf("%q %s: got %+v, sent %+v", args, option, r, f.queue.created)
+			}
+		}
+	}
+}
+
+func TestEverythingIsUpToDate(t *testing.T) {
+	f := startFake(t)
+	end := transferIn(wire.TransferFinished, 0)
+	end.Bytes = wire.ByteCounts{}
+	for unchanged, text := range map[int64]string{10000: "Everything was up to date: 10000 files\n", 1: "Everything was up to date: 1 file\n"} {
+		end.Files = wire.FileCounts{Unchanged: unchanged}
+		f.queue.set(end)
+		r := f.run(t, "", "cp", "--update", "c_1:docs", "/srv/copy")
+		if r.code != exitOK || r.errOut != "finished. "+text {
+			t.Errorf("got %+v", r)
+		}
+		contains(t, "summary", r.out, "t_1: finished. "+text, "!0 of 0", "!trash")
+	}
+	// Whatever else there is to say is not left out.
+	for what, change := range map[string]func(*wire.Transfer){
+		"skipped":   func(t *wire.Transfer) { t.Files.Total, t.Files.Skipped = 1, 1 },
+		"copied":    func(t *wire.Transfer) { t.Files.Total, t.Files.Done = 1, 1 },
+		"cancelled": func(t *wire.Transfer) { t.State = wire.TransferCancelled },
+		"active":    func(t *wire.Transfer) { t.State = wire.TransferActive },
+		"folders":   func(t *wire.Transfer) { t.State, t.Scanned = wire.TransferActive, false },
+	} {
+		one := end
+		one.Files = wire.FileCounts{Unchanged: 10000}
+		change(&one)
+		if got := describeTransfer(one); strings.Contains(got, "up to date") || !strings.Contains(got, ", 10000 unchanged") || !strings.Contains(got, what) {
+			t.Errorf("%s: %s", what, got)
 		}
 	}
 }
@@ -333,6 +507,15 @@ func TestCopyOfTooManyFiles(t *testing.T) {
 		t.Errorf("got %+v after the calls %q", r, f.queue.calls)
 	}
 	contains(t, "errors", r.errOut, "too many files for one command; name the folder")
+
+	// The folder can have more in it, and with that more would be replaced than was named.
+	for _, option := range []string{"--replace", "--update"} {
+		r = f.run(t, "", append(args, "c_1:", option)...)
+		if r.code != exitUsage || f.queue.called("create") {
+			t.Errorf("%s: got %+v after the calls %q", option, r, f.queue.calls)
+		}
+		contains(t, "errors with "+option, r.errOut, "use several commands", "!name the folder")
+	}
 }
 
 func TestCopyDetached(t *testing.T) {
@@ -477,6 +660,41 @@ func TestTransfers(t *testing.T) {
 	contains(t, "errors", r.errOut, "the transfer has not ended (in_use)")
 }
 
+// The warnings name only the first ones that have got a new name. If there are more, all of them are listed.
+func TestAllNewNames(t *testing.T) {
+	const more = "Warnings that are not shown here: 2. The list of files has all new names."
+	at := func(path string) wire.Location { return wire.Location{Connection: "c_1", Path: path} }
+	item := func(state wire.ItemState, source, target string) wire.TransferItem {
+		return wire.TransferItem{State: state, Source: at(source), Target: ptr(at(target))}
+	}
+	f := startFake(t)
+	f.queue.pages = map[string]wire.TransferItems{
+		"":   {Items: []wire.TransferItem{item(wire.ItemDone, "bin/1/a (2)", "d/a (3)"), item(wire.ItemDone, "bin/1/b (2)", "d/b")}, Next: ptr("+2")},
+		"+2": {Items: []wire.TransferItem{item(wire.ItemFailed, "bin/1/c", "d/c (2)"), item(wire.ItemDone, "bin/2/a", "e/a (2)")}},
+	}
+	end := taking(wire.OperationRestore, wire.TransferFinished, 4)
+	end.Sources, end.Files.Total = []wire.Location{at("d/a"), at("d/b"), at("d/c"), at("e/a")}, 4
+	const names = "new name: c_1:d/a: it is at c_1:d/a (3)\nnew name: c_1:e/a: it is at c_1:e/a (2)\n"
+	for _, args := range [][]string{{"trash", "restore", "e_1"}, {"transfers", "t_1"}} {
+		for _, isFull := range []bool{false, true} {
+			if end.Warnings = nil; isFull {
+				end.Warnings = []string{more}
+			}
+			f.queue.set(end)
+			if r := f.run(t, "", args...); r.code != exitOK || strings.Contains(r.out, names) != isFull || strings.Contains(r.out, "new name") != isFull {
+				t.Errorf("%q, %v: %+v", args, isFull, r)
+			}
+		}
+	}
+	copied := transferIn(wire.TransferFinished, 10)
+	copied.Warnings = []string{more}
+	f.queue.pages = map[string]wire.TransferItems{"": {Items: []wire.TransferItem{item(wire.ItemDone, "docs/x", "srv/copy/docs/x"), item(wire.ItemDone, "docs/y", "srv/copy/docs/y (2)")}}}
+	f.queue.set(copied)
+	if r := f.run(t, "", "transfers", "t_1"); !strings.HasPrefix(r.out, "new name: c_1:docs/y: it is at c_1:srv/copy/docs/y (2)\n") || strings.Count(r.out, "new name") != 1 {
+		t.Errorf("got %+v", r)
+	}
+}
+
 func TestProgress(t *testing.T) {
 	var out bytes.Buffer
 	now := time.Now()
@@ -564,6 +782,9 @@ func (q *fakeQueue) Trash(_ context.Context, which wire.TrashFilter, cursor stri
 	connection := ""
 	if which.Connection != nil {
 		connection = *which.Connection
+	}
+	if which.Replaced != nil {
+		connection += " " + whatHappened(*which.Replaced)
 	}
 	return q.trash[connection+cursor], nil
 }

@@ -15,7 +15,7 @@ export function aTransfer(change: Partial<Transfer> = {}): Transfer {
     state: 'finished',
     reason: null,
     scanned: true,
-    files: { total: 2, done: 2, skipped: 0, failed: 0 },
+    files: { total: 2, done: 2, skipped: 0, failed: 0, replaced: 0, unchanged: 0 },
     bytes: { total: 3_000_000, done: 3_000_000 },
     speed: 0,
     eta: null,
@@ -68,7 +68,7 @@ export function aRename(change: Partial<Transfer> = {}): Transfer {
     name: 'b.jpg',
     on_conflict: 'fail',
     folders: [folder],
-    files: { total: 1, done: 1, skipped: 0, failed: 0 },
+    files: { total: 1, done: 1, skipped: 0, failed: 0, replaced: 0, unchanged: 0 },
     ...change,
   })
 }

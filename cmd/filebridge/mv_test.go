@@ -285,7 +285,7 @@ func TestTrash(t *testing.T) {
 		return wire.TrashEntry{ID: id, Connection: connection, Path: path, Place: "bin/" + path, Kind: &kind, DeletedAt: deleted}
 	}
 	folder, file, unknown := entry("e_3", "c_1", "docs", wire.Folder), entry("e_2", wire.LocalID, "srv/a\u202e", wire.File), entry("e_1", "c_1", "b", "")
-	file.Size, file.Restoring, unknown.Kind = ptr(int64(2048)), true, nil
+	file.Size, file.Restoring, file.Replaced, unknown.Kind = ptr(int64(2048)), true, true, nil
 	f.queue.trash = map[string]wire.Trash{
 		"":        {Entries: []wire.TrashEntry{folder, file}, Next: ptr("+2")},
 		"+2":      {Entries: []wire.TrashEntry{unknown}},
@@ -294,10 +294,10 @@ func TestTrash(t *testing.T) {
 	}
 	when := deleted.Local().Format(timeFormat)
 	r := f.run(t, "", "trash")
-	if want := "ID   DELETED              SIZE     WAS           IS NOW\n" +
-		"e_3  " + when + "  -        c_1:docs/     c_1:bin/docs\n" +
-		"e_2  " + when + "  2.0 KiB  /srv/a\\u202e  /bin/srv/a\\u202e (on its way back)\n" +
-		"e_1  " + when + "  -        c_1:b         c_1:bin/b\n"; r.code != exitOK || r.out != want {
+	if want := "ID   WHAT      SINCE                SIZE     WAS           IS NOW\n" +
+		"e_3  deleted   " + when + "  -        c_1:docs/     c_1:bin/docs\n" +
+		"e_2  replaced  " + when + "  2.0 KiB  /srv/a\\u202e  /bin/srv/a\\u202e (on its way back)\n" +
+		"e_1  deleted   " + when + "  -        c_1:b         c_1:bin/b\n"; r.code != exitOK || r.out != want {
 		t.Errorf("got %d\n%s\nwant\n%s", r.code, r.out, want)
 	}
 	r = f.run(t, "", "trash", "c_1")
@@ -348,6 +348,56 @@ func TestTrash(t *testing.T) {
 	}
 }
 
+// What was deleted and what was replaced are never taken for each other.
+func TestKindsOfTrash(t *testing.T) {
+	f := startFake(t)
+	old, gone := binned("e_2", "a.txt", wire.File, ptr(int64(2048))), binned("e_1", "b.txt", wire.File, nil)
+	old.Replaced = true
+	f.queue.trash = map[string]wire.Trash{
+		"":             {Entries: []wire.TrashEntry{old, gone}},
+		" deleted":     {Entries: []wire.TrashEntry{gone}},
+		" replaced":    {Entries: []wire.TrashEntry{old}, Next: ptr("+1")},
+		" replaced+1":  {Entries: []wire.TrashEntry{binned("e_0", "c.txt", wire.File, nil)}},
+		"c_1 replaced": {Entries: []wire.TrashEntry{old}},
+	}
+	for args, want := range map[string][]string{
+		"":                 {"e_2  replaced", "e_1  deleted"},
+		"--deleted":        {"!e_2", "e_1  deleted"},
+		"--replaced":       {"e_2  replaced", "!e_1", "e_0"}, // the next page has the same filter
+		"--replaced c_1":   {"e_2  replaced", "!e_1", "!e_0"},
+		"c_1 --deleted":    {"Nothing of c_1 that was deleted is in the trash.\n", "!ID"},
+		"c_2 --replaced":   {"Nothing of c_2 that was replaced is in the trash.\n", "!ID"},
+		"--replaced local": {"Nothing of this computer that was replaced is in the trash.\n", "!ID"},
+		"--deleted --json": {`"id":"e_1"`, "!e_2"},
+	} {
+		r := f.run(t, "", append([]string{"trash"}, strings.Fields(args)...)...)
+		if r.code != exitOK {
+			t.Errorf("%q: got %+v", args, r)
+		}
+		contains(t, args, r.out, want...)
+	}
+
+	// Who writes that --replaced is false may mean what was deleted. It must not be everything.
+	for _, args := range [][]string{{}, {"empty", "--yes"}} {
+		for options, text := range map[string]string{
+			"--deleted --replaced": "only one of", "--replaced=false": "cannot be false", "--deleted=false": "cannot be false", "--replaced=": "invalid argument",
+			"--replaced --deleted=false": "cannot be false",
+		} {
+			f.queue.which, f.queue.erases = wire.TrashFilter{}, nil
+			r := f.run(t, "", append(append([]string{"trash"}, args...), strings.Fields(options)...)...)
+			if r.code != exitUsage || r.out != "" || f.queue.erases != nil {
+				t.Errorf("%q %s: got %+v, sent %+v", args, options, r, f.queue.erases)
+			}
+			contains(t, options, r.errOut, text)
+		}
+	}
+	for _, args := range []string{"delete e_1 --yes --replaced", "--replaced delete e_1 --yes", "restore e_1 --deleted", "forget --missing --replaced"} {
+		if r := f.run(t, "", append([]string{"trash"}, strings.Fields(args)...)...); r.code != exitUsage || f.queue.erases != nil || f.queue.calls != nil || f.queue.forget != nil {
+			t.Errorf("%q: got %+v", args, r)
+		}
+	}
+}
+
 func TestPutBack(t *testing.T) {
 	for call, args := range map[string][]string{
 		"restore t_0":           {"transfers", "restore", "t_0"},
@@ -376,6 +426,13 @@ func TestPutBack(t *testing.T) {
 			t.Errorf("%q: refused: %+v", args, r)
 		}
 		contains(t, "errors", r.errOut, "on its way back already (in_use)")
+	}
+
+	// The new files of a copy would stay, so the engine refuses it, and nothing may look like a success.
+	f := startFake(t)
+	f.queue.fail = map[string]error{"restore t_0": wire.Errorf(wire.CodeBadRequest, "this copy has replaced files; put single old versions back from the trash")}
+	if r := f.run(t, "", "transfers", "restore", "t_0"); r.code != exitError || r.out != "" || !strings.Contains(r.errOut, "put single old versions back from the trash (bad_request)") {
+		t.Errorf("a copy: %+v", r)
 	}
 }
 

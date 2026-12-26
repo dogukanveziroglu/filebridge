@@ -74,6 +74,7 @@ export class FakeTrash {
     const others = new Set(things.flatMap(({ id }) => inside.get(id) ?? []).filter((entry) => !own.has(entry)))
     return {
       things: things.length,
+      replaced: 0,
       bytes: things.reduce((sum, { size }) => sum + (size ?? 0), 0),
       unsized: things.filter(({ size }) => size === null).length,
       left: all.length - things.length,
@@ -217,7 +218,7 @@ export class FakeTrash {
     const id = `x_${++this.count}`
     const { kind } = node
     const size = node.kind === 'file' ? node.size : null
-    const fine = { incomplete: false, unclear: false, problem: null }
+    const fine = { incomplete: false, unclear: false, problem: null, replaced: false }
     this.entries.set(id, { id, connection, path, place, kind, size, deleted_at: at, transfer, ...fine })
     return id
   }

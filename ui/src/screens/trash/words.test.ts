@@ -14,6 +14,7 @@ const entry = (place: string, change: Partial<TrashEntry> = {}): TrashEntry => (
   holds: 0,
   restoring: false,
   erasing: false,
+  replaced: false,
   incomplete: false,
   unclear: false,
   problem: null,
@@ -39,7 +40,7 @@ test('the most important note of an entry comes first', () => {
 
 test('the numbers of some entries count what goes with them once, and only if it was not chosen', () => {
   const [outer, inner, inmost] = [folder('t/1/a', 3), folder('t/1/a/t/2/b', 1), entry('t/1/a/t/2/b/t/3/c')]
-  expect(numbersOf([entry('t/1/x'), folder('t/1/y')])).toEqual({ things: 2, bytes: 1000, unsized: 1, left: 0, holds: 0 })
+  expect(numbersOf([entry('t/1/x'), folder('t/1/y')])).toEqual({ things: 2, bytes: 1000, unsized: 1, left: 0, holds: 0, replaced: 0 })
   expect(numbersOf([entry('t/1/link', { kind: 'link', size: null }), folder('t/1/link/t/2/b', 5)]).holds).toBe(5)
   expect(numbersOf([outer]).holds).toBe(3)
   expect(numbersOf([inner]).holds).toBe(1)
@@ -51,7 +52,7 @@ test('the numbers of some entries count what goes with them once, and only if it
 })
 
 test('the question says what goes, what stays, and what nobody knows', () => {
-  const numbers = { things: 50_003, bytes: 48_200_000_000, unsized: 0, left: 0, holds: 0 }
+  const numbers = { things: 50_003, bytes: 48_200_000_000, unsized: 0, left: 0, holds: 0, replaced: 0 }
   expect(whatGoes(numbers)).toEqual(['The files have 48.2 GB.', 'Nobody can bring them back.'])
   expect(whatGoes({ ...numbers, unsized: 2, left: 5, holds: 12 })).toEqual([
     'The files have 48.2 GB. Nobody has counted the other 2, such as folders.',
@@ -59,7 +60,7 @@ test('the question says what goes, what stays, and what nobody knows', () => {
     'This does not touch 5 other things, because another transfer works with them or nobody knows whether all of it is there.',
     'Nobody can bring them back.',
   ])
-  expect(whatGoes({ things: 1, bytes: 0, unsized: 1, left: 1, holds: 1 })).toEqual([
+  expect(whatGoes({ things: 1, bytes: 0, unsized: 1, left: 1, holds: 1, replaced: 0 })).toEqual([
     'Nobody has counted how large it is.',
     '1 more thing of this list is inside of it and goes too. Put it back first if you want to keep it.',
     'This does not touch 1 other thing, because another transfer works with it or nobody knows whether all of it is there.',

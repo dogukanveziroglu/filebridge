@@ -13,7 +13,7 @@ export interface SavedPane {
 }
 
 /** What to do with a name that exists, as the user can choose it for copies and moves. */
-export type Rule = Exclude<OnConflict, 'fail'>
+export type Rule = Exclude<OnConflict, 'fail' | 'replace' | 'update'>
 
 export type Saved = Record<Side, SavedPane> & { active: Side; onConflict: Rule }
 

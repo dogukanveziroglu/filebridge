@@ -764,7 +764,7 @@ test('nobody has to wait in front of a dialog for a server that hangs', async ()
 })
 
 test('every operation has its own words in the line', () => {
-  const files = (total: number, done: number, skipped = 0, failed = 0) => ({ total, done, skipped, failed })
+  const files = (total: number, done: number, skipped = 0, failed = 0) => ({ total, done, skipped, failed, replaced: 0, unchanged: 0 })
   const now = { state: 'active' as const, finished_at: null, files: files(500, 3) }
   const text = (...args: Parameters<typeof describeTransfer>) => describeTransfer(...args).text
   expect(text(aMove(now))).toBe('3 of 500 entries moved')

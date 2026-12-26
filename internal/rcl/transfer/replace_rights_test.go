@@ -826,7 +826,7 @@ func TestReplaceAPrivateFileOnAStrictServer(t *testing.T) {
 	if err != nil || kept.Old == nil || kept.Warning != "" {
 		t.Errorf("%+v, %v", kept, err)
 	}
-	s.wantFiles(t, map[string]string{"a.txt": theNew, s.place(): theOld, "fb-" + s.u.Item + ".new.partial/open": ""})
+	s.wantFiles(t, map[string]string{"a.txt": theNew, s.place(): theOld, "fb-" + s.u.Item + ".new.partial/fb-" + s.u.Item + ".open": ""})
 	if mode := modeOf(t, s.onDisk("a.txt")); mode != 0o600 {
 		t.Errorf("the new file has the mode %o", mode)
 	}
@@ -863,4 +863,95 @@ func TestReplaceWithTwoAnswersAboutTheMode(t *testing.T) {
 	if mode := modeOf(t, s.onDisk("a.txt")); mode != 0o640 {
 		t.Errorf("the new file has the mode %o", mode)
 	}
+}
+
+// withoutMode takes the owner and the mode out of an answer of SFTP that describes a file, as the protocol allows. One that
+// describes a folder stays, because it would not be a folder without its mode.
+func withoutMode(packet []byte) []byte {
+	const attributes, size, owner, mode = 105, 1, 2, 4
+	if packet[4] != attributes {
+		return packet
+	}
+	has := binary.BigEndian.Uint32(packet[9:])
+	begin := 13
+	if has&size != 0 {
+		begin += 8
+	}
+	end := begin
+	if has&owner != 0 {
+		end += 8
+	}
+	if has&mode != 0 {
+		if binary.BigEndian.Uint32(packet[end:])&syscall.S_IFMT != syscall.S_IFREG {
+			return packet
+		}
+		end += 4
+	}
+	short := append(bytes.Clone(packet[:begin]), packet[end:]...)
+	binary.BigEndian.PutUint32(short, uint32(len(short)-4))
+	binary.BigEndian.PutUint32(short[9:], has&^(owner|mode))
+	return short
+}
+
+// A server can say less about a file than others. What it does not say is no reason to close the new file.
+func TestReplaceWhereTheModeIsMissing(t *testing.T) {
+	t.Parallel()
+	const lstat, fstat = 7, 8
+	for name, test := range map[string]struct {
+		request byte
+		want    uint32
+	}{"about an open file": {fstat, 0o640}, "about a name": {lstat, newMode(t)}} {
+		to := trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnAnswer: func(request byte, packet []byte) []byte {
+			if request == test.request {
+				return withoutMode(packet)
+			}
+			return packet
+		}})
+		source, files := localDisk(t), New(runtime)
+		source.write("a", theNew)
+		to.write("a", theOld)
+		if err := os.Chmod(filepath.Join(to.root, "a"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		folder, err := files.TrashFolder(t.Context(), to.at(""), "op1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		u := newUpload(t, files, source.at("a"), to.at("a"))
+		u.Replaces = true
+		r, err := files.Upload(t.Context(), u, ignore)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept, err := files.Replace(t.Context(), u, r, queue.Old{Place: folder + "/a"})
+		if err != nil || kept.Old == nil || kept.Warning != "" {
+			t.Errorf("%s: %+v, %v", name, kept, err)
+		}
+		if mode := modeOf(t, filepath.Join(to.root, "a")); mode != test.want {
+			t.Errorf("%s: the new file has the mode %o, want %o", name, mode, test.want)
+		}
+	}
+}
+
+// Another account can put a link in the place of the folder that a cut upload leaves. What it leads to belongs to the user.
+func TestDiscardFollowsNoLink(t *testing.T) {
+	t.Parallel()
+	to, files := openSSH(t, nil), New(runtime)
+	source := localDisk(t)
+	source.write("a", theNew)
+	u := newUpload(t, files, source.at("a"), to.at("a"))
+	precious, begin := t.TempDir(), "fb-"+u.Item
+	want := map[string]string{"new": "N", "open": "O", begin + ".new": "1", begin + ".open": "2"}
+	for name, text := range want {
+		if err := os.WriteFile(filepath.Join(precious, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(precious, filepath.Join(to.root, begin+".new.partial")); err != nil {
+		t.Fatal(err)
+	}
+	if err := files.Discard(t.Context(), u); err != nil {
+		t.Error(err)
+	}
+	wantTree(t, precious, want)
 }

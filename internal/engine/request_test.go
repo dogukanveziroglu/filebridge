@@ -26,9 +26,9 @@ type asked struct {
 	during  func() // called by those that use a connection
 }
 
-func (a *asked) Create(_ context.Context, n wire.NewTransfer) (wire.Transfer, error) {
+func (a *asked) Create(ctx context.Context, n wire.NewTransfer) (wire.Transfer, error) {
 	a.created = append(a.created, n)
-	return wire.Transfer{ID: "t_new"}, nil
+	return wire.Transfer{ID: "t_new"}, ctx.Err()
 }
 
 func (a *asked) Restore(_ context.Context, id string) (wire.Transfer, error) {
@@ -194,6 +194,75 @@ func TestCreateChecksTheRequest(t *testing.T) {
 	}
 }
 
+// A copy that replaces files takes the old ones away, so it is refused like a delete if that would be a place of
+// the engine. One that replaces nothing is let through as before, and its items say why.
+func TestCreateChecksWhatIsReplaced(t *testing.T) {
+	d := newDisk(t)
+	_, api, behind := d.core()
+	server := func(path string) wire.Location { return wire.Location{Connection: "c_server", Path: path} }
+	inHome := func(path string) wire.Location { return wire.Location{Connection: "c_home", Path: path} }
+	copied := func(target wire.Location, sources ...wire.Location) wire.NewTransfer {
+		return wire.NewTransfer{Sources: wire.Sources(sources...), Target: &target}
+	}
+	config, keys := filepath.Dir(d.places[0]), filepath.Dir(d.keyFile)
+	for name, test := range map[string]struct {
+		request wire.NewTransfer
+		field   string // empty: it is let through
+		text    string
+	}{
+		"a file":                             {copied(at(filepath.Join(d.folder, "docs")), server("x/a.txt")), "", ""},
+		"at a server":                        {copied(server(".config"), at(filepath.Join(d.folder, "docs"))), "", ""},
+		"into the home folder":               {copied(at(d.home), server("docs")), "", ""},
+		"over the home folder":               {copied(at(filepath.Dir(d.home)), server("backup/me")), "", ""}, // the two are joined
+		"over a folder around a place":       {copied(at(d.home), server("backup/.config")), "", ""},
+		"everything into the home folder":    {copied(inHome(""), server("")), "", ""},
+		"beside a place":                     {copied(at(config), server("filebridge2"), server("key")), "", ""},
+		"a place, into another folder":       {copied(at(filepath.Join(d.folder, "docs")), at(d.keyFile)), "", ""}, // the item says why
+		"over a link that leads nowhere":     {copied(at(d.folder), server("dead link")), "", ""},
+		"an odd name":                        {copied(at(d.folder), server("a␊b‛／")), "", ""},
+		"over the key file":                  {copied(at(keys), server("a.txt"), server("backup/key")), "sources", d.keyFile},
+		"over a place":                       {copied(at(config), server("a"), server("backup/filebridge")), "sources", "belongs to the engine"},
+		"over a place at the root":           {copied(at(keys), server("key")), "sources", "belongs to the engine"},
+		"over the folder that is behind one": {copied(at(filepath.Join(d.home, "dotfiles")), server("filebridge")), "sources", "belongs to the engine"},
+		"over a link to one":                 {copied(at(d.folder), server("link to config")), "sources", "belongs to the engine"},
+		"through a link":                     {copied(at(filepath.Join(d.home, "link to other", "keys")), server("key")), "sources", "belongs to the engine"},
+		"through another connection":         {copied(inHome(".config"), server("filebridge")), "sources", "belongs to the engine"},
+		"into a place":                       {copied(at(d.places[1]), server("a")), "target", "belongs to the engine"},
+		"everything into a place":            {copied(at(d.places[1]), server("")), "target", "belongs to the engine"},
+		"into a folder in a place":           {copied(inHome(".config/filebridge/below"), server("a")), "target", "belongs to the engine"},
+		"a trash":                            {copied(server("docs"), server("a"), server("old/.filebridge-trash")), "sources", `"old/.filebridge-trash" is a trash`},
+		"a trash with another name":          {copied(at(filepath.Join(d.folder, "docs")), server("Filebridge-Trash-2026-12-23_140322_x")), "sources", "is a trash"},
+		"what is in a trash":                 {copied(server("docs"), server("old/.filebridge-trash/x"), server(".filebridge-trash/y/b")), "", ""},
+	} {
+		for _, rule := range []string{wire.Replace, wire.Update, wire.Skip, wire.KeepBoth, "", "something else"} {
+			behind.created = nil
+			test.request.OnConflict = rule
+			_, err := api.Create(t.Context(), test.request)
+			if test.field == "" || rule != wire.Replace && rule != wire.Update {
+				if err != nil || len(behind.created) != 1 || behind.created[0].OnConflict != rule {
+					t.Errorf("%s, %q: %v", name, rule, err)
+				}
+				continue
+			}
+			wantField(t, name+", "+rule, err, wire.CodeBadRequest, test.field, test.text)
+			if len(behind.created) > 0 {
+				t.Errorf("%s, %s: the queue was asked", name, rule)
+			}
+		}
+	}
+	// The queue says what is missing.
+	if _, err := api.Create(t.Context(), wire.NewTransfer{Sources: wire.Sources(server("a")), OnConflict: wire.Replace}); err != nil {
+		t.Errorf("without a target: %v", err)
+	}
+	gone := wire.Location{Connection: "c_gone"}
+	for _, n := range []wire.NewTransfer{copied(gone, server("a")), copied(server("a"), gone)} {
+		n.OnConflict = wire.Update
+		if _, err := api.Create(t.Context(), n); wire.CodeOf(err) != wire.CodeNotFound {
+			t.Errorf("a connection that does not exist: %v", err)
+		}
+	}
+}
+
 // A network drive whose server is off never answers. A request that waited for it would not be in the list, so nobody
 // could give it up, and it would keep others waiting.
 func TestCreateDoesNotWaitForADisk(t *testing.T) {
@@ -218,9 +287,12 @@ func TestCreateDoesNotWaitForADisk(t *testing.T) {
 		<-silence
 		return d.places
 	}
+	server := wire.Location{Connection: "c_server", Path: "a"}
 	for name, n := range map[string]wire.NewTransfer{
-		"move":   {Operation: wire.OperationMove, Sources: wire.Sources(at(filepath.Join(d.folder, "docs", "a.txt"))), Target: &docs},
-		"delete": remove,
+		"replace": {Sources: wire.Sources(server), Target: &docs, OnConflict: wire.Replace},
+		"update":  {Sources: wire.Sources(server), Target: &inHome, OnConflict: wire.Update},
+		"move":    {Operation: wire.OperationMove, Sources: wire.Sources(at(filepath.Join(d.folder, "docs", "a.txt"))), Target: &docs},
+		"delete":  remove,
 	} {
 		requests.Add(1)
 		behind.created = nil

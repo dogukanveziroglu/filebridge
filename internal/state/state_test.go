@@ -581,9 +581,16 @@ func TestDamagedTrigger(t *testing.T) {
 			t.Fatal(err)
 		}
 		if damaged {
-			i := bytes.Index(data, []byte("CREATE TRIGGER items_changed"))
-			i += bytes.Index(data[i:], []byte("UPDATE transfers")) + 12
-			data[i] ^= 1
+			// The text of a trigger that a later migration has replaced can still be in the file.
+			for at := 0; ; {
+				i := bytes.Index(data[at:], []byte("CREATE TRIGGER items_changed"))
+				if i < 0 {
+					break
+				}
+				at += i
+				at += bytes.Index(data[at:], []byte("UPDATE transfers")) + 12
+				data[at] ^= 1
+			}
 			write(t, path, data)
 		}
 		db = open1(t, dir)

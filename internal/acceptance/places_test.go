@@ -30,7 +30,7 @@ type place struct {
 	root       string
 	connection string
 	remote     bool        // the files are on a server
-	untidy     bool        // where the engine leaves the empty folder of an operation, as over WebDAV
+	untidy     bool        // whether the empty folder of an operation can stay, as over WebDAV or after a kill
 	server     *diskServer // nil for this computer, and for servers of another kind
 }
 
@@ -426,9 +426,17 @@ func (p *place) tidyTrash(folder string) {
 		return
 	}
 	if p.untidy {
-		left = slices.DeleteFunc(left, func(operation fs.DirEntry) bool { return os.Remove(filepath.Join(trash, operation.Name())) == nil })
+		left = slices.DeleteFunc(left, func(operation fs.DirEntry) bool {
+			at := filepath.Join(trash, operation.Name())
+			err := os.Remove(at)
+			if err != nil {
+				in, listErr := os.ReadDir(at)
+				p.t.Logf("%v; in it are %v, %v", err, in, listErr)
+			}
+			return err == nil
+		})
 	}
-	if err != nil || len(left) != 0 || !p.remote {
+	if err != nil || len(left) != 0 || !p.remote && !p.untidy {
 		p.t.Errorf("the trash of %q is still there, with %v, %v", folder, left, err)
 		return
 	}

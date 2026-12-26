@@ -237,7 +237,12 @@ const unfinishedItems = "SELECT 1 FROM items WHERE transfer = ? AND state IN ('s
 func (s *Service) finish(r *run, t transfer) {
 	_ = s.write(r, func(tx *sql.Tx) error {
 		return exec(tx, sqlf("UPDATE transfers SET state = 'finished', finished_at = ? WHERE n = ? AND state = 'active' AND NOT EXISTS ("+unfinishedItems+" UNION ALL SELECT 1 FROM uploads WHERE transfer = ?)",
-			time.Now().UnixMilli(), t.n, t.n, t.n))
+			time.Now().UnixMilli(), t.n, t.n, t.n),
+			// Nobody reads them any more, except in a place in which something can still be found, see Retry: the content
+			// of a folder that could not be read, or the target folder for something that the user has chosen.
+			sqlf(`DELETE FROM items WHERE transfer = ? AND state = 'unchanged' AND (SELECT state = 'finished' FROM transfers WHERE n = ?)
+				AND place NOT IN (SELECT CASE WHEN kind = '' OR source_path = '' THEN 0
+					WHEN inside <> 0 THEN inside ELSE n END FROM items WHERE transfer = ? AND state = 'failed' AND kind IN ('', 'folder'))`, t.n, t.n, t.n))
 	})
 }
 
@@ -351,7 +356,12 @@ func (p *pass) plan(j job) {
 		}
 	}
 	if j.stage != stateScan {
-		m.top, m.chosen = nil, nil // no longer needed, and they can be large
+		m.top, m.chosen, m.behind = nil, nil, nil // no longer needed, and they can be large
+	}
+	for _, st := range j.steps { // as long as that connection does not answer, there is no point in a look
+		if c := m.behind[st.item]; c != "" {
+			st.connections = appendNew(st.connections, c)
+		}
 	}
 	r := &run{kind: planning, transfer: j.n, id: j.id, item: -j.n}
 	var do func(ctx context.Context)
@@ -366,7 +376,7 @@ func (p *pass) plan(j job) {
 		do = func(context.Context) { p.finish(r, j.transfer) }
 	case !j.copies():
 		return // see move and share
-	case j.stage != "" && j.stage != stateScan && !m.target:
+	case j.stage != "" && (j.stage != stateScan || j.asksForTimes()) && !m.target:
 		r.connections = []string{j.target.Connection}
 		do = func(ctx context.Context) { p.look(ctx, r, j.transfer, m) }
 	case j.stage == stateScan || j.stage == stateMake:
@@ -375,6 +385,9 @@ func (p *pass) plan(j job) {
 			return
 		}
 		r = j.steps[i].run
+		if j.stage == stateScan {
+			m.target = false // an update has seen it before, and to read all folders can take hours
+		}
 		do = func(ctx context.Context) { p.planStep(ctx, r, m, j.stage) }
 	default:
 		return
