@@ -125,10 +125,10 @@ func (b *Backend) makePrivateOnSFTP(ctx context.Context, f *sftp.Fs, name, old s
 	if open.mode&^was.forNew(open.gid == was.gid)&forOthers == 0 {
 		return open.mode, closed.mode, nil
 	}
-	if err := RemoveOnSFTP(client, path); err != nil {
+	if err = RemoveOnSFTP(client, path); err != nil && !IsAnswerOfSFTP(err) {
 		return 0, 0, err
 	}
-	return makeApart(client, path)
+	return makeApart(client, path, err != nil)
 }
 
 // makeOnSFTP makes an empty file and closes it for others. It returns the permissions before and after that.
@@ -163,9 +163,10 @@ func closeOnSFTP(client *pkgsftp.Client, path string, mode fs.FileMode) (os.File
 }
 
 // makeApart makes an empty file that nobody else could ever open: in a folder that only its owner can enter, from where it
-// goes to its place. RemoveApart deletes what is left of that if the connection is lost meanwhile.
-func makeApart(client *pkgsftp.Client, name string) (first, now fs.FileMode, err error) {
-	folder, file := apart(name)
+// goes to its place. RemoveApart deletes what is left of that if the connection is lost meanwhile. isTaken says that another
+// file has the place, because the server lets nobody delete anything. That goes to the folder and stays there.
+func makeApart(client *pkgsftp.Client, name string, isTaken bool) (first, now fs.FileMode, err error) {
+	folder := apart(name)
 	if err := client.Mkdir(folder); err != nil {
 		return 0, 0, err
 	}
@@ -181,30 +182,35 @@ func makeApart(client *pkgsftp.Client, name string) (first, now fs.FileMode, err
 	if !info.IsDir() || info.Mode()&forOthers != 0 {
 		return 0, 0, errors.Join(ErrTooOpen, client.RemoveDirectory(folder))
 	}
-	open, closed, err := makeOnSFTP(client, file)
+	if isTaken {
+		if err := client.Rename(name, folder+openFile); err != nil {
+			return 0, 0, err
+		}
+	}
+	open, closed, err := makeOnSFTP(client, folder+newFile)
 	if err != nil {
 		return 0, 0, err
 	}
-	if err := client.Rename(file, name); err != nil {
+	if err := client.Rename(folder+newFile, name); err != nil {
 		return 0, 0, err
 	}
-	// Without its folder, the file is as good. Some servers let nobody delete anything.
+	// Without its folder, the file is as good.
 	if err := client.RemoveDirectory(folder); err != nil && !IsAnswerOfSFTP(err) {
 		return 0, 0, err
 	}
 	return open.mode&0o700 | open.forNew(open.gid == group), closed.mode, nil
 }
 
-// apart returns the folder that makeApart uses for a temporary file, and what the file is called there. A temporary name can
-// begin with a dot or not. The folder has the other one of the two names, so whoever knows such a name knows this one too.
-func apart(name string) (folder, file string) {
+// apart returns the name of the folder that makeApart uses for a temporary file. It begins like that of the file, so whoever knows
+// the one knows the other. But it never begins with a dot, because some servers refuse that.
+func apart(name string) string {
 	above, last := path.Split(name)
-	folder = above + "." + last
-	if shown, hasDot := strings.CutPrefix(last, "."); hasDot {
-		folder = above + shown
-	}
-	return folder, folder + "/" + last
+	ending := path.Ext(last)
+	return above + strings.TrimSuffix(strings.TrimPrefix(last, "."), ending) + ".new" + ending
 }
+
+// In the folder of makeApart, newFile is the file that nobody else could ever open, and openFile the one that was in its place.
+const newFile, openFile = "/new", "/open"
 
 // RemoveApart deletes what a lost connection can have left of MakePrivate beside the file that it was to make.
 func (b *Backend) RemoveApart(ctx context.Context, name string) error {
@@ -212,7 +218,7 @@ func (b *Backend) RemoveApart(ctx context.Context, name string) error {
 	if !ok {
 		return nil
 	}
-	folder, file := apart(name)
+	folder := apart(name)
 	defer keepOpen(f)()
 	client, _, err := askSFTP(ctx, f, folder)
 	if errors.Is(err, os.ErrNotExist) {
@@ -220,10 +226,13 @@ func (b *Backend) RemoveApart(ctx context.Context, name string) error {
 	} else if err != nil {
 		return err
 	}
-	if err := RemoveOnSFTP(client, pathOnSFTP(f, file)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	folder = pathOnSFTP(f, folder)
+	for _, file := range []string{newFile, openFile} {
+		if err := RemoveOnSFTP(client, folder+file); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
-	return client.RemoveDirectory(pathOnSFTP(f, folder))
+	return client.RemoveDirectory(folder)
 }
 
 // IsPrivate reports whether only its owner can read a file.
@@ -428,11 +437,9 @@ func (o *openedOnSFTP) open() error {
 		return o.err
 	}
 	now, err := o.stat()
-	if err == nil {
-		was, is := rightsOnSFTP(o.info), rightsOnSFTP(now)
-		if !now.Mode().IsRegular() || !is.Equal(&was) || now.Size() != o.info.Size() || !now.ModTime().Equal(o.info.ModTime()) {
-			err = errOther(o.path)
-		}
+	// A server can leave the mode and the owner out of one of the two answers.
+	if err == nil && (!now.Mode().IsRegular() || now.Size() != o.info.Size() || !now.ModTime().Equal(o.info.ModTime())) {
+		err = errOther(o.path)
 	}
 	o.err = err
 	return err

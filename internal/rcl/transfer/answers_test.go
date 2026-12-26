@@ -613,4 +613,20 @@ func TestMoveAgainToAClosedFolder(t *testing.T) {
 			t.Errorf("shown %v, only asked: got error %v", isShown, err)
 		}
 	}
+	// If the connection is lost before anybody knows that, the server has refused nothing.
+	to := webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/"+nobody) {
+			panic(http.ErrAbortHandler)
+		}
+		isNew := r.URL.Path == "/new"
+		if isNew {
+			w.WriteHeader(http.StatusForbidden)
+		}
+		return isNew
+	})
+	m := newMove(to, "a", "new", wire.File)
+	m.Again = true
+	if err := New(runtime).Move(t.Context(), m); !wire.CodeOf(err).Retryable() {
+		t.Errorf("a lost connection: got error %v", err)
+	}
 }

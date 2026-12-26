@@ -305,3 +305,10 @@
 - **Found (the CI of #18, on macOS):** the port that a closed test server keeps refuses a client at once on Linux. On macOS it gives no answer at all, so the client waited for its whole time limit, and two tests failed. Two new tests needed a disk that tells `a.txt` and `A.TXT` apart, and a system where a file does not always have the group of its folder.
 - **Done:** the port is kept only on Linux. Elsewhere, another test can get it again, which is rare. The two others know both habits.
 - **Files:** `internal/testssh/port_linux.go`, `port_other.go`, `internal/rcl/transfer/replace_late_test.go`, `replace_rights_test.go`
+
+## 2026-12-26 23:46 — The second round of the review: servers that are strict or say less
+- **Found:** the way to keep the new version of a private file closed over SFTP asked more of a server than replacing does. Some refuse names that begin with a dot, and some let nobody delete anything. And whoever compares two answers about a file has to know that a server can leave the mode and the owner out of one of them.
+- **Done:** the folder is called `fb-<id>.new.partial`. If the first file cannot be deleted, it goes into that folder and stays there. An open file is compared by its kind, its size and its time.
+- **Also:** if the connection is lost while the engine asks whether a folder answers at all, the transfer waits, and that does not count as a refusal.
+- **Result:** each correction has a test that fails without it.
+- **Files:** `internal/rcl/rights.go`, `internal/rcl/transfer/move.go`, `internal/queue/order.go`

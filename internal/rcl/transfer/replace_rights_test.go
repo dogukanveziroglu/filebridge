@@ -789,3 +789,78 @@ func TestUploadIntoAFolderForAGroup(t *testing.T) {
 		}
 	}
 }
+
+// Some servers let nobody delete anything, and some refuse names that begin with a dot. A file there can still be replaced,
+// because that needs only new files and new names.
+func TestReplaceAPrivateFileOnAStrictServer(t *testing.T) {
+	t.Parallel()
+	const remove, mkdir, rmdir, extended = 13, 14, 15, 200
+	var isStrict atomic.Bool
+	to := trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
+		if kind := packet[4]; !isStrict.Load() || kind != remove && kind != rmdir && kind != mkdir {
+			return testssh.Fate{}
+		}
+		if packet[4] == mkdir {
+			if name := packet[13:][:binary.BigEndian.Uint32(packet[9:])]; bytes.HasPrefix(name[bytes.LastIndexByte(name, '/')+1:], []byte(".")) {
+				t.Errorf("%s begins with a dot", name)
+			}
+			return testssh.Fate{}
+		}
+		packet[4] = extended // the path is the name of an extension then, and OpenSSH says that it does not know it
+		return testssh.Fate{}
+	}})
+	s := newScene(t, to)
+	if err := os.Chmod(s.onDisk("a.txt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.files.Discard(t.Context(), s.u); err != nil {
+		t.Fatal(err)
+	}
+	isStrict.Store(true)
+	s.u.Item += "b"
+	var err error
+	if s.r, err = s.files.Upload(t.Context(), s.u, ignore); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := s.files.Replace(t.Context(), s.u, s.r, s.old)
+	if err != nil || kept.Old == nil || kept.Warning != "" {
+		t.Errorf("%+v, %v", kept, err)
+	}
+	s.wantFiles(t, map[string]string{"a.txt": theNew, s.place(): theOld, "fb-" + s.u.Item + ".new.partial/open": ""})
+	if mode := modeOf(t, s.onDisk("a.txt")); mode != 0o600 {
+		t.Errorf("the new file has the mode %o", mode)
+	}
+}
+
+// A server can leave the mode and the owner out of its answer about an open file. That is still the same file.
+func TestReplaceWithTwoAnswersAboutTheMode(t *testing.T) {
+	t.Parallel()
+	var temp atomic.Pointer[string]
+	to := trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
+		const lstat, fstat, fsetstat = 7, 8, 10
+		if name := temp.Load(); name != nil {
+			switch packet[4] {
+			case lstat:
+				_ = os.Chmod(*name, 0o600)
+			case fstat:
+				_ = os.Chmod(*name, 0o400)
+			case fsetstat:
+				temp.Store(nil)
+			}
+		}
+		return testssh.Fate{}
+	}})
+	s := newScene(t, to)
+	if err := os.Chmod(s.onDisk("a.txt"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	name := s.onDisk(s.temp())
+	temp.Store(&name)
+	kept, err := s.files.Replace(t.Context(), s.u, s.r, s.old)
+	if err != nil || kept.Old == nil || kept.Warning != "" {
+		t.Errorf("%+v, %v", kept, err)
+	}
+	if mode := modeOf(t, s.onDisk("a.txt")); mode != 0o640 {
+		t.Errorf("the new file has the mode %o", mode)
+	}
+}

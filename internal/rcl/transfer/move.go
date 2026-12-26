@@ -479,6 +479,8 @@ func (r *renaming) look(ctx context.Context) (place, error) {
 	if !isClosed && isDenied(newErr) {
 		if isNobody, err := isThere(ctx, r.b, below(folderOf(r.to), nobody)); err == nil && !isNobody {
 			isAtNew, newErr = true, nil
+		} else if err != nil && !isDenied(err) {
+			newErr = err // such as a lost connection, which is no refusal
 		}
 	} else if isClosed && newErr == nil {
 		isAtOld, err = true, nil
