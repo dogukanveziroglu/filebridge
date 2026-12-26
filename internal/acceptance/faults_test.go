@@ -168,31 +168,46 @@ func TestFrozenServerDuringACopy(t *testing.T) {
 // cable is the network between the engine and a server.
 type cable struct {
 	net.Listener
-	to string
 
 	mu    sync.Mutex
 	cut   bool
 	conns map[net.Conn]bool
+	seen  func(sent []byte) // is asked by one connection after the other about everything that goes to the server
 }
 
 func newCable(t *testing.T, server *testssh.Server) *cable {
-	c := &cable{Listener: listen(t), to: server.Addr(), conns: map[net.Conn]bool{}}
-	go func() {
-		for {
-			in, err := c.Accept()
-			if err != nil {
-				return
-			}
-			go c.join(in)
-		}
-	}()
+	c := &cable{Listener: listen(t), conns: map[net.Conn]bool{}}
+	c.lead(c.Listener, server.Addr())
 	t.Cleanup(func() { c.setCut(true) })
 	return c
 }
 
-func (c *cable) join(in net.Conn) {
+// lead makes the cable carry what arrives at one address to another one.
+func (c *cable) lead(from net.Listener, to string) {
+	go func() {
+		for {
+			in, err := from.Accept()
+			if err != nil {
+				return
+			}
+			go c.join(in, to)
+		}
+	}()
+}
+
+// Write is for what goes to the server.
+func (c *cable) Write(sent []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.seen != nil {
+		c.seen(sent)
+	}
+	return len(sent), nil
+}
+
+func (c *cable) join(in net.Conn, to string) {
 	defer in.Close()
-	out, err := net.Dial("tcp", c.to)
+	out, err := net.Dial("tcp", to)
 	if err != nil {
 		return
 	}
@@ -211,7 +226,7 @@ func (c *cable) join(in net.Conn) {
 		delete(c.conns, out)
 	}()
 	go func() {
-		io.Copy(out, in)
+		io.Copy(io.MultiWriter(c, out), in)
 		out.Close()
 	}()
 	io.Copy(in, out)
@@ -660,4 +675,12 @@ func TestLinksAndPipesAreNotForgotten(t *testing.T) {
 	if !bytes.Equal([]byte(readFile(t, filepath.Join(target, "docs", "a.txt"))), []byte("content")) {
 		t.Error("a.txt was not copied")
 	}
+}
+
+// gate returns a channel and the function that opens it, at the latest when the test ends.
+func gate(t *testing.T) (<-chan struct{}, func()) {
+	wait := make(chan struct{})
+	open := sync.OnceFunc(func() { close(wait) })
+	t.Cleanup(open)
+	return wait, open
 }

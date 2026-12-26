@@ -343,3 +343,9 @@
 - **Not changed:** what nobody can see over SFTP (access lists), and a second look at large files after a slow rename. The design says why.
 - **Result:** the tests of the server code pass with the real FTP servers, Samba, Apache and OpenSSH, and the new ones fail without the corrections.
 - **Files:** `internal/rcl/{ftp_connection,replace,rights}.go`, `internal/rcl/transfer/replace.go`, `docs/design/engine.md`
+
+## 2026-12-27 01:52 — Real file servers with passwords, TLS and few connections
+- **Done:** tests with the built program against eight servers: Samba signed and encrypted, Apache over HTTP and HTTPS, vsftpd and ProFTPD with explicit and implicit TLS. They copy, rename, delete, put back and delete for good, also when the server is killed in the middle of a file.
+- **Found and corrected:** uploads over FTP with TLS 1.3 broke, because rclone closed the connection of a file before the server had read its end. A server that takes no more connections looked like a wrong password (ProFTPD) or like broken encryption (vsftpd), so transfers waited for the user. After a restart of an FTP or SMB server, the first four lists failed. A WebDAV server that takes only Digest is named now.
+- **Open:** an SSH server that ends every session at once is sometimes called unreachable. vsftpd is tried without a password, because it needs root for one. A certificate that nobody has signed has to be trusted by the computer.
+- **Files:** `internal/rcl/transfer/ftp_upload.go`, `internal/rcl/dead.go`, `internal/rcl/errors.go`, `internal/acceptance/guardedservers_linux_test.go`, `scripts/ci-packages.sh`

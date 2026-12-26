@@ -21,16 +21,17 @@ get() {
 
 if [ ! -e "$folder/complete" ]; then
 	as_root apt-get update
-	get "$folder/all" dbus-daemon gnome-keyring openssh-sftp-server samba
+	get "$folder/all" dbus-daemon gnome-keyring openssh-server samba
 	if [ "${2:-}" = servers ]; then
 		get "$folder/servers" apache2-bin vsftpd
-		get "$folder/proftpd" proftpd-core # it excludes vsftpd
+		get "$folder/proftpd" proftpd-core proftpd-mod-crypto # they exclude vsftpd
 	fi
 	sudo chown -R "$(id -u)" "$folder"
 	touch "$folder/complete"
 fi
 
-as_root dpkg --install "$folder"/all/*.deb
+# Nobody can answer a question about a file that the image has changed, such as one of sshd.
+as_root dpkg --force-confold --install "$folder"/all/*.deb
 if [ "${2:-}" = servers ]; then
 	# AppArmor lets ProFTPD at its own place read nothing of the tests.
 	as_root dpkg --install "$folder"/servers/*.deb
