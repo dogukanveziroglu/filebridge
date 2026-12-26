@@ -66,7 +66,7 @@ func TestMoveOnWebDAV(t *testing.T) {
 				to.write("file", "F")
 				to.write("folder/x", "X")
 				before := tree(t, to.root)
-				files := New(runtime)
+				files := longStarted(to)
 				m := newMove(to, from, "new", kind)
 				err := files.Move(t.Context(), m)
 				switch want {
@@ -392,7 +392,7 @@ func TestMoveRefusedByOpenSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(filepath.Join(to.root, "closed"), 0o700) })
-	files := New(runtime)
+	files := longStarted(to)
 	before := tree(t, to.root)
 	m := newMove(to, "closed/a", "new/a", wire.File)
 	wantRefused(t, files.Move(t.Context(), m), wire.CodeRemoteDenied)
@@ -587,5 +587,46 @@ func TestMoveThroughAWrapperReplacesNothing(t *testing.T) {
 			t.Errorf("%s: a folder: %v", name, err)
 		}
 		wantTree(t, below.root, map[string]string{"new/": "", "new/photo.jpg": "the only photo", "new/other.jpg": "another"})
+	}
+}
+
+// A server that lets nobody look into a folder says the same about each name in it. That does not mean that a thing has
+// arrived there, also if nobody knows whether a MOVE was sent, and the thing is not at its old place.
+func TestMoveAgainToAClosedFolder(t *testing.T) {
+	t.Parallel()
+	for _, isShown := range []bool{true, false} {
+		to := webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool {
+			isClosed := strings.HasPrefix(r.URL.Path, "/closed/") && (!isShown || strings.TrimPrefix(r.URL.Path, "/closed/") != "")
+			if isClosed && r.Method != "MOVE" {
+				w.WriteHeader(http.StatusForbidden)
+			}
+			return isClosed && r.Method != "MOVE"
+		})
+		to.write("closed/x", "X")
+		m := newMove(to, "a", "closed/new", wire.File)
+		m.Again = true
+		if err := New(runtime).Move(t.Context(), m); err == nil || errors.Is(err, queue.ErrPartly) {
+			t.Errorf("shown %v: got error %v", isShown, err)
+		}
+		m.Ask = true
+		if err := New(runtime).Move(t.Context(), m); err == nil || errors.Is(err, queue.ErrPartly) {
+			t.Errorf("shown %v, only asked: got error %v", isShown, err)
+		}
+	}
+	// If the connection is lost before anybody knows that, the server has refused nothing.
+	to := webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/"+nobody) {
+			panic(http.ErrAbortHandler)
+		}
+		isNew := r.URL.Path == "/new"
+		if isNew {
+			w.WriteHeader(http.StatusForbidden)
+		}
+		return isNew
+	})
+	m := newMove(to, "a", "new", wire.File)
+	m.Again = true
+	if err := New(runtime).Move(t.Context(), m); !wire.CodeOf(err).Retryable() {
+		t.Errorf("a lost connection: got error %v", err)
 	}
 }

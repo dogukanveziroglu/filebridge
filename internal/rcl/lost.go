@@ -284,6 +284,10 @@ type listWatcher struct {
 	moved error
 }
 
+// maxList is how long a list can be, unpacked. All of it is in memory, and Go unpacks an answer of a few MiB to gigabytes, so
+// a bad server could end the engine. A name with everything about it takes less than a KiB. Tests use less.
+var maxList int64 = 512 << 20
+
 func (w listWatcher) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := w.next.RoundTrip(req)
 	// The backend compares the answer with its own request, and Go asks another address, and
@@ -301,9 +305,12 @@ func (w listWatcher) RoundTrip(req *http.Request) (*http.Response, error) {
 	if resp.StatusCode/100 != 2 {
 		return resp, nil
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxList+1))
 	if closeErr := resp.Body.Close(); err == nil {
 		err = closeErr
+	}
+	if err == nil && int64(len(body)) > maxList {
+		err = final{wire.Errorf(wire.CodeRemoteError, "the server has sent a list of more than %d MiB for one folder", maxList>>20)}
 	}
 	if err != nil {
 		return nil, err

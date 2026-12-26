@@ -305,3 +305,15 @@ func TestManyInTheWay(t *testing.T) {
 		}
 	})
 }
+
+// Whatever an upload makes for a moment has its id in the name.
+func TestPartialID(t *testing.T) {
+	for path, want := range map[string]string{
+		"a/fb-x1.partial": "x1", ".fb-x1.partial": "x1", "a/b/fb-x1.new.partial": "x1",
+		"fb-x1.partial/a": "", "fb-x1": "", "x1.partial": "", "a/fb.partial": "",
+	} {
+		if id, ok := partialID(path); id != want && ok || ok != (want != "") {
+			t.Errorf("%s: got %q, %v, want %q", path, id, ok, want)
+		}
+	}
+}

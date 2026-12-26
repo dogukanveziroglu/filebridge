@@ -230,3 +230,85 @@
 - **Also (CI, Linux):** the test with the disks, which had waited for ever, failed once more, now after 21 seconds and with the reason: it made its list while the server was still moving the first five folders. It waits for them now. With a server that is a little slow, the old test failed in five of nine runs, and the new one in none.
 - **Open:** rclone makes an empty file there too, to measure how exactly the disk keeps times, and deletes it at once. The engine gets a folder of its own for such files with the next pull request.
 - **Files:** `internal/state/state.go`, `internal/acceptance/erasemounts_linux_test.go`
+
+## 2026-12-25 19:57 — Deleting for good, once more under the knife (#11, #12)
+- **Found in #11 before the merge:** CI found a wrong answer to "is this folder closed?" through a link, which the permissions on the computer of the developer had hidden. Three more reviews and the two bots reported 22 problems. All are corrected, and 691 tests with files pass with real vsftpd, ProFTPD, Pure-FTPd, Apache and Samba.
+- **Found in #12:** if a folder with a trash in it was moved and the answer got lost, the list could say afterwards that something in that trash is certainly at a place where it is not. An erase could then take it along without a word. Now each part of such a trash is remembered and asked for by itself, from the outside to the inside.
+- **Proof:** a new random test (`TestDoubtModel`): a server that often gives no answer, and a user who goes on all the same. Its last fault was in 3 of 12,000 runs: a move that was tried again without an answer counted as the last one. After the correction, 12,000 new runs pass.
+- **Accepted:** if a server moves a folder piece by piece and stops in the middle of a trash, the entry stays `unclear`. Nothing is deleted then.
+- **Files:** `internal/queue/doubts*.go`, `erase.go`, `move.go`, `trash.go`, `internal/rcl/transfer/erase_*.go`
+
+## 2026-12-25 19:57 — Tests that leave nothing behind, and a CI that is twice as fast (#14 to #17)
+- **Found:** when a test ran into its time limit, the engines that it had started went on for hours, 22 of them at one time. On Linux they end with their test now, and `scripts/alone.sh` gives each part of the tests its own network, list of processes and disk in memory.
+- **CI:** each test goes to the computer with the least to do, by how long the tests take; the packages of Ubuntu are kept between the runs. A run takes 8 minutes instead of 12.6, and all but one job are done after 5. The script fails if a share of the tests has no computer.
+- **The slowest job (macOS):** the race detector was not the reason, as I had thought (402 seconds without it, 344 with it). It builds all of rclone for an S3 server each time, because no cache had that. It has one of its own now.
+- **Tests that depended on luck:** ten tests gave a call only 300 milliseconds, wanted a pause of exactly 0, or took one of two answers that had both arrived. All of them wait for what they mean now. None of these was a fault of the engine.
+- **Files:** `scripts/test.sh`, `alone.sh`, `ci-packages.sh`, `.github/workflows/ci.yml`, `internal/testssh/testssh.go`
+
+## 2026-12-25 20:07 — Replacing a file on every kind of server
+- **Done:** `queue.Files.Replace` gives an upload the name that a file has. The old file goes to the trash beside it first, and then the new one gets the name: two renames in one call, on this computer and over SFTP, SMB, FTP and WebDAV. Nothing asks for it yet.
+- **Rule:** it looks at all three places before each step, so it goes on wherever the last call or the last engine has ended. Permissions and access lists of the old file go to the new one.
+- **Tested, and not known before:** after the network is lost, the system goes on sending a rename for about 100 seconds, also after the engine has ended. If the same was sent again by then, the late one could put the new file into the place of the old one. So nothing is sent again until the server has answered for two minutes.
+- **Samba:** version 4.20 and 4.21 move what a link leads to, and the library for SMB lets every rename replace a file. The engine sends its own rename now, asks for the path that the server has noted, and forbids it to replace anything.
+- **Result:** two rounds of review found 13 problems in this part, all corrected. Real vsftpd, ProFTPD, Pure-FTPd, Apache, Samba and OpenSSH run in the tests.
+- **Accepted:** servers with the library `github.com/pkg/sftp` look first and then rename. A file that another program makes in that moment is overwritten (section 11 of the design).
+- **Files:** `internal/rcl/transfer/replace.go`, `files.go`, `waits.go`, `internal/rcl/smb_rename.go`, `rights*.go`, `internal/engine/own.go`
+
+## 2026-12-25 21:12 — What two reviews and the CI have found in deleting for good (#12)
+- **A link on the way:** if the connection broke while a folder with a symbolic link was being deleted, an entry of the trash behind that link could fall out of the list, although its file was still there. The table `trash` keeps the place of the link now (`behind`), and what is behind it goes first if both are to go.
+- **Half gone, although nothing was sent:** if another transfer found out just then that the password is wrong, a folder that nobody had touched could not be put back any more.
+- **Only what the user has seen:** for things that are chosen one by one, the request says how many others go along (`holds`). If that turns out to be more while the question is open, nothing is deleted.
+- **Found by the CI on macOS:** when something was deleted while the last thing of the same trash went for good, it could get a second trash beside the first one. Making and removing these folders wait for each other now.
+- **Smaller ones:** the times of files come along from an older database; `forget` names what it has taken off; a list with 50,000 entries takes 1.3 seconds instead of 12.9.
+- **Not changed, on purpose:** when a server cannot delete something for good, the command does not offer another try. The same try fails again, and the reason says what can be done.
+- **Tests:** a fast run of `internal/rcl` needed more than the 28,000 ports of its network, and then a test server was nowhere to be found. It has 50,000 now, and says why it cannot listen.
+- **Files:** `internal/queue/erase.go`, `trash.go`, `internal/rcl/transfer/trash.go`, `internal/state/schema.go`, `cmd/filebridge/erase.go`, `ui/src/screens/trash/`, `scripts/alone.sh`
+
+## 2026-12-25 22:29 — Another try is no new choice (#12), and tests that failed at random
+- **Another try of an erase** deletes only what somebody has chosen for exactly that. What an erase has found in the place of a deleted thing stays until it is chosen again, also if a second erase or a restore has asked for it meanwhile. As long as another transfer works there, the answer is `in_use`.
+- **Races in the program:** the disk of a folder that goes just when somebody asks for it; two hashers that are shut down at once, because rclone looks into a table without a lock; and what a lost FTP connection still does while the trash is tidied up.
+- **Tests:** six of them failed now and then, because they waited for luck, for a free port or for a client that the engine did not know yet. Each cause is known now, and each test was repeated 24 to 360 times after the correction.
+- **Lesson:** a new test is repeated with the race detector before it is committed. The one about the disk passed without it, and failed most of the time with it.
+- **Files:** `internal/queue/service.go`, `internal/rcl/mount.go`, `open.go`, `internal/rcl/transfer/erase_ftp.go`, `cmd/filebridge/process_test.go`
+
+## 2026-12-26 22:27 — A file that grows right after it was sent
+- **Found (a test that failed once under load; also in `main`):** if somebody wrote into a file just after its last byte was read, and the target was an object store, the upload ended with an error although the store had the whole old version. Nobody knew that it was there.
+- **Reason:** the HTTP library looks for the end of the file once more after it has sent everything, and rclone reports a change that it sees then.
+- **Done:** after its end, a file is not read again. The comparison at the end of each copy finds such a change anyway, and takes the old version away again.
+- **Result:** the test failed in 7 to 21 of 2,400 runs on few processors, and in none of 2,345 with the correction. A new test needs no luck.
+- **Files:** `internal/rcl/transfer/source.go`
+
+## 2026-12-26 22:43 — A port that belongs to another test a moment later
+- **Found (the CI of `main`, and once on this computer two days ago):** a test ended with "some connections did not close in time", 20 seconds after everything else was done.
+- **Reason:** when the server of a test has closed, its client tries once more. If the system has given the port to the server of another test by then, and that one does not speak SSH, the two wait for each other for minutes. With a stranger who takes the port on purpose, the same test fails with the same words after the same 21.82 seconds.
+- **Done:** the servers for SSH and FTP keep their port until the tests end, without listening there. The client is refused at once.
+- **Lesson:** the program was right. But the first time, nobody could say why, and a test that fails without a reason is not finished.
+- **Files:** `internal/testssh/port_unix.go`
+
+## 2026-12-26 22:50 — An answer that nobody has heard
+- **Found (the CI of #18):** a call to replace a file gives up while the server is silent, and its work goes on. If that came to its end before anybody asked again, the next call did not know the upload any more. It took it for one of the engine before this one, and waited up to two minutes for what that engine could have sent. Nothing went wrong, but it was in vain.
+- **Done:** an upload whose last answer nobody has heard is remembered until the next call.
+- **Result:** the test asks in both orders now, and the second one fails each time without the correction.
+- **Files:** `internal/rcl/transfer/files.go`, `upload.go`
+
+## 2026-12-26 23:12 — What two reviewers have found in the replacing of files
+- **Folders:** with strange `XDG` variables, the folder for temporary files could have the connections in it, and the engine empties that folder when it starts. It refuses to start now. Two engines with different settings could also share one state folder, with one list of transfers. That folder has a lock of its own.
+- **Permissions over SFTP:** the new version of a private file was open for a moment before it was closed for others, and whoever opened it then could read what came later. It is made in a folder that only the user can enter now. Changes go to the open file and not to its name, because somebody could put a link there that leads to a private file. If a server says yes to a change of the group and does nothing, that is seen.
+- **Answers:** a wait for the end of a lost deletion begins also if the server answers with a refusal; before, it never ended. A folder that nobody may look into does not say any more that a file has arrived there. A link on ProFTPD is not taken for a file if the server refuses the list. If the first rename has taken more than ten seconds, a small file is proven again before it gets the name.
+- **SMB:** if a folder had `[` in its name, the search for a second spelling of a file could look into another folder.
+- **Moves:** the question whether something may be moved could wait ten minutes for a dead network drive in the first part of this work (#18), because its limit of three seconds was only in the second one.
+- **Not done:** one request in place of a list for each file over FTP. That is about speed, and in the plan.
+- **Result:** each correction has a test that fails without it.
+- **Files:** `internal/rcl/rights.go`, `replace.go`, `ftp_connection.go`, `internal/rcl/transfer/`, `internal/engine/engine.go`, `internal/home/home.go`
+
+## 2026-12-26 23:26 — Four tests that knew only Linux
+- **Found (the CI of #18, on macOS):** the port that a closed test server keeps refuses a client at once on Linux. On macOS it gives no answer at all, so the client waited for its whole time limit, and two tests failed. Two new tests needed a disk that tells `a.txt` and `A.TXT` apart, and a system where a file does not always have the group of its folder.
+- **Done:** the port is kept only on Linux. Elsewhere, another test can get it again, which is rare. The two others know both habits.
+- **Files:** `internal/testssh/port_linux.go`, `port_other.go`, `internal/rcl/transfer/replace_late_test.go`, `replace_rights_test.go`
+
+## 2026-12-26 23:46 — The second round of the review: servers that are strict or say less
+- **Found:** the way to keep the new version of a private file closed over SFTP asked more of a server than replacing does. Some refuse names that begin with a dot, and some let nobody delete anything. And whoever compares two answers about a file has to know that a server can leave the mode and the owner out of one of them.
+- **Done:** the folder is called `fb-<id>.new.partial`. If the first file cannot be deleted, it goes into that folder and stays there. An open file is compared by its kind, its size and its time.
+- **Also:** if the connection is lost while the engine asks whether a folder answers at all, the transfer waits, and that does not count as a refusal.
+- **Result:** each correction has a test that fails without it.
+- **Files:** `internal/rcl/rights.go`, `internal/rcl/transfer/move.go`, `internal/queue/order.go`

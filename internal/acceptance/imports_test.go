@@ -108,7 +108,7 @@ func TestOnlyKnownFunctionsOfRclone(t *testing.T) {
 var deleting = []string{
 	"CleanUp", "Delete", "DirMove", "Move", "PosixRename", "Purge", "Remove", "RemoveAll", "RemoveDirectory", "Rename",
 	"RenamexNp", "Renameat", "Renameat2", "MoveFileEx", "Rmdir", "Unlink", "Unlinkat",
-	"DeleteOnDAV", "MethodDelete", "RemoveOnSFTP", "remove", "removeFile", "unlinkAt",
+	"DeleteOnDAV", "MethodDelete", "RemoveOnSFTP", "RenameOnSFTP", "RenameOnSMB", "remove", "removeFile", "removeOnce", "setInfo", "unlinkAt",
 }
 
 // deletingFTP are the commands of FTP that do the same. They are sent as texts.
@@ -129,6 +129,14 @@ var whereItIsSafe = map[string]string{
 	"rename_darwin.go renameNoReplace":   "the system refuses it if something has the name",
 	"rename_linux.go renameNoReplace":    "the system refuses it if something has the name",
 	"rename_windows.go renameNoReplace":  "the system refuses it if something has the name",
+	"replace.go RenameOnSFTP":            "one request, which a server refuses by the protocol if something has the new name; see send for the others",
+	"rights.go RemoveApart":              "the folder of makeApart, and the empty file in it: only this file gives such names",
+	"rights.go makeApart":                "moves the empty file that it has just made out of the folder that it has just made, and removes that one",
+	"rights.go makePrivateOnSFTP":        "the empty file that it has just made itself, and in which nothing was written yet",
+	"rights_unix.go makePrivateOnDisk":   "the empty file that it has just made itself, and in which nothing was written yet",
+	"smb_rename.go keepWhatLinksLeadTo":  "gives the backend below a wrapper a DirMove that asks first whether the server follows a link",
+	"smb_rename.go RenameOnSMB":          "one request, which the server refuses if something has the new name, after it has said that it moves the thing itself",
+	"smb_share.go Remove":                "one request; see erase_smb.go, which has asked before whether the name is a link",
 	"sftp.go RemoveOnSFTP":               "one request, for which no server that somebody has read follows a link",
 	"transfer/erase_dav.go send":         "only hands the path of one file in the trash on to DeleteOnDAV",
 	"transfer/erase_ftp.go askForReal":   "the folders of the trash while something is in them, once the server has refused RMD for such a folder of its own",
@@ -166,8 +174,11 @@ var whereItIsSafe = map[string]string{
 	"transfer/erase_smb.go replace":      "a file of ours that has got the name of what was to go, after a look at that",
 	"transfer/erase_smb.go run":          "the empty file and folder of this call, and those of an earlier one that have the name of a thing",
 	"transfer/move.go Move":              "only hands a queue.Move on",
+	"transfer/move.go onSMB":             "only hands one rename on to RenameOnSMB",
 	"transfer/move.go elsewhere":         "one rename, only of backends that do not replace what has the name",
 	"transfer/move.go send":              "one rename, after a look at both places and at links that the server follows",
+	"transfer/replace.go canReplace":     "only asks whether the storage can rename",
+	"transfer/replace.go send":           "one rename after a look at both places: the old version into the trash, the copy to the name that is free then, or the old version back",
 	"transfer/trash.go Tidy":             "only folders of the trash, and only where the server refuses that if something is in them",
 	"transfer/trash.go makeTrash":        "only folders that this call has made, and only where the server refuses that if something is in them",
 	"transfer/upload.go discard":         "only a file of which this process knows that it was written by the upload",

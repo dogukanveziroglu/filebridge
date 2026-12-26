@@ -32,6 +32,21 @@ import (
 
 // This file reads the answers of the servers to a rename. What is not known here is unclear.
 
+// verdictOf is for an answer that a backend has returned. For WebDAV, see davVerdict.
+func verdictOf(b *rcl.Backend, err error) verdict {
+	switch b.Fs.(type) {
+	case *local.Fs:
+		return diskVerdict(err)
+	case *sftp.Fs:
+		return sftpVerdict(err)
+	case *smb.Fs:
+		return smbVerdict(err)
+	case *ftp.Fs:
+		return ftpVerdict(err)
+	}
+	return otherVerdict(err)
+}
+
 func sftpVerdict(err error) verdict {
 	var status *pkgsftp.StatusError
 	switch {
@@ -265,6 +280,15 @@ func isCombineRoot(f fs.Fs) bool {
 }
 
 func isWebDAV(f fs.Fs) bool { _, ok := f.(*webdav.Fs); return ok }
+
+// isRemote reports whether a backend sends its requests to a server, where they can arrive late.
+func isRemote(f fs.Fs) bool {
+	switch f.(type) {
+	case *local.Fs, *crypt.Fs, *hasher.Fs, *combine.Fs: // the last three only pass them on
+		return false
+	}
+	return true
+}
 
 // replacesFiles reports whether Move of a backend replaces what has the new name. Their DirMove does
 // not, but a wrapper can have other names for folders than for files.

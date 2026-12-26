@@ -55,7 +55,7 @@ func buildAndRun(m *testing.M) int {
 	}
 	defer os.RemoveAll(dir)
 	program = filepath.Join(dir, "filebridge")
-	overlay, err := standInPage(dir)
+	overlay, err := writeOverlay(dir)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -69,14 +69,28 @@ func buildAndRun(m *testing.M) int {
 	return m.Run()
 }
 
-// standInPage gives the program a page if the web screens are not built, so that signing in
-// can always be tested. It returns the file that tells "go build" about it.
-func standInPage(dir string) (overlay string, err error) {
+// writeOverlay returns a file that tells "go build" what is different in the program for the tests. If the web screens are
+// not built, it has a page in their place, so that signing in can always be tested. And after a lost connection it waits
+// for seconds and not for minutes until a request cannot happen any more. With the real times, twenty tests would wait for
+// two minutes each. These are tested in internal/rcl/transfer.
+func writeOverlay(dir string) (overlay string, err error) {
 	index, err := filepath.Abs(filepath.Join(root, "internal", "webui", "dist", "index.html"))
 	if err != nil {
 		return "", err
 	}
-	replace := map[string]string{}
+	waits := filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(index))), "rcl", "transfer", "waits.go")
+	source, err := os.ReadFile(waits)
+	if err != nil {
+		return "", err
+	}
+	short := strings.NewReplacer("2 * time.Minute", "10 * time.Second", "30 * time.Second", "3 * time.Second").Replace(string(source))
+	if strings.Count(short, " time.Second") != 2 || strings.Contains(short, "time.Minute") {
+		return "", errors.New("waits.go has other times now")
+	}
+	replace := map[string]string{waits: filepath.Join(dir, "waits.go")}
+	if err := os.WriteFile(replace[waits], []byte(short), 0o600); err != nil {
+		return "", err
+	}
 	if _, err := os.Stat(index); errors.Is(err, fs.ErrNotExist) {
 		replace[index] = filepath.Join(dir, "index.html")
 		if err := os.WriteFile(replace[index], []byte("<!doctype html><title>stand-in</title>"), 0o600); err != nil {
@@ -118,12 +132,15 @@ func start(t *testing.T, env ...string) *engine {
 	return e
 }
 
+// untouched is the time of the folder outside, as long as nothing has got a name in it.
+var untouched = time.Unix(1000000000, 0)
+
 // prepare makes the folders for an engine that has no store yet.
 func prepare(t *testing.T, env ...string) *engine {
 	t.Helper()
 	folder, outside := t.TempDir(), t.TempDir()
 	dirs, err := home.Resolve(folder)
-	if err != nil {
+	if err := errors.Join(err, os.Chtimes(outside, untouched, untouched)); err != nil {
 		t.Fatal(err)
 	}
 	return &engine{
@@ -242,6 +259,9 @@ func (e *engine) finish() {
 	}
 	if left, err := os.ReadDir(e.outside); err != nil || len(left) != 0 {
 		e.t.Errorf("the engine wrote outside of its home folder: %v, %v", left, err)
+	}
+	if info, err := os.Stat(e.outside); err != nil || !info.ModTime().Equal(untouched) {
+		e.t.Errorf("the engine made something outside of its home folder, which is gone again: %v", err)
 	}
 	if _, err := e.dirs.ReadRuntime(); !errors.Is(err, home.ErrNoEngine) {
 		e.t.Errorf("reading the runtime file after the end: %v", err)

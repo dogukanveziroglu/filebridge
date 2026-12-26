@@ -11,7 +11,6 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"os/user"
@@ -40,10 +39,15 @@ func openSSH(t testing.TB, onRename func() bool) *target {
 
 func openSSHOn(t testing.TB, root string, onRename func() bool) *target {
 	t.Helper()
+	return trusted(t, testssh.Config{Dir: root, Program: testssh.OpenSSH(t), OnRename: onRename})
+}
+
+// trusted is a server for the files in a folder, whose key is known.
+func trusted(t testing.TB, config testssh.Config) *target {
+	t.Helper()
 	key := testssh.NewKey(t, ssh.KeyAlgoED25519)
-	server := testssh.Start(t, testssh.Config{
-		Dir: root, Program: testssh.OpenSSH(t), OnRename: onRename, HostKeys: []ssh.Signer{key},
-	})
+	config.HostKeys = []ssh.Signer{key}
+	server := testssh.Start(t, config)
 	if err := connections.Trust(store.TrustedKey{
 		Address: server.Addr(), Type: key.PublicKey().Type(),
 		Key: base64.StdEncoding.EncodeToString(key.PublicKey().Marshal()),
@@ -52,7 +56,7 @@ func openSSHOn(t testing.TB, root string, onRename func() bool) *target {
 	}
 	options := server.Options()
 	options["pass"] = obscure.MustObscure(options["pass"])
-	return onDisk(t, connect(t, "sftp", root, options), root)
+	return onDisk(t, connect(t, "sftp", config.Dir, options), config.Dir)
 }
 
 // smbd is one Samba server for all tests, with the shares data, veto and clean. The second one refuses
@@ -242,11 +246,16 @@ type cutter struct {
 	cut func(packet []byte) bool
 	// lies makes something else of a rename, to which the server says yes without doing anything.
 	lies bool
+	// faults decides what becomes of each request, in place of the others.
+	faults *faults
 }
 
 func (c *cutter) listen(t testing.TB, server string) string {
-	listener := httptest.NewUnstartedServer(nil).Listener
-	t.Cleanup(func() { _ = listener.Close() })
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { testssh.CloseForGood(listener) })
 	go func() {
 		for {
 			client, err := listener.Accept()
@@ -260,6 +269,10 @@ func (c *cutter) listen(t testing.TB, server string) string {
 }
 
 func (c *cutter) serve(client net.Conn, address string) {
+	if c.faults != nil {
+		c.faults.serveSMB(client, address)
+		return
+	}
 	defer func() { _ = client.Close() }()
 	server, err := net.Dial("tcp", address)
 	if err != nil {

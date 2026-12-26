@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -59,12 +60,32 @@ func TestCriterion1Environment(t *testing.T) {
 	wantCode(t, err, wire.CodeNotFound)
 }
 
+// The next start deletes what a crash has left of files that are needed only for a moment. For every test, finish
+// checks that none of them gets into the folder of the system.
+func TestTemporaryFilesAfterACrash(t *testing.T) {
+	t.Parallel()
+	e := start(t)
+	e.stop(syscall.SIGKILL)
+	put(t, e.dirs.Temp(), map[string]string{"rclone-spool123/a": "a half file"})
+	e.launch()
+	if left, err := os.ReadDir(e.dirs.Temp()); err != nil || len(left) != 0 {
+		t.Errorf("left are %v, %v", left, err)
+	}
+}
+
 func TestCriterion3OneEngine(t *testing.T) {
 	t.Parallel()
 	e := start(t)
+	needed := filepath.Join(e.dirs.Temp(), "needed at this moment")
+	if err := os.WriteFile(needed, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	_, errOut, code := e.run("", "engine", "run")
 	if code != 3 || !strings.Contains(errOut, "process "+strconv.Itoa(e.process.Process.Pid)) {
 		t.Errorf("a second engine ended with code %d: %s", code, errOut)
+	}
+	if err := os.Remove(needed); err != nil {
+		t.Errorf("the second engine has deleted a file of the first one: %v", err)
 	}
 	if err := e.do(http.MethodGet, "/v1/engine", nil, nil); err != nil {
 		t.Errorf("the first engine: %v", err)

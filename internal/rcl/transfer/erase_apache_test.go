@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -115,7 +117,7 @@ func TestEraseOnRealApache(t *testing.T) {
 	}
 	folder(t, s.root, davTrash+"/empty")
 	names := []string{"plain", "100% of #1?.txt", "Ümlaut ğ", "to a file", "near", "folder", "empty", "to a folder", "to nothing"} // it lists no link
-	got := s.erase(t.Context(), longStarted(), false, s.things(names...)...)
+	got := s.erase(t.Context(), longStarted(s.target), false, s.things(names...)...)
 	if got.err != nil {
 		t.Fatal(got.err)
 	}
@@ -139,4 +141,48 @@ func TestEraseOnRealApache(t *testing.T) {
 	if got.gone != 3 {
 		t.Errorf("%d things are gone", got.gone)
 	}
+}
+
+// Apache does not list a link, and lets nobody see one that leads nowhere, as most relative ones do in the trash. The answer
+// to a rename has to say so, and not that nobody knows what has happened.
+func TestMoveALinkOnRealApache(t *testing.T) {
+	t.Parallel()
+	to, files := realApache(t).target, New(runtime)
+	to.write("docs/real.txt", "precious")
+	link(t, to.root, "docs/near.txt", "real.txt")
+	trash, err := files.TrashFolder(t.Context(), to.at("docs"), "op1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newMove(to, "docs/near.txt", trash+"/near.txt", wire.File)
+	if err := files.Move(t.Context(), m); err != nil {
+		t.Error(err)
+	}
+	for _, ask := range []bool{false, true} { // also after a restart, and if nobody has got the answer
+		m.Again, m.Ask = true, ask
+		if err := New(runtime).Move(t.Context(), m); err != nil {
+			t.Errorf("ask %v: %v", ask, err)
+		}
+	}
+	if got := tree(t, to.root)[trash+"/near.txt"]; got != "-> real.txt" {
+		t.Errorf("in the trash is %q", got)
+	}
+
+	// Nobody can put it back over WebDAV, and the reason has to say more than a number.
+	_, lookErr := files.Look(t.Context(), to.at(trash+"/near.txt"))
+	back := newMove(to, trash+"/near.txt", "docs/near.txt", wire.File)
+	moveErr := files.Move(t.Context(), back)
+	if !errors.As(moveErr, new(*queue.Refused)) {
+		t.Errorf("got error %v, want one that says that nothing has happened", moveErr)
+	}
+	back.Again, back.Ask = true, true
+	if err := longStarted(to).Move(t.Context(), back); err != queue.ErrNotMoved {
+		t.Errorf("got error %v, want ErrNotMoved", err)
+	}
+	for _, err := range []error{lookErr, moveErr} {
+		if wire.CodeOf(err) != wire.CodeRemoteDenied || !strings.Contains(err.Error(), "link that leads nowhere") {
+			t.Errorf("got error %v, want remote_denied with the reason", err)
+		}
+	}
+	to.wantFile(t, "docs/real.txt", "precious")
 }

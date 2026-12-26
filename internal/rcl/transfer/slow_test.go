@@ -3,7 +3,10 @@ package transfer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -167,7 +170,7 @@ func TestMoveBehindASlowGateway(t *testing.T) {
 	files := New(runtime)
 	m := newMove(to, "a.txt", "new/a.txt", wire.File)
 	wantUnclear(t, files.Move(t.Context(), m))
-	files.items[m.Item].isSlow = true // as after a minute
+	files.items[m.Item].late.isSlow = true // as after a minute
 	m.Again = true
 	for _, ask := range []bool{false, true} {
 		m.Ask = ask
@@ -199,14 +202,14 @@ func TestMoveAskedAfterACrash(t *testing.T) {
 		to.write("a", "A")
 		m := newMove(to, "a", "b", wire.File)
 		m.Again, m.Ask = true, true
-		want := queue.ErrNotMoved
-		if strings.HasSuffix(t.Name(), "webdav") {
-			want = queue.ErrAtWork
+		want := queue.ErrAtWork
+		if strings.HasSuffix(t.Name(), "local") {
+			want = queue.ErrNotMoved
 		}
 		if err := files.Move(t.Context(), m); !errors.Is(err, want) {
 			t.Errorf("at once: %v", err)
 		}
-		files.started = time.Now().Add(-goesOnFor)
+		files.heard[to.id] = time.Now().Add(-goesOnFor)
 		if err := files.Move(t.Context(), m); err != queue.ErrNotMoved {
 			t.Errorf("later: %v", err)
 		}
@@ -216,6 +219,24 @@ func TestMoveAskedAfterACrash(t *testing.T) {
 		}
 		wantTree(t, to.root, map[string]string{"b": "A"})
 	})
+}
+
+// A wrapper does not make a server of this computer. Nothing is on its way here.
+func TestMoveAgainThroughAWrapperOnThisComputer(t *testing.T) {
+	t.Parallel()
+	disk := localDisk(t)
+	disk.write("a/x", "X")
+	to := &target{id: connect(t, "hasher", "", map[string]string{"remote": disk.id + ":" + disk.root})}
+	m := newMove(to, "a", "b", wire.Folder)
+	m.Again, m.Ask = true, true
+	if err := New(runtime).Move(t.Context(), m); err != queue.ErrNotMoved {
+		t.Errorf("got error %v, want ErrNotMoved", err)
+	}
+	m.Ask = false
+	if err := New(runtime).Move(t.Context(), m); err != nil {
+		t.Error(err)
+	}
+	wantTree(t, disk.root, map[string]string{"b/": "", "b/x": "X"})
 }
 
 // OpenSSH sends the names of a large folder in many answers. Nothing here needs them.
@@ -306,5 +327,118 @@ func TestLinkMadeMeanwhile(t *testing.T) {
 	got := tree(t, to.root)
 	if got["links/current"] != "-> releases/v1" || got["second/current"] != "-> v2" {
 		t.Errorf("%q", got)
+	}
+}
+
+// A server that copies a file to rename it is still at it when a gateway gives up. The half of the file that
+// already has the name is no file of somebody else, for which the copy would need another name.
+func TestCommitBehindAGateway(t *testing.T) {
+	t.Parallel()
+	source := localDisk(t)
+	content := text(1000)
+	source.write("a", content)
+	for _, isRestarted := range []bool{false, true} {
+		var moves atomic.Int32
+		to := webDAV(t, func(root string, w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != "MOVE" {
+				return false
+			}
+			moves.Add(1)
+			if err := os.WriteFile(filepath.Join(root, "a"), []byte(content[:300]), 0o600); err != nil {
+				t.Error(err)
+			}
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return true
+		})
+		files := New(runtime)
+		u := newUpload(t, files, source.at("a"), to.at("a"))
+		r, err := files.Upload(t.Context(), u, ignore)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for call := range 3 {
+			if err := files.Commit(t.Context(), u, r); !errors.Is(err, queue.ErrAtWork) {
+				t.Errorf("call %d: got error %v, want ErrAtWork", call, err)
+			}
+			if isRestarted {
+				files = New(runtime)
+			}
+		}
+		// The server comes to its end.
+		to.write("a", content)
+		if err := os.Remove(filepath.Join(to.root, partial(u))); err != nil {
+			t.Fatal(err)
+		}
+		if err := files.Commit(t.Context(), u, r); err != nil {
+			t.Error(err)
+		}
+		if n := moves.Load(); n != 1 {
+			t.Errorf("%d requests were sent", n)
+		}
+		if len(files.items) != 0 {
+			t.Errorf("%d uploads are remembered", len(files.items))
+		}
+	}
+}
+
+// Nobody waits for ever, nor for a file that cannot be a part of the copy.
+func TestCommitDoesNotWaitForOthers(t *testing.T) {
+	t.Parallel()
+	source := localDisk(t)
+	source.write("a", "the copy")
+	to := webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == "MOVE" {
+			w.WriteHeader(http.StatusGatewayTimeout)
+		}
+		return r.Method == "MOVE"
+	})
+	files := New(runtime)
+	for name, test := range map[string]struct {
+		content string
+		ago     time.Duration
+	}{
+		"larger": {"a file of somebody else", 0}, "long ago": {"theirs", goesOnFor},
+	} {
+		u := newUpload(t, files, source.at("a"), to.at(name))
+		r, err := files.Upload(t.Context(), u, ignore)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := files.Commit(t.Context(), u, r); err == nil || errors.Is(err, queue.ErrAtWork) {
+			t.Errorf("%s: got error %v", name, err)
+		}
+		files.items[u.Item].late.since = time.Now().Add(-test.ago)
+		to.write(name, test.content)
+		wantExists(t, files.Commit(t.Context(), u, r))
+		to.wantFile(t, name, test.content)
+	}
+}
+
+// The engine before this one can have sent the rename. What has the name since then is the first part of the copy,
+// or not: its bytes tell that.
+func TestCommitAfterARestart(t *testing.T) {
+	t.Parallel()
+	source, to := localDisk(t), webDAV(t, nil)
+	source.write("a", theNew)
+	for content, isPart := range map[string]bool{
+		"": true, theNew[:5]: true, theNew[:5] + "\x00\x00": true, strings.Repeat("\x00", len(theNew)): true,
+		"theirs": false, theNew[:5] + "X": false, theirText: false,
+	} {
+		files := New(runtime)
+		u := newUpload(t, files, source.at("a"), to.at(fmt.Sprintf("to%d", number.Add(1))))
+		r, err := files.Upload(t.Context(), u, ignore)
+		if err != nil {
+			t.Fatal(err)
+		}
+		to.write(u.Target.Path, content)
+		wantExists(t, files.Commit(t.Context(), u, r)) // this one knows that it has sent nothing
+		files = New(runtime)
+		err = files.Commit(t.Context(), u, r)
+		if isPart != errors.Is(err, queue.ErrAtWork) || !isPart && err != queue.ErrExists {
+			t.Errorf("%q: got error %v", content, err)
+		}
+		files.heard[to.id] = time.Now().Add(-goesOnFor)
+		wantExists(t, files.Commit(t.Context(), u, r))
+		to.wantFile(t, u.Target.Path, content)
 	}
 }

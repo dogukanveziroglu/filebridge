@@ -3,7 +3,10 @@ package transfer
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
@@ -58,5 +61,87 @@ func TestMark(t *testing.T) {
 	}
 	if len(files.items) != 0 {
 		t.Errorf("%d uploads are remembered", len(files.items))
+	}
+}
+
+func TestStepOf(t *testing.T) {
+	at := func(text string) *time.Time {
+		shown, err := time.Parse("2006-01-02 15:04:05", text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &shown
+	}
+	for _, test := range []struct {
+		shown *time.Time
+		want  time.Duration
+	}{
+		{&markTime, time.Nanosecond},
+		{at("2001-02-03 04:05:07.1234567"), 100 * time.Nanosecond},
+		{at("2001-02-03 04:05:07.123456"), time.Microsecond},
+		{at("2001-02-03 04:05:07.123457"), time.Microsecond}, // rounded
+		{at("2001-02-03 04:05:07.123"), time.Millisecond},
+		{at("2001-02-03 04:05:07.12"), 10 * time.Millisecond},
+		{at("2001-02-03 04:05:07"), time.Second},
+		{at("2001-02-03 04:05:06"), 2 * time.Second},
+		{at("2001-02-03 04:05:08"), 2 * time.Second},
+		{nil, 0},
+		{at("2001-02-03 04:05:00"), 0},
+		{at("2001-02-03 00:00:00"), 0},
+		{at("2001-02-03 07:05:07"), 0}, // the clock of another zone
+		{at("2001-02-03 04:05:07.2"), 0},
+		{at("2026-12-25 04:05:07"), 0},
+	} {
+		if got := stepOf(test.shown); got != test.want {
+			t.Errorf("%v: %v, want %v", test.shown, got, test.want)
+		}
+	}
+}
+
+// What the marker says about the target holds for a copy as well.
+func TestTimeStep(t *testing.T) {
+	t.Parallel()
+	files, source := New(runtime), localDisk(t)
+	source.write("a", "A")
+	then := time.Date(2024, 5, 6, 7, 8, 9, 987654321, time.UTC)
+	if err := os.Chtimes(filepath.Join(source.root, "a"), then, then); err != nil {
+		t.Fatal(err)
+	}
+	keeps, _ := sftpServer(t, testssh.Config{})
+	ignores, _ := sftpServer(t, testssh.Config{IgnoresTimes: true})
+	for name, test := range map[string]struct {
+		make func(t *testing.T) *target
+		want time.Duration
+	}{
+		"local":              {func(t *testing.T) *target { return localDisk(t) }, time.Nanosecond},
+		"sftp":               {func(*testing.T) *target { return keeps }, time.Second},
+		"sftp without times": {func(*testing.T) *target { return ignores }, 0},
+		"openssh":            {func(t *testing.T) *target { return openSSH(t, nil) }, time.Second},
+		"smb":                {func(t *testing.T) *target { return smbShare(t, "data", nil) }, 100 * time.Nanosecond},
+		"webdav":             {func(t *testing.T) *target { return webDAV(t, nil) }, 0},
+		"ftp":                {func(t *testing.T) *target { return ftpServer(t, ftpConfig{}) }, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			to := test.make(t)
+			marker := queue.Upload{Item: "marker", Target: to.at("fb-marker.partial")}
+			if _, err := files.TimeStep(t.Context(), marker); err == nil {
+				t.Error("there is no marker")
+			}
+			if err := files.Mark(t.Context(), marker); err != nil {
+				t.Fatal(err)
+			}
+			step, err := files.TimeStep(t.Context(), marker)
+			if err != nil || step != test.want {
+				t.Errorf("got %v, %v, want %v", step, err, test.want)
+			}
+			copyTo(t, files, source.at("a"), to.at("a"))
+			entry, err := files.Look(t.Context(), to.at("a"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if isKept := entry.MTime != nil && entry.MTime.Sub(then).Abs() < step; isKept != (test.want > 0) {
+				t.Errorf("the copy has the time %v", entry.MTime)
+			}
+		})
 	}
 }
