@@ -336,3 +336,10 @@
 - **Done:** if one answer says less, the other one is asked for. What nobody knows is not copied to the new file. The clean-up follows no link, and the names in that folder have the id of the upload.
 - **Result:** each correction has a test that fails without it. These corrections come with the next pull request.
 - **Files:** `internal/rcl/rights.go`, `internal/testssh/testssh.go`
+
+## 2026-12-27 01:44 — The last look of both reviewers at #18
+- **Found:** the last three corrections for #18 were only in the next pull request, and one of them can be needed without it: the clean-up after a broken upload followed a link that somebody else had put there. The second reviewer had seen only the first version.
+- **Done:** all of them are in #18 too, and both reviewers were asked again. An FTP server that knows facts about one file is asked for that file; before, the whole trash was listed twice for each replaced file, while its name was free.
+- **Not changed:** what nobody can see over SFTP (access lists), and a second look at large files after a slow rename. The design says why.
+- **Result:** the tests of the server code pass with the real FTP servers, Samba, Apache and OpenSSH, and the new ones fail without the corrections.
+- **Files:** `internal/rcl/{ftp_connection,replace,rights}.go`, `internal/rcl/transfer/replace.go`, `docs/design/engine.md`

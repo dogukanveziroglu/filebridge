@@ -386,9 +386,12 @@ func (s *Server) Remove(path string) {
 // Close stops the server and closes all connections. It can be called more than once.
 func (s *Server) Close() {
 	s.mu.Lock()
+	isFirst := !s.closed
 	s.closed = true
 	s.mu.Unlock()
-	CloseForGood(s.listener)
+	if isFirst { // each call keeps a socket open, see CloseForGood
+		CloseForGood(s.listener)
+	}
 	s.DropConnections()
 	s.wg.Wait()
 }
