@@ -9,8 +9,10 @@ import (
 	"net/textproto"
 	"path"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
+	_ "unsafe" // for go:linkname
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -268,3 +270,119 @@ func (b *Backend) FTPPath(remote string) string {
 func (b *Backend) FromFTPPath(path string) string {
 	return encodingOf(reflect.ValueOf(b.Fs)).ToStandardPath(path)
 }
+
+// KindOnFTP returns what has a name on an FTP server, or "" if it shows nothing with this name. rclone takes a link for a file
+// or for what it leads to. Here it is a link if the list of its folder says so, as those of vsftpd and ProFTPD do.
+func (b *Backend) KindOnFTP(ctx context.Context, name string) (wire.EntryKind, error) {
+	f, ok := b.Fs.(*ftp.Fs)
+	if !ok {
+		return "", errors.ErrUnsupported
+	}
+	name, err := b.Path(name)
+	if err != nil {
+		return "", err
+	}
+	conn, err := getFTPConnection(f, ctx)
+	if err != nil {
+		return "", err
+	}
+	kind, err := (&FTPConnection{ctx: ctx, conn: conn}).kindOf(b.FTPPath(name))
+	putFTPConnection(f, &conn, err)
+	if err != nil || kind != "" {
+		return kind, err
+	}
+	// The server has no facts, or says no. rclone knows how each of them says that there is nothing.
+	entry, err := findOnFTP(f, ctx, path.Join(f.Root(), name))
+	if err != nil && !errors.Is(err, fs.ErrorObjectNotFound) { // which it says if the folder is missing
+		return "", err
+	}
+	progress(ctx)
+	switch {
+	case entry == nil:
+		return "", nil
+	case entry.Type == ftplib.EntryTypeFolder:
+		return wire.Folder, nil
+	case entry.Type == ftplib.EntryTypeLink:
+		return wire.Link, nil
+	}
+	return wire.File, nil
+}
+
+// kindOf asks for the facts about a path, without the list of its folder if they are enough. It returns "" if the server has none.
+func (c *FTPConnection) kindOf(path string) (wire.EntryKind, error) {
+	if hasFacts, _ := c.HasFacts(); !hasFacts {
+		return "", nil
+	}
+	answers, err := c.Send("MLST " + path)
+	if err != nil || !answers[0].IsDone() {
+		return "", err
+	}
+	kind := wire.EntryKind("")
+	for line := range strings.Lines(answers[0].Text) {
+		facts, _ := CutFTPFacts(strings.TrimSpace(line))
+		switch is := strings.ToLower(facts["type"]); {
+		case is == "":
+			continue
+		case is == "dir", is == "cdir", is == "pdir":
+			return wire.Folder, nil
+		case IsFTPLink(facts):
+			return wire.Link, nil
+		}
+		// ProFTPD says "file" here for a link too, and only the list says "link". But the mode is that of the link, and
+		// every system lets its owner start one.
+		if mode, err := strconv.ParseUint(facts["unix.mode"], 8, 32); err == nil && mode&0o100 == 0 {
+			return wire.File, nil
+		}
+		kind = wire.File
+	}
+	if kind == "" {
+		return "", nil
+	}
+	i := strings.LastIndex(path, "/")
+	folder := path[:max(i, 0)]
+	if i == 0 {
+		folder = "/"
+	}
+	lines, err := c.List(FTPFacts, folder)
+	if errors.As(err, new(*FTPRefused)) {
+		return kind, nil
+	}
+	for _, line := range lines {
+		if facts, name := CutFTPFacts(line); name == path[i+1:] && IsFTPLink(facts) {
+			kind = wire.Link
+		}
+	}
+	return kind, err
+}
+
+// IsFTPLink reports whether the facts are those of a link. There are two ways to write that.
+func IsFTPLink(facts map[string]string) bool {
+	kind := strings.ToLower(facts["type"])
+	return strings.HasPrefix(kind, "os.unix=slink") || strings.HasPrefix(kind, "os.unix=symlink")
+}
+
+// CutFTPFacts reads a line of a list for programs, such as "type=file;size=5; name". There are no facts if it
+// is none.
+func CutFTPFacts(line string) (facts map[string]string, name string) {
+	before, name, _ := strings.Cut(line, "; ")
+	facts = map[string]string{}
+	for fact := range strings.SplitSeq(strings.TrimSuffix(before, ";"), ";") {
+		key, value, isFact := strings.Cut(fact, "=")
+		if !isFact || strings.Contains(key, " ") {
+			return nil, ""
+		}
+		facts[strings.ToLower(key)] = value
+	}
+	return facts, name
+}
+
+// These methods of rclone take a connection out of its pool and give it back, and find a name, as in backend/ftp/ftp.go.
+//
+//go:linkname getFTPConnection github.com/rclone/rclone/backend/ftp.(*Fs).getFtpConnection
+func getFTPConnection(f *ftp.Fs, ctx context.Context) (*ftplib.ServerConn, error)
+
+//go:linkname putFTPConnection github.com/rclone/rclone/backend/ftp.(*Fs).putFtpConnection
+func putFTPConnection(f *ftp.Fs, c **ftplib.ServerConn, err error)
+
+//go:linkname findOnFTP github.com/rclone/rclone/backend/ftp.(*Fs).findItem
+func findOnFTP(f *ftp.Fs, ctx context.Context, path string) (*ftplib.Entry, error)

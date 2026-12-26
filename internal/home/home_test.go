@@ -416,3 +416,40 @@ func TestRuntimeFileFields(t *testing.T) {
 		}
 	}
 }
+
+// What a crash has left goes, and a link goes without what it leads to.
+func TestEmptyTemp(t *testing.T) {
+	dirs, err := Resolve(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	precious := filepath.Join(t.TempDir(), "precious.txt")
+	err = errors.Join(
+		dirs.Create(),
+		dirs.EmptyTemp(), // there is none yet
+		os.WriteFile(precious, []byte("not ours"), 0o600),
+		os.MkdirAll(filepath.Join(dirs.Temp(), "rclone-spool123", "sub"), 0o700),
+		os.WriteFile(filepath.Join(dirs.Temp(), "rclone-spool123", "sub", "a"), []byte("a half file"), 0o400),
+		os.Symlink(filepath.Dir(precious), filepath.Join(dirs.Temp(), "a link")),
+		dirs.EmptyTemp(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, err := os.ReadDir(dirs.Temp())
+	info, statErr := os.Stat(dirs.Temp())
+	if err != nil || statErr != nil || len(left) != 0 || info.Mode().Perm() != 0o700 {
+		t.Errorf("left are %v, %v; %v, %v", left, err, info, statErr)
+	}
+
+	// The folder itself is a link.
+	if err := errors.Join(os.Remove(dirs.Temp()), os.Symlink(filepath.Dir(precious), dirs.Temp()), dirs.EmptyTemp()); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(dirs.Temp()); err != nil || !info.IsDir() {
+		t.Errorf("the folder is %v, %v", info, err)
+	}
+	if text, err := os.ReadFile(precious); string(text) != "not ours" {
+		t.Errorf("the file of somebody else has %q, %v", text, err)
+	}
+}

@@ -28,6 +28,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -66,9 +67,15 @@ type Config struct {
 	OnDisk func(path string) uint64
 	// OnNames runs before a server with a habit sends more names of a folder, 100 at a time.
 	OnNames func(path string, offset int64)
+	// Replaces makes Program put a file over another one when it gets its name, as several servers do although the protocol
+	// forbids it. It has to be the one of OpenSSH, which has a request of its own for that.
+	Replaces bool
 	// OnRename runs when Program has renamed something, or refused to, and before the client gets
 	// to know. If it returns false, the client gets no answer, and the connection ends.
 	OnRename func() bool
+	// OnRequest decides what becomes of each packet from a client before Program gets it. After four bytes
+	// for the length of the rest there is one for the kind of the request.
+	OnRequest func(packet []byte) Fate
 	// HostKeys default to one new ed25519 key.
 	HostKeys []ssh.Signer
 	// AuthorizedKey may log in as User, in addition to Password.
@@ -89,6 +96,20 @@ type Config struct {
 	OnCommand func(method, path, target string, do func() error) error
 	// HasSums makes the server know the programs md5sum and sha1sum, for files in memory.
 	HasSums bool
+	// IgnoresTimes makes the server say yes to a client that sets the time of a file in memory, and keep
+	// the time of the last write all the same, as some servers do.
+	IgnoresTimes bool
+}
+
+// Fate is what becomes of a request to Program. The zero value lets it through. In all other cases the
+// client gets no answer, and the connection ends.
+type Fate struct {
+	Lost bool // the server never sees it
+	Mute bool // the server does what it asks for
+	// Late, if it is not nil, is when the server gets it: as soon as this is closed, which can be long after
+	// the connection has ended. Done runs afterwards.
+	Late <-chan struct{}
+	Done func()
 }
 
 // Server is a running server. It is closed when the test ends.
@@ -127,7 +148,7 @@ func Start(t testing.TB, cfg Config) *Server {
 		t:        t,
 		cfg:      cfg,
 		listener: l,
-		memory:   steadyMemory(),
+		memory:   steadyMemory(cfg.IgnoresTimes),
 		hostKeys: cfg.HostKeys,
 		conns:    make(map[*conn]bool),
 	}
@@ -544,33 +565,83 @@ func (s *Server) runProgram(channel ssh.Channel) {
 		return
 	}
 	var mu sync.Mutex
-	renames := make(map[[4]byte]bool) // the ids of those without an answer
+	// The ids of requests without an answer: of renames, and of those whose answer gets lost.
+	renames, mute := make(map[[4]byte]bool), make(map[[4]byte]bool)
+	var fate Fate
+	var last []byte // the request that has met its fate
+	var to io.Writer = in
+	if s.cfg.Replaces {
+		to = replacing{in}
+	}
+	read := make(chan struct{})
 	s.wg.Go(func() {
-		defer func() { _ = in.Close() }()
-		_ = copyPackets(in, channel, func(packet []byte) bool {
-			const rename, extended = 18, 200 // SSH_FXP_RENAME, SSH_FXP_EXTENDED
-			if kind := packet[4]; len(packet) >= 9 && (kind == rename || kind == extended && bytes.Contains(packet, []byte("posix-rename"))) {
-				mu.Lock()
-				defer mu.Unlock()
-				renames[[4]byte(packet[5:9])] = true
+		defer close(read)
+		_ = copyPackets(to, channel, func(packet []byte) bool {
+			if len(packet) < 9 {
+				return true
 			}
+			if s.cfg.OnRequest != nil {
+				fate = s.cfg.OnRequest(packet)
+			}
+			if fate.Late != nil || fate.Lost {
+				last = packet
+				_ = channel.Close()
+				return false
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			id := [4]byte(packet[5:9])
+			mute[id] = fate.Mute
+			const rename, extended = 18, 200 // SSH_FXP_RENAME, SSH_FXP_EXTENDED
+			kind := packet[4]
+			renames[id] = kind == rename || kind == extended && bytes.Contains(packet, []byte("posix-rename"))
 			return true
 		})
 	})
-	_ = copyPackets(channel, out, func(packet []byte) bool {
-		if len(packet) < 9 || s.cfg.OnRename == nil {
-			return true
-		}
-		id := [4]byte(packet[5:9])
-		mu.Lock()
-		isRename := renames[id]
-		delete(renames, id)
-		mu.Unlock()
-		return !isRename || s.cfg.OnRename()
+	answers := make(chan struct{})
+	s.wg.Go(func() {
+		defer close(answers)
+		_ = copyPackets(channel, out, func(packet []byte) bool {
+			if len(packet) < 9 {
+				return true
+			}
+			id := [4]byte(packet[5:9])
+			mu.Lock()
+			isRename, isMute := renames[id], mute[id]
+			mu.Unlock()
+			return !isMute && (!isRename || s.cfg.OnRename == nil || s.cfg.OnRename())
+		})
+		_ = channel.Close()
 	})
-	_ = channel.Close()
+	<-read
+	if fate.Late != nil {
+		<-fate.Late
+		_, _ = to.Write(last)
+	}
+	_ = in.Close()
+	<-answers
 	_, _ = io.Copy(io.Discard, out)
 	_ = c.Wait()
+	if fate.Late != nil {
+		fate.Done()
+	}
+}
+
+// replacing makes the other kind of rename out of a plain one.
+type replacing struct{ io.Writer }
+
+func (r replacing) Write(packet []byte) (int, error) {
+	const rename, extended, name = 18, 200, "posix-rename@openssh.com"
+	if len(packet) < 9 || packet[4] != rename {
+		return r.Writer.Write(packet)
+	}
+	other := binary.BigEndian.AppendUint32(nil, uint32(len(packet)-4+4+len(name)))
+	other = append(append(other, extended), packet[5:9]...)
+	other = append(binary.BigEndian.AppendUint32(other, uint32(len(name))), name...)
+	if _, err := r.Writer.Write(append(other, packet[9:]...)); err != nil {
+		return 0, err
+	}
+	return len(packet), nil
 }
 
 // copyPackets hands SFTP packets on until one side ends or pass says no. Each begins with four bytes
@@ -609,46 +680,101 @@ func (s *Server) serveSFTP(channel ssh.Channel) {
 	}
 }
 
-// steadyMemory is sftp.InMemHandler without a flaw: that one reads the names of files for a
-// list while a rename may change them.
-func steadyMemory() sftp.Handlers {
-	h, names := sftp.InMemHandler(), &sync.RWMutex{}
-	h.FileCmd, h.FileList = steadyCommander{h.FileCmd, names}, steadyLister{h.FileList, names}
-	return h
+// steadyMemory is sftp.InMemHandler without two flaws: that one reads the names of files for a list while a
+// rename may change them, and forgets the times and the permissions that a client gives to a file.
+func steadyMemory(ignoresTimes bool) sftp.Handlers {
+	h := sftp.InMemHandler()
+	m := &memory{Handlers: h, ignoresTimes: ignoresTimes, given: map[os.FileInfo]attributes{}}
+	return sftp.Handlers{FileGet: h.FileGet, FilePut: m, FileCmd: m, FileList: m}
 }
 
-type steadyCommander struct {
-	sftp.FileCmder
-	names *sync.RWMutex
+type memory struct {
+	sftp.Handlers
+	ignoresTimes bool
+	names        sync.RWMutex
+
+	mu sync.Mutex
+	// given has what the files show in place of what the handler says. A file keeps its FileInfo when it
+	// gets another name.
+	given map[os.FileInfo]attributes
 }
 
-func (c steadyCommander) Filecmd(r *sftp.Request) error {
-	c.names.Lock()
-	defer c.names.Unlock()
-	return c.FileCmder.Filecmd(r)
+type attributes struct {
+	time time.Time   // zero if nobody has set one
+	mode os.FileMode // the same
 }
 
-func (c steadyCommander) PosixRename(r *sftp.Request) error {
-	c.names.Lock()
-	defer c.names.Unlock()
-	return c.FileCmder.(sftp.PosixRenameFileCmder).PosixRename(r)
+func (m *memory) Filecmd(r *sftp.Request) error {
+	m.names.Lock()
+	defer m.names.Unlock()
+	if err := m.FileCmd.Filecmd(r); err != nil || r.Method != "Setstat" {
+		return err
+	}
+	file, flags, set := m.find(r.Filepath), r.AttrFlags(), r.Attributes()
+	m.change(file, func(a *attributes) {
+		if flags.Acmodtime && !m.ignoresTimes {
+			a.time = set.ModTime()
+		}
+		if flags.Permissions {
+			a.mode = file.Mode().Type() | set.FileMode().Perm()
+		}
+	})
+	return nil
 }
 
-type steadyLister struct {
-	sftp.FileLister
-	names *sync.RWMutex
+// PosixRename replaces the target, other than the Rename of Filecmd.
+func (m *memory) PosixRename(r *sftp.Request) error {
+	m.names.Lock()
+	defer m.names.Unlock()
+	return m.FileCmd.(sftp.PosixRenameFileCmder).PosixRename(r)
 }
 
-func (l steadyLister) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
-	l.names.RLock()
-	defer l.names.RUnlock()
-	return snapshot(l.FileLister.Filelist(r))
+// find returns the file or folder that a path leads to, or nil.
+func (m *memory) find(path string) os.FileInfo {
+	list, err := m.FileList.Filelist(sftp.NewRequest("Stat", path))
+	found := make([]os.FileInfo, 1)
+	if err != nil {
+		return nil
+	}
+	_, _ = list.ListAt(found, 0)
+	return found[0]
 }
 
-func (l steadyLister) Lstat(r *sftp.Request) (sftp.ListerAt, error) {
-	l.names.RLock()
-	defer l.names.RUnlock()
-	return snapshot(l.FileLister.(sftp.LstatFileLister).Lstat(r))
+func (m *memory) change(file os.FileInfo, fn func(a *attributes)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a := m.given[file]
+	fn(&a)
+	m.given[file] = a
+}
+
+// Filewrite gives a file the time of each write, as a disk does.
+func (m *memory) Filewrite(r *sftp.Request) (io.WriterAt, error) {
+	m.names.Lock()
+	defer m.names.Unlock()
+	to, err := m.FilePut.Filewrite(r)
+	if err != nil {
+		return nil, err
+	}
+	file := m.find(r.Filepath)
+	touch := func() { m.change(file, func(a *attributes) { a.time = time.Now() }) }
+	touch()
+	return writerAt(func(p []byte, offset int64) (int, error) {
+		defer touch()
+		return to.WriteAt(p, offset)
+	}), nil
+}
+
+func (m *memory) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
+	m.names.RLock()
+	defer m.names.RUnlock()
+	return m.snapshot(m.FileList.Filelist(r))
+}
+
+func (m *memory) Lstat(r *sftp.Request) (sftp.ListerAt, error) {
+	m.names.RLock()
+	defer m.names.RUnlock()
+	return m.snapshot(m.FileList.(sftp.LstatFileLister).Lstat(r))
 }
 
 // entries is a list that does not change any more.
@@ -661,16 +787,38 @@ type entry struct {
 
 func (e entry) Name() string { return e.name }
 
-func snapshot(list sftp.ListerAt, err error) (sftp.ListerAt, error) {
+// changed is a file with the attributes that a client has given to it.
+type changed struct {
+	os.FileInfo
+	given attributes
+}
+
+func (c changed) ModTime() time.Time {
+	if c.given.time.IsZero() {
+		return c.FileInfo.ModTime()
+	}
+	return c.given.time
+}
+
+func (c changed) Mode() os.FileMode {
+	if c.given.mode == 0 {
+		return c.FileInfo.Mode()
+	}
+	return c.given.mode
+}
+
+func (m *memory) snapshot(list sftp.ListerAt, err error) (sftp.ListerAt, error) {
 	if err != nil {
 		return nil, err
 	}
 	var all entries
 	for part := make([]os.FileInfo, 100); ; {
 		n, err := list.ListAt(part, int64(len(all)))
+		m.mu.Lock()
 		for _, info := range part[:n] {
-			all = append(all, entry{info, info.Name()})
+			all = append(all, entry{changed{info, m.given[info]}, info.Name()})
 		}
+		m.mu.Unlock()
 		if errors.Is(err, io.EOF) {
 			return all, nil
 		}

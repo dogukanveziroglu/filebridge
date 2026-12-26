@@ -66,7 +66,7 @@ func TestMoveOnWebDAV(t *testing.T) {
 				to.write("file", "F")
 				to.write("folder/x", "X")
 				before := tree(t, to.root)
-				files := New(runtime)
+				files := longStarted(to)
 				m := newMove(to, from, "new", kind)
 				err := files.Move(t.Context(), m)
 				switch want {
@@ -392,7 +392,7 @@ func TestMoveRefusedByOpenSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(filepath.Join(to.root, "closed"), 0o700) })
-	files := New(runtime)
+	files := longStarted(to)
 	before := tree(t, to.root)
 	m := newMove(to, "closed/a", "new/a", wire.File)
 	wantRefused(t, files.Move(t.Context(), m), wire.CodeRemoteDenied)

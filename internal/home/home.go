@@ -123,6 +123,21 @@ func (d Dirs) Create() error {
 	return nil
 }
 
+// Temp is the folder for files that are needed only for a moment. Some backends keep a whole file there during an
+// upload.
+func (d Dirs) Temp() string { return filepath.Join(d.State, "tmp") }
+
+// UseTemp makes this process, with rclone and all libraries, use that folder and not the one of the system.
+func (d Dirs) UseTemp() error {
+	return errors.Join(os.Setenv("TMPDIR", d.Temp()), os.Setenv("TMP", d.Temp()), os.Setenv("TEMP", d.Temp()))
+}
+
+// EmptyTemp makes the folder, and deletes what a crash has left in it. Only the engine that holds the locks may call
+// it.
+func (d Dirs) EmptyTemp() error {
+	return errors.Join(os.RemoveAll(d.Temp()), os.Mkdir(d.Temp(), 0o700))
+}
+
 // WriteRuntime writes engine.json atomically with mode 0600.
 func (d Dirs) WriteRuntime(f wire.RuntimeFile) error {
 	data, err := json.Marshal(f)

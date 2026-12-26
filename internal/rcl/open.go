@@ -246,6 +246,15 @@ func (r *Runtime) remote(id string) (string, error) {
 	return c.ID + ":" + root, nil
 }
 
+// IsLocal reports whether a connection leads to a disk of this computer. It opens nothing.
+func (r *Runtime) IsLocal(id string) bool {
+	if id == wire.LocalID {
+		return true
+	}
+	c, err := r.store.Connection(id)
+	return err == nil && c.Type == "local"
+}
+
 // open runs one opening and stores its result in the table.
 func (r *Runtime) open(g *generation, o *opening) {
 	f, err := r.newFs(o)
@@ -305,6 +314,7 @@ func (r *Runtime) newFs(o *opening) (fs.Fs, error) {
 	case err != nil:
 		return nil, r.explain(ctx, err, o)
 	}
+	o.keepWhatLinksLeadTo(f)
 	return f, nil
 }
 

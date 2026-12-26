@@ -89,6 +89,9 @@ func run(ctx context.Context, opts Options, start func(cfg rcl.Config, stateDir 
 	if err := opts.Dirs.RemoveRuntime(); err != nil {
 		return err
 	}
+	if err := opts.Dirs.EmptyTemp(); err != nil {
+		return fmt.Errorf("cannot prepare the folder for temporary files: %w", err)
+	}
 	// It goes last and still under the locks, so that its end means that the engine has
 	// finished, and that it is never the file of the next engine.
 	defer func() {

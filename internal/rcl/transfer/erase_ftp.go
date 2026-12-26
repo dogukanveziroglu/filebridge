@@ -117,7 +117,7 @@ func (s *ftpSession) prove() error {
 	}
 	for i, folder := range s.folders {
 		for line := range strings.Lines(answers[i].Text) {
-			if facts, _ := cutFacts(strings.TrimSpace(line)); isLinkIn(facts) {
+			if facts, _ := rcl.CutFTPFacts(strings.TrimSpace(line)); rcl.IsFTPLink(facts) {
 				return s.isElsewhere(folder, answers[i])
 			}
 		}
@@ -435,7 +435,7 @@ func readMode(text string) (mode os.FileMode) {
 func readFTPList(lines []string) ftpList {
 	list := ftpList{mode: 0o777, modeAbove: 0o777}
 	for _, line := range lines {
-		facts, name := cutFacts(line)
+		facts, name := rcl.CutFTPFacts(line)
 		entry, ok := ftpEntry{name: name, kind: wire.File}, true
 		switch strings.ToLower(facts["type"]) {
 		case "":
@@ -454,7 +454,7 @@ func readFTPList(lines []string) ftpList {
 		case "dir":
 			entry.kind = wire.Folder
 		default:
-			if isLinkIn(facts) {
+			if rcl.IsFTPLink(facts) {
 				entry.kind = wire.Link
 			}
 			if size, err := strconv.ParseInt(facts["size"], 10, 64); err == nil {
@@ -470,27 +470,6 @@ func readFTPList(lines []string) ftpList {
 		}
 	}
 	return list
-}
-
-// isLinkIn reports whether the facts are those of a link. There are two ways to write that.
-func isLinkIn(facts map[string]string) bool {
-	kind := strings.ToLower(facts["type"])
-	return strings.HasPrefix(kind, "os.unix=slink") || strings.HasPrefix(kind, "os.unix=symlink")
-}
-
-// cutFacts reads a line of a list for programs, such as "type=file;size=5; name". There are no facts if it
-// is none.
-func cutFacts(line string) (facts map[string]string, name string) {
-	before, name, _ := strings.Cut(line, "; ")
-	facts = map[string]string{}
-	for fact := range strings.SplitSeq(strings.TrimSuffix(before, ";"), ";") {
-		key, value, isFact := strings.Cut(fact, "=")
-		if !isFact || strings.Contains(key, " ") {
-			return nil, ""
-		}
-		facts[strings.ToLower(key)] = value
-	}
-	return facts, name
 }
 
 // longLine is a line of the lists that are made for people. Owners can have a space in their names, so only the
@@ -531,7 +510,8 @@ func readLongLine(line string) (entry ftpEntry, ok bool) {
 // tidyFTP removes the empty folder of an operation, and the trash above it if nothing else is in there. Nobody
 // calls it again. So if the connection is lost, it tries once more, or what prove has made could stay for ever. The
 // server can have done everything already. That does no harm: the second try looks for the folder and tries out RMD
-// again before it asks for anything, and RMD takes only empty folders.
+// again before it asks for anything, and RMD takes only empty folders. What was sent over the lost connection can also
+// be done just then, and be in the way of the second try. So there is a third one a moment later.
 func tidyFTP(ctx context.Context, b *rcl.Backend, folder string) error {
 	err := tidyFTPOnce(ctx, b, folder)
 	if err == nil || !b.CodeOf(err).Retryable() {
@@ -540,7 +520,6 @@ func tidyFTP(ctx context.Context, b *rcl.Backend, folder string) error {
 	if err = tidyFTPOnce(ctx, b, folder); err == nil || b.CodeOf(err) == wire.CodePathNotFound {
 		return err
 	}
-	// What was sent over the lost connection can have been done just then, and in the way of the second try.
 	select {
 	case <-time.After(time.Second):
 		return tidyFTPOnce(ctx, b, folder)

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +17,10 @@ import (
 // of a missing folder is empty, and names that start with a dot are not shown. After the first rename
 // of something with "lost" in its name, the connection breaks before the answer.
 func startFTP(t *testing.T, root string) (address string) {
-	control := httptest.NewUnstartedServer(nil).Listener // on a free port of 127.0.0.1
+	control, err := net.Listen("tcp", "127.0.0.1:0") // httptest would take ::1 without a word if no port is free
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _ = control.Close() })
 	hasLost := &atomic.Bool{}
 	go func() {
@@ -35,7 +37,11 @@ func startFTP(t *testing.T, root string) (address string) {
 
 func serveFTP(c net.Conn, root string, hasLost *atomic.Bool) {
 	defer func() { _ = c.Close() }()
-	data := httptest.NewUnstartedServer(nil).Listener
+	data, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		fmt.Fprintf(c, "421 %v\r\n", err)
+		return
+	}
 	defer func() { _ = data.Close() }()
 	onDisk := func(name string) string { return filepath.Join(root, filepath.FromSlash(name)) }
 	say := func(format string, args ...any) { fmt.Fprintf(c, format+"\r\n", args...) }
@@ -87,7 +93,12 @@ func serveFTP(c net.Conn, root string, hasLost *atomic.Bool) {
 		case "EPSV":
 			// A connection from a command that was refused may still wait at the old port.
 			_ = data.Close()
-			data = httptest.NewUnstartedServer(nil).Listener
+			next, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				say("421 %v", err)
+				return
+			}
+			data = next
 			say("229 (|||%d|)", data.Addr().(*net.TCPAddr).Port)
 		case "LIST":
 			entries, _ := os.ReadDir(onDisk(name))
