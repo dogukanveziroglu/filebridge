@@ -132,7 +132,8 @@ programs() { # NUMBER OF
 	start "programs-$1-of-$2" acceptance_tests "$1" "$2"
 	[ "$1" != "$2" ] || start commands packages ./cmd/filebridge
 	if linux; then
-		need programs TestUnmountedDisk TestNoSpaceOnTheDisk TestCopyWaitsForTheVault TestFirstStartOnADesktop TestVaultThatDoesNotAnswer \
+		need programs TestLinksAreNotReplacedOnRealServers TestLinksAreDeletedAsLinksOnRealServers \
+			TestUnmountedDisk TestNoSpaceOnTheDisk TestCopyWaitsForTheVault TestFirstStartOnADesktop TestVaultThatDoesNotAnswer \
 			TestFolderWithAMountedDiskStays TestMoveToADiskThatIsNotMounted TestDiskInTheTrashStays TestDiskThatWasInTheTrash \
 			TestDiskThatIsMountedMeanwhile TestTrashOnADiskThatIsNotMounted TestTrashOnADiskThatCannotBeWritten \
 			TestPartThatCannotBeDeletedOnThisComputer TestPartThatCannotBeDeleted TestAccessListOfAReplacedFile
