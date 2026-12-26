@@ -178,9 +178,24 @@ func printPlace(at wire.Location) string {
 
 // transfer sends a request that makes a transfer, and follows that to its end.
 func (a *app) transfer(ctx context.Context, operation wire.Operation, route string, body any, detach bool) error {
-	var t wire.Transfer
-	var answer []byte
-	err := a.withTrust(ctx, func() (err error) {
+	t, answer, err := a.begin(ctx, operation, route, body)
+	if err != nil {
+		return err
+	}
+	return a.finish(ctx, operation, t, answer, detach)
+}
+
+// begin sends a request that makes a transfer. It also returns the answer as it came.
+func (a *app) begin(ctx context.Context, operation wire.Operation, route string, body any) (t wire.Transfer, answer []byte, err error) {
+	err = a.withTrust(ctx, func() (err error) {
+		// An engine that does not answer yet gets the request later, and by then the user can have pressed
+		// Ctrl+C. So it has to answer first. That also leaves an open connection for the request.
+		if _, err := a.call(ctx, http.MethodGet, "/v1/engine", nil, nil); err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		// If a Ctrl+C ended this request, nobody would know whether the engine has begun.
 		longer, cancel := outlive(ctx)
 		defer cancel()
@@ -192,17 +207,19 @@ func (a *app) transfer(ctx context.Context, operation wire.Operation, route stri
 	})
 	if errors.Is(err, client.ErrTooLarge) {
 		if operation == wire.OperationCopy {
-			return usageError{errors.New("these are too many files for one command; name the folder that they are in instead")}
+			return t, nil, usageError{errors.New("these are too many files for one command; name the folder that they are in instead")}
 		}
 		// The folder can have more in it than what was named.
-		return usageError{errors.New("these are too many files for one command; use several commands")}
+		return t, nil, usageError{errors.New("these are too many files for one command; use several commands")}
 	}
-	if err != nil {
-		return err
-	}
-	if detach {
+	return t, answer, err
+}
+
+// finish follows a transfer that has begun to its end, and says how that was.
+func (a *app) finish(ctx context.Context, operation wire.Operation, t wire.Transfer, answer []byte, detach bool) error {
+	if detach && (ctx.Err() == nil || operation != wire.OperationErase) { // an erase ends with Ctrl+C all the same
 		if a.json {
-			_, err = fmt.Fprintf(a.out, "%s\n", answer)
+			_, err := fmt.Fprintf(a.out, "%s\n", answer)
 			return err
 		}
 		say(a.out, "The transfer %s has started. See how it goes with: %s\n", t.ID, a.command("transfers", t.ID))
@@ -210,10 +227,13 @@ func (a *app) transfer(ctx context.Context, operation wire.Operation, route stri
 	}
 
 	f := follower{app: a, progress: a.newProgress()}
-	err = a.withTrust(ctx, func() error { return f.follow(ctx, t.ID) })
-	if ctx.Err() != nil {
+	err := a.withTrust(ctx, func() error { return f.follow(ctx, t.ID) })
+	switch {
+	case ctx.Err() != nil && operation == wire.OperationErase:
+		err = a.cancel(ctx, t.ID)
+	case ctx.Err() != nil:
 		err = a.pause(ctx, t.ID)
-	} else if err != nil {
+	case err != nil:
 		say(a.errOut, "The transfer %s stays in the queue. See how it goes with: %s\nGive it up with: %s\n",
 			t.ID, a.command("transfers", t.ID), a.command("transfers", "cancel", t.ID))
 	}
@@ -251,6 +271,23 @@ func (a *app) pause(ctx context.Context, id string) error {
 	if t.State == wire.TransferPaused {
 		say(a.errOut, "The transfer is paused. Go on with: %s\nGive it up with: %s\n%s\n",
 			a.command("transfers", "resume", id), a.command("transfers", "cancel", id), wordsFor(t).paused)
+	}
+	return nil
+}
+
+// cancel is pause for a transfer that deletes for good. If that were only paused, nobody could put back
+// what it has not deleted yet, and somebody could go on with it by mistake later.
+func (a *app) cancel(ctx context.Context, id string) error {
+	longer, cancel := outlive(ctx)
+	defer cancel()
+	var t wire.Transfer
+	if _, err := a.call(longer, http.MethodPost, transferPath(id, "/cancel"), nil, &t); err != nil {
+		say(a.errOut, "The transfer %s could not be stopped and may go on: %s\nTry it again with: %s\n",
+			id, err, a.command("transfers", "cancel", id))
+		return err
+	}
+	if t.State == wire.TransferCancelled {
+		say(a.errOut, "Stopped. The rest is still in the trash, but of a folder that was just being deleted, a part can be gone.\n")
 	}
 	return nil
 }

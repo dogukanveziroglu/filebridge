@@ -62,7 +62,7 @@ func waitUntilOpen(r *Runtime, id string) {
 	for begin := time.Now(); time.Since(begin) < 3*time.Second; time.Sleep(5 * time.Millisecond) {
 		r.mu.Lock()
 		g := r.generations[id]
-		isRunning := g != nil && (g.opening != nil || g.abandoned > 0)
+		isRunning := g != nil && (g.opening != nil || len(g.abandoned) > 0)
 		r.mu.Unlock()
 		if !isRunning {
 			return

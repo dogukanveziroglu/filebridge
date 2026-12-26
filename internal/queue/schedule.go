@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	// workers is the number of files that are copied side by side. Transfers that would have none
-	// of them get one each, up to twice as many in all.
+	// workers is the number of files that are copied side by side, and beside them that of the folders
+	// in the trash in which something is deleted for good. Transfers that would have none of them get one
+	// each, up to twice as many in all.
 	workers = 4
 	// quietLimit is how long a file may make no progress before others may take its place. A
 	// frozen server would otherwise hold up every transfer until its connection ends, which
@@ -27,6 +28,7 @@ const (
 	planning runKind = iota // looks at the target, reads a folder or makes one; one per transfer
 	uploading
 	moving   // gives one thing another place in its connection, see move.go
+	erasing  // deletes things in the trash for good, see erase.go
 	settling // gives an upload its final name or deletes its rest; goes on after a pause and a cancellation
 )
 
@@ -41,7 +43,7 @@ type run struct {
 	connections []string // that the step talks to
 	silent      bool     // the last try of the item, or of a connection, got no answer or lost the connection
 	cancel      context.CancelFunc
-	// folder is the one in the trash that a move uses. Guarded by the lock of the service.
+	// folder is the one in the trash that a move or an erase uses. Guarded by the lock of the service.
 	folder wire.Location
 	// stopped is the gate that the step has found closed or has closed itself. All that is
 	// left for it is to write that down. Guarded by the lock of the service.
@@ -51,6 +53,7 @@ type run struct {
 	state wire.ItemState
 	bytes int64
 	moved time.Time // the last sign of progress
+	gone  int64     // how many files and folders the step has deleted for good
 }
 
 // gates are the names of the gates that a step goes through. A transfer has one of its own, for
@@ -101,12 +104,14 @@ func (s *Service) startSteps() time.Duration {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p := pass{Service: s, now: time.Now(), wait: time.Hour, busy: map[int64]bool{}, held: map[int64]*gate{}, retries: map[int64]string{}}
+	p := pass{Service: s, now: time.Now(), wait: time.Hour, busy: map[int64]bool{}, used: map[place]bool{}, held: map[int64]*gate{}, retries: map[int64]string{}}
 	for r := range s.runs {
 		p.busy[r.item] = true
+		p.use(r)
 	}
 	p.remember(jobs)
 	for _, rest := range rests {
+		p.use(rest.run) // whoever has worked there may still be at it
 		if !p.busy[rest.item] && p.ready(rest) {
 			p.start(rest.run, func(ctx context.Context) { s.settle(rest.run) })
 		}
@@ -115,8 +120,9 @@ func (s *Service) startSteps() time.Duration {
 	for _, j := range jobs {
 		p.plan(j)
 	}
-	p.upload(jobs)
+	p.share(uploading, jobs, func(j job) bool { return j.copies() && p.memory[j.n].target }, p.copyFile)
 	p.move(jobs)
+	p.share(erasing, jobs, func(j job) bool { return j.erases() }, p.eraseFolder)
 	p.explain(jobs)
 	return p.wait
 }
@@ -140,11 +146,14 @@ func (s *Service) findWork() (jobs []job, rests []step, err error) {
 		// findNext takes care of it, because it must not go away during a look at the target.
 		rests, err = list(tx, func(row scanner) (step, error) {
 			r := &run{kind: settling}
-			var connection, reason string
-			err := row.Scan(&r.upload, &r.transfer, &r.item, &connection, &r.notBefore, &r.id, &reason)
+			var connection, folder, reason string
+			err := row.Scan(&r.upload, &r.transfer, &r.item, &connection, &folder, &r.notBefore, &r.id, &reason)
 			r.connections = []string{connection}
+			if folder != "" {
+				r.folder = wire.Location{Connection: connection, Path: folder}
+			}
 			return step{r, time.UnixMilli(r.notBefore), reason}, err
-		}, `SELECT n, transfer, iif(item = 0, -transfer, item), target_connection, not_before,
+		}, `SELECT n, transfer, iif(item = 0, -transfer, item), target_connection, iif(step = 'erase', target_path, ''), not_before,
 			coalesce((SELECT id FROM transfers WHERE n = uploads.transfer), ''),
 			coalesce((SELECT error FROM items WHERE n = uploads.item), '') FROM uploads
 			WHERE item <> 0 OR coalesce((SELECT state FROM transfers WHERE n = uploads.transfer), 'cancelled') = 'cancelled'
@@ -161,21 +170,36 @@ func findNext(tx *sql.Tx, t transfer) (job, error) {
 	// file goes there. If a target lies inside of its source by a way that nobody can see, such
 	// as a second connection to the same server, the copy would otherwise find itself and never
 	// end.
-	for _, stage := range []string{stateScan, stateMake, queued} {
+	type look struct{ stage, which string }
+	looks := []look{{stateScan, ""}, {stateMake, ""}, {queued, ""}}
+	if t.erases() {
+		// Somebody is at work in a folder for hours, and what has failed there is tried again meanwhile. These few
+		// must not hide all others.
+		looks = []look{{queued, " AND (source_connection, target_path) NOT IN (SELECT source_connection, source_path FROM uploads WHERE step = 'erase')"}, {queued, ""}}
+	}
+	for _, look := range looks {
+		stage := look.stage
 		kind, most := planning, 2*workers // some may be busy
 		if stage == queued {
-			kind = uploading
-			if !t.copies() {
+			switch {
+			case t.copies():
+				kind = uploading
+			case t.erases():
+				kind = erasing // which takes all items of one folder, and then others come first
+			default:
 				kind, most = moving, 2*mostMoves
 			}
 		}
 		for _, connection := range t.connections {
 			steps, err := list(tx, func(row scanner) (step, error) {
 				r := &run{kind: kind, transfer: t.n, id: t.id, connections: t.needs(connection)}
-				var reason string
-				err := row.Scan(&r.item, &r.notBefore, &reason)
+				var reason, target string
+				err := row.Scan(&r.item, &r.notBefore, &reason, &target)
+				if kind == erasing {
+					r.folder = wire.Location{Connection: connection, Path: target}
+				}
 				return step{r, time.UnixMilli(r.notBefore), reason}, err
-			}, `SELECT n, not_before, coalesce(error, '') FROM items INDEXED BY items_to_do WHERE transfer = ? AND state = '`+stage+`' AND source_connection = ?
+			}, `SELECT n, not_before, coalesce(error, ''), target_path FROM items INDEXED BY items_to_do WHERE transfer = ? AND state = '`+stage+`' AND source_connection = ?`+look.which+`
 				ORDER BY not_before, n LIMIT ?`, t.n, connection, most)
 			if err != nil {
 				return job{}, err
@@ -223,6 +247,7 @@ type pass struct {
 	now  time.Time
 	wait time.Duration
 	busy map[int64]bool  // items that are being worked on
+	used map[place]bool  // folders in the trash in which somebody works or may still be at work
 	held map[int64]*gate // by transfer: what keeps one of its steps from starting
 	// retries has the reason of the first step of a transfer that waits for another try.
 	retries map[int64]string
@@ -244,6 +269,12 @@ func (p *pass) remember(jobs []job) {
 		}
 	}
 	p.memory = active
+}
+
+func (p *pass) use(r *run) {
+	if r.folder.Connection != "" {
+		p.used[placeOf(r.folder)] = true
+	}
 }
 
 // ready reports whether a step can start now.
@@ -334,7 +365,7 @@ func (p *pass) plan(j job) {
 	case j.ends:
 		do = func(context.Context) { p.finish(r, j.transfer) }
 	case !j.copies():
-		return // see move
+		return // see move and share
 	case j.stage != "" && j.stage != stateScan && !m.target:
 		r.connections = []string{j.target.Connection}
 		do = func(ctx context.Context) { p.look(ctx, r, j.transfer, m) }
@@ -353,16 +384,23 @@ func (p *pass) plan(j job) {
 	}
 }
 
-// upload gives the free workers to the transfers with the fewest files on their way, and
-// among those to the one that has waited longest. A transfer without any gets one more worker
-// if none is free, because the files of the others can take hours.
-func (p *pass) upload(jobs []job) {
-	copying, total := map[int64]int{}, 0
+// share gives the free workers for one kind of step to the transfers with the fewest of them on their way,
+// and among those to the one that has waited longest. A transfer without any gets one more worker
+// if none is free, because the steps of the others can take hours. An erase can be about several
+// connections, and shares its workers between them in the same way.
+func (p *pass) share(kind runKind, jobs []job, wants func(job) bool, do func(context.Context, *run)) {
+	type part struct {
+		transfer   int64
+		connection string // of an erase
+	}
+	partOf := func(r *run) part { return part{r.transfer, r.folder.Connection} }
+	running, inPart, total := map[int64]int{}, map[part]int{}, 0
 	for r := range p.runs {
-		if r.kind != uploading {
+		if r.kind != kind {
 			continue
 		}
-		copying[r.transfer]++
+		running[r.transfer]++
+		inPart[partOf(r)]++
 		if left := quietLimit - p.now.Sub(r.moved); left > 0 {
 			total++
 			p.wait = min(p.wait, left)
@@ -371,13 +409,20 @@ func (p *pass) upload(jobs []job) {
 	for ; total < 2*workers; total++ {
 		var best *run
 		for _, j := range jobs {
-			if j.stage != queued || !j.copies() || !p.memory[j.n].target || copying[j.n] >= workers || total >= workers && copying[j.n] > 0 {
+			if j.stage != queued || !wants(j) {
 				continue
 			}
-			i := slices.IndexFunc(j.steps, func(st step) bool { return !p.busy[st.item] && p.ready(st) })
-			if i >= 0 && (best == nil || copying[j.n] < copying[best.transfer] ||
-				copying[j.n] == copying[best.transfer] && p.memory[j.n].served < p.memory[best.transfer].served) {
-				best = j.steps[i].run
+			isFull := running[j.n] >= workers || total >= workers && running[j.n] > 0
+			var next *run
+			for _, st := range j.steps {
+				n := inPart[partOf(st.run)]
+				if (next == nil || n < inPart[partOf(next)]) && (n == 0 || !isFull) && !p.busy[st.item] && !p.used[placeOf(st.folder)] && p.ready(st) {
+					next = st.run
+				}
+			}
+			if next != nil && (best == nil || running[j.n] < running[best.transfer] ||
+				running[j.n] == running[best.transfer] && p.memory[j.n].served < p.memory[best.transfer].served) {
+				best = next
 			}
 		}
 		if best == nil {
@@ -385,9 +430,11 @@ func (p *pass) upload(jobs []job) {
 		}
 		p.served++
 		p.memory[best.transfer].served = p.served
-		copying[best.transfer]++
+		running[best.transfer]++
+		inPart[partOf(best)]++
 		p.busy[best.item] = true
-		p.start(best, func(ctx context.Context) { p.copyFile(ctx, best) })
+		p.use(best)
+		p.start(best, func(ctx context.Context) { do(ctx, best) })
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
@@ -306,6 +307,29 @@ func decode(r *http.Request, into any) error {
 		return wire.Errorf(wire.CodeBadRequest, "the request body is not valid: %w", err)
 	}
 	return nil
+}
+
+// decodeWithoutNull is decode for a request that means more without a field. A script sends null for a
+// variable that it has not set, and must not get everything because of that.
+func decodeWithoutNull(r *http.Request, into any) error {
+	var body bytes.Buffer
+	for tokens := jsontext.NewDecoder(io.TeeReader(r.Body, &body)); ; {
+		token, err := tokens.ReadToken()
+		if err != nil { // also at the end; decode says what is wrong
+			break
+		}
+		depth := tokens.StackDepth()
+		if token.Kind() != jsontext.KindNull || depth == 0 {
+			continue
+		}
+		field := tokens.StackPointer()
+		if around, _ := tokens.StackIndex(depth); around == jsontext.KindBeginArray {
+			field = field.Parent()
+		}
+		return wire.Errorf(wire.CodeBadRequest, "%q must not be null; leave out what you do not mean", field.LastToken()).WithField(field.LastToken())
+	}
+	r.Body = io.NopCloser(io.MultiReader(&body, r.Body))
+	return decode(r, into)
 }
 
 // checkQuery refuses damaged, unknown and repeated parameters. If they were ignored, a

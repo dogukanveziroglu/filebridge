@@ -2,7 +2,7 @@ package state
 
 // migrations bring the database from version i to version i+1. A released one is never
 // changed; a change of the tables is a new one at the end.
-var migrations = []string{queueTables, trashTables}
+var migrations = []string{queueTables, trashTables, eraseTables}
 
 // Times are milliseconds since 1970. Paths are stored as they are, also when they are not
 // valid UTF-8.
@@ -179,4 +179,44 @@ CREATE TABLE trash (
 CREATE INDEX trash_by_transfer ON trash (transfer);
 CREATE INDEX trash_by_connection ON trash (connection);
 CREATE INDEX trash_by_place ON trash (connection, place_key);
+`
+
+// eraseTables is for deleting for good what is in the trash. From here on, trash.restore is the last
+// transfer that was asked to bring something back or to delete it for good. For what is deleted for good,
+// items.inside is how many other entries were inside of it when it was chosen.
+const eraseTables = `
+-- The time of a file, as in items. NULL if nobody knows.
+ALTER TABLE trash ADD COLUMN mtime TEXT;
+-- An item that was tried again has more than one row there, and its time is that of the newest.
+UPDATE trash SET mtime = items.mtime FROM items WHERE items.n = trash.item AND trash.kind = 'file'
+	AND trash.n IN (SELECT max(n) FROM trash GROUP BY item);
+-- If a part of it can be gone for good, the number of the entry that was to be deleted then: this one,
+-- or a folder around it. Otherwise 0. It cannot be brought back any more.
+ALTER TABLE trash ADD COLUMN erased INTEGER NOT NULL DEFAULT 0;
+-- JSON; why the last try to bring it back or to delete it for good has failed.
+ALTER TABLE trash ADD COLUMN problem TEXT;
+-- If a server has shown a symbolic link on the way to it as the folder to which that leads: the place of the last
+-- such link. The thing is in the trash of another folder then, and no folder around the link takes it along.
+-- Otherwise ''.
+ALTER TABLE trash ADD COLUMN behind TEXT NOT NULL DEFAULT '';
+
+-- The moves that were given up although nobody knows how they have ended. The thing can be at either
+-- place, or in part at both, and with it everything in the trash that is inside of it or around it. A
+-- row goes when somebody has found out.
+CREATE TABLE doubts (
+	id                TEXT PRIMARY KEY, -- as in uploads; if the thing was to go to the trash, also as in trash
+	item              INTEGER NOT NULL, -- which can be gone, like its transfer
+	step              TEXT NOT NULL, -- as in uploads
+	connection        TEXT NOT NULL,
+	source            TEXT NOT NULL, -- the two places. They change with the folders above them.
+	target            TEXT NOT NULL,
+	ignore_case       INTEGER NOT NULL, -- 1 if the server compares names like that, or if nobody knows
+	last              INTEGER NOT NULL -- the highest number in the table trash then; what is newer is certain
+) STRICT;
+INSERT INTO doubts (id, item, step, connection, source, target, ignore_case, last)
+	SELECT tried.id, tried.n, tried.how, tried.connection, coalesce(own.place, tried.source), iif(tried.how = 'trash', other.place, tried.target), 1, tried.last
+	FROM (SELECT n, how, trash, source_connection AS connection, source_path AS source, target_path AS target, json_extract(seen, '$.tried') AS id,
+		(SELECT max(n) FROM trash WHERE trash.connection = items.source_connection) AS last FROM items WHERE seen IS NOT NULL) AS tried
+	LEFT JOIN trash AS own ON own.n = tried.trash LEFT JOIN trash AS other ON other.id = tried.id
+	WHERE tried.id <> '' AND tried.last IS NOT NULL AND (tried.how <> 'trash' OR other.place IS NOT NULL);
 `

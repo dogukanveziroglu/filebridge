@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,6 +143,108 @@ func TestTrustAtTheTerminal(t *testing.T) {
 				t.Errorf("got %+v", r)
 			}
 		})
+	}
+}
+
+// The question says what goes, and only the right word is a yes.
+func TestEraseAtTheTerminal(t *testing.T) {
+	size := int64(2048)
+	big, small, unclear := binned("e_1", "docs", wire.Folder, nil), binned("e_2", "a\u202e.txt", wire.File, &size), binned("e_3", "c", wire.File, &size)
+	big.Holds, unclear.Unclear = 2, true
+	many := []wire.TrashEntry{}
+	for i := range 12 {
+		many = append(many, binned(fmt.Sprint("m_", i), fmt.Sprint("many/", i), wire.File, &size))
+	}
+	next := "+2"
+	day := time.Date(2026, 12, 24, 17, 0, 0, 0, time.Local)
+	big.DeletedAt, small.DeletedAt, unclear.DeletedAt, many[9].DeletedAt = day, day, day.Add(-24*time.Hour), day
+	const end = "Nobody can bring that back. To go on, type \"delete\": "
+	for _, test := range []struct {
+		name, args string
+		totals     wire.TrashTotals
+		question   string
+	}{
+		{"everything", "empty", wire.TrashTotals{Things: 43, Bytes: 12 << 20, Unsized: 40, Holds: 12, Left: 5},
+			"This deletes 43 things of all connections for good. The files have 12.0 MiB; nobody has counted what is in 40 more things, such as folders.\n" +
+				"12 more things of the list are inside of that and go too.\n" +
+				"5 things stay in the trash: another transfer works with them, or nobody knows whether all of them is there.\n" + end},
+		{"only files", "empty c_1", wire.TrashTotals{Things: 1, Bytes: 2048}, "This deletes 1 thing of c_1 for good. The files have 2.0 KiB.\n" + end},
+		{"only folders", "empty --older-than 2w", wire.TrashTotals{Things: 2, Unsized: 2, Holds: 1},
+			"This deletes 2 things of all connections for good, only what was deleted more than 2 weeks ago. Nobody has counted how much that is.\n1 more thing of the list is inside of that and goes too.\n" + end},
+		{"of this computer", "empty local --older-than 1d", wire.TrashTotals{Things: 1, Bytes: 2048},
+			"This deletes 1 thing of this computer for good, only what was deleted more than 1 day ago. The files have 2.0 KiB.\n" + end},
+		{"chosen ones", "delete e_1 e_3 e_2 e_1", wire.TrashTotals{},
+			"This deletes 3 things for good. The files have 4.0 KiB; nobody has counted what is in 1 more thing, such as folders.\n" +
+				"  c_1:docs/, deleted 2026-12-24 17:00:00 (2 more things of this list are inside of it)\n  c_1:a\\u202e.txt, deleted 2026-12-24 17:00:00\n" +
+				"  c_1:c, deleted 2026-12-23 17:00:00 (nobody knows whether all of it is there)\n" +
+				"2 more things of the list are inside of that and go too.\n" + end},
+		{"many", "delete m_0 m_1 m_2 m_3 m_4 m_5 m_6 m_7 m_8 m_9 m_10 m_11", wire.TrashTotals{}, "  c_1:many/9, deleted 2026-12-24 17:00:00\n  and 2 more\n" + end},
+	} {
+		for typed, agrees := range map[string]bool{"delete\n": true, " delete \n": true, "\n": false, "yes\n": false, "DELETE\n": false, "delet\n": false, "\x04": false} {
+			f := startFake(t)
+			test.totals.Seen = "9-3"
+			page := wire.Trash{Entries: append([]wire.TrashEntry{big, small}, many...), Totals: &test.totals, Next: &next}
+			f.queue.trash = map[string]wire.Trash{"": page, "c_1": page, "local": page, next: {Entries: []wire.TrashEntry{unclear}}}
+			f.queue.set(taking(wire.OperationErase, wire.TransferFinished, 3))
+			user, program := openTerminal(t)
+			if _, err := user.WriteString(typed); err != nil {
+				t.Fatal(err)
+			}
+			r := runWith(t, program, append([]string{"--home", f.home, "trash"}, strings.Fields(test.args)...)...)
+			if !strings.Contains(r.errOut, test.question) {
+				t.Errorf("%s: the question is\n%s\nwant\n%s", test.name, r.errOut, test.question)
+			}
+			if agrees != (len(f.queue.erases) == 1) || agrees != (r.code == exitOK) {
+				t.Errorf("%s, %q: got %+v, sent %+v", test.name, typed, r, f.queue.erases)
+			}
+			// The engine has to know what the user has agreed to.
+			if want := map[string]int64{"e_1": 2, "e_2": 0, "e_3": 0}; agrees && test.name == "chosen ones" && !maps.Equal(f.queue.erases[0].Holds, want) {
+				t.Errorf("sent %+v, want %v", f.queue.erases[0], want)
+			}
+			if !agrees {
+				contains(t, test.name, r.errOut, "nothing was deleted")
+			}
+		}
+	}
+
+	f := startFake(t)
+	f.queue.trash = map[string]wire.Trash{"": {Entries: []wire.TrashEntry{big}}}
+	_, program := openTerminal(t)
+	if r := runWith(t, program, "--home", f.home, "trash", "delete", "e_1", "e_9"); r.code != exitError || !strings.Contains(r.errOut, `the ID "e_9"`) || strings.Contains(r.errOut, "This deletes") {
+		t.Errorf("an ID that does not exist: %+v", r)
+	}
+	// The output of --json is for a program, which cannot answer.
+	if r := runWith(t, program, "--home", f.home, "trash", "empty", "--json"); r.code != exitUsage {
+		t.Errorf("--json at a terminal: %+v", r)
+	}
+}
+
+// If more has come into the trash since the question, nobody has agreed to delete that.
+func TestTrashThatGrowsDuringTheQuestion(t *testing.T) {
+	for typed, want := range map[string]int{"delete\ndelete\n": exitOK, "delete\nno\n": exitError} {
+		f := startFake(t)
+		totals := wire.TrashTotals{Things: 1, Bytes: 2048, Seen: "old"}
+		f.queue.trash = map[string]wire.Trash{"": {Totals: &totals}}
+		f.queue.set(taking(wire.OperationErase, wire.TransferFinished, 3))
+		f.queue.refuse = func() error {
+			if totals.Seen == "new" {
+				return nil
+			}
+			totals.Things, totals.Seen = 2, "new"
+			return wire.Errorf(wire.CodeChanged, "there is more in the trash")
+		}
+		user, program := openTerminal(t)
+		if _, err := user.WriteString(typed); err != nil {
+			t.Fatal(err)
+		}
+		r := runWith(t, program, "--home", f.home, "trash", "empty")
+		if r.code != want {
+			t.Errorf("%q: got %+v", typed, r)
+		}
+		contains(t, "errors", r.errOut, "This deletes 1 thing of all", "More has come into the trash meanwhile.\nThis deletes 2 things of all")
+		if n := len(f.queue.erases); n != 1 && want == exitError || n != 2 && want == exitOK || f.queue.erases[n-1].All.Seen != []string{"old", "new"}[n-1] {
+			t.Errorf("%q: sent %+v", typed, f.queue.erases)
+		}
 	}
 }
 

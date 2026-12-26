@@ -84,6 +84,15 @@ const words: Record<Doing, Words> = {
     counted: 'put back',
     left: 'Not put back',
   },
+  erase: {
+    subject: 'Deleting for good',
+    running: 'Deleting for good',
+    done: 'Deleted for good',
+    nothingDone: 'Nothing was deleted for good',
+    nothingToDo: 'Nothing to delete',
+    counted: 'deleted for good',
+    left: 'Still in the trash',
+  },
 }
 
 // A newer engine can do more than this page knows.

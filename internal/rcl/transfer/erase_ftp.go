@@ -534,10 +534,19 @@ func readLongLine(line string) (entry ftpEntry, ok bool) {
 // again before it asks for anything, and RMD takes only empty folders.
 func tidyFTP(ctx context.Context, b *rcl.Backend, folder string) error {
 	err := tidyFTPOnce(ctx, b, folder)
-	if err != nil && b.CodeOf(err).Retryable() {
-		err = tidyFTPOnce(ctx, b, folder)
+	if err == nil || !b.CodeOf(err).Retryable() {
+		return err
 	}
-	return err
+	if err = tidyFTPOnce(ctx, b, folder); err == nil || b.CodeOf(err) == wire.CodePathNotFound {
+		return err
+	}
+	// What was sent over the lost connection can have been done just then, and in the way of the second try.
+	select {
+	case <-time.After(time.Second):
+		return tidyFTPOnce(ctx, b, folder)
+	case <-ctx.Done():
+		return err
+	}
 }
 
 func tidyFTPOnce(ctx context.Context, b *rcl.Backend, folder string) error {

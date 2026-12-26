@@ -247,7 +247,7 @@ func (s *Service) unused(id string, force bool) error {
 	if err != nil || inTrash == 0 {
 		return err
 	}
-	return wire.Errorf(wire.CodeInUse, "things that are in the trash of this connection: %d; without it, filebridge cannot put them back", inTrash)
+	return wire.Errorf(wire.CodeInUse, "things that are in the trash of this connection: %d; without it, filebridge can neither put them back nor delete them for good", inTrash)
 }
 
 // Check opens the connection and lists its root.

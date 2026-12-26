@@ -505,7 +505,7 @@ func TestPagesOfTheTrash(t *testing.T) {
 		b.finish(b.remove(all...).ID)
 		b.files.servers["c_2"].put("last", "x")
 		b.finish(b.remove(at("c_2", "last")).ID)
-		page, err := b.Trash(t.Context(), "", "")
+		page, err := b.Trash(t.Context(), wire.TrashFilter{}, "")
 		if err != nil || len(page.Entries) != trashPage || page.Next == nil || page.Entries[0].Path != "last" {
 			t.Fatalf("got %d entries, %v", len(page.Entries), err)
 		}
@@ -513,7 +513,7 @@ func TestPagesOfTheTrash(t *testing.T) {
 		for _, e := range page.Entries {
 			seen[e.ID] = true
 		}
-		page, err = b.Trash(t.Context(), "", *page.Next)
+		page, err = b.Trash(t.Context(), wire.TrashFilter{}, *page.Next)
 		if err != nil || len(page.Entries) != 4 || page.Next != nil {
 			t.Errorf("then %d entries, %v, %v", len(page.Entries), page.Next, err)
 		}
@@ -522,14 +522,14 @@ func TestPagesOfTheTrash(t *testing.T) {
 				t.Errorf("%+v is there twice", e)
 			}
 		}
-		page, err = b.Trash(t.Context(), "c_2", "")
+		page, err = b.Trash(t.Context(), trashOfConnection("c_2"), "")
 		if err != nil || len(page.Entries) != 1 {
 			t.Errorf("of one connection: %+v, %v", page, err)
 		}
-		if page, err = b.Trash(t.Context(), "c_9", ""); err != nil || page.Entries == nil || len(page.Entries) != 0 {
+		if page, err = b.Trash(t.Context(), trashOfConnection("c_9"), ""); err != nil || page.Entries == nil || len(page.Entries) != 0 {
 			t.Errorf("of another one: %+v, %v", page, err)
 		}
-		_, err = b.Trash(t.Context(), "", "x")
+		_, err = b.Trash(t.Context(), wire.TrashFilter{}, "x")
 		wantCode(t, err, wire.CodeBadRequest)
 
 		for connection, want := range map[string]int{"c_1": trashPage + 3, "c_2": 1, here: 0} {

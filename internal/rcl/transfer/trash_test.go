@@ -3,6 +3,7 @@ package transfer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -612,4 +613,46 @@ func TestMoveTakesTheTemporaryNameBack(t *testing.T) {
 	if got := server.Tree("/"); !maps.Equal(got, map[string]string{"a": "A"}) {
 		t.Errorf("%q", got)
 	}
+}
+
+// While the empty folders of one operation are removed, the next one makes its own. It gets the usual name, and the
+// folder is there afterwards.
+func TestTrashFolderWhileAnotherIsTidied(t *testing.T) {
+	t.Parallel()
+	everyDisk(t, func(t *testing.T, to *target) {
+		files := New(runtime)
+		folder(t, to.root, "docs")
+		operation := func(i int) string { return fmt.Sprintf("2026-12-24_100000_op%d", i) }
+		last, err := files.TrashFolder(t.Context(), to.at("docs"), operation(0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		const trash = "docs/.filebridge-trash"
+		leave, err := files.reserve(t.Context(), to.id, trash) // as TrashFolder does it
+		if err != nil {
+			t.Fatal(err)
+		}
+		var waits sync.WaitGroup
+		waits.Go(func() { files.Tidy(t.Context(), to.at(last)) })
+		eventually(t, "the one that tidies", func() bool { return files.calls(to, trash) == 2 })
+		if _, err := os.Lstat(filepath.Join(to.root, last)); err != nil {
+			t.Errorf("it was removed while another folder was being made: %v", err)
+		}
+		leave()
+		waits.Wait()
+
+		for i := range 100 {
+			var tidied sync.WaitGroup
+			tidied.Go(func() { files.Tidy(t.Context(), to.at(last)) })
+			next, err := files.TrashFolder(t.Context(), to.at("docs"), operation(i+1))
+			tidied.Wait()
+			if want := path.Dir(last) + "/" + operation(i+1); err != nil || next != want {
+				t.Fatalf("round %d: got %q, %v", i, next, err)
+			}
+			if info, err := os.Lstat(filepath.Join(to.root, next)); err != nil || !info.IsDir() {
+				t.Fatalf("round %d: the folder has gone: %v", i, err)
+			}
+			last = next
+		}
+	})
 }

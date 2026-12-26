@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -74,4 +76,34 @@ func TestMountGoesIntoTheFolder(t *testing.T) {
 	if _, err := deviceOf(dir); !errors.Is(err, os.ErrPermission) {
 		t.Errorf("got %v for a folder that nobody can go into", err)
 	}
+}
+
+// A folder goes and comes back all the time, as if its disk was pulled out between two questions. There is always an
+// answer: that of the folder, or of the one above.
+func TestMountOfAFolderThatGoes(t *testing.T) {
+	t.Parallel()
+	b := onlyLocal(t)
+	base := t.TempDir()
+	folder, away := filepath.Join(base, "folder"), filepath.Join(base, "away")
+	if err := os.Mkdir(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var stop atomic.Bool
+	var other sync.WaitGroup
+	other.Go(func() {
+		for !stop.Load() {
+			if err := errors.Join(os.Rename(folder, away), os.Rename(away, folder)); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	for range 5000 {
+		if _, err := b.Mount(PathFromDisk(folder[1:])); err != nil {
+			t.Error(err)
+			break
+		}
+	}
+	stop.Store(true)
+	other.Wait()
 }

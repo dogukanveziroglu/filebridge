@@ -21,7 +21,7 @@ import (
 type asked struct {
 	created []wire.NewTransfer
 	calls   []string
-	during  func() // called by Restore and RestoreTrash
+	during  func() // called by those that use a connection
 }
 
 func (a *asked) Create(_ context.Context, n wire.NewTransfer) (wire.Transfer, error) {
@@ -41,9 +41,28 @@ func (a *asked) RestoreTrash(_ context.Context, ids []string) (wire.Transfer, er
 	return wire.Transfer{ID: "t_new"}, nil
 }
 
-func (a *asked) Trash(_ context.Context, connection, cursor string) (wire.Trash, error) {
+func (a *asked) Trash(_ context.Context, which wire.TrashFilter, cursor string) (wire.Trash, error) {
+	connection := ""
+	if which.Connection != nil {
+		connection = *which.Connection
+	}
 	a.calls = append(a.calls, "trash "+connection+" "+cursor)
 	return wire.Trash{}, nil
+}
+
+func (a *asked) EraseTrash(_ context.Context, e wire.EraseTrash) (wire.Transfer, error) {
+	if e.All != nil {
+		e.IDs = []string{"all", e.All.Seen}
+	}
+	a.calls = append(a.calls, "erase "+strings.Join(e.IDs, " "))
+	a.during()
+	return wire.Transfer{ID: "t_new"}, nil
+}
+
+func (a *asked) ForgetEntries(_ context.Context, f wire.ForgetTrash) (wire.ForgottenTrash, error) {
+	a.calls = append(a.calls, "forget "+strings.Join(f.IDs, " "))
+	a.during()
+	return wire.ForgottenTrash{Removed: len(f.IDs)}, nil
 }
 
 // quiet is a queue without a transfer, for the connections.
@@ -173,12 +192,27 @@ func TestCreateChecksTheRequest(t *testing.T) {
 	}
 }
 
-func TestRestoreKeepsItsConnections(t *testing.T) {
+// Nobody deletes a connection while a new transfer begins to use it.
+func TestTrashKeepsItsConnections(t *testing.T) {
 	d := newDisk(t)
 	c, api, behind := d.core()
-	for what, restore := range map[string]func() (wire.Transfer, error){
+	home := "c_home"
+	for what, call := range map[string]func() (wire.Transfer, error){
 		"restore t_1":     func() (wire.Transfer, error) { return api.Restore(t.Context(), "t_1") },
 		"restore e_1 e_2": func() (wire.Transfer, error) { return api.RestoreTrash(t.Context(), []string{"e_1", "e_2"}) },
+		"erase e_1 e_2": func() (wire.Transfer, error) {
+			return api.EraseTrash(t.Context(), wire.EraseTrash{IDs: []string{"e_1", "e_2"}})
+		},
+		"erase all 9-5": func() (wire.Transfer, error) {
+			return api.EraseTrash(t.Context(), wire.EraseTrash{All: &wire.AllTrash{TrashFilter: wire.TrashFilter{Connection: &home}, Seen: "9-5"}})
+		},
+		"forget e_1": func() (wire.Transfer, error) {
+			got, err := api.ForgetEntries(t.Context(), wire.ForgetTrash{IDs: []string{"e_1"}})
+			if got.Removed != 1 {
+				t.Errorf("forgot %+v", got)
+			}
+			return wire.Transfer{ID: "t_new"}, err
+		},
 	} {
 		behind.calls = nil
 		behind.during = func() {
@@ -187,7 +221,7 @@ func TestRestoreKeepsItsConnections(t *testing.T) {
 				t.Errorf("%s: a connection could be deleted meanwhile", what)
 			}
 		}
-		if got, err := restore(); err != nil || got.ID != "t_new" || !slices.Equal(behind.calls, []string{what}) {
+		if got, err := call(); err != nil || got.ID != "t_new" || !slices.Equal(behind.calls, []string{what}) {
 			t.Errorf("%s: got %+v, %v after %q", what, got, err, behind.calls)
 		}
 	}
@@ -196,16 +230,27 @@ func TestRestoreKeepsItsConnections(t *testing.T) {
 func TestTrashOfAConnection(t *testing.T) {
 	d := newDisk(t)
 	_, api, behind := d.core()
-	for _, connection := range []string{"", wire.LocalID, "c_home"} {
-		if _, err := api.Trash(t.Context(), connection, "x"); err != nil {
-			t.Errorf("%q: %v", connection, err)
+	of := func(connection string) wire.TrashFilter { return wire.TrashFilter{Connection: &connection} }
+	for _, which := range []wire.TrashFilter{{}, of(wire.LocalID), of("c_home")} {
+		if _, err := api.Trash(t.Context(), which, "x"); err != nil {
+			t.Errorf("%+v: %v", which, err)
 		}
 	}
 	if want := []string{"trash  x", "trash local x", "trash c_home x"}; !slices.Equal(behind.calls, want) {
 		t.Errorf("the calls were %q", behind.calls)
 	}
-	if _, err := api.Trash(t.Context(), "c_gone", ""); wire.CodeOf(err) != wire.CodeNotFound {
-		t.Errorf("a connection that does not exist: %v", err)
+	behind.calls = nil
+	gone := of("c_gone")
+	_, show := api.Trash(t.Context(), gone, "")
+	_, erase := api.EraseTrash(t.Context(), wire.EraseTrash{All: &wire.AllTrash{TrashFilter: gone, Seen: "9-5"}})
+	_, forget := api.ForgetEntries(t.Context(), wire.ForgetTrash{Missing: true, Connection: gone.Connection})
+	for what, err := range map[string]error{"show": show, "erase": erase, "forget": forget} {
+		if wire.CodeOf(err) != wire.CodeNotFound {
+			t.Errorf("%s, of a connection that does not exist: %v", what, err)
+		}
+	}
+	if len(behind.calls) > 0 {
+		t.Errorf("the queue was asked: %q", behind.calls)
 	}
 }
 

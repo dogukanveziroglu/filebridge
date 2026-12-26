@@ -37,6 +37,9 @@ type fakeFiles struct {
 	// refuse can make a server refuse a rename that would be possible.
 	refuse func(Move) error
 	items  map[string]chan struct{} // see alone
+	// wished are the files that somebody wants to be deleted for good, if a test says so, and erased those
+	// that are.
+	wished, erased map[*data]bool
 }
 
 // server is one connection.
@@ -61,6 +64,7 @@ type server struct {
 	// below is the disk below the mount point, while this one is mounted there.
 	below *server
 	renaming
+	deleting
 }
 
 // swapDisk unmounts the disk, or mounts it again. The connection stays as it is.
@@ -155,7 +159,8 @@ func (v *server) actual(path string) string {
 		return ""
 	}
 	dir, name := split(path)
-	path = join(v.actual(dir), name)
+	dir = v.actual(dir)
+	path = join(cmp.Or(v.links[dir], dir), name) // nobody can tell a link from the folder it leads to
 	return cmp.Or(v.holder(path), path)
 }
 
@@ -382,7 +387,7 @@ func (f *fakeFiles) MakeFolder(ctx context.Context, at wire.Location) error {
 			err = wire.Errorf(wire.CodeNotAFolder, "%q is a file", dir)
 			break
 		}
-		if !v.names.VirtualFolders {
+		if !v.names.VirtualFolders && v.links[dir] == "" {
 			v.folders[dir] = true
 		}
 	}

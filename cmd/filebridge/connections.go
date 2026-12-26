@@ -30,7 +30,8 @@ func (a *app) connectionsCommand() *cobra.Command {
 
 This is refused while a transfer uses the connection, while the engine still has to delete an
 unfinished copy there, and while something that was deleted there is in the trash. With --force,
-the unfinished copy and the trash stay on the server, and filebridge cannot put anything back.`,
+the unfinished copy and the trash stay on the server, and filebridge can neither put anything back
+nor delete it for good.`,
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			rest := ""

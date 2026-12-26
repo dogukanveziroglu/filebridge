@@ -82,8 +82,8 @@ func (s *Service) planStep(ctx context.Context, r *run, m *memory, stage string)
 // conclude writes down that a step for an item has not succeeded, and what comes next. More
 // statements belong to the same change.
 func (s *Service) conclude(r *run, it item, back string, err error, more ...statement) {
-	change := s.outcome(it, back, err)
-	_ = s.write(r, func(tx *sql.Tx) error { return exec(tx, append(more, change)...) })
+	changes := append(append(more, s.outcome(it, back, err)), it.tellTrash()...)
+	_ = s.write(r, func(tx *sql.Tx) error { return exec(tx, changes...) })
 }
 
 // outcome is the change of an item after a step that has not succeeded. The item goes back to

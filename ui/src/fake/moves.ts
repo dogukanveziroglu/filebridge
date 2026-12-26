@@ -109,7 +109,7 @@ export class FakeTrash {
     const matching = this.entries.filter((entry) => connection === null || entry.connection === connection)
     const from = cursor === null ? 0 : Number(cursor)
     const next = from + pageSize
-    return { entries: matching.slice(from, next), next: next < matching.length ? String(next) : null }
+    return { entries: matching.slice(from, next), next: next < matching.length ? String(next) : null, totals: null }
   }
 
   of(transfer: string): TrashEntry[] {
@@ -178,7 +178,12 @@ export class FakeTrash {
         ...known,
         deleted_at: transfer.created_at,
         transfer: transfer.id,
+        holds: 0,
         restoring: false,
+        erasing: false,
+        incomplete: false,
+        unclear: false,
+        problem: null,
       })
       return done({ trashed: { connection, path: place } })
     }

@@ -29,8 +29,9 @@ import (
 // the request.
 type diskServer struct {
 	t        *testing.T
-	root     string // without links
-	program  string // the sftp-server of OpenSSH, or "" for the one of github.com/pkg/sftp
+	root     string          // without links
+	program  string          // the sftp-server of OpenSSH, or "" for the one of github.com/pkg/sftp
+	wrap     func(*exec.Cmd) // changes how the program is started; for a test to set before the first connection
 	listener net.Listener
 	config   *ssh.ServerConfig
 	wg       sync.WaitGroup
@@ -39,6 +40,7 @@ type diskServer struct {
 	conns    map[net.Conn]bool
 	away     bool
 	onChange func(r request, do func()) bool
+	refused  func(r request) bool
 	seen     []request
 }
 
@@ -121,6 +123,13 @@ func (s *diskServer) watch(onChange func(r request, do func()) bool) {
 	s.onChange = onChange
 }
 
+// refuse sets the function that says which changes nobody has the permission for. They are never done.
+func (s *diskServer) refuse(refused func(r request) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refused = refused
+}
+
 // renames returns the renames of one thing that have arrived so far.
 func (s *diskServer) renames(from string) (all []request) {
 	s.mu.Lock()
@@ -190,6 +199,9 @@ func (s *diskServer) open() (in io.WriteCloser, out io.Reader, err error) {
 		c := exec.Command(s.program, "-e", "-l", "QUIET", "-d", s.root)
 		c.Env = []string{}
 		testssh.InheritNothing(c)
+		if s.wrap != nil {
+			s.wrap(c)
+		}
 		if in, err = c.StdinPipe(); err != nil {
 			return nil, nil, err
 		}
@@ -273,7 +285,12 @@ func (s *diskServer) relay(conn net.Conn, client io.ReadWriter) {
 		s.mu.Lock()
 		s.seen = append(s.seen, r)
 		onChange := s.onChange
+		refused := s.refused != nil && s.refused(r)
 		s.mu.Unlock()
+		if refused {
+			toClient(permissionDenied(packet))
+			continue
+		}
 		changes.Go(func() {
 			var answer []byte
 			do := sync.OnceFunc(func() {
@@ -327,6 +344,16 @@ func readPacket(r io.Reader) ([]byte, error) {
 }
 
 func packetID(packet []byte) uint32 { return binary.BigEndian.Uint32(packet[5:]) }
+
+// permissionDenied is the answer to a request that is refused.
+func permissionDenied(request []byte) []byte {
+	const code, text = 3, "permission denied"
+	rest := append([]byte{statusPacket}, request[5:9]...)
+	rest = binary.BigEndian.AppendUint32(rest, code)
+	rest = append(binary.BigEndian.AppendUint32(rest, uint32(len(text))), text...)
+	rest = binary.BigEndian.AppendUint32(rest, 0) // no language
+	return append(binary.BigEndian.AppendUint32(nil, uint32(len(rest))), rest...)
+}
 
 // change reads a request that changes something, other than writing to a file.
 func (s *diskServer) change(packet []byte) (request, bool) {
@@ -423,6 +450,19 @@ func TestDiskServer(t *testing.T) {
 				t.Error("an answer that was lost has arrived")
 			}
 			has("c", "two")
+
+			// Nobody has the permission. Everything else goes on.
+			client = dial()
+			s.watch(nil)
+			s.refuse(func(r request) bool { return r.path == "c" })
+			if err := client.Remove("c"); !errors.Is(err, os.ErrPermission) {
+				t.Errorf("a request that was refused: %v", err)
+			}
+			if err := client.Remove("sub/a"); err != nil {
+				t.Error(err)
+			}
+			has("c", "two")
+			s.refuse(nil)
 
 			// The request is lost.
 			client = dial()

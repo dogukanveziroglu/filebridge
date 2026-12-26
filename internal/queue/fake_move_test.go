@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -83,6 +82,8 @@ func (v *server) rename(from, to string) {
 	change(v.closed, from, to)
 	change(v.stamps, from, to)
 	change(v.relative, from, to)
+	change(v.stuck, from, to)
+	change(v.disks, from, to)
 }
 
 func change[V any](all map[string]V, from, to string) {
@@ -152,6 +153,9 @@ func (f *fakeFiles) Move(ctx context.Context, m Move) error {
 	if m.Kind == "" && !m.Ask {
 		f.broken = append(f.broken, "a move without a kind: "+m.From)
 	}
+	if !m.Ask {
+		f.checkMove(v, from.Path, to.Path)
+	}
 	err, ready := v.check(m, from.Path, to.Path)
 	if ready && f.refuse != nil {
 		err = f.refuse(m)
@@ -190,7 +194,8 @@ func (f *fakeFiles) Move(ctx context.Context, m Move) error {
 // goal is the path that something gets, with its folder as the server writes it.
 func (v *server) goal(path string) string {
 	dir, name := split(path)
-	return join(v.actual(dir), name)
+	dir = v.actual(dir)
+	return join(cmp.Or(v.links[dir], dir), name)
 }
 
 // check is what Move does before it asks for the rename. The result is true if that can be done.
@@ -239,7 +244,8 @@ func (f *fakeFiles) TrashFolder(ctx context.Context, folder wire.Location, opera
 	if v.noDot {
 		name = VisibleTrashName
 	}
-	dir := v.actual(folder.Path)
+	given := v.actual(folder.Path)
+	dir := cmp.Or(v.links[given], given)
 	path := join(dir, name)
 	switch {
 	case v.noMove:
@@ -257,11 +263,9 @@ func (f *fakeFiles) TrashFolder(ctx context.Context, folder wire.Location, opera
 		v.folders[path] = true
 	}
 	f.mu.Unlock()
+	path = given + strings.TrimPrefix(path, dir) // whoever comes through a link does not notice that
 	return path, cmp.Or(err, f.pass(ctx, "after trash "+folder.Connection+":"+folder.Path))
 }
-
-// Erase implements Files. Nothing in the queue asks for it yet.
-func (f *fakeFiles) Erase(context.Context, Erase, Erasing) error { return errors.ErrUnsupported }
 
 // Tidy implements Files.
 func (f *fakeFiles) Tidy(ctx context.Context, at wire.Location) {
@@ -274,15 +278,12 @@ func (f *fakeFiles) Tidy(ctx context.Context, at wire.Location) {
 	if !randomOperation.MatchString(at.Path) {
 		f.broken = append(f.broken, "a folder of the user was to be removed: "+at.Path)
 	}
-	for _, paths := range []func(func(string) bool){keys(v.files), keys(v.folders), keys(v.others)} {
-		for path := range paths {
-			if strings.HasPrefix(path, at.Path+"/") {
-				return
-			}
-		}
+	path := v.actual(at.Path)
+	if len(v.inside(path)) > 1 {
+		return
 	}
-	delete(v.folders, at.Path)
-	delete(v.stamps, at.Path)
+	delete(v.folders, path)
+	delete(v.stamps, path)
 }
 
 // timeOf returns the time of a folder.
@@ -351,9 +352,17 @@ func (b *bench) putBack(id string) wire.Transfer {
 	return tr
 }
 
+// trashOfConnection stands for the entries of one connection, or of all of them if it is empty.
+func trashOfConnection(connection string) (which wire.TrashFilter) {
+	if connection != "" {
+		which.Connection = &connection
+	}
+	return which
+}
+
 func (b *bench) trash(connection string) []wire.TrashEntry {
 	b.t.Helper()
-	page, err := b.Trash(b.t.Context(), connection, "")
+	page, err := b.Trash(b.t.Context(), trashOfConnection(connection), "")
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -370,6 +379,9 @@ func (b *bench) clean(t *testing.T) {
 	})
 	if n := b.count("SELECT count(*) FROM uploads WHERE step <> 'copy'"); n != 0 {
 		t.Errorf("%d moves are left", n)
+	}
+	if n := b.count("SELECT count(*) FROM (SELECT 1 FROM trash GROUP BY connection, place HAVING count(*) > 1)"); n != 0 {
+		t.Errorf("%d places have more than one entry", n)
 	}
 	// Clients take these codes for a proof that nothing has happened.
 	proofs := []wire.Code{wire.CodeExists, wire.CodeChanged, wire.CodeCannotMove, wire.CodePathNotFound, wire.CodeNotAFolder, wire.CodeRemoteDenied, wire.CodeBadRequest, wire.CodeInUse}

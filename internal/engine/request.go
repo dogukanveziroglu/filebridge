@@ -79,7 +79,7 @@ func (c *realCore) mayMove(ctx context.Context, n wire.NewTransfer, connections 
 		case isShare(connections[source.Connection], source.Path):
 			return refuse("sources", "%q is a share, which cannot be moved or deleted", source.Path)
 		case n.Operation == wire.OperationDelete && isInTrash(source.Path):
-			return refuse("sources", "%q is in the trash already; this version cannot delete anything for good", source.Path)
+			return refuse("sources", "%q is in the trash already; to delete it for good, choose it in the list of the trash", source.Path)
 		}
 		paths[source.Connection] = append(paths[source.Connection], source.Path)
 	}

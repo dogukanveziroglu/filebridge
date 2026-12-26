@@ -88,6 +88,8 @@ func wordsFor(t wire.Transfer) words {
 		return words{"deleted", "entries moved to the trash", "What has been deleted so far is in the trash."}
 	case t.Operation == wire.OperationRestore:
 		return words{"put back", "entries put back", "What is not back yet stays in the trash."}
+	case t.Operation == wire.OperationErase:
+		return words{"deleted for good", "entries deleted for good", "What is not deleted yet stays in the trash."}
 	}
 	return words{"copied", "files copied", "Files that were only half copied begin anew."}
 }
@@ -103,6 +105,9 @@ func describeTransfer(t wire.Transfer) string {
 	}
 	if !isCopy(t) { // the server does the work, and nobody sees how many bytes are done
 		parts = append(parts, fmt.Sprintf("%d of %d %s", t.Files.Done, t.Files.Total, wordsFor(t).count))
+		if t.Erased > 0 { // nobody knows how many there are inside of the folders
+			parts = append(parts, fmt.Sprintf("%d files and folders gone so far", t.Erased))
+		}
 		return strings.Join(append(parts, notDone(t)...), ", ")
 	}
 	if t.State == wire.TransferActive && t.Bytes.Total > 0 && t.Scanned {

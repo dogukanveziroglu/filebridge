@@ -12,6 +12,7 @@ function transfer(change: Partial<Transfer>): Transfer {
     on_conflict: 'keep_both',
     folders: [],
     in_trash: 0,
+    erased: 0,
     state: 'active',
     reason: null,
     scanned: true,

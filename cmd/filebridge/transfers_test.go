@@ -20,14 +20,19 @@ import (
 
 // fakeQueue has one transfer, which takes the next step whenever somebody asks for it.
 type fakeQueue struct {
-	mu      sync.Mutex
-	steps   []wire.Transfer               // the last one stays
-	pages   map[string]wire.TransferItems // by state and cursor
-	trash   map[string]wire.Trash         // by connection and cursor
-	created *wire.NewTransfer
-	calls   []string
-	fail    map[string]error // the calls that fail
-	asked   func()           // called by Get, if set
+	mu        sync.Mutex
+	steps     []wire.Transfer               // the last one stays
+	pages     map[string]wire.TransferItems // by state and cursor
+	trash     map[string]wire.Trash         // by connection and cursor
+	which     wire.TrashFilter              // by the last Trash
+	erases    []wire.EraseTrash
+	forget    *wire.ForgetTrash
+	forgotten []wire.TrashEntry // what ForgetEntries has taken off the list
+	refuse    func() error      // the answer of EraseTrash, if set
+	created   *wire.NewTransfer
+	calls     []string
+	fail      map[string]error // the calls that fail
+	asked     func()           // called by Get at its end, if set
 }
 
 func (q *fakeQueue) call(name string) (wire.Transfer, error) {
@@ -70,14 +75,14 @@ func (q *fakeQueue) List(context.Context) ([]wire.Transfer, error) {
 }
 
 func (q *fakeQueue) Get(_ context.Context, id string) (wire.Transfer, error) {
-	if q.asked != nil {
-		q.asked()
-	}
 	t, err := q.call("get " + id)
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	if len(q.steps) > 1 {
 		q.steps = q.steps[1:]
+	}
+	q.mu.Unlock()
+	if q.asked != nil { // last, because what it does can lead to the next question at once
+		q.asked()
 	}
 	return t, err
 }
@@ -535,6 +540,11 @@ func TestDescribeTransfer(t *testing.T) {
 	if got := describeTransfer(wire.Transfer{State: wire.TransferFinished, Scanned: true}); got != "finished, 0 of 0 files copied, 0 B of 0 B" {
 		t.Errorf("an empty transfer: %q", got)
 	}
+	erase := taking(wire.OperationErase, wire.TransferActive, 1)
+	erase.Erased = 12345
+	if got := describeTransfer(erase); got != "active, 1 of 3 entries deleted for good, 12345 files and folders gone so far" {
+		t.Errorf("an erase: %q", got)
+	}
 	for size, want := range map[int64]string{0: "0 B", 1023: "1023 B", 1024: "1.0 KiB", 1536 << 20: "1.5 GiB", 1<<63 - 1: "8192.0 PiB"} {
 		if got := formatSize(size); got != want {
 			t.Errorf("%d: got %q, want %q", size, got, want)
@@ -546,13 +556,33 @@ func (q *fakeQueue) Restore(_ context.Context, id string) (wire.Transfer, error)
 	return q.call("restore " + id)
 }
 
-func (q *fakeQueue) Trash(_ context.Context, connection, cursor string) (wire.Trash, error) {
+func (q *fakeQueue) Trash(_ context.Context, which wire.TrashFilter, cursor string) (wire.Trash, error) {
 	if err := q.fail["trash"]; err != nil {
 		return wire.Trash{}, err
+	}
+	q.which = which
+	connection := ""
+	if which.Connection != nil {
+		connection = *which.Connection
 	}
 	return q.trash[connection+cursor], nil
 }
 
 func (q *fakeQueue) RestoreTrash(_ context.Context, ids []string) (wire.Transfer, error) {
 	return q.call("restore trash " + strings.Join(ids, " "))
+}
+
+func (q *fakeQueue) EraseTrash(_ context.Context, e wire.EraseTrash) (wire.Transfer, error) {
+	q.erases = append(q.erases, e)
+	if q.refuse != nil {
+		if err := q.refuse(); err != nil {
+			return wire.Transfer{}, err
+		}
+	}
+	return q.call("erase")
+}
+
+func (q *fakeQueue) ForgetEntries(_ context.Context, f wire.ForgetTrash) (wire.ForgottenTrash, error) {
+	q.forget = &f
+	return wire.ForgottenTrash{Removed: 2, Entries: q.forgotten}, q.fail["forget"]
 }
