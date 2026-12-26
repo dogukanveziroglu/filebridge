@@ -83,9 +83,10 @@ type item struct {
 	// hasOld says that an old file has gone to the trash for this upload. So the temporary file keeps the permissions
 	// that it has from that one, whatever has the name since then.
 	hasOld bool
-	// rights are the permissions that the temporary file has from an old one, and warning says what it could not get.
-	rights  *rcl.Rights
-	warning string
+	// rights are the permissions that the temporary file has from an old one, before are those that it had until then, and warning
+	// says what it could not get.
+	rights, before *rcl.Rights
+	warning        string
 	// newMode is what the temporary file needs to get the permissions of a new file, if it replaces none after
 	// all. It is 0 if it has them.
 	newMode iofs.FileMode
