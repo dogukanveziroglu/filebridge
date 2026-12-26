@@ -475,14 +475,19 @@ func (r *renaming) look(ctx context.Context) (place, error) {
 	}
 	isAtNew, newErr := isThere(ctx, r.b, r.to)
 	// Apache says so of a link that leads nowhere, as in the trash (tested with 2.4.66). What nobody may look at is
-	// there, as long as this is not the answer about both places.
+	// there, as long as this is not the answer about both places, or about every name in the folder.
 	if !isClosed && isDenied(newErr) {
-		isAtNew, newErr = true, nil
+		if isNobody, err := isThere(ctx, r.b, below(folderOf(r.to), nobody)); err == nil && !isNobody {
+			isAtNew, newErr = true, nil
+		}
 	} else if isClosed && newErr == nil {
 		isAtOld, err = true, nil
 	}
 	return placeOf(isAtOld, isAtNew), cmp.Or(err, newErr)
 }
+
+// nobody is a name that nothing ever has.
+const nobody = "fb-nobody.partial"
 
 func (r *renaming) placeIn(names []string) place {
 	return placeOf(slices.Contains(names, nameOf(r.from)), slices.Contains(names, nameOf(r.to)))

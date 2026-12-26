@@ -760,6 +760,12 @@ func (x *replacing) putAway(ctx, long context.Context) (*queue.Kept, bool, error
 	if err := x.keepRights(long); err != nil || x.no != 0 {
 		return nil, false, err
 	}
+	// If the first rename has taken that long, the next look reads a small file once more. A large one goes on, because the old
+	// file would go back first, and a server that is always that slow would never get the new one. It has answered all the
+	// time, so it has not started again.
+	if age := wallClock().Sub(x.item.proven); (age < 0 || age > commitSoon) && x.r.Size <= readsSoon {
+		return nil, false, nil
+	}
 	return x.putNew(long)
 }
 

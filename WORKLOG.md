@@ -290,3 +290,13 @@
 - **Done:** an upload whose last answer nobody has heard is remembered until the next call.
 - **Result:** the test asks in both orders now, and the second one fails each time without the correction.
 - **Files:** `internal/rcl/transfer/files.go`, `upload.go`
+
+## 2026-12-26 23:12 — What two reviewers have found in the replacing of files
+- **Folders:** with strange `XDG` variables, the folder for temporary files could have the connections in it, and the engine empties that folder when it starts. It refuses to start now. Two engines with different settings could also share one state folder, with one list of transfers. That folder has a lock of its own.
+- **Permissions over SFTP:** the new version of a private file was open for a moment before it was closed for others, and whoever opened it then could read what came later. It is made in a folder that only the user can enter now. Changes go to the open file and not to its name, because somebody could put a link there that leads to a private file. If a server says yes to a change of the group and does nothing, that is seen.
+- **Answers:** a wait for the end of a lost deletion begins also if the server answers with a refusal; before, it never ended. A folder that nobody may look into does not say any more that a file has arrived there. A link on ProFTPD is not taken for a file if the server refuses the list. If the first rename has taken more than ten seconds, a small file is proven again before it gets the name.
+- **SMB:** if a folder had `[` in its name, the search for a second spelling of a file could look into another folder.
+- **Moves:** the question whether something may be moved could wait ten minutes for a dead network drive in the first part of this work (#18), because its limit of three seconds was only in the second one.
+- **Not done:** one request in place of a list for each file over FTP. That is about speed, and in the plan.
+- **Result:** each correction has a test that fails without it.
+- **Files:** `internal/rcl/rights.go`, `replace.go`, `ftp_connection.go`, `internal/rcl/transfer/`, `internal/engine/engine.go`, `internal/home/home.go`

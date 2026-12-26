@@ -589,3 +589,28 @@ func TestMoveThroughAWrapperReplacesNothing(t *testing.T) {
 		wantTree(t, below.root, map[string]string{"new/": "", "new/photo.jpg": "the only photo", "new/other.jpg": "another"})
 	}
 }
+
+// A server that lets nobody look into a folder says the same about each name in it. That does not mean that a thing has
+// arrived there, also if nobody knows whether a MOVE was sent, and the thing is not at its old place.
+func TestMoveAgainToAClosedFolder(t *testing.T) {
+	t.Parallel()
+	for _, isShown := range []bool{true, false} {
+		to := webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool {
+			isClosed := strings.HasPrefix(r.URL.Path, "/closed/") && (!isShown || strings.TrimPrefix(r.URL.Path, "/closed/") != "")
+			if isClosed && r.Method != "MOVE" {
+				w.WriteHeader(http.StatusForbidden)
+			}
+			return isClosed && r.Method != "MOVE"
+		})
+		to.write("closed/x", "X")
+		m := newMove(to, "a", "closed/new", wire.File)
+		m.Again = true
+		if err := New(runtime).Move(t.Context(), m); err == nil || errors.Is(err, queue.ErrPartly) {
+			t.Errorf("shown %v: got error %v", isShown, err)
+		}
+		m.Ask = true
+		if err := New(runtime).Move(t.Context(), m); err == nil || errors.Is(err, queue.ErrPartly) {
+			t.Errorf("shown %v, only asked: got error %v", isShown, err)
+		}
+	}
+}

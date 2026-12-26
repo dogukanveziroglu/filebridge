@@ -630,6 +630,9 @@ func discard(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item, hasSo
 		if err := discardPartial(ctx, b, u); err != nil {
 			return err
 		}
+		if err := b.RemoveApart(ctx, partial(u)); err != nil {
+			return err
+		}
 		i.settle()
 		return nil
 	}

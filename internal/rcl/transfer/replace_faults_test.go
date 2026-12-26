@@ -146,7 +146,7 @@ func isRename(request string) bool {
 
 // fatesOf returns what can happen to a request. If it changes nothing, a lost answer is all.
 func fatesOf(request string) []fate {
-	if isRename(request) || request == "SETSTAT" || request == "CREATE" {
+	if isRename(request) || request == "FSETSTAT" || request == "CREATE" {
 		return []fate{lost, mute, tardy}
 	}
 	return []fate{lost}
@@ -196,7 +196,7 @@ var faultyServers = map[string]func(t testing.TB, f *faults) *target{
 
 func faultySFTP(t testing.TB, f *faults, replaces bool) *target {
 	names := map[byte]string{
-		3: "OPEN", 4: "CLOSE", 5: "READ", 6: "WRITE", 7: "LSTAT", 8: "FSTAT", 9: "SETSTAT", 11: "OPENDIR", 12: "READDIR",
+		3: "OPEN", 4: "CLOSE", 5: "READ", 6: "WRITE", 7: "LSTAT", 8: "FSTAT", 9: "SETSTAT", 10: "FSETSTAT", 11: "OPENDIR", 12: "READDIR",
 		13: "REMOVE", 14: "MKDIR", 16: "REALPATH", 17: "STAT", 18: "RENAME", 19: "READLINK", 200: "EXTENDED",
 	}
 	return trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), Replaces: replaces, OnRequest: func(packet []byte) testssh.Fate {
@@ -241,9 +241,10 @@ func (f *faults) serveSMB(client net.Conn, address string) {
 		5: "CREATE", 6: "CLOSE", 8: "READ", 9: "WRITE", 11: "IOCTL", 14: "QUERYDIR", 16: "QUERYINFO", 17: "SETINFO",
 	}
 	var mu sync.Mutex
-	isMute, answered := false, make(chan struct{}, 1)
+	isMute, answered := false, make(chan struct{})
 	go func() {
 		defer func() { _ = client.Close() }()
+		defer close(answered) // also if the server ends the connection without an answer
 		for {
 			packet, err := readSMB(server)
 			if err != nil {
@@ -253,7 +254,6 @@ func (f *faults) serveSMB(client net.Conn, address string) {
 			stop := isMute
 			mu.Unlock()
 			if stop {
-				answered <- struct{}{}
 				return
 			}
 			if _, err := client.Write(packet); err != nil {
@@ -580,4 +580,28 @@ func testReplaceOutlivesItsCall(t *testing.T, isOver bool) {
 	}
 	to.wantFile(t, "a", theNew)
 	to.wantFile(t, old.Place, theOld)
+}
+
+// The first rename takes so long that the proof of the new file is too old when the answer comes, and the server has damaged
+// that file meanwhile. It does not get the name.
+func TestReplaceProvesAgainAfterASlowRename(t *testing.T) {
+	for name, make := range faultyServers {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			first := slices.IndexFunc(requestsOf(t, make), isRename) + 1
+			f := &faults{}
+			s := newScene(t, make(t, f))
+			f.before = func(n int) {
+				if n == first {
+					s.files.items[s.u.Item].proven = wallClock().Add(-time.Hour)
+					s.write(s.temp(), damaged)
+				}
+			}
+			f.arm(t, nil)
+			if kept, err := s.replace(t, f); !errors.Is(err, queue.ErrDamaged) || kept.Old != nil {
+				t.Errorf("%+v, %v", kept, err)
+			}
+			s.wantFiles(t, map[string]string{s.temp(): damaged, "a.txt": theOld})
+		})
+	}
 }

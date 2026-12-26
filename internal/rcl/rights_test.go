@@ -16,7 +16,7 @@ type fakeFile struct {
 	now                                           Rights
 	was                                           Rights
 	noChmod, noOwner, noGroup, noList, noRemoving error
-	ignoresChmod                                  bool
+	ignoresChmod, ignoresOwner                    bool
 	isLost                                        bool // the connection
 	leaked                                        bool
 }
@@ -58,6 +58,9 @@ func (f *fakeFile) chown(uid, gid int) error {
 	if gid != f.now.gid && f.noGroup != nil {
 		return f.noGroup
 	}
+	if f.ignoresOwner {
+		return nil
+	}
 	f.now.uid, f.now.gid = uid, gid
 	f.check()
 	return nil
@@ -90,32 +93,33 @@ func TestTakeRights(t *testing.T) {
 		warns    bool
 		err      error
 	}{
-		"private file":         {was: Rights{mode: 0o600}, now: Rights{mode: 0o600}, want: 0o600},
-		"program":              {was: Rights{mode: 0o755}, now: Rights{mode: 0o600}, want: 0o755},
-		"closed for its owner": {was: Rights{mode: 0o040}, now: Rights{mode: 0o600}, want: 0o440},
-		"new file was open":    {was: Rights{mode: 0o600}, now: Rights{mode: 0o664}, want: 0o600},
-		"other group":          {was: Rights{mode: 0o660, gid: 7}, now: Rights{mode: 0o664}, want: 0o660},
-		"other owner":          {was: Rights{mode: 0o640, uid: 7, gid: 7}, now: Rights{mode: 0o600}, want: 0o640},
-		"owner of others":      {was: Rights{mode: 0o640, uid: 7, gid: 7}, now: Rights{mode: 0o600}, file: fakeFile{noOwner: denied}, want: 0o640, warns: true},
-		"private, of others":   {was: Rights{mode: 0o600, uid: 7}, now: Rights{mode: 0o600}, file: fakeFile{noOwner: denied}, want: 0o600, warns: true},
-		"group of others":      {was: Rights{mode: 0o664, gid: 7}, now: Rights{mode: 0o664}, file: fakeFile{noGroup: denied}, want: 0o644, warns: true},
-		"closed for a group":   {was: Rights{mode: 0o604, gid: 7}, now: Rights{mode: 0o600}, file: fakeFile{noGroup: denied}, want: 0o600, warns: true},
-		"less for a group":     {was: Rights{mode: 0o757, gid: 7}, now: Rights{mode: 0o600}, file: fakeFile{noGroup: denied}, want: 0o755, warns: true},
-		"open for all":         {was: Rights{mode: 0o666, gid: 7}, now: Rights{mode: 0o600}, file: fakeFile{noGroup: denied}, want: 0o666},
-		"readable for all":     {was: Rights{mode: 0o444, gid: 7}, now: Rights{mode: 0o644}, file: fakeFile{noGroup: denied}, want: 0o444},
-		"list for nobody":      {was: Rights{mode: 0o600, list: list}, now: Rights{mode: 0o600}, file: fakeFile{noList: denied}, want: 0o600},
-		"list":                 {was: Rights{mode: 0o660, list: list}, now: Rights{mode: 0o664}, want: 0o660},
-		"list and group":       {was: Rights{mode: 0o660, gid: 7, list: list}, now: Rights{mode: 0o664}, file: fakeFile{noGroup: denied}, want: 0o600, warns: true},
-		"list that shuts out":  {was: Rights{mode: 0o644, list: list}, now: Rights{mode: 0o600}, file: fakeFile{noList: denied}, want: 0o600, warns: true},
-		"no lists":             {was: Rights{mode: 0o660, list: list}, now: Rights{mode: 0o600}, file: fakeFile{noList: errors.ErrUnsupported}, want: 0o600, warns: true},
-		"list of the folder":   {was: Rights{mode: 0o644}, now: Rights{mode: 0o664, list: inherited}, want: 0o644},
-		"list stays":           {was: Rights{mode: 0o644}, now: Rights{mode: 0o600, list: inherited}, file: fakeFile{noRemoving: denied}, err: os.ErrPermission},
-		"nothing can change":   {was: Rights{mode: 0o777}, now: Rights{mode: 0o777}, file: fakeFile{noChmod: denied}, want: 0o777},
-		"cannot be opened":     {was: Rights{mode: 0o644}, now: Rights{mode: 0o600}, file: fakeFile{noChmod: denied}, want: 0o600, warns: true},
-		"cannot be closed":     {was: Rights{mode: 0o600}, now: Rights{mode: 0o644}, file: fakeFile{noChmod: denied}, err: ErrTooOpen},
-		"says that it is":      {was: Rights{mode: 0o600}, now: Rights{mode: 0o644}, file: fakeFile{ignoresChmod: true}, err: ErrTooOpen},
-		"cannot get its group": {was: Rights{mode: 0o600, gid: 7}, now: Rights{mode: 0o644}, file: fakeFile{noChmod: denied}, err: ErrTooOpen},
-		"connection lost":      {was: Rights{mode: 0o600}, now: Rights{mode: 0o644}, file: fakeFile{isLost: true}, err: pkgsftp.ErrSSHFxConnectionLost},
+		"private file":          {was: Rights{mode: 0o600}, now: Rights{mode: 0o600}, want: 0o600},
+		"program":               {was: Rights{mode: 0o755}, now: Rights{mode: 0o600}, want: 0o755},
+		"closed for its owner":  {was: Rights{mode: 0o040}, now: Rights{mode: 0o600}, want: 0o440},
+		"new file was open":     {was: Rights{mode: 0o600}, now: Rights{mode: 0o664}, want: 0o600},
+		"other group":           {was: Rights{mode: 0o660, gid: 7}, now: Rights{mode: 0o664}, want: 0o660},
+		"other owner":           {was: Rights{mode: 0o640, uid: 7, gid: 7}, now: Rights{mode: 0o600}, want: 0o640},
+		"owner of others":       {was: Rights{mode: 0o640, uid: 7, gid: 7}, now: Rights{mode: 0o600}, file: fakeFile{noOwner: denied}, want: 0o640, warns: true},
+		"private, of others":    {was: Rights{mode: 0o600, uid: 7}, now: Rights{mode: 0o600}, file: fakeFile{noOwner: denied}, want: 0o600, warns: true},
+		"group of others":       {was: Rights{mode: 0o664, gid: 7}, now: Rights{mode: 0o664}, file: fakeFile{noGroup: denied}, want: 0o644, warns: true},
+		"closed for a group":    {was: Rights{mode: 0o604, gid: 7}, now: Rights{mode: 0o600}, file: fakeFile{noGroup: denied}, want: 0o600, warns: true},
+		"less for a group":      {was: Rights{mode: 0o757, gid: 7}, now: Rights{mode: 0o600}, file: fakeFile{noGroup: denied}, want: 0o755, warns: true},
+		"open for all":          {was: Rights{mode: 0o666, gid: 7}, now: Rights{mode: 0o600}, file: fakeFile{noGroup: denied}, want: 0o666},
+		"readable for all":      {was: Rights{mode: 0o444, gid: 7}, now: Rights{mode: 0o644}, file: fakeFile{noGroup: denied}, want: 0o444},
+		"list for nobody":       {was: Rights{mode: 0o600, list: list}, now: Rights{mode: 0o600}, file: fakeFile{noList: denied}, want: 0o600},
+		"list":                  {was: Rights{mode: 0o660, list: list}, now: Rights{mode: 0o664}, want: 0o660},
+		"list and group":        {was: Rights{mode: 0o660, gid: 7, list: list}, now: Rights{mode: 0o664}, file: fakeFile{noGroup: denied}, want: 0o600, warns: true},
+		"list that shuts out":   {was: Rights{mode: 0o644, list: list}, now: Rights{mode: 0o600}, file: fakeFile{noList: denied}, want: 0o600, warns: true},
+		"no lists":              {was: Rights{mode: 0o660, list: list}, now: Rights{mode: 0o600}, file: fakeFile{noList: errors.ErrUnsupported}, want: 0o600, warns: true},
+		"list of the folder":    {was: Rights{mode: 0o644}, now: Rights{mode: 0o664, list: inherited}, want: 0o644},
+		"list stays":            {was: Rights{mode: 0o644}, now: Rights{mode: 0o600, list: inherited}, file: fakeFile{noRemoving: denied}, err: os.ErrPermission},
+		"nothing can change":    {was: Rights{mode: 0o777}, now: Rights{mode: 0o777}, file: fakeFile{noChmod: denied}, want: 0o777},
+		"cannot be opened":      {was: Rights{mode: 0o644}, now: Rights{mode: 0o600}, file: fakeFile{noChmod: denied}, want: 0o600, warns: true},
+		"cannot be closed":      {was: Rights{mode: 0o600}, now: Rights{mode: 0o644}, file: fakeFile{noChmod: denied}, err: ErrTooOpen},
+		"says that it is":       {was: Rights{mode: 0o600}, now: Rights{mode: 0o644}, file: fakeFile{ignoresChmod: true}, err: ErrTooOpen},
+		"says it has the group": {was: Rights{mode: 0o664, gid: 7}, now: Rights{mode: 0o664}, file: fakeFile{ignoresOwner: true}, want: 0o644, warns: true},
+		"cannot get its group":  {was: Rights{mode: 0o600, gid: 7}, now: Rights{mode: 0o644}, file: fakeFile{noChmod: denied}, err: ErrTooOpen},
+		"connection lost":       {was: Rights{mode: 0o600}, now: Rights{mode: 0o644}, file: fakeFile{isLost: true}, err: pkgsftp.ErrSSHFxConnectionLost},
 	} {
 		file := test.file
 		file.was, file.now = test.was, test.now
@@ -131,6 +135,26 @@ func TestTakeRights(t *testing.T) {
 			if err == nil && file.leaked != wasOpen {
 				t.Errorf("%s: more people could read it for a moment", name)
 			}
+		}
+	}
+}
+
+// What a new file may be open for is less if it does not have the group or the access list of the old one.
+func TestRightsForANewFile(t *testing.T) {
+	list := []byte("the list")
+	for _, test := range []struct {
+		was       Rights
+		same, not fs.FileMode
+	}{
+		{Rights{mode: 0o600}, 0, 0},
+		{Rights{mode: 0o644}, 0o044, 0o044},
+		{Rights{mode: 0o664}, 0o064, 0o044},
+		{Rights{mode: 0o640}, 0o040, 0},
+		{Rights{mode: 0o604}, 0o004, 0},
+		{Rights{mode: 0o777, list: list}, 0o077, 0},
+	} {
+		if same, not := test.was.forNew(true), test.was.forNew(false); same != test.same || not != test.not {
+			t.Errorf("%o: got %o and %o, want %o and %o", test.was.mode, same, not, test.same, test.not)
 		}
 	}
 }

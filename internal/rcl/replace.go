@@ -128,14 +128,18 @@ func (b *Backend) HasTwin(ctx context.Context, name string) (bool, error) {
 	}, encoding.FromStandardName(last))
 	var names []string
 	err = onSMB(ctx, f, name, func(share *smb2.Share, below string) error {
-		found, err := share.Glob(below[:strings.LastIndex(below, `\`)+1] + pattern)
+		above := below[:strings.LastIndex(below, `\`)+1]
+		if strings.ContainsAny(above, "*?[") {
+			return nil // the library would take it for a pattern too, and look into other folders
+		}
+		found, err := share.Glob(above + pattern)
 		for _, other := range found {
 			names = append(names, encoding.ToStandardName(other[strings.LastIndex(other, `\`)+1:]))
 		}
 		return err
 	})
 	isAlike := func(other string) bool { return strings.EqualFold(other, last) }
-	if err != nil || !slices.ContainsFunc(names, isAlike) { // the path can have a character of a pattern
+	if err != nil || !slices.ContainsFunc(names, isAlike) { // the name can have another character of a pattern
 		if names, _, err = b.NamesIn(ctx, strings.TrimSuffix(folder, "/")); err != nil {
 			return false, err
 		}

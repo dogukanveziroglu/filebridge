@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
+	"strings"
 
 	pkgsftp "github.com/pkg/sftp"
 	"github.com/rclone/rclone/backend/local"
@@ -31,6 +33,20 @@ func (r *Rights) Equal(other *Rights) bool {
 	return other != nil && r.mode == other.mode && r.uid == other.uid && r.gid == other.gid && bytes.Equal(r.list, other.list)
 }
 
+// forNew returns the bits for everybody but the owner that a new file can have without being open to more people than r. Without the
+// group or the access list of r, whoever they let in or shut out is one of the others for the new file, and some of those are
+// in its group. So both get only what everybody could do before.
+func (r *Rights) forNew(hasGroupAndList bool) fs.FileMode {
+	if hasGroupAndList {
+		return r.mode & forOthers
+	}
+	if r.list != nil {
+		return 0 // it can shut out anybody
+	}
+	both := r.mode >> 3 & r.mode & 0o7
+	return both<<3 | both
+}
+
 // private is the mode of a file that only its owner can read.
 const private fs.FileMode = 0o600
 
@@ -53,12 +69,12 @@ var ErrTooOpen = errors.New("more people could read or change the new file than 
 // permissions, so nobody can read the new content meanwhile who could not read the old one. mode is what
 // SetMode needs to give it the permissions that every new file gets there, or 0 if it has them already.
 func (b *Backend) MakePrivate(ctx context.Context, name, old string) (mode fs.FileMode, err error) {
-	var first, now fs.FileMode
+	var first, now fs.FileMode // of every new file there, and of this one
 	switch f := b.Fs.(type) {
 	case *local.Fs:
 		first, now, err = makePrivateOnDisk(pathOnDisk(f, name))
 	case *sftp.Fs:
-		first, now, err = makePrivateOnSFTP(ctx, f, name)
+		first, now, err = b.makePrivateOnSFTP(ctx, f, name, old)
 	default:
 		err = errors.ErrUnsupported
 	}
@@ -70,7 +86,11 @@ func (b *Backend) MakePrivate(ctx context.Context, name, old string) (mode fs.Fi
 		if err != nil {
 			return 0, err
 		}
-		if now&^was.mode&forOthers != 0 {
+		has, err := b.rightsOf(ctx, name)
+		if err != nil {
+			return 0, err
+		}
+		if now&^was.forNew(has.gid == was.gid && bytes.Equal(has.list, was.list))&forOthers != 0 {
 			return 0, ErrTooOpen
 		}
 	}
@@ -81,36 +101,129 @@ func (b *Backend) MakePrivate(ctx context.Context, name, old string) (mode fs.Fi
 }
 
 // makePrivateOnSFTP returns the mode that every new file gets there, and the one that the file has.
-func makePrivateOnSFTP(ctx context.Context, f *sftp.Fs, name string) (first, now fs.FileMode, err error) {
+//
+// The library cannot send the mode together with the request for the file. So a new file is open at first for whoever the
+// server opens it for, and somebody who opens it in that moment would see what is written into it later.
+func (b *Backend) makePrivateOnSFTP(ctx context.Context, f *sftp.Fs, name, old string) (first, now fs.FileMode, err error) {
 	defer keepOpen(f)()
 	client, _, err := askSFTP(ctx, f, name)
 	if client == nil {
 		return 0, 0, err
 	}
 	path := pathOnSFTP(f, name)
-	file, err := client.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	open, closed, err := makeOnSFTP(client, path)
+	if err != nil || open.mode&forOthers == 0 {
+		return open.mode, closed.mode, err
+	}
+	was, err := b.rightsOf(ctx, old)
+	if errors.Is(err, os.ErrNotExist) { // it has gone meanwhile, and nobody knows for whom it was open
+		was, err = &Rights{}, nil
+	}
 	if err != nil {
 		return 0, 0, err
 	}
-	if err := file.Close(); err != nil {
+	if open.mode&^was.forNew(open.gid == was.gid)&forOthers == 0 {
+		return open.mode, closed.mode, nil
+	}
+	if err := RemoveOnSFTP(client, path); err != nil {
 		return 0, 0, err
+	}
+	return makeApart(client, path)
+}
+
+// makeOnSFTP makes an empty file and closes it for others. It returns the permissions before and after that.
+func makeOnSFTP(client *pkgsftp.Client, path string) (open, closed Rights, err error) {
+	file, err := client.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	if err != nil {
+		return open, closed, err
+	}
+	if err := file.Close(); err != nil {
+		return open, closed, err
 	}
 	info, err := client.Lstat(path)
 	if err != nil {
+		return open, closed, err
+	}
+	if open = rightsOnSFTP(info); open.mode&forOthers == 0 {
+		return open, open, nil
+	}
+	info, err = closeOnSFTP(client, path, private)
+	if err != nil {
+		return open, closed, err
+	}
+	return open, rightsOnSFTP(info), nil
+}
+
+// closeOnSFTP gives something a mode and describes it. Some servers refuse this, and others say yes and do nothing.
+func closeOnSFTP(client *pkgsftp.Client, path string, mode fs.FileMode) (os.FileInfo, error) {
+	if err := client.Chmod(path, mode); err != nil && !IsAnswerOfSFTP(err) {
+		return nil, err
+	}
+	return client.Lstat(path)
+}
+
+// makeApart makes an empty file that nobody else could ever open: in a folder that only its owner can enter, from where it
+// goes to its place. RemoveApart deletes what is left of that if the connection is lost meanwhile.
+func makeApart(client *pkgsftp.Client, name string) (first, now fs.FileMode, err error) {
+	folder, file := apart(name)
+	if err := client.Mkdir(folder); err != nil {
 		return 0, 0, err
 	}
-	first = info.Mode().Perm()
-	if first&forOthers == 0 {
-		return first, first, nil
-	}
-	// Some servers refuse this, and others say yes and do nothing.
-	if err := client.Chmod(path, private); err != nil && !IsAnswerOfSFTP(err) {
+	info, err := client.Lstat(folder)
+	if err != nil {
 		return 0, 0, err
 	}
-	if info, err = client.Lstat(path); err != nil {
+	group := rightsOnSFTP(info).gid // which every new file gets there too
+	// A folder can have a bit that gives its group to all new files in it, and that stays.
+	if info, err = closeOnSFTP(client, folder, info.Mode()&^forOthers); err != nil {
 		return 0, 0, err
 	}
-	return first, info.Mode().Perm(), nil
+	if !info.IsDir() || info.Mode()&forOthers != 0 {
+		return 0, 0, errors.Join(ErrTooOpen, client.RemoveDirectory(folder))
+	}
+	open, closed, err := makeOnSFTP(client, file)
+	if err != nil {
+		return 0, 0, err
+	}
+	if err := client.Rename(file, name); err != nil {
+		return 0, 0, err
+	}
+	// Without its folder, the file is as good. Some servers let nobody delete anything.
+	if err := client.RemoveDirectory(folder); err != nil && !IsAnswerOfSFTP(err) {
+		return 0, 0, err
+	}
+	return open.mode&0o700 | open.forNew(open.gid == group), closed.mode, nil
+}
+
+// apart returns the folder that makeApart uses for a temporary file, and what the file is called there. A temporary name can
+// begin with a dot or not. The folder has the other one of the two names, so whoever knows such a name knows this one too.
+func apart(name string) (folder, file string) {
+	above, last := path.Split(name)
+	folder = above + "." + last
+	if shown, hasDot := strings.CutPrefix(last, "."); hasDot {
+		folder = above + shown
+	}
+	return folder, folder + "/" + last
+}
+
+// RemoveApart deletes what a lost connection can have left of MakePrivate beside the file that it was to make.
+func (b *Backend) RemoveApart(ctx context.Context, name string) error {
+	f, ok := b.Fs.(*sftp.Fs)
+	if !ok {
+		return nil
+	}
+	folder, file := apart(name)
+	defer keepOpen(f)()
+	client, _, err := askSFTP(ctx, f, folder)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := RemoveOnSFTP(client, pathOnSFTP(f, file)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return client.RemoveDirectory(pathOnSFTP(f, folder))
 }
 
 // IsPrivate reports whether only its owner can read a file.
@@ -163,9 +276,17 @@ func takeRights(was Rights, file opened) (warning string, err error) {
 			return "", tooOpen(err)
 		}
 	}
-	// Only root can give a file to another owner. Everybody can give it to a group of his own.
-	if !isOwn && file.chown(was.uid, was.gid) != nil && now.gid != was.gid && file.chown(now.uid, was.gid) != nil {
-		list, warning = nil, "the new file does not have the group of the old one, so fewer people can use it"
+	if !isOwn {
+		// Only root can give a file to another owner. Everybody can give it to a group of his own.
+		if file.chown(was.uid, was.gid) != nil && now.gid != was.gid {
+			_ = file.chown(now.uid, was.gid)
+		}
+		if now, err = file.rights(); err != nil { // some servers say yes and do nothing
+			return "", err
+		}
+		if now.gid != was.gid {
+			list, warning = nil, "the new file does not have the group of the old one, so fewer people can use it"
+		}
 	}
 	if list != nil && !hasList && file.setList(list) != nil {
 		list, warning = nil, "the new file does not have the access list of the old one, so fewer people can use it"
@@ -176,13 +297,7 @@ func takeRights(was Rights, file opened) (warning string, err error) {
 		}
 	}
 	if warning != "" {
-		// Whoever the group or the list let in or shut out is one of the others for the new file, and some of
-		// those are in its group. So both get only what everybody could do before.
-		both := mode >> 3 & mode & 0o7
-		if was.list != nil {
-			both = 0 // it can shut out anybody
-		}
-		cut := mode&0o700 | both<<3 | both
+		cut := mode&0o700 | was.forNew(false)
 		if cut == mode { // such as 0666: nobody has less than before
 			warning = ""
 		}
@@ -247,19 +362,29 @@ func (b *Backend) open(ctx context.Context, name string) (opened, error) {
 		return openOnDisk(pathOnDisk(f, name))
 	case *sftp.Fs:
 		done := keepOpen(f)
-		client, _, err := askSFTP(ctx, f, name)
+		client, info, err := askSFTP(ctx, f, name)
+		if err == nil && !info.Mode().IsRegular() {
+			err = errOther(name)
+		}
 		if err != nil {
 			done()
 			return nil, err
 		}
-		return openedOnSFTP{client, pathOnSFTP(f, name), done}, nil
+		return &openedOnSFTP{client: client, path: pathOnSFTP(f, name), info: info, done: done}, nil
 	}
 	return nil, errors.ErrUnsupported
 }
 
+func errOther(name string) error { return fmt.Errorf("%q is not the same file any more", name) }
+
+// openedOnSFTP opens the file as soon as something has to change. A request with a name follows a link, and somebody who can
+// change the folder could put one there that leads to a private file of the user.
 type openedOnSFTP struct {
 	client *pkgsftp.Client
 	path   string
+	info   os.FileInfo   // what has the path
+	file   *pkgsftp.File // nil until something has changed
+	err    error         // why it was not opened
 	done   func()
 }
 
@@ -271,15 +396,80 @@ func rightsOnSFTP(info os.FileInfo) Rights {
 	return r
 }
 
-func (o openedOnSFTP) rights() (Rights, error) {
-	info, err := o.client.Lstat(o.path)
+// stat describes the open file. Some servers know only questions and changes with a name.
+func (o *openedOnSFTP) stat() (os.FileInfo, error) {
+	info, err := o.file.Stat()
+	if isUnknownToSFTP(err) {
+		return o.client.Lstat(o.path)
+	}
+	return info, err
+}
+
+func (o *openedOnSFTP) rights() (Rights, error) {
+	switch {
+	case o.err != nil:
+		return Rights{}, o.err
+	case o.file == nil:
+		return rightsOnSFTP(o.info), nil
+	}
+	info, err := o.stat()
 	if err != nil {
 		return Rights{}, err
 	}
 	return rightsOnSFTP(info), nil
 }
 
-func (o openedOnSFTP) chmod(mode fs.FileMode) error { return o.client.Chmod(o.path, mode) }
-func (o openedOnSFTP) chown(uid, gid int) error     { return o.client.Chown(o.path, uid, gid) }
-func (o openedOnSFTP) setList([]byte) error         { return errors.ErrUnsupported }
-func (o openedOnSFTP) close()                       { o.done() }
+// open opens what has the path now, and makes sure that this is still the file that o describes.
+func (o *openedOnSFTP) open() error {
+	if o.file != nil || o.err != nil {
+		return o.err
+	}
+	if o.file, o.err = o.client.Open(o.path); o.err != nil {
+		return o.err
+	}
+	now, err := o.stat()
+	if err == nil {
+		was, is := rightsOnSFTP(o.info), rightsOnSFTP(now)
+		if !now.Mode().IsRegular() || !is.Equal(&was) || now.Size() != o.info.Size() || !now.ModTime().Equal(o.info.ModTime()) {
+			err = errOther(o.path)
+		}
+	}
+	o.err = err
+	return err
+}
+
+func (o *openedOnSFTP) chmod(mode fs.FileMode) error {
+	if err := o.open(); err != nil {
+		return err
+	}
+	err := o.file.Chmod(mode)
+	if isUnknownToSFTP(err) {
+		return o.client.Chmod(o.path, mode)
+	}
+	return err
+}
+
+func (o *openedOnSFTP) chown(uid, gid int) error {
+	if err := o.open(); err != nil {
+		return err
+	}
+	err := o.file.Chown(uid, gid)
+	if isUnknownToSFTP(err) {
+		return o.client.Chown(o.path, uid, gid)
+	}
+	return err
+}
+
+func (o *openedOnSFTP) setList([]byte) error { return errors.ErrUnsupported }
+
+func (o *openedOnSFTP) close() {
+	if o.file != nil {
+		_ = o.file.Close()
+	}
+	o.done()
+}
+
+func isUnknownToSFTP(err error) bool {
+	var status *pkgsftp.StatusError
+	return errors.As(err, &status) && status.FxCode() == pkgsftp.ErrSSHFxOpUnsupported
+}

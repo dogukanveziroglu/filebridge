@@ -3,12 +3,17 @@
 package transfer
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io/fs"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -262,10 +267,9 @@ func TestReplaceWarnsAboutRights(t *testing.T) {
 		var isDeaf, isAway atomic.Bool
 		var renames atomic.Int32
 		s := newScene(t, trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
-			const setstat, rename = 9, 18
+			const rename = 18
 			switch {
-			case packet[4] == setstat && isDeaf.Load():
-				changeNothing(packet)
+			case isDeaf.Load() && changeNothing(packet):
 			case packet[4] == rename && renames.Add(1) > 1 && isAway.Load():
 				return testssh.Fate{Lost: true}
 			}
@@ -293,10 +297,15 @@ func TestReplaceWarnsAboutRights(t *testing.T) {
 	}
 }
 
-// changeNothing makes a request of SFTP to change a file one that changes nothing. After the kind of the request there
-// are an id, a path with its length, and what shall change.
-func changeNothing(packet []byte) {
+// changeNothing makes a request of SFTP to change a file one that changes nothing, and reports whether it was one. After the
+// kind of the request there are an id, a path or the number of an open file with its length, and what shall change.
+func changeNothing(packet []byte) bool {
+	const setstat, fsetstat = 9, 10
+	if packet[4] != setstat && packet[4] != fsetstat {
+		return false
+	}
 	clear(packet[13+binary.BigEndian.Uint32(packet[9:]):][:4])
+	return true
 }
 
 // If no file has the name after all, the new one gets what every new file gets.
@@ -457,10 +466,7 @@ func TestUploadToAServerWithoutRights(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	to := trusted(t, testssh.Config{Dir: root, Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
-		const setstat = 9
-		if packet[4] == setstat {
-			changeNothing(packet)
-		}
+		changeNothing(packet)
 		return testssh.Fate{}
 	}})
 	files, source := New(runtime), localDisk(t)
@@ -510,4 +516,274 @@ func TestUploadCannotReplace(t *testing.T) {
 		}
 	}
 	wantTree(t, disk.root, map[string]string{})
+}
+
+// openFiles returns the files below a folder that others can open, by their numbers.
+func openFiles(t testing.TB, root string) map[uint64]string {
+	open := map[uint64]string{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		info, err := os.Lstat(path)
+		if err != nil || path == root {
+			return nil // it has gone meanwhile
+		}
+		if isClosed := info.Mode()&0o077 == 0; isClosed && info.IsDir() {
+			return filepath.SkipDir
+		} else if !isClosed && info.Mode().IsRegular() {
+			open[info.Sys().(*syscall.Stat_t).Ino] = path
+		}
+		return nil
+	})
+	if err != nil {
+		t.Error(err)
+	}
+	return open
+}
+
+// Whoever opens a file goes on reading it, also when it is closed for others later. So the file that gets the new version was
+// never open to anybody who cannot read the old one.
+func TestUploadWasNeverOpen(t *testing.T) {
+	t.Parallel()
+	if newMode(t)&0o077 == 0 {
+		t.Skip("new files are private here")
+	}
+	root := t.TempDir()
+	var mu sync.Mutex
+	seen := map[uint64]string{}
+	look := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		maps.Copy(seen, openFiles(t, root))
+	}
+	to := trusted(t, testssh.Config{Dir: root, Program: testssh.OpenSSH(t), OnRequest: func([]byte) testssh.Fate {
+		look()
+		return testssh.Fate{}
+	}})
+	files, source, group := New(runtime), localDisk(t), otherGroup(t)
+	source.write("a", theNew)
+	for _, test := range []struct {
+		mode    uint32
+		inGroup bool
+		isOpen  bool
+	}{{0o600, false, false}, {0o604, false, false}, {0o640, true, false}, {0o666, false, true}} {
+		if test.inGroup && group < 0 {
+			continue
+		}
+		name := fmt.Sprintf("%o/a", test.mode)
+		to.write(name, theOld)
+		old := filepath.Join(root, name)
+		if err := errors.Join(os.Chmod(filepath.Dir(old), 0o755), os.Chmod(old, fs.FileMode(test.mode))); err != nil {
+			t.Fatal(err)
+		}
+		if test.inGroup {
+			if err := os.Chown(old, -1, group); err != nil {
+				t.Fatal(err)
+			}
+		}
+		u := newUpload(t, files, source.at("a"), to.at(name))
+		u.Replaces = true
+		if _, err := files.Upload(t.Context(), u, ignore); err != nil {
+			t.Fatal(err)
+		}
+		look()
+		info, err := os.Stat(filepath.Join(root, partial(u)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		_, wasOpen := seen[info.Sys().(*syscall.Stat_t).Ino]
+		mu.Unlock()
+		if info.Mode() != 0o600 || wasOpen != test.isOpen {
+			t.Errorf("%o: the temporary file has the mode %v, and was open: %v", test.mode, info.Mode(), wasOpen)
+		}
+		if mode := files.items[u.Item].newMode; uint32(mode) != newMode(t) {
+			t.Errorf("%o: a new file gets %o, not %o", test.mode, newMode(t), mode)
+		}
+		wantTree(t, filepath.Dir(old), map[string]string{"a": theOld, path.Base(partial(u)): theNew})
+		if err := files.Discard(t.Context(), u); err != nil {
+			t.Error(err)
+		}
+		wantTree(t, filepath.Dir(old), map[string]string{"a": theOld})
+	}
+}
+
+// The connection can be lost at any moment, and with it the engine. Then what is left is deleted, and the old file is untouched.
+func TestUploadOfAPrivateFileIsCut(t *testing.T) {
+	t.Parallel()
+	source := localDisk(t)
+	source.write("a", theNew)
+	for _, fate := range []testssh.Fate{{Lost: true}, {Mute: true}} {
+		for at, wasCut := int32(1), true; wasCut; at++ {
+			root := t.TempDir()
+			var requests atomic.Int32
+			requests.Store(-1 << 20)
+			to := trusted(t, testssh.Config{Dir: root, Program: testssh.OpenSSH(t), OnRequest: func([]byte) testssh.Fate {
+				if requests.Add(1) == at {
+					return fate
+				}
+				return testssh.Fate{}
+			}})
+			to.write(".a", theOld)
+			u := newUpload(t, New(runtime), source.at("a"), to.at(".a"))
+			u.Replaces = true
+			requests.Store(0)
+			_, err := New(runtime).Upload(t.Context(), u, ignore)
+			if wasCut = requests.Load() >= at; !wasCut && err != nil {
+				t.Fatal(err)
+			}
+			files := New(runtime)
+			err = files.Discard(t.Context(), u)
+			for try := 0; err != nil && try < 3; try++ { // as the queue does, because the first one can meet the lost connection
+				err = files.Discard(t.Context(), u)
+			}
+			if err != nil {
+				t.Errorf("%+v at request %d: %v", fate, at, err)
+			}
+			wantTree(t, root, map[string]string{".a": theOld})
+			if entries, err := os.ReadDir(root); err != nil || len(entries) != 1 {
+				t.Errorf("%+v at request %d: %v, %v", fate, at, entries, err)
+			}
+		}
+	}
+}
+
+// Somebody who can change the folder exchanges the temporary file for a link to a private file of the user, at any moment.
+// That file stays private.
+func TestReplaceDoesNotOpenAPrivateFile(t *testing.T) {
+	t.Parallel()
+	for at, wasReached := int32(1), true; wasReached; at++ {
+		root := t.TempDir()
+		precious := filepath.Join(t.TempDir(), "precious")
+		if err := os.WriteFile(precious, []byte("P"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var requests atomic.Int32
+		var change func()
+		to := trusted(t, testssh.Config{Dir: root, Program: testssh.OpenSSH(t), OnRequest: func([]byte) testssh.Fate {
+			if requests.Add(1) == at && change != nil {
+				change()
+			}
+			return testssh.Fate{}
+		}})
+		s := newScene(t, to)
+		if err := os.Chmod(s.onDisk("a.txt"), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		temp, isLinked := s.onDisk(s.temp()), false
+		change = func() {
+			if os.Remove(temp) == nil {
+				isLinked = os.Symlink(precious, temp) == nil
+			}
+		}
+		requests.Store(0)
+		_, _ = s.files.Replace(t.Context(), s.u, s.r, s.old)
+		wasReached = requests.Load() >= at
+		if mode := modeOf(t, precious); mode != 0o600 {
+			t.Errorf("exchanged at request %d (%v): the private file has the mode %o", at, isLinked, mode)
+		}
+		if at == 1 && !isLinked {
+			t.Error("nothing was exchanged")
+		}
+	}
+}
+
+// Servers can know changes only with the name of a file, and not those of an open one.
+func TestReplaceOnAServerThatChangesByName(t *testing.T) {
+	t.Parallel()
+	const fstat, fsetstat, extended = 8, 10, 200
+	for name, unknown := range map[string][]byte{"no changes": {fsetstat}, "no questions": {fstat, fsetstat}} {
+		to := trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
+			if bytes.IndexByte(unknown, packet[4]) >= 0 {
+				packet[4] = extended
+				copy(packet[13:], "none") // in place of the number of the open file: an extension that no server knows
+			}
+			return testssh.Fate{}
+		}})
+		s := newScene(t, to)
+		if err := os.Chmod(s.onDisk("a.txt"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		kept, err := s.files.Replace(t.Context(), s.u, s.r, s.old)
+		if s.wantReplaced(t, kept, err); kept.Warning != "" {
+			t.Errorf("%s: %s", name, kept.Warning)
+		}
+		if mode := modeOf(t, s.onDisk("a.txt")); mode != 0o640 {
+			t.Errorf("%s: the new file has the mode %o", name, mode)
+		}
+	}
+}
+
+// A server that gives every new file to its owner alone is asked for no more, also if it refuses to change permissions.
+func TestUploadToAServerWithPrivateFiles(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	var isArmed atomic.Bool
+	var folders atomic.Int32
+	to := trusted(t, testssh.Config{Dir: root, Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
+		const closing, mkdir = 4, 14
+		if isArmed.Load() && packet[4] == mkdir {
+			folders.Add(1)
+		}
+		if entries, _ := filepath.Glob(filepath.Join(root, "fb-*")); packet[4] == closing && len(entries) == 1 {
+			_ = os.Chmod(entries[0], 0o600)
+		}
+		changeNothing(packet)
+		return testssh.Fate{}
+	}})
+	files, source := New(runtime), localDisk(t)
+	source.write("a", theNew)
+	to.write("a", theOld)
+	if err := os.Chmod(filepath.Join(root, "a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	isArmed.Store(true)
+	u := newUpload(t, files, source.at("a"), to.at("a"))
+	u.Replaces = true
+	if _, err := files.Upload(t.Context(), u, ignore); err != nil || folders.Load() != 0 {
+		t.Errorf("%d folders, %v", folders.Load(), err)
+	}
+}
+
+// Without the bit that gives the group of a folder to its files, the file would have another group than a new one gets, and
+// then it is not open for that group.
+func TestUploadIntoAFolderForAGroup(t *testing.T) {
+	t.Parallel()
+	group := otherGroup(t)
+	if group < 0 {
+		t.Skip("the user has only one group")
+	}
+	for name, losesBit := range map[string]bool{"keeps the bit": false, "loses it": true} {
+		root := t.TempDir()
+		to := trusted(t, testssh.Config{Dir: root, Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
+			const setstat, bit = 9, 0o2000
+			if packet[4] == setstat && losesBit { // the mode is the last thing in it
+				mode := packet[len(packet)-4:]
+				binary.BigEndian.PutUint32(mode, binary.BigEndian.Uint32(mode)&^bit)
+			}
+			return testssh.Fate{}
+		}})
+		files, source := New(runtime), localDisk(t)
+		source.write("a", theNew)
+		to.write("a", theOld)
+		if err := errors.Join(os.Chmod(filepath.Join(root, "a"), 0o600), os.Chown(root, -1, group), os.Chmod(root, 0o770|fs.ModeSetgid)); err != nil {
+			t.Fatal(err)
+		}
+		u := newUpload(t, files, source.at("a"), to.at("a"))
+		u.Replaces = true
+		if _, err := files.Upload(t.Context(), u, ignore); err != nil {
+			t.Fatal(err)
+		}
+		hasGroup := groupOf(t, filepath.Join(root, partial(u))) == group
+		want := newMode(t)
+		if losesBit {
+			want = want&0o700 | want>>3&want&7*0o11
+		}
+		if mode := uint32(files.items[u.Item].newMode); hasGroup == losesBit || mode != want {
+			t.Errorf("%s: it has the group: %v; the mode for a new file is %o, want %o", name, hasGroup, mode, want)
+		}
+	}
 }

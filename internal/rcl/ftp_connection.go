@@ -344,15 +344,15 @@ func (c *FTPConnection) kindOf(path string) (wire.EntryKind, error) {
 		folder = "/"
 	}
 	lines, err := c.List(FTPFacts, folder)
-	if errors.As(err, new(*FTPRefused)) {
-		return kind, nil
+	if err != nil {
+		return "", err // so nobody can say whether it is a link
 	}
 	for _, line := range lines {
 		if facts, name := CutFTPFacts(line); name == path[i+1:] && IsFTPLink(facts) {
 			kind = wire.Link
 		}
 	}
-	return kind, err
+	return kind, nil
 }
 
 // IsFTPLink reports whether the facts are those of a link. There are two ways to write that.

@@ -65,6 +65,10 @@ func (w *erasing) onWebDAV(ctx context.Context) (err error) {
 		d.things = append(d.things, &davThing{Erased: t, name: nameOf(path)})
 	}
 	err = d.run(ctx)
+	if err != nil && ctx.Err() == nil && !d.isAboutAll(err) {
+		// The server has answered, only not with a list. Otherwise nobody would ever stop waiting for the end of a lost request.
+		d.files.hear(d.Folder.Connection, d.last)
+	}
 	switch {
 	case err == nil, d.isAboutAll(err): // the user has to hear of a wrong login before it is tried too often
 		return err

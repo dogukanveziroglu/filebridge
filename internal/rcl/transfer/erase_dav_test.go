@@ -1392,3 +1392,39 @@ func TestEraseManyOnWebDAV(t *testing.T) {
 		}
 	})
 }
+
+// A server that lets nobody see the folder any more has answered too. So the wait for a lost request has an end, and then the
+// user hears of the refusal.
+func TestEraseStopsWaitingForAServerThatRefuses(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
+		everyDAV(t, func(t *testing.T, s *davServer) {
+			s.write(davTrash+"/a", "A")
+			var isRefused atomic.Bool
+			s.hook = func(w http.ResponseWriter, r *http.Request, _ http.HandlerFunc) bool {
+				switch {
+				case r.Method == "DELETE":
+					isRefused.Store(true)
+					w.WriteHeader(http.StatusGatewayTimeout)
+				case isRefused.Load() && r.Method == "PROPFIND":
+					w.WriteHeader(status)
+				default:
+					return false
+				}
+				return true
+			}
+			files, a := longStarted(s.target), s.thing("a")
+			wantCode(t, s.erase(t.Context(), files, false, a).err, wire.CodeRemoteTimeout)
+			if got := s.erase(t.Context(), files, true, a); !errors.Is(got.err, queue.ErrAtWork) {
+				t.Errorf("%d: %+v", status, got)
+			}
+			if since := files.items[idOfName(s.id, davTrash)].lost["a"]; since.IsZero() {
+				t.Errorf("%d: the wait has not begun", status)
+			}
+			s.forget(files, "a")
+			if got := s.erase(t.Context(), files, true, a); got.err == nil || errors.Is(got.err, queue.ErrAtWork) {
+				t.Errorf("%d: %+v", status, got)
+			}
+		})
+	}
+}

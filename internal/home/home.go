@@ -133,8 +133,23 @@ func (d Dirs) UseTemp() error {
 }
 
 // EmptyTemp makes the folder, and deletes what a crash has left in it. Only the engine that holds the locks may call
-// it.
+// it. It refuses if another of its folders is in there, as strange XDG variables can have it: that would delete the
+// connections.
 func (d Dirs) EmptyTemp() error {
+	temp, err := filepath.EvalSymlinks(d.State)
+	if err != nil {
+		return err
+	}
+	temp = filepath.Join(temp, filepath.Base(d.Temp()))
+	for _, dir := range []string{d.Config, d.Cache, d.Runtime} {
+		at, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return err
+		}
+		if in, err := filepath.Rel(temp, at); err == nil && filepath.IsLocal(in) {
+			return fmt.Errorf("%s is inside of %s, which is emptied at each start; choose another place for one of them", dir, d.Temp())
+		}
+	}
 	return errors.Join(os.RemoveAll(d.Temp()), os.Mkdir(d.Temp(), 0o700))
 }
 

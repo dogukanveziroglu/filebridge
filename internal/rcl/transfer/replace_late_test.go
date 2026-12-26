@@ -401,7 +401,7 @@ func TestReplaceGivenUp(t *testing.T) {
 	f.before = func(int) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if f.names[len(f.names)-1] == "SETSTAT" { // the permissions, right before the rename
+		if f.names[len(f.names)-1] == "FSETSTAT" { // the permissions, right before the rename
 			cancel()
 		}
 	}
@@ -785,6 +785,7 @@ func TestReplaceATwinOnSMB(t *testing.T) {
 	t.Parallel()
 	to, source := smbShare(t, "data", nil), localDisk(t)
 	source.write("x", theNew)
+	to.write("d 2/a.txt", "in a folder that a pattern for the third one would find")
 	for _, path := range []string{"a.txt", "d/Übung [1].txt", "d [2]/a.txt", "d/2026-12-25"} {
 		to.write(path, theOld)
 		files := New(runtime)

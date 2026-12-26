@@ -515,3 +515,30 @@ func TestReplaceThroughAWrapper(t *testing.T) {
 	to.wantFile(t, folder+"/a", theOld)
 	to.wantNone(t, partial(u))
 }
+
+// ProFTPD says "file" about a link, and only the list of its folder says more. Without that list, it could be one.
+func TestKindOnFTPWithoutAList(t *testing.T) {
+	t.Parallel()
+	var isRefused atomic.Bool
+	to := ftpServer(t, ftpConfig{facts: "proftpd", before: func(command, _ string) string {
+		if command == "MLSD" && isRefused.Load() {
+			return "550 no"
+		}
+		return ""
+	}})
+	to.write("real", theOld)
+	if err := errors.Join(os.Chmod(filepath.Join(to.root, "real"), 0o700), os.Symlink("real", filepath.Join(to.root, "a"))); err != nil {
+		t.Fatal(err)
+	}
+	kindOf := func(name string) (kind wire.EntryKind, err error) {
+		withBackend(t, to.id, func(b *rcl.Backend) bool { kind, err = b.KindOnFTP(t.Context(), name); return true })
+		return kind, err
+	}
+	if kind, err := kindOf("a"); kind != wire.Link || err != nil {
+		t.Errorf("with a list: %q, %v", kind, err)
+	}
+	isRefused.Store(true)
+	if kind, err := kindOf("a"); kind == wire.File || err == nil {
+		t.Errorf("without a list: %q, %v", kind, err)
+	}
+}
