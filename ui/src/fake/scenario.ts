@@ -1,7 +1,7 @@
 import type { FakeEngine } from './engine'
 import { payload } from './fail'
 import { nameOf, parentOf } from './moves'
-import { daysAgo, type FakeNode, file, find, folder } from './tree'
+import { daysAgo, type FakeNode, file, files, find, folder } from './tree'
 
 const documents = 'home/user/Documents'
 const pictures = 'home/user/Pictures'
@@ -10,6 +10,7 @@ const backup = 'c_k3v7m2q9ab4x'
 const media = 'c_w5t2hn6p3rzd'
 const webServer = 'c_a6n3g5z2wq7t'
 const nas = 'c_z3m5x7c2h6fq'
+const team = 'c_7yq4d2xj5mce'
 
 /** Gives the fake engine one transfer in every state that the screens have to show. */
 export function addTransfers({ transfers, trash, connections }: FakeEngine): void {
@@ -25,6 +26,24 @@ export function addTransfers({ transfers, trash, connections }: FakeEngine): voi
   const started = (id: string, age: number, ended: number | null = null) =>
     transfers.editTransfer(id, { created_at: daysAgo(age), finished_at: ended === null ? null : daysAgo(ended) })
 
+  // What the page "Trash" has to say about single entries, the oldest first. Below them are very many others.
+  for (const [name, node] of Object.entries(files(10_000, (n) => `preview_${String(n).padStart(5, '0')}.webp`, 21_000))) {
+    trash.put(backup, `photos/previews/${name}`, node, daysAgo(40))
+  }
+  const locked = folder({}, { fails: ['remote_denied', 'permission denied'] })
+  const phone = folder({ ...files(420, (n) => `PXL_${n}.jpg`, 3_900_000), 'app data': locked })
+  const inPart = trash.put('local', `${pictures}/Old phone`, phone, daysAgo(9))
+  const away = trash.put('local', 'media/card/holiday.mov', file(2_100_000_000, 60), daysAgo(8))
+  const draft = trash.put('local', `${documents}/draft.odt`, file(31_000, 60), daysAgo(7))
+  const raw = trash.put(backup, 'photos/2019 Raw', folder(files(60_000, (n) => `DSC_${n}.arw`, 24_000_000)), daysAgo(6))
+  trash.put(team, 'Drafts 2025', folder(files(12, (n) => `Draft ${n}.md`, 9_000)), daysAgo(5.5))
+  const unclear = trash.put(backup, 'photos/2021 Spring.zip', file(740_000_000, 90), daysAgo(5.4))
+  trash.edit(({ id }) => (id === unclear ? { unclear: true } : {}))
+  // Somebody has taken the card out.
+  put('local', 'media/card', folder({}))
+  // It goes along with its folder, which is deleted below.
+  trash.put('local', `${documents}/Offer/report.docx`, file(312_000, 50), daysAgo(5.3))
+
   // Each one is brought to its state before the next one begins, because steps move them all.
   put('local', 'home/user/Downloads/old plans', folder({ 'garage.pdf': file(1_900_000, 900) }))
   const moved = transfers.create({ operation: 'move', sources: [local('home/user/Downloads/old plans')], target: local('srv') })
@@ -37,13 +56,17 @@ export function addTransfers({ transfers, trash, connections }: FakeEngine): voi
   for (const [connection, paths, age] of [
     [backup, ['photos/2022 Harbour', 'photos/blurred.jpg'], 4.2],
     ['local', [`${documents}/Notes from last year.txt`], 2.4],
+    ['local', [`${documents}/Offer`], 2.1],
   ] as const) {
     const { id } = transfers.create({ operation: 'delete', sources: paths.map((path) => ({ connection, path })) })
     finish(id)
     started(id, age, age)
   }
-  // Everything in the trash was put there when its transfer ran.
-  trash.edit(({ transfer }) => ({ deleted_at: transfers.get(transfer).created_at }))
+  // What a transfer has put into the trash was put there when it ran.
+  trash.edit(({ transfer, deleted_at: at }) => ({ deleted_at: transfer === '' ? at : transfers.get(transfer).created_at }))
+  const erased = transfers.eraseTrash({ ids: [inPart, away, draft] })
+  finish(erased.id)
+  started(erased.id, 1.6, 1.6)
 
   const done = transfers.create({ sources: [local(`${documents}/Contracts`)], target: { connection: backup, path: '' } })
   finish(done.id)
@@ -105,4 +128,6 @@ export function addTransfers({ transfers, trash, connections }: FakeEngine): voi
     sources: [local(`${documents}/Projects`), local(`${pictures}/2025 Mountains`)],
     target: { connection: media, path: '' },
   }, 11_000_000)
+
+  transfers.eraseTrash({ ids: [raw] })
 }

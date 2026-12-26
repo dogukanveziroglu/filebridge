@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { showBlocking } from '../../app/blocked'
+import { navigate } from '../../app/router'
 import { Button, IconButton } from '../../components/Button'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { toastError } from '../../components/Toast'
@@ -12,9 +13,9 @@ import type { IconName } from '../../icons/Icon'
 import { formatCount } from '../../lib/format'
 import { useMediaQuery } from '../../lib/media'
 import { openQuestion } from './question'
-import { cancelText, countOf, hasEnded, needsALook, pauseNote } from './words'
+import { cancelText, connectionsOf, countOf, hasEnded, needsALook, pauseNote } from './words'
 
-type ActionName = 'pause' | 'resume' | 'cancel' | 'retry' | 'remove' | 'solve' | 'restore'
+type ActionName = 'pause' | 'resume' | 'cancel' | 'retry' | 'open' | 'remove' | 'solve' | 'restore'
 
 /**
  * What the user can do with a transfer in its present state. In the list, `compact` leaves only
@@ -39,7 +40,7 @@ export function Actions({
   const [asking, setAsking] = useState<'cancel' | 'remove' | null>(null)
   const [question, setQuestion] = useState<Challenge | null>(null)
   const [seen, setSeen] = useState<string | null>(null)
-  const { id, state, reason, files, in_trash: inTrash } = transfer
+  const { id, operation, state, reason, files, in_trash: inTrash } = transfer
   const ended = hasEnded(transfer)
   const narrow = useMediaQuery('(max-width: 719px)')
   // The transfer can end while the question is open, and then there is nothing to cancel. The
@@ -62,6 +63,12 @@ export function Actions({
   const remove = async () => {
     await store.removeTransfer(id)
     onRemoved?.()
+  }
+  // What has failed can be something else by now than what the user has agreed to, and nobody can undo it.
+  // So it is chosen again there, and the question has the present numbers.
+  const openTrash = () => {
+    const [connection, ...others] = connectionsOf(transfer)
+    navigate('trash', { connection: others.length === 0 ? connection : null })
   }
   const review = async () => {
     const found = await openQuestion(store.client, transfer, seen)
@@ -91,9 +98,11 @@ export function Actions({
       {files.failed > 0 &&
         state !== 'cancelled' &&
         (!compact || ended) &&
-        button('retry', 'refresh', `Retry the ${files.failed === 1 ? 'one' : formatCount(files.failed)} that failed`, () =>
-          run('retry', () => store.retryTransfer(id)),
-        )}
+        (operation === 'erase'
+          ? button('open', 'right', 'Open the trash', openTrash)
+          : button('retry', 'refresh', `Retry the ${files.failed === 1 ? 'one' : formatCount(files.failed)} that failed`, () =>
+              run('retry', () => store.retryTransfer(id)),
+            ))}
       {ended && inTrash > 0 && button('restore', 'putBack', 'Put back', () => run('restore', putBack))}
       {!ended &&
         (state === 'paused'
@@ -116,7 +125,8 @@ export function Actions({
           onClose={() => setAsking(null)}
         >
           <p>{cancelText(transfer)}</p>
-          {state !== 'paused' && <p>A cancelled transfer cannot go on later. If you want that, pause it instead.</p>}
+          {/* What an erase leaves can be chosen again, and must not go later without a question. */}
+          {state !== 'paused' && operation !== 'erase' && <p>A cancelled transfer cannot go on later. If you want that, pause it instead.</p>}
         </ConfirmDialog>
       )}
       {asking === 'remove' && (
@@ -130,10 +140,12 @@ export function Actions({
           <p>
             {files.failed > 0
               ? `${formatCount(files.failed)} of ${countOf(transfer, files.total)} failed. ` +
-                'Only this list says which ones, and that goes away with it.'
+                (operation === 'erase'
+                  ? 'The page “Trash” has the reasons too.'
+                  : 'Only this list says which ones, and that goes away with it.')
               : 'There is something that you should know about this transfer. Only this list says what, and that goes away with it.'}
           </p>
-          <p>{inTrash > 0 ? 'What is in the trash stays there, and you find it under “Trash”.' : 'No file is deleted.'}</p>
+          <p>{inTrash > 0 || operation === 'erase' ? 'What is in the trash stays there, and you find it under “Trash”.' : 'No file is deleted.'}</p>
         </ConfirmDialog>
       )}
       {question && (

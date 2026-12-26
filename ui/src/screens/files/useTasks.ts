@@ -3,7 +3,7 @@ import { showBlocking } from '../../app/blocked'
 import { navigate } from '../../app/router'
 import { toast } from '../../components/Toast'
 import { failureOf, whenEnded } from '../../engine/ended'
-import { type EngineError, errorTitle, fromPayload, toEngineError } from '../../engine/errors'
+import { type EngineError, errorTitle, fromPayload, isUnsure, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
 import type { Entry, Location, Transfer } from '../../engine/types'
 import { formatCount } from '../../lib/format'
@@ -180,11 +180,11 @@ export function useTasks() {
     deleted.current = deleted.current.filter((each) => !isOver(each))
   }
 
-  /** Whether something of a deletion can be in the trash, or can still get there. */
+  /** Whether something of a deletion was in the trash, or can still get there. */
   const canUndo = ({ started, lost, undoing }: Deletion): boolean => {
     if (undoing) return false
     const now = known(idsOf(started))
-    return lost || now.length < started.length || started.length === 0 || now.some((one) => one.in_trash > 0 || !hasEnded(one))
+    return lost || now.length < started.length || started.length === 0 || now.some((one) => one.in_trash > 0 || one.files.done > 0 || !hasEnded(one))
   }
 
   /** Brings back what was deleted here last, and never something older in its place. */
@@ -214,6 +214,11 @@ export function useTasks() {
         ? 'The answer to the last deletion was lost. If it has happened, you can put everything back from the trash.'
         : 'The last deletion is not in the list of transfers any more. You can put everything back from the trash.'
       toast({ text, tone: 'danger', action: { label: 'Open the trash', onSelect: () => navigate('trash', {}) } })
+    } else if (now.length > 0 && now.every((one) => one.in_trash === 0)) {
+      // Whoever has put it back or deleted it for good knows it. The one before is another wish.
+      forget((each) => each === deletion)
+      toast({ text: 'Nothing of the last deletion is left to put back. It is back already, or it was deleted for good.', tone: 'danger' })
+      return
     }
     if (now.length > 0) await putBack(ids)
   }
@@ -231,9 +236,6 @@ export function useTasks() {
     isPuttingBack: (ids: readonly string[]) => wishes.has(wishBack(ids)),
   }
 }
-
-/** Without an answer, nobody knows whether the engine has it already. */
-const isUnsure = ({ code }: EngineError) => code === 'engine_unreachable' || code === 'bad_answer'
 
 /**
  * Why something was refused, and what is true about the part of it that has started before. `name` is

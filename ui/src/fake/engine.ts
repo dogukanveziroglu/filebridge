@@ -1,23 +1,29 @@
 import type { Fetch } from '../engine/client'
 import type {
+  AllTrash,
   Challenge,
   Code,
   Connection,
   Engine,
   Entry,
+  EraseTrash,
+  ForgetTrash,
+  ForgottenTrash,
   Listing,
   Location,
   NewConnection,
   NewFolder,
   NewTransfer,
   Session,
+  TrashFilter,
 } from '../engine/types'
 import type { HeldSession } from '../engine/session'
 import { fromHex, toHex } from '../lib/hex'
 import { Failure } from './fail'
 import { forms, providers } from './providers'
-import { checkName, FakeTrash, join, makeFolder, nameOf, parentOf } from './moves'
+import { checkName, join, makeFolder, nameOf, parentOf } from './moves'
 import { FakeTransfers } from './transfers'
+import { FakeTrash } from './trash'
 import { type FakeNode, file, find, folder } from './tree'
 import { connections, type FakeConnection } from './world'
 
@@ -28,7 +34,7 @@ const queries: Record<string, readonly string[]> = {
   'GET /connections/*/files': ['path', 'cursor'],
   'DELETE /connections/*': ['force'],
   'GET /transfers/*/items': ['state', 'cursor'],
-  'GET /trash': ['connection', 'cursor'],
+  'GET /trash': ['connection', 'before', 'cursor'],
 }
 
 interface Request {
@@ -181,10 +187,12 @@ export class FakeEngine {
       case 'POST /transfers/*/restore':
         return { status: 201, body: this.transfers.restore(id) }
       case 'GET /trash':
-        return { status: 200, body: this.trash.page(query.get('connection'), query.get('cursor')) }
+        return { status: 200, body: this.trash.page(this.filter(Object.fromEntries(query)), query.get('cursor')) }
       case 'POST /trash/*':
-        if (id !== 'restore') break
-        return { status: 201, body: this.transfers.restoreTrash(fields(body, 'ids').ids as string[]) }
+        if (id === 'restore') return { status: 201, body: this.transfers.restoreTrash(fields(body, 'ids').ids as string[]) }
+        if (id === 'erase') return { status: 201, body: this.erase(fields(body, 'ids', 'holds', 'all') as EraseTrash) }
+        if (id === 'forget') return { status: 200, body: this.forget(fields(body, 'ids', 'missing', 'connection') as ForgetTrash) }
+        break
       case 'POST /transfers/*':
         if (id !== 'clear') break
         return { status: 200, body: { removed: this.transfers.clear() } }
@@ -319,6 +327,28 @@ export class FakeEngine {
       checkPath(place.path)
     }
     return this.transfers.create(transfer)
+  }
+
+  private erase({ ids, holds, all }: EraseTrash): object {
+    const chosen = { ...(ids && { ids }), ...(holds && { holds }) }
+    if (all === undefined) return this.transfers.eraseTrash(chosen)
+    const { seen } = fields(all, 'connection', 'before', 'seen') as AllTrash
+    return this.transfers.eraseTrash({ ...chosen, all: { ...this.filter(all), seen } })
+  }
+
+  private forget(which: ForgetTrash): ForgottenTrash {
+    this.filter(which)
+    return this.transfers.forgetTrash(which)
+  }
+
+  /** What chooses entries of the trash. A script with an empty variable must not mean all connections. */
+  private filter({ connection, before }: TrashFilter): TrashFilter {
+    if (connection === '') throw new Failure('bad_request', 'connection must not be empty', { field: 'connection' })
+    if (connection !== undefined) this.connection(connection)
+    if (before !== undefined && Number.isNaN(Date.parse(before))) {
+      throw new Failure('bad_request', `"${before}" is not a time`, { field: 'before' })
+    }
+    return { ...(connection !== undefined && { connection }), ...(before !== undefined && { before }) }
   }
 
   private addFolder(connection: string, { path, parents = false }: NewFolder): Entry {

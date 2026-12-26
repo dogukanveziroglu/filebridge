@@ -118,8 +118,8 @@ const doing: Partial<Record<string, string>> = {
 }
 
 /**
- * The paths in a folder that a transfer takes away, and what it does with them. A restore takes nothing
- * away: its sources are old places, and what is there now has only the same name.
+ * The paths in a folder that a transfer takes away, and what it does with them. A restore and an erase take
+ * nothing away: their sources are old places, and what is there now has only the same name.
  */
 export function leavingFrom(place: Location | null, transfers: readonly Transfer[] | null): Leaving {
   const paths = new Map<string, string>()

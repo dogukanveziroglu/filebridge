@@ -23,6 +23,11 @@ export function isAbort(err: unknown): boolean {
   return err instanceof Error && err.name === 'AbortError'
 }
 
+/** True if the engine can have done it all the same, because only its answer is missing. */
+export function isUnsure({ code }: EngineError): boolean {
+  return code === 'engine_unreachable' || code === 'bad_answer'
+}
+
 /** Any thrown value as an EngineError, so that a screen has one kind of error to show. */
 export function toEngineError(err: unknown): EngineError {
   if (err instanceof EngineError) return err

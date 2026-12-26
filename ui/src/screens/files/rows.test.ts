@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import type { Entry } from '../../engine/types'
-import { fold, keyFor, nameOrder, sortRows, toRows, visibleRows } from './rows'
+import { aDelete, anErase } from '../transfers/samples'
+import { fold, keyFor, leavingFrom, nameOrder, sortRows, toRows, visibleRows } from './rows'
 
 const file = (name: string, more: Partial<Entry> = {}): Entry => ({
   name,
@@ -88,6 +89,13 @@ describe('rows', () => {
   test('the key of an ordinary folder follows from its path', () => {
     expect(toRows([folder('a/b')])[0]?.key).toBe(keyFor({ kind: 'folder', path: 'a/b' }))
   })
+})
+
+test('what is deleted for good is not what has the same name now', () => {
+  const place = { connection: 'c_1', path: 'photos' }
+  const now = { state: 'active' as const, finished_at: null }
+  expect([...leavingFrom(place, [aDelete(now)]).values()]).toEqual(['being deleted', 'being deleted'])
+  expect(leavingFrom(place, [anErase(now)]).size).toBe(0)
 })
 
 describe('what is visible', () => {

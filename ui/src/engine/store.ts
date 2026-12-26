@@ -10,6 +10,9 @@ import type {
   Connection,
   ConnectionChange,
   Engine,
+  EraseTrash,
+  ForgetTrash,
+  ForgottenTrash,
   NewConnection,
   NewTransfer,
   RemovedTransfer,
@@ -226,6 +229,17 @@ export class EngineStore {
   /** Brings back some entries of the trash, with one transfer. */
   restoreTrash = (ids: string[]): Promise<Transfer> =>
     this.replaying(() => this.client.restoreTrash({ ids }), this.putTransfer)
+
+  /** Deletes entries of the trash for good, with one transfer. Nobody can undo that. */
+  eraseTrash = (what: EraseTrash): Promise<Transfer> =>
+    this.replaying(() => this.client.eraseTrash(what), this.putTransfer)
+
+  /** Takes entries off the list of the trash that have a problem. It touches no file. */
+  forgetTrash = async (which: ForgetTrash): Promise<ForgottenTrash> => {
+    const forgotten = await this.client.forgetTrash(which)
+    void this.sync() // the transfers that have deleted them cannot put them back any more
+    return forgotten
+  }
 
   pauseTransfer = (id: string): Promise<Transfer> => this.control(id, 'pause')
   resumeTransfer = (id: string): Promise<Transfer> => this.control(id, 'resume')
@@ -515,11 +529,12 @@ export class EngineStore {
     this.set({
       transfers: { data: before ? data.map((t) => (t.id === transfer.id ? transfer : t)) : [transfer, ...data], error },
     })
-    // Others have put these things into the trash, and how many they still have there is old now.
-    const ended = transfer.finished_at !== null && before?.finished_at !== transfer.finished_at
-    const fromTrash = transfer.operation === 'restore' || transfer.sources.some(({ path }) => isInTrash(path))
+    // Others have put these things into the trash, and how many they still have there is old now. What a
+    // server has begun can come to its end after a pause or a cancellation.
+    const stands = transfer.state !== 'active' && (before?.state !== transfer.state || before.files.done !== transfer.files.done)
+    const fromTrash = ['restore', 'erase'].includes(transfer.operation) || transfer.sources.some(({ path }) => isInTrash(path))
     const signal = this.running?.signal
-    if (ended && fromTrash && signal) void this.loadTransfers(signal)
+    if (stands && fromTrash && signal) void this.loadTransfers(signal)
   }
 
   private dropTransfer(id: string): void {

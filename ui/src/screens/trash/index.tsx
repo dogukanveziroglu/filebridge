@@ -1,26 +1,27 @@
 import { useEffect, useRef, useState } from 'react'
-import { showBlocking } from '../../app/blocked'
-import { linkTo, navigate, useQuery } from '../../app/router'
+import { navigate, useQuery } from '../../app/router'
 import { Button } from '../../components/Button'
-import { Dialog } from '../../components/Dialog'
 import { ErrorPanel } from '../../components/ErrorPanel'
 import { Menu, MenuButton, type MenuItem, type Point } from '../../components/Menu'
 import { Name } from '../../components/Name'
 import { Screen } from '../../components/Screen'
 import { EmptyState, Loading } from '../../components/States'
-import { toast, toastError } from '../../components/Toast'
 import { type Column, VirtualList } from '../../components/VirtualList'
-import { failureOf, whenEnded } from '../../engine/ended'
-import { isAbort, toEngineError } from '../../engine/errors'
-import { useConnections, useEngine, useTransfers } from '../../engine/hooks'
-import type { Connection, TrashEntry } from '../../engine/types'
+import { toEngineError } from '../../engine/errors'
+import { useConnections, useEngine } from '../../engine/hooks'
+import type { Connection, TrashEntry, TrashTotals } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { cx } from '../../lib/cx'
 import { formatBytes, formatCount, formatTime, plural } from '../../lib/format'
-import { sentence, visibleText } from '../../lib/text'
-import { baseName, connectionName, countOf, parentOf, placeName } from '../transfers/words'
+import { visibleText } from '../../lib/text'
+import { baseName, connectionName, parentOf, placeName } from '../transfers/words'
+import { EntryDialog } from './EntryDialog'
+import { Erasures } from './Erasures'
+import { EraseQuestion, ForgetQuestion } from './questions'
 import styles from './Trash.module.css'
 import { type TrashView, useTrash } from './useTrash'
+import { useWork } from './useWork'
+import { isBusy, isMissing, noteOf, numbersOf } from './words'
 
 /** The last row while more follows. It reads the next page when it comes into sight. */
 interface MoreRow {
@@ -53,12 +54,7 @@ const columns: readonly Column<Row>[] = [
           <Icon name={row.entry.kind ?? 'file'} className={cx(row.entry.kind !== 'folder' && styles['quiet'])} />
           <Name>{textOf(row)}</Name>
           {row.entry.kind === 'folder' && <span className="visually-hidden">, folder</span>}
-          {row.entry.restoring && (
-            <span className={styles['note']} data-tip="This is being put back">
-              <Icon name="waiting" />
-              <span className="visually-hidden">, being put back</span>
-            </span>
-          )}
+          <EntryNote entry={row.entry} />
         </>
       ),
   },
@@ -75,6 +71,19 @@ const columns: readonly Column<Row>[] = [
   },
 ]
 
+/** What is special about an entry. A narrow window has room for its icon only. */
+function EntryNote({ entry }: { entry: TrashEntry }) {
+  const note = noteOf(entry)
+  if (note === null) return null
+  return (
+    <span className={cx(styles['note'], styles[note.tone])} data-tip={`${note.text}. ${note.tip}.`}>
+      <Icon name={note.icon} />
+      <span className="visually-hidden">, </span>
+      <span className={styles['noteText']}>{note.text}</span>
+    </span>
+  )
+}
+
 function Quiet({ children }: { children: string }) {
   return (
     <span className={styles['quiet']}>
@@ -89,30 +98,63 @@ function More({ load }: { load: () => void }) {
 }
 
 /**
- * Everything that was deleted with filebridge and can be put back, the newest first. The address
- * "/trash?connection=ID" shows that of one connection.
+ * What the user is asked. It has everything that the answer is about, because the page behind it can go on to
+ * another connection, with the back button of the browser.
+ */
+type Question =
+  | { about: 'chosen'; entries: readonly TrashEntry[] }
+  /** `round` counts how often the numbers were old when the user said yes. */
+  | { about: 'all'; connection: string | null; totals: TrashTotals; round: number }
+  /** `others` is the connection that has more entries that are missing, with null for all of them. */
+  | { about: 'list'; entries: readonly TrashEntry[]; others: string | null | undefined }
+
+/**
+ * Everything that was deleted with filebridge and is still there, the newest first. It can be put back or
+ * deleted for good. The address "/trash?connection=ID" shows that of one connection.
  */
 export function TrashScreen() {
   const connection = useQuery('trash').get('connection')
+  const { client } = useEngine()
   const { data: connections } = useConnections()
   const trash = useTrash(connection)
-  const [sent, putBack] = usePutBack()
-  const view = {
-    ...trash,
-    items: trash.items?.map((entry) => (sent.has(entry.id) ? { ...entry, restoring: true } : entry)) ?? null,
-  }
+  const { present, putBack, erase } = useWork(trash.retry)
+  const view = { ...trash, items: trash.items?.map((entry) => present(entry, trash.since)) ?? null }
   const [selection, setSelection] = useState({ connection, keys: none })
   const selected = selection.connection === connection ? selection.keys : none
-  // What is on its way back already is not asked for twice.
-  const chosen = view.items?.filter(({ id, restoring }) => selected.has(id) && !restoring) ?? []
+  // What a transfer works with already is not asked for twice.
+  const chosen = view.items?.filter((entry) => selected.has(entry.id) && !isBusy(entry)) ?? []
+  const whole = chosen.filter(({ incomplete }) => !incomplete)
   const restore = (entries: readonly TrashEntry[]) => void putBack(entries.map(({ id }) => id))
+  const [question, setQuestion] = useState<Question | null>(null)
   const list = useRef<HTMLDivElement>(null)
+  const grid = () => list.current?.querySelector<HTMLElement>('[role="grid"]')
 
   const all = 'All connections'
   const label = connection === null ? all : connectionName(connection, connections)
+  const totals = view.head
+  const empty = async (old: Question & { about: 'all' }) => {
+    const { connection: of, totals: { seen } } = old
+    try {
+      await erase({ all: { ...(of !== null && { connection: of }), seen } })
+      return true
+    } catch (err) {
+      if (toEngineError(err).code !== 'changed') throw err
+      // Nothing has happened, and the user has to see the new numbers first.
+      const { totals: now } = await client.trash({ connection: of })
+      if (now === null) throw err
+      setQuestion({ ...old, totals: now, round: old.round + 1 })
+      return false
+    }
+  }
+  const askToForget = (entries: readonly TrashEntry[]) => {
+    const own = new Set(entries.map(({ id }) => id))
+    const isAnother = (entry: TrashEntry) => isMissing(entry) && !own.has(entry.id)
+    setQuestion({ about: 'list', entries, others: view.more || view.items?.some(isAnother) ? connection : undefined })
+  }
   return (
     <Screen
       title="Trash"
+      nextFocus={grid}
       actions={
         <>
           <MenuButton
@@ -129,17 +171,38 @@ export function TrashScreen() {
           />
           <Button
             icon="putBack"
-            {...(chosen.length > 0 && { variant: 'primary' as const })}
-            disabled={chosen.length === 0}
+            {...(whole.length > 0 && { variant: 'primary' as const })}
+            disabled={whole.length === 0}
             data-tip="Ctrl+Enter"
             onClick={() => {
               // The button cannot be used without a selection, and would lose the focus with it.
-              list.current?.querySelector<HTMLElement>('[role="grid"]')?.focus()
-              restore(chosen)
+              grid()?.focus()
+              restore(whole)
             }}
           >
             Put back
           </Button>
+          {/* Away from the first button, and always in the same order. */}
+          <div className={styles['forGood']}>
+            <Button
+              icon="trash"
+              disabled={chosen.length === 0}
+              data-tip="Del"
+              onClick={() => {
+                grid()?.focus()
+                setQuestion({ about: 'chosen', entries: chosen })
+              }}
+            >
+              Delete for good
+            </Button>
+            <Button
+              disabled={totals === null}
+              off={totals?.things === 0 ? nothingToEmpty(totals) : undefined}
+              onClick={() => totals && setQuestion({ about: 'all', connection, totals, round: 0 })}
+            >
+              Empty the trash
+            </Button>
+          </div>
         </>
       }
     >
@@ -154,75 +217,65 @@ export function TrashScreen() {
           chosen={chosen}
           onSelect={(keys) => setSelection({ connection, keys })}
           onPutBack={restore}
+          onErase={(entries) => setQuestion({ about: 'chosen', entries })}
+          onForget={askToForget}
         />
+        <Erasures connection={connection} />
       </div>
+      {question?.about === 'all' && (
+        <EraseQuestion
+          // Other numbers are another question, which begins at the button that deletes nothing.
+          key={question.round}
+          place={question.connection === null ? 'all connections' : `"${connectionName(question.connection, connections)}"`}
+          numbers={question.totals}
+          hasChanged={question.round > 0}
+          onConfirm={() => empty(question)}
+          onClose={() => setQuestion(null)}
+        />
+      )}
+      {question?.about === 'chosen' && (
+        <EraseQuestion
+          name={onlyName(question.entries)}
+          numbers={numbersOf(question.entries)}
+          // Nothing goes that these numbers do not have.
+          onConfirm={() => erase({ ids: question.entries.map(({ id }) => id), holds: Object.fromEntries(question.entries.map(({ id, holds }) => [id, holds])) })}
+          onClose={() => setQuestion(null)}
+        />
+      )}
+      {question?.about === 'list' && (
+        <ForgetQuestion
+          entries={question.entries}
+          others={question.others}
+          onAnswered={trash.retry}
+          onClose={() => setQuestion(null)}
+        />
+      )}
     </Screen>
   )
+}
+
+function onlyName([first, ...others]: readonly TrashEntry[]): string | undefined {
+  return first && others.length === 0 ? baseName(first.path) : undefined
+}
+
+function nothingToEmpty({ left }: TrashTotals): string {
+  return left === 0 ? 'Nothing is in the trash' : 'Other transfers work with what is in the trash, or nobody knows whether all of it is there'
 }
 
 function show(connection: string | null) {
   navigate('trash', { connection }, { replace: true })
 }
 
-/** The end of a restore that takes longer is news for the list of transfers only. */
-const aWhile = 600_000
-
-/**
- * Asks for the way back of some entries, and says what comes of it. `sent` are those that were asked
- * for: the list, which is read a moment later, would offer them once more.
- */
-function usePutBack(): [sent: ReadonlySet<string>, putBack: (ids: string[]) => Promise<void>] {
-  const engine = useEngine()
-  const [sent, setSent] = useState(none)
-  const putBack = async (ids: string[]) => {
-    if (ids.length === 0) return
-    setSent((all) => new Set([...all, ...ids]))
-    /** From here on, the list knows best. What is back never gets into it again. */
-    const release = () => {
-      const own = new Set(ids)
-      setSent((all) => new Set([...all].filter((id) => !own.has(id))))
-    }
-    try {
-      const { id } = await engine.restoreTrash(ids)
-      const action = { label: 'Show details', onSelect: () => navigate('transfers', { id }) }
-      toast({ text: `Putting back ${plural(ids.length, 'entry', 'entries')}`, action })
-      let hasWaited = false
-      const ended = await whenEnded(engine, id, aWhile, () => {
-        hasWaited = true
-        toast({ text: 'Putting back has to wait. It goes on by itself as soon as it can.', action })
-      })
-      if (ended === null || ended.files.done < ended.files.total) release()
-      if (ended === null) return
-      if (ended.files.failed === 0) {
-        const [warning, ...others] = ended.warnings
-        if (warning !== undefined) {
-          toast({ text: others.length === 0 ? sentence(warning) : `Put back, with ${formatCount(ended.warnings.length)} warnings.`, action })
-        } else if (hasWaited && ended.state === 'finished') {
-          toast({ text: `${countOf(ended, ended.files.done)} ${ended.files.done === 1 ? 'is' : 'are'} back` })
-        }
-        return
-      }
-      // One reason says nothing about the other entries.
-      const failure = ended.files.failed === 1 ? await failureOf(engine, id).catch(() => null) : null
-      const what = `Putting back has failed for ${countOf(ended, ended.files.failed)}`
-      toast({ text: failure ? `${what}: ${sentence(failure.message)}` : `${what}.`, tone: 'danger', action })
-    } catch (err) {
-      release()
-      const error = toEngineError(err)
-      if (!isAbort(err)) toastError(error, showBlocking(error))
-    }
-  }
-  return [sent, putBack]
-}
-
 function Entries({
-  view: { items, pages, more, error, loadMore, retry },
+  view: { items, head, pages, more, error, loadMore, retry },
   connections,
   place,
   selected,
   chosen,
   onSelect,
   onPutBack,
+  onErase,
+  onForget,
 }: {
   view: TrashView
   connections: readonly Connection[] | null
@@ -232,6 +285,8 @@ function Entries({
   chosen: readonly TrashEntry[]
   onSelect: (keys: ReadonlySet<string>) => void
   onPutBack: (entries: readonly TrashEntry[]) => void
+  onErase: (entries: readonly TrashEntry[]) => void
+  onForget: (entries: readonly TrashEntry[]) => void
 }) {
   const [menu, setMenu] = useState<{ entry: TrashEntry; at: Point } | null>(null)
   const [shown, setShown] = useState<TrashEntry | null>(null)
@@ -242,9 +297,15 @@ function Entries({
   const rows: Row[] = items.map((entry) => ({ id: entry.id, entry, folder: placeName({ connection: entry.connection, path: parentOf(entry.path) }, connections) }))
   // Its id changes with every page, so that the End key reads one page and not all of them.
   if (more) rows.push({ id: `more ${pages}`, more: loadMore })
+  // A part of the others can be gone, and they cannot be put back.
+  const whole = chosen.filter(({ incomplete }) => !incomplete)
+  const failed = chosen.filter(({ problem }) => problem !== null)
   const menuItems = (entry: TrashEntry): MenuItem[] => [
-    { label: 'Put back', icon: 'putBack', shortcut: 'Ctrl+Enter', disabled: chosen.length === 0, onSelect: () => onPutBack(chosen) },
+    { label: 'Put back', icon: 'putBack', shortcut: 'Ctrl+Enter', disabled: whole.length === 0, onSelect: () => onPutBack(whole) },
     { label: 'Details', icon: 'info', shortcut: 'Enter', onSelect: () => setShown(entry) },
+    'separator',
+    { label: 'Delete for good', icon: 'trash', shortcut: 'Del', danger: true, disabled: chosen.length === 0, onSelect: () => onErase(chosen) },
+    ...(failed.length > 0 ? [{ label: 'Take off the list', icon: 'close' as const, onSelect: () => onForget(failed) }] : []),
   ]
   // What the list knows about it goes on while the dialog is open.
   const present = items.find(({ id }) => id === shown?.id)
@@ -254,8 +315,8 @@ function Entries({
       {error && <ErrorPanel title="This list could not be read again and may be old" error={error} onRetry={retry} />}
       {items.length > 0 && (
         <p className={styles['about']}>
-          What was deleted is in a folder of filebridge beside its old place, and still takes up space there. filebridge cannot
-          empty the trash yet.
+          What was deleted is in a folder of filebridge beside its old place, and takes up space there until it is deleted for
+          good.
         </p>
       )}
       <VirtualList
@@ -273,11 +334,15 @@ function Entries({
           if (row && !isMore(row)) setMenu({ entry: row.entry, at })
         }}
         onKeyDown={(event) => {
-          if (!(event.ctrlKey || event.metaKey) || event.key !== 'Enter') return
+          const command = event.ctrlKey || event.metaKey
+          if (command && event.key === 'Enter') onPutBack(whole)
+          // A Mac has no key for Delete, and its file manager uses this one.
+          else if (event.key === 'Delete' || (event.metaKey && event.key === 'Backspace')) {
+            if (chosen.length > 0) onErase(chosen)
+          } else return
           event.preventDefault()
-          onPutBack(chosen)
         }}
-        rowProps={(row) => ({ className: cx(!isMore(row) && row.entry.restoring && styles['leaving']) })}
+        rowProps={(row) => ({ className: cx(!isMore(row) && isBusy(row.entry) && styles['leaving']) })}
         empty={
           <EmptyState icon="trash" title={place === null ? 'The trash is empty' : `Nothing from "${visibleText(place)}" is in the trash`}>
             What you delete in Files comes here first, and can be put back.
@@ -289,7 +354,7 @@ function Entries({
           {chosen.length > 0 && `${formatCount(chosen.length)} of `}
           {plural(items.length, 'entry', 'entries')}
           {chosen.length > 0 && ' selected'}
-          {more && '. More of them come when you go to the end of the list.'}
+          {more && `. ${head ? `${formatCount(head.things + head.left)} are in the trash, and more` : 'More'} of them come when you go to the end of the list.`}
         </p>
       )}
       {menu && <Menu label="Trash" items={menuItems(menu.entry)} at={menu.at} onClose={() => setMenu(null)} />}
@@ -302,61 +367,17 @@ function Entries({
             setShown(null)
             onPutBack([open])
           }}
+          onErase={() => {
+            setShown(null)
+            onErase([open])
+          }}
+          onForget={() => {
+            setShown(null)
+            onForget([open])
+          }}
           onClose={() => setShown(null)}
         />
       )}
     </>
-  )
-}
-
-/** Everything about one entry. Its place counts most when filebridge cannot put it back. */
-function EntryDialog({
-  entry,
-  isGone,
-  connections,
-  onPutBack,
-  onClose,
-}: {
-  entry: TrashEntry
-  /** Somebody has put it back since the dialog was opened. */
-  isGone: boolean
-  connections: readonly Connection[] | null
-  onPutBack: () => void
-  onClose: () => void
-}) {
-  const { data: transfers } = useTransfers()
-  const { connection, path, place, kind, size, deleted_at: time, transfer, restoring } = entry
-  const facts: [string, string][] = [
-    ['Was in', placeName({ connection, path: parentOf(path) }, connections)],
-    ['Is now in', placeName({ connection, path: parentOf(place) }, connections)],
-    ['Deleted', formatTime(time)],
-    ...(kind === 'file' ? [['Size', formatBytes(size)] satisfies [string, string]] : []),
-  ]
-  return (
-    <Dialog
-      title={visibleText(baseName(path))}
-      onClose={onClose}
-      footer={
-        <>
-          <Button onClick={onClose} data-autofocus>
-            Close
-          </Button>
-          <Button variant="primary" icon="putBack" disabled={restoring || isGone} onClick={onPutBack}>
-            Put back
-          </Button>
-        </>
-      }
-    >
-      <dl className={styles['facts']}>
-        {facts.map(([name, value]) => (
-          <div key={name}>
-            <dt>{name}</dt>
-            <dd>{visibleText(value)}</dd>
-          </div>
-        ))}
-      </dl>
-      {isGone ? <p>It is not in the trash any more.</p> : restoring && <p>It is on its way back.</p>}
-      {transfers?.some(({ id }) => id === transfer) && <a {...linkTo('transfers', { id: transfer })}>Show the transfer that has deleted it</a>}
-    </Dialog>
   )
 }

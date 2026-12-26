@@ -8,6 +8,7 @@ import { EngineError } from '../../engine/errors'
 import { EngineProvider } from '../../engine/hooks'
 import { EngineStore } from '../../engine/store'
 import { FakeEngine } from '../../fake/engine'
+import { daysAgo, file } from '../../fake/tree'
 import { memorySession } from '../../test/engine'
 import { ConnectionsScreen } from '.'
 
@@ -177,7 +178,8 @@ test('deleting says what becomes of the trash, and asks once more', async () => 
   await user.click(button('Delete Backup server'))
   const dialog = await screen.findByRole('dialog')
   await waitFor(() => expect(dialog.textContent).toContain('2 entries that you have deleted there are still in the trash. They stay on the server'))
-  expect(dialog.textContent).toContain('filebridge cannot put them back any more')
+  expect(dialog.textContent).toContain('filebridge can neither put them back any more nor delete them for good')
+  expect(within(dialog).getByRole('link', { name: 'empty the trash of this connection' }).getAttribute('href')).toBe('/trash?connection=c_k3v7m2q9ab4x')
   // A server without names that begin with a dot has another folder, and the text is good for both.
   expect(dialog.textContent).toContain('in folders with “filebridge-trash” in their name')
   await user.click(button('Delete connection', dialog))
@@ -188,6 +190,39 @@ test('deleting says what becomes of the trash, and asks once more', async () => 
   // Nothing was deleted at the others, so there is nothing to say.
   await user.click(button('Delete Team documents'))
   expect((await screen.findByRole('dialog')).textContent).not.toContain('trash')
+})
+
+test('from the question before a connection goes, one can empty its trash first', async () => {
+  await show()
+  fake.trash.put('c_k3v7m2q9ab4x', 'photos/a.jpg', file(5), daysAgo(3))
+  await user.click(button('Delete Backup server'))
+  const dialog = await screen.findByRole('dialog')
+  expect((await within(dialog).findByText(/^1 entry that you have deleted there is still in the trash\. It stays/)).textContent).toContain('neither put it back')
+  await user.click(within(dialog).getByRole('link', { name: 'empty the trash of this connection' }))
+  expect(window.location.pathname + window.location.search).toBe('/trash?connection=c_k3v7m2q9ab4x')
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+test('where nothing can be deleted for good, the question does not send anybody to the trash for that', async () => {
+  await show()
+  fake.trash.put('c_w5t2hn6p3rzd', 'masters/flyer.pdf', file(5), daysAgo(3)) // S3
+  await user.click(button('Delete Media archive'))
+  const dialog = await screen.findByRole('dialog')
+  await within(dialog).findByText(/cannot delete things for good on this kind of server yet\. If you do not need it, delete these folders with another program\./)
+  expect(within(dialog).queryByRole('link')).toBeNull()
+})
+
+test('if the answer is lost, the list says whether the connection is gone', async () => {
+  await show()
+  const deleteConnection = store.client.deleteConnection.bind(store.client)
+  vi.spyOn(store.client, 'deleteConnection').mockImplementationOnce(async (...which) => {
+    await deleteConnection(...which)
+    throw new EngineError({ code: 'engine_unreachable', message: 'the engine does not answer', retryable: true })
+  })
+  await user.click(button('Delete Media archive'))
+  await user.click(button('Delete connection'))
+  await screen.findByText(/^It may have happened all the same/)
+  await waitFor(() => expect(screen.queryByRole('listitem', { name: 'Media archive', hidden: true })).toBeNull())
 })
 
 test('a connection that somebody else has deleted simply goes away', async () => {

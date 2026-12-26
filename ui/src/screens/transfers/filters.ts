@@ -17,7 +17,7 @@ export const filters: Record<FilterName, Filter> = {
   skipped: { label: () => 'Skipped', states: ['skipped'], count: ({ files }) => files.skipped },
   // "copied" is what the address says for everything that is done, whatever the transfer does.
   copied: { label: (transfer) => wordsFor(transfer).done, states: ['done'], count: ({ files }) => files.done },
-  running: { label: () => 'Running', states: ['copying', 'verifying', 'committing', 'moving'] },
+  running: { label: () => 'Running', states: ['copying', 'verifying', 'committing', 'moving', 'erasing'] },
   queued: { label: () => 'Queued', states: ['queued'] },
   cancelled: { label: (transfer) => wordsFor(transfer).left, states: ['cancelled'] },
 }
@@ -56,6 +56,7 @@ export function emptyText(filter: FilterName, transfer: Transfer): string {
     case 'copied':
       return `No ${one} was ${counted}${soFar}`
     case 'running':
+      if (transfer.operation === 'erase') return 'Nothing is being deleted now'
       return transfer.operation === 'copy' ? 'No file is being copied now' : 'Nothing is being moved now'
     case 'queued':
       return `No ${one} is waiting for its turn`

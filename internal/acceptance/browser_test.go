@@ -367,3 +367,36 @@ func TestMovesInBrowser(t *testing.T) {
 	}
 	compareTrees(t, "the server", got, want)
 }
+
+// Things go for good from the page of the trash: one entry, all of a server, and then all; ui/e2e/trash.spec.ts.
+func TestTrashInBrowser(t *testing.T) {
+	s := startScreens(t)
+	here, there := onThisComputer(s.engine, t.TempDir()), overSFTP(s.engine, t.TempDir(), "")
+	put(t, here.root, map[string]string{
+		"letter.txt": "12345", "precious.txt": "precious", "cache/a": "a", "cache/deep/b": "b", "cache/link": "-> " + here.disk("precious.txt"),
+	})
+	put(t, there.root, map[string]string{"report.txt": "1234567890", "old/a": "a", "another.txt": "another", "Archive/2024.csv": "1,2"})
+	atHome, atServer := inventory(t, here.root), inventory(t, there.root)
+	here.deletedNow("letter.txt", "cache")
+	there.deletedNow("report.txt", "old")
+	here.onlyOurs()
+	there.onlyOurs()
+	s.browse("trash", map[string]func() any{
+		"places": func() any {
+			var server wire.Connection
+			if err := s.do(http.MethodGet, "/v1/connections/"+there.connection, nil, &server); err != nil {
+				t.Fatal(err)
+			}
+			return map[string]string{"server": server.Label}
+		},
+		"delete-another": func() any {
+			there.deletedNow("another.txt")
+			return nil
+		},
+	})
+	for _, p := range []*place{here, there} {
+		p.awaitGone(".filebridge-trash")
+	}
+	wantInventory(t, here.root, atHome.without(t, "letter.txt", "cache"))
+	wantInventory(t, there.root, atServer.without(t, "report.txt", "old", "another.txt"))
+}

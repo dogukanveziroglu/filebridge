@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { EngineClient } from '../../engine/client'
-import { inPlace } from '../../engine/pages'
+import { inPlace, PagedList } from '../../engine/pages'
 import type { ItemState, TransferItem } from '../../engine/types'
 import { ItemList } from './items'
 import { anItem } from './samples'
@@ -70,7 +70,7 @@ test('a file that comes twice is there once, in its later state', () => {
 test('pages are read only as they are needed', async () => {
   const { state, list } = engine(['a', 'b', 'c', 'd', 'e'].map((id) => row(id)))
   const files = list()
-  expect(files.getView()).toEqual({ items: null, pages: 0, more: false, error: null })
+  expect(files.getView()).toEqual({ items: null, head: null, pages: 0, more: false, since: 0, error: null })
   await until(() => expect(ids(files.getView().items)).toBe('a b'))
   expect(files.getView().more).toBe(true)
   await rest()
@@ -83,17 +83,38 @@ test('pages are read only as they are needed', async () => {
   expect(state.asked).toEqual(['all start', 'all c', 'all e'])
 })
 
+test('what the first page says about the whole list stays while more is read', async () => {
+  let total = 3
+  const page = async (cursor: string | null) =>
+    cursor === null ? { items: [row('a'), row('b')], next: 'c', head: { total } } : { items: [row('c')], next: null, head: null }
+  const list = new PagedList([page], undefined, { every: 0, retry: 0 })
+  const close = list.open()
+  await until(() => expect(list.getView().head).toEqual({ total: 3 }))
+  list.loadMore()
+  await until(() => expect(list.getView().items).toHaveLength(3))
+  expect(list.getView().head).toEqual({ total: 3 })
+  total = 4
+  list.touch()
+  await until(() => expect(list.getView().head).toEqual({ total: 4 }))
+  close()
+})
+
 test('a change of the transfer reads all shown pages again, and only those', async () => {
   const { state, list } = engine(['a', 'b', 'c', 'd', 'e'].map((id) => row(id)))
   const files = list()
   await until(() => expect(files.getView().pages).toBe(1))
+  const { since } = files.getView()
   files.loadMore()
   await until(() => expect(files.getView().pages).toBe(2))
+  // The first rows are as old as they were.
+  expect(files.getView().since).toBe(since)
   state.asked.length = 0
+  const changed = performance.now()
   state.rows = state.rows.map((item) => ({ ...item, state: 'done' as const }))
   files.touch()
   await until(() => expect(files.getView().items?.map((item) => item.state)).toEqual(['done', 'done', 'done', 'done']))
   expect(state.asked).toEqual(['all start', 'all c'])
+  expect(files.getView().since).toBeGreaterThanOrEqual(changed)
 })
 
 test('many changes are read together, and the last one is never missed', async () => {

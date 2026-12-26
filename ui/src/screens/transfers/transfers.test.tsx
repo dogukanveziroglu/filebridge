@@ -8,6 +8,7 @@ import { EngineProvider } from '../../engine/hooks'
 import { EngineStore } from '../../engine/store'
 import { FakeEngine } from '../../fake/engine'
 import { payload } from '../../fake/fail'
+import { daysAgo, file, files, folder } from '../../fake/tree'
 import { memorySession, signedIn } from '../../test/engine'
 
 const downloads = 'home/user/Downloads'
@@ -435,7 +436,7 @@ test('what a transfer has deleted can be put back from the list and from its det
   expect(detail()).toContain('Put back · 2 entries')
   expect(detail()).toContain('To2 folders')
   await user.click(screen.getByRole('link', { name: 'All transfers' }))
-  await waitFor(() => expect(screen.getByText('Not in the trash any more')).toBeTruthy())
+  await waitFor(() => expect(screen.getByText('Nothing left to put back')).toBeTruthy())
   expect(screen.queryByRole('button', { name: 'Put back' })).toBeNull()
 })
 
@@ -462,7 +463,60 @@ test('removing a deletion from the list says that the trash stays', async () => 
   expect(dialog.textContent).toContain('What is in the trash stays there, and you find it under “Trash”.')
   await user.click(within(dialog).getByRole('button', { name: 'Remove from the list' }))
   await screen.findByRole('heading', { name: 'No transfers' })
-  expect(fake.trash.page(null, null).entries).toHaveLength(1)
+  expect(fake.trash.page({}, null).entries).toHaveLength(1)
+})
+
+test('an erase says how much is gone, and offers no way back', async () => {
+  fake.trash.put('local', 'srv/cache', folder(files(4000, (n) => `${n}`, 10)), daysAgo(3))
+  fake.trash.put('local', 'srv/notes.txt', file(5), daysAgo(3))
+  const { id } = fake.transfers.eraseTrash({ ids: fake.trash.page({}, null).entries.map((entry) => entry.id) })
+  await step(3)
+  show()
+  expect(rowOf('notes.txt and cache').getByRole('link').textContent).toMatch(/From the trashDeleting for good · 1 of 2 entries · 2,000 files and folders gone since it last started$/)
+  // Nobody knows how much there is, so the bar has no number.
+  expect(screen.getByRole('progressbar', { name: 'Progress' }).getAttribute('aria-valuenow')).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  const question = screen.getByRole('dialog', { name: 'Cancel this transfer?' })
+  expect(question.textContent).toContain('1 entry is gone for good. Everything else stays in the trash')
+  // The rest must not go later without a question.
+  expect(question.textContent).not.toContain('pause')
+  await user.click(within(question).getByRole('button', { name: 'Cancel the transfer' }))
+  await screen.findByText('Cancelled')
+  expect(screen.queryByRole('button', { name: 'Put back' })).toBeNull()
+  await user.click(screen.getByRole('link', { name: 'notes.txt and cache' }))
+  expect(await screen.findByText('Still in the trash', { selector: 'bdi' })).toBeTruthy()
+  expect(window.location.search).toBe(`?id=${id}`)
+})
+
+test('what an erase could not delete is chosen again in the trash, and not tried again without a question', async () => {
+  const flyer = fake.trash.put('c_7yq4d2xj5mce', 'flyers', folder({}), daysAgo(3)) // WebDAV, where folders stay
+  const { id } = fake.transfers.eraseTrash({ ids: [flyer] })
+  await step(2)
+  show()
+  expect(rowOf('flyers').queryByRole('button', { name: /^Retry/ })).toBeNull()
+  await user.click(rowOf('flyers').getByRole('button', { name: 'Open the trash' }))
+  expect(window.location.pathname + window.location.search).toBe('/trash?connection=c_7yq4d2xj5mce')
+
+  // One that has things of more connections leads to all of them.
+  fake.trash.setProblem(flyer, null)
+  const both = fake.transfers.eraseTrash({ ids: [flyer, fake.trash.put('local', 'srv/a.txt', file(5), daysAgo(3))] })
+  act(() => navigate('transfers', { id: both.id }))
+  await step(2)
+  expect(screen.queryByRole('button', { name: /^Retry/ })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Open the trash' }))
+  expect(window.location.pathname + window.location.search).toBe('/trash')
+  expect(fake.transfers.get(id).files.failed).toBe(1)
+})
+
+test('removing an erase from the list says that the trash knows the reasons too', async () => {
+  fake.trash.put('c_7yq4d2xj5mce', 'flyers', folder({}), daysAgo(3))
+  fake.transfers.eraseTrash({ ids: fake.trash.page({}, null).entries.map((entry) => entry.id) })
+  await step(2)
+  show()
+  await user.click(screen.getByRole('button', { name: 'Remove from the list' }))
+  const dialog = screen.getByRole('dialog', { name: 'Remove this transfer from the list?' })
+  expect(dialog.textContent).toContain('1 of 1 entry failed. The page “Trash” has the reasons too.')
+  expect(dialog.textContent).toContain('What is in the trash stays there')
 })
 
 test('a rename shows the old and the new name', async () => {

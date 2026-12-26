@@ -14,6 +14,7 @@ export function Dialog({
   footer,
   onSubmit,
   wide = false,
+  described = false,
   children,
 }: {
   title: string
@@ -24,6 +25,8 @@ export function Dialog({
   /** Makes a form of the content and the footer. Give the main button `submit`. */
   onSubmit?: () => void
   wide?: boolean
+  /** Screen readers read the content too when it opens. Only for a short text. */
+  described?: boolean
   children: ReactNode
 }) {
   const id = useId()
@@ -53,7 +56,9 @@ export function Dialog({
   const content = (
     <>
       <h2 id={id}>{title}</h2>
-      <div className={styles['body']}>{children}</div>
+      <div id={`${id}-body`} className={styles['body']}>
+        {children}
+      </div>
       {footer && <footer>{footer}</footer>}
       {/* Last, so that the focus starts in the content. */}
       <IconButton icon="close" label="Close" className={styles['close']} onClick={onClose} />
@@ -63,6 +68,7 @@ export function Dialog({
     <dialog
       ref={dialog}
       aria-labelledby={id}
+      aria-describedby={described ? `${id}-body` : undefined}
       className={cx(styles['dialog'], wide && styles['wide'])}
       onCancel={(event) => {
         if (event.target !== event.currentTarget) return // from a file field inside

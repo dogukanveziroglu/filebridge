@@ -28,10 +28,12 @@ It prints an address that signs the browser in and works once, for 15 seconds. P
 
 They need Chromium in the version that belongs to Playwright: `npx playwright install --only-shell chromium`.
 
-- `npm run e2e` runs `e2e/fake.spec.ts`: a copy from pane to pane, the life of a transfer, new names and folders, a move, and the way into the trash and back.
-- `FILEBRIDGE_BROWSER=1 go test -run InBrowser ./internal/acceptance`, in the folder above, runs four files with the program itself and an SSH server. `e2e/engine.spec.ts` goes from the sign-in to a new server, its key and a copy. `e2e/copy.spec.ts` copies in both directions, while the page is loaded again, the key of the server changes and the engine is restarted. `e2e/moves.spec.ts` renames, moves, deletes and puts back, here and at the server. `e2e/tabs.spec.ts` has more tabs open than a browser has connections. `browser_test.go` there has the other half of all four. They test the screens that are built into the program, so run `npm run build` and `go generate ./internal/webui` first.
+- `npm run e2e` runs `e2e/fake.spec.ts`: a copy from pane to pane, the life of a transfer, new names and folders, a move, the way into the trash and back, and the way out of it for good.
+- `FILEBRIDGE_BROWSER=1 go test -run InBrowser ./internal/acceptance`, in the folder above, runs five files with the program itself and an SSH server. `e2e/engine.spec.ts` goes from the sign-in to a new server, its key and a copy. `e2e/copy.spec.ts` copies in both directions, while the page is loaded again, the key of the server changes and the engine is restarted. `e2e/moves.spec.ts` renames, moves, deletes and puts back, here and at the server. `e2e/trash.spec.ts` deletes for good. `e2e/tabs.spec.ts` has more tabs open than a browser has connections. `browser_test.go` there has the other half of all five. They test the screens that are built into the program, so run `npm run build` and `go generate ./internal/webui` first.
 
 Pictures of what has failed are in `node_modules/e2e-results`.
+
+Answer a question with `press('Enter')` on its button. It takes no click before anybody can have read it, and a test is faster than that.
 
 ## Structure
 
@@ -55,7 +57,7 @@ A screen uses `engine`, `components`, `icons`, `lib`, `app/router` and `app/bloc
 |---|---|
 | `/files?left=ID:PATH&right=ID:PATH` | the two panes; with only one of them, the other pane stays where it is |
 | `/transfers`, `?id=ID`, `&show=failed` | all transfers, one of them, one kind of its files |
-| `/trash`, `?connection=ID` | everything that can be put back, or that of one connection |
+| `/trash`, `?connection=ID` | everything that was deleted and is still there, or that of one connection |
 | `/connections`, `?add=`, `?add=sftp` | all connections, the choice of a provider, its form |
 
 ## Data
@@ -64,19 +66,20 @@ A screen uses `engine`, `components`, `icons`, `lib`, `app/router` and `app/bloc
 - `useConnections()` and `useTransfers()` return `{ data, error }` from the store, which the event stream keeps up to date. `useEngine()` returns the store with the methods that change something, such as `startTransfer`, `restoreTransfer` and `deleteConnection`. Use these and not the client, or the lists will not know about the change.
 - A browser opens only six connections to one address, for all of its tabs together. So at most three tabs keep an event stream (`places.ts`), and a tab that is out of sight gives its stream up. The others read the lists every two seconds. The store does all that, and a screen notices nothing.
 - `useFolder(connection, path)` reads one folder with all of its pages. `useEngine().client` has the routes for everything else.
-- `PagedList` (`pages.ts`) reads a long list page by page as it comes into sight, and again after `touch()`. The files of a transfer and the trash use it.
+- `PagedList` (`pages.ts`) reads a long list page by page as it comes into sight, and again after `touch()`. The files of a transfer and the trash use it. `head` is what the first page says about the whole list, such as the totals of the trash.
 - **`data: null` or `folder: null` means unknown, never empty.** Show `Loading` or `ErrorPanel`. `EmptyState` is only for something that was read and is empty. A folder with `complete: false` needs a visible note with its `warnings`.
 - A transfer in the state `finished` can have failed files, and a file is only safe when its item is `done`. `failed` does not mean that nothing has happened: if the answer of the server was lost, a thing that was moved or deleted can be at its new place. `size: null` is shown as "–", never as 0; `formatBytes` does that.
-- A transfer copies, moves, deletes or puts back. Take its words from `wordsFor` and its numbers from `countOf`: only a copy counts files, everything else counts what the user has chosen. `target` is null for a delete and a restore, and `folders` says which folders have to be read again at the end.
+- A transfer copies, moves, deletes, puts back, or deletes for good (`erase`). Take its words from `wordsFor` and its numbers from `countOf`: only a copy counts files, everything else counts what the user has chosen. `target` is null for the last three, and `folders` says which folders have to be read again at the end.
+- **Only an erase deletes anything for good, and only what is in the trash.** Nobody can undo it, so there is one question before it, with the numbers of what goes. `eraseTrash` gets either the ids of entries, or `seen` from the totals that the question has shown. If the answer is `changed`, something would go that was not among them, and the question has to be asked again with the new numbers. An erase has only its first 100 things in `sources`, and nobody knows how far it is: show `erased`, which begins at 0 again after a pause or a break, and no percentage. What it could not delete is not tried again from the list of transfers, because it can be something else by now: the way leads to the trash, where the question has the present numbers.
 - Whoever shows a folder leaves out what `isTrash` (`trash.ts`) knows, and marks what a transfer is taking away.
-- Every failure is an `EngineError`. Decide by `code` and not by the text. Unknown codes are normal, because the engine adds new ones.
+- Every failure is an `EngineError`. Decide by `code` and not by the text. Unknown codes are normal, because the engine adds new ones. If `isUnsure` is true, only the answer is missing: never say then that nothing has happened, and read the list again.
 - `types.ts` follows `internal/wire`. A test compares the two.
 - Any program can take the port of an engine that has ended. So the client asks for a proof (`proof.ts`) before it sends the token, except while the event stream is open, and the session ends if the answer is wrong. Never send anything past the client.
 
 ## Rules
 
 - **Text from outside** (names, labels, messages) goes through `<Name>` or `visibleText()`. It can hold characters that reorder or hide text. The cases are in `lib/text.cases.json`, a table that tests of the command line tool can read too. A message of a server can also be very long: the class `server-text` keeps it from pushing the buttons away.
-- **Focus**: when a button goes away because it has done its work, the focus must not get lost. `Screen` and the panes see to that; `useKeptFocus` does it for other places.
+- **Focus**: when a button goes away because it has done its work, the focus must not get lost. `Screen` and the panes see to that; `useKeptFocus` does it for other places. A link in a screen that leads to another one gives the focus to the title there.
 - **Style** comes from the tokens in `src/styles/tokens.css`, in a CSS module next to the component. No other colours, no gradients. A colour never carries a meaning alone.
 - The engine forbids inline scripts, `<style>` elements, `data:` addresses and other servers (Content-Security-Policy). The `style` property of React works.
 - **Addresses** are `/files?...`. Use `navigate`, `linkTo` and `useQuery` from `app/router`. Names and paths belong behind the `?`: the engine takes a path that ends like a file for a file.
@@ -90,7 +93,7 @@ A screen uses `engine`, `components`, `icons`, `lib`, `app/router` and `app/bloc
 | `TextField`, `TextArea`, `PasswordField`, `Select`, `Checkbox`, `Switch` | with label, hint and error; `Field` wraps any other control |
 | `Tabs`, `Breadcrumb`, `SplitPane`, `Screen` | layout of a screen. `SplitPane` can show `only` one pane and keep the other one as it is |
 | `MenuButton`, `useContextMenu` | menus; `Menu` is the part below both |
-| `Dialog`, `ConfirmDialog` | open as long as they are rendered; `data-autofocus` marks the first focus |
+| `Dialog`, `ConfirmDialog` | open as long as they are rendered; `data-autofocus` marks the first focus. The button of a `ConfirmDialog` that says yes takes no click in the first half second and no second half of a double click, which was meant for something else (`useOwnClick`) |
 | `toast`, `toastError` | short messages. While a dialog is open they cannot be clicked, so its errors belong inside it |
 | `data-tip="..."` | a tooltip for any element |
 | `ProgressBar`, `Badge`, `Loading`, `EmptyState` | states |
@@ -116,6 +119,12 @@ It answers like the real one, also with its errors, and forgets everything when 
 | difficult names | "This computer", `home/user/Documents` |
 | no new folders, no moves and no deletes | "Media archive" |
 | a trash without a dot in its name | "Print shop" |
+| a folder that cannot be deleted for good, because the server is a WebDAV one (`cannot_erase`) | "Shared" of "Team documents", in the trash after it was deleted |
+| 10,000 entries in the trash | "Backup server" |
+| a folder with another entry of the trash inside of it | "Offer", in the trash |
+| an erase that has failed in part, and an entry that is missing | "Old phone" and "holiday.mov", in the trash |
+| an entry of which nobody knows whether it is in the trash | "2021 Spring.zip", in the trash |
+| an erase that takes a minute | "2019 Raw", from the start |
 | `in_use`, because a transfer works with it | "This computer", `home/user/Documents/Projects` |
 
 In the console of the browser, `fake.offline = true` breaks the connection, `fake.endSessions()` ends the session, and `fake.info.warnings.push('...')` adds a warning.

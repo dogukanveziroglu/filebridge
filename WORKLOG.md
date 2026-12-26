@@ -207,3 +207,26 @@
 - **Update:** the database gets a new version by itself. An older filebridge cannot open it any more.
 - **Open:** the screens come with the next pull request.
 - **Files:** `internal/queue/erase.go`, `doubts.go`, `internal/api/routes.go`, `internal/engine/core.go`, `cmd/filebridge/erase.go`, `internal/acceptance/erase*_test.go`
+
+## 2026-12-25 11:34 — Emptying the trash from the web screens
+- **Done:** the page "Trash" deletes the chosen entries for good, empties the trash of one connection or of all, and takes entries off the list that somebody else has deleted. The question before names how many things go, how large the files are, what is inside of them and goes too, and what stays. While something is being deleted, a line below the list says how far it is, and has a button "Stop".
+- **Safe against a slip of the hand:** the focus is on "Keep it", and the button that deletes takes no click in the first half second. If the trash has changed since the question was asked, nothing is deleted and the question comes again with the new numbers.
+- **Found on the way:** the browser test for moving and deleting was never run on CI, because its name was missing in a list. CI takes all of them now and fails if one is missing.
+- **Result:** a review with a real browser reported 15 problems, all corrected. 649 tests of the screens, 17 in a browser with the fake engine and 5 with the program itself pass.
+- **Next:** replacing files.
+- **Files:** `ui/src/screens/trash/`, `ui/src/fake/trash.ts`, `ui/e2e/trash.spec.ts`, `internal/acceptance/browser_test.go`
+
+## 2026-12-25 12:34 — A test that waited for ever, and a connection that was edited
+- **Found (CI):** the part `programs` ended after 25 minutes without a result. A test holds back its server while disks are mounted. It counted them while the engine was still deleting beside them, a folder was gone in that moment, and the test ended with an error, but without letting the server go on. The end of the test then waited for the server.
+- **Proof:** with a server that deletes slowly, the old test hangs in three of four runs, with 24 to 27 requests that wait (27 on CI). The new one passes in all four, and one that is made to fail ends by itself.
+- **Done:** the count accepts what disappears meanwhile, and the server goes on when the test has ended. Three more tests wait for the disk now and not for luck: on a fast computer, two of them met the middle of a deletion in 17 of 182 tries, and in 30 of 36 now.
+- **A real fault, found by a test that fails now and then:** after an edit of a connection, attempts with the old settings could go on counting, if the latest attempt had only just begun. Then the connection was refused, although the server answers.
+- **Result:** the changed tests pass with the race detector, each at least twice.
+- **Files:** `internal/acceptance/erasemounts_linux_test.go`, `erasefaults_test.go`, `internal/rcl/open.go`, `internal/testssh/testssh.go`
+
+## 2026-12-25 12:46 — The temporary files of SQLite stay in memory
+- **Found (CI, macOS):** a test kills the engine in the middle of a move, and afterwards a file of SQLite was in the folder of the system for temporary files. SQLite deletes such a file right after it has made it, but the kill came in between. It can hold parts of the tables, such as names of files.
+- **Done:** the database keeps what it needs for a moment in memory (`temp_store`).
+- **Also (CI, Linux):** the test with the disks, which had waited for ever, failed once more, now after 21 seconds and with the reason: it made its list while the server was still moving the first five folders. It waits for them now. With a server that is a little slow, the old test failed in five of nine runs, and the new one in none.
+- **Open:** rclone makes an empty file there too, to measure how exactly the disk keeps times, and deletes it at once. The engine gets a folder of its own for such files with the next pull request.
+- **Files:** `internal/state/state.go`, `internal/acceptance/erasemounts_linux_test.go`

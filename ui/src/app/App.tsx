@@ -1,4 +1,4 @@
-import { Activity, type ReactNode, useEffect } from 'react'
+import { Activity, type ReactNode, useEffect, useRef } from 'react'
 import { Toasts } from '../components/Toast'
 import { Tooltips } from '../components/Tooltip'
 import { useEngineState } from '../engine/hooks'
@@ -93,9 +93,23 @@ function ScreenLink({ name }: { name: ScreenName }) {
 
 /** A screen keeps its state while it is hidden, but its effects are stopped. */
 function Pane({ name, children }: { name: ScreenName; children: ReactNode }) {
+  const isVisible = useScreen() === name
+  const box = useRef<HTMLDivElement>(null)
+  const wasVisible = useRef(isVisible)
+  // A link in a screen goes away with it, and the focus with the link. The navigation keeps it, and a screen
+  // with a better place than its title has taken it already.
+  useEffect(() => {
+    const appears = isVisible && !wasVisible.current
+    wasVisible.current = isVisible
+    const held = document.activeElement
+    const isLost = held === document.body || (held?.closest('main') && !box.current?.contains(held))
+    if (appears && isLost) box.current?.querySelector('h1')?.focus()
+  }, [isVisible])
   return (
-    <Activity mode={useScreen() === name ? 'visible' : 'hidden'}>
-      <div className={styles['pane']}>{children}</div>
+    <Activity mode={isVisible ? 'visible' : 'hidden'}>
+      <div ref={box} className={styles['pane']}>
+        {children}
+      </div>
     </Activity>
   )
 }

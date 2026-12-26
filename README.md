@@ -112,10 +112,9 @@ What you delete goes into a folder beside it, `.filebridge-trash`, or `filebridg
 server does not allow or show names with a dot. The server only gives it another place, so this is
 quick, also for large folders. *Trash* lists everything that was deleted, and puts it back.
 
-- It takes up space until you delete it for good, with `filebridge trash empty` or, for single things,
-  `filebridge trash delete`. The web screens cannot do that yet. A folder goes with everything in it, and
-  a symbolic link as a link: what it leads to stays. Nobody can bring back what is deleted for good, so
-  you are asked first, with the number of things and their size.
+- It takes up space until you delete it for good, with *Empty the trash* or for single things. A folder
+  goes with everything in it, and a symbolic link as a link: what it leads to stays. Nobody can bring
+  back what is deleted for good, so you are asked first, with the number of things and their size.
 - Some servers delete what a link leads to, or a mounted disk with the folder around it, and say
   nothing about it. So filebridge deletes only what it can prove to be yours. That works on this
   computer and over SFTP and SMB, on the FTP servers vsftpd, ProFTPD and Pure-FTPd, and for single

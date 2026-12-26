@@ -467,6 +467,43 @@ test('when something is back from the trash, the transfer that has deleted it kn
   await vi.waitFor(() => expect(of(id)?.in_trash).toBe(0))
 })
 
+test('what was deleted for good cannot be put back by the transfer that has deleted it', async () => {
+  const { fake, store } = await open()
+  const of = (id: string) => store.getState().transfers.data?.find((transfer) => transfer.id === id)
+  const downloads = (name: string) => ({ connection: 'local', path: `home/user/Downloads/${name}` })
+  const step = () => {
+    for (let n = 0; n < 2; n++) fake.transfers.step(1)
+  }
+  const { id } = await store.startTransfer({ operation: 'delete', sources: [iso, downloads('recording.mkv'), downloads('latest.iso')] })
+  step()
+  await vi.waitFor(() => expect(of(id)?.in_trash).toBe(3))
+  const { entries } = await store.client.trash()
+  const [first = '', second = '', third = ''] = entries.map((entry) => entry.id)
+
+  // Nobody sends an event for the first transfer.
+  const erase = await store.eraseTrash({ ids: [first] })
+  expect(store.getState().transfers.data?.map((transfer) => transfer.id)).toEqual([erase.id, id])
+  step()
+  await vi.waitFor(() => expect(of(id)?.in_trash).toBe(2))
+
+  // What was under way can come to its end after a cancellation.
+  const cancelled = await store.eraseTrash({ ids: [second] })
+  fake.transfers.step(1)
+  const read = vi.spyOn(store.client, 'transfers')
+  await store.cancelTransfer(cancelled.id)
+  await vi.waitFor(() => expect(read).toHaveBeenCalled())
+  await Promise.all(read.mock.results.map(({ value }) => value))
+  expect(of(id)?.in_trash).toBe(2)
+  const [entry] = fake.trash.withIds([second])
+  if (entry) fake.trash.erase(second, { connection: 'local', path: entry.place }, 1)
+  fake.transfers.edit(cancelled.id, () => ({ state: 'done' }))
+  await vi.waitFor(() => expect(of(id)?.in_trash).toBe(1))
+
+  fake.trash.setProblem(third, { code: 'path_not_found', message: 'gone', retryable: false })
+  expect(await store.forgetTrash({ ids: [third] })).toMatchObject({ removed: 1, entries: [{ id: third }] })
+  await vi.waitFor(() => expect(of(id)?.in_trash).toBe(0))
+})
+
 test('somebody can wait for the end of a transfer, but not for ever', async () => {
   const { fake, store } = await open()
   const { id } = await store.startTransfer({ operation: 'delete', sources: [iso] })

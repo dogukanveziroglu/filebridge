@@ -1,13 +1,14 @@
 import { useState } from 'react'
-import { navigate, reset, useQuery } from '../../app/router'
+import { linkTo, navigate, reset, useQuery } from '../../app/router'
 import { Button } from '../../components/Button'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { ErrorPanel } from '../../components/ErrorPanel'
 import { Screen } from '../../components/Screen'
 import { EmptyState, Loading } from '../../components/States'
 import { TrustDialog } from '../../components/TrustDialog'
-import { toEngineError } from '../../engine/errors'
+import { isUnsure, toEngineError } from '../../engine/errors'
 import { useConnections, useEngine, useTransfers } from '../../engine/hooks'
+import { canErase } from '../../engine/trash'
 import type { Connection, Transfer } from '../../engine/types'
 import { plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
@@ -255,7 +256,7 @@ function ConnectionList({
  * Asks before a connection is deleted. The engine refuses if something is left there that only it
  * knows of. Then the dialog shows the reason, and the same button deletes the connection anyway.
  */
-function DeleteDialog({ connection: { id, label }, onClose }: { connection: Connection; onClose: () => void }) {
+function DeleteDialog({ connection: { id, label, type }, onClose }: { connection: Connection; onClose: () => void }) {
   const engine = useEngine()
   const [anyway, setAnyway] = useState(false)
   return (
@@ -268,36 +269,52 @@ function DeleteDialog({ connection: { id, label }, onClose }: { connection: Conn
         try {
           await engine.deleteConnection(id, anyway)
         } catch (err) {
-          const { code, details } = toEngineError(err)
+          const error = toEngineError(err)
+          const { code, details } = error
           // Nothing gets past a transfer that has not ended.
           if (code === 'in_use' && details?.transfer === undefined && usedBy(id, engine.getState().transfers.data) === 0) setAnyway(true)
-          // Another program was faster, so the list is old.
+          // Another program was faster, so the list is old, or nobody knows whether it is.
+          if (code === 'not_found' || isUnsure(error)) engine.refresh()
           if (code !== 'not_found') throw err
-          engine.refresh()
         }
       }}
     >
       <p>filebridge forgets the connection and its password. The files on the server stay as they are.</p>
       <InUse id={id} />
-      <InTrash id={id} />
+      <InTrash id={id} type={type} onLeave={onClose} />
     </ConfirmDialog>
   )
 }
 
-/** Says what becomes of the things that were deleted there. Without the connection, nobody can put them back. */
-function InTrash({ id }: { id: string }) {
+/** Says what becomes of the things that were deleted there. Without the connection, nobody can find them again. */
+function InTrash({ id, type, onLeave }: { id: string; type: string; onLeave: () => void }) {
   const [{ data, error }] = useRead((client, signal) => client.trash({ connection: id }, signal))
   if (!data && !error) return null
-  const count = data?.entries.length
+  const count = data?.totals ? data.totals.things + data.totals.left : undefined
   if (count === 0) return null
   const what =
     count === undefined
       ? 'If something that you have deleted there is still in the trash, it stays'
-      : `${data?.next ? 'More than ' : ''}${plural(count, 'entry', 'entries')} that you have deleted there ${count === 1 ? 'is still in the trash. It stays' : 'are still in the trash. They stay'}`
+      : `${plural(count, 'entry', 'entries')} that you have deleted there ${count === 1 ? 'is still in the trash. It stays' : 'are still in the trash. They stay'}`
+  const it = count === undefined || count === 1 ? 'it' : 'them'
   return (
-    <p>
-      {what} on the server, in folders with “filebridge-trash” in their name, but filebridge cannot put {count === undefined || count === 1 ? 'it' : 'them'} back any more.
-    </p>
+    <>
+      <p>
+        {what} on the server, in folders with “filebridge-trash” in their name, but filebridge can neither put {it} back any more
+        nor delete {it} for good.
+      </p>
+      {canErase(type) ? (
+        <p>
+          {/* Whoever comes back would see old numbers in this dialog. */}
+          If you do not need {it}, <a {...linkTo('trash', { connection: id }, onLeave)}>empty the trash of this connection</a> first.
+        </p>
+      ) : (
+        <p>
+          filebridge cannot delete things for good on this kind of server yet. If you do not need {it}, delete these folders
+          with another program.
+        </p>
+      )}
+    </>
   )
 }
 

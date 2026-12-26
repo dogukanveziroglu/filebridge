@@ -20,6 +20,7 @@ test('there is a transfer in every state', async () => {
   addTransfers(fake)
   const transfers = await client.transfers()
   expect(transfers.map((t) => [t.state, t.scanned, t.reason?.code ?? null, t.files.failed])).toEqual([
+    ['active', true, null, 0], // an erase
     ['active', false, null, 0],
     ['active', true, null, 0],
     ['waiting', false, 'remote_unreachable', 0],
@@ -28,11 +29,13 @@ test('there is a transfer in every state', async () => {
     ['cancelled', true, null, 0],
     ['finished', true, null, 5],
     ['finished', true, null, 0],
-    ['finished', true, null, 0], // two deletes
+    ['finished', true, null, 2], // an erase
+    ['finished', true, null, 0], // three deletes
+    ['finished', true, null, 0],
     ['finished', true, null, 0],
     ['finished', true, null, 0], // a move
   ])
-  const partly = transfers[6]?.id ?? ''
+  const partly = transfers[7]?.id ?? ''
   const failed = await client.transferItems(partly, { state: 'failed' })
   expect(failed.items).toHaveLength(5)
   expect(failed.items.every((item) => item.error && item.verified === '')).toBe(true)

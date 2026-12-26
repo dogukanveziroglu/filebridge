@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { TrashScreen } from '.'
 import { navigate } from '../../app/router'
 import { Toasts } from '../../components/Toast'
+import { EngineError } from '../../engine/errors'
 import { EngineProvider } from '../../engine/hooks'
 import type { EngineStore } from '../../engine/store'
 import type { Location } from '../../engine/types'
@@ -108,7 +109,7 @@ test('the details say where a thing is now, and keep up with it', async () => {
   expect(dialog.textContent).toMatch(/Is now inThis computer: home\/user\/Documents\/\.filebridge-trash\/[\w-]+Deleted/)
   expect(within(dialog).getByRole('link', { name: 'Show the transfer that has deleted it' })).toBeTruthy()
   // Another program puts it back.
-  const [entry] = fake.trash.page(null, null).entries
+  const [entry] = fake.trash.page({}, null).entries
   act(() => void fake.transfers.restoreTrash([entry?.id ?? '']))
   await work()
   expect(await within(dialog).findByText('It is not in the trash any more.', {}, { timeout: 3000 })).toBeTruthy()
@@ -122,7 +123,7 @@ test('a long trash comes page by page', async () => {
   const grid = await list()
   // 200, the header, and the row that stands for the rest.
   await waitFor(() => expect(grid.getAttribute('aria-rowcount')).toBe('202'))
-  expect(screen.getByText(/^200 entries\. More of them come/)).toBeTruthy()
+  expect(screen.getByText(/^200 entries\. 450 are in the trash, and more of them come/)).toBeTruthy()
   act(() => grid.focus())
   await user.keyboard('{End}')
   await waitFor(() => expect(grid.getAttribute('aria-rowcount')).toBe('402'))
@@ -136,12 +137,29 @@ test('a refusal leads to the transfer that is in the way', async () => {
   remove(local(`${documents}/empty.txt`))
   show()
   await user.click(await row('empty'))
-  const [entry] = fake.trash.page(null, null).entries
+  const [entry] = fake.trash.page({}, null).entries
   const { id } = fake.transfers.restoreTrash([entry?.id ?? ''])
   await user.click(putBack())
-  expect(await screen.findByText(/^It is still in use\./)).toBeTruthy()
+  expect(await screen.findByText(/^Nothing was put back\. It is still in use\./)).toBeTruthy()
   await user.click(screen.getByRole('button', { name: 'Show it' }))
   expect(window.location.search).toBe(`?id=${id}`)
+})
+
+test('if the answer to a restore is lost, it does not say that nothing was put back', async () => {
+  remove(local(`${documents}/empty.txt`))
+  show()
+  await user.click(await row('empty'))
+  const restoreTrash = store.client.restoreTrash.bind(store.client)
+  vi.spyOn(store.client, 'restoreTrash').mockImplementationOnce(async (body) => {
+    await restoreTrash(body)
+    throw new EngineError({ code: 'engine_unreachable', message: 'the engine does not answer', retryable: true })
+  })
+  await user.click(putBack())
+  const said = await screen.findByText(/^The engine cannot be reached\..*Putting back may have started all the same, so look at the transfers/)
+  expect(said.textContent).not.toContain('Nothing')
+  // It has, and the list says so.
+  await waitFor(async () => expect((await row('empty')).textContent).toContain('being put back'))
+  expect(putBack()).toHaveProperty('disabled', true)
 })
 
 test('a second click before the list is read again is no second wish', async () => {
