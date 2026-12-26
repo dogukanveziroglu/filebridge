@@ -10,6 +10,7 @@ import type {
   TransferItem,
   TransferItems,
 } from '../engine/types'
+import { isTrash } from '../engine/trash'
 import { Failure, payload } from './fail'
 import { checkRequest, clash, freeName, isCopy, isWithin, join, makeFolder, nameOf, parentOf, type Places, placesOf } from './moves'
 import type { FakeTrash, Kept } from './trash'
@@ -141,7 +142,11 @@ export class FakeTransfers {
   eraseTrash({ ids, holds, all }: EraseTrash): Transfer {
     if ((ids === undefined) === (all === undefined) || (all && holds)) throw new Failure('bad_request', 'either ids or all is needed')
     if (ids?.length === 0) throw new Failure('bad_request', 'ids must not be empty', { field: 'ids' })
-    return this.beginInTrash('erase', all ? this.trash.seen(all) : this.trash.free(ids ?? [], holds))
+    const entries = all ? this.trash.seen(all) : this.trash.free(ids ?? [], holds)
+    // What is in the place of another one goes with that.
+    const isInside = ({ connection, place }: Kept) =>
+      entries.some((other) => other.connection === connection && place.startsWith(`${other.place}/`))
+    return this.beginInTrash('erase', entries.filter((entry) => !isInside(entry)))
   }
 
   /** Takes entries off the list of the trash, and says for the last time where they are. */
@@ -379,6 +384,7 @@ export class FakeTransfers {
         const into = join(place.into, place.name)
         for (const [name, child] of node.children) {
           const found = { source: { ...place.source, path: join(place.source.path, name) }, into, name }
+          if (child.kind === 'folder' && isTrash(name)) continue
           if (child.kind === 'folder') job.unread.push(found)
           else this.add(job, found, child.kind === 'file' ? { size: child.size } : refused(name, child.kind))
         }

@@ -214,8 +214,8 @@ async function clickAt(button: HTMLElement, time: number, detail = 1) {
 
 test('a click that was meant for what was there before does not answer a question', async () => {
   const onConfirm = vi.fn<() => Promise<boolean>>().mockResolvedValue(false)
+  const start = performance.now() // before the question is there, however long that takes
   render(<ConfirmDialog title="Delete “A”?" confirm="Delete" danger onConfirm={onConfirm} onClose={() => {}} />)
-  const start = performance.now()
   const button = screen.getByRole('button', { name: 'Delete' })
   await clickAt(button, start + 100)
   // Somebody has made the time for a double click longer.

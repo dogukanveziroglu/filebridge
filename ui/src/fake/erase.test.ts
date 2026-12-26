@@ -139,8 +139,16 @@ test('what was deleted from a folder before goes with the folder', async () => {
 test('an entry that was chosen together with the folder around it is done with that', async () => {
   await remove(local(`${documents}/Contracts/Contract 2020-001.pdf`))
   await remove(local(`${documents}/Contracts`))
-  expect(await run(client.eraseTrash({ all: { seen: (await totals()).seen } }))).toMatchObject({ files: { total: 2, done: 2 } })
+  expect(await run(client.eraseTrash({ all: { seen: (await totals()).seen } }))).toMatchObject({ files: { total: 1, done: 1 } })
   expect(await entries()).toEqual([])
+})
+
+test('a copy of a folder leaves out its trash, so that can be emptied meanwhile', async () => {
+  await remove(local(`${documents}/empty.txt`))
+  const { id } = await run({ operation: 'copy', sources: [local(documents)], target: { connection: backup, path: 'photos' } })
+  const { items } = await client.transferItems(id)
+  expect(items.length).toBeGreaterThan(0)
+  expect(items.filter(({ source }) => source.path.includes('trash'))).toEqual([])
 })
 
 test('a large folder takes its time, and a pause or a cancellation keeps what is left', async () => {

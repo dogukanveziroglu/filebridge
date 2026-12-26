@@ -119,7 +119,7 @@ It answers like the real one, also with its errors, and forgets everything when 
 | difficult names | "This computer", `home/user/Documents` |
 | no new folders, no moves and no deletes | "Media archive" |
 | a trash without a dot in its name | "Print shop" |
-| a server that cannot delete anything for good (`cannot_erase`) | "flyer-2025.pdf" of "Print shop", in the trash |
+| a folder that cannot be deleted for good, because the server is a WebDAV one (`cannot_erase`) | "Shared" of "Team documents", in the trash after it was deleted |
 | 10,000 entries in the trash | "Backup server" |
 | a folder with another entry of the trash inside of it | "Offer", in the trash |
 | an erase that has failed in part, and an entry that is missing | "Old phone" and "holiday.mov", in the trash |
