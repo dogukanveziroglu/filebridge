@@ -486,7 +486,7 @@ func (s *Service) replace(r *run, t transfer, it item, u upload) {
 			return
 		case isChanged && kept.Old != nil:
 			s.abandon(r, u, failed, wire.Errorf(wire.CodeChanged,
-				"%q was changed after the copy had got its name, so nothing was done with it; the old version is in the trash, at %q",
+				"something else has the name of %q, and the copy is gone, so nothing was done with it; perhaps the copy had the name before, and somebody has changed it since; the old version is in the trash, at %q",
 				shown(u.Target), shown(wire.Location{Connection: row.connection, Path: row.place})), settled...)
 			return
 		case isChanged && now.onConflict == wire.Update:
