@@ -64,6 +64,9 @@ type item struct {
 	// isKnown says that this process has made the upload, so it has sent every request for it. For the folder of an Erase, it
 	// says the same about every request to delete something there that can still be at work.
 	isKnown bool
+	// isUnheard says that nobody has heard how the last call has ended, because its caller had given up. The next one has to
+	// know that this process has made the upload, or it would wait for what the engine before this one can have sent.
+	isUnheard bool
 	// isErasing says that an Erase in the folder has not come to its end, and that nobody knows yet whether the server has.
 	isErasing bool
 	// lost is for a folder in the trash: the files of which nobody has answered a request to delete them, or "" for all of
@@ -99,8 +102,8 @@ func (i *item) isThere(place string) bool { return i.isSaid && i.sentTo == place
 
 // isNeeded reports whether a later call has to know what this one has learned.
 func (i *item) isNeeded() bool {
-	return i.wrote != "" || i.suspect || !i.proven.IsZero() || i.unused || i.isErasing || i.late.isOpen() && !i.late.isOver(goesOnFor) ||
-		i.mayDelete()
+	return i.wrote != "" || i.suspect || !i.proven.IsZero() || i.unused || i.isUnheard || i.isErasing ||
+		i.late.isOpen() && !i.late.isOver(goesOnFor) || i.mayDelete()
 }
 
 // mayDelete reports whether the server can still be at work on a request of this engine to delete one of these files,

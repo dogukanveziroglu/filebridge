@@ -508,9 +508,18 @@ func TestLate(t *testing.T) {
 	}
 }
 
-// Nobody waits for a server that is silent. The renames go on, and the next call waits for their end.
+// Nobody waits for a server that is silent. The renames go on, and the next call waits for their end, or comes after it.
 func TestReplaceOutlivesItsCall(t *testing.T) {
 	t.Parallel()
+	for _, isOver := range []bool{false, true} {
+		t.Run(fmt.Sprintf("asked again after the end %t", isOver), func(t *testing.T) {
+			t.Parallel()
+			testReplaceOutlivesItsCall(t, isOver)
+		})
+	}
+}
+
+func testReplaceOutlivesItsCall(t *testing.T, isOver bool) {
 	release, begun := make(chan struct{}), make(chan struct{}, 10)
 	var renames atomic.Int32
 	to, server := sftpServer(t, testssh.Config{OnCommand: func(method, _, _ string, do func() error) error {
@@ -559,6 +568,9 @@ func TestReplaceOutlivesItsCall(t *testing.T) {
 		}
 	}
 	close(release)
+	for isOver && files.isBusy(u.Item) {
+		time.Sleep(time.Millisecond)
+	}
 	kept, err := files.Replace(t.Context(), u, r, old)
 	if err != nil || kept.Old == nil {
 		t.Errorf("%+v, %v", kept, err)

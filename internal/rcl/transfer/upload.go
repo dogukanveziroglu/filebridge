@@ -114,6 +114,7 @@ func (t *Files) alone(ctx context.Context, to *rcl.Backend, u queue.Upload, fn f
 		return err
 	}
 	defer leave()
+	defer func() { i.isUnheard = ctx.Err() != nil }()
 	return fn(u, i)
 }
 

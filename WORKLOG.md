@@ -284,3 +284,9 @@
 - **Done:** the servers for SSH and FTP keep their port until the tests end, without listening there. The client is refused at once.
 - **Lesson:** the program was right. But the first time, nobody could say why, and a test that fails without a reason is not finished.
 - **Files:** `internal/testssh/port_unix.go`
+
+## 2026-12-26 22:50 — An answer that nobody has heard
+- **Found (the CI of #18):** a call to replace a file gives up while the server is silent, and its work goes on. If that came to its end before anybody asked again, the next call did not know the upload any more. It took it for one of the engine before this one, and waited up to two minutes for what that engine could have sent. Nothing went wrong, but it was in vain.
+- **Done:** an upload whose last answer nobody has heard is remembered until the next call.
+- **Result:** the test asks in both orders now, and the second one fails each time without the correction.
+- **Files:** `internal/rcl/transfer/files.go`, `upload.go`
