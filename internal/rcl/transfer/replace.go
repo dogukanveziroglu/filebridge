@@ -708,6 +708,9 @@ func (x *replacing) lookAtFolder(ctx context.Context) (placeState, error) {
 // takeRights gives the temporary file the permissions of an old one, unless it has them already. If it would
 // have to stay more open than that, the rename that comes next is refused.
 func (x *replacing) takeRights(ctx context.Context, from *rcl.Rights, next action) error {
+	if _, hasRights := x.b.Fs.(*sftp.Fs); hasRights && from == nil && x.item.rights == nil {
+		x.item.warning = "the server does not say who could use the old file, so the new one has the permissions of every new file there"
+	}
 	if from == nil || from.Equal(x.item.rights) {
 		return nil
 	}

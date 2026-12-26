@@ -16,6 +16,7 @@ import (
 	system "runtime"
 	"sync"
 	"sync/atomic"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -900,7 +901,8 @@ func TestReplaceWhereTheModeIsMissing(t *testing.T) {
 	for name, test := range map[string]struct {
 		request byte
 		want    uint32
-	}{"about an open file": {fstat, 0o640}, "about a name": {lstat, newMode(t)}} {
+		isTold  bool // that nobody knows who could use the old file
+	}{"about an open file": {fstat, 0o640, false}, "about a name": {lstat, newMode(t), true}} {
 		to := trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnAnswer: func(request byte, packet []byte) []byte {
 			if request == test.request {
 				return withoutMode(packet)
@@ -924,7 +926,7 @@ func TestReplaceWhereTheModeIsMissing(t *testing.T) {
 			t.Fatal(err)
 		}
 		kept, err := files.Replace(t.Context(), u, r, queue.Old{Place: folder + "/a"})
-		if err != nil || kept.Old == nil || kept.Warning != "" {
+		if err != nil || kept.Old == nil || strings.HasPrefix(kept.Warning, "the server does not say who could use the old file") != test.isTold || !test.isTold && kept.Warning != "" {
 			t.Errorf("%s: %+v, %v", name, kept, err)
 		}
 		if mode := modeOf(t, filepath.Join(to.root, "a")); mode != test.want {
