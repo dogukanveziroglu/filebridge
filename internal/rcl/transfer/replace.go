@@ -717,6 +717,7 @@ func (x *replacing) takeRights(ctx context.Context, from *rcl.Rights, next actio
 	if from == nil || from.Equal(x.item.rights) {
 		return nil
 	}
+	x.item.rights = nil // a call that fails can have changed a part of them
 	before, warning, err := x.b.TakeRights(ctx, from, x.temp)
 	if x.item.before == nil {
 		x.item.before = before
@@ -949,12 +950,13 @@ func openForAll(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item) er
 		return nil
 	}
 	if i.isKnown {
+		i.rights = nil // it can still turn out to replace a file, also after a call that has changed only a part of them
 		if i.before != nil {
 			if _, _, err := b.TakeRights(ctx, i.before, partial(u)); err != nil {
 				return err
 			}
+			i.before = nil
 		}
-		i.rights, i.before = nil, nil // it can still turn out to replace a file
 		if i.newMode == 0 {
 			return nil
 		}

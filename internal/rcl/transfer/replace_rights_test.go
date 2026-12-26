@@ -940,57 +940,83 @@ func TestReplaceWhereTheModeIsMissing(t *testing.T) {
 // goes away without being replaced.
 func TestReplaceNothingWhereNewFilesArePrivate(t *testing.T) {
 	t.Parallel()
-	program := filepath.Join(t.TempDir(), "server")
-	if err := os.WriteFile(program, []byte("#!/bin/sh\numask 077\nexec "+testssh.OpenSSH(t)+"\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	root := t.TempDir()
-	name, place := filepath.Join(root, "a"), "" // where the old file is, and where it is to go
-	var refuses atomic.Bool
-	to := trusted(t, testssh.Config{Dir: root, Program: program, OnAnswer: func(_ byte, packet []byte) []byte {
-		const status, denied = 101, 3
-		if packet[4] != status || !refuses.Load() || os.Rename(place, name) != nil {
-			return packet
-		}
-		// The server has just moved it, and now it is back, as if that had been refused.
-		refused := bytes.Clone(packet)
-		binary.BigEndian.PutUint32(refused[9:], denied)
-		return refused
-	}})
-	source, files := localDisk(t), New(runtime)
-	source.write("a", theNew)
-	to.write("a", theOld)
-	if err := os.Chmod(name, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	folder, err := files.TrashFolder(t.Context(), to.at(""), "op1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	u := newUpload(t, files, source.at("a"), to.at("a"))
-	u.Replaces = true
-	r, err := files.Upload(t.Context(), u, ignore)
-	if err != nil {
-		t.Fatal(err)
-	}
-	place = filepath.Join(root, filepath.FromSlash(folder), "a")
-	refuses.Store(true)
-	if kept, err := files.Replace(t.Context(), u, r, queue.Old{Place: folder + "/a"}); err == nil {
-		t.Fatalf("%+v", kept)
-	}
-	if mode := modeOf(t, filepath.Join(to.root, partial(u))); mode != 0o644 {
-		t.Errorf("the copy has the mode %o, so this test proves nothing", mode)
-	}
-	refuses.Store(false)
-	if err := os.Rename(name, name+" of before"); err != nil {
-		t.Fatal(err)
-	}
-	kept, err := files.Replace(t.Context(), u, r, queue.Old{Place: folder + "/a"})
-	if err != nil || kept.Old != nil || kept.Warning != "" {
-		t.Errorf("%+v, %v", kept, err)
-	}
-	if mode := modeOf(t, name); mode != 0o600 {
-		t.Errorf("the new file has the mode %o", mode)
+	const content = theNew + " and longer"
+	for name, test := range map[string]struct {
+		isBack   bool // the old file, as soon as the copy gets its own permissions again, and then the connection is lost
+		isHidden bool // the server does not say which permissions the copy has
+		want     os.FileMode
+	}{
+		"it is gone": {want: 0o600}, "it comes back when the connection is lost": {isBack: true, want: 0o644},
+		"nobody knows what the copy had": {isHidden: true, want: 0o644},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			program := filepath.Join(t.TempDir(), "server")
+			if err := os.WriteFile(program, []byte("#!/bin/sh\numask 077\nexec "+testssh.OpenSSH(t)+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			old, place := filepath.Join(root, "a"), "" // where the old file is, and where it is to go
+			var refuses, breaks atomic.Bool
+			to := trusted(t, testssh.Config{Dir: root, Program: program, OnRequest: func(packet []byte) testssh.Fate {
+				const setstat, fsetstat = 9, 10
+				if packet[4] != setstat && packet[4] != fsetstat || !breaks.Swap(false) {
+					return testssh.Fate{}
+				}
+				if err := os.Rename(old+" of before", old); err != nil {
+					t.Error(err)
+				}
+				return testssh.Fate{Mute: true}
+			}, OnAnswer: func(_ byte, packet []byte) []byte {
+				const status, attributes, denied = 101, 105, 3
+				if packet[4] == attributes && test.isHidden && binary.BigEndian.Uint64(packet[13:]) == uint64(len(content)) {
+					return withoutMode(packet)
+				}
+				if packet[4] != status || !refuses.Load() || os.Rename(place, old) != nil {
+					return packet
+				}
+				// The server has just moved it, and now it is back, as if that had been refused.
+				refused := bytes.Clone(packet)
+				binary.BigEndian.PutUint32(refused[9:], denied)
+				return refused
+			}})
+			source, files := localDisk(t), New(runtime)
+			source.write("a", content)
+			to.write("a", theOld)
+			if err := os.Chmod(old, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			folder, err := files.TrashFolder(t.Context(), to.at(""), "op1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := newUpload(t, files, source.at("a"), to.at("a"))
+			u.Replaces = true
+			r, err := files.Upload(t.Context(), u, ignore)
+			if err != nil {
+				t.Fatal(err)
+			}
+			place = filepath.Join(root, filepath.FromSlash(folder), "a")
+			refuses.Store(true)
+			if kept, err := files.Replace(t.Context(), u, r, queue.Old{Place: folder + "/a"}); err == nil {
+				t.Fatalf("%+v", kept)
+			}
+			if mode := modeOf(t, filepath.Join(root, partial(u))); mode != 0o644 {
+				t.Errorf("the copy has the mode %o, so this test proves nothing", mode)
+			}
+			refuses.Store(false)
+			if err := os.Rename(old, old+" of before"); err != nil {
+				t.Fatal(err)
+			}
+			breaks.Store(test.isBack)
+			kept, err := files.Replace(t.Context(), u, r, queue.Old{Place: folder + "/a"})
+			if err != nil || (kept.Old != nil) != test.isBack || kept.Warning != "" || breaks.Load() {
+				t.Errorf("%+v, %v", kept, err)
+			}
+			if mode := os.FileMode(modeOf(t, old)); mode != test.want {
+				t.Errorf("the new file has the mode %o, want %o", mode, test.want)
+			}
+		})
 	}
 }
 
