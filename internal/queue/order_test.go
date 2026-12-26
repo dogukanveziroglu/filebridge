@@ -234,6 +234,123 @@ func TestTrashInTheWay(t *testing.T) {
 	})
 }
 
+func newReplace(rule string, from, to wire.Location) waitingFor {
+	return asking(fmt.Sprintf("%s in %v by %v", rule, to, from), wire.NewTransfer{Sources: wire.Sources(from), Target: &to, OnConflict: rule})
+}
+
+// A copy that replaces files takes away what has the names of the chosen things at the target, and uses the
+// trash beside them.
+func TestReplaceInTheWay(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		one, other waitingFor
+		refused    bool
+	}{
+		{newReplace(wire.Replace, at(here, "x"), at(there, "t")), newReplace(wire.Replace, at(here, "y/X"), at(there, "t")), true},
+		{newReplace(wire.Replace, at(here, "x"), at(there, "t")), newReplace(wire.Update, at(here, "y"), at(there, "t")), false},
+		{newReplace(wire.Update, at(here, "x"), at(there, "t")), newCopy(at(here, "y/x"), at(there, "t")), true},
+		{newReplace(wire.Replace, at(here, "x"), at(there, "t")), newCopy(at(here, "y"), at(there, "t")), false},
+		{newReplace(wire.Replace, at(here, "x"), at(there, "t")), newCopy(at(there, "t/x"), at(here, "")), true},
+		{newReplace(wire.Replace, at(here, "x"), at(there, "t")), newCopy(at(there, "t"), at(here, "")), true},
+		{newReplace(wire.Replace, at(here, "x"), at(there, "t")), newCopy(at(there, "t/y"), at(here, "")), false},
+		{newReplace(wire.Replace, at(here, "x"), at(there, "t")), newDelete("t/x"), true},
+		{newReplace(wire.Replace, at(here, "x"), at(there, "t")), newDelete("t"), true},
+		{newReplace(wire.Replace, at(here, "x"), at(there, "t")), newDelete("t/y"), false},
+		{newReplace(wire.Replace, at(here, ""), at(there, "t")), newDelete("t/y"), true},
+		{newReplace(wire.Replace, at(here, "x"), at(there, "t")), newMove("t", "", "a/x"), true},
+		{newReplace(wire.Replace, at(here, "x"), at(there, "t")), newMove("t", "", "a/y"), false},
+		{newReplace(wire.Update, at(here, "x"), at(there, "t")), newMove("", "old", "t/.filebridge-trash"), true},
+		{newReplace(wire.Replace, at(there, "a"), at(there, "t")), newDelete("a"), true},
+		{newReplace(wire.Replace, at(there, "a"), at(there, "t")), newCopy(at(there, "a"), at(here, "")), false},
+	} {
+		for _, reverse := range []bool{false, true} {
+			one, other := test.one, test.other
+			if reverse {
+				one, other = other, one
+			}
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t)
+				b.files.servers[there].down, b.files.servers[here].down = errUnreachable, errUnreachable
+				first, err := one.make(b)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = other.make(b)
+				if !test.refused {
+					if err != nil {
+						t.Errorf("%s, then %s: %v", one.name, other.name, err)
+					}
+					return
+				}
+				if err == nil {
+					t.Fatalf("%s, then %s: nobody has refused that", one.name, other.name)
+				}
+				if e := wantCode(t, err, wire.CodeInUse); e.Details == nil || e.Details.Transfer != first.ID {
+					t.Errorf("%s, then %s: got %v, %+v", one.name, other.name, err, e.Details)
+				}
+				if _, err := b.Cancel(t.Context(), first.ID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := other.make(b); err != nil {
+					t.Errorf("%s, then %s, after a cancellation: %v", one.name, other.name, err)
+				}
+			})
+		}
+	}
+}
+
+// While an old file is on its way into the trash, nobody uses its place, its name, or the folders above,
+// also after the copy was cancelled.
+func TestReplacedFileInTheWay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		b.files.servers[here].put("a", "new")
+		b.files.servers[here].put("other/a", "second")
+		v.put("d/a", "old")
+		v.put("saved/", "")
+		b.files.before("after first", func() error {
+			b.files.set(func() { v.down = errUnreachable })
+			return errUnreachable
+		})
+		tr := b.create(wire.Replace, at(there, "d"), at(here, "a"))
+		time.Sleep(time.Minute)
+		place := b.trashRows()[0].place
+		others := []waitingFor{
+			newMove("saved", "", "d/.filebridge-trash"), newMove("saved", "", above(at(there, place)).Path), newMove("saved", "", place), newMove("saved", "", "d"),
+			newReplace(wire.Replace, at(here, "other/a"), at(there, "d")), newReplace(wire.Update, at(here, "other/a"), at(there, "d")),
+			newCopy(at(here, "other/a"), at(there, "d")), newCopy(at(there, "d/a"), at(here, "other")), newDelete("d/a"), newDelete("d"),
+		}
+		for _, isCancelled := range []bool{false, true} {
+			for _, other := range others {
+				_, err := other.make(b)
+				if err == nil {
+					t.Fatalf("cancelled %v: nobody has refused to %s", isCancelled, other.name)
+				}
+				if e := wantCode(t, err, wire.CodeInUse); e.Details == nil || e.Details.Transfer != tr.ID {
+					t.Errorf("cancelled %v, %s: got %v, %+v", isCancelled, other.name, e, e.Details)
+				}
+			}
+			if _, err := b.Cancel(t.Context(), tr.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b.files.set(func() { v.down, b.files.hook = nil, nil })
+		time.Sleep(time.Hour)
+		b.accounts("old", "new")
+		// It has arrived, and the list knows where it is when somebody moves the trash.
+		moved, err := others[0].make(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.finish(moved.ID)
+		b.accounts("old", "new")
+		if entries := b.trash(there); len(entries) != 1 || !within(entries[0].Place, "saved", false) {
+			t.Errorf("the trash has %+v", entries)
+		}
+	})
+}
+
 // A transfer that has ended can be tried again. By then, another one can work with the same things.
 func TestRetryInTheWay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -283,6 +400,37 @@ func TestRetryInTheWay(t *testing.T) {
 	})
 }
 
+// The same for a copy that replaces files, in both directions.
+func TestRetryReplaceInTheWay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		b.files.servers[here].put("a", "new")
+		b.files.servers[here].put("other/a", "second")
+		b.files.servers[there].put("a", "old")
+		b.files.before("put", func() error { return errBadLuck })
+		first := b.finish(b.create(wire.Replace, at(there, ""), at(here, "a")).ID)
+		second := b.finish(b.create(wire.Replace, at(there, ""), at(here, "other/a")).ID)
+		if first.Files.Failed != 1 || second.Files.Failed != 1 {
+			t.Fatalf("got %+v and %+v", first.Files, second.Files)
+		}
+		b.files.set(func() { b.files.hook = nil; b.files.servers[there].down = errUnreachable })
+		if _, err := b.Retry(t.Context(), first.ID); err != nil {
+			t.Fatal(err)
+		}
+		_, err := b.Retry(t.Context(), second.ID)
+		if e := wantCode(t, err, wire.CodeInUse); e.Details.Transfer != first.ID {
+			t.Errorf("got %v", err)
+		}
+		b.files.set(func() { b.files.servers[there].down = nil })
+		b.finish(first.ID)
+		if _, err := b.Retry(t.Context(), second.ID); err != nil {
+			t.Fatal(err)
+		}
+		b.finish(second.ID)
+		b.accounts("old", "new", "second")
+	})
+}
+
 // Two transfers with thousands of things are compared in a moment. If each path was compared with each
 // other one, this would take many minutes.
 func TestManyInTheWay(t *testing.T) {
@@ -304,4 +452,16 @@ func TestManyInTheWay(t *testing.T) {
 			t.Errorf("got %v", err)
 		}
 	})
+}
+
+// Whatever an upload makes for a moment has its id in the name.
+func TestPartialID(t *testing.T) {
+	for path, want := range map[string]string{
+		"a/fb-x1.partial": "x1", ".fb-x1.partial": "x1", "a/b/fb-x1.new.partial": "x1",
+		"fb-x1.partial/a": "", "fb-x1": "", "x1.partial": "", "a/fb.partial": "",
+	} {
+		if id, ok := partialID(path); id != want && ok || ok != (want != "") {
+			t.Errorf("%s: got %q, %v, want %q", path, id, ok, want)
+		}
+	}
 }

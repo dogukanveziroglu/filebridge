@@ -68,6 +68,17 @@ func TestAzureRetriesEndInTime(t *testing.T) {
 	wantCode(t, err, wire.CodeRemoteTimeout)
 }
 
+func TestIsLocal(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	s.add("c_folder", "local", nil)
+	s.add("c_memory", "memory", nil)
+	for id, want := range map[string]bool{wire.LocalID: true, "c_folder": true, "c_memory": false, "c_gone": false} {
+		if got := r.IsLocal(id); got != want {
+			t.Errorf("%s: got %v", id, got)
+		}
+	}
+}
+
 func TestOnlyFirstConnectionIsSilent(t *testing.T) {
 	r, s := testRuntime(t, func(l *limits) { l.call, l.probe = 600*time.Millisecond, 300*time.Millisecond })
 	server := testssh.Start(t, testssh.Config{})

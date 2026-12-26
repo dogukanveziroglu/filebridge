@@ -1,7 +1,10 @@
 # Plan: her şeyi kapsayan, açık kaynak depolama istemcisi
 
 Çalışma adı `filebridge` (değiştirilebilir).
-Durum: Aşama 0 sürüyor; motor tasarımı ve kapsam listesi yazıldı, iskelet kodlanıyor.
+Durum (2026-12-25): Aşama 1 sürüyor. Motor, komut satırı ve web ekranları Linux ile macOS'ta kopyalıyor, taşıyor,
+çöpe atıyor, çöpü kalıcı boşaltıyor ve dosya değiştiriyor (eskisi çöpe gider). Sırada: iki bağlantı arasında taşıma,
+S3 gibi nesne depoları, tarayıcıyla oturum açma ve yer imi içe aktarma. Aşama 0'dan File Provider denemesi duruyor,
+çünkü Xcode ister.
 
 ## Verilen kararlar
 
@@ -140,6 +143,7 @@ Her satır "var / kısmi / yok" diye işaretlenir; sürümlerin ölçütü bu li
 
 - Ölçüm seti ve rakiplerle karşılaştırma: Mountain Duck, Nimbus, `rclone mount`.
 - Go'nun SFTP hızının OpenSSH ile karşılaştırılması.
+- FTP: motor bir dosyaya bakmak için her seferinde klasörünün listesini istiyor. Çok dosyalı bir klasörde bu, dosya başına uzayan listeler demek. `MLST` bilen sunuculara yalnızca o dosya sorulabilir.
 - SSH sunucuları için yardımcı program: anlık değişiklik bildirimi, kaldığı yerden devam, yalnızca değişeni gönderme.
 - O zamana kadar kural: belirgin yavaşlık hata sayılır, ama hız için özel iş yapılmaz.
 

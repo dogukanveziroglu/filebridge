@@ -8,15 +8,15 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-// Copies that replace nothing can be done in any order. Moves and deletes cannot: what one of them takes
-// away, another transfer may still have to read, or somebody may have put something new there by the
-// time it begins. So a new transfer is refused if something goes away that is the same as, above or
-// below something that a transfer which has not ended reads, writes or takes away. It does not matter
-// which of the two takes it away.
+// Copies that replace nothing can be done in any order. Moves and deletes cannot, nor can copies that
+// replace files: what one of them takes away, another transfer may still have to read, or somebody may
+// have put something new there by the time it begins. So a new transfer is refused if something goes away
+// that is the same as, above or below something that a transfer which has not ended reads, writes or takes
+// away. It does not matter which of the two takes it away.
 //
 // An erase takes its things away and works in the folder of their operation. But a copy leaves out every
-// trash that it finds. So these two are only in the way of each other where something that the copy has
-// chosen is itself in a trash.
+// trash that it finds, also if it replaces files. So these two are only in the way of each other where
+// something that the copy has chosen is itself in a trash, or where the copy puts old files.
 
 // place is a path as it is compared here: without case, because nobody has asked the server for its
 // rules yet. That can refuse too much, but never too little.
@@ -86,11 +86,15 @@ func (q *request) use() {
 	}
 	for _, it := range q.items {
 		q.add(it.source, it.how != byCopy)
+		leaves := it.source // for the trash beside it
 		if it.how != toTrash {
-			q.add(it.goal(q.transfer), it.how == toErase)
-			continue
+			leaves = it.goal(q.transfer)
+			replaces := it.how == byCopy && q.replaces()
+			if q.add(leaves, replaces || it.how == toErase); !replaces {
+				continue
+			}
 		}
-		for _, at := range trashOf(it.source, operation) {
+		for _, at := range trashOf(leaves, operation) {
 			q.add(at, false)
 		}
 	}
@@ -106,8 +110,8 @@ func (q *request) add(at wire.Location, goes bool) {
 	}
 }
 
-// trashOf returns the folders in the trash into which something can go that is deleted. Which one it is
-// turns out later. Nobody else puts anything there, but somebody could move the whole trash away.
+// trashOf returns the folders in the trash into which something can go that is deleted or replaced. Which one
+// it is turns out later. Nobody else puts anything there, but somebody could move the whole trash away.
 func trashOf(source wire.Location, operation string) (folders []wire.Location) {
 	for _, name := range []string{TrashName, VisibleTrashName} {
 		trash := join(above(source).Path, name)
@@ -132,41 +136,45 @@ func (it item) goal(t transfer) wire.Location {
 // do for them. A folder that is copied counts until its transfer ends, because nobody can see here what
 // is still to do inside of it.
 const openItems = `SELECT transfers.id, transfers.created_at, items.how, items.source_connection, items.source_path,
-	iif(items.how = 'copy', transfers.target_connection, items.source_connection), items.target_path
+	iif(items.how = 'copy', transfers.target_connection, items.source_connection), items.target_path,
+	` + isReplacing + `, ''
 	FROM transfers CROSS JOIN items INDEXED BY items_by_place ON items.transfer = transfers.n AND items.place = 0
 	WHERE transfers.state IN ('active', 'paused') AND transfers.n <> ? AND items.parent = 0
 		AND (items.state IN ('scan', 'make', 'queued', 'copying', 'committing') OR items.how = 'copy' AND items.kind = 'folder')`
 
+// isReplacing is true for a transfer that can replace files.
+const isReplacing = "(transfers.operation = 'copy' AND transfers.on_conflict IN ('replace', 'update'))"
+
 // openUploads are all uploads and moves that have begun. Their transfers can have been cancelled or
-// removed. A marker is only a place at its target.
-const openUploads = `SELECT coalesce((SELECT id FROM transfers WHERE n = uploads.transfer), ''), 0, step, source_connection, source_path, target_connection, target_path
-	FROM uploads WHERE transfer <> ?`
+// removed. A marker is only a place at its target. An upload that replaces a file has the place of that in
+// the trash, as long as it is on its way there.
+const openUploads = `SELECT coalesce((SELECT id FROM transfers WHERE n = uploads.transfer), ''), 0, step, source_connection, source_path, target_connection, target_path,
+	coalesce(trash.replaced, 0), coalesce(trash.place, '')
+	FROM uploads LEFT JOIN trash ON trash.upload = uploads.n AND trash.upload <> 0 AND trash.replaced = 1 WHERE uploads.transfer <> ?`
 
 // openTrash is what the transfers that have not ended have put into the trash. They still use the folders
 // there.
-const openTrash = `SELECT transfers.id, 0, 'trash', '', '', trash.connection, trash.place
+const openTrash = `SELECT transfers.id, 0, 'trash', '', '', trash.connection, trash.place, 0, ''
 	FROM transfers CROSS JOIN trash INDEXED BY trash_by_transfer ON trash.transfer = transfers.n
 	WHERE transfers.state IN ('active', 'paused') AND transfers.n <> ?`
 
 // work is what another transfer does with one thing.
 type work struct {
-	id     string // of the transfer, or "" if it was removed
-	how    string
-	source wire.Location   // its connection is empty if there is none
-	goals  []wire.Location // where it goes, or can go
+	id       string // of the transfer, or "" if it was removed
+	how      string
+	source   wire.Location   // its connection is empty if there is none
+	goals    []wire.Location // where it goes, or can go
+	replaces bool            // whether something can go away from the first of them
 }
 
 // others calls fn for everything that the other transfers do, as far as it can be in the way of the
 // request, until the first error.
 func (q *request) others(tx *sql.Tx, fn func(work) error) error {
-	onlyTaking := ""
-	if q.copies() {
-		// Two copies are never in the way of each other, and there can be large ones.
-		onlyTaking = " AND %s <> 'copy'"
-	}
-	queries := []string{
-		openItems + strings.ReplaceAll(onlyTaking, "%s", "transfers.operation"),
-		openUploads + strings.ReplaceAll(onlyTaking, "%s", "step"),
+	queries := []string{openItems, openUploads}
+	if q.copies() && len(q.takes.at) == 0 {
+		// Two copies that replace nothing are never in the way of each other, and there can be large ones.
+		queries[0] += " AND (transfers.operation <> 'copy' OR " + isReplacing + ")"
+		queries[1] += " AND (step <> 'copy' OR trash.replaced = 1)"
 	}
 	if q.erases() {
 		queries = append(queries, openTrash)
@@ -212,12 +220,19 @@ func eachWork(rows *sql.Rows, fn func(work) error) error {
 		var w work
 		var createdAt int64
 		var target wire.Location
-		if err := rows.Scan(&w.id, &createdAt, &w.how, &w.source.Connection, &w.source.Path, &target.Connection, &target.Path); err != nil {
+		var place string
+		if err := rows.Scan(&w.id, &createdAt, &w.how, &w.source.Connection, &w.source.Path, &target.Connection, &target.Path, &w.replaces, &place); err != nil {
 			return err
 		}
 		w.goals = []wire.Location{target}
-		if w.how == toTrash && createdAt != 0 { // then the target is only a name; an upload has the real place
-			w.goals = trashOf(w.source, transfer{id: w.id, createdAt: time.UnixMilli(createdAt)}.operationName())
+		operation := transfer{id: w.id, createdAt: time.UnixMilli(createdAt)}.operationName()
+		switch {
+		case w.how == toTrash && createdAt != 0: // then the target is only a name; an upload has the real place
+			w.goals = trashOf(w.source, operation)
+		case w.replaces && createdAt != 0:
+			w.goals = append(w.goals, trashOf(target, operation)...)
+		case w.replaces:
+			w.goals = append(w.goals, wire.Location{Connection: target.Connection, Path: place})
 		}
 		if err := fn(w); err != nil {
 			return err
@@ -238,6 +253,9 @@ func (w work) places() []wire.Location {
 func (w work) goes() []wire.Location {
 	switch w.how {
 	case byCopy:
+		if w.replaces {
+			return w.goals[:1]
+		}
 		return nil
 	case toErase:
 		return w.places()
@@ -249,17 +267,25 @@ func (w work) goes() []wire.Location {
 func (w work) isBesideErase(at wire.Location) bool { return w.how == byCopy && !isInTrash(at.Path) }
 
 func (q *request) compare(w work) error {
-	touches := &q.touches
-	if q.copies() && w.how == toErase {
-		touches = &q.inTrash
+	touches, takes := &q.touches, &q.takes
+	if q.copies() && w.how == toErase { // a copy takes nothing out of a trash
+		touches, takes = &q.inTrash, &places{}
 	}
 	for _, at := range w.places() {
-		if mine, found := q.takes.meet(at); found && !(q.erases() && w.isBesideErase(at)) {
+		if mine, found := takes.meet(at); found && !(q.erases() && w.isBesideErase(at)) {
 			return errInTheWay(w.id, mine, true)
 		}
 	}
+	if q.replaces() && q.id != "" && w.how == toErase {
+		// Tried again, it puts more into the folders in the trash that it has used before.
+		for _, at := range w.goals {
+			if operationIn(at.Path) == q.operationName() {
+				return errInTheWay(w.id, at, false)
+			}
+		}
+	}
 	for _, at := range w.goes() {
-		if mine, found := touches.meet(at); found {
+		if mine, found := touches.meet(at); found && !(q.erases() && w.isBesideErase(at)) {
 			return errInTheWay(w.id, mine, false)
 		}
 	}
@@ -267,10 +293,11 @@ func (q *request) compare(w work) error {
 }
 
 func errInTheWay(transfer string, at wire.Location, takes bool) error {
+	const help = "; wait until that has ended, or cancel it. If it was cancelled already, its warnings say what is left to do"
 	if takes {
-		return inUse(transfer, "%q cannot be taken away now, because another transfer still works with it; wait until that has ended, or cancel it", shown(at))
+		return inUse(transfer, "%q cannot be taken away or replaced now, because another transfer still works with it"+help, shown(at))
 	}
-	return inUse(transfer, "%q is in the way of another transfer that is moving or deleting something; wait until that has ended, or cancel it", shown(at))
+	return inUse(transfer, "%q is in the way of another transfer that is moving, replacing or deleting something"+help, shown(at))
 }
 
 // inUse is an error that names the transfer that is in the way, if it is still in the list.
@@ -282,10 +309,12 @@ func inUse(transfer, format string, args ...any) error {
 	return err
 }
 
-// partialID returns the id of the upload or the move whose temporary name a path has, if it has one.
+// partialID returns the id of the upload or the move whose temporary name a path has, if it has one. The name of a folder that is
+// needed only for a moment has one more word behind the id.
 func partialID(path string) (id string, ok bool) {
 	_, name := split(path)
 	name, isPartial := strings.CutSuffix(strings.TrimPrefix(name, "."), ".partial")
-	id, isOurs := strings.CutPrefix(name, "fb-")
+	name, isOurs := strings.CutPrefix(name, "fb-")
+	id, _, _ = strings.Cut(name, ".")
 	return id, isPartial && isOurs
 }

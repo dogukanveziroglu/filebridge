@@ -26,7 +26,7 @@ import (
 type doubt struct {
 	n              int64  // what was given up later, for the first time, has a higher number
 	id             string // that of the Move; in a part, something follows that makes it unique
-	step           string // as in upload
+	step           string // as in upload, or toReplace
 	source, target wire.Location
 	last           int64 // the highest number of an entry then, and allEntries in a part
 	ignoreCase     bool
@@ -162,6 +162,19 @@ func leaveDoubt(tx *sql.Tx, u upload, kind string, ignoreCase bool) error {
 		return err
 	}
 	return dropDoubts(tx, u.places())
+}
+
+// toReplace is the step of a doubt about the old version of a file whose name a copy was to get. Such a file goes to
+// its place in the trash with Files.Replace, and by now the new version can have the old place.
+const toReplace = "replace"
+
+// doubtOld returns the changes if nobody knows whether some old versions have got to their places in the trash.
+func doubtOld(which string, args ...any) []statement {
+	return []statement{
+		sqlf(`INSERT OR REPLACE INTO doubts (id, item, step, connection, source, target, ignore_case, last)
+			SELECT id, item, ?, connection, path, place, 1, n FROM trash WHERE `+which, append([]any{toReplace}, args...)...),
+		sqlf("UPDATE trash SET upload = 0 WHERE "+which, args...),
+	}
 }
 
 // leaveParts writes down the parts of the whole things that a query finds, see doubt. It has to find the parts of all
@@ -363,6 +376,9 @@ func (d doubt) follow(u upload, goesAlong func(path string) bool) doubt {
 		}
 		places[i] = rebase(path, u.Source.Path, u.Target.Path)
 	}
+	if d.step == toReplace && d.target.Path == u.Source.Path && places[1] != d.target.Path {
+		places[0] = places[1] // so the old version was at its place in the trash, see isOver
+	}
 	return d.at(places[0], places[1])
 }
 
@@ -387,9 +403,32 @@ func (d doubt) isApart() bool {
 	return !d.isPart() && isInTrash(d.source.Path) && isInTrash(d.target.Path)
 }
 
+// errUnseen is the answer about an old version if the server shows nothing at its place in the trash, but does not show
+// every link either.
+var errUnseen = errors.New("the server shows nothing at its place in the trash")
+
+// aboutOld says what an answer of Move means for the old version of a file. Its place in the trash is in a folder with a
+// random name, so that proves the disk, and nothing else can be there. What has the old name says nothing: the new
+// version should have it, and by now it can be anything.
+func (s *Service) aboutOld(r *run, d doubt, err error) error {
+	switch {
+	case errors.Is(err, ErrPartly), errors.Is(err, ErrExists):
+		return nil
+	case errors.Is(err, ErrNotMoved):
+		rules, rulesErr := s.rules(s.ctx, r, d.source.Connection)
+		if rulesErr != nil {
+			return rulesErr
+		}
+		if rules.HidesLinks {
+			return errUnseen
+		}
+	}
+	return err
+}
+
 // isClear is false if the server has not said where the thing is. The next try can get another answer.
 func (a answer) isClear() bool {
-	return slices.ContainsFunc([]error{nil, ErrNotMoved, ErrPartly, ErrExists, ErrNotShown, errApart}, func(known error) bool { return errors.Is(a.err, known) })
+	return slices.ContainsFunc([]error{nil, ErrNotMoved, ErrPartly, ErrExists, ErrNotShown, errApart, errUnseen}, func(known error) bool { return errors.Is(a.err, known) })
 }
 
 // askAbout finds out how some moves have ended. They have to be in the order in which they were given up. As long as
@@ -429,15 +468,19 @@ func (s *Service) askAbout(ctx context.Context, r *run, all doubts, isLast bool)
 		}
 		switch {
 		case d.isProven():
+		case d.step == toReplace:
+			a.err = s.aboutOld(r, d, a.err)
 		case a.err == nil && operationOn(d.target.Path, 0) == "": // its name is random, and proves the disk
 			a.err = s.proveMove(r, item{}, d.move())
+		case !d.isApart() && (errors.Is(a.err, ErrPartly) || errors.Is(a.err, ErrExists)) && s.isWholeInTrash(r, d, a.err):
+			a.err = ErrNotMoved
 		case !d.isApart():
 		case errors.Is(a.err, ErrPartly), errors.Is(a.err, ErrExists):
 			a.err = errApart
 		case a.err != nil && !errors.Is(a.err, ErrNotMoved) && !saysNothing(a.err):
 			a.isMissing, a.err = s.isEmpty(r, d, a.err)
 		}
-		if a.err == nil {
+		if a.err == nil && d.step != toReplace {
 			a.others, a.err = s.namesakes(r, d.move(), item{}, d.ignoreCase)
 		}
 		if saysNothing(a.err) || !isLast && !a.isClear() {
@@ -445,6 +488,7 @@ func (s *Service) askAbout(ctx context.Context, r *run, all doubts, isLast bool)
 		}
 		answers = append(answers, a)
 		switch {
+		case a.err == nil && d.step == toReplace: // nothing goes with it, because what has the old name now is something else
 		case a.err == nil:
 			for i := range open {
 				open[i] = open[i].follow(d.move(), goesAlong(d.move(), d.ignoreCase, a.others))
@@ -533,6 +577,30 @@ func (d doubt) errBusy() error {
 	return wire.Errorf(wire.CodeInUse, "another transfer is just moving something around %q or %q, so nobody can say what is there", shown(d.source), shown(d.target))
 }
 
+// isWholeInTrash is for something that was to come back from the trash, and of which there is something at both places. It
+// reports whether that is a file, and still in the trash as the list has it, and whether it can go without a loss: after
+// ErrExists, what has the old name is somebody else's. After ErrPartly, it can be a part of the file, with which the server
+// has stopped, and the user could take that for the whole. So it has to have the same size and time.
+func (s *Service) isWholeInTrash(r *run, d doubt, answer error) bool {
+	if d.step != byMove || !isInTrash(d.source.Path) {
+		return false
+	}
+	var e trashRow
+	err := s.read(r, func(tx *sql.Tx) (err error) {
+		e, err = scanTrash(tx.QueryRow("SELECT "+trashColumns+" FROM trash WHERE connection = ? AND place_key = ? AND place = ?", d.source.Connection, key(d.source.Path, true), d.source.Path))
+		return err
+	})
+	if err != nil {
+		return false
+	}
+	u := upload{Upload: Upload{Source: d.source, Seen: entry(e.place, e.size, e.mtime)}}
+	hasAll := func(at wire.Location) bool {
+		found, err := s.lookAt(s.ctx, r, at)
+		return err == nil && u.isSame(found, item{kind: file})
+	}
+	return hasAll(d.source) && (errors.Is(answer, ErrExists) || hasAll(d.target))
+}
+
 func (d doubt) move() upload {
 	return upload{step: d.step, last: d.last, doubt: d.n, Upload: Upload{Item: d.item(), Source: d.source, Target: d.target}}
 }
@@ -554,6 +622,8 @@ func (a *answer) settle(tx *sql.Tx, changed *places) (from []string, err error) 
 		return nil, err
 	}
 	switch {
+	case a.err == nil && a.step == toReplace: // it has an entry with that place already, and what has the old name now is something else
+		return nil, nil
 	case a.err == nil:
 		return moveTrash(tx, a.move(), item{}, a.ignoreCase, a.others, changed)
 	case errors.Is(a.err, errApart):
@@ -580,6 +650,7 @@ func (a *answer) settle(tx *sql.Tx, changed *places) (from []string, err error) 
 func (a answer) whereIs(at wire.Location) wire.Location {
 	place := key(at.Path, a.ignoreCase)
 	switch {
+	case a.step == toReplace: // see thing.find
 	case a.err == nil && isIn(place, a.from):
 		at.Path = rebase(at.Path, a.source.Path, a.target.Path)
 	case errors.Is(a.err, ErrNotMoved) && place == a.to:
@@ -588,11 +659,20 @@ func (a answer) whereIs(at wire.Location) wire.Location {
 	return at
 }
 
+// oldAt reports whether an answer about an old version is this one, and about this place in the trash.
+func (a answer) oldAt(at wire.Location, err error) bool {
+	return a.step == toReplace && errors.Is(a.err, err) && a.target.Connection == at.Connection && key(at.Path, a.ignoreCase) == a.to
+}
+
 // refuse says why an entry stays because of a doubt.
 func (d doubt) refuse(e trashRow) error {
 	other, place := d.source, key(e.place, d.ignoreCase)
 	if isIn(place, d.from) || isIn(d.from, place) {
 		other = d.target
+	}
+	if d.step == byMove && e.kind == file && key(e.place, d.ignoreCase) == d.from {
+		return wire.Errorf(wire.CodeChanged, "what is at %q can be only a part of %q, and the whole file may be only in the trash, so nothing was deleted; look at both, and put it back once more or take it off the list",
+			shown(other), shown(e.was()))
 	}
 	return wire.Errorf(wire.CodeChanged, "perhaps not all of %q is in the trash, so nothing was deleted; look for it there and at %q, and put it back or take it off the list",
 		shown(e.was()), shown(other))

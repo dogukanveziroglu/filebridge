@@ -2,12 +2,12 @@ package transfer
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net"
-	"net/http/httptest"
 	"os"
 	"path"
 	"path/filepath"
@@ -19,6 +19,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/fs/config/obscure"
@@ -26,6 +27,9 @@ import (
 
 // ftpConfig says how a server treats names.
 type ftpConfig struct {
+	// faults decides what becomes of each command.
+	faults *faults
+
 	hidesDots   bool // keeps quiet about names that start with a dot, unless it is asked for all
 	ignoresCase bool // as with a disk that was formatted for Windows
 	noRename    bool
@@ -70,8 +74,11 @@ type ftpConfig struct {
 func ftpServer(t testing.TB, config ftpConfig) *target {
 	t.Helper()
 	root := t.TempDir()
-	control := httptest.NewUnstartedServer(nil).Listener // on a free port of 127.0.0.1
-	t.Cleanup(func() { _ = control.Close() })
+	control, err := net.Listen("tcp", "127.0.0.1:0") // httptest would take ::1 without a word if no port is free
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { testssh.CloseForGood(control) })
 	go func() {
 		for {
 			c, err := control.Accept()
@@ -89,7 +96,11 @@ func ftpServer(t testing.TB, config ftpConfig) *target {
 
 func serveFTP(c net.Conn, root string, config ftpConfig) {
 	defer func() { _ = c.Close() }()
-	data := httptest.NewUnstartedServer(nil).Listener
+	data, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		fmt.Fprintf(c, "421 %v\r\n", err)
+		return
+	}
 	defer func() { _ = data.Close() }()
 	folder, from := "/", ""
 	command, argument := "", ""
@@ -211,6 +222,9 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 			say("502 unknown")
 			continue
 		}
+		if config.faults != nil && !config.faults.passFTP(command, func() { _ = os.Rename(from, onDisk(argument)) }) {
+			return
+		}
 		switch command {
 		case "FEAT":
 			say("211-Features:\r\n MLST type*;size*;modify*;unique*;\r\n211 End")
@@ -231,15 +245,16 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 			result(err)
 		case "MLST":
 			at := onDisk(argument)
+			info, err := os.Lstat(at) // both servers say the mode of the link itself
 			if there, err := filepath.EvalSymlinks(at); err == nil && config.facts == "proftpd" {
 				at = there
 			}
 			facts := factsOf(at, real(argument))
-			if facts == "" {
+			if facts == "" || err != nil {
 				say("550 failed")
 				break
 			}
-			say("250-Here it is:\r\n %s\r\n250 End", facts)
+			say("250-Here it is:\r\n UNIX.mode=%04o;%s\r\n250 End", info.Mode().Perm(), facts)
 		case "USER":
 			say("331 password")
 		case "PASS":
@@ -319,7 +334,12 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 		case "EPSV":
 			// A connection from a command that was refused may still wait at the old port.
 			_ = data.Close()
-			data = httptest.NewUnstartedServer(nil).Listener
+			next, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				say("421 %v", err)
+				return
+			}
+			data = next
 			say("229 (|||%d|)", data.Addr().(*net.TCPAddr).Port)
 		case "LIST", "MLSD":
 			argument, all := strings.CutPrefix(argument+" ", "-a ")
@@ -635,4 +655,35 @@ func TestFTPIgnoresCase(t *testing.T) {
 	if names, err := files.Names(t.Context(), to.id); err != nil || !names.IgnoreCase {
 		t.Errorf("%+v, %v", names, err)
 	}
+}
+
+// The lists of these servers say what is a link, and rclone does not pass it on.
+func TestKindOnFTP(t *testing.T) {
+	t.Parallel()
+	everyFTP(t, func(t *testing.T, to *target, _ string) {
+		for _, folder := range []string{"", "docs/"} {
+			to.write(folder+"file", "x")
+			to.write(folder+"with ; a = sign -> x", "x")
+			to.write(folder+"program", "x")
+			if err := os.Chmod(filepath.Join(to.root, folder, "program"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			to.write(folder+"folder/x", "x")
+			link(t, to.root, folder+"to a file", "file")
+			link(t, to.root, folder+"to a folder", "folder")
+			link(t, to.root, folder+"to nothing", "nowhere")
+			for name, want := range map[string][]wire.EntryKind{
+				"file": {wire.File}, "with ; a = sign -> x": {wire.File}, "program": {wire.File}, "folder": {wire.Folder}, "to a file": {wire.Link},
+				"to a folder": {wire.Link, wire.Folder}, "to nothing": {wire.Link, ""}, "none": {""}, "none/x": {""},
+			} {
+				var kind wire.EntryKind
+				if err := runtime.Use(t.Context(), []string{to.id}, func(ctx context.Context, b []*rcl.Backend) (err error) {
+					kind, err = b[0].KindOnFTP(ctx, folder+name)
+					return err
+				}); err != nil || !slices.Contains(want, kind) {
+					t.Errorf("%s is %q, %v, want one of %q", folder+name, kind, err, want)
+				}
+			}
+		}
+	})
 }

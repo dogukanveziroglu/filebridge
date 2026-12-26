@@ -24,9 +24,10 @@ import (
 // The exit codes. See docs/design/engine.md, section 2.
 const (
 	exitOK             = 0
-	exitError          = 1
+	exitError          = 1 // something has failed, or was stopped or cancelled
 	exitUsage          = 2
 	exitAlreadyRunning = 3
+	exitSkipped        = 4 // cp and mv have come to their end, and nothing has failed, but something was left out
 )
 
 // app is one run of the program.
@@ -45,6 +46,15 @@ type app struct {
 type usageError struct{ error }
 
 func (e usageError) Unwrap() error { return e.error }
+
+// endedError means that a transfer has come to its end, but not all of it was done. If Ctrl+C comes in the same
+// moment, it has not interrupted anything.
+type endedError struct {
+	text string
+	code int // the exit code
+}
+
+func (e endedError) Error() string { return e.text }
 
 // run runs the program and returns its exit code.
 func run(ctx context.Context, args []string, in *os.File, out, errOut io.Writer) int {
@@ -144,6 +154,10 @@ func connectionPath(id, rest string) string {
 func (a *app) report(ctx context.Context, err error) int {
 	if err == nil {
 		return exitOK
+	}
+	if e, ok := errors.AsType[endedError](err); ok { // also after Ctrl+C
+		say(a.errOut, "filebridge: %s\n", e)
+		return e.code
 	}
 	if ctx.Err() != nil {
 		say(a.errOut, "filebridge: interrupted\n")

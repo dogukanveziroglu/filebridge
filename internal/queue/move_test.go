@@ -496,3 +496,64 @@ func TestDeleteTouchesOnlyItsConnection(t *testing.T) {
 		}
 	})
 }
+
+// Something has the name, so the thing is to get another one. Whoever reads that it has got it has to find it there, so
+// the warning comes with the rename and not before.
+func TestWarningAboutANewName(t *testing.T) {
+	t.Run("not if the name is free by the next try", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t)
+			v := b.files.servers[there]
+			v.put("a", "a")
+			b.finish(b.remove(at(there, "a")).ID)
+			v.put("a", "somebody else's")
+			b.files.refuse = func(Move) error {
+				return &Refused{Err: wire.Errorf(wire.CodeRemoteDenied, "no"), Lasting: true}
+			}
+			tr := b.finish(b.restoreOne("a").ID)
+			b.files.set(func() { b.files.refuse = nil; delete(v.files, "a") })
+			if tr = b.again(tr.ID); tr.Files.Done != 1 || len(tr.Warnings) != 0 || b.outside(there)["a"] != "a" {
+				t.Errorf("got %+v, %q, %v", tr.Files, tr.Warnings, b.outside(there))
+			}
+		})
+	})
+	for _, what := range []wire.Operation{wire.OperationMove, wire.OperationRestore} {
+		for _, crash := range []bool{false, true} {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t)
+				v := b.files.servers[there]
+				v.put("a", "a")
+				v.put("t/", "")
+				begin := func() wire.Transfer { return b.move(at(there, "t"), at(there, "a")) }
+				taken := "t/a"
+				if what == wire.OperationRestore {
+					b.finish(b.remove(at(there, "a")).ID)
+					begin, taken = func() wire.Transfer { return b.restoreOne("a") }, "a"
+				}
+				v.put(taken, "somebody else's")
+				b.files.refuse = func(Move) error {
+					return &Refused{Err: wire.Errorf(wire.CodeRemoteDenied, "no"), Lasting: true}
+				}
+				tr := b.finish(begin().ID)
+				if tr.Files.Failed != 1 || len(tr.Warnings) != 0 {
+					t.Errorf("%s: %+v, %q", what, tr.Files, tr.Warnings)
+				}
+				b.files.set(func() { b.files.refuse = nil })
+				if crash { // right after the server has done it, and before anybody has written that down
+					b.once("after move", func() { b.files.dead = true })
+				}
+				if _, err := b.Retry(t.Context(), tr.ID); err != nil {
+					t.Fatal(err)
+				}
+				if time.Sleep(time.Second); crash {
+					b.crash()
+				}
+				tr = b.finish(tr.ID)
+				if tr.Files.Done != 1 || !slices.Equal(tr.Warnings, []string{`"a" exists already there, so it is called "a (2)" now.`}) || b.outside(there)[taken+" (2)"] != "a" {
+					t.Errorf("%s, crash %v: %+v, %q, %v", what, crash, tr.Files, tr.Warnings, b.outside(there))
+				}
+				b.clean(t)
+			})
+		}
+	}
+}

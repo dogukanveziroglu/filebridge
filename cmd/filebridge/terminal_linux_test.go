@@ -150,7 +150,7 @@ func TestTrustAtTheTerminal(t *testing.T) {
 func TestEraseAtTheTerminal(t *testing.T) {
 	size := int64(2048)
 	big, small, unclear := binned("e_1", "docs", wire.Folder, nil), binned("e_2", "a\u202e.txt", wire.File, &size), binned("e_3", "c", wire.File, &size)
-	big.Holds, unclear.Unclear = 2, true
+	big.Holds, unclear.Unclear, small.Replaced = 2, true, true
 	many := []wire.TrashEntry{}
 	for i := range 12 {
 		many = append(many, binned(fmt.Sprint("m_", i), fmt.Sprint("many/", i), wire.File, &size))
@@ -164,27 +164,28 @@ func TestEraseAtTheTerminal(t *testing.T) {
 		totals     wire.TrashTotals
 		question   string
 	}{
-		{"everything", "empty", wire.TrashTotals{Things: 43, Bytes: 12 << 20, Unsized: 40, Holds: 12, Left: 5},
-			"This deletes 43 things of all connections for good. The files have 12.0 MiB; nobody has counted what is in 40 more things, such as folders.\n" +
-				"12 more things of the list are inside of that and go too.\n" +
+		{"everything", "empty", wire.TrashTotals{Things: 43, Replaced: 42, Bytes: 12 << 20, Unsized: 40, Holds: 12, Left: 5},
+			"This deletes 43 things of all connections for good: 1 that was deleted and 42 old versions of files. The files have 12.0 MiB; nobody has counted what is in 40 more things, such as folders.\n" +
+				"12 more things of the list are inside of that and go too. Old versions of files go with their folder as well.\n" +
 				"5 things stay in the trash: another transfer works with them, or nobody knows whether all of them is there.\n" + end},
 		{"only files", "empty c_1", wire.TrashTotals{Things: 1, Bytes: 2048}, "This deletes 1 thing of c_1 for good. The files have 2.0 KiB.\n" + end},
 		{"only folders", "empty --older-than 2w", wire.TrashTotals{Things: 2, Unsized: 2, Holds: 1},
-			"This deletes 2 things of all connections for good, only what was deleted more than 2 weeks ago. Nobody has counted how much that is.\n1 more thing of the list is inside of that and goes too.\n" + end},
+			"This deletes 2 things of all connections for good, only what was deleted or replaced more than 2 weeks ago. Nobody has counted how much that is.\n1 more thing of the list is inside of that and goes too. Old versions of files go with their folder as well.\n" + end},
 		{"of this computer", "empty local --older-than 1d", wire.TrashTotals{Things: 1, Bytes: 2048},
-			"This deletes 1 thing of this computer for good, only what was deleted more than 1 day ago. The files have 2.0 KiB.\n" + end},
+			"This deletes 1 thing of this computer for good, only what was deleted or replaced more than 1 day ago. The files have 2.0 KiB.\n" + end},
+		{"an old version", "empty local --replaced", wire.TrashTotals{Things: 1, Replaced: 1, Bytes: 2048}, "This deletes 1 old version of a file of this computer for good. The files have 2.0 KiB.\n" + end},
 		{"chosen ones", "delete e_1 e_3 e_2 e_1", wire.TrashTotals{},
-			"This deletes 3 things for good. The files have 4.0 KiB; nobody has counted what is in 1 more thing, such as folders.\n" +
-				"  c_1:docs/, deleted 2026-12-24 17:00:00 (2 more things of this list are inside of it)\n  c_1:a\\u202e.txt, deleted 2026-12-24 17:00:00\n" +
+			"This deletes 3 things for good: 2 that were deleted and 1 old version of a file. The files have 4.0 KiB; nobody has counted what is in 1 more thing, such as folders.\n" +
+				"  c_1:docs/, deleted 2026-12-24 17:00:00 (2 more things of this list are inside of it)\n  c_1:a\\u202e.txt, replaced 2026-12-24 17:00:00\n" +
 				"  c_1:c, deleted 2026-12-23 17:00:00 (nobody knows whether all of it is there)\n" +
-				"2 more things of the list are inside of that and go too.\n" + end},
+				"2 more things of the list are inside of that and go too. Old versions of files go with their folder as well.\n" + end},
 		{"many", "delete m_0 m_1 m_2 m_3 m_4 m_5 m_6 m_7 m_8 m_9 m_10 m_11", wire.TrashTotals{}, "  c_1:many/9, deleted 2026-12-24 17:00:00\n  and 2 more\n" + end},
 	} {
 		for typed, agrees := range map[string]bool{"delete\n": true, " delete \n": true, "\n": false, "yes\n": false, "DELETE\n": false, "delet\n": false, "\x04": false} {
 			f := startFake(t)
 			test.totals.Seen = "9-3"
 			page := wire.Trash{Entries: append([]wire.TrashEntry{big, small}, many...), Totals: &test.totals, Next: &next}
-			f.queue.trash = map[string]wire.Trash{"": page, "c_1": page, "local": page, next: {Entries: []wire.TrashEntry{unclear}}}
+			f.queue.trash = map[string]wire.Trash{"": page, "c_1": page, "local": page, "local replaced": page, next: {Entries: []wire.TrashEntry{unclear}}}
 			f.queue.set(taking(wire.OperationErase, wire.TransferFinished, 3))
 			user, program := openTerminal(t)
 			if _, err := user.WriteString(typed); err != nil {

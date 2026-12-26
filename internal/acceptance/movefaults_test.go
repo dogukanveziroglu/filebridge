@@ -145,6 +145,7 @@ func (p *place) killDuring(random *rand.Rand, id string, before tree) bool {
 	time.Sleep(time.Duration(random.IntN(3000)) * time.Microsecond)
 	last := p.transfer(http.MethodGet, id, "")
 	p.stop(syscall.SIGKILL)
+	p.untidy = true // right after the last thing has gone from there, only the dead engine knew the empty folder
 	if last.State != wire.TransferActive && last.State != wire.TransferFinished {
 		p.t.Errorf("before the kill: %s", summary(last))
 	}

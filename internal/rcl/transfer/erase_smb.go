@@ -51,7 +51,7 @@ func (w *erasing) onSMB(ctx context.Context) error {
 		err := (&smbErase{erasing: w, ctx: ctx, stop: stop, share: share, at: below}).run()
 		if ctx.Err() != nil {
 			if !w.Ask {
-				w.files.reserved(w.Folder.Connection, w.folder).unanswered = time.Now()
+				w.files.reserved(w.Folder.Connection, w.folder).lost = map[string]time.Time{"": {}} // until it answers again, see Files.hear
 			}
 			return context.Cause(ctx)
 		}
@@ -246,11 +246,8 @@ func (d *smbErase) run() error {
 // and if only the network has gone away, it can take minutes until it does. Another program can have the file open too, for as
 // long as it likes, so nobody waits for more than goesOnFor. Without things, the question is about everything in the list.
 func (d *smbErase) mayGoOn(things []*smbThing, list []os.FileInfo) bool {
-	since := d.files.reserved(d.Folder.Connection, d.folder).unanswered
-	if since.IsZero() {
-		since = d.files.started // the last call can be from the engine before this one
-	}
-	if time.Since(since) >= goesOnFor {
+	last := d.files.reserved(d.Folder.Connection, d.folder)
+	if d.files.hear(d.Folder.Connection, last).isOver(goesOnFor) && !last.mayDelete() { // the last call can be from the engine before this one
 		return false
 	}
 	var names []string

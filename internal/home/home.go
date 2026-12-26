@@ -123,6 +123,36 @@ func (d Dirs) Create() error {
 	return nil
 }
 
+// Temp is the folder for files that are needed only for a moment. Some backends keep a whole file there during an
+// upload.
+func (d Dirs) Temp() string { return filepath.Join(d.State, "tmp") }
+
+// UseTemp makes this process, with rclone and all libraries, use that folder and not the one of the system.
+func (d Dirs) UseTemp() error {
+	return errors.Join(os.Setenv("TMPDIR", d.Temp()), os.Setenv("TMP", d.Temp()), os.Setenv("TEMP", d.Temp()))
+}
+
+// EmptyTemp makes the folder, and deletes what a crash has left in it. Only the engine that holds the locks may call
+// it. It refuses if another of its folders is in there, as strange XDG variables can have it: that would delete the
+// connections.
+func (d Dirs) EmptyTemp() error {
+	temp, err := filepath.EvalSymlinks(d.State)
+	if err != nil {
+		return err
+	}
+	temp = filepath.Join(temp, filepath.Base(d.Temp()))
+	for _, dir := range []string{d.Config, d.Cache, d.Runtime} {
+		at, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return err
+		}
+		if in, err := filepath.Rel(temp, at); err == nil && filepath.IsLocal(in) {
+			return fmt.Errorf("%s is inside of %s, which is emptied at each start; choose another place for one of them", dir, d.Temp())
+		}
+	}
+	return errors.Join(os.RemoveAll(d.Temp()), os.Mkdir(d.Temp(), 0o700))
+}
+
 // WriteRuntime writes engine.json atomically with mode 0600.
 func (d Dirs) WriteRuntime(f wire.RuntimeFile) error {
 	data, err := json.Marshal(f)

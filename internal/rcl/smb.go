@@ -3,7 +3,6 @@ package rcl
 import (
 	"context"
 	"net"
-	"os"
 	"path"
 	"reflect"
 	"strings"
@@ -12,17 +11,6 @@ import (
 	"github.com/cloudsoda/go-smb2"
 	"github.com/rclone/rclone/backend/smb"
 )
-
-// lstatOnSMB describes something on an SMB server without following a link. rclone always follows them,
-// and Samba says that there is nothing if a link leads nowhere or out of the share. But a file that gets
-// the name of such a link ends where the link leads to.
-func lstatOnSMB(ctx context.Context, f *smb.Fs, name string) (info os.FileInfo, err error) {
-	err = onSMB(ctx, f, name, func(share *smb2.Share, below string) error {
-		info, err = share.Lstat(below) // to its end, because a file that is left open cannot be renamed
-		return err
-	})
-	return info, err
-}
 
 // maxDead is how many connections in a row may turn out to be dead. rclone keeps one for each request that
 // was sent at the same time.

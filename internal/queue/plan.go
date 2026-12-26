@@ -98,8 +98,12 @@ func (s *Service) outcome(it item, back string, err error) statement {
 		notBefore, reason = time.Now(), s.payload(err)
 	case errors.Is(err, ErrAtWork): // for as long as it takes
 		notBefore, reason = time.Now().Add(retryPauses[len(retryPauses)-1]), s.payload(err)
+	case errors.Is(err, errWaits): // the same, see comesAfter
+		notBefore = time.Now().Add(retryPauses[0])
 	case errors.As(err, new(leftOut)):
 		next, reason = skipped, s.payload(err)
+	case errors.As(err, new(savedAgain)): // the copy was good, so all attempts are left for real errors
+		reason = s.payload(err)
 	default:
 		reason = s.payload(err)
 		attempts++
@@ -140,7 +144,7 @@ func (l lasting) Unwrap() error { return l.error }
 // no right to read a folder of this computer, that does not change by itself.
 func (s *Service) listSource(ctx context.Context, r *run, at wire.Location) (wire.Listing, error) {
 	listing, err := s.list(ctx, r, at)
-	if at.Connection == wire.LocalID && wire.CodeOf(err) == wire.CodeRemoteDenied {
+	if wire.CodeOf(err) == wire.CodeRemoteDenied && s.files.IsLocal(at.Connection) {
 		err = lasting{err}
 	}
 	return listing, err
@@ -154,6 +158,9 @@ type chosen struct {
 	// entries can have two for one path: object stores can have a file and a folder of the same
 	// name. The path does not say which one was meant, so both are copied.
 	entries map[wire.Location][]wire.Entry
+	// before has the number of the item that goes right before another one, if both want the same name in a
+	// transfer that replaces files. One that has exactly its own name at the target goes first.
+	before map[int64]int64
 }
 
 // mostTogether is how many of them are written down in one step.
@@ -171,7 +178,7 @@ func (s *Service) identify(ctx context.Context, r *run, t transfer, m *memory, i
 	next := first
 	err = s.read(r, func(tx *sql.Tx) (err error) {
 		if m.chosen == nil {
-			if m.chosen, err = findChosen(tx, t.n); err != nil {
+			if m.chosen, err = findChosen(tx, t, names); err != nil {
 				return err
 			}
 		}
@@ -195,11 +202,19 @@ func (s *Service) identify(ctx context.Context, r *run, t transfer, m *memory, i
 		}
 	}
 	var changes []func(*sql.Tx) error
+	placed := map[int64]bool{}
 	for _, it := range next {
 		if it.source.Path != "" && !m.chosen.folders[above(it.source)] {
 			break
 		}
-		found, err := s.findSource(ctx, r, m.chosen, it.source)
+		var found []wire.Entry
+		var err error
+		if m.chosen.before[it.n] != 0 {
+			err = s.comesAfter(r, m, it, func(tx *sql.Tx) ([]item, error) { return m.chosen.first(tx, it, placed) })
+		}
+		if err == nil {
+			found, err = s.findSource(ctx, r, m.chosen, it.source)
+		}
 		if unsettled(err) || errors.As(err, new(held)) {
 			return first, err
 		}
@@ -211,13 +226,14 @@ func (s *Service) identify(ctx context.Context, r *run, t transfer, m *memory, i
 			changes = append(changes, func(tx *sql.Tx) error { return exec(tx, change) })
 			continue
 		}
+		placed[it.n] = true
 		changes = append(changes, func(tx *sql.Tx) error {
 			if err := skipUnfinished(tx, &it); err != nil {
 				return err
 			}
-			err := expectOne(tx.Exec(`UPDATE items SET kind = ?, target_path = ?, state = ?, size = ?, mtime = ?, error = ?, inside = ?, existed = ?,
+			err := expectOne(tx.Exec(`UPDATE items SET kind = ?, target_path = ?, state = ?, size = ?, mtime = ?, error = ?, inside = ?, existed = ?, seen = ?,
 				attempts = 0, not_before = 0, starts = 0 WHERE n = ? AND state = 'scan' AND `+transferIsActive,
-				it.kind, it.targetPath, it.state, packSize(it.size), packTime(it.mtime), packReason(it.reason), it.inside, it.existed, it.n))
+				it.kind, it.targetPath, it.state, packSize(it.size), packTime(it.mtime), packReason(it.reason), it.inside, it.existed, packSeen(it.seen), it.n))
 			if err != nil {
 				return err
 			}
@@ -254,18 +270,82 @@ func above(at wire.Location) wire.Location {
 	return at
 }
 
-func findChosen(tx *sql.Tx, transfer int64) (*chosen, error) {
-	all, err := list(tx, func(row scanner) (at wire.Location, err error) {
-		return at, row.Scan(&at.Connection, &at.Path)
-	}, "SELECT source_connection, source_path FROM items WHERE transfer = ? AND state = 'scan' AND kind = ''", transfer)
+// findChosen returns what the user has chosen and nobody has found yet, also what could not be read.
+func findChosen(tx *sql.Tx, t transfer, names *folder) (*chosen, error) {
+	all, err := list(tx, func(row scanner) (it item, err error) {
+		return it, row.Scan(&it.n, &it.source.Connection, &it.source.Path)
+	}, "SELECT n, source_connection, source_path FROM items WHERE transfer = ? AND state IN ('scan', 'failed') AND kind = '' ORDER BY n", t.n)
 	if err != nil {
 		return nil, err
 	}
-	c := &chosen{wanted: map[wire.Location]bool{}, folders: map[wire.Location]bool{}, entries: map[wire.Location][]wire.Entry{}}
-	for _, at := range all {
-		c.wanted[at] = true
+	c := &chosen{wanted: map[wire.Location]bool{}, folders: map[wire.Location]bool{}, entries: map[wire.Location][]wire.Entry{}, before: map[int64]int64{}}
+	last := map[string]int64{} // by the key of the name
+	for _, isLater := range []bool{false, true} {
+		for _, it := range all {
+			c.wanted[it.source] = true
+			_, name := split(it.source.Path)
+			if !t.replaces() || name == "" || names.isSpelledOtherwise(name) != isLater {
+				continue
+			}
+			k := key(writeSlash(name, names.slash), names.ignoreCase)
+			c.before[it.n], last[k] = last[k], it.n
+		}
 	}
 	return c, nil
+}
+
+// first returns those that go before an item, as far as nobody has found them yet.
+func (c *chosen) first(tx *sql.Tx, it item, placed map[int64]bool) (others []item, err error) {
+	for n := c.before[it.n]; n != 0 && !placed[n]; n = c.before[n] {
+		other, err := itemByNumber(tx, n)
+		if err != nil || other.kind != "" { // this one has waited for those before it
+			return others, err
+		}
+		others = append(others, other)
+	}
+	return others, nil
+}
+
+// sameContents returns the folders whose content goes to the same place as that of a folder, and before it. In
+// the target folder itself, what the user has chosen goes before everything else.
+func (it item) sameContents(tx *sql.Tx) ([]item, error) {
+	const query = "SELECT " + itemColumns + " FROM items INDEXED BY items_by_place WHERE transfer = ? AND place = ? AND "
+	if it.contents() == 0 {
+		return list(tx, scanItem, query+"(kind = '' AND state = 'scan' OR source_path = '' AND n < ?)", it.transfer, it.place, it.n)
+	}
+	return list(tx, scanItem, query+"(n = ? OR inside = ? AND n < ?)", it.transfer, it.place, it.inside, it.inside, it.n)
+}
+
+// comesAfter is for an item that gets the same place at the target as others that go before it, in a
+// transfer that replaces files. find returns those. As long as one of them is still to be looked at, the item
+// waits, and the error is errWaits. If one cannot be read, the item fails too. Otherwise a single
+// failed request would be enough to replace a file by one that has come second the last time.
+func (s *Service) comesAfter(r *run, m *memory, it item, find func(*sql.Tx) ([]item, error)) error {
+	var others []item
+	err := s.read(r, func(tx *sql.Tx) (err error) {
+		others, err = find(tx)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	for _, other := range others {
+		if other.state == stateScan {
+			if m.behind == nil {
+				m.behind = map[int64]string{}
+			}
+			m.behind[it.n] = other.source.Connection
+			return errWaits
+		}
+	}
+	for _, other := range others {
+		// A folder with a problem was read in part. After a hopeless error there is certainly nothing to copy.
+		if other.state == failed && other.problem == nil && !hopeless(other.reason.Code) {
+			return lasting{wire.Errorf(wire.CodeRemoteError, "%q goes to the same place and comes first, but it could not be read, so nobody knows which of its files %q would replace",
+				shown(other.source), shown(it.source))}
+		}
+	}
+	return nil
 }
 
 // readChosen reads a folder and remembers what the user has chosen of it.
@@ -315,7 +395,7 @@ func placeChosen(t transfer, names *folder, found wire.Entry, it *item) error {
 		it.targetPath, it.existed = t.target.Path, true
 	} else {
 		_, name := split(it.source.Path)
-		names.place(it, t.target.Path, name, t.onConflict)
+		names.place(it, t.target.Path, name, t)
 	}
 	return nil
 }
@@ -364,6 +444,9 @@ func tellName(tx *sql.Tx, it item) error {
 	if it.parent != 0 || name == "" || writeSlash(name, "／") == writeSlash(given, "／") || it.state == skipped || it.existed {
 		return nil
 	}
+	if it.overOld() || it.state == unchanged {
+		return nil // it has the name of the file at the target, which is only written in another way
+	}
 	return warn(tx, it.transfer, mostNewNames, fmt.Sprintf("%q exists already at the target, so the copy is called %q.", name, given))
 }
 
@@ -398,10 +481,13 @@ func (s *Service) top(ctx context.Context, r *run, t transfer, m *memory) (*fold
 	if err != nil {
 		return nil, aboutTarget(err)
 	}
-	names := &folder{ignoreCase: rules.IgnoreCase, slash: rules.Slash}
+	names := &folder{ignoreCase: rules.IgnoreCase, caseUnknown: rules.CaseUnknown, slash: rules.Slash, step: t.step()}
 	names.addListing(listing)
 	if _, err := s.addOwn(r, names, t.n, 0, 0); err != nil {
 		return nil, err
+	}
+	if t.asksForTimes() { // see look; the target is there after all
+		return nil, errInterrupted
 	}
 	m.top = names
 	return names, nil
@@ -438,11 +524,17 @@ func ownItems(tx *sql.Tx, transfer, place int64) ([]item, error) {
 
 // addItem adds the name of an item, if it has one of its own.
 func (f *folder) addItem(it item) {
-	if it.state == skipped || it.source.Path == "" {
+	if it.source.Path == "" {
 		return
 	}
 	_, name := split(it.targetPath)
-	t := taken{name: name, kind: it.kind, existed: it.existed}
+	if it.state == skipped {
+		if it.kind == file {
+			f.claim(name)
+		}
+		return
+	}
+	t := taken{name: name, kind: it.kind, existed: it.existed, given: it.kind == file}
 	if it.kind == dir {
 		t.inside = it.contents()
 	}
@@ -457,7 +549,7 @@ func (it *item) skip(format string, args ...any) {
 
 // place decides once and for all where a new item goes. For a folder that is merged into
 // another one of the same transfer it sets inside.
-func (f *folder) place(it *item, parent, name, onConflict string) {
+func (f *folder) place(it *item, parent, name string, t transfer) {
 	name = writeSlash(name, f.slash)
 	it.targetPath = join(parent, name)
 	switch it.kind {
@@ -479,12 +571,23 @@ func (f *folder) place(it *item, parent, name, onConflict string) {
 	}
 	old, conflict := f.find(name)
 	switch {
-	case !conflict || onConflict == wire.KeepBoth:
+	case !conflict || t.onConflict == wire.KeepBoth:
 		name = f.free(name, it.kind)
+	case t.replaces() && f.caseUnknown && old.name != name:
+		// This can be the file or the folder of something else, and what is replaced in there too.
+		it.skip("the target has %q, and nobody can tell whether that is the same name for the server", old.name)
+		return
 	case it.kind == dir && old.kind == dir:
 		name, it.inside, it.existed = old.name, old.inside, old.existed
+	case it.kind == file && t.replaces():
+		f.placeOver(it, parent, old, t)
+		return
 	default:
 		it.targetPath = join(parent, old.name)
+		if it.kind == dir {
+			it.skip("%q exists already at the target, and is %s, so this folder was left out with everything in it", old.name, old.what())
+			return
+		}
 		difference := old.differsFrom(*it)
 		it.outdated = difference != ""
 		it.skip("%q exists already at the target%s", old.name, difference)
@@ -497,13 +600,18 @@ func (f *folder) place(it *item, parent, name, onConflict string) {
 // readFolder writes down what is in a folder. All of it goes into one transaction, so after
 // an interruption the folder was either read or not.
 func (s *Service) readFolder(ctx context.Context, r *run, t transfer, m *memory, it item) error {
+	if t.replaces() && (it.inside != 0 || it.contents() == 0) { // others have the same place
+		if err := s.comesAfter(r, m, it, it.sameContents); err != nil {
+			return err
+		}
+	}
 	listing, err := s.listSource(ctx, r, it.source)
 	if err != nil {
 		return err
 	}
 	// Before anything else, because leadsBack compares the listing with what was written down.
 	listing.Entries = slices.DeleteFunc(slices.Clone(listing.Entries), func(e wire.Entry) bool {
-		return e.Kind == wire.Folder && IsTrash(e.Name)
+		return e.Kind == wire.Folder && isMadeByUs(e.Name)
 	})
 	if above, err := s.leadsBack(ctx, r, it, listing); err != nil {
 		return err
@@ -528,6 +636,19 @@ func (s *Service) readFolder(ctx context.Context, r *run, t transfer, m *memory,
 	known, err := s.addOwn(r, names, t.n, it.contents(), it.n)
 	if err != nil {
 		return err
+	}
+
+	if t.replaces() {
+		// A file that has exactly its own name at the target goes before one that would take that.
+		var later []wire.Entry
+		listing.Entries = slices.DeleteFunc(listing.Entries, func(e wire.Entry) bool {
+			isLater := names.isSpelledOtherwise(e.Name)
+			if isLater {
+				later = append(later, e)
+			}
+			return isLater
+		})
+		listing.Entries = append(listing.Entries, later...)
 	}
 
 	next, reason := stateMake, (*wire.ErrorPayload)(nil)
@@ -561,7 +682,13 @@ func (s *Service) readFolder(ctx context.Context, r *run, t transfer, m *memory,
 				transfer: t.n, parent: it.n, place: it.contents(), kind: string(e.Kind),
 				source: wire.Location{Connection: it.source.Connection, Path: e.Path}, size: e.Size, mtime: e.MTime,
 			}
-			names.place(&child, it.targetPath, e.Name, t.onConflict)
+			if e.Kind == wire.Folder && IsTrash(e.Name) {
+				// Somebody has a folder with such a name, and would miss it if nobody said anything.
+				child.targetPath = join(it.targetPath, e.Name)
+				child.skip("the name %q looks like that of a trash of filebridge, so this folder was left out with everything in it; give it another name to copy it", e.Name)
+			} else {
+				names.place(&child, it.targetPath, e.Name, t)
+			}
 			if err := skipUnfinished(tx, &child); err != nil {
 				return err
 			}
@@ -658,7 +785,7 @@ func (s *Service) namesIn(ctx context.Context, r *run, t transfer, it item) (*fo
 	if err != nil {
 		return nil, err
 	}
-	names := &folder{ignoreCase: rules.IgnoreCase, slash: rules.Slash}
+	names := &folder{ignoreCase: rules.IgnoreCase, caseUnknown: rules.CaseUnknown, slash: rules.Slash}
 	if !it.existed {
 		return names, nil
 	}
@@ -671,7 +798,8 @@ func (s *Service) namesIn(ctx context.Context, r *run, t transfer, it item) (*fo
 		return nil, err
 	}
 	names.addListing(listing)
-	return names, nil
+	names.step, err = s.stepIn(ctx, r, t, it, wire.Location{Connection: t.target.Connection, Path: it.targetPath})
+	return names, err
 }
 
 const noEmptyFolders = "The target has no real folders, so empty folders do not appear there."

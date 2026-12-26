@@ -21,11 +21,13 @@ const (
 	OperationErase   Operation = "erase"   // deletes for good what is in the trash; made by the route for that
 )
 
-// The answers to "the name exists already at the target". Nothing is ever replaced.
+// The answers to "the name exists already at the target". What is replaced goes to the trash beside it.
 const (
 	KeepBoth = "keep_both" // the default without a new name: the new file becomes "name (2).ext"
 	Skip     = "skip"
-	Fail     = "fail" // the default with a new name, and only for a move: the error is "exists"
+	Fail     = "fail"    // the default with a new name, and only for a move: the error is "exists"
+	Replace  = "replace" // only for a copy, and only a file by a file; folders are joined
+	Update   = "update"  // the same, but only if the file at the source was changed later
 )
 
 // Source is something that the user has chosen. Kind, Size and MTime are what the client has shown
@@ -117,6 +119,11 @@ type FileCounts struct {
 	Done    int64 `json:"done"`
 	Skipped int64 `json:"skipped"`
 	Failed  int64 `json:"failed"`
+	// Replaced are those of Done whose name an older file had, which is in the trash now.
+	Replaced int64 `json:"replaced"`
+	// Unchanged are files that an update has left alone, because the target has them already. No
+	// other number and no list has them.
+	Unchanged int64 `json:"unchanged"`
 }
 
 // ByteCounts are the sizes of the files, not the network traffic: reading a file back to
@@ -198,6 +205,9 @@ type TrashEntry struct {
 	Transfer   string     `json:"transfer"` // the id of the transfer that has put it there, or ""
 	// Holds is how many other entries are inside of it. They go with it.
 	Holds int64 `json:"holds"`
+	// Replaced is true for the old version of a file whose name a copy has got. Otherwise somebody
+	// has deleted the thing.
+	Replaced bool `json:"replaced"`
 	// Restoring is true while a transfer is on its way that brings it back, and Erasing while one is
 	// that deletes it for good, by itself or with a folder around it.
 	Restoring bool `json:"restoring"`
@@ -212,8 +222,8 @@ type TrashEntry struct {
 	Problem *ErrorPayload `json:"problem"`
 }
 
-// Trash is one page of GET /v1/trash?connection=&before=&cursor=, the newest first. The first two are
-// those of TrashFilter.
+// Trash is one page of GET /v1/trash?connection=&before=&replaced=&cursor=, the newest first. The
+// first three are those of TrashFilter.
 type Trash struct {
 	Entries []TrashEntry `json:"entries"`
 	Next    *string      `json:"next"`
@@ -225,8 +235,9 @@ type Trash struct {
 // TrashTotals say what an erase of all entries that match would take.
 type TrashTotals struct {
 	// Things also counts those that are inside of others that match. The transfer has no items for them.
-	Things int64 `json:"things"`
-	Bytes  int64 `json:"bytes"` // of the files
+	Things   int64 `json:"things"`
+	Replaced int64 `json:"replaced"` // how many of them are old versions
+	Bytes    int64 `json:"bytes"`    // of the files
 	// Unsized is how many of them have no known size, such as all folders.
 	Unsized int64 `json:"unsized"`
 	// Left are those that would stay, because another transfer works with them or nobody knows
@@ -258,7 +269,8 @@ type TrashFilter struct {
 	// Connection is null for the entries of all connections. An empty one is sent as it is, and
 	// refused: it is the variable of a script that was not set, and must not mean all of them.
 	Connection *string    `json:"connection,omitzero"`
-	Before     *time.Time `json:"before,omitzero"` // only what was deleted before
+	Before     *time.Time `json:"before,omitzero"`   // only what was deleted before
+	Replaced   *bool      `json:"replaced,omitzero"` // true: only old versions; false: only what was deleted
 }
 
 // AllTrash is everything in the trash that matches, as GET /v1/trash shows it with the same filter.

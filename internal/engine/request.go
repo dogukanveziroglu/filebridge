@@ -97,6 +97,28 @@ func (c *realCore) mayMove(ctx context.Context, n wire.NewTransfer, connections 
 	return c.files.refused(ctx, "target", n.Target.Connection, []string{n.Target.Path}, true)
 }
 
+// mayReplace refuses a copy that would replace something of the engine, or join what it copies with a trash. It goes
+// by the names of the sources, which the target can write in another way, and says nothing about what is in their
+// folders: before each file, the queue asks again. A folder that has a place of the engine in it, as the home folder
+// has, can be a goal like any other, because folders are joined and only files are taken away.
+func (c *realCore) mayReplace(ctx context.Context, n wire.NewTransfer) error {
+	if n.Target == nil {
+		return nil // the queue says that it is missing
+	}
+	goals := make([]string, len(n.Sources))
+	for i, source := range n.Sources {
+		name := source.Path[strings.LastIndex(source.Path, "/")+1:]
+		if queue.IsTrash(name) {
+			return wire.Errorf(wire.CodeBadRequest, "%q is a trash; a copy that replaces files would put it into the trash of the target, where no list shows it; choose what is in it instead", source.Path).WithField("sources")
+		}
+		goals[i] = strings.Trim(n.Target.Path+"/"+name, "/") // what is in a whole connection goes right into the target
+	}
+	if err := c.files.refused(ctx, "target", n.Target.Connection, []string{n.Target.Path}, true); err != nil {
+		return err
+	}
+	return c.files.refused(ctx, "sources", n.Target.Connection, goals, true)
+}
+
 // isInTrash is also true for the trash itself, which would have to go into itself.
 func isInTrash(path string) bool {
 	for part := range strings.SplitSeq(path, "/") {

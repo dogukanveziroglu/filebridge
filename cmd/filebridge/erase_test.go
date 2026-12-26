@@ -77,12 +77,96 @@ func TestEmptyTrash(t *testing.T) {
 
 	// A variable that a script has not set can have made it more, and nobody was asked.
 	for want, args := range map[string][]string{
-		"This deletes 3 things of all connections for good. ":                                  {},
-		"This deletes 3 things of c_1 for good. ":                                              {"c_1"},
-		"This deletes 3 things of c_1 for good, only what was deleted more than 30 days ago. ": {"c_1", "--older-than", "30d"},
+		"This deletes 3 things of all connections for good. ":                                              {},
+		"This deletes 3 things of c_1 for good. ":                                                          {"c_1"},
+		"This deletes 3 things of c_1 for good, only what was deleted or replaced more than 30 days ago. ": {"c_1", "--older-than", "30d"},
 	} {
 		r := f.run(t, "", append([]string{"trash", "empty", "--yes"}, args...)...)
 		contains(t, strings.Join(args, " "), r.errOut, want)
+	}
+}
+
+// Old versions inside of a deleted folder were announced one by one, and go with the folder. Otherwise it would look as if
+// they had stayed.
+func TestEraseOfThingsInsideOfOthers(t *testing.T) {
+	f := startFake(t)
+	totals := wire.TrashTotals{Things: 6, Replaced: 5, Bytes: 2048, Unsized: 1, Seen: "9-3"}
+	f.queue.trash = map[string]wire.Trash{"": {Totals: &totals}}
+	one := taking(wire.OperationErase, wire.TransferFinished, 1)
+	one.Files.Total = 1
+	f.queue.set(one)
+	const explained = "The transfer counts 1 entry for that, because what is inside of a deleted folder goes with it.\n"
+	r := f.run(t, "", "trash", "empty", "--yes")
+	if r.code != exitOK || r.out != "Deleted for good: 1\n" || !strings.Contains(r.errOut, "This deletes 6 things of all connections for good: 1 that was deleted and 5 old versions of files.") || !strings.Contains(r.errOut, explained) {
+		t.Errorf("got %+v", r)
+	}
+	if r := f.run(t, "", "trash", "delete", "e_1", "e_2", "e_1", "--yes"); r.code != exitOK || !strings.Contains(r.errOut, explained) {
+		t.Errorf("got %+v", r)
+	}
+	if r := f.run(t, "", "trash", "delete", "e_1", "e_1", "--yes"); r.code != exitOK || strings.Contains(r.errOut, "counts") {
+		t.Errorf("got %+v", r)
+	}
+}
+
+// The look and the request have the same filter, and what is said names it.
+func TestEmptyOneKindOfTrash(t *testing.T) {
+	f := startFake(t)
+	f.queue.set(taking(wire.OperationErase, wire.TransferFinished, 3))
+	deleted, replaced := wire.TrashTotals{Things: 2, Unsized: 2, Holds: 4, Seen: "deleted"}, wire.TrashTotals{Things: 5, Replaced: 5, Bytes: 2048, Seen: "replaced"}
+	both := wire.TrashTotals{Things: 7, Replaced: 5, Bytes: 2048, Unsized: 2, Seen: "both"}
+	f.queue.trash = map[string]wire.Trash{"": {Totals: &both}, " deleted": {Totals: &deleted}, " replaced": {Totals: &replaced}, "c_1 replaced": {Totals: &replaced}}
+	const size = "The files have 2.0 KiB"
+	for _, test := range []struct {
+		args string
+		seen string
+		want string
+	}{
+		{"", "both", "This deletes 7 things of all connections for good: 2 that were deleted and 5 old versions of files. " + size + "; nobody has counted what is in 2 more things, such as folders.\n"},
+		{"--older-than 1w", "both", "This deletes 7 things of all connections for good, only what was deleted or replaced more than 1 week ago: 2 that were deleted and 5 old versions of files. " + size},
+		{"--deleted", "deleted", "This deletes 2 things of all connections for good, only what was deleted. Nobody has counted how much that is.\n" +
+			"4 more things of the list are inside of that and go too. Old versions of files go with their folder as well.\n"},
+		{"--deleted --older-than 1w", "deleted", "This deletes 2 things of all connections for good, only what was deleted more than 1 week ago. "},
+		{"--replaced", "replaced", "This deletes 5 old versions of files of all connections for good. " + size + ".\n"},
+		{"c_1 --replaced --older-than 1w", "replaced", "This deletes 5 old versions of files of c_1 for good, only what was replaced more than 1 week ago. " + size + ".\n"},
+	} {
+		f.queue.erases = nil
+		r := f.run(t, "", append([]string{"trash", "empty", "--yes"}, strings.Fields(test.args)...)...)
+		if r.code != exitOK || !strings.HasPrefix(r.errOut, test.want) || len(f.queue.erases) != 1 {
+			t.Errorf("%q: got %+v, sent %+v; want\n%s", test.args, r, f.queue.erases, test.want)
+			continue
+		}
+		all := f.queue.erases[0].All
+		if all.Seen != test.seen || !reflect.DeepEqual(all.TrashFilter, f.queue.which) || (all.Replaced != nil) != (test.seen != "both") || all.Replaced != nil && *all.Replaced != (test.seen == "replaced") {
+			t.Errorf("%q: sent %+v after a look at %+v", test.args, all, f.queue.which)
+		}
+	}
+}
+
+// An engine whose numbers do not follow the filter would delete by its own choice too.
+func TestTotalsAgainstTheFilter(t *testing.T) {
+	f := startFake(t)
+	f.queue.set(taking(wire.OperationErase, wire.TransferFinished, 3))
+	for _, test := range []struct {
+		option           string
+		things, replaced int64
+		isRefused        bool
+	}{
+		{"deleted", 5, 5, true}, {"deleted", 5, 1, true}, {"deleted", 5, 0, false},
+		{"replaced", 5, 0, true}, {"replaced", 5, 4, true}, {"replaced", 5, 5, false},
+	} {
+		f.queue.erases = nil
+		f.queue.trash = map[string]wire.Trash{" " + test.option: {Totals: &wire.TrashTotals{Things: test.things, Replaced: test.replaced, Seen: "9-5"}}}
+		r := f.run(t, "", "trash", "empty", "--"+test.option, "--yes")
+		if !test.isRefused {
+			if r.code != exitOK || len(f.queue.erases) != 1 {
+				t.Errorf("%+v: got %+v, sent %+v", test, r, f.queue.erases)
+			}
+			continue
+		}
+		if r.code != exitError || f.queue.erases != nil {
+			t.Errorf("%+v: got %+v, sent %+v", test, r, f.queue.erases)
+		}
+		contains(t, "errors", r.errOut, "counted more than what was "+test.option, "nothing was deleted", "!This deletes")
 	}
 }
 
@@ -90,13 +174,18 @@ func TestEmptyTrash(t *testing.T) {
 func TestNothingToErase(t *testing.T) {
 	f := startFake(t)
 	totals := wire.TrashTotals{Seen: "0-0"}
-	f.queue.trash = map[string]wire.Trash{"": {Totals: &totals}, "c_1": {Totals: &totals}, "local": {Totals: &totals}}
+	f.queue.trash = map[string]wire.Trash{"": {Totals: &totals}, "c_1": {Totals: &totals}, "local": {Totals: &totals},
+		" deleted": {Totals: &totals}, "c_1 replaced": {Totals: &totals}, "local replaced": {Totals: &totals}}
 	for want, args := range map[string][]string{
-		"Nothing is in the trash.\n":                                    {},
-		"Nothing in the trash is older than 30 days.\n":                 {"--older-than", "30d"},
-		"Nothing of c_1 is in the trash.\n":                             {"c_1"},
-		"Nothing of this computer in the trash is older than 1 week.\n": {"local", "--older-than", "1w"},
-		`{"entries":[],"next":null,"totals":{"things":0,"by`:            {"--json"},
+		"Nothing is in the trash.\n":                                                  {},
+		"Nothing in the trash is older than 30 days.\n":                               {"--older-than", "30d"},
+		"Nothing of c_1 is in the trash.\n":                                           {"c_1"},
+		"Nothing of this computer in the trash is older than 1 week.\n":               {"local", "--older-than", "1w"},
+		"Nothing that was deleted is in the trash.\n":                                 {"--deleted"},
+		"Nothing in the trash was deleted more than 1 day ago.\n":                     {"--deleted", "--older-than", "1d"},
+		"Nothing of c_1 that was replaced is in the trash.\n":                         {"c_1", "--replaced"},
+		"Nothing of this computer in the trash was replaced more than 30 days ago.\n": {"local", "--replaced", "--older-than", "30d"},
+		`{"entries":[],"next":null,"totals":{"things":0,"replaced":0,"by`:             {"--json"},
 	} {
 		if r := f.run(t, "", append([]string{"trash", "empty", "--yes"}, args...)...); r.code != exitOK || !strings.HasPrefix(r.out, want) || r.errOut != "" {
 			t.Errorf("%q: got %+v", args, r)
@@ -246,8 +335,9 @@ func TestAdviceForManyThings(t *testing.T) {
 		{"many", func() { fail(wire.CodePathNotFound, "c_1", 8); fail(wire.CodePathNotFound, wire.LocalID, 3) },
 			[]string{"trash forget --missing c_1\n", "trash forget --missing local\n", "missing at another time", "!forget e_0"}},
 		{"a server that cannot do it", func() { fail(wire.CodeCannotErase, "c_1", 2) },
-			[]string{"!retry", "for the reasons above", "delete them in the trash with another program", "trash forget e_0 e_1\n", "!yourself"}},
-		{"many there", func() { fail(wire.CodeCannotErase, "c_1", 11) }, []string{"!retry", "trash forget ID...\n"}},
+			[]string{"!retry", "cannot delete 2 things for good there yet:\n  c_1:bin/c_1/0\n  c_1:bin/c_1/1\n", "trash forget e_0 e_1\n", "!yourself"}},
+		{"many there", func() { fail(wire.CodeCannotErase, "c_1", 11) },
+			[]string{"!retry", "cannot delete 11 things for good there yet", "!\n  c_1:", "transfers t_1\n", "trash forget ID...\n"}},
 		{"both", func() { fail(wire.CodeCannotErase, "c_1", 1); fail(wire.CodePathNotFound, wire.LocalID, 1) },
 			[]string{"transfers retry t_1\n", "with: ", "trash forget e_0\n", "trash forget e_1\n"}},
 		{"something else", func() { fail(wire.CodeRemoteDenied, "c_1", 1) }, []string{"transfers retry t_1\n", "!forget"}},
@@ -274,6 +364,30 @@ func TestAdviceForManyThings(t *testing.T) {
 	f.queue.set(end)
 	for _, args := range [][]string{{"rm", "c_1:docs"}, {"transfers", "t_1"}} {
 		contains(t, args[0], f.run(t, "", args...).out, "failed: ", "!retry")
+	}
+}
+
+// Old versions and what was deleted are side by side in the trash of a folder. Whoever deletes the one kind with
+// another program must not lose the other one.
+func TestAdviceNamesOnlyWhatWasChosen(t *testing.T) {
+	f := startFake(t)
+	old, deleted := binned("e_2", "a.txt", wire.File, ptr(int64(5))), binned("e_1", "thesis.doc", wire.File, ptr(int64(5)))
+	old.Place, old.Replaced, deleted.Place = ".filebridge-trash/x/a.txt", true, ".filebridge-trash/y/thesis.doc"
+	totals := wire.TrashTotals{Things: 1, Replaced: 1, Seen: "9-1"}
+	f.queue.trash = map[string]wire.Trash{"": {Entries: []wire.TrashEntry{old, deleted}, Totals: &totals}, "c_1 replaced": {Entries: []wire.TrashEntry{old}, Totals: &totals}}
+	end := taking(wire.OperationErase, wire.TransferFinished, 0)
+	end.Files = wire.FileCounts{Total: 1, Failed: 1}
+	f.queue.set(end)
+	f.queue.pages = map[string]wire.TransferItems{"failed": {Items: []wire.TransferItem{{
+		Source: wire.Location{Connection: "c_1", Path: old.Place}, Error: &wire.ErrorPayload{Code: wire.CodeCannotErase, Message: "not over this connection"},
+	}}}}
+	for _, args := range [][]string{{"empty", "c_1", "--replaced"}, {"empty", "--older-than", "30d"}, {"delete", "e_2"}} {
+		r := f.run(t, "", append([]string{"trash"}, append(args, "--yes")...)...)
+		if r.code != exitError {
+			t.Errorf("%q: %+v", args, r)
+		}
+		contains(t, strings.Join(args, " "), r.out, "cannot delete 1 thing for good there yet:\n  c_1:.filebridge-trash/x/a.txt\n", "exactly that",
+			"can still be put back", "trash forget e_2\n", "!thesis", "!delete the folders")
 	}
 }
 
@@ -318,8 +432,8 @@ func TestDeleteFromTrashWithoutAQuestion(t *testing.T) {
 func TestTotalsOfChosenThings(t *testing.T) {
 	outer, inner, deep, beside := binned("e_1", "docs", wire.Folder, nil), binned("e_2", "docs/bin/a", wire.Folder, nil), binned("e_3", "docs/bin/a/bin/b", wire.File, ptr(int64(5))), binned("e_4", "docs2", wire.File, ptr(int64(7)))
 	outer.Holds, inner.Holds = 4, 2
-	elsewhere := outer
-	elsewhere.Connection, elsewhere.Holds = "c_2", 1
+	elsewhere, old := outer, beside
+	elsewhere.Connection, elsewhere.Holds, old.Replaced = "c_2", 1, true
 	link, behind := binned("e_5", "shortcut", wire.Link, nil), binned("e_6", "shortcut/bin/c", wire.Folder, nil)
 	behind.Holds = 3
 	for _, test := range []struct {
@@ -329,6 +443,7 @@ func TestTotalsOfChosenThings(t *testing.T) {
 		{[]wire.TrashEntry{beside}, wire.TrashTotals{Things: 1, Bytes: 7}},
 		{[]wire.TrashEntry{outer}, wire.TrashTotals{Things: 1, Unsized: 1, Holds: 4}},
 		{[]wire.TrashEntry{deep, outer, inner, beside}, wire.TrashTotals{Things: 4, Bytes: 12, Unsized: 2, Holds: 2}},
+		{[]wire.TrashEntry{old, inner}, wire.TrashTotals{Things: 2, Replaced: 1, Bytes: 7, Unsized: 1, Holds: 2}},
 		{[]wire.TrashEntry{inner, elsewhere}, wire.TrashTotals{Things: 2, Unsized: 2, Holds: 3}},
 		{[]wire.TrashEntry{link, behind}, wire.TrashTotals{Things: 2, Unsized: 2, Holds: 3}},
 	} {
@@ -408,7 +523,7 @@ func TestInterruptedErase(t *testing.T) {
 // if the command was not to wait for the end.
 func TestInterruptedAroundTheRequest(t *testing.T) {
 	for _, args := range [][]string{{"trash", "empty", "--yes"}, {"trash", "delete", "e_1", "--yes"}, {"trash", "delete", "e_1", "--yes", "--detach"}} {
-		for _, when := range []string{"at the start", "before the request", "during the request"} {
+		for _, when := range []string{"at the start", "before the request", "during the request", "during a refusal"} {
 			f := startFake(t)
 			f.queue.trash = map[string]wire.Trash{"": {Totals: &wire.TrashTotals{Things: 3, Seen: "9-3"}}}
 			f.queue.set(taking(wire.OperationErase, wire.TransferCancelled, 1))
@@ -425,11 +540,13 @@ func TestInterruptedAroundTheRequest(t *testing.T) {
 				f.asked = interrupt
 			case "during the request":
 				f.queue.refuse = func() error { interrupt(); return nil }
+			case "during a refusal":
+				f.queue.refuse = func() error { interrupt(); return wire.Errorf(wire.CodeInUse, "another transfer works with it") }
 			}
 			var out, errOut bytes.Buffer
 			code := run(ctx, append([]string{"--home", f.home}, args...), os.Stdin, &out, &errOut)
-			hasBegun := when == "during the request"
-			if code != exitError || (len(f.queue.erases) == 1) != hasBegun || f.queue.called("cancel t_1") != hasBegun {
+			isSent, hasBegun := strings.HasPrefix(when, "during"), when == "during the request"
+			if code != exitError || (len(f.queue.erases) == 1) != isSent || f.queue.called("cancel t_1") != hasBegun {
 				t.Errorf("%q, %s: code %d, %s%s, sent %+v, calls %q", args, when, code, &out, &errOut, f.queue.erases, f.queue.calls)
 			}
 			contains(t, when, errOut.String(), "interrupted", "!has not answered")

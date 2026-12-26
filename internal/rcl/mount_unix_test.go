@@ -88,6 +88,10 @@ func TestMountOfAFolderThatGoes(t *testing.T) {
 	if err := os.Mkdir(folder, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	want, err := b.Mount(PathFromDisk(base[1:]))
+	if err != nil || want == "" {
+		t.Fatalf("got %q, %v", want, err)
+	}
 	var stop atomic.Bool
 	var other sync.WaitGroup
 	other.Go(func() {
@@ -99,8 +103,8 @@ func TestMountOfAFolderThatGoes(t *testing.T) {
 		}
 	})
 	for range 5000 {
-		if _, err := b.Mount(PathFromDisk(folder[1:])); err != nil {
-			t.Error(err)
+		if got, err := b.Mount(PathFromDisk(folder[1:])); err != nil || got != want {
+			t.Errorf("got %q, %v, want %q", got, err, want)
 			break
 		}
 	}

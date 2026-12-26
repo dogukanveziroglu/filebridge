@@ -56,7 +56,7 @@ const noteLimit = 3 * time.Second
 // computer. A move can wait for hours, and by then the folder can be the empty one below that disk. A
 // server is not asked, because it can be offline.
 func (s *Service) noteDisk(ctx context.Context, t *transfer, items []item) error {
-	if t.target.Connection != wire.LocalID || !slices.ContainsFunc(items, t.leavesFolder) {
+	if !s.files.IsLocal(t.target.Connection) || !slices.ContainsFunc(items, t.leavesFolder) {
 		return nil
 	}
 	// The user waits for the answer, and a dead network drive never gives one.
@@ -439,7 +439,10 @@ func (s *Service) prepareMove(ctx context.Context, r *run, t transfer, it *item)
 		return u, err
 	case it.trash != 0:
 		// Only now, because the thing in the trash proves that this is the right disk.
-		return u, s.folderAgain(ctx, r, t, above(u.Target))
+		if err = s.folderAgain(ctx, r, t, above(u.Target)); err == nil && row.replaced {
+			err = s.besideTheNew(ctx, r, t, it, &u)
+		}
+		return u, err
 	case !t.leavesFolder(*it):
 		return u, nil
 	}
@@ -456,6 +459,21 @@ func (s *Service) prepareMove(ctx context.Context, r *run, t transfer, it *item)
 	return u, s.needTarget(ctx, r, t)
 }
 
+// besideTheNew finds another name for the old version of a file if its name is taken, which is nearly always so: by the
+// new version. Otherwise the server would be asked for that name first. If the engine ended meanwhile, the next one
+// would find something at both places, and take that for a move that has stopped half-way.
+func (s *Service) besideTheNew(ctx context.Context, r *run, t transfer, it *item, u *upload) error {
+	isTaken, err := s.has(ctx, r, u.Target)
+	switch {
+	case unsettled(err), errors.As(err, new(held)):
+		return err
+	case err != nil || !isTaken:
+		return nil // Move looks once more
+	}
+	_, name := split(u.Target.Path)
+	return s.nameInUse(r, t, it, u, []string{name})
+}
+
 // errNeverLeft means that something in the list of the trash is still at its old place.
 var errNeverLeft = errors.New("it has never left its old place")
 
@@ -464,6 +482,9 @@ var errNeverLeft = errors.New("it has never left its old place")
 // look at the old place proves nothing. So the error is ErrAtWork as long as that is so, and errWaits if the thing has
 // arrived since.
 func (s *Service) hasNeverLeft(ctx context.Context, r *run, row trashRow) (bool, error) {
+	if row.replaced { // the item is about the new version, which has the old place
+		return false, nil
+	}
 	var it item
 	at, isElsewhere := row.was(), false
 	u := upload{Upload: Upload{Item: row.id, Source: at, Target: row.at()}}
@@ -1036,6 +1057,10 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 		if err == nil && (len(from) > 0 || it.seen.Last != 0) { // which it has as soon as it was given up once
 			err = dropDoubts(tx, changed)
 		}
+		// By a retry, it can have got its own name after all.
+		if _, given := split(u.Target.Path); err == nil && it.seen.Taken != "" && it.seen.Taken != given {
+			err = warn(tx, u.transfer, mostNewNames, fmt.Sprintf("%q exists already there, so it is called %q now.", it.seen.Taken, given))
+		}
 		if err == nil && warning != "" {
 			err = warn(tx, u.transfer, mostWarnings, warning)
 		}
@@ -1196,11 +1221,11 @@ func (s *Service) nameInUse(r *run, t transfer, it *item, u *upload, taken []str
 			if err := exec(tx, sqlf("UPDATE trash SET place = ?, place_key = ? WHERE id = ?", path, key(path, true), u.Item)); err != nil {
 				return err
 			}
-		} else if err := warn(tx, t.n, mostNewNames, fmt.Sprintf("%q exists already there, so it is called %q now.", wanted, given)); err != nil {
-			return err
+		} else {
+			it.seen.Taken = wanted
 		}
 		// If the transfer was paused or cancelled meanwhile, the thing stays where it is.
-		if err := expectOne(tx.Exec("UPDATE items SET target_path = ? WHERE n = ? AND "+transferIsActive, target, it.n)); err != nil {
+		if err := expectOne(tx.Exec("UPDATE items SET target_path = ?, seen = ? WHERE n = ? AND "+transferIsActive, target, packSeen(it.seen), it.n)); err != nil {
 			return err
 		}
 		return exec(tx, sqlf("UPDATE uploads SET target_path = ?, target_key = ? WHERE n = ?", path, targetKey, u.n))

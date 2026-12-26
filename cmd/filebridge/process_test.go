@@ -426,7 +426,7 @@ func TestCopyFromStartToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = command("cp", "--skip-existing", filepath.Join(local, "note.txt"), id+":")
-	if r.code != exitError {
+	if r.code != exitSkipped {
 		t.Errorf("a skipped file: %+v", r)
 	}
 	contains(t, "summary", r.out, "skipped: "+filepath.Join(local, "note.txt")+": ", "0 of 1 files copied", "1 skipped")
@@ -508,6 +508,16 @@ func TestFoldersAndPlacesOfTheEngine(t *testing.T) {
 			t.Errorf("%q: %+v", args, r)
 		}
 		contains(t, fmt.Sprintf("%q", args), r.errOut, "(bad_request)", "!queue", "!can only copy")
+	}
+	for _, args := range [][]string{
+		{"cp", "--replace", id + ":" + filepath.Base(keyFile), filepath.Dir(keyFile)}, {"cp", "--update", id + ":new", id + ":config", folder},
+		{"cp", "--replace", id + ":file", filepath.Join(folder, "config")},
+	} {
+		r := command(args...)
+		if r.code != exitError {
+			t.Errorf("%q: %+v", args, r)
+		}
+		contains(t, fmt.Sprintf("%q", args), r.errOut, "belongs to the engine", "(bad_request)")
 	}
 	if r := command("transfers", "--json"); r.out != "[]\n" {
 		t.Errorf("there are transfers: %s", r.out)

@@ -9,6 +9,7 @@ package transfer
 import (
 	"context"
 	"errors"
+	iofs "io/fs"
 	"slices"
 	"strings"
 	"sync"
@@ -30,17 +31,16 @@ import (
 type Files struct {
 	runtime *rcl.Runtime
 
-	started time.Time
-
 	mu    sync.Mutex
-	items map[string]*item // the uploads and moves that calls work on, and those that isNeeded
+	items map[string]*item     // the uploads and moves that calls work on, and those that isNeeded
+	heard map[string]time.Time // when the server of a connection has first answered this engine, see hear
 }
 
 var _ queue.Files = (*Files)(nil)
 
 // New returns the files of all connections of r.
 func New(r *rcl.Runtime) *Files {
-	return &Files{runtime: r, started: time.Now(), items: make(map[string]*item)}
+	return &Files{runtime: r, items: make(map[string]*item), heard: make(map[string]time.Time)}
 }
 
 // item is what this process knows about an upload or a move. For a name (see reserve) it only lets one
@@ -61,22 +61,49 @@ type item struct {
 	// unused says that the upload has failed before it wrote anything, so that Discard has nothing
 	// to look for. A server cannot always say so.
 	unused bool
-	// unanswered is when the last request was sent if it has ended without an answer, on a server that may go
-	// on with it. isSlow says that it is probably doing that. See renaming.stillAtWork.
-	unanswered time.Time
-	isSlow     bool
-	// lost is for a folder in the trash: when requests to delete files in it have ended without an answer, by the names
-	// of the files. See davErasing.
+	// isKnown says that this process has made the upload, so it has sent every request for it. For the folder of an Erase, it
+	// says the same about every request to delete something there that can still be at work.
+	isKnown bool
+	// isUnheard says that nobody has heard how the last call has ended, because its caller had given up. The next one has to
+	// know that this process has made the upload, or it would wait for what the engine before this one can have sent.
+	isUnheard bool
+	// isErasing says that an Erase in the folder has not come to its end, and that nobody knows yet whether the server has.
+	isErasing bool
+	// lost is for a folder in the trash: the files of which nobody has answered a request to delete them, or "" for all of
+	// them. The time is when the server has first answered a look after that, and zero until then. See davErasing and
+	// smbErase.mayGoOn.
 	lost map[string]time.Time
+	// late is the last rename that has ended without an answer. isGuessed says that the engine before this one can have
+	// sent it, see replacing.guess.
+	late      late
+	isGuessed bool
+	// sentTo is the last place to which Replace has sent an old file, and isSaid says that the server has said yes.
+	sentTo string
+	isSaid bool
+	// hasOld says that an old file has gone to the trash for this upload. So the temporary file keeps the permissions
+	// that it has from that one, whatever has the name since then.
+	hasOld bool
+	// rights are the permissions that the temporary file has from an old one, and warning says what it could not get.
+	rights  *rcl.Rights
+	warning string
+	// newMode is what the temporary file needs to get the permissions of a new file, if it replaces none after
+	// all. It is 0 if it has them.
+	newMode iofs.FileMode
 }
 
 // forget is called when nothing is left to do about the file under the final name.
 func (i *item) forget() { i.wrote, i.sure, i.suspect = "", false, false }
 
+// settle is called when nothing is left to find out about the temporary file.
+func (i *item) settle() { i.proven, i.late, i.isGuessed = time.Time{}, late{}, false }
+
+// isThere reports whether the server has said that an old file is at a place.
+func (i *item) isThere(place string) bool { return i.isSaid && i.sentTo == place }
+
 // isNeeded reports whether a later call has to know what this one has learned.
 func (i *item) isNeeded() bool {
-	return i.wrote != "" || i.suspect || !i.proven.IsZero() || i.unused || time.Since(i.unanswered) < goesOnFor ||
-		i.mayDelete()
+	return i.wrote != "" || i.suspect || !i.proven.IsZero() || i.unused || i.isUnheard || i.isErasing ||
+		i.late.isOpen() && !i.late.isOver(goesOnFor) || i.mayDelete()
 }
 
 // mayDelete reports whether the server can still be at work on a request of this engine to delete one of these files,
@@ -84,11 +111,82 @@ func (i *item) isNeeded() bool {
 // nothing about the first one, which can still wait behind a gateway.
 func (i *item) mayDelete(names ...string) bool {
 	for name, since := range i.lost {
-		if time.Since(since) < goesOnFor && (len(names) == 0 || slices.Contains(names, name)) {
+		if (since.IsZero() || time.Since(since) < goesOnFor) && (len(names) == 0 || slices.Contains(names, name)) {
 			return true
 		}
 	}
 	return false
+}
+
+// late is a request without a clear answer that can still happen. The server may have got it, and be waiting for a disk
+// that has to start; or it is still on its way, because the system of this computer sends it again as long as the network
+// is away, for about 100 seconds, also after the engine has ended.
+type late struct {
+	what   action // a rename of Commit, Move or Replace: putAway, putNew or takeBack
+	isSlow bool   // see isAtWork
+	// hasArrived says that somebody has answered, for example that the file is locked. So it is not on its way any more.
+	hasArrived bool
+	// since is when the server has first answered a look after that, and zero until then. A server that says nothing can have
+	// the request before it, however long ago it was sent.
+	since time.Time
+}
+
+func (l late) isOpen() bool { return l.what != 0 }
+
+// limit is how long the request can still happen after the server has answered something else.
+func (l late) limit() time.Duration {
+	if l.hasArrived {
+		return arrivedFor
+	}
+	return onItsWayFor
+}
+
+// isOver reports whether the server answers again for so long that the request does not happen any more.
+func (l late) isOver(limit time.Duration) bool {
+	return !l.since.IsZero() && time.Since(l.since) >= limit
+}
+
+// hasAnswered notes when a server has first answered this engine. From then on, a request of the engine before it does not
+// stay on its way for long.
+func (t *Files) hasAnswered(connections ...string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, connection := range connections {
+		if t.heard[connection].IsZero() {
+			t.heard[connection] = time.Now()
+		}
+	}
+}
+
+// useSoon is Runtime.UseSoon for work that has asked the server for something if it has no error.
+func (t *Files) useSoon(ctx context.Context, connection string, fn func(ctx context.Context, b *rcl.Backend) error) error {
+	return t.runtime.UseSoon(ctx, connection, func(ctx context.Context, b *rcl.Backend) error {
+		err := fn(ctx, b)
+		if err == nil {
+			t.hasAnswered(connection)
+		}
+		return err
+	})
+}
+
+// hear notes that the server has answered a look for an item. It returns the last rename that can still be on its way:
+// the one of the item, or an unknown request of the engine before this one.
+func (t *Files) hear(connection string, i *item) late {
+	t.hasAnswered(connection)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for name, since := range i.lost {
+		if since.IsZero() {
+			i.lost[name] = time.Now()
+		}
+	}
+	if !i.late.isOpen() {
+		return late{since: t.heard[connection]}
+	}
+	if i.late.since.IsZero() {
+		i.late.since = time.Now()
+	}
+	return i.late
 }
 
 // take waits until no other call works on the upload. A call that has ended for its caller
@@ -155,12 +253,20 @@ func isAlike(a, b string) bool { return folded(a) == folded(b) }
 
 // Stat implements queue.Files.
 func (t *Files) Stat(ctx context.Context, at wire.Location) (wire.Entry, error) {
-	return t.runtime.Stat(ctx, at.Connection, at.Path)
+	entry, err := t.runtime.Stat(ctx, at.Connection, at.Path)
+	if err == nil {
+		t.hasAnswered(at.Connection)
+	}
+	return entry, err
 }
 
 // List implements queue.Files.
 func (t *Files) List(ctx context.Context, at wire.Location) (wire.Listing, error) {
-	return t.runtime.List(rcl.Unhurried(ctx), at.Connection, at.Path)
+	listing, err := t.runtime.List(rcl.Unhurried(ctx), at.Connection, at.Path)
+	if err == nil {
+		t.hasAnswered(at.Connection)
+	}
+	return listing, err
 }
 
 // Names implements queue.Files.
@@ -170,8 +276,9 @@ func (t *Files) Names(ctx context.Context, connection string) (queue.Names, erro
 		// See holder for FTP.
 		names = queue.Names{
 			IgnoreCase:     b[0].Fs.Features().CaseInsensitive || isFTP(b[0]),
+			CaseUnknown:    isFTP(b[0]),
 			VirtualFolders: hasVirtualFolders(b[0]),
-			HidesLinks:     isFTP(b[0]) || b[0].Any(isWebDAV),
+			HidesLinks:     hidesLinks(b[0]),
 			Slash:          b[0].Slash(),
 		}
 		return nil
@@ -186,7 +293,7 @@ func (t *Files) Names(ctx context.Context, connection string) (queue.Names, erro
 // the bucket of an object store: a missing root can be a disk that is not mounted, and the
 // files would go to the disk below it.
 func (t *Files) MakeFolder(ctx context.Context, at wire.Location) error {
-	return t.runtime.UseSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) error {
+	return t.useSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) error {
 		if at.Path != "" {
 			path, err := b.Path(at.Path)
 			if err != nil {
@@ -297,5 +404,9 @@ func holder(ctx context.Context, b *rcl.Backend, path string) (fs.Object, error)
 func isFTP(b *rcl.Backend) bool {
 	return b.Any(func(f fs.Fs) bool { _, ok := f.(*ftp.Fs); return ok })
 }
+
+// hidesLinks reports whether a server may not show a link that leads nowhere. See queue.Names. Samba does it with "wide
+// links", and before 4.22 always.
+func hidesLinks(b *rcl.Backend) bool { return isFTP(b) || b.Any(isWebDAV) || b.Any(isSMB) }
 
 func isSMB(f fs.Fs) bool { _, ok := f.(*smb.Fs); return ok }

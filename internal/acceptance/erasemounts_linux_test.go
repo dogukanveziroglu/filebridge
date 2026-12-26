@@ -26,13 +26,20 @@ func enter(pid int) func(c *exec.Cmd) {
 	}
 }
 
-// mounts runs a script in the world of a process. In the script, $0 is the folder base.
+// mounts runs a script in the world of a process. In the script, $0 is the folder base. For a moment after the end of a
+// transfer, the engine can still have a folder open, and then nobody can take the disk away.
 func mounts(t *testing.T, pid int, base, script string, args ...string) {
 	t.Helper()
-	c := exec.Command("/bin/sh", append([]string{"-e", "-c", script, base}, args...)...)
-	enter(pid)(c)
-	if out, err := c.CombinedOutput(); err != nil {
-		t.Fatalf("%s: %v, %s", script, err, out)
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		c := exec.Command("/bin/sh", append([]string{"-e", "-c", script, base}, args...)...)
+		enter(pid)(c)
+		out, err := c.CombinedOutput()
+		if err == nil {
+			return
+		}
+		if !strings.Contains(string(out), "target is busy") || time.Now().After(end) {
+			t.Fatalf("%s: %v, %s", script, err, out)
+		}
 	}
 }
 

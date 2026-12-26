@@ -191,7 +191,7 @@ export class FakeTransfers {
       state: 'active',
       reason: null,
       scanned: !copy,
-      files: { total: copy ? 0 : request.sources.length, done: 0, skipped: 0, failed: 0 },
+      files: { total: copy ? 0 : request.sources.length, done: 0, skipped: 0, failed: 0, replaced: 0, unchanged: 0 },
       bytes: { total: 0, done: 0 },
       speed: 0,
       eta: null,
@@ -454,7 +454,7 @@ export class FakeTransfers {
   }
 
   private change(job: Job, change: Partial<Transfer>): void {
-    const files = { total: job.items.length, done: 0, skipped: 0, failed: 0 }
+    const files = { total: job.items.length, done: 0, skipped: 0, failed: 0, replaced: 0, unchanged: 0 }
     const bytes = { total: 0, done: 0 }
     for (const item of job.items) {
       if (item.state === 'done' || item.state === 'skipped' || item.state === 'failed') files[item.state]++

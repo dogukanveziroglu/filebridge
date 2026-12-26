@@ -65,7 +65,7 @@ func (s *Service) needTarget(ctx context.Context, r *run, t transfer) error {
 		return s.waitForTarget(r, t, errElsewhere(t))
 	case err != nil && found == tracesGone && wire.CodeOf(err) != wire.CodePathNotFound:
 		return s.waitForMarker(r, t, t.marker) // which says more
-	case err != nil && (t.mount.Valid || t.targetHas != "" && wire.CodeOf(err) == wire.CodePathNotFound):
+	case err != nil && (t.mount.Valid || t.targetHas != "" && wire.CodeOf(err) == wire.CodePathNotFound || s.hasSeen(r, t)):
 		return s.waitForTarget(r, t, aboutTarget(err))
 	case err != nil:
 		return aboutTarget(err)
@@ -94,6 +94,14 @@ func (s *Service) needTarget(ctx context.Context, r *run, t transfer) error {
 	}
 	s.open(t.id)
 	return nil
+}
+
+// hasSeen reports whether a step has seen the target folder since this one has read the transfer. Several begin at once.
+func (s *Service) hasSeen(r *run, t transfer) (seen bool) {
+	err := s.read(r, func(tx *sql.Tx) error {
+		return tx.QueryRow("SELECT target_mount IS NOT NULL FROM transfers WHERE n = ?", t.n).Scan(&seen)
+	})
+	return err == nil && seen
 }
 
 // needSeen makes sure that the target folder has what the client has seen in it. If that is gone, the
@@ -189,6 +197,21 @@ func (s *Service) trace(ctx context.Context, r *run, t transfer) (finding, error
 		}
 		if rules, err := s.rules(ctx, r, t.target.Connection); err != nil || rules.VirtualFolders {
 			return noTrace, err // an object store has no disk that somebody could unmount
+		}
+	}
+	if t.state == cancelled {
+		// Nobody can say any more that the marker was deleted on purpose. A replacement that has begun can do
+		// without it: only its own disk has one of its two files.
+		err := s.read(r, func(tx *sql.Tx) error {
+			open, err := replacements(tx, "n = ?", r.upload)
+			for _, one := range open {
+				old, temporary := one.places()
+				paths = append(paths, temporary.Path, old.Path)
+			}
+			return err
+		})
+		if err != nil {
+			return noTrace, err
 		}
 	}
 	var problem error
@@ -326,8 +349,12 @@ func (s *Service) look(ctx context.Context, r *run, t transfer, m *memory) {
 	if err == nil {
 		err = s.mark(ctx, r, t)
 	}
-	// Without the connection every file fails, and that is what has to be seen.
-	if err == nil || wire.CodeOf(err) == wire.CodeNotFound {
+	if err == nil && t.asksForTimes() {
+		err = s.findTimeStep(ctx, r, t)
+	}
+	// Any other error than that of a closed gate is what has to be seen, such as that of a wrong target or a
+	// connection that does not exist. The next step of an item gets it too, and it counts the attempts.
+	if !unsettled(err) && !errors.As(err, new(held)) {
 		s.open(t.id)
 		s.mu.Lock()
 		defer s.mu.Unlock()

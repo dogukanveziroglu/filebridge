@@ -24,12 +24,17 @@ import (
 func (a *app) trashEmptyCommand() *cobra.Command {
 	var age string
 	var yes, detach bool
+	var filter func(args []string) (wire.TrashFilter, error)
 	c := &cobra.Command{
 		Use:   "empty [CONNECTION]",
 		Short: "Delete everything in the trash for good",
-		Long: `Delete everything that is in the trash for good, or only what was deleted at one connection or
-before some time. Nobody can bring it back. The command says how much that is and asks first. With
---yes, it only says it, on standard error.
+		Long: `Delete everything that is in the trash for good, or only a part of it: that of one connection, what
+somebody has deleted (--deleted), the old versions of files that a copy has replaced (--replaced), or
+what has been there for some time (--older-than). A deleted folder goes with everything in it, also
+with old versions of files.
+
+Nobody can bring that back. The command says how much it is and asks first. With --yes, it only says
+it, on standard error.
 
 What another transfer works with stays, and so does everything of which nobody knows whether all of
 it has got into the trash. This works on this computer and over SFTP and SMB, and in part over FTP and
@@ -40,14 +45,14 @@ could not be deleted, or if another transfer still works with everything. It is 
 to delete. With --json, the output at the end is that of "filebridge transfers ID --json", or of
 "filebridge trash --json" if there was nothing to delete.`,
 		Example: `  filebridge trash empty c_abcdefghijkl
-  filebridge trash empty --older-than 30d --yes`,
+  filebridge trash empty --deleted
+  filebridge trash empty --replaced --older-than 30d --yes`,
 		Args: usage(cobra.MaximumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			connection, err := connectionIn(args)
+			which, err := filter(args)
 			if err != nil {
 				return err
 			}
-			which := wire.TrashFilter{Connection: connection}
 			if cmd.Flags().Changed("older-than") {
 				length, words, err := parseAge(age)
 				if err != nil {
@@ -58,7 +63,8 @@ to delete. With --json, the output at the end is that of "filebridge transfers I
 			return a.emptyTrash(cmd.Context(), which, age, yes, detach)
 		},
 	}
-	c.Flags().StringVar(&age, "older-than", "", "only what was deleted longer ago than this `time`: a whole number with h, d or w, such as 30d")
+	filter = filterFlags(c)
+	c.Flags().StringVar(&age, "older-than", "", "only what has been in the trash for longer than this `time`: a whole number with h, d or w, such as 30d")
 	eraseFlags(c, &yes, &detach)
 	return c
 }
@@ -175,12 +181,22 @@ func (a *app) emptyTrash(ctx context.Context, which wire.TrashFilter, age string
 			return errors.New("the engine does not say how much is in the trash")
 		}
 		totals := *first.Totals
+		if which.Replaced != nil {
+			// By these numbers, it would delete what the user has just left out.
+			matching := int64(0)
+			if *which.Replaced {
+				matching = totals.Things
+			}
+			if totals.Replaced != matching {
+				return fmt.Errorf("the engine has counted more than what was %s, so nothing was deleted", whatHappened(*which.Replaced))
+			}
+		}
 		switch {
 		case totals.Things == 0 && totals.Left == 0 && a.json:
 			_, err := fmt.Fprintf(a.out, "%s\n", answer)
 			return err
 		case totals.Things == 0 && totals.Left == 0:
-			a.done(nothingInTrash(which.Connection, age))
+			a.done(nothingInTrash(which, age))
 			return nil
 		case totals.Things == 0:
 			// The engine deletes nothing then, but it says what is in the way. If that were no failure, nobody
@@ -188,11 +204,7 @@ func (a *app) emptyTrash(ctx context.Context, which wire.TrashFilter, age string
 			say(a.errOut, "%s\n", whatStays(totals))
 		default:
 			// Also with --yes: a variable that a script has not set can have made it more.
-			scope := cmp.Or(of(which.Connection), " of all connections") + " for good"
-			if age != "" {
-				scope += ", only what was deleted more than " + age + " ago"
-			}
-			a.sayWhatGoes(totals, scope, nil)
+			a.sayWhatGoes(totals, scopeOf(which, age), nil)
 			if !yes {
 				if err := a.askToErase(ctx); err != nil {
 					return err
@@ -202,6 +214,7 @@ func (a *app) emptyTrash(ctx context.Context, which wire.TrashFilter, age string
 		all := wire.EraseTrash{All: &wire.AllTrash{TrashFilter: which, Seen: totals.Seen}}
 		t, answer, err := a.begin(ctx, wire.OperationErase, "/v1/trash/erase", all)
 		if err == nil {
+			a.sayWhatIsCounted(totals.Things, t)
 			return a.finish(ctx, wire.OperationErase, t, answer, detach)
 		}
 		// Something has come into the trash since the look at it. Nobody has agreed to delete that, unless
@@ -226,11 +239,33 @@ func of(connection *string) string {
 	return " of " + *connection
 }
 
-func nothingInTrash(connection *string, age string) string {
-	if age == "" {
-		return "Nothing" + of(connection) + " is in the trash."
+// scopeOf completes "This deletes 3 things", for everything that matches.
+func scopeOf(which wire.TrashFilter, age string) string {
+	scope := cmp.Or(of(which.Connection), " of all connections") + " for good"
+	what := "deleted or replaced"
+	if which.Replaced != nil {
+		what = whatHappened(*which.Replaced)
 	}
-	return "Nothing" + of(connection) + " in the trash is older than " + age + "."
+	switch {
+	case age != "":
+		scope += ", only what was " + what + " more than " + age + " ago"
+	case which.Replaced != nil && !*which.Replaced:
+		scope += ", only what was " + what
+	}
+	return scope
+}
+
+func nothingInTrash(which wire.TrashFilter, age string) string {
+	nothing := "Nothing" + of(which.Connection)
+	switch {
+	case which.Replaced != nil && age != "":
+		return nothing + " in the trash was " + whatHappened(*which.Replaced) + " more than " + age + " ago."
+	case which.Replaced != nil:
+		return nothing + " that was " + whatHappened(*which.Replaced) + " is in the trash."
+	case age != "":
+		return nothing + " in the trash is older than " + age + "."
+	}
+	return nothing + " is in the trash."
 }
 
 // canAsk returns an error if nobody can answer the question of a command that deletes for good.
@@ -252,7 +287,14 @@ func (a *app) sayWhatGoes(totals wire.TrashTotals, scope string, things []string
 		size = fmt.Sprintf("The files have %s; nobody has counted what is in %s, such as folders.",
 			formatSize(totals.Bytes), count(totals.Unsized, "more thing", "more things"))
 	}
-	say(a.errOut, "This deletes %s%s. %s\n", count(totals.Things, "thing", "things"), scope, size)
+	if deleted := totals.Things - totals.Replaced; deleted > 0 && totals.Replaced > 0 {
+		scope += fmt.Sprintf(": %s and %s", count(deleted, "that was deleted", "that were deleted"), oldVersions(totals.Replaced))
+	}
+	what := count(totals.Things, "thing", "things")
+	if totals.Replaced == totals.Things {
+		what = oldVersions(totals.Things)
+	}
+	say(a.errOut, "This deletes %s%s. %s\n", what, scope, size)
 	for _, thing := range things[:min(len(things), mostNames)] {
 		say(a.errOut, "  %s\n", thing)
 	}
@@ -260,12 +302,22 @@ func (a *app) sayWhatGoes(totals wire.TrashTotals, scope string, things []string
 		say(a.errOut, "  and %d more\n", more)
 	}
 	if totals.Holds > 0 {
-		say(a.errOut, "%s\n", count(totals.Holds, "more thing of the list is inside of that and goes too.", "more things of the list are inside of that and go too."))
+		say(a.errOut, "%s Old versions of files go with their folder as well.\n",
+			count(totals.Holds, "more thing of the list is inside of that and goes too.", "more things of the list are inside of that and go too."))
 	}
 	if totals.Left > 0 {
 		say(a.errOut, "%s\n", whatStays(totals))
 	}
 }
+
+// sayWhatIsCounted explains why a transfer has fewer entries than things were announced.
+func (a *app) sayWhatIsCounted(things int64, t wire.Transfer) {
+	if t.Files.Total < things {
+		say(a.errOut, "The transfer counts %s for that, because what is inside of a deleted folder goes with it.\n", count(t.Files.Total, "entry", "entries"))
+	}
+}
+
+func oldVersions(n int64) string { return count(n, "old version of a file", "old versions of files") }
 
 // askToErase returns nil if the user agrees to what sayWhatGoes has said.
 func (a *app) askToErase(ctx context.Context) error {
@@ -303,7 +355,7 @@ func (a *app) deleteFromTrash(ctx context.Context, ids []string, yes, detach boo
 		things := make([]string, len(chosen))
 		for i, e := range chosen {
 			// The same place can have been deleted several times.
-			things[i] = oldPlace(e) + ", deleted " + e.DeletedAt.Local().Format(timeFormat) + notes(e)
+			things[i] = oldPlace(e) + ", " + whatHappened(e.Replaced) + " " + e.DeletedAt.Local().Format(timeFormat) + notes(e)
 			what.Holds[e.ID] = e.Holds
 		}
 		a.sayWhatGoes(totalsOf(chosen), " for good", things)
@@ -311,7 +363,13 @@ func (a *app) deleteFromTrash(ctx context.Context, ids []string, yes, detach boo
 			return err
 		}
 	}
-	return a.transfer(ctx, wire.OperationErase, "/v1/trash/erase", what, detach)
+	t, answer, err := a.begin(ctx, wire.OperationErase, "/v1/trash/erase", what)
+	if err != nil {
+		return err
+	}
+	things := slices.Compact(slices.Sorted(slices.Values(ids)))
+	a.sayWhatIsCounted(int64(len(things)), t)
+	return a.finish(ctx, wire.OperationErase, t, answer, detach)
 }
 
 // findInTrash returns these entries, each once.
@@ -338,7 +396,7 @@ func (a *app) findInTrash(ctx context.Context, ids []string) (found []wire.Trash
 
 // sayHowToForget names the commands for what an erase could not delete, and will not be able to: things that are
 // missing, and those that it cannot delete on this server.
-func (a *app) sayHowToForget(ctx context.Context, failed []wire.TransferItem) error {
+func (a *app) sayHowToForget(ctx context.Context, id string, failed []wire.TransferItem) error {
 	why := map[wire.Location]wire.Code{} // by the place in the trash
 	for _, item := range failed {
 		if e := item.Error; e != nil && (e.Code == wire.CodePathNotFound || e.Code == wire.CodeCannotErase) {
@@ -348,7 +406,7 @@ func (a *app) sayHowToForget(ctx context.Context, failed []wire.TransferItem) er
 	if len(why) == 0 {
 		return nil
 	}
-	ids, connections := map[wire.Code][]string{}, []string(nil) // the connections are those of the missing things
+	things, connections := map[wire.Code][]wire.TrashEntry{}, []string(nil) // the connections are those of the missing things
 	for e, err := range a.entries(ctx, wire.TrashFilter{}) {
 		if err != nil {
 			return err
@@ -357,18 +415,22 @@ func (a *app) sayHowToForget(ctx context.Context, failed []wire.TransferItem) er
 		if !found {
 			continue
 		}
-		ids[code] = append(ids[code], e.ID)
+		things[code] = append(things[code], e)
 		if code == wire.CodePathNotFound && !slices.Contains(connections, e.Connection) {
 			connections = append(connections, e.Connection)
 		}
 	}
-	forget := func(ids []string) string {
-		if len(ids) > mostNames {
-			ids = []string{"ID..."}
+	forget := func(things []wire.TrashEntry) string {
+		if len(things) > mostNames {
+			return a.command("trash", "forget", "ID...")
 		}
-		return a.command(append([]string{"trash", "forget"}, ids...)...)
+		words := []string{"trash", "forget"}
+		for _, e := range things {
+			words = append(words, e.ID)
+		}
+		return a.command(words...)
 	}
-	switch missing := ids[wire.CodePathNotFound]; {
+	switch missing := things[wire.CodePathNotFound]; {
 	case len(missing) == 0:
 	case len(missing) <= mostNames:
 		say(a.out, "If you have deleted the missing things yourself, take them off the list with: %s\n", forget(missing))
@@ -379,9 +441,21 @@ func (a *app) sayHowToForget(ctx context.Context, failed []wire.TransferItem) er
 		}
 		say(a.out, "That also takes off what was missing at another time, such as the things on a disk that was away. See them first with: %s\n", a.command("trash"))
 	}
-	if stuck := ids[wire.CodeCannotErase]; len(stuck) > 0 {
-		say(a.out, "Some things cannot be deleted for good with filebridge, for the reasons above. To free their space, delete them in the trash with another program. Then take them off the list with: %s\n", forget(stuck))
+	stuck := things[wire.CodeCannotErase]
+	if len(stuck) == 0 {
+		return nil
 	}
+	say(a.out, "filebridge cannot delete %s for good there yet", count(int64(len(stuck)), "thing", "things"))
+	if len(stuck) > mostNames {
+		say(a.out, ". The lines above say where they are, and so does: %s\n", a.command("transfers", id))
+	} else {
+		say(a.out, ":\n")
+		for _, e := range stuck {
+			say(a.out, "  %s\n", placeNow(e))
+		}
+	}
+	// The same folders have what the user has not chosen, perhaps because he wants to keep it.
+	say(a.out, "To free the space, delete exactly that with another program; what is beside it in the trash can still be put back. Then take it off the list with: %s\n", forget(stuck))
 	return nil
 }
 
@@ -395,6 +469,9 @@ func totalsOf(chosen []wire.TrashEntry) (totals wire.TrashTotals) {
 	}
 	for _, e := range chosen {
 		totals.Things++
+		if e.Replaced {
+			totals.Replaced++
+		}
 		if e.Size != nil {
 			totals.Bytes += *e.Size
 		} else {

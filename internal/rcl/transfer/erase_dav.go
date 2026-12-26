@@ -47,8 +47,16 @@ type davThing struct {
 // for a list of 10,000 names.
 const looksAfter = 500
 
-func (w *erasing) onWebDAV(ctx context.Context) error {
+func (w *erasing) onWebDAV(ctx context.Context) (err error) {
 	d := &davErasing{erasing: w, last: w.files.reserved(w.Folder.Connection, w.folder)}
+	if !w.Ask && !d.last.isErasing {
+		d.last.isKnown = true // otherwise somebody would have asked first, see queue.Files
+	}
+	defer func() {
+		isRefused := slices.Contains([]wire.Code{wire.CodePathNotFound, wire.CodeChanged, wire.CodeCannotErase}, wire.CodeOf(err))
+		d.last.isErasing = err != nil && !isRefused // after that nobody asks
+		d.last.isKnown = d.last.isKnown && d.last.isErasing
+	}()
 	for _, t := range w.Things {
 		path, err := w.b.Path(w.Folder.Path + "/" + t.Name)
 		if err != nil || folderOf(path) != w.folder {
@@ -56,7 +64,11 @@ func (w *erasing) onWebDAV(ctx context.Context) error {
 		}
 		d.things = append(d.things, &davThing{Erased: t, name: nameOf(path)})
 	}
-	err := d.run(ctx)
+	err = d.run(ctx)
+	if err != nil && ctx.Err() == nil && !d.isAboutAll(err) {
+		// The server has answered, only not with a list. Otherwise nobody would ever stop waiting for the end of a lost request.
+		d.files.hear(d.Folder.Connection, d.last)
+	}
 	switch {
 	case err == nil, d.isAboutAll(err): // the user has to hear of a wrong login before it is tried too often
 		return err
@@ -145,10 +157,14 @@ func (d *davErasing) isShown(t *davThing) bool {
 }
 
 // mayGoOn reports whether the server can still be at work on a request to delete something that it shows. Only the engine
-// that has sent it knows which file that was. For some time after a start, it can be any file.
+// that has sent it knows which file that was, or that every one had its answer. For some time after a start, it can be any
+// file.
 func (d *davErasing) mayGoOn(name string) bool {
 	found, isShown := d.shown[name]
-	return isShown && d.last.mayDelete(name) || found.Kind == wire.File && time.Since(d.files.started) < goesOnFor
+	if isShown && d.last.mayDelete(name) {
+		return true
+	}
+	return found.Kind == wire.File && !d.last.isKnown && !d.files.hear(d.Folder.Connection, d.last).isOver(goesOnFor)
 }
 
 // look reads the folder of the operation. One answer shows both that something is gone and that the folder
@@ -162,6 +178,7 @@ func (d *davErasing) look(ctx context.Context) error {
 		return d.failed(err)
 	}
 	d.shown = shown
+	d.files.hear(d.Folder.Connection, d.last)
 	for _, t := range d.things {
 		t.wasSeen = t.wasSeen || d.isShown(t)
 	}
@@ -327,7 +344,7 @@ func (d *davErasing) send(ctx context.Context, t *davThing) error {
 		if d.last.lost == nil {
 			d.last.lost = make(map[string]time.Time)
 		}
-		d.last.lost[t.name] = time.Now()
+		d.last.lost[t.name] = time.Time{} // until it answers again, see Files.hear
 		if !d.isAboutAll(err) {
 			d.stop = wire.Errorf(wire.CodeRemoteTimeout, "nobody knows whether the server has got the request: %w", err)
 		}

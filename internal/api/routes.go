@@ -42,7 +42,7 @@ func (s *server) routes() []route {
 		{pattern: "POST /v1/transfers/{id}/cancel", status: ok, handle: s.oneTransfer(s.Transfers.Cancel)},
 		{pattern: "POST /v1/transfers/{id}/retry", status: ok, handle: s.oneTransfer(s.Transfers.Retry)},
 		{pattern: "POST /v1/transfers/{id}/restore", status: http.StatusCreated, handle: s.oneTransfer(s.Transfers.Restore)},
-		{pattern: "GET /v1/trash", status: ok, handle: s.trash, query: []string{"connection", "before", "cursor"}},
+		{pattern: "GET /v1/trash", status: ok, handle: s.trash, query: []string{"connection", "before", "replaced", "cursor"}},
 		{pattern: "POST /v1/trash/restore", status: http.StatusCreated, handle: s.restoreTrash, body: true},
 		{pattern: "POST /v1/trash/erase", status: http.StatusCreated, handle: s.eraseTrash, body: true},
 		{pattern: "POST /v1/trash/forget", status: ok, handle: s.forgetTrash, body: true},
@@ -220,6 +220,14 @@ func (s *server) trash(r *http.Request) (any, error) {
 			return nil, wire.Errorf(wire.CodeBadRequest, "before must be a time such as 2026-12-23T10:00:00Z").WithField("before")
 		}
 		which.Before = &before
+	}
+	if q.Has("replaced") {
+		// Another word could mean each of the two, and an erase takes what the list has shown.
+		replaced := q.Get("replaced")
+		if replaced != "true" && replaced != "false" {
+			return nil, wire.Errorf(wire.CodeBadRequest, "replaced must be true for old versions or false for what was deleted; leave it out for both").WithField("replaced")
+		}
+		which.Replaced = new(replaced == "true")
 	}
 	if err := checkID(which.Connection); err != nil {
 		return nil, err

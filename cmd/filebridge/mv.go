@@ -29,8 +29,9 @@ example because the target is on another disk, everything stays where it is.
 Nothing is ever replaced. If a name exists already at the target, the moved thing gets a new
 one, such as "name (2).ext". To give something a new name, use "filebridge rename".
 
-Ctrl+C pauses the transfer. The exit code is 1 if anything was not moved, also if it was skipped.
-With --json, the output at the end is that of "filebridge transfers ID --json".`,
+Ctrl+C pauses the transfer. The exit code is 0 if everything was moved, and 4 if nothing has
+failed, but something was skipped. It is 1 if something has failed, or if the transfer was paused or
+cancelled. With --json, the output at the end is that of "filebridge transfers ID --json".`,
 		Example: `  filebridge mv c_abcdefghijkl:docs/a.txt c_abcdefghijkl:docs/b.txt c_abcdefghijkl:archive
   filebridge mv ~/Downloads/photos ~/Pictures`,
 		Args: usage(cobra.MinimumNArgs(2)),
@@ -189,6 +190,9 @@ func (a *app) showOutcome(ctx context.Context, id string) (wire.Transfer, error)
 		return t, err
 	}
 	a.warn(t.Warnings)
+	if err := a.sayNewNames(ctx, t); err != nil {
+		return t, err
+	}
 	if t.State != wire.TransferFinished {
 		say(a.out, "%s: %s\n", t.ID, describeTransfer(t))
 	}
@@ -210,7 +214,7 @@ func (a *app) showOutcome(ctx context.Context, id string) (wire.Transfer, error)
 	}
 	a.sayWhatNext(t, failed)
 	if t.Operation == wire.OperationErase {
-		if err := a.sayHowToForget(ctx, failed); err != nil {
+		if err := a.sayHowToForget(ctx, id, failed); err != nil {
 			return t, err
 		}
 	}

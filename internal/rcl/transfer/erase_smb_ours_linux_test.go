@@ -501,7 +501,7 @@ func TestEraseAsksUntilTheServerHasGivenUpOnSMB(t *testing.T) {
 		notices: notices,
 	}
 	to, r := s.connection(t, "data", x.listen(t, s.address)), smbEnds{}
-	s.files.started = time.Now().Add(-time.Hour)
+	s.files.heard[to.id] = time.Now().Add(-time.Hour)
 	s.erase(t, t.Context(), to, &r, queue.Erase{Things: things("file")})
 	if wire.CodeOf(r.err) != wire.CodeRemoteUnreachable {
 		t.Fatalf("the connection has not ended: %v, %v", r.err, r.ends)
@@ -514,11 +514,11 @@ func TestEraseAsksUntilTheServerHasGivenUpOnSMB(t *testing.T) {
 	last := s.files.reserved(to.id, smbTrash)
 	s.erase(t, t.Context(), to, &r, queue.Erase{Things: things("file")})
 	r.want(t, map[string]string{"file": "in_use"})
-	begin := last.unanswered
-	last.unanswered = begin.Add(-goesOnFor)
+	begin := last.lost[""]
+	last.lost[""] = begin.Add(-goesOnFor)
 	s.erase(t, t.Context(), to, &r, queue.Erase{Things: things("file"), Ask: true})
 	r.want(t, map[string]string{})
-	last.unanswered = begin
+	last.lost[""] = begin
 	notice()
 	eventually(t, "the server has deleted it", func() bool { return !s.has(at + "/file") })
 	s.erase(t, t.Context(), to, &r, queue.Erase{Things: things("file"), Ask: true})

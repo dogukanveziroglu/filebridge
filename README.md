@@ -20,6 +20,8 @@ What it can do now:
   and try again what has failed,
 - verify every copy before it counts as done, and name everything that was not copied, with
   the reason,
+- replace files that exist already at the target, or only those that were changed since; the old
+  versions go to the trash,
 - rename things, move them to another folder of the same connection, make folders, and delete
   things into a trash, from which they can be put back at any time,
 - delete for good what is in the trash, on this computer and over SFTP and SMB, and in part over
@@ -27,13 +29,13 @@ What it can do now:
 - keep connections and their passwords in an encrypted file,
 - ask before it trusts an SSH server, and stop when the key of the server has changed.
 
-Nothing is ever replaced, and nothing is deleted for good before you ask for that in the trash. The
-few cases in which a server or a disk does not let us keep that are listed in the
-[engine design](docs/design/engine.md), section 11.
+Nothing is replaced unless you ask for it, and then the old version goes to the trash. Nothing is
+deleted for good before you ask for that there. The few cases in which a server or a disk does not
+let us keep that are listed in the [engine design](docs/design/engine.md), section 11.
 
 What it cannot do yet:
 
-- replace a file, or move something from one connection to another,
+- move something from one connection to another,
 - delete anything for good at an online service, folders over WebDAV, and anything on FTP and WebDAV
   servers that it does not know: there, what is in the trash still takes up space,
 - move, rename or delete in object stores such as S3, which have no real folders,
@@ -106,6 +108,24 @@ filebridge never copies its own folders and its key file, also not when they are
 folder that you copy. They are named as skipped. It does not move or delete them either, nor a
 folder that they are in, nor your home folder.
 
+### Replacing files
+
+- The old version goes to the trash first, and then the new one gets its name. Nothing is ever
+  overwritten. If a server cannot do that, the old file stays, and the new one is not copied.
+- *Replace it only if the new one is newer* looks at the time and the size of both files. Many
+  servers keep the time of a file. If one does not, filebridge finds that out before the first
+  file, and leaves the files there as they are. A change that leaves both the time and the size as
+  they were is not found. If the target has a file with the name of a folder, that whole folder is
+  left out, and the list says so.
+- What only the target has stays there: this is a copy, and not a mirror.
+- *Trash* lists old versions apart from what you have deleted. If its name is taken when it comes back,
+  an old version gets another one, such as `report (2).pdf`. They take up space until you delete them
+  for good, so a copy that runs every night needs a `trash empty --replaced --older-than 30d` now and
+  then.
+- On this computer and over SFTP, the new file gets the permissions of the old one. For a moment,
+  no file has the name. If the connection breaks just then, filebridge waits up to two and a half
+  minutes until it is certain what the server has done.
+
 ### Deleting and the trash
 
 What you delete goes into a folder beside it, `.filebridge-trash`, or `filebridge-trash` where a
@@ -140,12 +160,15 @@ quick, also for large folders. *Trash* lists everything that was deleted, and pu
 ```
 
 `backup` has to exist on the server: `cp` copies into a folder and never makes that folder
-itself. It follows the copy to its end, prints what was not copied and why, and ends with
-the exit code 1 if anything was not copied. Ctrl+C pauses the copy. Files that are only half
-copied at a pause, or when the engine stops, begin again from the start.
+itself. It follows the copy to its end and prints what was not copied and why. The exit code is 0 if
+everything was copied, 4 if something was only skipped, and 1 if something has failed. Ctrl+C
+pauses the copy. Files that are only half copied at a pause, or when the engine stops, begin
+again from the start.
 
 ```
 ./filebridge cp c_abcdefghijkl:backup/report.pdf .
+./filebridge cp --update ~/Pictures c_abcdefghijkl:backup      # again, but only what was changed since
+./filebridge cp --replace ~/report.pdf c_abcdefghijkl:backup   # also if it looks unchanged
 ./filebridge mkdir c_abcdefghijkl:archive   # with -p also the folders above it
 ./filebridge mv c_abcdefghijkl:backup/2025 c_abcdefghijkl:archive      # into a folder that exists
 ./filebridge rename c_abcdefghijkl:archive/2025 "year 2025"
@@ -154,6 +177,7 @@ copied at a pause, or when the engine stops, begin again from the start.
 ./filebridge trash restore ID
 ./filebridge trash empty                    # deletes everything in there for good, after a question
 ./filebridge trash empty --older-than 30d --yes    # without a question, for example every night
+./filebridge trash empty --replaced         # only the old versions of files that were replaced
 ./filebridge trash delete ID                # only this one
 ./filebridge trash forget ID                # takes off the list what you have deleted yourself
 ./filebridge trash forget --missing c_abcdefghijkl   # everything there that filebridge has looked for in vain
@@ -170,11 +194,12 @@ copied at a pause, or when the engine stops, begin again from the start.
 ./filebridge connections rm c_abcdefghijkl  # files on the server stay
 ```
 
-`mv`, `rename`, `rm` and `restore` follow the work to its end like `cp`, with the same exit codes.
-So do `trash empty` and `trash delete`, but Ctrl+C ends them for good, and the rest stays in the trash.
-To have nothing to delete is no error, but it is one if another transfer still works with all of it.
-Without a `/` at its end, the name of a symbolic link means the link itself. `rm` and `mv` take no
-other form, so that they never touch what it leads to.
+`mv`, `rename`, `rm` and `restore` follow the work to its end like `cp`. `mv` has the same exit
+codes; the others end with 1 if anything was not done. So do `trash empty` and `trash delete`, but
+Ctrl+C ends them for good, and the rest stays in the trash. To have nothing to delete is no error,
+but it is one if another transfer still works with all of it. Without a `/` at its end, the name of
+a symbolic link means the link itself. `rm` and `mv` take no other form, so that they never touch
+what it leads to.
 
 `--secret NAME` asks for the value without showing it. When standard input is not a
 terminal, it reads one line for each secret instead. `--json` prints the engine's answers

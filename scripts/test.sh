@@ -62,12 +62,15 @@ packages() { go test $RACE -count=1 -timeout 25m -v ${wrapper:+-exec "$wrapper"}
 # two. This only decides who gets which test: if it is wrong, one computer is done later than the others.
 seconds='
 internal/queue:
-TestUnmountAtEveryPoint 344 TestCrashAtEveryPoint 185 TestRealBackend 135 TestMoveCrashAtEveryPoint 129 TestMoveModel 118
-TestModel 51 TestLostAnswer 37 TestDeleteManyFiles 33 TestSameCopySeveralTimes 25 TestInTheWay 23 TestManyFilesOfOneFolder 21
+TestUnmountAtEveryPoint 344 TestReplaceCrashAtEveryPoint 330 TestCrashAtEveryPoint 185 TestReplaceWithoutTheDisk 145 TestRealBackend 135
+TestMoveCrashAtEveryPoint 129 TestMoveModel 118 TestDoubtModel 110 TestEraseCancelAtEveryPoint 88 TestReplaceModel 39
+TestEraseLostAnswerAtEveryPoint 33 TestEraseCrashAtEveryPoint 31 TestModel 51 TestLostAnswer 37 TestDeleteManyFiles 33 TestSameCopySeveralTimes 25 TestInTheWay 23 TestManyFilesOfOneFolder 21
 TestPauseAndCancelMoves 16 TestManyInTheWay 13 TestMoveWithoutTheDatabase 13 TestReasonBetweenTwoTries 11
 TestUnmountBeforeTheRename 10 TestDamagedList 10
 
 internal/acceptance:
+TestKilledWhileFilesAreReplaced 400 TestDeleteForGoodWhatNeverGotThere 160 TestAnswerAboutAReplacedFileIsLost 180
+TestKilledBetweenTheTwoRenames 75 TestFileIsSavedAllTheTime 60 TestKilledDuringAnErase 55 TestKilledWhileOldVersionsComeBack 50
 TestKilledDuringAMove 620 TestKilledDuringACopy 380 TestPutBackAfterACancelledRestore 180 TestAnswerToARenameIsLost 180
 TestPutBackLater 160 TestMoveRenameDeleteAndPutBack 150 TestCopyInAllDirections 150 TestCutConnectionDuringACopy 110
 TestNoSpaceOnTheDisk 75 TestMoveToADiskThatIsNotMounted 60 TestTransfersInEachOthersWay 55 TestNoSpaceOnTheServer 50
@@ -129,10 +132,11 @@ programs() { # NUMBER OF
 	start "programs-$1-of-$2" acceptance_tests "$1" "$2"
 	[ "$1" != "$2" ] || start commands packages ./cmd/filebridge
 	if linux; then
-		need programs TestUnmountedDisk TestNoSpaceOnTheDisk TestCopyWaitsForTheVault TestFirstStartOnADesktop TestVaultThatDoesNotAnswer \
+		need programs TestLinksAreNotReplacedOnRealServers TestLinksAreDeletedAsLinksOnRealServers \
+			TestUnmountedDisk TestNoSpaceOnTheDisk TestCopyWaitsForTheVault TestFirstStartOnADesktop TestVaultThatDoesNotAnswer \
 			TestFolderWithAMountedDiskStays TestMoveToADiskThatIsNotMounted TestDiskInTheTrashStays TestDiskThatWasInTheTrash \
 			TestDiskThatIsMountedMeanwhile TestTrashOnADiskThatIsNotMounted TestTrashOnADiskThatCannotBeWritten \
-			TestPartThatCannotBeDeletedOnThisComputer TestPartThatCannotBeDeleted
+			TestPartThatCannotBeDeletedOnThisComputer TestPartThatCannotBeDeleted TestAccessListOfAReplacedFile
 	fi
 }
 
@@ -147,7 +151,8 @@ rcl() { # [HALF]
 			TestEraseBelowADisk TestEraseWithDisks TestEraseWithADiskThatHasAnotherPath TestEraseWhileDisksAreMounted \
 			TestEraseWhenADiskComesAlong TestEraseOnAFullDisk TestEraseOnSMB TestEraseWithADiskOnSMB \
 			TestEraseOnAFullDiskOverSMB TestEraseWithDisksOnWebDAV TestEraseOnRealApache \
-			TestEraseOnFTP/real_vsftpd TestEraseOnFTP/real_proftpd
+			TestEraseOnFTP/real_vsftpd TestEraseOnFTP/real_proftpd \
+			TestReplaceWithAFault TestReplaceAnOpenFile TestReplaceKeepsTheAccessList
 	fi
 }
 

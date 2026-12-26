@@ -38,18 +38,60 @@ type Files interface {
 	Mark(ctx context.Context, u Upload) error
 	// Names says how the target compares names.
 	Names(ctx context.Context, connection string) (Names, error)
+	// IsLocal reports whether a connection leads to a disk of this computer: the built-in one, or one that the user has
+	// made for a folder. It asks nobody, so the answer is there also if a disk is gone or a server is offline.
+	IsLocal(connection string) bool
 
 	// Upload copies a file and verifies it. Afterwards the data is either under the
 	// temporary name of the upload or, if the target shows no half-written files, already
 	// under its final name; Receipt.Committed says which. It never replaces a file, and
-	// returns ErrExists if the final name is taken. Discard comes after every other error. The
+	// returns ErrExists if the final name is taken, and for one that Replaces also if a server that
+	// ignores case has the name in two spellings. Discard comes after every other error. The
 	// error is a ConnectionError if it is certain which of the two connections it is about.
 	Upload(ctx context.Context, u Upload, progress func(Progress)) (Receipt, error)
 	// Commit gives an upload its final name. It returns ErrExists if the name is taken, and
 	// nil if an interrupted Commit had already done it. After ErrExists it can be called
 	// again for the same upload with another name in the same folder. ErrDamaged means that the
-	// temporary file is not what Upload has proven any more, or gone.
+	// temporary file is not what Upload has proven any more, or gone. ErrAtWork means that the server
+	// may still be at work on an earlier call, and that what has the name can be the first part of the copy.
 	Commit(ctx context.Context, u Upload, r Receipt) error
+	// Replace is Commit for a name that a file has. That file goes to its place in the trash first,
+	// with one rename, and right after that the upload gets the name. Nothing is ever overwritten or
+	// deleted. Before the first rename, the temporary file is still what Upload has proven, the folder
+	// of the place is there, and the new file has the permissions of the old one, where the target
+	// has any and they can be set.
+	//
+	// It can be called again after it was interrupted at any point, and finds out by looking how far it
+	// has come. If the second rename is certainly refused, or the temporary file is no good, it takes the
+	// old file back by itself, but never after an answer that nobody knows: a late rename could then
+	// overwrite the old file. Kept.Old is what is at the place when the call has ended; that counts with
+	// nil and with the errors that are named here:
+	//
+	//   - ErrExists: something has the name again although the old file is at its place already. The
+	//     next call needs another place.
+	//   - changed: what has the name is not Seen, or no file. With Kept.Old it means that the upload has
+	//     had its name and somebody has changed it since; nothing was done with that.
+	//   - ErrDamaged: the temporary file is gone, or not what was proven. The old file has its name.
+	//   - path_not_found: the folder of the place is missing, and the old file was not touched.
+	//   - ErrNotMoved, only with Ask: the old file is still at its name.
+	//   - ErrCannotMove, or a Refused error: the server has refused. The old file has its name.
+	//
+	// After ErrAtWork and every other error nobody knows: the old file can also be at the place without being
+	// seen. If neither the temporary file nor the folder of the place is there, this can be another disk, and
+	// that is such an error, whatever has the name.
+	//
+	// Where a link can be hidden, a call with Ask finishes what may have begun if the name is free, although
+	// nothing is at the place. Kept.Unseen says so then, and Kept.Warning where to look. As long as nothing has the name,
+	// the upload is needed: the next call gives it the name.
+	//
+	// ErrAtWork can last for two minutes after the server has answered again, because until then a rename without an
+	// answer can still happen, and over WebDAV for five with Ask. The new file can have its name by then, but on some servers
+	// the way back of the old one could still take that away.
+	Replace(ctx context.Context, u Upload, r Receipt, old Old) (Kept, error)
+	// TimeStep says how exactly the target keeps the time of a file: a copy of a file has the same time,
+	// except for less than this. It is 0 if the target shows other times, such as that of the upload.
+	// marker is one that Mark has written; its time tells.
+	TimeStep(ctx context.Context, marker Upload) (time.Duration, error)
 	// Discard deletes what an interrupted upload has left: the temporary name of exactly
 	// this upload, or the final name if the upload went there directly and never finished.
 	// It must not delete anything else, whatever has happened to the names meanwhile. A
@@ -75,7 +117,9 @@ type Files interface {
 	//     taken it away.
 	//   - ErrAtWork: the server has not answered an earlier call yet that this one has to wait for, or it
 	//     may go on with that without an answer. It can need minutes for a large folder, and before that
-	//     nobody can look.
+	//     nobody can look. If the connection was lost, or the engine has started since, the rename can also
+	//     still be on its way. So the same is not sent again for two minutes after the server has answered
+	//     again, and nobody says ErrNotMoved before that, unless a look finds the thing at its new place.
 	//   - Every other error: nobody knows. The server may still do it, or have done it. The next call
 	//     needs Again.
 	Move(ctx context.Context, m Move) error
@@ -112,7 +156,9 @@ type Files interface {
 	//
 	// If ctx ends, Erase sends nothing more, but a server can go on with what it was asked for, also
 	// after a restart of the engine. So after every call that has not come to its end, somebody has to
-	// call again, at least with Ask, before anything else is done in the folder.
+	// call again, at least with Ask, before anything else is done in the folder. An engine that finds a call of
+	// the one before it begins with Ask, until the error is not ErrAtWork: a call without it says that no other
+	// engine has asked for something there that can still be at work.
 	Erase(ctx context.Context, e Erase, on Erasing) error
 }
 
@@ -254,6 +300,35 @@ type Upload struct {
 	// Seen is what the listing said about the source. If the source looks different when
 	// the copy starts or ends, the upload fails and nothing is committed.
 	Seen wire.Entry
+	// Replaces says that a file may have the final name. Upload leaves it alone and does not mind. A
+	// folder or a link there is still ErrExists, except for a link that the server shows as a file, as WebDAV servers and
+	// Samba with "wide links" or before 4.20 do: there the link itself is replaced. If the target gets files directly under
+	// their final names, or cannot rename them, or if an SMB server does not say which file it would rename, the error is
+	// ErrCannotMove, and nothing was sent.
+	Replaces bool
+}
+
+// Old is the file whose name an upload gets.
+type Old struct {
+	// Place is where it goes: a name in a folder that TrashFolder has made, which nothing else has
+	// ever had.
+	Place string
+	// Seen has the size and the time of the only file that may be replaced. If it is nil, that is any
+	// file that has the name.
+	Seen *wire.Entry
+	// Ask only finishes what has begun.
+	Ask bool
+}
+
+// Kept says what has become of a file whose name an upload got.
+type Kept struct {
+	Old *wire.Entry // at its place in the trash; nil if nothing is there, or see Unseen
+	// Unseen says that the old file has gone to its place and that the server shows nothing there: it is a link that leads
+	// nowhere from there, or the server hides it. Old is nil then. The row of the trash has to stay.
+	Unseen bool
+	// Warning is a sentence for the user, or "": the new file could not get the permissions of the old
+	// one, for example.
+	Warning string
 }
 
 // Progress is how far an upload has come.
@@ -275,6 +350,9 @@ type Receipt struct {
 // Names are the rules for names at a target.
 type Names struct {
 	IgnoreCase bool
+	// CaseUnknown is true if IgnoreCase is only a guess, because nobody can ask the server, as over FTP.
+	// Then two names that differ only in case can be one file or two.
+	CaseUnknown bool
 	// VirtualFolders is true for object stores, where MakeFolder may do nothing.
 	VirtualFolders bool
 	// HidesLinks is true if the server may not show a symbolic link that leads nowhere, and says that
