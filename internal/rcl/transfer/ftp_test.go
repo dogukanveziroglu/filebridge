@@ -245,15 +245,16 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 			result(err)
 		case "MLST":
 			at := onDisk(argument)
+			info, err := os.Lstat(at) // both servers say the mode of the link itself
 			if there, err := filepath.EvalSymlinks(at); err == nil && config.facts == "proftpd" {
 				at = there
 			}
 			facts := factsOf(at, real(argument))
-			if facts == "" {
+			if facts == "" || err != nil {
 				say("550 failed")
 				break
 			}
-			say("250-Here it is:\r\n %s\r\n250 End", facts)
+			say("250-Here it is:\r\n UNIX.mode=%04o;%s\r\n250 End", info.Mode().Perm(), facts)
 		case "USER":
 			say("331 password")
 		case "PASS":

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 	"unicode"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -52,7 +53,8 @@ func (r *Runtime) Reading(ctx context.Context) context.Context {
 }
 
 // LookAtSelf is Look with one request, on the local disk and on SFTP and SMB servers. There, a link is always
-// a link, and not what it leads to. On all other servers it is Look. The rights are those of a file, on the local
+// a link, and not what it leads to. On all other servers it is Look, but an FTP server that can say enough about one
+// file is not asked for the whole folder of a place that is ours. The rights are those of a file, on the local
 // disk and on SFTP servers, and otherwise nil. If an SMB server does not show what is a link, it is asked for more,
 // except for a place that is ours, where nothing can be that this engine has not put there. The error is ErrUntold if
 // it does not answer that.
@@ -71,6 +73,19 @@ func (b *Backend) LookAtSelf(ctx context.Context, name string, isOurs bool) (ent
 	}
 	switch {
 	case errors.Is(err, errors.ErrUnsupported):
+		if isOurs { // its folder has all files that were replaced before, and Look can want the whole list for each new one
+			start := time.Now()
+			if kind, err := b.SureKindOnFTP(ctx, name); err != nil {
+				return wire.Entry{}, nil, err
+			} else if kind == wire.File {
+				o, err := b.Fs.NewObject(ctx, name) // which asks for the same facts
+				if err == nil {
+					return newEntry(ctx, b.Fs, o, path.Base(name), start), nil, nil
+				} else if !isNotFound(err) {
+					return wire.Entry{}, nil, err
+				}
+			}
+		}
 		entry, err = b.Look(ctx, name)
 		return entry, nil, err
 	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
