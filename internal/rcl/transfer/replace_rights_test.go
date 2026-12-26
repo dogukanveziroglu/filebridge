@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	system "runtime"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -778,11 +779,12 @@ func TestUploadIntoAFolderForAGroup(t *testing.T) {
 			t.Fatal(err)
 		}
 		hasGroup := groupOf(t, filepath.Join(root, partial(u))) == group
+		wantGroup := !losesBit || system.GOOS != "linux" // where every file has the group of its folder
 		want := newMode(t)
-		if losesBit {
+		if !wantGroup {
 			want = want&0o700 | want>>3&want&7*0o11
 		}
-		if mode := uint32(files.items[u.Item].newMode); hasGroup == losesBit || mode != want {
+		if mode := uint32(files.items[u.Item].newMode); hasGroup != wantGroup || mode != want {
 			t.Errorf("%s: it has the group: %v; the mode for a new file is %o, want %o", name, hasGroup, mode, want)
 		}
 	}
