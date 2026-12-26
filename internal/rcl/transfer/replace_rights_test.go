@@ -14,9 +14,9 @@ import (
 	"path"
 	"path/filepath"
 	system "runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
-	"strings"
 	"syscall"
 	"testing"
 
@@ -933,6 +933,49 @@ func TestReplaceWhereTheModeIsMissing(t *testing.T) {
 			t.Errorf("%s: the new file has the mode %o, want %o", name, mode, test.want)
 		}
 	}
+}
+
+// If the old file goes in the last moment, nothing is replaced, and there is nothing to say about its permissions.
+func TestReplaceNothingWhereTheModeIsMissing(t *testing.T) {
+	t.Parallel()
+	const lstat = 7
+	var old atomic.Pointer[string] // the file that goes as soon as the server has described it
+	to := trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnAnswer: func(request byte, packet []byte) []byte {
+		if request != lstat {
+			return packet
+		}
+		short := withoutMode(packet)
+		if name := old.Load(); name != nil && len(short) < len(packet) && binary.BigEndian.Uint64(packet[13:]) == uint64(len(theOld)) {
+			old.Store(nil)
+			if err := os.Remove(*name); err != nil {
+				t.Error(err)
+			}
+		}
+		return short
+	}})
+	source, files := localDisk(t), New(runtime)
+	source.write("a", theNew+" and longer")
+	to.write("a", theOld)
+	folder, err := files.TrashFolder(t.Context(), to.at(""), "op1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := newUpload(t, files, source.at("a"), to.at("a"))
+	u.Replaces = true
+	r, err := files.Upload(t.Context(), u, ignore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(to.root, "a")
+	old.Store(&name)
+	kept, err := files.Replace(t.Context(), u, r, queue.Old{Place: folder + "/a"})
+	if err != nil || kept.Old != nil || kept.Warning != "" {
+		t.Errorf("%+v, %v", kept, err)
+	}
+	if old.Load() != nil {
+		t.Error("the old file has not gone")
+	}
+	to.wantFile(t, "a", theNew+" and longer")
 }
 
 // Another account can put a link in the place of the folder that a cut upload leaves. What it leads to belongs to the user.

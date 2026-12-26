@@ -943,10 +943,10 @@ func openForAll(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item) er
 		return nil
 	}
 	if i.isKnown {
+		i.rights, i.warning = nil, "" // it can still turn out to replace a file
 		if i.newMode == 0 {
 			return nil
 		}
-		i.rights, i.warning = nil, "" // it can still turn out to replace a file
 		return b.SetMode(ctx, partial(u), i.newMode)
 	}
 	isPrivate, err := b.IsPrivate(ctx, partial(u))
