@@ -245,24 +245,25 @@ func TestTrashThatCannotBeMade(t *testing.T) {
 func TestTrashOnFTPWithoutAnswer(t *testing.T) {
 	t.Parallel()
 	for _, command := range []string{"MKD", "LIST"} {
-		var isArmed atomic.Bool
+		var left atomic.Int32 // how many times it still happens
 		to := ftpServer(t, ftpConfig{drops: func(asked, name string) bool {
-			return asked == command && strings.Contains(name, "docs") && isArmed.CompareAndSwap(true, false)
+			return asked == command && strings.Contains(name, "docs") && left.Add(-1) >= 0
 		}})
 		to.write("docs/a", "A")
 		files := New(runtime)
 		if _, err := files.Look(t.Context(), to.at("docs/a")); err != nil {
 			t.Fatal(err)
 		}
-		isArmed.Store(true)
+		left.Store(1)
 		_, err := files.TrashFolder(t.Context(), to.at("docs"), "op1")
 		wantCode(t, err, wire.CodeRemoteUnreachable) // so the queue waits for the server
 		path, err := files.TrashFolder(t.Context(), to.at("docs"), "op1")
 		if err != nil || path != "docs/filebridge-trash/op1" {
 			t.Errorf("%s: %q, %v", command, path, err)
 		}
-		isArmed.Store(command == "LIST")
-		if _, err := files.List(t.Context(), to.at("docs")); command == "LIST" {
+		if command == "LIST" {
+			left.Store(100) // a list is asked for again as long as an old connection can be the reason
+			_, err := files.List(t.Context(), to.at("docs"))
 			wantCode(t, err, wire.CodeRemoteUnreachable)
 		}
 	}

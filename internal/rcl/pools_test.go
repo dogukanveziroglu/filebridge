@@ -28,6 +28,9 @@ func TestConnectionsOfSMB(t *testing.T) {
 	if !ok {
 		t.Fatal("rclone has no pool any more")
 	}
+	if mu, _ := reflect.TypeFor[smb.Fs]().FieldByName("poolMu"); mu.Type != reflect.TypeFor[sync.Mutex]() {
+		t.Errorf("poolMu is %v", mu.Type)
+	}
 	theirs, ours := pool.Type.Elem().Elem(), reflect.TypeFor[smbConn]()
 	if theirs.NumField() != ours.NumField() {
 		t.Fatalf("%v has other fields than %v", theirs, ours)

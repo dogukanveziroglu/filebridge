@@ -99,6 +99,14 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 	// Union and combine open their members in new goroutines, where a fatal error would
 	// end the process. A job of its own for each backend turns it into an error.
 	err = runNestedJob(ctx, func(ctx context.Context) (err error) {
+		explicit, _ := m.Get("explicit_tls")
+		if on, _ := strconv.ParseBool(explicit); on && provider == "ftp" {
+			// When rclone tries to connect once more, it encrypts from the first byte, which such a server does not understand.
+			// And nobody would learn why the first try has failed.
+			var ci *fs.ConfigInfo
+			ctx, ci = fs.AddConfig(ctx)
+			ci.LowLevelRetries = 1
+		}
 		f, err = original(ctx, remote, root, managedMapper{m, managed})
 		if err == nil || err == fs.ErrorIsFile {
 			if watchErr := watchLists(provider, f); watchErr != nil {
