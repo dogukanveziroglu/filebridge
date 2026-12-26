@@ -162,7 +162,9 @@ rcl() { # [HALF]
 # others is everything that is in no other part, so a new package cannot be forgotten. That
 # includes the licence list (internal/licences).
 others() {
-	local all
+	local all unformatted
+	unformatted=$(gofmt -l cmd internal) || exit 1
+	[ -z "$unformatted" ] || { echo "gofmt would change these files:" "$unformatted" >&2 && exit 1; }
 	all=$(go list ./... | grep -v -E '/(internal/(queue|state|acceptance|rcl)|cmd/filebridge)(/|$)') || exit 1
 	start others packages $all
 	if linux; then

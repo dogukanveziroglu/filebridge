@@ -194,6 +194,9 @@ func TestMoveToADiskThatIsNotMounted(t *testing.T) {
 			}
 		}
 		signal(syscall.SIGSTOP)
+		if err := awaitStopped(p.process.Process.Pid); err != nil {
+			t.Fatal(err)
+		}
 		if arrived(from) > 0 {
 			break
 		}

@@ -545,6 +545,9 @@ func (p *place) halted(test func(l *load), after func(id string, l *load)) {
 		id := p.erase(l.chosen...)
 		p.awaitLeft(id, l, l.files*9/10)
 		signal(syscall.SIGSTOP)
+		if err := awaitStopped(p.process.Process.Pid); err != nil {
+			p.t.Fatal(err)
+		}
 		if left := p.left(l); left < l.files/5 {
 			signal(syscall.SIGCONT)
 			p.allGone(id, l)
