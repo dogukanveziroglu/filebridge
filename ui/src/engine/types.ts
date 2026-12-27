@@ -138,8 +138,11 @@ export interface Location {
  */
 export type Operation = 'copy' | 'move' | 'delete' | 'restore' | 'erase'
 
-/** What happens if the name exists already at the target. `fail` is only for a move. */
-export type OnConflict = 'keep_both' | 'skip' | 'fail'
+/**
+ * What happens if the name exists already at the target. `fail` is only for a move. The last two are only for a
+ * copy: they give a file the name of an older one, which goes to the trash.
+ */
+export type OnConflict = 'keep_both' | 'skip' | 'fail' | 'replace' | 'update'
 
 /** Something that the user has chosen, and what the screen has shown of it. */
 export interface Source extends Location {
@@ -174,7 +177,7 @@ export interface Transfer {
   on_conflict: string
   /** The folders in which something appears or disappears. */
   folders: Location[]
-  /** How many of its things are in the trash and can be put back. */
+  /** How many of its things are in the trash and can be put back. 0 for a copy, whatever it has replaced. */
   in_trash: number
   /** How many files and folders an erase has deleted since it has begun or gone on. */
   erased: number
@@ -196,6 +199,10 @@ export interface FileCounts {
   done: number
   skipped: number
   failed: number
+  /** Those of `done` whose name an older file had. That one went to the trash. */
+  replaced: number
+  /** What an update has left alone, because the target has it already. No other number and no list has these. */
+  unchanged: number
 }
 
 export interface ByteCounts {
@@ -256,6 +263,8 @@ export interface TrashEntry {
   transfer: string
   /** How many other entries are inside of it. They go with it. */
   holds: number
+  /** It is the old version of a file whose name a copy has got. Otherwise somebody has deleted it. */
+  replaced: boolean
   /** A transfer is on its way that brings it back. */
   restoring: boolean
   /** A transfer is on its way that deletes it for good. */
@@ -278,6 +287,8 @@ export interface Trash {
 /** What an erase of all entries that match would take. */
 export interface TrashTotals {
   things: number
+  /** How many of them are old versions. */
+  replaced: number
   /** Of the files. */
   bytes: number
   /** How many of them have no known size, such as all folders. */
@@ -306,6 +317,8 @@ export interface TrashFilter {
   /** Without it, those of all connections. */
   connection?: string
   before?: string
+  /** With true only old versions, and with false only what was deleted. */
+  replaced?: boolean
 }
 
 export interface AllTrash extends TrashFilter {

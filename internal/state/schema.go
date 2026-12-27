@@ -2,7 +2,7 @@ package state
 
 // migrations bring the database from version i to version i+1. A released one is never
 // changed; a change of the tables is a new one at the end.
-var migrations = []string{queueTables, trashTables, eraseTables}
+var migrations = []string{queueTables, trashTables, eraseTables, replaceTables}
 
 // Times are milliseconds since 1970. Paths are stored as they are, also when they are not
 // valid UTF-8.
@@ -219,4 +219,48 @@ INSERT INTO doubts (id, item, step, connection, source, target, ignore_case, las
 		(SELECT max(n) FROM trash WHERE trash.connection = items.source_connection) AS last FROM items WHERE seen IS NOT NULL) AS tried
 	LEFT JOIN trash AS own ON own.n = tried.trash LEFT JOIN trash AS other ON other.id = tried.id
 	WHERE tried.id <> '' AND tried.last IS NOT NULL AND (tried.how <> 'trash' OR other.place IS NOT NULL);
+`
+
+// replaceTables is for copies that replace files. The state unchanged is that of a file that an update has
+// left alone; such rows go when their transfer ends without a failed file. In a copy, items.seen has the
+// file at the target that is to be replaced.
+const replaceTables = `
+-- 1 for the old version of a file whose name a copy has got. trash.upload is the copy, as long as
+-- nobody knows whether both files are where they belong.
+ALTER TABLE trash ADD COLUMN replaced INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX trash_by_upload ON trash (upload) WHERE upload <> 0;
+-- How exactly the target keeps the times of files, in nanoseconds; 0 if it does not, NULL if nobody
+-- has looked yet. Only for an update.
+ALTER TABLE transfers ADD COLUMN time_step INTEGER;
+ALTER TABLE transfers ADD COLUMN unchanged INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE transfers ADD COLUMN replaced INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE items ADD COLUMN replaced INTEGER NOT NULL DEFAULT 0; -- 1 if an older file had its name
+
+-- Unchanged files are in no other number.
+DROP TRIGGER items_added;
+DROP TRIGGER items_changed;
+CREATE TRIGGER items_added AFTER INSERT ON items BEGIN
+	UPDATE transfers SET
+		total       = total + (new.shown AND new.state <> 'unchanged'),
+		done        = done + (new.shown AND new.state = 'done'),
+		skipped     = skipped + (new.state = 'skipped'),
+		failed      = failed + (new.state = 'failed'),
+		unchanged   = unchanged + (new.state = 'unchanged'),
+		replaced    = replaced + (new.state = 'done' AND new.replaced),
+		bytes_total = bytes_total + iif(new.state = 'unchanged', 0, new.bytes),
+		bytes_done  = bytes_done + iif(new.state = 'done', new.bytes, 0)
+	WHERE n = new.transfer;
+END;
+CREATE TRIGGER items_changed AFTER UPDATE OF kind, state, size, replaced ON items BEGIN
+	UPDATE transfers SET
+		total       = total + (new.shown AND new.state <> 'unchanged') - (old.shown AND old.state <> 'unchanged'),
+		done        = done + (new.shown AND new.state = 'done') - (old.shown AND old.state = 'done'),
+		skipped     = skipped + (new.state = 'skipped') - (old.state = 'skipped'),
+		failed      = failed + (new.state = 'failed') - (old.state = 'failed'),
+		unchanged   = unchanged + (new.state = 'unchanged') - (old.state = 'unchanged'),
+		replaced    = replaced + (new.state = 'done' AND new.replaced) - (old.state = 'done' AND old.replaced),
+		bytes_total = bytes_total + iif(new.state = 'unchanged', 0, new.bytes) - iif(old.state = 'unchanged', 0, old.bytes),
+		bytes_done  = bytes_done + iif(new.state = 'done', new.bytes, 0) - iif(old.state = 'done', old.bytes, 0)
+	WHERE n = new.transfer;
+END;
 `

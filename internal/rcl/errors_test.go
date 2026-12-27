@@ -25,13 +25,7 @@ import (
 )
 
 func TestMapError(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	listener.Close()
-	_, refused := net.Dial("tcp", address)
+	_, refused := net.Dial("tcp", closedPort(t))
 	if refused == nil {
 		t.Fatal("connected to a closed port")
 	}

@@ -69,6 +69,14 @@ type memory struct {
 	outer map[int64]int64
 	// gone is how many files and folders an erase has deleted since it has begun or gone on.
 	gone int64
+	// Only for copies that replace files: whether two folders are the same one, see proveApart; how exactly the
+	// disks in the target folder keep the times of files, by the places where they are mounted, see stepIn; for an
+	// item that waits for another one, the connection of that, see comesAfter; and how often an item was copied once
+	// more, see outlast.
+	sides  map[sides]bool
+	steps  map[string]time.Duration
+	behind map[int64]string
+	again  map[int64]int
 }
 
 // Open goes on with everything that the database holds. An interrupted step is not special:
@@ -86,10 +94,12 @@ func Open(db *state.DB, files Files, logger *slog.Logger) (*Service, error) {
 	const pause = `not_before = iif(starts < 2, 0, ? + min(? << min(starts - 2, 16), ?))`
 	pauses := []any{time.Now().UnixMilli(), firstPause.Milliseconds(), longestPause.Milliseconds()}
 	err := db.Write(ctx, func(tx *sql.Tx) error {
-		err := exec(tx,
+		// Only for safety, see replace.go: without its upload nobody would ask any more where a file is.
+		lost := doubtOld("upload <> 0 AND replaced = 1 AND upload NOT IN (SELECT n FROM uploads WHERE receipt IS NOT NULL)")
+		err := exec(tx, append(lost,
 			sqlf(`UPDATE items SET state = iif(state = 'copying', 'queued', state), `+pause+`
 				WHERE state = 'copying' OR starts > 0 OR not_before > 0`, pauses...),
-			sqlf(`UPDATE uploads SET `+pause, pauses...))
+			sqlf(`UPDATE uploads SET `+pause, pauses...))...)
 		if err != nil {
 			return err
 		}
@@ -221,6 +231,7 @@ func check(n *wire.NewTransfer) error {
 	conflicts := []string{wire.KeepBoth, wire.Skip}
 	switch n.Operation {
 	case wire.OperationCopy:
+		conflicts = append(conflicts, wire.Replace, wire.Update)
 	case wire.OperationMove:
 		conflicts = append(conflicts, wire.Fail)
 	case wire.OperationDelete:
@@ -291,6 +302,11 @@ func check(n *wire.NewTransfer) error {
 		})
 	}
 	n.Sources = sources
+	if n.OnConflict == wire.Replace || n.OnConflict == wire.Update {
+		if err := checkGoals(*n); err != nil {
+			return err
+		}
+	}
 	return checkName(*n)
 }
 
@@ -379,10 +395,10 @@ func (s *Service) views(ctx context.Context, where string, args ...any) ([]wire.
 				}
 			}
 			if t.outdated > 0 {
-				v.Warnings = append(v.Warnings, fmt.Sprintf("Files that exist already at the target, but with another size or an older time: %d. They were not copied; the list of files names them.", t.outdated))
+				v.Warnings = append(v.Warnings, outdatedText(t))
 			}
 			if t.moreWarnings > 0 {
-				v.Warnings = append(v.Warnings, fmt.Sprintf("Warnings that are not shown here: %d. The list of files has all new names, and the log of the engine all copies that could not be deleted.", t.moreWarnings))
+				v.Warnings = append(v.Warnings, fmt.Sprintf("Warnings that are not shown here: %d. All new names are listed by \"filebridge transfers %s\", and the log of the engine has all copies that could not be deleted.", t.moreWarnings, t.id))
 			}
 			if t.state == cancelled && !working[t.id] { // otherwise it is a matter of a moment
 				rests, err := list(tx, scanUpload, "SELECT "+uploadColumns+" FROM uploads WHERE transfer = ? ORDER BY item = 0, n", t.n)
@@ -391,7 +407,11 @@ func (s *Service) views(ctx context.Context, where string, args ...any) ([]wire.
 				}
 				for i, u := range rests {
 					if u.item != 0 || i == 0 { // the marker is only worth a word if nothing else is left
-						v.Warnings = append(v.Warnings, u.pending())
+						pending, err := u.pendingIn(tx)
+						if err != nil {
+							return err
+						}
+						v.Warnings = append(v.Warnings, pending)
 					}
 				}
 			}
@@ -468,6 +488,17 @@ func (s *Service) view(t transfer, scanned bool) wire.Transfer {
 // Items returns one page of the files of a transfer. An empty state means all, and an empty
 // cursor the first page.
 func (s *Service) Items(ctx context.Context, id string, state wire.ItemState, cursor string) (wire.TransferItems, error) {
+	return s.page(ctx, id, "shown AND state <> 'unchanged'", state, cursor)
+}
+
+// Chosen returns one page of what the user has chosen, with the names that it has got. The folders are there too, which
+// Items leaves out.
+func (s *Service) Chosen(ctx context.Context, id, cursor string) (wire.TransferItems, error) {
+	// Three states are only for the queue. A folder that was read only in part has failed too, but it was made.
+	return s.page(ctx, id, "place = 0 AND parent = 0 AND state NOT IN ('scan', 'make', 'unchanged') AND (state <> 'failed' OR kind <> 'folder' OR error = problem)", "", cursor)
+}
+
+func (s *Service) page(ctx context.Context, id, which string, state wire.ItemState, cursor string) (wire.TransferItems, error) {
 	page := wire.TransferItems{Items: []wire.TransferItem{}}
 	var after int64
 	if cursor != "" {
@@ -505,7 +536,7 @@ func (s *Service) Items(ctx context.Context, id string, state wire.ItemState, cu
 		if stored == queued && (state == wire.ItemCancelled) != (t.state == cancelled) {
 			return nil
 		}
-		query := "SELECT " + itemColumns + " FROM items WHERE transfer = ? AND n > ? AND shown"
+		query := "SELECT " + itemColumns + " FROM items WHERE transfer = ? AND n > ? AND " + which
 		args := []any{t.n, after}
 		if stored != "" {
 			query += " AND state = ?"
@@ -627,15 +658,16 @@ func (s *Service) Pause(ctx context.Context, id string) (wire.Transfer, error) {
 // what is deleted for good is gone.
 func (s *Service) Cancel(ctx context.Context, id string) (wire.Transfer, error) {
 	return s.halt(ctx, id, sqlf("UPDATE transfers SET state = 'cancelled', finished_at = ? WHERE id = ? AND state IN ('active', 'paused')",
-		time.Now().UnixMilli(), id))
+		time.Now().UnixMilli(), id),
+		sqlf("DELETE FROM items WHERE state = 'unchanged' AND transfer = (SELECT n FROM transfers WHERE id = ? AND state = 'cancelled')", id)) // see finish
 }
 
-func (s *Service) halt(ctx context.Context, id string, change statement) (wire.Transfer, error) {
+func (s *Service) halt(ctx context.Context, id string, changes ...statement) (wire.Transfer, error) {
 	// The first time, so that the change does not wait until the planner has written a large
 	// folder. The second time for steps that have begun in between; later ones see the change.
 	s.interrupt(id)
 	defer s.interrupt(id)
-	return s.change(ctx, id, change)
+	return s.change(ctx, id, changes...)
 }
 
 // interrupt stops the steps of a transfer that can begin again without a loss.
@@ -736,8 +768,8 @@ func (it item) isStillChosen(tx *sql.Tx, transfer int64, e trashRow, chosen chos
 			return err
 		}
 	}
-	if e.kind == file {
-		isSame = isSame && it.kind == file && it.size != nil == (e.size != nil) && (it.size == nil || *it.size == *e.size) &&
+	if e.kind == file || it.kind == file {
+		isSame = isSame && it.kind == e.kind && it.size != nil == (e.size != nil) && (it.size == nil || *it.size == *e.size) &&
 			it.mtime != nil == (e.mtime != nil) && (it.mtime == nil || isSameTime(*it.mtime, *e.mtime))
 	}
 	if !isSame {
@@ -822,7 +854,8 @@ func (s *Service) goOn(ctx context.Context, id string, check func(*sql.Tx, trans
 			defer s.mu.Unlock()
 			s.recheck(append(withStore(t.allConnections()), database, t.id)...)
 		}
-		return append(changes, sqlf("UPDATE items SET not_before = 0 WHERE transfer = ? AND state IN ('scan', 'make', 'queued') AND not_before > 0", t.n)), nil
+		return append(changes, sqlf("UPDATE items SET not_before = 0 WHERE transfer = ? AND state IN ('scan', 'make', 'queued') AND not_before > 0", t.n),
+			sqlf("UPDATE uploads SET not_before = 0 WHERE transfer = ? AND not_before > 0", t.n)), nil
 	})
 	if err != nil {
 		return wire.Transfer{}, err
@@ -833,9 +866,16 @@ func (s *Service) goOn(ctx context.Context, id string, check func(*sql.Tx, trans
 // Remove takes a transfer that has ended from the list. It touches no file, except for what
 // an unfinished upload has left. What it has put into the trash can still be brought back from there.
 func (s *Service) Remove(ctx context.Context, id string) error {
+	s.mu.Lock()
+	g := s.gates[id] // which is about the target folder, see waitForTarget
+	isLost := g != nil && g.reason != nil && g.reason.Code == wire.CodePathNotFound
+	s.mu.Unlock()
 	return s.update(ctx, id, func(tx *sql.Tx, t transfer) ([]statement, error) {
 		if t.state != finished && t.state != cancelled {
 			return nil, wire.Errorf(wire.CodeInUse, "the transfer has not ended; cancel it first")
+		}
+		if err := s.leaveReplacements(tx, t, isLost); err != nil {
+			return nil, err
 		}
 		if t.mount.String != "" {
 			// Only the transfer knows the disk of its target. Without it, something that has gone below
@@ -857,14 +897,18 @@ func (s *Service) Remove(ctx context.Context, id string) error {
 }
 
 // Unfinished says what the queue still has to do at a connection, as a text for the user, or "" if that is
-// nothing. The transfer can have been cancelled or removed. A marker comes last.
+// nothing. The transfer can have been cancelled or removed. What nobody could find again without the queue
+// comes first, and a marker last.
 func (s *Service) Unfinished(ctx context.Context, connection string) (what string, err error) {
 	err = s.db.Read(ctx, func(tx *sql.Tx) error {
-		u, err := scanUpload(tx.QueryRow("SELECT "+uploadColumns+" FROM uploads WHERE target_connection = ? ORDER BY item = 0, n LIMIT 1", connection))
+		u, err := scanUpload(tx.QueryRow("SELECT "+uploadColumns+` FROM uploads WHERE target_connection = ?
+			ORDER BY step = 'copy' AND n NOT IN (SELECT upload FROM trash WHERE upload <> 0), item = 0, n LIMIT 1`, connection))
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
-		what = u.pending()
+		if err == nil {
+			what, err = u.pendingIn(tx)
+		}
 		return err
 	})
 	return what, err

@@ -41,6 +41,7 @@ type diskServer struct {
 	away     bool
 	onChange func(r request, do func()) bool
 	refused  func(r request) bool
+	keeps    func(second uint32) (uint32, bool)
 	seen     []request
 }
 
@@ -128,6 +129,14 @@ func (s *diskServer) refuse(refused func(r request) bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refused = refused
+}
+
+// keepTimes makes the server give a file another time than the one that a client has asked for, or, if
+// the function returns false, none at all. The client gets the usual answer.
+func (s *diskServer) keepTimes(keeps func(second uint32) (uint32, bool)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keeps = keeps
 }
 
 // renames returns the renames of one thing that have arrived so far.
@@ -279,6 +288,12 @@ func (s *diskServer) relay(conn net.Conn, client io.ReadWriter) {
 		}
 		r, ok := s.change(packet)
 		if !ok {
+			s.mu.Lock()
+			keeps := s.keeps
+			s.mu.Unlock()
+			if keeps != nil {
+				packet = changeTimes(packet, keeps)
+			}
 			toProgram(packet)
 			continue
 		}
@@ -294,6 +309,9 @@ func (s *diskServer) relay(conn net.Conn, client io.ReadWriter) {
 		changes.Go(func() {
 			var answer []byte
 			do := sync.OnceFunc(func() {
+				if answer = s.renameFile(packet, r); answer != nil {
+					return
+				}
 				comes := make(chan []byte, 1)
 				mu.Lock()
 				answers[packetID(packet)] = comes
@@ -345,9 +363,40 @@ func readPacket(r io.Reader) ([]byte, error) {
 
 func packetID(packet []byte) uint32 { return binary.BigEndian.Uint32(packet[5:]) }
 
+// renameFile does what OpenSSH does with a file (process_rename in sftp-server.c): it gets the new name first, and then
+// loses the old one. The other program looks whether the new name is free and then renames, so what gets the name in
+// between is lost. The answer is nil if the program has to do it.
+func (s *diskServer) renameFile(packet []byte, r request) (answer []byte) {
+	if s.program != "" || r.method != "Rename" {
+		return nil
+	}
+	disk := func(at string) string {
+		if filepath.IsAbs(at) {
+			return at
+		}
+		return filepath.Join(s.root, at)
+	}
+	from, to := disk(r.path), disk(r.target)
+	if info, err := os.Lstat(from); err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	switch err := os.Link(from, to); {
+	case errors.Is(err, os.ErrExist):
+		return status(packet, 4, "failure")
+	case err != nil:
+		return nil
+	}
+	if os.Remove(from) != nil {
+		os.Remove(to)
+		return nil
+	}
+	return status(packet, 0, "")
+}
+
 // permissionDenied is the answer to a request that is refused.
-func permissionDenied(request []byte) []byte {
-	const code, text = 3, "permission denied"
+func permissionDenied(request []byte) []byte { return status(request, 3, "permission denied") }
+
+func status(request []byte, code uint32, text string) []byte {
 	rest := append([]byte{statusPacket}, request[5:9]...)
 	rest = binary.BigEndian.AppendUint32(rest, code)
 	rest = append(binary.BigEndian.AppendUint32(rest, uint32(len(text))), text...)

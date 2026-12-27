@@ -28,8 +28,14 @@ func (s *Service) copyFile(ctx context.Context, r *run) {
 			return
 		}
 	}
+	if it.overOld() {
+		if err := s.lookAtOld(ctx, r, t, &it, &u); err != nil {
+			s.leaveOld(ctx, r, t, it, u, err)
+			return
+		}
+	}
 	var receipt Receipt
-	size := it.size
+	size, began := it.size, time.Now()
 	err = s.ask(ctx, r, func() (err error) {
 		receipt, err = s.files.Upload(ctx, u.Upload, func(p Progress) { s.progress(r, size, p) })
 		if err == nil && receipt.Verified == "" {
@@ -44,15 +50,24 @@ func (s *Service) copyFile(ctx context.Context, r *run) {
 			err = gone
 			if wire.CodeOf(gone) == wire.CodePathNotFound {
 				_ = s.files.Discard(s.ctx, u.Upload) // now, because later the right disk can be back
+				s.leaveFolder(r, t, it, u, nil)
 			}
 		}
+	}
+	if err == nil && u.Replaces {
+		err = s.proveApart(r, t, u)
+	}
+	if err == nil {
+		err = s.outlast(r, t, it, u, began)
 	}
 	switch {
 	case errors.Is(err, ErrExists):
 		s.renameItem(ctx, r, t, it, u)
+		s.leaveFolder(r, t, it, u, nil)
 	case err != nil:
-		err = s.refresh(ctx, r, t, &it, err)
+		err = s.refresh(ctx, r, t, &it, whyNotReplaced(u, err))
 		s.conclude(r, it, queued, err)
+		s.leaveFolder(r, t, it, u, err)
 	case receipt.Committed:
 		s.done(r, u, receipt)
 	default:
@@ -229,11 +244,17 @@ func (s *Service) needFolder(ctx context.Context, r *run, t transfer, it item) e
 // done writes down that a file has arrived.
 func (s *Service) done(r *run, u upload, receipt Receipt) {
 	_ = s.write(r, func(tx *sql.Tx) error {
-		return exec(tx,
-			sqlf(`UPDATE items SET state = 'done', verified = ?, size = ?, error = NULL, not_before = 0, starts = 0 WHERE n = ?`,
-				receipt.Verified, receipt.Size, u.item),
-			sqlf("DELETE FROM uploads WHERE n = ?", u.n))
+		return exec(tx, named(u, receipt)...)
 	})
+}
+
+// named returns the changes for a file that has its final name.
+func named(u upload, receipt Receipt) []statement {
+	return []statement{
+		sqlf(`UPDATE items SET state = 'done', verified = ?, size = ?, error = NULL, not_before = 0, starts = 0 WHERE n = ?`,
+			receipt.Verified, receipt.Size, u.item),
+		sqlf("DELETE FROM uploads WHERE n = ?", u.n),
+	}
 }
 
 // settle finishes an upload that was interrupted. If it was verified, it only needs its
@@ -288,13 +309,17 @@ func (s *Service) settle(r *run) {
 	if u.receipt != nil {
 		s.commit(r, t, it, u)
 	} else {
-		s.discard(r, t, u)
+		s.discard(r, t, it, u)
 	}
 }
 
 // commit gives a verified upload its final name. Neither a pause nor a cancellation stops
 // it: it is short, and nobody could say whether it has happened.
 func (s *Service) commit(r *run, t transfer, it item, u upload) {
+	if it.overOld() {
+		s.replace(r, t, it, u)
+		return
+	}
 	var taken []string // the names with which a commit has failed
 	for {
 		err := s.ask(s.ctx, r, func() error { return s.files.Commit(s.ctx, u.Upload, *u.receipt) }, u.Target.Connection)
@@ -315,11 +340,19 @@ func (s *Service) commit(r *run, t transfer, it item, u upload) {
 			}
 		}
 		if errors.Is(err, ErrDamaged) {
-			s.copyAgain(r, it, u, err)
+			s.copyAgain(r, t, it, u, err)
 			return
 		}
 		if errors.Is(err, ErrExists) {
-			if t.onConflict != wire.KeepBoth || it.n == 0 {
+			switch t.ruleFor(it) {
+			case wire.KeepBoth:
+			case wire.Replace:
+				s.replace(r, t, it, u)
+				return
+			case wire.Update:
+				s.copyAgain(r, t, it, u, errOtherVersion(u))
+				return
+			default: // also if the transfer was removed
 				s.abandon(r, u, skipped, errExists(u))
 				return
 			}
@@ -359,23 +392,33 @@ func errNoName(u upload) error {
 }
 
 // copyAgain gives up an upload whose temporary file is not what was verified any more. What is
-// left of it is deleted next, and then its item begins again. That costs an attempt.
-func (s *Service) copyAgain(r *run, it item, u upload, err error) {
+// left of it is deleted next, and then its item begins again. That costs an attempt. If the transfer was
+// cancelled, nobody wants another copy, and nothing has failed. More statements belong to the same change.
+func (s *Service) copyAgain(r *run, t transfer, it item, u upload, err error, more ...statement) {
+	if t.state == cancelled {
+		s.dropReplace(r, u, more...)
+		return
+	}
 	it.state = committing
-	s.conclude(r, it, queued, err, sqlf("UPDATE uploads SET receipt = NULL, tries = 0, not_before = 0, starts = 0 WHERE n = ?", u.n))
+	s.conclude(r, it, queued, err, append(more, takeBack(u))...)
 }
 
-// abandon ends an item whose upload cannot get a name. The upload is deleted next.
-func (s *Service) abandon(r *run, u upload, state string, err error) {
+// abandon ends an item whose upload cannot get a name. The upload is deleted next. More statements belong to
+// the same change.
+func (s *Service) abandon(r *run, u upload, state string, err error, more ...statement) {
 	_ = s.write(r, func(tx *sql.Tx) error {
-		return exec(tx,
-			sqlf("UPDATE uploads SET receipt = NULL, tries = 0, not_before = 0, starts = 0 WHERE n = ?", u.n),
-			sqlf("UPDATE items SET state = ?, error = ?, starts = 0 WHERE n = ?", state, packReason(s.payload(err)), u.item))
+		return exec(tx, append(more, takeBack(u),
+			sqlf("UPDATE items SET state = ?, error = ?, starts = 0 WHERE n = ?", state, packReason(s.payload(err)), u.item))...)
 	})
 }
 
+// takeBack takes the receipt of an upload away, so that settle deletes what is left of it.
+func takeBack(u upload) statement {
+	return sqlf("UPDATE uploads SET receipt = NULL, tries = 0, not_before = 0, starts = 0 WHERE n = ?", u.n)
+}
+
 // discard deletes what an upload has left at the target.
-func (s *Service) discard(r *run, t transfer, u upload) {
+func (s *Service) discard(r *run, t transfer, it item, u upload) {
 	delete := func() error { return s.files.Discard(s.ctx, u.Upload) }
 	err := s.ask(s.ctx, r, delete, u.Target.Connection)
 	if err == nil {
@@ -387,6 +430,11 @@ func (s *Service) discard(r *run, t transfer, u upload) {
 		if again := s.ask(s.ctx, r, delete, u.Target.Connection); noAnswer(again) {
 			err = again
 		}
+	}
+	if err == nil {
+		// Perhaps nobody copies the file any more, and without the upload nobody would come back. If somebody does,
+		// the next attempt makes the folder again.
+		s.leaveFolder(r, t, it, u, nil)
 	}
 	s.discarded(r, u, err)
 }
@@ -447,7 +495,11 @@ func (s *Service) postpone(r *run, u upload, err error) bool {
 // the upload has written anything. So nothing has to be deleted.
 func (s *Service) renameItem(ctx context.Context, r *run, t transfer, it item, u upload) {
 	forget := sqlf("DELETE FROM uploads WHERE n = ?", u.n)
-	if t.onConflict != wire.KeepBoth {
+	if rule := t.ruleFor(it); rule != wire.KeepBoth {
+		if rule != wire.Skip && !u.Replaces && it.renames < mostNames {
+			s.takenSince(r, it, u)
+			return
+		}
 		s.conclude(r, it, queued, errExists(u), forget)
 		return
 	}

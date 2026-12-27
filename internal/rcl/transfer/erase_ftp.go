@@ -778,7 +778,16 @@ func (e *ftpErase) isLink(ctx context.Context, t *ftpThing, path string, kind wi
 	case err != nil || e.isVsftpd:
 		return false, err
 	default: // with some settings, the others do not say where the current folder really is
-		if list, err := e.look(path, e.listings[0]); err != nil || len(list.entries) == 0 {
+		list, err := e.look(path, e.listings[0])
+		if isUnseen(err) { // somebody can have deleted it after it was entered, also a late request of our own
+			if kind, unknown := e.kindOf(path); unknown != nil {
+				return false, unknown
+			} else if kind == "" {
+				t.ends = append(t.ends, path)
+				return false, nil
+			}
+		}
+		if err != nil || len(list.entries) == 0 {
 			return false, err
 		}
 	}

@@ -99,6 +99,10 @@ func isCopy(t wire.Transfer) bool { return t.Operation == wire.OperationCopy || 
 
 // describeTransfer says in one line what a transfer does and how far it is.
 func describeTransfer(t wire.Transfer) string {
+	if t.State == wire.TransferFinished && t.Files.Total == 0 && t.Files.Unchanged > 0 {
+		// "0 of 0 files" would look as if nothing had been found.
+		return "finished. Everything was up to date: " + count(t.Files.Unchanged, "file", "files")
+	}
 	parts := []string{string(t.State)}
 	if t.State == wire.TransferWaiting && t.Reason != nil {
 		parts[0] += ": " + t.Reason.Message
@@ -108,7 +112,7 @@ func describeTransfer(t wire.Transfer) string {
 		if t.Erased > 0 { // nobody knows how many there are inside of the folders
 			parts = append(parts, fmt.Sprintf("%d files and folders gone so far", t.Erased))
 		}
-		return strings.Join(append(parts, notDone(t)...), ", ")
+		return strings.Join(append(parts, otherNumbers(t)...), ", ")
 	}
 	if t.State == wire.TransferActive && t.Bytes.Total > 0 && t.Scanned {
 		// A copy that is not verified yet must not look like the end.
@@ -123,7 +127,7 @@ func describeTransfer(t wire.Transfer) string {
 	if reading { // nothing is copied before the end of that
 		parts = append(parts, fmt.Sprintf("not all folders read yet, %d files with %s so far", t.Files.Total, formatSize(t.Bytes.Total)))
 	}
-	parts = append(parts, notDone(t)...)
+	parts = append(parts, otherNumbers(t)...)
 	if t.State == wire.TransferActive && t.Speed > 0 {
 		parts = append(parts, formatSize(t.Speed)+"/s")
 	}
@@ -133,13 +137,15 @@ func describeTransfer(t wire.Transfer) string {
 	return strings.Join(parts, ", ")
 }
 
-// notDone says how many files were skipped and how many have failed, if there are any.
-func notDone(t wire.Transfer) (parts []string) {
-	if t.Files.Skipped > 0 {
-		parts = append(parts, fmt.Sprintf("%d skipped", t.Files.Skipped))
-	}
-	if t.Files.Failed > 0 {
-		parts = append(parts, fmt.Sprintf("%d failed", t.Files.Failed))
+// otherNumbers says what "3 of 10 files" does not, as far as there is something to say.
+func otherNumbers(t wire.Transfer) (parts []string) {
+	for _, number := range []struct {
+		n    int64
+		what string
+	}{{t.Files.Replaced, "replaced"}, {t.Files.Unchanged, "unchanged"}, {t.Files.Skipped, "skipped"}, {t.Files.Failed, "failed"}} {
+		if number.n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", number.n, number.what))
+		}
 	}
 	return parts
 }

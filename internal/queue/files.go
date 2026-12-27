@@ -304,7 +304,7 @@ type Upload struct {
 	// folder or a link there is still ErrExists, except for a link that the server shows as a file, as WebDAV servers and
 	// Samba with "wide links" or before 4.20 do: there the link itself is replaced. If the target gets files directly under
 	// their final names, or cannot rename them, or if an SMB server does not say which file it would rename, the error is
-	// ErrCannotMove, and nothing was sent.
+	// ErrCannotMove, and nothing was sent. Only Upload needs it: Replace is always about such a file.
 	Replaces bool
 }
 
@@ -358,6 +358,8 @@ type Names struct {
 	// HidesLinks is true if the server may not show a symbolic link that leads nowhere, and says that
 	// there is nothing.
 	HidesLinks bool
+	// ListsLinks is true if a list shows a symbolic link as one, and not as what it leads to.
+	ListsLinks bool
 	// Slash is how names at the target write the character ／, or "" if a name stays as it is.
 	// In a path, a ／ alone can also stand for a slash in a name, which only some services
 	// allow, and with a quote sign, as ‛／, it is always the character itself. One backend

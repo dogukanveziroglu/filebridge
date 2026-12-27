@@ -696,12 +696,12 @@ test('connections that cannot be read are an error and not a lack of connections
 
 test('a finished transfer with failed files is not called a success', () => {
   const transfer = fake.transfers.create({ sources: [{ connection: 'local', path: 'srv' }], target: { connection: backup, path: '' } })
-  const files = { total: 5, done: 3, skipped: 1, failed: 1 }
+  const files = { total: 5, done: 3, skipped: 1, failed: 1, replaced: 0, unchanged: 0 }
   expect(describeTransfer({ ...transfer, state: 'finished', files })).toEqual({
     text: '3 files copied, 1 skipped, 1 failed',
     tone: 'danger',
   })
-  const none = { total: 0, done: 0, skipped: 0, failed: 0 }
+  const none = { total: 0, done: 0, skipped: 0, failed: 0, replaced: 0, unchanged: 0 }
   expect(describeTransfer({ ...transfer, state: 'finished', scanned: true, files: none }).tone).toBe('warn')
   const reason = { code: 'trust_required' as const, message: '', retryable: false }
   expect(describeTransfer({ ...transfer, state: 'waiting', reason })).toEqual({
@@ -712,7 +712,7 @@ test('a finished transfer with failed files is not called a success', () => {
 
 test('a finished transfer that did not look at everything is not called a success', () => {
   const transfer = fake.transfers.create({ sources: [{ connection: 'local', path: 'srv' }], target: { connection: backup, path: '' } })
-  const files = { total: 5, done: 5, skipped: 0, failed: 0 }
+  const files = { total: 5, done: 5, skipped: 0, failed: 0, replaced: 0, unchanged: 0 }
   expect(describeTransfer({ ...transfer, state: 'finished', scanned: true, files })).toEqual({ text: '5 files copied', tone: 'ok' })
   expect(describeTransfer({ ...transfer, state: 'finished', scanned: false, files })).toEqual({
     text: 'Not complete: 5 files copied',
@@ -730,7 +730,7 @@ test('a copy of several transfers is as good as the worst of them', () => {
     ...fake.transfers.create(request),
     state: 'finished',
     scanned: true,
-    files: { total: done + failed, done, skipped: 0, failed },
+    files: { total: done + failed, done, skipped: 0, failed, replaced: 0, unchanged: 0 },
   })
   const [bad, good] = [finished(13_785, 500), finished(5_715, 0)]
   const described = (...parts: Transfer[]) => {
@@ -757,7 +757,7 @@ test('the line follows all transfers of a very large copy', async () => {
   await waitFor(() => expect(fake.transfers.list()).toHaveLength(2))
   const [second, first] = fake.transfers.list()
   if (!first || !second) throw new Error('there are two')
-  const files = { total: 10, done: 10, skipped: 0, failed: 0 }
+  const files = { total: 10, done: 10, skipped: 0, failed: 0, replaced: 0, unchanged: 0 }
   act(() => {
     fake.transfers.editTransfer(first.id, { state: 'finished', scanned: true, files: { ...files, done: 7, failed: 3 } })
     fake.transfers.editTransfer(second.id, { state: 'finished', scanned: true, files })

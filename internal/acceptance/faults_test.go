@@ -646,7 +646,7 @@ func TestLinksAndPipesAreNotForgotten(t *testing.T) {
 	}
 	begin := time.Now()
 	out, _, code := e.run("", "cp", filepath.Join(source, "docs"), filepath.Join(source, "to docs"), target)
-	if took := time.Since(begin); code != 1 || took > 5*time.Second {
+	if took := time.Since(begin); code != 4 || took > 5*time.Second {
 		t.Errorf("code %d after %v", code, took)
 	}
 	for _, text := range []string{"docs/link: ", "docs/dead link: ", "docs/pipe: ", "to docs: ", "1 of 5 files copied", "4 skipped"} {

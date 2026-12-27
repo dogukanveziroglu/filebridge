@@ -6,6 +6,7 @@ import (
 	"iter"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -16,23 +17,28 @@ import (
 )
 
 func (a *app) trashCommand() *cobra.Command {
+	var filter func(args []string) (wire.TrashFilter, error)
 	c := &cobra.Command{
 		Use:   "trash [CONNECTION]",
 		Short: "Show what is in the trash, put it back, or delete it for good",
-		Long: `Show what was deleted with filebridge, the newest first: where it was and where it is now. With
-the ID of a connection, show only what was deleted there. On this computer, that is "local".
+		Long: `Show what is in the trash, the newest first: where it was, and where it is now. "deleted" stands
+for what somebody has deleted with filebridge, and "replaced" for the old version of a file whose
+name "filebridge cp --replace" or "--update" has given to a new one. With --deleted or --replaced,
+show only these. With the ID of a connection, show only what was there. On this computer, that is
+"local".
 
-What was deleted stays here also when its transfer is removed from the list. It takes up space until
-it is deleted for good, with "filebridge trash empty" or "filebridge trash delete".`,
+All of it stays here also when its transfer is removed from the list. It takes up space until it is
+deleted for good, with "filebridge trash empty" or "filebridge trash delete".`,
 		Args: usage(cobra.MaximumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			connection, err := connectionIn(args)
+			which, err := filter(args)
 			if err != nil {
 				return err
 			}
-			return a.listTrash(cmd.Context(), wire.TrashFilter{Connection: connection})
+			return a.listTrash(cmd.Context(), which)
 		},
 	}
+	filter = filterFlags(c)
 	c.AddCommand(a.trashRestoreCommand(), a.trashEmptyCommand(), a.trashDeleteCommand(), a.trashForgetCommand())
 	return c
 }
@@ -44,7 +50,7 @@ func (a *app) trashRestoreCommand() *cobra.Command {
 		Short: "Put things back that are in the trash",
 		Long: `Put things back to where they were. "filebridge trash" shows their IDs. A folder that is gone is
 made again. If something else has the name by now, the thing gets a new one, such as
-"name (2).ext".
+"name (2).ext". So an old version comes back beside the new one, and replaces nothing.
 
 The exit code is 1 if anything was not put back. It is still in the trash then.`,
 		Args: usage(cobra.MinimumNArgs(1)),
@@ -68,6 +74,27 @@ func connectionIn(args []string) (*string, error) {
 	return &args[0], nil
 }
 
+// filterFlags adds the options that choose between what was deleted and what was replaced. The function that it
+// returns reads them and the connection.
+func filterFlags(c *cobra.Command) func(args []string) (wire.TrashFilter, error) {
+	var deleted, replaced bool
+	c.Flags().BoolVar(&deleted, "deleted", false, "only what somebody has deleted")
+	c.Flags().BoolVar(&replaced, "replaced", false, "only the old versions of files that a copy has replaced")
+	return func(args []string) (which wire.TrashFilter, err error) {
+		switch {
+		case deleted && replaced:
+			return which, usageError{errors.New("only one of --deleted and --replaced is possible; without them, it is about both")}
+		case c.Flags().Changed("deleted") && !deleted, c.Flags().Changed("replaced") && !replaced:
+			// "--replaced=false" could mean what was deleted. It must not mean both.
+			return which, usageError{errors.New("--deleted and --replaced cannot be false; use the other one, or none of them for both")}
+		case deleted || replaced:
+			which.Replaced = &replaced
+		}
+		which.Connection, err = connectionIn(args)
+		return which, err
+	}
+}
+
 func (a *app) transfersRestoreCommand() *cobra.Command {
 	var detach bool
 	c := &cobra.Command{
@@ -75,6 +102,9 @@ func (a *app) transfersRestoreCommand() *cobra.Command {
 		Short: "Put back what a transfer has deleted",
 		Long: `Put back everything that a transfer has put into the trash and that is still there. That is a
 transfer of its own. For single things, see "filebridge trash".
+
+This is not possible for a copy that has replaced files: the new ones would stay. "filebridge trash
+--replaced" shows the old versions, which can be put back one by one.
 
 The exit code is 1 if anything was not put back. It is still in the trash then.`,
 		Args: usage(cobra.ExactArgs(1)),
@@ -94,6 +124,9 @@ func trashPath(which wire.TrashFilter, cursor string) string {
 	}
 	if which.Before != nil {
 		query.Set("before", which.Before.Format(time.RFC3339Nano))
+	}
+	if which.Replaced != nil {
+		query.Set("replaced", strconv.FormatBool(*which.Replaced))
 	}
 	if cursor != "" {
 		query.Set("cursor", cursor)
@@ -125,7 +158,7 @@ func (a *app) entries(ctx context.Context, which wire.TrashFilter) iter.Seq2[wir
 
 func (a *app) listTrash(ctx context.Context, which wire.TrashFilter) error {
 	w := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
-	say(w, "ID\tDELETED\tSIZE\tWAS\tIS NOW\n")
+	say(w, "ID\tWHAT\tSINCE\tSIZE\tWAS\tIS NOW\n")
 	isEmpty := true
 	for cursor := ""; ; {
 		var page wire.Trash
@@ -138,7 +171,7 @@ func (a *app) listTrash(ctx context.Context, which wire.TrashFilter) error {
 			if e.Size != nil {
 				size = formatSize(*e.Size)
 			}
-			say(w, "%s\t%s\t%s\t%s\t%s%s\n", e.ID, e.DeletedAt.Local().Format(timeFormat), size, oldPlace(e), placeNow(e), notes(e))
+			say(w, "%s\t%s\t%s\t%s\t%s\t%s%s\n", e.ID, whatHappened(e.Replaced), e.DeletedAt.Local().Format(timeFormat), size, oldPlace(e), placeNow(e), notes(e))
 		}
 		if page.Next == nil {
 			break
@@ -149,10 +182,18 @@ func (a *app) listTrash(ctx context.Context, which wire.TrashFilter) error {
 		return nil
 	}
 	if isEmpty {
-		a.done(nothingInTrash(which.Connection, ""))
+		a.done(nothingInTrash(which, ""))
 		return nil
 	}
 	return w.Flush()
+}
+
+// whatHappened says why something is in the trash.
+func whatHappened(replaced bool) string {
+	if replaced {
+		return "replaced"
+	}
+	return "deleted"
 }
 
 // oldPlace says where something in the trash was.

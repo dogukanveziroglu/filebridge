@@ -29,6 +29,7 @@ type bench struct {
 	files *fakeFiles
 	// prepare is called before the queue opens the database again.
 	prepare func()
+	told    []string // what the user has read about the copies that stay, see accounts
 }
 
 func newBench(t *testing.T, connections ...string) *bench {

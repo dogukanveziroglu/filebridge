@@ -496,3 +496,89 @@ func TestDeleteTouchesOnlyItsConnection(t *testing.T) {
 		}
 	})
 }
+
+// A link is in the place of a chosen file. A connection for a folder of this computer shows it as one, like this computer
+// itself, so it is certainly something else.
+func TestLinkInThePlaceOfAFile(t *testing.T) {
+	for _, connection := range []string{here, "c_own"} {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t, here, there, "c_own")
+			b.files.aliases = map[string]wire.Location{"c_own": at(here, "")}
+			b.files.servers[here].others["x"] = "link"
+			tr := b.finish(b.request(wire.NewTransfer{Operation: wire.OperationDelete,
+				Sources: []wire.Source{{Location: at(connection, "x"), Kind: wire.File, Size: new(int64(5))}}}).ID)
+			if it := one(t, b.items(tr.ID, "")); it.State != wire.ItemFailed || it.Error.Code != wire.CodeChanged || b.files.servers[here].others["x"] == "" {
+				t.Errorf("%s: %+v, %+v", connection, it, it.Error)
+			}
+		})
+	}
+}
+
+// Something has the name, so the thing is to get another one. Whoever reads that it has got it has to find it there, so
+// the warning comes with the rename and not before.
+func TestWarningAboutANewName(t *testing.T) {
+	t.Run("not if the name is free by the next try", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t)
+			v := b.files.servers[there]
+			v.put("a", "a")
+			b.finish(b.remove(at(there, "a")).ID)
+			v.put("a", "somebody else's")
+			b.files.refuse = func(Move) error {
+				return &Refused{Err: wire.Errorf(wire.CodeRemoteDenied, "no"), Lasting: true}
+			}
+			tr := b.finish(b.restoreOne("a").ID)
+			b.files.set(func() { b.files.refuse = nil; delete(v.files, "a") })
+			if tr = b.again(tr.ID); tr.Files.Done != 1 || len(tr.Warnings) != 0 || b.outside(there)["a"] != "a" {
+				t.Errorf("got %+v, %q, %v", tr.Files, tr.Warnings, b.outside(there))
+			}
+		})
+	})
+	for _, what := range []wire.Operation{wire.OperationMove, wire.OperationRestore} {
+		for _, crash := range []bool{false, true} {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t)
+				v := b.files.servers[there]
+				v.put("a", "a")
+				v.put("t/", "")
+				begin := func() wire.Transfer { return b.move(at(there, "t"), at(there, "a")) }
+				taken := "t/a"
+				if what == wire.OperationRestore {
+					b.finish(b.remove(at(there, "a")).ID)
+					begin, taken = func() wire.Transfer { return b.restoreOne("a") }, "a"
+				}
+				v.put(taken, "somebody else's")
+				b.files.refuse = func(Move) error {
+					return &Refused{Err: wire.Errorf(wire.CodeRemoteDenied, "no"), Lasting: true}
+				}
+				tr := b.finish(begin().ID)
+				if tr.Files.Failed != 1 || len(tr.Warnings) != 0 {
+					t.Errorf("%s: %+v, %q", what, tr.Files, tr.Warnings)
+				}
+				b.files.set(func() { b.files.refuse = nil })
+				hasCrashed := false
+				if crash { // right after the server has done it, and before anybody has written that down
+					b.files.before("after move", func() error {
+						b.files.mu.Lock()
+						defer b.files.mu.Unlock()
+						if v.files[taken+" (2)"] != nil && !hasCrashed { // the first try has met the name that is taken
+							hasCrashed, b.files.dead = true, true
+						}
+						return nil
+					})
+				}
+				if _, err := b.Retry(t.Context(), tr.ID); err != nil {
+					t.Fatal(err)
+				}
+				if time.Sleep(time.Second); crash {
+					b.crash()
+				}
+				tr = b.finish(tr.ID)
+				if tr.Files.Done != 1 || !slices.Equal(tr.Warnings, []string{`"a" exists already there, so it is called "a (2)" now.`}) || b.outside(there)[taken+" (2)"] != "a" || hasCrashed != crash {
+					t.Errorf("%s, crash %v (%v): %+v, %q, %v", what, crash, hasCrashed, tr.Files, tr.Warnings, b.outside(there))
+				}
+				b.clean(t)
+			})
+		}
+	}
+}

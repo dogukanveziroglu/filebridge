@@ -55,10 +55,15 @@ func TestMakeFolder(t *testing.T) {
 			for _, path := range []string{"../out", "/one", "one//two", "one/"} {
 				wantCode(t, files.MakeFolder(t.Context(), to.at(path)), wire.CodeBadRequest)
 			}
-			if names, err := files.Names(t.Context(), to.id); err != nil || names.VirtualFolders {
+			if names, err := files.Names(t.Context(), to.id); err != nil || names.VirtualFolders || names.ListsLinks != withBackend(t, to.id, (*rcl.Backend).ListsLinks) {
 				t.Errorf("%+v, %v", names, err)
 			}
 		})
+	}
+	for option, listsLinks := range map[string]bool{"false": true, "true": false} {
+		if names, err := files.Names(t.Context(), connect(t, "local", t.TempDir(), map[string]string{"copy_links": option})); err != nil || names.ListsLinks != listsLinks {
+			t.Errorf("copy_links=%s: %+v, %v", option, names, err)
+		}
 	}
 	for name, to := range map[string]*target{"memory": memory(t), "s3": s3Bucket(t, nil, nil)} {
 		for _, path := range []string{"", "one/two", "one/two"} {

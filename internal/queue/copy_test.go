@@ -485,6 +485,100 @@ func TestManyWarnings(t *testing.T) {
 	})
 }
 
+// The warnings name only the first ones, and the list of files has no folders. So there is a list of all that was chosen.
+func TestNewNamesOfManyFolders(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		var sources []wire.Location
+		for n := range mostNewNames + 2 {
+			name := fmt.Sprintf("d%02d", n)
+			b.files.servers[here].put(name+"/", "")
+			b.files.servers[there].put(name, "a file")
+			sources = append(sources, at(here, name))
+		}
+		b.files.servers[here].put("d00/inside", "x")
+		tr := b.finish(b.create(wire.KeepBoth, at(there, ""), sources...).ID)
+		if last := tr.Warnings[len(tr.Warnings)-1]; len(tr.Warnings) != mostNewNames+1 || !strings.Contains(last, `"filebridge transfers `+tr.ID+`"`) {
+			t.Errorf("got %q", tr.Warnings)
+		}
+		page, err := b.Chosen(t.Context(), tr.ID, "")
+		if err != nil || len(page.Items) != len(sources) || page.Next != nil {
+			t.Fatalf("got %+v, %v", page, err)
+		}
+		for n, it := range page.Items {
+			if it.Source != sources[n] || it.State != wire.ItemDone || it.Kind == nil || *it.Kind != wire.Folder || it.Target.Path != sources[n].Path+" (2)" {
+				t.Errorf("got %+v", it)
+			}
+		}
+		if it := one(t, b.items(tr.ID, "")); it.Source.Path != "d00/inside" {
+			t.Errorf("got %+v", it)
+		}
+	})
+}
+
+// Some states are only for the queue. Clients do not know them, so what is in one is not in the list yet.
+func TestChosenWithoutAState(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t, there, "c_2")
+		b.files.servers["c_2"].put("d/a", "x")
+		b.files.servers["c_2"].down = errUnreachable
+		tr := b.create(wire.KeepBoth, at(there, ""), at("c_2", "d"))
+		time.Sleep(time.Minute)
+		for range 2 {
+			if page, err := b.Chosen(t.Context(), tr.ID, ""); err != nil || len(page.Items) != 0 {
+				t.Errorf("got %+v, %v", page, err)
+			}
+			if _, err := b.Cancel(t.Context(), tr.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
+// A folder that was read only in part has failed, but it is at the target with its new name. One that could not be read at all
+// is not there.
+func TestNewNamesOfFailedFolders(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		for _, name := range []string{"part", "none"} {
+			b.files.servers[here].put(name+"/a", "x")
+			b.files.servers[there].put(name, "a file")
+		}
+		b.files.servers[here].hidden["part"] = "a name is no text"
+		b.files.failing("list local:none", 100, errBadLuck)
+		tr := b.finish(b.create(wire.KeepBoth, at(there, ""), at(here, "part"), at(here, "none")).ID)
+		page, err := b.Chosen(t.Context(), tr.ID, "")
+		if err != nil || len(page.Items) != 1 || page.Items[0].Target.Path != "part (2)" || page.Items[0].State != wire.ItemFailed || tr.Files.Failed != 2 {
+			t.Errorf("got %+v, %v, %+v", page, err, tr.Files)
+		}
+	})
+}
+
+// The old name of what comes back from the trash is only in the sources of the transfer. So each of them has its line, also a
+// folder that could not be put back.
+func TestNewNamesOfARestore(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		v.put("d/a", "x")
+		v.put("f", "old")
+		v.put("g", "old")
+		removed := b.finish(b.remove(at(there, "d"), at(there, "f"), at(there, "g")).ID)
+		v.put("g", "new")
+		b.files.failing("move c_1:"+plainPath(b.entryPlace("d")), 100, &Refused{Err: errBadLuck, Lasting: true})
+		tr := b.finish(b.putBack(removed.ID).ID)
+		page, err := b.Chosen(t.Context(), tr.ID, "")
+		if err != nil || tr.Files.Failed != 1 || len(page.Items) != len(tr.Sources) {
+			t.Fatalf("got %+v, %v, %+v", page, err, tr)
+		}
+		for n, want := range []string{"d", "f", "g (2)"} {
+			if it := page.Items[n]; it.Target.Path != want || (it.State == wire.ItemFailed) != (n == 0) || !strings.HasPrefix(want, tr.Sources[n].Path) {
+				t.Errorf("%s: got %+v", tr.Sources[n].Path, it)
+			}
+		}
+	})
+}
+
 func TestDeletedConnection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBench(t)

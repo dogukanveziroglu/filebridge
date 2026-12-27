@@ -954,6 +954,35 @@ func TestRetryAfterARestore(t *testing.T) {
 	})
 }
 
+// An erase was asked for a file and could not delete it. By now, a folder is in its place, and somebody has chosen that for
+// another erase, which could not delete it either. Another try of the first one must not take the folder.
+func TestRetryDoesNotTakeAFolderForAFile(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		v.put("x", "x")
+		b.finish(b.remove(at(there, "x")).ID)
+		place := b.entry("x").Place
+		b.files.set(func() { v.stuck = map[string]bool{place: true} })
+		first := b.finish(b.erase("x").ID)
+		b.files.set(func() {
+			delete(v.files, place)
+			v.stuck = map[string]bool{place + "/a": true}
+		})
+		v.put(place+"/a", "something else")
+		b.finish(b.erase("x").ID) // which refuses it
+		b.finish(b.erase("x").ID) // which cannot delete it
+		if e := b.entry("x"); *e.Kind != wire.Folder || e.Problem == nil || e.Problem.Code == wire.CodeChanged {
+			t.Fatalf("got %+v", e)
+		}
+		b.files.set(func() { v.stuck = nil })
+		_, err := b.Retry(t.Context(), first.ID)
+		if wantCode(t, err, wire.CodeChanged); !b.hasFile("something else") {
+			t.Error("another try has deleted a folder that nobody has chosen for this transfer")
+		}
+	})
+}
+
 // Two erases of the same folder could not delete it. When that is possible again, it does not matter which one is tried
 // again: they would delete the same things, and the user has seen all of them.
 func TestRetryOfTheFirstOfTwo(t *testing.T) {

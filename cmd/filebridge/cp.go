@@ -22,7 +22,7 @@ import (
 const grace = 10 * time.Second
 
 func (a *app) cpCommand() *cobra.Command {
-	var detach, skip bool
+	var detach, skip, replace, update bool
 	c := &cobra.Command{
 		Use:   "cp SOURCE... TARGET",
 		Short: "Copy files and folders between connections and this computer",
@@ -31,27 +31,62 @@ ID:PATH, with a path relative to the root of the connection, or a path on this c
 "filebridge connections" shows the IDs. Write ./ in front of the name of a file on this
 computer that contains a colon.
 
-Nothing is ever replaced. If a name exists already at the target, the copy gets a new one,
-such as "name (2).ext". A file counts as copied only after the copy was verified. What is in the
-trash of a folder is not copied with it. Symbolic links on this computer are skipped. With a / after the name of a link, what it
-leads to is copied, under its own name.
+If a name exists already at the target, the copy gets a new one, such as "name (2).ext", and
+nothing is replaced. Three options change that. With each of them, a folder goes into the one
+that has its name, and what only the target has stays there. If the target has a file with the
+name of a folder, or on this computer a symbolic link, that folder is skipped with everything in
+it, and counts as one thing.
+
+  --skip-existing  leaves out every file whose name exists already.
+  --replace        gives every file the place of the file that has its name.
+  --update         does that only if the file was changed: its time is later than that of the
+                   one at the target, or it has the same time and another size. With the same
+                   time and the same size it counts as unchanged. If the one at the target is
+                   newer, that one stays, and the file is skipped. So it is if nobody can tell,
+                   for example because the server does not keep the times of files.
+
+A file that was changed without a new time or size is not found by --update; --replace copies
+every file. Only files are replaced, never a folder or a link. --update needs up to two seconds
+more if a file was saved right before: a server can keep only whole seconds, so it makes sure
+that the file is not saved again in the same one.
+
+Before a new file gets the name, the old version goes to the trash, a folder beside it with the
+name .filebridge-trash or filebridge-trash. If the target cannot do that, the old one stays, and the
+new one is not copied. "filebridge trash --replaced" shows the old versions, and "filebridge trash
+restore" puts one back, with a new name beside the new version. Such a copy cannot be undone in one
+step. Old versions take up space until you delete them for good, for example with "filebridge trash
+empty --replaced", and a web server that shows the folder shows them too.
+
+A file counts as copied only after the copy was verified. What is in the trash of a folder is not
+copied with it. Symbolic links on this computer are skipped. With a / after the name of a link,
+what it leads to is copied, under its own name.
 
 The engine does the work. Ctrl+C pauses the transfer. If the engine is stopped or crashes, the
 transfer goes on when it is started again. In each case, a file that was only half copied begins
 anew.
 
-The exit code is 1 if anything was not copied, also if it was skipped. That is always so for
-folders from FTP servers and web pages, which do not tell everything that is in them.
+The exit code is 0 if everything was copied or, with --update, is unchanged. It is 4 if nothing
+has failed, but something was skipped. It is 1 if something has failed, or if the transfer was
+paused or cancelled. It is always 1 for folders from FTP servers and web pages, which do not tell
+everything that is in them.
 
 With --json, the output at the end is that of "filebridge transfers ID --json".`,
 		Example: `  filebridge cp ~/Pictures c_abcdefghijkl:backup
+  filebridge cp --update ~/Pictures c_abcdefghijkl:backup
   filebridge cp c_abcdefghijkl:docs/a.txt c_abcdefghijkl:docs/b.txt .`,
 		Args: usage(cobra.MinimumNArgs(2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			n := wire.NewTransfer{OnConflict: wire.KeepBoth}
 			var places []wire.Location
-			if skip {
-				n.OnConflict = wire.Skip
+			chosen := 0
+			for rule, isChosen := range map[string]bool{wire.Skip: skip, wire.Replace: replace, wire.Update: update} {
+				if isChosen {
+					n.OnConflict = rule
+					chosen++
+				}
+			}
+			if chosen > 1 {
+				return usageError{errors.New("only one of --skip-existing, --replace and --update is possible")}
 			}
 			for i, arg := range args {
 				parse := parsePlace
@@ -73,6 +108,8 @@ With --json, the output at the end is that of "filebridge transfers ID --json".`
 		},
 	}
 	c.Flags().BoolVar(&skip, "skip-existing", false, "leave out files whose name exists already at the target")
+	c.Flags().BoolVar(&replace, "replace", false, "replace files that exist already at the target; the old versions go to the trash beside them")
+	c.Flags().BoolVar(&update, "update", false, "like --replace, but only for files that were changed later than those at the target")
 	detachFlag(c, &detach)
 	return c
 }
@@ -200,16 +237,16 @@ func (a *app) begin(ctx context.Context, operation wire.Operation, route string,
 		longer, cancel := outlive(ctx)
 		defer cancel()
 		answer, err = a.call(longer, http.MethodPost, route, body, &t)
-		if err != nil && ctx.Err() != nil {
+		if _, isAnswer := errors.AsType[*wire.Error](err); err != nil && !isAnswer && ctx.Err() != nil {
 			say(a.errOut, "The engine has not answered. See if there is a new transfer with: %s\n", a.command("transfers"))
 		}
 		return err
 	})
 	if errors.Is(err, client.ErrTooLarge) {
-		if operation == wire.OperationCopy {
+		if n, ok := body.(wire.NewTransfer); ok && operation == wire.OperationCopy && n.OnConflict != wire.Replace && n.OnConflict != wire.Update {
 			return t, nil, usageError{errors.New("these are too many files for one command; name the folder that they are in instead")}
 		}
-		// The folder can have more in it than what was named.
+		// The folder can have more in it than what was named, and that would be taken away too.
 		return t, nil, usageError{errors.New("these are too many files for one command; use several commands")}
 	}
 	return t, answer, err
@@ -249,13 +286,22 @@ func (a *app) finish(ctx context.Context, operation wire.Operation, t wire.Trans
 	if t, err = show(longer, t.ID); err != nil {
 		return err
 	}
-	switch {
-	case t.State == wire.TransferFinished && t.Files.Done == t.Files.Total:
-		return nil
-	case t.Name != "":
-		return errors.New("it was not renamed")
+	text := "not everything was " + wordsFor(t).done
+	if t.Name != "" {
+		text = "it was not renamed"
 	}
-	return errors.New("not everything was " + wordsFor(t).done)
+	switch {
+	case t.State != wire.TransferFinished:
+		return errors.New(text)
+	case t.Files.Done == t.Files.Total:
+		return nil
+	case (operation == wire.OperationCopy || operation == wire.OperationMove) && t.Name == "" &&
+		t.Files.Failed == 0 && t.Files.Done+t.Files.Skipped == t.Files.Total:
+		// A link in a folder that is copied every night must not look like a full disk, or soon nobody looks
+		// any more.
+		return endedError{"nothing has failed, but " + count(t.Files.Skipped, "thing was", "things were") + " skipped", exitSkipped}
+	}
+	return endedError{text, exitError}
 }
 
 // pause pauses a transfer after Ctrl+C. It can have ended in the same moment.

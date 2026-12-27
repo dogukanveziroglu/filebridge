@@ -225,9 +225,12 @@ func moveOverFTP(t *testing.T, runtime *rcl.Runtime, disk string) {
 	}
 }
 
+// until waits as long as the transfer goes on: hundreds of tests share the computer and its disk.
 func (r real) until(t *testing.T, what string, ok func(wire.Transfer) bool) wire.Transfer {
 	t.Helper()
-	for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(2 * time.Millisecond) {
+	var last wire.FileCounts
+	begin := time.Now()
+	for moved := begin; ; time.Sleep(2 * time.Millisecond) {
 		tr, err := r.Get(t.Context(), r.id)
 		if err != nil {
 			t.Fatal(err)
@@ -235,7 +238,10 @@ func (r real) until(t *testing.T, what string, ok func(wire.Transfer) bool) wire
 		if ok(tr) {
 			return tr
 		}
-		if time.Now().After(deadline) {
+		if tr.Files != last {
+			last, moved = tr.Files, time.Now()
+		}
+		if time.Since(moved) > 90*time.Second || time.Since(begin) > 5*time.Minute {
 			t.Fatalf("it is never %s: %+v, %+v", what, tr, tr.Reason)
 		}
 	}

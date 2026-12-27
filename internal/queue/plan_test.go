@@ -34,6 +34,31 @@ func TestFree(t *testing.T) {
 			t.Errorf("free(%q, %s) = %q, want %q", test.name, test.kind, got, test.want)
 		}
 	}
+	// Most disks refuse a longer one.
+	umlauts, chinese := strings.Repeat("\u00fc", 125), strings.Repeat("\u4e2d", 255)
+	for _, test := range []struct{ name, kind, want string }{
+		{umlauts + ".txt", file, umlauts[:246] + " (2).txt"},
+		{strings.Repeat("a", 251) + ".txt", file, strings.Repeat("a", 247) + " (2).txt"},
+		{strings.Repeat("a", 247) + ".txt", file, strings.Repeat("a", 247) + " (2).txt"},
+		{strings.Repeat("a", 255), dir, strings.Repeat("a", 251) + " (2)"},
+		{"a." + strings.Repeat("b", 253), file, "a." + strings.Repeat("b", 249) + " (2)"},
+		{chinese, file, chinese[:3*251] + " (2)"}, // where characters count, and not bytes
+	} {
+		f := &folder{}
+		f.add(taken{name: test.name})
+		if got := f.free(test.name, test.kind); got != test.want {
+			t.Errorf("free(%q, %s) = %q, want %q", test.name, test.kind, got, test.want)
+		}
+	}
+	many := &folder{}
+	long, last := strings.Repeat("a", 255), ""
+	for range 12 {
+		last = many.free(long, file)
+		many.add(taken{name: last})
+	}
+	if last != strings.Repeat("a", 250)+" (12)" {
+		t.Errorf("got %q", last)
+	}
 	if f := (&folder{}); f.free("a", file) != "a" {
 		t.Error("no name is free in an empty folder")
 	}
@@ -381,21 +406,22 @@ func TestIncompleteListing(t *testing.T) {
 // so a folder of somebody else must not hold up the rest. A server may only be in a bad mood.
 func TestFolderThatCannotBeRead(t *testing.T) {
 	for _, test := range []struct {
-		source   string
-		attempts int
-	}{{here, 1}, {"c_2", 3}} {
+		connection, source string // the second one is where the first one leads to
+		attempts           int
+	}{{here, here, 1}, {"c_own", here, 1}, {"c_2", "c_2", 3}} {
 		synctest.Test(t, func(t *testing.T) {
 			b := newBench(t, here, there, "c_2")
+			b.files.aliases = map[string]wire.Location{"c_own": at(here, "")}
 			b.files.servers[test.source].put("d/a", "a")
 			b.files.servers[test.source].put("d/e/b", "b")
 			b.files.failing("list "+test.source+":d/e", 100, wire.Errorf(wire.CodeRemoteDenied, "not allowed"))
 			begin := time.Now()
-			tr := b.finish(b.create("", at(there, ""), at(test.source, "d")).ID)
+			tr := b.finish(b.create("", at(there, ""), at(test.connection, "d")).ID)
 			if tr.Files != (wire.FileCounts{Total: 2, Done: 1, Failed: 1}) || test.source == here && time.Since(begin) > time.Second {
-				t.Errorf("%s: got %+v after %v", test.source, tr.Files, time.Since(begin))
+				t.Errorf("%s: got %+v after %v", test.connection, tr.Files, time.Since(begin))
 			}
 			if it := one(t, b.items(tr.ID, wire.ItemFailed)); it.Source.Path != "d/e" || it.Attempts != test.attempts || it.Error.Code != wire.CodeRemoteDenied {
-				t.Errorf("%s: got %+v", test.source, it)
+				t.Errorf("%s: got %+v", test.connection, it)
 			}
 			// Nothing suggests that the folder was empty.
 			b.wantTree(there, map[string]string{"d/": "", "d/a": "a"})
@@ -567,7 +593,7 @@ func TestRefusedTransfers(t *testing.T) {
 		for name, n := range map[string]wire.NewTransfer{
 			"sources":     {Target: new(at(there, ""))},
 			"target":      {Sources: wire.Sources(good...)},
-			"on_conflict": {Sources: wire.Sources(good...), Target: new(at(there, "")), OnConflict: "replace"},
+			"on_conflict": {Sources: wire.Sources(good...), Target: new(at(there, "")), OnConflict: "overwrite"},
 		} {
 			_, err := b.Create(t.Context(), n)
 			if e := wantCode(t, err, wire.CodeBadRequest); e.Details == nil || e.Details.Field != name {

@@ -229,7 +229,8 @@ func selectTrash(tx *sql.Tx, which wire.TrashFilter, seen *count) (all selection
 		return err != nil
 	})
 	matches := func(e trashRow) bool {
-		return (which.Before == nil || e.createdAt.UnixMilli() < which.Before.UnixMilli()) && (seen == nil || seen.isOlder(e))
+		return (which.Before == nil || e.createdAt.UnixMilli() < which.Before.UnixMilli()) &&
+			(which.Replaced == nil || e.replaced == *which.Replaced) && (seen == nil || seen.isOlder(e))
 	}
 	isLeft := make([]bool, len(rows))
 	for i, e := range rows {
@@ -257,6 +258,9 @@ func selectTrash(tx *sql.Tx, which wire.TrashFilter, seen *count) (all selection
 			all.totals.Bytes += *e.size
 		} else {
 			all.totals.Unsized++
+		}
+		if e.replaced {
+			all.totals.Replaced++
 		}
 	}
 	now.things = int64(len(all.rows))
@@ -618,7 +622,7 @@ func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer) erro
 			return err
 		}
 		for _, th := range e.things {
-			if err := th.refuse(e.folder, left); err != nil {
+			if err := cmp.Or(th.unseen(answers), th.refuse(e.folder, left)); err != nil {
 				th.end(false, err)
 				e.news = append(e.news, th)
 			}
@@ -679,6 +683,15 @@ func (th *thing) refuse(folder wire.Location, left doubts) error {
 	return nil
 }
 
+// unseen returns an error if a thing is an old version that the server does not show.
+func (th *thing) unseen(answers []answer) error {
+	if !slices.ContainsFunc(answers, func(a answer) bool { return a.oldAt(th.at(), errUnseen) }) {
+		return nil
+	}
+	return wire.Errorf(wire.CodeChanged, "the server shows nothing at %q, where the old version of %q should be, so nothing was deleted. It can be a symbolic link that leads nowhere from there, which this server does not show, or it has never got there. Look for it on the server itself, delete it there, and take it off the list",
+		shown(th.at()), shown(th.was()))
+}
+
 // find ends a thing that the list does not have at its place any more.
 func (th *thing) find(tx *sql.Tx, answers []answer) error {
 	row, err := trashByNumber(tx, th.n)
@@ -694,6 +707,10 @@ func (th *thing) find(tx *sql.Tx, answers []answer) error {
 		return err
 	}
 	now := th.at()
+	if i := slices.IndexFunc(answers, func(a answer) bool { return a.oldAt(now, ErrNotMoved) }); i >= 0 {
+		th.end(false, leftOut{wire.Errorf(wire.CodeChanged, "nothing is at its place in the trash, so nothing was deleted; what is at %q is still the old version, or something newer", shown(answers[i].source))})
+		return nil
+	}
 	for _, a := range answers {
 		now = a.whereIs(now)
 	}

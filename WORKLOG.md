@@ -254,6 +254,16 @@
 - **Accepted:** servers with the library `github.com/pkg/sftp` look first and then rename. A file that another program makes in that moment is overwritten (section 11 of the design).
 - **Files:** `internal/rcl/transfer/replace.go`, `files.go`, `waits.go`, `internal/rcl/smb_rename.go`, `rights*.go`, `internal/engine/own.go`
 
+## 2026-12-25 20:07 — Copies that replace files: the queue, the API and the commands
+- **Done:** `cp --replace` and `cp --update`, `on_conflict` with `replace` and `update`, and old versions as a list of their own in the trash (`trash --replaced`). An update copies what was changed later, or has another size at the same time, and finds out before the first file whether the target keeps times at all.
+- **Rules:** only a file replaces a file. A row in the trash is written before the first rename, so the database names the place of both versions at every moment. If nothing certainly has the name, the complete copy stays, and the transfer waits.
+- **Changed for scripts:** `cp` and `mv` end with 4 if something was only skipped. It was 1 before.
+- **Found by reviews:** an erase of an old version could give its place to the entry of the new one; old versions that come back while the engine is killed could stay in doubt; a file that is saved twice in one second could be missed for ever. All 25 points are corrected.
+- **Tests:** the engine is killed at every step and at random moments, answers are lost, and another program saves the same file all the time. With the real waiting times, twenty of these tests waited for two minutes each; the program for the tests waits for ten seconds.
+- **Result:** 1,446 tests pass with the race detector and with real servers.
+- **Update:** the database gets a new version by itself. An older filebridge cannot open it any more.
+- **Files:** `internal/queue/replace.go`, `update.go`, `order.go`, `internal/state/schema.go`, `internal/api/`, `cmd/filebridge/`, `internal/acceptance/replace*_test.go`
+
 ## 2026-12-25 21:12 — What two reviews and the CI have found in deleting for good (#12)
 - **A link on the way:** if the connection broke while a folder with a symbolic link was being deleted, an entry of the trash behind that link could fall out of the list, although its file was still there. The table `trash` keeps the place of the link now (`behind`), and what is behind it goes first if both are to go.
 - **Half gone, although nothing was sent:** if another transfer found out just then that the password is wrong, a folder that nobody had touched could not be put back any more.
@@ -270,6 +280,14 @@
 - **Tests:** six of them failed now and then, because they waited for luck, for a free port or for a client that the engine did not know yet. Each cause is known now, and each test was repeated 24 to 360 times after the correction.
 - **Lesson:** a new test is repeated with the race detector before it is committed. The one about the disk passed without it, and failed most of the time with it.
 - **Files:** `internal/queue/service.go`, `internal/rcl/mount.go`, `open.go`, `internal/rcl/transfer/erase_ftp.go`, `cmd/filebridge/process_test.go`
+
+## 2026-12-26 19:55 — A disk that goes in the first moment of a move
+- **Found (a test that failed once in about twenty runs on a busy computer; also in `main`):** if the disk of the target went away while the first files of a move were at work, up to eight of them failed with "does not exist", and only the others waited for the disk.
+- **Reason:** the place of the disk is written down when a move is made, but only for the built-in connection. For a connection that the user has made for a folder of this computer, which is the only kind on Windows, the first file wrote it down, and seven others had begun before.
+- **Worse, and never seen:** if such a move had to wait, and its disk was unmounted meanwhile, the files would have gone to the empty folder below the mount point. A new test shows that.
+- **Done:** the queue asks whether a connection leads to a disk of this computer, and not whether it is the built-in one. For servers, a step that finds no folder looks whether another one has seen it.
+- **Result:** both new tests fail without the correction. 210 repeated runs of the old one pass on four processors, where it had failed in one of twenty.
+- **Files:** `internal/queue/move.go`, `target.go`, `internal/rcl/open.go`
 
 ## 2026-12-26 22:27 — A file that grows right after it was sent
 - **Found (a test that failed once under load; also in `main`):** if somebody wrote into a file just after its last byte was read, and the target was an object store, the upload ended with an error although the store had the whole old version. Nobody knew that it was there.
@@ -312,3 +330,56 @@
 - **Also:** if the connection is lost while the engine asks whether a folder answers at all, the transfer waits, and that does not count as a refusal.
 - **Result:** each correction has a test that fails without it.
 - **Files:** `internal/rcl/rights.go`, `internal/rcl/transfer/move.go`, `internal/queue/order.go`
+
+## 2026-12-27 00:10 — The third round of the review of #18: what a server does not say
+- **Found:** a server can leave the mode and the owner out of its answer about a file. A missing group looked like a change that had failed, and a missing mode like a file that is open to nobody, so the new version could end closed for people who could read the old one. And after a cut upload, the clean-up went through a link that another account could have put in the place of its folder.
+- **Done:** if one answer says less, the other one is asked for. What nobody knows is not copied to the new file. The clean-up follows no link, and the names in that folder have the id of the upload.
+- **Result:** each correction has a test that fails without it. These corrections come with the next pull request.
+- **Files:** `internal/rcl/rights.go`, `internal/testssh/testssh.go`
+
+## 2026-12-27 01:44 — The last look of both reviewers at #18
+- **Found:** the last three corrections for #18 were only in the next pull request, and one of them can be needed without it: the clean-up after a broken upload followed a link that somebody else had put there. The second reviewer had seen only the first version.
+- **Done:** all of them are in #18 too, and both reviewers were asked again. An FTP server that knows facts about one file is asked for that file; before, the whole trash was listed twice for each replaced file, while its name was free.
+- **Not changed:** what nobody can see over SFTP (access lists), and a second look at large files after a slow rename. The design says why.
+- **Result:** the tests of the server code pass with the real FTP servers, Samba, Apache and OpenSSH, and the new ones fail without the corrections.
+- **Files:** `internal/rcl/{ftp_connection,replace,rights}.go`, `internal/rcl/transfer/replace.go`, `docs/design/engine.md`
+
+## 2026-12-27 01:52 — Real file servers with passwords, TLS and few connections
+- **Done:** tests with the built program against eight servers: Samba signed and encrypted, Apache over HTTP and HTTPS, vsftpd and ProFTPD with explicit and implicit TLS. They copy, rename, delete, put back and delete for good, also when the server is killed in the middle of a file.
+- **Found and corrected:** uploads over FTP with TLS 1.3 broke, because rclone closed the connection of a file before the server had read its end. A server that takes no more connections looked like a wrong password (ProFTPD) or like broken encryption (vsftpd), so transfers waited for the user. After a restart of an FTP or SMB server, the first four lists failed. A WebDAV server that takes only Digest is named now.
+- **Open:** an SSH server that ends every session at once is sometimes called unreachable. vsftpd is tried without a password, because it needs root for one. A certificate that nobody has signed has to be trusted by the computer.
+- **Files:** `internal/rcl/transfer/ftp_upload.go`, `internal/rcl/dead.go`, `internal/rcl/errors.go`, `internal/acceptance/guardedservers_linux_test.go`, `scripts/ci-packages.sh`
+
+## 2026-12-27 03:23 — A long list that jumped under the pointer
+- **Found:** a browser test failed now and then. While a copy puts old versions into the trash, their list was read again only as far as the row under the pointer. If that was the last one of a page, the list ended there and jumped, and a click hit another row.
+- **Done:** the rows below it are read too, and so is a row that somebody points at only while the list is being read.
+- **Result:** two tests fail without the correction, and the browser test passes 60 times in a row.
+- **Files:** `ui/src/engine/pages.ts`, `ui/src/screens/transfers/items.test.ts`, `ui/e2e/fake.spec.ts`
+
+## 2026-12-27 04:07 — The last rounds of the review of #18: permissions after a copy that ends otherwise
+- **Found:** where a server does not say who could use the old file, nobody was told. A copy that replaced nothing in the end, because the old file had gone meanwhile, kept the permissions of that file. And if a change of the permissions stopped halfway, the engine could give back what was not true any more.
+- **Done:** the transfer warns that more or fewer people can perhaps use the new file, and only if one was replaced. A copy that replaces nothing has the permissions of a new file. What the engine knows about them is forgotten before each change that can stop halfway.
+- **Also:** if something else has the name of the new file, the transfer says only what is certain about it.
+- **Result:** each correction has a test that fails without it. #18 is merged, and the CI of `main` passes with it.
+- **Files:** `internal/rcl/rights.go`, `internal/rcl/ftp_connection.go`, `internal/rcl/transfer/replace.go`, `internal/queue/replace.go`
+
+## 2026-12-27 04:59 — Three pull requests read line by line before the reviewers
+- **Done:** five have read the pull requests for replacing files and for real servers side by side, and proved each finding with a test. Together with those of the two reviewers of #19, that were 33 things to correct.
+- **Two could lose something:** an old version of which nobody knows whether it is in the trash went off the list when somebody deleted it while its disk was not mounted; and if the engine ended in the middle of a look at its database, the new copy of a cancelled replacement was deleted although the old file was in the trash.
+- **Others in the queue:** a chosen file that cannot be read keeps its name free; after a retry, an update knows which of two sources has a name, and copies no folder into itself through a link; one bad answer about a disk does not leave out all files there; "resume" also ends the pause of a copy that waits for its name.
+- **Also:** new names of folders are all listed by `filebridge transfers ID`, and some texts for people were not true in every case. The entries about the real servers and about the list that jumped belong to #20 and #21. They are here because three branches cannot all add to the end of this file.
+- **Result:** each correction has a test that fails without it. All 422 tests of the queue pass with the race detector.
+- **Files:** `internal/queue/`, `internal/api/routes.go`, `internal/rcl/transfer/replace.go`, `cmd/filebridge/transfers.go`, `docs/design/engine.md`
+
+## 2026-12-27 05:33 — Five rare cases in the corrections of #19
+- **Found (by the reviewer):** if somebody asks for another try while a whole connection is being read, its file could still take the name of the chosen one. Two folders whose names differ only in the case of a letter such as Ä were not seen as the same after an error. A local connection that follows links said that a link had changed. A whole connection was listed as if it had a new name, and that list had states that only the queue knows.
+- **Also:** a test at the terminal failed once in the CI. The read of a password from the test before was still waiting, and it can take what is typed at the next terminal, because it knows only a number. That test waits for its end now.
+- **Result:** each correction has a test that fails without it. All 424 tests of the queue pass with the race detector.
+- **Files:** `internal/queue/plan.go`, `schedule.go`, `move.go`, `service.go`, `cmd/filebridge/transfers.go`, `cmd/filebridge/terminal_linux_test.go`
+
+## 2026-12-27 12:55 — A test that hung for minutes, and folders with a slash in their name
+- **Found (CI):** a test of an FTP server got no answer for 270 seconds. The tests looked for a free port for Apache, and let it go before Apache had started. In that moment the FTP server of another test got it, and gave a list to the client that was waiting for Apache. Done on purpose, that takes the same 270 seconds.
+- **Done:** such a port stays taken until the tests end, and only the program that is told this port can use it. Tried with all other ports of a small network taken: the system gave none of 50 such ports to anybody else.
+- **Found (by a reviewer):** two folders with a ／ in their name, which some servers write in another way, were not seen as the same after an update. So a file of the second one could take the place of an unchanged one of the first. Another finding was wrong, and has a test now that shows it.
+- **Result:** the corrected rule has a test that fails without it. All 425 tests of the queue pass with the race detector.
+- **Files:** `internal/testssh/port_linux.go`, `internal/rcl/transfer/erase_apache_test.go`, `internal/queue/schedule.go`

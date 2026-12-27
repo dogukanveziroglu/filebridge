@@ -23,7 +23,7 @@ import {
   verifiedText,
 } from './words'
 
-const files = (total: number, done: number, skipped = 0, failed = 0) => ({ total, done, skipped, failed })
+const files = (total: number, done: number, skipped = 0, failed = 0) => ({ total, done, skipped, failed, replaced: 0, unchanged: 0 })
 const running = (change: Partial<Transfer> = {}) =>
   aTransfer({ state: 'active', finished_at: null, files: files(10, 4), bytes: { total: 1000, done: 480 }, ...change })
 const reason = (code: Code, retryable = false): ErrorPayload => ({ code, message: 'some reason', retryable })

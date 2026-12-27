@@ -119,8 +119,8 @@ type behind interface {
 }
 
 // Create refuses paths that no server can have, connections that do not exist, and what must not be
-// moved or deleted. It asks no server, so the lock is short; with a locked store it can take a few
-// seconds.
+// moved, replaced or deleted. It asks no server, and does not wait long for a disk, so the lock is short. With a
+// locked store or a silent disk it can take a few seconds.
 func (t *transfers) Create(ctx context.Context, n wire.NewTransfer) (wire.Transfer, error) {
 	for _, source := range n.Sources {
 		if err := checkPath("sources", source.Path); err != nil {
@@ -154,12 +154,17 @@ func (t *transfers) Create(ctx context.Context, n wire.NewTransfer) (wire.Transf
 			return wire.Transfer{}, err
 		}
 	}
-	if n.Operation == wire.OperationMove || n.Operation == wire.OperationDelete {
-		asking, cancel := context.WithTimeout(ctx, t.core.files.patience)
-		defer cancel()
-		if err := t.core.mayMove(asking, n, connections); err != nil {
-			return wire.Transfer{}, err
-		}
+	var err error
+	asking, cancel := context.WithTimeout(ctx, t.core.files.patience)
+	defer cancel()
+	switch {
+	case n.Operation == wire.OperationMove || n.Operation == wire.OperationDelete:
+		err = t.core.mayMove(asking, n, connections)
+	case n.OnConflict == wire.Replace || n.OnConflict == wire.Update:
+		err = t.core.mayReplace(asking, n)
+	}
+	if err != nil {
+		return wire.Transfer{}, err
 	}
 	return t.behind.Create(ctx, n)
 }

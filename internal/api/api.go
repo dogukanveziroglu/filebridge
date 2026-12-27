@@ -47,6 +47,8 @@ type Transfers interface {
 	Get(ctx context.Context, id string) (wire.Transfer, error)
 	// Items returns one page. An empty state means all, an empty cursor the first page.
 	Items(ctx context.Context, id string, state wire.ItemState, cursor string) (wire.TransferItems, error)
+	// Chosen returns one page of what the user has chosen, also folders.
+	Chosen(ctx context.Context, id, cursor string) (wire.TransferItems, error)
 	Pause(ctx context.Context, id string) (wire.Transfer, error)
 	Resume(ctx context.Context, id string) (wire.Transfer, error)
 	Cancel(ctx context.Context, id string) (wire.Transfer, error)
@@ -60,7 +62,8 @@ type Transfers interface {
 	// and end when the queue is closed.
 	Subscribe(changed func(wire.Transfer), removed func(id string))
 
-	// Restore makes a transfer that brings back what another one has put into the trash.
+	// Restore makes a transfer that brings back what another one has put into the trash. It refuses that for
+	// a copy, whose new files would stay.
 	Restore(ctx context.Context, id string) (wire.Transfer, error)
 	// Trash returns one page of what is in the trash and matches.
 	Trash(ctx context.Context, which wire.TrashFilter, cursor string) (wire.Trash, error)

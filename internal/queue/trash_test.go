@@ -547,17 +547,24 @@ func TestPagesOfTheTrash(t *testing.T) {
 	})
 }
 
-// A copy leaves out every trash that it finds in a folder. Whoever chooses it gets it.
+// A copy leaves out every trash that it finds in a folder. Whoever chooses it gets it. A folder of the user with a name
+// that only begins like one is named, or somebody would delete the original and miss it later.
 func TestCopyWithoutTheTrash(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBench(t)
 		v := b.files.servers[here]
-		for _, path := range []string{"d/a", "d/.filebridge-trash/op/x", "d/e/filebridge-trash/op/x", "d/e/.filebridge-trash-op/x", "d/e/b", "d/file/filebridge-trash"} {
+		for _, path := range []string{"d/a", "d/.filebridge-trash/op/x", "d/e/filebridge-trash/op/x", "d/e/.filebridge-trash-2026-12-23_140322_k3v9qx2m7abc/x",
+			"d/e/FileBridge-Trash-2026-12-23_140322_K3V9QX2M7ABC/x", "d/e/b", "d/file/filebridge-trash", "d/filebridge-trash-notes/n", "d/.FileBridge-Trash-2026/n"} {
 			v.put(path, path)
 		}
 		tr := b.finish(b.create("", at(there, ""), at(here, "d"), at(here, "d/.filebridge-trash")).ID)
-		if tr.Files != (wire.FileCounts{Total: 4, Done: 4}) || len(tr.Warnings) != 0 {
+		if tr.Files != (wire.FileCounts{Total: 6, Done: 4, Skipped: 2}) || len(tr.Warnings) != 0 {
 			t.Errorf("got %+v", tr)
+		}
+		for _, path := range []string{"d/filebridge-trash-notes", "d/.FileBridge-Trash-2026"} {
+			if reason := b.reasons(tr.ID, wire.ItemSkipped)[path]; !strings.Contains(reason, "looks like that of a trash") {
+				t.Errorf("%s: %q", path, reason)
+			}
 		}
 		b.wantTree(there, map[string]string{
 			"d/": "", "d/a": "d/a", "d/e/": "", "d/e/b": "d/e/b", "d/file/": "", "d/file/filebridge-trash": "d/file/filebridge-trash",

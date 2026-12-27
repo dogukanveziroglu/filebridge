@@ -36,13 +36,13 @@ func (s *server) routes() []route {
 		{pattern: "POST /v1/transfers/clear", status: ok, handle: s.clearTransfers},
 		{pattern: "GET /v1/transfers/{id}", status: ok, handle: s.oneTransfer(s.Transfers.Get)},
 		{pattern: "DELETE /v1/transfers/{id}", status: http.StatusNoContent, handle: s.removeTransfer},
-		{pattern: "GET /v1/transfers/{id}/items", status: ok, handle: s.transferItems, query: []string{"state", "cursor"}},
+		{pattern: "GET /v1/transfers/{id}/items", status: ok, handle: s.transferItems, query: []string{"state", "chosen", "cursor"}},
 		{pattern: "POST /v1/transfers/{id}/pause", status: ok, handle: s.oneTransfer(s.Transfers.Pause)},
 		{pattern: "POST /v1/transfers/{id}/resume", status: ok, handle: s.oneTransfer(s.Transfers.Resume)},
 		{pattern: "POST /v1/transfers/{id}/cancel", status: ok, handle: s.oneTransfer(s.Transfers.Cancel)},
 		{pattern: "POST /v1/transfers/{id}/retry", status: ok, handle: s.oneTransfer(s.Transfers.Retry)},
 		{pattern: "POST /v1/transfers/{id}/restore", status: http.StatusCreated, handle: s.oneTransfer(s.Transfers.Restore)},
-		{pattern: "GET /v1/trash", status: ok, handle: s.trash, query: []string{"connection", "before", "cursor"}},
+		{pattern: "GET /v1/trash", status: ok, handle: s.trash, query: []string{"connection", "before", "replaced", "cursor"}},
 		{pattern: "POST /v1/trash/restore", status: http.StatusCreated, handle: s.restoreTrash, body: true},
 		{pattern: "POST /v1/trash/erase", status: http.StatusCreated, handle: s.eraseTrash, body: true},
 		{pattern: "POST /v1/trash/forget", status: ok, handle: s.forgetTrash, body: true},
@@ -198,7 +198,18 @@ func (s *server) clearTransfers(r *http.Request) (any, error) {
 
 func (s *server) transferItems(r *http.Request) (any, error) {
 	q := r.URL.Query()
-	page, err := s.Transfers.Items(r.Context(), r.PathValue("id"), wire.ItemState(q.Get("state")), q.Get("cursor"))
+	list := func() (wire.TransferItems, error) {
+		return s.Transfers.Items(r.Context(), r.PathValue("id"), wire.ItemState(q.Get("state")), q.Get("cursor"))
+	}
+	if q.Has("chosen") {
+		if q.Get("chosen") != "true" || q.Has("state") {
+			return nil, wire.Errorf(wire.CodeBadRequest, "chosen must be true, and without a state; leave it out for the files").WithField("chosen")
+		}
+		list = func() (wire.TransferItems, error) {
+			return s.Transfers.Chosen(r.Context(), r.PathValue("id"), q.Get("cursor"))
+		}
+	}
+	page, err := list()
 	items := make([]wire.TransferItem, len(page.Items))
 	for i, item := range page.Items {
 		item.Error = s.reason(item.Error)
@@ -220,6 +231,14 @@ func (s *server) trash(r *http.Request) (any, error) {
 			return nil, wire.Errorf(wire.CodeBadRequest, "before must be a time such as 2026-12-23T10:00:00Z").WithField("before")
 		}
 		which.Before = &before
+	}
+	if q.Has("replaced") {
+		// Another word could mean each of the two, and an erase takes what the list has shown.
+		replaced := q.Get("replaced")
+		if replaced != "true" && replaced != "false" {
+			return nil, wire.Errorf(wire.CodeBadRequest, "replaced must be true for old versions or false for what was deleted; leave it out for both").WithField("replaced")
+		}
+		which.Replaced = new(replaced == "true")
 	}
 	if err := checkID(which.Connection); err != nil {
 		return nil, err

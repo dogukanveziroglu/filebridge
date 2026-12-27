@@ -55,14 +55,14 @@ test('a copy arrives, and a second one gets another name', async () => {
     const { id } = await client.createTransfer(request)
     for (let n = 0; n < 8; n++) fake.transfers.step(1)
     const { files, warnings } = await client.transfer(id)
-    expect(files).toEqual({ total: 2, done: 2, skipped: 0, failed: 0 })
+    expect(files).toEqual({ total: 2, done: 2, skipped: 0, failed: 0, replaced: 0, unchanged: 0 })
     expect(warnings).toHaveLength(round)
   }
   const { entries } = await client.files('local', 'media/usb', null)
   expect(entries.map((entry) => entry.name)).toEqual(['Çalışma notları', 'Çalışma notları (2)'])
   const { id } = await client.createTransfer({ ...request, on_conflict: 'skip' })
   for (let n = 0; n < 8; n++) fake.transfers.step(1)
-  expect((await client.transfer(id)).files).toEqual({ total: 2, done: 0, skipped: 2, failed: 0 })
+  expect((await client.transfer(id)).files).toEqual({ total: 2, done: 0, skipped: 2, failed: 0, replaced: 0, unchanged: 0 })
 })
 
 test('links are skipped, and a transfer keeps its connections', async () => {

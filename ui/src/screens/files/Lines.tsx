@@ -198,6 +198,8 @@ export function together(parts: readonly Transfer[]): Transfer | null {
       done: sum(({ files }) => files.done),
       skipped: sum(({ files }) => files.skipped),
       failed: sum(({ files }) => files.failed),
+      replaced: sum(({ files }) => files.replaced),
+      unchanged: sum(({ files }) => files.unchanged),
     },
     bytes: { total: sum(({ bytes }) => bytes.total), done: sum(({ bytes }) => bytes.done) },
     speed: sum(({ speed }) => speed),

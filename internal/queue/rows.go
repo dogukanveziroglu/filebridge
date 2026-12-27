@@ -33,6 +33,9 @@ const (
 	done       = string(wire.ItemDone)
 	skipped    = string(wire.ItemSkipped)
 	failed     = string(wire.ItemFailed)
+	// unchanged is a file that an update has left alone, because the target has it already. Clients see
+	// only how many there are.
+	unchanged = "unchanged"
 )
 
 // What a step does with an item, in the columns how and step. What the user has chosen for a move,
@@ -93,11 +96,14 @@ type transfer struct {
 	finishedAt   *time.Time
 	files        wire.FileCounts
 	bytes        wire.ByteCounts
+
+	timeStep sql.NullInt64 // of an update, in nanoseconds; see internal/state
 }
 
 const transferColumns = `n, id, operation, connections, target_connection, target_path, name, target_has, target_mount, emptied, on_conflict, state,
 	warnings, more_warnings, outdated, created_at, finished_at, total, done, skipped, failed, bytes_total, bytes_done,
-	coalesce((SELECT target_path FROM uploads WHERE transfer = transfers.n AND item = 0 AND receipt IS NOT NULL), '')`
+	coalesce((SELECT target_path FROM uploads WHERE transfer = transfers.n AND item = 0 AND receipt IS NOT NULL), ''),
+	time_step, replaced, unchanged`
 
 // scanner is a sql.Row or sql.Rows.
 type scanner interface{ Scan(dest ...any) error }
@@ -109,7 +115,8 @@ func scanTransfer(row scanner) (transfer, error) {
 	var finishedAt sql.NullInt64
 	err := row.Scan(&t.n, &t.id, &t.operation, &connections, &t.target.Connection, &t.target.Path, &t.name, &t.targetHas, &t.mount, &t.emptied, &t.onConflict, &t.state,
 		&warnings, &t.moreWarnings, &t.outdated, &createdAt, &finishedAt,
-		&t.files.Total, &t.files.Done, &t.files.Skipped, &t.files.Failed, &t.bytes.Total, &t.bytes.Done, &t.marker)
+		&t.files.Total, &t.files.Done, &t.files.Skipped, &t.files.Failed, &t.bytes.Total, &t.bytes.Done, &t.marker,
+		&t.timeStep, &t.files.Replaced, &t.files.Unchanged)
 	if err != nil {
 		return transfer{}, err
 	}
@@ -180,7 +187,8 @@ type item struct {
 	trash         int64 // the number of what the item brings back from the trash or deletes for good, or 0
 }
 
-// seen is what a client has shown of something that the user chose. It is all empty if nobody has.
+// seen is what a client has shown of something that the user chose. It is all empty if nobody has. In a
+// copy, it is the file at the target that is to be replaced.
 type seen struct {
 	Kind  wire.EntryKind `json:"kind,omitempty"`
 	Size  *int64         `json:"size,omitempty"`
@@ -191,6 +199,9 @@ type seen struct {
 	Tried string `json:"tried,omitempty"`
 	Left  bool   `json:"left,omitempty"`
 	Last  int64  `json:"last,omitempty"`
+	// Taken is the name that something is not to get because it is taken. The user reads that when the thing has
+	// another one.
+	Taken string `json:"taken,omitempty"`
 }
 
 const itemColumns = `n, transfer, parent, place, kind, source_connection, source_path, target_path,
