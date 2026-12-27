@@ -93,7 +93,7 @@ func TestSecretFromTerminal(t *testing.T) {
 
 func TestInterruptedSecretRestoresTheTerminal(t *testing.T) {
 	f := startFake(t)
-	_, program := openTerminal(t)
+	user, program := openTerminal(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan int, 1)
@@ -111,6 +111,21 @@ func TestInterruptedSecretRestoresTheTerminal(t *testing.T) {
 	}
 	if f.created != nil {
 		t.Error("the connection was added")
+	}
+
+	// The read still goes on, and it knows only the number of the file. As soon as this terminal is closed, that of the next test
+	// can have the number, and the read would take what is typed there. It ends with a line, and turns the echo on again.
+	var state syscall.Termios
+	ioctl(t, program, syscall.TCGETS, unsafe.Pointer(&state))
+	state.Lflag &^= syscall.ECHO
+	ioctl(t, program, syscall.TCSETS, unsafe.Pointer(&state))
+	if _, err := user.WriteString("\n"); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); !echo(t, program); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the read does not end")
+		}
 	}
 }
 

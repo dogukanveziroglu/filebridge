@@ -321,13 +321,19 @@ func (it item) sameContents(tx *sql.Tx) ([]item, error) {
 func (s *Service) unreadChosen(r *run, transfer int64, names *folder) (map[string]wire.Location, error) {
 	unread := map[string]wire.Location{}
 	return unread, s.read(r, func(tx *sql.Tx) error {
-		all, err := list(tx, scanItem, "SELECT "+itemColumns+" FROM items WHERE transfer = ? AND state = 'failed' AND kind = ''", transfer)
+		all, err := list(tx, scanItem, "SELECT "+itemColumns+" FROM items WHERE transfer = ? AND state IN ('scan', 'failed') AND kind = ''", transfer)
+		if err != nil {
+			return err
+		}
 		for _, it := range all {
+			if it.state == stateScan { // the user has just asked for another try, and it still goes first
+				return errWaits
+			}
 			if _, name := split(it.source.Path); !hopeless(it.reason.Code) {
 				unread[names.key(name)] = it.source
 			}
 		}
-		return err
+		return nil
 	})
 }
 

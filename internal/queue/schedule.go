@@ -236,17 +236,40 @@ const unfinishedItems = "SELECT 1 FROM items WHERE transfer = ? AND state IN ('s
 // finish marks a transfer in which nothing is left to do.
 func (s *Service) finish(r *run, t transfer) {
 	_ = s.write(r, func(tx *sql.Tx) error {
+		perhapsJoined, err := foldersLikeUnread(tx, t.n)
+		if err != nil {
+			return err
+		}
 		return exec(tx, sqlf("UPDATE transfers SET state = 'finished', finished_at = ? WHERE n = ? AND state = 'active' AND NOT EXISTS ("+unfinishedItems+" UNION ALL SELECT 1 FROM uploads WHERE transfer = ?)",
 			time.Now().UnixMilli(), t.n, t.n, t.n),
-			sqlf(dropUnchanged, t.n, packJSON(slices.DeleteFunc(slices.Clone(t.connections), s.files.IsLocal))))
+			sqlf(dropUnchanged, t.n, packJSON(slices.DeleteFunc(slices.Clone(t.connections), s.files.IsLocal)), packJSON(perhapsJoined)))
 	})
 }
 
-// dropUnchanged deletes the rows of unchanged files after the end. Nobody reads them any more, except where Retry can still
-// find something: in the content of a folder that could not be read, or in the target folder for something that the user has
-// chosen. If the content of another folder goes to the same place, the rows in all folders below stay too, because they say
-// which of the two has a name there. And what is beside the folders above stays, because leadsBack compares a folder with
-// them. On this computer, a link is seen as one, so that is not needed.
+// foldersLikeUnread returns the chosen folders with the name of something chosen that nobody could read. If that is a folder
+// too, the content of both goes to the same place. Names count as the same here if they are that for any target.
+func foldersLikeUnread(tx *sql.Tx, transfer int64) ([]int64, error) {
+	all, err := list(tx, scanItem, "SELECT "+itemColumns+` FROM items INDEXED BY items_by_place WHERE transfer = ? AND place = 0 AND parent = 0
+		AND source_path <> '' AND (kind = '' AND state = 'failed' OR kind = 'folder' AND inside = 0)`, transfer)
+	unread, folders := map[string]bool{}, []int64{}
+	for _, it := range all {
+		if it.kind == "" {
+			unread[key(it.targetPath, true)] = true
+		}
+	}
+	for _, it := range all {
+		if it.kind == dir && unread[key(it.targetPath, true)] {
+			folders = append(folders, it.n)
+		}
+	}
+	return folders, err
+}
+
+// dropUnchanged deletes the rows of unchanged files after the end of the transfer ?1. Nobody reads them any more, except where
+// Retry can still find something: in the content of a folder that could not be read, or in the target folder for something that
+// the user has chosen. If the content of another folder goes to the same place, the rows in all folders below stay too, because
+// they say which of the two has a name there; ?3 is from foldersLikeUnread. And what is beside the folders above stays, because
+// leadsBack compares a folder with them. On this computer a link is seen as one, so only the servers in ?2 need that.
 const dropUnchanged = `DELETE FROM items WHERE transfer = ?1 AND state = 'unchanged' AND (SELECT state = 'finished' FROM transfers WHERE n = ?1)
 	AND place NOT IN (WITH RECURSIVE again (place, shared) AS (
 		SELECT CASE WHEN kind = '' OR source_path = '' THEN 0 WHEN inside <> 0 THEN inside ELSE n END,
@@ -254,8 +277,7 @@ const dropUnchanged = `DELETE FROM items WHERE transfer = ?1 AND state = 'unchan
 				OR source_path = '' AND (SELECT count(*) FROM items WHERE transfer = ?1 AND place = 0 AND parent = 0) > 1)
 			FROM items WHERE transfer = ?1 AND state = 'failed' AND kind IN ('', 'folder')
 		UNION
-		SELECT n, 1 FROM items WHERE transfer = ?1 AND place = 0 AND kind = 'folder' AND inside = 0 AND source_path <> ''
-			AND lower(target_path) IN (SELECT lower(target_path) FROM items WHERE transfer = ?1 AND state = 'failed' AND kind = '')
+		SELECT value, 1 FROM json_each(?3)
 		UNION -- the order of this join is the quick one, and SQLite would take the other
 		SELECT items.n, 1 FROM again CROSS JOIN items INDEXED BY items_by_place ON items.transfer = ?1 AND items.place = again.place
 			AND items.kind = 'folder' AND items.inside = 0 AND items.source_path <> '' WHERE again.shared

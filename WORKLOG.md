@@ -370,3 +370,9 @@
 - **Also:** new names of folders are all listed by `filebridge transfers ID`, and some texts for people were not true in every case. The entries about the real servers and about the list that jumped belong to #20 and #21. They are here because three branches cannot all add to the end of this file.
 - **Result:** each correction has a test that fails without it. All 422 tests of the queue pass with the race detector.
 - **Files:** `internal/queue/`, `internal/api/routes.go`, `internal/rcl/transfer/replace.go`, `cmd/filebridge/transfers.go`, `docs/design/engine.md`
+
+## 2026-12-27 05:33 — Five rare cases in the corrections of #19
+- **Found (by the reviewer):** if somebody asks for another try while a whole connection is being read, its file could still take the name of the chosen one. Two folders whose names differ only in the case of a letter such as Ä were not seen as the same after an error. A local connection that follows links said that a link had changed. A whole connection was listed as if it had a new name, and that list had states that only the queue knows.
+- **Also:** a test at the terminal failed once in the CI. The read of a password from the test before was still waiting, and it can take what is typed at the next terminal, because it knows only a number. That test waits for its end now.
+- **Result:** each correction has a test that fails without it. All 424 tests of the queue pass with the race detector.
+- **Files:** `internal/queue/plan.go`, `schedule.go`, `move.go`, `service.go`, `cmd/filebridge/transfers.go`, `cmd/filebridge/terminal_linux_test.go`

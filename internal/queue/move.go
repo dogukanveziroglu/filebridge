@@ -421,7 +421,13 @@ func (s *Service) prepareMove(ctx context.Context, r *run, t transfer, it *item)
 			"%q is not at its place in the trash, which is %q; perhaps the trash was emptied, another program has renamed a folder above it, or its disk is not mounted",
 			shown(wire.Location{Connection: row.connection, Path: row.path}), shown(it.source))
 	}
-	if err == nil && (!isLinkOnServer(it.source, found) || s.files.IsLocal(it.source.Connection)) {
+	hasShownTarget := false // the list of a server has: what the link led to can have gone a moment ago, with the same transfer
+	if err == nil && found.Kind == wire.Link {
+		var rules Names
+		rules, err = s.rules(ctx, r, it.source.Connection)
+		hasShownTarget = !rules.ListsLinks
+	}
+	if err == nil && !hasShownTarget {
 		err = it.seen.compare(found)
 	}
 	if err != nil {

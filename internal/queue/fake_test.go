@@ -91,7 +91,8 @@ const markerText = "marker"
 func newFake(connections ...string) *fakeFiles {
 	f := &fakeFiles{servers: map[string]*server{}}
 	for _, c := range connections {
-		f.servers[c] = &server{files: map[string]*data{}, folders: map[string]bool{"": true}, others: map[string]string{}, hidden: map[string]string{}}
+		f.servers[c] = &server{files: map[string]*data{}, folders: map[string]bool{"": true}, others: map[string]string{}, hidden: map[string]string{},
+			names: Names{ListsLinks: c == wire.LocalID}}
 	}
 	return f
 }

@@ -494,8 +494,8 @@ func (s *Service) Items(ctx context.Context, id string, state wire.ItemState, cu
 // Chosen returns one page of what the user has chosen, with the names that it has got. The folders are there too, which
 // Items leaves out.
 func (s *Service) Chosen(ctx context.Context, id, cursor string) (wire.TransferItems, error) {
-	// A folder that was read only in part has failed too, but it was made.
-	return s.page(ctx, id, "place = 0 AND parent = 0 AND (state <> 'failed' OR kind <> 'folder' OR error = problem)", "", cursor)
+	// Three states are only for the queue. A folder that was read only in part has failed too, but it was made.
+	return s.page(ctx, id, "place = 0 AND parent = 0 AND state NOT IN ('scan', 'make', 'unchanged') AND (state <> 'failed' OR kind <> 'folder' OR error = problem)", "", cursor)
 }
 
 func (s *Service) page(ctx context.Context, id, which string, state wire.ItemState, cursor string) (wire.TransferItems, error) {

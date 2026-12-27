@@ -695,7 +695,7 @@ func TestAllNewNames(t *testing.T) {
 	copied.Warnings = []string{more}
 	inPart := item(wire.ItemFailed, "docs/z", "srv/copy/docs/z (2)") // such as every folder from an FTP server
 	inPart.Kind = new(wire.Folder)
-	f.queue.pages = map[string]wire.TransferItems{"chosen": {Items: []wire.TransferItem{item(wire.ItemDone, "docs/x", "srv/copy/docs/x"),
+	f.queue.pages = map[string]wire.TransferItems{"chosen": {Items: []wire.TransferItem{item(wire.ItemDone, "", "srv/copy"), item(wire.ItemDone, "docs/x", "srv/copy/docs/x"),
 		item(wire.ItemDone, "docs/y", "srv/copy/docs/y (2)"), item(wire.ItemFailed, "docs/w", "srv/copy/docs/w (2)"), inPart}}}
 	f.queue.set(copied)
 	const both = "new name: c_1:docs/y: it is at c_1:srv/copy/docs/y (2)\nnew name: c_1:docs/z: it is at c_1:srv/copy/docs/z (2)\n"

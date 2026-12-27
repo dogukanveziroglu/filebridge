@@ -280,6 +280,7 @@ func (t *Files) Names(ctx context.Context, connection string) (queue.Names, erro
 			CaseUnknown:    isFTP(b[0]),
 			VirtualFolders: hasVirtualFolders(b[0]),
 			HidesLinks:     hidesLinks(b[0]),
+			ListsLinks:     b[0].ListsLinks(),
 			Slash:          b[0].Slash(),
 		}
 		return nil

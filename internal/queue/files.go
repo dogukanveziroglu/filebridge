@@ -358,6 +358,8 @@ type Names struct {
 	// HidesLinks is true if the server may not show a symbolic link that leads nowhere, and says that
 	// there is nothing.
 	HidesLinks bool
+	// ListsLinks is true if a list shows a symbolic link as one, and not as what it leads to.
+	ListsLinks bool
 	// Slash is how names at the target write the character ／, or "" if a name stays as it is.
 	// In a path, a ／ alone can also stand for a slash in a name, which only some services
 	// allow, and with a quote sign, as ‛／, it is always the character itself. One backend

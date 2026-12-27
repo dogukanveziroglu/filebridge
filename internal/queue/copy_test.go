@@ -516,6 +516,25 @@ func TestNewNamesOfManyFolders(t *testing.T) {
 	})
 }
 
+// Some states are only for the queue. Clients do not know them, so what is in one is not in the list yet.
+func TestChosenWithoutAState(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t, there, "c_2")
+		b.files.servers["c_2"].put("d/a", "x")
+		b.files.servers["c_2"].down = errUnreachable
+		tr := b.create(wire.KeepBoth, at(there, ""), at("c_2", "d"))
+		time.Sleep(time.Minute)
+		for range 2 {
+			if page, err := b.Chosen(t.Context(), tr.ID, ""); err != nil || len(page.Items) != 0 {
+				t.Errorf("got %+v, %v", page, err)
+			}
+			if _, err := b.Cancel(t.Context(), tr.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
 // A folder that was read only in part has failed, but it is at the target with its new name. One that could not be read at all
 // is not there.
 func TestNewNamesOfFailedFolders(t *testing.T) {

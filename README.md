@@ -110,7 +110,7 @@ folder that they are in, nor your home folder.
 
 ### Replacing files
 
-`filebridge cp --replace` and `cp --update` replace files at the target. The web screens cannot do that yet.
+`filebridge cp --replace` and `cp --update` replace files at the target.
 
 - The old version goes to the trash first, and then the new one gets its name. Nothing is ever
   overwritten. If a server cannot do that, the old file stays, and the new one is not copied.

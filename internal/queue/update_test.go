@@ -1107,13 +1107,18 @@ func TestChosenFileThatCannotBeRead(t *testing.T) {
 // The second of two folders with the same name cannot be read before the user tries again. A file of the first one keeps its
 // name then too, although nothing had to be done for it.
 func TestUnchangedFileKeepsItsName(t *testing.T) {
-	for _, call := range []string{"list c_2:two/d", "list c_2:two"} {
+	for _, test := range []struct{ first, second, call string }{
+		{"d", "d", "list c_2:two/d"},
+		{"d", "d", "list c_2:two"},
+		{"Ä", "ä", "list c_2:two"},       // the target ignores case
+		{"Ä", "A\u0308", "list c_2:two"}, // as macOS writes it
+	} {
 		synctest.Test(t, func(t *testing.T) {
-			b := newBench(t, here, there, "c_2")
-			b.files.servers[there].timeStep = time.Second
-			b.files.servers[here].putAt("one/d/sub/a", "first", time.Unix(5000, 0))
-			b.files.servers["c_2"].putAt("two/d/sub/a", "second", time.Unix(6000, 0))
-			sources := []wire.Location{at(here, "one/d"), at("c_2", "two/d")}
+			b, call := newBench(t, here, there, "c_2"), test.call
+			b.files.servers[there].timeStep, b.files.servers[there].names.IgnoreCase = time.Second, true
+			b.files.servers[here].putAt("one/"+test.first+"/sub/a", "first", time.Unix(5000, 0))
+			b.files.servers["c_2"].putAt("two/"+test.second+"/sub/a", "second", time.Unix(6000, 0))
+			sources := []wire.Location{at(here, "one/"+test.first), at("c_2", "two/"+test.second)}
 			b.finish(b.create(wire.Update, at(there, ""), sources...).ID)
 			b.files.failing(call, 3, errBadLuck)
 			tr := b.finish(b.create(wire.Update, at(there, ""), sources...).ID)
@@ -1123,8 +1128,8 @@ func TestUnchangedFileKeepsItsName(t *testing.T) {
 			if _, err := b.Retry(t.Context(), tr.ID); err != nil {
 				t.Fatal(err)
 			}
-			if tr = b.finish(tr.ID); b.outside(there)["d/sub/a"] != "first" || tr.Files.Skipped != 1 {
-				t.Errorf("%s: %v, %+v", call, b.outside(there), tr.Files)
+			if tr = b.finish(tr.ID); b.outside(there)[test.first+"/sub/a"] != "first" || tr.Files.Skipped != 1 {
+				t.Errorf("%q, %s: %v, %+v", test.second, call, b.outside(there), tr.Files)
 			}
 		})
 	}
@@ -1160,6 +1165,31 @@ func TestLinkThatLeadsBackAfterARetry(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The user asks for another try while the folder of all is being read. So the chosen file that has failed goes first again.
+func TestChosenFileIsTriedAgainMeanwhile(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t, here, there, "c_2")
+		b.files.servers[here].put("f", "of all")
+		b.files.servers["c_2"].put("d/f", "chosen")
+		b.files.failing("list c_2:d", 3, errBadLuck)
+		var tr wire.Transfer
+		isAsked := false
+		b.files.before("list local:", func() error {
+			if !isAsked {
+				isAsked = true
+				if _, err := b.Retry(t.Context(), tr.ID); err != nil {
+					t.Error(err)
+				}
+			}
+			return nil
+		})
+		tr = b.create(wire.Replace, at(there, ""), at(here, ""), at("c_2", "d/f"))
+		if tr = b.finish(tr.ID); b.outside(there)["f"] != "chosen" || tr.Files.Failed != 0 || tr.Files.Skipped != 1 || !isAsked {
+			t.Errorf("got %v, %+v, %q", b.outside(there), tr.Files, b.reasons(tr.ID, wire.ItemFailed))
+		}
+	})
 }
 
 // The server of the first source is away for hours. The last one waits, and that does not look like progress. One

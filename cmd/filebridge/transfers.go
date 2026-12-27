@@ -267,7 +267,7 @@ func (a *app) sayNewNames(ctx context.Context, t wire.Transfer) error {
 			n++
 			// A folder that was read only in part has failed, and all from an FTP server are read like that. It is there all the same.
 			isThere := item.State == wire.ItemDone || isCopy(t) && item.State == wire.ItemFailed && item.Kind != nil && *item.Kind == wire.Folder
-			if !isThere || item.Target == nil || nameOf(was) == nameOf(*item.Target) {
+			if !isThere || item.Target == nil || nameOf(was) == nameOf(*item.Target) || nameOf(was) == "" { // a whole connection has none
 				continue
 			}
 			say(a.out, "new name: %s: it is at %s\n", printPlace(was), printPlace(*item.Target))
