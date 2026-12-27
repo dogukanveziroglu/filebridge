@@ -554,6 +554,31 @@ func TestNewNamesOfFailedFolders(t *testing.T) {
 	})
 }
 
+// The old name of what comes back from the trash is only in the sources of the transfer. So each of them has its line, also a
+// folder that could not be put back.
+func TestNewNamesOfARestore(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		v.put("d/a", "x")
+		v.put("f", "old")
+		v.put("g", "old")
+		removed := b.finish(b.remove(at(there, "d"), at(there, "f"), at(there, "g")).ID)
+		v.put("g", "new")
+		b.files.failing("move c_1:"+plainPath(b.entryPlace("d")), 100, &Refused{Err: errBadLuck, Lasting: true})
+		tr := b.finish(b.putBack(removed.ID).ID)
+		page, err := b.Chosen(t.Context(), tr.ID, "")
+		if err != nil || tr.Files.Failed != 1 || len(page.Items) != len(tr.Sources) {
+			t.Fatalf("got %+v, %v, %+v", page, err, tr)
+		}
+		for n, want := range []string{"d", "f", "g (2)"} {
+			if it := page.Items[n]; it.Target.Path != want || (it.State == wire.ItemFailed) != (n == 0) || !strings.HasPrefix(want, tr.Sources[n].Path) {
+				t.Errorf("%s: got %+v", tr.Sources[n].Path, it)
+			}
+		}
+	})
+}
+
 func TestDeletedConnection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBench(t)

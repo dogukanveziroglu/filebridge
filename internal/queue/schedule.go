@@ -251,14 +251,15 @@ func (s *Service) finish(r *run, t transfer) {
 func foldersLikeUnread(tx *sql.Tx, transfer int64) ([]int64, error) {
 	all, err := list(tx, scanItem, "SELECT "+itemColumns+` FROM items INDEXED BY items_by_place WHERE transfer = ? AND place = 0 AND parent = 0
 		AND source_path <> '' AND (kind = '' AND state = 'failed' OR kind = 'folder' AND inside = 0)`, transfer)
+	name := func(it item) string { return key(writeSlash(it.targetPath, "／"), true) } // only one with a place is written as the target does it
 	unread, folders := map[string]bool{}, []int64{}
 	for _, it := range all {
 		if it.kind == "" {
-			unread[key(it.targetPath, true)] = true
+			unread[name(it)] = true
 		}
 	}
 	for _, it := range all {
-		if it.kind == dir && unread[key(it.targetPath, true)] {
+		if it.kind == dir && unread[name(it)] {
 			folders = append(folders, it.n)
 		}
 	}

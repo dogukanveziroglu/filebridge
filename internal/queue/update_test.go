@@ -1107,15 +1107,16 @@ func TestChosenFileThatCannotBeRead(t *testing.T) {
 // The second of two folders with the same name cannot be read before the user tries again. A file of the first one keeps its
 // name then too, although nothing had to be done for it.
 func TestUnchangedFileKeepsItsName(t *testing.T) {
-	for _, test := range []struct{ first, second, call string }{
-		{"d", "d", "list c_2:two/d"},
-		{"d", "d", "list c_2:two"},
-		{"Ä", "ä", "list c_2:two"},       // the target ignores case
-		{"Ä", "A\u0308", "list c_2:two"}, // as macOS writes it
+	for _, test := range []struct{ first, second, call, slash string }{
+		{"d", "d", "list c_2:two/d", ""},
+		{"d", "d", "list c_2:two", ""},
+		{"Ä", "ä", "list c_2:two", ""},       // the target ignores case
+		{"Ä", "A\u0308", "list c_2:two", ""}, // as macOS writes it
+		{"AC／DC", "AC／DC", "list c_2:two", "‛／"},
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			b, call := newBench(t, here, there, "c_2"), test.call
-			b.files.servers[there].timeStep, b.files.servers[there].names.IgnoreCase = time.Second, true
+			b.files.servers[there].timeStep, b.files.servers[there].names = time.Second, Names{IgnoreCase: true, Slash: test.slash}
 			b.files.servers[here].putAt("one/"+test.first+"/sub/a", "first", time.Unix(5000, 0))
 			b.files.servers["c_2"].putAt("two/"+test.second+"/sub/a", "second", time.Unix(6000, 0))
 			sources := []wire.Location{at(here, "one/"+test.first), at("c_2", "two/"+test.second)}
@@ -1128,7 +1129,7 @@ func TestUnchangedFileKeepsItsName(t *testing.T) {
 			if _, err := b.Retry(t.Context(), tr.ID); err != nil {
 				t.Fatal(err)
 			}
-			if tr = b.finish(tr.ID); b.outside(there)[test.first+"/sub/a"] != "first" || tr.Files.Skipped != 1 {
+			if tr = b.finish(tr.ID); b.outside(there)[writeSlash(test.first, test.slash)+"/sub/a"] != "first" || tr.Files.Skipped != 1 {
 				t.Errorf("%q, %s: %v, %+v", test.second, call, b.outside(there), tr.Files)
 			}
 		})

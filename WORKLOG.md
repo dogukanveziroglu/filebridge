@@ -376,3 +376,10 @@
 - **Also:** a test at the terminal failed once in the CI. The read of a password from the test before was still waiting, and it can take what is typed at the next terminal, because it knows only a number. That test waits for its end now.
 - **Result:** each correction has a test that fails without it. All 424 tests of the queue pass with the race detector.
 - **Files:** `internal/queue/plan.go`, `schedule.go`, `move.go`, `service.go`, `cmd/filebridge/transfers.go`, `cmd/filebridge/terminal_linux_test.go`
+
+## 2026-12-27 12:55 — A test that hung for minutes, and folders with a slash in their name
+- **Found (CI):** a test of an FTP server got no answer for 270 seconds. The tests looked for a free port for Apache, and let it go before Apache had started. In that moment the FTP server of another test got it, and gave a list to the client that was waiting for Apache. Done on purpose, that takes the same 270 seconds.
+- **Done:** such a port stays taken until the tests end, and only the program that is told this port can use it. Tried with all other ports of a small network taken: the system gave none of 50 such ports to anybody else.
+- **Found (by a reviewer):** two folders with a ／ in their name, which some servers write in another way, were not seen as the same after an update. So a file of the second one could take the place of an unchanged one of the first. Another finding was wrong, and has a test now that shows it.
+- **Result:** the corrected rule has a test that fails without it. All 425 tests of the queue pass with the race detector.
+- **Files:** `internal/testssh/port_linux.go`, `internal/rcl/transfer/erase_apache_test.go`, `internal/queue/schedule.go`
