@@ -143,7 +143,10 @@ export function FilesScreen() {
       if (!picked || picked.rows.length === 0) return
       const target = across.view.folder && across.place
       if (!target || !across.view.folder) {
-        toast({ text: 'The other pane has no folder that could be read. Open one there first.', tone: 'danger' })
+        const text = across.view.loading
+          ? 'The folder in the other pane is still being read. Try again in a moment.'
+          : 'The other pane has no folder that could be read. Open one there first.'
+        toast({ text, tone: 'danger' })
         return
       }
       const seen = across.view.folder.entries.filter(({ path }) => !across.leaving.has(path))

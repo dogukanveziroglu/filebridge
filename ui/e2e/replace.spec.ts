@@ -97,7 +97,8 @@ test('update and replace files at a server, and find the old versions in the tra
     await toFiles(page)
     await expect(rule(page)).toHaveText('If a name exists: replace it (only with Copy)')
     await page.reload()
-    await expect(row(left(page), 'site')).toBeVisible()
+    // A copy needs both folders, and the one at the server can come later.
+    for (const pane of [left(page), right(page)]) await expect(row(pane, 'site')).toBeVisible()
     await expect(rule(page)).toHaveText('If a name exists: keep both')
     await copy(page, 'notes\\.txt', '1 file copied')
     await expect(row(right(page), 'notes\\.txt')).toBeVisible()
