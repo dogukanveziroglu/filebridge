@@ -343,3 +343,10 @@
 - **Not changed:** what nobody can see over SFTP (access lists), and a second look at large files after a slow rename. The design says why.
 - **Result:** the tests of the server code pass with the real FTP servers, Samba, Apache and OpenSSH, and the new ones fail without the corrections.
 - **Files:** `internal/rcl/{ftp_connection,replace,rights}.go`, `internal/rcl/transfer/replace.go`, `docs/design/engine.md`
+
+## 2026-12-27 04:07 — The last rounds of the review of #18: permissions after a copy that ends otherwise
+- **Found:** where a server does not say who could use the old file, nobody was told. A copy that replaced nothing in the end, because the old file had gone meanwhile, kept the permissions of that file. And if a change of the permissions stopped halfway, the engine could give back what was not true any more.
+- **Done:** the transfer warns that more or fewer people can perhaps use the new file, and only if one was replaced. A copy that replaces nothing has the permissions of a new file. What the engine knows about them is forgotten before each change that can stop halfway.
+- **Also:** if something else has the name of the new file, the transfer says only what is certain about it.
+- **Result:** each correction has a test that fails without it. #18 is merged, and the CI of `main` passes with it.
+- **Files:** `internal/rcl/rights.go`, `internal/rcl/ftp_connection.go`, `internal/rcl/transfer/replace.go`, `internal/queue/replace.go`
