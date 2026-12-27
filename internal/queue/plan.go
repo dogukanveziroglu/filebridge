@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -319,22 +320,21 @@ func (it item) sameContents(tx *sql.Tx) ([]item, error) {
 // unreadChosen returns what the user has chosen and nobody could read, by the key of its name at the target. If there is
 // certainly nothing to copy, it is not among them.
 func (s *Service) unreadChosen(r *run, transfer int64, names *folder) (map[string]wire.Location, error) {
-	unread := map[string]wire.Location{}
-	return unread, s.read(r, func(tx *sql.Tx) error {
-		all, err := list(tx, scanItem, "SELECT "+itemColumns+" FROM items WHERE transfer = ? AND state IN ('scan', 'failed') AND kind = ''", transfer)
-		if err != nil {
-			return err
-		}
-		for _, it := range all {
-			if it.state == stateScan { // the user has just asked for another try, and it still goes first
-				return errWaits
-			}
-			if _, name := split(it.source.Path); !hopeless(it.reason.Code) {
-				unread[names.key(name)] = it.source
-			}
-		}
-		return nil
+	var all []item
+	err := s.read(r, func(tx *sql.Tx) (err error) {
+		all, err = list(tx, scanItem, "SELECT "+itemColumns+" FROM items WHERE transfer = ? AND state IN ('scan', 'failed') AND kind = ''", transfer)
+		return err
 	})
+	unread := map[string]wire.Location{}
+	for _, it := range all {
+		if it.state == stateScan { // the user has just asked for another try, and it still goes first
+			return nil, cmp.Or(err, errWaits)
+		}
+		if _, name := split(it.source.Path); !hopeless(it.reason.Code) {
+			unread[names.key(name)] = it.source
+		}
+	}
+	return unread, err
 }
 
 // comesAfter is for an item that gets the same place at the target as others that go before it, in a

@@ -1185,9 +1185,17 @@ func TestChosenFileIsTriedAgainMeanwhile(t *testing.T) {
 			}
 			return nil
 		})
+		a := b.listen(0)
 		tr = b.create(wire.Replace, at(there, ""), at(here, ""), at("c_2", "d/f"))
 		if tr = b.finish(tr.ID); b.outside(there)["f"] != "chosen" || tr.Files.Failed != 0 || tr.Files.Skipped != 1 || !isAsked {
 			t.Errorf("got %v, %+v, %q", b.outside(there), tr.Files, b.reasons(tr.ID, wire.ItemFailed))
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		for _, seen := range a.changed {
+			if seen.Reason != nil && seen.Reason.Code == wire.CodeInternal { // as if the database could not be read, which holds up all transfers
+				t.Errorf("it waits: %+v", seen.Reason)
+			}
 		}
 	})
 }
