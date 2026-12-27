@@ -301,6 +301,8 @@ describe('a copy that replaces files', () => {
     const nothing = { files: files(0, 0, 0, 0, { unchanged }) }
     expect(emptyText('all', update(nothing))).toBe('Everything was up to date: 9,988 files')
     expect(emptyText('all', update({ ...nothing, state: 'active', finished_at: null }))).toBe('No file to copy was found so far')
+    // Nobody has looked at the rest of the folders.
+    expect(emptyText('all', update({ ...nothing, state: 'cancelled', scanned: false }))).toBe('No file to copy was found before it was cancelled')
     expect(emptyText('copied', update(nothing))).toBe('No file was copied')
   })
 })

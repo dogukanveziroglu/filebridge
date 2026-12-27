@@ -226,6 +226,34 @@ test('while a copy replaces files, the old versions stay where they are below th
   await expect(entries.getByRole('row', { selected: true })).toHaveText(below ?? '')
 })
 
+test('at the end of the list, the row below the pointer stays there when others go', async ({ page }) => {
+  await page.goto('/trash?connection=local&show=replaced') // 300 versions of one file
+  const entries = page.getByRole('grid', { name: 'Trash' })
+  await entries.press('End')
+  await expect(entries).toHaveAttribute('aria-rowcount', '301')
+  await entries.press('End')
+  const under = () => page.evaluate(() => document.elementFromPoint(300, 450)?.closest('[role="row"]')?.textContent)
+  const isAtEnd = () => entries.evaluate((list) => list.scrollTop + list.clientHeight >= list.scrollHeight - 1)
+  /** Deletes the newest ones for good, which are at the top. */
+  const lose = async (count: number, left: number) => {
+    await page.evaluate((n) => {
+      const { entries: all } = fake.trash.page({ connection: 'local', replaced: true }, null)
+      fake.transfers.eraseTrash({ ids: all.slice(0, n).map(({ id }) => id) })
+    }, count)
+    await expect(entries).toHaveAttribute('aria-rowcount', `${left + 1}`, { timeout: 30_000 })
+  }
+  await expect.poll(isAtEnd).toBe(true)
+  await page.mouse.move(300, 450)
+  await expect.poll(under).toMatch(/^Budget/)
+  const pointed = await under()
+  await lose(60, 240)
+  expect(await under()).toBe(pointed)
+  // Also without the pointer, what is in sight stays there.
+  await page.mouse.move(300, 5)
+  await lose(60, 180)
+  expect(await under()).toBe(pointed)
+})
+
 /** What the page has in its console, for a situation that no click brings about. */
 declare const fake: {
   info: { warnings: string[] }
@@ -234,9 +262,10 @@ declare const fake: {
     create: (request: unknown, bytesPerSecond?: number) => unknown
     list: () => { operation: string }[]
     restoreTrash: (ids: string[]) => { id: string }
+    eraseTrash: (request: { ids: string[] }) => unknown
     control: (id: string, action: string) => unknown
   }
-  trash: { page: (filter: { connection?: string }, cursor: null) => { entries: { id: string; path: string }[] } }
+  trash: { page: (filter: { connection?: string; replaced?: boolean }, cursor: null) => { entries: { id: string; path: string }[] } }
   connections: { id: string; fails?: [code: string, message: string] }[]
 }
 

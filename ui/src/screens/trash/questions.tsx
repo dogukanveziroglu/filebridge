@@ -2,10 +2,11 @@ import { useState } from 'react'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Checkbox } from '../../components/Field'
 import { toast } from '../../components/Toast'
+import { errorTitle, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
 import type { Connection, TrashEntry } from '../../engine/types'
 import { plural } from '../../lib/format'
-import { visibleText } from '../../lib/text'
+import { sentence, visibleText } from '../../lib/text'
 import { baseName, parentOf } from '../transfers/words'
 import { isMissing, type Numbers, questionFor, whatGoes, whereTheyWere } from './words'
 
@@ -75,8 +76,16 @@ export function ForgetQuestion({
     try {
       // Of all that are missing, the engine keeps those that can also be somewhere else. The chosen ones go by their ids.
       let { removed } = await engine.forgetTrash({ ids: entries.map(({ id }) => id) })
-      if (all) removed += (await engine.forgetTrash({ missing: true, ...(connection && { connection }) })).removed
-      toast({ text: `${plural(removed, 'entry', 'entries')} taken off the list` })
+      const taken = () => `${plural(removed, 'entry', 'entries')} taken off the list`
+      try {
+        if (all) removed += (await engine.forgetTrash({ missing: true, ...(connection && { connection }) })).removed
+        toast({ text: taken() })
+      } catch (err) {
+        // The question is over, because the chosen ones are off the list already.
+        const error = toEngineError(err)
+        const why = `${errorTitle(error)}. ${sentence(error.message)}`
+        toast({ text: `${taken()}. The others may still be there: ${why}`, tone: 'danger' })
+      }
     } finally {
       onAnswered() // whatever comes out of it, the list can be old by now
     }

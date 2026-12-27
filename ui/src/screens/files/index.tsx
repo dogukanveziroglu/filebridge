@@ -78,14 +78,16 @@ export function FilesScreen() {
   const { into = {} } = replacing ?? {}
   const isInto = (side: Side) => side in into && samePlace(into[side] ?? null, panes[side].place)
   const ruleFrom = (side: Side): Rule => (replacing && isInto(other(side)) ? replacing.rule : onConflict)
+  // Whoever looks at the target makes that pane the active one, and the next copy still comes from the other one.
+  const source = [active, other(active)].find((side) => panes[side].chosen.length > 0)
+  const present = ruleFrom(source ?? active)
   const choose = (rule: Rule) => {
     setOnConflict(safeRule(rule))
-    const source = [active, other(active)].find((side) => panes[side].chosen.length > 0)
     const targets = sides.filter((side) => side !== source)
     const places = Object.fromEntries(targets.map((side) => [side, panes[side].place]))
     setReplacing(rule === safeRule(rule) ? null : { rule, into: places })
   }
-  const { short, note } = rules[ruleFrom(active)]
+  const { short, note } = rules[present]
   const narrow = useMediaQuery('(max-width: 719px)')
   const tabs = useId()
   const drag = useRef<Drag | null>(null)
@@ -242,7 +244,7 @@ export function FilesScreen() {
             {...(note !== undefined && { icon: 'warning' as const })}
             items={ruleNames.map((name) => ({
               label: rules[name].long,
-              checked: ruleFrom(active) === name,
+              checked: present === name,
               onSelect: () => choose(name),
             }))}
           />

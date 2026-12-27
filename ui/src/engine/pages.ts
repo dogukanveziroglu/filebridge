@@ -33,6 +33,9 @@ const start: Position = { part: 0, cursor: null }
 /** How many pages more than before are read at once to find a row again that has moved down. */
 const furtherAtOnce = 5
 
+/** More rows than any screen has. */
+const aScreen = 200
+
 export interface Waits {
   every: number
   retry: number
@@ -55,13 +58,17 @@ export function inPlace<T extends { id: string }>(shown: readonly T[], fresh: re
 }
 
 /**
- * Whether a list that was read again has not come as far as a row that was held, or as the rows that were below it. Without
- * those, the end of the list would come up to the row and move it on the screen.
+ * Whether a list that was read again has not come as far as a row that was held, or as what the screen had below it. Without
+ * that, the end of the list would come up to the row and move it. If the row has gone, the next one below it that is still
+ * there has its place.
  */
 function lacks<T extends { id: string }>(fresh: readonly T[], shown: readonly T[], held: string | null): boolean {
-  const [before, now] = [shown, fresh].map((rows) => rows.findIndex(({ id }) => id === held))
-  if (before === undefined || now === undefined || before < 0) return false
-  return now < 0 || fresh.length - now < shown.length - before
+  const from = shown.findIndex(({ id }) => id === held)
+  if (from < 0) return false
+  const places = new Map(fresh.map(({ id }, n) => [id, n]))
+  const before = shown.findIndex(({ id }, n) => n >= from && places.has(id))
+  const now = places.get(shown[before]?.id ?? '')
+  return now === undefined || fresh.length - now < Math.min(shown.length - before, aScreen)
 }
 
 /**
@@ -131,7 +138,10 @@ export class PagedList<T extends { id: string }, Head = never> {
     this.held = null
   }
 
-  /** Reads as far as this row from now on, also if new ones above it have pushed it out of the pages. */
+  /**
+   * Reads as far as this row from now on, also if new ones above it have pushed it out of the pages. This is for a
+   * list that is shown in the order of the engine.
+   */
   hold = (id: string | null): void => {
     this.held = id
   }

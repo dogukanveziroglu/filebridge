@@ -534,6 +534,45 @@ test('the way from an erase that has failed leads to the list that has the thing
   expect(await erase('poster.pdf')).toBe(`?connection=${shop}`)
 })
 
+test('the way to the trash does not pull anybody back who has gone on meanwhile', async () => {
+  const flyer = fake.trash.put('c_7yq4d2xj5mce', 'flyers', folder({}), daysAgo(3))
+  fake.transfers.eraseTrash({ ids: [flyer] })
+  await step(2)
+  let release = () => {}
+  const slow = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const trash = store.client.trash.bind(store.client)
+  vi.spyOn(store.client, 'trash').mockImplementation(async (...args) => {
+    await slow
+    return trash(...args)
+  })
+  show()
+  const button = () => rowOf('flyers').getByRole('button', { name: 'Open the trash' })
+  await user.click(button())
+  act(() => navigate('files', { left: 'local:srv' }))
+  release()
+  await waitFor(() => expect(button().getAttribute('aria-busy')).not.toBe('true'))
+  expect(window.location.pathname).toBe('/files')
+})
+
+test('an engine that never answers does not close the way to the trash', async () => {
+  const flyer = fake.trash.put('c_7yq4d2xj5mce', 'flyers', folder({}), daysAgo(3))
+  fake.transfers.eraseTrash({ ids: [flyer] })
+  await step(2)
+  const patience = new AbortController()
+  vi.spyOn(AbortSignal, 'timeout').mockReturnValue(patience.signal)
+  const never = (signal: AbortSignal | undefined) =>
+    new Promise<never>((_, reject) => signal?.addEventListener('abort', () => reject(new DOMException('', 'TimeoutError'))))
+  vi.spyOn(store.client, 'trash').mockImplementation((_, signal) => never(signal))
+  vi.spyOn(store.client, 'transferItems').mockImplementation((_id, _query, signal) => never(signal))
+  show()
+  await user.click(rowOf('flyers').getByRole('button', { name: 'Open the trash' }))
+  expect(window.location.pathname).toBe('/transfers')
+  act(() => patience.abort())
+  await waitFor(() => expect(window.location.pathname + window.location.search).toBe('/trash?connection=c_7yq4d2xj5mce'))
+})
+
 test('removing an erase from the list says that the trash knows the reasons too', async () => {
   fake.trash.put('c_7yq4d2xj5mce', 'flyers', folder({}), daysAgo(3))
   fake.transfers.eraseTrash({ ids: fake.trash.page({}, null).entries.map((entry) => entry.id) })

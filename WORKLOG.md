@@ -355,9 +355,3 @@
 - **Found and corrected:** uploads over FTP with TLS 1.3 broke, because rclone closed the connection of a file before the server had read its end. A server that takes no more connections looked like a wrong password (ProFTPD) or like broken encryption (vsftpd), so transfers waited for the user. After a restart of an FTP or SMB server, the first four lists failed. A WebDAV server that takes only Digest is named now.
 - **Open:** an SSH server that ends every session at once is sometimes called unreachable. vsftpd is tried without a password, because it needs root for one. A certificate that nobody has signed has to be trusted by the computer.
 - **Files:** `internal/rcl/transfer/ftp_upload.go`, `internal/rcl/dead.go`, `internal/rcl/errors.go`, `internal/acceptance/guardedservers_linux_test.go`, `scripts/ci-packages.sh`
-
-## 2026-12-27 03:23 — A long list that jumped under the pointer
-- **Found:** a browser test failed now and then. While a copy puts old versions into the trash, their list was read again only as far as the row under the pointer. If that was the last one of a page, the list ended there and jumped, and a click hit another row.
-- **Done:** the rows below it are read too, and so is a row that somebody points at only while the list is being read.
-- **Result:** two tests fail without the correction, and the browser test passes 60 times in a row.
-- **Files:** `ui/src/engine/pages.ts`, `ui/src/screens/transfers/items.test.ts`, `ui/e2e/fake.spec.ts`

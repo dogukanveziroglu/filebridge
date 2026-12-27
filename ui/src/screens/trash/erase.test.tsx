@@ -465,6 +465,29 @@ test('an entry goes off the list here too if only the answer to that was lost', 
   await waitFor(() => expect(screen.queryByRole('row', { name: /^a\.txt/ })).toBeNull())
 })
 
+test('if only the others cannot be taken off the list, nobody is offered to keep what is off it', async () => {
+  const id = put('srv/a.txt')
+  put('srv/b.txt')
+  fake.trash.edit(() => ({ problem: missing }))
+  show()
+  await user.pointer({ keys: '[MouseRight]', target: await row('a\\.txt') })
+  await user.click(screen.getByRole('menuitem', { name: 'Take off the list' }))
+  await user.click(screen.getByRole('checkbox'))
+  const forgetTrash = store.client.forgetTrash.bind(store.client)
+  vi.spyOn(store.client, 'forgetTrash').mockImplementation(async (which) => {
+    if (which.missing) throw new EngineError({ code: 'internal', message: 'the database is busy', retryable: false })
+    return forgetTrash(which)
+  })
+  await answer('Take off the list')
+  expect(
+    await screen.findByText('1 entry taken off the list. The others may still be there: Something went wrong inside filebridge. The database is busy.'),
+  ).toBeTruthy()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(fake.trash.page({}, null).entries.map((entry) => entry.id)).not.toContain(id)
+  await waitFor(() => expect(screen.queryByRole('row', { name: /^a\.txt/ })).toBeNull())
+  expect(await row('b\\.txt')).toBeTruthy()
+})
+
 test('an entry that is missing can be taken off the list, alone or with all others', async () => {
   for (const name of ['a', 'b', 'c']) put(`srv/${name}.txt`)
   put('daily/d.txt', file(1), backup)

@@ -391,6 +391,46 @@ test('the list follows a copy that replaces files while it runs', async () => {
   await row('c\\.html')
 })
 
+/** So many new old versions come, and the list has them. */
+async function more(count: number) {
+  const before = fake.trash.page({ replaced: true }, null).totals?.things ?? 0
+  for (let n = 0; n < count; n++) replaced(`srv/new/${before + n}.html`)
+  act(() => void document.dispatchEvent(new Event('visibilitychange')))
+  await waitFor(() => expect(tabs()).toContain(`Replaced${before + count}`))
+}
+
+test('what is selected stays selected, however many new old versions come', async () => {
+  for (let n = 0; n < 150; n++) replaced(`srv/${n}.html`)
+  act(() => navigate('trash', { show: 'replaced' }))
+  show()
+  await row('149')
+  act(() => screen.getByRole('grid').focus())
+  await user.keyboard('{Control>}a{/Control}')
+  await user.hover(button('Put back'))
+  await more(120)
+  expect(screen.getByText(/^150 of 270 /)).toBeTruthy()
+  // The pointer is on a row far above them.
+  await user.hover(await row('269'))
+  await more(200)
+  expect(screen.getByText(/^150 of 470 /)).toBeTruthy()
+  await press('Put back')
+  await waitFor(() => expect(fake.transfers.list()[0]?.operation).toBe('restore'))
+  expect(fake.transfers.list()[0]?.sources).toHaveLength(150)
+})
+
+test('an entry whose details are open does not count as gone when many new ones come', async () => {
+  replaced('srv/a.html')
+  act(() => navigate('trash', { show: 'replaced' }))
+  show()
+  await user.dblClick(await row('a\\.html'))
+  const dialog = screen.getByRole('dialog', { name: 'a.html' })
+  await user.hover(within(dialog).getByRole('button', { name: 'Put back' }))
+  await more(250)
+  expect(dialog.textContent).not.toContain('It is not in the trash any more.')
+  await answer('Put back')
+  await waitFor(() => expect(fake.transfers.list()[0]).toMatchObject({ operation: 'restore', sources: [{ path: 'srv/a.html' }] }))
+})
+
 test('only what can change the trash is a sign to read it again', () => {
   const running = { state: 'active' as const, finished_at: null }
   // Such a copy changes several times in a second, and the trash stays the same.

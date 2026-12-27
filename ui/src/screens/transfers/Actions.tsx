@@ -18,6 +18,9 @@ import { cancelText, connectionsOf, countOf, hasEnded, needsALook, oldVersionsOf
 
 type ActionName = 'pause' | 'resume' | 'cancel' | 'retry' | 'open' | 'remove' | 'solve' | 'restore'
 
+/** How long the way to the trash waits for the engine to say which list it leads to. */
+const patience = 3_000
+
 const oldVersionsTip = 'The files that were replaced went to the trash. What is still there can be put back one by one, or deleted for good.'
 
 /**
@@ -72,9 +75,11 @@ export function Actions({
   const openTrash = async () => {
     const [connection, ...others] = connectionsOf(transfer)
     const only = others.length === 0 ? connection : undefined
+    const { href } = window.location
     // If there is no answer, the trash says why.
     const show = await listWithFailed(store.client, id, only).catch(() => undefined)
-    navigate('trash', { connection: only, show })
+    // Whoever has gone on to something else meanwhile stays there.
+    if (window.location.href === href) navigate('trash', { connection: only, show })
   }
   const review = async () => {
     const found = await openQuestion(store.client, transfer, seen)
@@ -181,10 +186,11 @@ export function Actions({
  * undefined for the first one. Only the first page of each list is read, because the list can be very long.
  */
 async function listWithFailed(client: EngineClient, transfer: string, connection: string | undefined): Promise<'replaced' | undefined> {
+  const signal = AbortSignal.timeout(patience)
   const [{ items }, deleted, replaced] = await Promise.all([
-    client.transferItems(transfer, { state: 'failed' }),
-    client.trash({ connection: connection ?? null, replaced: false }),
-    client.trash({ connection: connection ?? null, replaced: true }),
+    client.transferItems(transfer, { state: 'failed' }, signal),
+    client.trash({ connection: connection ?? null, replaced: false }, signal),
+    client.trash({ connection: connection ?? null, replaced: true }, signal),
   ])
   const failed = new Set(items.map(({ source }) => `${source.connection}:${source.path}`))
   const has = ({ entries }: Trash) => entries.some((entry) => failed.has(`${entry.connection}:${entry.place}`))

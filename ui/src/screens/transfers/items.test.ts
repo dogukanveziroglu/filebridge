@@ -191,6 +191,56 @@ test('the rows below a held one stay too, or the end of the list would come up t
   expect(state.asked).toEqual(['all start', 'all n', 'all p'])
 })
 
+/** A list of very many rows, 200 in a page, whose first row is held. `reads` changes the rows and counts the requests. */
+async function manyRows() {
+  const state = { rows: Array.from({ length: 10_000 }, (_, n) => row(`r${n}`)), asked: 0 }
+  const page = async (cursor: string | null) => {
+    state.asked++
+    const from = state.rows.findIndex(({ id }) => id === cursor) + 1
+    const items = state.rows.slice(from, from + 200)
+    return { items, next: from + 200 < state.rows.length ? (items.at(-1)?.id ?? null) : null }
+  }
+  const list = new PagedList([page], (_, fresh) => [...fresh], { every: 0, retry: 0 })
+  closing.push(list.open())
+  await until(() => expect(list.getView().items).toHaveLength(200))
+  const reads = async (rows: TransferItem[]) => {
+    state.rows = rows
+    state.asked = 0
+    list.touch()
+    await until(() => expect(list.getView().items?.[0]?.id).toBe(rows[0]?.id))
+    return state.asked
+  }
+  return { state, list, reads }
+}
+
+test('rows that go while they are held do not make the list longer and longer', async () => {
+  const { state, list, reads } = await manyRows()
+  const asked: number[] = []
+  for (let n = 0; n < 6; n++) {
+    list.hold(state.rows[0]?.id ?? null)
+    asked.push(await reads(state.rows.slice(1)))
+  }
+  expect(Math.max(...asked)).toBeLessThanOrEqual(2)
+})
+
+test('single new rows above a held one do not make the list longer and longer', async () => {
+  const { state, list, reads } = await manyRows()
+  list.hold('r0')
+  const asked: number[] = []
+  for (let n = 0; n < 12; n++) asked.push(await reads([row(`new ${n}`), ...state.rows]))
+  expect(Math.max(...asked)).toBeLessThanOrEqual(2)
+  expect(list.getView().items?.some(({ id }) => id === 'r199')).toBe(true)
+})
+
+test('if the held row goes while new ones come, those around it stay', async () => {
+  const { state, list, reads } = await manyRows()
+  list.hold('r150')
+  await reads([...Array.from({ length: 120 }, (_, n) => row(`new ${n}`)), ...state.rows.filter(({ id }) => id !== 'r150')])
+  const items = list.getView().items?.map(({ id }) => id)
+  expect(items).toContain('r149')
+  expect(items).toContain('r199')
+})
+
 test('a row that is held only while the list is read stays too', async () => {
   const { state, list } = engine(['m', 'n'].map((id) => row(id)))
   const files = list()

@@ -110,14 +110,24 @@ export function VirtualList<T>({
   const [first, setFirst] = useState(0)
   // The current row, by its key. The index is where to go on if the item has disappeared.
   const [current, setCurrent] = useState({ key: initialKey, index: -1 })
+  const [known, setKnown] = useState(items) // the index is about these
   // Where a selection with Shift begins.
   const anchor = useRef<string | undefined>(initialKey)
   const typed = useRef({ text: '', at: 0 })
   const wasSelected = useRef(false)
 
   const indexes = useMemo(() => new Map(items.map((item, index) => [keyOf(item), index])), [items, keyOf])
-  const active =
-    (current.key === undefined ? undefined : indexes.get(current.key)) ?? Math.min(current.index, items.length - 1)
+  const place = current.key === undefined ? undefined : indexes.get(current.key)
+  if (known !== items) {
+    setKnown(items)
+    // Rows can come and go above it. If it has gone itself, its place is that of the next one that is still there.
+    const isThere = (item: T) => indexes.has(keyOf(item))
+    const near = () => known.slice(current.index).find(isThere) ?? known.slice(0, current.index).findLast(isThere)
+    const next = place === undefined && current.index >= 0 ? near() : undefined
+    const index = next === undefined ? place : indexes.get(keyOf(next))
+    if (index !== undefined && index !== current.index) setCurrent({ ...current, index })
+  }
+  const active = place ?? Math.min(current.index, items.length - 1)
 
   useLayoutEffect(() => {
     const element = box.current
@@ -174,20 +184,25 @@ export function VirtualList<T>({
   const pointed = useRef<string | null>(null)
   const drawn = useRef(items)
   const lifted = useRef(0) // how far the list has gone away from its top by itself
+  const stood = useRef(0) // where it was with the rows that are drawn
   const holdRows = () => {
     const element = box.current
     if (!element || !onHold) return
     const old = drawn.current
     drawn.current = items
     const isThere = (item: T) => indexes.has(keyOf(item))
-    const isAtTop = element.scrollTop === 0 || element.scrollTop === lifted.current
+    // With fewer rows, the browser has moved a list that was near its end to the new end already.
+    const isCut = old !== items && element.scrollTop + element.clientHeight >= element.scrollHeight - 1
+    const top = isCut ? Math.max(element.scrollTop, stood.current) : element.scrollTop
+    const isAtTop = top === 0 || top === lifted.current
     const kept =
       old.find((item) => keyOf(item) === pointed.current && isThere(item)) ??
-      (isAtTop ? undefined : old.slice(Math.floor(element.scrollTop / size.row)).find(isThere))
+      (isAtTop ? undefined : old.slice(Math.floor(top / size.row)).find(isThere))
     if (kept !== undefined) {
       const by = (indexes.get(keyOf(kept)) ?? 0) - old.indexOf(kept)
-      if (by !== 0) element.scrollTop += by * size.row
+      if (by !== 0) element.scrollTop = top + by * size.row
     } else if (isAtTop) element.scrollTop = 0
+    stood.current = element.scrollTop
     lifted.current = isAtTop ? element.scrollTop : 0
     setFirst(Math.floor(element.scrollTop / size.row))
     onHold(kept === undefined ? null : keyOf(kept))

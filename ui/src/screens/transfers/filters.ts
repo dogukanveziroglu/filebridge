@@ -48,7 +48,10 @@ export function emptyText(filter: FilterName, transfer: Transfer): string {
   switch (filter) {
     case 'all':
       // The files are not in the list, because nothing was to do with them.
-      if (upToDate(transfer) !== null) return hasEnded(transfer) ? `${upToDate(transfer)}` : 'No file to copy was found so far'
+      if (upToDate(transfer) !== null) {
+        if (transfer.state === 'finished') return `${upToDate(transfer)}`
+        return `No file to copy was found${transfer.state === 'cancelled' ? ' before it was cancelled' : soFar}`
+      }
       if (transfer.scanned) return transfer.operation === 'copy' ? 'There are no files in this transfer' : 'There is nothing in this transfer'
       return hasEnded(transfer) ? 'The folders were not read, so no files are known' : 'No files found so far'
     case 'failed':

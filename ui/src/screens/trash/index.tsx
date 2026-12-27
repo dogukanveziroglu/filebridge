@@ -338,6 +338,11 @@ function Entries({
   // What the list knows about it goes on while the dialog is open.
   const present = items.find(({ id }) => id === shown?.id)
   const open = present ?? shown
+  // What is selected or open must not go out of the pages either. The lowest row keeps all that are above it.
+  const holdAll = (key: string | null) => {
+    const ids = [key, shown?.id, chosen.at(-1)?.id]
+    hold(items.findLast(({ id }) => ids.includes(id))?.id ?? null)
+  }
   return (
     <>
       {error && <ErrorPanel title="This list could not be read again and may be old" error={error} onRetry={retry} />}
@@ -349,7 +354,7 @@ function Entries({
         keyOf={keyOf}
         textOf={textOf}
         // A copy that replaces files puts new rows at the top all the time.
-        onHold={hold}
+        onHold={holdAll}
         selected={selected}
         onSelect={onSelect}
         onOpen={(row) => {

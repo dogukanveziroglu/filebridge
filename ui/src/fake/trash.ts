@@ -53,15 +53,17 @@ export class FakeTrash {
   page(filter: TrashFilter, cursor: string | null): Trash {
     const all = this.matching(filter)
     const inside = this.inside()
-    const from = cursor === null ? 0 : Number(cursor)
-    const next = from + pageSize
+    // As in the engine, the cursor is an entry and no index: others can go between two pages.
+    const rest = cursor === null ? all : all.filter((entry) => numberOf(entry) < Number(cursor))
+    const page = rest.slice(0, pageSize)
+    const last = page.at(-1)
     return {
-      entries: all.slice(from, next).map((entry) => {
+      entries: page.map((entry) => {
         const operation = this.users.takes(entry)?.operation
         const holds = inside.get(entry.id)?.length ?? 0
         return { ...entry, holds, restoring: operation === 'restore', erasing: operation === 'erase' }
       }),
-      next: next < all.length ? String(next) : null,
+      next: last && page.length < rest.length ? String(numberOf(last)) : null,
       totals: cursor === null ? this.totals(all, inside) : null,
     }
   }
@@ -173,9 +175,9 @@ export class FakeTrash {
     return this.erasable(all, this.inside()).filter(({ problem, unclear }) => problem?.code === 'path_not_found' && !unclear).map(({ id }) => id)
   }
 
-  /** Takes entries off the list, and leaves everything where it is. */
+  /** Takes entries off the list, and leaves everything where it is. One that is not there any more is no error. */
   drop(ids: readonly string[]): TrashEntry[] {
-    const entries = this.free(ids)
+    const entries = this.free(ids.filter((id) => this.entries.has(id)))
     const fine = entries.find(({ problem }) => problem === null)
     if (fine) throw new Failure('bad_request', `"${nameOf(fine.path)}" has no problem, so it stays in the list`, { field: 'ids' })
     for (const { id } of entries) this.entries.delete(id)

@@ -169,6 +169,28 @@ test('after its item is gone, the row at the same place is the current one', asy
   expect(current()).toBe('blueberry')
 })
 
+test('after its item is gone, the keys go on beside it, however many rows have come or gone above it', async () => {
+  const user = userEvent.setup()
+  const without = (...gone: number[]) => many.filter((_, n) => !gone.includes(n))
+  const { rerender } = render(<List items={many} />)
+  await user.tab()
+  rerender(<List items={many} goTo={{ key: 'i105' }} />)
+  expect(current()).toBe('file 105')
+  rerender(<List items={[...newer(50), ...many]} />)
+  rerender(<List items={[...newer(50), ...without(105)]} />)
+  expect(current()).toBe('file 106')
+  // Both at once, and the place goes on moving.
+  rerender(<List items={[...newer(90), ...without(3, 105, 106)]} />)
+  expect(current()).toBe('file 107')
+  rerender(<List items={[...newer(99), ...many.slice(0, 100)]} />)
+  expect(current()).toBe('file 99')
+  // It is the same one again when it comes back, for example from behind a filter.
+  rerender(<List items={many} />)
+  expect(current()).toBe('file 105')
+  await user.keyboard('{ArrowDown}')
+  expect(selection).toEqual(['i106'])
+})
+
 test('the header sorts, and a screen can take a key for itself', async () => {
   const user = userEvent.setup()
   const onSort = vi.fn<(sort: object) => void>()

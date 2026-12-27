@@ -283,6 +283,21 @@ test('the choice can come before the user has gone to the files, or from the pan
   expect(list()[0]).toMatchObject({ target: { connection: backup }, on_conflict: 'replace' })
 })
 
+test('the button speaks of the copy that can come next, also while somebody looks at the target', async () => {
+  show()
+  await user.click(await row('Left', 'site'))
+  await row('Right', 'photos')
+  act(() => pane('Right').getByRole('grid').focus())
+  await choose(/^Replace it:/)
+  expect(ruleButton().textContent).toBe('If a name exists: replace it (only with Copy)')
+  await user.click(ruleButton())
+  expect(screen.getByRole('menuitemradio', { name: /^Replace it:/ }).getAttribute('aria-checked')).toBe('true')
+  await user.keyboard('{Escape}')
+  await user.click(copyButton())
+  await work(1)
+  expect(list()[0]).toMatchObject({ target: { connection: backup }, on_conflict: 'replace' })
+})
+
 test('Ctrl+Z after a copy that has replaced files puts nothing back, also nothing older, and says why', async () => {
   show()
   await deleteOne('backup')

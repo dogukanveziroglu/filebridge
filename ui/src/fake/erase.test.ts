@@ -327,6 +327,18 @@ test('entries with a problem can be taken off the list, one by one or all that a
   expect(await client.forgetTrash({ missing: true, connection: 'local' })).toMatchObject({ removed: 1, entries: [{ id: srv, path: 'srv/backup', place }] })
   expect((await entries()).map((entry) => entry.id)).not.toContain(srv)
   expect(node('srv/.filebridge-trash')).not.toBeNull()
+  // Somebody else was faster, and that is no error.
+  expect(await client.forgetTrash({ ids: [srv] })).toEqual({ removed: 0, entries: [] })
+})
+
+test('a page goes on where the one before has ended, also if entries have gone meanwhile', async () => {
+  for (let n = 0; n < 250; n++) fake.trash.put('local', `srv/${n}`, file(1), daysAgo(9))
+  const first = await client.trash()
+  expect(first.entries).toHaveLength(200)
+  await run(client.eraseTrash({ ids: first.entries.slice(0, 100).map(({ id }) => id) }))
+  const { entries: rest, next } = await client.trash({ cursor: first.next })
+  expect(rest.map(({ path }) => path)).toEqual(Array.from({ length: 50 }, (_, n) => `srv/${49 - n}`))
+  expect(next).toBeNull()
 })
 
 test('nothing goes along with a chosen entry that the user has not seen', async () => {
