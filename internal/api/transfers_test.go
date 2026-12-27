@@ -56,6 +56,10 @@ func (q *fakeQueue) Items(_ context.Context, id string, state wire.ItemState, cu
 	_, err := q.note("items", id, state, cursor)
 	return q.items, err
 }
+func (q *fakeQueue) Chosen(_ context.Context, id, cursor string) (wire.TransferItems, error) {
+	_, err := q.note("chosen", id, cursor)
+	return q.items, err
+}
 func (q *fakeQueue) Pause(_ context.Context, id string) (wire.Transfer, error) {
 	return q.note("pause", id)
 }
@@ -92,6 +96,7 @@ func TestTransferRoutes(t *testing.T) {
 		{"GET /v1/transfers/t_1", "", http.StatusOK, "get t_1"},
 		{"GET /v1/transfers/t_1/items", "", http.StatusOK, "items t_1"},
 		{"GET /v1/transfers/t_1/items?state=failed&cursor=x%2B1", "", http.StatusOK, "items t_1 failed x+1"},
+		{"GET /v1/transfers/t_1/items?chosen=true&cursor=x%2B1", "", http.StatusOK, "chosen t_1 x+1"},
 		{"POST /v1/transfers/t_1/pause", "", http.StatusOK, "pause t_1"},
 		{"POST /v1/transfers/t_1/resume", "", http.StatusOK, "resume t_1"},
 		{"POST /v1/transfers/t_1/cancel", "", http.StatusOK, "cancel t_1"},
@@ -136,6 +141,11 @@ func TestTransferRoutes(t *testing.T) {
 	f := newFixture()
 	wantError(t, f.do(http.MethodDelete, "/v1/transfers/", "", nil), wire.CodeBadRequest)
 	wantError(t, f.do(http.MethodDelete, "/v1/transfers", "", nil), wire.CodeBadRequest)
+	for _, query := range []string{"chosen=1", "chosen=", "chosen=true&state=done"} {
+		if e := wantError(t, f.do(http.MethodGet, "/v1/transfers/t_1/items?"+query, "", nil), wire.CodeBadRequest); e.Details == nil || e.Details.Field != "chosen" {
+			t.Errorf("%s: %+v", query, e)
+		}
+	}
 	// A field that would change the meaning must not be ignored.
 	wantError(t, f.do(http.MethodPost, "/v1/transfers", `{"sources":[],"target":{},"move":true}`, nil), wire.CodeBadRequest)
 	if f.queue.call != "" {
@@ -156,9 +166,10 @@ func TestSecretsInTransfers(t *testing.T) {
 	f.queue.transfer = secretive()
 	f.queue.items.Items = []wire.TransferItem{{ID: "i", Error: &wire.ErrorPayload{Message: "item " + password}}, {ID: "j"}}
 	for path, want := range map[string]string{
-		"/v1/transfers":           "warning [redacted]",
-		"/v1/transfers/t_1":       "reason [redacted]",
-		"/v1/transfers/t_1/items": "item [redacted]",
+		"/v1/transfers":                       "warning [redacted]",
+		"/v1/transfers/t_1":                   "reason [redacted]",
+		"/v1/transfers/t_1/items":             "item [redacted]",
+		"/v1/transfers/t_1/items?chosen=true": "item [redacted]",
 	} {
 		w := f.do(http.MethodGet, path, "", nil)
 		if body := w.Body.String(); w.Code != http.StatusOK || strings.Contains(body, password) || !strings.Contains(body, want) {

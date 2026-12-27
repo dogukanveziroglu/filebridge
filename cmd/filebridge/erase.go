@@ -313,7 +313,7 @@ func (a *app) sayWhatGoes(totals wire.TrashTotals, scope string, things []string
 // sayWhatIsCounted explains why a transfer has fewer entries than things were announced.
 func (a *app) sayWhatIsCounted(things int64, t wire.Transfer) {
 	if t.Files.Total < things {
-		say(a.errOut, "The transfer counts %s for that, because what is inside of a deleted folder goes with it.\n", count(t.Files.Total, "entry", "entries"))
+		say(a.errOut, "The transfer counts %s for that: what is inside of a deleted folder goes with it, and something can have left the trash meanwhile.\n", count(t.Files.Total, "entry", "entries"))
 	}
 }
 

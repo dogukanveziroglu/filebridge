@@ -398,7 +398,7 @@ func (s *Service) views(ctx context.Context, where string, args ...any) ([]wire.
 				v.Warnings = append(v.Warnings, outdatedText(t))
 			}
 			if t.moreWarnings > 0 {
-				v.Warnings = append(v.Warnings, fmt.Sprintf("Warnings that are not shown here: %d. The list of files has all new names, and the log of the engine all copies that could not be deleted.", t.moreWarnings))
+				v.Warnings = append(v.Warnings, fmt.Sprintf("Warnings that are not shown here: %d. All new names are listed by \"filebridge transfers %s\", and the log of the engine has all copies that could not be deleted.", t.moreWarnings, t.id))
 			}
 			if t.state == cancelled && !working[t.id] { // otherwise it is a matter of a moment
 				rests, err := list(tx, scanUpload, "SELECT "+uploadColumns+" FROM uploads WHERE transfer = ? ORDER BY item = 0, n", t.n)
@@ -488,6 +488,17 @@ func (s *Service) view(t transfer, scanned bool) wire.Transfer {
 // Items returns one page of the files of a transfer. An empty state means all, and an empty
 // cursor the first page.
 func (s *Service) Items(ctx context.Context, id string, state wire.ItemState, cursor string) (wire.TransferItems, error) {
+	return s.page(ctx, id, "shown AND state <> 'unchanged'", state, cursor)
+}
+
+// Chosen returns one page of what the user has chosen, with the names that it has got. The folders are there too, which
+// Items leaves out.
+func (s *Service) Chosen(ctx context.Context, id, cursor string) (wire.TransferItems, error) {
+	// A folder that was read only in part has failed too, but it was made.
+	return s.page(ctx, id, "place = 0 AND parent = 0 AND (state <> 'failed' OR kind <> 'folder' OR error = problem)", "", cursor)
+}
+
+func (s *Service) page(ctx context.Context, id, which string, state wire.ItemState, cursor string) (wire.TransferItems, error) {
 	page := wire.TransferItems{Items: []wire.TransferItem{}}
 	var after int64
 	if cursor != "" {
@@ -525,7 +536,7 @@ func (s *Service) Items(ctx context.Context, id string, state wire.ItemState, cu
 		if stored == queued && (state == wire.ItemCancelled) != (t.state == cancelled) {
 			return nil
 		}
-		query := "SELECT " + itemColumns + " FROM items WHERE transfer = ? AND n > ? AND shown AND state <> 'unchanged'"
+		query := "SELECT " + itemColumns + " FROM items WHERE transfer = ? AND n > ? AND " + which
 		args := []any{t.n, after}
 		if stored != "" {
 			query += " AND state = ?"
@@ -843,7 +854,8 @@ func (s *Service) goOn(ctx context.Context, id string, check func(*sql.Tx, trans
 			defer s.mu.Unlock()
 			s.recheck(append(withStore(t.allConnections()), database, t.id)...)
 		}
-		return append(changes, sqlf("UPDATE items SET not_before = 0 WHERE transfer = ? AND state IN ('scan', 'make', 'queued') AND not_before > 0", t.n)), nil
+		return append(changes, sqlf("UPDATE items SET not_before = 0 WHERE transfer = ? AND state IN ('scan', 'make', 'queued') AND not_before > 0", t.n),
+			sqlf("UPDATE uploads SET not_before = 0 WHERE transfer = ? AND not_before > 0", t.n)), nil
 	})
 	if err != nil {
 		return wire.Transfer{}, err

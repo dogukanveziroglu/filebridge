@@ -315,7 +315,7 @@ func (s *Service) stepIn(ctx context.Context, r *run, t transfer, it item, folde
 		}
 		return err
 	}, folder.Connection)
-	if noAnswer(err) {
+	if noAnswer(err) || wire.CodeOf(err) == wire.CodeRemoteError && it.attempts < len(retryPauses) { // it can be bad luck
 		return 0, err
 	}
 	if err != nil {

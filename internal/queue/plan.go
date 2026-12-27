@@ -287,7 +287,7 @@ func findChosen(tx *sql.Tx, t transfer, names *folder) (*chosen, error) {
 			if !t.replaces() || name == "" || names.isSpelledOtherwise(name) != isLater {
 				continue
 			}
-			k := key(writeSlash(name, names.slash), names.ignoreCase)
+			k := names.key(name)
 			c.before[it.n], last[k] = last[k], it.n
 		}
 	}
@@ -314,6 +314,21 @@ func (it item) sameContents(tx *sql.Tx) ([]item, error) {
 		return list(tx, scanItem, query+"(kind = '' AND state = 'scan' OR source_path = '' AND n < ?)", it.transfer, it.place, it.n)
 	}
 	return list(tx, scanItem, query+"(n = ? OR inside = ? AND n < ?)", it.transfer, it.place, it.inside, it.inside, it.n)
+}
+
+// unreadChosen returns what the user has chosen and nobody could read, by the key of its name at the target. If there is
+// certainly nothing to copy, it is not among them.
+func (s *Service) unreadChosen(r *run, transfer int64, names *folder) (map[string]wire.Location, error) {
+	unread := map[string]wire.Location{}
+	return unread, s.read(r, func(tx *sql.Tx) error {
+		all, err := list(tx, scanItem, "SELECT "+itemColumns+" FROM items WHERE transfer = ? AND state = 'failed' AND kind = ''", transfer)
+		for _, it := range all {
+			if _, name := split(it.source.Path); !hopeless(it.reason.Code) {
+				unread[names.key(name)] = it.source
+			}
+		}
+		return err
+	})
 }
 
 // comesAfter is for an item that gets the same place at the target as others that go before it, in a
@@ -575,7 +590,11 @@ func (f *folder) place(it *item, parent, name string, t transfer) {
 		name = f.free(name, it.kind)
 	case t.replaces() && f.caseUnknown && old.name != name:
 		// This can be the file or the folder of something else, and what is replaced in there too.
-		it.skip("the target has %q, and nobody can tell whether that is the same name for the server", old.name)
+		who := "the target"
+		if !old.existed {
+			who = "this transfer"
+		}
+		it.skip("%s has %q, and nobody can tell whether that is the same name for the server", who, old.name)
 		return
 	case it.kind == dir && old.kind == dir:
 		name, it.inside, it.existed = old.name, old.inside, old.existed
@@ -655,6 +674,21 @@ func (s *Service) readFolder(ctx context.Context, r *run, t transfer, m *memory,
 	var problem *wire.ErrorPayload
 	if !listing.Complete || listing.Next != nil {
 		problem = s.payload(wire.Errorf(wire.CodeRemoteError, "the folder %q could not be read completely: %s", shown(it.source), strings.Join(listing.Warnings, "; ")))
+	}
+	if t.replaces() && it.contents() == 0 {
+		unread, err := s.unreadChosen(r, t.n, names)
+		if err != nil {
+			return err
+		}
+		// With the problem, another try reads the folder again, and finds what was left out.
+		listing.Entries = slices.DeleteFunc(listing.Entries, func(e wire.Entry) bool {
+			first, isTaken := unread[names.key(e.Name)]
+			if isTaken && problem == nil {
+				problem = s.payload(wire.Errorf(wire.CodeRemoteError, "%q goes to the same place and comes first, but it could not be read, so %q was left out",
+					shown(first), shown(wire.Location{Connection: it.source.Connection, Path: e.Path})))
+			}
+			return isTaken
+		})
 	}
 	if it.contents() == 0 { // the target itself, which exists
 		next = done

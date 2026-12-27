@@ -344,9 +344,29 @@
 - **Result:** the tests of the server code pass with the real FTP servers, Samba, Apache and OpenSSH, and the new ones fail without the corrections.
 - **Files:** `internal/rcl/{ftp_connection,replace,rights}.go`, `internal/rcl/transfer/replace.go`, `docs/design/engine.md`
 
+## 2026-12-27 01:52 — Real file servers with passwords, TLS and few connections
+- **Done:** tests with the built program against eight servers: Samba signed and encrypted, Apache over HTTP and HTTPS, vsftpd and ProFTPD with explicit and implicit TLS. They copy, rename, delete, put back and delete for good, also when the server is killed in the middle of a file.
+- **Found and corrected:** uploads over FTP with TLS 1.3 broke, because rclone closed the connection of a file before the server had read its end. A server that takes no more connections looked like a wrong password (ProFTPD) or like broken encryption (vsftpd), so transfers waited for the user. After a restart of an FTP or SMB server, the first four lists failed. A WebDAV server that takes only Digest is named now.
+- **Open:** an SSH server that ends every session at once is sometimes called unreachable. vsftpd is tried without a password, because it needs root for one. A certificate that nobody has signed has to be trusted by the computer.
+- **Files:** `internal/rcl/transfer/ftp_upload.go`, `internal/rcl/dead.go`, `internal/rcl/errors.go`, `internal/acceptance/guardedservers_linux_test.go`, `scripts/ci-packages.sh`
+
+## 2026-12-27 03:23 — A long list that jumped under the pointer
+- **Found:** a browser test failed now and then. While a copy puts old versions into the trash, their list was read again only as far as the row under the pointer. If that was the last one of a page, the list ended there and jumped, and a click hit another row.
+- **Done:** the rows below it are read too, and so is a row that somebody points at only while the list is being read.
+- **Result:** two tests fail without the correction, and the browser test passes 60 times in a row.
+- **Files:** `ui/src/engine/pages.ts`, `ui/src/screens/transfers/items.test.ts`, `ui/e2e/fake.spec.ts`
+
 ## 2026-12-27 04:07 — The last rounds of the review of #18: permissions after a copy that ends otherwise
 - **Found:** where a server does not say who could use the old file, nobody was told. A copy that replaced nothing in the end, because the old file had gone meanwhile, kept the permissions of that file. And if a change of the permissions stopped halfway, the engine could give back what was not true any more.
 - **Done:** the transfer warns that more or fewer people can perhaps use the new file, and only if one was replaced. A copy that replaces nothing has the permissions of a new file. What the engine knows about them is forgotten before each change that can stop halfway.
 - **Also:** if something else has the name of the new file, the transfer says only what is certain about it.
 - **Result:** each correction has a test that fails without it. #18 is merged, and the CI of `main` passes with it.
 - **Files:** `internal/rcl/rights.go`, `internal/rcl/ftp_connection.go`, `internal/rcl/transfer/replace.go`, `internal/queue/replace.go`
+
+## 2026-12-27 04:59 — Three pull requests read line by line before the reviewers
+- **Done:** five have read the pull requests for replacing files and for real servers side by side, and proved each finding with a test. Together with those of the two reviewers of #19, that were 33 things to correct.
+- **Two could lose something:** an old version of which nobody knows whether it is in the trash went off the list when somebody deleted it while its disk was not mounted; and if the engine ended in the middle of a look at its database, the new copy of a cancelled replacement was deleted although the old file was in the trash.
+- **Others in the queue:** a chosen file that cannot be read keeps its name free; after a retry, an update knows which of two sources has a name, and copies no folder into itself through a link; one bad answer about a disk does not leave out all files there; "resume" also ends the pause of a copy that waits for its name.
+- **Also:** new names of folders are all listed by `filebridge transfers ID`, and some texts for people were not true in every case. The entries about the real servers and about the list that jumped belong to #20 and #21. They are here because three branches cannot all add to the end of this file.
+- **Result:** each correction has a test that fails without it. All 422 tests of the queue pass with the race detector.
+- **Files:** `internal/queue/`, `internal/api/routes.go`, `internal/rcl/transfer/replace.go`, `cmd/filebridge/transfers.go`, `docs/design/engine.md`

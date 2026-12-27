@@ -109,7 +109,7 @@ func (c *realCore) mayReplace(ctx context.Context, n wire.NewTransfer) error {
 	for i, source := range n.Sources {
 		name := source.Path[strings.LastIndex(source.Path, "/")+1:]
 		if queue.IsTrash(name) {
-			return wire.Errorf(wire.CodeBadRequest, "%q is a trash; a copy that replaces files would put it into the trash of the target, where no list shows it; choose what is in it instead", source.Path).WithField("sources")
+			return wire.Errorf(wire.CodeBadRequest, "%q is a trash, or has a name like that of one; a copy that replaces files cannot take it, because no list would show it at the target; choose what is in it, or give it another name", source.Path).WithField("sources")
 		}
 		goals[i] = strings.Trim(n.Target.Path+"/"+name, "/") // what is in a whole connection goes right into the target
 	}

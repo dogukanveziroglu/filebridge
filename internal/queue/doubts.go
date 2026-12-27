@@ -182,7 +182,7 @@ func doubtOld(which string, args ...any) []statement {
 func leaveParts(tx *sql.Tx, query string, args ...any) error {
 	all, err := list(tx, scanDoubt, query, args...)
 	for i := 0; err == nil && i < len(all); i++ {
-		if d := all[i]; !d.isPart() {
+		if d := all[i]; !d.isPart() && d.step != toReplace { // a file has none, and by now a folder can have its old name
 			err = d.leaveParts(tx, all)
 		}
 	}
@@ -465,6 +465,12 @@ func (s *Service) askAbout(ctx context.Context, r *run, all doubts, isLast bool)
 		a := answer{doubt: d}
 		if !d.isProven() {
 			a.err = s.askTried(r, item{}, d.move())
+		}
+		if errors.Is(a.err, ErrNotMoved) && d.step != byMove && !d.isPart() {
+			// Without its disk, nothing is in the trash either, and the disk below can have something with the old name.
+			if _, err := s.folder(s.ctx, r, above(d.target)); err != nil {
+				a.err = err
+			}
 		}
 		switch {
 		case d.isProven():

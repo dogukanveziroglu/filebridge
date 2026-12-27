@@ -429,18 +429,19 @@ func (p *place) tidyTrash(folder string) {
 		left = slices.DeleteFunc(left, func(operation fs.DirEntry) bool {
 			at := filepath.Join(trash, operation.Name())
 			err := os.Remove(at)
-			if err != nil {
-				in, listErr := os.ReadDir(at)
-				p.t.Logf("%v; in it are %v, %v", err, in, listErr)
+			if err == nil || os.IsNotExist(err) { // the engine can be just at it
+				return true
 			}
-			return err == nil
+			in, listErr := os.ReadDir(at)
+			p.t.Logf("%v; in it are %v, %v", err, in, listErr)
+			return false
 		})
 	}
 	if err != nil || len(left) != 0 || !p.remote && !p.untidy {
 		p.t.Errorf("the trash of %q is still there, with %v, %v", folder, left, err)
 		return
 	}
-	if err := os.Remove(trash); err != nil {
+	if err := os.Remove(trash); err != nil && !os.IsNotExist(err) {
 		p.t.Error(err)
 	}
 }

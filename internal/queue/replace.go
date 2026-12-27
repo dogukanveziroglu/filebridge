@@ -94,7 +94,7 @@ func (f *folder) placeOver(it *item, parent string, old taken, t transfer) {
 	case it.source.Connection == target.Connection && key(it.source.Path, ignoreCase) == key(target.Path, ignoreCase):
 		it.skip("%q is its own target", old.name)
 	case isInTrash(target.Path):
-		it.skip("%q exists already in a trash, and nothing is replaced there", old.name)
+		it.skip("%q exists already, and is in a trash or has a name like that of one, so it is not replaced", old.name)
 	case t.onConflict == wire.Replace:
 		it.seen = seen{Kind: wire.File}
 	default:
@@ -346,7 +346,7 @@ func (s *Service) beginReplace(r *run, t transfer, it item, u upload) (row trash
 		return err
 	}
 	if err := s.read(r, find); err != nil {
-		return row, now, err
+		return trashRow{}, transfer{}, err // perhaps only a part of it was read, and that says nothing
 	}
 	if row.n != 0 {
 		s.mu.Lock()
@@ -432,14 +432,8 @@ func (s *Service) replace(r *run, t transfer, it item, u upload) {
 			old.Seen = it.seen.entry()
 		}
 		kept, err := s.askReplace(r, now, u, old)
-		isUnseen := kept.Unseen
-		if err == nil && kept.Old == nil && !isUnseen {
-			var rules Names
-			rules, err = s.rules(s.ctx, r, u.Target.Connection)
-			isUnseen = rules.HidesLinks
-		}
 		settled := row.settled(kept.Old, u.item)
-		if isUnseen {
+		if kept.Unseen {
 			settled = append(row.unclear(), sqlf("UPDATE items SET replaced = 1 WHERE n = ?", u.item))
 		}
 		settle := func() bool { // on its own, if more is to follow for the upload
@@ -448,7 +442,7 @@ func (s *Service) replace(r *run, t transfer, it item, u upload) {
 		isChanged := wire.CodeOf(err) == wire.CodeChanged && !errors.As(err, new(held))
 		hasStayed := errors.Is(err, ErrNotMoved) || isChanged && kept.Old == nil && old.Ask
 		switch {
-		case err == nil && isUnseen:
+		case err == nil && kept.Unseen:
 			// A relative link leads nowhere from there, and then such a server says that nothing is there.
 			kept.Warning = fmt.Sprintf("%q was replaced, but its old version cannot be seen in the trash, at %q. Most servers do not show a symbolic link that leads nowhere; otherwise somebody has taken it away.",
 				shown(u.Target), shown(wire.Location{Connection: row.connection, Path: row.place}))
@@ -764,6 +758,12 @@ func (u upload) pendingIn(tx *sql.Tx) (string, error) {
 	if isDropped {
 		return fmt.Sprintf("The copy of %q is complete, but the transfer was cancelled before %q was replaced. The copy is deleted as soon as that is possible.",
 			shown(u.Source), shown(u.Target)), err
+	}
+	if err == nil && u.step == byCopy && u.item != 0 && u.receipt != nil {
+		if isListed, err := has(tx, "SELECT 1 FROM transfers WHERE n = ?", u.transfer); err != nil || !isListed { // see ruleFor
+			return fmt.Sprintf("The copy of %q is complete, but does not have its name at the target yet. As soon as that is possible, it gets the name, or it is deleted if something else has that.",
+				shown(u.Source)), err
+		}
 	}
 	return u.pending(), err
 }

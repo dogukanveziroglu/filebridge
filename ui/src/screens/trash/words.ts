@@ -60,7 +60,7 @@ export function numbersOf(entries: readonly TrashEntry[]): Numbers {
   const outer = entries.filter((entry) => !isInside(entry))
   return {
     things: entries.length,
-    replaced: 0,
+    replaced: entries.filter(({ replaced }) => replaced).length,
     bytes: entries.reduce((sum, { size }) => sum + (size ?? 0), 0),
     unsized: entries.filter(({ size }) => size === null).length,
     left: 0,

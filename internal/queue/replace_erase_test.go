@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -197,6 +198,68 @@ func TestEraseAnOldVersionInDoubt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The disk of an entry in doubt is not mounted. The disk below has something with the old name, and nothing in the trash, which
+// says nothing about the entry. It stays in the list, and can go when the disk is back.
+func TestEraseInDoubtWithoutItsDisk(t *testing.T) {
+	for _, isReplaced := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t)
+			v := b.mountDisk()
+			b.files.servers[here].put("f", "new")
+			v.put("usb/d/f", "old")
+			v.below.put("usb/d/f", "earlier")
+			if isReplaced {
+				b.files.failing("after replace", 100, errBadLuck)
+				b.finish(b.create(wire.Replace, at(there, "usb/d"), at(here, "f")).ID)
+			} else {
+				b.files.failing("after move", 100, errBadLuck)
+				b.finish(b.remove(at(there, "usb/d/f")).ID)
+			}
+			b.files.set(func() { b.files.hook = nil })
+			entries := b.trash(there)
+			if len(entries) != 1 || !entries[0].Unclear {
+				t.Fatalf("replaced: %v: %+v", isReplaced, entries)
+			}
+			b.files.set(v.swapDisk)
+			if it := b.eraseEntry(entries[0].ID); it.State != wire.ItemFailed || len(b.trash(there)) != 1 {
+				t.Errorf("replaced: %v, without the disk: %+v, %+v, %+v", isReplaced, it, it.Error, b.trash(there))
+			}
+			b.files.set(v.swapDisk)
+			if it := b.eraseEntry(entries[0].ID); it.State != wire.ItemDone || len(b.trash(there)) != 0 || slices.ContainsFunc(slices.Collect(maps.Keys(v.files)), isInTrash) {
+				t.Errorf("replaced: %v, with the disk: %+v, %+v, %+v, %v", isReplaced, it, it.Error, b.trash(there), v.files)
+			}
+		})
+	}
+}
+
+// By the next start, a folder has got the old name of a file that is in doubt. What is in the trash inside of that folder has
+// nothing to do with the doubt.
+func TestFolderWithTheNameOfAnOldVersionInDoubt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		for _, path := range []string{"k/x", "k/y", "d/f"} {
+			v.put(path, "old")
+		}
+		b.files.servers[here].put("f", "new")
+		b.finish(b.remove(at(there, "k/x")).ID)
+		b.files.failing("after replace", 100, errBadLuck)
+		b.finish(b.create(wire.Replace, at(there, "d"), at(here, "f")).ID)
+		b.files.set(func() { b.files.hook = nil; delete(v.files, "d/f") })
+		tr := b.request(wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(at(there, "k")), Target: new(at(there, "d")), Name: "f"})
+		if tr = b.finish(tr.ID); tr.Files.Done != 1 {
+			t.Fatalf("got %+v", tr.Files)
+		}
+		b.close()
+		b.open()
+		for _, e := range b.trash(there) {
+			if e.Unclear != e.Replaced {
+				t.Errorf("got %+v", e)
+			}
+		}
+	})
 }
 
 // Put back, an old version in doubt gets a name beside the new one, and nobody is in doubt any more.

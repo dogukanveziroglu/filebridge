@@ -311,6 +311,35 @@ func TestReplaceAnotherSpelling(t *testing.T) {
 	}
 }
 
+// Two files of the source can have the same name for the server. The reason does not send anybody to the target, where nothing is.
+func TestTwoNamesThatMayBeOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		source := b.files.servers[here]
+		source.exact = true
+		source.put("d/A.txt", "1")
+		source.put("d/a.txt", "2")
+		b.files.servers[there].names = Names{IgnoreCase: true, CaseUnknown: true}
+		tr := b.finish(b.create(wire.Replace, at(there, ""), at(here, "d")).ID)
+		if got := b.reasons(tr.ID, wire.ItemSkipped); got["d/a.txt"] != `this transfer has "A.txt", and nobody can tell whether that is the same name for the server` {
+			t.Errorf("got %q", got)
+		}
+	})
+}
+
+// A file can have a name like that of a trash. It is not replaced, and the reason is true.
+func TestFileWithTheNameOfATrash(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		b.files.servers[here].put("d/filebridge-trash-notes.txt", "new")
+		b.files.servers[there].put("d/filebridge-trash-notes.txt", "old")
+		tr := b.finish(b.create(wire.Replace, at(there, ""), at(here, "d")).ID)
+		if got := b.reasons(tr.ID, wire.ItemSkipped)["d/filebridge-trash-notes.txt"]; !strings.Contains(got, "or has a name like that of one") {
+			t.Errorf("got %q", got)
+		}
+	})
+}
+
 // If nobody can tell whether two folders have the same name for the server, no file in the one is replaced
 // by one of the other. With skip, nothing is replaced anyway.
 func TestFolderOfAnotherSpelling(t *testing.T) {
@@ -1019,10 +1048,10 @@ func TestCancelReplace(t *testing.T) {
 					if test.offline {
 						b.files.set(func() { v.down = errUnreachable })
 					}
-					go func() { goOn <- true }()
 					if _, err := b.Cancel(t.Context(), tr.ID); err != nil {
 						t.Fatal(err)
 					}
+					goOn <- true
 					if crash {
 						b.crash()
 					}
@@ -1402,11 +1431,76 @@ func TestPendingWithoutReplacement(t *testing.T) {
 		if tr = b.get(tr.ID); len(tr.Warnings) != 1 || !strings.Contains(tr.Warnings[0], "cancelled before") {
 			t.Errorf("the warnings are %q", tr.Warnings)
 		}
+		if err := b.Remove(t.Context(), tr.ID); err != nil {
+			t.Fatal(err)
+		}
+		// Without its transfer, nobody knows that it was cancelled.
+		if what, err := b.Unfinished(t.Context(), there); err != nil || !strings.Contains(what, "or it is deleted if something else has that") {
+			t.Errorf("got %q, %v", what, err)
+		}
 		b.files.set(func() { v.down = nil; b.files.hook, b.files.calls = nil, nil })
 		time.Sleep(time.Hour)
 		b.accounts("old")
 		if b.outside(there)["a"] != "old" || b.files.count("trash")+b.files.count("replace") != 0 {
 			t.Errorf("got %v after %q", b.outside(there), b.files.calls)
+		}
+	})
+}
+
+// The engine can end in the middle of a look at the database. What it has read until then must not be taken for all: without its
+// row in the trash, the copy of a cancelled transfer would be deleted, although the old file has gone there already.
+func TestReplacementThatIsReadInPart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		b.files.servers[here].put("a", "new")
+		b.files.servers[there].put("a", "old")
+		b.files.failing("second", 1000, errBadLuck)
+		tr := b.create(wire.Replace, at(there, ""), at(here, "a"))
+		time.Sleep(time.Minute)
+		if _, err := b.Cancel(t.Context(), tr.ID); err != nil {
+			t.Fatal(err)
+		}
+		var u upload
+		err := b.db.Read(t.Context(), func(tx *sql.Tx) (err error) {
+			u, err = scanUpload(tx.QueryRow("SELECT " + uploadColumns + " FROM uploads WHERE item <> 0"))
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.exec("UPDATE trash SET mtime = 'no time'") // so the transfer can be read, and this row cannot
+		if row, now, err := b.beginReplace(&run{}, transfer{n: u.transfer}, item{n: u.item}, u); err == nil || row.n != 0 || now.n != 0 || now.state != "" {
+			t.Errorf("got the row %+v and the transfer %+v, %v", row, now, err)
+		}
+		b.exec("UPDATE trash SET mtime = NULL")
+		b.files.set(func() { b.files.hook = nil })
+		time.Sleep(time.Hour)
+		if got := b.outside(there); got["a"] != "new" {
+			t.Errorf("got %v", got)
+		}
+		b.accounts("old")
+	})
+}
+
+// A complete copy waits for its name, which nothing has. Whoever has removed the reason does not wait for the next try.
+func TestResumeWhileTheNameIsFree(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		b.files.servers[here].put("a", "new")
+		b.files.servers[there].put("a", "old")
+		b.files.failing("second", 1000, errBadLuck)
+		tr := b.create(wire.Replace, at(there, ""), at(here, "a"))
+		time.Sleep(3 * time.Minute)
+		for n := b.files.count("replace"); b.files.count("replace") == n; {
+			time.Sleep(time.Second)
+		}
+		b.files.set(func() { b.files.hook = nil })
+		if _, err := b.Resume(t.Context(), tr.ID); err != nil {
+			t.Fatal(err)
+		}
+		begin := time.Now()
+		if tr = b.finish(tr.ID); tr.Files.Replaced != 1 || time.Since(begin) > 5*time.Second {
+			t.Errorf("got %+v after %s", tr.Files, time.Since(begin))
 		}
 	})
 }
@@ -1659,18 +1753,18 @@ func TestFolderInTheTrashGoes(t *testing.T) {
 // A relative link leads nowhere in the trash. A server that does not show it there cannot prove that it is
 // not there, so the list has it.
 func TestReplacedLinkThatNobodySees(t *testing.T) {
-	for _, test := range []struct{ hidesLinks, tellsUnseen bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
+	for _, test := range []struct{ hidesLinks, isRefusing bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
 		synctest.Test(t, func(t *testing.T) {
 			b := newBench(t)
 			v := b.files.servers[there]
 			b.files.servers[here].put("a", "new")
 			v.put("a", "what the link leads to")
-			v.relative, v.names.HidesLinks, v.tellsUnseen = map[string]string{"a": ""}, test.hidesLinks, test.tellsUnseen
-			if test.tellsUnseen { // some servers let nobody look at such a link, and a refusal is no contradiction
+			v.relative, v.names.HidesLinks, v.isRefusing = map[string]string{"a": ""}, test.hidesLinks, test.isRefusing
+			if test.isRefusing { // that is no contradiction
 				b.files.before("has c_1:.filebridge-trash/op/a", func() error { return errBadLuck })
 			}
 			tr := b.finish(b.create(wire.Replace, at(there, ""), at(here, "a")).ID)
-			if !test.hidesLinks && !test.tellsUnseen { // then nothing is there
+			if !test.hidesLinks && !test.isRefusing { // then nothing is there
 				if len(b.trashRows()) != 0 || tr.Files != (wire.FileCounts{Total: 1, Done: 1}) || len(tr.Warnings) != 0 {
 					t.Errorf("got %+v, %q, %+v", tr.Files, tr.Warnings, b.trashRows())
 				}
@@ -1681,6 +1775,25 @@ func TestReplacedLinkThatNobodySees(t *testing.T) {
 				t.Errorf("got %+v, %q, %+v", tr.Files, tr.Warnings, rows)
 			}
 			b.accounts("new")
+		})
+	}
+}
+
+// Somebody deletes the old file during the upload. Nothing was replaced then, also where a link in the trash could be
+// hidden.
+func TestOldFileGoesDuringTheUpload(t *testing.T) {
+	for _, hidesLinks := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t)
+			v := b.files.servers[there]
+			b.files.servers[here].put("a", "new")
+			v.put("a", "old")
+			v.names.HidesLinks = hidesLinks
+			b.once("after upload c_1:a", func() { delete(v.files, "a") })
+			tr := b.finish(b.create(wire.Replace, at(there, ""), at(here, "a")).ID)
+			if tr.Files != (wire.FileCounts{Total: 1, Done: 1}) || len(tr.Warnings) != 0 || len(b.trashRows()) != 0 || b.outside(there)["a"] != "new" {
+				t.Errorf("hides links: %v: %+v, %q, %+v, %v", hidesLinks, tr.Files, tr.Warnings, b.trashRows(), b.outside(there))
+			}
 		})
 	}
 }

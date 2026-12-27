@@ -83,6 +83,9 @@ func (f *folder) add(t taken) {
 	f.taken[k] = append(f.taken[k], t)
 }
 
+// key is the key of the name that something from a source gets here.
+func (f *folder) key(name string) string { return key(writeSlash(name, f.slash), f.ignoreCase) }
+
 // find returns what has a name. A folder can have two that count as the same one, because the server
 // tells them apart after all. Then the one in exactly this spelling goes first.
 func (f *folder) find(name string) (taken, bool) {

@@ -47,6 +47,8 @@ type Transfers interface {
 	Get(ctx context.Context, id string) (wire.Transfer, error)
 	// Items returns one page. An empty state means all, an empty cursor the first page.
 	Items(ctx context.Context, id string, state wire.ItemState, cursor string) (wire.TransferItems, error)
+	// Chosen returns one page of what the user has chosen, also folders.
+	Chosen(ctx context.Context, id, cursor string) (wire.TransferItems, error)
 	Pause(ctx context.Context, id string) (wire.Transfer, error)
 	Resume(ctx context.Context, id string) (wire.Transfer, error)
 	Cancel(ctx context.Context, id string) (wire.Transfer, error)

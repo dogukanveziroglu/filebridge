@@ -36,7 +36,7 @@ func (s *server) routes() []route {
 		{pattern: "POST /v1/transfers/clear", status: ok, handle: s.clearTransfers},
 		{pattern: "GET /v1/transfers/{id}", status: ok, handle: s.oneTransfer(s.Transfers.Get)},
 		{pattern: "DELETE /v1/transfers/{id}", status: http.StatusNoContent, handle: s.removeTransfer},
-		{pattern: "GET /v1/transfers/{id}/items", status: ok, handle: s.transferItems, query: []string{"state", "cursor"}},
+		{pattern: "GET /v1/transfers/{id}/items", status: ok, handle: s.transferItems, query: []string{"state", "chosen", "cursor"}},
 		{pattern: "POST /v1/transfers/{id}/pause", status: ok, handle: s.oneTransfer(s.Transfers.Pause)},
 		{pattern: "POST /v1/transfers/{id}/resume", status: ok, handle: s.oneTransfer(s.Transfers.Resume)},
 		{pattern: "POST /v1/transfers/{id}/cancel", status: ok, handle: s.oneTransfer(s.Transfers.Cancel)},
@@ -198,7 +198,18 @@ func (s *server) clearTransfers(r *http.Request) (any, error) {
 
 func (s *server) transferItems(r *http.Request) (any, error) {
 	q := r.URL.Query()
-	page, err := s.Transfers.Items(r.Context(), r.PathValue("id"), wire.ItemState(q.Get("state")), q.Get("cursor"))
+	list := func() (wire.TransferItems, error) {
+		return s.Transfers.Items(r.Context(), r.PathValue("id"), wire.ItemState(q.Get("state")), q.Get("cursor"))
+	}
+	if q.Has("chosen") {
+		if q.Get("chosen") != "true" || q.Has("state") {
+			return nil, wire.Errorf(wire.CodeBadRequest, "chosen must be true, and without a state; leave it out for the files").WithField("chosen")
+		}
+		list = func() (wire.TransferItems, error) {
+			return s.Transfers.Chosen(r.Context(), r.PathValue("id"), q.Get("cursor"))
+		}
+	}
+	page, err := list()
 	items := make([]wire.TransferItem, len(page.Items))
 	for i, item := range page.Items {
 		item.Error = s.reason(item.Error)

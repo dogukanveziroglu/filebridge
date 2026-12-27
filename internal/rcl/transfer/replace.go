@@ -235,6 +235,7 @@ func canReplace(b *rcl.Backend) error {
 
 // Replace implements queue.Files.
 func (t *Files) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, old queue.Old) (queue.Kept, error) {
+	u.Replaces = true // the queue does not keep that in its database
 	ended := make(chan *queue.Kept, 1)
 	waits := make(chan struct{})
 	err := t.useSoon(ctx, u.Target.Connection, func(ctx context.Context, b *rcl.Backend) error {

@@ -238,13 +238,33 @@ func (s *Service) finish(r *run, t transfer) {
 	_ = s.write(r, func(tx *sql.Tx) error {
 		return exec(tx, sqlf("UPDATE transfers SET state = 'finished', finished_at = ? WHERE n = ? AND state = 'active' AND NOT EXISTS ("+unfinishedItems+" UNION ALL SELECT 1 FROM uploads WHERE transfer = ?)",
 			time.Now().UnixMilli(), t.n, t.n, t.n),
-			// Nobody reads them any more, except in a place in which something can still be found, see Retry: the content
-			// of a folder that could not be read, or the target folder for something that the user has chosen.
-			sqlf(`DELETE FROM items WHERE transfer = ? AND state = 'unchanged' AND (SELECT state = 'finished' FROM transfers WHERE n = ?)
-				AND place NOT IN (SELECT CASE WHEN kind = '' OR source_path = '' THEN 0
-					WHEN inside <> 0 THEN inside ELSE n END FROM items WHERE transfer = ? AND state = 'failed' AND kind IN ('', 'folder'))`, t.n, t.n, t.n))
+			sqlf(dropUnchanged, t.n, packJSON(slices.DeleteFunc(slices.Clone(t.connections), s.files.IsLocal))))
 	})
 }
+
+// dropUnchanged deletes the rows of unchanged files after the end. Nobody reads them any more, except where Retry can still
+// find something: in the content of a folder that could not be read, or in the target folder for something that the user has
+// chosen. If the content of another folder goes to the same place, the rows in all folders below stay too, because they say
+// which of the two has a name there. And what is beside the folders above stays, because leadsBack compares a folder with
+// them. On this computer, a link is seen as one, so that is not needed.
+const dropUnchanged = `DELETE FROM items WHERE transfer = ?1 AND state = 'unchanged' AND (SELECT state = 'finished' FROM transfers WHERE n = ?1)
+	AND place NOT IN (WITH RECURSIVE again (place, shared) AS (
+		SELECT CASE WHEN kind = '' OR source_path = '' THEN 0 WHEN inside <> 0 THEN inside ELSE n END,
+			kind <> '' AND (inside <> 0 OR n IN (SELECT inside FROM items WHERE transfer = ?1 AND inside <> 0)
+				OR source_path = '' AND (SELECT count(*) FROM items WHERE transfer = ?1 AND place = 0 AND parent = 0) > 1)
+			FROM items WHERE transfer = ?1 AND state = 'failed' AND kind IN ('', 'folder')
+		UNION
+		SELECT n, 1 FROM items WHERE transfer = ?1 AND place = 0 AND kind = 'folder' AND inside = 0 AND source_path <> ''
+			AND lower(target_path) IN (SELECT lower(target_path) FROM items WHERE transfer = ?1 AND state = 'failed' AND kind = '')
+		UNION -- the order of this join is the quick one, and SQLite would take the other
+		SELECT items.n, 1 FROM again CROSS JOIN items INDEXED BY items_by_place ON items.transfer = ?1 AND items.place = again.place
+			AND items.kind = 'folder' AND items.inside = 0 AND items.source_path <> '' WHERE again.shared
+	) SELECT place FROM again)
+	AND NOT (source_connection IN (SELECT value FROM json_each(?2)) AND parent IN (WITH RECURSIVE above (n) AS (
+		SELECT parent FROM items WHERE transfer = ?1 AND state = 'failed' AND kind = 'folder'
+		UNION
+		SELECT items.parent FROM above CROSS JOIN items ON items.n = above.n
+	) SELECT n FROM above))`
 
 // pass is one search for steps that can start. It holds the lock of the service.
 type pass struct {

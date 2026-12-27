@@ -317,6 +317,7 @@ func TestReplaceNothing(t *testing.T) {
 		for name, call := range map[string]func(s *scene) error{
 			"Commit": func(s *scene) error { return s.files.Commit(t.Context(), s.u, s.r) },
 			"Replace": func(s *scene) error {
+				s.u.Replaces = false // as in an upload that the queue has read from its database
 				kept, err := s.files.Replace(t.Context(), s.u, s.r, s.old)
 				if kept != (queue.Kept{}) {
 					t.Errorf("%+v", kept)

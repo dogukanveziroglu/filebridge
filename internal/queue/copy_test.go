@@ -485,6 +485,56 @@ func TestManyWarnings(t *testing.T) {
 	})
 }
 
+// The warnings name only the first ones, and the list of files has no folders. So there is a list of all that was chosen.
+func TestNewNamesOfManyFolders(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		var sources []wire.Location
+		for n := range mostNewNames + 2 {
+			name := fmt.Sprintf("d%02d", n)
+			b.files.servers[here].put(name+"/", "")
+			b.files.servers[there].put(name, "a file")
+			sources = append(sources, at(here, name))
+		}
+		b.files.servers[here].put("d00/inside", "x")
+		tr := b.finish(b.create(wire.KeepBoth, at(there, ""), sources...).ID)
+		if last := tr.Warnings[len(tr.Warnings)-1]; len(tr.Warnings) != mostNewNames+1 || !strings.Contains(last, `"filebridge transfers `+tr.ID+`"`) {
+			t.Errorf("got %q", tr.Warnings)
+		}
+		page, err := b.Chosen(t.Context(), tr.ID, "")
+		if err != nil || len(page.Items) != len(sources) || page.Next != nil {
+			t.Fatalf("got %+v, %v", page, err)
+		}
+		for n, it := range page.Items {
+			if it.Source != sources[n] || it.State != wire.ItemDone || it.Kind == nil || *it.Kind != wire.Folder || it.Target.Path != sources[n].Path+" (2)" {
+				t.Errorf("got %+v", it)
+			}
+		}
+		if it := one(t, b.items(tr.ID, "")); it.Source.Path != "d00/inside" {
+			t.Errorf("got %+v", it)
+		}
+	})
+}
+
+// A folder that was read only in part has failed, but it is at the target with its new name. One that could not be read at all
+// is not there.
+func TestNewNamesOfFailedFolders(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		for _, name := range []string{"part", "none"} {
+			b.files.servers[here].put(name+"/a", "x")
+			b.files.servers[there].put(name, "a file")
+		}
+		b.files.servers[here].hidden["part"] = "a name is no text"
+		b.files.failing("list local:none", 100, errBadLuck)
+		tr := b.finish(b.create(wire.KeepBoth, at(there, ""), at(here, "part"), at(here, "none")).ID)
+		page, err := b.Chosen(t.Context(), tr.ID, "")
+		if err != nil || len(page.Items) != 1 || page.Items[0].Target.Path != "part (2)" || page.Items[0].State != wire.ItemFailed || tr.Files.Failed != 2 {
+			t.Errorf("got %+v, %v, %+v", page, err, tr.Files)
+		}
+	})
+}
+
 func TestDeletedConnection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBench(t)

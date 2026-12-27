@@ -92,6 +92,11 @@ func (q *fakeQueue) Items(_ context.Context, id string, state wire.ItemState, cu
 	return q.pages[string(state)+cursor], err
 }
 
+func (q *fakeQueue) Chosen(_ context.Context, id, cursor string) (wire.TransferItems, error) {
+	_, err := q.call("chosen " + id)
+	return q.pages["chosen"+cursor], err
+}
+
 func (q *fakeQueue) Pause(_ context.Context, id string) (wire.Transfer, error) {
 	return q.call("pause " + id)
 }
@@ -390,7 +395,7 @@ func TestCopyThatReplaces(t *testing.T) {
 			t.Errorf("progress:\n%s\nwant:\n%s", r.errOut, want)
 		}
 		contains(t, "summary", r.out, "t_1: finished, 10 of 10 files copied, 1000 B of 2.0 KiB, 3 replaced, 9988 unchanged\n",
-			"3 old versions of files went to the trash. See what is there with: filebridge --home "+f.home+" trash c_2 --replaced\n", "!Put it back", "!restore")
+			"The old versions of 3 files went to the trash. See what is there with: filebridge --home "+f.home+" trash c_2 --replaced\n", "!Put it back", "!restore")
 	}
 	r := f.run(t, "", "transfers")
 	contains(t, "the list", r.out, "copy  finished, 3 replaced, 9988 unchanged  10/10  2.0 KiB")
@@ -412,7 +417,7 @@ func TestCopyThatReplaces(t *testing.T) {
 	if r.code != exitError {
 		t.Errorf("got %+v", r)
 	}
-	contains(t, "summary of a part", r.out, "failed: c_1:a.txt: no trash there\n", "1 replaced, 2 failed\n", "1 old version of a file went to the trash.", "!Put it back", "!retry")
+	contains(t, "summary of a part", r.out, "failed: c_1:a.txt: no trash there\n", "1 replaced, 2 failed\n", "The old versions of 1 file went to the trash.", "!Put it back", "!retry")
 
 	for _, options := range [][]string{{"--replace", "--update"}, {"--skip-existing", "--replace"}, {"--update", "--skip-existing"}, {"--update", "--skip-existing", "--replace"}} {
 		f.queue.created = nil
@@ -662,15 +667,15 @@ func TestTransfers(t *testing.T) {
 
 // The warnings name only the first ones that have got a new name. If there are more, all of them are listed.
 func TestAllNewNames(t *testing.T) {
-	const more = "Warnings that are not shown here: 2. The list of files has all new names."
+	const more = "Warnings that are not shown here: 2. And so on."
 	at := func(path string) wire.Location { return wire.Location{Connection: "c_1", Path: path} }
 	item := func(state wire.ItemState, source, target string) wire.TransferItem {
 		return wire.TransferItem{State: state, Source: at(source), Target: ptr(at(target))}
 	}
 	f := startFake(t)
 	f.queue.pages = map[string]wire.TransferItems{
-		"":   {Items: []wire.TransferItem{item(wire.ItemDone, "bin/1/a (2)", "d/a (3)"), item(wire.ItemDone, "bin/1/b (2)", "d/b")}, Next: ptr("+2")},
-		"+2": {Items: []wire.TransferItem{item(wire.ItemFailed, "bin/1/c", "d/c (2)"), item(wire.ItemDone, "bin/2/a", "e/a (2)")}},
+		"chosen":   {Items: []wire.TransferItem{item(wire.ItemDone, "bin/1/a (2)", "d/a (3)"), item(wire.ItemDone, "bin/1/b (2)", "d/b")}, Next: ptr("+2")},
+		"chosen+2": {Items: []wire.TransferItem{item(wire.ItemFailed, "bin/1/c", "d/c (2)"), item(wire.ItemDone, "bin/2/a", "e/a (2)")}},
 	}
 	end := taking(wire.OperationRestore, wire.TransferFinished, 4)
 	end.Sources, end.Files.Total = []wire.Location{at("d/a"), at("d/b"), at("d/c"), at("e/a")}, 4
@@ -688,9 +693,13 @@ func TestAllNewNames(t *testing.T) {
 	}
 	copied := transferIn(wire.TransferFinished, 10)
 	copied.Warnings = []string{more}
-	f.queue.pages = map[string]wire.TransferItems{"": {Items: []wire.TransferItem{item(wire.ItemDone, "docs/x", "srv/copy/docs/x"), item(wire.ItemDone, "docs/y", "srv/copy/docs/y (2)")}}}
+	inPart := item(wire.ItemFailed, "docs/z", "srv/copy/docs/z (2)") // such as every folder from an FTP server
+	inPart.Kind = new(wire.Folder)
+	f.queue.pages = map[string]wire.TransferItems{"chosen": {Items: []wire.TransferItem{item(wire.ItemDone, "docs/x", "srv/copy/docs/x"),
+		item(wire.ItemDone, "docs/y", "srv/copy/docs/y (2)"), item(wire.ItemFailed, "docs/w", "srv/copy/docs/w (2)"), inPart}}}
 	f.queue.set(copied)
-	if r := f.run(t, "", "transfers", "t_1"); !strings.HasPrefix(r.out, "new name: c_1:docs/y: it is at c_1:srv/copy/docs/y (2)\n") || strings.Count(r.out, "new name") != 1 {
+	const both = "new name: c_1:docs/y: it is at c_1:srv/copy/docs/y (2)\nnew name: c_1:docs/z: it is at c_1:srv/copy/docs/z (2)\n"
+	if r := f.run(t, "", "transfers", "t_1"); !strings.HasPrefix(r.out, both) || strings.Count(r.out, "new name") != 2 {
 		t.Errorf("got %+v", r)
 	}
 }

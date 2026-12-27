@@ -195,8 +195,9 @@ func (a *app) sayWhatNext(t wire.Transfer, failed []wire.TransferItem) {
 		// The new files would stay if the old versions were put back, so there is no command for all of them.
 		// What has become of them since, only the trash knows.
 		if t.Files.Replaced > 0 && t.Target != nil {
-			say(a.out, "%s went to the trash. See what is there with: %s\n",
-				oldVersions(t.Files.Replaced), a.command("trash", t.Target.Connection, "--replaced"))
+			// There can be more than one of a file, if another program has saved it meanwhile.
+			say(a.out, "The old versions of %s went to the trash. See what is there with: %s\n",
+				count(t.Files.Replaced, "file", "files"), a.command("trash", t.Target.Connection, "--replaced"))
 		}
 		return
 	}
@@ -252,7 +253,7 @@ func (a *app) sayNewNames(ctx context.Context, t wire.Transfer) error {
 	if !slices.ContainsFunc(t.Warnings, func(warning string) bool { return strings.HasPrefix(warning, moreWarnings) }) {
 		return nil
 	}
-	query, n := url.Values{}, 0
+	query, n := url.Values{"chosen": {"true"}}, 0
 	for {
 		var page wire.TransferItems
 		if _, err := a.call(ctx, http.MethodGet, transferPath(t.ID, "/items?"+query.Encode()), nil, &page); err != nil {
@@ -264,7 +265,9 @@ func (a *app) sayNewNames(ctx context.Context, t wire.Transfer) error {
 				was = t.Sources[n] // the source is the place in the trash, where it can have another name
 			}
 			n++
-			if item.State != wire.ItemDone || item.Target == nil || nameOf(was) == nameOf(*item.Target) {
+			// A folder that was read only in part has failed, and all from an FTP server are read like that. It is there all the same.
+			isThere := item.State == wire.ItemDone || isCopy(t) && item.State == wire.ItemFailed && item.Kind != nil && *item.Kind == wire.Folder
+			if !isThere || item.Target == nil || nameOf(was) == nameOf(*item.Target) {
 				continue
 			}
 			say(a.out, "new name: %s: it is at %s\n", printPlace(was), printPlace(*item.Target))

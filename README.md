@@ -110,9 +110,11 @@ folder that they are in, nor your home folder.
 
 ### Replacing files
 
+`filebridge cp --replace` and `cp --update` replace files at the target. The web screens cannot do that yet.
+
 - The old version goes to the trash first, and then the new one gets its name. Nothing is ever
   overwritten. If a server cannot do that, the old file stays, and the new one is not copied.
-- *Replace it only if the new one is newer* looks at the time and the size of both files. Many
+- An update looks at the time and the size of both files. Many
   servers keep the time of a file. If one does not, filebridge finds that out before the first
   file, and leaves the files there as they are. A change that leaves both the time and the size as
   they were is not found. If the target has a file with the name of a folder, that whole folder is

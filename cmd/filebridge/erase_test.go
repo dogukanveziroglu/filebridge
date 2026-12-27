@@ -95,7 +95,7 @@ func TestEraseOfThingsInsideOfOthers(t *testing.T) {
 	one := taking(wire.OperationErase, wire.TransferFinished, 1)
 	one.Files.Total = 1
 	f.queue.set(one)
-	const explained = "The transfer counts 1 entry for that, because what is inside of a deleted folder goes with it.\n"
+	const explained = "The transfer counts 1 entry for that: what is inside of a deleted folder goes with it, and something can have left the trash meanwhile.\n"
 	r := f.run(t, "", "trash", "empty", "--yes")
 	if r.code != exitOK || r.out != "Deleted for good: 1\n" || !strings.Contains(r.errOut, "This deletes 6 things of all connections for good: 1 that was deleted and 5 old versions of files.") || !strings.Contains(r.errOut, explained) {
 		t.Errorf("got %+v", r)

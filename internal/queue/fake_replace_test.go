@@ -18,8 +18,8 @@ type replacing struct {
 	timeStep time.Duration
 	// warning is what Replace says after it was successful.
 	warning string
-	// tellsUnseen says that Replace knows when the old file is a link that cannot be seen at its place.
-	tellsUnseen bool
+	// isRefusing says that the server lets nobody look at a link that leads nowhere, although it shows links.
+	isRefusing bool
 	// lateStep says how long the server goes on with one of the two renames after the engine has given it
 	// up.
 	lateStep func(step string) time.Duration
@@ -153,7 +153,7 @@ func (f *fakeFiles) Replace(ctx context.Context, u Upload, r Receipt, old Old) (
 		case temporary == nil && isNew:
 			done := kept()
 			done.Warning = v.warning
-			done.Unseen = v.tellsUnseen && isThere && done.Old == nil
+			done.Unseen = (v.names.HidesLinks || v.isRefusing) && isThere && done.Old == nil
 			f.mu.Unlock()
 			err := f.pass(ctx, "after replace "+u.Target.Connection+":"+u.Target.Path)
 			f.mu.Lock()

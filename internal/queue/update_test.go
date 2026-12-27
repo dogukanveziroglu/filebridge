@@ -759,6 +759,8 @@ func TestDiskInTheTarget(t *testing.T) {
 	}{
 		{"two seconds", func(b *bench, v *server) {}, wire.FileCounts{Total: 1, Done: 1, Replaced: 1, Unchanged: 11}},
 		{"no answer at first", func(b *bench, v *server) { b.files.errorsAt("times c_1:usb/d/stick", errUnreachable) }, wire.FileCounts{Total: 1, Done: 1, Replaced: 1, Unchanged: 11}},
+		{"one bad answer", func(b *bench, v *server) { b.files.failing("times c_1:usb/d/stick", 1, errBadLuck) }, wire.FileCounts{Total: 1, Done: 1, Replaced: 1, Unchanged: 11}},
+		{"no marker at first", func(b *bench, v *server) { b.files.failing("mark c_1:usb/d/stick", 1, errBadLuck) }, wire.FileCounts{Total: 1, Done: 1, Replaced: 1, Unchanged: 11}},
 		{"no times", func(b *bench, v *server) { v.stickStep = 0 }, wire.FileCounts{Total: 8, Skipped: 8, Unchanged: 4}},
 		{"no answer", func(b *bench, v *server) { b.files.failing("times c_1:usb/d/stick", 100, errBadLuck) }, wire.FileCounts{Total: 8, Skipped: 8, Unchanged: 4}},
 	} {
@@ -1059,6 +1061,105 @@ func TestChosenFileComesFirst(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The folder of the chosen file cannot be read at all. Nobody knows whether that file has the name, so the one of all waits
+// for the next try, and everything else goes.
+func TestChosenFileThatCannotBeRead(t *testing.T) {
+	for _, test := range []struct {
+		err  error
+		want string
+	}{{errBadLuck, "chosen"}, {wire.Errorf(wire.CodePathNotFound, "gone"), "of all"}} { // then it is certainly no file
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t, here, there, "c_2")
+			for _, name := range []string{"f", "g", "docs/a"} {
+				b.files.servers[here].put(name, "of all")
+			}
+			b.files.servers["c_2"].put("d/f", "chosen")
+			sources := []wire.Location{at(here, ""), at("c_2", "d/f")}
+			b.finish(b.create(wire.Replace, at(there, ""), sources...).ID)
+			b.files.servers[here].put("g", "newer")
+			b.files.failing("list c_2:d", 3, test.err)
+			tr := b.finish(b.create(wire.Replace, at(there, ""), sources...).ID)
+			if got := b.outside(there); got["f"] != test.want || got["g"] != "newer" || got["docs/a"] != "of all" {
+				t.Errorf("%v: got %v, %+v", test.err, got, tr.Files)
+			}
+			failed := b.reasons(tr.ID, wire.ItemFailed)
+			if test.want != "chosen" {
+				if len(failed) != 1 {
+					t.Errorf("got %q", failed)
+				}
+				return
+			}
+			if len(failed) != 2 || failed[""] != `"d/f" goes to the same place and comes first, but it could not be read, so "/f" was left out` {
+				t.Errorf("got %q", failed)
+			}
+			if _, err := b.Retry(t.Context(), tr.ID); err != nil {
+				t.Fatal(err)
+			}
+			if tr = b.finish(tr.ID); b.outside(there)["f"] != "chosen" || tr.Files.Failed != 0 || tr.Files.Skipped != 1 {
+				t.Errorf("tried again: %v, %+v, %q", b.outside(there), tr.Files, b.reasons(tr.ID, wire.ItemFailed))
+			}
+		})
+	}
+}
+
+// The second of two folders with the same name cannot be read before the user tries again. A file of the first one keeps its
+// name then too, although nothing had to be done for it.
+func TestUnchangedFileKeepsItsName(t *testing.T) {
+	for _, call := range []string{"list c_2:two/d", "list c_2:two"} {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t, here, there, "c_2")
+			b.files.servers[there].timeStep = time.Second
+			b.files.servers[here].putAt("one/d/sub/a", "first", time.Unix(5000, 0))
+			b.files.servers["c_2"].putAt("two/d/sub/a", "second", time.Unix(6000, 0))
+			sources := []wire.Location{at(here, "one/d"), at("c_2", "two/d")}
+			b.finish(b.create(wire.Update, at(there, ""), sources...).ID)
+			b.files.failing(call, 3, errBadLuck)
+			tr := b.finish(b.create(wire.Update, at(there, ""), sources...).ID)
+			if tr.Files.Failed != 1 {
+				t.Errorf("%s: %+v", call, tr.Files)
+			}
+			if _, err := b.Retry(t.Context(), tr.ID); err != nil {
+				t.Fatal(err)
+			}
+			if tr = b.finish(tr.ID); b.outside(there)["d/sub/a"] != "first" || tr.Files.Skipped != 1 {
+				t.Errorf("%s: %v, %+v", call, b.outside(there), tr.Files)
+			}
+		})
+	}
+}
+
+// A link that leads back to the folder above it cannot be read before the user tries again. It is still not copied: that would
+// be the whole folder once more, inside of itself.
+func TestLinkThatLeadsBackAfterARetry(t *testing.T) {
+	for _, rule := range []string{wire.KeepBoth, wire.Replace, wire.Update} {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t, here, there, "c_2")
+			when := time.Unix(1_700_000_000, 0).UTC()
+			source := b.files.servers["c_2"]
+			b.files.servers[there].timeStep = time.Second
+			for _, name := range []string{"a", "b"} {
+				source.putAt("d/e/"+name, "x", time.Unix(5000, 0))
+				if rule == wire.Update {
+					b.files.servers[there].putAt("d/e/"+name, "x", time.Unix(5000, 0))
+				}
+			}
+			source.links, source.folderTime = map[string]string{"d/e/link": "d/e"}, &when
+			b.files.failing("list c_2:d/e/link", 3, errBadLuck)
+			tr := b.finish(b.create(rule, at(there, ""), at("c_2", "d")).ID)
+			if tr.Files.Failed != 1 {
+				t.Errorf("%s: %+v", rule, tr.Files)
+			}
+			if _, err := b.Retry(t.Context(), tr.ID); err != nil {
+				t.Fatal(err)
+			}
+			tr = b.finish(tr.ID)
+			if got := slices.Sorted(maps.Keys(b.outside(there))); !slices.Equal(got, []string{"d/e/a", "d/e/b"}) || tr.Files.Skipped != 1 {
+				t.Errorf("%s: %q, %+v", rule, got, tr.Files)
+			}
+		})
+	}
 }
 
 // The server of the first source is away for hours. The last one waits, and that does not look like progress. One
