@@ -15,11 +15,11 @@ import (
 )
 
 // An FTP server that takes no more connections says so without TLS, also if it wants TLS from the first byte. The user has to learn it,
-// and a transfer waits for it.
+// and a transfer waits for it. In the second case nobody can read the whole answer, so the reason is only a guess.
 func TestFTPServerIsFull(t *testing.T) {
 	r, s := testRuntime(t, nil)
 	for _, server := range []struct{ option, says string }{
-		{"explicit_tls", "too many connections"}, {"tls", "takes no more connections"},
+		{"explicit_tls", "too many connections"}, {"tls", "with the code 421; perhaps it takes no more connections"},
 	} {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {

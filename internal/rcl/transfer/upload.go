@@ -720,7 +720,7 @@ func discardHidden(ctx context.Context, b *rcl.Backend, name, shown string) erro
 	// another reason. So it is made anew first. rclone says that this has failed, because it
 	// does not see the file; the rename shows the truth.
 	info := object.NewStaticObjectInfo(name, time.Now(), 0, true, nil, nil)
-	_, _ = b.Fs.Put(ctx, strings.NewReader(""), info)
+	_, _ = toFTP(b.Fs).Put(ctx, strings.NewReader(""), info)
 	if err := b.Fs.Features().DirMove(ctx, b.Fs, name, shown); err != nil {
 		return err
 	}

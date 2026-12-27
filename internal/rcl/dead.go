@@ -16,9 +16,13 @@ import (
 // askAgain asks a question that changes nothing, and asks it again if it has met a connection that had ended before. rclone keeps those
 // to FTP and SMB servers for a minute. If such a server was restarted meanwhile, or ends what nobody uses, only the next question on
 // each of them finds that out, and then rclone throws that one away. Without this, a user would see an error for each.
-func askAgain(ctx context.Context, f fs.Fs, ask func() error) error {
-	for old := inPool(f); ; old-- {
-		if err := ask(); err == nil || ctx.Err() != nil || old <= 0 || !hasEnded(err) {
+//
+// Questions that are asked at the same time share these connections. One that finds none opens its own, and what comes of that is the
+// answer. If the server is off or full, asking on would only keep the user waiting, and hide the reason behind the time limit.
+func askAgain(ctx context.Context, o *opening, ask func() error) error {
+	for old := inPool(o); ; old-- {
+		opensOne := inPool(o) == 0
+		if err := ask(); err == nil || ctx.Err() != nil || old <= 0 || opensOne || !hasEnded(err) {
 			return err
 		}
 	}
@@ -30,8 +34,17 @@ func hasEnded(err error) bool {
 	return isUnreachable(err) || errors.Is(err, io.EOF) || errors.As(err, &said) && said.Code == closing
 }
 
-// inPool returns how many connections to an FTP or an SMB server rclone has that nobody uses at the moment.
-func inPool(f fs.Fs) int {
+// inPool returns how many connections to FTP and SMB servers an open connection has that nobody uses at the moment. A wrapper such as
+// crypt has those of what is below it.
+func inPool(o *opening) (n int) {
+	o.any(func(f fs.Fs) bool {
+		n += inPoolOf(f)
+		return false
+	})
+	return n
+}
+
+func inPoolOf(f fs.Fs) int {
 	switch f.(type) {
 	case *ftp.Fs, *smb.Fs:
 	default:

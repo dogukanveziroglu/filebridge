@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -69,6 +70,8 @@ type ftpConfig struct {
 	// what a command says. If it returns true, the connection ends without the answer.
 	before func(command, argument string) (answer string)
 	after  func(command, argument string) bool
+	// keepsWhole: it deletes a file whose upload has broken off.
+	keepsWhole bool
 	// tls: everything is encrypted from the beginning.
 	tls *tls.Config
 }
@@ -162,6 +165,9 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 			err = errors.Join(err, conn.Close())
 		}
 		if err != nil {
+			if command == "STOR" && config.keepsWhole {
+				_ = os.Remove(onDisk(argument))
+			}
 			say("451 failed")
 		} else {
 			say("226 done")
@@ -497,6 +503,36 @@ func TestFTP(t *testing.T) {
 	}
 	copyTo(t, files, to.at("a.txt"), source.at("back.txt"))
 	source.wantFile(t, "back.txt", content)
+}
+
+// A list meets a connection that ends then. The user does not hear of it, also if another connection such as crypt is between the
+// server and them.
+func TestListAfterTheEndOfAConnection(t *testing.T) {
+	t.Parallel()
+	var ends atomic.Bool
+	server := ftpServer(t, ftpConfig{drops: func(command, _ string) bool { return command == "LIST" && ends.CompareAndSwap(true, false) }})
+	server.write("a", "A")
+	for kind, id := range map[string]string{
+		"ftp": server.id,
+		"crypt": connect(t, "crypt", "", map[string]string{
+			"remote": server.id + ":", "password": obscure.MustObscure("crypt-pass-1"), "filename_encryption": "off", "suffix": "none",
+		}),
+		"combine": connect(t, "combine", "", map[string]string{"upstreams": "all=" + server.id + ":"}),
+	} {
+		folder := ""
+		if kind == "combine" {
+			folder = "all"
+		}
+		for _, end := range []bool{false, true} {
+			ends.Store(end)
+			if listing, err := runtime.List(t.Context(), id, folder); err != nil || len(listing.Entries) != 1 {
+				t.Errorf("%s, %v: %+v, %v", kind, end, listing, err)
+			}
+			if ends.Load() {
+				t.Errorf("%s: no list has met the end", kind)
+			}
+		}
+	}
 }
 
 // Nobody can ask such a server whether a name with a dot is taken, and it replaces what has

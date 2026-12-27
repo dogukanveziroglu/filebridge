@@ -2,12 +2,16 @@ package rcl
 
 import (
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/fs/fserrors"
 )
+
+// basicToo finds Basic behind another way to sign in. It can stand there without a space before it and without anything after it.
+var basicToo = regexp.MustCompile(`,\s*basic(\s|,|$)`)
 
 // tellDigest explains why a WebDAV server refuses the right password: it takes it only as Digest, which rclone cannot do. Without
 // this, everybody would look for a mistake in the password.
@@ -19,7 +23,7 @@ func (d tellDigest) RoundTrip(req *http.Request) (*http.Response, error) {
 		return resp, err
 	}
 	ways := strings.ToLower(strings.Join(resp.Header.Values("WWW-Authenticate"), ", "))
-	if !strings.HasPrefix(ways, "digest ") || strings.Contains(ways, ", basic ") {
+	if !strings.HasPrefix(ways, "digest ") || basicToo.MatchString(ways) {
 		return resp, nil
 	}
 	_ = resp.Body.Close()

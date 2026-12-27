@@ -35,7 +35,7 @@ func (r *Runtime) use(ctx context.Context, id string, fn func(ctx context.Contex
 	// An open backend is no progress yet: some open without an answer from the server.
 	return r.run(ctx, []*call{c}, func(ctx context.Context) error {
 		ctx = c.opening.mark(ctx)
-		return askAgain(ctx, c.fs, func() error { return fn(ctx, c.fs) })
+		return askAgain(ctx, c.opening, func() error { return fn(ctx, c.fs) })
 	})
 }
 

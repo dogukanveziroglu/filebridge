@@ -28,7 +28,17 @@ func toFTP(f fs.Fs) fs.Fs {
 type ftpTarget struct{ *ftp.Fs }
 
 func (t ftpTarget) Put(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) (fs.Object, error) {
-	return t.Fs.Put(ctx, untilClosed{ctx, in}, src, options...)
+	return t.Fs.Put(ctx, t.untilClosed(ctx, in), src, options...)
+}
+
+// untilClosed returns the file for an upload. The server can take as long to read the rest and to close the connection as rclone waits
+// for its answer afterwards, which the user can change for a slow one, and at least a minute.
+func (t ftpTarget) untilClosed(ctx context.Context, in io.Reader) untilClosed {
+	limit := time.Duration(reflect.ValueOf(t.Fs).Elem().FieldByName("opt").FieldByName("ShutTimeout").Int())
+	if limit == 0 { // for rclone the same as "off"
+		limit = time.Duration(fs.DurationOff)
+	}
+	return untilClosed{ctx, in, max(time.Minute, limit)}
 }
 
 // Features has PutStream, which rclone takes if nobody knows the size.
@@ -42,10 +52,8 @@ func (t ftpTarget) Features() *fs.Features {
 type untilClosed struct {
 	ctx context.Context
 	io.Reader
+	limit time.Duration
 }
-
-// closesWithin is how long a server can take to read the rest and to close the connection. rclone waits as long for its answer.
-const closesWithin = time.Minute
 
 func (u untilClosed) WriteTo(to io.Writer) (int64, error) {
 	n, err := io.Copy(to, u.Reader)
@@ -53,7 +61,7 @@ func (u untilClosed) WriteTo(to io.Writer) (int64, error) {
 	if err != nil || !isTLS {
 		return n, err
 	}
-	ctx, cancel := context.WithTimeout(u.ctx, closesWithin)
+	ctx, cancel := context.WithTimeout(u.ctx, u.limit)
 	defer cancel()
 	defer context.AfterFunc(ctx, func() { _ = conn.NetConn().Close() })()
 	if err := conn.HandshakeContext(ctx); err != nil { // an empty file has not begun one

@@ -9,6 +9,7 @@ import (
 
 	ftplib "github.com/jlaffaye/ftp"
 	"github.com/rclone/rclone/backend/ftp"
+	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/lib/pacer"
 )
 
@@ -24,6 +25,7 @@ func TestConnectionsOfFTP(t *testing.T) {
 	}
 	backend := reflect.TypeFor[ftp.Fs]()
 	want(want(backend, "opt", nil), "Concurrency", reflect.TypeFor[int]())
+	want(want(backend, "opt", nil), "ShutTimeout", reflect.TypeFor[fs.Duration]()) // for uploads, see internal/rcl/transfer
 	want(want(backend, "tokens", reflect.TypeFor[*pacer.TokenDispenser]()).Elem(), "tokens", reflect.TypeFor[chan struct{}]())
 	want(backend, "poolMu", reflect.TypeFor[sync.Mutex]())
 	want(backend, "pool", reflect.TypeFor[[]*ftplib.ServerConn]())

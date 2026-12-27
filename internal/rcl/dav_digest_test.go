@@ -21,7 +21,8 @@ func TestServerThatWantsDigest(t *testing.T) {
 	}{
 		"digest": {[]string{digest}, `only as "Digest"`}, "both": {[]string{digest, basic}, "401 Unauthorized"},
 		"both-in-one": {[]string{digest + ", " + basic}, "401 Unauthorized"},
-		"basic":       {[]string{basic}, "401 Unauthorized"}, "nothing": {nil, "401 Unauthorized"},
+		"no-space":    {[]string{digest + "," + basic}, "401 Unauthorized"}, "no-realm": {[]string{digest, "Basic"}, "401 Unauthorized"},
+		"basic": {[]string{basic}, "401 Unauthorized"}, "nothing": {nil, "401 Unauthorized"},
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header()["Www-Authenticate"] = test.ways

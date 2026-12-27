@@ -49,7 +49,7 @@ func mapError(err error) error {
 	case code == wire.CodeRemoteAuthFailed:
 		return wire.Errorf(code, "the server refused the sign-in: %w", err)
 	case isFullBeforeTLS(err):
-		return wire.Errorf(code, "the server takes no more connections at the moment: %w", err)
+		return wire.Errorf(code, "the server refused the connection with the code 421; perhaps it takes no more connections at the moment: %w", err)
 	}
 	return wire.Errorf(code, "%w", err)
 }
@@ -144,8 +144,9 @@ func isUnreachable(err error) bool {
 	return errors.Is(err, io.EOF) && strings.Contains(err.Error(), "failed to send packet")
 }
 
-// fullTexts are what FTP servers say if they take no more connections.
-var fullTexts = regexp.MustCompile(`(?i)maximum number of|too many (clients|connections|sessions|users)`)
+// fullTexts are what FTP servers say if they take no more connections. They name what there is too much of, because a text about too many
+// failed sign-ins must not look like one of these: the queue would send the wrong password again and again.
+var fullTexts = regexp.MustCompile(`(?i)(maximum number of (allowed )?|too many )(clients|connections|hosts|sessions|users)`)
 
 // isFull reports whether an FTP server takes no more connections, from this computer or from anybody. Many servers for web pages allow
 // only a few. ProFTPD says so in its answer to the password, with the code for a wrong one. The other code is for every end of a
@@ -156,8 +157,9 @@ func isFull(err error) bool {
 	return errors.As(err, &said) && (said.Code == closing || said.Code == notLoggedIn && fullTexts.MatchString(said.Msg)) || isFullBeforeTLS(err)
 }
 
-// isFullBeforeTLS reports whether the answer to the beginning of TLS was one of an FTP server that takes no more connections, such as
-// "421 There are too many connections". The TLS library has only the first bytes of it.
+// isFullBeforeTLS reports whether an FTP server has answered the beginning of TLS as one does that takes no more connections, for example
+// with "421 There are too many connections". The TLS library has only the first bytes of that, so the server can also have given another
+// reason, such as that it does not let this computer in.
 func isFullBeforeTLS(err error) bool {
 	var plain tls.RecordHeaderError
 	return errors.As(err, &plain) && string(plain.RecordHeader[:4]) == strconv.Itoa(closing)+" "
