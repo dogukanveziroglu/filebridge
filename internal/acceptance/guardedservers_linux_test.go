@@ -144,39 +144,49 @@ var guardedServers = map[string]guardedServer{
 type spy struct {
 	mu               sync.Mutex
 	texts            []string
-	found            []string // those of the texts that it could read
-	signed, unsigned int      // requests of SMB
+	found            []string            // those of the texts that it could read
+	signed, unsigned int                 // requests of SMB
+	last             map[net.Conn][]byte // the end of what came on each way: the network cuts where it wants to, also in a word
 }
 
 // spy looks for texts from now on.
 func (c *cable) spy(texts ...string) *spy {
-	s := &spy{texts: texts}
+	s := &spy{texts: texts, last: map[net.Conn][]byte{}}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.seen = s.look
 	return s
 }
 
-func (s *spy) look(sent []byte) {
+func (s *spy) look(way net.Conn, sent []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	known := len(s.last[way])
+	all := append(s.last[way], sent...)
+	s.last[way] = bytes.Clone(all[max(0, len(all)-1000):]) // more than a text or a header
 	for _, text := range s.texts {
 		wide := strings.Join(strings.Split(text, ""), "\x00") // as Windows writes it
-		if !slices.Contains(s.found, text) && (bytes.Contains(sent, []byte(text)) || bytes.Contains(sent, []byte(wide))) {
+		if !slices.Contains(s.found, text) && (bytes.Contains(all, []byte(text)) || bytes.Contains(all, []byte(wide))) {
 			s.found = append(s.found, text)
 		}
 	}
-	// Only the requests to open something count. They come after the sign-in, and have the rest of what a header needs.
-	const command, create, flags, isSigned = 12, 5, 16, 8
-	for header := range bytes.SplitSeq(sent, []byte("\xfeSMB@\x00")) {
-		if header = append([]byte("\xfeSMB@\x00"), header...); len(header) < 64 || header[command] != create || header[command+1] != 0 {
-			continue
+	// Only the requests to open something count. They come after the sign-in.
+	const size, command, create, flags, isSigned = 64, 12, 5, 16, 8
+	begin := []byte("\xfeSMB@\x00")
+	for at := bytes.Index(all, begin); at >= 0 && at+size <= len(all); {
+		header := all[at : at+size]
+		if isNew := at+size > known; isNew && header[command] == create && header[command+1] == 0 {
+			if header[flags]&isSigned != 0 {
+				s.signed++
+			} else {
+				s.unsigned++
+			}
 		}
-		if header[flags]&isSigned != 0 {
-			s.signed++
-		} else {
-			s.unsigned++
+		next := bytes.Index(all[at+len(begin):], begin)
+		if next < 0 {
+			break
 		}
+		at += len(begin) + next
 	}
 }
 

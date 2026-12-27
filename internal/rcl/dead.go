@@ -18,7 +18,9 @@ import (
 // each of them finds that out, and then rclone throws that one away. Without this, a user would see an error for each.
 //
 // Questions that are asked at the same time share these connections. One that finds none opens its own, and what comes of that is the
-// answer. If the server is off or full, asking on would only keep the user waiting, and hide the reason behind the time limit.
+// answer. If the server is off or full, asking on would only keep the user waiting, and hide the reason behind the time limit. If
+// another question takes the last connection right after this one has looked, this one asks once more than it should. How many there
+// were at the beginning is the end of that.
 func askAgain(ctx context.Context, o *opening, ask func() error) error {
 	for old := inPool(o); ; old-- {
 		opensOne := inPool(o) == 0

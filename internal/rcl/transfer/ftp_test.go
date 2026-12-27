@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -428,7 +429,7 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 					return err
 				}
 				if config.tls != nil {
-					time.Sleep(time.Second) // The client has sent everything by now, or tried to. Most of it still waits on its side.
+					untilWritten(conn) // Most of it still waits on the side of the client then.
 				}
 				_, err = io.Copy(f, conn)
 				return errors.Join(err, f.Close())
@@ -449,6 +450,26 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 		default:
 			say("502 unknown")
 		}
+	}
+}
+
+// untilWritten waits until the other end of a connection, which is in this process, has written everything and closed its half. The
+// system tells that at once, although not all of it has arrived. If the file is larger than what the system takes, the other end
+// waits for the server, and nothing closes.
+func untilWritten(conn net.Conn) {
+	from, to := conn.RemoteAddr().(*net.TCPAddr), conn.LocalAddr().(*net.TCPAddr)
+	// The address in the table is four bytes in the order of the processor, and 01 is a connection that is open in both directions.
+	open := regexp.MustCompile(fmt.Sprintf(`(?m)^ *\d+: [0-9A-F]+:%04X [0-9A-F]+:%04X 01 `, from.Port, to.Port))
+	for range 500 {
+		table, err := os.ReadFile("/proc/net/tcp")
+		if err != nil { // no Linux
+			time.Sleep(time.Second)
+			return
+		}
+		if !open.Match(table) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

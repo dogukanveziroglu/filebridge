@@ -1,13 +1,19 @@
 package rcl
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"regexp"
 	"strings"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
+	"github.com/rclone/rclone/backend/webdav/api"
+	"github.com/rclone/rclone/fs/config/configmap"
 	"github.com/rclone/rclone/fs/fserrors"
+	"github.com/rclone/rclone/fs/fshttp"
+	"github.com/rclone/rclone/lib/rest"
 )
 
 // basicToo finds Basic behind another way to sign in. It can stand there without a space before it and without anything after it.
@@ -29,4 +35,27 @@ func (d tellDigest) RoundTrip(req *http.Request) (*http.Response, error) {
 	_ = resp.Body.Close()
 	return nil, fserrors.NoLowLevelRetryError(wire.Errorf(wire.CodeRemoteAuthFailed,
 		"this server takes a password only as \"Digest\", which filebridge cannot do yet; let the server take \"Basic\" too, over https"))
+}
+
+// digestAtTheRoot is tellDigest for the one question that comes too early for it. If a connection has a root, rclone asks the server
+// about that while it opens the connection. This asks once more, and without the password, so that no server counts a second refusal.
+func digestAtTheRoot(ctx context.Context, refused error, root string, m configmap.Getter) error {
+	answer, ok := errors.AsType[*api.Error](refused)
+	if socket, _ := m.Get("unix_socket"); !ok || answer.StatusCode != http.StatusUnauthorized || socket != "" {
+		return refused
+	}
+	address, _ := m.Get("url")
+	req, err := http.NewRequestWithContext(ctx, "PROPFIND", strings.TrimRight(address, "/")+"/"+rest.URLPathEscape(strings.Trim(root, "/")), nil)
+	if err != nil {
+		return refused
+	}
+	req.URL.User = nil
+	req.Header.Set("Depth", "0")
+	resp, err := tellDigest{fshttp.NewTransport(ctx)}.RoundTrip(req)
+	if err == nil {
+		_ = resp.Body.Close()
+	} else if _, isTold := errors.AsType[*wire.Error](err); isTold {
+		return err
+	}
+	return refused
 }

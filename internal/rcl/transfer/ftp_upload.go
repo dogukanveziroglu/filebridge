@@ -3,10 +3,13 @@ package transfer
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"reflect"
 	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 
 	"github.com/rclone/rclone/backend/ftp"
 	"github.com/rclone/rclone/fs"
@@ -35,9 +38,6 @@ func (t ftpTarget) Put(ctx context.Context, in io.Reader, src fs.ObjectInfo, opt
 // for its answer afterwards, which the user can change for a slow one, and at least a minute.
 func (t ftpTarget) untilClosed(ctx context.Context, in io.Reader) untilClosed {
 	limit := time.Duration(reflect.ValueOf(t.Fs).Elem().FieldByName("opt").FieldByName("ShutTimeout").Int())
-	if limit == 0 { // for rclone the same as "off"
-		limit = time.Duration(fs.DurationOff)
-	}
 	return untilClosed{ctx, in, max(time.Minute, limit)}
 }
 
@@ -79,6 +79,17 @@ func (u untilClosed) WriteTo(to io.Writer) (int64, error) {
 			}
 		}
 	}
-	_, _ = io.Copy(io.Discard, conn) // whether the file has arrived is in the answer to the command
-	return n, nil
+	for {
+		// By itself, rclone's connection gives up after some minutes in which nothing arrives, and so does the time limit for a copy that
+		// does not get on. Here only the limit from above counts.
+		_ = conn.SetReadDeadline(time.Now().Add(signOfLife))
+		_, err := io.Copy(io.Discard, conn) // whether the file has arrived is in the answer to the command
+		if slow, ok := errors.AsType[net.Error](err); !ok || !slow.Timeout() || ctx.Err() != nil {
+			return n, nil
+		}
+		rcl.Progress(ctx)
+	}
 }
+
+// signOfLife is how often the end of an upload says that it is still waiting.
+const signOfLife = time.Minute

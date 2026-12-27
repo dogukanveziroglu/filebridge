@@ -172,7 +172,7 @@ type cable struct {
 	mu    sync.Mutex
 	cut   bool
 	conns map[net.Conn]bool
-	seen  func(sent []byte) // is asked by one connection after the other about everything that goes to the server
+	seen  func(way net.Conn, sent []byte) // is asked by one connection after the other about everything that goes to the server
 }
 
 func newCable(t *testing.T, server *testssh.Server) *cable {
@@ -195,12 +195,17 @@ func (c *cable) lead(from net.Listener, to string) {
 	}()
 }
 
-// Write is for what goes to the server.
-func (c *cable) Write(sent []byte) (int, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.seen != nil {
-		c.seen(sent)
+// toServer gets what goes to the server on one way through the cable.
+type toServer struct {
+	c   *cable
+	way net.Conn
+}
+
+func (s toServer) Write(sent []byte) (int, error) {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	if s.c.seen != nil {
+		s.c.seen(s.way, sent)
 	}
 	return len(sent), nil
 }
@@ -226,7 +231,7 @@ func (c *cable) join(in net.Conn, to string) {
 		delete(c.conns, out)
 	}()
 	go func() {
-		io.Copy(io.MultiWriter(c, out), in)
+		io.Copy(io.MultiWriter(toServer{c, in}, out), in)
 		out.Close()
 	}()
 	io.Copy(in, out)

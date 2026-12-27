@@ -17,7 +17,6 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 
-	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/fshttp"
 )
 
@@ -91,7 +90,7 @@ func TestSlowServerEndsAnUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const endless = time.Duration(fs.DurationOff)
+	const endless = 365 * 24 * time.Hour
 	for option, want := range map[string]time.Duration{
 		"": time.Minute, "10s": time.Minute, "5m": 5 * time.Minute, "off": endless, "0s": endless,
 	} {
@@ -111,6 +110,9 @@ func TestSlowServerEndsAnUpload(t *testing.T) {
 	for limit, isEnough := range map[time.Duration]bool{time.Minute: false, 5 * time.Minute: true, endless: true} {
 		synctest.Test(t, func(t *testing.T) {
 			ours, theirs := net.Pipe()
+			// The limit for a copy that does not get on is longer than what a server is silent for, but not longer than all of it.
+			ctx, cancel := rcl.WithLimit(t.Context(), 90*time.Second)
+			defer cancel()
 			read := make(chan error, 1)
 			go func() {
 				server := tls.Server(theirs, &tls.Config{Certificates: []tls.Certificate{certificate}})
@@ -122,7 +124,8 @@ func TestSlowServerEndsAnUpload(t *testing.T) {
 				read <- errors.Join(err, server.Close())
 			}()
 			begin := time.Now()
-			if _, err := io.Copy(tls.Client(ours, &tls.Config{InsecureSkipVerify: true}), untilClosed{t.Context(), strings.NewReader("a file"), limit}); err != nil {
+			client := tls.Client(impatient{ours, 30 * time.Second}, &tls.Config{InsecureSkipVerify: true})
+			if _, err := io.Copy(client, untilClosed{ctx, strings.NewReader("a file"), limit}); err != nil {
 				t.Error(err)
 			}
 			if took := time.Since(begin); took != min(limit, 2*time.Minute) {
@@ -136,7 +139,30 @@ func TestSlowServerEndsAnUpload(t *testing.T) {
 	}
 }
 
-// A server that never closes the connection does not hold an upload that somebody stops.
+// impatient is a connection that gives up after some time without data, as those of rclone do.
+type impatient struct {
+	net.Conn
+	limit time.Duration
+}
+
+func (c impatient) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if err == nil && n > 0 {
+		err = c.SetDeadline(time.Now().Add(c.limit))
+	}
+	return n, err
+}
+
+func (c impatient) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	if err == nil && n > 0 {
+		err = c.SetDeadline(time.Now().Add(c.limit))
+	}
+	return n, err
+}
+
+// A server that never closes the connection does not hold an upload that somebody stops. That nothing else ends it is in the test
+// above.
 func TestServerDoesNotEndAnUpload(t *testing.T) {
 	t.Parallel()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -177,13 +203,11 @@ func TestServerDoesNotEndAnUpload(t *testing.T) {
 	case err := <-ended:
 		t.Fatalf("the upload has ended without a word to the server: %v", err)
 	}
-	select {
-	case err := <-ended:
-		t.Fatalf("the upload has ended before the connection: %v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
 	cancel()
 	if err := <-ended; err != nil {
 		t.Error(err)
+	}
+	if err := conn.SetDeadline(time.Now()); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("the connection is still open: %v", err)
 	}
 }
