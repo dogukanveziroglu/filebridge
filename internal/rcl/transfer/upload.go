@@ -260,16 +260,11 @@ func put(ctx context.Context, to *rcl.Backend, src *source, name string, direct 
 	ci.LowLevelRetries = 1
 	ci.MultiThreadStreams = 0 // source needs the data in its order
 	ci.Metadata = direct && keepsMarker(to)
+	var waiting func(isUploaded bool) // see lookAtTheEnd
 	// The name can be taken after we have looked, and an upload can last for hours.
 	if direct && to.Fs.Features().BucketBased && !to.ShowsUploads() { // or this could see our own unfinished upload
 		ci.BufferSize = 0 // or rclone would read the end of the file long before it sends it
-		src.last = func() error {
-			o, err := lookAt(ctx, to, name)
-			if err == nil && o != nil {
-				err = queue.ErrExists
-			}
-			return err
-		}
+		src.last = func() error { return lookAtTheEnd(ctx, to, name, ci.UploadHeaders != nil, &waiting) }
 	}
 	if direct && to.Any(func(f fs.Fs) bool { _, ok := f.(*s3.Fs); return ok }) {
 		// The server refuses the upload if the name is taken when it ends. That is not enough by
@@ -278,6 +273,9 @@ func put(ctx context.Context, to *rcl.Backend, src *source, name string, direct 
 		ci.UploadHeaders = []*fs.HTTPOption{{Key: "If-None-Match", Value: "*"}}
 	}
 	o, err := operations.Copy(ctx, toFTP(to.Fs), nil, name, src)
+	if waiting != nil {
+		waiting(err == nil)
+	}
 	if status(err) == http.StatusNotImplemented && ci.UploadHeaders != nil {
 		ci.UploadHeaders = nil // some servers do not know such conditions
 		src.again()
@@ -314,6 +312,46 @@ func put(ctx context.Context, to *rcl.Backend, src *source, name string, direct 
 		err = errNotThere(to, name)
 	}
 	return found, err
+}
+
+// answersWhileItUploads is how long the end of an upload waits for the look at its name.
+const answersWhileItUploads = 2 * time.Second
+
+// lookAtTheEnd looks at a name once more, right before the target gets the last bytes of a file. With a condition for the name,
+// MinIO keeps everybody from it as long as the upload runs, also this look, and each would wait for the other. So the upload
+// goes on without an answer then: whoever locks the name keeps the condition too. If it succeeds, the next ones do not ask.
+// waiting has to be called after the upload.
+func lookAtTheEnd(ctx context.Context, to *rcl.Backend, name string, hasCondition bool, waiting *func(isUploaded bool)) error {
+	if hasCondition && to.LocksUploads.Load() {
+		return nil
+	}
+	own, cancel := context.WithCancel(ctx)
+	answer := make(chan error, 1)
+	go func() {
+		o, err := lookAt(own, to, name)
+		if err == nil && o != nil {
+			err = queue.ErrExists
+		}
+		answer <- err
+	}()
+	var late <-chan time.Time
+	if hasCondition {
+		late = time.After(answersWhileItUploads)
+	}
+	select {
+	case err := <-answer:
+		cancel()
+		return err
+	case <-late:
+	}
+	*waiting = func(isUploaded bool) {
+		if isUploaded {
+			to.LocksUploads.Store(true)
+		}
+		cancel()
+		<-answer
+	}
+	return nil
 }
 
 // errNotThere is the error for a file that the target has accepted and does not show.
