@@ -5,11 +5,14 @@
 #
 # Whatever ends the command, also a time limit or a crash, takes all of that with it: no program that it
 # has started goes on, and none of its temporary files stays. And tests that run at the same time do not
-# take each other's ports. One run of internal/rcl leaves 18,000 connections that wait for a minute, of the
-# 28,000 that one network can have.
+# take each other's ports. Each connection keeps one for a minute after its end, and a fast run of internal/rcl
+# has used up the 28,000 that a network has by itself. So this one gets more.
 #
 # Nothing leads out of that network. What the tests build with Go has to be downloaded before, see download
 # in test.sh.
+#
+# Nothing leads into the session of the user either: not to the vault with the passwords, not to the SSH agent,
+# and not to the screen. The sockets of all of them are in one folder, which is empty here.
 
 # An empty folder for all runs of this user, in which only the command sees its disk. The path is short, because
 # sockets are below it. If it belonged to somebody else, they could put another folder in its place while the
@@ -20,12 +23,16 @@ if [ -L "$disk" ] || [ ! -d "$disk" ] || [ ! -O "$disk" ]; then
 	echo "$0: $disk is no folder of this user" >&2
 	exit 1
 fi
+session=/run/user/$(id -u)
 umask 022 # as in the CI, so that tests which depend on it do not fail only there
 exec unshare --user --map-current-user --keep-caps --net --mount-proc --pid --fork --kill-child sh -c '
-	disk=$1
-	shift
+	disk=$1 session=$2
+	shift 2
 	ip link set lo up &&
+	echo 15000 65535 >/proc/sys/net/ipv4/ip_local_port_range &&
 	mount -t tmpfs -o size=8g,mode=1777 tmpfs "$disk" &&
-	TMPDIR=$disk GOTMPDIR=$disk setpriv --inh-caps=-all --ambient-caps=-all "$@"
+	{ [ ! -d "$session" ] || mount -t tmpfs -o mode=700 tmpfs "$session"; } &&
+	unset DISPLAY WAYLAND_DISPLAY SSH_AUTH_SOCK XDG_RUNTIME_DIR &&
+	DBUS_SESSION_BUS_ADDRESS=disabled: TMPDIR=$disk GOTMPDIR=$disk setpriv --inh-caps=-all --ambient-caps=-all "$@"
 	exit $? # The shell has to stay, because it collects the programs that nobody waits for.
-' sh "$disk" "$@"
+' sh "$disk" "$session" "$@"

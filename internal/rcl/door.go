@@ -147,6 +147,19 @@ func (b *Backend) WasLost(err error) bool {
 	return isUnreachable(lostFTP(err, b.opening)) && httpStatus(err) == 0
 }
 
+// HasAnswered reports whether an error comes from an answer, of the server or of a gateway, and not from a connection that
+// has ended or was silent.
+func (b *Backend) HasAnswered(err error) bool {
+	if httpStatus(err) != 0 {
+		return true
+	}
+	if b.Any(func(f fs.Fs) bool { _, ok := f.(*webdav.Fs); return ok }) {
+		return false // each of its answers has a status
+	}
+	code := b.CodeOf(err)
+	return code != wire.CodeRemoteUnreachable && code != wire.CodeRemoteTimeout
+}
+
 // Any reports whether the backend, or one that it is built on, matches. The features of a
 // wrapper do not tell everything about what is below.
 func (b *Backend) Any(match func(f fs.Fs) bool) bool { return b.opening.any(match) }
@@ -256,7 +269,7 @@ func lstatOnServer(ctx context.Context, f fs.Fs, path string) (os.FileInfo, erro
 		return lstatOnSFTP(ctx, f, path)
 	case *smb.Fs:
 		if !isShare(f, path) {
-			return lstatOnSMB(ctx, f, path)
+			return lstatOnSMB(ctx, f, path, false)
 		}
 	}
 	return nil, errors.ErrUnsupported
@@ -314,6 +327,9 @@ func (b *Backend) Look(ctx context.Context, path string) (wire.Entry, error) {
 		}
 	}
 	entry, _, err := find(ctx, b.Fs, path)
+	if denied != nil && wire.CodeOf(err) == wire.CodePathNotFound {
+		return wire.Entry{}, wire.Errorf(wire.CodeRemoteDenied, "the server lets nobody see %q, and its folder does not show it, as with a link that leads nowhere on Apache: %w", path, denied)
+	}
 	if err != nil && denied != nil {
 		return wire.Entry{}, denied
 	}

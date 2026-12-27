@@ -89,6 +89,9 @@ func run(ctx context.Context, opts Options, start func(cfg rcl.Config, stateDir 
 	if err := opts.Dirs.RemoveRuntime(); err != nil {
 		return err
 	}
+	if err := opts.Dirs.EmptyTemp(); err != nil {
+		return fmt.Errorf("cannot prepare the folder for temporary files: %w", err)
+	}
 	// It goes last and still under the locks, so that its end means that the engine has
 	// finished, and that it is never the file of the next engine.
 	defer func() {
@@ -141,42 +144,49 @@ func run(ctx context.Context, opts Options, start func(cfg rcl.Config, stateDir 
 	return b.serve(ctx, opts, logger, redactor)
 }
 
-// lock makes sure that there is one engine per home folder, and one per runtime folder:
-// the two can be chosen separately, and an engine would take away the runtime file of
-// another one. The lock files have different names, because the two can also be the same
-// folder. The system releases the locks when the process ends, however it ends, so the
-// files themselves are never deleted.
+// lock makes sure that there is one engine for each folder with something that only one may change. The folders can be chosen
+// separately. The lock files have different names, because two of them can also be the same folder. The system releases the
+// locks when the process ends, however it ends, so the files themselves are never deleted.
 func lock(dirs home.Dirs) (unlock func(), err error) {
-	runtime := flock.New(filepath.Join(dirs.Runtime, "runtime.lock"), flock.SetPermissions(0o600))
-	locked, err := runtime.TryLock()
-	if err != nil {
-		return nil, fmt.Errorf("cannot lock %s: %w", runtime, err)
-	}
-	if !locked {
-		// The first engine may still be starting and have no runtime file yet.
-		if f, err := dirs.ReadRuntime(); err == nil {
-			return nil, fmt.Errorf("%w (process %d)", ErrAlreadyRunning, f.PID)
+	var held []*flock.Flock
+	unlock = func() {
+		for _, l := range slices.Backward(held) {
+			_ = l.Unlock()
 		}
-		return nil, ErrAlreadyRunning
 	}
-
-	config := flock.New(filepath.Join(dirs.Config, "engine.lock"), flock.SetPermissions(0o600))
-	locked, err = config.TryLock()
-	if err != nil {
-		err = fmt.Errorf("cannot lock %s: %w", config, err)
-	} else if !locked {
-		// Clients with our runtime folder do not find that engine. A runtime file in it was
-		// left by a crash, so the process id there is not the right one.
-		err = fmt.Errorf("%w, but with a runtime folder other than %s; check XDG_RUNTIME_DIR", ErrAlreadyRunning, dirs.Runtime)
+	for _, folder := range []struct {
+		dir, file string
+		why       func() string
+	}{
+		{dirs.Runtime, "runtime.lock", func() string {
+			// The first engine may still be starting and have no runtime file yet.
+			if f, err := dirs.ReadRuntime(); err == nil {
+				return fmt.Sprintf(" (process %d)", f.PID)
+			}
+			return ""
+		}},
+		// Clients with our runtime folder do not find that engine. A runtime file in it was left by a crash, so the
+		// process id there is not the right one.
+		{dirs.Config, "engine.lock", func() string {
+			return fmt.Sprintf(", but with a runtime folder other than %s; check XDG_RUNTIME_DIR", dirs.Runtime)
+		}},
+		{dirs.State, "state.lock", func() string {
+			return fmt.Sprintf(", and uses %s too, but with other settings than those in %s; check XDG_STATE_HOME and XDG_CONFIG_HOME", dirs.State, dirs.Config)
+		}},
+	} {
+		l := flock.New(filepath.Join(folder.dir, folder.file), flock.SetPermissions(0o600))
+		isLocked, err := l.TryLock()
+		if err == nil && isLocked {
+			held = append(held, l)
+			continue
+		}
+		unlock()
+		if err != nil {
+			return nil, fmt.Errorf("cannot lock %s: %w", l, err)
+		}
+		return nil, fmt.Errorf("%w%s", ErrAlreadyRunning, folder.why())
 	}
-	if err != nil {
-		runtime.Unlock()
-		return nil, err
-	}
-	return func() {
-		config.Unlock()
-		runtime.Unlock()
-	}, nil
+	return unlock, nil
 }
 
 // serve runs the API until ctx ends.

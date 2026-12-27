@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
@@ -116,6 +117,7 @@ func newDisk(t *testing.T) *disk {
 		}
 	})
 	d.files = newOwnFiles(d.passed, d.connections, d.runtime, func() []string { return d.places })
+	d.files.patience = time.Minute // a slow computer gives the same answers
 	return d
 }
 

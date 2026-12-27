@@ -196,6 +196,38 @@ func TestSourceWithMoreThanItsSize(t *testing.T) {
 	}
 }
 
+// growing is a file that somebody goes on writing after each time that its end was read.
+type growing struct{ *strings.Reader }
+
+func (g growing) Read(p []byte) (int, error) {
+	n, err := g.Reader.Read(p)
+	if err != nil {
+		g.Reset("more")
+	}
+	return n, err
+}
+
+// The HTTP library looks for the end once more when the target has everything. What it finds then must not end an upload whose file
+// stands there under its final name.
+func TestSourceThatGrowsAfterItsEnd(t *testing.T) {
+	for _, want := range []int64{5, -1} {
+		hasher, err := hash.NewMultiHasherTypes(hash.NewHashSet(proof))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &reading{ReadCloser: io.NopCloser(growing{strings.NewReader("12345")}), want: want, hasher: hasher}
+		if text, err := io.ReadAll(r); err != nil || string(text) != "12345" {
+			t.Errorf("got %q, %v", text, err)
+		}
+		if n, err := r.Read(make([]byte, 10)); n != 0 || err != io.EOF {
+			t.Errorf("after the end: %d bytes, %v", n, err)
+		}
+		if r.size != 5 {
+			t.Errorf("%d bytes count", r.size)
+		}
+	}
+}
+
 func TestIsSame(t *testing.T) {
 	size := func(n int64) *int64 { return &n }
 	at := func(d time.Duration) *time.Time {

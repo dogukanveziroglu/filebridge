@@ -65,10 +65,12 @@ type server struct {
 	below *server
 	renaming
 	deleting
+	replacing
 }
 
 // swapDisk unmounts the disk, or mounts it again. The connection stays as it is.
 func (v *server) swapDisk() {
+	v.swaps++
 	v.files, v.below.files = v.below.files, v.files
 	v.folders, v.below.folders = v.below.folders, v.folders
 	v.others, v.below.others = v.below.others, v.others
@@ -205,11 +207,14 @@ func (f *fakeFiles) goOn(ctx context.Context, call string, at wire.Location) (*s
 		return nil, err
 	}
 	f.mu.Lock()
+	if f.dead { // the engine has ended since the hook, and an answer could still be written down
+		f.mu.Unlock()
+		<-ctx.Done()
+		return nil, wire.Errorf(wire.CodeRemoteTimeout, "%w", ctx.Err())
+	}
 	v := f.servers[at.Connection]
 	var err error
-	if f.dead {
-		err = wire.Errorf(wire.CodeRemoteError, "too late")
-	} else if v == nil {
+	if v == nil {
 		err = wire.Errorf(wire.CodeNotFound, "no connection has the id %q", at.Connection)
 	} else {
 		err = v.down
@@ -249,6 +254,10 @@ func (f *fakeFiles) real(at wire.Location) wire.Location {
 		return wire.Location{Connection: a.Connection, Path: strings.TrimSuffix(join(a.Path, at.Path), "/")}
 	}
 	return at
+}
+
+func (f *fakeFiles) IsLocal(connection string) bool {
+	return f.real(wire.Location{Connection: connection}).Connection == here
 }
 
 func (v *server) missing(path string) error {
@@ -324,6 +333,9 @@ func (f *fakeFiles) Folder(ctx context.Context, at wire.Location) (string, error
 	if v.outside != "" && !within(path, v.outside, false) {
 		mount = "/"
 	}
+	if v.stick != "" && within(path, v.stick, false) && mount != "" {
+		mount = "/" + v.stick
+	}
 	if v.files[path] != nil {
 		return mount, wire.Errorf(wire.CodeNotAFolder, "%q is a file", at.Path)
 	}
@@ -344,8 +356,9 @@ func (f *fakeFiles) Has(ctx context.Context, at wire.Location) (bool, error) {
 	if v.names.VirtualFolders || v.noHas {
 		return false, wire.Errorf(wire.CodeRemoteError, "%w", errors.ErrUnsupported)
 	}
-	_, found := v.entry(v.actual(v.follow(at.Path)))
-	return found, nil
+	path := v.actual(v.follow(at.Path))
+	_, found := v.entry(path)
+	return found && v.isShown(path), nil
 }
 
 // Mark implements Files.
@@ -416,7 +429,7 @@ func (v *server) places(u Upload) (final, partial string) {
 const partSize = 4
 
 func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress)) (Receipt, error) {
-	u.Target = f.real(u.Target)
+	u.Source, u.Target = f.real(u.Source), f.real(u.Target)
 	call := fmt.Sprintf("upload %s:%s", u.Target.Connection, u.Target.Path)
 	if _, err := f.begin(ctx, "upload", u.Target); err != nil {
 		return Receipt{}, err
@@ -456,6 +469,7 @@ func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress
 	final, name := to.places(u)
 	dir, _ := split(final)
 	noFolder, holder := !to.folders[dir] && !to.names.VirtualFolders, to.holder(final)
+	isFile, mtime := to.files[holder] != nil, to.timeFor(final, *e.MTime)
 	receipt := Receipt{Verified: "readback", Committed: to.direct, Size: int64(len(text)), SHA256: text} // a poor hash, but nobody looks
 	if f.unverified {
 		receipt.Verified = ""
@@ -465,9 +479,11 @@ func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress
 	switch {
 	case noFolder:
 		return Receipt{}, to.missing(dir)
+	case u.Replaces && (to.direct || to.noMove):
+		return Receipt{}, ErrCannotMove
 	case isCopy: // it was complete before the last interruption
 		return receipt, nil
-	case holder != "":
+	case holder != "" && !(u.Replaces && isFile):
 		return Receipt{}, ErrExists
 	}
 
@@ -479,7 +495,7 @@ func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress
 			f.broken = append(f.broken, "two uploads have the id "+u.Item)
 		}
 		to.makeAbove(name)
-		to.files[name] = &data{upload: u.Item, mtime: time.Now()}
+		to.files[name] = &data{upload: u.Item, mtime: mtime}
 		f.mu.Unlock()
 	}
 	for sent := 0; sent < len(text); {
@@ -503,7 +519,7 @@ func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress
 		if to.holder(final) != "" {
 			err = ErrExists
 		} else {
-			to.files[final] = &data{text: text, upload: u.Item, mtime: time.Now()}
+			to.files[final] = &data{text: text, upload: u.Item, mtime: mtime}
 		}
 	} else if d := to.files[name]; d == nil || d.text != text {
 		err = wire.Errorf(wire.CodeRemoteError, "the copy differs")

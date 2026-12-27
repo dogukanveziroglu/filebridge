@@ -368,7 +368,34 @@ func TestSecondEngineWithAnotherRuntimeFolder(t *testing.T) {
 		t.Errorf("got %v, want ErrAlreadyRunning with the reason", err)
 	}
 	// The runtime folder is free again.
-	second.Config = tempDirs(t).Config
+	free := tempDirs(t)
+	free.Runtime = second.Runtime
+	start(t, t.Context(), Options{Dirs: free}, &fakeCore{})
+}
+
+// The state folder has the list of transfers, and files for a moment, which the second engine would delete at its start.
+func TestSecondEngineWithTheSameStateFolder(t *testing.T) {
+	first, second := tempDirs(t), tempDirs(t)
+	second.State = first.State
+	start(t, t.Context(), Options{Dirs: first}, &fakeCore{})
+	spool := filepath.Join(first.Temp(), "rclone-spool1")
+	if err := os.WriteFile(spool, []byte("half of a file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second) // or an engine that starts would run for ever
+	defer cancel()
+	err := run(ctx, Options{Dirs: second}, func(rcl.Config, string, func() []string) (core, error) {
+		t.Error("the second engine started rclone")
+		return &fakeCore{}, nil
+	})
+	if !errors.Is(err, ErrAlreadyRunning) || !strings.Contains(err.Error(), "check XDG_STATE_HOME") {
+		t.Errorf("got %v, want ErrAlreadyRunning with the reason", err)
+	}
+	if _, err := os.Stat(spool); err != nil {
+		t.Error(err)
+	}
+	// Its own folders are free again.
+	second.State = tempDirs(t).State
 	start(t, t.Context(), Options{Dirs: second}, &fakeCore{})
 }
 
@@ -600,7 +627,9 @@ func (f *fakeVault) Delete(context.Context, string) error { return errors.New("n
 func TestLockFilesArePrivate(t *testing.T) {
 	dirs := tempDirs(t)
 	start(t, t.Context(), Options{Dirs: dirs}, &fakeCore{})
-	for _, path := range []string{filepath.Join(dirs.Config, "engine.lock"), filepath.Join(dirs.Runtime, "runtime.lock")} {
+	for _, path := range []string{
+		filepath.Join(dirs.Config, "engine.lock"), filepath.Join(dirs.Runtime, "runtime.lock"), filepath.Join(dirs.State, "state.lock"),
+	} {
 		info, err := os.Stat(path)
 		if err != nil {
 			t.Fatal(err)

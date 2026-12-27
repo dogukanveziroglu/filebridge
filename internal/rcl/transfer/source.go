@@ -94,6 +94,11 @@ func (r *reading) Read(p []byte) (int, error) {
 	if r.failed != nil {
 		return 0, r.failed
 	}
+	if r.hasEnded() {
+		// The HTTP library looks for the end once more after it has sent everything. If the file has grown since, that would be the
+		// error of an upload that the target has complete. Whoever has read the file compares it at the end anyway.
+		return 0, io.EOF
+	}
 	n, err := r.ReadCloser.Read(p)
 	size := r.size + int64(n)
 	// With the last of the bytes that it was promised, the target has a whole file, and asks
@@ -115,6 +120,12 @@ func (r *reading) Read(p []byte) (int, error) {
 	_, _ = r.hasher.Write(p[:n]) // cannot fail
 	r.size, r.ended = size, r.ended || ended
 	return n, err
+}
+
+func (r *reading) hasEnded() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ended
 }
 
 // again forgets what was read, for another try.

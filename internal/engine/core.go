@@ -155,7 +155,9 @@ func (t *transfers) Create(ctx context.Context, n wire.NewTransfer) (wire.Transf
 		}
 	}
 	if n.Operation == wire.OperationMove || n.Operation == wire.OperationDelete {
-		if err := t.core.mayMove(ctx, n, connections); err != nil {
+		asking, cancel := context.WithTimeout(ctx, t.core.files.patience)
+		defer cancel()
+		if err := t.core.mayMove(asking, n, connections); err != nil {
 			return wire.Transfer{}, err
 		}
 	}

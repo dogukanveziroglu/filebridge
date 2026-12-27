@@ -2,6 +2,7 @@ package rcl
 
 import (
 	"bufio"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -157,6 +159,43 @@ func TestWebPageIsNoList(t *testing.T) {
 					wantCode(t, err, wire.CodeRemoteError)
 				}
 			}
+		}
+	}
+}
+
+// A small answer can unpack to gigabytes, and a transfer that waits would ask for it again after each start of the engine.
+func TestListWithoutAnEnd(t *testing.T) {
+	before := maxList
+	maxList = 1 << 20
+	t.Cleanup(func() { maxList = before })
+	r, s := testRuntime(t, nil)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		var body io.Writer = w
+		if r.Method == "PROPFIND" { // the library for S3 does not unpack anything
+			w.Header().Set("Content-Encoding", "gzip")
+			body = gzip.NewWriter(w)
+		}
+		for blanks := make([]byte, 1<<20); r.Context().Err() == nil; {
+			if _, err := body.Write(blanks); err != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+	s.add("c_dav", "webdav", map[string]string{"url": server.URL, "vendor": "other"})
+	s.add("c_s3", "s3", map[string]string{
+		"provider": "Minio", "endpoint": server.URL, "access_key_id": "key-id-1", "secret_access_key": "key-secret-1",
+	})
+	for _, id := range []string{"c_dav", "c_s3"} {
+		requests.Store(0)
+		_, err := r.List(t.Context(), id, "folder")
+		if e := wantCode(t, err, wire.CodeRemoteError); !strings.Contains(e.Message, "more than 1 MiB") {
+			t.Errorf("%s: %v", id, err)
+		}
+		if n := requests.Load(); n > 2 { // one of them can be about the folder itself
+			t.Errorf("%s: asked %d times", id, n)
 		}
 	}
 }

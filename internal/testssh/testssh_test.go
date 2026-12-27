@@ -307,3 +307,99 @@ func TestProgram(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// A client is told nothing about these requests. What the server does with them is another matter.
+func TestFate(t *testing.T) {
+	const rename = 18
+	for name, test := range map[string]struct {
+		fate       Fate
+		now, later string
+	}{
+		"lost": {Fate{Lost: true}, "a", "a"}, "mute": {Fate{Mute: true}, "b", "b"}, "late": {Fate{}, "a", "b"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "a"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			release, done := make(chan struct{}), make(chan struct{})
+			if name == "late" {
+				test.fate = Fate{Late: release, Done: func() { close(done) }}
+			} else {
+				close(done)
+			}
+			key := NewKey(t, ssh.KeyAlgoED25519)
+			s := Start(t, Config{Dir: dir, Program: OpenSSH(t), HostKeys: []ssh.Signer{key}, OnRequest: func(packet []byte) Fate {
+				if packet[4] != rename {
+					return Fate{}
+				}
+				return test.fate
+			}})
+			want := func(name string) {
+				t.Helper()
+				for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+					found, err := filepath.Glob(filepath.Join(dir, "*"))
+					if err != nil || len(found) == 1 && filepath.Base(found[0]) == name {
+						return
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("%q, want %q", found, name)
+					}
+				}
+			}
+			c, err := dial(s, ssh.Password(Password), key.PublicKey())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = c.Close() }()
+			client, err := sftp.NewClient(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := client.Rename("a", "b"); !errors.Is(err, sftp.ErrSSHFxConnectionLost) {
+				t.Errorf("got error %v, want a lost connection", err)
+			}
+			want(test.now)
+			close(release)
+			<-done
+			want(test.later)
+		})
+	}
+}
+
+// Files in memory keep what a client says about them, also under another name, until somebody writes.
+func TestTimesInMemory(t *testing.T) {
+	then := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+	for _, ignores := range []bool{false, true} {
+		key := NewKey(t, ssh.KeyAlgoED25519)
+		s := Start(t, Config{HostKeys: []ssh.Signer{key}, IgnoresTimes: ignores})
+		s.WriteFile("/a", "x")
+		c, err := dial(s, ssh.Password(Password), key.PublicKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = c.Close() }()
+		client, err := sftp.NewClient(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		look := func() os.FileInfo {
+			t.Helper()
+			info, err := client.Stat("/b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return info
+		}
+		if err := errors.Join(client.Chtimes("/a", then, then), client.Chmod("/a", 0o640), client.Rename("/a", "/b")); err != nil {
+			t.Fatal(err)
+		}
+		if info := look(); info.ModTime().Equal(then) == ignores || info.Mode() != 0o640 {
+			t.Errorf("ignores times %v: %v, %v", ignores, info.ModTime(), info.Mode())
+		}
+		s.WriteFile("/b", "y")
+		if info := look(); time.Since(info.ModTime()) > time.Hour || info.Mode() != 0o640 {
+			t.Errorf("ignores times %v: after a write %v, %v", ignores, info.ModTime(), info.Mode())
+		}
+	}
+}

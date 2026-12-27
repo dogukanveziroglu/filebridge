@@ -344,11 +344,12 @@ func TestMoveWithoutAnswer(t *testing.T) {
 			t.Errorf("%d renames were sent", n)
 		}
 		m.Again, m.Ask = true, true
-		if err = files.Move(t.Context(), m); !works && strings.Contains(t.Name(), "webdav") {
-			if !errors.Is(err, queue.ErrAtWork) { // such a server can go on without the connection
+		if err = files.Move(t.Context(), m); !works {
+			if !errors.Is(err, queue.ErrAtWork) { // it can still be on its way
 				t.Errorf("asked at once: %v", err)
 			}
-			files.items[m.Item].unanswered = time.Now().Add(-goesOnFor)
+			files.items[m.Item].late.since = time.Now().Add(-goesOnFor)
+			files.heard[to.id] = time.Now().Add(-goesOnFor) // which is never later
 			err = files.Move(t.Context(), m)
 		}
 		if works && err != nil || !works && err != queue.ErrNotMoved {
@@ -398,8 +399,7 @@ func TestMoveOnSMBWithoutAnswer(t *testing.T) {
 func TestMoveAgainWithBothPlaces(t *testing.T) {
 	t.Parallel()
 	everyDisk(t, func(t *testing.T, to *target) {
-		files := New(runtime)
-		files.started = time.Now().Add(-goesOnFor) // no server is still at work for the engine before this one
+		files := longStarted(to) // no server is still at work for the engine before this one
 		to.write("a", "A")
 		to.write("b", "B")
 		for _, ask := range []bool{false, true} {
@@ -525,7 +525,7 @@ func TestMoveGivenUpBefore(t *testing.T) {
 	}})
 	t.Cleanup(release)
 	server.WriteFile("/a", "A")
-	files := New(runtime)
+	files := longStarted(to)
 	if _, err := files.Look(t.Context(), to.at("a")); err != nil {
 		t.Fatal(err)
 	}
@@ -585,4 +585,159 @@ func TestStepBegins(t *testing.T) {
 	wantUnclear(t, (&step{Move: queue.Move{Again: true}}).answer(gone))
 	wantCode(t, (&step{}).answer(gone), wire.CodePathNotFound)
 	wantCode(t, s.answer(certain(gone)), wire.CodePathNotFound)
+}
+
+// A rename can happen long after its connection was lost. If the same was sent again and has worked, the late one takes what has
+// the old name by then to the new place: the thing itself, if somebody has put it back, or something new, and then some servers
+// put that over the thing. And whoever has cancelled must not hear that nothing has happened.
+func TestMoveAgainWhileTheFirstOneCanHappen(t *testing.T) {
+	for server, make := range faultyServers {
+		for _, isRestarted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, restarted %t", server, isRestarted), func(t *testing.T) {
+				t.Parallel()
+				moveWhileTheFirstOneCanHappen(t, make, isRestarted)
+			})
+		}
+	}
+}
+
+func moveWhileTheFirstOneCanHappen(t *testing.T, make func(t testing.TB, f *faults) *target, isRestarted bool) {
+	for _, kind := range []string{"delete", "move", "restore"} {
+		f := &faults{renames: map[int]fate{1: tardy}}
+		to, files := make(t, f), New(runtime)
+		if err := files.MakeFolder(t.Context(), to.at("docs/sub")); err != nil {
+			t.Fatal(err)
+		}
+		trash, err := files.TrashFolder(t.Context(), to.at("docs"), "op1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		from, place := "docs/a", trash+"/a"
+		switch kind {
+		case "move":
+			place = "docs/sub/a"
+		case "restore":
+			from, place = place, from
+		}
+		to.write(from, theOld)
+		f.arm(t, nil)
+		m := newMove(to, from, place, wire.File)
+		wantUnclear(t, files.Move(t.Context(), m))
+		if isRestarted {
+			files = New(runtime)
+		}
+		m.Again = true
+		for _, ask := range []bool{false, true, false} {
+			m.Ask = ask
+			if err := files.Move(t.Context(), m); !errors.Is(err, queue.ErrAtWork) {
+				t.Errorf("%s, ask %v: got error %v, want ErrAtWork", kind, ask, err)
+			}
+		}
+		if n := f.renamed(); n != 1 {
+			t.Errorf("%s: %d renames", kind, n)
+		}
+		f.release()
+		m.Ask = false
+		if err := files.Move(t.Context(), m); err != nil {
+			t.Errorf("%s: %v", kind, err)
+		}
+		to.write(from, theirText)
+		to.wantFile(t, place, theOld)
+	}
+
+	// If it does not happen, the same is sent after two minutes.
+	f := &faults{renames: map[int]fate{1: lost}}
+	to, files := make(t, f), New(runtime)
+	to.write("a", theOld)
+	f.arm(t, nil)
+	m := newMove(to, "a", "b", wire.File)
+	wantUnclear(t, files.Move(t.Context(), m))
+	m.Again = true
+	if isRestarted {
+		files = New(runtime)
+	}
+	for _, ago := range []time.Duration{0, 2*time.Minute - 10*time.Second, 2 * time.Minute} {
+		files.heard[to.id] = time.Now().Add(-ago)
+		if i := files.items[m.Item]; i != nil {
+			i.late.since = time.Now().Add(-ago)
+		}
+		if err := files.Move(t.Context(), m); errors.Is(err, queue.ErrAtWork) != (ago < 2*time.Minute) || err != nil && ago == 2*time.Minute {
+			t.Errorf("after %v: %v", ago, err)
+		}
+	}
+	wantTree(t, to.root, map[string]string{"b": theOld})
+}
+
+// Whatever has worked with a server is an answer. So the time in which a request of the engine before this one can happen
+// does not begin with the first question about one, hours later.
+func TestTheFirstAnswerCounts(t *testing.T) {
+	t.Parallel()
+	source := localDisk(t)
+	source.write("x", theNew)
+	calls := map[string]func(to *target, files *Files) error{
+		"Stat":       func(to *target, files *Files) error { _, err := files.Stat(t.Context(), to.at("d")); return err },
+		"List":       func(to *target, files *Files) error { _, err := files.List(t.Context(), to.at("d")); return err },
+		"Look":       func(to *target, files *Files) error { _, err := files.Look(t.Context(), to.at("d")); return err },
+		"Folder":     func(to *target, files *Files) error { _, err := files.Folder(t.Context(), to.at("d")); return err },
+		"MakeFolder": func(to *target, files *Files) error { return files.MakeFolder(t.Context(), to.at("d/new")) },
+		"TrashFolder": func(to *target, files *Files) error {
+			_, err := files.TrashFolder(t.Context(), to.at("d"), "op1")
+			return err
+		},
+		"Move": func(to *target, files *Files) error {
+			return files.Move(t.Context(), newMove(to, "d/a", "d/b", wire.File))
+		},
+		"Upload": func(to *target, files *Files) error {
+			_, err := files.Upload(t.Context(), newUpload(t, files, source.at("x"), to.at("d/x")), ignore)
+			return err
+		},
+	}
+	everyDisk(t, func(t *testing.T, to *target) {
+		for name, call := range calls {
+			to.write("d/a", theOld)
+			files := New(runtime)
+			if err := call(to, files); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			first := files.heard[to.id]
+			if first.IsZero() {
+				t.Errorf("%s: nobody has noted the answer", name)
+			}
+			if _, err := files.Look(t.Context(), to.at("d")); err != nil || files.heard[to.id] != first {
+				t.Errorf("%s: the second answer counts, %v", name, err)
+			}
+		}
+	})
+	nobody, files := connect(t, "webdav", "", map[string]string{"url": "http://127.0.0.1:1", "vendor": "other"}), New(runtime)
+	_, err := files.Names(t.Context(), nobody) // asks nobody
+	if _, lookErr := files.Look(t.Context(), wire.Location{Connection: nobody, Path: "a"}); err != nil || lookErr == nil || len(files.heard) != 0 {
+		t.Errorf("%v, %v; %v", err, lookErr, files.heard)
+	}
+}
+
+// The time in which a late request can happen begins when the server answers again, and not when the engine has started or
+// the request was sent: until then, nobody knows whether it lies before the server.
+func TestWaitingBeginsWithAnAnswer(t *testing.T) {
+	t.Parallel()
+	files, sent, before := New(runtime), &item{late: late{what: putAway}}, &item{}
+	if sent.late.isOver(0) || !sent.isNeeded() {
+		t.Error("the server has not answered yet")
+	}
+	if last := files.hear("c", before); last.isOpen() || last.isOver(time.Minute) || files.heard["c"].IsZero() {
+		t.Errorf("%+v", last)
+	}
+	files.heard["c"] = time.Now().Add(-time.Hour) // the first answer after the start
+	if last := files.hear("c", before); !last.isOver(time.Minute) {
+		t.Errorf("%+v", last)
+	}
+	if last := files.hear("c", sent); !last.isOpen() || last.isOver(time.Minute) {
+		t.Errorf("%+v", last)
+	}
+	since := sent.late.since
+	if last := files.hear("c", sent); last.since != since || !sent.isNeeded() {
+		t.Errorf("another look begins it again: %+v", last)
+	}
+	if sent.late.since = time.Now().Add(-goesOnFor); sent.isNeeded() {
+		t.Error("it is over, and still remembered")
+	}
 }

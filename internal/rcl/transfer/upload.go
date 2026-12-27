@@ -18,6 +18,7 @@ import (
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/s3"
 	"github.com/rclone/rclone/backend/sftp"
+	"github.com/rclone/rclone/backend/smb"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/accounting"
 	"github.com/rclone/rclone/fs/hash"
@@ -60,6 +61,7 @@ func (t *Files) Upload(ctx context.Context, u queue.Upload, progress func(queue.
 	} else if err != nil {
 		return queue.Receipt{}, plain(err)
 	}
+	t.hasAnswered(ids...)
 	return receipt, nil
 }
 
@@ -75,10 +77,10 @@ func (t *Files) Commit(ctx context.Context, u queue.Upload, r queue.Receipt) err
 				return err
 			}
 			defer leave()
-			if err := commit(ctx, b[0], u, r, i); err != nil {
+			if err := t.commit(ctx, b[0], u, r, i); err != nil {
 				return err
 			}
-			i.proven = time.Time{}
+			i.settle()
 			return b[0].Flush(folderOf(u.Target.Path))
 		})
 	}))
@@ -112,6 +114,7 @@ func (t *Files) alone(ctx context.Context, to *rcl.Backend, u queue.Upload, fn f
 		return err
 	}
 	defer leave()
+	defer func() { i.isUnheard = ctx.Err() != nil }()
 	return fn(u, i)
 }
 
@@ -133,6 +136,11 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 		// Discard comes only after an error, and not after ErrExists.
 		i.unused = i.unused && err != nil && !errors.Is(err, queue.ErrExists)
 	}()
+	if u.Replaces {
+		if err := canReplace(to); err != nil {
+			return receipt, err
+		}
+	}
 	if !hasVirtualFolders(to) {
 		// Otherwise rclone would make it, also on the disk below one that is not mounted.
 		if err := to.CheckFolder(ctx, folderOf(u.Target.Path)); err != nil {
@@ -149,7 +157,13 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 	stampBefore, _, _ := stamp(ctx, from, o)
 	src := newSource(ctx, o, to, u.Item)
 
-	uploaded, err := holder(ctx, to, u.Target.Path)
+	var uploaded fs.Object
+	replaces := false
+	if u.Replaces {
+		replaces, err = hasFile(ctx, to, u.Target.Path)
+	} else {
+		uploaded, err = holder(ctx, to, u.Target.Path)
+	}
 	if err != nil {
 		return receipt, err
 	}
@@ -162,6 +176,11 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 	if !found {
 		say(queue.Progress{State: wire.ItemCopying})
 		i.unused = false
+		if replaces {
+			if err := makePrivate(ctx, to, u, i); err != nil {
+				return receipt, err
+			}
+		}
 		if uploaded, err = put(ctx, to, src, name, direct, i, say); err != nil {
 			return receipt, err
 		}
@@ -204,6 +223,7 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 		return receipt, errChanged
 	}
 	i.forget()
+	i.isKnown = true
 	if !direct {
 		i.proven = wallClock()
 	}
@@ -432,7 +452,7 @@ func wallClock() time.Time { return time.Now().Round(0) }
 
 // commit renames the temporary file. The caller cannot know whether an earlier try has done
 // it, because the answer of the server can have been lost.
-func commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r queue.Receipt, i *item) error {
+func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r queue.Receipt, i *item) error {
 	from, to := partial(u), u.Target.Path
 	want := content{r.Size, map[hash.Type]string{proof: r.SHA256}}
 	o, err := lookAt(ctx, b, from)
@@ -460,8 +480,12 @@ func commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r queue.Receipt
 			return err
 		}
 		if final != nil {
-			return queue.ErrExists
+			return t.errTaken(ctx, b, u.Target.Connection, i, final, o)
 		}
+		if err := openForAll(ctx, b, u, i); err != nil {
+			return err
+		}
+		begin := time.Now()
 		ctx, watched := rcl.WatchMove(ctx)
 		renameErr := rename(ctx, b, o, from, to)
 		if renameErr == nil {
@@ -474,18 +498,24 @@ func commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r queue.Receipt
 		if errors.Is(renameErr, queue.ErrExists) {
 			return renameErr
 		}
-		// Either the target has refused, or it has done it and the answer was lost.
+		// Either the target has refused, or it has done it and the answer was lost, or it is still at it.
+		status, isSent := watched.Answer()
+		if v := verdictOf(b, renameErr); v == unclear && (!b.Any(isWebDAV) || davVerdict(status, isSent, renameErr) == unclear) {
+			i.late = lateAfter(b, putNew, time.Since(begin), renameErr)
+		}
 		if o, err = lookAt(ctx, b, from); err != nil {
 			return renameErr
 		}
 		if o == nil {
 			break
 		}
-		if final, err := lookAt(ctx, b, to); errors.Is(err, queue.ErrExists) || final != nil {
+		if final, err := lookAt(ctx, b, to); errors.Is(err, queue.ErrExists) {
 			return queue.ErrExists
+		} else if final != nil {
+			return t.errTaken(ctx, b, u.Target.Connection, i, final, o)
 		}
 		// rclone would send it again at once, without a look. See keepTarget.
-		if status, isSent := watched.Answer(); try == mostRenames || !isSent || status != 0 {
+		if try == mostRenames || !isSent || status != 0 {
 			return renameErr
 		}
 		select {
@@ -514,6 +544,47 @@ func commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r queue.Receipt
 	return err
 }
 
+// errTaken is the error for a file with the final name while the temporary one is there too. Some servers
+// copy a file to give it another name, and then delete the old one. They can still be at it when a gateway
+// has given up, or when the connection was lost. Then the file is the first part of our own copy.
+func (t *Files) errTaken(ctx context.Context, b *rcl.Backend, connection string, i *item, final, temp fs.Object) error {
+	last := t.hear(connection, i)
+	if isAtOnce(b) || i.isKnown && !i.late.isOpen() || last.isOver(goesOnFor) {
+		return queue.ErrExists
+	}
+	if isPart, err := canBePart(ctx, final, temp); err == nil && !isPart {
+		return queue.ErrExists
+	}
+	return wire.Errorf(wire.CodeRemoteTimeout, "%w", because{"the server may still be at work on the last request, and what has the name can be the first part of the copy", queue.ErrAtWork})
+}
+
+// canBePart reports whether a file can be a copy of another one that has not come to its end: it has the same
+// bytes, or none yet. The beginning tells enough.
+func canBePart(ctx context.Context, file, whole fs.Object) (bool, error) {
+	if file.Size() == 0 || file.Size() > whole.Size() {
+		return file.Size() == 0, nil
+	}
+	const enough = 1 << 20
+	var parts [2][]byte
+	for i, o := range []fs.Object{file, whole} {
+		in, err := operations.Open(ctx, o, &fs.RangeOption{Start: 0, End: enough - 1})
+		if err != nil {
+			return false, err
+		}
+		parts[i], err = io.ReadAll(io.LimitReader(in, enough))
+		if err := errors.Join(err, in.Close()); err != nil {
+			return false, err
+		}
+		rcl.Progress(ctx)
+	}
+	for i, is := range parts[0] {
+		if is != 0 && (i >= len(parts[1]) || is != parts[1][i]) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // rename gives a file another name in its folder, and must not replace what has that name.
 // Nearly every server replaces it, and for some rclone deletes it first, so all callers have
 // looked before. Where rclone has a way that is safe in the last moment too, it is used.
@@ -522,6 +593,12 @@ func rename(ctx context.Context, b *rcl.Backend, o fs.Object, from, to string) e
 	switch b.Fs.(type) {
 	case *local.Fs:
 		err := b.RenameOnDisk(from, to)
+		if errors.Is(err, os.ErrExist) {
+			return queue.ErrExists
+		}
+		return err
+	case *smb.Fs:
+		_, err := b.RenameOnSMB(ctx, from, to, true)
 		if errors.Is(err, os.ErrExist) {
 			return queue.ErrExists
 		}
@@ -553,7 +630,10 @@ func discard(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item, hasSo
 		if err := discardPartial(ctx, b, u); err != nil {
 			return err
 		}
-		i.proven = time.Time{}
+		if err := b.RemoveApart(ctx, partial(u)); err != nil {
+			return err
+		}
+		i.settle()
 		return nil
 	}
 

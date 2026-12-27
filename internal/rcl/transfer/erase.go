@@ -27,7 +27,7 @@ func (t *Files) Erase(ctx context.Context, e queue.Erase, on queue.Erasing) (err
 	w := &erasing{Erase: e, files: t, on: on, said: time.Now(), begun: map[string]bool{}}
 	defer func() { w.stop(ctx, err) }()
 	var waits atomic.Bool
-	err = t.runtime.UseSoon(ctx, e.Folder.Connection, func(ctx context.Context, b *rcl.Backend) error {
+	err = t.useSoon(ctx, e.Folder.Connection, func(ctx context.Context, b *rcl.Backend) error {
 		path, err := b.Path(e.Folder.Path)
 		if err != nil {
 			return err

@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/connection"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
@@ -189,6 +191,45 @@ func TestCreateChecksTheRequest(t *testing.T) {
 		if _, err := api.Create(t.Context(), n); wire.CodeOf(err) != wire.CodeNotFound {
 			t.Errorf("a connection that does not exist: %v", err)
 		}
+	}
+}
+
+// A network drive whose server is off never answers. A request that waited for it would not be in the list, so nobody
+// could give it up, and it would keep others waiting.
+func TestCreateDoesNotWaitForADisk(t *testing.T) {
+	var requests, questions atomic.Int32
+	t.Cleanup(func() { // after that of the disk, which waits for the end of all questions
+		if questions.Load() > requests.Load() {
+			t.Errorf("%d requests have asked %d times", requests.Load(), questions.Load())
+		}
+	})
+	d := newDisk(t)
+	_, api, behind := d.core()
+	docs, inHome := at(filepath.Join(d.folder, "docs")), wire.Location{Connection: "c_home", Path: "docs"}
+	remove := wire.NewTransfer{Operation: wire.OperationDelete, Sources: wire.Sources(docs, inHome)}
+	if _, err := api.Create(t.Context(), remove); err != nil { // opens both connections
+		t.Fatal(err)
+	}
+	silence := make(chan struct{})
+	t.Cleanup(func() { close(silence) })
+	d.files.patience = time.Millisecond
+	d.files.places = func() []string {
+		questions.Add(1)
+		<-silence
+		return d.places
+	}
+	for name, n := range map[string]wire.NewTransfer{
+		"move":   {Operation: wire.OperationMove, Sources: wire.Sources(at(filepath.Join(d.folder, "docs", "a.txt"))), Target: &docs},
+		"delete": remove,
+	} {
+		requests.Add(1)
+		behind.created = nil
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		_, err := api.Create(ctx, n)
+		if err != nil || len(behind.created) != 1 || ctx.Err() != nil {
+			t.Errorf("%s: %v, %d created, %v", name, err, len(behind.created), ctx.Err())
+		}
+		cancel()
 	}
 }
 

@@ -282,10 +282,12 @@ func inUse(transfer, format string, args ...any) error {
 	return err
 }
 
-// partialID returns the id of the upload or the move whose temporary name a path has, if it has one.
+// partialID returns the id of the upload or the move whose temporary name a path has, if it has one. The name of a folder that is
+// needed only for a moment has one more word behind the id.
 func partialID(path string) (id string, ok bool) {
 	_, name := split(path)
 	name, isPartial := strings.CutSuffix(strings.TrimPrefix(name, "."), ".partial")
-	id, isOurs := strings.CutPrefix(name, "fb-")
+	name, isOurs := strings.CutPrefix(name, "fb-")
+	id, _, _ = strings.Cut(name, ".")
 	return id, isPartial && isOurs
 }

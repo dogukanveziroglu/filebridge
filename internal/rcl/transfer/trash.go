@@ -21,7 +21,7 @@ func (t *Files) TrashFolder(ctx context.Context, folder wire.Location, operation
 	}
 	path := ""
 	var waits atomic.Bool
-	err := t.runtime.UseSoon(ctx, folder.Connection, func(ctx context.Context, b *rcl.Backend) error {
+	err := t.useSoon(ctx, folder.Connection, func(ctx context.Context, b *rcl.Backend) error {
 		// One call at a time: if it fails, it removes what it has made, and that must not be what
 		// another one has just returned. No server says for certain who has made a folder.
 		waits.Store(true)

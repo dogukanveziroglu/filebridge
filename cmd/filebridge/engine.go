@@ -35,6 +35,9 @@ func (a *app) engineRunCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := dirs.UseTemp(); err != nil {
+				return err
+			}
 			return engine.Run(cmd.Context(), engine.Options{
 				Dirs:        dirs,
 				KeyFiles:    vault.File{},

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
@@ -30,6 +31,9 @@ type ownFiles struct {
 	runtime *rcl.Runtime
 	places  func() []string
 	home    string // the home folder of the user, or empty
+	// patience is how long a request may wait for the answers of refused. A network drive whose server is off
+	// never gives one.
+	patience time.Duration
 
 	mu    sync.Mutex
 	first map[string]fs.FileInfo // what the places were when they were first seen
@@ -41,7 +45,7 @@ type ownFiles struct {
 // newOwnFiles also remembers what the places are now. Another program can give one of them another
 // name while the engine runs.
 func newOwnFiles(files queue.Files, s store.Store, r *rcl.Runtime, places func() []string) *ownFiles {
-	o := &ownFiles{files: files, store: s, runtime: r, places: places, first: map[string]fs.FileInfo{}}
+	o := &ownFiles{files: files, store: s, runtime: r, places: places, patience: 3 * time.Second, first: map[string]fs.FileInfo{}}
 	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
 		o.home = filepath.Clean(home)
 	}
@@ -208,6 +212,9 @@ func (o *ownFiles) Has(ctx context.Context, at wire.Location) (bool, error) {
 	return o.files.Has(ctx, at)
 }
 
+// IsLocal implements queue.Files.
+func (o *ownFiles) IsLocal(connection string) bool { return o.files.IsLocal(connection) }
+
 // Names implements queue.Files.
 func (o *ownFiles) Names(ctx context.Context, connection string) (queue.Names, error) {
 	return o.files.Names(ctx, connection)
@@ -216,6 +223,38 @@ func (o *ownFiles) Names(ctx context.Context, connection string) (queue.Names, e
 // Commit implements queue.Files.
 func (o *ownFiles) Commit(ctx context.Context, u queue.Upload, r queue.Receipt) error {
 	return o.files.Commit(ctx, u, r)
+}
+
+// Replace implements queue.Files. It takes one file away and puts another one there, so both places are
+// checked each time, as for Move.
+func (o *ownFiles) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, old queue.Old) (queue.Kept, error) {
+	err := o.onDisk(ctx, u.Target.Connection, []string{u.Target.Path, old.Place}, func(_ context.Context, now *places, names []string) error {
+		if err := now.mayLeave(names[0]); err != nil {
+			return err
+		}
+		return now.mayUse(names[1])
+	})
+	switch {
+	case err == nil:
+		return o.files.Replace(ctx, u, r, old)
+	case wire.CodeOf(err) != wire.CodeBadRequest:
+		return queue.Kept{}, err
+	}
+	// The last call was allowed, and it can have taken the old file away. What has begun is finished, or no
+	// file would have the name. On another way than before, nobody finds the two names that only the engine
+	// has given, and then nothing happens.
+	isAsked := old.Ask
+	old.Ask = true
+	kept, last := o.files.Replace(ctx, u, r, old)
+	if isAsked || !errors.Is(last, queue.ErrNotMoved) {
+		return kept, last
+	}
+	return queue.Kept{}, &queue.Refused{Err: err, Lasting: true}
+}
+
+// TimeStep implements queue.Files. Mark has checked the place of the marker.
+func (o *ownFiles) TimeStep(ctx context.Context, marker queue.Upload) (time.Duration, error) {
+	return o.files.TimeStep(ctx, marker)
 }
 
 // Discard implements queue.Files.
@@ -233,8 +272,11 @@ func (o *ownFiles) check(ctx context.Context, at wire.Location) error {
 
 // refused returns why a transfer can certainly not take one of these paths away or, with into, not use
 // it as its target. If nobody can say so yet, it returns nil, because every step asks again. The field
-// is that of the request with the paths.
+// is that of the request with the paths. ctx ends with the patience for the whole request.
 func (o *ownFiles) refused(ctx context.Context, field, connection string, paths []string, into bool) error {
+	if ctx.Err() != nil { // one more question would only be one more that hangs
+		return nil
+	}
 	may := (*places).mayLeave
 	if into {
 		may = (*places).mayUse

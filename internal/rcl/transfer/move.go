@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -34,7 +35,7 @@ func (t *Files) Look(ctx context.Context, at wire.Location) (wire.Entry, error) 
 		return t.Stat(ctx, at)
 	}
 	var entry wire.Entry
-	err := t.runtime.UseSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) (err error) {
+	err := t.useSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) (err error) {
 		entry, err = b.Look(ctx, at.Path)
 		return err
 	})
@@ -51,7 +52,7 @@ func (t *Files) Move(ctx context.Context, m queue.Move) error {
 	if !itemID.MatchString(m.Item) {
 		return s.answer(wire.Errorf(wire.CodeInternal, "%q cannot be a part of a file name", m.Item))
 	}
-	return s.answer(t.runtime.UseSoon(ctx, m.Connection, func(ctx context.Context, b *rcl.Backend) error {
+	return s.answer(t.useSoon(ctx, m.Connection, func(ctx context.Context, b *rcl.Backend) error {
 		if m.Again && t.isBusy(m.Item) && s.hasArrived(ctx, b) {
 			return nil
 		}
@@ -63,7 +64,11 @@ func (t *Files) Move(ctx context.Context, m queue.Move) error {
 		s.hasToWait(false)
 		defer leave()
 		s.item = i
-		return s.run(ctx, b)
+		err = s.run(ctx, b)
+		if err == nil || isSettled(err) || errors.Is(err, queue.ErrNotMoved) {
+			i.late = late{}
+		}
+		return err
 	}))
 }
 
@@ -102,13 +107,19 @@ func (s *step) begin(ctx context.Context) error {
 	return nil
 }
 
+func (s *step) hasSent() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sent
+}
+
 // moveLimit is how much longer than for an API call the server may be silent during a rename. Some move a
 // folder file by file. Afterwards the request goes on, see Outlive, and the next call waits for its end.
 const moveLimit = 30 * time.Second
 
 // A gateway in front of a server can give up while the server goes on with a rename that takes long, and so
-// does the server if the connection is lost. Nobody can ask it. For goesOnFor after the request, the thing
-// at the old place proves nothing then to somebody who wants to know the end. Whoever still wants the
+// does the server if the connection is lost. Nobody can ask it. For goesOnFor after the server has answered again, the
+// thing at the old place proves nothing then to somebody who wants to know the end. Whoever still wants the
 // rename asks again at once, but not if isAtWork: the server would do everything twice.
 const (
 	slowAfter = 20 * time.Second
@@ -119,6 +130,12 @@ const (
 // although nobody has said what has become of it. A connection that was lost says nothing about that, also
 // if it has taken long to notice it.
 func isAtWork(took time.Duration, wasLost bool) bool { return took >= slowAfter && !wasLost }
+
+// lateAfter returns what is left of a rename after an error that does not say what has become of it. took is how long that
+// has taken. A server that does it at once has lost its connection then, and has not answered.
+func lateAfter(b *rcl.Backend, what action, took time.Duration, err error) late {
+	return late{what: what, isSlow: isAtWork(took, b.WasLost(err)), hasArrived: !isAtOnce(b) && b.HasAnswered(err)}
+}
 
 // mayHave notes a name that the thing can have now, and that the queue does not know.
 func (s *step) mayHave(name string) {
@@ -152,6 +169,11 @@ func certain(err error) error {
 
 func refuse(code wire.Code, format string, args ...any) error {
 	return certain(wire.Errorf(code, format, args...))
+}
+
+// refuseForGood is refuse for an answer that stays the same until the user has done something about it.
+func refuseForGood(code wire.Code, format string, args ...any) error {
+	return wire.Errorf(code, "%w", refusal{fmt.Errorf(format, args...), true})
 }
 
 // because is an error of the queue with a text for the user.
@@ -295,6 +317,7 @@ type renaming struct {
 	from, to string
 	again    bool // an earlier rename may have been sent, and may still be at work
 	respells bool // only the spelling of the name changes
+	last     late // what is left of the last one, see lateAfter
 }
 
 // place says at which of its two places a thing is.
@@ -359,17 +382,40 @@ func (r *renaming) run(ctx context.Context) error {
 	} else if isTaken {
 		return r.judge(ctx, taken, queue.ErrExists)
 	}
-	v, err := r.send(ctx)
+	v, err := r.try(ctx)
 	return r.judge(ctx, v, err)
 }
 
-// stillAtWork returns ErrAtWork if the server may still be at work on an earlier rename.
-func (r *renaming) stillAtWork() error {
-	since := r.item.unanswered
-	if since.IsZero() {
-		since = r.files.started // the last call can be from the engine before this one
+// try sends one rename, and notes for the next call if there was no answer.
+func (r *renaming) try(ctx context.Context) (verdict, error) {
+	v, err := r.send(ctx)
+	switch {
+	case v == moved:
+		r.item.late = late{}
+	case v == unclear && r.hasSent() && r.b.Any(isRemote):
+		r.item.late = r.last
+		r.item.late.what = putAway
 	}
-	if r.isAtOnce() || !r.item.isSlow && !r.Ask || time.Since(since) >= goesOnFor {
+	return v, err
+}
+
+// stillAtWork returns ErrAtWork if an earlier rename can still happen, and somebody has to know, or would lose something. If
+// the same was sent again and has worked, the late one takes what has the old name by then: the thing itself, if somebody
+// has put it back, or something new. That goes to the new place, where no list has it, and some servers put it over the
+// thing. If only the answer was missing, although somebody has said something, nothing is on its way.
+func (r *renaming) stillAtWork() error {
+	if !r.b.Any(isRemote) {
+		return nil
+	}
+	last := r.files.hear(r.Connection, r.item)
+	limit := last.limit()
+	switch goesOn := !r.isAtOnce() && (last.isSlow || r.Ask); {
+	case goesOn:
+		limit = goesOnFor
+	case last.hasArrived:
+		return nil
+	}
+	if last.isOver(limit) {
 		return nil
 	}
 	return wire.Errorf(wire.CodeRemoteTimeout, "%w", because{"the server may still be at work on the last request", queue.ErrAtWork})
@@ -420,12 +466,30 @@ func (r *renaming) look(ctx context.Context) (place, error) {
 		return r.placeIn(names), nil
 	}
 	isAtOld, err := isThere(ctx, r.b, r.from)
-	if err != nil {
+	isDenied := func(err error) bool {
+		return err != nil && r.b.Any(isWebDAV) && r.b.CodeOf(err) == wire.CodeRemoteDenied
+	}
+	isClosed := isDenied(err)
+	if err != nil && !isClosed {
 		return nowhere, err
 	}
-	isAtNew, err := isThere(ctx, r.b, r.to)
-	return placeOf(isAtOld, isAtNew), err
+	isAtNew, newErr := isThere(ctx, r.b, r.to)
+	// Apache says so of a link that leads nowhere, as in the trash (tested with 2.4.66). What nobody may look at is
+	// there, as long as this is not the answer about both places, or about every name in the folder.
+	if !isClosed && isDenied(newErr) {
+		if isNobody, err := isThere(ctx, r.b, below(folderOf(r.to), nobody)); err == nil && !isNobody {
+			isAtNew, newErr = true, nil
+		} else if err != nil && !isDenied(err) {
+			newErr = err // such as a lost connection, which is no refusal
+		}
+	} else if isClosed && newErr == nil {
+		isAtOld, err = true, nil
+	}
+	return placeOf(isAtOld, isAtNew), cmp.Or(err, newErr)
 }
+
+// nobody is a name that nothing ever has.
+const nobody = "fb-nobody.partial"
 
 func (r *renaming) placeIn(names []string) place {
 	return placeOf(slices.Contains(names, nameOf(r.from)), slices.Contains(names, nameOf(r.to)))
@@ -501,8 +565,10 @@ func (r *renaming) judge(ctx context.Context, v verdict, err error) error {
 
 // isAtOnce reports whether the server does a rename in one moment. Others may copy everything and
 // then delete the old place, and go on with that after the connection has ended.
-func (r *renaming) isAtOnce() bool {
-	switch r.b.Fs.(type) {
+func (r *renaming) isAtOnce() bool { return isAtOnce(r.b) }
+
+func isAtOnce(b *rcl.Backend) bool {
+	switch b.Fs.(type) {
 	case *local.Fs, *sftp.Fs, *smb.Fs, *ftp.Fs:
 		return true
 	}
@@ -573,14 +639,14 @@ func flushFolder(b *rcl.Backend, folder string) error {
 
 // isTaken reports whether something has the name, where the rename itself does not look, or looks
 // at less than there is. A server that does what WebDAV says looks again in the moment of the rename,
-// and so does the local disk. SFTP does it for files, and SMB and FTP replace what they find.
+// and so do SMB servers and the local disk. SFTP does it for files, and FTP replaces what it finds.
 func (r *renaming) isTaken(ctx context.Context) (bool, error) {
 	switch r.b.Fs.(type) {
 	case *local.Fs:
 		return isThere(ctx, r.b, r.to)
 	case *webdav.Fs, *smb.Fs:
-		// For SMB, DirMove looks too, but not at links that lead nowhere. And if the connection is lost
-		// meanwhile, nobody could tell that from a lost rename.
+		// An SMB server does not see links that lead nowhere, and the thing would go to where that is. And if the
+		// connection is lost during the rename, nobody could say what was there before.
 		return r.b.Has(ctx, r.to)
 	case *sftp.Fs, *ftp.Fs:
 		if isInOperation(r.to) {
@@ -630,26 +696,44 @@ func (r *renaming) send(ctx context.Context) (verdict, error) {
 	switch r.b.Fs.(type) {
 	case *local.Fs:
 		return r.onDisk(ctx)
-	case *sftp.Fs, *smb.Fs, *ftp.Fs:
+	case *smb.Fs:
+		if err := r.begin(ctx); err != nil {
+			return unclear, err
+		}
+		return r.onSMB(ctx, false)
+	case *sftp.Fs, *ftp.Fs:
 		if follows, err := r.b.FollowsLink(ctx, r.from); err != nil {
 			return unsent, err
 		} else if follows {
-			return unsent, cannotMove(fmt.Sprintf("%q is a link, and this server would move what it leads to; delete or move the link with another program", r.from))
+			return unsent, r.errFollowed()
 		}
 		if err := r.begin(ctx); err != nil {
 			return unclear, err
 		}
 		// Not Move, which replaces files. DirMove renames them too, and looks right before.
 		err := r.b.Fs.Features().DirMove(ctx, r.b.Fs, r.from, r.to)
-		switch r.b.Fs.(type) {
-		case *sftp.Fs:
-			return sftpVerdict(err), err
-		case *smb.Fs:
-			return smbVerdict(err), err
-		}
-		return ftpVerdict(err), err
+		return verdictOf(r.b, err), err
 	}
 	return r.elsewhere(ctx)
+}
+
+// onSMB sends the rename to an SMB server. isOurs says that this engine has made the file.
+func (r *renaming) onSMB(ctx context.Context, isOurs bool) (verdict, error) {
+	isSent, err := r.b.RenameOnSMB(ctx, r.from, r.to, isOurs)
+	v := verdictOf(r.b, err)
+	switch {
+	case errors.Is(err, rcl.ErrLeadsAway):
+		return unsent, r.errFollowed()
+	case errors.Is(err, rcl.ErrUntold):
+		return unsent, cannotMove(untold)
+	case v == unclear && !isSent:
+		return unsent, err
+	}
+	return v, err
+}
+
+func (r *renaming) errFollowed() error {
+	return cannotMove(fmt.Sprintf("%q is a link, and this server would move what it leads to; delete or move the link with another program", r.from))
 }
 
 func (r *renaming) onDisk(ctx context.Context) (verdict, error) {
@@ -671,7 +755,7 @@ func (r *renaming) onDisk(ctx context.Context) (verdict, error) {
 		return unclear, err
 	}
 	err = r.b.RenameOnDisk(r.from, r.to)
-	return diskVerdict(err), err
+	return verdictOf(r.b, err), err
 }
 
 // elsewhere is send for WebDAV and all other providers. The name of a file and of a folder can be
@@ -693,6 +777,8 @@ func (r *renaming) elsewhere(ctx context.Context) (verdict, error) {
 			if entry.Kind != wire.Folder {
 				return unsent, wire.Errorf(wire.CodeRemoteError, "%q is there but cannot be opened", r.from)
 			}
+		case r.b.Any(isWebDAV) && r.b.CodeOf(err) == wire.CodeRemoteDenied:
+			return unsent, wire.Errorf(wire.CodeRemoteDenied, "the server lets nobody see %q, so it cannot be moved; perhaps it is a link that leads nowhere from there, which has to be moved on the server itself: %s", r.b.Shown(r.from), textOf(err))
 		default:
 			return unsent, err
 		}
@@ -722,9 +808,13 @@ func (r *renaming) elsewhere(ctx context.Context) (verdict, error) {
 		status, isSent := watched.Answer()
 		v = davVerdict(status, isSent, err)
 	}
-	if r.item.unanswered, r.item.isSlow = (time.Time{}), false; v == unclear {
-		r.item.unanswered, r.item.isSlow = begin, isAtWork(time.Since(begin), r.b.WasLost(err))
+	switch {
+	case errors.Is(err, rcl.ErrLeadsAway):
+		return unsent, r.errFollowed()
+	case errors.Is(err, rcl.ErrUntold):
+		return unsent, cannotMove(untold)
 	}
+	r.last = lateAfter(r.b, putAway, time.Since(begin), err)
 	return v, err
 }
 
@@ -790,7 +880,7 @@ func (r *renaming) respell(ctx context.Context) error {
 			return r.throughBetween(ctx, between)
 		}
 	}
-	v, err := r.send(ctx)
+	v, err := r.try(ctx)
 	if v == taken {
 		return r.throughBetween(ctx, between)
 	}
