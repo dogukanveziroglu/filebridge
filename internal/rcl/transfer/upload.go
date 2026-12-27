@@ -15,6 +15,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
+	"github.com/rclone/rclone/backend/chunker"
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/s3"
 	"github.com/rclone/rclone/backend/sftp"
@@ -264,7 +265,11 @@ func put(ctx context.Context, to *rcl.Backend, src *source, name string, direct 
 	// The name can be taken after we have looked, and an upload can last for hours.
 	if direct && to.Fs.Features().BucketBased && !to.ShowsUploads() { // or this could see our own unfinished upload
 		ci.BufferSize = 0 // or rclone would read the end of the file long before it sends it
-		src.last = func() error { return lookAtTheEnd(ctx, to, name, ci.UploadHeaders != nil, &waiting) }
+		free := partial(queue.Upload{Item: src.item, Target: wire.Location{Path: name}})
+		inParts := to.Any(func(f fs.Fs) bool { _, ok := f.(*chunker.Fs); return ok })
+		src.last = func() error {
+			return lookAtTheEnd(ctx, to, src, name, free, ci.UploadHeaders != nil && !inParts, &waiting)
+		}
 	}
 	if direct && to.Any(func(f fs.Fs) bool { _, ok := f.(*s3.Fs); return ok }) {
 		// The server refuses the upload if the name is taken when it ends. That is not enough by
@@ -314,42 +319,79 @@ func put(ctx context.Context, to *rcl.Backend, src *source, name string, direct 
 	return found, err
 }
 
-// answersWhileItUploads is how long the end of an upload waits for the look at its name.
-const answersWhileItUploads = 2 * time.Second
+// answersWhileItUploads is how long the end of an upload waits for the look at its name before it asks whether the server is only
+// slow, and then once more.
+const answersWhileItUploads = time.Second
 
-// lookAtTheEnd looks at a name once more, right before the target gets the last bytes of a file. With a condition for the name,
-// MinIO keeps everybody from it as long as the upload runs, also this look, and each would wait for the other. So the upload
-// goes on without an answer then: whoever locks the name keeps the condition too. If it succeeds, the next ones do not ask.
-// waiting has to be called after the upload.
-func lookAtTheEnd(ctx context.Context, to *rcl.Backend, name string, hasCondition bool, waiting *func(isUploaded bool)) error {
-	if hasCondition && to.LocksUploads.Load() {
+// lookAtTheEnd looks at a name once more, right before the target gets the last bytes of a file. isKept says that the server has got a
+// condition for this very name, and free is a name that nobody has.
+//
+// With such a condition, MinIO keeps everybody from the name as long as the upload runs, also this look, and each would wait for the
+// other. So the upload goes on without an answer then: whoever locks a name keeps the condition too. A server that is only slow may
+// not know such conditions, and there the upload has to wait. Two more questions tell them apart, one about the name and one about
+// the free one. If only that is answered, the name is locked.
+//
+// waiting has to be called after the upload. If an answer that was late shows the new file, the server has kept it back until the
+// end, and the next uploads do not ask any more.
+func lookAtTheEnd(ctx context.Context, to *rcl.Backend, src *source, name, free string, isKept bool, waiting *func(isUploaded bool)) error {
+	if isKept && to.LocksUploads.Load() {
 		return nil
 	}
-	own, cancel := context.WithCancel(ctx)
-	answer := make(chan error, 1)
-	go func() {
-		o, err := lookAt(own, to, name)
-		if err == nil && o != nil {
-			err = queue.ErrExists
-		}
-		answer <- err
-	}()
+	type answer struct {
+		found fs.Object
+		err   error
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	var looks sync.WaitGroup
+	stop := func() { cancel(); looks.Wait() }
+	ask := func(name string, answers chan<- answer) {
+		looks.Go(func() {
+			found, err := lookAt(ctx, to, name)
+			answers <- answer{found, err}
+		})
+	}
+	answers, others := make(chan answer, 2), make(chan answer, 1)
+	ask(name, answers)
 	var late <-chan time.Time
-	if hasCondition {
+	if isKept {
 		late = time.After(answersWhileItUploads)
 	}
-	select {
-	case err := <-answer:
-		cancel()
-		return err
-	case <-late:
+	for isAsked, isAnswered := false, false; !isAnswered || late != nil; {
+		select {
+		case a := <-answers:
+			stop()
+			if a.err == nil && a.found != nil {
+				return queue.ErrExists
+			}
+			return a.err
+		case <-late:
+			if late = nil; !isAsked {
+				isAsked = true
+				ask(name, answers)
+				ask(free, others)
+			}
+		case a := <-others:
+			if isAnswered = a.err == nil || status(a.err) != 0; isAnswered {
+				late = time.After(answersWhileItUploads) // for an answer that is on its way
+			}
+		}
 	}
 	*waiting = func(isUploaded bool) {
-		if isUploaded {
-			to.LocksUploads.Store(true)
+		defer stop()
+		if !isUploaded {
+			return
 		}
-		cancel()
-		<-answer
+		select {
+		case a := <-answers:
+			if a.err != nil || a.found == nil {
+				return
+			}
+			if isOurs, err := isMarked(ctx, to, a.found, src.item); err == nil && isOurs {
+				to.LocksUploads.Store(true)
+			}
+		case <-time.After(answersWhileItUploads):
+		case <-ctx.Done():
+		}
 	}
 	return nil
 }
