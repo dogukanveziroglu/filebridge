@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import { Button } from '../components/Button'
 import { Dialog } from '../components/Dialog'
 import { errorTitle } from '../engine/errors'
@@ -28,6 +28,11 @@ export function useEngineWarnings(): EngineWarnings {
 export function WarningStrip({ warnings: { all, fresh, hide } }: { warnings: EngineWarnings }) {
   const [open, setOpen] = useState(false)
   const first = fresh[0]
+  // The strip makes the screen lower. Whoever works with the keys must not lose sight of the place where they are.
+  useLayoutEffect(() => {
+    const held = document.activeElement
+    if (first !== undefined && held?.closest('main') && held.matches(':focus-visible')) held.scrollIntoView({ block: 'nearest' })
+  }, [first])
   return (
     <>
       {/* Always there, because screen readers only follow a region that they know already. */}

@@ -228,6 +228,7 @@ test('while a copy replaces files, the old versions stay where they are below th
 
 /** What the page has in its console, for a situation that no click brings about. */
 declare const fake: {
+  info: { warnings: string[] }
   offline: boolean
   transfers: {
     create: (request: unknown, bytesPerSecond?: number) => unknown
@@ -474,4 +475,33 @@ test('whoever opens a connection with the keys goes on from there', async ({ pag
   await page.keyboard.press('Enter')
   await expect(page.getByRole('region', { name: 'Right pane' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeFocused()
+})
+
+test('a warning that comes later leaves the focus in sight', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 400 })
+  await page.goto('/connections')
+  await page.getByRole('button', { name: 'Hide' }).click()
+  // To something at the lower edge, with the keys.
+  const isAtTheEdge = () =>
+    page.evaluate(() => {
+      const [held, screen] = [document.activeElement, document.querySelector('main')].map((element) => element?.getBoundingClientRect())
+      return held !== undefined && screen !== undefined && held.top > screen.top && screen.bottom - held.bottom < 40
+    })
+  await page.getByRole('heading', { level: 1, name: 'Connections' }).focus()
+  await expect(async () => {
+    await page.keyboard.press('Tab')
+    expect(await isAtTheEdge()).toBe(true)
+  }).toPass({ intervals: [0] })
+  const held = page.locator('main :focus')
+  await expect(held).toBeInViewport({ ratio: 1 })
+
+  await page.evaluate(() => {
+    fake.info.warnings = [`This one is new. ${'It takes many lines. '.repeat(10)}`]
+    fake.offline = true
+  })
+  await page.evaluate(() => {
+    fake.offline = false
+  })
+  await expect(page.getByText('This one is new.')).toBeVisible()
+  await expect(held).toBeInViewport({ ratio: 1 })
 })
