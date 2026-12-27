@@ -27,7 +27,9 @@ function set(next: readonly Shown[]) {
  * goes away by itself, so never put something there that is not visible elsewhere.
  */
 export function toast(message: Message): void {
-  set([...shown.slice(-3), { ...message, id: ++last }])
+  // Whoever tries the same again gets the same answer, and needs it only once.
+  const others = shown.filter(({ text }) => text !== message.text)
+  set([...others.slice(-3), { ...message, id: ++last }])
 }
 
 /** For an action without a place of its own for the error, such as an item of a menu. */

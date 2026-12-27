@@ -208,3 +208,69 @@ test('a row can be made the current one, once for each time that it is asked for
   rerender(<List items={many} goTo={{ key: 'i500' }} />)
   expect(current()).toBe('file 500')
 })
+
+// Rows are 28 pixels high without a style sheet.
+const placeOf = (name: string) => (list().scrollTop - Number.parseInt(screen.getByText(name).closest<HTMLElement>('[role="row"]')?.style.top ?? '', 10)) / 28
+const newer = (count: number) => Array.from({ length: count }, (_, n): Item => ({ id: `new ${count - n}`, name: `new ${count - n}` }))
+
+function scrollTo(row: number) {
+  list().scrollTop = row * 28
+  fireEvent.scroll(list())
+}
+
+test('new rows above do not move what the user looks at', () => {
+  const onHold = vi.fn<(key: string | null) => void>()
+  const { rerender } = render(<List items={many} onHold={onHold} />)
+  scrollTo(100)
+  expect(onHold).toHaveBeenLastCalledWith('i100')
+  const place = placeOf('file 105')
+  rerender(<List items={[...newer(3), ...many]} onHold={onHold} />)
+  expect(placeOf('file 105')).toBe(place)
+  // The one at the top of the visible part has gone, and another one above it.
+  rerender(<List items={[...newer(5), ...many.filter(({ id }) => id !== 'i100' && id !== 'i7')]} onHold={onHold} />)
+  expect(placeOf('file 105')).toBe(place)
+  expect(onHold).toHaveBeenLastCalledWith('i101')
+})
+
+test('a list that does not ask for it stays where it is', () => {
+  const { rerender } = render(<List items={many} />)
+  scrollTo(100)
+  rerender(<List items={[...newer(3), ...many]} />)
+  expect(list().scrollTop).toBe(2800)
+})
+
+test('at the top, new rows come into sight unless the pointer is on a row', () => {
+  const onHold = vi.fn<(key: string | null) => void>()
+  const { rerender } = render(<List items={many} onHold={onHold} />)
+  rerender(<List items={[...newer(2), ...many]} onHold={onHold} />)
+  expect(list().scrollTop).toBe(0)
+  expect(onHold).toHaveBeenLastCalledWith(null)
+
+  fireEvent.pointerEnter(screen.getByText('file 5'))
+  const place = placeOf('file 5')
+  for (const count of [4, 90]) {
+    rerender(<List items={[...newer(count), ...many]} onHold={onHold} />)
+    expect(placeOf('file 5')).toBe(place)
+    expect(onHold).toHaveBeenLastCalledWith('i5')
+  }
+  fireEvent.pointerLeave(screen.getByText('file 5'))
+  expect(list().scrollTop).toBe(0)
+  expect(screen.getByText('new 90')).toBeTruthy()
+  expect(onHold).toHaveBeenLastCalledWith(null)
+})
+
+test('where the user has scrolled to stays when the pointer leaves', () => {
+  const { rerender } = render(<List items={many} onHold={() => {}} />)
+  fireEvent.pointerEnter(screen.getByText('file 5'))
+  rerender(<List items={[...newer(50), ...many]} onHold={() => {}} />)
+  scrollTo(60)
+  fireEvent.pointerLeave(screen.getByText('file 5'))
+  expect(list().scrollTop).toBe(60 * 28)
+  // The row below the pointer has gone, so the first one in sight stays.
+  fireEvent.pointerEnter(screen.getByText('file 15'))
+  rerender(<List items={[...newer(55), ...many.filter(({ id }) => id !== 'i15')]} onHold={() => {}} />)
+  expect(list().scrollTop).toBe(65 * 28)
+  // If all of these are gone, the list does not jump back to its top.
+  rerender(<List items={newer(55)} onHold={() => {}} />)
+  expect(list().scrollTop).toBe(65 * 28)
+})

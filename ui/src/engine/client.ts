@@ -138,9 +138,12 @@ export class EngineClient {
     return this.json('POST', path`/v1/transfers/${id}/restore`)
   }
 
-  /** One page of the trash of a connection, or of all of them. */
-  trash(query: { connection?: string | null; cursor?: string | null } = {}, signal?: AbortSignal): Promise<Trash> {
-    return this.json('GET', '/v1/trash', { query: { ...query }, signal })
+  /** One page of the trash of a connection, or of all of them. `replaced` is as in TrashFilter. */
+  trash(
+    query: { connection?: string | null; replaced?: boolean; cursor?: string | null } = {},
+    signal?: AbortSignal,
+  ): Promise<Trash> {
+    return this.json('GET', '/v1/trash', { query: { ...query, replaced: query.replaced?.toString() }, signal })
   }
 
   /** Makes a transfer that brings back these entries of the trash. */

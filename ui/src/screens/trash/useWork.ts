@@ -8,7 +8,8 @@ import { useEngine } from '../../engine/hooks'
 import type { AllTrash, EraseTrash, Transfer, TrashEntry } from '../../engine/types'
 import { formatCount, plural } from '../../lib/format'
 import { sentence } from '../../lib/text'
-import { countOf, wordsFor } from '../transfers/words'
+import { baseName, countOf, wordsFor } from '../transfers/words'
+import { isAboutName } from './words'
 
 /** The end of a transfer that takes longer is news for the list of transfers only. */
 const aWhile = 600_000
@@ -50,11 +51,20 @@ export function useWork(readAgain: () => void) {
     else readAgain()
   }
 
-  /** Follows a transfer to its end. `news` says what to tell if nothing has gone wrong. */
-  const follow = async (id: string, onWait: () => void, news: (ended: Transfer) => string | null) => {
+  /**
+   * Follows a transfer to its end. `news` says what to tell if nothing has gone wrong. A warning that is `expected`
+   * is left to it, and every other one is shown.
+   */
+  const follow = async (
+    id: string,
+    onWait: () => void,
+    news: (ended: Transfer) => string | null | Promise<string | null>,
+    expected: (warning: string) => boolean = () => false,
+  ) => {
     const ended = await whenEnded(engine, id, aWhile, onWait)
     if (ended === null) return
-    const { files, warnings, state } = ended
+    const { files, state } = ended
+    const warnings = ended.warnings.filter((warning) => !expected(warning))
     const { subject, done } = wordsFor(ended)
     if (files.failed > 0) {
       // One reason says nothing about the other entries.
@@ -64,15 +74,29 @@ export function useWork(readAgain: () => void) {
       return
     }
     const [warning, ...others] = warnings
-    const text = state === 'finished' ? news(ended) : null
     if (warning !== undefined) {
       toast({ text: others.length === 0 ? sentence(warning) : `${done}, with ${formatCount(warnings.length)} warnings.`, action: show(id) })
-    } else if (text !== null) {
-      toast({ text, ...(files.skipped > 0 && { action: show(id) }) })
+      return
     }
+    const text = state === 'finished' ? await news(ended) : null
+    const hasMore = files.skipped > 0 || ended.warnings.length > 0
+    if (text !== null) toast({ text, ...(hasMore && { action: show(id) }) })
   }
 
-  const putBack = async (ids: string[]) => {
+  /**
+   * What the warnings about new names mean for old versions, for which they are expected: the new files have the
+   * old names. For everything else such a warning is shown.
+   */
+  const newNames = async ({ id, files, warnings }: Transfer): Promise<string | null> => {
+    if (files.done === 0 || !warnings.some(isAboutName)) return null
+    if (files.done > 1) return `${plural(files.done, 'old version')} are back. Where a name was taken, the old version has got another one.`
+    const { items } = await engine.client.transferItems(id, { state: 'done' }).catch(() => ({ items: [] }))
+    const target = items[0]?.target
+    return `Put back${target ? ` as "${baseName(target.path)}"` : ' under another name'}, because its old name is taken.`
+  }
+
+  const putBack = async (entries: readonly TrashEntry[]) => {
+    const ids = entries.map(({ id }) => id)
     if (ids.length === 0) return
     const as = { restoring: true, erasing: false }
     hold(ids, { ...as, since: Infinity })
@@ -85,9 +109,12 @@ export function useWork(readAgain: () => void) {
         hasWaited = true
         toast({ text: 'Putting back has to wait. It goes on by itself as soon as it can.', action: show(id) })
       }
-      await follow(id, onWait, (ended) =>
-        hasWaited ? `${countOf(ended, ended.files.done)} ${ended.files.done === 1 ? 'is' : 'are'} back` : null,
-      )
+      const news = async (ended: Transfer) => {
+        const { done } = ended.files
+        return (await newNames(ended)) ?? (hasWaited ? `${countOf(ended, done)} ${done === 1 ? 'is' : 'are'} back` : null)
+      }
+      const areOld = entries.every(({ replaced }) => replaced)
+      await follow(id, onWait, news, areOld ? isAboutName : undefined)
     } catch (err) {
       const error = toEngineError(err)
       hold(ids, { ...as, since: 0 })

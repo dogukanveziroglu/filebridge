@@ -6,22 +6,23 @@ import { Menu, MenuButton, type MenuItem, type Point } from '../../components/Me
 import { Name } from '../../components/Name'
 import { Screen } from '../../components/Screen'
 import { EmptyState, Loading } from '../../components/States'
+import { Tabs } from '../../components/Tabs'
 import { type Column, VirtualList } from '../../components/VirtualList'
 import { toEngineError } from '../../engine/errors'
 import { useConnections, useEngine } from '../../engine/hooks'
 import type { Connection, TrashEntry, TrashTotals } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { cx } from '../../lib/cx'
-import { formatBytes, formatCount, formatTime, plural } from '../../lib/format'
+import { formatBytes, formatCount, formatTime } from '../../lib/format'
 import { visibleText } from '../../lib/text'
 import { baseName, connectionName, parentOf, placeName } from '../transfers/words'
 import { EntryDialog } from './EntryDialog'
 import { Erasures } from './Erasures'
 import { EraseQuestion, ForgetQuestion } from './questions'
 import styles from './Trash.module.css'
-import { type TrashView, useTrash } from './useTrash'
+import { otherTab, type Tab, tabNamed, tabs, type TrashView, useTrash } from './useTrash'
 import { useWork } from './useWork'
-import { isBusy, isMissing, noteOf, numbersOf } from './words'
+import { emptyTitle, isBusy, isMissing, noteOf, numbersOf, tabWords, whatIsEmptied, whereTheyWere } from './words'
 
 /** The last row while more follows. It reads the next page when it comes into sight. */
 interface MoreRow {
@@ -59,7 +60,7 @@ const columns: readonly Column<Row>[] = [
       ),
   },
   { id: 'folder', title: 'Was in', width: 'minmax(110px, 1.2fr)', from: 320, render: (row) => !isMore(row) && <Quiet>{row.folder}</Quiet> },
-  { id: 'time', title: 'Deleted', width: '136px', from: 560, render: (row) => !isMore(row) && <Quiet>{formatTime(row.entry.deleted_at)}</Quiet> },
+  { id: 'time', title: 'Since', width: '136px', from: 560, render: (row) => !isMore(row) && <Quiet>{formatTime(row.entry.deleted_at)}</Quiet> },
   {
     id: 'size',
     title: 'Size',
@@ -103,28 +104,35 @@ function More({ load }: { load: () => void }) {
  */
 type Question =
   | { about: 'chosen'; entries: readonly TrashEntry[] }
-  /** `round` counts how often the numbers were old when the user said yes. */
-  | { about: 'all'; connection: string | null; totals: TrashTotals; round: number }
+  /** `others` is what the other tab has, and `round` counts how often the numbers were old when the user said yes. */
+  | { about: 'all'; connection: string | null; tab: Tab; totals: TrashTotals; others: number | null; round: number }
   /** `others` is the connection that has more entries that are missing, with null for all of them. */
   | { about: 'list'; entries: readonly TrashEntry[]; others: string | null | undefined }
 
 /**
- * Everything that was deleted with filebridge and is still there, the newest first. It can be put back or
- * deleted for good. The address "/trash?connection=ID" shows that of one connection.
+ * Everything that was deleted with filebridge and is still there, the newest first, and in a tab of its own the
+ * old versions of files that copies have replaced: an update can put thousands of them here every night. All
+ * of it can be put back or deleted for good. The address "/trash?connection=ID&show=replaced" shows the old
+ * versions of one connection.
  */
 export function TrashScreen() {
-  const connection = useQuery('trash').get('connection')
+  const query = useQuery('trash')
+  const connection = query.get('connection')
+  const tab = tabNamed(query.get('show'))
   const { client } = useEngine()
   const { data: connections } = useConnections()
-  const trash = useTrash(connection)
+  const trash = useTrash(connection, tab)
   const { present, putBack, erase } = useWork(trash.retry)
   const view = { ...trash, items: trash.items?.map((entry) => present(entry, trash.since)) ?? null }
-  const [selection, setSelection] = useState({ connection, keys: none })
-  const selected = selection.connection === connection ? selection.keys : none
+  // The selection ends when the user goes to another list: back in this one, nobody may think of it any more.
+  const place = `${tab} ${connection ?? ''}`
+  const [selection, setSelection] = useState({ place, keys: none })
+  if (selection.place !== place) setSelection({ place, keys: none })
+  const selected = selection.place === place ? selection.keys : none
   // What a transfer works with already is not asked for twice.
   const chosen = view.items?.filter((entry) => selected.has(entry.id) && !isBusy(entry)) ?? []
   const whole = chosen.filter(({ incomplete }) => !incomplete)
-  const restore = (entries: readonly TrashEntry[]) => void putBack(entries.map(({ id }) => id))
+  const restore = (entries: readonly TrashEntry[]) => void putBack(entries)
   const [question, setQuestion] = useState<Question | null>(null)
   const list = useRef<HTMLDivElement>(null)
   const grid = () => list.current?.querySelector<HTMLElement>('[role="grid"]')
@@ -134,13 +142,15 @@ export function TrashScreen() {
   const totals = view.head
   const empty = async (old: Question & { about: 'all' }) => {
     const { connection: of, totals: { seen } } = old
+    const replaced = old.tab === 'replaced'
     try {
-      await erase({ all: { ...(of !== null && { connection: of }), seen } })
+      await erase({ all: { ...(of !== null && { connection: of }), replaced, seen } })
       return true
     } catch (err) {
       if (toEngineError(err).code !== 'changed') throw err
       // Nothing has happened, and the user has to see the new numbers first.
-      const { totals: now } = await client.trash({ connection: of })
+      // If they cannot be read, the refusal counts and not that error.
+      const { totals: now } = await client.trash({ connection: of, replaced }).catch(() => ({ totals: null }))
       if (now === null) throw err
       setQuestion({ ...old, totals: now, round: old.round + 1 })
       return false
@@ -160,12 +170,12 @@ export function TrashScreen() {
           <MenuButton
             label={visibleText(label)}
             items={[
-              { label: all, checked: connection === null, onSelect: () => show(null) },
+              { label: all, checked: connection === null, onSelect: () => show(null, tab) },
               'separator',
               ...(connections ?? []).map((each) => ({
                 label: visibleText(each.label),
                 checked: each.id === connection,
-                onSelect: () => show(each.id),
+                onSelect: () => show(each.id, tab),
               })),
             ]}
           />
@@ -173,7 +183,7 @@ export function TrashScreen() {
             icon="putBack"
             {...(whole.length > 0 && { variant: 'primary' as const })}
             disabled={whole.length === 0}
-            data-tip="Ctrl+Enter"
+            data-tip={tab === 'deleted' ? 'Ctrl+Enter' : 'Ctrl+Enter. If its name is taken, an old version gets another one'}
             onClick={() => {
               // The button cannot be used without a selection, and would lose the focus with it.
               grid()?.focus()
@@ -197,36 +207,53 @@ export function TrashScreen() {
             </Button>
             <Button
               disabled={totals === null}
-              off={totals?.things === 0 ? nothingToEmpty(totals) : undefined}
-              onClick={() => totals && setQuestion({ about: 'all', connection, totals, round: 0 })}
+              off={totals?.things === 0 ? nothingToEmpty(tab, totals) : undefined}
+              className={styles['empty']}
+              onClick={() => totals && setQuestion({ about: 'all', connection, tab, totals, others: view.counts[otherTab(tab)], round: 0 })}
             >
-              Empty the trash
+              <Name>{connection === null ? tabWords[tab].empty : `${tabWords[tab].empty} of "${label}"`}</Name>
             </Button>
           </div>
         </>
       }
     >
       <div ref={list} className={styles['list']}>
-        <Entries
-          // Another connection is another list, which begins at its top.
-          key={connection}
-          view={view}
-          connections={connections}
-          place={connection === null ? null : label}
-          selected={selected}
-          chosen={chosen}
-          onSelect={(keys) => setSelection({ connection, keys })}
-          onPutBack={restore}
-          onErase={(entries) => setQuestion({ about: 'chosen', entries })}
-          onForget={askToForget}
-        />
+        <Tabs
+          label="What is in the trash"
+          tabs={tabs.map((id) => {
+            const count = view.counts[id]
+            return { id, label: tabWords[id].label, ...(count !== null && { extra: formatCount(count) }) }
+          })}
+          value={tab}
+          onChange={(next) => show(connection, next)}
+        >
+          <Entries
+            // Another connection is another list, which begins at its top.
+            key={place}
+            tab={tab}
+            view={view}
+            connections={connections}
+            place={connection === null ? null : label}
+            selected={selected}
+            chosen={chosen}
+            onSelect={(keys) => setSelection({ place, keys })}
+            onPutBack={restore}
+            onErase={(entries) => setQuestion({ about: 'chosen', entries })}
+            onForget={askToForget}
+          />
+        </Tabs>
         <Erasures connection={connection} />
       </div>
       {question?.about === 'all' && (
         <EraseQuestion
           // Other numbers are another question, which begins at the button that deletes nothing.
           key={question.round}
-          place={question.connection === null ? 'all connections' : `"${connectionName(question.connection, connections)}"`}
+          about={whatIsEmptied(
+            question.tab,
+            question.connection === null ? 'all connections' : `"${connectionName(question.connection, connections)}"`,
+            question.others,
+            question.totals.holds,
+          )}
           numbers={question.totals}
           hasChanged={question.round > 0}
           onConfirm={() => empty(question)}
@@ -235,7 +262,8 @@ export function TrashScreen() {
       )}
       {question?.about === 'chosen' && (
         <EraseQuestion
-          name={onlyName(question.entries)}
+          only={question.entries.length === 1 ? question.entries[0] : undefined}
+          about={whereTheyWere(question.entries, connections)}
           numbers={numbersOf(question.entries)}
           // Nothing goes that these numbers do not have.
           onConfirm={() => erase({ ids: question.entries.map(({ id }) => id), holds: Object.fromEntries(question.entries.map(({ id, holds }) => [id, holds])) })}
@@ -245,6 +273,7 @@ export function TrashScreen() {
       {question?.about === 'list' && (
         <ForgetQuestion
           entries={question.entries}
+          connections={connections}
           others={question.others}
           onAnswered={trash.retry}
           onClose={() => setQuestion(null)}
@@ -254,20 +283,17 @@ export function TrashScreen() {
   )
 }
 
-function onlyName([first, ...others]: readonly TrashEntry[]): string | undefined {
-  return first && others.length === 0 ? baseName(first.path) : undefined
+function nothingToEmpty(tab: Tab, { left }: TrashTotals): string {
+  return left === 0 ? tabWords[tab].nothing : 'Other transfers work with what is in the trash, or nobody knows whether all of it is there'
 }
 
-function nothingToEmpty({ left }: TrashTotals): string {
-  return left === 0 ? 'Nothing is in the trash' : 'Other transfers work with what is in the trash, or nobody knows whether all of it is there'
-}
-
-function show(connection: string | null) {
-  navigate('trash', { connection }, { replace: true })
+function show(connection: string | null, tab: Tab) {
+  navigate('trash', { connection, show: tab === 'deleted' ? null : tab }, { replace: true })
 }
 
 function Entries({
-  view: { items, head, pages, more, error, loadMore, retry },
+  tab,
+  view: { items, head, counts, pages, more, error, loadMore, hold, retry },
   connections,
   place,
   selected,
@@ -277,6 +303,7 @@ function Entries({
   onErase,
   onForget,
 }: {
+  tab: Tab
   view: TrashView
   connections: readonly Connection[] | null
   /** The connection in words, if only one is shown. */
@@ -288,6 +315,7 @@ function Entries({
   onErase: (entries: readonly TrashEntry[]) => void
   onForget: (entries: readonly TrashEntry[]) => void
 }) {
+  const words = tabWords[tab]
   const [menu, setMenu] = useState<{ entry: TrashEntry; at: Point } | null>(null)
   const [shown, setShown] = useState<TrashEntry | null>(null)
   if (items === null) {
@@ -313,18 +341,15 @@ function Entries({
   return (
     <>
       {error && <ErrorPanel title="This list could not be read again and may be old" error={error} onRetry={retry} />}
-      {items.length > 0 && (
-        <p className={styles['about']}>
-          What was deleted is in a folder of filebridge beside its old place, and takes up space there until it is deleted for
-          good.
-        </p>
-      )}
+      {items.length > 0 && <p className={styles['about']}>{words.about}</p>}
       <VirtualList
         label="Trash"
         items={rows}
         columns={columns}
         keyOf={keyOf}
         textOf={textOf}
+        // A copy that replaces files puts new rows at the top all the time.
+        onHold={hold}
         selected={selected}
         onSelect={onSelect}
         onOpen={(row) => {
@@ -344,15 +369,15 @@ function Entries({
         }}
         rowProps={(row) => ({ className: cx(!isMore(row) && isBusy(row.entry) && styles['leaving']) })}
         empty={
-          <EmptyState icon="trash" title={place === null ? 'The trash is empty' : `Nothing from "${visibleText(place)}" is in the trash`}>
-            What you delete in Files comes here first, and can be put back.
+          <EmptyState icon="trash" title={emptyTitle(tab, place, counts[otherTab(tab)])}>
+            {words.source}
           </EmptyState>
         }
       />
       {items.length > 0 && (
         <p className={styles['summary']}>
           {chosen.length > 0 && `${formatCount(chosen.length)} of `}
-          {plural(items.length, 'entry', 'entries')}
+          {words.count(items.length)}
           {chosen.length > 0 && ' selected'}
           {more && `. ${head ? `${formatCount(head.things + head.left)} are in the trash, and more` : 'More'} of them come when you go to the end of the list.`}
         </p>

@@ -117,6 +117,97 @@ test('a change of the transfer reads all shown pages again, and only those', asy
   expect(files.getView().since).toBeGreaterThanOrEqual(changed)
 })
 
+test('a list that nobody looks at is read up to its first page, and one that is used again as a whole', async () => {
+  const { state, list } = engine(['a', 'b', 'c', 'd', 'e'].map((id) => row(id)))
+  const files = list()
+  const reads = async (action: () => void) => {
+    state.asked.length = 0
+    action()
+    files.touch()
+    await until(() => expect(state.asked.length).toBeGreaterThan(0))
+    await rest()
+    return state.asked.join()
+  }
+  await until(() => expect(files.getView().pages).toBe(1))
+  files.loadMore()
+  await until(() => expect(files.getView().pages).toBe(2))
+  // The rows stay, although nobody reads them again.
+  files.rest()
+  files.use()
+  expect(await reads(() => {})).toBe('all start,all c')
+  // The last page is not a full one.
+  files.loadMore()
+  await until(() => expect(files.getView().items).toHaveLength(5))
+  files.rest()
+  files.use()
+  expect(await reads(() => {})).toBe('all start,all c,all e')
+  expect(files.getView().items).toHaveLength(5)
+  expect(await reads(files.rest)).toBe('all start')
+  expect(files.getView().items).toHaveLength(2)
+})
+
+test('a row that is held is read again, however far new ones have pushed it down', async () => {
+  const { state, list } = engine(['m', 'n', 'o'].map((id) => row(id)))
+  const files = list()
+  await until(() => expect(ids(files.getView().items)).toBe('m n'))
+  files.hold('n')
+  state.asked.length = 0
+  state.rows = [...['e', 'f', 'g', 'h'].map((id) => row(id)), ...state.rows]
+  files.touch()
+  await until(() => expect(files.getView().items).toHaveLength(6))
+  expect(state.asked).toEqual(['all start', 'all g', 'all m'])
+
+  // One that has gone is not looked for in the whole list.
+  state.asked.length = 0
+  state.rows = Array.from({ length: 60 }, (_, n) => row(`x${n + 10}`))
+  files.touch()
+  await until(() => expect(files.getView().items?.[0]?.id).toBe('x10'))
+  expect(state.asked).toHaveLength(8)
+  await rest()
+  state.asked.length = 0
+  files.touch()
+  await until(() => expect(state.asked).toEqual(['all start']))
+
+  files.hold('x11')
+  files.rest()
+  state.asked.length = 0
+  state.rows = [row('a'), row('b'), ...state.rows]
+  files.touch()
+  await rest()
+  expect(state.asked).toEqual(['all start'])
+})
+
+test('the rows below a held one stay too, or the end of the list would come up to it and move it', async () => {
+  const { state, list } = engine(['m', 'n', 'o', 'p', 'q', 'r', 's'].map((id) => row(id)))
+  const files = list()
+  await until(() => expect(ids(files.getView().items)).toBe('m n'))
+  files.loadMore()
+  await until(() => expect(ids(files.getView().items)).toBe('m n o p'))
+  files.hold('n')
+  state.asked.length = 0
+  state.rows = [row('l'), ...state.rows]
+  files.touch()
+  await until(() => expect(files.getView().items).toHaveLength(6))
+  expect(state.asked).toEqual(['all start', 'all n', 'all p'])
+})
+
+test('a row that is held only while the list is read stays too', async () => {
+  const { state, list } = engine(['m', 'n'].map((id) => row(id)))
+  const files = list()
+  await until(() => expect(ids(files.getView().items)).toBe('m n'))
+  let release = () => {}
+  state.hold = new Promise((resolve) => {
+    release = resolve
+  })
+  state.asked.length = 0
+  state.rows = [...['i', 'j', 'k', 'l'].map((id) => row(id)), ...state.rows]
+  files.touch()
+  await until(() => expect(state.asked).toHaveLength(1)) // its answer has no old row
+  files.hold('m')
+  release()
+  await until(() => expect(files.getView().items).toHaveLength(6))
+})
+
 test('many changes are read together, and the last one is never missed', async () => {
   vi.useFakeTimers()
   const { state, list } = engine([row('a')])

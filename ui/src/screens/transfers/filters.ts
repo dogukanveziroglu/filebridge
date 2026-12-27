@@ -1,5 +1,5 @@
 import type { ItemState, Transfer } from '../../engine/types'
-import { hasEnded, wordsFor } from './words'
+import { hasEnded, upToDate, wordsFor } from './words'
 
 export type FilterName = 'all' | 'failed' | 'skipped' | 'copied' | 'running' | 'queued' | 'cancelled'
 
@@ -47,6 +47,8 @@ export function emptyText(filter: FilterName, transfer: Transfer): string {
   const { counted } = wordsFor(transfer)
   switch (filter) {
     case 'all':
+      // The files are not in the list, because nothing was to do with them.
+      if (upToDate(transfer) !== null) return hasEnded(transfer) ? `${upToDate(transfer)}` : 'No file to copy was found so far'
       if (transfer.scanned) return transfer.operation === 'copy' ? 'There are no files in this transfer' : 'There is nothing in this transfer'
       return hasEnded(transfer) ? 'The folders were not read, so no files are known' : 'No files found so far'
     case 'failed':

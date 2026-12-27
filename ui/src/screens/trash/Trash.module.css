@@ -5,7 +5,7 @@
 
 .about {
   flex: none;
-  padding-bottom: var(--s2);
+  padding: var(--s2) 0;
   color: var(--text-muted);
 }
 
@@ -20,6 +20,12 @@
   flex-wrap: wrap;
   gap: var(--s2);
   margin-left: var(--s4);
+}
+
+/* The name of a connection can be long. */
+.empty {
+  min-width: 0;
+  max-width: 320px;
 }
 
 /* On its way back, or to its end. The note says it too. */

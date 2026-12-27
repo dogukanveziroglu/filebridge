@@ -139,7 +139,7 @@ test('one entry goes for good, and then everything that a connection has in the 
   await expect(entries.getByRole('row')).toHaveCount(6) // with the header
   await page.getByRole('button', { name: 'Empty the trash' }).press('Enter')
   const all = page.getByRole('dialog', { name: 'Delete 5 things for good?' })
-  await expect(all).toContainText('This empties the trash of "This computer".')
+  await expect(all).toContainText('This empties the trash of "This computer". Old versions of files that were replaced stay there.')
   await expect(all).toContainText('Nobody has counted the other 2, such as folders.')
   await expect(all.getByRole('button', { name: 'Keep them' })).toBeFocused()
   await all.getByRole('button', { name: 'Delete for good' }).press('Enter')
@@ -160,6 +160,70 @@ test('what is being deleted for good can be stopped', async ({ page }) => {
   await expect(line).toHaveCount(0)
   await expect(page.getByRole('row', { name: /^2019 Raw/ })).toContainText('A part of it may be gone')
   await expect(page.getByRole('grid', { name: 'Trash' })).toBeFocused()
+})
+
+test('a copy replaces files if somebody has chosen that, and a drop never does', async ({ page }) => {
+  await page.goto(`/files?${new URLSearchParams({ left: 'local:home/user/Documents', right: 'c_k3v7m2q9ab4x:' })}`)
+  await expect(row(page, 'Right', 'Contracts')).toBeVisible()
+  await page.getByRole('button', { name: 'If a name exists: keep both' }).click()
+  await page.getByRole('menuitemradio', { name: /^Replace it: the old one goes to the trash/ }).click()
+  // Below the rows, because each folder there takes what is dropped on it.
+  await row(page, 'Left', 'Contracts').dragTo(pane(page, 'Right').getByRole('grid'), { targetPosition: { x: 200, y: 480 } })
+  await expect(row(page, 'Right', 'Contracts \\(2\\)')).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Last copy' })).toContainText('38 files copied, with warnings', { timeout: 15_000 })
+
+  await row(page, 'Left', 'Contracts').click()
+  await page.keyboard.press('Control+Enter')
+  const last = page.getByRole('group', { name: 'Last copy' })
+  await expect(last).toContainText('38 files copied, 38 replaced', { timeout: 15_000 })
+  await last.getByRole('link', { name: 'Old versions' }).click()
+  await expect(page.getByRole('tab', { name: 'Replaced 10,047' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('row', { name: /^Contract / }).first()).toBeVisible()
+  // The keys go from one list to the other, and what is selected does not go along.
+  await page.getByRole('row', { name: /^Contract / }).first().click()
+  await page.getByRole('tab', { name: /^Replaced/ }).press('ArrowLeft')
+  await expect(page.getByRole('tab', { name: /^Deleted/ })).toBeFocused()
+  await expect(page.getByRole('row', { name: /^blurred/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Delete for good' })).toBeDisabled()
+})
+
+test('while a copy replaces files, the old versions stay where they are below the pointer', async ({ page }) => {
+  await page.goto(`/files?${new URLSearchParams({ left: 'local:home/user/Pictures', right: target })}`)
+  await page.getByRole('button', { name: /^If a name exists/ }).click()
+  await page.getByRole('menuitemradio', { name: /^Replace it: / }).click()
+  await row(page, 'Left', 'Scans').click()
+  await page.keyboard.press('Control+Enter')
+  await page.getByRole('link', { name: 'Trash', exact: true }).click()
+  await page.getByRole('tab', { name: /^Replaced/ }).click()
+
+  const count = async () => Number((await page.getByRole('tab', { name: /^Replaced/ }).textContent())?.replace(/\D/g, ''))
+  /** Waits until a page of the list is full of new ones, so that the rows of before are on another one. */
+  const manyMore = async () => {
+    const before = await count()
+    await expect.poll(count, { timeout: 30_000 }).toBeGreaterThan(before + 210)
+  }
+  const [x, y] = [300, 450]
+  const under = () => page.evaluate((at) => document.elementFromPoint(at[0] ?? 0, at[1] ?? 0)?.closest('[role="row"]')?.textContent, [x, y])
+  const entries = page.getByRole('grid', { name: 'Trash' })
+  await expect(entries.getByRole('row', { name: /^scan_/ }).first()).toBeVisible()
+  await page.mouse.move(x, y)
+  const atTop = await under()
+  await manyMore()
+  expect(await under()).toBe(atTop)
+  // Nobody points at anything any more, so the newest ones come into sight.
+  await page.mouse.move(x, 5)
+  await expect.poll(() => entries.evaluate((list) => list.scrollTop)).toBe(0)
+
+  await page.mouse.move(x, y)
+  // Not with the wheel: that scrolls smoothly, and the browser goes to where it wanted to go, also if rows have come
+  // meanwhile. On a busy computer, nobody can tell when it has got there.
+  await entries.evaluate((list) => list.scrollBy({ top: 2_000, behavior: 'instant' }))
+  await expect.poll(under).toMatch(/^scan_/) // the rows are drawn a moment later
+  const below = await under()
+  await manyMore()
+  await page.mouse.down()
+  await page.mouse.up()
+  await expect(entries.getByRole('row', { selected: true })).toHaveText(below ?? '')
 })
 
 /** What the page has in its console, for a situation that no click brings about. */
@@ -244,7 +308,7 @@ test('a link in a question takes the focus along to the screen that it leads to'
   await page.getByRole('link', { name: 'empty the trash of this connection' }).press('Enter')
   await expect(page.getByRole('heading', { name: 'Trash' })).toBeFocused()
   await page.keyboard.press('Tab')
-  await expect(page.getByRole('button', { name: 'Backup server' })).toBeFocused()
+  await expect(page.getByRole('button', { name: 'Backup server', exact: true })).toBeFocused()
 
   // The same way from a transfer.
   await page.goto('/transfers')
@@ -402,4 +466,12 @@ test('a very long answer of a server leaves the buttons where they are', async (
   const again = pane(page, 'Right').getByRole('button', { name: 'Try again' })
   await expect(again).toBeInViewport({ ratio: 1 })
   expect((await again.boundingBox())?.y).toBeLessThan(500)
+})
+
+test('whoever opens a connection with the keys goes on from there', async ({ page }) => {
+  await page.goto('/connections')
+  await page.getByRole('button', { name: 'Open Backup server in Files' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('region', { name: 'Right pane' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Files', exact: true })).toBeFocused()
 })

@@ -65,6 +65,14 @@ test('every structure has the same fields as in Go', () => {
   expect(ourInterfaces()).toEqual(expected)
 })
 
+test('the rules for a name that is taken are those of Go', () => {
+  const [, block = ''] = /^\/\/ The answers to "the name exists already at the target"[\s\S]*?^const \(([\s\S]*?)^\)/m.exec(go) ?? []
+  const expected = [...block.matchAll(/^\t\w+\s+= "(\w+)"/gm)].map((match) => match[1])
+  expect(expected.length).toBeGreaterThan(3)
+  const [, union = ''] = /^export type OnConflict = (.*)$/m.exec(ours) ?? []
+  expect([...union.matchAll(/'(\w+)'/g)].map((match) => match[1])).toEqual(expected)
+})
+
 test.each([
   ['Code', 'Code'],
   ['Kind', 'Kind'],

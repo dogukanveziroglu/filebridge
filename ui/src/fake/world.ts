@@ -6,6 +6,8 @@ export interface FakeConnection extends Connection {
   /** The server key that the user has to approve before anything else works. */
   key?: Omit<Challenge, 'id' | 'expires_at'>
   fails?: [code: Code, message: string]
+  /** False if files have the time of the upload there, or none. An update cannot work with that. */
+  keepsTimes?: false
 }
 
 const photo = (n: number) => `IMG_${String(n).padStart(5, '0')}.jpg`
@@ -112,6 +114,7 @@ export function connections(): FakeConnection[] {
       },
       built_in: false,
       created_at: daysAgo(95),
+      keepsTimes: false,
       tree: folder(
         {
           // The engine sends this one in pages.
@@ -153,6 +156,7 @@ export function connections(): FakeConnection[] {
       options: { host: option('ftp.example.com'), user: option('orders'), pass: secret, explicit_tls: option('true') },
       built_in: false,
       created_at: daysAgo(12),
+      keepsTimes: false,
       tree: folder(
         { 'poster-a2.pdf': file(38_000_000, 2), 'cards.pdf': file(4_200_000, 2) },
         { warnings: ['An FTP server can leave entries out without saying so.'] },

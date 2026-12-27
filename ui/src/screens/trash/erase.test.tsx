@@ -150,7 +150,7 @@ test('the question counts all chosen entries, and names what goes with them', as
   await press('Delete for good')
   const question = screen.getByRole('dialog', { name: 'Delete 2 things for good?' })
   expect(question.textContent).toContain('The files have 1.00 kB. Nobody has counted the other 1, such as folders.')
-  expect(question.textContent).toContain('1 more thing of this list is inside of them and goes too. Put it back first if you want to keep it.')
+  expect(question.textContent).toContain('1 more thing of the trash, such as an old version of a file, is inside of them and goes too. Put it back first if you want to keep it.')
   await answer('Delete for good')
   await work()
   await waitFor(() => expect(inTrash()).toEqual([]))
@@ -162,7 +162,7 @@ test('emptying the trash takes what the choice of the connection shows, also wha
   act(() => navigate('trash', { connection: backup }))
   show()
   expect(await screen.findByText(/^200 entries\. 250 are in the trash/)).toBeTruthy()
-  await press('Empty the trash')
+  await press('Empty the trash of "Backup server"')
   const question = screen.getByRole('dialog', { name: 'Delete 250 things for good?' })
   expect(question.textContent).toContain('This empties the trash of "Backup server".')
   expect(question.textContent).toContain('The files have 250 kB.')
@@ -172,7 +172,7 @@ test('emptying the trash takes what the choice of the connection shows, also wha
   expect(await screen.findByText('250 entries deleted for good')).toBeTruthy()
   expect(inTrash()).toEqual(['a.txt'])
   // The button says why there is nothing more to do, and keeps the focus.
-  await waitFor(() => expect(button('Empty the trash').getAttribute('aria-description')).toBe('Nothing is in the trash'))
+  await waitFor(() => expect(button('Empty the trash of "Backup server"').getAttribute('aria-description')).toBe('Nothing that was deleted is in the trash'))
 })
 
 test('what comes into the trash while the question is open stays', async () => {
@@ -209,6 +209,23 @@ test('numbers that are old lead to a new question, and nothing is deleted before
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
+test('if the new numbers cannot be read, the refusal is said and not that this has failed', async () => {
+  const first = put('srv/a.txt')
+  put('media/b.txt')
+  const { id } = fake.transfers.restoreTrash([first])
+  show()
+  await waitFor(async () => expect((await row('a\\.txt')).textContent).toContain('being put back'))
+  await press('Empty the trash')
+  await act(async () => void fake.transfers.control(id, 'cancel'))
+  const read = vi.spyOn(store.client, 'trash').mockRejectedValue(noAnswer())
+  await answer('Delete for good')
+  const question = await screen.findByRole('dialog')
+  await waitFor(() => expect(within(question).getByRole('alert').textContent).toMatch(/not seen|changed/i))
+  expect(question.textContent).not.toContain('may have happened')
+  expect(erases()).toEqual([])
+  read.mockRestore()
+})
+
 test('what the question has left out does not go in the place of something else', async () => {
   const notes = put('srv/notes.txt')
   const offer = put('media/offer.txt')
@@ -237,7 +254,7 @@ test('the answer is about the connection of the question, wherever the page has 
   act(() => navigate('trash', { connection: 'local' }))
   show()
   await row('a\\.txt')
-  await press('Empty the trash')
+  await press('Empty the trash of "This computer"')
   // The back button of the browser works below a dialog too.
   act(() => navigate('trash', { connection: backup }))
   await row('b\\.txt')
@@ -476,7 +493,7 @@ test('an entry that is missing can be taken off the list, alone or with all othe
   await user.dblClick(await row('b\\.txt'))
   expect(screen.getByRole('dialog').textContent).toContain('The last try has failed: It does not existThere is no folder.')
   await answer('Take off the list')
-  await user.click(screen.getByRole('checkbox', { name: 'Also all others that were not found at their places' }))
+  await user.click(screen.getByRole('checkbox', { name: 'Also all others that were not found at their places, deleted or replaced' }))
   await answer('Take off the list')
   expect(await screen.findByText('2 entries taken off the list')).toBeTruthy()
   // Not those of another connection.
@@ -488,6 +505,19 @@ test('an entry that is missing can be taken off the list, alone or with all othe
   // There is no other one.
   expect(screen.queryByRole('checkbox')).toBeNull()
   await answer('Keep it')
+})
+
+test('the chosen entry goes off the list with all others, also if it can be somewhere else', async () => {
+  const chosen = put('srv/a.txt')
+  put('srv/b.txt')
+  fake.trash.edit(({ id }) => ({ problem: payload('path_not_found', 'There is no folder.'), unclear: id === chosen }))
+  show()
+  await user.dblClick(await row('a\\.txt'))
+  await answer('Take off the list')
+  await user.click(screen.getByRole('checkbox'))
+  await answer('Take off the list')
+  expect(await screen.findByText('2 entries taken off the list')).toBeTruthy()
+  expect(inTrash()).toEqual([])
 })
 
 test('what has failed for another reason is still there, and the question says where', async () => {

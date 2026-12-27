@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
 import type { Transfer } from '../engine/types'
+import { counts } from '../screens/transfers/samples'
 import { summarise } from './activity'
 
 function transfer(change: Partial<Transfer>): Transfer {
@@ -16,7 +17,7 @@ function transfer(change: Partial<Transfer>): Transfer {
     state: 'active',
     reason: null,
     scanned: true,
-    files: { total: 0, done: 0, skipped: 0, failed: 0, replaced: 0, unchanged: 0 },
+    files: counts(0, 0),
     bytes: { total: 100, done: 50 },
     speed: 10,
     eta: null,
@@ -27,7 +28,7 @@ function transfer(change: Partial<Transfer>): Transfer {
   }
 }
 
-const failed = { total: 9, done: 6, skipped: 0, failed: 3, replaced: 0, unchanged: 0 }
+const failed = counts(9, 6, 0, 3)
 
 test('only running transfers count for the progress', () => {
   const activity = summarise([
@@ -44,7 +45,7 @@ test('only running transfers count for the progress', () => {
 
 test('a transfer that can have missed files is counted, but only once', () => {
   const warnings = ['a folder could not be read']
-  const finished = { state: 'finished' as const, files: { total: 2, done: 2, skipped: 0, failed: 0, replaced: 0, unchanged: 0 } }
+  const finished = { state: 'finished' as const, files: counts(2, 2) }
   const warned = (change: Partial<Transfer>) => summarise([transfer(change)]).warned
   expect(warned({ ...finished, warnings })).toBe(1)
   expect(warned({ ...finished, scanned: false })).toBe(1)

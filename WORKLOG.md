@@ -264,6 +264,12 @@
 - **Update:** the database gets a new version by itself. An older filebridge cannot open it any more.
 - **Files:** `internal/queue/replace.go`, `update.go`, `order.go`, `internal/state/schema.go`, `internal/api/`, `cmd/filebridge/`, `internal/acceptance/replace*_test.go`
 
+## 2026-12-25 20:07 — Replacing files from the web screens
+- **Done:** the choice beside the copy buttons has "replace it" and "replace it only if the new one is newer". It holds for the folder that is open on the other side, and not for the next one. The page "Trash" shows old versions apart from what was deleted, and empties one of the two lists.
+- **Result:** 754 tests of the screens pass, and those in a real browser with the fake engine and with the program itself.
+- **Next:** moving between two connections. The design is ready.
+- **Files:** `ui/src/screens/files/`, `ui/src/screens/trash/`, `ui/src/fake/replace.ts`, `ui/e2e/replace.spec.ts`
+
 ## 2026-12-25 21:12 — What two reviews and the CI have found in deleting for good (#12)
 - **A link on the way:** if the connection broke while a folder with a symbolic link was being deleted, an entry of the trash behind that link could fall out of the list, although its file was still there. The table `trash` keeps the place of the link now (`behind`), and what is behind it goes first if both are to go.
 - **Half gone, although nothing was sent:** if another transfer found out just then that the password is wrong, a folder that nobody had touched could not be put back any more.
@@ -349,3 +355,9 @@
 - **Found and corrected:** uploads over FTP with TLS 1.3 broke, because rclone closed the connection of a file before the server had read its end. A server that takes no more connections looked like a wrong password (ProFTPD) or like broken encryption (vsftpd), so transfers waited for the user. After a restart of an FTP or SMB server, the first four lists failed. A WebDAV server that takes only Digest is named now.
 - **Open:** an SSH server that ends every session at once is sometimes called unreachable. vsftpd is tried without a password, because it needs root for one. A certificate that nobody has signed has to be trusted by the computer.
 - **Files:** `internal/rcl/transfer/ftp_upload.go`, `internal/rcl/dead.go`, `internal/rcl/errors.go`, `internal/acceptance/guardedservers_linux_test.go`, `scripts/ci-packages.sh`
+
+## 2026-12-27 03:23 — A long list that jumped under the pointer
+- **Found:** a browser test failed now and then. While a copy puts old versions into the trash, their list was read again only as far as the row under the pointer. If that was the last one of a page, the list ended there and jumped, and a click hit another row.
+- **Done:** the rows below it are read too, and so is a row that somebody points at only while the list is being read.
+- **Result:** two tests fail without the correction, and the browser test passes 60 times in a row.
+- **Files:** `ui/src/engine/pages.ts`, `ui/src/screens/transfers/items.test.ts`, `ui/e2e/fake.spec.ts`

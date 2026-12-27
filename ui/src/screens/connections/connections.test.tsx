@@ -203,6 +203,45 @@ test('from the question before a connection goes, one can empty its trash first'
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
+test('the question before a connection goes names its old versions too, and leads to both lists', async () => {
+  await show()
+  const [server, days] = ['c_k3v7m2q9ab4x', daysAgo(3)]
+  for (const name of ['a.jpg', 'b.jpg']) fake.trash.put(server, `photos/${name}`, file(5), days, true)
+  await user.click(button('Delete Backup server'))
+  const dialog = await screen.findByRole('dialog')
+  await within(dialog).findByText(/^2 entries that you have replaced there are still in the trash\./)
+  // Emptying the other list would leave them where they are.
+  expect(within(dialog).getAllByRole('link').map((link) => link.textContent)).toEqual(['delete its old versions'])
+  await user.click(button('Cancel', dialog))
+
+  fake.trash.put(server, 'photos/c.jpg', file(5), days)
+  await user.click(button('Delete Backup server'))
+  const next = await screen.findByRole('dialog')
+  await waitFor(() => expect(next.textContent).toContain('3 entries that you have deleted or replaced there are still in the trash.'))
+  expect(next.textContent).toContain('If you do not need them, empty the trash of this connection and delete its old versions first.')
+  await user.click(within(next).getByRole('link', { name: 'delete its old versions' }))
+  expect(window.location.pathname + window.location.search).toBe(`/trash?connection=${server}&show=replaced`)
+})
+
+test('what a transfer works with can be deleted or replaced, and the question does not decide which', async () => {
+  await show()
+  const server = 'c_k3v7m2q9ab4x'
+  const old = fake.trash.put(server, 'photos/a.jpg', file(5), daysAgo(3), true)
+  fake.transfers.control(fake.transfers.restoreTrash([old]).id, 'pause')
+  await user.click(button('Delete Backup server'))
+  const dialog = await screen.findByRole('dialog')
+  await within(dialog).findByText(/^1 entry that you have deleted or replaced there is still in the trash\. It stays/)
+  expect(within(dialog).getAllByRole('link').map((link) => link.textContent)).toEqual(['empty the trash of this connection', 'delete its old versions'])
+  await user.click(button('Cancel', dialog))
+
+  // The same holds if nobody knows what is there.
+  vi.spyOn(store.client, 'trash').mockRejectedValue(new Error('broken'))
+  await user.click(button('Delete Backup server'))
+  const next = await screen.findByRole('dialog')
+  await within(next).findByText(/^If something that you have deleted or replaced there is still in the trash, it stays/)
+  expect(within(next).getAllByRole('link')).toHaveLength(2)
+})
+
 test('where nothing can be deleted for good, the question does not send anybody to the trash for that', async () => {
   await show()
   fake.trash.put('c_w5t2hn6p3rzd', 'masters/flyer.pdf', file(5), daysAgo(3)) // S3

@@ -259,7 +259,13 @@
 }
 
 .rule {
+  min-width: 0;
   margin-left: auto;
+}
+
+/* The next copy can give files the names of others. The words and the icon say it too. */
+.replaces > button {
+  color: var(--warn);
 }
 
 /* Its length changes with every click, so nothing around it may depend on that: it has the height

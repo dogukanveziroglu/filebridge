@@ -28,8 +28,8 @@ It prints an address that signs the browser in and works once, for 15 seconds. P
 
 They need Chromium in the version that belongs to Playwright: `npx playwright install --only-shell chromium`.
 
-- `npm run e2e` runs `e2e/fake.spec.ts`: a copy from pane to pane, the life of a transfer, new names and folders, a move, the way into the trash and back, and the way out of it for good.
-- `FILEBRIDGE_BROWSER=1 go test -run InBrowser ./internal/acceptance`, in the folder above, runs five files with the program itself and an SSH server. `e2e/engine.spec.ts` goes from the sign-in to a new server, its key and a copy. `e2e/copy.spec.ts` copies in both directions, while the page is loaded again, the key of the server changes and the engine is restarted. `e2e/moves.spec.ts` renames, moves, deletes and puts back, here and at the server. `e2e/trash.spec.ts` deletes for good. `e2e/tabs.spec.ts` has more tabs open than a browser has connections. `browser_test.go` there has the other half of all five. They test the screens that are built into the program, so run `npm run build` and `go generate ./internal/webui` first.
+- `npm run e2e` runs `e2e/fake.spec.ts`: a copy from pane to pane, the life of a transfer, new names and folders, a move, a copy that replaces files, the way into the trash and back, and the way out of it for good.
+- `FILEBRIDGE_BROWSER=1 go test -run InBrowser ./internal/acceptance`, in the folder above, runs six files with the program itself and an SSH server. `e2e/engine.spec.ts` goes from the sign-in to a new server, its key and a copy. `e2e/copy.spec.ts` copies in both directions, while the page is loaded again, the key of the server changes and the engine is restarted. `e2e/moves.spec.ts` renames, moves, deletes and puts back, here and at the server. `e2e/trash.spec.ts` deletes for good. `e2e/replace.spec.ts` replaces files at the server and goes on to their old versions. `e2e/tabs.spec.ts` has more tabs open than a browser has connections. `browser_test.go` there has the other half of all six. They test the screens that are built into the program, so run `npm run build` and `go generate ./internal/webui` first.
 
 Pictures of what has failed are in `node_modules/e2e-results`.
 
@@ -57,7 +57,7 @@ A screen uses `engine`, `components`, `icons`, `lib`, `app/router` and `app/bloc
 |---|---|
 | `/files?left=ID:PATH&right=ID:PATH` | the two panes; with only one of them, the other pane stays where it is |
 | `/transfers`, `?id=ID`, `&show=failed` | all transfers, one of them, one kind of its files |
-| `/trash`, `?connection=ID` | everything that was deleted and is still there, or that of one connection |
+| `/trash`, `?connection=ID`, `&show=replaced` | everything that was deleted and is still there, that of one connection, the old versions of files that were replaced |
 | `/connections`, `?add=`, `?add=sftp` | all connections, the choice of a provider, its form |
 
 ## Data
@@ -66,13 +66,15 @@ A screen uses `engine`, `components`, `icons`, `lib`, `app/router` and `app/bloc
 - `useConnections()` and `useTransfers()` return `{ data, error }` from the store, which the event stream keeps up to date. `useEngine()` returns the store with the methods that change something, such as `startTransfer`, `restoreTransfer` and `deleteConnection`. Use these and not the client, or the lists will not know about the change.
 - A browser opens only six connections to one address, for all of its tabs together. So at most three tabs keep an event stream (`places.ts`), and a tab that is out of sight gives its stream up. The others read the lists every two seconds. The store does all that, and a screen notices nothing.
 - `useFolder(connection, path)` reads one folder with all of its pages. `useEngine().client` has the routes for everything else.
-- `PagedList` (`pages.ts`) reads a long list page by page as it comes into sight, and again after `touch()`. The files of a transfer and the trash use it. `head` is what the first page says about the whole list, such as the totals of the trash.
+- `PagedList` (`pages.ts`) reads a long list page by page as it comes into sight, and again after `touch()`. The files of a transfer and the trash use it. `head` is what the first page says about the whole list, such as the totals of the trash. `rest()` is for a list that nobody looks at, and `use()` for one that is shown again. `hold(id)` keeps a row in the list although new ones have pushed it out of the pages.
 - **`data: null` or `folder: null` means unknown, never empty.** Show `Loading` or `ErrorPanel`. `EmptyState` is only for something that was read and is empty. A folder with `complete: false` needs a visible note with its `warnings`.
 - A transfer in the state `finished` can have failed files, and a file is only safe when its item is `done`. `failed` does not mean that nothing has happened: if the answer of the server was lost, a thing that was moved or deleted can be at its new place. `size: null` is shown as "–", never as 0; `formatBytes` does that.
 - A transfer copies, moves, deletes, puts back, or deletes for good (`erase`). Take its words from `wordsFor` and its numbers from `countOf`: only a copy counts files, everything else counts what the user has chosen. `target` is null for the last three, and `folders` says which folders have to be read again at the end.
+- **A copy with the rule `replace` or `update` takes the names of files away**, and nobody can undo it in one step: its `in_trash` is 0, and an old version gets another name when it comes back and its own is taken. So only the buttons and keys that say "Copy" may start one. A drop, a move and a new name get `safeRule` (`screens/files/saved.ts`). The choice is not saved, and it holds only in the folder for which it was made. `files.replaced` says how many old versions the copy has put into the trash. They can be back or gone for good since, and nobody knows whether the new files are still there: never say either. What an update finds `unchanged` is in no other number and in no list, so a transfer can end well with a `total` of 0 (`upToDate`).
+- The trash has two lists, and `replaced` in the filter chooses one of them. An erase of all of them gets the filter of the list that the question was about. What is inside of a chosen folder goes with it, from both lists: `holds` counts it. All old versions of a file have the same name, so a question about one of them names its time and its folder.
 - **Only an erase deletes anything for good, and only what is in the trash.** Nobody can undo it, so there is one question before it, with the numbers of what goes. `eraseTrash` gets either the ids of entries, or `seen` from the totals that the question has shown. If the answer is `changed`, something would go that was not among them, and the question has to be asked again with the new numbers. An erase has only its first 100 things in `sources`, and nobody knows how far it is: show `erased`, which begins at 0 again after a pause or a break, and no percentage. What it could not delete is not tried again from the list of transfers, because it can be something else by now: the way leads to the trash, where the question has the present numbers.
 - Whoever shows a folder leaves out what `isTrash` (`trash.ts`) knows, and marks what a transfer is taking away.
-- Every failure is an `EngineError`. Decide by `code` and not by the text. Unknown codes are normal, because the engine adds new ones. If `isUnsure` is true, only the answer is missing: never say then that nothing has happened, and read the list again.
+- Every failure is an `EngineError`. Decide by `code` and not by the text. The warnings of a transfer have no code, so `isAboutName` (`screens/trash/words.ts`) goes by their words, which a test compares with `internal/queue`; what it does not know is shown. Unknown codes are normal, because the engine adds new ones. If `isUnsure` is true, only the answer is missing: never say then that nothing has happened, and read the list again.
 - `types.ts` follows `internal/wire`. A test compares the two.
 - Any program can take the port of an engine that has ended. So the client asks for a proof (`proof.ts`) before it sends the token, except while the event stream is open, and the session ends if the answer is wrong. Never send anything past the client.
 
@@ -102,7 +104,7 @@ A screen uses `engine`, `components`, `icons`, `lib`, `app/router` and `app/bloc
 | `VirtualList` | a table for any number of rows, with the keys, selection and type-ahead of a file manager |
 | `Name` | a name from a server or a user, on one line |
 
-`VirtualList` fills its parent, which must be a flex column with a height. Define `columns`, `keyOf` and `textOf` outside of the component. Give the list a `key` with the folder, `initialKey` for the folder that the user comes back from, and `goTo` for a row that has just appeared. `rowProps` is for dragging.
+`VirtualList` fills its parent, which must be a flex column with a height. Define `columns`, `keyOf` and `textOf` outside of the component. Give the list a `key` with the folder, `initialKey` for the folder that the user comes back from, and `goTo` for a row that has just appeared. `rowProps` is for dragging. A list that changes by itself gets `onHold`: then the rows stay where they are on the screen when others come or go above them, so that no click hits another row than the one that the user sees.
 
 ## Fake engine
 
@@ -120,7 +122,10 @@ It answers like the real one, also with its errors, and forgets everything when 
 | no new folders, no moves and no deletes | "Media archive" |
 | a trash without a dot in its name | "Print shop" |
 | a folder that cannot be deleted for good, because the server is a WebDAV one (`cannot_erase`) | "Shared" of "Team documents", in the trash after it was deleted |
-| 10,000 entries in the trash | "Backup server" |
+| 10,000 old versions in the trash, and 300 of one file | "Backup server" and "This computer", in the tab "Replaced" |
+| a copy that has replaced files, and an update with 9,988 unchanged ones | "Scans", from the start |
+| files that nobody can replace (`cannot_move`) | "Media archive" |
+| no update, because the times of files are not kept | "Media archive", "Print shop" |
 | a folder with another entry of the trash inside of it | "Offer", in the trash |
 | an erase that has failed in part, and an entry that is missing | "Old phone" and "holiday.mov", in the trash |
 | an entry of which nobody knows whether it is in the trash | "2021 Spring.zip", in the trash |

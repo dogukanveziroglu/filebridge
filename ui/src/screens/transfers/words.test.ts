@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import type { Code, Connection, Details, ErrorPayload, ItemState, Transfer, TransferState } from '../../engine/types'
 import { emptyText, filterNamed, filters, filtersFor } from './filters'
-import { aDelete, aMove, anErase, anItem, aRename, aRestore, aTransfer } from './samples'
+import { aDelete, aMove, anErase, anItem, aRename, aReplacing, aRestore, aTransfer, counts as files } from './samples'
 import {
   cancelText,
   conflictText,
@@ -23,7 +23,6 @@ import {
   verifiedText,
 } from './words'
 
-const files = (total: number, done: number, skipped = 0, failed = 0) => ({ total, done, skipped, failed, replaced: 0, unchanged: 0 })
 const running = (change: Partial<Transfer> = {}) =>
   aTransfer({ state: 'active', finished_at: null, files: files(10, 4), bytes: { total: 1000, done: 480 }, ...change })
 const reason = (code: Code, retryable = false): ErrorPayload => ({ code, message: 'some reason', retryable })
@@ -261,11 +260,58 @@ describe('the state of a file', () => {
   })
 })
 
+describe('a copy that replaces files', () => {
+  const update = (change: Partial<Transfer>) => aTransfer({ on_conflict: 'update', ...change })
+  const unchanged = 9_988
+
+  test.each<[string, string, Transfer]>([
+    ['ok', 'Copied', aReplacing()],
+    // A good nightly update is no failure, and nothing is missing.
+    ['ok', 'Copied', update({ files: files(12, 12, 0, 0, { unchanged }) })],
+    ['ok', 'Everything was up to date', update({ files: files(0, 0, 0, 0, { unchanged }) })],
+    ['neutral', 'Up to date, some skipped', update({ files: files(1, 0, 1, 0, { unchanged }) })],
+    ['warn', 'Ended with warnings', update({ files: files(2, 0, 2, 0, { unchanged }), warnings: ['w'] })],
+    ['danger', 'Not complete', update({ files: files(12, 11, 0, 1, { unchanged }) })],
+    ['danger', 'Not complete', update({ files: files(0, 0, 0, 0, { unchanged }), scanned: false })],
+    ['neutral', 'Nothing to copy', update({ files: files(0, 0) })],
+  ])('%s: %s', (tone, text, transfer) => {
+    expect(statusOf(transfer)).toMatchObject({ tone, text })
+  })
+
+  test('the numbers say what was replaced, and what was left alone', () => {
+    const numbers = (transfer: Transfer) => numbersOf(transfer).join(', ')
+    expect(numbers(aReplacing())).toBe('12 files, 9 replaced, 3.00 MB')
+    expect(numbers(update({ files: files(12, 12, 0, 0, { replaced: 9, unchanged }) }))).toBe('12 files, 9 replaced, 9,988 unchanged, 3.00 MB')
+    const nothing = { bytes: { total: 0, done: 0 }, files: files(0, 0, 0, 0, { unchanged }) }
+    expect(numbers(update(nothing))).toBe('9,988 files unchanged')
+    expect(numbers(update({ ...nothing, files: files(0, 0, 0, 0, { unchanged: 1 }) }))).toBe('1 file unchanged')
+  })
+
+  test('what a cancelled one leaves, without a promise about the file that is being replaced', () => {
+    const step = 'What the server is doing now may still be finished. Nothing else will be copied or replaced.'
+    const text = (done: number, replaced: number) => cancelText(aReplacing({ files: files(20, done, 0, 0, { replaced }) }))
+    expect(text(12, 3)).toBe(`12 files copied so far stay at the target, and the old versions of 3 stay in the trash. ${step}`)
+    expect(text(12, 1)).toBe(`12 files copied so far stay at the target, and the old version of 1 stays in the trash. ${step}`)
+    expect(text(1, 0)).toBe(`1 file copied so far stays at the target. ${step}`)
+    expect(text(0, 0)).toBe(step)
+    expect(cancelText(aTransfer({ files: files(2, 0) }))).toBe('No file has been copied yet, and none will be.')
+  })
+
+  test('the list of files does not call an update empty that had nothing to do', () => {
+    const nothing = { files: files(0, 0, 0, 0, { unchanged }) }
+    expect(emptyText('all', update(nothing))).toBe('Everything was up to date: 9,988 files')
+    expect(emptyText('all', update({ ...nothing, state: 'active', finished_at: null }))).toBe('No file to copy was found so far')
+    expect(emptyText('copied', update(nothing))).toBe('No file was copied')
+  })
+})
+
 test('the rule for existing names, and the time', () => {
   expect(conflictText('keep_both')).toBe('Keep both: the new one gets a number')
   expect(conflictText('skip')).toBe('Skip it')
   expect(conflictText('fail')).toBe('Do nothing')
-  expect(conflictText('replace')).toBe('Unknown rule "replace"')
+  expect(conflictText('replace')).toBe('Replace it; the old one goes to the trash')
+  expect(conflictText('update')).toBe('Replace it if the new one is newer, or has another size at the same time; the old one goes to the trash')
+  expect(conflictText('ask')).toBe('Unknown rule "ask"')
   expect(timeOf(aTransfer())).toMatch(/^2026-01-0\d \d\d:\d5$/)
   expect(timeOf(running())).toMatch(/^started 2026-01-0\d \d\d:\d4$/)
 })

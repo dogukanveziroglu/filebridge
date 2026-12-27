@@ -274,6 +274,19 @@ test('a screen reader is told what a question says', () => {
   expect(told?.textContent).toBe('Nobody can bring it back.')
 })
 
+test('the same message again takes the place of the first one', async () => {
+  const [first, second] = [vi.fn<() => void>(), vi.fn<() => void>()]
+  const show = (text: string, onSelect: () => void) => act(() => toast({ text, tone: 'danger', action: { label: 'Show it', onSelect } }))
+  render(<Toasts />)
+  show('It is in use', first)
+  show('It is broken', first)
+  show('It is in use', second)
+  expect([...screen.getByRole('status').querySelectorAll('p')].map((text) => text.textContent)).toEqual(['It is broken', 'It is in use'])
+  for (const button of screen.getAllByRole('button', { name: 'Show it' }).toReversed()) await userEvent.click(button)
+  expect([first, second].map(({ mock }) => mock.calls.length)).toEqual([1, 1])
+  expect(screen.queryByRole('button')).toBeNull()
+})
+
 test('messages go away by themselves, errors do not', async () => {
   vi.useFakeTimers()
   try {

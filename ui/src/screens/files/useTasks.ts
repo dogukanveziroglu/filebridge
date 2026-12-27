@@ -8,7 +8,7 @@ import { useEngine } from '../../engine/hooks'
 import type { Entry, Location, Transfer } from '../../engine/types'
 import { formatCount } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
-import { hasEnded } from '../transfers/words'
+import { hasEnded, isReplacing, oldVersionsOf } from '../transfers/words'
 import { pathIn, placeText } from './place'
 import { leftOutText, type Picked, refusal, requestsFor, sourceOf, type Task, verbs } from './requests'
 import type { Row } from './rows'
@@ -19,8 +19,13 @@ export interface Started {
   leftOut: string
 }
 
-/** A deletion, from the key on: whoever sees a slip at once is faster than the engine. */
-interface Deletion {
+/**
+ * Something that the key for undoing is about: a deletion, or a copy that can have replaced files, of which it
+ * only says why it cannot be undone. It is there from the click on: whoever sees a slip at once is faster than
+ * the engine.
+ */
+interface Undoable {
+  operation: 'delete' | 'copy'
   /** Its transfers. More of them can come until `asked` has settled. */
   started: readonly Transfer[]
   asked: Promise<void>
@@ -52,8 +57,8 @@ export function useTasks() {
   const asked = useRef(new Set<string>())
   const [wishes, setWishes] = useState<ReadonlySet<string>>(new Set())
   const queue = useRef<Promise<unknown>>(Promise.resolve())
-  /** What was deleted here and can perhaps be put back, the last one at the end. */
-  const deleted = useRef<readonly Deletion[]>([])
+  /** The last one is at the end. */
+  const undoable = useRef<readonly Undoable[]>([])
 
   /** Those of some transfers that are still in the list, as they are now. */
   const known = (ids: readonly string[]): Transfer[] =>
@@ -90,7 +95,8 @@ export function useTasks() {
     const started: Transfer[] = []
     const turn = inTurn(wishFor(picked, task), () => start(picked, task, started))
     if (turn === null) return false
-    if (task.operation === 'delete') remember(started, turn)
+    if (task.operation === 'delete') remember('delete', started, turn)
+    else if (isReplacing({ operation: task.operation, on_conflict: task.onConflict })) remember('copy', started, turn)
     return (await turn) === null && started.length > 0
   }
 
@@ -166,45 +172,73 @@ export function useTasks() {
     })
   }
 
-  const remember = (started: readonly Transfer[], turn: Promise<EngineError | null>) => {
+  const remember = (operation: Undoable['operation'], started: readonly Transfer[], turn: Promise<EngineError | null>) => {
     const settle = async () => {
       const error = await turn
-      deletion.lost = error !== null && isUnsure(error)
+      wish.lost = error !== null && isUnsure(error)
       // It was refused as a whole.
-      if (started.length === 0 && !deletion.lost) forget((each) => each === deletion)
+      if (started.length === 0 && !wish.lost) forget((each) => each === wish)
     }
-    const deletion: Deletion = { started, asked: settle(), lost: false, undoing: false }
-    deleted.current = [...deleted.current, deletion]
+    const wish: Undoable = { operation, started, asked: settle(), lost: false, undoing: false }
+    undoable.current = [...undoable.current, wish]
   }
-  const forget = (isOver: (deletion: Deletion) => boolean) => {
-    deleted.current = deleted.current.filter((each) => !isOver(each))
+  const forget = (isOver: (wish: Undoable) => boolean) => {
+    undoable.current = undoable.current.filter((each) => !isOver(each))
   }
 
-  /** Whether something of a deletion was in the trash, or can still get there. */
-  const canUndo = ({ started, lost, undoing }: Deletion): boolean => {
+  /** Whether something of it was in the trash, or can still get there. */
+  const canUndo = ({ operation, started, lost, undoing }: Undoable): boolean => {
     if (undoing) return false
     const now = known(idsOf(started))
-    return lost || now.length < started.length || started.length === 0 || now.some((one) => one.in_trash > 0 || one.files.done > 0 || !hasEnded(one))
+    const hasDone = ({ in_trash: inTrash, files }: Transfer) =>
+      operation === 'copy' ? files.replaced > 0 : inTrash > 0 || files.done > 0
+    return lost || now.length < started.length || started.length === 0 || now.some((one) => hasDone(one) || !hasEnded(one))
   }
 
-  /** Brings back what was deleted here last, and never something older in its place. */
+  /**
+   * Brings back what was deleted here last, and never something older in the place of what was done last. A copy that
+   * has replaced files stays the last thing until something else is deleted: whoever presses the key once more
+   * has not read the answer, or hopes for another one.
+   */
   const undo = async (): Promise<void> => {
-    const last = deleted.current.findLast(canUndo)
-    if (!last) return
+    const last = undoable.current.findLast((each) => (each.undoing && each.operation === 'copy') || canUndo(each))
+    if (!last || last.undoing) return
     last.undoing = true
     await last.asked
     await takeBack(last)
     last.undoing = false
   }
 
-  const takeBack = async (deletion: Deletion): Promise<void> => {
+  /** Says why a copy that can have replaced files is not undone. `now` are its transfers that are still in the list. */
+  const explainCopy = ({ started, lost }: Undoable, now: readonly Transfer[]) => {
+    const replaced = now.some(({ files }) => files.replaced > 0)
+    if (!replaced && !lost && now.length === started.length) {
+      toast({ text: 'The last copy has replaced nothing, so there is nothing to put back.', tone: 'danger' })
+      return
+    }
+    const why = lost ? 'The answer to the last copy was lost.' : 'The last copy is not in the list of transfers any more.'
+    const text = replaced
+      ? 'A copy that has replaced files cannot be undone in one step. The old versions went to the trash, and what is still there can be put back one by one.'
+      : `Nothing was put back. ${why} If it has replaced files, the old versions went to the trash.`
+    const [first] = started
+    const onSelect = () => navigate('trash', oldVersionsOf(first ?? { target: null }))
+    toast({ text, tone: 'danger', action: { label: 'Old versions', onSelect } })
+  }
+
+  const takeBack = async (deletion: Undoable): Promise<void> => {
     const ids = idsOf(deletion.started)
     for (const { id } of known(ids)) await whenEnded(engine, id, patience)
     const now = known(ids)
+    const isCopy = deletion.operation === 'copy'
     const open = now.find((transfer) => !hasEnded(transfer))
     if (open) {
-      const text = 'Nothing was put back, because the deletion has not ended yet. You can cancel it.'
+      const text = `Nothing was put back, because the ${isCopy ? 'copy' : 'deletion'} has not ended yet. You can cancel it.`
       toast({ text, tone: 'danger', action: { label: 'Show it', onSelect: () => navigate('transfers', { id: open.id }) } })
+      return
+    }
+    if (isCopy) {
+      // Otherwise the engine has refused it, and the user knows.
+      if (ids.length > 0 || deletion.lost) explainCopy(deletion, now)
       return
     }
     if (deletion.lost || now.length < ids.length) {
@@ -217,7 +251,10 @@ export function useTasks() {
     } else if (now.length > 0 && now.every((one) => one.in_trash === 0)) {
       // Whoever has put it back or deleted it for good knows it. The one before is another wish.
       forget((each) => each === deletion)
-      toast({ text: 'Nothing of the last deletion is left to put back. It is back already, or it was deleted for good.', tone: 'danger' })
+      const text = now.some(({ files }) => files.done > 0)
+        ? 'Nothing of the last deletion is left to put back. It is back already, or it was deleted for good.'
+        : 'The last deletion has taken nothing away, so there is nothing to put back.'
+      toast({ text, tone: 'danger' })
       return
     }
     if (now.length > 0) await putBack(ids)

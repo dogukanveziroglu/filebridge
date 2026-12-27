@@ -11,7 +11,7 @@ import type { FakeEngine } from '../../fake/engine'
 import { payload } from '../../fake/fail'
 import { type FakeFolder, file, find, folder } from '../../fake/tree'
 import { signedIn } from '../../test/engine'
-import { aDelete, aMove, aRename, aRestore } from '../transfers/samples'
+import { aDelete, aMove, aRename, aRestore, counts as files } from '../transfers/samples'
 import { describeTransfer } from './Lines'
 
 const backup = 'c_k3v7m2q9ab4x'
@@ -43,9 +43,10 @@ function show(left: string, right: string) {
 }
 
 const pane = (side: 'Left' | 'Right') => within(screen.getByRole('region', { name: `${side} pane` }))
-const row = (side: 'Left' | 'Right', name: string) => pane(side).findByRole('row', { name: new RegExp(`^${name}`) })
+/** The row with this name, and not one like "name (2)", which can come up at any moment. */
+const row = (side: 'Left' | 'Right', name: string) => pane(side).findByRole('row', { name: new RegExp(`^${name}(?! \\()`) })
 const noRow = (side: 'Left' | 'Right', name: string) =>
-  waitFor(() => expect(pane(side).queryByRole('row', { name: new RegExp(`^${name}`) })).toBeNull())
+  waitFor(() => expect(pane(side).queryByRole('row', { name: new RegExp(`^${name}(?! \\()`) })).toBeNull())
 const button = (side: 'Left' | 'Right', name: RegExp | string) => pane(side).getByRole('button', { name })
 const line = (name = 'Last deletion') => screen.findByRole('group', { name })
 const list = () => fake.transfers.list()
@@ -517,6 +518,16 @@ test('Ctrl+Z leads to the trash if the last deletion was taken off the list', as
   await row('Left', 'empty')
 })
 
+test('Ctrl+Z during a deletion that fails then does not say that something is gone', async () => {
+  show(documents, `${backup}:`)
+  vi.spyOn(fake.trash, 'step').mockReturnValue({ state: 'failed', error: payload('remote_denied', 'permission denied') })
+  await deleteOne('empty')
+  await user.keyboard('{Control>}z{/Control}')
+  await work(1)
+  expect(await screen.findByText('The last deletion has taken nothing away, so there is nothing to put back.')).toBeTruthy()
+  expect(restores()).toEqual([])
+})
+
 test('Ctrl+Z does not put back something older if what was deleted last is gone for good', async () => {
   show(documents, `${backup}:`)
   await deleteOne('empty')
@@ -764,7 +775,6 @@ test('nobody has to wait in front of a dialog for a server that hangs', async ()
 })
 
 test('every operation has its own words in the line', () => {
-  const files = (total: number, done: number, skipped = 0, failed = 0) => ({ total, done, skipped, failed, replaced: 0, unchanged: 0 })
   const now = { state: 'active' as const, finished_at: null, files: files(500, 3) }
   const text = (...args: Parameters<typeof describeTransfer>) => describeTransfer(...args).text
   expect(text(aMove(now))).toBe('3 of 500 entries moved')

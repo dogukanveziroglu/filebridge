@@ -30,11 +30,11 @@ export function EntryDialog({
   onClose: () => void
 }) {
   const { data: transfers } = useTransfers()
-  const { connection, path, place, kind, size, deleted_at: time, transfer, restoring, incomplete, problem } = entry
+  const { connection, path, place, kind, size, deleted_at: time, transfer, replaced, restoring, incomplete, problem } = entry
   const facts: [string, string][] = [
     ['Was in', placeName({ connection, path: parentOf(path) }, connections)],
     ['Is now in', placeName({ connection, path: parentOf(place) }, connections)],
-    ['Deleted', formatTime(time)],
+    [replaced ? 'Replaced' : 'Deleted', formatTime(time)],
     ...(kind === 'file' ? [['Size', formatBytes(size)] satisfies [string, string]] : []),
   ]
   const busy = isBusy(entry)
@@ -75,15 +75,21 @@ export function EntryDialog({
           <Button onClick={onForget}>Take off the list</Button>
         </div>
       )}
-      {transfers?.some(({ id }) => id === transfer) && <a {...linkTo('transfers', { id: transfer })}>Show the transfer that has deleted it</a>}
+      {transfers?.some(({ id }) => id === transfer) && <a {...linkTo('transfers', { id: transfer })}>{replaced ? 'Show the copy that has replaced it' : 'Show the transfer that has deleted it'}</a>}
     </Dialog>
   )
 }
 
 /** What the user has to know before one of the buttons. */
-function State({ entry: { incomplete, unclear, holds } }: { entry: TrashEntry }) {
+function State({ entry: { incomplete, unclear, holds, replaced } }: { entry: TrashEntry }) {
   return (
     <>
+      {replaced && (
+        <p>
+          This is the old version of a file that a copy has replaced. If you put it back and its name is taken, it gets
+          another one.
+        </p>
+      )}
       {incomplete && (
         <p>
           A part of this folder may be gone, because deleting it for good had begun. It cannot be put back any more, only

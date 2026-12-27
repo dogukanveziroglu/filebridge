@@ -5,17 +5,20 @@ import { Button, IconButton } from '../../components/Button'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { toastError } from '../../components/Toast'
 import { TrustDialog } from '../../components/TrustDialog'
+import type { EngineClient } from '../../engine/client'
 import { isAbort, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
 import { needsUser } from '../../engine/store'
-import type { Challenge, Transfer } from '../../engine/types'
+import type { Challenge, Transfer, Trash } from '../../engine/types'
 import type { IconName } from '../../icons/Icon'
 import { formatCount } from '../../lib/format'
 import { useMediaQuery } from '../../lib/media'
 import { openQuestion } from './question'
-import { cancelText, connectionsOf, countOf, hasEnded, needsALook, pauseNote } from './words'
+import { cancelText, connectionsOf, countOf, hasEnded, needsALook, oldVersionsOf, pauseNote } from './words'
 
 type ActionName = 'pause' | 'resume' | 'cancel' | 'retry' | 'open' | 'remove' | 'solve' | 'restore'
+
+const oldVersionsTip = 'The files that were replaced went to the trash. What is still there can be put back one by one, or deleted for good.'
 
 /**
  * What the user can do with a transfer in its present state. In the list, `compact` leaves only
@@ -66,9 +69,12 @@ export function Actions({
   }
   // What has failed can be something else by now than what the user has agreed to, and nobody can undo it.
   // So it is chosen again there, and the question has the present numbers.
-  const openTrash = () => {
+  const openTrash = async () => {
     const [connection, ...others] = connectionsOf(transfer)
-    navigate('trash', { connection: others.length === 0 ? connection : null })
+    const only = others.length === 0 ? connection : undefined
+    // If there is no answer, the trash says why.
+    const show = await listWithFailed(store.client, id, only).catch(() => undefined)
+    navigate('trash', { connection: only, show })
   }
   const review = async () => {
     const found = await openQuestion(store.client, transfer, seen)
@@ -99,10 +105,12 @@ export function Actions({
         state !== 'cancelled' &&
         (!compact || ended) &&
         (operation === 'erase'
-          ? button('open', 'right', 'Open the trash', openTrash)
+          ? button('open', 'right', 'Open the trash', () => run('open', openTrash))
           : button('retry', 'refresh', `Retry the ${files.failed === 1 ? 'one' : formatCount(files.failed)} that failed`, () =>
               run('retry', () => store.retryTransfer(id)),
             ))}
+      {/* A copy cannot be undone as a whole: the old files would come back beside the new ones. */}
+      {ended && files.replaced > 0 && button('open', 'right', 'Old versions', () => navigate('trash', oldVersionsOf(transfer)), oldVersionsTip)}
       {ended && inTrash > 0 && button('restore', 'putBack', 'Put back', () => run('restore', putBack))}
       {!ended &&
         (state === 'paused'
@@ -145,7 +153,7 @@ export function Actions({
                   : 'Only this list says which ones, and that goes away with it.')
               : 'There is something that you should know about this transfer. Only this list says what, and that goes away with it.'}
           </p>
-          <p>{inTrash > 0 || operation === 'erase' ? 'What is in the trash stays there, and you find it under “Trash”.' : 'No file is deleted.'}</p>
+          <p>{inTrash > 0 || files.replaced > 0 || operation === 'erase' ? 'What is in the trash stays there, and you find it under “Trash”.' : 'No file is deleted.'}</p>
         </ConfirmDialog>
       )}
       {question && (
@@ -166,4 +174,21 @@ export function Actions({
       )}
     </>
   )
+}
+
+/**
+ * Which list of the trash has what an erase could not delete, as the address says it: that of the old versions, or
+ * undefined for the first one. Only the first page of each list is read, because the list can be very long.
+ */
+async function listWithFailed(client: EngineClient, transfer: string, connection: string | undefined): Promise<'replaced' | undefined> {
+  const [{ items }, deleted, replaced] = await Promise.all([
+    client.transferItems(transfer, { state: 'failed' }),
+    client.trash({ connection: connection ?? null, replaced: false }),
+    client.trash({ connection: connection ?? null, replaced: true }),
+  ])
+  const failed = new Set(items.map(({ source }) => `${source.connection}:${source.path}`))
+  const has = ({ entries }: Trash) => entries.some((entry) => failed.has(`${entry.connection}:${entry.place}`))
+  // What is on neither page is further down in a list that goes on.
+  const isBelow = !has(deleted) && deleted.next === null && replaced.next !== null
+  return has(replaced) || isBelow ? 'replaced' : undefined
 }

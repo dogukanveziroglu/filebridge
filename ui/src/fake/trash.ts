@@ -74,7 +74,7 @@ export class FakeTrash {
     const others = new Set(things.flatMap(({ id }) => inside.get(id) ?? []).filter((entry) => !own.has(entry)))
     return {
       things: things.length,
-      replaced: 0,
+      replaced: things.filter(({ replaced }) => replaced).length,
       bytes: things.reduce((sum, { size }) => sum + (size ?? 0), 0),
       unsized: things.filter(({ size }) => size === null).length,
       left: all.length - things.length,
@@ -85,9 +85,10 @@ export class FakeTrash {
   }
 
   /** The newest first. */
-  private matching({ connection, before }: TrashFilter): Kept[] {
+  private matching({ connection, before, replaced }: TrashFilter): Kept[] {
     const matches = (entry: Kept) =>
       (connection === undefined || entry.connection === connection) &&
+      (replaced === undefined || entry.replaced === replaced) &&
       (before === undefined || Date.parse(entry.deleted_at) < Date.parse(before))
     return [...this.entries.values()].filter(matches).toReversed()
   }
@@ -120,9 +121,9 @@ export class FakeTrash {
     return undefined
   }
 
-  /** What a transfer has put there and can be put back. */
+  /** What a transfer has deleted and can put back. Old versions come back only one by one. */
   of(transfer: string): Kept[] {
-    return [...this.entries.values()].filter((entry) => entry.transfer === transfer && !entry.incomplete).toReversed()
+    return [...this.entries.values()].filter((entry) => entry.transfer === transfer && !entry.incomplete && !entry.replaced).toReversed()
   }
 
   withIds(ids: readonly string[]): Kept[] {
@@ -166,10 +167,10 @@ export class FakeTrash {
     return known
   }
 
-  /** The entries that were not found at their places. */
+  /** The entries that were not found at their places. What can also be somewhere else is not missing. */
   missing(connection: string | undefined): string[] {
     const all = this.matching(connection === undefined ? {} : { connection })
-    return this.erasable(all, this.inside()).filter(({ problem }) => problem?.code === 'path_not_found').map(({ id }) => id)
+    return this.erasable(all, this.inside()).filter(({ problem, unclear }) => problem?.code === 'path_not_found' && !unclear).map(({ id }) => id)
   }
 
   /** Takes entries off the list, and leaves everything where it is. */
@@ -200,12 +201,29 @@ export class FakeTrash {
     if (entry) this.entries.set(id, { ...entry, problem })
   }
 
-  /** Puts something into the trash that was nowhere else before, as if it had been deleted at that time. Returns its id. */
-  put(connection: string, path: string, node: FakeNode, at: string): string {
+  /**
+   * Puts something into the trash that was nowhere else before, as if it had been deleted at that time, or
+   * replaced by a copy. Returns its id.
+   */
+  put(connection: string, path: string, node: FakeNode, at: string, replaced = false): string {
     const { tree } = this.server.connection(connection)
     const place = this.placeFor({ connection, path }, at, 'aaaaaaaaaaaa')
     makeFolder(tree, parentOf(place)).children.set(nameOf(place), node)
-    return this.add({ connection, path }, place, node, at, '')
+    return this.add({ connection, path }, place, node, at, '', replaced)
+  }
+
+  /** Puts the file into the trash whose name a copy is about to use. */
+  replace({ id, created_at: at }: Transfer, place: Location): void {
+    const { tree } = this.server.connection(place.connection)
+    const from = find(tree, parentOf(place.path))
+    const old = from?.kind === 'folder' && from.children.get(nameOf(place.path))
+    if (!from || from.kind !== 'folder' || !old) return
+    const wanted = this.placeFor(place, at, id.slice(2))
+    const operation = makeFolder(tree, parentOf(wanted))
+    const name = freeName(nameOf(wanted), operation)
+    from.children.delete(nameOf(place.path))
+    operation.children.set(name, old)
+    this.add(place, join(parentOf(wanted), name), old, at, id, true)
   }
 
   private placeFor({ connection, path }: Location, at: string, id: string): string {
@@ -214,12 +232,12 @@ export class FakeTrash {
     return [parentOf(path), trash, operation, nameOf(path)].filter(Boolean).join('/')
   }
 
-  private add({ connection, path }: Location, place: string, node: FakeNode, at: string, transfer: string): string {
+  private add({ connection, path }: Location, place: string, node: FakeNode, at: string, transfer: string, replaced = false): string {
     const id = `x_${++this.count}`
     const { kind } = node
     const size = node.kind === 'file' ? node.size : null
-    const fine = { incomplete: false, unclear: false, problem: null, replaced: false }
-    this.entries.set(id, { id, connection, path, place, kind, size, deleted_at: at, transfer, ...fine })
+    const fine = { incomplete: false, unclear: false, problem: null }
+    this.entries.set(id, { id, connection, path, place, kind, size, deleted_at: at, transfer, replaced, ...fine })
     return id
   }
 

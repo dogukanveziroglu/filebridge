@@ -54,13 +54,13 @@ test('delete one entry for good, empty the trash of a server, and then the whole
   })
 
   await test.step('everything that is left', async () => {
-    await page.getByRole('button', { name: server }).click()
+    await page.getByRole('button', { name: server, exact: true }).click()
     await page.getByRole('menuitemradio', { name: 'All connections' }).click()
     await expect(row(page, 'cache')).toBeVisible()
     await empty(page).click()
     await expect(page.getByRole('dialog')).toContainText('This empties the trash of all connections.')
     await confirm(page, 'Delete 2 things for good?')
-    await expect(empty(page)).toHaveAttribute('aria-description', 'Nothing is in the trash')
+    await expect(empty(page)).toHaveAttribute('aria-description', 'Nothing that was deleted is in the trash')
     await expect(page.getByText('The trash is empty')).toBeVisible()
   })
 

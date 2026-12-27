@@ -63,6 +63,11 @@ export interface VirtualListProps<T> {
   initialKey?: string
   /** Makes a row the current one, once for every new object. The row has to be there by then. */
   goTo?: { key: string } | undefined
+  /**
+   * For a list that changes by itself: what the user looks at stays where it is on the screen when rows come or go
+   * above it. This gets the key of a row that has to stay, or null at the top of the list.
+   */
+  onHold?: (key: string | null) => void
   /** More attributes for a row, for example to drag it. */
   rowProps?: (item: T) => RowProps
   /** What stands there without items. The caller knows whether the folder is really empty. */
@@ -95,6 +100,7 @@ export function VirtualList<T>({
   onSort,
   initialKey,
   goTo,
+  onHold,
   rowProps,
   empty,
 }: VirtualListProps<T>) {
@@ -162,6 +168,37 @@ export function VirtualList<T>({
     if (goTo && goTo !== last.current) goThere(goTo.key)
     last.current = goTo
   }, [goTo])
+
+  // The next click must not hit another row than the one that the user sees there. Only at the top, with the
+  // pointer somewhere else, new rows come into sight.
+  const pointed = useRef<string | null>(null)
+  const drawn = useRef(items)
+  const lifted = useRef(0) // how far the list has gone away from its top by itself
+  const holdRows = () => {
+    const element = box.current
+    if (!element || !onHold) return
+    const old = drawn.current
+    drawn.current = items
+    const isThere = (item: T) => indexes.has(keyOf(item))
+    const isAtTop = element.scrollTop === 0 || element.scrollTop === lifted.current
+    const kept =
+      old.find((item) => keyOf(item) === pointed.current && isThere(item)) ??
+      (isAtTop ? undefined : old.slice(Math.floor(element.scrollTop / size.row)).find(isThere))
+    if (kept !== undefined) {
+      const by = (indexes.get(keyOf(kept)) ?? 0) - old.indexOf(kept)
+      if (by !== 0) element.scrollTop += by * size.row
+    } else if (isAtTop) element.scrollTop = 0
+    lifted.current = isAtTop ? element.scrollTop : 0
+    setFirst(Math.floor(element.scrollTop / size.row))
+    onHold(kept === undefined ? null : keyOf(kept))
+  }
+  const holdNewRows = useEffectEvent(holdRows)
+  // oxlint-disable-next-line react/exhaustive-effect-dependencies
+  useLayoutEffect(() => holdNewRows(), [items])
+  const point = (key: string | null) => {
+    pointed.current = key
+    holdRows()
+  }
 
   /** The first row becomes the current one, but nothing is selected without the user. */
   const begin = () => {
@@ -301,7 +338,10 @@ export function VirtualList<T>({
         // If the focus came with a click, that row is the current one already.
         if (event.target === event.currentTarget) begin()
       }}
-      onScroll={(event) => setFirst(Math.floor(event.currentTarget.scrollTop / size.row))}
+      onScroll={(event) => {
+        setFirst(Math.floor(event.currentTarget.scrollTop / size.row))
+        holdRows()
+      }}
       onContextMenu={(event) => {
         if (!onMenu) return
         event.preventDefault()
@@ -342,6 +382,7 @@ export function VirtualList<T>({
         hidden={items.length === 0}
         className={styles['rows']}
         style={{ height: items.length * size.row }}
+        onPointerLeave={() => point(null)}
         onMouseDown={(event) => {
           if (event.button === 0 && event.target === event.currentTarget) onSelect?.(none)
         }}
@@ -363,6 +404,7 @@ export function VirtualList<T>({
               aria-selected={onSelect ? selected.has(key) : undefined}
               className={cx(styles['row'], index === active && styles['active'], more?.className)}
               style={{ ...template, top: index * size.row }}
+              onPointerEnter={() => point(key)}
               onMouseDown={(event) => press(event, index, key)}
               onClick={(event) => release(event, index)}
               onDoubleClick={() => onOpen?.(item)}

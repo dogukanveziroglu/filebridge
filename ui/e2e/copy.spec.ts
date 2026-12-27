@@ -6,6 +6,8 @@ import { ask, lastCopy, left, open, right, watch } from './engine'
 // compares every file on both sides.
 
 const row = (pane: ReturnType<typeof left>, name: string) => pane.getByRole('row', { name: new RegExp(`^${name}`) })
+/** For the rest of a large file, once the server is fast. A computer with other work needs its time for that. */
+const whole = { timeout: 60_000 }
 /** The state of the open transfer. The list of all transfers is still there, but hidden. */
 const state = (page: Page) => page.getByLabel('State', { exact: true })
 const file = (page: Page, name: string) =>
@@ -34,7 +36,7 @@ async function copy(page: Page, pane: ReturnType<typeof left>): Promise<void> {
 const toFiles = (page: Page) => page.getByRole('link', { name: 'Files', exact: true }).click()
 
 test('copy in both directions, whatever happens meanwhile', async ({ page }) => {
-  test.setTimeout(120_000)
+  test.setTimeout(240_000)
   const problems = watch(page)
   await open(page)
 
@@ -62,7 +64,7 @@ test('copy in both directions, whatever happens meanwhile', async ({ page }) => 
     await page.getByRole('button', { name: 'Resume' }).click()
     await grows(page, 'beach\\.jpg')
     await ask('fast')
-    await expect(state(page)).toContainText('Copied, some skipped')
+    await expect(state(page)).toContainText('Copied, some skipped', whole)
     await page.getByRole('tab', { name: 'Skipped 1' }).click()
     await expect(file(page, 'latest\\.jpg')).toContainText('"latest.jpg" is a symbolic link')
     await toFiles(page)
@@ -86,7 +88,7 @@ test('copy in both directions, whatever happens meanwhile', async ({ page }) => 
     await alarm.getByRole('button', { name: 'Replace the key' }).click()
     await grows(page, 'beach\\.jpg')
     await ask('fast')
-    await expect(state(page)).toContainText('Not complete')
+    await expect(state(page)).toContainText('Not complete', whole)
     await page.getByRole('tab', { name: 'Failed 1' }).click()
     await expect(file(page, 'draft\\.txt')).toContainText('does not exist')
     await ask('restore')
@@ -123,7 +125,7 @@ test('copy in both directions, whatever happens meanwhile', async ({ page }) => 
     await page.getByRole('link', { name: 'film.mov' }).first().click()
     await grows(page, 'film\\.mov')
     await ask('fast')
-    await expect(state(page)).toContainText('Copied')
+    await expect(state(page)).toContainText('Copied', whole)
     await expect(file(page, 'film\\.mov')).toContainText(/Copied.*Read back and compared/)
   })
 
