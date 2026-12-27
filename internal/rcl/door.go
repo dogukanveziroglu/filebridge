@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -32,9 +31,6 @@ type Backend struct {
 	Fs      fs.Fs
 	opening *opening
 	hashes  func() hash.Set
-	// LocksUploads says that the server answers no question about a name while a new file with that name is on its way. Whoever
-	// uploads has found that out.
-	LocksUploads atomic.Bool
 }
 
 func newBackend(o *opening, f fs.Fs) *Backend {

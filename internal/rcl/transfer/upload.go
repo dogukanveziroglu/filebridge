@@ -15,7 +15,6 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
-	"github.com/rclone/rclone/backend/chunker"
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/s3"
 	"github.com/rclone/rclone/backend/sftp"
@@ -266,10 +265,7 @@ func put(ctx context.Context, to *rcl.Backend, src *source, name string, direct 
 	if direct && to.Fs.Features().BucketBased && !to.ShowsUploads() { // or this could see our own unfinished upload
 		ci.BufferSize = 0 // or rclone would read the end of the file long before it sends it
 		free := partial(queue.Upload{Item: src.item, Target: wire.Location{Path: name}})
-		inParts := to.Any(func(f fs.Fs) bool { _, ok := f.(*chunker.Fs); return ok })
-		src.last = func() error {
-			return lookAtTheEnd(ctx, to, src, name, free, ci.UploadHeaders != nil && !inParts, &waiting)
-		}
+		src.last = func() error { return lookAtTheEnd(ctx, to, src, name, free, &waiting) }
 	}
 	if direct && to.Any(func(f fs.Fs) bool { _, ok := f.(*s3.Fs); return ok }) {
 		// The server refuses the upload if the name is taken when it ends. That is not enough by
@@ -323,57 +319,64 @@ func put(ctx context.Context, to *rcl.Backend, src *source, name string, direct 
 // slow, and then once more.
 const answersWhileItUploads = time.Second
 
-// lookAtTheEnd looks at a name once more, right before the target gets the last bytes of a file. isKept says that the server has got a
-// condition for this very name, and free is a name that nobody has.
+// lookAtTheEnd looks at a name once more, right before the target gets the last bytes of a file. free is a name that nobody has.
 //
-// With such a condition, MinIO keeps everybody from the name as long as the upload runs, also this look, and each would wait for the
+// With a condition for the name, MinIO keeps everybody from it as long as the upload runs, also this look, and each would wait for the
 // other. So the upload goes on without an answer then: whoever locks a name keeps the condition too. A server that is only slow may
-// not know such conditions, and there the upload has to wait. Two more questions tell them apart, one about the name and one about
-// the free one. If only that is answered, the name is locked.
+// not know such conditions, and there the upload has to wait, as it does if the condition is not for this name. Two more questions
+// tell a lock from a slow server, one about the name and one about the free one. If only that is answered, the name is locked.
 //
 // waiting has to be called after the upload. If an answer that was late shows the new file, the server has kept it back until the
 // end, and the next uploads do not ask any more.
-func lookAtTheEnd(ctx context.Context, to *rcl.Backend, src *source, name, free string, isKept bool, waiting *func(isUploaded bool)) error {
-	if isKept && to.LocksUploads.Load() {
-		return nil
-	}
+func lookAtTheEnd(ctx context.Context, to *rcl.Backend, src *source, name, free string, waiting *func(isUploaded bool)) error {
 	type answer struct {
 		found fs.Object
 		err   error
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	var look rcl.Look
+	ctx, cancel := context.WithCancel(look.Watch(ctx))
 	var looks sync.WaitGroup
 	stop := func() { cancel(); looks.Wait() }
-	ask := func(name string, answers chan<- answer) {
-		looks.Go(func() {
-			found, err := lookAt(ctx, to, name)
-			answers <- answer{found, err}
-		})
+	ask := func(ctx context.Context, name string, answers chan<- answer) {
+		found, err := lookAt(ctx, to, name)
+		answers <- answer{found, err}
 	}
 	answers, others := make(chan answer, 2), make(chan answer, 1)
-	ask(name, answers)
-	var late <-chan time.Time
-	if isKept {
-		late = time.After(answersWhileItUploads)
-	}
-	for isAsked, isAnswered := false, false; !isAnswered || late != nil; {
+	looks.Go(func() { ask(ctx, name, answers) })
+	tick := time.NewTicker(answersWhileItUploads)
+	defer tick.Stop()
+	limit := 4 * answersWhileItUploads // for one question about the free name; it can get lost too
+	for isRepeated, isAsking, isAnswered := false, false, false; ; {
 		select {
 		case a := <-answers:
 			stop()
-			if a.err == nil && a.found != nil {
+			switch {
+			case errors.Is(a.err, rcl.ErrLocked):
+				return nil
+			case a.err == nil && a.found != nil:
 				return queue.ErrExists
 			}
 			return a.err
-		case <-late:
-			if late = nil; !isAsked {
-				isAsked = true
-				ask(name, answers)
-				ask(free, others)
-			}
 		case a := <-others:
+			isAsking = false // without an answer, that says nothing about the server, and the next tick asks again
 			if isAnswered = a.err == nil || status(a.err) != 0; isAnswered {
-				late = time.After(answersWhileItUploads) // for an answer that is on its way
+				tick.Reset(answersWhileItUploads) // for an answer that is on its way
 			}
+			continue
+		case <-tick.C:
+		}
+		if isAnswered {
+			break
+		}
+		if look.IsKept() && !isAsking {
+			if !isRepeated {
+				isRepeated = true
+				looks.Go(func() { ask(ctx, name, answers) })
+			}
+			isAsking = true
+			own, end := context.WithTimeout(ctx, limit)
+			looks.Go(func() { ask(own, free, others); end() })
+			limit *= 2
 		}
 	}
 	*waiting = func(isUploaded bool) {
@@ -387,7 +390,7 @@ func lookAtTheEnd(ctx context.Context, to *rcl.Backend, src *source, name, free 
 				return
 			}
 			if isOurs, err := isMarked(ctx, to, a.found, src.item); err == nil && isOurs {
-				to.LocksUploads.Store(true)
+				look.Locks()
 			}
 		case <-time.After(answersWhileItUploads):
 		case <-ctx.Done():

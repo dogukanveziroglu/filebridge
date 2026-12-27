@@ -149,6 +149,9 @@ func watchLists(provider string, f fs.Fs) error {
 		}
 	case "s3":
 		client = httpClient(f.(*s3.Fs), "srv")
+		if client != nil {
+			client.Transport = &keptNames{next: client.Transport, names: map[string]int{}}
+		}
 		watcher = listWatcher{isList: isListOfKeys, check: checkKeys}
 		if f.Root() == "" {
 			// Only below a bucket does rclone look for the right region itself. Above, it

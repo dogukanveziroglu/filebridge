@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 func TestUploadWhereItsNameIsLocked(t *testing.T) {
 	t.Parallel()
 	var isLosing, isLocking, isFull atomic.Bool
+	var lost atomic.Int32 // so many questions about a name that nobody has get no answer
 	var mu sync.Mutex
 	type name struct {
 		looks        int
@@ -42,6 +44,10 @@ func TestUploadWhereItsNameIsLocked(t *testing.T) {
 		}
 		looks := n.looks
 		mu.Unlock()
+		before := 1 // so many looks come before the upload
+		if strings.HasSuffix(r.URL.Path, "/combined") {
+			before = 2
+		}
 		switch {
 		case r.Method == http.MethodPut && r.Header.Get("If-None-Match") != "":
 			close(n.begun)
@@ -50,10 +56,15 @@ func TestUploadWhereItsNameIsLocked(t *testing.T) {
 				http.Error(w, "full", http.StatusInsufficientStorage)
 				return
 			}
-		case r.Method == http.MethodHead && looks == 2 && isLosing.Load(): // the first look comes before the upload
+		case strings.HasSuffix(r.URL.Path, ".partial"):
+			if lost.Add(-1) >= 0 {
+				<-r.Context().Done()
+				return
+			}
+		case r.Method == http.MethodHead && looks == before+1 && isLosing.Load():
 			<-r.Context().Done()
 			return
-		case r.Method == http.MethodHead && looks > 1 && isLocking.Load():
+		case r.Method == http.MethodHead && looks > before && isLocking.Load():
 			for _, event := range []chan struct{}{n.begun, n.ended} {
 				select {
 				case <-event:
@@ -65,11 +76,18 @@ func TestUploadWhereItsNameIsLocked(t *testing.T) {
 		next.ServeHTTP(w, r)
 	})
 	source, files := localDisk(t), New(runtime)
-	looks := func(name string, isRefused bool) int {
+	upload := func(name string, to wire.Location) (string, error) {
 		t.Helper()
 		content := name + text(200_000) // the server hears of it before the end is sent
 		source.write(name, content)
-		_, err := files.Upload(t.Context(), newUpload(t, files, source.at(name), bucket.at(name)), ignore)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		_, err := files.Upload(ctx, newUpload(t, files, source.at(name), to), ignore)
+		return content, err
+	}
+	looks := func(name string, isRefused bool) int {
+		t.Helper()
+		content, err := upload(name, bucket.at(name))
 		if (err != nil) != isRefused {
 			t.Fatalf("%s: got %v (%s)", name, err, wire.CodeOf(err))
 		}
@@ -99,6 +117,19 @@ func TestUploadWhereItsNameIsLocked(t *testing.T) {
 	isFull.Store(true)
 	_ = looks("refused", true)
 	isFull.Store(false)
+	// What other members of a connection do with their names does not matter.
+	c, err := connections.Connection(bucket.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks := connect(t, "chunker", "", map[string]string{"remote": memory(t).id + ":chunks", "chunk_size": "1Mi"})
+	both := connect(t, "combine", "", map[string]string{"upstreams": "bucket=" + bucket.id + ":" + c.Root + " chunks=" + chunks + ":"})
+	content, err := upload("combined", wire.Location{Connection: both, Path: "bucket/combined"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket.wantFile(t, "combined", content)
+	lost.Store(1)
 	// The answer that comes at the end can be too late for the engine, if the computer is busy.
 	n := all + 1
 	for i := 0; n == all+1 && i < 20; i++ {
