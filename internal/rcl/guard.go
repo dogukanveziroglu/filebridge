@@ -109,7 +109,7 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 		}
 		f, err = original(ctx, remote, root, managedMapper{m, managed})
 		if provider == "webdav" {
-			err = digestAtTheRoot(ctx, err, root, m)
+			err = digestAtTheRoot(ctx, err, root, managedMapper{m, managed})
 		}
 		if err == nil || err == fs.ErrorIsFile {
 			if watchErr := watchLists(provider, f); watchErr != nil {

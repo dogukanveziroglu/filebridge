@@ -376,7 +376,7 @@ func lookAtTheEnd(ctx context.Context, to *rcl.Backend, src *source, name, free 
 			isAsking = true
 			own, end := context.WithTimeout(ctx, limit)
 			looks.Go(func() { ask(own, free, others); end() })
-			limit *= 2
+			limit = min(2*limit, time.Minute)
 		}
 	}
 	*waiting = func(isUploaded bool) {

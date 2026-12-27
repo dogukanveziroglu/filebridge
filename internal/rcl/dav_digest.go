@@ -13,6 +13,7 @@ import (
 	"github.com/rclone/rclone/fs/config/configmap"
 	"github.com/rclone/rclone/fs/fserrors"
 	"github.com/rclone/rclone/fs/fshttp"
+	"github.com/rclone/rclone/lib/encoder"
 	"github.com/rclone/rclone/lib/rest"
 )
 
@@ -44,18 +45,25 @@ func digestAtTheRoot(ctx context.Context, refused error, root string, m configma
 	if socket, _ := m.Get("unix_socket"); !ok || answer.StatusCode != http.StatusUnauthorized || socket != "" {
 		return refused
 	}
+	// The address is the one that rclone has asked, see filePath in backend/webdav/webdav.go, and it follows a redirect in the same way.
 	address, _ := m.Get("url")
-	req, err := http.NewRequestWithContext(ctx, "PROPFIND", strings.TrimRight(address, "/")+"/"+rest.URLPathEscape(strings.Trim(root, "/")), nil)
+	path := strings.Trim(root, "/")
+	var encoding encoder.MultiEncoder
+	if value, _ := m.Get("encoding"); encoding.Set(value) == nil {
+		path = encoding.FromStandardPath(path)
+	}
+	req, err := http.NewRequestWithContext(ctx, "PROPFIND", strings.TrimRight(address, "/")+"/"+rest.URLPathEscapeAll(path), nil)
 	if err != nil {
 		return refused
 	}
 	req.URL.User = nil
 	req.Header.Set("Depth", "0")
-	resp, err := tellDigest{fshttp.NewTransport(ctx)}.RoundTrip(req)
+	client := http.Client{Transport: tellDigest{fshttp.NewTransport(ctx)}, CheckRedirect: rest.PreserveMethodRedirectFn}
+	resp, err := client.Do(req)
 	if err == nil {
 		_ = resp.Body.Close()
-	} else if _, isTold := errors.AsType[*wire.Error](err); isTold {
-		return err
+	} else if told, ok := errors.AsType[*wire.Error](err); ok {
+		return fserrors.NoLowLevelRetryError(told)
 	}
 	return refused
 }
