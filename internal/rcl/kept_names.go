@@ -48,7 +48,7 @@ func (k *keptNames) RoundTrip(req *http.Request) (*http.Response, error) {
 		defer k.count(address, -1)
 	} else if look, ok := req.Context().Value(lookKey{}).(*Look); ok && k.count(address, 0) > 0 {
 		if k.locks.Load() {
-			return nil, ErrLocked
+			return nil, final{ErrLocked}
 		}
 		look.kept.Store(k)
 	}
