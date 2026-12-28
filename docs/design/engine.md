@@ -2,7 +2,7 @@
 
 The engine is the Go program behind every filebridge app. It embeds rclone, owns all connections and state, and serves a private HTTP API to the command line tool, the web screens, and the macOS and Windows shells. `PLAN.md` holds the product decisions, `docs/coverage.md` the feature checklist.
 
-Built are the engine with its encrypted store, copying with its queue, the command line and the web screens, as listed in section 13; only the File Provider trial is missing there. Of phase 2, connections can be folders of this computer on Linux, in which programs can read, and also save if the user wants that ([volumes.md](volumes.md)). Files in S3 can be shared with a link ([services.md](services.md)). Names can be looked for in all folders below one, sizes of folders can be worked out, and the screens cut, copy, paste, duplicate and make empty files ([browser.md](browser.md)). Later parts are contracts to build against and say so. Written in December 2026 for Go 1.27.5 and rclone v1.76.1; source references such as `fs/newfs.go:87` are relative to that rclone tree. "Tested" means a throwaway program confirmed it on Linux while this document was written. "Unverified" means nobody has confirmed it yet.
+Built are the engine with its encrypted store, copying with its queue, the command line and the web screens, as listed in section 13; only the File Provider trial is missing there. Of phase 2, connections can be folders of this computer on Linux, in which programs can read, and also save if the user wants that ([volumes.md](volumes.md)). Files in S3 can be shared with a link, and the old versions of a file can be listed and saved to this computer ([services.md](services.md)). Names can be looked for in all folders below one, sizes of folders can be worked out, and the screens cut, copy, paste, duplicate and make empty files ([browser.md](browser.md)). Later parts are contracts to build against and say so. Written in December 2026 for Go 1.27.5 and rclone v1.76.1; source references such as `fs/newfs.go:87` are relative to that rclone tree. "Tested" means a throwaway program confirmed it on Linux while this document was written. "Unverified" means nobody has confirmed it yet.
 
 ## 1. Goals and non-goals
 
@@ -400,7 +400,7 @@ A draft has `state`, `step`, `question`, `sign_in`, `note` (what the provider ha
 | `GET /v1/ui/tickets/{id}` | the same without `ticket`; the id is a hash of the ticket and no secret |
 | `POST /v1/ui/session` `{ticket}` | 201 `{token, client, proof_key}`; no token needed; a wrong, old or used ticket answers 401 `unauthorized` |
 
-Later in phase 1, `check` also returns the capabilities (section 8). Reserved for later phases: `/v1/clients`. The routes of `/v1/volumes` and `/v1/changes` are in sections 7 and 11 of [volumes.md](volumes.md), those of links in sections 5 and 9 of [services.md](services.md), and those of `/v1/walks` and `/v1/drops` in section 5 of [browser.md](browser.md).
+Later in phase 1, `check` also returns the capabilities (section 8). Reserved for later phases: `/v1/clients`. The routes of `/v1/volumes` and `/v1/changes` are in sections 7 and 11 of [volumes.md](volumes.md), those of links and old versions in sections 5, 9 and 10 of [services.md](services.md), and those of `/v1/walks` and `/v1/drops` in section 5 of [browser.md](browser.md).
 
 **Form schema.** Each field has `name`, `kind` (text, password, bool, int, float, size, duration, time, tristate, list, choice, multi_choice, encoding, connection_ref), help, default, `required`, `advanced`, `class`, `choices`, `only_choices` and `provider` (rclone's filter, including the `!A,B` form). An unknown type becomes `text`. Fields are a list, not a map: `koofr.password` exists three times with different provider filters. Hidden backends are left out. Options that rclone hides from its own form are included as `advanced`, so that clients know the class of everything that can be stored.
 
@@ -999,6 +999,7 @@ filebridge mounts [list] | rm NAME       also: filebridge unmount NAME|FOLDER [-
 filebridge unsent [list]                 what programs have saved there and no server has yet; also: retry ID [PATH] [--force] | send ID | save ID FOLDER | give-up ID [--yes]
 filebridge share ID:PATH                 makes a link with which others can open a file in S3; [--for 1d] [--yes]
 filebridge links [ID[:PATH]]             the links to files that still work
+filebridge versions ID:PATH              the old versions of a file; also: versions save ID:PATH VERSION [FILE]
 filebridge transfers [ID]                also: pause ID | resume ID | cancel ID | retry ID | restore ID [--detach] | rm ID | clear
 ```
 
@@ -1016,7 +1017,7 @@ A place in `cp`, `mv`, `rename`, `rm`, `mkdir`, `touch`, `find`, `size` and `ui`
 
 `share` prints what a link means and asks, and without a terminal it wants `--yes`. The address stands alone on standard output. `connections rm` says how many links go on working without the connection.
 
-**Not built yet:** links at other services than S3, file content through the API, moving, renaming and deleting in object stores other than S3, moving something out of any object store, wrapper connections through the API, capabilities, accepting unencrypted servers, volumes on macOS and Windows, and imports from other programs than rclone and ssh.
+**Not built yet:** links at other services than S3, putting back old versions, file content through the API, moving, renaming and deleting in object stores other than S3, moving something out of any object store, wrapper connections through the API, capabilities, accepting unencrypted servers, volumes on macOS and Windows, and imports from other programs than rclone and ssh.
 
 ### Acceptance criteria (automated tests unless stated otherwise)
 

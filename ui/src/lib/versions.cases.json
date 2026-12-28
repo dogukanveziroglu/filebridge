@@ -1,0 +1,96 @@
+[
+  {
+    "name": "S3 with a rule",
+    "found": {"versions": [
+      {"id": "3", "trash": "", "size": 3, "time": "2026-12-28T10:30:00Z", "current": true, "deleted": false},
+      {"id": "2", "trash": "", "size": null, "time": "2026-12-02T10:30:00Z", "current": false, "deleted": true},
+      {"id": "1", "trash": "", "size": 3, "time": "2026-12-01T10:30:00Z", "current": false, "deleted": false}
+    ], "complete": true, "kept": "yes", "days": 30, "refused": null},
+    "what": ["Current", "Deleted", "Old version"],
+    "notes": [
+      "The service can delete an old version after 30 days."
+    ]
+  },
+  {
+    "name": "nothing was replaced yet",
+    "found": {"versions": [
+      {"id": "3", "trash": "", "size": 3, "time": "2026-12-28T10:30:00Z", "current": true, "deleted": false}
+    ], "complete": true, "kept": "yes", "days": 1, "refused": null},
+    "what": ["Current"],
+    "notes": [
+      "The service keeps old versions of this file, and there is none now.",
+      "The service can delete an old version after 1 day."
+    ]
+  },
+  {
+    "name": "more than a list has",
+    "found": {"versions": [
+      {"id": "3", "trash": "", "size": 3, "time": "2026-12-28T10:30:00Z", "current": true, "deleted": false},
+      {"id": "1", "trash": "", "size": 3, "time": "2026-12-01T10:30:00Z", "current": false, "deleted": false}
+    ], "complete": false, "kept": "yes", "days": null, "refused": null},
+    "what": ["Current", "Old version"],
+    "notes": [
+      "There are older ones, which are not in this list."
+    ]
+  },
+  {
+    "name": "a bucket that keeps none",
+    "found": {"versions": [
+      {"id": "3", "trash": "", "size": 3, "time": "2026-12-28T10:30:00Z", "current": true, "deleted": false}
+    ], "complete": true, "kept": "no", "days": null, "refused": null},
+    "what": ["Current"],
+    "notes": [
+      "The service keeps no old versions of this file."
+    ]
+  },
+  {
+    "name": "a bucket that has stopped",
+    "found": {"versions": [
+      {"id": "3", "trash": "", "size": 3, "time": "2026-12-28T10:30:00Z", "current": true, "deleted": false},
+      {"id": "1", "trash": "", "size": 3, "time": "2026-12-01T10:30:00Z", "current": false, "deleted": false}
+    ], "complete": true, "kept": "no", "days": 30, "refused": null},
+    "what": ["Current", "Old version"],
+    "notes": [
+      "The service does not keep old versions of this file any more, so what somebody replaces from now on is gone.",
+      "The service can delete an old version after 30 days."
+    ]
+  },
+  {
+    "name": "a key that may not ask",
+    "found": {"versions": [
+      {"id": "3", "trash": "", "size": 3, "time": "2026-12-28T10:30:00Z", "current": true, "deleted": false},
+      {"id": "1", "trash": "", "size": 3, "time": "2026-12-01T10:30:00Z", "current": false, "deleted": false}
+    ], "complete": true, "kept": "", "days": null, "refused": null},
+    "what": ["Current", "Old version"],
+    "notes": [
+      "The service does not say whether it keeps old versions of this file."
+    ]
+  },
+  {
+    "name": "only our own",
+    "found": {"versions": [
+      {"id": "i_1", "trash": "i_1", "size": 3, "time": null, "current": false, "deleted": false}
+    ], "complete": true, "kept": "", "days": null, "refused": {"code": "not_supported", "message": "so far, filebridge can only ask S3 and Nextcloud for old versions", "retryable": false}},
+    "what": ["Replaced by filebridge"],
+    "notes": [
+      "This list has only what filebridge itself has replaced: so far, filebridge can only ask S3 and Nextcloud for old versions."
+    ]
+  },
+  {
+    "name": "a bucket that keeps none, and a key that may not list them",
+    "found": {"versions": [], "complete": true, "kept": "no", "days": null, "refused": null},
+    "what": [],
+    "notes": [
+      "There is no old version of this file.",
+      "The service keeps no old versions of this file."
+    ]
+  },
+  {
+    "name": "nothing at all",
+    "found": {"versions": [], "complete": true, "kept": "", "days": null, "refused": {"code": "not_supported", "message": "so far, filebridge can only ask S3 and Nextcloud for old versions", "retryable": false}},
+    "what": [],
+    "notes": [
+      "filebridge itself has replaced nothing here, and it does not know what the service has: so far, filebridge can only ask S3 and Nextcloud for old versions."
+    ]
+  }
+]

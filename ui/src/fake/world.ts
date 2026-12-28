@@ -65,7 +65,7 @@ const homeFolder = () =>
     '.config': folder({ 'settings.ini': file(812, 40) }),
   })
 
-/** Files of which a bucket has some earlier versions each. */
+/** Files of which a bucket or a Nextcloud has some earlier versions each. */
 const withVersions = (nodes: Record<string, FakeNode>, earlier: number): Record<string, FakeNode> =>
   Object.fromEntries(Object.entries(nodes).map(([name, node]) => [name, node.kind === 'file' ? { ...node, earlier } : node]))
 
@@ -201,7 +201,7 @@ export function connections(): FakeConnection[] {
       created_at: daysAgo(30),
       tree: folder(
         {
-          Minutes: folder(files(52, (n) => `Week ${String(n).padStart(2, '0')}.md`, 9_000)),
+          Minutes: folder(withVersions(files(52, (n) => `Week ${String(n).padStart(2, '0')}.md`, 9_000), 3)),
           Shared: folder({ 'Plan.gdoc': file(null, 4) }),
           Templates: folder({}),
         },

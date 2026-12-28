@@ -34,6 +34,8 @@ What it can do now:
 - show a server or a service as a folder of this computer, on Linux, so that every program can read
   what is there, and also save there if you want that,
 - make a link with which others can open a file in S3, for up to 7 days,
+- list the old versions of a file, which S3 or Nextcloud has kept or filebridge itself has replaced, and save each
+  of them to this computer,
 - sign in to online services such as OneDrive, Dropbox and Google Drive in the browser, also if the
   browser is on another computer,
 - keep connections, their passwords and sign-ins in an encrypted file, with notes, groups and a folder
@@ -56,6 +58,7 @@ What it cannot do yet:
   leads to another one,
 - open or preview a file on the screens,
 - share a file at another service than S3, share a folder, or take back a link,
+- put an old version that S3 or Nextcloud has kept back in its place, or list those of another service,
 - show a server as a folder on macOS and Windows, and let programs save in the folder of an object store,
 - change the server through which a connection is reached: remove it and add it again, after its
   transfers have ended or were cancelled,
@@ -436,6 +439,35 @@ Copy the address before you close the window. The page *Shared* lists the links 
 - If you remove a connection, its links go on working until their end, and filebridge says until when.
 - Folders cannot be shared in S3, and neither can files that are encrypted with a key of your own (`sse_customer_key`).
 
+### Old versions of a file
+
+Many buckets in S3 and most Nextclouds keep what a file had in it before. A right click on a file has *Old versions…*: the list
+has these versions, and beside them what filebridge itself has replaced, which is in the trash. *Save to this computer* puts one
+of them into the folder for downloads, or into another one that you choose. The command line can do the same:
+
+```
+./filebridge versions c_abcdefghijkl:docs/report.txt
+./filebridge versions save c_abcdefghijkl:docs/report.txt VERSION            # into the folder for downloads
+./filebridge versions save c_abcdefghijkl:docs/report.txt VERSION old.txt    # or to a place of your choice
+```
+
+- **Saving replaces nothing.** The file gets the time of the version in its name, such as
+  `report (2026-12-01 10.30.15).txt`, and a number if something has the name already. Look into it, and then decide
+  which one you need.
+- Without a place of your choice, it goes into the folder for downloads of the connection, or else into that of this computer.
+- In the web screens, keep the page open until a large version is there. If you close it or press *Stop* before, nothing is
+  saved, unless the last byte was here already.
+- The command also finds a file that is gone from S3, by its path, if the bucket still has its versions. The web screens only list
+  files that are there. After a rename, the versions from before stand under the old name in S3, and under the new one at a
+  Nextcloud.
+- What filebridge has deleted, and not replaced, is under *Trash*, and not in this list.
+- To get back a version that filebridge has replaced, you can also use `trash restore` with its `VERSION`, or *Put back* under
+  *Trash*, *Replaced*. It comes back beside the new file.
+- For Nextcloud, the address of the connection needs `/remote.php/dav/files/` and your user name in it. If filebridge itself has
+  replaced a file there, the versions from before belong to the file in the trash, and the list of the new one begins anew.
+- In S3, the list needs the right `s3:ListBucketVersions`, and saving a version `s3:GetObjectVersion`.
+- A version in an archive of S3 has to be restored on the page of the service first.
+
 ### Taking over what rclone and SSH know already
 
 If you use rclone or SSH on this computer, you need not type your servers in again. *Import* under
@@ -561,6 +593,7 @@ filebridge cannot open your connections any more: it says so and changes nothing
 ./filebridge transfers clear                # takes those off the list that ended without a problem
 ./filebridge mount c_abcdefghijkl:photos    # as a folder of this computer; also: mounts, unmount NAME
 ./filebridge share c_abcdefghijkl:bucket/report.pdf   # a link to a file in S3, with which others can open it; also: links
+./filebridge versions c_abcdefghijkl:docs/report.txt  # its old versions; also: versions save ID:PATH VERSION [FILE]
 ./filebridge find c_abcdefghijkl:photos istanbul    # in all folders below; "*.jpg" fits a whole name
 ./filebridge find ~/Documents --files --larger 100M --newer 2026-12-01 --long
 ./filebridge size c_abcdefghijkl:photos     # everything below it, added up

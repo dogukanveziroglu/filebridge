@@ -17,6 +17,7 @@ import type {
   EntryKind,
   EraseTrash,
   ErrorBody,
+  FileVersions,
   ForgetTrash,
   ForgottenTrash,
   Hello,
@@ -45,6 +46,8 @@ import type {
   ProviderSummary,
   RestoreTrash,
   RetryChange,
+  SaveVersion,
+  SavedVersion,
   SendDrop,
   Session,
   SharedLink,
@@ -211,6 +214,19 @@ export class EngineClient {
   /** The links that filebridge has made and that still work, of one connection or of all, the newest first. */
   links(query: { connection?: string } = {}, signal?: AbortSignal): Promise<MadeLink[]> {
     return this.list('/v1/links', signal, query)
+  }
+
+  /** What a service has kept of a file and what filebridge itself has replaced, also of a file that is gone. */
+  versions(id: string, file: string, signal?: AbortSignal): Promise<FileVersions> {
+    return this.json('GET', path`/v1/connections/${id}/versions`, { query: { path: file }, signal })
+  }
+
+  /**
+   * Saves a version on this computer. The answer comes after the last byte. If the signal ends it before, nothing stays there, unless the
+   * file had its name already.
+   */
+  saveVersion(id: string, body: SaveVersion, signal: AbortSignal): Promise<SavedVersion> {
+    return this.json('POST', path`/v1/connections/${id}/versions/save`, { body, signal })
   }
 
   /** Makes a folder and returns it as a listing shows it. */

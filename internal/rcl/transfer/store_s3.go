@@ -1724,9 +1724,40 @@ type rule struct {
 }
 
 // days returns after how many days the rules can delete what is at a key, or below it: 0 if they never do, and nil if nobody
-// knows them. date is from when on others delete all of that, see queue.Store. isHidden says that it is behind a
-// marker there. An answer of the service counts for an hour, also that this key may not read them, but not an error.
+// knows them. date is from when on others delete all of that, see queue.Store. isHidden says that it is behind a marker there.
 func (s *bucket) days(ctx context.Context, key string, isHidden bool) (days *int, date time.Time, err error) {
+	days, err = s.soonest(ctx, isHidden, func(r rule) []int {
+		switch prefix, from := r.prefix(), r.Expiration.Date; {
+		case !strings.HasPrefix(key, prefix) && !strings.HasPrefix(prefix, key+"/"):
+			return nil
+		case isHidden:
+			return []int{r.NoncurrentVersionExpiration.NoncurrentDays, r.DelMarkerExpiration.Days}
+		case !from.IsZero() && (date.IsZero() || from.Before(date)):
+			date = from
+		}
+		return []int{r.Expiration.Days}
+	})
+	return days, date, err
+}
+
+// daysOfOld is days for the old versions of one file. isGone says that somebody has deleted it since.
+func (s *bucket) daysOfOld(ctx context.Context, key string, isGone bool) (*int, error) {
+	return s.soonest(ctx, true, func(r rule) []int {
+		switch {
+		case !strings.HasPrefix(key, r.prefix()):
+			return nil
+		case isGone:
+			return []int{r.NoncurrentVersionExpiration.NoncurrentDays, r.DelMarkerExpiration.Days}
+		}
+		return []int{r.NoncurrentVersionExpiration.NoncurrentDays}
+	})
+}
+
+func (r rule) prefix() string { return cmp.Or(r.Filter.And.Prefix, r.Filter.Prefix, r.Prefix) }
+
+// soonest returns the smallest number of days that after gives for one of the rules, as days does. An answer of the service counts for an
+// hour, also that this key may not read them, but not an error. With needsAnswer, it is an error if the service has none at the moment.
+func (s *bucket) soonest(ctx context.Context, needsAnswer bool, after func(r rule) []int) (*int, error) {
 	state := s.shared()
 	state.mu.Lock()
 	rules, isDenied, isOld := state.rules, state.isRulesDenied, !state.hasRules || time.Since(state.rulesRead) > time.Hour
@@ -1734,9 +1765,9 @@ func (s *bucket) days(ctx context.Context, key string, isHidden bool) (days *int
 	if isOld {
 		answer := &recorder{}
 		_, err := send(ctx, answersWithin, s.s3.Client.GetBucketLifecycleConfiguration, &s3.GetBucketLifecycleConfigurationInput{Bucket: &s.name}, answer.use)
-		// By copy, nobody waits for a server that has no good answer to this.
-		if isPassing(err) && (isHidden || ctx.Err() != nil) {
-			return nil, date, err
+		// By copy, nobody waits for a server that has no good answer to this, and needsAnswer is false.
+		if isPassing(err) && (needsAnswer || ctx.Err() != nil) {
+			return nil, err
 		}
 		var all struct {
 			XMLName xml.Name `xml:"LifecycleConfiguration"`
@@ -1747,7 +1778,7 @@ func (s *bucket) days(ctx context.Context, key string, isHidden bool) (days *int
 		}
 		isDenied = isForbidden(err)
 		if err != nil && !isDenied && outcomeOf(err) != isMissing && !isUnknown(err) {
-			return nil, date, nil
+			return nil, nil
 		}
 		rules = all.Rule
 		state.mu.Lock()
@@ -1755,27 +1786,20 @@ func (s *bucket) days(ctx context.Context, key string, isHidden bool) (days *int
 		state.mu.Unlock()
 	}
 	if isDenied {
-		return nil, date, nil
+		return nil, nil
 	}
 	shortest := 0
 	for _, r := range rules {
-		prefix := cmp.Or(r.Filter.And.Prefix, r.Filter.Prefix, r.Prefix)
-		if r.Status != "Enabled" || !strings.HasPrefix(key, prefix) && !strings.HasPrefix(prefix, key+"/") {
+		if r.Status != "Enabled" {
 			continue
 		}
-		after := []int{r.Expiration.Days}
-		if from := r.Expiration.Date; isHidden {
-			after = []int{r.NoncurrentVersionExpiration.NoncurrentDays, r.DelMarkerExpiration.Days}
-		} else if !from.IsZero() && (date.IsZero() || from.Before(date)) {
-			date = from
-		}
-		for _, days := range after {
+		for _, days := range after(r) {
 			if days > 0 && (shortest == 0 || days < shortest) {
 				shortest = days
 			}
 		}
 	}
-	return &shortest, date, nil
+	return &shortest, nil
 }
 
 // putFolder makes the marker of a folder. The error is queue.ErrExists if it is there already.

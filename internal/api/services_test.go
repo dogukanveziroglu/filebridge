@@ -38,7 +38,17 @@ func (s *fakeServices) Links(_ context.Context, connection, path *string) ([]wir
 	return nil, s.err
 }
 
-func TestLinkRoutes(t *testing.T) {
+func (s *fakeServices) Versions(_ context.Context, at wire.Location) (wire.FileVersions, error) {
+	s.call = fmt.Sprintf("versions of %s %s", at.Connection, at.Path)
+	return wire.FileVersions{Refused: &wire.ErrorPayload{Code: wire.CodeNotSupported, Message: "no " + password}}, s.err
+}
+
+func (s *fakeServices) SaveVersion(_ context.Context, connection string, v wire.SaveVersion) (wire.SavedVersion, error) {
+	s.call = fmt.Sprintf("save %s %+v", connection, v)
+	return wire.SavedVersion{File: "/in/a"}, s.err
+}
+
+func TestServiceRoutes(t *testing.T) {
 	for _, test := range []struct {
 		request, body string
 		status        int
@@ -50,6 +60,9 @@ func TestLinkRoutes(t *testing.T) {
 			`"address":"` + strings.ReplaceAll(linkAddress, "&", `\u0026`) + `"`},
 		{"POST /v1/connections/c_1/links", `{"path":"a"}`, http.StatusCreated, `make c_1 a "" "" <nil>`, `"warnings":["warning [redacted]"]`}, // nobody guesses for whom it is
 		{"GET /v1/links", "", http.StatusOK, "list", "[]"},
+		{"GET /v1/connections/c_1/versions?path=docs%2Fa+b.txt", "", http.StatusOK, "versions of c_1 docs/a b.txt", `{"versions":[],"complete":false,"kept":"","days":null,"refused":{"code":"not_supported","message":"no [redacted]","retryable":false}}`},
+		{"POST /v1/connections/c_1/versions/save", `{"path":"a","version":"1"}`, http.StatusCreated, "save c_1 {Path:a Version:1 Folder: Name:}", `{"file":"/in/a"}`},
+		{"POST /v1/connections/c_1/versions/save", `{"path":"a","version":"1","folder":"/x","name":"b"}`, http.StatusCreated, "save c_1 {Path:a Version:1 Folder:/x Name:b}", `{"file":"/in/a"}`},
 		{"GET /v1/links?connection=c_1&path=docs", "", http.StatusOK, `list "c_1" "docs"`, "[]"},
 	} {
 		method, path, _ := strings.Cut(test.request, " ")
@@ -74,6 +87,7 @@ func TestLinkRoutes(t *testing.T) {
 		"GET /v1/connections/c_1/links?path=a&kind=link": "",
 		"POST /v1/connections/c_1/links":                 `{"path":"a","kind":"link"}`,
 		"POST /v1/connections/c_2/links":                 `{"path":"a","password":"x","opens":"anyone"}`, // or somebody would believe in it
+		"POST /v1/connections/c_3/versions/save":         `{"path":"a","version":"1","replace":true}`,
 	} {
 		method, path, _ := strings.Cut(request, " ")
 		f := newFixture()

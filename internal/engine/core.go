@@ -39,13 +39,15 @@ type realCore struct {
 	files   *ownFiles
 	// objects is what files is made of, for what only an object store has. The engine has no place there.
 	objects objects
-	volumes *volume.Service
-	links   *links.Service
-	front   volume.Front
-	walks   *walk.Service
-	drops   *drops.Service
-	sleeper *sleeper
-	uses    *uses
+	// versions is the same again, for what services have kept of a file.
+	versions *transfer.Files
+	volumes  *volume.Service
+	links    *links.Service
+	front    volume.Front
+	walks    *walk.Service
+	drops    *drops.Service
+	sleeper  *sleeper
+	uses     *uses
 	// using makes sure that no connection is deleted or led somewhere else while a new transfer or a volume begins to use it.
 	using sync.RWMutex
 	// left is what the last engine has left behind, see volume.CleanUp.
@@ -86,7 +88,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 		return nil, errors.Join(err, c.Close())
 	}
 	files := transfer.New(c.runtime)
-	c.objects = files
+	c.objects, c.versions = files, files
 	c.files = newOwnFiles(files, cfg.Store, c.runtime, func() []string { return append(own(), cfg.Spool) }) // that can be a link to another disk
 	c.files.shown, c.files.incoming = shown, incomingFolder(home)
 	// Before the first step of the queue: whoever looks at the folder of a dead mount gets an error, or waits for another engine.

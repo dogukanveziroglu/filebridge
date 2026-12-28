@@ -19,7 +19,7 @@ import { Lines } from './Lines'
 import { hasMoved, useMoved } from './moved'
 import { MoveQuestion } from './MoveQuestion'
 import { focusList, listOf, Pane } from './Pane'
-import { nameOf, paneNames, pathIn, placeAt, placeText, readPlace, samePlace, type Side, sides } from './place'
+import { nameOf, paneNames, parentOf, pathIn, placeAt, placeText, readPlace, samePlace, type Side, sides } from './place'
 import type { Picked, Task } from './requests'
 import { keyFor, toRows, visibleRows } from './rows'
 import { load, type Rule, safeRule, save } from './saved'
@@ -145,6 +145,15 @@ export function FilesScreen() {
     if (target && !search) uploads.giveTo(target, true)(sources)
     else toast({ text: `Nothing was pasted, because ${notHere}.`, tone: 'danger' })
   })
+
+  // No transfer tells the panes about an old version that has come to this computer. They can have gone on since it began.
+  const [saved, setSaved] = useState<{ file: string } | null>(null)
+  const showSaved = useEffectEvent((file: string) => {
+    for (const { connection, place, view } of [left, right]) if (connection?.built_in && place?.path === parentOf(file.slice(1))) view.reload()
+  })
+  useEffect(() => {
+    if (saved) showSaved(saved.file)
+  }, [saved])
 
   // A drag that has ended somewhere else has only looked into the folders that it has opened.
   const [ended, setEnded] = useState<Drag | null>(null)
@@ -304,6 +313,7 @@ export function FilesScreen() {
           flushSync(() => setActive(other(side)))
           focusList(other(side))
         }}
+        onSaved={(file) => setSaved({ file })}
         drag={{
           get: dragged,
           set: (next) => (next ? beginDrag(next) : endDrag()),

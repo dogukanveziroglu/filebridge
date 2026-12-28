@@ -522,12 +522,17 @@ func TestReplaceInBrowser(t *testing.T) {
 		"site/index.html": "the old page", "site/style.css": "style", "site/photo.jpg": "only here", "letter.txt": "the old letter", "report.txt": "report",
 	})
 	here, there := readTree(t, home), readTree(t, server.root)
+	letter, err := os.Stat(filepath.Join(server.root, "letter.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, trash := server.deletedNow("report.txt")
 	server.onlyOurs()
 	s.browse("replace", map[string]func() any{
 		"places": func() any { return map[string]string{"server": server.label()} },
 	})
 
+	here["site/letter ("+letter.ModTime().Format("2006-01-02 15.04.05")+").txt"] = there["letter.txt"] // saved as an old version
 	wantTree(t, home, here)
 	want := there.without(t, "report.txt")
 	want[trash+"/report.txt"] = there["report.txt"] // the only thing that is still in the trash

@@ -442,6 +442,16 @@ test('a hit in S3 can be shared like the file in its folder', async () => {
   await waitFor(() => expect(fake.links.list(null, null)).toMatchObject([{ connection: website, path: 'press/deep/kit 2026.zip' }]))
 })
 
+test('the old versions of a hit are those of the file in its folder', async () => {
+  show(`${backup}:`, 'local:srv')
+  await search('IMG_00001')
+  await hasEnded()
+  const asked = vi.spyOn(fake.versions, 'list')
+  await choose(await row('Left', 'IMG_00001.jpg'), 'Old versions…')
+  await screen.findByRole('heading', { name: 'Old versions of "IMG_00001.jpg"' })
+  await waitFor(() => expect(asked).toHaveBeenCalledWith(expect.objectContaining({ connection: backup, path: 'photos/2023 Garden/IMG_00001.jpg' })))
+})
+
 test('hits stay when the folder that is shown first goes away, and only the way back leads to where the connection begins', async () => {
   const connection = fake.connections.find(({ id }) => id === backup)
   if (!connection) throw new Error('no connection')

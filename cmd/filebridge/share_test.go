@@ -23,6 +23,9 @@ type fakeServices struct {
 	making func() error // called by MakeLink, if set
 	asked  []string
 	made   []wire.NewLink
+
+	versions  wire.FileVersions
+	noVersion error // the answer about versions, if set
 }
 
 const madeAddress = "https://store.example/bucket/a.txt?X-Amz-Expires=60&X-Amz-Signature=5ec7e7"

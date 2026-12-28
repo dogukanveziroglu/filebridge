@@ -64,6 +64,12 @@ export function formatMoment(iso: string): string {
   return `${formatDay(iso)}, ${formatTime(iso).slice(-5)}`
 }
 
+/** The same as formatTime with the seconds, for things that can follow each other closely. The command line always writes them. */
+export function formatSecond(iso: string | null): string {
+  const time = formatTime(iso)
+  return iso === null || time === unknown ? unknown : `${time}:${two(new Date(iso).getSeconds())}`
+}
+
 /** A time of the engine in local time, as "2026-12-23 14:05". */
 export function formatTime(iso: string | null): string {
   if (iso === null) return unknown

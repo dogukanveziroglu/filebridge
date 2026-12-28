@@ -2,7 +2,7 @@ import { expect, type Page, test } from '@playwright/test'
 import { ask, lastCopy, left, open, right, watch } from './engine'
 
 // Copies that replace files, with the real engine, from this computer to an SSH server: an update, the choice to
-// replace everything, what can never do that, and the old versions in the trash. TestReplaceInBrowser in
+// replace everything, what can never do that, and the old versions, saved here and in the trash. TestReplaceInBrowser in
 // internal/acceptance runs this file, has the files on both sides, and looks at both disks in the end.
 
 const row = (pane: ReturnType<typeof left>, name: string) => pane.getByRole('row', { name: new RegExp(`^${name}`) })
@@ -52,6 +52,31 @@ test('update and replace files at a server, and find the old versions in the tra
     await page.keyboard.press('Control+z')
     await expect(page.getByText(/^A copy that has replaced files cannot be undone in one step\. The old versions went to the trash/)).toBeVisible()
     await page.getByRole('button', { name: 'Close this message' }).click()
+  })
+
+  await test.step('the old version is saved here, once there is a folder for it', async () => {
+    await row(right(page), 'letter\\.txt').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Old versions…' }).click()
+    const versions = page.getByRole('dialog', { name: 'Old versions of "letter.txt"' })
+    const only = versions.getByRole('list', { name: 'Versions' }).getByRole('listitem')
+    await expect(only).toHaveCount(1)
+    await expect(only).toContainText('Replaced by filebridge')
+    const save = only.getByRole('button', { name: /^Save to this computer/ })
+    await save.click()
+    await expect(only.getByRole('alert')).toContainText('does not exist on this computer; make it, or choose another one.')
+    await only.getByRole('button', { name: 'Choose a folder' }).click()
+    const choice = page.getByRole('dialog', { name: 'Save old versions in another folder' })
+    await choice.getByRole('button', { name: 'site', exact: true }).click()
+    await expect(choice.getByRole('textbox', { name: 'Folder' })).toHaveValue(/\/site$/)
+    await choice.getByRole('button', { name: 'Use this folder' }).click()
+    await save.click()
+    await expect(only).toContainText(/Saved as “.*\/site\/letter \(.*\)\.txt”\.$/)
+    await page.keyboard.press('Escape')
+    await expect(versions).toHaveCount(0)
+    // The rule below the panes is about what is selected, and that has to be nothing at the server.
+    await expect(right(page).getByRole('grid')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await row(left(page), 'letter\\.txt').click()
   })
 
   await test.step('a drop replaces nothing, whatever is chosen', async () => {

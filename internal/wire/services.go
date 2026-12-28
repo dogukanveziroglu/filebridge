@@ -58,3 +58,44 @@ type MadeLink struct {
 	Removable  bool       `json:"removable"`
 	CreatedAt  time.Time  `json:"created_at"`
 }
+
+// The words in FileVersions.Kept.
+const (
+	VersionsKept    = "yes"
+	VersionsNotKept = "no"
+)
+
+// FileVersions answers GET /v1/connections/{id}/versions?path=. It has what the service has kept of a file, and what filebridge itself
+// has replaced.
+type FileVersions struct {
+	Versions []FileVersion `json:"versions"` // the one of now first, and then the newest first; at most 1,000
+	Complete bool          `json:"complete"` // false: there are older ones
+	Kept     string        `json:"kept"`     // whether the service keeps the old versions of this file, or "" if nobody knows
+	Days     *int          `json:"days"`     // after how many the service deletes one by its rules; 0 for never, null if nobody knows
+	Refused  *ErrorPayload `json:"refused"`  // why the list has only what filebridge itself has replaced, or null
+}
+
+// FileVersion is a content that a file has or had.
+type FileVersion struct {
+	ID      string     `json:"id"`
+	Trash   string     `json:"trash"` // the id in the trash of what filebridge has replaced, and empty for what the service has
+	Size    *int64     `json:"size"`
+	Time    *time.Time `json:"time"`
+	Current bool       `json:"current"`
+	Deleted bool       `json:"deleted"` // the file was deleted then, so there is no content
+}
+
+// SaveVersion is the body of POST /v1/connections/{id}/versions/save.
+type SaveVersion struct {
+	Path    string `json:"path"`
+	Version string `json:"version"` // see FileVersion.ID
+	// Folder is one of this computer, written like Connection.DownloadTo. If it is empty, that one is meant, or else the folder for
+	// downloads of this computer.
+	Folder string `json:"folder,omitzero"`
+	Name   string `json:"name,omitzero"` // if it is empty, the name of the file with the time of the version
+}
+
+// SavedVersion says where a version is, written like SaveVersion.Folder. A name in use gets a number.
+type SavedVersion struct {
+	File string `json:"file"`
+}

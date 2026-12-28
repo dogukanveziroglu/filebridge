@@ -16,6 +16,11 @@ type Services interface {
 	MakeLink(ctx context.Context, connection string, n wire.NewLink) (wire.SharedLink, error)
 	// Links are those that filebridge has made and that still work. nil stands for all connections, and for all paths.
 	Links(ctx context.Context, connection, path *string) ([]wire.MadeLink, error)
+	// Versions lists the old versions of a file, also of one that was deleted.
+	Versions(ctx context.Context, at wire.Location) (wire.FileVersions, error)
+	// SaveVersion returns when the version is on this computer. If ctx ends before, nothing stays there, unless the file had its name
+	// already.
+	SaveVersion(ctx context.Context, connection string, v wire.SaveVersion) (wire.SavedVersion, error)
 }
 
 func (s *server) serviceRoutes() []route {
@@ -23,6 +28,8 @@ func (s *server) serviceRoutes() []route {
 	return []route{
 		{pattern: "GET /v1/connections/{id}/links", status: ok, handle: s.linksAt, query: []string{"path", "kind"}},
 		{pattern: "POST /v1/connections/{id}/links", status: http.StatusCreated, handle: s.makeLink, body: true},
+		{pattern: "GET /v1/connections/{id}/versions", status: ok, handle: s.versions, query: []string{"path"}},
+		{pattern: "POST /v1/connections/{id}/versions/save", status: http.StatusCreated, handle: s.saveVersion, body: true},
 		{pattern: "GET /v1/links", status: ok, handle: s.links, query: []string{"connection", "path"}},
 	}
 }
@@ -72,6 +79,20 @@ func (s *server) links(r *http.Request) (any, error) {
 	}
 	all, err := s.Services.Links(r.Context(), connection, path)
 	return list(all), err
+}
+
+func (s *server) versions(r *http.Request) (any, error) {
+	found, err := s.Services.Versions(r.Context(), wire.Location{Connection: r.PathValue("id"), Path: r.URL.Query().Get("path")})
+	found.Versions, found.Refused = list(found.Versions), s.reason(found.Refused)
+	return found, err
+}
+
+func (s *server) saveVersion(r *http.Request) (any, error) {
+	var v wire.SaveVersion
+	if err := decode(r, &v); err != nil {
+		return nil, err
+	}
+	return s.Services.SaveVersion(r.Context(), r.PathValue("id"), v)
 }
 
 // checkKind lets an empty kind through, which stands for one that nobody knows.

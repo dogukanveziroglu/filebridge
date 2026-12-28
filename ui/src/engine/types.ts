@@ -812,6 +812,43 @@ export interface MadeLink {
   created_at: string
 }
 
+/** What the service has kept of a file, and what filebridge itself has replaced. The version of now is the first one. */
+export interface FileVersions {
+  versions: FileVersion[]
+  /** False if there are older ones. */
+  complete: boolean
+  /** Whether the service keeps the old versions of this file, or empty if nobody knows. */
+  kept: 'yes' | 'no' | ''
+  /** After how many days the service deletes one. 0 is never, and null means that nobody knows. */
+  days: number | null
+  /** Why the list has only what filebridge itself has replaced. */
+  refused: ErrorPayload | null
+}
+
+export interface FileVersion {
+  id: string
+  /** The id in the trash of what filebridge has replaced, and empty for what the service has. */
+  trash: string
+  size: number | null
+  time: string | null
+  current: boolean
+  /** The file was deleted then, so there is no content. */
+  deleted: boolean
+}
+
+/** Without a folder, a version goes into the one for downloads, and without a name it gets that of the file with its time. */
+export interface SaveVersion {
+  path: string
+  version: string
+  folder?: string
+  name?: string
+}
+
+/** Where a version is on this computer. */
+export interface SavedVersion {
+  file: string
+}
+
 /** The answer to GET /v1/hello. `proof` shows who has answered; see proof.ts. */
 export interface Hello {
   product: string

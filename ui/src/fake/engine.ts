@@ -38,6 +38,7 @@ import type {
   NewWalk,
   Provider,
   RetryChange,
+  SaveVersion,
   SendDrop,
   Session,
   Size,
@@ -60,6 +61,7 @@ import { noFolder, sizeOf, wayOf } from './objects'
 import { FakeTransfers } from './transfers'
 import { FakeTrash } from './trash'
 import { type FakeNode, file, find, folder } from './tree'
+import { FakeVersions } from './versions'
 import { FakeVolumes } from './volumes'
 import { FakeWalks } from './walks'
 import { mayBePublic, type Plan, planOf } from './where'
@@ -73,6 +75,7 @@ const queries: Record<string, readonly string[]> = {
   'GET /connections/*/size': ['path', 'kind', 'for'],
   'GET /connections/*/links': ['path', 'kind'],
   'GET /links': ['connection', 'path'],
+  'GET /connections/*/versions': ['path'],
   'DELETE /connections/*': ['force'],
   'GET /transfers/*/items': ['state', 'cursor'],
   'DELETE /changes/*': ['version'],
@@ -167,6 +170,7 @@ export class FakeEngine {
     transfers: () => this.transfers.list(),
   })
   readonly walks = new FakeWalks({ connection: (id) => this.connection(id), reach: (connection) => this.reach(connection) })
+  readonly versions = new FakeVersions(this.disk, this.trash)
   private readonly tickets = new Map<string, string | null>()
   private readonly sessions = new Map<string, Required<HeldSession>>() // by the token
   private readonly challenges = new Map<string, { challenge: Challenge; connection: FakeConnection }>()
@@ -294,6 +298,15 @@ export class FakeEngine {
         const link = fields(body, 'path', 'kind', 'opens', 'ends') as Partial<NewLink>
         checkPath(link.path ?? '')
         return { status: 201, body: this.links.make(id, link) }
+      }
+      case 'GET /connections/*/versions':
+        checkPath(query.get('path') ?? '')
+        return { status: 200, body: this.versions.list({ connection: id, path: query.get('path') ?? '' }) }
+      case 'POST /connections/*/versions/save': {
+        const version = fields(body, 'path', 'version', 'folder', 'name') as Partial<SaveVersion>
+        checkPath(version.path ?? '')
+        await wait(this.versions.pause, signal)
+        return { status: 201, body: this.versions.save(id, version) }
       }
       case 'GET /links':
         return { status: 200, body: this.links.list(query.get('connection'), query.get('path')) }

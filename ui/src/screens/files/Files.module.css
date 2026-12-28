@@ -605,3 +605,50 @@
   margin-top: 1px;
   color: var(--warn);
 }
+
+.versions {
+  display: grid;
+  gap: var(--s3);
+}
+
+/* It only gets the focus when a button in it is gone. */
+.versions:focus {
+  outline: none;
+}
+
+.versions ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.versions li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s2) var(--s3);
+  align-items: center;
+  padding: var(--s2) 0;
+  border-top: 1px solid var(--line);
+}
+
+.versionTime,
+.versionWhat {
+  display: block;
+}
+
+.versionTime {
+  font-variant-numeric: tabular-nums;
+}
+
+.versionWhat {
+  color: var(--text-muted);
+  font-size: var(--small);
+}
+
+.versionEnd {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: var(--s2);
+  justify-items: start;
+  min-width: 0;
+}

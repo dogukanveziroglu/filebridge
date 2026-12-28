@@ -282,12 +282,17 @@ func (w *erasing) check(t queue.Erased, found wire.Entry) error {
 	case found.Kind != wire.File:
 		return nil
 	case !saysLess && (t.Size != nil && found.Size == nil || t.MTime != nil && found.MTime == nil): // 1970 counts as no time
-	case t.Size != nil && found.Size != nil && *t.Size != *found.Size:
-	case t.MTime != nil && found.MTime != nil && t.MTime.Sub(*found.MTime).Abs() >= time.Second:
+	case isOther(t.Size, t.MTime, found):
 	default:
 		return nil
 	}
 	return errOther(t.Name)
+}
+
+// isOther reports whether a file in the trash is not the one that has got there, or has other content since. The time is that of the
+// server after the rename.
+func isOther(size *int64, mtime *time.Time, now wire.Entry) bool {
+	return size != nil && now.Size != nil && *size != *now.Size || mtime != nil && now.MTime != nil && mtime.Sub(*now.MTime).Abs() >= time.Second
 }
 
 // afterAChange is wire.Errorf for something that somebody can change, and then another try works.
