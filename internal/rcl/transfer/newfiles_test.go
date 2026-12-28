@@ -657,25 +657,34 @@ func TestNewVersionWaitsForItsPermissions(t *testing.T) {
 				return testssh.Fate{}
 			}})
 			to.write("old", theOld)
-			if err := os.Chmod(filepath.Join(root, "old"), 0o640); err != nil {
-				t.Fatal(err)
-			}
-			for _, size := range []int{0, 5, 3000} {
-				for _, isKnown := range []bool{true, false} {
-					n := rcl.NewFile{Name: fmt.Sprintf("new %d %v", size, isKnown), Content: strings.NewReader(content[:size]), Size: -1, Time: time.Now(), Replaces: "old"}
-					if isKnown {
-						n.Size = int64(size)
+			for i := range 12 {
+				size, isKnown, old := []int{0, 5, 3000}[i%3], i%2 == 0, []os.FileMode{0o640, 0o600}[i/6]
+				if err := os.Chmod(filepath.Join(root, "old"), old); err != nil {
+					t.Fatal(err)
+				}
+				n := rcl.NewFile{Name: fmt.Sprintf("new %d %v beside %v", size, isKnown, old), Content: strings.NewReader(content[:size]), Size: -1, Time: time.Now(), Replaces: "old"}
+				if isKnown {
+					n.Size = int64(size)
+				}
+				var mode os.FileMode
+				err := withBackend(t, to.id, func(b *rcl.Backend) (err error) {
+					_, mode, err = b.PutNew(t.Context(), n)
+					return err
+				})
+				if habits.isHidden && old == 0o600 { // it would be open to others as soon as it is complete
+					if _, lookErr := os.Lstat(filepath.Join(root, n.Name)); !errors.Is(err, rcl.ErrTooOpen) || !errors.Is(lookErr, os.ErrNotExist) {
+						t.Errorf("%s: %v, and there is something: %v", n.Name, err, lookErr)
 					}
-					if err := withBackend(t, to.id, func(b *rcl.Backend) error {
-						_, _, err := b.PutNew(t.Context(), n)
-						return err
-					}); err != nil {
-						t.Errorf("%s: %v", n.Name, err)
-					}
-					to.wantFile(t, n.Name, content[:size])
-					if info, err := os.Lstat(filepath.Join(root, n.Name)); err != nil || info.Mode()&0o007 != 0 {
-						t.Errorf("%s: %v, %v", n.Name, info, err)
-					}
+					continue
+				}
+				if err != nil {
+					t.Errorf("%s: %v", n.Name, err)
+				}
+				to.wantFile(t, n.Name, content[:size])
+				// It has what every new file gets there, or that is known.
+				info, err := os.Lstat(filepath.Join(root, n.Name))
+				if err != nil || info.Mode()&^old != 0 || (info.Mode() == 0o640) != (mode == 0) || mode != 0 && mode != 0o640 {
+					t.Errorf("%s: %v, %v, and a new file gets %v", n.Name, info, err, mode)
 				}
 			}
 			if wasSeen.Load() && !habits.isHidden { // nobody can open a file that the server does not show

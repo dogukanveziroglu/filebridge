@@ -388,7 +388,9 @@ func makeForUpload(client *pkgsftp.Client, name, replaces string, size int64) (o
 	isTaken := err != nil
 	switch {
 	case isTaken || !info.Mode().IsRegular():
-	case isHidden && was.mayHave(complete): // so nobody can read what is written into it
+	case isHidden && !was.mayHave(complete): // and it would have these permissions before anybody can change them
+		return o, 0, 0, ErrTooOpen
+	case isHidden: // so nobody can read what is written into it
 		o, _, err = makeOnSFTP(client, name, os.O_EXCL)
 		return o, complete.mode, complete.mode, err
 	case was.mayHave(complete):
@@ -400,7 +402,7 @@ func makeForUpload(client *pkgsftp.Client, name, replaces string, size int64) (o
 		if err = RemoveOnSFTP(client, name); err != nil && !IsAnswerOfSFTP(err) {
 			return o, 0, 0, err
 		}
-		isTaken = err != nil
+		isTaken = err != nil && !errors.Is(err, os.ErrNotExist)
 	}
 	o, first, err = makeApart(client, name, isTaken)
 	if err != nil {
@@ -409,6 +411,9 @@ func makeForUpload(client *pkgsftp.Client, name, replaces string, size int64) (o
 	has, err := o.rights()
 	if err == nil && !was.mayHave(has) {
 		err = ErrTooOpen
+	}
+	if info.Mode().IsRegular() && complete.mode != open.mode { // what the open file shows is not what a new file gets there
+		first = complete.mode&0o700 | complete.forNew(has.gid == complete.gid)
 	}
 	return o, first, has.mode, err
 }
