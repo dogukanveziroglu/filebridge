@@ -45,10 +45,17 @@ reviews:
   path_filters:
     - "!go.sum"
     - "!ui/package-lock.json"
-    - "!ui/src/fake/providers.ts"
     - "!internal/licences/reviewed.txt"
     - "!PLAN.md"
     - "!WORKLOG.md"
+    # The free plan looks at 100 files of a pull request, and of a larger one at none. So it reads the program, and the CI
+    # runs the tests.
+    - "!**/*_test.go"
+    - "!**/*.test.ts"
+    - "!**/*.test.tsx"
+    - "!**/testdata/**"
+    - "!ui/e2e/**"
+    - "!ui/src/fake/**"
 
   path_instructions:
     - path: "internal/{queue,state}/**"
