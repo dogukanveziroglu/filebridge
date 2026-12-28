@@ -310,6 +310,11 @@ export interface EraseTrash {
   ids?: string[]
   /** The `holds` of these entries that the user has seen, by id. If one has more by now, the error is `changed`. */
   holds?: Record<string, number>
+  /**
+   * The messages of the problems with the code `changed` that the user has read, of these entries and of what is inside of
+   * them, by id. If one has another one by now, the error is `changed` too.
+   */
+  problems?: Record<string, string>
   all?: AllTrash
 }
 

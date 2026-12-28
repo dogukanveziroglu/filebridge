@@ -299,6 +299,7 @@ func TestPausedErase(t *testing.T) {
 						t.Errorf("putting back what is being deleted: %v", err)
 					}
 				}
+				wantInventory(t, p.disk(l.trash), left) // the refusal has touched nothing
 				p.transfer(http.MethodPost, id, "/resume")
 			}
 			p.allGone(id, l)

@@ -133,8 +133,8 @@ export class FakeTrash {
     })
   }
 
-  /** The same, if nobody works with them, and if no more goes along with them than the user has seen. */
-  free(ids: readonly string[], seen?: EraseTrash['holds']): Kept[] {
+  /** The same, if nobody works with them, if no more goes along than the user has seen, and if he has read of all that is new. */
+  free(ids: readonly string[], seen?: EraseTrash['holds'], problems?: EraseTrash['problems']): Kept[] {
     const entries = this.withIds(ids)
     const inside = this.inside()
     for (const entry of entries) {
@@ -142,6 +142,11 @@ export class FakeTrash {
       const now = inside.get(entry.id)?.length ?? 0
       if (!other && seen && now > (seen[entry.id] ?? 0)) {
         throw new Failure('changed', `by now, ${now} other things that were deleted would go with "${nameOf(entry.path)}"; look at the trash again`)
+      }
+      const isNew = ({ id, problem }: Kept) => problem?.code === 'changed' && problem.message !== problems?.[id]
+      const news = [entry, ...(inside.get(entry.id) ?? [])].find(isNew)
+      if (!other && problems && news) {
+        throw new Failure('changed', `something was found out about "${news.path}" since you have looked at the trash, so nothing was deleted: ${news.problem?.message}`)
       }
       if (!other) continue
       const what = { restore: 'is on its way back already', erase: 'is being deleted for good' }[other.operation as string]

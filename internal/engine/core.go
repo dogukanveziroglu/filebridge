@@ -48,6 +48,7 @@ func startCore(cfg rcl.Config, stateDir string, own func() []string) (core, erro
 	if c.queue, err = queue.Open(c.db, c.files, cfg.Logger); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
+	c.queue.Clean = func(message string) string { return wire.Shorten(cfg.Redactor.String(message)) } // as the API does it
 	c.Service = connection.New(cfg.Store, c.runtime, catalog.Catalog{}, c.queue)
 	return c, nil
 }

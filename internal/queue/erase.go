@@ -31,7 +31,7 @@ import (
 
 // EraseTrash makes a transfer that deletes entries of the trash for good.
 func (s *Service) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Transfer, error) {
-	if e.All != nil && (len(e.IDs) > 0 || e.Holds != nil) { // whoever has chosen some things does not mean all of them
+	if e.All != nil && (len(e.IDs) > 0 || e.Holds != nil || e.Problems != nil) { // whoever has chosen some things does not mean all of them
 		return wire.Transfer{}, wire.Errorf(wire.CodeBadRequest, "either some things can be deleted for good, or all, but not both").WithField("ids")
 	}
 	t, err := s.add(ctx, func(tx *sql.Tx) (request, error) {
@@ -54,6 +54,11 @@ func (s *Service) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Trans
 				return request{}, wire.Errorf(wire.CodeChanged, "by now, %d other things that were deleted would go with %q, and you have seen %d, so nothing was deleted; look at the trash again", now, shown(one.was()), seen)
 			}
 		}
+		if e.Problems != nil {
+			if err := s.checkRead(tx, rows, e.Problems); err != nil {
+				return request{}, err
+			}
+		}
 		rows = outermost(rows)
 		q := request{transfer: transfer{operation: wire.OperationErase}, chosen: firstPlaces(rows)}
 		for _, e := range rows {
@@ -69,6 +74,29 @@ func (s *Service) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Trans
 		return t, wire.Errorf(wire.CodeInternal, "the disk of this computer is full, so filebridge cannot write down what it deletes, and has deleted nothing; make a little room first: %w", err)
 	}
 	return t, err
+}
+
+// checkRead returns an error if an erase has found something else at the place of one of the entries, or of one that goes
+// along with them, and the user has not read of it. The number of what goes along does not say that: it stays the same.
+func (s *Service) checkRead(tx *sql.Tx, rows []trashRow, read map[string]string) error {
+	found, err := list(tx, scanTrash, "SELECT "+trashColumns+" FROM trash WHERE upload = 0 AND problem ->> '$.code' = ? ORDER BY n", string(wire.CodeChanged))
+	if err != nil {
+		return err
+	}
+	chosen, goesAlong := map[int64]bool{}, insideOf(rows)
+	for _, e := range rows {
+		chosen[e.n] = true
+	}
+	for _, e := range found {
+		message := e.problem.Message
+		if s.Clean != nil {
+			message = s.Clean(message)
+		}
+		if (chosen[e.n] || goesAlong(e)) && message != read[e.id] {
+			return wire.Errorf(wire.CodeChanged, "something was found out about %q since you have looked at the trash, so nothing was deleted: %s", shown(e.was()), e.problem.Message)
+		}
+	}
+	return nil
 }
 
 // takesAlong writes the transfer down in the entries inside of the things that are to go for good. So nobody has to

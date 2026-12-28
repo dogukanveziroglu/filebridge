@@ -153,8 +153,9 @@ type ErrorBody struct {
 
 // ErrorPayload is the inside of ErrorBody.
 type ErrorPayload struct {
-	Code      Code     `json:"code"`
-	Message   string   `json:"message"`
+	Code    Code   `json:"code"`
+	Message string `json:"message"`
+	// Retryable is also true if another try helps as soon as the user has changed something. The message says what.
 	Retryable bool     `json:"retryable"`
 	Details   *Details `json:"details,omitempty"`
 }

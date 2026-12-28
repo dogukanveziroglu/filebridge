@@ -27,6 +27,9 @@ type Service struct {
 	db    *state.DB
 	files Files
 	log   *slog.Logger
+	// Clean is how the API makes a message fit for clients. They send back what they have read, see checkRead. It has to be
+	// set before the first client comes, and nil changes nothing.
+	Clean func(message string) string
 
 	ctx     context.Context // ends with Close
 	stop    context.CancelFunc
@@ -776,6 +779,9 @@ func (it item) isStillChosen(tx *sql.Tx, transfer int64, e trashRow, chosen chos
 			return err
 		}
 	}
+	// Something else has another kind. But the list can have had a link as a folder, see isLink, and of an unknown thing nobody
+	// can say more.
+	isSame = isSame && (it.kind == e.kind || it.kind == unknown || it.kind == tree && e.kind == string(wire.Link))
 	if e.kind == file || it.kind == file {
 		isSame = isSame && it.kind == e.kind && it.size != nil == (e.size != nil) && (it.size == nil || *it.size == *e.size) &&
 			it.mtime != nil == (e.mtime != nil) && (it.mtime == nil || isSameTime(*it.mtime, *e.mtime))

@@ -749,6 +749,43 @@ func TestThingsInsideOfAnotherGoWithIt(t *testing.T) {
 	})
 }
 
+// Another program has replaced a file inside of a deleted folder. The folder goes only if the user has read of that, as the
+// engine has told it: without secrets. The name of this file becomes one after that was written down.
+func TestFolderWithSomethingNewInItStays(t *testing.T) {
+	t.Parallel()
+	p := overSFTP(start(t), t.TempDir(), "")
+	const name = "docs/holiday 2024.txt"
+	put(t, p.root, map[string]string{name: "old", "docs/b.txt": "b"})
+	p.deletedNow(name)
+	p.deletedNow("docs")
+	docs, file := p.inTrash("docs")[0], p.inTrash(name)[0]
+	put(t, p.root, map[string]string{file.Place: "new, and nowhere else"})
+	if tr := p.finished(p.erase(file)); tr.Files.Failed != 1 {
+		t.Fatalf("got %s", summary(tr))
+	}
+	other := p.server.options()
+	other["pass"] = "holiday 2024"
+	_, _ = p.list(p.add("sftp", "", other), "") // which is refused
+	file = p.inTrash(name)[0]
+	if e := file.Problem; e == nil || e.Code != wire.CodeChanged || !strings.Contains(e.Message, "[redacted]") {
+		t.Fatalf("got %+v", e)
+	}
+	request := wire.EraseTrash{IDs: idsOf([]wire.TrashEntry{docs}), Holds: map[string]int64{docs.ID: 1}, Problems: map[string]string{}}
+	if tr, err := p.askErase(request); wire.CodeOf(err) != wire.CodeChanged || !strings.Contains(err.Error(), file.Problem.Message) {
+		t.Fatalf("got %s, %v", summary(tr), err)
+	}
+	if got, err := os.ReadFile(p.disk(file.Place)); err != nil || string(got) != "new, and nowhere else" {
+		t.Errorf("the new file has %q, %v", got, err)
+	}
+	request.Problems[file.ID] = file.Problem.Message
+	tr, err := p.askErase(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.gone(tr.ID, docs)
+	p.wantTrash(nil)
+}
+
 // What the user has put into a folder of the trash by himself is in no list. It stays, and so does the
 // folder.
 func TestStrangersInTheTrashStay(t *testing.T) {

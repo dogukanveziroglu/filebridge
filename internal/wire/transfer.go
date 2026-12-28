@@ -261,7 +261,11 @@ type EraseTrash struct {
 	// TrashEntry.Holds. If one has more by now, the error is "changed" and nothing happens. Without it, nobody has
 	// looked.
 	Holds map[string]int64 `json:"holds,omitzero"`
-	All   *AllTrash        `json:"all,omitempty"`
+	// Problems is what the user has read of these and of everything that goes along, by id: the message of each problem
+	// with the code "changed", see TrashEntry.Problem. If one has another one by now, the error is "changed" and nothing
+	// happens: something else is at its place. The other problems need not be here. Without it, nobody has read anything.
+	Problems map[string]string `json:"problems,omitzero"`
+	All      *AllTrash         `json:"all,omitempty"`
 }
 
 // TrashFilter chooses entries of the trash.

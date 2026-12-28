@@ -259,6 +259,13 @@ type Refused struct {
 func (r *Refused) Error() string { return r.Err.Error() }
 func (r *Refused) Unwrap() error { return r.Err }
 
+// AfterAChange is the cause of an error that comes again until somebody changes something, such as the rights of the
+// account, and not after that. So another try is offered, whatever the code says.
+type AfterAChange struct{ Err error }
+
+func (a AfterAChange) Error() string { return a.Err.Error() }
+func (a AfterAChange) Unwrap() error { return a.Err }
+
 // The names of the folders in which deleted things are, beside their old places.
 const (
 	TrashName = ".filebridge-trash"

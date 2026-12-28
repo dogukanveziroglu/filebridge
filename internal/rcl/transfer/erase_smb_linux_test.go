@@ -201,6 +201,7 @@ type smbEnds struct {
 	gone   int64
 	ends   map[string]string // for each thing: "gone", or the code of the error, with a star if a part is gone
 	texts  map[string]string
+	errs   map[string]error
 	err    error
 	ending func(name string)
 	links  map[string]string // what the call has told of each, by the name of the thing and the path from it
@@ -234,7 +235,7 @@ func (s *eraseSMB) erase(t testing.TB, ctx context.Context, to *target, r *smbEn
 	}
 	folder, ended := filepath.Join(to.root, filepath.FromSlash(e.Folder.Path)), map[string]error{}
 	before := inFolder(folder)
-	r.gone, r.ends, r.texts, r.links = 0, map[string]string{}, map[string]string{}, map[string]string{}
+	r.gone, r.ends, r.texts, r.errs, r.links = 0, map[string]string{}, map[string]string{}, ended, map[string]string{}
 	r.err = s.files.Erase(ctx, e, queue.Erasing{
 		Gone: func(things int64) {
 			if things < r.gone {
@@ -939,6 +940,11 @@ func TestEraseALinkToAnotherThingOnSMB(t *testing.T) {
 	wantUntouched(t, before, s.state(t, at+"/v2", at+"/file"))
 	s.erase(t, t.Context(), s.connection(t, "data", s.asOld(t)), &r, queue.Erase{Things: things("v2", "current", "file", "same")})
 	r.want(t, map[string]string{"v2": "cannot_erase", "current": "cannot_erase", "file": "cannot_erase", "same": "cannot_erase"})
+	for name, err := range r.errs { // when one of the two is back, the other one can go
+		if !errors.As(err, new(queue.AfterAChange)) {
+			t.Errorf("%s: nobody offers another try: %v", name, err)
+		}
+	}
 	wantUntouched(t, before, s.state(t, at+"/v2", at+"/file"))
 	s.wantIn(t, at, "current", "file", "same", "v2")
 	if !s.showsLinks(t, "data") {

@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -262,6 +263,11 @@ func (w *erasing) check(t queue.Erased, found wire.Entry) error {
 		return nil
 	}
 	return errOther(t.Name)
+}
+
+// afterAChange is wire.Errorf for something that somebody can change, and then another try works.
+func afterAChange(code wire.Code, format string, args ...any) error {
+	return wire.Errorf(code, "%w", queue.AfterAChange{Err: fmt.Errorf(format, args...)})
 }
 
 // errOther is for something that is at the place of a thing and is not the thing.

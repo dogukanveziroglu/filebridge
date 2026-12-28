@@ -471,7 +471,7 @@ func (d *smbErase) checkDouble(t *smbThing, same []string) {
 	}
 	for _, other := range same {
 		if other != t.name && !d.isLink(smbPath(d.at, other)) {
-			t.stays = wire.Errorf(wire.CodeCannotErase, "%q and %q beside it are the same thing for the server, and one of them can be a link to the other; put one of them back, and delete them one after the other", t.name, other)
+			t.stays = afterAChange(wire.CodeCannotErase, "%q and %q beside it are the same thing for the server, and one of them can be a link to the other; put one of them back, and delete them one after the other", t.name, other)
 			return
 		}
 	}

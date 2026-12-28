@@ -71,7 +71,7 @@ export function EntryDialog({
         <div className={styles['problem']}>
           <h3>The last try has failed: {errorTitle(problem)}</h3>
           <p className="server-text">{sentence(problem.message)}</p>
-          {problem.code === 'cannot_erase' && <p>You can delete it there with another program, and then take it off the list.</p>}
+          {problem.code === 'cannot_erase' && !problem.retryable && <p>You can delete it there with another program, and then take it off the list.</p>}
           <Button onClick={onForget}>Take off the list</Button>
         </div>
       )}

@@ -139,10 +139,10 @@ export class FakeTransfers {
   }
 
   /** Deletes entries of the trash for good, or everything that the user has seen counted. */
-  eraseTrash({ ids, holds, all }: EraseTrash): Transfer {
-    if ((ids === undefined) === (all === undefined) || (all && holds)) throw new Failure('bad_request', 'either ids or all is needed')
+  eraseTrash({ ids, holds, problems, all }: EraseTrash): Transfer {
+    if ((ids === undefined) === (all === undefined) || (all && (holds || problems))) throw new Failure('bad_request', 'either ids or all is needed')
     if (ids?.length === 0) throw new Failure('bad_request', 'ids must not be empty', { field: 'ids' })
-    const entries = all ? this.trash.seen(all) : this.trash.free(ids ?? [], holds)
+    const entries = all ? this.trash.seen(all) : this.trash.free(ids ?? [], holds, problems)
     // What is in the place of another one goes with that.
     const isInside = ({ connection, place }: Kept) =>
       entries.some((other) => other.connection === connection && place.startsWith(`${other.place}/`))

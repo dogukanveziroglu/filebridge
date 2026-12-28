@@ -507,12 +507,11 @@ func (m *moveModel) run() {
 					m.t.Errorf("not everything is gone: %+v, %+v", it, it.Error)
 				}
 			}
-			if tr := m.get(tr.ID); tr.Files.Done == 0 && len(ids) == 0 {
-				break
+			if m.get(tr.ID).Files.Done > 0 {
+				continue
 			}
-			continue
 		}
-		if len(ids) == 0 || page == 5 {
+		if len(ids) == 0 || page >= 5 {
 			break
 		}
 		tr, err := m.RestoreTrash(m.t.Context(), ids)

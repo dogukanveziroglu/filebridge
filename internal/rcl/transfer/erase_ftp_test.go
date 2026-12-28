@@ -331,7 +331,11 @@ func TestEraseKeepsEverythingOnOtherFTPServers(t *testing.T) {
 				if ask && err != nil {
 					t.Errorf("Ask: %v", err)
 				} else if !ask {
+					// The rights of the account can be others tomorrow, and the server is the same.
 					wantCode(t, err, wire.CodeCannotErase)
+					if can, want := errors.As(err, new(queue.AfterAChange)), config.before != nil; can != want {
+						t.Errorf("another try can help: %v, want %v: %v", can, want, err)
+					}
 				}
 				news.want(t, 0)
 				files.Tidy(t.Context(), to.at(ftpTrash))
@@ -433,7 +437,9 @@ func TestEraseOnFTPKeepsWhatHasTheNameOfATry(t *testing.T) {
 				for _, ask := range []bool{false, true} {
 					news, err := eraseOnFTP(t.Context(), t, New(runtime), to, ask, "file")
 					if !ask {
-						wantCode(t, err, wire.CodeCannotErase)
+						if wantCode(t, err, wire.CodeCannotErase); !errors.As(err, new(queue.AfterAChange)) {
+							t.Errorf("when somebody has deleted it, another try helps: %v", err)
+						}
 					} else if err != nil {
 						t.Errorf("Ask: %v", err)
 					}

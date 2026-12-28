@@ -185,7 +185,7 @@ func (a *app) showTransfer(ctx context.Context, id string) (wire.Transfer, error
 // sayWhatNext names the commands for what has failed and for what is in the trash.
 func (a *app) sayWhatNext(t wire.Transfer, failed []wire.TransferItem) {
 	canHelp := func(item wire.TransferItem) bool {
-		if item.Error == nil {
+		if item.Error == nil || item.Error.Retryable {
 			return true
 		}
 		switch item.Error.Code {

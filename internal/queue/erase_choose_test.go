@@ -835,6 +835,81 @@ func TestEraseHoldsMoreThanSeen(t *testing.T) {
 	})
 }
 
+// An erase has found something else in the place of one thing. By then, somebody else has the older list on the screen, and
+// chooses the same thing or the folder in which it is. As many things are inside of that as before.
+func TestEraseWhatNobodyHasReadOf(t *testing.T) {
+	for _, chosen := range []string{"k", "k/a"} {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t)
+			b.Clean = func(text string) string { return strings.ReplaceAll(text, "else", "*") } // as if this was a secret
+			v := b.files.servers[there]
+			for _, path := range []string{"k/a", "k/b", "k/c", "other"} {
+				v.put(path, path)
+			}
+			b.finish(b.remove(at(there, "k/a"), at(there, "k/b"), at(there, "other")).ID)
+			b.finish(b.remove(at(there, "k")).ID)
+			b.files.set(func() { // what is beside it is not in the way
+				v.files[b.placeOf("other")] = &data{text: "beside it", mtime: time.Now()}
+			})
+			b.finish(b.erase("other").ID)
+			erase := func(problems map[string]string) (wire.Transfer, error) {
+				e := b.entry(chosen)
+				return b.EraseTrash(t.Context(), wire.EraseTrash{IDs: []string{e.ID}, Holds: map[string]int64{e.ID: e.Holds}, Problems: problems})
+			}
+			b.files.set(func() { v.files[b.placeOf("k/a")] = &data{text: "something new", mtime: time.Now()} })
+			before := b.entry("k").Holds
+			b.finish(b.erase("k/a").ID)
+			a := b.entry("k/a")
+			if a.Problem == nil || a.Problem.Code != wire.CodeChanged || b.entry("k").Holds != before {
+				t.Fatalf("got %+v and %+v", a, b.entry("k"))
+			}
+			for _, seen := range []map[string]string{{}, {a.ID: "what was wrong before"}, {b.entry("k").ID: a.Problem.Message}} {
+				_, err := erase(seen)
+				if e := wantCode(t, err, wire.CodeChanged); !strings.Contains(e.Message, "k/a") || !strings.HasSuffix(e.Message, a.Problem.Message) {
+					t.Errorf("chosen %s: the user cannot know why: %v", chosen, e)
+				}
+			}
+			_, err := b.EraseTrash(t.Context(), wire.EraseTrash{All: &wire.AllTrash{Seen: b.totals(wire.TrashFilter{}).Seen}, Problems: map[string]string{}})
+			wantCode(t, err, wire.CodeBadRequest)
+			if time.Sleep(time.Minute); !b.hasFile("something new") {
+				t.Errorf("chosen %s: what nobody knew about is gone", chosen)
+			}
+			tr, err := erase(map[string]string{a.ID: b.Clean(a.Problem.Message)})
+			if err != nil {
+				t.Fatalf("chosen %s: %v", chosen, err)
+			}
+			if tr = b.finish(tr.ID); tr.Files.Done != 1 || b.hasFile("something new") || !b.hasFile("beside it") {
+				t.Errorf("chosen %s: got %+v, and the list has %q", chosen, tr.Files, b.inTrash())
+			}
+		})
+	}
+}
+
+// The rights of the account keep the engine from deleting anything. As soon as somebody has changed them, another try does
+// it, and the user has to know that he can ask for one.
+func TestEraseAfterTheRightsWereChanged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		v.put("d/a", "a")
+		b.finish(b.remove(at(there, "d")).ID)
+		b.files.set(func() { v.cannotYet = true })
+		tr := b.finish(b.erase("d").ID)
+		it, e := one(t, b.items(tr.ID, wire.ItemFailed)), b.entry("d")
+		if it.Error.Code != wire.CodeCannotErase || !it.Error.Retryable || it.Error.Message != "not with these rights" || !reflect.DeepEqual(e.Problem, it.Error) {
+			t.Errorf("got %+v and %+v", it.Error, e.Problem)
+		}
+		b.files.set(func() { v.cannotYet, v.cannotErase = false, true })
+		if b.again(tr.ID); one(t, b.items(tr.ID, wire.ItemFailed)).Error.Retryable {
+			t.Error("nobody can do anything about this")
+		}
+		b.files.set(func() { v.cannotErase = false })
+		if tr = b.again(tr.ID); tr.Files.Done != 1 || len(b.trash("")) != 0 {
+			t.Errorf("got %+v, and the list has %q", tr.Files, b.inTrash())
+		}
+	})
+}
+
 // Another program has put something else in the place of a deleted file, so an erase leaves it alone. Another try of the
 // same transfer does not say that somebody has looked at it: it is only for what has failed for another reason.
 func TestRetryIsNoNewChoice(t *testing.T) {
@@ -954,31 +1029,64 @@ func TestRetryAfterARestore(t *testing.T) {
 	})
 }
 
-// An erase was asked for a file and could not delete it. By now, a folder is in its place, and somebody has chosen that for
-// another erase, which could not delete it either. Another try of the first one must not take the folder.
+// An erase was asked for something that is no folder and could not delete it. By now, a folder is in its place, and somebody
+// has chosen that for another erase, which could not delete it either. Another try of the first one must not take the folder.
 func TestRetryDoesNotTakeAFolderForAFile(t *testing.T) {
+	for _, kind := range []wire.EntryKind{wire.File, wire.Link, wire.Special} {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t)
+			v := b.files.servers[there]
+			if kind == wire.File {
+				v.put("x", "x")
+			} else {
+				b.files.set(func() { v.others["x"] = string(kind) })
+			}
+			b.finish(b.remove(at(there, "x")).ID)
+			place := b.entry("x").Place
+			b.files.set(func() { v.stuck = map[string]bool{place: true} })
+			first := b.finish(b.erase("x").ID)
+			b.files.set(func() {
+				delete(v.files, place)
+				delete(v.others, place)
+				v.stuck = map[string]bool{place + "/a": true}
+			})
+			v.put(place+"/a", "something else")
+			b.finish(b.erase("x").ID) // which refuses it
+			b.finish(b.erase("x").ID) // which cannot delete it
+			if e := b.entry("x"); *e.Kind != wire.Folder || e.Problem == nil || e.Problem.Code == wire.CodeChanged {
+				t.Fatalf("%s: got %+v", kind, e)
+			}
+			b.files.set(func() { v.stuck = nil })
+			_, err := b.Retry(t.Context(), first.ID)
+			if wantCode(t, err, wire.CodeChanged); !b.hasFile("something else") {
+				t.Errorf("%s: another try has deleted a folder that nobody has chosen for this transfer", kind)
+			}
+		})
+	}
+}
+
+// The list has a link to a folder as a folder, because the server shows it like that, and an erase finds out what it is. It
+// is still what was chosen.
+func TestRetryOfWhatIsALink(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBench(t)
 		v := b.files.servers[there]
-		v.put("x", "x")
-		b.finish(b.remove(at(there, "x")).ID)
-		place := b.entry("x").Place
-		b.files.set(func() { v.stuck = map[string]bool{place: true} })
-		first := b.finish(b.erase("x").ID)
-		b.files.set(func() {
-			delete(v.files, place)
-			v.stuck = map[string]bool{place + "/a": true}
-		})
-		v.put(place+"/a", "something else")
-		b.finish(b.erase("x").ID) // which refuses it
-		b.finish(b.erase("x").ID) // which cannot delete it
-		if e := b.entry("x"); *e.Kind != wire.Folder || e.Problem == nil || e.Problem.Code == wire.CodeChanged {
+		v.put("disk/y", "precious")
+		v.put("home/", "")
+		v.links = map[string]string{"home/data": "disk"}
+		b.finish(b.remove(at(there, "home/data/y")).ID)
+		b.finish(b.remove(at(there, "home/data")).ID)
+		if e := b.entry("home/data"); *e.Kind != wire.Folder {
 			t.Fatalf("got %+v", e)
 		}
+		b.files.set(func() { v.stuck = map[string]bool{b.placeOf("home/data"): true} })
+		first := b.finish(b.erase("home/data").ID)
+		if e := b.entry("home/data"); *e.Kind != wire.Link || first.Files.Failed != 1 {
+			t.Fatalf("got %+v and %+v", e, first.Files)
+		}
 		b.files.set(func() { v.stuck = nil })
-		_, err := b.Retry(t.Context(), first.ID)
-		if wantCode(t, err, wire.CodeChanged); !b.hasFile("something else") {
-			t.Error("another try has deleted a folder that nobody has chosen for this transfer")
+		if first = b.again(first.ID); first.Files.Done != 1 || !slices.Equal(b.inTrash(), []string{"home/data/y"}) {
+			t.Errorf("got %+v, and the list has %q", first.Files, b.inTrash())
 		}
 	})
 }
