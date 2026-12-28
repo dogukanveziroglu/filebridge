@@ -12,7 +12,7 @@ import { daysAgo, file, files, find, folder } from '../../fake/tree'
 import { formatTime } from '../../lib/format'
 import { signedIn } from '../../test/engine'
 import { aDelete, aReplacing, aTransfer, counts } from '../transfers/samples'
-import { signsOf } from './useTrash'
+import { signsOf, type Tab } from './useTrash'
 
 // The old versions of files that copies have replaced have a list of their own beside the one of what was
 // deleted. What the user does in one of them never touches the other one.
@@ -380,6 +380,8 @@ test('after an error, both lists are read again', async () => {
 test('the list follows a copy that replaces files while it runs', async () => {
   show()
   expect(await screen.findByText('The trash is empty')).toBeTruthy()
+  await waitFor(() => expect(tabs()).toEqual(['Deleted0', 'Replaced0']))
+  const read = vi.spyOn(store.client, 'trash')
   act(() => void replaceFiles(['a.html', 'b.html']))
   await work()
   await waitFor(() => expect(tabs()).toEqual(['Deleted0', 'Replaced2']))
@@ -389,6 +391,8 @@ test('the list follows a copy that replaces files while it runs', async () => {
   act(() => void replaceFiles(['c.html']))
   await work()
   await row('c\\.html')
+  // Nothing was deleted, and a long trash takes the engine some time.
+  expect(new Set(read.mock.calls.map(([query]) => query?.replaced))).toEqual(new Set([true]))
 })
 
 /** So many new old versions come, and the list has them. */
@@ -434,11 +438,16 @@ test('an entry whose details are open does not count as gone when many new ones 
 test('only what can change the trash is a sign to read it again', () => {
   const running = { state: 'active' as const, finished_at: null }
   // Such a copy changes several times in a second, and the trash stays the same.
-  expect(signsOf([aTransfer({ ...running, files: counts(9, 1) })])).toBe(signsOf([aTransfer({ ...running, files: counts(9, 2) })]))
-  const copy = (done: number, old: number) => signsOf([aReplacing({ ...running, files: counts(9, done, 0, 0, { replaced: old }) })])
-  expect(copy(1, 1)).toBe(copy(2, 1))
-  expect(copy(2, 1)).not.toBe(copy(2, 2))
-  expect(signsOf([aDelete({ files: counts(3, 1) })])).not.toBe(signsOf([aDelete({ files: counts(3, 2) })]))
+  const plain = (done: number) => signsOf([aTransfer({ ...running, files: counts(9, done) })], 'replaced')
+  expect(plain(1)).toBe(plain(2))
+  const copy = (done: number, old: number, tab: Tab) =>
+    signsOf([aReplacing({ ...running, files: counts(9, done, 0, 0, { replaced: old }) })], tab)
+  expect(copy(1, 1, 'replaced')).toBe(copy(2, 1, 'replaced'))
+  expect(copy(2, 1, 'replaced')).not.toBe(copy(2, 2, 'replaced'))
+  expect(copy(2, 1, 'deleted')).toBe(copy(2, 2, 'deleted'))
+  for (const tab of ['deleted', 'replaced'] as const) {
+    expect(signsOf([aDelete({ files: counts(3, 1) })], tab)).not.toBe(signsOf([aDelete({ files: counts(3, 2) })], tab))
+  }
 })
 
 test('whoever comes back to a list finds as much of it as before, also when it is read again', async () => {

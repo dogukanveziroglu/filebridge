@@ -46,13 +46,16 @@ export function useTrash(connection: string | null, tab: Tab): TrashView {
     replaced: useSyncExternalStore(lists.replaced.subscribe, lists.replaced.getView),
   }
 
-  // Every change of a transfer that does more than copying can put something in or take it out. This
-  // effect is before the next ones, so that the first reading is only one.
-  const signs = useEngineState((state) => signsOf(state.transfers.data))
-  useEffect(() => {
-    for (const each of tabs) lists[each].touch()
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies
-  }, [lists, signs])
+  // Every change of a transfer that does more than copying can put something in or take it out. These
+  // effects are before the next ones, so that the first reading of a list is only one.
+  const signs = {
+    deleted: useEngineState((state) => signsOf(state.transfers.data, 'deleted')),
+    replaced: useEngineState((state) => signsOf(state.transfers.data, 'replaced')),
+  }
+  // oxlint-disable-next-line react/exhaustive-effect-dependencies
+  useEffect(() => lists.deleted.touch(), [lists, signs.deleted])
+  // oxlint-disable-next-line react/exhaustive-effect-dependencies
+  useEffect(() => lists.replaced.touch(), [lists, signs.replaced])
   useEffect(() => lists.deleted.open(), [lists])
   useEffect(() => lists.replaced.open(), [lists])
   useEffect(() => {
@@ -86,10 +89,13 @@ function newestFirst(_: readonly TrashEntry[], fresh: readonly TrashEntry[]): Tr
   return [...new Map(fresh.map((entry) => [entry.id, entry])).values()]
 }
 
-/** What changes when a transfer has put something into the trash or has taken it out. */
-export function signsOf(transfers: readonly Transfer[] | null): string {
+/**
+ * What changes when a transfer has put something into one of the lists or has taken it out. The engine looks at the
+ * whole trash for each reading, and a copy that replaces files puts nothing among what was deleted.
+ */
+export function signsOf(transfers: readonly Transfer[] | null, tab: Tab): string {
   return (transfers ?? [])
-    .filter((transfer) => transfer.operation !== 'copy' || isReplacing(transfer))
+    .filter((transfer) => transfer.operation !== 'copy' || (tab === 'replaced' && isReplacing(transfer)))
     .map(({ id, operation, state, files, in_trash: inTrash }) => {
       // The new files alone would make the list read itself again as long as the copy runs.
       const done = operation === 'copy' ? files.replaced : files.done
