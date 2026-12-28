@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
 import type { Code, TrashEntry } from '../../engine/types'
+import { noDetails } from '../../fake/world'
 import { formatTime } from '../../lib/format'
 import { aMoveAway } from '../transfers/samples'
 import { unsettledOf } from '../transfers/words'
@@ -32,7 +33,7 @@ const entry = (place: string, change: Partial<TrashEntry> = {}): TrashEntry => (
   mark: '',
   ...change,
 })
-const aConnection = { type: 'sftp', root: '', options: {}, built_in: false, counts: false, created_at: null }
+const aConnection = { type: 'sftp', root: '', options: {}, ...noDetails, built_in: false, counts: false, created_at: null }
 const folder = (place: string, holds = 0) => entry(place, { kind: 'folder', size: null, holds })
 const problem = (code: Code) => ({ code, message: 'why', retryable: false })
 
@@ -185,7 +186,7 @@ test('the question about old versions does not sound as if the new files would g
 test('the question says which one of many things with the same name it is about', () => {
   const [may, july] = ['2026-05-15T03:00:00Z', '2026-07-23T11:42:10Z']
   const version = (time: string, path = 'srv/Budget.xlsx') => entry(path, { id: time, connection: 'local', replaced: true, deleted_at: time })
-  const connections = [{ id: 'local', label: 'This computer', type: 'local', root: '/', options: {}, built_in: true, counts: false, created_at: null }]
+  const connections = [{ id: 'local', label: 'This computer', type: 'local', root: '/', options: {}, ...noDetails, built_in: true, counts: false, created_at: null }]
   const question = questionFor(numbersOf([version(july)]), version(july))
   expect(question).toBe(`Delete the old version of "Budget.xlsx" from ${formatTime(july)} for good?`)
   expect(questionFor(numbersOf([version(may)]), version(may))).not.toBe(question)

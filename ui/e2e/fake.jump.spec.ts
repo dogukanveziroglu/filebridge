@@ -97,6 +97,14 @@ const rename = (page: Page, before: string, label: string) =>
     [before, label],
   )
 
+async function askToDelete(page: Page, name: string) {
+  const more = page.getByRole('button', { name: `More for ${name}` })
+  // A menu closes when the list below it is scrolled, so that comes first.
+  await more.scrollIntoViewIfNeeded()
+  await more.click()
+  await page.getByRole('menuitem', { name: 'Delete…' }).click()
+}
+
 for (const width of [360, 320]) {
   // An import names a jump server after its address.
   for (const name of ['deploy@bastion.eu-west-1.corp.example.com:2222', 'a'.repeat(90)]) {
@@ -109,7 +117,7 @@ for (const width of [360, 320]) {
       await expect(page.getByRole('button', { name: 'Enter a new password' })).toBeVisible()
       await expect(page.getByRole('button', { name: repair })).toBeVisible()
       expect(await tooWide(page)).toEqual([])
-      await page.getByRole('button', { name: `Delete ${name}` }).click()
+      await askToDelete(page, name)
       await expect(page.getByRole('dialog', { name: `“${name}” is still needed` })).toBeVisible()
       expect(await tooWide(page)).toEqual([])
       await page.keyboard.press('Escape')
@@ -158,7 +166,7 @@ for (const width of [360, 320]) {
     await expect(page.getByRole('dialog', { name: 'Is this db.internal.example:22?' })).toBeVisible()
     expect(await tooWide(page)).toEqual([])
     await page.getByRole('button', { name: 'Do not connect' }).click()
-    await page.getByRole('button', { name: 'Delete Office gateway' }).click()
+    await askToDelete(page, 'Office gateway')
     await expect(page.getByRole('dialog', { name: '“Office gateway” is still needed' })).toBeVisible()
     expect(await tooWide(page)).toEqual([])
     await page.keyboard.press('Escape')

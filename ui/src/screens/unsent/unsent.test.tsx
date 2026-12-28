@@ -51,6 +51,11 @@ const row = (name: string) => screen.findByRole('listitem', { name })
 const button = (name: string, inside: HTMLElement) => within(inside).getByRole<HTMLButtonElement>('button', { name })
 const buttons = (inside: HTMLElement) => within(inside).getAllByRole('button').map((each) => each.textContent)
 const dialog = (name: string | RegExp) => screen.findByRole('dialog', { name })
+/** Opens the question before a connection goes, from the menu of its row. */
+const askToDelete = async (name: string) => {
+  await user.click(await screen.findByRole('button', { name: `More for ${name}` }))
+  await user.click(screen.getByRole('menuitem', { name: 'Delete…' }))
+}
 const said = (text: string | RegExp) => screen.findByText(text)
 const isGone = (name: string) => waitFor(() => expect(screen.queryByRole('listitem', { name })).toBeNull())
 const inFolder = (path: string) => {
@@ -149,7 +154,7 @@ test('a list that cannot be read is not an empty one', async () => {
   const box = await dialog('Remove the folder “Backup server”?')
   expect(box.textContent).toContain('are deleted with it. Their list could not be read.')
   await user.click(button('Cancel', box))
-  await user.click(await screen.findByRole('button', { name: 'Delete Backup server' }))
+  await askToDelete('Backup server')
   expect((await dialog('Delete “Backup server”?')).textContent).toContain('are deleted with it. Their list could not be read.')
 })
 
@@ -165,11 +170,11 @@ test('a list that is on its way is not one that could not be read, and nobody sa
   act(() => navigate('connections', {}))
   const line = await row('/home/user/filebridge/Backup server')
   const questions = [
-    ['Remove the folder “Backup server”?', 'Remove the folder', () => button('Remove', line)],
-    ['Delete “Backup server”?', 'Delete connection', () => screen.getByRole('button', { name: 'Delete Backup server' })],
+    ['Remove the folder “Backup server”?', 'Remove the folder', () => user.click(button('Remove', line))],
+    ['Delete “Backup server”?', 'Delete connection', () => askToDelete('Backup server')],
   ] as const
-  for (const [title, yes, opener] of questions) {
-    await user.click(opener())
+  for (const [title, yes, open] of questions) {
+    await open()
     const box = await dialog(title)
     expect(box.textContent).toContain('Reading which files are only on this computer…')
     expect(box.textContent).not.toContain('could not be read')
@@ -260,7 +265,7 @@ test('what waits for a server says so, and goes away when it is sent', async () 
   })
   await said('Waiting: the server refused the sign-in')
   expect(within(screen.getByRole('list', { name: 'These need you' })).getAllByRole('listitem')).toHaveLength(1)
-  expect(within(await row('a.odt')).getByRole('link', { name: 'Go to the connections' }).getAttribute('href')).toBe('/connections')
+  expect(within(await row('a.odt')).getByRole('link', { name: 'Go to the connections' }).getAttribute('href')).toBe(`/connections?at=${backup}`)
   act(() => {
     delete server?.fails
     fake.changes.step()
@@ -837,7 +842,7 @@ test('a folder or a connection stays as long as a file for it was not sent', asy
   let box = await dialog('“Backup server” is still needed')
   expect(box.textContent).toContain('1 file that programs have saved there was not sent yet. Look at it first.')
   await user.keyboard('{Enter}')
-  await user.click(screen.getByRole('button', { name: 'Delete Backup server' }))
+  await askToDelete('Backup server')
   box = await dialog('“Backup server” is still needed')
   expect(box.textContent).toContain('1 file that programs have saved for it was not sent yet.')
   await user.click(within(box).getByRole('link', { name: 'Look at it' }))
@@ -849,7 +854,7 @@ test('a folder or a connection stays as long as a file for it was not sent', asy
     navigate('connections', {})
   })
   await isGone('a.odt')
-  await user.click(screen.getByRole('button', { name: 'Delete Backup server' }))
+  await askToDelete('Backup server')
   box = await dialog('Delete “Backup server”?')
   expect(box.textContent).toContain('.~lock.b.odt# is only on this computer, because of its name, and is deleted with it.')
   await user.click(button('Cancel', box))
@@ -873,4 +878,18 @@ test('names of files cannot pretend to be others', async () => {
   expect(line.textContent).not.toContain('\u202e')
   await user.click(button('Give up…', line))
   await dialog('Give up “invoice\\u202efdp.exe”?')
+})
+
+test('the way to the connection of a file shows that one, whatever was searched there before', async () => {
+  saved('daily/a.odt', { state: 'queued', reason: payload('remote_auth_failed', 'the server refused the sign-in') })
+  await show(true)
+  act(() => navigate('connections'))
+  await user.type(await screen.findByRole('searchbox'), 'print')
+  await isGone('Backup server')
+  act(() => navigate('unsent'))
+  await user.click(await screen.findByRole('link', { name: 'Go to the connections' }))
+  const line = await row('Backup server')
+  await waitFor(() => expect(line.contains(document.activeElement)).toBe(true))
+  expect(window.location.search).toBe('') // or the row would get the focus once more
+  expect(screen.getByRole<HTMLInputElement>('searchbox').value).toBe('')
 })

@@ -72,9 +72,14 @@ const withVersions = (nodes: Record<string, FakeNode>, earlier: number): Record<
 const option = (value: string) => ({ value })
 const secret = { set: true }
 
+type Chosen = Pick<Connection, 'note' | 'groups' | 'start' | 'download_to' | 'used_at'>
+
+/** A connection for which nobody has chosen anything, and that nobody has used. */
+export const noDetails: Chosen = { note: '', groups: [], start: '', download_to: '', used_at: null }
+
 /** The connections at the start. Each has one difficulty that the screens must show. */
 export function connections(): FakeConnection[] {
-  return [
+  const all: (Omit<FakeConnection, keyof Chosen> & Partial<Chosen>)[] = [
     {
       id: 'local',
       label: 'This computer',
@@ -98,6 +103,9 @@ export function connections(): FakeConnection[] {
       type: 'sftp',
       root: '/srv/backup',
       options: { host: option('192.0.2.10'), user: option('backup'), port: option('22'), pass: secret },
+      note: 'In the cellar, on the lowest shelf.\nThe disk on the left was new in March.',
+      groups: ['Home'],
+      used_at: daysAgo(0.05),
       built_in: false,
       counts: false,
       created_at: daysAgo(210),
@@ -152,6 +160,8 @@ export function connections(): FakeConnection[] {
       type: 's3',
       root: 'example-website',
       options: { provider: option('AWS'), region: option('eu-central-1'), access_key_id: secret, secret_access_key: secret },
+      groups: ['Work', 'Customers'],
+      used_at: daysAgo(3),
       built_in: false,
       counts: true,
       created_at: daysAgo(60),
@@ -179,6 +189,8 @@ export function connections(): FakeConnection[] {
         user: option('team'),
         pass: secret,
       },
+      groups: ['Work'],
+      used_at: daysAgo(1),
       built_in: false,
       counts: false,
       created_at: daysAgo(30),
@@ -352,4 +364,5 @@ export function connections(): FakeConnection[] {
       tree: folder({ Orders: folder(files(8, (n) => `Order ${n}.pdf`, 130_000)) }),
     },
   ]
+  return all.map((each) => ({ ...noDetails, ...each }))
 }

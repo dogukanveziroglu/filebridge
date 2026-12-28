@@ -38,7 +38,8 @@ type fake struct {
 	calls []string
 
 	validateErr error
-	storeErr    error // for reading
+	storeErr    error  // for reading
+	listed      func() // called by Connections at its end, if set
 	addErr      error
 	deleteErr   error
 	prepare     func(store.Connection) (map[string]string, error)
@@ -77,6 +78,7 @@ func (f *fake) Provider(typ string) (wire.Provider, error) {
 	}
 	return wire.Provider{Type: typ, Fields: []wire.Field{
 		{Name: "host", Class: string(policy.Plain)},
+		{Name: "description", Class: string(policy.Plain)},
 		{Name: "user", Class: string(policy.Plain)},
 		{Name: "key_file", Class: string(policy.File)},
 		{Name: "key_file_pass", Class: string(policy.Secret)},
@@ -107,12 +109,15 @@ func (f *fake) List(_ context.Context, id, path string) (wire.Listing, error) {
 
 func (f *fake) Invalidate(id string) { f.record("invalidate " + id) }
 
-func (f *fake) Replace(id string, options map[string]string) error {
+// fakeRuntime is the Runtime of a fake. Its Edit is not the one of the store.
+type fakeRuntime struct{ *fake }
+
+func (f fakeRuntime) Edit(id string, change func(*store.Connection) error) error {
 	f.record("replace " + id)
 	if f.replaceErr != nil {
 		return f.replaceErr
 	}
-	return f.Store.SetOptions(id, options)
+	return f.Store.Edit(id, nil, change)
 }
 
 func (f *fake) NewSetup(_ context.Context, c store.Connection) (Setup, error) {
@@ -136,7 +141,11 @@ func (f *fake) Connections() ([]store.Connection, error) {
 	if f.storeErr != nil {
 		return nil, f.storeErr
 	}
-	return f.Store.Connections()
+	all, err := f.Store.Connections()
+	if f.listed != nil {
+		f.listed()
+	}
+	return all, err
 }
 
 func (f *fake) Connection(id string) (store.Connection, error) {
@@ -193,7 +202,7 @@ func newService() (*Service, *fake) {
 		}
 		return options, nil
 	}
-	s := New(f, f, f, fakeQueue{f})
+	s := New(f, fakeRuntime{f}, f, fakeQueue{f})
 	s.hasLocal = true
 	return s, f
 }
@@ -978,6 +987,10 @@ func TestLockedStore(t *testing.T) {
 	_, err = s.Get("c_1")
 	wantCode(t, err, wire.CodeStoreLocked)
 	_, err = s.Files(t.Context(), "c_1", "")
+	wantCode(t, err, wire.CodeStoreLocked)
+	_, err = s.Update(t.Context(), "c_1", wire.ConnectionChange{Label: new("x")})
+	wantCode(t, err, wire.CodeStoreLocked)
+	_, err = s.Copy("c_1", wire.NewCopy{Label: "x"})
 	wantCode(t, err, wire.CodeStoreLocked)
 	wantCalls(t, f)
 }

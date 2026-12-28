@@ -11,6 +11,7 @@ import type { Location } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { formatCount, plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
+import { someOf } from '../connections/importWords'
 import styles from './Files.module.css'
 import { parentOf } from './place'
 import type { PaneState } from './usePane'
@@ -105,13 +106,27 @@ function Unreadable({
     not_found: 'This connection no longer exists',
   }
   const title = titles[error.code]
+  const connections = useConnections().data
+  // Only this computer has one, and the folders for downloads are on it.
+  const home = connections?.find(({ id }) => id === connection)?.home
+  const users = home === undefined ? [] : (connections ?? []).filter((each) => each.download_to === `/${path}`).map((each) => `“${each.label}”`)
   return (
     <Notice>
       <ErrorPanel error={error} onRetry={onRetry} {...(title && { title })} />
       <SignIn error={error} connection={connection} />
+      {users.length > 0 && (
+        <p>
+          {someOf(users)} {users.length === 1 ? 'has' : 'have'} this folder for downloads. You can choose another one under Connections, with “Change…”.
+        </p>
+      )}
       {path !== '' && error.code !== 'not_found' && (
         <Button icon="up" onClick={() => onGo(parentOf(path))}>
           Go to the folder above
+        </Button>
+      )}
+      {home !== undefined && home !== path && (
+        <Button icon="computer" onClick={() => onGo(home)}>
+          Go to the home folder
         </Button>
       )}
     </Notice>
@@ -142,7 +157,7 @@ function SignIn({ error, connection: id }: { error: EngineError; connection: str
       )}
       {/* A password that was changed at the service is entered there. */}
       {(!again || hasPassword(connection)) && (
-        <Button icon={again ? 'edit' : 'key'} onClick={() => navigate('connections', {})}>
+        <Button icon={again ? 'edit' : 'key'} onClick={() => navigate('connections', { at: id })}>
           Open Connections
         </Button>
       )}
@@ -188,6 +203,20 @@ function Waiting({ server, onRetry }: { server: string; onRetry: () => void }) {
       >
         Try again
       </Button>
+    </div>
+  )
+}
+
+/** Above the rows: the user has chosen another folder for the start, and that one is gone. */
+export function LostStart({ pane: { place, lostStart } }: { pane: PaneState }) {
+  if (!place || lostStart === null) return null
+  return (
+    <div role="status" className={styles['incomplete']}>
+      <Icon name="warning" />
+      <div>
+        <strong>The folder that should be shown first does not exist:</strong> {visibleText(lostStart)}. Here the connection begins.{' '}
+        <Button onClick={() => navigate('connections', { change: place.connection })}>Choose another one…</Button>
+      </div>
     </div>
   )
 }

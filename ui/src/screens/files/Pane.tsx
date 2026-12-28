@@ -12,7 +12,7 @@ import { cx } from '../../lib/cx'
 import { useKeptFocus } from '../../lib/focus'
 import { formatBytes, formatCount, formatTime, plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
-import { ListNotes, NoRows } from './Contents'
+import { ListNotes, LostStart, NoRows } from './Contents'
 import { beginDrag, type Drag, isDrag } from './drag'
 import styles from './Files.module.css'
 import { NameDialog } from './NameDialog'
@@ -326,6 +326,7 @@ export function Pane({
           onGo={goTo}
         />
       )}
+      <LostStart pane={pane} />
       <ListNotes pane={pane} />
       <VirtualList
         key={here}

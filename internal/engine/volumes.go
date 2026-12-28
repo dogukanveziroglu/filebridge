@@ -78,11 +78,8 @@ func volumesFolder() string {
 
 // shows implements volume.Config.Shows. No connection can be built on a folder of this computer yet.
 func (c *realCore) shows(at wire.Location) (onDisk string, err error) {
-	if err := checkPath("path", at.Path); err != nil {
+	if err := checkFolder("path", at.Path); err != nil {
 		return "", err
-	}
-	if at.Path != "" && strings.Contains("/"+at.Path+"/", "//") {
-		return "", wire.Errorf(wire.CodeBadRequest, "the path must not contain empty names, or begin or end with /").WithField("path")
 	}
 	if at.Connection != wire.LocalID && c.files.store.State() != store.Ready {
 		return "", nil // to ask once more could be one more question for the user. Whoever looks into the folder hears of it.
@@ -120,7 +117,11 @@ func (v volumes) Create(ctx context.Context, n wire.NewVolume) (wire.Volume, err
 func (v volumes) Mount(ctx context.Context, id string) (wire.Volume, error) {
 	v.core.using.RLock()
 	defer v.core.using.RUnlock()
-	return v.Service.Mount(ctx, id)
+	one, err := v.Service.Mount(ctx, id)
+	if err == nil {
+		v.core.uses.now(one.Connection)
+	}
+	return one, err
 }
 
 // VolumeSupport says whether this computer can show volumes, and where they would be.
@@ -440,6 +441,7 @@ func (c *realCore) Delete(id string, force bool) error {
 	if err := c.Service.Delete(id, force); err != nil {
 		return err
 	}
+	c.uses.forget(id)
 	if err := c.volumes.Forget(context.Background(), id); err != nil {
 		return errors.Join(wire.Errorf(wire.CodeInternal, "the connection is deleted, but its folders on this computer are still in the list"), err)
 	}

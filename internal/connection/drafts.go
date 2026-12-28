@@ -472,7 +472,7 @@ func (s *Service) replaceSignIn(c store.Connection, result map[string]string) er
 			whole[name] = c.Options[name]
 		}
 	}
-	return s.runtime.Replace(c.ID, whole)
+	return s.runtime.Edit(c.ID, setOptions(whole))
 }
 
 // fail lets a draft wait for another try. The caller holds the lock.

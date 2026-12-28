@@ -17,6 +17,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/redact"
+	"github.com/dogukanveziroglu/filebridge/internal/state"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -63,6 +64,7 @@ type disk struct {
 	runtime      *rcl.Runtime
 	files        *ownFiles
 	passed       passed
+	uses         *uses
 }
 
 // at is a place in the connection that is always there.
@@ -118,6 +120,17 @@ func newDisk(t *testing.T) *disk {
 		if err := d.runtime.Close(context.Background()); err != nil {
 			t.Error(err)
 		}
+	})
+	db, err := state.Open(t.TempDir())
+	if err == nil {
+		d.uses, err = openUses(t.Context(), db)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		d.uses.close()
+		_ = db.Close()
 	})
 	d.files = newOwnFiles(d.passed, d.connections, d.runtime, func() []string { return d.places })
 	d.files.patience = time.Minute // a slow computer gives the same answers

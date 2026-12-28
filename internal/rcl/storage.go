@@ -249,15 +249,15 @@ func (s *storage) Save() error {
 	return nil
 }
 
-// replace saves what the user has entered. A backend that is open already can still renew the sign-in before that one, and
+// edit saves what the user has entered. A backend that is open already can still renew the sign-in before that one, and
 // would write it over the new one. So it cannot write any more from now on, and what it has written but the store has not
 // accepted yet is dropped. After an error, everything is as before.
-func (s *storage) replace(section string, values map[string]string) error {
+func (s *storage) edit(section string, how func(*store.Connection) error) error {
 	s.writing.Lock()
 	defer s.writing.Unlock()
 	s.saving.Lock()
 	defer s.saving.Unlock()
-	if err := s.store.SetOptions(section, values); err != nil {
+	if err := s.store.Edit(section, nil, how); err != nil {
 		return err
 	}
 	s.mu.Lock()

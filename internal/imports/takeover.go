@@ -242,7 +242,8 @@ func (t *taking) connection(one wire.ChosenEntry) (store.Connection, error) {
 		t.keys[key.Address] = key
 		t.trusts = append(t.trusts, e)
 	}
-	return store.Connection{ID: connection.NewID(), Label: label, Type: e.view.Type, Root: e.view.Root, Options: options, CreatedAt: t.now}, nil
+	return store.Connection{ID: connection.NewID(), Label: label, Type: e.view.Type, Root: e.view.Root, Options: options, CreatedAt: t.now,
+		Details: store.Details{Note: e.view.Note}}, nil
 }
 
 // complete returns the options of an entry with what was missing.

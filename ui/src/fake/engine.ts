@@ -8,6 +8,8 @@ import type {
   Check,
   Code,
   Connection,
+  ConnectionChange,
+  ConnectionCopy,
   DraftAddress,
   DraftAnswer,
   Engine,
@@ -22,6 +24,7 @@ import type {
   Listing,
   Location,
   NewConnection,
+  NewCopy,
   NewDraft,
   NewFolder,
   NewImport,
@@ -37,6 +40,7 @@ import type {
 import type { HeldSession } from '../engine/session'
 import { fromHex, toHex } from '../lib/hex'
 import { FakeChanges } from './changes'
+import { cleanLabel, tidy } from './details'
 import { FakeDrafts } from './drafts'
 import { Failure, payload } from './fail'
 import { FakeImports } from './imports'
@@ -47,7 +51,7 @@ import { FakeTransfers } from './transfers'
 import { FakeTrash } from './trash'
 import { type FakeNode, file, find, folder } from './tree'
 import { FakeVolumes } from './volumes'
-import { connections, type FakeConnection } from './world'
+import { connections, type FakeConnection, noDetails } from './world'
 
 const pageSize = 5_000
 
@@ -230,7 +234,9 @@ export class FakeEngine {
       case 'GET /connections/*':
         return { status: 200, body: shown(this.connection(id)) }
       case 'PATCH /connections/*':
-        return { status: 200, body: this.change(id, fields(body, 'options').options) }
+        return { status: 200, body: this.change(id, notNull(fields(body, 'label', 'note', 'groups', 'start', 'download_to', 'options'))) }
+      case 'POST /connections/*/copies':
+        return { status: 201, body: this.copy(id, notNull(fields(body, 'label', 'root'))) }
       case 'DELETE /connections/*':
         this.remove(id, query.get('force') === 'true')
         return { status: 204 }
@@ -249,7 +255,7 @@ export class FakeEngine {
       case 'GET /connections/*/size':
         return { status: 200, body: this.size(id, query) }
       case 'GET /connections/*/files':
-        return { status: 200, body: await this.list(id, query.get('path') ?? '', query.get('cursor'), signal) }
+        return { status: 200, body: this.used(await this.list(id, query.get('path') ?? '', query.get('cursor'), signal), id) }
       case 'POST /connections/*/folders':
         return { status: 201, body: this.addFolder(id, fields(body, 'path', 'parents') as unknown as NewFolder) }
       case 'POST /drafts':
@@ -323,7 +329,7 @@ export class FakeEngine {
         this.removeVolume(id)
         return { status: 204 }
       case 'POST /volumes/*/mount':
-        return { status: 200, body: await this.volumes.mount(id) }
+        return { status: 200, body: this.used(await this.volumes.mount(id), this.volumes.get(id).connection) }
       case 'POST /volumes/*/unmount':
         return { status: 200, body: await this.volumes.unmount(id, fields(body, 'force').force === true) }
       case 'GET /changes':
@@ -421,24 +427,25 @@ export class FakeEngine {
     if (socks || http) throw refuse('a server is reached either through another connection or through a proxy')
   }
 
-  /** Saves what somebody has typed. */
-  private saveTyped({ label = '', type = '', root = '', options = {} }: NewDraft): Connection {
+  /** Saves what somebody has typed. The description is the note. */
+  private saveTyped({ label = '', type = '', root = '', options: { description = '', ...options } = {} }: NewDraft): Connection {
     const { fields: all } = form(type)
     const secret = (name: string) => all.some((each) => each.name === name && each.class === 'secret') || name.endsWith('token')
     const hidden = Object.entries(options).map(([name, value]) => [name, secret(name) ? { set: true } : { value }] as const)
-    return this.save({ label, type, root, options: Object.fromEntries(hidden) }, false)
+    return this.save({ label, type, root, options: Object.fromEntries(hidden), note: description.trimEnd() }, false)
   }
 
-  private addImported({ type, root, options, needs }: ImportEntry, label: string, trusted: boolean): Connection {
+  private addImported({ type, root, options, note, needs }: ImportEntry, label: string, trusted: boolean): Connection {
     const filled = Object.fromEntries(needs.map((name) => [name, { set: true }]))
-    return this.save({ label, type, root, options: { ...options, ...filled } }, trusted)
+    return this.save({ label, type, root, options: { ...options, ...filled }, note }, trusted)
   }
 
   /** A new connection. An SSH server has a key that nobody has approved, unless it is trusted already. */
-  private save(from: Pick<Connection, 'label' | 'type' | 'root' | 'options'>, trusted: boolean): Connection {
+  private save(from: Pick<Connection, 'label' | 'type' | 'root' | 'options'> & { note?: string }, trusted: boolean): Connection {
     const { host, port } = from.options
     const connection: FakeConnection = {
       id: `c_new${(++this.count).toString(36).padStart(9, 'a')}`,
+      ...noDetails,
       ...from,
       built_in: false,
       counts: from.type === 's3',
@@ -457,18 +464,59 @@ export class FakeEngine {
     return shown(connection)
   }
 
-  /** Takes new values for the user name and for secrets. PikPak only asks when somebody signs in again. */
-  private change(id: string, options: unknown): Connection {
+  /**
+   * Takes what a person has chosen for a connection, and new values for the user name and for secrets, all or nothing.
+   * PikPak only asks when somebody signs in again.
+   */
+  private change(id: string, change: ConnectionChange): Connection {
     const connection = this.connection(id)
-    if (typeof options !== 'object' || options === null || connection.built_in) {
-      throw new Failure('bad_request', 'there is nothing to change')
+    if (connection.built_in) throw new Failure('bad_request', 'the built-in connection cannot be changed')
+    if (Object.keys(change).length === 0) throw new Failure('bad_request', 'there is nothing to change', { field: 'options' })
+    const chosen = tidy(connection, change, this.connections)
+    const { options } = change
+    if (options) {
+      this.checkNewValues(connection, options)
+      if (askingTypes.includes(connection.type) && connection.type !== 'pikpak') {
+        throw new Failure('setup_required', 'this provider needs a sign-in or asks questions; use a draft')
+      }
+      this.takeNew(connection, options)
     }
-    this.checkNewValues(connection, options as Record<string, string>)
-    if (askingTypes.includes(connection.type) && connection.type !== 'pikpak') {
-      throw new Failure('setup_required', 'this provider needs a sign-in or asks questions; use a draft')
-    }
-    this.takeNew(connection, options as Record<string, string>)
+    Object.assign(connection, chosen)
     return shown(connection)
+  }
+
+  /** A second connection like one that is there. At Box and Jottacloud, only one can hold the sign-in. */
+  private copy(id: string, { label = '', root }: Partial<NewCopy>): ConnectionCopy {
+    const from = this.connection(id)
+    if (from.built_in) throw new Failure('bad_request', 'the built-in connection cannot be duplicated')
+    const name = cleanLabel(label)
+    const isMoved = root !== undefined && root !== from.root
+    if (isMoved && root !== '' && isOnlyAWay(from)) {
+      throw new Failure('bad_request', 'this connection has no folders, because it only leads to other servers; leave the root out', { field: 'root' })
+    }
+    const { token, ...others } = from.options
+    const isAlone = ['box', 'jottacloud'].includes(from.type) && token !== undefined
+    const made: FakeConnection = {
+      ...from,
+      id: `c_new${(++this.count).toString(36).padStart(9, 'a')}`,
+      label: name,
+      options: { ...(isAlone ? others : from.options) },
+      ...(isMoved && { root, start: '' }),
+      created_at: new Date().toISOString(),
+      used_at: null,
+    }
+    this.connections.push(made)
+    const message = 'The sign-in stays with the first connection, because only one can use it. Sign in to the new one.'
+    return { connection: shown(made), notes: isAlone ? [{ code: 'sign_in_later', field: 'token', message }] : [] }
+  }
+
+  /** Notes that somebody uses these connections, at most once a minute, and passes on what they got for it. */
+  private used<T>(answer: T, ...ids: string[]): T {
+    for (const connection of this.connections) {
+      if (connection.built_in || !ids.includes(connection.id)) continue
+      if (connection.used_at === null || Date.now() - Date.parse(connection.used_at) >= 60_000) connection.used_at = new Date().toISOString()
+    }
+    return answer
   }
 
   private checkNewValues({ type }: Connection, options: Record<string, string>, also: readonly string[] = []): void {
@@ -540,7 +588,7 @@ export class FakeEngine {
     const { sources, target, name } = transfer
     const into = target ? sources.map(({ path }) => ({ connection: target.connection, path: join(target.path, name || nameOf(path)) })) : []
     this.changes.mustNotMeet([...sources, ...into])
-    return this.transfers.create(transfer)
+    return this.used(this.transfers.create(transfer), ...[...transfer.sources, transfer.target].map((place) => place?.connection ?? ''))
   }
 
   private erase({ ids, holds, marks, all }: EraseTrash): object {
@@ -713,8 +761,8 @@ export class FakeEngine {
 
 /** A connection without what only the fake engine may know. */
 function shown(connection: FakeConnection): Connection {
-  const { id, label, type, root, options, built_in, counts, home, created_at } = connection
-  return { id, label, type, root, options, built_in, counts, ...(home !== undefined && { home }), created_at }
+  const { id, label, type, root, options, note, groups, start, download_to, built_in, counts, home, created_at, used_at } = connection
+  return { id, label, type, root, options, note, groups, start, download_to, built_in, counts, ...(home !== undefined && { home }), created_at, used_at }
 }
 
 const isSecret = (type: string, name: string) => form(type).fields.some((each) => each.name === name && each.class === 'secret')
@@ -791,6 +839,13 @@ function fields<Name extends string>(body: unknown, ...names: Name[]): Partial<R
   for (const name of Object.keys(body)) {
     if (!(names as string[]).includes(name)) throw new Failure('bad_request', `unknown field "${name}"`)
   }
+  return body
+}
+
+/** The body, if nothing in it is null: that could mean to leave a value alone, or to take it away. */
+function notNull(body: object): object {
+  const name = Object.entries(body).find(([, value]) => value === null)?.[0]
+  if (name !== undefined) throw new Failure('bad_request', `"${name}" must not be null; leave it out`)
   return body
 }
 

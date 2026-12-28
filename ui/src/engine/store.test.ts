@@ -669,7 +669,7 @@ test('a late answer does not bring back what was deleted meanwhile, nor an older
   const { fake, store } = await open()
   const list = () => store.getState().connections.data ?? []
   /** The engine has done this, and its answer waits until something else has happened. */
-  const late = async <T,>(name: 'createConnection' | 'changeConnection' | 'takeOver', ask: () => Promise<T>, meanwhile: () => Promise<unknown>) => {
+  const late = async <T,>(name: 'createConnection' | 'changeConnection' | 'copyConnection' | 'takeOver', ask: () => Promise<T>, meanwhile: () => Promise<unknown>) => {
     const real = store.client[name].bind(store.client) as (...args: unknown[]) => Promise<never>
     let [goOn, arrive] = [() => {}, () => {}]
     const held = new Promise<void>((resolve) => (goOn = resolve))
@@ -716,10 +716,14 @@ test('a late answer does not bring back what was deleted meanwhile, nor an older
   expect(list().map(({ id }) => id)).not.toContain(created.id)
 
   const id = 'c_k3v7m2q9ab4x'
-  await late('changeConnection', () => store.changeConnection(id, { options: { user: 'first', pass: 'a' } }), () =>
-    store.changeConnection(id, { options: { user: 'second', pass: 'b' } }),
-  )
-  expect(list().find((c) => c.id === id)?.options['user']).toEqual({ value: 'second' })
+  const copied = await late('copyConnection', () => store.copyConnection(id, { label: 'Copy', root: '/other' }), async () => {
+    await show()
+    fake.connections.pop()
+    await show()
+  })
+  expect(list().map((each) => each.id)).not.toContain(copied.connection.id)
+  await late('changeConnection', () => store.changeConnection(id, { label: 'first' }), () => store.changeConnection(id, { label: 'second' }))
+  expect(list().find((c) => c.id === id)?.label).toBe('second')
 })
 
 test('a new connection that needs another list waits for nothing else, and is in it whatever happens meanwhile', async () => {

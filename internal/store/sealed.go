@@ -227,25 +227,64 @@ func (s *Sealed) Trust(key TrustedKey) error {
 	return s.change(func(m *Memory) error { return m.Trust(key) }, (*Memory).clone)
 }
 
-// Delete implements Store. The copy keeps the connection without its secrets, so that a
+// Delete implements Store. The copy keeps the connection without its secrets and its note, so that a
 // mistake can be undone by entering them again.
 func (s *Sealed) Delete(id string) error {
-	return s.change(func(m *Memory) error { return m.Delete(id) }, func(old *Memory) *Memory {
-		stripped := old.clone()
-		c := stripped.connections[id]
-		var options map[string]string
-		if s.cfg.WithoutSecrets != nil {
-			options = s.cfg.WithoutSecrets(copyConnection(c))
+	return s.change(func(m *Memory) error { return m.Delete(id) }, func(old *Memory) *Memory { return s.without(old, id) })
+}
+
+// without returns a copy of old in which one connection has no secrets and no note. People write secrets into notes too.
+func (s *Sealed) without(old *Memory, id string) *Memory {
+	stripped := old.clone()
+	c := stripped.connections[id]
+	c.Options, c.Note = s.withoutSecrets(c), ""
+	stripped.connections[id] = copyConnection(c)
+	return stripped
+}
+
+func (s *Sealed) withoutSecrets(c Connection) map[string]string {
+	if s.cfg.WithoutSecrets == nil {
+		return nil
+	}
+	return s.cfg.WithoutSecrets(copyConnection(c))
+}
+
+// Edit implements Store.
+func (s *Sealed) Edit(id string, keys []TrustedKey, change func(*Connection) error) error {
+	loses := false
+	return s.change(func(m *Memory) error {
+		old, err := m.Connection(id)
+		if err != nil {
+			return err
 		}
-		c.Options = options
-		stripped.connections[id] = copyConnection(c)
-		return stripped
+		if err := m.Edit(id, keys, change); err != nil {
+			return err
+		}
+		now, err := m.Connection(id)
+		loses = s.loses(old, now)
+		return err
+	}, func(old *Memory) *Memory {
+		if loses {
+			return s.without(old, id)
+		}
+		return old.clone()
 	})
 }
 
-// SetOptions implements Store.
-func (s *Sealed) SetOptions(id string, options map[string]string) error {
-	return s.change(func(m *Memory) error { return m.SetOptions(id, options) }, (*Memory).clone)
+// loses reports whether a change has taken something away that must not stay in the backup copy: a secret, or the text of a note. For a
+// secret with a new value the copy keeps the old one, so that a mistake can be undone.
+func (s *Sealed) loses(old, now Connection) bool {
+	if old.Note != "" && now.Note != old.Note {
+		return true
+	}
+	harmless, isHarmless := s.withoutSecrets(old), s.withoutSecrets(now)
+	for name, value := range old.Options {
+		// An address can also be there without its password.
+		if value != "" && isHarmless[name] == now.Options[name] && harmless[name] != value {
+			return true
+		}
+	}
+	return false
 }
 
 // SetOption implements Store. It is no change by the user, so it leaves the copy alone: a

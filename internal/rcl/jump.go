@@ -75,8 +75,16 @@ func (r *Runtime) lead(ctx context.Context, o *opening, server *sshServer, jump 
 // behind says that the way to a server ends with another one.
 func (s *sshServer) behind(before *way.Way, last sshServer) {
 	s.before = before
-	s.via = append(slices.Clone(last.via), wire.Hop{Connection: before.ID, Label: before.Label, Address: last.Host + ":" + last.Port})
 	s.address += " via " + last.address
+}
+
+// via returns the servers on the way to this one, from the outside in.
+func (s sshServer) via() (hops []wire.Hop) {
+	for w := s.before; w != nil; w = w.Before {
+		hops = append(hops, wire.Hop{Connection: w.ID, Label: w.Label(), Address: w.Address})
+	}
+	slices.Reverse(hops)
+	return hops
 }
 
 // signInOver signs in to a server that leads to others, and before that to those that lead to it, from the outside in: nobody can
@@ -177,7 +185,7 @@ func (r *Runtime) serverOnTheWay(c store.Connection) (server sshServer, options 
 func (r *Runtime) wayOver(ctx context.Context, server sshServer, c store.Connection, before *way.Way, options map[string]string) way.Server {
 	return way.Server{
 		ID:      c.ID,
-		Label:   c.Label,
+		Label:   r.nameOf(c),
 		Address: server.Host + ":" + server.Port,
 		Version: sshVersion(ctx),
 		Options: options,
@@ -213,12 +221,22 @@ func (r *Runtime) wayOver(ctx context.Context, server sshServer, c store.Connect
 	}
 }
 
+// nameOf returns what tells the name of a connection. A way can stay open for days, and somebody can change the name meanwhile.
+func (r *Runtime) nameOf(c store.Connection) func() string {
+	return func() string {
+		if now, err := r.store.Connection(c.ID); err == nil {
+			return now.Label
+		}
+		return c.Label // it is deleted
+	}
+}
+
 // unanswered names the server in the error of a question for its key.
 func (r *Runtime) unanswered(c store.Connection, err error) error {
 	switch wire.CodeOf(err) {
 	case wire.CodeRemoteUnreachable, wire.CodeRemoteTimeout, wire.CodeRemoteError:
 		if e := (*wire.Error)(nil); errors.As(err, &e) && (e.Details == nil || e.Details.Connection == "") {
-			return &way.Error{Server: way.Server{ID: c.ID, Label: c.Label}, Kind: way.Unreachable, About: c.ID, Err: reworded{err, e.Message}}
+			return &way.Error{Server: way.Server{ID: c.ID, Label: r.nameOf(c)}, Kind: way.Unreachable, About: c.ID, Err: reworded{err, e.Message}}
 		}
 	}
 	return about(err, c.ID)
@@ -258,7 +276,7 @@ func notAbout(err error, id string) error {
 
 // wayError says what has failed on a way, and at which server.
 func wayError(failed *way.Error) error {
-	name := strconv.Quote(failed.Server.Label)
+	name := strconv.Quote(failed.Server.Label())
 	var e *wire.Error
 	asked := ""
 	switch failed.Kind {

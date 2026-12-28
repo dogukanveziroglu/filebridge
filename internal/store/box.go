@@ -15,10 +15,13 @@ import (
 
 const (
 	formatName = "filebridge-store"
-	// The versions differ in one thing: in withJumps, a connection can lead through another one. An engine that does not know
-	// that would connect directly, so it must not open such a file. One without a jump stays open to it.
+	// In withJumps, a connection can lead through another one. An engine that does not know that would connect directly, so it must not
+	// open such a file. In withDetails, a connection can have Details, which such an engine would lose. A file has the lowest version
+	// that says everything, so one without any of that stays open to an older engine.
 	withoutJumps = 1
 	withJumps    = 2
+	withDetails  = 3
+	newest       = withDetails
 )
 
 // header is line 1 of the file. Everybody can read it, and nobody can change it without the
@@ -136,7 +139,7 @@ func parse(file []byte) (sealedFile, error) {
 	if err := json.Unmarshal(line, &v); err != nil || v.Format != formatName || v.Version < 1 {
 		return sealedFile{}, errors.New("it does not begin like a store of filebridge")
 	}
-	if v.Version > withJumps {
+	if v.Version > newest {
 		return sealedFile{}, errNewer
 	}
 	f := sealedFile{line: line, sealed: sealed}
@@ -168,6 +171,12 @@ func (f sealedFile) open(dataKey []byte) (*Memory, error) {
 	if err := jsonv2.Unmarshal(plain, &p, jsonv2.RejectUnknownMembers(true)); err != nil {
 		// Not with the text of the error, which can repeat a secret.
 		return nil, errors.New("its content is not what this version of filebridge writes")
+	}
+	for i, c := range p.Connections {
+		if note := c.Options[NoteOption]; note != "" && c.Note == "" { // from an engine without notes
+			p.Connections[i].Note = note
+			delete(c.Options, NoteOption)
+		}
 	}
 	return newContent(p), nil
 }

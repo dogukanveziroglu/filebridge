@@ -31,10 +31,9 @@ import (
 // sshServer is a server and the way to it, as the sftp backend sees them.
 type sshServer struct {
 	sshOptions
-	address string     // as in store.TrustedKey
-	before  *way.Way   // the way to it over other servers, or nil
-	via     []wire.Hop // these servers, from the outside in
-	leads   string     // the id of its connection if it leads to the one that somebody has asked for, or ""
+	address string   // as in store.TrustedKey
+	before  *way.Way // the way to it over other servers, or nil
+	leads   string   // the id of its connection if it leads to the one that somebody has asked for, or ""
 }
 
 // sshOptions are the options of the sftp backend that matter before the login. The
@@ -221,7 +220,7 @@ func (k *hostKeys) ask(server sshServer, offered ssh.PublicKey) error {
 		KeyType:     offered.Type(),
 		Fingerprint: ssh.FingerprintSHA256(offered),
 		ExpiresAt:   time.Now().Add(k.limits.challenge).UTC().Truncate(time.Second),
-		Via:         server.via,
+		Via:         server.via(),
 	}
 	if found {
 		s.challenge.OldFingerprint = fingerprint(old)

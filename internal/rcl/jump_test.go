@@ -280,7 +280,7 @@ func TestRefusedSignInOnTheWay(t *testing.T) {
 	if n := first.WrongPasswords(); n != 2 {
 		t.Errorf("%d wrong passwords after a new start, want 2", n)
 	}
-	if err := r.Replace("c_first", map[string]string{"pass": obscure.MustObscure(testssh.Password)}); err != nil {
+	if err := r.Edit("c_first", withOptions(map[string]string{"pass": obscure.MustObscure(testssh.Password)})); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range ids {
@@ -289,6 +289,55 @@ func TestRefusedSignInOnTheWay(t *testing.T) {
 	if n := first.OpenConnections(); n != 1 {
 		t.Errorf("%d connections to the server on the way, want one for all", n)
 	}
+}
+
+// Another name is no reason to sign in anew: the server would see the same wrong password again, and some shut a computer out for that.
+// Whoever is told about the server reads the name that it has at the moment.
+func TestNewNameOnTheWay(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	rename := func(name string) {
+		if err := s.Edit("c_first", nil, func(c *store.Connection) error { c.Label = name; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := gate(t, s, "c_first", testssh.Config{})
+	target := behind(t, s, "c_target", "c_first", first)
+	_ = s.SetOption("c_first", "pass", obscure.MustObscure("wrong"))
+	for _, name := range []string{"c_first", "Gate", "Cellar"} {
+		rename(name)
+		_, err := listNames(t, r, "c_target")
+		if e := wantCode(t, err, wire.CodeRemoteAuthFailed); !strings.Contains(e.Message, fmt.Sprintf("the jump server %q refused", name)) {
+			t.Errorf("%s: %s", name, e.Message)
+		}
+	}
+	if n := first.WrongPasswords(); n != 1 {
+		t.Errorf("%d wrong passwords, want 1", n)
+	}
+
+	if err := r.Edit("c_first", withOptions(map[string]string{"pass": obscure.MustObscure(testssh.Password)})); err != nil {
+		t.Fatal(err)
+	}
+	wantFile(t, r, "c_target")
+	rename("Attic")
+	c, _ := s.Connection("c_target")
+	s.add("c_other", "sftp", c.Options)
+	wantFile(t, r, "c_other")
+	if n := first.OpenConnections(); n != 1 {
+		t.Errorf("%d connections to the server on the way, want one for all", n)
+	}
+	// Also a question about a server behind it, from somebody who has been there under the old name.
+	target.SetHostKeys(testssh.NewKey(t, ssh.KeyAlgoED25519))
+	target.DropConnections()
+	eventually(t, "the question", func() bool {
+		_, err := listNames(t, r, "c_target")
+		if wire.CodeOf(err) != wire.CodeTrustRequired {
+			return false
+		}
+		if via := wantChallenge(t, err).Via; !slices.Equal(via, []wire.Hop{{Connection: "c_first", Label: "Attic", Address: first.Addr()}}) {
+			t.Errorf("the way in the question is %v", via)
+		}
+		return true
+	})
 }
 
 // Each error names the server that it is about.
@@ -582,7 +631,7 @@ func TestCheckOfAWay(t *testing.T) {
 	wantCode(t, err, wire.CodeBadRequest)
 	wantFile(t, r, "c_target")
 
-	if err := r.Replace("c_first", map[string]string{"pass": obscure.MustObscure("wrong")}); err != nil {
+	if err := r.Edit("c_first", withOptions(map[string]string{"pass": obscure.MustObscure("wrong")})); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -593,7 +642,7 @@ func TestCheckOfAWay(t *testing.T) {
 	if n := first.WrongPasswords(); n != 2 {
 		t.Errorf("%d attempts for two checks", n)
 	}
-	if err := r.Replace("c_first", map[string]string{"pass": obscure.MustObscure(testssh.Password)}); err != nil {
+	if err := r.Edit("c_first", withOptions(map[string]string{"pass": obscure.MustObscure(testssh.Password)})); err != nil {
 		t.Fatal(err)
 	}
 	if err := openOnly(r, "c_first"); err != nil {
@@ -700,7 +749,7 @@ func TestChangeOnTheWay(t *testing.T) {
 	first := gate(t, s, "c_first", testssh.Config{})
 	target := behind(t, s, "c_target", "c_first", first)
 	err := r.use(t.Context(), "c_target", func(ctx context.Context, f fs.Fs) error {
-		if err := r.Replace("c_first", map[string]string{"pass": obscure.MustObscure("wrong")}); err != nil {
+		if err := r.Edit("c_first", withOptions(map[string]string{"pass": obscure.MustObscure("wrong")})); err != nil {
 			return err
 		}
 		target.DropConnections()
@@ -776,7 +825,7 @@ func TestCodeOnTheWay(t *testing.T) {
 func TestDiskThatDoesNotAnswerOnTheWay(t *testing.T) {
 	for reason, code := range map[error]wire.Code{os.ErrDeadlineExceeded: wire.CodeRemoteUnreachable, os.ErrNotExist: wire.CodeRemoteAuthFailed} {
 		for _, what := range []string{"failed to read private key file", "failed to read public key file", "unable to read cert file"} {
-			err := mapError(&way.Error{Server: way.Server{Label: "gate"}, Kind: way.NoSignIn, About: "c_gate", Err: fmt.Errorf("%s: %w", what, reason)})
+			err := mapError(&way.Error{Server: way.Server{Label: func() string { return "gate" }}, Kind: way.NoSignIn, About: "c_gate", Err: fmt.Errorf("%s: %w", what, reason)})
 			if e := wantCode(t, err, code); strings.Contains(e.Message, `the disk with the key file or the certificate of "gate" does not answer`) != (code == wire.CodeRemoteUnreachable) {
 				t.Errorf("%s: %v: the message is %q", what, reason, e.Message)
 			}

@@ -10,6 +10,16 @@
   font-weight: var(--medium);
 }
 
+.inline {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--s2);
+}
+
+.inline > label {
+  font-weight: var(--normal);
+}
+
 .required {
   color: var(--text-muted);
   font-weight: var(--normal);

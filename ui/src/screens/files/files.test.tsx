@@ -6,9 +6,9 @@ import { navigate } from '../../app/router'
 import { Toasts } from '../../components/Toast'
 import { EngineProvider } from '../../engine/hooks'
 import type { EngineStore } from '../../engine/store'
-import type { NewTransfer, Transfer } from '../../engine/types'
+import type { Connection, NewTransfer, Transfer } from '../../engine/types'
 import type { FakeEngine } from '../../fake/engine'
-import { type FakeFolder, file, find } from '../../fake/tree'
+import { type FakeFolder, file, find, folder } from '../../fake/tree'
 import { signedIn } from '../../test/engine'
 import { counts } from '../transfers/samples'
 import styles from './Files.module.css'
@@ -391,6 +391,101 @@ test('unreadable and missing folders have their own words, and can be tried agai
   await row('Right', 'user')
 })
 
+/** What a person has chosen for a connection, and the list knows it. */
+async function choose(label: string, details: Partial<Connection>) {
+  const connection = fake.connections.find((each) => each.label === label)
+  if (!connection) throw new Error(`there is no ${label}`)
+  Object.assign(connection, details)
+  store.refresh()
+  await waitFor(() => expect(store.getState().connections.data?.find(({ id }) => id === connection.id)).toMatchObject(details))
+}
+
+test('if the folder that is shown first is gone, the pane shows where the connection begins, and says so', async () => {
+  await choose('Backup server', { start: 'photos/2019' })
+  show('local:home/user', `${backup}:photos/2019`)
+  await row('Right', 'daily')
+  expect(address()).toEqual({ left: 'local:home/user', right: `${backup}:` })
+  expect(pane('Right').getByRole('status', { name: '' }).textContent).toContain('The folder that should be shown first does not exist: photos/2019. Here the connection begins.')
+  // The way back does not end at the folder that is gone.
+  expect(pane('Right').getByRole<HTMLButtonElement>('button', { name: 'Back' }).disabled).toBe(true)
+  await user.click(await row('Right', 'photos'))
+  await user.keyboard('{Enter}')
+  await waitFor(() => expect(address()['right']).toBe(`${backup}:photos`))
+  expect(pane('Right').queryByText(/should be shown first/)).toBeNull()
+
+  // Another folder that is gone is only an error, and nobody leaves it.
+  act(() => navigate('files', { left: `${backup}:photos/2019`, right: `${backup}:photos/2018` }))
+  await pane('Right').findByRole('heading', { name: 'This folder does not exist' })
+  await row('Left', 'daily')
+  expect(address()).toEqual({ left: `${backup}:`, right: `${backup}:photos/2018` })
+  await user.click(pane('Left').getByRole('button', { name: 'Choose another one…' }))
+  expect(window.location.pathname + window.location.search).toBe(`/connections?change=${backup}`)
+})
+
+test('the message about the first folder goes when another one is chosen, and when the folder is there again', async () => {
+  const message = () => pane('Right').queryByText(/should be shown first/)
+  const isAt = (path: string) => waitFor(() => expect(address()['right']).toBe(`${backup}:${path}`))
+  await choose('Backup server', { start: 'photos/2019' })
+  show('local:home/user', `${backup}:photos/2019`)
+  await row('Right', 'daily')
+  expect(message()).toBeTruthy()
+  await choose('Backup server', { start: 'photos' })
+  await waitFor(() => expect(message()).toBeNull())
+
+  // Another program makes it, and the user finds it with its path.
+  await choose('Backup server', { start: 'photos/2019' })
+  expect(message()).toBeTruthy()
+  node(backup, 'photos').children.set('2019', folder({ 'a.jpg': file(1, 1) }))
+  act(() => navigate('files', { left: 'local:home/user', right: `${backup}:photos/2019` }))
+  await row('Right', 'a.jpg')
+  act(() => navigate('files', { left: 'local:home/user', right: `${backup}:` }))
+  await row('Right', 'daily')
+  expect(message()).toBeNull()
+
+  // Some servers list what they do not open. Without the message, nobody would know why a click there leads nowhere.
+  await choose('Backup server', { start: 'photos' })
+  const { trouble } = node(backup, 'photos')
+  trouble.fails = ['path_not_found', 'gone']
+  await user.dblClick(await row('Right', 'photos'))
+  await waitFor(() => expect(message()).toBeTruthy())
+  await row('Right', 'photos')
+  expect(message()).toBeTruthy()
+  delete trouble.fails
+
+  // Or the user makes it there.
+  await choose('Backup server', { start: 'new' })
+  act(() => navigate('files', { left: 'local:home/user', right: `${backup}:new` }))
+  await isAt('')
+  await row('Right', 'daily')
+  expect(message()).toBeTruthy()
+  await user.click(pane('Right').getByRole('button', { name: 'New folder' }))
+  await user.type(within(await screen.findByRole('dialog')).getByRole('textbox', { name: 'Name' }), 'new{Enter}')
+  await row('Right', 'new')
+  expect(message()).toBeNull()
+  await user.dblClick(await row('Right', 'new'))
+  await isAt('new')
+  await user.click(pane('Right').getByRole('button', { name: 'Back' }))
+  await isAt('')
+  await row('Right', 'daily')
+  expect(message()).toBeNull()
+  expect(pane('Right').getByRole<HTMLButtonElement>('button', { name: 'Forward' }).disabled).toBe(false)
+})
+
+test('a folder for downloads that cannot be read says whose it is, and the home folder is one click away', async () => {
+  await choose('Backup server', { download_to: '/home/user/Downloads/NAS' })
+  show('local:home/user/Downloads/NAS', `${backup}:`)
+  await pane('Left').findByRole('heading', { name: 'This folder does not exist' })
+  expect(pane('Left').getByText(/^“Backup server” has this folder for downloads\./)).toBeTruthy()
+  await user.click(pane('Left').getByRole('button', { name: 'Go to the home folder' }))
+  await row('Left', 'Documents')
+  expect(address()).toEqual({ left: 'local:home/user', right: `${backup}:` })
+  // The same path on a server is another folder.
+  act(() => navigate('files', { left: `${backup}:home/user/Downloads/NAS`, right: `${backup}:` }))
+  await pane('Left').findByRole('heading', { name: 'This folder does not exist' })
+  expect(pane('Left').queryByText(/for downloads/)).toBeNull()
+  expect(pane('Left').queryByRole('button', { name: 'Go to the home folder' })).toBeNull()
+})
+
 test('a sign-in that has ended leads to the page for a new one', async () => {
   show('c_d4s8n2k6v9xr:', `${backup}:`)
   await pane('Left').findByText('The server refused the sign-in')
@@ -400,7 +495,7 @@ test('a sign-in that has ended leads to the page for a new one', async () => {
   if (server) server.fails = ['remote_auth_failed', 'the password is wrong']
   await user.click(pane('Right').getByRole('button', { name: 'Reload' }))
   await user.click(await pane('Right').findByRole('button', { name: 'Open Connections' }))
-  expect(window.location.pathname + window.location.search).toBe('/connections')
+  expect(window.location.pathname + window.location.search).toBe(`/connections?at=${backup}`)
   expect(pane('Left').queryByRole('button', { name: 'Open Connections' })).toBeNull() // it has nothing for that service
   await user.click(pane('Left').getByRole('button', { name: 'Sign in again' }))
   expect(window.location.search).toBe('?sign_in=c_d4s8n2k6v9xr&from=files')
@@ -412,7 +507,7 @@ test('a service with a password leads to both: a new sign-in, and the place for 
   store.refresh()
   show('c_d4s8n2k6v9xr:', `${backup}:`)
   await user.click(await pane('Left').findByRole('button', { name: 'Open Connections' }))
-  expect(window.location.pathname + window.location.search).toBe('/connections')
+  expect(window.location.pathname + window.location.search).toBe('/connections?at=c_d4s8n2k6v9xr')
   expect(pane('Left').getByRole('button', { name: 'Sign in again' })).toBeDefined()
 })
 
@@ -597,6 +692,12 @@ test('a narrow window has one pane, and still copies to the other one', async ()
   // A link from another screen brings its pane to the front.
   act(() => navigate('files', { left: 'local:media' }))
   await row('Left', 'usb')
+  // One with both panes says which one it is about, once.
+  act(() => navigate('files', { left: documents, right: `${backup}:photos`, side: 'right' }))
+  await row('Right', '2023 Garden')
+  expect(address()).toEqual({ left: documents, right: `${backup}:photos` })
+  await user.click(screen.getByRole('tab', { name: 'This computer: Documents' }))
+  await row('Left', 'empty.txt')
 })
 
 test('a pane keeps its place while the other one is shown, and when the window changes', async () => {

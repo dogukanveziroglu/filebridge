@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,6 +38,7 @@ type realCore struct {
 	volumes *volume.Service
 	front   volume.Front
 	sleeper *sleeper
+	uses    *uses
 	// using makes sure that no connection is deleted while a new transfer or a volume begins to use it.
 	using sync.RWMutex
 	// left is what the last engine has left behind, see volume.CleanUp.
@@ -72,6 +74,9 @@ func startWithFront(front volume.Front, cfg rcl.Config, stateDir, mounts string,
 	if c.db, err = state.Open(stateDir); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
+	if c.uses, err = openUses(context.Background(), c.db); err != nil {
+		return nil, errors.Join(err, c.Close())
+	}
 	files := transfer.New(c.runtime)
 	c.objects = files
 	c.files = newOwnFiles(files, cfg.Store, c.runtime, func() []string { return append(own(), cfg.Spool) }) // that can be a link to another disk
@@ -89,7 +94,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, stateDir, mounts string,
 		return nil, errors.Join(err, c.Close())
 	}
 	c.Service = connection.New(cfg.Store, runtimeOf{c.runtime}, catalog.Catalog{}, news{c.queue, c})
-	c.Service.MayOpen = shown.mayOpen
+	c.Service.MayOpen, c.Service.LastUsed = shown.mayOpen, c.uses.at
 	c.volumes, err = shown.open(func() (*volume.Service, error) { return c.openVolumes(cfg.Logger, mounts, unsent) })
 	if err != nil {
 		return nil, errors.Join(err, c.Close())
@@ -151,6 +156,21 @@ func withoutSecrets(c store.Connection) map[string]string {
 		}
 	}
 	return options
+}
+
+// Update refuses folders that no connection can have. The rules for them are those of rclone.
+func (c *realCore) Update(ctx context.Context, id string, change wire.ConnectionChange) (wire.Connection, error) {
+	if change.Start != nil {
+		if err := checkFolder("start", *change.Start); err != nil {
+			return wire.Connection{}, err
+		}
+	}
+	if change.DownloadTo != nil {
+		if err := checkPath("download_to", strings.TrimPrefix(*change.DownloadTo, "/")); err != nil {
+			return wire.Connection{}, err
+		}
+	}
+	return c.Service.Update(ctx, id, change)
 }
 
 // Trust also lets transfers go on that wait for the answer.
@@ -251,21 +271,21 @@ func (t *transfers) Create(ctx context.Context, n wire.NewTransfer) (wire.Transf
 	if err != nil {
 		return wire.Transfer{}, err
 	}
-	return t.behind.Create(ctx, n)
+	return t.core.uses.made(t.behind.Create(ctx, n))
 }
 
 // Restore implements api.Transfers. No connection is deleted while the new transfer begins to use it.
 func (t *transfers) Restore(ctx context.Context, id string) (wire.Transfer, error) {
 	t.core.using.RLock()
 	defer t.core.using.RUnlock()
-	return t.behind.Restore(ctx, id)
+	return t.core.uses.made(t.behind.Restore(ctx, id))
 }
 
 // RestoreTrash implements api.Transfers, like Restore.
 func (t *transfers) RestoreTrash(ctx context.Context, ids []string) (wire.Transfer, error) {
 	t.core.using.RLock()
 	defer t.core.using.RUnlock()
-	return t.behind.RestoreTrash(ctx, ids)
+	return t.core.uses.made(t.behind.RestoreTrash(ctx, ids))
 }
 
 // Trash refuses connections that do not exist: an empty list would say that nothing was deleted there.
@@ -288,7 +308,7 @@ func (t *transfers) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Tra
 			return wire.Transfer{}, err
 		}
 	}
-	return t.behind.EraseTrash(ctx, e)
+	return t.core.uses.made(t.behind.EraseTrash(ctx, e))
 }
 
 // ForgetEntries implements api.Transfers, like EraseTrash.
@@ -366,6 +386,9 @@ func (c *realCore) Close() error {
 		errs = append(errs, limited(c.queue.Close))
 	}
 	errs = append(errs, limited(c.runtime.Close))
+	if c.uses != nil {
+		c.uses.close()
+	}
 	if c.db != nil {
 		errs = append(errs, c.db.Close())
 	}

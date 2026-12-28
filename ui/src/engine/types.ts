@@ -67,9 +67,28 @@ export interface NewConnection {
   options: Record<string, string>
 }
 
-/** New values for the user name and for secrets. Nothing else of a connection can be changed. */
+/** What is missing stays as it is. If two windows change the same field, the last one wins. */
 export interface ConnectionChange {
-  options: Record<string, string>
+  label?: string
+  note?: string
+  /** All groups of the connection. An empty list takes it out of all of them. */
+  groups?: string[]
+  start?: string
+  download_to?: string
+  /** New values for the user name and for secrets. All others stay as they are. */
+  options?: Record<string, string>
+}
+
+/** A second connection like one that is there. Without a root it has the same one. */
+export interface NewCopy {
+  label: string
+  root?: string
+}
+
+export interface ConnectionCopy {
+  connection: Connection
+  /** What the copy does not have, and why. */
+  notes: ImportNote[]
 }
 
 export interface Connection {
@@ -78,12 +97,22 @@ export interface Connection {
   type: string
   root: string
   options: Record<string, OptionValue>
+  /** Up to 10,000 characters in several lines. People write secrets into it. */
+  note: string
+  /** Up to 10 names of up to 50 characters. All connections of a group spell it in the same way. */
+  groups: string[]
+  /** The folder to show first, relative to the root. It can be gone, and the folders above it are open too. */
+  start: string
+  /** A folder of this computer for downloads: a slash, and its path in the built-in connection. It can be gone. */
+  download_to: string
   built_in: boolean
   /** For an object store: before something there is moved or deleted, ask for its Size. */
   counts: boolean
   /** The folder to show first. Only this computer has one. */
   home?: string
   created_at: string | null
+  /** When somebody has used it for the last time. It can be a minute old. */
+  used_at: string | null
 }
 
 /** A stored option. A secret has only `set`; an address without its password has both. */
@@ -735,6 +764,8 @@ export interface ImportEntry {
   type: string
   root: string
   options: Record<string, OptionValue>
+  /** What the user has written about it in the other program. */
+  note: string
   state: ImportState
   /** Chosen until the user says something else. */
   suggested: boolean

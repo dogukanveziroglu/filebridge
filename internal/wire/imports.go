@@ -57,6 +57,7 @@ type ImportEntry struct {
 	Type    string                 `json:"type"` // "" if filebridge does not know it
 	Root    string                 `json:"root"`
 	Options map[string]OptionValue `json:"options"`
+	Note    string                 `json:"note"` // what the user has written about it in the other program
 	State   ImportState            `json:"state"`
 	// Suggested is true if a client chooses the entry until the user says something else.
 	Suggested bool     `json:"suggested"`

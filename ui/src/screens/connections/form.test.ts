@@ -2,6 +2,7 @@ import { expect, test } from 'vitest'
 import { EngineError } from '../../engine/errors'
 import type { Connection, Field, Provider } from '../../engine/types'
 import { forms } from '../../fake/providers'
+import { noDetails } from '../../fake/world'
 import {
   changesOf,
   choicesOf,
@@ -253,6 +254,7 @@ test('a connection that is entered again has everything but its secrets', () => 
     type: 'koofr',
     root: 'docs',
     options: { provider: { value: 'digistorage' }, user: { value: 'me' }, password: { set: true } },
+    ...noDetails,
     built_in: false,
     counts: false,
     created_at: null,
@@ -284,6 +286,7 @@ test('nobody is asked to type what the sign-in gives, or what it asks for again'
       trashed_only: { value: 'True' },
       size_only: { value: 'F' },
     },
+    ...noDetails,
     built_in: false,
     counts: false,
     created_at: null,
@@ -375,6 +378,7 @@ test('only who signs in and the secrets of a saved connection can be entered aga
     type: 'sftp',
     root: '',
     options: { host: { value: 'nas.example.com' }, user: { value: 'me' }, key_pem: { set: true } },
+    ...noDetails,
     built_in: false,
     counts: false,
     created_at: null,

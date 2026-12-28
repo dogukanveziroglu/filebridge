@@ -416,7 +416,8 @@ test('a double click does not agree to numbers that have just changed', async ({
 
 test('a link in a question takes the focus along to the screen that it leads to', async ({ page }) => {
   await page.goto('/connections')
-  await page.getByRole('button', { name: 'Delete Backup server' }).press('Enter')
+  await page.getByRole('button', { name: 'More for Backup server' }).press('Enter')
+  await page.getByRole('menuitem', { name: 'Delete…' }).press('Enter')
   await page.getByRole('link', { name: 'empty the trash of this connection' }).press('Enter')
   await expect(page.getByRole('heading', { name: 'Trash' })).toBeFocused()
   await page.keyboard.press('Tab')
@@ -461,7 +462,11 @@ test('the keys never lose their place', async ({ page }) => {
   await expect(pane(page, 'Right').getByRole('grid')).toBeFocused()
 
   await page.getByRole('link', { name: 'Connections' }).press('Enter')
-  await page.getByRole('button', { name: 'Delete Print shop' }).press('Enter')
+  await page.getByRole('button', { name: 'More for Print shop' }).scrollIntoViewIfNeeded()
+  // The page says in its next frame that it has scrolled, and that closes a menu.
+  await page.evaluate(() => new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(next))))
+  await page.getByRole('button', { name: 'More for Print shop' }).press('Enter')
+  await page.getByRole('menuitem', { name: 'Delete…' }).press('Enter')
   await page.getByRole('button', { name: 'Delete connection' }).press('Enter')
   await expect(page.getByRole('heading', { name: 'Connections' })).toBeFocused()
 

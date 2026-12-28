@@ -222,7 +222,7 @@ func everyCall(s Store) map[string]error {
 		"Connections": list, "Connection": one, "TrustedKey": key,
 		"Add":          s.Add(Connection{ID: "c_new"}),
 		"Delete":       s.Delete("c_1"),
-		"SetOptions":   s.SetOptions("c_1", map[string]string{"pass": "x"}),
+		"Edit":         s.Edit("c_1", nil, func(c *Connection) error { c.Label = "x"; return nil }),
 		"SetOption":    s.SetOption("c_1", "token", "x"),
 		"DeleteOption": s.DeleteOption("c_1", "token"),
 		"Trust":        s.Trust(TrustedKey{Address: "192.0.2.1:22"}),
@@ -709,7 +709,7 @@ func TestCopyIsOffered(t *testing.T) {
 func TestNewerVersion(t *testing.T) {
 	s := newStore(t)
 	must(t, s.Add(nas()))
-	newer := []byte(`{"format":"filebridge-store","version":3,"cipher":"something else"}` + "\nsealed")
+	newer := fmt.Appendf(nil, `{"format":"filebridge-store","version":%d,"cipher":"something else"}`+"\nsealed", newest+1)
 	write(t, s.path(), newer)
 	s.reopen()
 	wantState(t, s.Sealed, Damaged)
@@ -864,7 +864,7 @@ func TestCopy(t *testing.T) {
 		t.Error("a renewed token replaced the copy")
 	}
 	// A new password does, because the user may have mistyped it.
-	must(t, s.SetOptions("c_2", map[string]string{"pass": "p3"}))
+	must(t, s.Edit("c_2", nil, func(c *Connection) error { c.Options["pass"] = "p3"; return nil }))
 	if now, err := s.Connection("c_2"); err != nil || !reflect.DeepEqual(now.Options, map[string]string{"host": "a", "pass": "p3"}) {
 		t.Errorf("after the change: %+v, %v", now, err)
 	}
@@ -906,6 +906,7 @@ func TestDeleteRemovesLeftovers(t *testing.T) {
 
 func TestSavesAtOnce(t *testing.T) {
 	s := newStore(t)
+	must(t, s.Add(Connection{ID: "c_all"}))
 	const n = 16
 	var wg sync.WaitGroup
 	for i := range n {
@@ -920,10 +921,17 @@ func TestSavesAtOnce(t *testing.T) {
 			if err := s.Trust(TrustedKey{Address: id}); err != nil {
 				t.Error(err)
 			}
+			if err := s.Edit("c_all", nil, func(c *Connection) error { c.Groups = append(c.Groups, id); return nil }); err != nil {
+				t.Error(err)
+			}
 		})
 	}
 	wg.Wait()
 	s.reopen()
+	if c, err := s.Connection("c_all"); err != nil || len(c.Groups) != n {
+		t.Errorf("%d of %d edits of one connection are there, %v", len(c.Groups), n, err)
+	}
+	must(t, s.Delete("c_all"))
 	list, err := s.Connections()
 	must(t, err)
 	if len(list) != n {
@@ -943,11 +951,11 @@ func wantFailedSaves(t *testing.T, s *testStore, repair func()) {
 	t.Helper()
 	before := load(t, s.path())
 	for what, err := range map[string]error{
-		"Add":        s.Add(Connection{ID: "c_new"}),
-		"Delete":     s.Delete("c_1"),
-		"SetOptions": s.SetOptions("c_1", map[string]string{"pass": "x"}),
-		"SetOption":  s.SetOption("c_1", "token", "x"),
-		"Trust":      s.Trust(TrustedKey{Address: "192.0.2.1:22"}),
+		"Add":       s.Add(Connection{ID: "c_new"}),
+		"Delete":    s.Delete("c_1"),
+		"Edit":      s.Edit("c_1", []TrustedKey{{Address: "192.0.2.1:22"}}, func(c *Connection) error { c.Note = "x"; return nil }),
+		"SetOption": s.SetOption("c_1", "token", "x"),
+		"Trust":     s.Trust(TrustedKey{Address: "192.0.2.1:22"}),
 	} {
 		wantCode(t, what, err, wire.CodeStoreSaveFailed)
 	}

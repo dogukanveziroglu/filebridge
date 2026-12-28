@@ -889,7 +889,7 @@ func TestNewSignInIsKept(t *testing.T) {
 	signIn := func(id string) string {
 		t.Helper()
 		token := cloud.Token(true, false)
-		if err := r.Replace(id, map[string]string{"token": token}); err != nil {
+		if err := r.Edit(id, withOptions(map[string]string{"token": token})); err != nil {
 			t.Fatal(err)
 		}
 		return token
@@ -965,7 +965,7 @@ func TestNewSignInIsKept(t *testing.T) {
 	// If the new sign-in cannot be saved, the old one goes on.
 	m.access = r.config.newAccess("c_late")
 	s.replaceErr = errors.New("disk full")
-	if err := r.Replace("c_late", map[string]string{"token": "lost"}); err == nil {
+	if err := r.Edit("c_late", withOptions(map[string]string{"token": "lost"})); err == nil {
 		t.Error("no error for a sign-in that was not saved")
 	}
 	m.Set("token", "renewed")
@@ -991,7 +991,7 @@ func TestTokenThatNobodySaves(t *testing.T) {
 		}
 	})
 	for name, end := range map[string]func(id string) error{
-		"a new sign-in": func(id string) error { return r.Replace(id, map[string]string{"token": youngToken}) },
+		"a new sign-in": func(id string) error { return r.Edit(id, withOptions(map[string]string{"token": youngToken})) },
 		"a delete": func(id string) error {
 			defer r.Invalidate(id)
 			return s.Delete(id)
@@ -1123,7 +1123,7 @@ func TestOldBackendDuringANewSignIn(t *testing.T) {
 	s.add("c_1", "onedrive", oneDrive(oldToken))
 	saved := make(chan error, 1)
 	token, _ := r.config.newAccess("c_1").get("token", getter(func(string) (string, bool) {
-		go func() { saved <- r.Replace("c_1", map[string]string{"token": youngToken}) }()
+		go func() { saved <- r.Edit("c_1", withOptions(map[string]string{"token": youngToken})) }()
 		select {
 		case err := <-saved:
 			saved <- err

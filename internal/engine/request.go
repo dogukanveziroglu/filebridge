@@ -21,6 +21,17 @@ func checkPath(field, path string) error {
 	return nil
 }
 
+// checkFolder is checkPath for a folder that is kept, where each one has to be written in one way.
+func checkFolder(field, path string) error {
+	if err := checkPath(field, path); err != nil {
+		return err
+	}
+	if path != "" && strings.Contains("/"+path+"/", "//") {
+		return wire.Errorf(wire.CodeBadRequest, "the path must not contain empty names, or begin or end with /").WithField(field)
+	}
+	return nil
+}
+
 // checkFiles refuses a connection that only leads to others.
 func checkFiles(field string, c wire.Connection) error {
 	if err, ok := errors.AsType[*wire.Error](connection.HasFiles(c.Label, c.Type)); ok {

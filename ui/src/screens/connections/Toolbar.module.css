@@ -1,0 +1,39 @@
+.toolbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s4);
+  padding-bottom: var(--s3);
+  border-bottom: 1px solid var(--line);
+}
+
+.search {
+  flex: 1 1 200px;
+  min-width: 0;
+  max-width: 420px;
+  min-height: var(--control);
+  padding: 3px var(--s2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.search::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+.search:focus-visible {
+  outline-offset: -1px;
+}
+
+/* The name of a group can be long. */
+.toolbar select {
+  max-width: 220px;
+}
+
+.count {
+  color: var(--text-muted);
+}

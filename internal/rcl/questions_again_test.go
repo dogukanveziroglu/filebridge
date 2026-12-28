@@ -289,7 +289,7 @@ func TestSameTokenAgain(t *testing.T) {
 	if got := s.result(); !maps.Equal(got, map[string]string{"auth_token": "sea-token"}) {
 		t.Errorf("seafile: %q", got)
 	}
-	if err := r.Replace("c_1", s.result()); err != nil {
+	if err := r.Edit("c_1", withOptions(s.result())); err != nil {
 		t.Error(err)
 	}
 	if c, _ := stored.Connection("c_1"); !maps.Equal(c.Options, saved) {
@@ -385,7 +385,7 @@ func TestSugarSyncForgetsTheOldSignIn(t *testing.T) {
 		s.answer("right")
 		return s.result()
 	}
-	if err := r.Replace("c_1", signIn(saved)); err != nil {
+	if err := r.Edit("c_1", withOptions(signIn(saved))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.List(t.Context(), "c_1", ""); err != nil {

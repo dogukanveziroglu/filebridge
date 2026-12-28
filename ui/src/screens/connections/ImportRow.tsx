@@ -10,7 +10,7 @@ import { visibleText } from '../../lib/text'
 import styles from './Import.module.css'
 import { canChoose, canUseAgent, choose, type Choices, hasCertificate, isServer, lockedKeyOf, ownNeedsOf, serverKeyOf, withEntry, withMember, worthSeeing } from './imports'
 import { fileName, hintOf, notesOf, plain, sameText, someOf } from './importWords'
-import { labelOf, serverOf, shownValue } from './texts'
+import { firstLine, labelOf, serverOf, shownValue } from './texts'
 
 // What an entry can lack and may be read by others. Everything else is typed like a password.
 const open = new Set(['host', 'user', 'username', 'email', 'account', 'url', 'endpoint', 'region', 'provider', 'port'])
@@ -174,6 +174,7 @@ export const ImportRow = memo(function ImportRow({
             ))}
           </details>
         )}
+        {entry.note !== '' && <p className={styles['muted']}>Note: {visibleText(firstLine(entry.note))}</p>}
         {worthSeeing(entry).map(([option, value]) => (
           <p key={option} className={styles['muted']}>
             {labelOf(option)}: {visibleText(shownValue(value))}

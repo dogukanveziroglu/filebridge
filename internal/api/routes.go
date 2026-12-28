@@ -23,6 +23,7 @@ func (s *server) routes() []route {
 		{pattern: "POST /v1/connections", status: http.StatusCreated, handle: s.create, body: true},
 		{pattern: "GET /v1/connections/{id}", status: ok, handle: s.connection},
 		{pattern: "PATCH /v1/connections/{id}", status: ok, handle: s.update, body: true},
+		{pattern: "POST /v1/connections/{id}/copies", status: http.StatusCreated, handle: s.copyConnection, body: true},
 		{pattern: "DELETE /v1/connections/{id}", status: http.StatusNoContent, handle: s.delete, query: []string{"force"}},
 		{pattern: "POST /v1/connections/{id}/check", status: ok, handle: s.checkConnection},
 		{pattern: "GET /v1/connections/{id}/files", status: ok, handle: s.files, query: []string{"path", "cursor"}},
@@ -126,10 +127,18 @@ func (s *server) create(r *http.Request) (any, error) {
 
 func (s *server) update(r *http.Request) (any, error) {
 	var c wire.ConnectionChange
-	if err := decode(r, &c); err != nil {
+	if err := decodeWithoutNull(r, &c); err != nil {
 		return nil, err
 	}
 	return s.Backend.Update(r.Context(), r.PathValue("id"), c)
+}
+
+func (s *server) copyConnection(r *http.Request) (any, error) {
+	var n wire.NewCopy
+	if err := decodeWithoutNull(r, &n); err != nil {
+		return nil, err
+	}
+	return s.Backend.Copy(r.PathValue("id"), n)
 }
 
 func (s *server) delete(r *http.Request) (any, error) {

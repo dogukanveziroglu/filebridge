@@ -24,12 +24,18 @@ export function Field({
   hint,
   error,
   required = false,
+  inline = false,
   children,
-}: Labelled & { required?: boolean | undefined; children: (control: Control) => ReactNode }) {
+}: Labelled & {
+  required?: boolean | undefined
+  /** The label stands beside the control, for a toolbar. */
+  inline?: boolean
+  children: (control: Control) => ReactNode
+}) {
   const id = useId()
   const note = error || hint
   return (
-    <div className={styles['field']}>
+    <div className={cx(styles['field'], inline && styles['inline'])}>
       <label htmlFor={id}>
         {label}
         {required && <span className={styles['required']}> (required)</span>}
@@ -135,10 +141,11 @@ export function Select({
   value,
   onChange,
   options,
+  inline = false,
   ...rest
-}: Labelled & Value & { options: readonly SelectOption[] } & Omit<ComponentPropsWithRef<'select'>, Without | 'children'>) {
+}: Labelled & Value & { options: readonly SelectOption[]; inline?: boolean } & Omit<ComponentPropsWithRef<'select'>, Without | 'children'>) {
   return (
-    <Field label={label} hint={hint} error={error} required={rest.required}>
+    <Field label={label} hint={hint} error={error} required={rest.required} inline={inline}>
       {(control) => (
         <span className={styles['select']}>
           <select {...rest} {...control} value={value} onChange={(event) => onChange(event.target.value)}>

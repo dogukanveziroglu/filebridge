@@ -274,13 +274,17 @@ function whyUnseen(entry: Entry, { filter, showHidden }: PaneState): string | nu
   return hidden > 0 ? 'hidden entries are not shown' : 'the filter hides it'
 }
 
-/** Puts both places into the address, so that a reload and the back button find them there. */
+/**
+ * Puts both places into the address, so that a reload and the back button find them there. A link is about the only pane
+ * that it names, or about its `side`. That one is brought to the front, and gets the keys.
+ */
 function useCompleteAddress(left: Location | null, right: Location | null, onLink: (side: Side) => void): void {
   const query = useQuery('files')
   useEffect(() => {
     const given = sides.filter((side) => readPlace(query.get(side)))
-    if (!left || !right || given.length === sides.length) return
-    if (given[0]) onLink(given[0])
+    const meant = given.length === sides.length ? sides.find((side) => side === query.get('side')) : given[0]
+    if (!left || !right || (given.length === sides.length && !meant)) return
+    if (meant) onLink(meant)
     navigate('files', { left: placeText(left), right: placeText(right) }, { replace: true })
   }, [query, left, right, onLink])
 }

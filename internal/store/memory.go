@@ -77,12 +77,17 @@ func (m *Memory) AddAll(connections []Connection, keys []TrustedKey) error {
 		added[c.ID] = copyConnection(c)
 	}
 	maps.Copy(m.connections, added)
+	m.trustNew(keys)
+	return nil
+}
+
+// trustNew adds the keys of addresses that have none. The caller holds mu.
+func (m *Memory) trustNew(keys []TrustedKey) {
 	for _, key := range keys {
 		if _, trusted := m.keys[key.Address]; !trusted {
 			m.keys[key.Address] = key
 		}
 	}
-	return nil
 }
 
 // Delete implements Store.
@@ -96,21 +101,30 @@ func (m *Memory) Delete(id string) error {
 	return nil
 }
 
-// SetOptions implements Store.
-func (m *Memory) SetOptions(id string, options map[string]string) error {
+// Edit implements Store.
+func (m *Memory) Edit(id string, keys []TrustedKey, change func(*Connection) error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	c, ok := m.connections[id]
+	old, ok := m.connections[id]
 	if !ok {
 		return notFound(id)
 	}
-	maps.Copy(c.Options, options)
+	c := copyConnection(old)
+	if err := change(&c); err != nil {
+		return err
+	}
+	c.ID = id
+	m.connections[id] = copyConnection(c)
+	m.trustNew(keys)
 	return nil
 }
 
 // SetOption implements Store.
 func (m *Memory) SetOption(id, name, value string) error {
-	return m.SetOptions(id, map[string]string{name: value})
+	return m.Edit(id, nil, func(c *Connection) error {
+		c.Options[name] = value
+		return nil
+	})
 }
 
 // DeleteOption implements Store.
@@ -166,21 +180,25 @@ func (m *Memory) payload() payload {
 func (m *Memory) version() int {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	version := withoutJumps
 	for _, c := range m.connections {
-		if c.Jump() != "" {
-			return withJumps
+		switch {
+		case !c.Details.isEmpty():
+			return withDetails
+		case c.Jump() != "":
+			version = withJumps
 		}
 	}
-	return withoutJumps
+	return version
 }
 
 func (m *Memory) clone() *Memory { return newContent(m.payload()) }
 
-// copyConnection returns c with its own option map, which is never nil.
+// copyConnection returns c with its own details and its own option map, which is never nil.
 func copyConnection(c Connection) Connection {
 	options := make(map[string]string, len(c.Options))
 	maps.Copy(options, c.Options)
-	c.Options = options
+	c.Options, c.Details = options, copyDetails(c.Details)
 	return c
 }
 

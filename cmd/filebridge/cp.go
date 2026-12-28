@@ -24,12 +24,15 @@ const grace = 10 * time.Second
 func (a *app) cpCommand() *cobra.Command {
 	var detach, skip, replace, update bool
 	c := &cobra.Command{
-		Use:   "cp SOURCE... TARGET",
+		Use:   "cp SOURCE... [TARGET]",
 		Short: "Copy files and folders between connections and this computer",
 		Long: `Copy files and folders into the folder TARGET, which must exist. A place is either
 ID:PATH, with a path relative to the root of the connection, or a path on this computer.
 "filebridge connections" shows the IDs. Write ./ in front of the name of a file on this
 computer that contains a colon.
+
+Without a target, one SOURCE of a connection goes into the folder for downloads of that connection.
+"filebridge connections change ID --download-to FOLDER" sets it.
 
 If a name exists already at the target, the copy gets a new one, such as "name (2).ext", and
 nothing is replaced. Three options change that. With each of them, a folder goes into the one
@@ -73,8 +76,9 @@ everything that is in them.
 With --json, the output at the end is that of "filebridge transfers ID --json".`,
 		Example: `  filebridge cp ~/Pictures c_abcdefghijkl:backup
   filebridge cp --update ~/Pictures c_abcdefghijkl:backup
-  filebridge cp c_abcdefghijkl:docs/a.txt c_abcdefghijkl:docs/b.txt .`,
-		Args: usage(cobra.MinimumNArgs(2)),
+  filebridge cp c_abcdefghijkl:docs/a.txt c_abcdefghijkl:docs/b.txt .
+  filebridge cp c_abcdefghijkl:docs/a.txt`,
+		Args: usage(cobra.MinimumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			n := wire.NewTransfer{OnConflict: wire.KeepBoth}
 			var places []wire.Location
@@ -90,7 +94,7 @@ With --json, the output at the end is that of "filebridge transfers ID --json".`
 			}
 			for i, arg := range args {
 				parse := parsePlace
-				if i == len(args)-1 {
+				if i > 0 && i == len(args)-1 {
 					parse = parseTarget
 				}
 				at, err := parse(arg)
@@ -102,6 +106,13 @@ With --json, the output at the end is that of "filebridge transfers ID --json".`
 				}
 				places = append(places, at)
 			}
+			if len(places) == 1 {
+				to, err := a.downloadFolder(cmd.Context(), places[0].Connection)
+				if err != nil {
+					return err
+				}
+				places = append(places, to)
+			}
 			last := len(places) - 1
 			n.Sources, n.Target = wire.Sources(places[:last]...), &places[last]
 			return a.transfer(cmd.Context(), wire.OperationCopy, "/v1/transfers", n, detach)
@@ -112,6 +123,25 @@ With --json, the output at the end is that of "filebridge transfers ID --json".`
 	c.Flags().BoolVar(&update, "update", false, "like --replace, but only for files that were changed later than those at the target")
 	detachFlag(c, &detach)
 	return c
+}
+
+// downloadFolder returns the folder into which things of a connection go if nobody names a target.
+func (a *app) downloadFolder(ctx context.Context, id string) (wire.Location, error) {
+	if id == wire.LocalID {
+		return wire.Location{}, usageError{errors.New("a target is missing: the folder into which it goes")}
+	}
+	a.about = id
+	var c wire.Connection
+	if _, err := a.call(ctx, http.MethodGet, connectionPath(id, ""), nil, &c); err != nil {
+		return wire.Location{}, err
+	}
+	if c.DownloadTo == "" {
+		return wire.Location{}, usageError{fmt.Errorf("a target is missing, and this connection has no folder for downloads; name one, or set that with: %s",
+			a.command("connections", "change", id, "--download-to", "FOLDER"))}
+	}
+	to := wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(c.DownloadTo, "/")}
+	say(a.errOut, "It goes into the folder for downloads of this connection: %s\n", printPlace(to))
+	return to, nil
 }
 
 func detachFlag(c *cobra.Command, detach *bool) {

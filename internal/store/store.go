@@ -19,6 +19,7 @@ const (
 // Connection is a stored connection. Password options are in rclone's obscured
 // form, exactly as rclone expects to read them.
 type Connection struct {
+	Details
 	ID        string            `json:"id"`
 	Label     string            `json:"label"`
 	Type      string            `json:"type"`
@@ -57,11 +58,13 @@ type Store interface {
 	// AddAll adds connections and trusted keys in one save: all of them are there afterwards, or
 	// none. A key that is trusted for the same address already stays as it is.
 	AddAll([]Connection, []TrustedKey) error
-	// Delete also removes the secrets of the connection from any backup copy. Like all
+	// Delete also removes the secrets and the note of the connection from any backup copy. Like all
 	// that follow, it returns not_found for an unknown id.
 	Delete(id string) error
-	// SetOptions gives options new values that come from the user.
-	SetOptions(id string, options map[string]string) error
+	// Edit changes a connection as change says, and trusts the keys, all in one save. A key that is trusted for the same
+	// address already stays as it is, and so does the id. If change takes a secret or the text of a note away, the backup copy has
+	// the connection as Delete leaves it. An error of change is returned, and nothing is saved. change must not use the store.
+	Edit(id string, keys []TrustedKey, change func(*Connection) error) error
 	// SetOption is for values that rclone changes by itself, such as refreshed
 	// tokens. It never creates a connection.
 	SetOption(id, name, value string) error

@@ -10,7 +10,8 @@ import (
 	"time"
 )
 
-// Two files as the engine has written them, in base64. In the second one, a connection leads through the other.
+// Three files as the engine has written them, in base64. In the second one, a connection leads through the other, and in the third one, a
+// connection has a note and all else that a person can choose for it.
 const (
 	fileWithoutJumps = `
 eyJmb3JtYXQiOiJmaWxlYnJpZGdlLXN0b3JlIiwidmVyc2lvbiI6MSwibm9uY2UiOiJHUFIwT0tVQXV0b2RzM04wTTVOV2ZrbnZEUHRtWG95WCIsInNsb3Rz
@@ -29,6 +30,15 @@ pFfkBUzl2qx4g91Jv3TO7k5D//bOyI2eMesd9HKe2JEwOWJ2s7wl/RrVVxMd7KU0Ecn0WZs6ZNzrZNq2
 wksG44aUSJncS1pT3lJ6pJbj+Bq/z6zm7HwKTLvED9+ZosDbaovEXi1v52487NYt732aDZhlsQFiK/8D5eYsCvyVMwDwMH43rQz8twsxNSr5V5s84FfNzwYt
 +ZcnimmIKJe1XHaw/2Wd3v5Y9pYfrst0hDBJFtbi+8r61wN4Q6RtFADSN7FnirNvoEIyu6PbUEMw531UlxqowRGBKfnKJcfAv+L9Sh1MMXEHdi0gdzgnYBzd
 Vl4m21JK8DNHDOFzEGB/UcA0lwFbs0u2RJmjDjlDQSLSvIAlell8si/Mj2w6/gQiLL8KuX+eQ8uHLQoc3UEzu9Jp/15phY3kUES0yug6vw==`
+	fileWithDetails = `
+eyJmb3JtYXQiOiJmaWxlYnJpZGdlLXN0b3JlIiwidmVyc2lvbiI6Mywibm9uY2UiOiIzS1k3VTVrYS9ZcGJhV3hQM2RaYjFHdEplQjZILzQ5dyIsInNsb3Rz
+IjpbeyJzb3VyY2UiOiJmaWxlIiwibmFtZSI6Ii9zb21ld2hlcmUva2V5IiwiaWQiOiI4MmU0MGIwZTkyYTJhNzk0Iiwibm9uY2UiOiJGdFgyOGx4WGJWR05i
+VUJyelRPeE8rOSs5azJkakYySCIsImtleSI6InlyRmVqTWlHTXJvV0k4czM5RHM0djBRRWszaS9pZnRVemNnTzVIZ2JuN204KzZXZGRzY0dWUGlDZ1YzdVBm
+c1QifV19CrxgU5NYIy256syl79xeeOCButRANl6xX6fPRCD8OfgajbbX6OyhaOb2ef41YBzG/6ZtCNcHgJZQq4yaCd7Xn0McORtf4UJ2CLgtNxfZfz4fxntn
+1K0u/A72hmzQbsuYB9Lunvq2IkXqSSbrPg5v7ocR2Z5LUh+ulqJTp0qLiCIoqiVcgrwMRUtch7IUSE9MbgxD3MO4roNrDKNcNtctQ8yxgkZHxmu1e0lTAfke
+YakRH95wL82n5jeWU3FZuJIGPwZEF9Dnvmns8mhJPXHqmVRZDX6j34X+3IkmUuG1w4bXIrCTb7VgJbd2hwM437ZbyhaJ15/F/eOnTwTPW6FSV5EyOtG1TZhR
+/K6CCLiMF4Kpqt5UGlbKm6Ifl9lvNMYbX58U7sCIzy9zA1/hE+leFSz3nprtda07j+jYxECl0Crqe9gQ+HLi/oH+xrPmMs3I3iDj/zudLIJbsAYORrfVnWDr
+jCsEe07eLbQVEp5TniMLVFuLNW1cCq11hpo/4yfg228WkZgTmjQ+YLwOOAqj`
 )
 
 // Every file that an engine has ever written can be opened, and is saved in the oldest version that says everything: whoever has
@@ -36,6 +46,8 @@ Vl4m21JK8DNHDOFzEGB/UcA0lwFbs0u2RJmjDjlDQSLSvIAlell8si/Mj2w6/gQiLL8KuX+eQ8uHLQoc
 func TestVersions(t *testing.T) {
 	gate := Connection{ID: "c_gate", Label: "gate", Type: "sftp", Options: map[string]string{"host": "gate.example.com"},
 		CreatedAt: time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)}
+	noted := gate
+	noted.Details = Details{Note: "The door is\nin the cellar.", Groups: []string{"home", "İş"}, Start: "photos/2026", DownloadTo: "/home/anna/In"}
 	inner := gate
 	inner.ID, inner.Label, inner.Options = "c_inner", "inner", map[string]string{"host": "inner.example.com", "jump": "c_gate"}
 	begin := func(file string) *testStore {
@@ -88,4 +100,21 @@ func TestVersions(t *testing.T) {
 	wantVersion(s, "the copy, which has it", s.path()+backup, 2)
 	s.reopen()
 	wantContent(s, gate)
+
+	s = begin(fileWithDetails)
+	wantContent(s, noted)
+	must(t, s.SetOption("c_gate", "token", "renewed"))
+	must(t, s.DeleteOption("c_gate", "token"))
+	wantVersion(s, "after a change", s.path(), 3)
+	must(t, s.Edit("c_gate", nil, func(c *Connection) error { c.Details = Details{Groups: []string{}}; return nil }))
+	wantVersion(s, "without a note and all that", s.path(), 1)
+	wantVersion(s, "the copy, which has groups", s.path()+backup, 3)
+	s.reopen()
+	wantContent(s, gate)
+	for what, one := range map[string]Details{
+		"a note": {Note: "x"}, "a group": {Groups: []string{"x"}}, "a start folder": {Start: "x"}, "a download folder": {DownloadTo: "/x"},
+	} {
+		must(t, s.Edit("c_gate", nil, func(c *Connection) error { c.Details = one; return nil }))
+		wantVersion(s, what, s.path(), 3)
+	}
 }

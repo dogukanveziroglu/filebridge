@@ -38,17 +38,9 @@ import {
 } from './form'
 import { SaveError } from './SaveError'
 import { SignInSteps } from './SignInSteps'
-import { labelOf, refusedBecause, shortName } from './texts'
+import { labelOf, refusedBecause, rootHint, shortName } from './texts'
 import { Through } from './Through'
 import { type DraftKeeper, unseen } from './useDraftKeeper'
-
-// What an empty "Folder" means differs, and a wrong guess ends in a confusing error.
-const rootHints: Record<string, string> = {
-  sftp: 'Empty for your home folder. A path with / at the start begins at the top of the server.',
-  s3: 'A bucket, or a bucket and a folder, such as photos/2026. Empty for all buckets.',
-  smb: 'A share, or a share and a folder, such as public/scans. Empty for all shares.',
-  local: 'Empty for your home folder.',
-}
 
 /**
  * The second step of a new connection: the form that the engine describes for the provider, and then what the provider
@@ -146,6 +138,15 @@ export function ConnectionForm({
     }
     if (replaces) {
       try {
+        // What a person has written about the old one goes along, or it would be gone for good. The list can be older than that.
+        const old = await engine.client.connection(replaces.id)
+        const kept = {
+          ...(old.note !== '' && { note: [created?.note, old.note].filter(Boolean).join('\n') }),
+          ...(old.groups.length > 0 && { groups: old.groups }),
+          ...(old.start !== '' && old.root === root && { start: old.start }), // it is one below the root
+          ...(old.download_to !== '' && { download_to: old.download_to }),
+        }
+        if (Object.keys(kept).length > 0) await engine.changeConnection(id, kept)
         await engine.deleteConnection(replaces.id)
       } catch (err) {
         const failure = toEngineError(err)
@@ -312,7 +313,7 @@ export function ConnectionForm({
       {!onlyAWay && (
         <TextField
           label="Folder"
-          hint={rootHints[form.type] ?? 'Where the connection begins. Empty for the start that the provider sets.'}
+          hint={rootHint(form.type)}
           value={root}
           error={problems['root']}
           onChange={(value) => {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -42,6 +43,11 @@ func TestSaver(t *testing.T) {
 		// A change that also writes the copy.
 		must(t, s.Trust(TrustedKey{Address: "192.0.2.1:22", Key: strconv.Itoa(n)}))
 		fmt.Println("trusted", n)
+		must(t, s.Edit("c_1", nil, func(c *Connection) error {
+			c.Label, c.Note, c.Groups = strconv.Itoa(n), strconv.Itoa(n), []string{strconv.Itoa(n)}
+			return nil
+		}))
+		fmt.Println("edited", n)
 	}
 }
 
@@ -53,7 +59,7 @@ func TestKillDuringASave(t *testing.T) {
 	must(t, Create(t.Context(), dir, cfg.KeyFiles, keyPath))
 	s := openAndWait(cfg)
 	// Large, so that a save takes long enough to be hit.
-	must(t, s.Add(Connection{ID: "c_1", Options: map[string]string{"n": "0", "large": strings.Repeat("x", 1<<20)}}))
+	must(t, s.Add(Connection{ID: "c_1", Label: "0", Options: map[string]string{"n": "0", "large": strings.Repeat("x", 1<<20)}}))
 	must(t, s.Close())
 	unfinished := func() bool {
 		left, _ := filepath.Glob(filepath.Join(dir, "*.tmp"))
@@ -62,7 +68,7 @@ func TestKillDuringASave(t *testing.T) {
 
 	const rounds = 40
 	hits := 0
-	trusted := 0 // the last one that was confirmed, also in an earlier round
+	trusted, edited := 0, 0 // the last ones that were confirmed, also in an earlier round
 	for round := range rounds {
 		child := exec.Command(os.Args[0], "-test.run=^TestSaver$")
 		child.Env = append(os.Environ(), saverFolder+"="+dir)
@@ -85,6 +91,7 @@ func TestKillDuringASave(t *testing.T) {
 			}
 			fmt.Sscanf(lines.Text(), "saved %d", &saved)
 			fmt.Sscanf(lines.Text(), "trusted %d", &trusted)
+			fmt.Sscanf(lines.Text(), "edited %d", &edited)
 		}
 		child.Wait()
 		if saved == 0 {
@@ -108,6 +115,14 @@ func TestKillDuringASave(t *testing.T) {
 			t.Fatalf("round %d: key %d was confirmed, the file has %d", round, trusted, n)
 		}
 		trusted = n
+		n, _ = strconv.Atoi(c.Label)
+		if n < edited || n > trusted {
+			t.Fatalf("round %d: the edit %d was confirmed, the file has %d", round, edited, n)
+		}
+		if n > 0 && (c.Note != c.Label || !slices.Equal(c.Groups, []string{c.Label})) {
+			t.Fatalf("round %d: only a part of the edit is there: %q, %q, %q", round, c.Label, c.Note, c.Groups)
+		}
+		edited = n
 		must(t, s.Close())
 		(&testStore{t: t, cfg: cfg}).copy().Close() // the copy is never broken either
 	}

@@ -73,7 +73,11 @@ For a server with a password, use "filebridge connections change".`,
   filebridge connections sign-in c_abcdefghijkl -o client_id=ID --secret client_secret`,
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.signInAgain(cmd.Context(), args[0], options, flags)
+			id, err := a.idOf(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			return a.signInAgain(cmd.Context(), id, options, flags)
 		},
 	}
 	c.Flags().StringArrayVarP(&options, "option", "o", nil, "sign in with another client ID or user name, as `name=value`; can be repeated")

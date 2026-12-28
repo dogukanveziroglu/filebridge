@@ -66,6 +66,10 @@ type fakeEngine struct {
 	fields      []wire.Field // more options of the provider
 	types       []string     // of more providers
 	summaries   []wire.ProviderSummary
+	change      wire.ConnectionChange // that Update was asked for
+	copied      wire.NewCopy          // that Copy was asked for
+	copyOf      string
+	copyNotes   []wire.ImportNote
 	noChange    error            // the answer of Update, if set
 	noDelete    error            // the answer of Delete, if set
 	noList      error            // the answer of Files, if set
@@ -127,11 +131,16 @@ func (f *fakeEngine) Get(id string) (wire.Connection, error) {
 }
 
 func (f *fakeEngine) Update(_ context.Context, id string, c wire.ConnectionChange) (wire.Connection, error) {
-	f.changed = c.Options
+	f.changed, f.change = c.Options, c
 	if f.noChange != nil {
 		return wire.Connection{}, f.noChange
 	}
 	return f.Get(id)
+}
+
+func (f *fakeEngine) Copy(id string, n wire.NewCopy) (wire.ConnectionCopy, error) {
+	f.copied, f.copyOf = n, id
+	return wire.ConnectionCopy{Connection: wire.Connection{ID: "c_copy", Label: n.Label}, Notes: f.copyNotes}, nil
 }
 
 func (f *fakeEngine) Create(_ context.Context, n wire.NewConnection) (wire.Connection, error) {

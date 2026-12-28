@@ -60,6 +60,11 @@ async function show() {
 
 const row = (name: string) => screen.findByRole('listitem', { name })
 const button = (name: string | RegExp, inside: HTMLElement = document.body) => within(inside).getByRole<HTMLButtonElement>('button', { name })
+/** Opens the question before a connection goes, from the menu of its row. */
+const askToDelete = async (name: string) => {
+  await user.click(button(`More for ${name}`))
+  await user.click(screen.getByRole('menuitem', { name: 'Delete…' }))
+}
 const dialog = () => screen.findByRole('dialog')
 const field = (name: string) => screen.getByRole<HTMLInputElement>('textbox', { name })
 const connection = (label: string) => {
@@ -392,6 +397,22 @@ test('what the engine refuses is said at its field, and nothing stays of it', as
   await line('/home/user/filebridge/NAS')
 })
 
+test('a refusal that comes late does not take the focus from where somebody types', async () => {
+  await show()
+  await use('Backup server')
+  await fillIn('Place', '/home/user/Documents')
+  const create = store.client.createVolume.bind(store.client)
+  let go = () => {}
+  vi.spyOn(store.client, 'createVolume').mockImplementationOnce((volume) => new Promise<void>((resolve) => (go = resolve)).then(() => create(volume)))
+  await finish()
+  await user.clear(field('Name'))
+  await user.keyboard('A')
+  act(() => go())
+  await said(/^There are files in \/home\/user\/Documents already/)
+  await user.keyboard('BC')
+  expect([field('Name').value, field('Place').value]).toEqual(['ABC', '/home/user/Documents'])
+})
+
 test('if the folder cannot be mounted, the form stays as it was, and the next try begins from nothing', async () => {
   fake.volumes.refuses = payload('mount_unavailable', 'fusermount3: mount failed: Permission denied')
   await show()
@@ -456,11 +477,11 @@ test('nobody has to wait for a mount, and whoever does not, hears of its end', a
   await line('/home/user/filebridge/New web server')
   await user.click(button('Do not wait'))
   expect(screen.queryByRole('dialog')).toBeNull()
-  // Another dialog by then stays open.
+  // Another dialog by then stays open, and the question comes after it.
   await use('Backup server')
   mount()
   await said(/^“New web server” is in /)
-  expect(await screen.findByRole('dialog', { name: 'Use “Backup server” as a folder' })).toBeDefined()
+  await user.click(button('Cancel', await screen.findByRole('dialog', { name: 'Use “Backup server” as a folder' })))
   await screen.findByRole('dialog', { name: 'Is this web.example.com:22?' })
 })
 
@@ -1064,14 +1085,14 @@ test('what programs have met in a folder is said below it', async () => {
 test('a connection that is a folder is not deleted, and one whose folder is off says that it goes too', async () => {
   const { id, place } = await mounted('Backup server')
   await show()
-  await user.click(button('Delete Backup server'))
+  await askToDelete('Backup server')
   const still = await screen.findByRole('dialog', { name: '“Backup server” is still needed' })
   expect(still.textContent).toContain(`${place} shows its files. Unmount this folder first.`)
   await user.keyboard('{Enter}')
   await waitFor(() => expect(still.isConnected).toBe(false))
   await act(() => fake.volumes.unmount(id, false))
   await within(await line(place)).findByText('Off')
-  await user.click(button('Delete Backup server'))
+  await askToDelete('Backup server')
   const box = await dialog()
   expect(box.textContent).toContain(`It also forgets the folder ${place} on this computer`)
   await user.click(button('Delete connection', box))
@@ -1092,7 +1113,7 @@ test('a connection that was deleted without its folders goes off the list, and t
     throw new Failure('internal', 'not now')
   }
   await show()
-  await user.click(button('Delete Backup server'))
+  await askToDelete('Backup server')
   await user.click(button('Delete connection', await dialog()))
   await said('The connection is deleted, but its folders on this computer are still in the list.')
   await waitFor(() => expect(screen.queryByRole('listitem', { name: 'Backup server' })).toBeNull())
@@ -1107,13 +1128,13 @@ test('if the folders are not known, the question before a connection goes says s
   await store.signIn(fake.ticket())
   await show()
   await screen.findByRole('heading', { name: 'The folders of this computer could not be read' })
-  await user.click(button('Delete Backup server'))
+  await askToDelete('Backup server')
   expect((await dialog()).textContent).toContain('It is not known at the moment whether folders of this computer show it.')
 })
 
 test('a folder that comes while the question is open stops the deletion, and no button insists', async () => {
   await show()
-  await user.click(button('Delete Backup server'))
+  await askToDelete('Backup server')
   await dialog()
   // The page has not heard of it yet.
   fake.volumes.using = () => ['v_1']
@@ -1214,4 +1235,21 @@ test('a file in the tree of the fake disk is no place for a folder', async () =>
   await fillIn('Place', '/note')
   await finish()
   expect(await said('/note is a file. Choose an empty folder.')).toBeDefined()
+})
+
+test.each(['Change the sign-in of Backup server', 'Use as a folder: Backup server'])('a late question about a server takes no keys from “%s”', async (name) => {
+  const mount = holdMounts()
+  await show()
+  await use('New web server')
+  await finish()
+  await line('/home/user/filebridge/New web server')
+  await user.click(button('Do not wait'))
+  await user.click(button(name))
+  const other = await dialog()
+  mount()
+  await said(/^“New web server” is in /)
+  await within(await row('New web server')).findByRole('button', { name: /key/ })
+  expect(screen.getAllByRole('dialog')).toEqual([other])
+  await user.click(button('Cancel', other))
+  expect(await screen.findByRole('dialog', { name: 'Is this web.example.com:22?' })).toBeDefined()
 })

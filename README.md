@@ -32,7 +32,8 @@ What it can do now:
   what is there, and also save there if you want that,
 - sign in to online services such as OneDrive, Dropbox and Google Drive in the browser, also if the
   browser is on another computer,
-- keep connections, their passwords and sign-ins in an encrypted file,
+- keep connections, their passwords and sign-ins in an encrypted file, with notes, groups and a folder
+  for downloads,
 - take over connections that rclone and SSH know already,
 - ask before it trusts an SSH server, and stop when the key of the server has changed,
 - reach a server through one or more other SSH servers, as with `ProxyJump` in SSH.
@@ -51,8 +52,8 @@ What it cannot do yet:
   leads to another one,
 - open or preview a file on the screens,
 - show a server as a folder on macOS and Windows, and let programs save in the folder of an object store,
-- change the settings of a connection, except the user name, passwords, other secrets and the client ID:
-  remove it and add it again, after its transfers have ended or were cancelled,
+- change the server of a connection or most of its other options: remove it and add it again, after its
+  transfers have ended or were cancelled,
 - copy permissions, or symbolic links of this computer, which are skipped and named,
 - connect without encryption (plain FTP, `http://`), except to this computer,
 - keep connections or show this computer on Windows, where it only compiles.
@@ -414,6 +415,7 @@ and why. filebridge never changes these files, and later changes in them do not 
 - **Servers behind another one** (`ProxyJump`, or a `ProxyCommand` with `ssh -W` or `nc`) come over
   together with the server that leads to them. If that one is saved already, filebridge uses it. If it
   needs a password, you are asked for it.
+- **The description** that a connection has in rclone becomes its note.
 - **Left out** are settings that make a connection less safe, such as `no_check_certificate`.
 - **Not possible yet:** servers that SSH reaches through any other program, unencrypted servers, everything
   that starts a program on this computer, and connections of rclone that are built on others, such as `crypt`
@@ -513,6 +515,7 @@ filebridge cannot open your connections any more: it says so and changes nothing
 ./filebridge providers                      # every type of server and service
 ./filebridge providers sftp                 # the options of one
 ./filebridge connections change c_abcdefghijkl --secret pass    # a new password; signs in again if that is needed
+./filebridge connections change c_abcdefghijkl --label NAS --group Home --note "In the cellar"
 ./filebridge connections sign-in c_abcdefghijkl     # signs in again to an online service
 ./filebridge connections rm c_abcdefghijkl  # files on the server stay
 ```
@@ -530,6 +533,35 @@ what it leads to.
 `--secret NAME` asks for the value without showing it. When standard input is not a
 terminal, it reads one line for each secret instead. `--json` prints the engine's answers
 as they are, one in each line. `--help` explains every command.
+
+### Names, notes and groups
+
+On the screens, *More* (the three dots next to a connection) has *Change…* for its name, a note, its groups and
+two folders: the one that is shown first, and the one for downloads. *Open* shows both, side by side.
+*Duplicate…* makes a second connection to the same server. Above the list are a search, which looks at the notes
+too, the groups, the order, such as *Last used*, and *Short rows*.
+
+The commands below `connections` take the whole name of a connection in place of its ID, as long as only one
+has it:
+
+```
+./filebridge connections change NAS --group Home --group Backup    # exactly these groups; --no-groups for none
+./filebridge connections change NAS --start photos/2026            # the folder that is shown first
+./filebridge connections change NAS --download-to ~/Pictures       # for copies without a target:
+./filebridge cp c_abcdefghijkl:photos/2026/cat.jpg
+./filebridge connections change NAS --note - < note.txt            # not as an argument, because other users can read those
+./filebridge connections list --group home --sort used             # also: name, server, type
+./filebridge connections copy NAS --label "NAS, music" --root /srv/music
+```
+
+Only `cp` asks the server here, and transfers go on. A group exists as long as a connection is in it. A second
+connection has the same passwords and the same sign-in, except at Box and Jottacloud, where only one
+connection can use a sign-in: sign in to the second one there.
+
+As soon as a connection has a note, a group or one of the two folders, an older version of filebridge cannot
+open your connections any more: it says so and changes nothing. Notes are in the encrypted file with the
+passwords. The version before your last change, `connections.sealed.bak`, does not keep a text that you have
+taken out of a note.
 
 ## Online services
 
@@ -669,9 +701,9 @@ changes a file that it cannot open. `connections.sealed.bak` is the version befo
 change, with the same key.
 
 The list of transfers and of the trash is a file of its own, `state.db`, on Linux in
-`~/.local/state/filebridge`. It is not encrypted: it names files and servers, but holds no
-passwords. Without it, filebridge cannot put anything back, but the things are still in their
-folders.
+`~/.local/state/filebridge`. It is not encrypted: it names files and servers, and says when you have
+used each connection for the last time, but holds no passwords. Without it, filebridge cannot put
+anything back, but the things are still in their folders.
 
 Nobody can open the connections without their key. If the key is lost, stop the engine and
 move `connections.sealed` and `connections.sealed.bak` to another folder. Then begin again

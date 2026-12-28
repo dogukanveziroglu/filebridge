@@ -401,6 +401,15 @@ func (b *builder) keep(e *entry, c raw) (pinned ssh.PublicKey) {
 		if typ == "sftp" && name == "host_keys" && pinned != nil {
 			continue
 		}
+		if name == store.NoteOption {
+			note, err := connection.CleanNote(value)
+			if err != nil {
+				message, _ := asError(err)
+				e.note(found.LeftOut, name, "The description is left out: %s.", message)
+			}
+			e.view.Note = note
+			continue
+		}
 		switch policy.ImportOption(class, typ, name, value) {
 		case policy.Keep:
 			if slices.Contains(c.unreadable, name) {
@@ -769,7 +778,7 @@ func (b *builder) sameValue(typ, name, one, other string) bool {
 	form := b.form(typ)
 	class := form.classes[name]
 	one, other = form.oneWord(name, one), form.oneWord(name, other)
-	if one == other || class == "" || class == policy.Secret || class == policy.Through || name == "description" || policy.RunsOnServer(typ, name) {
+	if one == other || class == "" || class == policy.Secret || class == policy.Through || name == store.NoteOption || policy.RunsOnServer(typ, name) {
 		return true
 	}
 	if signIn, _ := policy.SignInOf(typ); signIn.Browser && name == "client_id" { // it says which program asks

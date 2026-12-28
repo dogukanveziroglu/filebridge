@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -36,6 +37,7 @@ type fake struct {
 	stopped bool
 	created wire.NewConnection
 	changed wire.ConnectionChange
+	copied  wire.NewCopy
 	forced  bool // by the last Delete
 	folder  wire.NewFolder
 	delay   time.Duration // the time that Create, Files and Trust need
@@ -74,6 +76,10 @@ func (f *fake) Create(ctx context.Context, n wire.NewConnection) (wire.Connectio
 func (f *fake) Update(_ context.Context, id string, c wire.ConnectionChange) (wire.Connection, error) {
 	f.changed = c
 	return wire.Connection{ID: id}, f.err
+}
+func (f *fake) Copy(id string, n wire.NewCopy) (wire.ConnectionCopy, error) {
+	f.copied = n
+	return wire.ConnectionCopy{Connection: wire.Connection{ID: "copy of " + id, Label: n.Label}, Notes: []wire.ImportNote{}}, f.err
 }
 func (f *fake) Check(context.Context, string) (wire.Check, error) { return f.check, f.err }
 func (f *fake) Files(ctx context.Context, id, path string) (wire.Listing, error) {
@@ -377,8 +383,32 @@ func TestUpdateConnection(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"id":"c_1"`) || f.changed.Options["pass"] != "new" {
 		t.Errorf("got %d %s, changed %+v", w.Code, w.Body, f.changed)
 	}
-	// A new label or address would otherwise seem to be saved.
-	wantError(t, f.do(http.MethodPatch, "/v1/connections/c_1", `{"label":"x","options":{"pass":"new"}}`, nil), wire.CodeBadRequest)
+	w = f.do(http.MethodPatch, "/v1/connections/c_1", `{"label":"NAS","note":"","groups":[],"start":"a/b","download_to":"/x"}`, nil)
+	want := wire.ConnectionChange{Label: new("NAS"), Note: new(""), Groups: &[]string{}, Start: new("a/b"), DownloadTo: new("/x")}
+	if w.Code != http.StatusOK || !reflect.DeepEqual(f.changed, want) {
+		t.Errorf("got %d %s, changed %+v", w.Code, w.Body, f.changed)
+	}
+	// Another address would otherwise seem to be saved, and a script that sends null for a variable has not set it.
+	for _, body := range []string{`{"label":"x","host":"other.example"}`, `{"label":"x","note":null}`, `{"options":null}`} {
+		f.changed = wire.ConnectionChange{}
+		wantError(t, f.do(http.MethodPatch, "/v1/connections/c_1", body, nil), wire.CodeBadRequest)
+		if !reflect.DeepEqual(f.changed, wire.ConnectionChange{}) {
+			t.Errorf("%s was passed on", body)
+		}
+	}
+}
+
+func TestCopyConnection(t *testing.T) {
+	f := newFixture()
+	w := f.do(http.MethodPost, "/v1/connections/c_1/copies", `{"label":"b","root":""}`, nil)
+	if w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), `"id":"copy of c_1"`) || !strings.HasSuffix(w.Body.String(), `"notes":[]}`) ||
+		f.copied.Label != "b" || f.copied.Root == nil || *f.copied.Root != "" {
+		t.Errorf("got %d %s, copied %+v", w.Code, w.Body, f.copied)
+	}
+	// Without a root the copy has the one of the first connection, and that is not what an empty variable means.
+	for _, body := range []string{`{"label":"b","root":null}`, `{"label":"b","options":{"host":"x"}}`, `[]`} {
+		wantError(t, f.do(http.MethodPost, "/v1/connections/c_1/copies", body, nil), wire.CodeBadRequest)
+	}
 }
 
 // What a route does not know is refused before anything happens.
@@ -386,7 +416,7 @@ func TestSurplusInput(t *testing.T) {
 	for _, target := range []string{
 		"GET /v1/engine?x=1", "POST /v1/engine/stop?x=1", "GET /v1/providers?x=1", "GET /v1/providers/sftp?x=1",
 		"GET /v1/connections?cursor=x&type=sftp", "POST /v1/connections?x=1", "GET /v1/connections/c_1?x=1", "PATCH /v1/connections/c_1?x=1",
-		"DELETE /v1/connections/c_1?dry_run=true",
+		"DELETE /v1/connections/c_1?dry_run=true", "POST /v1/connections/c_1/copies?label=x",
 		"DELETE /v1/connections/c_1?force=1", "DELETE /v1/connections/c_1?force=false", "POST /v1/connections/c_1/check?x=1", "POST /v1/trust/ch?x=1",
 		"POST /v1/ui/tickets?x=1", "GET /v1/ui/tickets/x?x=1", "POST /v1/ui/session?ticket=x",
 		"GET /v1/transfers?state=done", "POST /v1/transfers?x=1", "GET /v1/transfers/t_1?x=1", "DELETE /v1/transfers/t_1?files=true",

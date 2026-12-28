@@ -58,7 +58,7 @@ interface Held extends Omit<FolderView, 'partial'> {
 }
 
 /** What the engine says if there is no such folder. Nobody may think then that the list of before is only old. */
-const hasGone = ({ code }: EngineError) => code === 'path_not_found' || code === 'not_a_folder'
+export const hasGone = ({ code }: EngineError) => code === 'path_not_found' || code === 'not_a_folder'
 
 /**
  * Reads a folder, and again after `reload`. Another folder starts with nothing, and a late

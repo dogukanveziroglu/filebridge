@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest'
+import { noDetails } from '../fake/world'
 import { errorTitle } from './errors'
 import { askedServer, asksTheSame, dependentsOf, wayTo } from './jump'
 import type { Challenge, Connection } from './types'
@@ -9,6 +10,7 @@ const made = (id: string, jump?: string): Connection => ({
   type: 'sftp',
   root: '',
   options: jump === undefined ? {} : { jump: { value: jump } },
+  ...noDetails,
   built_in: false,
   counts: false,
   created_at: null,

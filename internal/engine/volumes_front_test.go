@@ -275,7 +275,7 @@ func TestCheckShutsTheGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := n.runtime.Replace("c_nas", map[string]string{"pass": hidden["pass"]}); err != nil { // not as the user, who tells the volumes too
+	if err := n.runtime.Edit("c_nas", func(c *store.Connection) error { c.Options["pass"] = hidden["pass"]; return nil }); err != nil { // not as the user, who tells the volumes too
 		t.Fatal(err)
 	}
 	if now, err := n.Volumes().Get(t.Context(), n.volume.ID); err != nil || now.State != wire.VolumeOn {

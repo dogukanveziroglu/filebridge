@@ -77,6 +77,8 @@ func (e *engine) needStore() map[string]error {
 		"get":    e.do(http.MethodGet, "/v1/connections/c_1", nil, nil),
 		"delete": e.do(http.MethodDelete, "/v1/connections/c_1", nil, nil),
 		"check":  e.do(http.MethodPost, "/v1/connections/c_1/check", nil, nil),
+		"change": e.do(http.MethodPatch, "/v1/connections/c_1", wire.ConnectionChange{Label: new("x")}, nil),
+		"copy":   e.do(http.MethodPost, "/v1/connections/c_1/copies", wire.NewCopy{Label: "x"}, nil),
 		"create": create, "files": files,
 	}
 }
@@ -227,7 +229,7 @@ func TestCriterion5WrongKeyAndDamage(t *testing.T) {
 		{"truncated header", func() { write(t, e.sealed(), good[:header/2]) }, store.Damaged, wire.CodeStoreDamaged, e.copyOfSealed()},
 		{"empty", func() { write(t, e.sealed(), nil) }, store.Damaged, wire.CodeStoreDamaged, e.copyOfSealed()},
 		{"newer version", func() {
-			write(t, e.sealed(), bytes.Replace(good, []byte(`"version":1`), []byte(`"version":3`), 1))
+			write(t, e.sealed(), bytes.Replace(good, []byte(`"version":1`), []byte(`"version":99`), 1))
 		}, store.Damaged, wire.CodeStoreDamaged, "a newer version of filebridge"},
 	} {
 		reset()
@@ -335,6 +337,8 @@ func (e *engine) checkFailedSave(damage, repair func()) {
 	wantCode(e.t, err, wire.CodeStoreSaveFailed)
 	wantCode(e.t, e.do(http.MethodDelete, "/v1/connections/"+before[1].ID, nil, nil), wire.CodeStoreSaveFailed)
 	wantCode(e.t, e.trust(challenge, wire.DecisionAccept), wire.CodeStoreSaveFailed)
+	wantCode(e.t, e.do(http.MethodPatch, "/v1/connections/"+before[1].ID, wire.ConnectionChange{Label: new("x"), Note: new("x")}, nil), wire.CodeStoreSaveFailed)
+	wantCode(e.t, e.do(http.MethodPost, "/v1/connections/"+before[1].ID+"/copies", wire.NewCopy{Label: "x"}, nil), wire.CodeStoreSaveFailed)
 	unchanged("after the failure")
 	_, err = e.list(ssh, "")
 	wantChallenge(e.t, err)

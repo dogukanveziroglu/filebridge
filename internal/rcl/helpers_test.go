@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"sync"
 	"testing"
@@ -21,13 +22,17 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// fakeStore is the in-memory store with two differences: saves of rclone can fail, and Add replaces
-// a connection, as an edit will do.
+// fakeStore is the in-memory store with four differences: saves of rclone can fail, Add replaces a connection, as an
+// edit will do, something can happen between two reads, and an edit can take long. Reads go on meanwhile, as with a slow disk.
 type fakeStore struct {
 	*store.Memory
 	mu         sync.Mutex
 	saveErr    error
-	replaceErr error // of SetOptions
+	replaceErr error                         // of Edit
+	editing    func(edit func() error) error // what Edit does in place of edit alone, if set
+	reads      int                           // of a connection
+	at         int                           // the number of the read before which then runs, or 0
+	then       func()
 }
 
 func newFakeStore() *fakeStore { return &fakeStore{Memory: store.NewMemory()} }
@@ -47,16 +52,71 @@ func (s *fakeStore) save(do func() error) error {
 	return do()
 }
 
+func (s *fakeStore) Connection(id string) (store.Connection, error) {
+	s.mu.Lock()
+	s.reads++
+	do := s.then
+	if s.reads != s.at {
+		do = nil
+	}
+	s.mu.Unlock()
+	if do != nil {
+		do()
+	}
+	return s.Memory.Connection(id)
+}
+
+// beforeRead lets something happen before the nth read of a connection from now on, or for a moment beside it, if it waits for the end of
+// the read. The function that it returns says whether that has happened, and waits for its end.
+func (s *fakeStore) beforeRead(n int, do func()) (hasHappened func() bool) {
+	done := make(chan struct{})
+	then := func() {
+		go func() {
+			defer close(done)
+			do()
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Millisecond):
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reads, s.at, s.then = 0, n, then
+	return func() bool {
+		s.mu.Lock()
+		has := s.reads >= n
+		s.at = 0
+		s.mu.Unlock()
+		if has {
+			<-done
+		}
+		return has
+	}
+}
+
 func (s *fakeStore) Add(c store.Connection) error {
 	_ = s.Delete(c.ID)
 	return s.Memory.Add(c)
 }
 
-func (s *fakeStore) SetOptions(id string, options map[string]string) error {
+func (s *fakeStore) Edit(id string, keys []store.TrustedKey, change func(*store.Connection) error) error {
 	if s.replaceErr != nil {
 		return s.replaceErr
 	}
-	return s.Memory.SetOptions(id, options)
+	edit := func() error { return s.Memory.Edit(id, keys, change) }
+	if s.editing != nil {
+		return s.editing(edit)
+	}
+	return edit()
+}
+
+// withOptions gives a connection new options, for Runtime.Edit.
+func withOptions(values map[string]string) func(*store.Connection) error {
+	return func(c *store.Connection) error {
+		maps.Copy(c.Options, values)
+		return nil
+	}
 }
 
 func (s *fakeStore) SetOption(id, name, value string) error {
