@@ -17,7 +17,7 @@ import (
 
 // stopWait is longer than the engine needs even if every step of its stop runs into
 // its time limit.
-const stopWait = 45 * time.Second
+const stopWait = 55 * time.Second
 
 func (a *app) engineCommand() *cobra.Command {
 	return a.group(&cobra.Command{Use: "engine", Short: "Run or stop the engine"},
@@ -38,6 +38,10 @@ func (a *app) engineRunCommand() *cobra.Command {
 			if err := dirs.UseTemp(); err != nil {
 				return err
 			}
+			neverPause(func() {
+				say(a.errOut, "The engine goes on, because programs that use a folder of it could not even be ended while it is stopped. Stop it with Ctrl+C or: %s\n",
+					a.command("engine", "stop"))
+			})
 			return engine.Run(cmd.Context(), engine.Options{
 				Dirs:        dirs,
 				KeyFiles:    vault.File{},

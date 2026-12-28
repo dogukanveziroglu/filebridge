@@ -44,16 +44,24 @@ unfinished copy there, and while something is in the trash of the connection. Wi
 the unfinished copy and the trash stay on the server, and filebridge can neither put anything back
 nor delete it for good.
 
-It is always refused while other connections lead through this one.`,
+It is always refused while other connections lead through this one, and while a folder of this computer shows
+it. Such folders that are unmounted are taken off the list too.`,
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			rest := ""
 			if force {
 				rest = "?force=true"
 			}
+			var volumes []wire.Volume
+			_, _ = a.call(cmd.Context(), http.MethodGet, "/v1/volumes", nil, &volumes) // nobody can ask for them afterwards
 			err := a.show(cmd.Context(), http.MethodDelete, connectionPath(args[0], rest), nil, nil)
 			if err == nil {
 				a.done("Removed.")
+				for _, v := range volumes {
+					if v.Connection == args[0] {
+						a.done(fmt.Sprintf("The folder “%s” in %s is off the list too.", v.Name, v.Place))
+					}
+				}
 			}
 			// A transfer that uses the connection has to end first.
 			if e := (*wire.Error)(nil); errors.As(err, &e) && e.Code == wire.CodeInUse && e.Details == nil {

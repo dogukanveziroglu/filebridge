@@ -11,7 +11,8 @@
 // replacefaults_test.go and replace_linux_test.go; those about moves to another connection are in
 // between_test.go, betweenfaults_test.go and betweenmounts_linux_test.go; those about servers behind others
 // are in jump_linux_test.go; those about object stores are in objects_test.go, objectfaults_test.go and
-// objects_linux_test.go. Those in browser_test.go use the web screens in a real browser.
+// objects_linux_test.go; those about folders of this computer that show a server are in volumes_test.go. Those in
+// browser_test.go use the web screens in a real browser.
 //
 // Wrappers and the config adapter cannot be reached through the API yet, so a part of the
 // criteria 1, 9, 14 and 17 is tested in internal/rcl. Criterion 18 is a manual one.
@@ -154,9 +155,10 @@ func prepare(t *testing.T, env ...string) *engine {
 	return &engine{
 		t: t, dirs: dirs, outside: outside,
 		// Nothing of the real user gets in, such as the address of an SSH agent, and above all
-		// not the vault with the user's passwords.
+		// not the vault with the user's passwords. And with a volume, the engine would hold up the
+		// sleep of this computer.
 		env: append([]string{"FILEBRIDGE_HOME=" + folder, "HOME=" + outside, "TMPDIR=" + outside, "PATH=" + os.Getenv("PATH"),
-			"DBUS_SESSION_BUS_ADDRESS=unix:path=" + filepath.Join(outside, "no-bus")}, env...),
+			"DBUS_SESSION_BUS_ADDRESS=unix:path=" + filepath.Join(outside, "no-bus"), "DBUS_SYSTEM_BUS_ADDRESS=disabled:"}, env...),
 		keyFile: filepath.Join(t.TempDir(), "key"),
 		log:     filepath.Join(t.TempDir(), "log"),
 		secrets: []string{testssh.Password},

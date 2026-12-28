@@ -2,7 +2,7 @@
 
 The engine is the Go program behind every filebridge app. It embeds rclone, owns all connections and state, and serves a private HTTP API to the command line tool, the web screens, and the macOS and Windows shells. `PLAN.md` holds the product decisions, `docs/coverage.md` the feature checklist.
 
-Built are the engine with its encrypted store, copying with its queue, the command line and the web screens, as listed in section 13; only the File Provider trial is missing there. Later parts are contracts to build against and say so. Written in December 2026 for Go 1.27.5 and rclone v1.76.1; source references such as `fs/newfs.go:87` are relative to that rclone tree. "Tested" means a throwaway program confirmed it on Linux while this document was written. "Unverified" means nobody has confirmed it yet.
+Built are the engine with its encrypted store, copying with its queue, the command line and the web screens, as listed in section 13; only the File Provider trial is missing there. Of phase 2, connections can be folders of this computer on Linux, in which programs can only read ([volumes.md](volumes.md)). Later parts are contracts to build against and say so. Written in December 2026 for Go 1.27.5 and rclone v1.76.1; source references such as `fs/newfs.go:87` are relative to that rclone tree. "Tested" means a throwaway program confirmed it on Linux while this document was written. "Unverified" means nobody has confirmed it yet.
 
 ## 1. Goals and non-goals
 
@@ -949,7 +949,7 @@ The engine sends no telemetry and no crash reports, and never updates itself.
 8. **`internal/api` and `internal/client`:** all checks and routes of section 7. Built-in `local` has root `/` and names the home folder; on Windows it is left out for now.
 9. **`internal/redact`** for logs and API errors.
 10. **CI** (GitHub Actions, pinned by commit): the web screens are built first and go into every program; their tests, also in a real browser with the fake and with the real engine; `go vet` and the tests of `scripts/test.sh` on Linux and macOS, which include the licence list and the import rule, in parts that run at the same time, with the race detector except for the parts that use SQLite most on macOS; `CGO_ENABLED=0` builds for linux/amd64, linux/arm64, darwin/arm64, darwin/amd64 and windows/amd64; `govulncheck`. The rules of the main branch ask for a pull request whose job `all checks` has succeeded.
-11. **CLI**, built with `github.com/spf13/cobra`. `--json` prints the API answer unchanged. An error is printed as its JSON body too, built again from the fields this client knows, and as text on standard error; other output escapes control characters. Secrets are read from the terminal or standard input, never from arguments; `-o` refuses secret options and addresses with a password. A script that imports says for whom each line of its secrets is (`--secret NAME:OPTION`, `--file-password`). The order of what is missing would not do: the file can have changed since, and a password would go to another server. An incomplete listing prints its warnings and exits with 1; `connections check` prints them and succeeds, because FTP servers and web pages never give a complete list.
+11. **CLI**, built with `github.com/spf13/cobra`. `--json` prints the API answer unchanged. An error is printed as its JSON body too, built again from the fields this client knows, and as text on standard error. The code of the error is behind the text, but in front of one that ends with a command, because people copy up to the end of the line. Other output escapes control characters. Secrets are read from the terminal or standard input, never from arguments; `-o` refuses secret options and addresses with a password. A script that imports says for whom each line of its secrets is (`--secret NAME:OPTION`, `--file-password`). The order of what is missing would not do: the file can have changed since, and a password would go to another server. An incomplete listing prints its warnings and exits with 1; `connections check` prints them and succeeds, because FTP servers and web pages never give a complete list.
 
 ```
 filebridge init --key-file PATH          create a store with its key in a file; a desktop does not need this
@@ -972,6 +972,8 @@ filebridge trash restore ID...           puts things back; [--detach]
 filebridge trash empty [CONNECTION]      deletes what is there for good; [--replaced | --deleted] [--transfer ID] [--older-than AGE] [--yes] [--detach]
 filebridge trash delete ID...            deletes only these for good; [--yes] [--detach]
 filebridge trash forget ID...            takes things off the list that nobody has found there; [--missing [CONNECTION]]
+filebridge mount ID[:PATH] [FOLDER]      shows a connection as a folder of this computer; [--name NAME] [--at-start]
+filebridge mounts [list] | rm NAME       also: filebridge unmount NAME|FOLDER [--force]
 filebridge transfers [ID]                also: pause ID | resume ID | cancel ID | retry ID | restore ID [--detach] | rm ID | clear
 ```
 
@@ -985,7 +987,7 @@ A place in `cp`, `mv`, `rename`, `rm` and `mkdir` is `ID:PATH` or a path on this
 
 `connections check` shows challenges too. At a terminal a new key needs the answer `yes`, a changed one the word `replace`. With servers on the way, there is one question for each, from the outside in. It says which server it is about, and through which one the key of a server behind another one came. Errors with `details.connection` name the command for that server. `connections rm` is refused while others lead through the connection, also with `--force`, and names them in the order in which they can be removed.
 
-**Not built yet:** file content through the API, moving, renaming and deleting in object stores other than S3, moving something out of any object store, editing connections beyond the sign-in, wrapper connections through the API, capabilities, accepting unencrypted servers, mounts, and imports from other programs than rclone and ssh.
+**Not built yet:** file content through the API, moving, renaming and deleting in object stores other than S3, moving something out of any object store, editing connections beyond the sign-in, wrapper connections through the API, capabilities, accepting unencrypted servers, writing into a volume, volumes on macOS and Windows, and imports from other programs than rclone and ssh.
 
 ### Acceptance criteria (automated tests unless stated otherwise)
 
@@ -1142,10 +1144,23 @@ With the real rclone below, and with values in place of the readers, which have 
 5. A wrong password at a server on the way lets the transfers of all connections behind it wait and names that server; with the right one they go on by themselves (`TestTransfersWaitForTheServerInBetween`), also if that server has a transfer of its own (`TestServerOnTheWayWithATransferOfItsOwn`).
 6. A server with `ProxyJump` is taken over together with the one on the way (`TestImportOfAServerBehindABastion`, `TestImportedWaysWork`).
 
+### Folders of this computer (automated, `internal/acceptance`, on Linux)
+
+1. `cp`, `tar`, `rsync` and `cat` read everything back with the same names, sizes, times and hashes, also with every name that is easily lost, and every change is refused (`TestVolume`). The same through every kind of server and wrapper, without the kernel: `TestReadThroughAVolume` in `internal/rcl/transfer`.
+2. A folder is mounted before anybody has answered the question about the key of its server, and works after the answer. A program in the way of an unmount is named, but not the command itself, and `--force` does not wait for it (`TestVolume`, `TestVolumeUnmountedFromInside`).
+3. What changes at the server is soon the same here, links are shown as what they lead to, a link that leads back is an error, and a folder that is gone is never an empty one (`TestVolumeFollowsTheServer`).
+4. If the server freezes, the first program has its error after 30 seconds and the next ones at once, a file that is being read ends with an error, and `kill -9` ends a program that waits. When the server or the cable is back, everything works without help (`TestVolumeOfAServerInTrouble`).
+5. If the engine is killed while programs read, while the page Files looks at the folder, or at any point of a mount, all programs and the engine end at once, and the next engine brings the folder back (`TestVolumeOfAKilledEngine`, `TestVolumeOfAnEngineKilledWhileItMounts`).
+6. A wrong password is sent once, however many programs ask, and the folder works again after the right one (`TestVolumeWithANewPassword`).
+7. A connection with a mounted folder is not deleted, also with `--force`, and takes its folders along when they are unmounted (`TestVolumeOfADeletedConnection`).
+8. After an end in order nothing is mounted, and nobody can write into the folder. The next engine brings back what is there at each start, also while the server is frozen (`TestVolumeAtStart`).
+9. A wrong path leaves nothing behind, and the right one works at the same place (`TestVolumeWithAMistakeInItsPath`).
+10. The lines for a backup in the manual leave the server out, whether its folder is mounted or not (`TestVolumeInABackup`).
+
 ## 14. Decisions deferred to later phases
 
 - **Phase 1:** more error texts that mean "sign-in failed" (rclone has no common type for it; SSH, FTP, SMB, WebDAV, HTTP, S3, the services with OAuth, Koofr, OpenDrive, Pixeldrain, Gofile and Seafile are recognised); certificate acceptance for FTP, Swift, Azure and Proton Drive; complete listings for FTP, and rules for the other backends that only log what they leave out (section 7); wrappers and inline remotes in an import; one-time codes at a server on the way, and FTP, WebDAV, S3 and SMB behind one.
-- **Phase 2:** conflict protection for mounts, because rclone's VFS uploads local changes over a changed remote file (`vfs/vfscache/item.go:894`), so a layer around the backend must compare versions first; a macOS mount that other local users cannot reach (FSKit, macFUSE or a warning); hiding engine memory from other processes on Linux, whose effect on FUSE is untested.
+- **Phase 2:** writing into volumes and conflicts, for which [volumes.md](volumes.md) has the design, with a core of our own in place of rclone's VFS, which uploads local changes over a changed remote file (`vfs/vfscache/item.go:894`); a macOS mount that other local users cannot reach (FSKit, macFUSE or a warning); hiding engine memory from other processes on Linux, whose effect on FUSE is untested.
 - **Phase 3:** rights of the extension's token; how change signals arrive while the app is closed.
 - **Phase 4:** our own OAuth registrations, except Google (section 15).
 - **Phase 5 or 8:** resuming half-finished files, which Cyberduck can do and rclone cannot.

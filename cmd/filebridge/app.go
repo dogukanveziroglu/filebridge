@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync/atomic"
 
@@ -90,10 +91,16 @@ func (a *app) rootCommand() *cobra.Command {
 		a.initCommand(), a.engineCommand(), a.statusCommand(), a.uiCommand(), a.providersCommand(),
 		a.connectionsCommand(), a.importCommand(), a.lsCommand(), a.trustCommand(),
 		a.cpCommand(), a.mvCommand(), a.renameCommand(), a.rmCommand(), a.mkdirCommand(),
-		a.trashCommand(), a.transfersCommand())
+		a.trashCommand(), a.transfersCommand(),
+		a.mountCommand(), a.mountsCommand(), a.unmountCommand())
 	root.PersistentFlags().StringVar(&a.home, "home", "", "keep all files of the engine below this `folder` (default $FILEBRIDGE_HOME, or the standard folders of the system)")
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "print the engine's answer as JSON")
-	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		if strings.HasPrefix(err.Error(), "unknown shorthand") {
+			err = fmt.Errorf("%w. If this is a name, write -- and a space in front of it", err)
+		}
+		return usageError{err}
+	})
 	return root
 }
 
@@ -161,6 +168,10 @@ func connectionPath(id, rest string) string {
 	return "/v1/connections/" + url.PathEscape(id) + rest
 }
 
+// endsWithCommand finds texts with a command at their end. Whoever copies it takes everything up to the end of the line, so nothing may
+// stand behind it.
+var endsWithCommand = regexp.MustCompile(`(?i)\b(with|use|see): \S.*$`)
+
 // report prints an error and returns the exit code.
 func (a *app) report(ctx context.Context, err error) int {
 	if err == nil {
@@ -207,7 +218,11 @@ func (a *app) report(ctx context.Context, err error) int {
 		}})
 	}
 	a.explain(ctx, err)
-	say(a.errOut, "filebridge: %s (%s)\n", e.Message, string(e.Code))
+	if endsWithCommand.MatchString(e.Message) {
+		say(a.errOut, "filebridge: %s: %s\n", string(e.Code), e.Message)
+	} else {
+		say(a.errOut, "filebridge: %s (%s)\n", e.Message, string(e.Code))
+	}
 	// The other fields with a name of their own are not something a user has typed.
 	isOption := e.Code == wire.CodeOptionInvalid || e.Code == wire.CodeOptionDenied
 	if isOption && e.Details != nil && !strings.Contains(e.Message, e.Details.Field) {
@@ -238,6 +253,9 @@ func (a *app) report(ctx context.Context, err error) int {
 	}
 	if e.Details != nil && len(e.Details.Connections) > 0 {
 		a.sayNeededBy(ctx, e.Details.Connections)
+	}
+	if e.Details != nil && len(e.Details.Volumes) > 0 {
+		a.sayShownAs(ctx, e.Details.Volumes)
 	}
 	return exitError
 }

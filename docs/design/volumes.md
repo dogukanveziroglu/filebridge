@@ -1,6 +1,6 @@
 # A connection as a folder of this computer
 
-This belongs to `engine.md`: sections 7 (lists), 8 (gates, trash, replacing), 9 (what a volume is) and 11 (risks). Part 1 is being built, for Linux. This document grows with it: what is missing here comes with the code that it describes, also sections that are named already. *Tried* means that a trial on Linux has shown it, with kernel 7.0, go-fuse 2.11.0 and `fusermount3` 3.18, and *read* that it is in the source or the documentation. What nobody has checked is called open.
+This belongs to `engine.md`: sections 7 (lists), 8 (gates, trash, replacing), 9 (what a volume is) and 11 (risks). Part 1 is built, for Linux, without its screens, and nothing of part 2. *Tried* means that a trial on Linux has shown it, with kernel 7.0, go-fuse 2.11.0 and `fusermount3` 3.18, and *read* that it is in the source or the documentation. What nobody has checked is called open.
 
 Every program can then open, search and copy the files of a server, as if they were on this computer. The kernel asks, and the engine answers. A program that waits for the kernel can often not even be ended, so the first rule is about time.
 
@@ -185,7 +185,7 @@ This holds for look, list and open. *A read is always "Input/output error"*, bec
 - **The first file.** Before anybody else uses the mount, the front opens a file in it that is only for this, polls it once and closes it. It answers the poll and the `FLUSH` of the close with `ENOSYS`, and the kernel never asks for either again. *The poll:* otherwise a Go program that serves a mount and opens a file in it can wait for itself, and nothing ends it: with one processor every time, with two or four now and then (*tried*; go-fuse does the same if it mounts by itself). *The close:* no signal ends a program that waits for this answer, not even `KILL`, and each program that ends closes its files; so with an engine that is stopped they all stay (*tried*). Part 2 needs the close of writers, and then only the files of readers can leave it out (`FOPEN_NOFLUSH`). The front asks all of this in a thread with a table of open files of its own, or an engine that is killed in that moment could not end.
 - **Names that the kernel remembers** cost about 470 bytes each in go-fuse, and the kernel gives them back only when memory is short. With more than 200,000, the front tells it to forget files (`NotifyEntry`), the oldest first: 142 MiB became 51 in a second (*tried*). Only files, or a shell could lose the folder in which it stands; only in folders about which nobody has asked for a minute, and never inside a request, because the kernel locks the folder for that (*read*).
 - **What can be missing** (`mount_unavailable`): `/dev/fuse`, or `fusermount3` in `PATH`, `/usr/bin` and `/bin`. Or the system refuses the place: the AppArmor profile of Ubuntu allows only the home folder, `/mnt`, `/media`, `/run/user/<id>` and `/tmp` (*read*). The text of `fusermount3` is passed on.
-- *Programs that look for changes* (inotify) hear nothing of the server. A window has to be loaded again.
+- *Programs that look for changes* (inotify) hear nothing of the server. A window has to be loaded again. The manual says so.
 
 ## 6. The life of a volume
 
@@ -240,6 +240,27 @@ Four questions are left. The front asks for its first file, and answers that by 
 
 New in `details`: `missing` (`fuse3`, `/dev/fuse`), `programs` (`[{pid, name}]`), `volumes` (ids).
 
+**Commands**
+
+```
+filebridge mount ID[:PATH] [FOLDER] [--name NAME] [--at-start]
+  “NAS” is in /home/ada/filebridge/NAS. Programs can read there, but not write yet.
+filebridge mounts [list]
+  NAME   FROM         FOLDER                      STATE
+  NAS    c_…:         /home/ada/filebridge/NAS    on, at each start
+  work   c_…:docs     /home/ada/filebridge/work   waiting: the server does not answer
+filebridge mounts rm NAME
+filebridge unmount NAME|FOLDER [--force]
+```
+
+- `mount` makes the volume, or takes the one with the same connection, path and place, and mounts it. `--at-start=false` takes back what `--at-start` has chosen, and mounts it all the same; without the option, that stays as it is. Then it checks the connection, and lists the folder if that is not all of it, through the API: so a question about a server key or a wrong password is asked at the terminal, as by `ls`, and the gate knows of it before a program does. If the engine has heard already that the server refuses the sign-in, that is the answer, because a second wrong password can lock an account. Every other reason of the engine can be over since its last try, so the server is asked. If that fails, it says why, and that it is mounted all the same; exit code 1.
+- *A mistake in the path.* If the server says that there is no such folder, or that it is a file, and this command has made the volume, it takes it away again and gives only the error. The same if the mount fails. Otherwise the volume would be in the way of the corrected command. One that was in the list before stays, because the disk of a server can be missing for a while; then the command says how to remove it.
+- *A name that begins with a hyphen,* such as `-config` for the folder `.config`, has `--` in front of it in every command that is printed: `filebridge unmount -- -config`.
+- `connections rm` names the folders that go off the list with the connection.
+- `mounts` also says what helps, once for each server that somebody waits for: the command for a new password, or the question about a key.
+- `unmount` keeps the volume in the list. If it is in use, it names the programs and ends with 1. It leaves its own folder before it asks the engine: a shell that stands in the volume starts it there, and it would name itself.
+- *Texts:* "This computer cannot show servers as folders yet. Install the package fuse3, for example with: sudo apt install fuse3" / "This computer has no /dev/fuse. In a container, it has to be passed on." / "LibreOffice (4711) uses this folder. Close it, or use --force: then the folder is unmounted at once, and the program keeps the files that it has open. A terminal counts too, as long as it is in this folder." / If nobody is found: "Something uses this folder, and nobody can say what. Close the programs that have shown it. If that does not help, use --force."
+
 ## 8. Threats and accepted risks
 
 | Threat | Defence |
@@ -258,7 +279,7 @@ New in `details`: `missing` (`fuse3`, `/dev/fuse`), `programs` (`[{pid, name}]`)
 
 Accepted:
 - *Every program of this user can read the files of the server* while the volume is on, also one that could not reach the server. That is what a folder is.
-- *Backup programs, search programs and some indexers* that go through the home folder read all of the server. They have to leave the folder out by its name (`rsync --exclude`, `tar --exclude`). The options for one file system are not enough: the kernel does not let root look at the mount of another user, not even to find out that it is one, so such a backup ended with an error every night, and `rsync` did not delete old files any more (*tried*).
+- *Backup programs, search programs and some indexers* that go through the home folder read all of the server. They have to leave the folder out by its name (`rsync --exclude`, `tar --exclude`). The options for one file system are not enough: the kernel does not let root look at the mount of another user, not even to find out that it is one, so such a backup ended with an error every night, and `rsync` did not delete old files any more (*tried*). The manual and the help of `mount` say so. See the open question about the place.
 - *A server that lets a file be changed in place,* as SFTP: whoever reads in that moment can get a mix, as on every disk. A change after the last request, with the same size and within one step of the clock of the server, is not seen. If the clock of the server is wrong by hours, the rule about 3 seconds does not help. And if a program gives a file a time of its own choice, two versions with the same size and time are one for us: the kernel can go on showing the old content, for an hour at most. For the usual times of packages that does not happen, see section 3.
 - *`cp` can say once that a file was replaced* while it was copied: the size of a document was found out, or the file was changed between two of its looks. It ends with an error and copies nothing, and the next try works (*tried*).
 - *The kernel keeps the plain content* of an encrypted folder in its memory, and can write it into the swap space, as for every file that a program reads.
@@ -268,7 +289,7 @@ Accepted:
 - *A disk that is missing at the server, and nothing shows it.* If the disk is mounted into a folder in the volume, without a link, an empty folder is in its place, as if somebody had deleted everything. Apache as a WebDAV server, and Samba in some versions and settings, do not list a link that leads nowhere at all. Then the list has no error, and a program that mirrors deletes its copies, as it does with the same folder on a disk of this computer.
 - *A frozen disk of a healthy server* costs a program 30 seconds for each file from which it reads.
 - *A program that needs the server just when the computer goes to sleep* gets an error. Without logind, or if a program asks again and again without a pause, the computer can still refuse to sleep.
-- *An engine that is stopped* (`kill -STOP`) answers nobody, and a program that waits for it cannot be ended before it goes on or is killed (*tried*).
+- *An engine that is stopped* (`kill -STOP`) answers nobody, and a program that waits for it cannot be ended before it goes on or is killed (*tried*). Ctrl+Z in its terminal does not stop it.
 - *Everybody on this computer can read in the table of mounts* what a volume is called and where it is, but not what is in it.
 - *A program that ignores errors* takes a list for complete that is not. We cannot make it listen.
 - *Programs that follow a growing file* see nothing new (*tried* with `tail -f` and `-F`): a new version is a new file, and nobody tells them of it.
@@ -558,7 +579,137 @@ CREATE INDEX volumes_by_connection ON volumes (connection);
 | streams, `Room`, space, `Lost` | `internal/rcl/transfer/{open,stream,space}.go`, `internal/rcl/{reading,listing,parts,sftp,lost}.go` | `open_test.go`, `lists_test.go`, `space_test.go`: every backend of the tests, also through wrappers, with random reads against the file; servers that ignore ranges, end early, send too much or freeze; files that change between two parts; what is left at the server afterwards. `open_dead_test.go`: dead disks of healthy servers, also behind lenses, and a stream beside a transfer with two connections. `volume_test.go`: the same servers through the core and the gates |
 | the core | `internal/volume/{common,core,list,read}.go` | `core_*_test.go`: a server in memory with a clock of its own, for every row of the tables in sections 3 and 4, and a model that changes files, breaks off and freezes at random, with one question: is each answer right, or an error? |
 | the gates | `internal/queue/{visit,gate}.go` | `visit_test.go`: a wrong password for 50 programs is sent once, also beside a film, a list and a copy from before; dead folders and frozen servers beside transfers, and a model with both |
-| the front | `internal/volume/fusefront` | the real kernel with a view in memory: errors, signals, numbers and versions of files, mounts that are killed, cut, moved, covered or unmounted by somebody else |
+| the front, the commands | `internal/volume/fusefront`, `cmd/filebridge/mount.go` | the real kernel with a view in memory: errors, signals, numbers and versions of files, mounts that are killed, cut, moved, covered or unmounted by somebody else |
 | the service, the engine, the API | `internal/volume/{service,mount,place,rows,dead,events}.go`, `internal/engine/{volumes,sleep,own}.go`, `internal/api/volumes.go` | a front in memory: every state, a crash between any two steps, each check of a place, `Behind`; sleep with a logind of the test |
+| all together | | `internal/acceptance/volumes_test.go` with the built program and the usual programs of the system. `engine.md`, section 13, has the list |
 
 **How the tests run.** `scripts/test.sh mounts`, or `go test -exec "$PWD/scripts/alone.sh unshare -Urm" ./internal/volume/fusefront`: in a user and mount namespace the tests may mount without root, and nothing is left when they end. `alone.sh` alone is not enough, because it gives its rights away. A test that cannot mount is skipped, and `scripts/test.sh` lists those that must have run (`need`). In the CI they also run without the namespace, with the package `fuse3`: only there `fusermount3` is a program with more rights, as for people. A test never mounts outside of its own temporary folder.
+
+# Part 2: writing
+
+Nothing of this is in the first release. It is here so that part 1 does not stand in its way, and so that somebody can attack it.
+
+## 11. The rules for writing
+
+### The spool and its changes
+
+A **change** is a file that programs have written and that is not at the server yet. Its content is in the **spool**, a folder in the state folder, in files with a number as their name and the mode 0600. A row in the database says to which place it belongs. There is one change for each place at a server, also if two volumes show it: two programs on this computer share a file, as on every disk.
+
+**A version that was closed is never written to again.** So a change has up to two files: its last **whole** version, and the next one, which is being written. The first write after a close begins a new file. It is a copy of the whole one, for which many disks need no room, or empty if the program has emptied the file. The older file goes when it was sent, or when the next one is whole and no upload reads it any more. Otherwise a crash, a full disk or the end of an upload could take away a version whose `close` had succeeded (*tried*, as a search through every order of these steps).
+
+**A writer** is an open file that has written to the change, or has emptied it, since its own opening. The next version is whole when its last writer has gone. The end of one `close` does not say that: a shell that starts a child closes the file once for each of them, and half a file would have taken the place of a good one (*tried*). And an open file that has not written holds nothing back: LibreOffice keeps a document open for writing all day, also right after each save (*tried*).
+
+A change remembers its **base**, the only version that may be replaced: size, time and, if the content was read, its hash; or "nothing". When a change begins, that is the version that this program has last read at this place in the volume, or has saved there itself. If it has done neither, or opens the file to append to it, it is what the server has at that moment. Otherwise the edit that somebody else has made between reading and saving would be replaced without a word (*tried*). In a rename over a file, the program that renames counts. A program is a process and its start, and `View.Open` gets it in this part; the core remembers the last 10,000 pairs of program and file. When the kernel tries once more after `changed`, that changes no base.
+
+| State | Meaning | Next |
+|---|---|---|
+| `open` | a program has it open for writing, and has written nothing yet or is a writer | the last writer goes: `settling`. The last one goes without having written: the row goes too, and nothing is sent |
+| `settling` | whole for less than 2 seconds. Editors save in several steps, and a rename or a new write in this time costs no upload | `queued` |
+| `queued`, `sending` | a step of the queue | gone, or `failed` |
+| `failed` | the server has refused it for good | the user: try again, save a copy, give it up |
+| `incomplete` | a write has failed here, for example on a full disk | the same; it is never sent by itself, because a part would replace a good file |
+| `interrupted` | the engine has ended while it had a writer | the same |
+| `deleted` | it was deleted, or another file was renamed over it, before it was sent | put back; or gone after 7 days, and earlier if the spool needs the room, the oldest first |
+| `kept` | a name that stays on this computer | gone when it is deleted, or with the volume |
+
+**What programs see.** At the place of a change they find its newest content, also in `failed`. A version that is `incomplete`, `interrupted` or `deleted` has left its place, as a change of its own: programs see what is there without it, which is the whole version before it, the file of the server or nothing. A new change can begin there, and the old one is only in the list for the user. Otherwise the next program would go on with half a file. For such a change, the place is only where it was: no rename and no deletion alters that, and "try again" looks for the folder first and asks for another one if it is gone.
+
+**Opening for writing.** 1. The gate must be open and the server is asked what is there, as in section 3. 2. One transaction writes the row with the base. 3. Without `O_TRUNC` the whole file is fetched into the spool. 4. Only then the program has its file. So no byte of a program is ever taken before the engine knows what it will replace. Fetching only parts comes later.
+
+**Writing** goes into the spool, and the front does not let the kernel hold writes back, because errors would come too late. Before the first write of a new version, the database says that its file is being written; so after a crash nobody takes a half-written file for a whole one. If a write fails, the program gets that error, and this version is `incomplete`; the whole one before it is sent as before.
+- *Appending:* what comes through a file that was opened with `O_APPEND` goes to the end of the file in the spool, whatever position the kernel names. Each mount has its own idea of the end, and two programs that append through two volumes would write over each other's lines (*tried*).
+- *Emptying:* the front asks the kernel to send that together with the open (`CAP_ATOMIC_O_TRUNC`, which go-fuse leaves out). Otherwise nobody can say which open file has done it (*tried*). A new size for a path that is not open is an open, a write and a close in one.
+
+**`close` and `fsync` mean: safe on this computer.** Both wait until the file is on the disk, and a close also writes down when it was. So whoever has seen no error has lost nothing: the version is sent, or it is in the list, which can say "closed at 18:04, nothing was written after that". That it is whole is written down a moment later, when the kernel lets go of the writer (`RELEASE`), because no program waits for that. A file that is still mapped after its close has a writer until then.
+
+**The limit.** The spool has at most 10 GiB (a setting) and leaves 1 GiB of the disk free. After that a write is "No space left on device". What waits is never deleted to make room, only what is `deleted`.
+
+**An encrypted folder** has its files in the spool as they are, without encryption, until they were sent. The question about writing there says so. *Open:* whether the spool is encrypted for such a connection.
+
+### What a crash leaves
+
+| The engine ends | The next one finds | and does |
+|---|---|---|
+| after the row, before the first write | a row without a version of its own | deletes it and what was fetched: no program has written anything |
+| while there is a writer | a file that is being written, and perhaps a whole one | the first is `interrupted`, because it can be half-written; the whole one is sent |
+| in every other state | the same state | goes on, or waits for the user |
+| during the upload, or between it and its name | a row in `uploads`, as for every copy | the rules of the queue: discard, or finish by looking |
+| after the file has its name, before the database knows | the same row | the look finds it; then one transaction ends the row and the version that it has sent, and no newer one |
+| during a rename or a deletion | a row in `uploads`, as for every move | the look finds out; the places of the changes go along in the transaction that ends it |
+| before the file in the spool is deleted | a file without a row | deletes it |
+| *power failure* | the same, because each close waits for the disk | the same |
+
+### Sending
+
+A step of the queue sends the whole version of a change when 2 seconds have passed and nobody has begun to write the next one, at the same time as copies and by the same rules: `Upload` with proof, then `Commit` if the base was "nothing", else `TrashFolder` and `Replace` with `Old.Seen` = base. So the version before is in the trash, and nothing is overwritten. An outage shuts the gate and costs no attempt.
+- *The source* is no path of "This computer", because `ownFiles` refuses the folders of the engine. It is a connection of its own for the spool, which no client can name and `ownFiles` allows only for this step.
+- *Somebody writes while it is sent.* That goes into another file, so the copy is no mix, and what is `queued` or `sending` goes on. The number of the file is the **revision** of the change, and it is also in the row in `uploads`. So an upload ends only the version that it has sent. If the change has a newer one then, or somebody has it open, the row stays, and its base is our file as the server has shown it before it got its name; a look afterwards could already show the file of somebody else. The same holds for another change that was renamed to this place meanwhile. Without this, the last line was lost three times out of three (*tried*).
+- *The folder can be another one.* After a restart of a server, a disk can be missing, and an empty folder is in its place. So a change remembers up to three other names that the last list of its folder had, without those that were deleted through the volume. If its base is not there, or is "nothing", it is only sent if one of these names still is, or if a new file had no others beside it. If not, it waits with `path_not_found`, and the user can say "send it all the same". The step never makes a folder.
+- *A weak base* (only a size): the content at the server is compared with the hash of the base first. If there is no hash, because the program has emptied the file, the same size counts as the same file; the old one is in the trash anyway.
+- *A program that never closes,* such as a database: nothing is sent, and the list says since when. "Send it now" sends a copy of the spool file.
+
+**Conflicts.** `Replace` says `changed`, or `Commit` says that the name is taken: the change goes to `name (conflict 2026-12-26 18.04).ext`, as a new file, and the user is told. A second one in the same minute gets a number behind the time. If the program saves again under the old name, its base is what it has saved before. So it replaces the file of the conflict, and that of the other one stays. If the base was deleted by somebody, the change gets the name again, because it is newer.
+
+**Times, versions and numbers.** A server can keep less exact times than a program has set. As long as the server has exactly what we have sent, the volume shows the time of the program and the same version. Otherwise editors say after each save that somebody else has changed the file. A change also keeps the `Node.File` of the file with which it has begun, while it is written, in a rename and after it was sent; a new one comes only with a version that we have not sent. Its `Version` is another one after each write, and a front that sees one that did not come from its own writes lets the kernel forget the content. If the number came from the version, two programs that append to one log would lose lines, and SQLite would stop with "attempt to write a readonly database" (*tried*).
+
+**What stays on this computer** (`kept`): the lock files of office programs, `.~lock.*#` and `~$*`. They are shown in the volume, and those with content are named before a volume is removed. The price: colleagues do not see who has a document open. Each rename decides anew. From such a name to another one, the change is `settling`, with the base of its new place. From another name to such a one is `EXDEV`, and programs copy. So the list has only names that no program uses on the way to a real one: `rsync` first writes `_config.yml` as `._config.yml.XXXXXX`, and with `._*` in the list it was never sent (*tried*).
+
+### Names
+
+- **Which names are refused:** every name of section 3 that is not shown, with "Operation not permitted". A file manager then offers to delete for good, and that goes to our trash. If the server ignores case, a name that differs from an existing one only in case is "File exists".
+- **Make a folder:** at once, with `MakeFolder`.
+- **Delete.** A file at the server goes to the trash of the connection with one rename, by the queue, and the program waits for the answer, 30 seconds at most. If nobody knows how it has ended, the program gets an error, and the row stays as for every move. A change of the file, or one that the server has never seen, becomes `deleted`, and is an item of the same deletion; "put back" makes it a change again. Otherwise somebody who has moved 500 pictures into the volume, and deletes the folder by mistake, gets back only those that were sent. If it is just being sent, the copy is discarded. Only what is still `settling` or `kept` is gone at once, such as the temporary files of an editor. A file that is deleted while a program has it open loses its name, and what is written into it afterwards goes with the last close.
+- **`rm -r`** deletes the files first, each into the trash beside it, and then the folder, in which this trash is. So `rmdir` is allowed if a complete list shows nothing but names of ours, and no change is open there. Then the folder goes to the trash of the one above, and the places of what is in it change in the same transaction. Putting a file back needs the folder first; the button for the whole hour does both.
+- **Rename.** *A change that the server has never seen:* only its row changes. If a file has the new name, the base is the version of that one, by the rule above. If another change has it, the base of that one is taken over, and that one is `deleted`, or gone if it was still `settling`. This is how most editors save, and the temporary name never gets to the server (*tried*). *A file at the server:* `Move` by the queue; a change of it gets the new place in the same transaction. *A folder:* the same for all changes below it. *One that is being sent:* the rename waits for that, 30 seconds at most, then "Device or resource busy". *Over a file that exists:* "File exists" at first, because replacing in a move is not built. *Into another volume:* `EXDEV`, and programs copy and delete by themselves.
+- **Times** can be set on a change; for a file at the server that is "Operation not supported" at first. Permissions and owners are accepted and do nothing, because `tar` and `cp -p` would fail otherwise. Links, devices and extended attributes are "Operation not supported".
+
+**One transfer for each hour and volume,** with the operation `volume`: "In the folder NAS: 212 deleted, 3 sent". Otherwise `rm -r` would fill the list. Its deletions are one operation in the trash, so one button brings them back. It reserves nothing as a whole; each item reserves its place only from its beginning to its end, or a copy into the same folder would wait for an hour.
+
+**Order with everybody else.** A rename, a deletion or a copy that is asked for elsewhere is `in_use` if a change that was not sent is at, below or above its place. A program that touches something with which a transfer works gets "Device or resource busy".
+
+**The end.** *Unmount:* what waits is sent also without the folder. *The engine:* no new opens for writing, up to 5 seconds for programs to close, then the volumes go; what still has a writer is `interrupted`. *A volume or a connection with changes* cannot be deleted, also not with `force`: only the user gives a change up, one by one, with a question. What is `deleted` counts as what is in the trash of the connection.
+
+**Which connections can be written to:** those for which `Replace` works. Object stores, `union`, `chunker` and `compress` stay read-only, with the reason.
+
+**Tables:** `changes` with number, place, place without case, base, hash of the base, `File`, the numbers of its whole file and of the one that is being written, state, size, time, time of the last close, up to three other names of its folder, error, times. The place is unique among those that have not left it (a partial index over `state`). `uploads` gets the number of the file that it sends, `items` the kind of a step. `sent` has what the server still has from us: the place, size and time at the server, and the time of the program and `File`, for the last 10,000 files.
+
+**The routes** for people: the list of what was not sent, with state and reason; try again, save a copy, give up, send now. The status bar says "2 files not sent yet".
+
+**Later:** of the versions that we have sent ourselves within one hour, and that nobody else has touched, only the first stays in the trash.
+
+## 12. What macOS and Windows need from the core
+
+- **macOS** gets a second front: an NFS server on `127.0.0.1` with `mount_nfs`. *NFS has no open and no close.* So a front may open a reader for each request, and streams that belong to the volume and not to an open file are made for that. In part 2 a version is whole after 10 seconds without a write, and `COMMIT` is what `fsync` is here. NFS does not say which program asks; the version that was shown with the handle is the base there.
+- *Handles* are 32 random bytes for a path and a `Node.File`, because NFS has no login, and the path to mount works once (*tried* with a client in Go). `changed` is `NFS3ERR_STALE`, for which the client looks again.
+- *Answers that take long:* Finder is said to give a server up. The front calls with a time limit of 10 seconds and then answers "try again" (`JUKEBOX`); the core goes on with the work, as for a program that was ended. That is why no call of `View` may depend on its `ctx` to be useful.
+- *Files of the system,* such as `.DS_Store`, `._*`, `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems` and `.apdisk`, are `kept` there. So the list of such names belongs to the front.
+- *Names:* Finder can ask in another Unicode form than the server has. `shown` gives one form there, and the front turns each question into the same one. On Linux both forms are two names.
+- **Windows:** `Node` has no permissions and no numbers, and paths have `/`. `shown` has to change names that Windows refuses, and the core gets a second function that compares names without case; of two names that differ only in case, one is shown with another name. Whether Cloud Files or a drive letter comes first is for phase 6; both can be built on `View`.
+
+# At the end
+
+## What was tried, and what was not
+
+*Tried,* with programs outside of the repository, in a namespace of their own, on kernel 7.0:
+- A core and a front of 500 lines over the SFTP backend and the SSH server of our tests, with streams as in section 3: 600 files open with 7 streams; 20 programs that read 4 MiB each at the same time, right, with 8 streams; a file that grew after the list; a frozen server: `kill -9` after 1 second, the first program after 30 seconds, the next two in 5 ms.
+- For the kernel alone, with a file system in memory: which error a program sees at an open and at a read, also mapped; one retry after `ESTALE`, not two; numbers of files and folders; old and new version open at once; order of reads with and without `SyncRead`; opens while another program waits; signals of six kinds; an error at the end of a list, with `ls`, `find`, `cp`, `rsync`, `gio`, Python and a shell; names with `/` and with 300 bytes; `ls -l` of 20,000 names; files without a size, with `cat`, `cp`, `rsync`, `tar` and Python.
+- Our own call of `fusermount3`; a closed folder below the mount; an unmount while a file is open, with and without `-z`; an engine that was killed; finding programs while a read waits.
+- An engine that asks its own mount and is killed, or ends by itself: what stays, how the next one can see it, and what `abort` does; a program with one processor that opens a file of its own mount; `INT` and `TERM` for `cat`, Python, `rsync` and bash; two programs that look for one name; a folder above a mount that gets another name; a copy of the mounts in a container; mapped files; what 300,000 names cost, and how to get it back; the stops before sleep, with the engine stopped first.
+- The rules of section 11, in front of the real kernel with a server in memory: shells and their children, LibreOffice, vim, Python, `rsync`, SQLite, two programs that append, and a second computer that saves between reading and saving.
+- rclone's `http` backend with a server that ignores ranges; jumps over SFTP with rclone's reader and with a request of our own; connections that are lost before a list, before an open and in the middle of a file.
+- The contract as Go code and the table as SQLite.
+
+Everything of part 1 also has tests, see section 10.
+
+*Not tried:* what root sees outside of a namespace; a real sleep of the computer, and the real logind; a real desktop with Nautilus, Dolphin or a search program; kernels before 7.0, on which a read may name its reason; the check for harmless signals with programs in a container; every service on the internet; macOS and Windows; everything of part 2 that is not called *tried*.
+
+## What is open
+
+1. **The place.** In the home folder, every backup of the home folder without an exception downloads the servers. `/run/user/<id>/filebridge/<name>`, with a link in `~/filebridge`, would prevent that, because these programs do not follow links. But file managers may not show it at their side, and it is gone after the session. A question for the owner, before the first release: a place is hard to change later.
+2. **Times of S3 and of FTP in lists** are only those of the last upload, or of the minute or day, see "The time of a list" in section 3. Is that good enough for programs that sort by time, or does a program that asks for the details of one file need the exact one?
+3. **A file that grows all the time,** such as a log: if it changes between each look and the open after it, a program gets "Stale file handle" each time. Is it enough to compare only the beginning of its life, or should such a file be shown as weak?
+4. **Baloo of KDE** and other programs that index the home folder: does the type keep them out?
+5. *Settled:* **the CI** has a `/dev/fuse` that works. All tests of the front run there in a namespace, and once more as a normal user outside of one, with the `fusermount3` of the system.
+6. **FTP servers without `MLST`:** a question about one file is a list of its whole folder there (*read*). A stream asks for `SIZE` and `MDTM` instead, on its own connection, as it asks for `MLST` where the server has that. A server that does not know these either, and a lens over FTP, still send the list for each new stream. In a large folder that can be too slow for music.
+7. **Two crashes shortly after each other:** if a volume is the reason, the engine crashes after each start, and no transfer goes on either. Shall the volumes stay off after the second one, with a warning?
+8. **Writing:** files that belong together, such as a database of SQLite and its journal, are `interrupted` and tried again one by one; lock files that a program makes with `O_EXCL` exist only on this computer until they are sent; how long a program that writes over NFS may pause.
