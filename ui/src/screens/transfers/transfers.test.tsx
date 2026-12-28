@@ -601,6 +601,7 @@ test('of a list with the thing itself and one with the folder around it, the fir
       if (query.cursor === null) return page('another one', '1')
       return new Promise<never>((_, reject) => signal?.addEventListener('abort', () => reject(new DOMException('', 'TimeoutError'))))
     })
+    answers.mockClear() // the calls of the round before say nothing about this one
     const patient = new AbortController()
     vi.spyOn(AbortSignal, 'timeout').mockReturnValue(patient.signal)
     await open()
