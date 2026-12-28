@@ -255,7 +255,10 @@ func (a *app) readTyped() (string, error) {
 	for {
 		key, _, err := a.lines.ReadRune()
 		if now := a.raw.Load(); now != question { // what was typed there without Enter is no part of this answer
-			typed, question = nil, now
+			isLate := len(typed) > 0 && key == '\n'
+			if typed, question = nil, now; isLate {
+				continue // nor does its Enter agree to what this question suggests
+			}
 		}
 		if err != nil {
 			return string(typed), err
