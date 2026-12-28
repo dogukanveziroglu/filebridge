@@ -2,7 +2,7 @@ package state
 
 // migrations bring the database from version i to version i+1. A released one is never
 // changed; a change of the tables is a new one at the end.
-var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables}
+var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables, volumeTable}
 
 // Times are milliseconds since 1970. Paths are stored as they are, also when they are not
 // valid UTF-8.
@@ -355,4 +355,25 @@ CREATE TABLE objects (
 ) STRICT;
 CREATE TRIGGER uploads_gone AFTER DELETE ON uploads WHEN old.way = 'copy' BEGIN DELETE FROM objects WHERE owner = old.id; END;
 CREATE TRIGGER trash_gone AFTER DELETE ON trash WHEN old.way = 'versions' BEGIN DELETE FROM objects WHERE owner = old.id; END;
+`
+
+// volumeTable has what the user has chosen, see docs/design/volumes.md. Nothing about files is in it.
+const volumeTable = `
+-- The folders of connections that this computer shows.
+CREATE TABLE volumes (
+	n                 INTEGER PRIMARY KEY AUTOINCREMENT,
+	id                TEXT NOT NULL UNIQUE,
+	connection        TEXT NOT NULL,
+	path              TEXT NOT NULL,
+	name              TEXT NOT NULL,
+	name_key          TEXT NOT NULL UNIQUE, -- the name without case and in one Unicode form
+	place             TEXT NOT NULL UNIQUE, -- without links
+	ours              INTEGER NOT NULL, -- whether the engine has made the folder at the place, and removes it with the volume
+	read_only         INTEGER NOT NULL,
+	at_start          INTEGER NOT NULL,
+	-- 1 from before the mount until after the unmount. At the start of the engine: a crash can have left something there.
+	mounted           INTEGER NOT NULL DEFAULT 0,
+	created_at        INTEGER NOT NULL
+) STRICT;
+CREATE INDEX volumes_by_connection ON volumes (connection);
 `

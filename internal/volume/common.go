@@ -123,7 +123,7 @@ func (c *Common) restarts(connection string) {
 	maps.DeleteFunc(c.silent, func(at wire.Location, _ *silence) bool { return at.Connection == connection })
 }
 
-// Sleep refuses with true everything that needs a server, and returns when nobody waits any more. With false, all goes on.
+// Sleep is Service.Sleep.
 func (c *Common) Sleep(isAsleep bool) {
 	if isAsleep {
 		c.refuse(errAsleep)

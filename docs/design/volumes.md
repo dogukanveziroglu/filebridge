@@ -17,6 +17,37 @@ Every program can then open, search and copy the files of a server, as if they w
 
 # Part 1: reading, on Linux
 
+## 2. The model
+
+A **volume** is a connection, a folder in it (`path`), a name, a place on this computer, and `at_start`. It is what section 9 of `engine.md` calls a volume with the mode `online`. Several volumes can show the same connection.
+
+| State | Meaning | Who changes it |
+|---|---|---|
+| `off` | nothing is mounted; `reason` says why, if it was not the user | the start value; `unmount`; a mount that has failed; another program that has unmounted it; an engine that ends in order |
+| `starting` | it is being mounted | `mount`; the start of the engine |
+| `on` | programs can use the folder, and something has answered since the mount or since the user has changed a connection | the front, when it is mounted. The server is not asked for that, so a volume can also be mounted while its server is away or the store is locked. Right after it, the engine asks for the folder of the volume once, by itself |
+| `waiting` | it is mounted, but the gate of the server is shut; `reason` is that of the gate, with the challenge if there is one, or that the store is locked. Without a reason, that first question has no answer yet | the gate. This state is only looked up and never stored |
+| `stopping` | it is going, until the table of mounts does not have it any more | `unmount` |
+
+**In the database** is what the user has chosen, and one fact: `mounted` is 1 from before the mount until after the unmount. So after a crash, every row with 1 can have left a dead folder, and gets a new one. If the volume cannot come back then, for example without `fuse3`, the row stays at 1 for the next start, until the user turns the volume off. If only the disk with its place does not answer in time, as it can be right after a sign-in, the engine tries it again for about nine minutes, unless the user has done something with the volume meanwhile. Nothing about files is stored.
+
+**The name** is for people and for the folder. It has 1 to 100 characters, no `/`, no control characters and no dot in front. If the user gives none, it is the last name of `path`, or the label of the connection, with a hyphen for each character that cannot be there. No other volume has the same one, also not in another case; a name that the engine chooses becomes `NAS 2` then.
+
+**The place** is `~/filebridge/<name>` if the user names none. All of this is checked when the volume is made and before each mount, for at most three seconds, because the disk can be one that does not answer:
+- It is an absolute path. Links on the way to it are followed, and the path without links is stored, so that it can be compared with the table of mounts.
+- It belongs to nobody else: not a place of the engine, not in one, not in or above the place of another volume.
+- If it does not exist, the folder above it must, and the engine makes it when the volume is made. `~/filebridge` is made too, with the mode 0700, and stays. If a file has this name, the error says so: whoever has put the program into the home folder has one.
+- If it exists, it is an empty folder of this user. Otherwise the files in it would be hidden: `bad_request`, "There are files in … already, which are on this computer and not at the server. Choose an empty folder."
+
+**The folder below the mount.** One that the engine has made stays as long as the volume exists, empty and with the mode 0 whenever nothing is mounted there. A program that knows the path, such as a backup, a player or a `cp`, then gets "Permission denied" while the volume is off (*tried*). If it could write there, it would believe that the files are at the server, and they would be in the way of the next mount. If it could only look, it would find an empty folder, and `rsync -a --delete` would delete its copies without an error (*tried* with 0500). The folder has 0300 only from right before a mount, because `fusermount3` goes into it and asks for the right to write (*read*), until right after it: the engine has a handle for it before, which needs no right to read, and sets the mode through that (*tried*, also as a normal user). So nobody can list it in between. But a name in it is "No such file or directory" for these few milliseconds, and a mirror that knows the names from the mount before would delete its copies of them (*tried*, with a mount right after each unmount). So the folder stays closed for half a second after an unmount: whoever goes through it meets that error first, and one is enough for `rsync` to delete nothing. To see whether it is empty, the engine opens it for a moment with 0400. What a crash has left open is closed by the next start. When the volume is removed or gets another place, the folder goes with `rmdir`, which never takes a file along. A folder that existed before is not changed and stays, so it is an empty folder while the volume is off. For root the closed one is that too, because the mode says nothing to root: a mirror has to look first whether something is mounted there.
+
+**What the engine has not made, it leaves alone,** at a start, a mount, an unmount and a removal (`OpenOwn`, *tried*):
+- *Something else is mounted there,* such as a disk, or a folder of a server of the user. A change of the rights would hit that one and not the folder below it, and a folder of a server would be closed there for everybody. So the engine opens the folder first, compares its mount with that of the folder above, and changes the rights only through this handle. The volume can be mounted when the other thing is away, or at another place.
+- *A link in the place of the folder* leads to a folder of the user. The volume can be mounted there, and the folder keeps its rights. A link on the way to it can also lead to the folder of the engine, if somebody has moved the one above. Only the mode 0, or one of the two for a moment, says for certain that it is this one.
+- *Files in the folder.* If somebody has opened it and put something there, it stays open, also after a start, and the next mount says that there are files. An open folder with nothing in it is closed again.
+
+**Which connections.** Everything that can be read, also `union`, `chunker`, `compress` and object stores. Not `local` and connections of the type `local`: "These files are on this computer already." Nor the type `ssh`, which has no files. A lens is a connection that shows the files of another one in another form, such as the type `crypt`. One that is built on this computer is allowed, because an encrypted folder is a good use for it. No volume may lie inside the folder that it shows, also through a lens: it would contain itself.
+
 ## 3. The core
 
 `internal/volume` answers four questions of a front: look, list, open, space. It knows paths, versions and streams, and nothing of FUSE, inode numbers or permissions, so that NFS and Windows can use it too.
@@ -132,10 +163,308 @@ This holds for look, list and open. *A read is always "Input/output error"*, bec
 
 **What is left of a dead server:** goroutines of the engine, up to the 500 calls of a backend, and nothing in other programs.
 
+## 6. The life of a volume
+
+**Start of the engine.** `CleanUp` comes after the database is open and before the queue begins: for each volume, the front looks at the place, or wherever the table of mounts has the number that the dead engine has left for this volume (see below), for at most three seconds. Also for one that was off: if the system was slow, its mount can have come after the engine had given it up. `statfs` says `ENOTCONN` for the mount of a dead engine (*tried*); then `fusermount3 -uz`, because `-u` says that it is busy if a program stands in it (*tried*). If the mount is alive, it belongs to another engine and stays; the volume is `off` with `in_use`. Nothing else in the table of mounts is ever touched, also not what somebody has mounted on top of a dead folder. What stays is a warning of the engine until it is away. `mount`, `unmount`, a removal and a new place try it once more, and are an error if it still stays, or if nobody can read the table of mounts: the engine never says that a folder is unmounted if it does not know that. When the queue is there, in the background and independent of each other, all volumes with `mounted` or `at_start` are mounted. One that fails is `off` with its reason, and a warning of the engine.
+
+**The engine never asks its own mounts.** If it ends while one of its threads waits there, only this engine could answer, so the thread, the mount, every program in it and the lock of the engine stay for ever, also after `kill -9` (*tried*). So every path of this computer, also one that is only looked at, is followed link by link, and compared with the places of the volumes before the system is asked for the next step (`Service.Behind`).
+
+**An engine that cannot end** because of that is freed by the next one. The engine keeps its process and, for each front, the volume and the number of its FUSE connection (the second number of the device in the table of mounts) in the file `mounts.json` in the runtime folder, until that front has ended. If the next start finds the lock taken, and a thread of that process has `KILL` pending (`SigPnd` in `/proc/<pid>/task/<thread>/status`), it writes 1 into `/sys/fs/fuse/connections/<number>/abort` for each number for which somebody waits (`waiting` beside it), and tries the lock again for three seconds. The numbers are the same for the whole computer and are given again, also to mounts that this table does not show, such as the disk of a container. Then the old engine and all programs were gone at once (*tried*). An engine that lives has no such thread, so it is never touched.
+
+**The engine knows its mounts by their number,** and not by their path. Right after a mount, the front reads the number of the device from the table of mounts. If somebody gives a folder above the place another name, the mount goes along (*tried*). So the place of a volume is wherever the table has this number, for `unmount`, for the end of the engine and for `Behind`. If that is not the place that was chosen, the volume has a warning. The table is read again for each of these questions, which asks no file system.
+
+**End of the engine, in order:** refuse new requests; end the event streams; **take the volumes away; stop the transfers**; close the backends, the database and the store. Part 2 needs this order, because the last changes have to be written down while the queue still works. Taking away is `-uz` for all at once, 10 seconds at most, and `mounted` becomes 0. A program that has a file open gets an error for its next read. Nothing can be lost by that. The same happens at the end of the session, with the end of the user unit or the closing of the terminal.
+
+**A killed engine.** Programs that wait get an error at once, and the folder says "Transport endpoint is not connected" (*tried*) until the service manager has started the engine again. A shell that stands in it has to go in again.
+
+**`unmount`** calls `fusermount3 -u`. If it is busy, the answer is `in_use` with the programs, found by the links in `/proc/<pid>/cwd`, `root` and `fd` of this user, and by `maps`, because a program can map a file and close it (*tried*). That asks no file system, so it also works while the server is frozen (*tried*). With `force`, `-uz`: the folder is closed at once, and a program keeps what it has open until it closes it (*tried*).
+
+**Somebody else unmounts it** (`umount`, "Eject"): the front looks every 5 seconds whether the table of mounts still has its number, because an unmount with `-z` does not end the front while a file is open (*tried*). The volume is `off`, "Another program has unmounted this folder.", and comes back only when the user wants it or, with `at_start`, with the next start.
+
+**Files that are still open** after an unmount do not count: the volume is `off` as soon as the table does not have it any more. The old front goes on until the last program has closed its files, and the next mount gets a front of its own. Otherwise a container that was started with the home folder in it, and has a copy of the mount, would keep the volume from everything for days, and nobody could say who it is (*tried*).
+
+**The connection** is changed, signs in again, or gets a new server key: `Service.Changed` forgets the lists of all volumes, because one connection can be built on another, and the gate opens as for transfers. Running streams end as they are. They go on over a connection from before, so what comes there says nothing about a new password or a new server key and opens no gate; the same holds for every call and step that began before the change. Otherwise all programs would send a wrong password at the same time (*tried*). *Deleted:* `in_use` with `details.volumes` as long as a volume of it is not `off`, also with `force`; volumes that are off go with it. A connection on which another one is built has to be protected in the same way as soon as there are such connections.
+
+**The folder at the server is gone:** the volume stays and is not empty but an error, "Input/output error". Most likely a disk is missing there, and a program that mirrors the volume would take "No such file or directory" for deleted, and delete its copies (*tried*). The disk can also go while such a program is in a folder below, or it is another one, to which a link in the volume leads: then the server says "not there" about everything behind the link. So this answer never goes to a program by itself, whatever was asked, also about a file. The engine looks for the folders above it, up to the one of the volume, until one is there, and then for the thing once more, because the disk can have come back in between (`topped` in `internal/volume`). If no folder is there, or one is a link that leads nowhere, or an answer is missing, the program gets that error. The price is two or more requests for each file that was really deleted since the last list.
+
+## 9. The contract
+
+In `internal/volume`, which imports `state`, `wire` and `names`, and neither rclone nor the queue:
+
+```go
+// Files is what a volume needs from the servers. internal/rcl/transfer implements it, and each layer of internal/engine in front of
+// that: ownFiles, and through for lenses. Errors are wire.Errors.
+type Files interface {
+	// List and Look are those of queue.Files.
+	List(ctx context.Context, at wire.Location) (wire.Listing, error)
+	Look(ctx context.Context, at wire.Location) (wire.Entry, error)
+	// Open begins to read a file at a position, and returns when its first bytes are there. It asks for 256 KiB, and for the rest only
+	// when somebody reads beyond them. seen is what somebody was shown of it, with its size, or the now of an Open before this one, if it is for
+	// the same program. now is what the server says about it alone; also with changed, the error if that is another file than seen. ctx is only
+	// for Open itself: afterwards the stream lives until Close.
+	Open(ctx context.Context, at wire.Location, seen wire.Entry, from int64) (s Stream, now wire.Entry, err error)
+	// Whole reads a file of which nobody knows the size. The error is ErrTooLarge if it has more bytes than most.
+	Whole(ctx context.Context, at wire.Location, most int64) ([]byte, wire.Entry, error)
+	// Space says how much room there is, as far as the server says it.
+	Space(ctx context.Context, at wire.Location) (wire.Space, error)
+	// Room says over which connection a place is read, and what that allows. It asks nobody.
+	Room(at wire.Location) Room
+}
+// Room is what all volumes share whose files come over one connection.
+type Room struct {
+	Connection     string // the one that has the files, behind all lenses
+	Streams, Lists int    // how many of each at the same time, at least one
+	// IsLimited says that an option allows only so many connections. Then a call that hangs keeps one from everybody until it has ended,
+	// and Together is how many streams and lists there can be in all, so that one connection is left for the transfers. It becomes less, down
+	// to 0, while there are calls that have ended for the volume and still keep their connection.
+	IsLimited bool
+	Together  int
+}
+// Stream is a file that is being read. One call at a time, but Close and Rest can be called at any moment.
+type Stream interface {
+	// Read waits until a byte is there, for at most 30 seconds. io.EOF comes only after as many bytes as the size says; a file that ends
+	// before is remote_error. ErrRests means that nothing is wrong: the next bytes need another Open.
+	io.Reader
+	// Rest gives the connection back. What was read can still be taken. A stream does that by itself at the end of the file, and when nobody
+	// has taken anything for 2 seconds.
+	Rest()
+	// Rests is closed as soon as no connection is needed any more.
+	Rests() <-chan struct{}
+	// Close also ends a Read that waits. It does not wait for the server.
+	io.Closer
+}
+var (
+	ErrRests     = errors.New("the stream has given its connection back")
+	ErrLeadsBack = errors.New("the folder has the content of one above it, so it must be a link that leads back")
+	ErrTooLarge  = errors.New("nobody knows the size of the file, and it is too large to find out")
+)
+
+// Gates are those of the queue. internal/queue implements it.
+type Gates interface {
+	// Ask makes a call for a place, with the rules of section 4, and returns after 30 seconds at the latest. The call may only read: it can
+	// be made twice, and it can go on when Ask has returned. ctx is that of the program, and does not reach the call.
+	Ask(ctx context.Context, at wire.Location, call func(ctx context.Context) error) error
+	// Heard tells of what happened outside of Ask, in a stream. nil: something came, so the server works, as after an answer
+	// to a call. An outage counts like the end of a call without an answer. It does not wait.
+	Heard(at wire.Location, err error)
+	// Keep makes the queue try the gate of a place by itself, also without a transfer, until done is called.
+	Keep(at wire.Location) (done func())
+	// Shut returns why calls for a place are refused at the moment, or nil.
+	Shut(at wire.Location) *wire.ErrorPayload
+	// Watch calls changed after a gate was shut or opened, one call after the other, until the queue is closed.
+	Watch(changed func())
+}
+
+// View is a volume as a front sees it. Every call ends soon after ctx, without waiting for the server, and what it has begun goes on for
+// the next one who asks.
+type View interface {
+	Root() Node // asks nobody
+	// Look finds something in a folder by the name that programs see. path_not_found: the list does not have it.
+	// If nobody can say whether something is gone that an older list had, it is another error.
+	Look(ctx context.Context, folder Node, name string) (Node, error)
+	// List returns a folder. If something in it is certainly missing, it returns the rest and an error.
+	List(ctx context.Context, folder Node) ([]Named, error)
+	// Open begins to read a file. changed: it is another one by now, and whoever looks again gets that.
+	Open(ctx context.Context, file Node) (Reader, error)
+	// Space never waits longer than 2 seconds. What nobody knows is nil.
+	Space(ctx context.Context) wire.Space
+}
+// Node is a file or a folder. No other kinds are shown.
+type Node struct {
+	Path string // as listings write it, relative to the folder of the volume; "" for that itself
+	// File is a text for which file this is. Fronts make their numbers and handles from it. For a file that is only read it changes with
+	// Version; that of a folder never does. A file that is being written keeps it, see section 11.
+	File  string
+	Kind  wire.EntryKind
+	Size  int64      // 0 if nobody knows it yet, and then the first Open says changed
+	MTime *time.Time // nil if nobody knows it
+	// Version is a text that says nothing by itself. Two nodes at one path with the same one have the same content, unless one IsWeak:
+	// then nobody can tell, and nothing of the content may be kept. That of a folder never changes.
+	Version string
+	IsWeak  bool
+}
+type Named struct {
+	Name string // as programs see it
+	Node
+}
+// Reader is an open file. Several calls can come at the same time.
+type Reader interface {
+	// ReadAt returns less than len(p) bytes only at the end of the file. changed: the file at the server is another one than at the Open.
+	ReadAt(ctx context.Context, p []byte, off int64) (int, error)
+	Close() error
+}
+
+// Front shows views in the file system.
+type Front interface {
+	Problem() error // why this computer cannot show any: mount_unavailable with details.missing, or nil
+	// Mount shows a view at a place that exists and is empty. It asks no server.
+	Mount(v View, m Mount) (Mounted, error)
+	// CleanUp takes away what a dead engine has left at a place, or wherever the table of mounts has this number, if it is not 0. in_use:
+	// another engine is still at work there.
+	CleanUp(place string, number uint32) error
+	// Abort ends the mounts of an engine that was killed and cannot end, by their numbers, as far as somebody waits for them. The caller has
+	// made sure of that.
+	Abort(numbers []uint32)
+}
+type Mount struct {
+	Volume, Name, Place string // Volume is the id
+	IsOurs              bool   // the engine has made the folder, so it has the mode Closed while nothing is mounted there
+}
+type Mounted interface {
+	// Places is where the table of mounts has it now, without links, but not where somebody has bound only a folder of it. It is read anew
+	// each time.
+	Places() []string
+	// Unmount works wherever it is. in_use, only without force, says which programs are in the way, also in details.programs, as far as the
+	// system shows them.
+	Unmount(force bool) error
+	Gone() <-chan struct{}    // closed when the table does not have it any more, whoever has done that
+	Number() uint32           // of its FUSE connection, for Abort
+	Ended() <-chan struct{}   // closed when also the last program has closed its files, and the number means nothing any more
+}
+
+type Config struct {
+	DB     *state.DB
+	Files  Files
+	Gates  Gates
+	Front  Front
+	Logger *slog.Logger
+	Folder string // in which places are made if the user names none
+	Mounts string // the file mounts.json, see FreeDead
+	Left   map[string]string // by volume: a warning of CleanUp
+	Shown  func(name string) string // see NewView; internal/rcl has it
+	Listed func(name string) string // the opposite, as far as there is one, for Behind
+	Label  func(connection string) (string, error) // for the name of a volume
+	MayUse func(ctx context.Context, place string) error // refuses a place of the engine
+	// Shows returns not_found if there is certainly no such connection, bad_request if its files are on this computer already, and the
+	// folder of this computer on which it is built, if it is a lens on one.
+	Shows func(at wire.Location) (onDisk string, err error)
+	// Locked returns why nobody can use a connection, or nil. It asks nobody for the key of the store.
+	Locked func() error
+}
+// FreeDead ends the mounts of an engine that cannot end, if mounts.json names one, and says whether it has done that. Whoever finds the
+// lock of the engine taken calls it, and then tries the lock again.
+func FreeDead(mounts string, front Front) bool
+// CleanUp takes away what a crash has left, before the queue begins. What it cannot take away is a warning, by the id of the volume.
+func CleanUp(ctx context.Context, db *state.DB, mounts string, front Front) (stays map[string]string, err error)
+// OpenOwn opens a folder that the engine has made. The path leads to that folder until done is called, whatever is mounted there meanwhile. A
+// link is an error, and so is something that is mounted there already.
+func OpenOwn(place string) (path string, done func(), err error)
+// Open mounts in the background what was mounted at the crash, and what shall be there at each start.
+func Open(ctx context.Context, cfg Config) (*Service, error)
+func (s *Service) Close(ctx context.Context) error // takes everything away, and ends all reading
+func (s *Service) Changed(connection string)
+func (s *Service) StoreOpened() // asks the servers that nobody could ask before
+// Sleep refuses with true everything that needs a server, and returns when nobody waits any more. With false, all goes on.
+func (s *Service) Sleep(isAsleep bool)
+func (s *Service) Of(connection string) (volumes []wire.Volume, err error) // for the deletion of a connection
+func (s *Service) Forget(ctx context.Context, connection string) error     // those that are off, after it was deleted
+// Behind returns a function for questions of one moment, or nil if there is no volume to ask about. It returns the place at a server for an
+// absolute path of this computer, if that is the place of a volume, or below one. The volume can also be off, if its folder is closed. It
+// follows links itself, and asks the system about nothing at or below a place at which something is mounted. As every look at a disk it can
+// take long.
+func (s *Service) Behind() func(path string) (v wire.Volume, at wire.Location, ok bool)
+// Holds returns a volume that is mounted somewhere in a folder, or at it, or one that is off and has its closed folder there.
+func (s *Service) Holds(folder string) (v wire.Volume, ok bool)
+
+// Common is what all volumes of an engine share: the lines for streams and lists, and the limits for names and for what streams keep.
+type Common struct{ /* … */ }
+func NewCommon(files Files, gates Gates) *Common
+func (c *Common) Forget(changed ...string) // all lists of all volumes, because these connections have changed, or if there are none, any
+func (c *Common) Sleep(isAsleep bool) // as Service.Sleep
+func (c *Common) Close()              // ends all reading; every call that needs a server is an error from then on
+// NewView is the core of a volume. shown says how this system writes a name of a listing. The tests of the fronts use it too.
+func NewView(c *Common, at wire.Location, shown func(name string) string, warn func(text string)) View
+```
+
+In `internal/wire`:
+
+```go
+type Volume struct {
+	ID         string        `json:"id"` // "v_" and 12 characters, like that of a connection
+	Connection string        `json:"connection"`
+	Path       string        `json:"path"`
+	Name       string        `json:"name"`
+	Place      string        `json:"place"`
+	ReadOnly   bool          `json:"read_only"`
+	AtStart    bool          `json:"at_start"`
+	State      VolumeState   `json:"state"`
+	Reason     *ErrorPayload `json:"reason"`
+	Warnings   []string      `json:"warnings"` // the last 20 different ones since the mount
+	Space      *Space        `json:"space"`    // null as long as nobody has asked
+	CreatedAt  time.Time     `json:"created_at"`
+}
+type VolumeState string // off, starting, on, waiting, stopping
+type NewVolume struct {
+	Connection string `json:"connection"`
+	Path       string `json:"path"`
+	Name       string `json:"name"`
+	Place      string `json:"place"`
+	ReadOnly   bool   `json:"read_only"`
+	AtStart    bool   `json:"at_start"`
+}
+type VolumeChange struct { // what is null stays
+	Name    *string `json:"name"`
+	Place   *string `json:"place"`
+	AtStart *bool   `json:"at_start"`
+}
+type Unmount struct {
+	Force bool `json:"force"`
+}
+type RemovedVolume struct {
+	ID string `json:"id"`
+}
+type Space struct {
+	Total *int64 `json:"total"`
+	Free  *int64 `json:"free"`
+}
+type Program struct {
+	PID  int    `json:"pid"`
+	Name string `json:"name"`
+}
+type VolumeSupport struct {
+	Problem *ErrorPayload `json:"problem"`
+	Folder  string        `json:"folder"`
+}
+const (
+	EventVolume, EventVolumeRemoved = "volume", "volume_removed"
+	CodeMountUnavailable Code = "mount_unavailable" // 503, not retryable
+)
+```
+
+`Listing` gets `Lost string` with `json:"-"`: why something that could be shown is missing, or "". `Entry` gets `Listed *time.Time` with `json:"-"`: the time that a list has if `MTime` needs a question of its own, see section 3. `Details` gets `Missing []string`, `Programs []Program` and `Volumes []string`. `CodeCannotWrite` is new, and so is the package `internal/names` with `IsTrash` and `IsTemporary`; encrypted folders will need both too.
+
+In `internal/queue`: `Service` implements `Gates`; `Ask` uses a `run` of the new kind `visiting`, which no transfer owns, so that `shut`, `works` and `closed` do the rest; as a try, it is the `prober` of the gate like a step, and the gate remembers when its last try began. It goes only through the gates of its connections and of the store. That of the database is not for it: a volume can also be read while the disk of this computer is full. `Awake()` tries all gates at once that open by themselves. If one connection is built on another, the connections of a run are both.
+
+**What has to be the same in two places:** the limits of 30 seconds (`rcl.limits.call`, the core); the table of errors (the front, the texts above); `isSame` in `transfer`, which also compares sources of copies; the rule about links that lead back (planner, core).
+
+**What a lens has to know:** `Open` gets a position. For `crypt`, the layer opens the head of the file and then the block in which the position lies, turns `seen` and `now` as for `Look`, and the bytes one after the other. A block that does not open is `remote_error` before one byte of it is given on. `Room` and `Space` are those below.
+
+**The table,** the next free version of the database:
+
+```sql
+-- The folders of connections that this computer shows, see docs/design/volumes.md.
+CREATE TABLE volumes (
+	n                 INTEGER PRIMARY KEY AUTOINCREMENT,
+	id                TEXT NOT NULL UNIQUE,
+	connection        TEXT NOT NULL,
+	path              TEXT NOT NULL,
+	name              TEXT NOT NULL,
+	name_key          TEXT NOT NULL UNIQUE, -- the name without case and in one Unicode form
+	place             TEXT NOT NULL UNIQUE, -- without links
+	ours              INTEGER NOT NULL, -- whether the engine has made the folder at the place, and removes it with the volume
+	read_only         INTEGER NOT NULL,
+	at_start          INTEGER NOT NULL,
+	-- 1 from before the mount until after the unmount. At the start of the engine: a crash can have left something there.
+	mounted           INTEGER NOT NULL DEFAULT 0,
+	created_at        INTEGER NOT NULL
+) STRICT;
+CREATE INDEX volumes_by_connection ON volumes (connection);
+```
+
 ## 10. Where it is, and the tests
 
 | What | Where | Tests that prove the rules |
 |---|---|---|
 | streams, `Room`, space, `Lost` | `internal/rcl/transfer/{open,stream,space}.go`, `internal/rcl/{reading,listing,parts,sftp,lost}.go` | `open_test.go`, `lists_test.go`, `space_test.go`: every backend of the tests, also through wrappers, with random reads against the file; servers that ignore ranges, end early, send too much or freeze; files that change between two parts; what is left at the server afterwards. `open_dead_test.go`: dead disks of healthy servers, also behind lenses, and a stream beside a transfer with two connections. `volume_test.go`: the same servers through the core and the gates |
-| the core | `internal/volume/{common,core,list,read}.go` | `core_*_test.go`: a server in memory with a clock of its own, for every row of the tables in sections 3 and 4 |
+| the core | `internal/volume/{common,core,list,read}.go` | `core_*_test.go`: a server in memory with a clock of its own, for every row of the tables in sections 3 and 4, and a model that changes files, breaks off and freezes at random, with one question: is each answer right, or an error? |
 | the gates | `internal/queue/{visit,gate}.go` | `visit_test.go`: a wrong password for 50 programs is sent once, also beside a film, a list and a copy from before; dead folders and frozen servers beside transfers, and a model with both |

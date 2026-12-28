@@ -890,6 +890,17 @@
 - **Done:** a step looks once. And whoever gets a folder in the trash says that it uses the folder before the next one has its turn there. There was a moment in which nobody seemed to use it.
 - **Result:** `TestFolderThatIsMadeAgain` and `TestFolderIsUsedBeforeTheNextTurn` fail without it. All tests of the queue pass.
 - **Files:** `internal/queue/trash.go`
+## 2026-12-29 03:07 — Mounted folders: one made-up list of processes for all tests on macOS
+- **Found** at GitHub: on a system without `/proc`, each test of the volumes made a folder in its place and took it away at its end, also from the tests that ran beside it. So `TestWriteAfterACrash` failed now and then.
+- **Done:** all tests share one, for as long as they run. On Linux with `/proc` out of sight, the old way failed in three of four runs, and the new one never.
+- **Files:** `internal/volume/{dead,service}_test.go`
+
+## 2026-12-29 07:56 — A folder that did not come back after the start
+- **Found** at GitHub, on a computer that was very busy: after the engine was killed and started again, a mounted folder stayed away, because the disk with its place had not answered within three seconds. The same can happen right after a sign-in, and nobody would try it again.
+- **Done:** the engine tries it again after 5 seconds, and then with longer pauses for about nine minutes, unless somebody has mounted, unmounted, changed or removed the volume meanwhile.
+- **Result:** `TestServiceComesBackOnASlowDisk` fails without it.
+- **Files:** `internal/volume/{service,mount}.go`, `docs/design/volumes.md`
+
 ## 2026-12-29 20:37 — What the second reviewer found in moving and deleting in object stores
 - **Notes:** eight, and all were right. The ones that matter most:
   - If the answer of the engine broke off while it counted, a command took that for "nothing is copied" and began without the question.

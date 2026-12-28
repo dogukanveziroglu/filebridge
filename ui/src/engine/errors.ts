@@ -86,6 +86,8 @@ const titles: Record<Code | LocalCode, string> = {
   remote_timeout: 'The server did not answer in time',
   password_required: 'The file needs a password',
   file_invalid: 'The file cannot be read',
+  cannot_write: 'Nothing can be written there',
+  mount_unavailable: 'This computer cannot show servers as folders',
   engine_unreachable: 'The engine cannot be reached',
   bad_answer: 'The answer could not be read',
   not_the_engine: 'Another program answers in place of the engine',

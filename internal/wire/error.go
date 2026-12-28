@@ -43,6 +43,8 @@ const (
 	CodeRemoteTimeout      Code = "remote_timeout"
 	CodePasswordRequired   Code = "password_required" // for a file that is encrypted
 	CodeFileInvalid        Code = "file_invalid"
+	CodeCannotWrite        Code = "cannot_write"
+	CodeMountUnavailable   Code = "mount_unavailable" // this computer cannot show servers as folders
 )
 
 // Status returns the HTTP status that belongs to the code.
@@ -60,13 +62,14 @@ func (c Code) Status() int {
 		return http.StatusNotFound
 	case CodeTrustRequired, CodeNotAFolder, CodeStoreUninitialised, CodeInUse, CodeExists, CodeChanged, CodeNotCopied:
 		return http.StatusConflict
-	case CodeOptionInvalid, CodeOptionDenied, CodeSetupRequired, CodeCannotMove, CodeCannotErase, CodePasswordRequired, CodeFileInvalid:
+	case CodeOptionInvalid, CodeOptionDenied, CodeSetupRequired, CodeCannotMove, CodeCannotErase, CodePasswordRequired, CodeFileInvalid,
+		CodeCannotWrite:
 		return http.StatusUnprocessableEntity
 	case CodeStoreLocked, CodeStoreWrongKey:
 		return http.StatusLocked
 	case CodeRemoteAuthFailed, CodeRemoteDenied, CodeRemoteError:
 		return http.StatusBadGateway
-	case CodeRemoteUnreachable, CodeEngineStopping:
+	case CodeRemoteUnreachable, CodeEngineStopping, CodeMountUnavailable:
 		return http.StatusServiceUnavailable
 	case CodeRemoteTimeout:
 		return http.StatusGatewayTimeout
@@ -111,6 +114,11 @@ type Details struct {
 	// Entry is the key of the one that an import cannot take over, and Line the number of the line that nobody can read.
 	Entry string `json:"entry,omitempty"`
 	Line  int    `json:"line,omitempty"`
+	// Missing are the parts of this computer that a mount needs, for mount_unavailable: "fuse3" or "/dev/fuse".
+	Missing []string `json:"missing,omitempty"`
+	// Programs are those that use a folder, and Volumes the ids of the volumes that are in the way, for in_use.
+	Programs []Program `json:"programs,omitempty"`
+	Volumes  []string  `json:"volumes,omitempty"`
 }
 
 // Errorf builds an Error. A %w verb in format sets the cause.
@@ -140,6 +148,16 @@ func (e AboutServer) Unwrap() error { return e.Err }
 func (e *Error) WithField(name string) *Error {
 	e.Details = &Details{Field: name}
 	return e
+}
+
+// AboutField names what an error is about, if it is one of these and does not say so itself. It returns a copy, because errors can be
+// shared.
+func AboutField(err error, name string) error {
+	if e, ok := errors.AsType[*Error](err); ok && e.Details == nil {
+		with := *e
+		return with.WithField(name)
+	}
+	return err
 }
 
 // WithEntry names the entry of an import that the error is about. A field stays. It returns a copy,

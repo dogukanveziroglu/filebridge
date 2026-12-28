@@ -102,7 +102,7 @@ func TestFailedWriteChangesNothing(t *testing.T) {
 	db := open1(t, t.TempDir())
 	failure := errors.New("no")
 	err := db.Write(t.Context(), func(tx *sql.Tx) error {
-		if _, err := tx.Exec("PRAGMA user_version = 7"); err != nil {
+		if _, err := tx.Exec("PRAGMA user_version = 999"); err != nil {
 			return err
 		}
 		return failure

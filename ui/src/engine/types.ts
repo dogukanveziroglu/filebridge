@@ -483,6 +483,8 @@ export type Code =
   | 'remote_timeout'
   | 'password_required'
   | 'file_invalid'
+  | 'cannot_write'
+  | 'mount_unavailable'
 
 export interface ErrorBody {
   error: ErrorPayload
@@ -508,12 +510,78 @@ export interface Details {
   entry?: string
   /** The number of the line that nobody can read. */
   line?: number
+  /** What this computer needs to show volumes, for `mount_unavailable`: `fuse3` or `/dev/fuse`. */
+  missing?: string[]
+  /** The programs that use a folder, for `in_use`. */
+  programs?: Program[]
+  /** The ids of the volumes that are in the way, for `in_use`. */
+  volumes?: string[]
+}
+
+/** Whether this computer can show volumes. */
+export interface VolumeSupport {
+  problem: ErrorPayload | null
+  /** In which a volume is if nobody names another place. */
+  folder: string
+}
+
+/** `waiting`: programs can use the folder, but the server does not answer or wants something from the user. Without a reason, it was asked and has not answered yet. */
+export type VolumeState = 'off' | 'starting' | 'on' | 'waiting' | 'stopping'
+
+/** A folder of a connection that this computer shows as a folder of its own. */
+export interface Volume {
+  id: string
+  connection: string
+  path: string
+  name: string
+  /** The folder on this computer. */
+  place: string
+  read_only: boolean
+  at_start: boolean
+  state: VolumeState
+  /** Why it is off, if it was not the user, or what it waits for. */
+  reason: ErrorPayload | null
+  warnings: string[]
+  /** Null as long as nobody has asked. */
+  space: Space | null
+  created_at: string
+}
+
+/** With an empty name or place, the engine chooses one. `read_only` has to be true so far. */
+export interface NewVolume {
+  connection: string
+  path: string
+  name: string
+  place: string
+  read_only: boolean
+  at_start: boolean
+}
+
+/** What is null stays. The name and the place can only change while the volume is off. */
+export interface VolumeChange {
+  name: string | null
+  place: string | null
+  at_start: boolean | null
+}
+
+/** With `force`, the folder goes also while programs use it. */
+export interface Unmount {
+  force: boolean
+}
+
+export interface RemovedVolume {
+  id: string
 }
 
 /** How much room there is at the server, in bytes. Null is unknown. */
 export interface Space {
   total: number | null
   free: number | null
+}
+
+export interface Program {
+  pid: number
+  name: string
 }
 
 /** The answer to GET /v1/hello. `proof` shows who has answered; see proof.ts. */
