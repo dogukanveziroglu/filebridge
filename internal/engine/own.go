@@ -10,11 +10,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -34,6 +37,8 @@ type servers interface {
 //
 // What is not checked for that only says whether something exists, or ends what an Upload has begun.
 //
+// It sees no connection that is built on another one: through, which is in front of it, has turned these places.
+//
 // It also keeps the engine out of the folders at which it shows volumes. There, not even a look is allowed, see shown.
 type ownFiles struct {
 	files   servers // not embedded, so that a new method does not get past the check unseen
@@ -49,6 +54,8 @@ type ownFiles struct {
 	patience time.Duration
 	// flush is rcl.Backend.Flush. Tests change it.
 	flush func(b *rcl.Backend, path string) error
+	// slow has a leads for each place of which a disk has taken long to say it, see withoutLinks.
+	slow sync.Map
 
 	mu    sync.Mutex
 	first map[string]fs.FileInfo // what the places were when they were first seen
@@ -65,6 +72,8 @@ func newOwnFiles(files servers, s store.Store, r *rcl.Runtime, places func() []s
 		o.home = filepath.Clean(home)
 	}
 	_, _ = o.look() // whoever needs a place asks again, and gets the error
+	r.MayRead = o.mayRead
+	r.MayEnter = func(ctx context.Context, at wire.Location) error { return o.outside(ctx, at.Connection, at.Path) }
 	return o
 }
 
@@ -445,14 +454,19 @@ func (o *ownFiles) refused(ctx context.Context, field, connection string, paths 
 // onDisk calls fn with the full names of paths of a connection and with the places as they are now. It
 // does nothing for a connection that does not lead to the local disk. If one of the paths is in a volume, the error is inVolume.
 func (o *ownFiles) onDisk(ctx context.Context, connection string, paths []string, fn func(ctx context.Context, now *places, names []string) error) error {
+	if below, isRead := o.readBelow(connection, paths...); isRead {
+		for _, at := range below {
+			if err := o.onDisk(ctx, at.Connection, []string{at.Path}, fn); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	found := make(chan error, 1)
 	err := o.named(ctx, connection, paths, func(ctx context.Context, names []string) error {
-		mayEnter := o.shown.mayEnter()
-		for _, name := range names {
-			if err := mayEnter(name); err != nil {
-				found <- err
-				return nil
-			}
+		if err := o.shown.has(names); err != nil {
+			found <- err
+			return nil
 		}
 		now, err := o.look()
 		if err != nil {
@@ -468,6 +482,114 @@ func (o *ownFiles) onDisk(ctx context.Context, connection string, paths []string
 	}
 }
 
+// mayRead is check for files that rclone has found below a union, a chunker or a compress, see rcl.Runtime. The key file, for example, can
+// look like a part of another file, and no path that check gets says so.
+func (o *ownFiles) mayRead(files []string) error {
+	if err := o.shown.has(files); err != nil {
+		return err
+	}
+	now, err := o.look()
+	if err != nil {
+		return err
+	}
+	for _, name := range files {
+		if err := now.mayUse(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// leads is a place without the links on the way to it, and until when that counts. As long as the disk has not answered, it has no end.
+type leads struct {
+	to    wire.Location
+	until time.Time
+}
+
+// withoutLinks returns a place on this computer as it is in the built-in connection, without the links on the way. A place at a server stays
+// as it is, and so does one of which nobody can say that now.
+//
+// Every step asks for the folders of all connections, so a network drive whose server is off would hold up copies that have nothing to do
+// with it. So nobody asks a second time before the disk has answered, also not for something below, and after a slow answer not for a minute.
+// The question that is still open uses no connection, or the engine would wait for it when it stops.
+func (o *ownFiles) withoutLinks(ctx context.Context, at wire.Location) wire.Location {
+	if known, ok := o.slow.Load(at); ok && time.Now().Before(known.(leads).until) {
+		return known.(leads).to
+	}
+	for folder, isAbove := at, true; isAbove; folder, isAbove = folderAbove(folder), folder.Path != "" {
+		if known, ok := o.slow.Load(folder); ok && known.(leads).until.IsZero() {
+			return at
+		}
+	}
+	named := make(chan string, 1) // after an error, the function can still be running
+	err := o.named(ctx, at.Connection, []string{at.Path}, func(_ context.Context, names []string) error {
+		named <- names[0]
+		return nil
+	})
+	if err != nil || len(named) == 0 {
+		return at
+	}
+	name, answer := <-named, make(chan wire.Location, 1)
+	begun, isAsking := time.Now(), atomic.Bool{}
+	isAsking.Store(true)
+	go func() {
+		to := at
+		defer func() {
+			isAsking.Store(false)
+			if now := time.Now(); now.Sub(begun) > time.Second {
+				o.slow.Store(at, leads{to, now.Add(time.Minute)})
+			} else {
+				o.slow.Delete(at)
+			}
+			answer <- to
+		}()
+		if behind := o.shown.behind(); behind != nil {
+			if _, _, isShown := behind(name); isShown {
+				return
+			}
+		}
+		here, rest := follow(name, func(fs.FileInfo) {})
+		to = onThisComputer(filepath.Join(here, rest))
+	}()
+	select {
+	case to := <-answer:
+		return to
+	case <-ctx.Done():
+	}
+	o.slow.Store(at, leads{to: at})
+	if !isAsking.Load() { // it has answered just now, and nobody else takes this away
+		o.slow.Delete(at)
+	}
+	return at
+}
+
+// onThisComputer is the place of a file in the built-in connection.
+func onThisComputer(file string) wire.Location {
+	return wire.Location{Connection: wire.LocalID, Path: rcl.PathFromDisk(strings.TrimPrefix(filepath.ToSlash(file), "/"))}
+}
+
+// readBelow returns where some paths of a union, a chunker or a compress are in the connections on which it is built. rclone opens these with
+// everything below them, so no lens has turned the paths. isRead is false for all other connections.
+func (o *ownFiles) readBelow(connection string, paths ...string) (below []wire.Location, isRead bool) {
+	if connection == wire.LocalID || connection == wire.SpoolID {
+		return nil, false
+	}
+	c, err := o.store.Connection(connection)
+	if err != nil || !policy.IsReadOnly(c.Type) || len(c.BuildsOn) == 0 {
+		return nil, false
+	}
+	for _, path := range paths {
+		place := wire.Location{Connection: connection, Path: path}
+		// For a file in a chunker or a compress, the first is only the folder with its parts, and the second is the file itself.
+		for _, at := range slices.Concat(o.runtime.Lenses().Covers(place, ""), o.runtime.Lenses().Covers(place, wire.Folder)) {
+			if at.Connection != connection && !slices.Contains(below, at) { // or the store was locked a moment ago
+				below = append(below, at)
+			}
+		}
+	}
+	return below, true
+}
+
 // named calls fn with the full names of paths of a connection on this computer, and not at all for other connections. Nobody has asked
 // the system about these names yet.
 func (o *ownFiles) named(ctx context.Context, connection string, paths []string, fn func(ctx context.Context, names []string) error) error {
@@ -476,6 +598,9 @@ func (o *ownFiles) named(ctx context.Context, connection string, paths []string,
 		c, err := o.store.Connection(connection)
 		if err != nil {
 			return err
+		}
+		if lens.IsLens(c) { // its files can be on this disk
+			return wire.Errorf(wire.CodeInternal, "nobody has asked where the files of %q are, which is built on another connection", c.Label)
 		}
 		if c.Type != "local" {
 			return nil

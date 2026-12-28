@@ -646,7 +646,7 @@ func TestInterruptedRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	create := f.create
-	f.create = func(ctx context.Context, n wire.NewConnection) (wire.Connection, error) {
+	f.create = func(ctx context.Context, n wire.NewConnection) (wire.Created, error) {
 		cancel()
 		time.Sleep(50 * time.Millisecond) // a request that is cut off would be over by then
 		if ctx.Err() != nil {

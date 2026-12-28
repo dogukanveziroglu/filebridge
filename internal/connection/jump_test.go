@@ -304,7 +304,7 @@ func TestDeleteAServerInBetween(t *testing.T) {
 	addWays(t, f)
 	for _, force := range []bool{false, true} {
 		e := wantCode(t, s.Delete("c_gate", force), wire.CodeInUse)
-		if e.Details == nil || !slices.Equal(e.Details.Connections, []string{"c_inner", "c_second"}) || !strings.Contains(e.Message, `"inner", "second gate"; delete them first`) {
+		if e.Details == nil || !slices.Equal(e.Details.Connections, []string{"c_inner", "c_second"}) || !strings.Contains(e.Message, `“inner”, “second gate”; delete them first`) {
 			t.Errorf("got %v with %+v", e, e.Details)
 		}
 	}
@@ -314,7 +314,7 @@ func TestDeleteAServerInBetween(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if e := wantCode(t, s.Delete("c_gate", false), wire.CodeInUse); len(e.Details.Connections) != 5 || !strings.Contains(e.Message, `"c_1", "c_2", "c_3" and 2 more;`) {
+	if e := wantCode(t, s.Delete("c_gate", false), wire.CodeInUse); len(e.Details.Connections) != 5 || !strings.Contains(e.Message, `“c_1”, “c_2”, “c_3” and 2 more;`) {
 		t.Errorf("got %v with %+v", e, e.Details)
 	}
 	for _, id := range []string{"c_1", "c_2", "c_3", "c_inner", "c_second", "c_gate"} {

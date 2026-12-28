@@ -40,7 +40,8 @@ func TestUpdateDetails(t *testing.T) {
 	wantCalls(t, f)
 	want := wire.Connection{ID: "c_1", Label: "Kamera", Type: "test", Root: "/srv", Note: "one\n\ttwo", Groups: []string{"Home", "Yeni", "IŞIK"},
 		Start: "photos/2026", DownloadTo: "/home/anna/In", CreatedAt: got.CreatedAt,
-		Options: map[string]wire.OptionValue{"host": {Value: "a.example"}, "pass": {Set: true}}, Can: []string{}, Where: got.Where}
+		Options: map[string]wire.OptionValue{"host": {Value: "a.example"}, "pass": {Set: true}}, Can: []string{}, Where: got.Where,
+		BuildsOn: []wire.Reference{}, UsedBy: []string{}, Servers: []string{"c_1"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
@@ -82,7 +83,7 @@ func TestDescriptionIsTheNote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantNote(f, c)
+	wantNote(f, c.Connection)
 	if given["description"] == "" {
 		t.Error("Create changed the caller's options")
 	}

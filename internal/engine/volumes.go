@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/api"
+	"github.com/dogukanveziroglu/filebridge/internal/changes"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/spool"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
@@ -44,16 +45,50 @@ func (c *realCore) openVolumes(logger *slog.Logger, mounts string, unsent spool.
 			connection, err := c.Get(id)
 			return connection.Label, err
 		},
-		MayUse:  c.files.mayShow,
+		MayUse:  c.files.own.mayShow,
 		Shows:   c.shows,
 		Locked:  c.locked,
-		Writing: &volume.Writing{Spool: unsent, Steps: c.queue.Steps(), MayWrite: c.objects.MayWrite, KnowsModes: c.objects.KnowsModes, IsKept: fusefront.IsKept},
+		Writing: &volume.Writing{Spool: unsent, Steps: steps{c.queue.Steps(), c}, MayWrite: c.files.MayWrite, KnowsModes: c.files.KnowsModes, IsKept: fusefront.IsKept},
 	})
+}
+
+// steps are those of the queue. While one takes a folder away, no connection is built on it, as for a transfer.
+type steps struct {
+	volume.Steps
+	core *realCore
+}
+
+// Trash implements volume.Steps.
+func (s steps) Trash(ctx context.Context, volume string, what changes.Thing) error {
+	defer s.holds(what)()
+	return s.Steps.Trash(ctx, volume, what)
+}
+
+// Move implements volume.Steps.
+func (s steps) Move(ctx context.Context, id string, what changes.Thing, to wire.Location) error {
+	// Two parts of a combine can be at two servers, or be written with two keys. For a program these are two disks.
+	one, err := s.core.files.Below(ctx, what.At, wire.Folder)
+	other, otherErr := s.core.files.Below(ctx, to, wire.Folder)
+	if err == nil && otherErr == nil && !isFixed(one) && !isFixed(other) && !one.IsWith(other) {
+		return volume.ErrElsewhere
+	}
+	defer s.holds(what)()
+	return s.Steps.Move(ctx, id, what, to)
+}
+
+// holds keeps using until leave is called, for at most the 30 seconds of a step. Nothing is ever built on a file, and whoever deletes many
+// of them would keep everybody else waiting.
+func (s steps) holds(what changes.Thing) (leave func()) {
+	if what.Seen == nil || what.Seen.Kind == wire.File {
+		return func() {}
+	}
+	s.core.using.RLock()
+	return s.core.using.RUnlock
 }
 
 // locked implements volume.Config.Locked.
 func (c *realCore) locked() error {
-	switch c.files.store.State() {
+	switch c.files.own.store.State() {
 	case store.Ready:
 		return nil
 	case store.Uninitialised:
@@ -76,12 +111,12 @@ func volumesFolder() string {
 	return filepath.Join(home, "filebridge")
 }
 
-// shows implements volume.Config.Shows. No connection can be built on a folder of this computer yet.
+// shows implements volume.Config.Shows.
 func (c *realCore) shows(at wire.Location) (onDisk []string, err error) {
 	if err := checkFolder("path", at.Path); err != nil {
 		return nil, err
 	}
-	if at.Connection != wire.LocalID && c.files.store.State() != store.Ready {
+	if at.Connection != wire.LocalID && c.files.own.store.State() != store.Ready {
 		return nil, nil // to ask once more could be one more question for the user. Whoever looks into the folder hears of it.
 	}
 	connection, err := c.Get(at.Connection)
@@ -91,7 +126,19 @@ func (c *realCore) shows(at wire.Location) (onDisk []string, err error) {
 	if connection.Type == "local" {
 		return nil, wire.Errorf(wire.CodeBadRequest, "These files are on this computer already.").WithField("connection")
 	}
-	return nil, checkFiles("connection", connection)
+	for _, place := range c.files.Covers(at, wire.Folder) {
+		if !c.files.own.IsLocal(place) {
+			continue
+		}
+		err := c.files.own.named(context.Background(), place.Connection, []string{place.Path}, func(_ context.Context, names []string) error {
+			onDisk = append(onDisk, names[0])
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return onDisk, checkFiles("connection", connection)
 }
 
 // volumes are those of the engine for the API.
@@ -183,6 +230,17 @@ func (s *shown) holds(folder string) (v wire.Volume, ok bool) {
 	return wire.Volume{}, false
 }
 
+// has returns inVolume if one of these full names is in a volume.
+func (s *shown) has(names []string) error {
+	mayEnter := s.mayEnter()
+	for _, name := range names {
+		if err := mayEnter(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // mayOpen refuses a path of this computer that a connection would open, see rcl.Config.
 func (s *shown) mayOpen(path string) error {
 	behind := s.behind()
@@ -230,6 +288,18 @@ type turned struct {
 func (o *ownFiles) findShown(ctx context.Context, connection string, paths ...string) (map[string]turned, error) {
 	behind := o.shown.behind()
 	if behind == nil {
+		return nil, nil
+	}
+	if below, isRead := o.readBelow(connection, paths...); isRead { // rclone would ask the system about it
+		for _, at := range below {
+			found, err := o.findShown(ctx, at.Connection, at.Path)
+			if err != nil {
+				return nil, err
+			}
+			for _, one := range found {
+				return nil, errInVolume(one.volume)
+			}
+		}
 		return nil, nil
 	}
 	type result struct {

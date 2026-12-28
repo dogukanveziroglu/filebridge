@@ -30,16 +30,16 @@ func TestWalksStayOut(t *testing.T) {
 		outside["a link to them"] = link
 	}
 	for name, path := range outside {
-		if _, err := (walked{ownFiles: d.files}).List(t.Context(), at(path)); !errors.As(err, new(walk.LeftOut)) || wire.CodeOf(err) != wire.CodeBadRequest {
+		if _, err := (walked{through: d.through()}).List(t.Context(), at(path)); !errors.As(err, new(walk.LeftOut)) || wire.CodeOf(err) != wire.CodeBadRequest {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	for _, path := range []string{d.home, filepath.Join(d.folder, "docs"), filepath.Dir(d.keyFile), "/"} {
-		if _, err := (walked{ownFiles: d.files}).List(t.Context(), at(path)); err != nil {
+		if _, err := (walked{through: d.through()}).List(t.Context(), at(path)); err != nil {
 			t.Errorf("%s: %v", path, err)
 		}
 	}
-	if _, err := (walked{ownFiles: d.files}).List(t.Context(), wire.Location{Connection: "c_server", Path: "proc"}); err != nil {
+	if _, err := (walked{through: d.through()}).List(t.Context(), wire.Location{Connection: "c_server", Path: "proc"}); err != nil {
 		t.Errorf("a server: %v", err)
 	}
 }
@@ -48,7 +48,7 @@ func TestWalksStayOut(t *testing.T) {
 func TestWalkAtADeadDisk(t *testing.T) {
 	d := newDisk(t)
 	docs := at(filepath.Join(d.folder, "docs"))
-	if _, err := (walked{ownFiles: d.files}).List(t.Context(), docs); err != nil {
+	if _, err := (walked{through: d.through()}).List(t.Context(), docs); err != nil {
 		t.Fatal(err)
 	}
 	silence := make(chan struct{})
@@ -60,7 +60,7 @@ func TestWalkAtADeadDisk(t *testing.T) {
 	}
 	answer := make(chan error, 1)
 	go func() {
-		_, err := (walked{ownFiles: d.files}).List(t.Context(), docs)
+		_, err := (walked{through: d.through()}).List(t.Context(), docs)
 		answer <- err
 	}()
 	select {
@@ -80,6 +80,8 @@ func TestWhereAWalkLeads(t *testing.T) {
 		{ID: "c_gate", Type: "ssh", Options: map[string]string{"host": "gate"}},
 		{ID: "c_nas", Type: "sftp", Root: "/srv", Options: map[string]string{"host": "nas.example.org", "user": "me", "pass": "x", "jump": "c_gate"}},
 		{ID: "c_secret", Type: "crypt", Options: map[string]string{"remote": "c_nas:secret", "password": "y"}},
+		{ID: "c_vault", Type: "crypt", BuildsOn: []wire.Reference{reference("", "c_nas", "vault")}, Options: map[string]string{"password": "y"}},
+		{ID: "c_side", Type: "combine", BuildsOn: []wire.Reference{reference("home", wire.LocalID, "home"), reference("vault", "c_vault", "photos")}},
 		{ID: "c_dav", Type: "webdav", Options: map[string]string{"url": "https://dav.example.org/files"}},
 		{ID: "c_drive", Type: "onedrive", Options: map[string]string{"token": "{}"}},
 		{ID: "c_jotta", Type: "jottacloud", Options: map[string]string{"device": "Jotta", "mountpoint": "Archive"}},
@@ -89,7 +91,7 @@ func TestWhereAWalkLeads(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	files := walked{d.files, connection.New(d.connections, runtimeOf{d.runtime}, catalog.Catalog{}, quiet{}), nil}
+	files := walked{d.through(), connection.New(d.connections, runtimeOf{d.runtime}, catalog.Catalog{}, quiet{}), nil}
 	const all = "c_secret c_dav c_drive c_jotta c_zoho"
 	follow := func() (isSame func() bool) {
 		var each []func() (bool, error)
@@ -127,7 +129,11 @@ func TestWhereAWalkLeads(t *testing.T) {
 		{"c_gate", "host", "gate2", true}, {"c_secret", "", "docs", true}, {"c_drive", "root_folder_id", "a", true}, {"c_dav", "url", "https://dav.example.org/others", true},
 	} {
 		isSame := follow()
-		err := d.connections.Edit(test.connection, nil, func(c *store.Connection) error {
+		isSameThroughLenses, err := files.Follow("c_side")
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = d.connections.Edit(test.connection, nil, func(c *store.Connection) error {
 			if test.name == "" {
 				c.Root = test.value
 			} else {
@@ -140,6 +146,10 @@ func TestWhereAWalkLeads(t *testing.T) {
 		}
 		if isSame() == test.isMoved {
 			t.Errorf("%+v: it counts as the same place: %v", test, test.isMoved)
+		}
+		isBelow := test.connection == "c_nas" || test.connection == "c_gate"
+		if is, err := isSameThroughLenses(); err != nil || is == (test.isMoved && isBelow) {
+			t.Errorf("%+v: through lenses, it counts as the same place: %v, %v", test, is, err)
 		}
 		// What rclone has written since the beginning of a walk counts for it too.
 		if hasMoved = hasMoved || test.isMoved; fromTheBeginning() == hasMoved {
@@ -209,7 +219,7 @@ func TestStoresOfWalks(t *testing.T) {
 		{Connection: "c_secret", Path: "a"}: true, {Connection: "c_union"}: true, {Connection: "c_plain"}: false, {Connection: "c_circle"}: false,
 		{Connection: "c_combine"}: true, {Connection: "c_combine", Path: "home/a"}: false, {Connection: "c_combine", Path: "cloud/a"}: true,
 	} {
-		if got := (walked{ownFiles: d.files}).IsStore(at); got != want {
+		if got := (walked{through: d.through()}).IsStore(at); got != want {
 			t.Errorf("%+v: %v", at, got)
 		}
 	}

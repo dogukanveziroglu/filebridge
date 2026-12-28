@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -133,7 +134,7 @@ func (d *disk) withBuckets(t *testing.T, s *bucketStore) *realCore {
 	t.Helper()
 	c, _, _ := d.core()
 	c.queue = d.idleQueue(t)
-	c.objects, d.files.files = s, s
+	c.files.objects, d.files.files = s, s
 	options := map[string]string{"provider": "Minio", "endpoint": "http://127.0.0.1:1", "access_key_id": "tester", "secret_access_key": "tester"}
 	if err := errors.Join(
 		d.connections.Add(store.Connection{ID: "c_bucket", Type: "s3", Root: "bucket", Options: options}),
@@ -180,6 +181,21 @@ func TestSizeInABucket(t *testing.T) {
 			size.Refused != nil && (size.Refused.Code != test.refused || size.Refused.Message != test.text) {
 			t.Errorf("%s: got %+v, %+v, %v", name, size, size.Refused, err)
 		}
+	}
+
+	// The reason of an encrypted folder has the names that the user knows.
+	if err := d.connections.Add(encrypted("c_vault", "a password", reference("", "c_bucket", "secret"))); err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.files.Below(t.Context(), wire.Location{Connection: "c_vault", Path: "photos"}, wire.Folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	said := &wire.ErrorPayload{Code: wire.CodeChanged, Message: fmt.Sprintf("there is a file and a folder with the name %q", p.Path)}
+	s.size, s.sizeErr = wire.Size{Way: wire.WayCopy, Refused: said}, nil
+	if size, err := c.Size(t.Context(), "c_vault", "photos", wire.Folder, wire.OperationDelete); err != nil || size.Refused == nil || size.Refused.Code != said.Code ||
+		size.Refused.Message != `there is a file and a folder with the name "photos"` {
+		t.Errorf("got %+v, %+v, %v", size, size.Refused, err)
 	}
 }
 
@@ -279,7 +295,8 @@ func (d *disk) idleQueue(t *testing.T) *queue.Service {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(db, d.files, queue.OnePlace{}, slog.New(slog.DiscardHandler))
+	l := d.through()
+	q, err := queue.Open(db, l, l, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,6 +421,8 @@ type lockedStore struct {
 	asked int
 }
 
+func (*lockedStore) State() store.State { return store.Locked }
+
 func (s *lockedStore) Connection(string) (store.Connection, error) {
 	s.asked++
 	return store.Connection{}, wire.Errorf(wire.CodeStoreLocked, "the store is locked")
@@ -463,6 +482,10 @@ func TestNewFolderInABucket(t *testing.T) {
 	d := newDisk(t)
 	s := &bucketStore{}
 	c := d.withBuckets(t, s)
+	sides := store.Connection{ID: "c_sides", Type: "combine", BuildsOn: []wire.Reference{reference("all", "c_buckets", ""), reference("one", "c_bucket", "")}}
+	if err := d.connections.Add(sides); err != nil {
+		t.Fatal(err)
+	}
 	for name, test := range map[string]struct {
 		connection, path string
 		parents          bool
@@ -481,6 +504,10 @@ func TestNewFolderInABucket(t *testing.T) {
 		"further below a file":         {"c_bucket", "file/a/b", false, nil, wire.CodeNotAFolder},
 		"in one of all buckets":        {"c_buckets", "bucket/a/b", true, []string{"bucket/a/", "bucket/a/b/"}, ""},
 		"a bucket":                     {"c_buckets", "bucket", true, nil, wire.CodeBadRequest},
+		"in a part with all buckets":   {"c_sides", "all/bucket/a/b", true, []string{"bucket/a/", "bucket/a/b/"}, ""},
+		"a bucket in that part":        {"c_sides", "all/bucket", true, nil, wire.CodeBadRequest},
+		"in a part with one bucket":    {"c_sides", "one/a/b", true, []string{"a/", "a/b/"}, ""},
+		"in a file of a part":          {"c_sides", "one/file/a/b", true, nil, wire.CodeNotAFolder},
 		"a trash":                      {"c_bucket", "photos/.filebridge-trash", false, nil, wire.CodeBadRequest},
 		"a name that programs misread": {"c_bucket", "photos/..", false, nil, wire.CodeBadRequest},
 	} {
@@ -503,6 +530,14 @@ func TestNewFolderInABucket(t *testing.T) {
 		t.Errorf("below names that nothing has: made %q, %v", s.keys, err)
 	}
 	s.folderErr = errors.ErrUnsupported
+	readable := encrypted("c_readable", "first", reference("", "c_bucket", "vault"), "filename_encryption", "off", "directory_name_encryption", "false")
+	if err := d.connections.Add(readable); err != nil {
+		t.Fatal(err)
+	}
+	s.keys = []string{"vault/papers/letter.bin"}
+	if _, err := c.files.Folder(t.Context(), wire.Location{Connection: "c_readable", Path: "papers"}); err != nil {
+		t.Errorf("a folder that is there, and no file with its name: %v", err)
+	}
 	if _, err := c.NewFolder(t.Context(), "c_bucket", wire.NewFolder{Path: "new"}); wire.CodeOf(err) != wire.CodeBadRequest {
 		t.Errorf("a store in which filebridge cannot make one: got %v", err)
 	}

@@ -27,6 +27,8 @@ func (s *server) routes() []route {
 		{pattern: "POST /v1/addresses", status: ok, handle: s.address, body: true},
 		{pattern: "DELETE /v1/connections/{id}", status: http.StatusNoContent, handle: s.delete, query: []string{"force"}},
 		{pattern: "POST /v1/connections/{id}/check", status: ok, handle: s.checkConnection},
+		{pattern: "POST /v1/connections/{id}/recovery", status: ok, handle: s.recovery},
+		{pattern: "POST /v1/encryption/look", status: ok, handle: s.look, body: true},
 		{pattern: "GET /v1/connections/{id}/files", status: ok, handle: s.files, query: []string{"path", "cursor"}},
 		{pattern: "GET /v1/connections/{id}/size", status: ok, handle: s.size, query: []string{"path", "kind", "for"}},
 		{pattern: "POST /v1/connections/{id}/folders", status: http.StatusCreated, handle: s.newFolder, body: true},
@@ -163,6 +165,28 @@ func (s *server) checkConnection(r *http.Request) (any, error) {
 	c, err := s.Backend.Check(r.Context(), r.PathValue("id"))
 	c.Warnings = s.redacted(c.Warnings)
 	return c, err
+}
+
+// recovery is for programs only. A web session gets the password of a folder once, when it makes it. If it could ask for all of them later,
+// whoever has got hold of a page would have the keys of every encrypted folder.
+func (s *server) recovery(r *http.Request) (any, error) {
+	if hash, _ := bearer(r); !s.isClient(hash) {
+		return nil, wire.Errorf(wire.CodeBadRequest, "the web screens cannot show a password again; use: filebridge connections recovery ID")
+	}
+	return s.Backend.Recovery(r.PathValue("id"))
+}
+
+func (s *server) look(r *http.Request) (any, error) {
+	var n wire.NewLook
+	if err := decode(r, &n); err != nil {
+		return nil, err
+	}
+	found, err := s.Backend.Look(r.Context(), n)
+	found.Names, found.Unsure = list(found.Names), list(found.Unsure)
+	if found.Options == nil {
+		found.Options = map[string]string{}
+	}
+	return found, err
 }
 
 func (s *server) files(r *http.Request) (any, error) {

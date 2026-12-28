@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -62,8 +63,7 @@ func (s *Service) checkWay(c store.Connection, together ...store.Connection) err
 // onTheWay returns a connection through which another one leads.
 func (s *Service) onTheWay(id string, together []store.Connection) (store.Connection, error) {
 	if s.isLocal(id) {
-		here := local()
-		return store.Connection{ID: here.ID, Label: here.Label, Type: here.Type}, nil
+		return store.Connection{ID: wire.LocalID, Label: lens.LocalLabel, Type: "local"}, nil
 	}
 	if i := slices.IndexFunc(together, func(c store.Connection) bool { return c.ID == id }); i >= 0 {
 		return together[i], nil
@@ -85,15 +85,19 @@ func (s *Service) leading(typ string) []string {
 	return nil
 }
 
-// Dependents returns the ids of all connections that lead through this one, also through others in between. The user sees them in
-// the same order in the list.
+// Dependents returns the ids of all connections that need this one, also through others in between: their servers are reached through it, or
+// they are built on it. The user sees them in the same order in the list.
 func (s *Service) Dependents(id string) ([]string, error) {
 	behind, err := s.behind(id)
-	ids := make([]string, len(behind))
-	for i, c := range behind {
+	return idsOf(behind), err
+}
+
+func idsOf(all []store.Connection) []string {
+	ids := make([]string, len(all))
+	for i, c := range all {
 		ids[i] = c.ID
 	}
-	return ids, err
+	return ids
 }
 
 // Before returns the ids of all connections through which this one leads, that of the nearest server first.
@@ -122,37 +126,44 @@ func (s *Service) behind(id string) ([]store.Connection, error) {
 	if err != nil {
 		return nil, err
 	}
+	return needing(id, all), nil
+}
+
+// needing returns those of all connections that need one.
+func needing(id string, all []store.Connection) (behind []store.Connection) {
 	reached := map[string]bool{id: true}
 	for found := true; found; {
 		found = false
 		for _, c := range all {
-			if c.Jump() != "" && reached[c.Jump()] && !reached[c.ID] {
+			if !reached[c.ID] && slices.ContainsFunc(c.Needs(), func(id string) bool { return reached[id] }) {
 				reached[c.ID], found = true, true
 			}
 		}
 	}
-	return slices.DeleteFunc(all, func(c store.Connection) bool { return c.ID == id || !reached[c.ID] }), nil
+	for _, c := range all {
+		if c.ID != id && reached[c.ID] {
+			behind = append(behind, c)
+		}
+	}
+	return behind
 }
 
-// leadsNowhere returns in_use if others lead through a connection. Without it, nobody could reach their servers.
+// leadsNowhere returns in_use if others need a connection. Without it, nobody could reach their servers or find their files.
 func (s *Service) leadsNowhere(id string) error {
 	behind, err := s.behind(id)
 	if err != nil || len(behind) == 0 {
 		return err
 	}
-	ids, names := []string{}, []string{}
-	for _, c := range behind {
-		ids = append(ids, c.ID)
-		if len(names) < maxNamed {
-			names = append(names, fmt.Sprintf("%q", c.Label))
-		}
+	var names []string
+	for _, c := range behind[:min(len(behind), maxNamed)] {
+		names = append(names, "“"+c.Label+"”")
 	}
 	text := strings.Join(names, ", ")
-	if more := len(ids) - len(names); more > 0 {
+	if more := len(behind) - len(names); more > 0 {
 		text = fmt.Sprintf("%s and %d more", text, more)
 	}
-	inUse := wire.Errorf(wire.CodeInUse, "other connections are reached through this one: %s; delete them first", text)
-	inUse.Details = &wire.Details{Connections: ids}
+	inUse := wire.Errorf(wire.CodeInUse, "other connections need this one: %s; delete them first", text)
+	inUse.Details = &wire.Details{Connections: idsOf(behind)}
 	return inUse
 }
 
@@ -165,7 +176,7 @@ func HasFiles(label, typ string) error {
 }
 
 // signsInAnew lets all transfers go on that wait for a connection, once it has a new sign-in: also those of the connections that
-// lead through it.
+// need it.
 func (s *Service) signsInAnew(id string) {
 	behind, _ := s.Dependents(id) // cannot fail, because the store has just saved the new sign-in
 	s.queue.Changed(id, behind...)

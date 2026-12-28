@@ -38,7 +38,7 @@ func (s services) LinksAt(ctx context.Context, at wire.Location, kind wire.Entry
 // there.
 func (s services) MakeLink(ctx context.Context, connection string, n wire.NewLink) (wire.SharedLink, error) {
 	at := wire.Location{Connection: connection, Path: n.Path}
-	isSame, err := walked{ownFiles: s.core.files, connections: s.core.Service}.Follow(connection)
+	isSame, err := walked{through: s.core.files, connections: s.core.Service}.Follow(connection)
 	if err == nil {
 		err = s.mayLink(at)
 	}
@@ -93,7 +93,11 @@ func (s services) mayLink(at wire.Location) error {
 	if err != nil {
 		return err
 	}
-	switch {
+	switch p, err := s.core.files.Below(context.Background(), at, wire.File); {
+	case err != nil:
+		return err
+	case p.Location != at: // the lists of links name the connection of the key that has signed them
+		return wire.Errorf(wire.CodeNotSupported, "%q is built on another connection; make the link there, unless the files are encrypted: then a link would lead to something that nobody can read", c.Label)
 	case c.Type != "s3":
 		return wire.Errorf(wire.CodeNotSupported, "so far, filebridge can only make links to files in S3")
 	case !slices.Contains(c.Can, wire.CanLinks):
@@ -111,6 +115,6 @@ func (s services) isFolder(ctx context.Context, at wire.Location, kind wire.Entr
 	if kind != "" || wire.CodeOf(err) != wire.CodePathNotFound {
 		return false
 	}
-	isThere, err := s.core.objects.HasFolder(ctx, at)
+	isThere, err := s.core.files.HasFolder(ctx, at)
 	return err == nil && isThere
 }

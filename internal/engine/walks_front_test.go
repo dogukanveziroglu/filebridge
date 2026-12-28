@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/net/webdav"
 
+	"github.com/dogukanveziroglu/filebridge/internal/s3test"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/walk"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -57,7 +58,7 @@ func TestWalksAndVolumes(t *testing.T) {
 		return all
 	}
 	place := n.here("filebridge/NAS")
-	if _, err := (walked{ownFiles: n.files}).List(t.Context(), place); !errors.As(err, new(walk.LeftOut)) {
+	if _, err := (walked{through: n.files}).List(t.Context(), place); !errors.As(err, new(walk.LeftOut)) {
 		t.Errorf("the folder of the server: %v", err)
 	}
 	if w, hits := n.found(t, n.here("")); w.Unread != 0 || !slices.Equal(hits, inHome("filebridge", "filebridge/NAS", "own.txt")) {
@@ -166,6 +167,84 @@ func TestWalkOfAChangedConnection(t *testing.T) {
 	}
 }
 
+// A walk that adds up can begin at a file. With readable names, the server has no folder with its name, and says only that there is none.
+func TestWalkAtAFileInAnEncryptedFolder(t *testing.T) {
+	n := newShownNAS(t)
+	if err := os.Mkdir(filepath.Join(n.home, "vault"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	n.server.Mkdir("/vault")
+	server := s3test.Start(t)
+	readable := []string{"filename_encryption", "off", "directory_name_encryption", "false"}
+	for _, c := range []store.Connection{
+		{ID: "c_s3", Label: "bucket", Type: "s3", Root: s3test.Bucket, Options: server.Options()},
+		encrypted("c_here", "first", reference("", wire.LocalID, n.here("vault").Path), readable...),
+		encrypted("c_far", "second", reference("", "c_nas", "vault"), readable...),
+		encrypted("c_deep", "third", reference("", "c_far", "deep"), readable...),
+		encrypted("c_half", "fourth", reference("", "c_s3", "vault"), "directory_name_encryption", "false"),
+		{ID: "c_side", Label: "side", Type: "combine", BuildsOn: []wire.Reference{reference("far", "c_far", ""), reference("new", "c_s3", "new")}},
+	} {
+		if err := n.store.Add(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(os.WriteFile(filepath.Join(n.home, "letter.txt"), []byte("12345"), 0o600), n.files.MakeFolder(t.Context(), wire.Location{Connection: "c_far", Path: "deep"})); err != nil {
+		t.Fatal(err)
+	}
+	walk := func(request wire.NewWalk) wire.Walk {
+		t.Helper()
+		w, err := n.Walks().Start(t.Context(), request)
+		for deadline := time.Now().Add(time.Minute); err == nil && w.State != wire.WalkDone; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("no end: %+v", w)
+			}
+			w, err = n.Walks().Get(w.ID, "")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	for _, id := range []string{"c_here", "c_far", "c_deep", "c_half"} {
+		copied, err := n.Transfers().Create(t.Context(), wire.NewTransfer{Sources: wire.Sources(n.here("letter.txt")), Target: &wire.Location{Connection: id}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.ended(t, copied.ID)
+	}
+	for id, folder := range map[string]string{"c_here": "", "c_far": "", "c_deep": "", "c_half": "", "c_side": "far/"} {
+		at := wire.Location{Connection: id, Path: folder + "letter.txt"}
+		if w := walk(wire.NewWalk{At: []wire.Location{at}, Count: true}); w.Files != 1 || w.Bytes != 5 || w.Unread != 0 {
+			t.Errorf("%+v: %+v", at, w)
+		}
+		if w := walk(wire.NewWalk{At: []wire.Location{at}, Find: &wire.Find{}}); w.Unread != 1 || w.Problems[0].Error.Code != wire.CodeNotAFolder {
+			t.Errorf("a search at %+v: %+v", at, w)
+		}
+		if _, err := n.Files(t.Context(), at.Connection, at.Path); id != "c_half" && wire.CodeOf(err) != wire.CodeNotAFolder { // a store has no folder of that name
+			t.Errorf("the list of %+v: %v", at, err)
+		}
+		at.Path = folder + "none"
+		if w := walk(wire.NewWalk{At: []wire.Location{at}, Count: true}); w.Unread != 1 || w.Problems[0].Error.Code != wire.CodePathNotFound {
+			t.Errorf("%+v: %+v", at, w)
+		}
+	}
+
+	// Nobody knows how large a damaged file is, but it is there.
+	n.server.WriteFile("/vault/damaged.txt.bin", "short")
+	if w := walk(wire.NewWalk{At: []wire.Location{{Connection: "c_far", Path: "damaged.txt"}}, Count: true}); w.Files != 1 || w.Unsized != 1 || w.Unread != 0 {
+		t.Errorf("a damaged file: %+v", w)
+	}
+
+	// A folder in a bucket goes with the last thing in it. A part of a combine stays, as the root of a connection does.
+	part := wire.Location{Connection: "c_side", Path: "new"}
+	if listing, err := n.Files(t.Context(), part.Connection, part.Path); err != nil || len(listing.Entries) != 0 {
+		t.Errorf("the empty part has %+v, %v", listing.Entries, err)
+	}
+	if w := walk(wire.NewWalk{At: []wire.Location{part}, Count: true}); w.Files != 0 || w.Unread != 0 {
+		t.Errorf("the empty part: %+v", w)
+	}
+}
+
 // Who opens a pipe waits for somebody who writes into it.
 func TestWalkAtAPipe(t *testing.T) {
 	d := newDisk(t)
@@ -174,7 +253,7 @@ func TestWalkAtAPipe(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{pipe, filepath.Join(d.home, "link to pipe")} {
-		if _, err := (walked{ownFiles: d.files}).List(t.Context(), at(path)); wire.CodeOf(err) != wire.CodeNotAFolder || !strings.Contains(err.Error(), "neither a file nor a folder") {
+		if _, err := (walked{through: d.through()}).List(t.Context(), at(path)); wire.CodeOf(err) != wire.CodeNotAFolder || !strings.Contains(err.Error(), "neither a file nor a folder") {
 			t.Errorf("%s: %v", path, err)
 		}
 	}

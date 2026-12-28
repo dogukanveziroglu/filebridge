@@ -24,6 +24,7 @@ import (
 	"testing/synctest"
 
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -59,7 +60,13 @@ type fake struct {
 	keysAt        []store.TrustedKey
 	asked         func() // called while the key of a server is read, if set
 	uses          map[string]wire.Uses
-	forms         atomic.Int32 // how often somebody has asked for the options of a provider
+	forms         atomic.Int32                            // how often somebody has asked for the options of a provider
+	look          func(n wire.NewLook) (wire.Look, error) // the answer of TryPassword
+	tried         []wire.NewLook
+	noSheet       bool   // rclone cannot write down the name of the folder
+	taking        string // the transfer that takes every folder away, or fills it if fills is true
+	fills         bool
+	withoutLinks  func(wire.Location) wire.Location // as in lens.Table
 }
 
 func (f *fake) record(call string) { f.calls = append(f.calls, call) }
@@ -199,6 +206,41 @@ func (f *fake) Delete(id string) error {
 	return f.Store.Delete(id)
 }
 
+func (f *fake) Lenses() *lens.Table {
+	table := lens.New(f, func(store.Connection) {})
+	table.WithoutLinks = f.withoutLinks
+	return table
+}
+
+func (f *fake) TryPassword(_ context.Context, n wire.NewLook) (wire.Look, error) {
+	f.tried = append(f.tried, n)
+	return f.look(n)
+}
+
+func (f *fake) Encryption(context.Context, string) (wire.LookState, error) { return "", nil }
+
+const hidden = "obscured:"
+
+func (f *fake) Recovery(c store.Connection) (wire.Recovery, error) {
+	plain := func(name string) string { return strings.TrimPrefix(c.Options[name], hidden) }
+	recovery := wire.Recovery{Password: plain("password"), Password2: plain("password2")}
+	if f.noSheet {
+		return recovery, wire.Errorf(wire.CodeBadRequest, "rename it first")
+	}
+	recovery.Sheet = "the sheet of " + c.Label
+	return recovery, nil
+}
+
+func (f *fake) Obscure(_ string, typed map[string]string) (map[string]string, error) {
+	saved := maps.Clone(typed)
+	for _, name := range []string{"password", "password2"} {
+		if saved[name] != "" {
+			saved[name] = hidden + saved[name]
+		}
+	}
+	return saved, nil
+}
+
 // fakeQueue is the queue of a fake.
 type fakeQueue struct{ *fake }
 
@@ -214,6 +256,16 @@ func (q fakeQueue) InTrash(_ context.Context, id string) (int, error) {
 
 func (q fakeQueue) Uses(_ context.Context, id string) (wire.Uses, error) {
 	return q.uses[id], q.queueErr
+}
+
+func (q fakeQueue) Takes(_ context.Context, folders []wire.Location, orFills bool) (string, wire.Location, error) {
+	if q.taking != "" {
+		q.record("takes")
+	}
+	if q.fills && !orFills {
+		return "", wire.Location{}, q.queueErr
+	}
+	return q.taking, folders[0], q.queueErr
 }
 
 func (q fakeQueue) Changed(id string, behind ...string) {
@@ -318,7 +370,7 @@ func TestCreate(t *testing.T) {
 		t.Errorf("stored password = %q, want what Prepare returned", stored.Options["pass"])
 	}
 	again, err := s.Get(got.ID)
-	if err != nil || !reflect.DeepEqual(again, got) {
+	if err != nil || got.Recovery != nil || !reflect.DeepEqual(again, got.Connection) {
 		t.Errorf("Get() = %+v, %v; want %+v", again, err, got)
 	}
 }
@@ -362,7 +414,7 @@ func TestCreateFailuresLeaveNothing(t *testing.T) {
 			test.spoil(f)
 			got, err := s.Create(t.Context(), wire.NewConnection{Label: "x", Type: "test", Options: map[string]string{"pass": secret}})
 			wantCode(t, err, test.code)
-			if !reflect.DeepEqual(got, wire.Connection{}) {
+			if !reflect.DeepEqual(got, wire.Created{}) {
 				t.Errorf("got a connection with the error: %+v", got)
 			}
 			wantCalls(t, f, test.calls...)

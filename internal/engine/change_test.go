@@ -228,6 +228,13 @@ func TestNewThingAtAnUnsentFile(t *testing.T) {
 	refused("a file in another spelling", file("docs/reports/May.txt"))
 	refused("a folder", folder("docs/reports/may.txt", false))
 	refused("a folder below it", folder("docs/reports/may.txt/new", true))
+	if err := n.store.Add(store.Connection{ID: "c_reports", Label: "reports", Type: "alias", BuildsOn: []wire.Reference{reference("", "c_nas", "docs/reports")}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = n.NewFile(t.Context(), "c_reports", wire.NewFile{Path: "may.txt"})
+	refused("a file through another connection", err)
+	_, err = n.NewFolder(t.Context(), "c_reports", wire.NewFolder{Path: "may.txt"})
+	refused("a folder through another connection", err)
 	for what, err := range map[string]error{"a file beside it": file("docs/reports/june.txt"), "a folder beside it": folder("docs/reports/june", false)} {
 		if err != nil {
 			t.Errorf("%s: %v", what, err)

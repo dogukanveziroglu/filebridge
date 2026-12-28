@@ -1,6 +1,8 @@
 package connection
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/dogukanveziroglu/filebridge/internal/store"
@@ -35,5 +37,23 @@ func TestAddAll(t *testing.T) {
 	}
 	if got, err := s.AddAll(all, nil); err == nil || got != nil {
 		t.Errorf("a second time: %v, %v", got, err)
+	}
+}
+
+// The queue answers while nearly everything waits, so it is asked once for all folders and not once for each. Here they are thousands.
+func TestOneQuestionForAllFolders(t *testing.T) {
+	s, f := newService()
+	addServers(t, f)
+	f.taking, f.fills = "t_1", true // which is in the way of nobody who adds something that is there
+	all := []store.Connection{{ID: "c_u", Label: "u", Type: "union"}}
+	for i := range 50 {
+		all[0].BuildsOn = append(all[0].BuildsOn, on(fmt.Sprintf("c_other:%d", i))...)
+		all = append(all, store.Connection{ID: fmt.Sprint("c_a", i), Label: fmt.Sprint("a", i), Type: "alias", BuildsOn: on(fmt.Sprintf("c_u:%d", i))})
+	}
+	if _, err := s.AddAll(all, nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"takes", "takes"}; !slices.Equal(f.calls, want) { // before everything waits, and then
+		t.Errorf("%d calls, want %q", len(f.calls), want)
 	}
 }

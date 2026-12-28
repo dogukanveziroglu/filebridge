@@ -91,6 +91,11 @@ type fakeEngine struct {
 	sizing      <-chan struct{} // Size waits for its end, if set
 	kept        wire.Check      // what Check says about deleted things
 	lists       int             // how many calls of Files there were
+	lookAnswers []wire.Look     // the answers of Look, of which the last one stays
+	lookedWith  []wire.NewLook
+	noLook      error          // the answer of Look, if set
+	recovery    *wire.Recovery // of every connection, if it is an encrypted folder
+	noCreate    error          // the answer of Create, if set
 }
 
 func (f *fakeEngine) Engine() wire.Engine {
@@ -163,12 +168,41 @@ func (f *fakeEngine) Copy(_ context.Context, id string, n wire.NewCopy) (wire.Co
 	return wire.ConnectionCopy{Connection: wire.Connection{ID: "c_copy", Label: n.Label}, Notes: f.copyNotes}, nil
 }
 
-func (f *fakeEngine) Create(_ context.Context, n wire.NewConnection) (wire.Connection, error) {
+func (f *fakeEngine) Create(_ context.Context, n wire.NewConnection) (wire.Created, error) {
 	f.created = &n
-	if n.Options["host"] == "" {
-		return wire.Connection{}, wire.Errorf(wire.CodeOptionInvalid, "a value is required").WithField("host")
+	if f.noCreate != nil {
+		return wire.Created{}, f.noCreate
 	}
-	return wire.Connection{ID: "c_new", Label: n.Label}, nil
+	if len(n.BuildsOn) > 0 {
+		return wire.Created{Connection: wire.Connection{ID: "c_new", Label: n.Label, Type: n.Type}, Recovery: f.recovery}, nil
+	}
+	if n.Options["host"] == "" {
+		return wire.Created{}, wire.Errorf(wire.CodeOptionInvalid, "a value is required").WithField("host")
+	}
+	return wire.Created{Connection: wire.Connection{ID: "c_new", Label: n.Label}}, nil
+}
+
+func (f *fakeEngine) Look(_ context.Context, n wire.NewLook) (wire.Look, error) {
+	f.lookedWith = append(f.lookedWith, n)
+	// An FTP server shows a folder once it is there, but perhaps not one with a dot.
+	if f.noLook != nil && (len(f.folders) == 0 || strings.Contains(n.Path, "/.")) {
+		return wire.Look{}, f.noLook
+	}
+	if len(f.lookAnswers) == 0 {
+		return wire.Look{}, errors.ErrUnsupported
+	}
+	look := f.lookAnswers[0]
+	if len(f.lookAnswers) > 1 {
+		f.lookAnswers = f.lookAnswers[1:]
+	}
+	return look, nil
+}
+
+func (f *fakeEngine) Recovery(id string) (wire.Recovery, error) {
+	if f.recovery == nil {
+		return wire.Recovery{}, wire.Errorf(wire.CodeBadRequest, "%s is no encrypted folder", id)
+	}
+	return *f.recovery, nil
 }
 
 func (f *fakeEngine) Delete(id string, force bool) error {

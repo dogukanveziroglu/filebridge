@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"regexp"
@@ -86,17 +87,20 @@ func reservedText(name string) string {
 }
 
 // mayMove refuses a move or a delete that would take away or change something that has to stay where it
-// is. The connections are those of the request.
-func (c *realCore) mayMove(ctx context.Context, n wire.NewTransfer, connections map[string]wire.Connection) error {
+// is.
+func (c *realCore) mayMove(ctx context.Context, n wire.NewTransfer) error {
 	refuse := func(field, format string, args ...any) error {
 		return wire.Errorf(wire.CodeBadRequest, format, args...).WithField(field)
 	}
 	paths := map[string][]string{} // by connection
 	for _, source := range n.Sources {
+		if err := c.files.readOnly(source.Location); err != nil {
+			return wire.AboutField(err, "sources")
+		}
 		switch {
 		case source.Path == "":
 			return refuse("sources", "a whole connection cannot be moved or deleted; choose what is in it")
-		case isShare(connections[source.Connection], source.Path):
+		case c.isShare(ctx, source.Location):
 			return refuse("sources", "%q is a share, which cannot be moved or deleted", source.Path)
 		case n.Operation == wire.OperationDelete && isInTrash(source.Path):
 			return refuse("sources", "%q is in the trash already; to delete it for good, choose it in the list of the trash", source.Path)
@@ -111,7 +115,7 @@ func (c *realCore) mayMove(ctx context.Context, n wire.NewTransfer, connections 
 	if n.Target == nil {
 		return nil
 	}
-	if isShare(connections[n.Target.Connection], n.Target.Path+"/name") {
+	if c.isShare(ctx, wire.Location{Connection: n.Target.Connection, Path: below(n.Target.Path, "name")}) {
 		return refuse("target", "only shares can be there; choose a folder in one of them")
 	}
 	return c.files.refused(ctx, "target", n.Target.Connection, []string{n.Target.Path}, true)
@@ -149,8 +153,53 @@ func isInTrash(path string) bool {
 	return false
 }
 
-// isShare reports whether a path is that of a whole share of an SMB server. The root of a connection can
+// isShare reports whether a place is a whole share of an SMB server. The root of a connection can
 // be the list of all shares.
-func isShare(c wire.Connection, path string) bool {
-	return c.Type == "smb" && !strings.Contains(strings.Trim(c.Root+"/"+path, "/"), "/")
+func (c *realCore) isShare(ctx context.Context, at wire.Location) bool {
+	p, err := c.files.Below(ctx, at, wire.Folder)
+	if err != nil || p.Parts != nil {
+		return false
+	}
+	server, err := c.files.own.store.Connection(p.Connection)
+	return err == nil && server.Type == "smb" && !strings.Contains(strings.Trim(server.Root+"/"+p.Path, "/"), "/")
+}
+
+// mayGoTo refuses a target into which nothing can go, and one that is in an encrypted folder without leading through it, unless somebody has
+// said that this is meant.
+func (c *realCore) mayGoTo(ctx context.Context, n wire.NewTransfer) error {
+	if n.Target == nil {
+		return nil // the queue says that it is missing, or that there must be none
+	}
+	p, err := c.files.Below(ctx, *n.Target, wire.Folder)
+	if e, ok := errors.AsType[*wire.Error](err); ok { // it names the path of a request that has only one
+		return e.WithMessage(e.Message).WithField("target")
+	}
+	if err != nil {
+		return err
+	}
+	if p.Parts != nil {
+		return wire.Errorf(wire.CodeBadRequest, "nothing can be beside the folders that this connection shows side by side; choose one of them").WithField("target")
+	}
+	if err := c.files.own.mayKeep(ctx, p.Location); err != nil {
+		return p.Error(err)
+	}
+	if err := c.files.readOnly(*n.Target); err != nil {
+		return wire.AboutField(err, "target")
+	}
+	if n.Unencrypted {
+		return nil
+	}
+	if err := c.files.past("target", *n.Target, wire.Folder); err != nil {
+		return err
+	}
+	if in, err := c.files.BuiltOn(*n.Target); err != nil || len(in) == 0 {
+		return nil // or the store cannot be read, see past
+	}
+	for _, source := range n.Sources { // the folder of a source can be joined with an encrypted one
+		name := cmp.Or(n.Name, lastName(source.Path))
+		if err := c.files.past("target", wire.Location{Connection: n.Target.Connection, Path: strings.Trim(below(n.Target.Path, name), "/")}, source.Kind); err != nil {
+			return err
+		}
+	}
+	return nil
 }

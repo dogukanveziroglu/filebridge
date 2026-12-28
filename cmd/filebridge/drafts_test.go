@@ -14,7 +14,7 @@ import (
 // fakeDrafts has one draft, which goes through the steps that a test wants. Without steps, the provider asks nothing, and
 // the connection is saved at once.
 type fakeDrafts struct {
-	create func(context.Context, wire.NewConnection) (wire.Connection, error)
+	create func(context.Context, wire.NewConnection) (wire.Created, error)
 
 	mu      sync.Mutex
 	steps   []wire.Draft // a step that is working is over when somebody has looked at it

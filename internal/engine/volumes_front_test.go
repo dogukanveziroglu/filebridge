@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -291,7 +292,8 @@ func TestCheckShutsTheGate(t *testing.T) {
 
 // The user sees that the connection works. So nothing may go on waiting for it, not even for a new password. It also works if the server
 // has no list of its root for this user, but one of a folder: the page and the command look at that of the volume then. A server that shows
-// neither can have locked the account, and more tries would keep it locked.
+// neither can have locked the account, and more tries would keep it locked. All of that is about the server, also if somebody checks or lists
+// a connection that is built on the one to it.
 func TestCheckOpensTheGate(t *testing.T) {
 	n := newShownNAS(t)
 	disk := t.TempDir()
@@ -318,21 +320,29 @@ func TestCheckOpensTheGate(t *testing.T) {
 	options["pass"] = hidden["pass"]
 	key := store.TrustedKey{Address: server.Addr(), Type: host.PublicKey().Type(), Key: strings.Fields(string(ssh.MarshalAuthorizedKey(host.PublicKey())))[1]}
 	for _, test := range []struct {
-		id, root     string
-		want, folder wire.Code
+		id, root        string
+		want, folder    wire.Code
+		checked, listed string // empty for the connection itself
 	}{
-		{"c_nas", "", "", ""},
-		{"c_closed", filepath.Join(disk, "closed"), wire.CodeRemoteDenied, ""},
-		{"c_locked", filepath.Join(disk, "locked"), wire.CodeRemoteDenied, wire.CodeRemoteDenied},
-		{"c_missing", filepath.Join(disk, "missing"), wire.CodeRemoteError, wire.CodeRemoteError},
+		{"c_nas", "", "", "", "", ""},
+		{"c_closed", filepath.Join(disk, "closed"), wire.CodeRemoteDenied, "", "", ""},
+		{"c_locked", filepath.Join(disk, "locked"), wire.CodeRemoteDenied, wire.CodeRemoteDenied, "", ""},
+		{"c_missing", filepath.Join(disk, "missing"), wire.CodeRemoteError, wire.CodeRemoteError, "", ""},
+		{"c_checked", filepath.Join(disk, "closed"), wire.CodeRemoteDenied, "", "c_alias", ""},
+		{"c_listed", filepath.Join(disk, "closed"), wire.CodeRemoteDenied, "", "", "c_alias"},
+		{"c_both", filepath.Join(disk, "closed"), wire.CodeRemoteDenied, "", "c_alias", "c_alias"},
 	} {
 		t.Run(test.id, func(t *testing.T) {
-			volume := n.volume
+			volume, checked, listed := n.volume, cmp.Or(test.checked, test.id), cmp.Or(test.listed, test.id)
 			if test.id != "c_nas" {
 				if test.want == wire.CodeRemoteDenied && os.Getuid() == 0 {
 					t.Skip("root may list everything")
 				}
 				err := n.store.AddAll([]store.Connection{{ID: test.id, Label: test.id, Type: "sftp", Root: test.root, Options: options}}, []store.TrustedKey{key})
+				if err == nil && checked+listed != test.id+test.id {
+					err = n.store.Add(store.Connection{ID: "c_alias", Label: "alias", Type: "alias", BuildsOn: []wire.Reference{reference("", test.id, "")}})
+					defer n.store.Delete("c_alias")
+				}
 				if err == nil {
 					volume, err = n.Volumes().Create(t.Context(), wire.NewVolume{Connection: test.id, Path: "ada", Name: test.id, ReadOnly: true})
 				}
@@ -370,13 +380,13 @@ func TestCheckOpensTheGate(t *testing.T) {
 			}
 			folder := func() {
 				t.Helper()
-				if _, err := n.Files(t.Context(), test.id, volume.Path); (err != nil || test.folder != "") && wire.CodeOf(err) != test.folder {
+				if _, err := n.Files(t.Context(), listed, volume.Path); (err != nil || test.folder != "") && wire.CodeOf(err) != test.folder {
 					t.Fatalf("the folder: %v, want %q", err, test.folder)
 				}
 			}
 			folder()
 			staysShut("after a list that nobody has checked anything before")
-			if check, err := n.checkLater(t, test.id); check.Complete != (test.want == "") || err != nil && wire.CodeOf(err) != test.want {
+			if check, err := n.checkLater(t, checked); check.Complete != (test.want == "") || err != nil && wire.CodeOf(err) != test.want {
 				t.Fatalf("got %+v, %v", check, err)
 			}
 			if test.want != "" {
@@ -928,8 +938,8 @@ func TestStepsDoNotLookIntoVolumes(t *testing.T) {
 	in, f := n.here("filebridge/NAS/trap.txt"), n.files
 	trash := wire.Location{Connection: wire.LocalID, Path: n.here("filebridge/NAS/.filebridge-trash/x").Path}
 	upload := queueUpload(in)
-	behind := f.files
-	f.files = struct{ servers }{} // whatever gets through ends in a panic
+	behind := f.own.files
+	f.own.files = struct{ servers }{} // whatever gets through ends in a panic
 	for what, call := range map[string]func() error{
 		"list":     func() error { _, err := f.List(t.Context(), in); return err },
 		"look":     func() error { _, err := f.Look(t.Context(), in); return err },
@@ -966,7 +976,7 @@ func TestStepsDoNotLookIntoVolumes(t *testing.T) {
 			}
 		}()
 	}
-	f.files = behind
+	f.own.files = behind
 	if left, err := os.ReadDir(n.front.trap); err != nil || len(left) != 1 {
 		t.Errorf("something has changed in the volume: %v, %v", left, err)
 	}
@@ -1069,7 +1079,7 @@ func TestConnectionsDoNotOpenVolumes(t *testing.T) {
 	}
 	add := func(id, typ, root string, options map[string]string) {
 		t.Helper()
-		if err := n.files.store.Add(store.Connection{ID: id, Label: id, Type: typ, Root: root, Options: options}); err != nil {
+		if err := n.files.own.store.Add(store.Connection{ID: id, Label: id, Type: typ, Root: root, Options: options}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1124,8 +1134,8 @@ func (n *shownNAS) shownIsNot(t *testing.T, id, path string) {
 
 func TestWhatCanBeShown(t *testing.T) {
 	n := newShownNAS(t)
-	if err := errors.Join(os.Mkdir(filepath.Join(n.home, "stick"), 0o700), n.files.store.Add(store.Connection{ID: "c_disk", Label: "disk", Type: "local", Root: "/tmp"}),
-		n.files.store.Add(store.Connection{ID: "c_gate", Label: "gate", Type: "ssh"})); err != nil {
+	if err := errors.Join(os.Mkdir(filepath.Join(n.home, "stick"), 0o700), n.files.own.store.Add(store.Connection{ID: "c_disk", Label: "disk", Type: "local", Root: "/tmp"}),
+		n.files.own.store.Add(store.Connection{ID: "c_gate", Label: "gate", Type: "ssh"})); err != nil {
 		t.Fatal(err)
 	}
 	for name, test := range map[string]struct {
@@ -1155,8 +1165,8 @@ func TestWhatCanBeShown(t *testing.T) {
 	if v, err := n.Volumes().Create(t.Context(), wire.NewVolume{Connection: "c_nas"}); err != nil || v.ReadOnly {
 		t.Errorf("for writing: %+v, %v", v, err)
 	}
-	if err := errors.Join(n.files.store.Add(store.Connection{ID: "c_memory", Label: "memory", Type: "memory"}),
-		n.files.store.Add(store.Connection{ID: "c_secret", Label: "secret", Type: "crypt", Options: map[string]string{"remote": "c_nas:docs"}})); err != nil {
+	if err := errors.Join(n.files.own.store.Add(store.Connection{ID: "c_memory", Label: "memory", Type: "memory"}),
+		n.files.own.store.Add(store.Connection{ID: "c_secret", Label: "secret", Type: "crypt", Options: map[string]string{"remote": "c_nas:docs"}})); err != nil {
 		t.Fatal(err)
 	}
 	for _, connection := range []string{"c_memory", "c_secret"} {

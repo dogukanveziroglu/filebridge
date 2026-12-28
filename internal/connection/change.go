@@ -191,17 +191,33 @@ func (s *Service) missing(c store.Connection, p plan) []string {
 func (s *Service) where(c store.Connection) string { return s.whereWith(c, s.classes(c.Type)) }
 
 func (s *Service) whereWith(c store.Connection, classes map[string]policy.Class) string {
+	return s.whereOf(c, classes, map[string]string{})
+}
+
+// whereOf looks at each connection below only once, because one can be in another in many places. known has what it knows already, and "" for
+// one that leads back to itself, which a damaged store can have. None of those can be opened.
+func (s *Service) whereOf(c store.Connection, classes map[string]policy.Class, known map[string]string) string {
 	parts := [][2]string{{"type", c.Type}}
 	for _, name := range slices.Sorted(maps.Keys(c.Options)) {
 		if class, known := classes[name]; known && c.Options[name] != "" && policy.InPlace(class, c.Type, name) {
 			parts = append(parts, [2]string{name, policy.Place(class, name, c.Options[name])})
 		}
 	}
+	for _, r := range c.BuildsOn {
+		if _, isKnown := known[r.Connection]; !isKnown {
+			known[r.Connection] = ""
+			base, _ := s.onTheWay(r.Connection, nil)
+			known[r.Connection] = s.whereOf(base, s.classes(base.Type), known)
+		}
+		parts = append(parts, [2]string{r.Connection, r.Path}, [2]string{r.Name, known[r.Connection]})
+	}
 	text, _ := json.Marshal(parts) // cannot fail
 	sum := hmac.New(sha256.New, s.key[:])
 	sum.Write(text)
 	return hex.EncodeToString(sum.Sum(nil)[:16])
 }
+
+var errNoWhere = wire.Errorf(wire.CodeBadRequest, "a new secret needs the field where, as it is in the connection that somebody has looked at").WithField("where")
 
 var errLeadsElsewhere = wire.Errorf(wire.CodeChanged, "This connection leads to another server or user now. Look at it again.")
 
@@ -212,18 +228,24 @@ type ready struct {
 	values map[string]string // of the options, as they are saved; an empty value takes one away
 	// keys are there if the server has proven that it is the same one: its key at the new address, and then those of the servers behind it.
 	keys []store.TrustedKey
+	// settles says that a new password of an encrypted folder has opened something there, so it stays for ever.
+	settles bool
 }
 
 // check does everything about a change that can be done before it is saved and without a sign-in. whole are the options as they will be, in
 // which the new ones are as somebody has typed them.
 func (s *Service) check(ctx context.Context, c store.Connection, change wire.ConnectionChange) (r ready, whole map[string]string, err error) {
+	if c.Type == encrypted && len(change.Options) > 0 {
+		r, err = s.checkPassword(ctx, c, change)
+		return r, c.Options, err
+	}
 	r.from = c
 	if r.plan, err = s.planOf(c, change); err != nil || !r.isNew() {
 		return r, c.Options, err
 	}
 	switch {
 	case r.secret && change.Where == "":
-		return r, nil, wire.Errorf(wire.CodeBadRequest, "a new secret needs the field where, as it is in the connection that somebody has looked at").WithField("where")
+		return r, nil, errNoWhere
 	case r.secret && change.Where != s.where(c):
 		return r, nil, errLeadsElsewhere
 	}
@@ -298,6 +320,9 @@ func (s *Service) prepare(ctx context.Context, r *ready, whole map[string]string
 		return wire.Errorf(wire.CodeSetupRequired, "another value of %s counts only from the next sign-in on, %s", r.signIn, how).WithField(r.signIn)
 	}
 	c := r.from
+	if c.Type == encrypted {
+		return nil // see checkPassword
+	}
 	if r.user || r.secret || len(r.moves) > 0 {
 		// The saved secrets are obscured already, and Prepare would do it once more.
 		draft, classes := maps.Clone(whole), s.classes(c.Type)
@@ -377,7 +402,7 @@ func (s *Service) free(id string, p plan, sameFiles bool, volumes []string) erro
 		{uses.Unsent, "1 file that programs have saved and the server does not have", "%d files that programs have saved and the server does not have"},
 		{uses.Links, "1 link to a file", "%d links to files"},
 		{len(volumes), "1 folder of this computer that shows it", "%d folders of this computer that show it"},
-		{len(behind), "1 connection that leads through it", "%d connections that lead through it"},
+		{len(behind), "1 connection that needs it", "%d connections that need it"},
 	} {
 		if one.n == 1 {
 			all = append(all, one.what)
@@ -436,7 +461,13 @@ func (s *Service) Update(ctx context.Context, id string, change wire.ConnectionC
 		if err != nil {
 			return err
 		}
-		return s.edit(id, change, r)
+		if err := s.edit(id, change, r); err != nil || !r.settles {
+			return err
+		}
+		if now, err = s.store.Connection(id); err != nil {
+			return err
+		}
+		return s.store.Settle(now)
 	}
 	if !r.named {
 		err = save(nil)
