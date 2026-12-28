@@ -128,7 +128,8 @@ func TestReviewedEffects(t *testing.T) {
 		for i := range ri.Options {
 			o := &ri.Options[i]
 			key, class := ri.Name+"."+o.Name, classify(ri.Name, o)
-			if ri.Hide || slices.Contains(onOthers, ri.Name) || seen[key+string(class)] {
+			isInNoForm := slices.Contains(onOthers, ri.Name) && policy.Bases(ri.Name) == nil
+			if ri.Hide || isInNoForm || seen[key+string(class)] {
 				continue // a name can be there several times
 			}
 			seen[key+string(class)] = true
@@ -147,7 +148,8 @@ func TestReviewedEffects(t *testing.T) {
 	}
 }
 
-// onOthers are built on other connections. Nobody can save one of them yet.
+// onOthers are built on other connections. The folders on which one of them is built never change, see policy.Bases. Two of them are no type of
+// filebridge.
 var onOthers = []string{"alias", "archive", "cache", "chunker", "combine", "compress", "crypt", "hasher", "union"}
 
 // TestReviewedAccess compares the options that say who can read what is uploaded, and their values, with those of rclone.
@@ -178,5 +180,31 @@ func TestReviewedAccess(t *testing.T) {
 		"s3.bucket_acl=authenticated-read", "s3.bucket_acl=public-read", "s3.bucket_acl=public-read-write"}
 	if got := slices.Sorted(maps.Keys(open)); !slices.Equal(got, want) {
 		t.Errorf("open to everybody are %q, want %q", got, want)
+	}
+}
+
+// Every type with a reference is built on others in one of the ways that filebridge knows, or not at all.
+func TestTypesWithReferences(t *testing.T) {
+	blocked := []string{"archive", "cache"}
+	var found []string
+	for _, ri := range fs.Registry {
+		if ri.Hide {
+			continue
+		}
+		isReference := slices.ContainsFunc(ri.Options, func(o fs.Option) bool { return classify(ri.Name, &o) == policy.Reference })
+		form, err := Catalog{}.Provider(ri.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		isBuilt := policy.Bases(ri.Name) != nil
+		if isReference {
+			found = append(found, ri.Name)
+		}
+		if isBuilt != (isReference && !slices.Contains(blocked, ri.Name)) || isBuilt != (form.BuildsOn != nil) || isBuilt != (policy.IsLens(ri.Name) != policy.IsReadOnly(ri.Name)) {
+			t.Errorf("%s: reference %v, built on others %v, lens %v, read-only %v", ri.Name, isReference, isBuilt, policy.IsLens(ri.Name), policy.IsReadOnly(ri.Name))
+		}
+	}
+	if slices.Sort(found); !slices.Equal(found, onOthers) {
+		t.Errorf("types with a reference are %q, want %q", found, onOthers)
 	}
 }

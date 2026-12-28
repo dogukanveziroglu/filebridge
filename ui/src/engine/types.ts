@@ -21,6 +21,24 @@ export interface Provider {
   type: string
   title: string
   fields: Field[]
+  /** On how many folders of other connections one of this type is built. It is missing if the type has a server of its own. */
+  builds_on?: Bases
+}
+
+/** On how many folders of other connections one can be built. `most` is 0 for no limit, and with `named` each of them needs a name. */
+export interface Bases {
+  least: number
+  most: number
+  named: boolean
+}
+
+/** A folder of another connection, on which one is built. */
+export interface Reference {
+  connection: string
+  /** Empty for all of it. */
+  path: string
+  /** The name of the folder in a `combine`. */
+  name?: string
 }
 
 export type Kind =
@@ -69,6 +87,23 @@ export interface NewConnection {
   options: Record<string, string>
   /** Everybody may read what is uploaded, if the options say so. */
   make_public?: boolean
+  /** The folders on which it is built. It can never have others. */
+  builds_on?: Reference[]
+  /** The engine makes a password that nobody can guess, for `crypt`. */
+  make_password?: boolean
+}
+
+/** Only here does a page ever get a password from the engine: once, to show it. */
+export interface Created extends Connection {
+  recovery?: Recovery
+}
+
+/** What somebody needs to read the files of an encrypted folder without filebridge. */
+export interface Recovery {
+  password: string
+  password2?: string
+  /** A text file. */
+  sheet: string
 }
 
 /** What is missing stays as it is. If two windows change the same field, the last one wins, but see `where`. */
@@ -126,6 +161,12 @@ export interface Connection {
   /** The folder to show first. Only this computer has one. */
   home?: string
   created_at: string | null
+  /** The folders of other connections on which it is built. */
+  builds_on: Reference[]
+  /** All connections that need this one, directly or through others. */
+  used_by: string[]
+  /** The connections that have its files: itself, or what is below. */
+  servers: string[]
   /** When somebody has used it for the last time. It can be a minute old. */
   used_at: string | null
 }
@@ -168,8 +209,12 @@ export interface OptionValue {
   set?: boolean
 }
 
-/** The last two are there, but can neither be opened nor copied. Only the local disk shows them. */
-export type EntryKind = 'file' | 'folder' | 'link' | 'special'
+/**
+ * The last three are there, but can neither be opened nor copied. Only the local disk shows links and what is special. `foreign` is for what
+ * is in an encrypted folder without being encrypted with its password. One of our own can have the same path, so tell entries apart by path
+ * and kind, and never send the name of a foreign one.
+ */
+export type EntryKind = 'file' | 'folder' | 'link' | 'special' | 'foreign'
 
 /** One file or folder. `size` and `mtime` are null when unknown, which is not zero. */
 export interface Entry {
@@ -198,7 +243,55 @@ export interface Check {
   days: number | null
   /** False if the server replaces files although it was asked not to, and null as long as nobody knows. */
   conditions: boolean | null
+  /** What a new look at an encrypted folder has found, and "" for all other connections. */
+  encryption: LookState | ''
 }
+
+/** A folder that is perhaps encrypted, and the password for it. */
+export interface NewLook {
+  connection: string
+  path: string
+  /** Without it, the answer says only whether the folder is encrypted. */
+  password?: string
+  password2?: string
+  /** The settings with which the files were written. Without them, they are found out. */
+  options?: Record<string, string>
+}
+
+/** What the engine has found there. It has changed nothing. */
+export interface Look {
+  state: LookState
+  /** With `fits`, the settings that are not the default. */
+  options: Record<string, string>
+  /** Up to five that have opened. */
+  names: LookName[]
+  /** How many there are in the folder itself, and how many of them do not open. */
+  entries: number
+  foreign: number
+  /** The first one that does not open, or "". */
+  first: string
+  /** The settings that the folder does not tell, so somebody has to be asked for them. */
+  unsure: string[]
+  /** A trash with something in it, or an unfinished copy, is there. So it is no place for a new encrypted folder. */
+  ours: boolean
+  /** With `fits`, the folder that is the encrypted one, if somebody has chosen one above it. */
+  inside?: string
+}
+
+export interface LookName {
+  written: string
+  shown: string
+}
+
+export type LookState =
+  | 'missing'
+  | 'empty'
+  | 'plain'
+  | 'encrypted'
+  | 'fits'
+  | 'wrong_password'
+  | 'other_settings'
+  | 'unknown'
 
 export interface Challenge {
   id: string
@@ -600,6 +693,7 @@ export type Code =
   | 'internal'
   | 'remote_auth_failed'
   | 'remote_denied'
+  | 'wrong_password'
   | 'remote_error'
   | 'remote_unreachable'
   | 'engine_stopping'

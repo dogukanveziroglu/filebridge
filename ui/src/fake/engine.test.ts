@@ -104,7 +104,7 @@ test('a new server key has to be approved, a changed one replaced', async () => 
   expect(again).toMatchObject({ details: (asked as { details: object }).details })
   const id = (asked as { details: { challenge: { id: string } } }).details.challenge.id
   await client.trust(id, { decision: 'accept' })
-  expect(await client.check(server)).toEqual({ complete: true, warnings: [], trash: 'folder', days: null, conditions: null })
+  expect(await client.check(server)).toEqual({ complete: true, warnings: [], trash: 'folder', days: null, conditions: null, encryption: '' })
   await expect(client.trust(id, { decision: 'accept' })).rejects.toMatchObject({ code: 'not_found' })
 
   const other = await client.check(changed).catch((err: unknown) => err)

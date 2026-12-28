@@ -654,7 +654,7 @@ func TestEmptyListsAreNotNull(t *testing.T) {
 		"GET /v1/providers":              `[]`,
 		"GET /v1/connections":            `[]`,
 		"GET /v1/connections/c/files":    `{"entries":[],"complete":true,"warnings":[],"next":null}`,
-		"POST /v1/connections/c_1/check": `{"complete":true,"warnings":[],"trash":"","days":null,"conditions":null}`,
+		"POST /v1/connections/c_1/check": `{"complete":true,"warnings":[],"trash":"","days":null,"conditions":null,"encryption":""}`,
 		"GET /v1/transfers":              `[]`,
 		"GET /v1/transfers/t_1/items":    `{"items":[],"next":null}`,
 		"GET /v1/trash":                  `{"entries":[],"next":null,"totals":null}`,

@@ -41,7 +41,7 @@ func (Catalog) Provider(typ string) (wire.Provider, error) {
 	if err != nil {
 		return wire.Provider{}, err
 	}
-	p := wire.Provider{Type: ri.Name, Title: title(ri), Fields: make([]wire.Field, 0, len(ri.Options))}
+	p := wire.Provider{Type: ri.Name, Title: title(ri), Fields: make([]wire.Field, 0, len(ri.Options)), BuildsOn: policy.Bases(ri.Name)}
 	for i := range ri.Options {
 		p.Fields = append(p.Fields, field(ri.Name, &ri.Options[i]))
 	}
@@ -67,7 +67,8 @@ func (Catalog) Named(typ string) (name string, ok bool) {
 }
 
 // Validate checks the options of a new connection: provider, names, classes, value
-// formats, missing required options and transport security. Errors name the field.
+// formats, missing required options and transport security. Errors name the field. What the
+// connection is built on is no option, so its caller looks after that.
 func (Catalog) Validate(typ string, options map[string]string) error {
 	ri, err := find(typ)
 	if err != nil {
@@ -90,7 +91,8 @@ func (Catalog) Validate(typ string, options map[string]string) error {
 		if !fs.MatchProvider(o.Provider, variant) {
 			continue
 		}
-		if required(ri.Name, o) && options[o.Name] == "" {
+		isElsewhere := classify(ri.Name, o) == policy.Reference && policy.Bases(ri.Name) != nil
+		if required(ri.Name, o) && !isElsewhere && options[o.Name] == "" {
 			missing := o.Name
 			if o.Provider != "" && variant == "" {
 				missing = "provider" // which options are needed depends on it
@@ -188,9 +190,9 @@ func required(provider string, o *fs.Option) bool {
 }
 
 // onlyChoices reports whether an option takes nothing but its choices. rclone also takes any other region of Zoho, but
-// policy.CheckTransport does not.
+// policy.CheckTransport does not. And it says only when it opens an encrypted folder that it does not know how the names are written.
 func onlyChoices(provider string, o *fs.Option) bool {
-	return o.Exclusive || provider == "zoho" && o.Name == "region"
+	return o.Exclusive || provider == "zoho" && o.Name == "region" || provider == "crypt" && (o.Name == "filename_encryption" || o.Name == "filename_encoding")
 }
 
 // defaultValue ignores a value set at run time.

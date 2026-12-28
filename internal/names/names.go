@@ -36,6 +36,21 @@ var temporary = regexp.MustCompile(`^\.?fb-[a-z0-9]{26}(\.new)?\.partial$`)
 // not choose as a name is more than that, see engine/request.go.
 func IsTemporary(name string) bool { return temporary.MatchString(name) }
 
+// IsJunk reports whether a system puts a file with this name into every folder that somebody opens there.
+func IsJunk(name string) bool {
+	return name == ".DS_Store" || strings.EqualFold(name, "Thumbs.db") || strings.EqualFold(name, "desktop.ini") || strings.HasPrefix(name, "._")
+}
+
+// Temporary returns the temporary name of an upload. final is the last name of its place at the server, and not the one that the user sees:
+// some FTP servers hide names with a dot, so the temporary name has one if that one has.
+func Temporary(item, final string) string {
+	name := "fb-" + item + ".partial"
+	if strings.HasPrefix(final, ".") {
+		name = "." + name
+	}
+	return name
+}
+
 // Key returns the same text for all names that a server may take for the same one. Some
 // servers and macOS write "é" as two characters.
 func Key(name string, ignoreCase bool) string {

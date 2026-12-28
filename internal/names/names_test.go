@@ -112,3 +112,12 @@ func TestLeadsBack(t *testing.T) {
 		t.Error("a folder with another time counts as the same one")
 	}
 }
+
+func TestTemporary(t *testing.T) {
+	const id = "abcdefghijklmnopqrstuvwxyz"
+	for final, want := range map[string]string{"a.txt": "fb-" + id + ".partial", ".hidden": ".fb-" + id + ".partial", "": "fb-" + id + ".partial"} {
+		if got := Temporary(id, final); got != want || !IsTemporary(got) {
+			t.Errorf("for %q: %q", final, got)
+		}
+	}
+}

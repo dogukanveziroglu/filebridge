@@ -1,5 +1,11 @@
 package policy
 
+import (
+	"slices"
+
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
 // anyProvider holds options that mean the same wherever they appear.
 const anyProvider = ""
 
@@ -34,6 +40,11 @@ var classes = map[string]map[string]Class{
 		"remote": Reference,
 		// Without it a wrong password makes every folder look empty.
 		"strict_names": Managed,
+		// With the first one, a damaged block of a file is read as zeros, without an error. The second one writes the names into the log, and
+		// the third one lets rclone give a file another place without a look at its password.
+		"pass_bad_blocks":            Managed,
+		"show_mapping":               Managed,
+		"server_side_across_configs": Managed,
 	},
 
 	"azureblob":  azure,
@@ -131,6 +142,18 @@ var azure = map[string]Class{
 	"no_head_object":          Managed, // as for s3; only azureblob has it
 }
 
+// bases says on how many folders of other connections one of a type can be built. cache and archive are not among them: rclone gives the
+// first one up itself, and the second one is a file with others in it.
+var bases = map[string]wire.Bases{
+	"alias":    {Least: 1, Most: 1},
+	"chunker":  {Least: 1, Most: 1},
+	"combine":  {Least: 1, Named: true},
+	"compress": {Least: 1, Most: 1},
+	"crypt":    {Least: 1, Most: 1},
+	"hasher":   {Least: 1, Most: 1},
+	"union":    {Least: 2}, // rclone opens none with only one folder
+}
+
 // switches are the exec and weakens options that are either on or off.
 var switches = map[string]bool{
 	"allow_insecure_tls_ciphers": true,
@@ -183,4 +206,40 @@ var notSecret = map[string]bool{
 	"username":                    true,
 	"workspace_id":                true,
 	"workstation":                 true,
+}
+
+// Bases says on how many folders of other connections one of a type is built, or nil if that is not possible.
+func Bases(provider string) *wire.Bases {
+	if b, ok := bases[provider]; ok {
+		return &b
+	}
+	return nil
+}
+
+// IsLens reports whether a connection of a type only says where a thing is in other connections, and perhaps how it is written there. So
+// nothing opens it.
+func IsLens(provider string) bool {
+	return slices.Contains([]string{"alias", "combine", "crypt", "hasher"}, provider)
+}
+
+// TopOf returns what the folders at the top of a service are, if nobody can give them names there: "bucket" or "share", or else "".
+func TopOf(provider string) string {
+	switch provider {
+	case "smb":
+		return "share"
+	case "azureblob", "b2", "google cloud storage", "internetarchive", "memory", "oracleobjectstorage", "qingstor", "s3", "storj", "swift":
+		return "bucket"
+	}
+	return ""
+}
+
+// IsReadOnly reports whether filebridge only reads through connections of a type, because one file there is in several places. rclone
+// opens them.
+func IsReadOnly(provider string) bool {
+	return slices.Contains([]string{"chunker", "compress", "union"}, provider)
+}
+
+// OnlyReads reports whether nothing can ever be written through a connection of a type, because of filebridge or because of the service.
+func OnlyReads(provider string) bool {
+	return IsReadOnly(provider) || provider == "doi" || provider == "http"
 }

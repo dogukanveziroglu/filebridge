@@ -38,6 +38,7 @@ const (
 	CodeInternal           Code = "internal"
 	CodeRemoteAuthFailed   Code = "remote_auth_failed"
 	CodeRemoteDenied       Code = "remote_denied"
+	CodeWrongPassword      Code = "wrong_password" // of an encrypted folder; no server has said it
 	CodeRemoteError        Code = "remote_error"
 	CodeRemoteUnreachable  Code = "remote_unreachable"
 	CodeEngineStopping     Code = "engine_stopping"
@@ -66,7 +67,7 @@ func (c Code) Status() int {
 	case CodeTrustRequired, CodeNotAFolder, CodeStoreUninitialised, CodeInUse, CodeExists, CodeChanged, CodeNotCopied:
 		return http.StatusConflict
 	case CodeOptionInvalid, CodeOptionDenied, CodeSetupRequired, CodeSecretsRequired, CodeCannotMove, CodeCannotErase, CodePasswordRequired, CodeFileInvalid,
-		CodeCannotWrite, CodeNotSupported:
+		CodeCannotWrite, CodeNotSupported, CodeWrongPassword:
 		return http.StatusUnprocessableEntity
 	case CodeStoreLocked, CodeStoreWrongKey:
 		return http.StatusLocked
@@ -111,7 +112,7 @@ type Details struct {
 	// Transfer is the id of the transfer that is in the way, for in_use.
 	Transfer string `json:"transfer,omitempty"`
 	// Connection is the id of the one that the error is about, if it is not the one that somebody has asked for: a server on the
-	// way there. Connections are those that need this one, for in_use.
+	// way there, or what is below a connection that is built on another one. Connections are those that need this one, for in_use.
 	Connection  string   `json:"connection,omitempty"`
 	Connections []string `json:"connections,omitempty"`
 	// Asked is a question of the server that nobody can answer here, for remote_auth_failed. A new password does not help then.
@@ -179,6 +180,13 @@ func (u Unseen) Error() string { return string(u) }
 func (e *Error) WithField(name string) *Error {
 	e.Details = &Details{Field: name}
 	return e
+}
+
+// WithMessage returns a copy with another text, for whoever knows the names in it better. Its code, its details and its cause stay.
+func (e *Error) WithMessage(text string) *Error {
+	with := *e
+	with.Message = text
+	return &with
 }
 
 // AboutField names what an error is about, if it is one of these and does not say so itself. It returns a copy, because errors can be

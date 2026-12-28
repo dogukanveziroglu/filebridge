@@ -77,7 +77,7 @@ export function useChecks(): Checks {
 const onlyThere: EngineError['code'][] = ['remote_denied', 'path_not_found', 'not_a_folder', 'remote_error']
 
 /** What a check says without the root. What is missing in the folder stands in its own line. */
-const noMore: Check = { complete: true, warnings: [], trash: '', days: null, conditions: null }
+const noMore: Check = { complete: true, warnings: [], trash: '', days: null, conditions: null, encryption: '' }
 
 /**
  * Lets only so many work at the same time, whoever has sent them, and the others wait for their turn. One that is `urgent`,

@@ -81,6 +81,7 @@ const titles: Record<Code | LocalCode, string> = {
   internal: 'Something went wrong inside filebridge',
   remote_auth_failed: 'The server refused the sign-in',
   remote_denied: 'Access was refused',
+  wrong_password: 'This is not the password of the encrypted folder',
   remote_error: 'The connection reported an error',
   remote_unreachable: 'The server cannot be reached',
   engine_stopping: 'The engine is stopping',

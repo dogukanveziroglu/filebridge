@@ -290,7 +290,7 @@ export class FakeEngine {
         const way = wayOf(connection, 'delete')
         const days = way === 'versions' ? (connection.versions?.days ?? null) : null
         const conditions = way === 'folder' ? null : (connection.conditions ?? null)
-        return { status: 200, body: { complete, warnings, trash: way, days, conditions } satisfies Check }
+        return { status: 200, body: { complete, warnings, trash: way, days, conditions, encryption: '' } satisfies Check }
       }
       case 'GET /connections/*/size':
         return { status: 200, body: this.size(id, query) }
@@ -888,9 +888,9 @@ export class FakeEngine {
 
 /** A connection without what only the fake engine may know. */
 function shown(connection: FakeConnection): Connection {
-  const { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts, can, home, created_at, used_at } = connection
+  const { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts, can, home, created_at, builds_on, used_by, servers, used_at } = connection
   const address = addressOf(connection)
-  return { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts, can, address, ...(home !== undefined && { home }), created_at, used_at }
+  return { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts, can, address, ...(home !== undefined && { home }), created_at, builds_on, used_by, servers, used_at }
 }
 
 /** What says where a connection leads, see `ConnectionChange`. */
