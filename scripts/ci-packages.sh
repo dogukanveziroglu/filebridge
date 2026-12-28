@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs what the tests need on a Linux computer of the CI: vaults and servers.
+# Installs what the tests need on a Linux computer of the CI: vaults, servers and what mounts a folder.
 #
 #	scripts/ci-packages.sh FOLDER          for all tests
 #	scripts/ci-packages.sh FOLDER servers  also Apache, two FTP servers and two object stores, which the tests run without root
@@ -30,7 +30,7 @@ checksums="\
 
 if [ ! -e "$folder/complete" ]; then
 	as_root apt-get update
-	get "$folder/all" dbus-daemon gnome-keyring openssh-server samba
+	get "$folder/all" dbus-daemon fuse3 gnome-keyring openssh-server samba
 	if [ "${2:-}" = servers ]; then
 		get "$folder/servers" apache2-bin vsftpd
 		get "$folder/proftpd" proftpd-core proftpd-mod-crypto # they exclude vsftpd

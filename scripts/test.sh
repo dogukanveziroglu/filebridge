@@ -203,14 +203,40 @@ rcl_files() { # NUMBER OF
 	fi
 }
 
+# mounts has the tests that show a connection as a folder. They mount only
+# where nobody else sees it: in a namespace of their own, in which they may do that without root and which leaves nothing
+# behind.
+#
+# In the CI they run a second time without it, because only there fusermount3 is a program with more rights, as for
+# people. AppArmor lets it mount below /tmp and not at every other place, so TEST_TMPDIR is not for them.
+mounts() {
+	local folder=./internal/volume/fusefront alone=
+	if linux && unshare -Urm true 2>/dev/null; then alone="unshare -Urm"; fi
+	if [ -n "$alone" ] && [ -z "${GITHUB_ACTIONS:-}" ]; then alone=${wrapper:+$wrapper }$alone; fi
+	wrapper=$alone start mounts packages $folder
+	linux || return 0
+	local tests="TestFilesAndFolders TestNameOfAVolumeIsNoOption TestErrorsThatProgramsSee TestWhatTheKernelKeeps TestFolderOfWhichSomethingIsMissing \
+		TestEndedProgramIsGone TestProgramThatIsOnlyDisturbed TestProgramsThatCatchTheSignal TestProgramEndsWhileTheEngineIsStopped \
+		TestDeadEngine TestKilledWhileItMounts TestEngineThatAsksApart TestEngineStartsProgramsWithItsOwnFileOpen TestContentIsTheSame \
+		TestNobodyCanSayWhatIsMounted TestUnmountWhileProgramsUseTheFolder TestFolderBelowTheMount TestSomebodyElseUnmounts \
+		TestWeakFileWhileAnotherProgramReadsIt TestGitStartsNothing"
+	need mounts $tests TestSomethingElseOnTop TestFolderOfAVolumeElsewhere TestAbortLeavesOthersAlone TestCleanUpLeavesOthersAlone \
+		TestContainerHasACopyOfTheMount TestSomethingElseAtThePlace TestCleanUpBelowAnotherMount
+	if [ -n "${GITHUB_ACTIONS:-}" ]; then
+		wrapper='' FILEBRIDGE_TEST_MOUNTS=1 start people packages $folder
+		need people $tests
+	fi
+}
+
 # others is everything that is in no other part, so a new package cannot be forgotten. That
 # includes the licence list (internal/licences).
 others() {
 	local all unformatted
 	unformatted=$(gofmt -l cmd internal) || exit 1
 	[ -z "$unformatted" ] || { echo "gofmt would change these files:" "$unformatted" >&2 && exit 1; }
-	all=$(go list ./... | grep -v -E '/(internal/(queue|state|acceptance|rcl)|cmd/filebridge)(/|$)') || exit 1
+	all=$(go list ./... | grep -v -E '/(internal/(queue|state|acceptance|rcl|volume/fusefront)|cmd/filebridge)(/|$)') || exit 1
 	start others packages $all
+	mounts
 	if linux; then
 		need others TestGnomeKeyring TestUnlock TestPlacesInTheWorldOfAnotherProgram TestPlacesThatAreMountedTwice
 	elif [ -n "${FILEBRIDGE_TEST_KEYCHAIN:-}" ]; then
@@ -233,7 +259,7 @@ for part; do
 		"${name/-/_}" "$number" "$of"
 		;;
 	rcl) rcl_rest && rcl_files 1 1 ;;
-	state | rcl-rest | others) "${part/-/_}" ;;
+	state | rcl-rest | mounts | others) "${part/-/_}" ;;
 	*) echo "there is no part $part" >&2 && exit 2 ;;
 	esac
 done

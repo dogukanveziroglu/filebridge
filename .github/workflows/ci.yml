@@ -153,8 +153,8 @@ jobs:
           path: ui/dist
       # Fails if there are none, and a test of the built screens would be skipped.
       - run: go generate ./internal/webui
-      # One test starts a process without a network, and others one with a disk of its own. Ubuntu
-      # forbids that by default. The files of the tests go to memory.
+      # One test starts a process without a network, and others one with a disk or mounts of its own.
+      # Ubuntu forbids that by default. The files of the tests go to memory.
       - if: runner.os == 'Linux'
         id: linux
         run: |

@@ -28,7 +28,7 @@ type view struct {
 	}
 }
 
-// NewView is the core of a volume. shown says how this system writes a name of a listing.
+// NewView is the core of a volume. shown says how this system writes a name of a listing. The tests of the fronts use it too.
 func NewView(c *Common, at wire.Location, shown func(name string) string, warn func(text string)) View {
 	return &view{common: c, at: at, shown: shown, warn: warn}
 }
