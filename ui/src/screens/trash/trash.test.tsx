@@ -96,6 +96,9 @@ test('the trash of a single connection, by its address or by choice', async () =
   await user.click(screen.getByRole('menuitemradio', { name: 'Media archive' }))
   expect(await screen.findByText('Nothing from "Media archive" is in the trash')).toBeTruthy()
   await user.click(screen.getByRole('button', { name: 'Media archive' }))
+  // Nothing can be deleted at a server that only leads to others.
+  expect(screen.queryByRole('menuitemradio', { name: 'Office gateway' })).toBeNull()
+  screen.getByRole('menuitemradio', { name: 'Lab gateway' })
   await user.click(screen.getByRole('menuitemradio', { name: 'All connections' }))
   await row('empty')
   expect(names()).toEqual(['photos', 'empty.txt'])

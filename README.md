@@ -94,6 +94,9 @@ instead:
 
 1. **Add a server.** Under *Connections*, choose *Add connection* and then *SFTP*. Give it a
    name, enter the server, your user name and the password, and press *Save and check*.
+   If a server can only be reached through another one, choose that one under *Reach it through*.
+   *Another server…* adds it without leaving the form. A server that only leads to others, such as a
+   bastion, needs no files for that.
 2. **Approve its key.** The first time, filebridge shows the fingerprint of the server's key
    and sends nothing before you have answered. Compare it with the one that the
    administrator of the server gives you, then press *Trust this key*. If the key is another

@@ -7,7 +7,7 @@ import { useConnections, useEngine, useTransfers } from '../../engine/hooks'
 import { readItems } from '../../engine/items'
 import { readUntilAnswered } from '../../engine/reading'
 import { needsUser } from '../../engine/store'
-import type { Code, ErrorPayload, Transfer, TransferItem } from '../../engine/types'
+import type { Code, Connection, ErrorPayload, Transfer, TransferItem } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { cx } from '../../lib/cx'
 import { formatBytes, formatCount, formatPercent, formatSpeed, plural } from '../../lib/format'
@@ -77,7 +77,7 @@ export function Lines({
   const reasons = useReasons(shown.map(({ whole }) => whole))
   const say = (whole: Transfer) => {
     const { item, late } = reasons[endOf(whole)] ?? { late: hasToAsk(whole) ? null : 0 }
-    return describeTransfer(whole, item?.error ?? undefined, item, late)
+    return describeTransfer(whole, item?.error ?? undefined, item, late, connections)
   }
 
   // Without the changing numbers, which would never let a screen reader finish.
@@ -347,7 +347,13 @@ const join = (...parts: (string | false)[]) => parts.filter(Boolean).join(', ')
  * the only thing that has failed did so, if that is known, and `item` is that thing. `late` is how many of the originals
  * that have failed are in the trash, or null if nobody has looked yet.
  */
-export function describeTransfer(transfer: Transfer, failure?: ErrorPayload, item?: TransferItem, late: number | null = 0): { text: string; tone: Tone | null } {
+export function describeTransfer(
+  transfer: Transfer,
+  failure?: ErrorPayload,
+  item?: TransferItem,
+  late: number | null = 0,
+  connections: readonly Connection[] | null = null,
+): { text: string; tone: Tone | null } {
   const { state, reason, scanned, files, originals } = transfer
   const { subject, running } = wordsFor(transfer)
   const { counted } = fileWordsFor(transfer)
@@ -370,7 +376,7 @@ export function describeTransfer(transfer: Transfer, failure?: ErrorPayload, ite
       }
     case 'waiting': {
       // What is missing in the target can be the folder or something in it. Only the message says which.
-      const why = reason ? `: ${waitsForTarget(transfer) ? sentence(reason.message) : errorTitle(reason)}` : ''
+      const why = reason ? `: ${waitsForTarget(transfer) ? sentence(reason.message) : errorTitle(reason, connections)}` : ''
       const soFar = isOver ? `${copiedText(transfer)} ` : ''
       const text = withUnsettled(`${soFar}${subject} ${needsUser(transfer) ? 'needs you' : 'is waiting'}${why}`, transfer)
       return needsUser(transfer) ? { text, tone: 'danger' } : { text, tone: tone ?? 'warn' }

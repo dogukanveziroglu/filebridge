@@ -1,0 +1,48 @@
+.through {
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.way {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--s2);
+  margin: 0;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: var(--small);
+  list-style: none;
+}
+
+.way > li {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.way > li + li::before {
+  content: '›';
+  content: '›' / ''; /* screen readers have the list */
+  flex: none;
+  margin-right: var(--s2);
+}
+
+.between {
+  display: grid;
+  gap: var(--s4);
+  min-width: 0;
+  padding: var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.between > h2 {
+  font-size: var(--body);
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}

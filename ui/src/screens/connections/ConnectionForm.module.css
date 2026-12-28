@@ -86,11 +86,6 @@
   font-size: var(--small);
 }
 
-.failure {
-  display: grid;
-  gap: var(--s2);
-}
-
 .buttons {
   display: flex;
   flex-wrap: wrap;

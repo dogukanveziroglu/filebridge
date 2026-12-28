@@ -1,6 +1,7 @@
 import { type ReactNode, useState } from 'react'
 import { type EngineError, errorTitle, toEngineError } from '../engine/errors'
 import { useEngine } from '../engine/hooks'
+import { askedServer } from '../engine/jump'
 import type { Challenge } from '../engine/types'
 import { Icon } from '../icons/Icon'
 import { fingerprintGroups, keyTypeName } from '../lib/fingerprint'
@@ -21,6 +22,9 @@ interface TrustDialogProps {
   onClose: () => void
 }
 
+/** The servers on the way to the one that is asked about: “gate” and then “lab”. Empty if it is reached directly. */
+const wayOf = ({ via = [] }: Challenge) => via.map(({ label }) => `“${visibleText(label)}”`).join(' and then ')
+
 /**
  * Asks about the key of an SSH server. A key that has changed gets another dialog than a new
  * one, so that nobody answers it out of habit. Give it the id of the challenge as `key`.
@@ -32,10 +36,10 @@ export function TrustDialog(props: TrustDialogProps) {
 function NewKey({ challenge, onAnswered, onClose }: TrustDialogProps) {
   const { busy, error, outdated, send } = useAnswer(challenge, 'accept', onAnswered)
   const isOwnClick = useOwnClick(!busy)
-  const address = visibleText(challenge.address)
+  const way = wayOf(challenge)
   return (
     <Dialog
-      title={`Is this ${address}?`}
+      title={`Is this ${visibleText(askedServer(challenge))}?`}
       onClose={onClose}
       footer={
         <>
@@ -60,10 +64,18 @@ function NewKey({ challenge, onAnswered, onClose }: TrustDialogProps) {
         </>
       }
     >
-      <p>
-        filebridge has not seen this server before. Compare its fingerprint with the one that you got from the person who
-        runs the server. No password has been sent yet.
-      </p>
+      {way ? (
+        // The first contact goes through a server that could show a key of its own.
+        <p>
+          filebridge has reached this server through {way} and has not seen it before. Compare its fingerprint with the one that you
+          got from the person who runs <em>this</em> server. No password for it has been sent yet.
+        </p>
+      ) : (
+        <p>
+          filebridge has not seen this server before. Compare its fingerprint with the one that you got from the person who
+          runs the server. No password has been sent yet.
+        </p>
+      )}
       <Fingerprint title={`${keyTypeName(challenge.key_type)} key of the server`} value={challenge.fingerprint} />
       <HowToCompare type={challenge.key_type} />
       <p>If you trust it, filebridge remembers the key and warns you when the server shows another one.</p>
@@ -76,10 +88,11 @@ function ChangedKey({ challenge, onAnswered, onClose }: TrustDialogProps) {
   const { busy, error, outdated, send } = useAnswer(challenge, 'replace', onAnswered)
   const [typed, setTyped] = useState('')
   const confirmed = typed.trim().toLowerCase() === word
+  const way = wayOf(challenge)
   return (
     <Dialog
       wide
-      title={`Do not connect to ${visibleText(challenge.address)} yet`}
+      title={`Do not connect to ${visibleText(askedServer(challenge))} yet`}
       onClose={onClose}
       onSubmit={() => {
         if (confirmed && !busy && !outdated) void send()
@@ -107,7 +120,7 @@ function ChangedKey({ challenge, onAnswered, onClose }: TrustDialogProps) {
           <h3>The key of this server has changed</h3>
           <p>
             Somebody may be between you and the server, and would get your password and your files. filebridge has stopped
-            before the sign-in, so nothing has been sent.
+            before the sign-in{way ? ` there, which it has reached through ${way}. No password for it has been sent.` : ', so nothing has been sent.'}
           </p>
         </div>
       </div>

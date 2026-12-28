@@ -17,6 +17,7 @@ import {
   canComeFromAgent,
   choiceOf,
   type Choices,
+  choose,
   chosenOf,
   isAsked,
   isChosen,
@@ -154,7 +155,8 @@ export function ImportPreview({
       // Perhaps it was saved, by a try before this one or in another window.
       if (isUnsure(failure) || failure.code === 'not_found' || failure.code === 'changed') engine.refresh()
       const place = placeOfError(preview, failure)
-      if (place) refuse(place)
+      // It can also be about a server on the way that nobody has chosen, because it was there when the file was read.
+      if (place && chosen.some(({ key }) => key === failure.details?.entry)) refuse(place)
       else setError(failure)
     }
   }
@@ -236,9 +238,7 @@ export function ImportPreview({
                     title={title}
                     chosen={shown.filter((entry) => isChosen(preview, entry, choices)).length}
                     of={shown.length}
-                    onChange={(on) =>
-                      onChoices((last) => ({ ...last, chosen: new Map([...last.chosen, ...shown.map(({ key }) => [key, on] as const)]) }))
-                    }
+                    onChange={(on) => onChoices((last) => choose(preview, last, shown, on))}
                   />
                 )
               }
@@ -442,6 +442,12 @@ function wordsFor(error: EngineError): [title: string, text: string] | [null] {
   if (error.code === 'changed') {
     // The file, or the saved connections. The engine says which.
     return ['Nothing was imported, because something has changed', `${plain(error.message)} What you have typed stays.`]
+  }
+  if (error.details?.entry !== undefined) {
+    return [
+      `The connection for “${visibleText(error.details.entry)}” was deleted meanwhile`,
+      'Others are reached through it, so nothing was imported. Read the file again, and it comes along with them. What you have typed stays.',
+    ]
   }
   if (error.code === 'not_found') return [overTitle, `${overText} What you have typed stays.`]
   if (isUnsure(error)) {

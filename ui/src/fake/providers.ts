@@ -64,6 +64,7 @@ export const providers: ProviderSummary[] = [
   {"type": "shade", "title": "Shade FS"},
   {"type": "sia", "title": "Sia Decentralized Cloud"},
   {"type": "smb", "title": "SMB / CIFS"},
+  {"type": "ssh", "title": "SSH server that only leads to others"},
   {"type": "sftp", "title": "SSH/SFTP"},
   {"type": "storj", "title": "Storj Decentralized Cloud Storage"},
   {"type": "sugarsync", "title": "Sugarsync"},
@@ -75,7 +76,7 @@ export const providers: ProviderSummary[] = [
   {"type": "zoho", "title": "Zoho"},
 ]
 
-export const forms: Provider[] = [
+const ownForms: Provider[] = [
   {
     "type": "local",
     "title": "Local Disk",
@@ -113,7 +114,7 @@ export const forms: Provider[] = [
       {"name": "pass", "kind": "password", "help": "SSH password, leave blank to use ssh-agent.", "default": "", "required": false, "advanced": false, "class": "secret", "only_choices": false},
       {"name": "key_pem", "kind": "password", "help": "Raw PEM-encoded private key.\n\nNote that this should be on a single line with line endings replaced with '\\n', eg\n\n    key_pem = -----BEGIN RSA PRIVATE KEY-----\\nMaMbaIXtE\\n0gAMbMbaSsd\\nMbaass\\n-----END RSA PRIVATE KEY-----\n\nThis will generate the single line correctly:\n\n    awk '{printf \"%s\\\\n\", $0}' < ~/.ssh/id_rsa\n\nIf specified, it will override the key_file parameter.", "default": "", "required": false, "advanced": false, "class": "secret", "only_choices": false},
       {"name": "key_file", "kind": "text", "help": "Path to PEM-encoded private key file.\n\nLeave blank or set key-use-agent to use ssh-agent.\n\nLeading `~` will be expanded in the file name as will environment variables such as `${RCLONE_CONFIG_DIR}`.", "default": "", "required": false, "advanced": false, "class": "file", "only_choices": false},
-      {"name": "key_file_pass", "kind": "password", "help": "The passphrase to decrypt the PEM-encoded private key file.\n\nOnly PEM encrypted key files (old OpenSSH format) are supported. Encrypted keys\nin the new OpenSSH format can't be used.", "default": "", "required": false, "advanced": false, "class": "secret", "only_choices": false},
+      {"name": "key_file_pass", "kind": "password", "help": "The passphrase to decrypt the PEM-encoded private key file.", "default": "", "required": false, "advanced": false, "class": "secret", "only_choices": false},
       {"name": "pubkey", "kind": "text", "help": "SSH public certificate for public certificate based authentication.\nSet this if you have a signed certificate you want to use for authentication.\nIf specified will override pubkey_file.", "default": "", "required": false, "advanced": false, "class": "plain", "only_choices": false},
       {"name": "pubkey_file", "kind": "text", "help": "Optional path to public key file.\n\nSet this if you have a signed certificate you want to use for authentication.\n\nLeading `~` will be expanded in the file name as will environment variables such as `${RCLONE_CONFIG_DIR}`.", "default": "", "required": false, "advanced": false, "class": "file", "only_choices": false},
       {"name": "known_hosts_file", "kind": "text", "help": "Optional path to known_hosts file.\n\nSet this value to enable server host key validation. Set to `none` to silence the \"No host key validation\" notice.\n\nLeading `~` will be expanded in the file name as will environment variables such as `${RCLONE_CONFIG_DIR}`.", "default": "", "required": false, "advanced": true, "class": "managed", "choices": [{"value": "~/.ssh/known_hosts", "help": "Use OpenSSH's known_hosts file."}], "only_choices": false},
@@ -156,6 +157,7 @@ export const forms: Provider[] = [
       {"name": "http_proxy", "kind": "text", "help": "URL for HTTP CONNECT proxy\n\nSet this to a URL for an HTTP proxy which supports the HTTP CONNECT verb.\n\nSupports the format http://user:pass@host:port, http://host:port, http://host.\n\nExample:\n\n    http://myUser:myPass@proxyhostname.example.com:8000\n", "default": "", "required": false, "advanced": true, "class": "url", "only_choices": false},
       {"name": "copy_is_hardlink", "kind": "bool", "help": "Set to enable server side copies using hardlinks.\n\nThe SFTP protocol does not define a copy command so normally server\nside copies are not allowed with the sftp backend.\n\nHowever the SFTP protocol does support hardlinking, and if you enable\nthis flag then the sftp backend will support server side copies. These\nwill be implemented by doing a hardlink from the source to the\ndestination.\n\nNot all sftp servers support this.\n\nNote that hardlinking two files together will use no additional space\nas the source and the destination will be the same file.\n\nThis feature may be useful backups made with --copy-dest.", "default": "false", "required": false, "advanced": true, "class": "plain", "only_choices": false},
       {"name": "description", "kind": "text", "help": "Description of the remote.", "default": "", "required": false, "advanced": true, "class": "plain", "only_choices": false},
+      {"name": "jump", "kind": "connection_ref", "help": "Connection through which this server is reached, as with ProxyJump in SSH.\n\nfilebridge signs in there first and goes on from there. Leave empty to connect directly.", "default": "", "required": false, "advanced": false, "class": "through", "only_choices": false, "accepts": ["sftp", "ssh"]},
     ],
   },
   {
@@ -303,5 +305,21 @@ export const forms: Provider[] = [
       {"name": "metadata_owner", "kind": "multi_choice", "help": "Control whether owner should be read or written in metadata.\n\nOwner is a standard part of the file metadata so is easy to read. But it\nisn't always desirable to set the owner from the metadata.\n\nNote that you can't set the owner on Shared Drives, and that setting\nownership will generate an email to the new owner (this can't be\ndisabled), and you can't transfer ownership to someone outside your\norganization.\n", "default": "read", "required": false, "advanced": true, "class": "plain", "choices": [{"value": "off", "help": "Do not read or write the value"}, {"value": "read", "help": "Read the value only"}, {"value": "write", "help": "Write the value only"}, {"value": "failok", "help": "If writing fails log errors only, don't fail the transfer"}], "only_choices": true},
       {"name": "description", "kind": "text", "help": "Description of the remote.", "default": "", "required": false, "advanced": true, "class": "plain", "only_choices": false},
     ],
+  },
+]
+
+// The options of SFTP that say where a server is and how to sign in there (internal/rcl/jump.go).
+const forAWay = [
+  'host', 'user', 'port', 'pass', 'key_pem', 'key_file', 'key_file_pass', 'pubkey', 'pubkey_file', 'key_use_agent',
+  'known_hosts_file', 'pin_host_key', 'host_keys', 'host_key_algorithms', 'ask_password',
+  'use_insecure_cipher', 'ciphers', 'key_exchange', 'macs', 'socks_proxy', 'http_proxy', 'jump', 'description',
+]
+
+export const forms: Provider[] = [
+  ...ownForms,
+  {
+    type: 'ssh',
+    title: 'SSH server that only leads to others',
+    fields: ownForms.find(({ type }) => type === 'sftp')?.fields.filter(({ name }) => forAWay.includes(name)) ?? [],
   },
 ]

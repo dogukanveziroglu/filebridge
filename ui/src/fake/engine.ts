@@ -1,4 +1,6 @@
 import type { Fetch } from '../engine/client'
+import { givesNoFiles } from '../engine/errors'
+import { dependentsOf, isOnlyAWay, wayTo } from '../engine/jump'
 import { askingTypes, canSignInAgain, refusesClient, usesBrowser } from '../engine/signin'
 import type {
   AllTrash,
@@ -13,6 +15,7 @@ import type {
   Field,
   ForgetTrash,
   ForgottenTrash,
+  Hop,
   ImportChoice,
   ImportEntry,
   Listing,
@@ -204,6 +207,10 @@ export class FakeEngine {
         this.remove(id, query.get('force') === 'true')
         return { status: 204 }
       case 'POST /connections/*/check': {
+        if (isOnlyAWay(this.connection(id))) {
+          this.reach(this.connection(id))
+          return { status: 200, body: { complete: true, warnings: [] } }
+        }
         const { complete, warnings } = await this.list(id, '', null, signal)
         return { status: 200, body: { complete, warnings } }
       }
@@ -336,6 +343,17 @@ export class FakeEngine {
       filter === '' || filter.replace('!', '').split(',').includes(options['provider'] ?? '') !== filter.startsWith('!')
     const missing = all.find((each) => each.required && each.default === '' && applies(each.provider) && !options[each.name])
     if (missing) throw new Failure('option_invalid', `the option "${missing.name}" is required`, { field: missing.name })
+    this.checkJump(options)
+  }
+
+  /** A new connection cannot be on its own way, so there is no circle to look for. */
+  private checkJump({ jump = '', socks_proxy: socks = '', http_proxy: http = '' }: Record<string, string>): void {
+    if (jump === '') return
+    const refuse = (why: string) => new Failure('option_invalid', why, { field: 'jump' })
+    const hop = this.connections.find(({ id }) => id === jump)
+    if (!hop) throw refuse(`no connection has the id "${jump}"`)
+    if (!['sftp', 'ssh'].includes(hop.type)) throw refuse(`"${hop.label}" is no SSH server, so no other server can be reached through it`)
+    if (socks || http) throw refuse('a server is reached either through another connection or through a proxy')
   }
 
   /** Saves what somebody has typed. */
@@ -360,7 +378,7 @@ export class FakeEngine {
       built_in: false,
       created_at: new Date().toISOString(),
       tree: folder({ Documents: folder({ 'welcome.txt': file(400, 1) }), 'read me.txt': file(1_300, 1) }),
-      ...(from.type === 'sftp' &&
+      ...(['sftp', 'ssh'].includes(from.type) &&
         !trusted && {
           key: {
             address: `${host?.value}:${port?.value || '22'}`,
@@ -405,6 +423,11 @@ export class FakeEngine {
 
   private remove(id: string, force: boolean): void {
     if (this.connection(id).built_in) throw new Failure('bad_request', 'the built-in connection cannot be deleted')
+    const dependents = dependentsOf(id, this.connections)
+    if (dependents.length > 0) {
+      const names = dependents.map(({ label }) => `"${label}"`).join(', ')
+      throw new Failure('in_use', `other connections are reached through this one: ${names}; delete them first`, { connections: dependents.map((each) => each.id) })
+    }
     const transfer = this.transfers.using(id)
     if (transfer) throw new Failure('in_use', `the transfer ${transfer} uses this connection; cancel it or wait for its end`)
     const count = this.trash.countIn(id)
@@ -474,21 +497,36 @@ export class FakeEngine {
   private open({ connection: id, path }: Location): FakeNode {
     const connection = this.connection(id)
     checkPath(path)
-    if (connection.key) {
-      const challenge = this.challenge(connection, connection.key)
-      throw new Failure(
-        'trust_required',
-        connection.key.old_fingerprint
-          ? `the key of the server ${connection.key.address} has changed`
-          : `the server ${connection.key.address} is not known yet`,
-        { challenge },
-      )
+    if (isOnlyAWay(connection)) {
+      throw new Failure('bad_request', `"${connection.label}" only leads to other servers, and filebridge can use no files there`)
     }
-    if (connection.fails) throw new Failure(...connection.fails)
+    this.reach(connection)
     const node = find(connection.tree, path)
     if (!node) throw new Failure('path_not_found', `there is no "${path}"`)
     if (node.kind === 'folder' && node.trouble.fails) throw new Failure(...node.trouble.fails)
     return node
+  }
+
+  /** Goes to a server, from the outside in. Each one is asked for its key first, and then for the sign-in. */
+  private reach(target: FakeConnection): void {
+    const via: Hop[] = []
+    for (const { id } of [...wayTo(target, this.connections), target]) {
+      const { key, fails, label, options } = this.connection(id)
+      if (key) {
+        const challenge = { ...this.challenge(this.connection(id), key), ...(via.length > 0 && { via: [...via] }) }
+        const text = key.old_fingerprint ? `the key of the server ${key.address} has changed` : `the server ${key.address} is not known yet`
+        throw new Failure('trust_required', text, { challenge, ...(id !== target.id && { connection: id }) })
+      }
+      if (fails && id === target.id) throw new Failure(...fails)
+      // Without SFTP, it still leads to others.
+      if (fails && givesNoFiles({ code: fails[0], message: fails[1] })) continue
+      if (fails?.[0] === 'remote_auth_failed') {
+        const text = fails[2]?.asked === undefined ? `the jump server "${label}" refused the sign-in: unable to authenticate` : fails[1]
+        throw new Failure('remote_auth_failed', text, { ...fails[2], connection: id })
+      }
+      if (fails) throw new Failure(fails[0], `the jump server "${label}" cannot be reached: ${fails[1]}`, { connection: id })
+      via.push({ connection: id, label, address: `${options['host']?.value}:${options['port']?.value || '22'}` })
+    }
   }
 
   private async list(id: string, path: string, cursor: string | null, signal: AbortSignal | null): Promise<Listing> {

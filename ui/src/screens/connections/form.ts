@@ -1,5 +1,5 @@
 import type { EngineError } from '../../engine/errors'
-import { asks, canSignInAgain, isGiven, isOn, takesClient, usesBrowser } from '../../engine/signin'
+import { asks, canSignInAgain, hasKey, isGiven, isOn, takesClient, usesBrowser } from '../../engine/signin'
 import type { Choice, Connection, Field, Provider } from '../../engine/types'
 import { helpOf, labelOf, refusedBecause } from './texts'
 
@@ -56,7 +56,12 @@ export interface Sections {
   refused: Field[]
 }
 
-/** The fields that belong to the chosen variant, in the order of the form. */
+/** Whether a field asks for the connection through which the server is reached. */
+export function isWay(field: Field): boolean {
+  return field.class === 'through'
+}
+
+/** The fields that belong to the chosen variant, in the order of the form. The way to a server stands next to its address. */
 export function sectionsOf(form: Provider, values: Draft['values']): Sections {
   const first = variantField(form)
   const variant = variantOf(form, values)
@@ -65,8 +70,10 @@ export function sectionsOf(form: Provider, values: Draft['values']): Sections {
   const fitting = form.fields.filter((field) => matches(field.provider, variant) && !useless(field))
   const open = fitting.filter((field) => refusedBecause(field) === null && !isOwnClient(form, field))
   const main = open.filter((field) => isRequired(form, field) || !(field.advanced || (usesBrowser(form.type) && isClient(field))))
+  const ordered = main.filter((field) => !isWay(field)).toSorted((a, b) => rank(a) - rank(b))
+  ordered.splice(ordered.findIndex(({ name }) => name === 'port') + 1 || ordered.length, 0, ...main.filter(isWay))
   return {
-    main: main.toSorted((a, b) => rank(a) - rank(b)),
+    main: ordered,
     advanced: open.filter((field) => !main.includes(field)),
     refused: fitting.filter((field) => refusedBecause(field) !== null),
   }
@@ -164,6 +171,9 @@ export function optionsOf(form: Provider, values: Draft['values']): Record<strin
   )
 }
 
+/** The value of the way to a server while the form for the server in between is open. With the space, it is never an id. */
+export const anotherServer = ' another'
+
 /**
  * What is missing. Whether a value is good is up to the engine, which reads it like rclone does. With `sharedClient`,
  * the user has chosen the client id of rclone.
@@ -181,6 +191,8 @@ export function problemsOf(form: Provider, draft: Draft, sharedClient = false): 
       problems[keyOf(field)] = field.choices ? 'Choose one.' : 'Fill this in.'
     } else if (field.kind === 'multi_choice' && value === '') {
       problems[keyOf(field)] = 'Choose at least one.'
+    } else if (isWay(field) && value === anotherServer) {
+      problems[keyOf(field)] = 'Add the server in between first, or choose another way.'
     }
   }
   return problems
@@ -203,17 +215,22 @@ function saysWho(type: string, name: string): boolean {
 
 /**
  * The fields that a saved connection can have new values for: who signs in, and the secrets that it
- * has. All others say where it leads, and the engine does not let them change. What a sign-in has given is not among
- * them, because nobody can type it.
+ * has. The password and the passphrase of its key can also be missing. All others say where it leads, and the engine does
+ * not let them change. What a sign-in has given is not among them, because nobody can type it.
  */
 export function signInFields(form: Provider, { options }: Pick<Connection, 'options'>): Field[] {
   const typed = (name: string) => !(canSignInAgain({ type: form.type, options }) || isGiven(form.type, name)) || ['pass', 'password'].includes(name)
+  const canBeMissing = (name: string) => name === 'pass' || (name === 'key_file_pass' && hasKey({ options }))
   const variant = options['provider']?.value ?? variantOf(form, {})
-  return form.fields.filter(
+  const fields = form.fields.filter(
     (field) =>
       matches(field.provider, variant) &&
-      (saysWho(form.type, field.name) || (isSecret(field) && typed(field.name) && (options[field.name]?.set === true || field.name === 'pass'))),
+      (saysWho(form.type, field.name) || (isSecret(field) && typed(field.name) && (options[field.name]?.set === true || canBeMissing(field.name)))),
   )
+  // The first secret has the focus. A passphrase in the field for the password would go to the server. The other way round, the
+  // engine refuses it, because it does not open the key.
+  const rank = ({ name }: Field) => (saysWho(form.type, name) ? 0 : name === 'key_file_pass' ? 1 : 2)
+  return hasKey({ options }) ? fields.toSorted((a, b) => rank(a) - rank(b)) : fields
 }
 
 /** What a new sign-in in the browser can bring besides itself: another client id. */

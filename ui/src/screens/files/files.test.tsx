@@ -64,6 +64,16 @@ function node(connection: string, path: string): FakeFolder {
   return found
 }
 
+test('a server that only leads to others is never the first one, because it has no files', async () => {
+  const gate = fake.connections.findIndex(({ type }) => type === 'ssh')
+  fake.connections.splice(1, 0, ...fake.connections.splice(gate, 1))
+  store.refresh()
+  await waitFor(() => expect(store.getState().connections.data?.[1]?.type).toBe('ssh'))
+  show()
+  await row('Right', 'daily')
+  expect(address()['right']).toBe(`${backup}:`)
+})
+
 test('without an address, it shows the home folder of this computer and the first server', async () => {
   show()
   await row('Left', 'Documents')

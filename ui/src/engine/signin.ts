@@ -98,3 +98,8 @@ export function isGiven(type: string, name: string): boolean {
 export function hasPassword({ options }: Pick<Connection, 'options'>): boolean {
   return ['pass', 'password'].some((name) => options[name]?.set === true)
 }
+
+/** Whether a saved connection signs in with a private key, which can have a passphrase. */
+export function hasKey({ options }: Pick<Connection, 'options'>): boolean {
+  return Boolean(options['key_file']?.value) || options['key_pem']?.set === true
+}

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { type EngineError, errorTitle } from '../engine/errors'
+import { useConnections } from '../engine/hooks'
 import { Icon } from '../icons/Icon'
 import { sentence, visibleText } from '../lib/text'
 import { Button } from './Button'
@@ -27,7 +28,7 @@ export function ErrorPanel({
       <div role="alert" className={styles['panel']} data-tone={isNew ? 'warn' : 'danger'}>
         <Icon name={isNew ? 'key' : 'error'} />
         <div className={styles['text']}>
-          <h3>{title ?? errorTitle(error)}</h3>
+          <h3>{title ?? (error.details?.connection === undefined ? errorTitle(error) : <TitleWithName error={error} />)}</h3>
           <p className="server-text">{sentence(error.message)}</p>
           <details>
             <summary>Details</summary>
@@ -73,4 +74,9 @@ export function ErrorPanel({
       )}
     </>
   )
+}
+
+/** The error is about a server on the way, and only the list of the connections has its name. */
+function TitleWithName({ error }: { error: EngineError }) {
+  return errorTitle(error, useConnections().data)
 }

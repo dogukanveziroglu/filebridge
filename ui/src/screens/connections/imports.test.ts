@@ -5,6 +5,7 @@ import {
   canComeFromAgent,
   carryOver,
   choiceOf,
+  choose,
   type Choices,
   chosenOf,
   isProblem,
@@ -361,4 +362,72 @@ test('maps and sets change into new ones', () => {
   expect([...withMember(set, 'a', false)]).toEqual([])
   expect(map.get('a')).toBe(1)
   expect(set.has('a')).toBe(true)
+})
+
+const behind = (key: string, way: string, rest: Partial<ImportEntry> = {}) => entry(key, { leads_to: [way], ...rest })
+
+test('a server on the way comes along with those that are reached through it', () => {
+  const all = preview([
+    entry('gate', { suggested: false }),
+    behind('lab', 'gate', { suggested: false }),
+    behind('results', 'lab', { suggested: false }),
+    // The way is there already, so nothing comes along.
+    entry('known', { state: 'known', same_as: 'c_1' }),
+    behind('files', 'known'),
+    // That is what a wrapper is built on, and not a way.
+    entry('nas', { suggested: false }),
+    entry('crypt', { type: 'crypt', leads_to: ['nas'] }),
+  ])
+  expect(keysOf(chosenOf(all, noChoices))).toEqual(['files', 'crypt'])
+  const [gate, , results] = all.entries
+  if (!gate || !results) throw new Error('there are entries')
+  const wanted = choose(all, noChoices, [results], true)
+  expect(keysOf(chosenOf(all, wanted))).toEqual(['gate', 'lab', 'results', 'files', 'crypt'])
+  // Without the first one, nobody comes to the others.
+  expect(keysOf(chosenOf(all, choose(all, wanted, [gate], false)))).toEqual(['files', 'crypt'])
+  expect(keysOf(chosenOf(all, choose(all, wanted, [results], false)))).toEqual(['files', 'crypt'])
+})
+
+test('what is missing on the way keeps those behind it back, and then all of them come', () => {
+  const all = preview([
+    entry('gate', { state: 'needs', needs: ['pass'], server_key: serverKey }),
+    behind('inner', 'gate', { suggested: false }),
+    behind('git', 'gate', { suggested: false, notes: [{ code: 'git_server', field: 'user', message: '' }] }),
+  ])
+  expect(keysOf(chosenOf(all, noChoices))).toEqual([])
+  const typed = choices({ secrets: new Map([['gate', { pass: 'x' }]]) })
+  expect(keysOf(chosenOf(all, typed))).toEqual(['gate', 'inner'])
+  // Whoever wants the one behind it has to answer for the way too, and the answer goes along.
+  const wanted = choices({ chosen: new Map([['inner', true]]) })
+  expect(problemsOf(all, wanted).entries.get('gate')).toEqual({ pass: 'Fill this in.' })
+  expect(choiceOf(all, { ...typed, ...wanted, secrets: typed.secrets }).entries).toEqual([
+    { key: 'gate', secrets: { pass: 'x' }, trust: true },
+    { key: 'inner' },
+  ])
+})
+
+test('a long file with many servers behind one is not searched for each of them', () => {
+  const looksPerEntry = (count: number) => {
+    let looks = 0
+    const gate = entry('gate', { state: 'needs', needs: ['pass'] })
+    const all = [...Array.from({ length: count }, (_, n) => behind(`server ${n}`, 'gate', { suggested: false })), gate]
+    for (const each of all) {
+      const { key } = each
+      Object.defineProperty(each, 'key', { get: () => (looks++, key) })
+    }
+    expect(chosenOf(preview(all), choices({ secrets: new Map([['gate', { pass: 'x' }]]) }))).toHaveLength(count + 1)
+    return looks / count
+  }
+  expect(looksPerEntry(200)).toBeLessThanOrEqual(looksPerEntry(20))
+})
+
+test('the same address behind another server does not get what was typed for the old one', () => {
+  const needs: Partial<ImportEntry> = { state: 'needs', needs: ['pass'] }
+  const file = (host: string) => preview([entry('gate', { options: { host: { value: host } } }), behind('inner', 'gate', needs), entry('nas', needs)])
+  const typed = choices({ secrets: new Map(['inner', 'nas'].map((key) => [key, { pass: 'x' }])) })
+  expect([...carryOver(typed, file('a.example.com'), file('a.example.com')).secrets.keys()]).toEqual(['inner', 'nas'])
+  expect([...carryOver(typed, file('a.example.com'), file('b.example.com')).secrets.keys()]).toEqual(['nas'])
+  // Entries that are built on each other cannot be chosen, and nobody goes around in the circle.
+  const circle = () => preview([behind('a', 'b', { state: 'blocked' }), behind('b', 'a', { state: 'blocked' })])
+  expect(carryOver(noChoices, circle(), circle())).toEqual(noChoices)
 })

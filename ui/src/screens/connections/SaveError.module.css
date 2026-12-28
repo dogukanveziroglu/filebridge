@@ -1,0 +1,9 @@
+.failure {
+  display: grid;
+  gap: var(--s2);
+}
+
+.failure > p {
+  color: var(--text-muted);
+  font-size: var(--small);
+}

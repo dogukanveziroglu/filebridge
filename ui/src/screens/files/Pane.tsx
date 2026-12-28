@@ -5,6 +5,7 @@ import { Menu, type MenuItem, type Point } from '../../components/Menu'
 import { Name } from '../../components/Name'
 import { type Column, VirtualList } from '../../components/VirtualList'
 import { useConnections } from '../../engine/hooks'
+import { isOnlyAWay } from '../../engine/jump'
 import type { EntryKind, Location, Operation } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { cx } from '../../lib/cx'
@@ -506,13 +507,14 @@ function RowMenu({
 function ConnectionPicker({ pane: { place, connection, server, go } }: { pane: PaneState }) {
   const { data } = useConnections()
   const [at, setAt] = useState<HTMLElement | null>(null)
+  const places = (data ?? []).filter((each) => !isOnlyAWay(each))
   const items: MenuItem[] = [
-    ...(data ?? []).map((each) => ({
+    ...places.map((each) => ({
       label: visibleText(each.label),
       checked: each.id === place?.connection,
       onSelect: () => go(startOf(each)),
     })),
-    ...(data?.length ? (['separator'] as const) : []),
+    ...(places.length > 0 ? (['separator'] as const) : []),
     { label: 'Add a connection…', icon: 'plus', onSelect: () => navigate('connections', { add: '' }) },
   ]
   return (

@@ -10,6 +10,7 @@ import { Tabs } from '../../components/Tabs'
 import { type Column, VirtualList } from '../../components/VirtualList'
 import { toEngineError } from '../../engine/errors'
 import { useConnections, useEngine, useTransfers } from '../../engine/hooks'
+import { isOnlyAWay } from '../../engine/jump'
 import type { Connection, Transfer, TrashEntry, TrashTotals } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { cx } from '../../lib/cx'
@@ -217,7 +218,7 @@ export function TrashScreen() {
             items={[
               { label: all, checked: connection === null, onSelect: () => show(null, tab) },
               'separator',
-              ...(connections ?? []).map((each) => ({
+              ...(connections ?? []).filter((each) => !isOnlyAWay(each)).map((each) => ({
                 label: visibleText(each.label),
                 checked: each.id === connection,
                 onSelect: () => show(each.id, tab),

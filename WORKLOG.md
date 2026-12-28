@@ -509,6 +509,11 @@
 - **Result:** random files give the same ways as `ssh -G`.
 - **Files:** `internal/imports/`, `internal/imports/sshconfig/jump.go`, `cmd/filebridge/import.go`
 
+## 2026-12-28 14:45 — Servers behind another SSH server: the screens
+- **Done:** the form has *Reach it through*, and can add the other server without being left. The keys on the way are asked for one after the other, and each question says which server it is about.
+- **Also:** a password that is wrong at a server on the way is corrected there, and not at the connection that somebody has just opened.
+- **Files:** `ui/src/screens/connections/Through.tsx`, `ui/src/engine/jump.ts`, `ui/e2e/fake.jump.spec.ts`
+
 ## 2026-12-28 15:42 — What the reviewers of the screens for replacing files found
 - **Found:** thirteen points of CodeRabbit and five of Kody on #21, all of them small. While a copy replaced files, the page Trash read both of its lists again every second. An old version that was selected went out of the list when more than a thousand new ones came between two readings. *Open the trash* could lead to the list that did not have what an erase had left.
 - **Done:** each list is read again only for what concerns it, and a held row is looked for in the next 10,000. What an erase has left is looked for in both lists. An update whose folders were not all read is not called up to date. The same message is there once and keeps the focus, but two with different buttons are both there.

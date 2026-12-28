@@ -4,7 +4,7 @@ import { Button } from '../../components/Button'
 import { toast, toastError } from '../../components/Toast'
 import { isAbort, toEngineError } from '../../engine/errors'
 import { useConnections, useEngine, useTransfers } from '../../engine/hooks'
-import type { Transfer } from '../../engine/types'
+import type { Connection, Transfer } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { visibleText } from '../../lib/text'
 import { cancelText, connectionsOf, countOf, hasEnded, numbersOf, reasonOf, titleOf } from '../transfers/words'
@@ -16,6 +16,7 @@ import styles from './Trash.module.css'
  */
 export function Erasures({ connection }: { connection: string | null }) {
   const { data } = useTransfers()
+  const { data: connections } = useConnections()
   const running =
     data?.filter(
       (each) => each.operation === 'erase' && !hasEnded(each) && (connection === null || connectionsOf(each).has(connection)),
@@ -26,7 +27,7 @@ export function Erasures({ connection }: { connection: string | null }) {
           numbers, which would never let them finish. */}
       <div role="status" className="visually-hidden">
         {running.map((each) => (
-          <p key={each.id}>{`${stateText(each)}: ${countOf(each, each.files.total)}.`}</p>
+          <p key={each.id}>{`${stateText(each, connections)}: ${countOf(each, each.files.total)}.`}</p>
         ))}
       </div>
       {running.map((each) => (
@@ -36,10 +37,10 @@ export function Erasures({ connection }: { connection: string | null }) {
   )
 }
 
-function stateText(transfer: Transfer): string {
+function stateText(transfer: Transfer, connections: readonly Connection[] | null): string {
   if (transfer.state === 'paused') return 'Deleting for good is paused'
   if (transfer.state !== 'waiting') return 'Deleting for good'
-  return `Deleting for good has to wait (${reasonOf(transfer)?.title})`
+  return `Deleting for good has to wait (${reasonOf(transfer, connections)?.title})`
 }
 
 function Erasure({ transfer }: { transfer: Transfer }) {
@@ -61,7 +62,7 @@ function Erasure({ transfer }: { transfer: Transfer }) {
       <Icon name="trash" />
       {/* The name comes last, because the end can be cut off. */}
       <p>
-        {stateText(transfer)}: {numbersOf(transfer).join(' · ')} · <bdi>{visibleText(titleOf(transfer, connections))}</bdi>
+        {stateText(transfer, connections)}: {numbersOf(transfer).join(' · ')} · <bdi>{visibleText(titleOf(transfer, connections))}</bdi>
       </p>
       <Button icon="stop" busy={busy} onClick={() => void stop()}>
         Stop

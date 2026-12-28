@@ -3,13 +3,14 @@ import { navigate } from '../../app/router'
 import { Button, Spinner } from '../../components/Button'
 import { ErrorPanel } from '../../components/ErrorPanel'
 import { EmptyState, Loading } from '../../components/States'
-import type { EngineError } from '../../engine/errors'
+import { type EngineError, errorTitle } from '../../engine/errors'
 import { useConnections, useEngine } from '../../engine/hooks'
 import { canSignInAgain, hasPassword, lacksSignIn, needsOtherClient } from '../../engine/signin'
 import type { Location } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { formatCount, plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
+import { repairOf } from '../connections/texts'
 import styles from './Files.module.css'
 import { parentOf } from './place'
 import type { PaneState } from './usePane'
@@ -119,8 +120,17 @@ function Unreadable({
 
 /** Leads to the place where the user can sign in again, if the service or the server has refused them. */
 function SignIn({ error, connection: id }: { error: EngineError; connection: string }) {
-  const connection = useConnections().data?.find((each) => each.id === id)
-  if (error.code !== 'remote_auth_failed' || !connection || connection.built_in) return null
+  const connections = useConnections().data
+  const connection = connections?.find((each) => each.id === id)
+  if (error.code !== 'remote_auth_failed' || error.details?.asked !== undefined || !connection || connection.built_in) return null
+  const between = connections?.find((each) => each.id === error.details?.connection)
+  if (between && between.id !== id) {
+    return (
+      <Button icon="key" onClick={() => navigate('connections', { password: between.id })}>
+        {repairOf(between)}
+      </Button>
+    )
+  }
   const client = needsOtherClient(error, connection)
   const again = canSignInAgain(connection)
   return (
@@ -185,11 +195,12 @@ function Waiting({ server, onRetry }: { server: string; onRetry: () => void }) {
 /** Above the rows: what is wrong with a list that is there. */
 export function ListNotes({ pane: { place, view } }: { pane: PaneState }) {
   const { folder, loading, error, reload } = view
+  const connections = useConnections().data
   if (!folder) return null
   if (error) {
     // The more important news of the two comes first.
     const alarm = error.details?.challenge?.old_fingerprint !== undefined
-    const title = alarm ? 'The key of this server has changed, and this list is old' : 'This list is old or not complete'
+    const title = alarm ? `${errorTitle(error, connections)}, and this list is old` : 'This list is old or not complete'
     return (
       <div className={styles['notes']}>
         <ErrorPanel error={error} title={title} onRetry={reload} />

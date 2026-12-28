@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
-import { type EngineError, toEngineError } from '../../engine/errors'
+import { type EngineError, givesNoFiles, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
+import type { Ways } from '../../engine/jump'
 
 /** The outcome of the last check of a connection. The engine keeps none, so it lasts as long as the page. */
 export type Checked =
@@ -75,4 +76,9 @@ const now = () => new Date().toISOString()
 export function challengeIn(checked: Checked | undefined) {
   if (checked?.state !== 'failed' || checked.error.code !== 'trust_required') return null
   return checked.error.details?.challenge ?? null
+}
+
+/** Whether a server only has no files to give. It works as the way to the others, so it must not look broken. */
+export function isStillAWay(checked: Checked | undefined, ways: Ways | undefined): boolean {
+  return checked?.state === 'failed' && Boolean(ways?.dependents.length) && givesNoFiles(checked.error)
 }

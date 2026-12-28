@@ -23,6 +23,7 @@ test('there is a transfer in every state', async () => {
     ['active', true, null, 0], // an erase
     ['active', false, null, 0],
     ['active', true, null, 0],
+    ['waiting', false, 'remote_auth_failed', 0], // at a server on the way
     ['waiting', false, 'remote_auth_failed', 0],
     ['waiting', false, 'remote_unreachable', 0],
     ['waiting', false, 'trust_required', 0],
@@ -38,9 +39,9 @@ test('there is a transfer in every state', async () => {
     ['finished', true, null, 0], // a move to another connection
     ['finished', true, null, 0], // a move
   ])
-  expect(transfers[15]).toMatchObject({ files: { done: 92 }, originals: { total: 2, done: 1, failed: 1 }, in_trash: 1 })
-  expect(transfers[11]?.files).toEqual({ total: 12, done: 12, skipped: 0, failed: 0, replaced: 9, unchanged: 9_988 })
-  const partly = transfers[8]?.id ?? ''
+  expect(transfers[16]).toMatchObject({ files: { done: 92 }, originals: { total: 2, done: 1, failed: 1 }, in_trash: 1 })
+  expect(transfers[12]?.files).toEqual({ total: 12, done: 12, skipped: 0, failed: 0, replaced: 9, unchanged: 9_988 })
+  const partly = transfers[9]?.id ?? ''
   const failed = await client.transferItems(partly, { state: 'failed' })
   expect(failed.items).toHaveLength(5)
   expect(failed.items.every((item) => item.error && item.verified === '')).toBe(true)
@@ -133,4 +134,32 @@ test('when the engine starts again, it forgets what was on its way', async () =>
   fake.endSessions()
   expect(() => fake.imports.get(id)).toThrow(/./)
   expect(() => fake.drafts.get(draft.id)).toThrow(/over/)
+})
+
+test('a server behind others: one question after the other, and each error names its server', async () => {
+  const { client } = await start()
+  const options = { host: 'mail.internal.example' }
+  const make = (type: string, more: object) => client.createConnection({ label: 'A', type, root: '', options: { ...options, ...more } })
+  for (const more of [{ jump: 'c_nothing' }, { jump: 'c_z3m5x7c2h6fq' }, { jump: 'c_j5v8w2n4t6yk', socks_proxy: 'proxy.example.com:1080' }]) {
+    await expect(make('sftp', more)).rejects.toMatchObject({ code: 'option_invalid', details: { field: 'jump' } })
+  }
+  const gate = await make('ssh', { jump: 'c_j5v8w2n4t6yk' })
+  const behind = await make('sftp', { jump: gate.id })
+  const via = [{ connection: 'c_j5v8w2n4t6yk', label: 'Office gateway', address: 'gate.example.com:22' }]
+  const ways = [via, [...via, { connection: gate.id, label: 'A', address: 'mail.internal.example:22' }]]
+  for (const way of ways) {
+    const asked = await client.check(behind.id).catch((err: unknown) => err)
+    expect(asked).toMatchObject({ code: 'trust_required', details: { challenge: { via: way } } })
+    await client.trust((asked as { details: { challenge: { id: string } } }).details.challenge.id, { decision: 'accept' })
+  }
+  expect((await client.check(behind.id)).complete).toBe(true)
+  expect((await client.check(gate.id)).complete).toBe(true)
+  await expect(client.files(gate.id, '', null)).rejects.toMatchObject({ code: 'bad_request' })
+  await expect(client.changeConnection(behind.id, { options: { jump: 'c_j5v8w2n4t6yk' } })).rejects.toMatchObject({ code: 'option_denied' })
+  await expect(client.deleteConnection(gate.id, true)).rejects.toMatchObject({ code: 'in_use', details: { connections: [behind.id] } })
+
+  const old = { code: 'remote_auth_failed', details: { connection: 'c_n4d7r9m2x5cv' } }
+  await expect(client.check('c_f3s6w8b5h2kp')).rejects.toMatchObject(old)
+  const own = await client.check('c_n4d7r9m2x5cv').catch((err: unknown) => err)
+  expect(own).toMatchObject({ code: 'remote_auth_failed', details: undefined })
 })

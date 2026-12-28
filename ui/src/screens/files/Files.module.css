@@ -213,6 +213,12 @@
   padding: var(--s3);
 }
 
+/* The name of a connection can be in it. */
+.notice button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .unsure {
   display: grid;
   gap: var(--s2);

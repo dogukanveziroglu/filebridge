@@ -209,6 +209,99 @@ test('one passphrase opens a key for all that use it, and Enter does not import 
   ])
 })
 
+test('who takes a server behind another one takes that one too, and answers for it', async () => {
+  await openSSH()
+  expect(box('behind').checked).toBe(false)
+  expect(entry('behind').textContent).toContain('It is reached through “bastion”, which comes along with it.')
+  // The note says it better.
+  expect(entry('behind').textContent).not.toContain('leads to')
+  await user.click(box('behind'))
+  expect(box('bastion').checked).toBe(true)
+  await user.click(button('Import 4 connections'))
+  expect(document.activeElement).toBe(field('Password of bastion'))
+  expect(choiceSent()).toBeUndefined()
+
+  // Without the way, the other one cannot come.
+  await user.click(box('bastion'))
+  expect([box('bastion').checked, box('behind').checked]).toEqual([false, false])
+  await user.click(box('behind'))
+  await user.type(field('Password of bastion'), 'hunter2')
+  await user.click(button('Import 4 connections'))
+  await screen.findByRole('group', { name: 'Imported connections' })
+  expect(choiceSent().entries.slice(2)).toEqual([{ key: 'bastion', secrets: { pass: 'hunter2' }, trust: true }, { key: 'behind' }])
+  const [way] = fake.connections.filter(({ label }) => label === 'bastion')
+  expect(entry('behind').textContent).toContain('through bastion')
+  expect(fake.connections.find(({ label }) => label === 'behind')?.options['jump']).toEqual({ value: way?.id })
+  expect(within(entry('bastion')).queryByRole('button', { name: /^Open/ })).toBeNull()
+})
+
+test('what nobody wants any more has no problem', async () => {
+  await openSSH()
+  await user.click(box('behind'))
+  // Both use the same key.
+  for (const name of ['web', 'mail']) await user.click(box(name))
+  await user.click(importButton())
+  const isWrong = (name: string) => field(name).getAttribute('aria-invalid') === 'true'
+  const passphrase = 'Passphrase of id_ed25519'
+  expect([isWrong(passphrase), isWrong('Password of bastion')]).toEqual([true, true])
+
+  await user.click(box('behind'))
+  expect(box('bastion').checked).toBe(false)
+  expect([isWrong(passphrase), isWrong('Password of bastion')]).toEqual([true, false])
+  await user.click(box('web'))
+  expect(isWrong(passphrase)).toBe(true)
+  await user.click(box('mail'))
+  expect(isWrong(passphrase)).toBe(false)
+  expect(within(entry('bastion')).queryByRole('alert')).toBeNull()
+})
+
+test('a server on the way that was deleted meanwhile leads to reading the file again', async () => {
+  const isGate = ({ label }: { label: string }) => label === 'Backup server'
+  changeEntries((all) => {
+    const gate = fake.connections.find(isGate)
+    return all
+      .filter(({ key }) => ['bastion', 'behind'].includes(key))
+      .map((each) => (each.key === 'behind' ? { ...each, suggested: true } : gate ? { ...each, state: 'known', same_as: gate.id } : each))
+  })
+  await openSSH()
+  fake.connections.splice(fake.connections.findIndex(isGate), 1)
+  await user.click(button('Import 1 connection'))
+  // Its password is not asked for on this page, so a problem there would be out of sight.
+  await screen.findByRole('heading', { name: 'The connection for “bastion” was deleted meanwhile' })
+  screen.getByText(/^Others are reached through it, so nothing was imported\. Read the file again/)
+  expect(choiceSent().entries).toEqual([{ key: 'behind' }])
+
+  await user.click(button('Read it again'))
+  await user.type(await screen.findByLabelText('Password of bastion'), 'hunter2')
+  await user.click(button('Import 2 connections'))
+  await screen.findByRole('group', { name: 'Imported connections' })
+  expect(entry('behind').textContent).toContain('through bastion')
+})
+
+test('a server without files that leads to the others is not counted as broken', async () => {
+  changeEntries((all) => all.filter(({ key }) => ['bastion', 'behind'].includes(key)).map((each) => ({ ...each, type: 'sftp' })))
+  await openSSH()
+  await user.click(box('behind'))
+  await user.type(field('Password of bastion'), 'hunter2')
+  await user.click(button('Import 2 connections'))
+  const message = await screen.findByRole('group', { name: 'Imported connections' })
+  const without = 'the sign-in has worked, but this server gives no files over SFTP'
+  for (const each of fake.connections) {
+    delete each.key
+    if (each.label === 'bastion') each.fails = ['remote_error', without]
+  }
+  await user.click(button('Check all'))
+  await within(entry('bastion')).findByText('“behind” can still be reached through it.')
+  await within(message).findByText('All of them work.')
+
+  // Nobody is behind it any more, so it is of no use as it is.
+  const behind = fake.connections.findIndex(({ label }) => label === 'behind')
+  fake.connections.splice(behind, 1)
+  act(() => store.refresh())
+  await within(message).findByText(/The list says what is wrong\.$/)
+  expect(entry('bastion').textContent).toContain('Does not work')
+})
+
 test('Enter in the only field does not import either', async () => {
   // A browser sends a form with a single field on Enter, also without a button for that.
   changeEntries((all) => all.filter(({ key }) => key === 'web'))
@@ -366,7 +459,9 @@ test('an error is gone with the entry or the key that it is about', async () => 
   await user.type(screen.getByLabelText('Name in filebridge'), 'x'.repeat(100))
   await user.click(importButton())
   await screen.findByText('The label must have 1 to 100 characters.')
-  await user.click(box('All 2: Ready'))
+  // Not all of them are ticked at first, so the first click ticks the rest, and the second one takes all of them off.
+  await user.click(box('All 3: Ready'))
+  await user.click(box('All 3: Ready'))
   expect(screen.queryByText('The label must have 1 to 100 characters.')).toBeNull()
 
   await user.click(box('web'))
@@ -967,6 +1062,7 @@ test('a server that waits for an approval is not counted with what does not work
     const { container, unmount } = render(
       <Imported
         connections={which.map((_, n) => ({ id: `c_${n}`, label: 'nas', type: 'sftp', root: '', options: {}, built_in: false, created_at: at }))}
+        ways={new Map()}
         checks={Object.fromEntries(which.map((each, n) => [`c_${n}`, each]))}
         arrived={false}
         onSeen={() => {}}
@@ -993,6 +1089,7 @@ test('what works without a sign-in needs none', () => {
   const shown = (checked: Record<string, Checked>) => (
     <Imported
       connections={[cloud]}
+      ways={new Map()}
       checks={checked}
       arrived={false}
       onSeen={() => {}}
