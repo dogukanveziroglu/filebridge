@@ -68,6 +68,11 @@ func buildAndRun(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "cannot build the program: %v\n%s", err, out)
 		return 1
 	}
+	if os.Getenv("GITHUB_ACTIONS") != "" {
+		// The system puts what the builds have written on the disk half a minute later, and whoever saves something at that moment waits
+		// for all of it. There that has taken 14 seconds, in the middle of the tests.
+		exec.Command("sync").Run()
+	}
 	return m.Run()
 }
 

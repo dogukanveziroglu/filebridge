@@ -592,3 +592,12 @@
 - **Also:** a marker of a copy that goes while it is looked at counts as gone, and not as an error.
 - **Result:** 1,264 tests of the screens pass, also 53 in a real browser, and those of the engine, the commands and the import. The test for the link fails without the correction.
 - **Files:** `cmd/filebridge/import.go`, `internal/engine/own.go`, `internal/rcl/transfer/mark.go`
+
+## 2026-12-29 02:57 — What the reviews of the servers behind others found
+- **Found:** CodeRabbit had 14 notes on #27, and 13 of them were right. An own look at the joined parts found four more, and two readers of the corrections nine. The heaviest: the passwords of a script were told apart only by the number of lines, so with two changes in the file at once one could still go to another server. And a password typed on the import page stayed although the file led over another server by then, if a saved connection stood for the server on the way.
+- **Done:** a script says for whom each line is (`--secret NAME:OPTION`, `--file-password`), so nothing goes by the order any more. Each entry of a preview says over which servers it is reached. Two names for a server on the way are one only if ssh does the same for both, and the full name of a server behind another one is looked for only as ssh does. A saved way has at most ten servers, as in an import.
+- **In the web screens:** the question about a key names each server on the way with its address. A server without files counts as a working way only if somebody has got through it. A check that was on its way when the password changed is done again. A late answer leaves the focus where somebody types.
+- **Not taken:** to call a server broken if it just ends the session for files. A bastion with `ForceCommand /bin/false` does exactly that.
+- **At GitHub:** the disk of one computer stood still for 14 seconds in the middle of the browser tests, because the builds before them were written to it only then. They are written before the tests begin now.
+- **Result:** each correction has a test that fails without it; 1,274 tests of the screens pass, 53 in a real browser, and those of the commands, the import, the connections and `internal/rcl`.
+- **Files:** `cmd/filebridge/import.go`, `internal/imports`, `internal/connection/jump.go`, `internal/rcl/{jump,open,guard}.go`, `internal/rcl/way`, `ui/src/screens/connections`, `ui/src/components/TrustDialog.tsx`, `ui/src/engine/signin.ts`
