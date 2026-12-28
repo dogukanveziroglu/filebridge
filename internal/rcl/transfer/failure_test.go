@@ -574,9 +574,19 @@ func TestSourceChanges(t *testing.T) {
 	} {
 		later := time.Now().Add(-time.Hour)
 		write := func(content string) {
-			source.write(name, content)
 			if source.root == "" {
+				source.write(name, content)
 				return
+			}
+			// Never shorter in between: a server would send less than it has promised, which looks like a lost connection.
+			file, err := os.OpenFile(filepath.Join(source.root, name), os.O_WRONLY|os.O_CREATE, 0o600)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, err = file.WriteString(content)
+			if err := errors.Join(err, file.Truncate(int64(len(content))), file.Close()); err != nil {
+				t.Error(err)
 			}
 			later = later.Add(2 * time.Second) // a WebDAV server tells no fractions
 			if err := os.Chtimes(filepath.Join(source.root, name), later, later); err != nil {
