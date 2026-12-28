@@ -157,14 +157,11 @@ func realFTP(t testing.TB, kind, setting string) *target {
 		}
 		return name
 	}
-	password, kept := newPassword(t)
-	account, users := "u", ""
-	if kind != "vsftpd" {
-		users = file("users", fmt.Sprintf("u:%s:%s:%s::%s/./:/bin/sh\n", kept, me.Uid, me.Gid, root))
-	}
+	account := "u"
 	var said []byte
 	var refused error
 	for range 5 {
+		password, kept := newPassword(t)
 		port := strconv.Itoa(20000 + rand.IntN(10000)) // none of them can choose a free one itself
 		var command *exec.Cmd
 		switch kind {
@@ -177,7 +174,7 @@ func realFTP(t testing.TB, kind, setting string) *target {
 				"seccomp_sandbox=NO", "secure_chroot_dir=" + own, "ftp_username=" + me.Username, "nopriv_user=" + me.Username, setting, "",
 			}, "\n")))
 		case "proftpd":
-			users = file("users", fmt.Sprintf("u:%s:%s:%s::%s:/bin/sh\n", kept, me.Uid, me.Gid, root))
+			users := file("users", fmt.Sprintf("u:%s:%s:%s::%s:/bin/sh\n", kept, me.Uid, me.Gid, root))
 			command = exec.Command(program, "-n", "-q", "-c", file("conf", strings.Join([]string{
 				// The packages of Debian and Ubuntu have these two in files of their own.
 				"<IfModule mod_dso.c>", "ModulePath " + filepath.Join(filepath.Dir(program), "../lib/proftpd"),
@@ -187,7 +184,7 @@ func realFTP(t testing.TB, kind, setting string) *target {
 				"WtmpLog off", "TransferLog none", "SystemLog " + own + "/log", "ScoreboardFile " + own + "/board", "PidFile " + own + "/pid", setting, "",
 			}, "\n")))
 		case "pure-ftpd":
-			users = file("users", fmt.Sprintf("u:%s:%s:%s::%s/./::::::::::::\n", kept, me.Uid, me.Gid, root))
+			users := file("users", fmt.Sprintf("u:%s:%s:%s::%s/./::::::::::::\n", kept, me.Uid, me.Gid, root))
 			database := filepath.Join(own, "users.pdb")
 			if out, err := exec.Command("pure-pw", "mkdb", database, "-f", users).CombinedOutput(); err != nil {
 				t.Skipf("pure-pw: %v, %s", err, out)
