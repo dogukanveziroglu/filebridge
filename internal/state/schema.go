@@ -2,7 +2,7 @@ package state
 
 // migrations bring the database from version i to version i+1. A released one is never
 // changed; a change of the tables is a new one at the end.
-var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables, volumeTable, changeTables, usesTable, originColumn}
+var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables, volumeTable, changeTables, usesTable, originColumn, linkTable}
 
 // Times are milliseconds since 1970. Paths are stored as they are, also when they are not
 // valid UTF-8.
@@ -392,4 +392,28 @@ const originColumn = `
 -- What has made the transfer and still wants to know about it: drop:<id>. Empty for those that a client has asked for.
 ALTER TABLE transfers ADD COLUMN origin TEXT NOT NULL DEFAULT '';
 CREATE INDEX transfers_by_origin ON transfers (origin) WHERE origin <> '';
+`
+
+// linkTable has every link that filebridge has made, see docs/design/services.md. The address of a link is in no table: who has it has the
+// file.
+const linkTable = `
+CREATE TABLE links (
+	n                 INTEGER PRIMARY KEY AUTOINCREMENT,
+	id                TEXT NOT NULL UNIQUE,
+	connection        TEXT NOT NULL,
+	account           TEXT NOT NULL, -- who was signed in; empty if nobody can take the link back
+	path              TEXT NOT NULL, -- where the thing is now, also in the trash
+	kind              TEXT NOT NULL,
+	follows           INTEGER NOT NULL, -- 1 if the link belongs to the thing, 0 if to the name, as in object stores
+	ref               TEXT NOT NULL DEFAULT '', -- what the service needs to take the link back
+	removable         INTEGER NOT NULL,
+	ends              INTEGER, -- NULL for never
+	created_at        INTEGER NOT NULL,
+	-- 1 from before the request until the service has said how it has ended.
+	unclear           INTEGER NOT NULL DEFAULT 1,
+	-- As long as it is unclear: JSON with what was asked for, without a password, and the refs of the links that were there before.
+	asked             TEXT NOT NULL DEFAULT '',
+	problem           TEXT -- JSON; why the last try to take it back has not ended
+) STRICT;
+CREATE INDEX links_by_place ON links (connection, path);
 `

@@ -449,7 +449,7 @@ test('a server that only leads to others is asked about these', async () => {
 })
 
 test('the question says what belongs to a connection, and what becomes of it', () => {
-  const none = { transfers: 0, unfinished: 0, in_trash: 0, unsent: 0 }
+  const none = { transfers: 0, unfinished: 0, in_trash: 0, unsent: 0, links: 0 }
   expect(usesText({ uses: { ...none, transfers: 3, in_trash: 12_000 } })).toEqual({
     belongs: '3 transfers and 12,000 things in the trash belong to this connection.',
     wrong: 'If other files are there, these transfers will fail or go on at the wrong place and what is in the trash cannot be put back until you change this back.',

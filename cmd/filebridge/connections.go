@@ -47,7 +47,7 @@ nor delete it for good.
 
 It is always refused while other connections lead through this one, and while a folder of this computer shows
 it. Such folders that are unmounted are taken off the list too, and the lock files of office programs in them,
-which are only on this computer, are deleted.`,
+which are only on this computer, are deleted. So are links to files taken off the list, but those go on working.`,
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := a.idOf(cmd.Context(), args[0])
@@ -59,7 +59,9 @@ which are only on this computer, are deleted.`,
 				rest = "?force=true"
 			}
 			var volumes []wire.Volume
+			var links []wire.MadeLink
 			_, _ = a.call(cmd.Context(), http.MethodGet, "/v1/volumes", nil, &volumes) // nobody can ask for them afterwards
+			_, _ = a.call(cmd.Context(), http.MethodGet, linksPath(id, ""), nil, &links)
 			if !slices.ContainsFunc(volumes, func(v wire.Volume) bool { return v.Connection == id && v.State != wire.VolumeOff }) {
 				if err := a.sayKept(cmd.Context(), wire.Volume{Connection: id}, "connection"); err != nil {
 					return err
@@ -72,6 +74,9 @@ which are only on this computer, are deleted.`,
 					if v.Connection == id {
 						a.done(fmt.Sprintf("The folder “%s” in %s is off the list too.", v.Name, v.Place))
 					}
+				}
+				if len(links) > 0 {
+					a.done(stillShared(links))
 				}
 			}
 			// A transfer that uses the connection has to end first.

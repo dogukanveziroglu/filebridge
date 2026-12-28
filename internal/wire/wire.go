@@ -169,6 +169,8 @@ type Connection struct {
 	BuiltIn bool   `json:"built_in"`
 	// Counts is true for an object store: before a client moves or deletes something there, it asks for the Size.
 	Counts bool `json:"counts"`
+	// Can is what else is possible there, as far as its kind and its options say so: CanLinks. What is not in it, no client offers.
+	Can []string `json:"can"`
 	// Home is the folder that a client shows first, as a path relative to the root. Only the
 	// built-in connection has one.
 	Home      string     `json:"home,omitempty"`

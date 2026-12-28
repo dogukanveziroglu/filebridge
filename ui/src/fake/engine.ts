@@ -32,6 +32,7 @@ import type {
   NewFile,
   NewFolder,
   NewImport,
+  NewLink,
   NewTransfer,
   NewVolume,
   NewWalk,
@@ -53,6 +54,7 @@ import { FakeDrops } from './drops'
 import { Failure, payload } from './fail'
 import { FakeImports } from './imports'
 import { forms, providers } from './providers'
+import { FakeLinks } from './links'
 import { checkName, join, makeFolder, nameOf, parentOf } from './moves'
 import { noFolder, sizeOf, wayOf } from './objects'
 import { FakeTransfers } from './transfers'
@@ -69,6 +71,8 @@ const pageSize = 5_000
 const queries: Record<string, readonly string[]> = {
   'GET /connections/*/files': ['path', 'cursor'],
   'GET /connections/*/size': ['path', 'kind', 'for'],
+  'GET /connections/*/links': ['path', 'kind'],
+  'GET /links': ['connection', 'path'],
   'DELETE /connections/*': ['force'],
   'GET /transfers/*/items': ['state', 'cursor'],
   'DELETE /changes/*': ['version'],
@@ -156,6 +160,7 @@ export class FakeEngine {
     reach: (connection) => this.reach(connection),
     emit: (event, data) => this.emit(event, data),
   })
+  readonly links = new FakeLinks((id) => this.connection(id))
   readonly drops = new FakeDrops({
     tree: this.connection('local').tree,
     create: (request, origin) => this.transfer(request, origin),
@@ -282,6 +287,16 @@ export class FakeEngine {
       }
       case 'GET /connections/*/size':
         return { status: 200, body: this.size(id, query) }
+      case 'GET /connections/*/links':
+        checkPath(query.get('path') ?? '')
+        return { status: 200, body: this.links.at(id, query.get('path') ?? '', query.get('kind') ?? '') }
+      case 'POST /connections/*/links': {
+        const link = fields(body, 'path', 'kind', 'opens', 'ends') as Partial<NewLink>
+        checkPath(link.path ?? '')
+        return { status: 201, body: this.links.make(id, link) }
+      }
+      case 'GET /links':
+        return { status: 200, body: this.links.list(query.get('connection'), query.get('path')) }
       case 'GET /connections/*/files':
         return { status: 200, body: this.used(await this.list(id, query.get('path') ?? '', query.get('cursor'), signal), id) }
       case 'POST /connections/*/folders':
@@ -512,6 +527,7 @@ export class FakeEngine {
       ...from,
       built_in: false,
       counts: from.type === 's3',
+      can: from.type === 's3' && from.options.access_key_id ? ['links'] : [],
       created_at: new Date().toISOString(),
       tree: folder({ Documents: folder({ 'welcome.txt': file(400, 1) }), 'read me.txt': file(1_300, 1) }),
       ...(['sftp', 'ssh'].includes(from.type) && !trusted && { key: newKey(from) }),
@@ -545,6 +561,7 @@ export class FakeEngine {
       unfinished: 0,
       in_trash: this.trash.countIn(id),
       unsent: this.changes.list().filter(({ connection, state }) => connection === id && state !== 'kept').length,
+      links: this.links.list(id, null).length,
     }
     // Also those that are off: their files and those that wait for them are there.
     const volumes = this.volumes.list().filter((each) => each.connection === id).map((each) => each.id)
@@ -626,6 +643,7 @@ export class FakeEngine {
     this.trash.forget(id)
     this.volumes.forget(id)
     this.changes.forgetKept({ connection: id, path: '' }, this.volumes.list())
+    this.links.forget(id)
     this.connections.splice(this.connections.indexOf(this.connection(id)), 1)
   }
 
@@ -853,8 +871,8 @@ export class FakeEngine {
 
 /** A connection without what only the fake engine may know. */
 function shown(connection: FakeConnection): Connection {
-  const { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts, home, created_at, used_at } = connection
-  return { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts, ...(home !== undefined && { home }), created_at, used_at }
+  const { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts, can, home, created_at, used_at } = connection
+  return { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts, can, ...(home !== undefined && { home }), created_at, used_at }
 }
 
 /** What says where a connection leads, see `ConnectionChange`. */

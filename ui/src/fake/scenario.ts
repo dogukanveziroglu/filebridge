@@ -181,6 +181,15 @@ export function addTransfers({ transfers, trash, connections }: FakeEngine): voi
   transfers.create({ operation: 'move', sources: [{ connection: media, path: 'renders' }], target: root, name: 'frames', on_conflict: 'fail' })
 }
 
+/** Gives it some links to files. */
+export function addLinks({ links }: FakeEngine): void {
+  const [hour, day] = [3_600_000, 86_400_000]
+  const add = (connection: string, path: string, works: number) =>
+    links.make(connection, { path, kind: 'file', opens: 'anyone', ends: new Date(Date.now() + works).toISOString() })
+  add(website, 'press kit.zip', 7 * day)
+  add(media, 'catalogue.sqlite', 5 * hour)
+}
+
 /** Gives it some folders of this computer that show a connection. */
 export async function addVolumes({ volumes }: FakeEngine): Promise<void> {
   const add = async (connection: string, path: string, atStart: boolean) => {

@@ -117,6 +117,8 @@ export interface Connection {
   built_in: boolean
   /** For an object store: before something there is moved or deleted, ask for its Size. */
   counts: boolean
+  /** What else is possible there: `links`. What is not in it has no place in a menu. */
+  can: string[]
   /** The folder to show first. Only this computer has one. */
   home?: string
   created_at: string | null
@@ -570,6 +572,7 @@ export type Code =
   | 'file_invalid'
   | 'cannot_write'
   | 'mount_unavailable'
+  | 'not_supported'
   | 'no_room'
 
 export interface ErrorBody {
@@ -626,6 +629,8 @@ export interface Uses {
   in_trash: number
   /** Files that programs have saved in volumes, and that the server does not have yet. */
   unsent: number
+  /** Those that still work. */
+  links: number
 }
 
 /** Whether this computer can show volumes. */
@@ -752,6 +757,59 @@ export interface Space {
 export interface Program {
   pid: number
   name: string
+}
+
+/** The answer to the question what a link to something can be. */
+export interface LinksAt {
+  offer: LinkOffer
+  /** Those to exactly this that still work. Without `known`, the service has no list, and these are only those of filebridge. */
+  links: SharedLink[]
+  known: boolean
+}
+
+export interface LinkOffer {
+  /** Why there can be none. Then nothing else here means anything. */
+  refused: ErrorPayload | null
+  /** For whom a link can be: `anyone`. */
+  opens: string[]
+  /** How long it can work, in seconds; 0 for no limit. */
+  longest: number
+  must_end: boolean
+  /** The key of the connection is a temporary one. A link ends with it, and nobody knows when. */
+  key_ends: boolean
+  /** It can be taken back before its end. */
+  removable: boolean
+  /** Each download can cost the owner money. */
+  pays: boolean
+}
+
+/** `ends` is null for a link without an end. */
+export interface NewLink {
+  path: string
+  kind: EntryKind
+  opens: string
+  ends: string | null
+}
+
+/** Who has the address has the file. It is only in the answer to a new link, and empty in every list. */
+export interface SharedLink {
+  id: string
+  address: string
+  path: string
+  opens: string
+  ends: string | null
+  warnings: string[]
+}
+
+/** A link that filebridge has made and that still works. */
+export interface MadeLink {
+  id: string
+  connection: string
+  path: string
+  kind: EntryKind
+  ends: string | null
+  removable: boolean
+  created_at: string
 }
 
 /** The answer to GET /v1/hello. `proof` shows who has answered; see proof.ts. */

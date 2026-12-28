@@ -116,6 +116,7 @@ type fixture struct {
 	queue   *fakeQueue
 	volumes *fakeVolumes
 	changes *fakeChanges
+	links   *fakeServices
 	walks   *fakeWalks
 	drops   *fakeDrops
 	handler http.Handler
@@ -123,7 +124,7 @@ type fixture struct {
 }
 
 func newFixture() *fixture {
-	f := &fixture{fake: &fake{}, queue: &fakeQueue{}, volumes: &fakeVolumes{}, changes: &fakeChanges{}, walks: &fakeWalks{}, drops: &fakeDrops{}}
+	f := &fixture{fake: &fake{}, queue: &fakeQueue{}, volumes: &fakeVolumes{}, changes: &fakeChanges{}, links: &fakeServices{}, walks: &fakeWalks{}, drops: &fakeDrops{}}
 	redactor := redact.New()
 	redactor.Add(password)
 	f.handler = New(Config{
@@ -131,6 +132,7 @@ func newFixture() *fixture {
 		Transfers:   f.queue,
 		Volumes:     f.volumes,
 		Changes:     f.changes,
+		Services:    f.links,
 		Walks:       f.walks,
 		Drops:       f.drops,
 		Credentials: []Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: []byte("key")}},
@@ -269,7 +271,7 @@ func TestChecks(t *testing.T) {
 // TestChecks has every case for one route, and this one a few cases for every route.
 func TestStrangersAtEveryRoute(t *testing.T) {
 	routes := newFixture().handler.(*server).allRoutes()
-	if len(routes) < 35 {
+	if len(routes) < 41 {
 		t.Fatalf("only %d routes", len(routes))
 	}
 	for _, rt := range routes {

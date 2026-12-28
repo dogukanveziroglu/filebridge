@@ -33,6 +33,7 @@ What it can do now:
   FTP and WebDAV,
 - show a server or a service as a folder of this computer, on Linux, so that every program can read
   what is there, and also save there if you want that,
+- make a link with which others can open a file in S3, for up to 7 days,
 - sign in to online services such as OneDrive, Dropbox and Google Drive in the browser, also if the
   browser is on another computer,
 - keep connections, their passwords and sign-ins in an encrypted file, with notes, groups and a folder
@@ -54,6 +55,7 @@ What it cannot do yet:
 - reach FTP, WebDAV, S3 and SMB servers through an SSH server, and enter a one-time code at an SSH server that
   leads to another one,
 - open or preview a file on the screens,
+- share a file at another service than S3, share a folder, or take back a link,
 - show a server as a folder on macOS and Windows, and let programs save in the folder of an object store,
 - change the server through which a connection is reached: remove it and add it again, after its
   transfers have ended or were cancelled,
@@ -411,6 +413,29 @@ proves a copy, filebridge reads both files and compares them.
 - Some services do not protect a file that somebody writes in the same moment. filebridge finds that out before
   it begins, looks before each step, and warns you: do not write to the old or the new place meanwhile.
 
+### Sharing a file in S3 with a link
+
+With a link, everybody who has it can open one file, without an account and without a password. A right click on a
+file in S3 has *Share…*. It says who can open the file and until when, and makes the link after a click on *Make link*.
+Copy the address before you close the window. The page *Shared* lists the links that still work. In the command line:
+
+```
+./filebridge share c_abcdefghijkl:bucket/report.pdf               # for one day
+./filebridge share c_abcdefghijkl:bucket/report.pdf --for 7d      # for as long as S3 allows
+./filebridge links                                                # those that still work
+```
+
+- **Nobody can take a link back before its end.** It only ends earlier if you delete the access key of the
+  connection at the service. So choose a short time.
+- **A link is for the name.** Who opens it later gets the file that has the name by then, also a new one after you
+  have replaced, renamed or deleted this one.
+- filebridge does not keep the address, so nobody can show it again. If it is lost, make a new link.
+- The command asks too, and then prints the address. In a script it wants `--yes`.
+- filebridge tries each link out before you get it. If the service does not open the file with it, for example
+  because of a rule of the bucket, you hear why, and nothing is shared.
+- If you remove a connection, its links go on working until their end, and filebridge says until when.
+- Folders cannot be shared in S3, and neither can files that are encrypted with a key of your own (`sse_customer_key`).
+
 ### Taking over what rclone and SSH know already
 
 If you use rclone or SSH on this computer, you need not type your servers in again. *Import* under
@@ -535,6 +560,7 @@ filebridge cannot open your connections any more: it says so and changes nothing
 ./filebridge transfers resume t_abcdefghijkl    # also: pause, cancel, retry, rm
 ./filebridge transfers clear                # takes those off the list that ended without a problem
 ./filebridge mount c_abcdefghijkl:photos    # as a folder of this computer; also: mounts, unmount NAME
+./filebridge share c_abcdefghijkl:bucket/report.pdf   # a link to a file in S3, with which others can open it; also: links
 ./filebridge find c_abcdefghijkl:photos istanbul    # in all folders below; "*.jpg" fits a whole name
 ./filebridge find ~/Documents --files --larger 100M --newer 2026-12-01 --long
 ./filebridge size c_abcdefghijkl:photos     # everything below it, added up

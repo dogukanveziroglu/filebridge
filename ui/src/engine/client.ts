@@ -25,8 +25,10 @@ import type {
   ImportSource,
   Imported,
   ItemState,
+  LinksAt,
   Listing,
   Location,
+  MadeLink,
   NewConnection,
   NewCopy,
   NewDraft,
@@ -34,6 +36,7 @@ import type {
   NewFile,
   NewFolder,
   NewImport,
+  NewLink,
   NewSession,
   NewTransfer,
   NewVolume,
@@ -44,6 +47,7 @@ import type {
   RetryChange,
   SendDrop,
   Session,
+  SharedLink,
   Size,
   Transfer,
   TransferItems,
@@ -192,6 +196,21 @@ export class EngineClient {
   /** What it would mean to delete or to move something. It can take ten seconds, and changes nothing. */
   size(id: string, what: { path: string; kind: EntryKind; for: 'delete' | 'move' }, signal?: AbortSignal): Promise<Size> {
     return this.json('GET', path`/v1/connections/${id}/size`, { query: { ...what }, signal })
+  }
+
+  /** What a link to something can be, and which ones there are. The engine asks the service, for up to 30 seconds. */
+  linksAt(id: string, what: { path: string; kind: EntryKind }, signal?: AbortSignal): Promise<LinksAt> {
+    return this.json('GET', path`/v1/connections/${id}/links`, { query: { ...what }, signal })
+  }
+
+  /** Shares something. Only this answer has the address. If the signal comes first, nobody gets one. */
+  makeLink(id: string, body: NewLink, signal: AbortSignal): Promise<SharedLink> {
+    return this.json('POST', path`/v1/connections/${id}/links`, { body, signal })
+  }
+
+  /** The links that filebridge has made and that still work, of one connection or of all, the newest first. */
+  links(query: { connection?: string } = {}, signal?: AbortSignal): Promise<MadeLink[]> {
+    return this.list('/v1/links', signal, query)
   }
 
   /** Makes a folder and returns it as a listing shows it. */
@@ -383,8 +402,8 @@ export class EngineClient {
     return this.json('POST', '/v1/ui/session', { body, anonymous: true })
   }
 
-  private async list<T>(url: string, signal?: AbortSignal): Promise<T[]> {
-    const items = await this.json<T[]>('GET', url, { signal })
+  private async list<T>(url: string, signal?: AbortSignal, query: Query = {}): Promise<T[]> {
+    const items = await this.json<T[]>('GET', url, { query, signal })
     // Something that is not a list must not end up as an empty one on the screen.
     if (!Array.isArray(items)) throw badAnswer('a list was expected')
     return items

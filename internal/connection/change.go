@@ -375,6 +375,7 @@ func (s *Service) free(id string, p plan, sameFiles bool, volumes []string) erro
 		{uses.Unfinished, "1 unfinished copy", "%d unfinished copies"},
 		{uses.InTrash, "1 thing in the trash", "%d things in the trash"},
 		{uses.Unsent, "1 file that programs have saved and the server does not have", "%d files that programs have saved and the server does not have"},
+		{uses.Links, "1 link to a file", "%d links to files"},
 		{len(volumes), "1 folder of this computer that shows it", "%d folders of this computer that show it"},
 		{len(behind), "1 connection that leads through it", "%d connections that lead through it"},
 	} {

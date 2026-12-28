@@ -358,8 +358,9 @@ var smbRefusals = []string{
 	"A user has requested a type of logon",
 }
 
-// signInCodes are what S3 servers say about a wrong or an old key, with the status 403.
-var signInCodes = []string{"InvalidAccessKeyId", "SignatureDoesNotMatch", "InvalidToken", "ExpiredToken"}
+// signInCodes are what S3 servers say about a wrong or an old key, with the status 403. The last one is from the service that gives the
+// keys of a role.
+var signInCodes = []string{"InvalidAccessKeyId", "SignatureDoesNotMatch", "InvalidToken", "ExpiredToken", "InvalidClientTokenId"}
 
 func isSignInFailure(err error) bool {
 	var aws awsError

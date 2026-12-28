@@ -8,6 +8,7 @@ import { ConnectionsScreen } from '../screens/connections'
 import { useHiddenDraft } from '../screens/connections/useDraft'
 import { FilesScreen } from '../screens/files'
 import { HiddenHandOvers } from '../screens/files/useUploads'
+import { SharedScreen } from '../screens/shared'
 import { TransfersScreen } from '../screens/transfers'
 import { TrashScreen } from '../screens/trash'
 import { UnsentScreen } from '../screens/unsent'
@@ -18,7 +19,14 @@ import { StatusBar } from './StatusBar'
 import { ThemeMenu } from './ThemeMenu'
 import { useEngineWarnings, WarningStrip } from './Warnings'
 
-const names: Record<ScreenName, string> = { files: 'Files', transfers: 'Transfers', trash: 'Trash', unsent: 'Not sent', connections: 'Connections' }
+const names: Record<ScreenName, string> = {
+  files: 'Files',
+  transfers: 'Transfers',
+  trash: 'Trash',
+  unsent: 'Not sent',
+  shared: 'Shared',
+  connections: 'Connections',
+}
 
 /** Decides between the screens and the pages that stand in for them without an engine. */
 export function App() {
@@ -68,6 +76,7 @@ function Shell() {
           <ScreenLink name="transfers" />
           <ScreenLink name="trash" />
           {(hasUnsent || screen === 'unsent') && <ScreenLink name="unsent" />}
+          <ScreenLink name="shared" />
           <ScreenLink name="connections" />
         </nav>
         <ThemeMenu />
@@ -85,6 +94,9 @@ function Shell() {
         </Pane>
         <Pane name="unsent">
           <UnsentScreen />
+        </Pane>
+        <Pane name="shared">
+          <SharedScreen />
         </Pane>
         <Pane name="connections">
           <ConnectionsScreen />

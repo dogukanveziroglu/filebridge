@@ -10,7 +10,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-// routes is the API without the volumes, see volumeRoutes. Every other path outside of /v1 is one of the web screens.
+// routes is the API without the volumes and the services, see volumeRoutes and serviceRoutes. Every other path outside of /v1 is one of the web screens.
 func (s *server) routes() []route {
 	const ok = http.StatusOK
 	return []route{
@@ -171,8 +171,8 @@ func (s *server) files(r *http.Request) (any, error) {
 func (s *server) size(r *http.Request) (any, error) {
 	q := r.URL.Query()
 	kind, operation := wire.EntryKind(q.Get("kind")), wire.Operation(q.Get("for"))
-	if kind != "" && kind != wire.File && kind != wire.Folder {
-		return nil, wire.Errorf(wire.CodeBadRequest, "kind must be file or folder; leave it out if nobody knows").WithField("kind")
+	if err := checkKind(kind); err != nil {
+		return nil, err
 	}
 	if operation != wire.OperationDelete && operation != wire.OperationMove {
 		return nil, wire.Errorf(wire.CodeBadRequest, "for must be delete or move").WithField("for")

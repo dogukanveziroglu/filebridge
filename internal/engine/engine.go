@@ -235,6 +235,7 @@ func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, 
 			Transfers:   b.Transfers(),
 			Volumes:     b.Volumes(),
 			Changes:     b.Changes(),
+			Services:    b.Services(),
 			Walks:       b.Walks(),
 			Drops:       b.Drops(),
 			Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: rawKey}},
@@ -336,6 +337,7 @@ type core interface {
 	Transfers() api.Transfers
 	Volumes() api.Volumes
 	Changes() api.Changes
+	Services() api.Services
 	VolumeSupport() wire.VolumeSupport
 	Walks() api.Walks
 	Drops() api.Drops

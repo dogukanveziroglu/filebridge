@@ -12,6 +12,7 @@ import { TrustDialog } from '../../components/TrustDialog'
 import { isUnsure, toEngineError } from '../../engine/errors'
 import { useChanges, useConnections, useEngine, useEngineState, useTransfers, useVolumes } from '../../engine/hooks'
 import { asksTheSame, dependentsOf, type Ways, waysOf } from '../../engine/jump'
+import { untilText } from '../../engine/links'
 import { lacksSignIn } from '../../engine/signin'
 import { canErase } from '../../engine/trash'
 import type { Connection, ConnectionCopy, Transfer } from '../../engine/types'
@@ -826,8 +827,24 @@ function DeleteDialog({ connection: { id, label, type, note }, onClose }: { conn
         </p>
       )}
       <GoesToo files={changes && changes.filter(isOnlyHere)} />
+      <StillShared id={id} />
       <InTrash id={id} type={type} onLeave={onClose} />
     </ConfirmDialog>
+  )
+}
+
+/** Says that the links to its files go on working. Without the connection, no list has them. */
+function StillShared({ id }: { id: string }) {
+  const [{ data, error }] = useRead((client, signal) => client.links({ connection: id }, signal))
+  if (error) return <p>It is not known at the moment whether links to files there still work. Those that do go on working.</p>
+  if (!data || data.length === 0) return null
+  return (
+    <p>
+      {data.length === 1
+        ? `1 link to a file there goes on working ${untilText(data)}, and everybody who has it can open the file. It goes`
+        : `${plural(data.length, 'link')} to files there go on working, the last one ${untilText(data)}, and everybody who has one can open its file. They go`}{' '}
+      off the list “Shared”.
+    </p>
   )
 }
 

@@ -27,6 +27,7 @@ import { nameOf, parentOf, samePlace, type Side, startOf } from './place'
 import { withoutNested } from './requests'
 import { isTrashFolder, type Row } from './rows'
 import { NoHits, SearchBar, WalkNotes } from './SearchNotes'
+import { ShareDialog } from './ShareDialog'
 import type { PaneState } from './usePane'
 import { placeBelow, sizeText, whyNotAll } from './walkWords'
 
@@ -218,6 +219,7 @@ export function Pane({
   // The dialog for another name of a row, or for that of something new.
   const [asking, setAsking] = useState<{ what: Row | 'folder' | 'file'; place: Location | null } | null>(null)
   useMoved([asking?.place?.connection], () => setAsking(null))
+  const [sharing, setSharing] = useState<Location | null>(null)
   const spring = useSpring()
   /** The last event of a drag that was about a row. The pane gets it too. */
   const overRow = useRef<Event | null>(null)
@@ -606,12 +608,16 @@ export function Pane({
           targetName={targetName}
           canBring={off === undefined}
           canRename={named !== null}
+          canShare={only !== null}
           canAdd={canAdd}
           onOpen={open}
           onCopy={copy}
           onMove={move}
           onRename={rename}
           onDelete={remove}
+          onShare={() => {
+            if (only && place) setSharing({ ...place, path: only.entry.path })
+          }}
           onDuplicate={duplicate}
           onNew={add}
           onChoose={choose}
@@ -637,6 +643,8 @@ export function Pane({
           }}
         />
       )}
+      {/* It stays when the pane goes to another folder: nobody can show the address of a link again. */}
+      {sharing && <ShareDialog at={sharing} onClose={() => setSharing(null)} />}
     </section>
   )
 }
@@ -673,16 +681,18 @@ function AskName({
 function RowMenu({
   row,
   at,
-  pane: { place, list, chosen, view, search, searchAgain, sizes },
+  pane: { place, connection, list, chosen, view, search, searchAgain, sizes },
   targetName,
   canBring,
   canRename,
+  canShare,
   canAdd,
   onOpen,
   onCopy,
   onMove,
   onRename,
   onDelete,
+  onShare,
   onDuplicate,
   onNew,
   onChoose,
@@ -701,12 +711,14 @@ function RowMenu({
   /** Whether something can go to the other pane. */
   canBring: boolean
   canRename: boolean
+  canShare: boolean
   canAdd: boolean
   onOpen: (row: Row) => void
   onCopy: () => void
   onMove: () => void
   onRename: () => void
   onDelete: () => void
+  onShare: () => void
   onDuplicate: () => void
   onNew: (what: 'folder' | 'file') => void
   /** Uploads files, or a folder. */
@@ -723,6 +735,7 @@ function RowMenu({
 }) {
   const nothing = !row || chosen.length === 0
   const target = visibleText(targetName)
+  const share: MenuItem = { label: 'Share…', icon: 'link', disabled: !canShare, onSelect: onShare }
   const items: MenuItem[] = [
     { label: `Copy to ${target}`, icon: 'copy', shortcut: 'Ctrl+Enter', disabled: nothing || !canBring, onSelect: onCopy },
     { label: `Move to ${target}`, icon: 'moveTo', disabled: nothing || !canBring, onSelect: onMove },
@@ -734,6 +747,7 @@ function RowMenu({
     { label: 'Rename', icon: 'edit', shortcut: 'F2', disabled: nothing || !canRename, onSelect: onRename },
     { label: 'Duplicate', shortcut: 'Ctrl+D', disabled: nothing, onSelect: onDuplicate },
     { label: 'Delete', icon: 'trash', shortcut: 'Del', disabled: nothing, onSelect: onDelete },
+    ...(row?.entry.kind === 'file' && connection?.can.includes('links') ? (['separator', share] as const) : []),
     'separator',
     { label: 'New folder', icon: 'newFolder', shortcut: 'F7', disabled: !canAdd, onSelect: () => onNew('folder') },
     { label: 'New file', icon: 'newFile', shortcut: 'Shift+F7', disabled: !canAdd, onSelect: () => onNew('file') },

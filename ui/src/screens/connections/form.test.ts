@@ -260,6 +260,7 @@ test('a connection that is entered again has everything but its secrets', () => 
     ...noDetails,
     built_in: false,
     counts: false,
+    can: [],
     created_at: null,
   }
   const { draft, secrets } = draftOf(koofr, connection)
@@ -292,6 +293,7 @@ test('nobody is asked to type what the sign-in gives, or what it asks for again'
     ...noDetails,
     built_in: false,
     counts: false,
+    can: [],
     created_at: null,
   }
   const { draft, secrets } = draftOf({ type: 'drive', title: 'Google Drive', fields }, connection)
@@ -384,6 +386,7 @@ test('only who signs in and the secrets of a saved connection can be entered aga
     ...noDetails,
     built_in: false,
     counts: false,
+    can: [],
     created_at: null,
   }
   const sftp = form('sftp')

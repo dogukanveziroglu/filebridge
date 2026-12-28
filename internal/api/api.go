@@ -120,6 +120,7 @@ type Config struct {
 	Transfers   Transfers
 	Volumes     Volumes
 	Changes     Changes
+	Services    Services
 	Walks       Walks
 	Drops       Drops
 	Credentials []Credentials
@@ -162,7 +163,7 @@ func New(cfg Config) http.Handler {
 }
 
 func (s *server) allRoutes() []route {
-	return slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes(), s.walkRoutes(), s.dropRoutes())
+	return slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes(), s.serviceRoutes(), s.walkRoutes(), s.dropRoutes())
 }
 
 // Proof computes the answer to a hello question. The client uses it too.

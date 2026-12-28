@@ -13,6 +13,7 @@ const made = (id: string, jump?: string): Connection => ({
   ...noDetails,
   built_in: false,
   counts: false,
+  can: [],
   created_at: null,
 })
 const ids = (connections: readonly Connection[]) => connections.map(({ id }) => id)

@@ -144,7 +144,7 @@ asks first. If a program saves it again before you have answered, nothing is del
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			if err := a.canAsk("unsent give-up", yes); err != nil {
+			if err := a.canAsk("unsent give-up", "deletes", yes); err != nil {
 				return err
 			}
 			var c wire.Change

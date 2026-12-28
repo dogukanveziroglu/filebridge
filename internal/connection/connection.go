@@ -405,6 +405,7 @@ func local() wire.Connection {
 		Options: map[string]wire.OptionValue{},
 		Groups:  []string{},
 		BuiltIn: true,
+		Can:     []string{},
 		Home:    homeFolder(),
 	}
 }
@@ -438,12 +439,22 @@ func (s *Service) view(c store.Connection) wire.Connection {
 		DownloadTo: c.DownloadTo,
 		Where:      s.whereWith(c, classes),
 		Counts:     c.Type == "s3", // not for a wrapper over it, where filebridge cannot delete anything
+		Can:        can(c),
 		CreatedAt:  &c.CreatedAt,
 	}
 	if s.LastUsed != nil {
 		v.UsedAt = s.LastUsed(c.ID)
 	}
 	return v
+}
+
+// can implements wire.Connection.Can. Through a wrapper such as an encrypted folder, a link would lead to a file that nobody can read. And
+// without a key, nobody can sign one.
+func can(c store.Connection) []string {
+	if c.Type == "s3" && c.Options["access_key_id"] != "" {
+		return []string{wire.CanLinks}
+	}
+	return []string{}
 }
 
 // classes returns the class of every option of a provider. It is empty for a

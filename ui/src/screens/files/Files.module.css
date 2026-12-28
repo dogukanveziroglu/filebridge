@@ -589,3 +589,19 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.share {
+  display: grid;
+  gap: var(--s2);
+}
+
+.shareNote {
+  display: flex;
+  gap: var(--s1);
+}
+
+.shareNote > svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--warn);
+}

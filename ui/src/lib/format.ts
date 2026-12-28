@@ -59,6 +59,11 @@ export function formatDay(iso: string): string {
 
 const two = (n: number) => String(n).padStart(2, '0')
 
+/** The same with the time of day, for a sentence: "4 January 2027, 10:30". The command line writes it like that too. */
+export function formatMoment(iso: string): string {
+  return `${formatDay(iso)}, ${formatTime(iso).slice(-5)}`
+}
+
 /** A time of the engine in local time, as "2026-12-23 14:05". */
 export function formatTime(iso: string | null): string {
   if (iso === null) return unknown

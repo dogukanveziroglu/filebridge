@@ -1,6 +1,6 @@
 import { type MouseEvent, useSyncExternalStore } from 'react'
 
-export const screens = ['files', 'transfers', 'trash', 'unsent', 'connections'] as const
+export const screens = ['files', 'transfers', 'trash', 'unsent', 'shared', 'connections'] as const
 export type ScreenName = (typeof screens)[number]
 
 // An address is "/files?left=..."; what stands after "?" belongs to the screen alone. Names of
@@ -14,6 +14,7 @@ const queries: Record<ScreenName, URLSearchParams> = {
   transfers: new URLSearchParams(),
   trash: new URLSearchParams(),
   unsent: new URLSearchParams(),
+  shared: new URLSearchParams(),
   connections: new URLSearchParams(),
 }
 let screen: ScreenName = 'files'

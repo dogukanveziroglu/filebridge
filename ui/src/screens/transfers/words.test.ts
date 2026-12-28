@@ -192,7 +192,7 @@ describe('why a transfer waits', () => {
 })
 
 describe('names', () => {
-  const connection = (id: string, label: string): Connection => ({ id, label, type: 'sftp', root: '', options: {}, ...noDetails, built_in: false, counts: false, created_at: null })
+  const connection = (id: string, label: string): Connection => ({ id, label, type: 'sftp', root: '', options: {}, ...noDetails, built_in: false, counts: false, can: [], created_at: null })
   const connections = [connection('local', 'This computer'), connection('c_1', 'Backup server')]
   const from = (...paths: string[]) => aTransfer({ sources: paths.map((path) => ({ connection: 'local', path })) })
 
@@ -349,7 +349,7 @@ test('the rule for existing names, and the time', () => {
 
 describe('what is not a copy', () => {
   const connections: Connection[] = [
-    { id: 'c_1', label: 'Backup server', type: 'sftp', root: '', options: {}, ...noDetails, built_in: false, counts: false, created_at: null },
+    { id: 'c_1', label: 'Backup server', type: 'sftp', root: '', options: {}, ...noDetails, built_in: false, counts: false, can: [], created_at: null },
   ]
   const now = { state: 'active' as const, finished_at: null, files: files(500, 3) }
 

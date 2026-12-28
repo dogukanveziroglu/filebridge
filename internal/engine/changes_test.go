@@ -17,6 +17,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
 	"github.com/dogukanveziroglu/filebridge/internal/drops"
+	"github.com/dogukanveziroglu/filebridge/internal/links"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/transfer"
 	"github.com/dogukanveziroglu/filebridge/internal/spool"
@@ -60,6 +61,9 @@ func newWritten(t *testing.T) *written {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { w.db.Close() })
+	if w.core.links, err = links.Open(w.db, nil, w.core.using.RLocker()); err != nil {
+		t.Fatal(err)
+	}
 	w.core.volumes, err = w.disk.files.shown.open(func() (*volume.Service, error) {
 		return volume.Open(t.Context(), volume.Config{DB: w.db, Files: w.disk.files, Gates: openGates{}, Front: quietFront{}, Logger: slog.New(slog.DiscardHandler),
 			Folder: filepath.Join(w.home, "filebridge"), Mounts: filepath.Join(t.TempDir(), "mounts.json"), Shown: rcl.PathToDisk, Listed: rcl.PathFromDisk,

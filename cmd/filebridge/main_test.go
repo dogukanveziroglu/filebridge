@@ -64,6 +64,7 @@ type fakeEngine struct {
 	queue       fakeQueue
 	volumes     fakeVolumes
 	changes     fakeChanges
+	services    fakeServices
 	walks       fakeWalks
 	fields      []wire.Field // more options of the provider
 	types       []string     // of more providers
@@ -242,6 +243,7 @@ func startFake(t *testing.T) *fakeEngine {
 		Transfers:   &f.queue,
 		Volumes:     &f.volumes,
 		Changes:     &f.changes,
+		Services:    &f.services,
 		Walks:       &f.walks,
 		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: key}},
 		Address:     server.Listener.Addr().String(),

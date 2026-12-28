@@ -1004,6 +1004,31 @@ func TestCounts(t *testing.T) {
 	}
 }
 
+// A client offers a link only where the engine can make one.
+func TestCan(t *testing.T) {
+	s, f := newService()
+	for id, c := range map[string]store.Connection{
+		"c_key":     {Type: "s3", Options: map[string]string{"access_key_id": "tester", "secret_access_key": "tester"}},
+		"c_public":  {Type: "s3", Options: map[string]string{"provider": "AWS"}},
+		"c_wrapper": {Type: "crypt", Options: map[string]string{"remote": "c_key:"}},
+		"c_sftp":    {Type: "sftp"},
+	} {
+		c.ID = id
+		if err := f.Store.Add(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := s.List()
+	if err != nil || len(all) != 5 {
+		t.Fatalf("List() = %+v, %v", all, err)
+	}
+	for _, c := range all {
+		if want := c.ID == "c_key"; c.Can == nil || slices.Contains(c.Can, wire.CanLinks) != want {
+			t.Errorf("%s can do %q", c.ID, c.Can)
+		}
+	}
+}
+
 // Nothing but the id of an existing connection may reach rclone.
 func TestFilesRefusesUnknownIDs(t *testing.T) {
 	s, f := newService()
