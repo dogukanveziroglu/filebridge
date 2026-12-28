@@ -459,35 +459,38 @@ func TestEmptyTemp(t *testing.T) {
 	}
 }
 
-// With strange variables, another folder can be inside of the one that is emptied. The connections must not go with it.
+// With strange variables, another folder can be inside of the one that is emptied. The connections must not go with it. Without
+// --home, the state folder belongs to this program alone, and what earlier versions have left in "tmp" goes.
 func TestEmptyTempKeepsTheOtherFolders(t *testing.T) {
-	base := t.TempDir()
-	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(base, link); err != nil {
-		t.Skip(err)
-	}
-	for name, dirs := range map[string]Dirs{
-		"config":              {Config: filepath.Join(base, "s", "filebridge-tmp", "c"), Cache: "cache", Runtime: "run"},
-		"cache":               {Config: "config", Cache: filepath.Join(base, "s", "filebridge-tmp"), Runtime: "run"},
-		"runtime":             {Config: "config", Cache: "cache", Runtime: filepath.Join(base, "s", "filebridge-tmp", "a", "b")},
-		"config, by the link": {Config: filepath.Join(link, "s", "filebridge-tmp", "c"), Cache: "cache", Runtime: "run"},
-		"beside it":           {Config: filepath.Join(base, "s", "filebridge-tmp2"), Cache: filepath.Join(base, "s"), Runtime: filepath.Join(base, "s", "..filebridge-tmp")},
-	} {
-		dirs.State = filepath.Join(base, "s")
-		for _, dir := range []*string{&dirs.Config, &dirs.Cache, &dirs.Runtime} {
-			if !filepath.IsAbs(*dir) {
-				*dir = filepath.Join(base, *dir)
+	for temp, root := range map[string]string{"tmp": "", "filebridge-tmp": "chosen"} {
+		base := t.TempDir()
+		link := filepath.Join(t.TempDir(), "link")
+		if err := os.Symlink(base, link); err != nil {
+			t.Skip(err)
+		}
+		for name, dirs := range map[string]Dirs{
+			"config":              {Config: filepath.Join(base, "s", temp, "c"), Cache: "cache", Runtime: "run"},
+			"cache":               {Config: "config", Cache: filepath.Join(base, "s", temp), Runtime: "run"},
+			"runtime":             {Config: "config", Cache: "cache", Runtime: filepath.Join(base, "s", temp, "a", "b")},
+			"config, by the link": {Config: filepath.Join(link, "s", temp, "c"), Cache: "cache", Runtime: "run"},
+			"beside it":           {Config: filepath.Join(base, "s", temp+"2"), Cache: filepath.Join(base, "s"), Runtime: filepath.Join(base, "s", ".."+temp)},
+		} {
+			dirs.State, dirs.Root = filepath.Join(base, "s"), root
+			for _, dir := range []*string{&dirs.Config, &dirs.Cache, &dirs.Runtime} {
+				if !filepath.IsAbs(*dir) {
+					*dir = filepath.Join(base, *dir)
+				}
 			}
-		}
-		precious := filepath.Join(dirs.Config, "precious")
-		if err := errors.Join(dirs.Create(), os.WriteFile(precious, []byte("P"), 0o600)); err != nil {
-			t.Fatal(err)
-		}
-		if err := dirs.EmptyTemp(); (err == nil) != (name == "beside it") {
-			t.Errorf("%s: %v", name, err)
-		}
-		if _, err := os.Stat(precious); err != nil {
-			t.Errorf("%s: %v", name, err)
+			precious := filepath.Join(dirs.Config, "precious")
+			if err := errors.Join(dirs.Create(), os.WriteFile(precious, []byte("P"), 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			if err := dirs.EmptyTemp(); (err == nil) != (name == "beside it") {
+				t.Errorf("%s in %s: %v", name, temp, err)
+			}
+			if _, err := os.Stat(precious); err != nil {
+				t.Errorf("%s in %s: %v", name, temp, err)
+			}
 		}
 	}
 }
