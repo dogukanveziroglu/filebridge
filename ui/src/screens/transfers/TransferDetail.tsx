@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useRef } from 'react'
 import { linkTo, navigate } from '../../app/router'
 import { Name } from '../../components/Name'
 import { Tabs } from '../../components/Tabs'
+import { canSignInAgain, hasPassword, needsOtherClient } from '../../engine/signin'
 import type { Connection, Transfer } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { useKeptFocus } from '../../lib/focus'
@@ -12,7 +13,7 @@ import { Files } from './Files'
 import { type FilterName, filters, filtersFor } from './filters'
 import { Dotted, problemTexts, StatusText, TransferBar } from './Parts'
 import styles from './TransferDetail.module.css'
-import { conflictText, copiesFiles, hasEnded, numbersOf, pauseNote, reasonOf, routeOf, statusOf, theTrash, titleOf } from './words'
+import { connectionsOf, conflictText, copiesFiles, hasEnded, numbersOf, pauseNote, reasonOf, routeOf, statusOf, theTrash, titleOf } from './words'
 
 /** One transfer with its files. */
 export function TransferDetail({
@@ -61,7 +62,7 @@ export function TransferDetail({
             <h2>{reason.title}</h2>
             {reason.message && <p className="server-text">{reason.message}</p>}
             {reason.next && <p>{reason.next}</p>}
-            {transfer.reason?.code === 'remote_auth_failed' && <a {...linkTo('connections', {})}>Open Connections</a>}
+            {transfer.reason?.code === 'remote_auth_failed' && <SignInLinks transfer={transfer} connections={connections} />}
           </div>
         )}
         {transfer.state === 'paused' && pauseNote(transfer) && <p>{pauseNote(transfer)}</p>}
@@ -97,6 +98,34 @@ export function TransferDetail({
         </Tabs>
       </div>
     </div>
+  )
+}
+
+/**
+ * Where the user can sign in. Which connection was refused does not stand in the transfer, so each one that can sign in
+ * again has a link, and the page with all of them is for passwords.
+ */
+function SignInLinks({ transfer, connections }: { transfer: Transfer; connections: readonly Connection[] | null }) {
+  const used = connectionsOf(transfer)
+  const others = connections?.filter(({ id, built_in: builtIn }) => used.has(id) && !builtIn) ?? []
+  const again = others.filter(canSignInAgain)
+  const asked = again.filter((connection) => transfer.reason && needsOtherClient(transfer.reason, connection))
+  return (
+    <p className={styles['links']}>
+      {again.map((connection) => {
+        const { id, label } = connection
+        return asked.length === 1 && asked[0] === connection ? (
+          <a key={id} {...linkTo('connections', { sign_in: id, client: 'new' })}>
+            Sign in to “{visibleText(label)}” with another client id
+          </a>
+        ) : (
+          <a key={id} {...linkTo('connections', { sign_in: id })}>
+            Sign in again to “{visibleText(label)}”
+          </a>
+        )
+      })}
+      {(again.length === 0 || again.length < others.length || again.some(hasPassword)) && <a {...linkTo('connections', {})}>Open Connections</a>}
+    </p>
   )
 }
 

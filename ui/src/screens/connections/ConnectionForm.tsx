@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '../../components/Button'
 import { ErrorPanel } from '../../components/ErrorPanel'
-import { TextField } from '../../components/Field'
+import { Checkbox, TextField } from '../../components/Field'
 import { toast } from '../../components/Toast'
-import { type EngineError, errorTitle, toEngineError } from '../../engine/errors'
+import { type EngineError, errorTitle, fromPayload, isUnsure, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
-import type { Connection, Field, Provider } from '../../engine/types'
+import { takesClient, usesBrowser } from '../../engine/signin'
+import type { Connection, Draft, Field, NewDraft, Provider } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
@@ -17,19 +18,25 @@ import {
   isChanged,
   isRequired,
   keyOf,
+  lacksClientSecret,
   needsConnection,
+  needsOwnClient,
   optionsOf,
+  ownClientFields,
   placeOf,
   type Problems,
   problemsOf,
   searchFields,
+  secretIsMissing,
   sectionsOf,
   variantField,
   variantOf,
-  wantsSignIn,
+  willAsk,
   withValue,
 } from './form'
-import { labelOf, refusedBecause } from './texts'
+import { SignInSteps } from './SignInSteps'
+import { labelOf, refusedBecause, shortName } from './texts'
+import { type DraftKeeper, unseen } from './useDraftKeeper'
 
 // What an empty "Folder" means differs, and a wrong guess ends in a confusing error.
 const rootHints: Record<string, string> = {
@@ -39,11 +46,16 @@ const rootHints: Record<string, string> = {
   local: 'Empty for your home folder.',
 }
 
-/** The second step of a new connection: the form that the engine describes for the provider. */
+/**
+ * The second step of a new connection: the form that the engine describes for the provider, and then what the provider
+ * itself wants to know. The engine saves the connection when nothing is open any more.
+ */
 export function ConnectionForm({
   form,
   name,
   replaces,
+  replaced,
+  drafts,
   onCreated,
   onDone,
   onCancel,
@@ -52,8 +64,11 @@ export function ConnectionForm({
   name: string
   /** A connection that never worked and is entered again. It is deleted once the new one is saved. */
   replaces: Connection | undefined
+  /** The id of the connection that the address wants to replace. It says nothing about whether that one has worked. */
+  replaced: string | null
+  drafts: DraftKeeper
   /** At once, also when the user has left the page meanwhile. */
-  onCreated: (connection: Connection) => void
+  onCreated: (id: string) => void
   /** Leaves the page. */
   onDone: () => void
   onCancel: () => void
@@ -69,6 +84,10 @@ export function ConnectionForm({
   const [error, setError] = useState<EngineError | null>(null)
   const [busy, setBusy] = useState(false)
   const [saved, setSaved] = useState(false)
+  /** The provider has questions. While the address has this draft, or one from before, the steps take the place of the form. */
+  const [asked, setAsked] = useState<Draft | null>(null)
+  const ownClient = needsOwnClient(form)
+  const [shared, setShared] = useState(replaces !== undefined && ownClient && !start.values['client_id'])
   const element = useRef<HTMLFormElement>(null)
 
   const variant = variantOf(form, values)
@@ -100,27 +119,21 @@ export function ConnectionForm({
     setTries((n) => n + 1)
   }
 
-  const save = async () => {
-    if (busy) return
-    setError(null)
-    const found = problemsOf(form, { label, root, values })
-    if (Object.keys(found).length > 0) {
-      refuse(found)
-      return
+  const begin = (): Promise<Draft> => {
+    const options = optionsOf(form, values)
+    if (shared) for (const field of ownClientFields(form)) delete options[field.name]
+    return engine.client.createDraft({ label, type: form.type, root, options } satisfies NewDraft)
+  }
+
+  const finish = async (id: string, note: string) => {
+    // It is saved, so nothing may lead back to the form. The list says itself if it cannot be read.
+    const created = await engine.draftSaved(id).catch(() => engine.refresh())
+    onCreated(id)
+    // For example that there is no shared drive, so that the connection leads to another place than the user wanted.
+    if (note) {
+      const what = created ? `“${created.label}”` : 'The connection'
+      toast({ text: `${what} was saved, but ${shortName(name)} says: ${sentence(note)}`, tone: 'danger' })
     }
-    setBusy(true)
-    let created: Connection
-    try {
-      created = await engine.createConnection({ label, type: form.type, root, options: optionsOf(form, values) })
-    } catch (err) {
-      setBusy(false)
-      const failure = toEngineError(err)
-      const place = placeOf(failure, form, values)
-      if (place === null) setError(failure)
-      else refuse({ [place]: problemText(failure) })
-      return
-    }
-    onCreated(created)
     if (replaces) {
       try {
         await engine.deleteConnection(replaces.id)
@@ -131,8 +144,53 @@ export function ConnectionForm({
           toast({ text, tone: 'danger' })
         }
       }
+    } else {
+      // The page was loaded again, so nobody knows here that the old one has never worked.
+      const old = engine.getState().connections.data?.find((each) => each.id === replaced)
+      if (old) {
+        const text = `The new connection was saved, and the old “${old.label}” is still there. Delete it if you do not need it any more.`
+        toast({ text, tone: 'danger' })
+      }
     }
     setSaved(true)
+  }
+
+  const save = async () => {
+    if (busy) return
+    setError(null)
+    const found = problemsOf(form, { label, root, values }, shared)
+    const told = problems['client_secret'] === secretIsMissing
+    if (willAsk(form, values) && !shared && lacksClientSecret(form, values) && !(told && Object.keys(found).length === 0)) {
+      found['client_secret'] = secretIsMissing
+    }
+    if (Object.keys(found).length > 0) {
+      refuse(found)
+      return
+    }
+    setBusy(true)
+    let draft: Draft
+    try {
+      draft = await begin()
+      // Before the first question, so it is about what stands in the form.
+      if (draft.state === 'failed' && draft.error) {
+        engine.client.deleteDraft(draft.id).catch(() => {})
+        throw fromPayload(draft.error)
+      }
+    } catch (err) {
+      setBusy(false)
+      const failure = toEngineError(err)
+      const place = placeOf(failure, form, values)
+      if (place === null) setError(failure)
+      else refuse({ [place]: problemText(failure) })
+      return
+    }
+    if (draft.state === 'done' && draft.connection !== null) {
+      await finish(draft.connection, draft.note)
+      return
+    }
+    setBusy(false)
+    setAsked(draft)
+    drafts.opened(draft.id)
   }
 
   if (needsConnection(form)) {
@@ -141,6 +199,39 @@ export function ConnectionForm({
         It works on top of a connection that you have already, which filebridge does not support yet. Nothing that you
         could enter here would work.
       </Notice>
+    )
+  }
+
+  if (drafts.id !== null) {
+    const again = async () => {
+      const draft = await begin()
+      setAsked(draft)
+      drafts.opened(draft.id, true)
+    }
+    return (
+      <SignInSteps
+        first={asked?.id === drafts.id ? asked : unseen(drafts.id, form.type)}
+        name={shortName(name)}
+        {...(shared && { answers: takesShared })}
+        // After the page was loaded again, the form is empty.
+        onAgain={label.trim() === '' ? undefined : again}
+        onBack={drafts.leave}
+        // To the field, which can be among the advanced settings.
+        onClient={
+          takesClient(form.type)
+            ? () => {
+                setShared(false)
+                refuse({ client_id: 'The service did not accept the client id, or its secret.' })
+                drafts.leave()
+              }
+            : undefined
+        }
+        onCancel={onCancel}
+        onSaved={(id, note) => {
+          drafts.closed()
+          void finish(id, note)
+        }}
+      />
     )
   }
 
@@ -157,6 +248,7 @@ export function ConnectionForm({
       onChange={change}
     />
   )
+  const asks = willAsk(form, values)
   return (
     <form
       ref={element}
@@ -167,10 +259,10 @@ export function ConnectionForm({
         void save()
       }}
     >
-      {wantsSignIn(form) && (
-        <Notice title={`${name} normally signs you in through the browser`}>
-          filebridge cannot do that yet. Saving only works if one of the settings below takes the place of that sign-in,
-          such as the key file of a service account.
+      {form.type === 'google photos' && (
+        <Notice title="Google Photos only gives back what filebridge has put there">
+          Google does not let other programs read the rest of your photos. What you upload is kept in full size and counts
+          towards the storage of your Google account.
         </Notice>
       )}
       {replaces && (
@@ -194,6 +286,7 @@ export function ConnectionForm({
           setProblems((all) => without(all, 'label'))
         }}
       />
+      {ownClient && <OwnClient form={form} shared={shared} onShared={setShared} control={control} />}
       {main.map(control)}
       <TextField
         label="Folder"
@@ -214,10 +307,11 @@ export function ConnectionForm({
         tries={tries}
         control={control}
       />
-      {error && <SaveError error={error} name={name} />}
+      {error && <SaveError error={error} />}
+      {asks && <p className={styles['muted']}>{next(form.type, shortName(name))}</p>}
       <div className={styles['buttons']}>
         <Button variant="primary" submit busy={busy}>
-          {busy ? 'Saving…' : 'Save and check'}
+          {busy ? (asks ? 'One moment…' : 'Saving…') : asks ? 'Continue' : 'Save and check'}
         </Button>
         {/* What is on its way to the engine cannot be taken back. */}
         <Button onClick={onCancel} disabled={busy}>
@@ -226,6 +320,59 @@ export function ConnectionForm({
       </div>
     </form>
   )
+}
+
+/** What the user has answered in the form already. */
+const takesShared = { config_shared_client_id: 'true' }
+
+// Jottacloud first asks how, and its usual way is a login token.
+const next = (type: string, name: string) =>
+  usesBrowser(type) && type !== 'jottacloud'
+    ? `Next, you sign in to ${name} in your browser. Nothing is saved before that.`
+    : `Next, ${name} asks for what it needs to let you in. Nothing is saved before that.`
+
+/** Google gives an id of its own to every program, and that of rclone is on its way out. */
+function OwnClient({
+  form,
+  shared,
+  onShared,
+  control,
+}: {
+  form: Provider
+  shared: boolean
+  onShared: (shared: boolean) => void
+  control: (field: Field) => React.ReactNode
+}) {
+  const fields = useMemo(
+    () => ownClientFields(form).map((field) => ({ ...field, help: ownClientHelp[field.name] ?? field.help })),
+    [form],
+  )
+  const steps = `https://rclone.org/${form.type === 'drive' ? 'drive' : 'googlephotos'}/#making-your-own-client-id`
+  return (
+    <section className={styles['own']} aria-labelledby="own-client">
+      <h2 id="own-client">Google needs a client id of your own</h2>
+      <p>
+        rclone’s shared one is being switched off. Making your own takes about ten minutes:{' '}
+        <a href={steps} target="_blank" rel="noopener noreferrer">
+          how to make a client id
+        </a>
+        . Publish the app at the end, or Google ends your sign-in after a week.
+      </p>
+      <p>When you sign in, Google warns that it has not checked the app. The app is your own, so you can go on.</p>
+      {!shared && fields.map(control)}
+      <Checkbox
+        label="Use the shared one as long as it works"
+        hint="It can be slow. When Google switches it off, you need one of your own."
+        checked={shared}
+        onChange={onShared}
+      />
+    </section>
+  )
+}
+
+const ownClientHelp: Record<string, string> = {
+  client_id: 'It ends with .apps.googleusercontent.com.',
+  client_secret: 'Google shows it once, when you make the client id.',
 }
 
 /** The rarely used settings, folded, with a filter because some providers have more than 60. */
@@ -244,7 +391,7 @@ function Advanced({
   tries: number
   control: (field: Field) => React.ReactNode
 }) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(problem !== undefined)
   const [search, setSearch] = useState('')
   const [seen, setSeen] = useState(tries)
   if (tries !== seen) {
@@ -315,16 +462,14 @@ function problemText(error: EngineError): string {
   return error.code === 'option_denied' ? `${text} Nothing was saved.` : text
 }
 
-function SaveError({ error, name }: { error: EngineError; name: string }) {
+function SaveError({ error }: { error: EngineError }) {
   return (
     <div ref={show} className={styles['failure']}>
-      <ErrorPanel error={error} title={error.code === 'setup_required' ? `${name} needs a sign-in` : undefined} />
+      <ErrorPanel error={error} title={error.code === 'in_use' ? 'The sign-in cannot begin' : undefined} />
       <p className={styles['muted']}>
-        {error.code === 'setup_required'
-          ? 'Nothing was saved. The provider wants to ask you something in the browser, which filebridge cannot do yet. Another way to sign in, such as an API key or a service account, works if this form has a field for it.'
-          : error.code === 'engine_unreachable' || error.code === 'bad_answer'
-            ? 'It is not certain whether the connection was saved. Look at the list before you try again.'
-            : 'Nothing was saved, and what you have entered is still here.'}
+        {isUnsure(error)
+          ? 'It is not certain whether the connection was saved. Look at the list before you try again.'
+          : 'Nothing was saved, and what you have entered is still here.'}
       </p>
     </div>
   )

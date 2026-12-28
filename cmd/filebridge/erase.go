@@ -446,7 +446,7 @@ func (a *app) sayWhereNothingGoes(ctx context.Context, things []wire.TrashEntry)
 // somebody has to look at it or at something inside of it.
 func (a *app) withoutWhatStays(ctx context.Context, things []wire.TrashEntry) ([]wire.TrashEntry, error) {
 	stays := func(e wire.TrashEntry) bool { return e.Unproven || e.Unclear || e.Restoring || e.Erasing }
-	inside, err := a.findOthersInside(ctx, things) // these can belong to another transfer
+	inside, _, err := a.findOthersInside(ctx, things) // these can belong to another transfer
 	if err != nil {
 		return nil, err
 	}
@@ -515,13 +515,12 @@ func (a *app) askAbout(ctx context.Context, what *wire.EraseTrash) error {
 		if err != nil {
 			return err
 		}
-		inside, err := a.findOthersInside(ctx, chosen)
+		inside, from, err := a.findOthersInside(ctx, chosen)
 		if err != nil {
 			return err
 		}
-		from, marks := map[string]bool{}, map[string]string{} // the transfers that have put them there, and what is new in them
+		marks := map[string]string{} // what is new in them
 		for _, e := range slices.Concat(chosen, inside) {
-			from[e.Transfer] = true
 			if e.Mark != "" {
 				marks[e.ID] = e.Mark
 			}
@@ -577,21 +576,29 @@ func namesOf(chosen, inside []wire.TrashEntry) (names []string, more int) {
 	return names, more
 }
 
-// findOthersInside returns the entries with something new in them that go along with these, because they are inside of them.
-func (a *app) findOthersInside(ctx context.Context, chosen []wire.TrashEntry) (found []wire.TrashEntry, err error) {
+// findOthersInside returns the entries with something new in them that go along with these, because they are inside of them. from
+// has the transfers that have put the chosen ones into the trash, or anything inside of them.
+func (a *app) findOthersInside(ctx context.Context, chosen []wire.TrashEntry) (found []wire.TrashEntry, from map[string]bool, err error) {
+	from = map[string]bool{}
+	for _, e := range chosen {
+		from[e.Transfer] = true
+	}
 	if !slices.ContainsFunc(chosen, func(e wire.TrashEntry) bool { return e.Holds > 0 }) {
-		return nil, nil
+		return nil, from, nil
 	}
 	isInside := insideOf(chosen)
 	for e, err := range a.entries(ctx, wire.TrashFilter{}) {
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if hasToBeRead(e) && isInside(e) && !slices.ContainsFunc(chosen, func(c wire.TrashEntry) bool { return c.ID == e.ID }) {
+		if !isInside(e) || slices.ContainsFunc(chosen, func(c wire.TrashEntry) bool { return c.ID == e.ID }) {
+			continue
+		}
+		if from[e.Transfer] = true; hasToBeRead(e) {
 			found = append(found, e)
 		}
 	}
-	return found, nil
+	return found, from, nil
 }
 
 // findInTrash returns these entries, each once.
@@ -671,13 +678,15 @@ func (a *app) sayHowToForget(ctx context.Context, id string, failed []wire.Trans
 	if holds := totalsOf(stuck).Holds; holds > 0 {
 		say(a.out, "%s\n", count(holds, "more thing of the list is inside of that and goes too.", "more things of the list are inside of that and go too."))
 	}
-	inside, err := a.findOthersInside(ctx, stuck)
+	inside, _, err := a.findOthersInside(ctx, stuck)
 	if err != nil {
 		return err
 	}
-	if len(inside) > 0 {
+	// The things themselves too: an erase in another window can have found something new in one since this one has looked at it.
+	news := slices.Concat(slices.DeleteFunc(slices.Clone(stuck), func(e wire.TrashEntry) bool { return !hasToBeRead(e) }), inside)
+	if len(news) > 0 {
 		say(a.out, "Something of that can be nowhere else. Look at it before:\n")
-		a.sayThings(inside, a.command("trash"), notes)
+		a.sayThings(news, a.command("trash"), notes)
 	}
 	say(a.out, "Then take it off the list with: %s\n", a.commandFor(stuck, "trash", "forget"))
 	if len(stuck) > mostNames {

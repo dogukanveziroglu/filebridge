@@ -1388,21 +1388,28 @@ func findStep(tx *sql.Tx, transfer int64, folder wire.Location, item int64) (gro
 	if err != nil {
 		return g, err
 	}
-	next := func(query string, end *int64) error {
-		err := tx.QueryRow("SELECT n FROM ("+comparedItems+query, append(g.args(), item)...).Scan(end)
+	next := func(query string) (n sql.NullInt64, err error) {
+		err = tx.QueryRow("SELECT n FROM ("+comparedItems+query, append(g.args(), item)...).Scan(&n)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+			return n, nil
 		}
-		return err
+		return n, err
 	}
-	before, after := g.first-1, g.last
-	if err = next(" AND n < ?) ORDER BY n DESC LIMIT 1", &before); err == nil {
-		err = next(" AND n > ?) ORDER BY n LIMIT 1", &after)
+	before, err := next(" AND n < ?) ORDER BY n DESC LIMIT 1")
+	if err != nil {
+		return g, err
 	}
-	if g.first = before + 1; after != g.last {
-		g.last = after - 1
+	after, err := next(" AND n > ?) ORDER BY n LIMIT 1")
+	if err != nil {
+		return g, err
 	}
-	return g, err
+	if before.Valid {
+		g.first = before.Int64 + 1
+	}
+	if after.Valid { // which can also be the last one of the group
+		g.last = after.Int64 - 1
+	}
+	return g, nil
 }
 
 // sealed is what an erase has found at the place of an entry with a seal.

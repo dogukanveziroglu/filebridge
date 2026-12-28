@@ -3,7 +3,7 @@ import type { Code, TrashEntry } from '../../engine/types'
 import { formatTime } from '../../lib/format'
 import { aMoveAway } from '../transfers/samples'
 import { unsettledOf } from '../transfers/words'
-import { emptyTitle, hasToBeSeen, isAboutName, limitsFor, limitsText, noteOf, numbersOf, questionFor, whatGoes, whatIsEmptied, warningsOf, whereTheyWere, whyToLook } from './words'
+import { emptyTitle, hasToBeSeen, isAboutName, limitsFor, limitsText, movesOf, noteOf, numbersOf, questionFor, whatGoes, whatIsEmptied, warningsOf, whereTheyWere, whyToLook } from './words'
 
 const entry = (place: string, change: Partial<TrashEntry> = {}): TrashEntry => ({
   id: place,
@@ -184,6 +184,12 @@ test('the warnings of a move are known in the words of the engine: where an orig
   const warnings = [renamed.replaceAll('%q', '"a"'), along('photos/a'), along('photos/b')]
   expect(warningsOf([aMoveAway({ warnings })])).toEqual([along('photos/a'), along('photos/b')])
   expect(warningsOf([aMoveAway({ warnings })], [entry('photos/b')])).toEqual([along('photos/b')])
+
+  // The folder was deleted later, with the trash that is in it. The same name can also be a later file.
+  const around = entry('photos', { kind: 'folder', holds: 1 })
+  expect(movesOf([aMoveAway({ warnings }), aMoveAway({ in_trash: 0 })], [around])).toHaveLength(1)
+  expect(warningsOf([aMoveAway({ warnings })], [around])).toEqual([along('photos/a'), along('photos/b')])
+  expect(movesOf([aMoveAway({ warnings })], [entry('photos/b'), entry('photos', { kind: 'folder' }), entry('photo', { holds: 1 })])).toEqual([])
 
   const here = aMoveAway({ sources: ['home/a', 'home/b'].map((path) => ({ connection: 'local', path })), warnings: [along('/home/a'), along('/home/b')] })
   expect(warningsOf([here], [entry('home/b', { connection: 'local' })])).toEqual([along('/home/b')])

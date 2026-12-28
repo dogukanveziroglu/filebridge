@@ -25,6 +25,18 @@
   font-size: var(--body);
 }
 
+.own {
+  display: grid;
+  gap: var(--s3);
+  padding: var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.own h2 {
+  font-size: var(--body);
+}
+
 .advanced {
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);

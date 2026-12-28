@@ -145,7 +145,7 @@ describe('why a transfer waits', () => {
   const waiting = (code: Code, retryable = false) => reasonOf(running({ state: 'waiting', reason: reason(code, retryable) }))
   test.each<[Code, boolean, string, string]>([
     ['remote_unreachable', true, 'The server cannot be reached', 'It goes on by itself when this is over.'],
-    ['remote_auth_failed', false, 'The server refused the sign-in', 'If the password was changed at the server, enter the new one under Connections, with “Change the sign-in”. Then the transfer goes on by itself.'],
+    ['remote_auth_failed', false, 'The server refused the sign-in', 'If the password was changed at the server, enter the new one under Connections. If a service has ended the sign-in, sign in again there. Then the transfer goes on by itself.'],
     ['trust_required', false, 'The server key needs your approval', 'Look at the server key and decide whether you trust it.'],
     ['store_locked', false, 'The connections are locked', 'Unlock the connections, then try again.'],
     ['remote_denied', false, 'Access was refused', 'It does not go on by itself. Solve the problem, then try again.'],

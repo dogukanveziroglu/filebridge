@@ -644,8 +644,22 @@ func TestCopyThatNeedsTheUser(t *testing.T) {
 		if c != nil {
 			contains(t, name, r.errOut, "CHANGED", newKey, "trust ch --replace\n")
 			r = f.run(t, "", "transfers", "t_1")
-			contains(t, "one transfer", r.errOut, "CHANGED", newKey, "trust ch --replace\n")
+			contains(t, "one transfer", r.errOut, "CHANGED", newKey, "trust ch --replace\n", "!sign-in")
+			continue
 		}
+		for _, r := range []result{r, f.run(t, "", "transfers", "t_1")} {
+			contains(t, name, r.errOut, " connections change c_1 --secret pass\n", "!connections sign-in")
+		}
+		// It can be about either of two servers.
+		both := waitingFor(code, nil)
+		both.Target.Connection = "c_2"
+		f.queue.set(both)
+		contains(t, name, f.run(t, "", "transfers", "t_1").errOut, " connections sign-in ID\n", " connections change ID --secret pass\n")
+		// This one names only some of the places.
+		empties := waitingFor(code, nil)
+		empties.Operation, empties.Target = wire.OperationErase, nil
+		f.queue.set(empties)
+		contains(t, name, f.run(t, "", "transfers", "t_1").errOut, " connections sign-in ID\n")
 	}
 }
 

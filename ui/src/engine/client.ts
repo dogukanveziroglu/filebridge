@@ -4,6 +4,9 @@ import type {
   ClearedTransfers,
   Connection,
   ConnectionChange,
+  Draft,
+  DraftAddress,
+  DraftAnswer,
   Engine,
   Entry,
   EraseTrash,
@@ -14,6 +17,7 @@ import type {
   ItemState,
   Listing,
   NewConnection,
+  NewDraft,
   NewFolder,
   NewSession,
   NewTransfer,
@@ -75,6 +79,10 @@ export class EngineClient {
     return this.list('/v1/connections', signal)
   }
 
+  connection(id: string, signal?: AbortSignal): Promise<Connection> {
+    return this.json('GET', path`/v1/connections/${id}`, { signal })
+  }
+
   createConnection(body: NewConnection): Promise<Connection> {
     return this.json('POST', '/v1/connections', { body })
   }
@@ -86,6 +94,33 @@ export class EngineClient {
   /** With `force`, it goes also if things are left there that only filebridge knows of. */
   async deleteConnection(id: string, force = false): Promise<void> {
     await this.send('DELETE', path`/v1/connections/${id}`, { query: { force: force ? 'true' : null } })
+  }
+
+  /** Begins to set up a connection whose provider asks questions, or signs in again. */
+  createDraft(body: NewDraft): Promise<Draft> {
+    return this.json('POST', '/v1/drafts', { body })
+  }
+
+  draft(id: string, signal?: AbortSignal): Promise<Draft> {
+    return this.json('GET', path`/v1/drafts/${id}`, { signal })
+  }
+
+  answerDraft(id: string, body: DraftAnswer): Promise<Draft> {
+    return this.json('POST', path`/v1/drafts/${id}/answer`, { body })
+  }
+
+  /** The address at which a browser on another computer has ended. */
+  pasteAddress(id: string, body: DraftAddress): Promise<Draft> {
+    return this.json('POST', path`/v1/drafts/${id}/address`, { body })
+  }
+
+  retryDraft(id: string, step: number): Promise<Draft> {
+    return this.json('POST', path`/v1/drafts/${id}/retry`, { body: { step } })
+  }
+
+  /** Nothing of it was saved. */
+  async deleteDraft(id: string, signal?: AbortSignal): Promise<void> {
+    await this.send('DELETE', path`/v1/drafts/${id}`, { signal })
   }
 
   /** Opens the connection and lists its root. */

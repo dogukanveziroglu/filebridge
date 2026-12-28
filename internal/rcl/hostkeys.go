@@ -205,10 +205,20 @@ func (k *hostKeys) answer(id string, replace bool) (address string, err error) {
 		if !s.isOpen() || s.challenge.ID != id {
 			continue
 		}
+		// Look again under the lock: an import can have brought a key after the question. Then the
+		// user does not know that this would replace one.
+		old, found, err := k.store.TrustedKey(address)
+		if err != nil {
+			return "", err
+		}
+		if found && fingerprint(old) != s.challenge.OldFingerprint {
+			delete(k.servers, address)
+			break
+		}
 		if s.challenge.OldFingerprint != "" && !replace {
 			return "", trustRequired(*s.challenge)
 		}
-		err := k.store.Trust(store.TrustedKey{
+		err = k.store.Trust(store.TrustedKey{
 			Address:    address,
 			Type:       s.asked.Type(),
 			Key:        encodeKey(s.asked),
@@ -386,12 +396,6 @@ func (d probeDialer) Dial(network, address string) (net.Conn, error) {
 // isHandshakeError reports whether an SSH connection failed before the login. rclone
 // has no type for it, so the text must do.
 func isHandshakeError(err error) bool {
-	for ; err != nil; err = errors.Unwrap(err) {
-		text := err.Error()
-		if strings.Contains(text, "ssh: handshake failed") {
-			// The server was the right one if it came to a login.
-			return !strings.Contains(text, "unable to authenticate")
-		}
-	}
-	return false
+	text := said(err, "ssh: handshake failed")
+	return text != "" && !strings.Contains(text, "unable to authenticate") // the server was the right one if it came to a login
 }

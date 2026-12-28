@@ -104,7 +104,7 @@ func contentsOf(ctx context.Context, f fs.Fs, dir string) (contents, error) {
 		return contents{}, whyMissing(ctx, f, dir)
 	}
 	if err != nil {
-		err = mapError(lostFTP(err, marked(ctx)...))
+		err = mapError(lostFTP(err, marked(ctx)...), marked(ctx)...)
 		if wire.CodeOf(err) == wire.CodeRemoteError {
 			if file, _ := isFile(ctx, f, dir); file {
 				return contents{}, errNotAFolder(f, dir)

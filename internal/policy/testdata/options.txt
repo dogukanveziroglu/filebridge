@@ -122,6 +122,17 @@ s3.list_url_encode = plain # how names are encoded
 s3.use_accelerate_endpoint = plain # another address of AWS, with TLS
 swift.endpoint_type = plain # public, internal or admin address from the server's catalogue
 
+# A part of the name of a server. See hostParts and serverNames.
+onedrive.region = plain # chooses among fixed servers
+oracleobjectstorage.region = plain # CheckTransport refuses what would end the name
+pcloud.hostname = plain # the user sees it; the sign-in sets it anew
+qingstor.zone = plain # CheckTransport refuses what would end the name
+s3.region = plain # CheckTransport refuses what would end the name
+s3.use_arn_region = plain # another region of AWS
+storj.satellite_address = plain # the user sees it
+swift.region = plain # chooses among the addresses that the server gives
+zoho.region = plain # CheckTransport takes only the regions that rclone lists
+
 # Secrets whose name looks like something else.
 azureblob.client_certificate_password = secret
 azureblob.sas_url = secret # the signature is part of the address

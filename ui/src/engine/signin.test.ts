@@ -1,0 +1,55 @@
+import { expect, test } from 'vitest'
+import policy from '../../../internal/policy/signin.go?raw'
+import { askingTypes, canSignInAgain, hasPassword, isGiven, needsOtherClient, usesBrowser } from './signin'
+
+const set = { set: true }
+
+test('a connection can sign in again, unless something else takes the place of that', () => {
+  expect(canSignInAgain({ type: 'onedrive', options: { token: set } })).toBe(true)
+  // As the import leaves it, because two programs cannot share the token.
+  expect(canSignInAgain({ type: 'box', options: {} })).toBe(true)
+  expect(canSignInAgain({ type: 'seafile', options: { '2fa': { value: 'true' }, auth_token: set } })).toBe(true)
+  expect(canSignInAgain({ type: 'drive', options: { service_account_file: { value: '/key.json' }, token: set } })).toBe(false)
+  expect(canSignInAgain({ type: 'google cloud storage', options: { service_account_credentials: set } })).toBe(false)
+  expect(canSignInAgain({ type: 'onedrive', options: { client_credentials: { value: 'true' } } })).toBe(false)
+  expect(canSignInAgain({ type: 'google cloud storage', options: { env_auth: { value: 'false' } } })).toBe(true)
+  expect(canSignInAgain({ type: 'seafile', options: { pass: set } })).toBe(false)
+  // Words from the file of rclone, which takes them too.
+  expect(canSignInAgain({ type: 'seafile', options: { '2fa': { value: 'True' } } })).toBe(true)
+  expect(canSignInAgain({ type: 'google cloud storage', options: { env_auth: { value: '1' } } })).toBe(false)
+  // The token of Linkbox is typed by the user.
+  expect(canSignInAgain({ type: 'linkbox', options: { token: set } })).toBe(false)
+  expect(canSignInAgain({ type: 'sftp', options: { pass: set } })).toBe(false)
+})
+
+test('the engine has the same rules', () => {
+  const [, map = ''] = /var signIns = map\[string\]SignIn\{([\s\S]*?)\n\}/.exec(policy) ?? []
+  const all = [...map.matchAll(/^\t"([^"]+)": +(?:(onItsPage)|\{Option: "(\w+)"\})/gm)]
+  expect(all.map(([, type = '']) => type).toSorted()).toEqual([...askingTypes].toSorted())
+  for (const [, type = '', page, option = 'token'] of all) {
+    expect([type, usesBrowser(type), isGiven(type, option)]).toEqual([type, page !== undefined, true])
+  }
+  const [, others = ''] = /func SignsInOtherwise([\s\S]*?)\n\}/.exec(policy) ?? []
+  const names = [...others.matchAll(/"(\w+)"/g)].map(([, name = '']) => name)
+  expect(names.length).toBeGreaterThan(5)
+  for (const name of names) expect([name, canSignInAgain({ type: 'box', options: { [name]: { value: 'true' } } })]).toEqual([name, false])
+})
+
+test('another client id only helps where somebody can sign in with it', () => {
+  const refused = { code: 'remote_auth_failed', details: { field: 'client_id' } }
+  expect(needsOtherClient(refused, { type: 'drive', options: { token: set } })).toBe(true)
+  expect(needsOtherClient({ code: 'remote_auth_failed' }, { type: 'drive', options: { token: set } })).toBe(false)
+  expect(needsOtherClient({ ...refused, code: 'option_invalid' }, { type: 'drive', options: { token: set } })).toBe(false)
+  expect(needsOtherClient(refused, { type: 'onedrive', options: { client_credentials: { value: 'true' } } })).toBe(false)
+  expect(needsOtherClient(refused, { type: 'internxt', options: { token: set } })).toBe(false)
+  // The next sign-in brings its own.
+  expect(needsOtherClient(refused, { type: 'jottacloud', options: { token: set } })).toBe(false)
+})
+
+test('only some of them do it in the browser, and some have a password too', () => {
+  expect(usesBrowser('dropbox')).toBe(true)
+  expect(usesBrowser('iclouddrive')).toBe(false)
+  expect(usesBrowser('sftp')).toBe(false)
+  expect(hasPassword({ options: { token: set, pass: set } })).toBe(true)
+  expect(hasPassword({ options: { token: set } })).toBe(false)
+})

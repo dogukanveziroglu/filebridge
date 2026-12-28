@@ -84,8 +84,9 @@ function Listed({ title, children: texts }: { title: string; children: readonly 
         <strong>{title}</strong>
       </p>
       <ul>
-        {texts.map((text) => (
-          <li key={text}>{visibleText(text)}</li>
+        {/* Two things can have the same name, and the texts of a question stay as they are. */}
+        {texts.map((text, at) => (
+          <li key={`${at} ${text}`}>{visibleText(text)}</li>
         ))}
       </ul>
     </div>

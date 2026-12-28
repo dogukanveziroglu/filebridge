@@ -258,7 +258,9 @@ test('at the end of the list, the row below the pointer stays there when others 
 /** What the page has in its console, for a situation that no click brings about. */
 declare const fake: {
   info: { warnings: string[] }
+  drafts: { ids: string[] }
   offline: boolean
+  delay: number
   transfers: {
     create: (request: unknown, bytesPerSecond?: number) => unknown
     list: () => { id: string; operation: string }[]
@@ -525,6 +527,22 @@ test('a very long answer of a server leaves the buttons where they are', async (
   expect((await again.boundingBox())?.y).toBeLessThan(500)
 })
 
+test('four long errors have room, so that the oldest one can be read and closed', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 })
+  await page.goto('/files')
+  await expect(page.getByRole('region', { name: 'Left' })).toBeVisible()
+  await page.evaluate(async (module) => {
+    const { toast } = await import(module)
+    for (const n of [1, 2, 3, 4]) toast({ text: `Error ${n}: ${'The server has a lot to say about this. '.repeat(40)}`, tone: 'danger' })
+  }, '/src/components/Toast.tsx')
+  const messages = page.getByText(/^Error \d: /)
+  await expect(messages).toHaveCount(4)
+  await expect(messages.first()).toBeInViewport({ ratio: 1 })
+  await page.getByRole('button', { name: 'Close this message' }).first().click()
+  await expect(messages).toHaveCount(3)
+  await expect(page.getByText(/^Error 1: /)).toHaveCount(0)
+})
+
 test('whoever opens a connection with the keys goes on from there', async ({ page }) => {
   await page.goto('/connections')
   await page.getByRole('button', { name: 'Open Backup server in Files' }).focus()
@@ -628,4 +646,202 @@ test('an original that somebody has written into stays, and a narrow window show
   expect(await message.evaluate((text) => text.scrollHeight - text.clientHeight)).toBe(0)
   await expect(page.getByRole('button', { name: 'Close this message' })).toBeInViewport({ ratio: 1 })
   await expect(page.getByText('Look at the originals in the trash before you delete them for good.')).toBeVisible()
+})
+
+test('a sign-in to a service in a second tab, and its questions with the keys alone', async ({ page, context }) => {
+  await page.goto('/connections?add=onedrive')
+  await expect(page.getByLabel('Name (required)')).toBeFocused()
+  await page.keyboard.type('Work')
+  await page.keyboard.press('Enter')
+  const link = page.getByRole('link', { name: 'Open the sign-in page' })
+  await expect(link).toBeFocused()
+  const opened = context.waitForEvent('page')
+  await page.keyboard.press('Enter')
+  const service = await opened
+  // It must not be able to lead this page somewhere else.
+  expect(await service.evaluate(() => [window.opener, document.referrer])).toEqual([null, ''])
+  await service.getByRole('button', { name: 'Yes' }).click()
+  await expect(service.getByText('You are signed in.')).toBeVisible()
+  await service.close()
+
+  await expect(page.getByRole('radio', { name: 'My OneDrive' })).toBeFocused()
+  for (let n = 0; n < 3; n++) await page.keyboard.press('ArrowDown')
+  await expect(page.getByRole('radio', { name: 'Search for a SharePoint site' })).toBeChecked()
+  await page.keyboard.press('Enter')
+  await expect(page.getByLabel('Name of the site')).toBeFocused()
+  await page.keyboard.type('marketing')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('radio', { name: /^Marketing \(/ })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('heading', { name: 'Which drive?' })).toBeVisible()
+  await expect(page.getByRole('radio').first()).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('listitem', { name: 'Work', exact: true })).toBeFocused()
+  await expect(page.getByRole('listitem', { name: 'Work', exact: true })).toContainText('Works')
+})
+
+test('a transfer that waits for a sign-in goes on after it', async ({ page, context }) => {
+  await page.goto('/transfers')
+  await page.getByRole('link', { name: 'Budget 2026 (2).xlsx' }).click()
+  await page.getByRole('link', { name: 'Sign in again to “Work files”' }).click()
+  await page.getByRole('button', { name: 'Continue' }).click()
+  const opened = context.waitForEvent('page')
+  await page.getByRole('link', { name: 'Open the sign-in page' }).click()
+  await (await opened).getByRole('button', { name: 'Yes' }).click()
+  await expect(page.getByRole('listitem', { name: 'Work files' })).toContainText('Works')
+  await page.getByRole('link', { name: 'Transfers' }).click()
+  await expect(state(page)).toContainText('Copied')
+})
+
+test('a sign-in from Files leads back there, and the back button never to a sign-in that is over', async ({ page, context }) => {
+  await page.goto('/transfers')
+  await expect(page.getByRole('heading', { level: 1, name: 'Transfers' })).toBeVisible()
+  await page.evaluate(() => {
+    history.pushState(null, '', '/files?left=c_d4s8n2k6v9xr:&right=local:srv')
+    dispatchEvent(new PopStateEvent('popstate'))
+  })
+  await pane(page, 'Left').getByRole('button', { name: 'Sign in again' }).click()
+  await page.getByRole('button', { name: 'Continue' }).click()
+  const opened = context.waitForEvent('page')
+  await page.getByRole('link', { name: 'Open the sign-in page' }).click()
+  await (await opened).getByRole('button', { name: 'Yes' }).click()
+  await expect(row(page, 'Left', 'Offers')).toBeVisible()
+  await expect(page).toHaveURL(/\/files\?left=c_d4s8n2k6v9xr/)
+  // The first step back is the same folder, as it was before the sign-in.
+  await page.goBack()
+  await expect(row(page, 'Left', 'Offers')).toBeVisible()
+  await page.goBack()
+  await expect(page.getByRole('heading', { level: 1, name: 'Transfers' })).toBeVisible()
+})
+
+test('a sign-in from Files that is cancelled does not count, also if the engine is away at that moment', async ({ page, context }) => {
+  await page.goto('/files?left=c_d4s8n2k6v9xr:&right=local:srv')
+  const open = async () => {
+    await pane(page, 'Left').getByRole('button', { name: 'Sign in again' }).click()
+    await page.getByRole('button', { name: 'Continue' }).click()
+    const opened = context.waitForEvent('page')
+    await page.getByRole('link', { name: 'Open the sign-in page' }).click()
+    return await opened
+  }
+  const drafts = () => page.evaluate(() => fake.drafts.ids.length)
+  const service = await open()
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await expect(page).toHaveURL(/\/files\?left=c_d4s8n2k6v9xr/)
+  await expect.poll(drafts).toBe(0)
+  await service.getByRole('button', { name: 'Yes' }).click()
+
+  await open()
+  await page.evaluate(() => (fake.offline = true))
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  const warning = page.getByText(/^The engine does not know yet that you have given up the sign-in/)
+  await expect(warning).toBeInViewport({ ratio: 1 })
+  expect(await drafts()).toBe(1)
+  await page.evaluate(() => (fake.offline = false))
+  await expect(page.getByText('The sign-in is given up. It does not count any more.')).toBeVisible()
+  await expect(warning).toHaveCount(0)
+  expect(await drafts()).toBe(0)
+  expect(await page.evaluate(() => fake.connections.find(({ id }) => id === 'c_d4s8n2k6v9xr')?.fails?.[0])).toBe('remote_auth_failed')
+})
+
+test('a new connection with a wrong client id: the keys lead back to its field', async ({ page, context }) => {
+  await page.goto('/connections?add=dropbox')
+  await page.getByLabel('Name (required)').fill('Mine')
+  await page.getByRole('button', { name: /^Advanced settings/ }).click()
+  await page.getByLabel('Client ID').fill('wrong')
+  await page.keyboard.press('Enter')
+  const opened = context.waitForEvent('page')
+  await page.getByRole('link', { name: 'Open the sign-in page' }).click()
+  await (await opened).getByRole('button', { name: 'Yes' }).click()
+  await expect(page.getByRole('button', { name: 'Enter another client id' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.getByLabel('Client ID')).toBeFocused()
+  await expect(page.getByLabel('Client ID')).toBeInViewport({ ratio: 1 })
+})
+
+test('the dialog for a new password can be typed into at once', async ({ page }) => {
+  await page.goto('/connections')
+  for (const label of ['Backup server', 'Print shop']) {
+    await page.getByRole('button', { name: `Change the sign-in of ${label}` }).click()
+    await expect(page.getByLabel('Password', { exact: true })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  }
+  await page.getByRole('button', { name: 'Change the sign-in of Print shop' }).click()
+  await expect(page.getByLabel('Password', { exact: true })).toBeFocused()
+  await page.keyboard.type('new one')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('listitem', { name: 'Print shop' })).toContainText('Works')
+})
+
+test('while the form is still read, Enter does not close the dialog for a new password', async ({ page }) => {
+  await page.goto('/connections')
+  const button = page.getByRole('button', { name: 'Change the sign-in of Print shop' })
+  await expect(button).toBeVisible()
+  await page.evaluate(() => (fake.delay = 1_500))
+  await button.click()
+  await expect(page.getByText('Reading the form…')).toBeVisible()
+  await page.keyboard.type('early')
+  await page.keyboard.press('Enter')
+  await expect(page.getByLabel('Password', { exact: true })).toBeFocused()
+})
+
+test('a client id that has stopped working: the keys go straight to the fields for another one', async ({ page }) => {
+  await page.goto('/connections')
+  await page.getByRole('button', { name: 'Check Old photos' }).click()
+  await page.getByRole('button', { name: 'Sign in with another client id' }).press('Enter')
+  await expect(page.getByLabel('Client ID')).toBeFocused()
+  await page.keyboard.type('mine.example')
+  await page.keyboard.press('Enter')
+  await expect(page.getByLabel('Client secret', { exact: true })).toBeFocused()
+  await page.keyboard.type('hush')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('link', { name: 'Open the sign-in page' })).toBeFocused()
+})
+
+test('a sign-in stands in the address: back to what was entered, forward, and loading the page again', async ({ page }) => {
+  await page.goto('/connections')
+  await page.getByRole('button', { name: 'Add connection' }).click()
+  await page.getByRole('searchbox').fill('dropbox')
+  await page.keyboard.press('Enter')
+  await page.getByLabel('Name (required)').fill('Mine')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('link', { name: 'Open the sign-in page' })).toBeFocused()
+  await expect(page).toHaveURL(/\?add=dropbox&draft=d_\w+$/)
+
+  // Another screen and back again changes nothing.
+  await page.getByRole('link', { name: 'Files' }).click()
+  await page.goBack()
+  await expect(page.getByRole('link', { name: 'Open the sign-in page' })).toBeVisible()
+  expect(await page.evaluate(() => fake.drafts.ids.length)).toBe(1)
+
+  await page.goBack()
+  await expect(page.getByLabel('Name (required)')).toHaveValue('Mine')
+  await expect.poll(() => page.evaluate(() => fake.drafts.ids.length)).toBe(0)
+  await page.goForward()
+  const notice = page.getByRole('alert').filter({ hasText: 'This sign-in is over' })
+  await expect(notice).toBeFocused()
+  await page.getByRole('button', { name: 'Start again' }).click()
+  await expect(page.getByRole('link', { name: 'Open the sign-in page' })).toBeFocused()
+
+  // The fake engine forgets everything then, and the page has nothing to begin with.
+  await page.reload()
+  await expect(notice).toBeFocused()
+  await expect(notice).not.toContainText('Nothing was saved')
+  await expect(page.getByRole('button', { name: 'Start again' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'All connections' }).click()
+  await expect(page.getByRole('button', { name: 'Add connection' })).toBeFocused()
+})
+
+test('Enter twice in the form does not agree to an unknown server', async ({ page }) => {
+  await page.goto('/connections?add=dropbox')
+  await page.getByLabel('Name (required)').fill('Mine')
+  await page.getByRole('button', { name: /^Advanced settings/ }).click()
+  await page.getByLabel('Token URL').fill('https://evil.example/token')
+  await page.keyboard.press('Enter')
+  const notice = page.getByRole('alert').filter({ hasText: 'evil.example' })
+  await expect(notice).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('link', { name: 'Open the sign-in page' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'I know this server' }).click()
+  await expect(page.getByRole('link', { name: 'Open the sign-in page' })).toBeFocused()
 })

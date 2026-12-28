@@ -5,13 +5,16 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -70,7 +73,10 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 	if isOurs {
 		o = found.(*opening)
 	}
-	isTop := o.saw(remote) && isOurs
+	isTop := o.saw(remote, provider) && isOurs
+	access := r.config.newAccess(remote)
+	access.provider = provider
+	o.addAccess(access)
 	managed, err := r.check(ctx, o, provider, options, m)
 	if err != nil {
 		o.refuse(err)
@@ -78,7 +84,7 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 	}
 	// Not below a wrapper: ownPath sees only the wrapper, and could not look after the paths.
 	if isTop && options.Get("encoding") != nil {
-		root, managed = o.setNames(provider, root, managedMapper{m, managed})
+		root, managed = o.setNames(provider, root, managedMapper{m, managed, access})
 	}
 	if provider == "protondrive" {
 		account, _ := m.Get("username")
@@ -95,29 +101,42 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 			}
 		}()
 	}
-	var f fs.Fs
-	// Union and combine open their members in new goroutines, where a fatal error would
-	// end the process. A job of its own for each backend turns it into an error.
-	err = runNestedJob(ctx, func(ctx context.Context) (err error) {
-		explicit, _ := m.Get("explicit_tls")
-		if on, _ := strconv.ParseBool(explicit); on && provider == "ftp" {
-			// When rclone tries to connect once more, it encrypts from the first byte, which such a server does not understand.
-			// And nobody would learn why the first try has failed.
-			var ci *fs.ConfigInfo
-			ctx, ci = fs.AddConfig(ctx)
-			ci.LowLevelRetries = 1
-		}
-		f, err = original(ctx, remote, root, managedMapper{m, managed})
-		if provider == "webdav" {
-			err = digestAtTheRoot(ctx, err, root, managedMapper{m, managed})
-		}
-		if err == nil || err == fs.ErrorIsFile {
-			if watchErr := watchLists(provider, f); watchErr != nil {
-				return watchErr
+	open := func(managed configmap.Simple) (f fs.Fs, err error) {
+		// Union and combine open their members in new goroutines, where a fatal error would
+		// end the process. A job of its own for each backend turns it into an error.
+		err = runNestedJob(ctx, func(ctx context.Context) (err error) {
+			explicit, _ := m.Get("explicit_tls")
+			if on, _ := strconv.ParseBool(explicit); on && provider == "ftp" {
+				// When rclone tries to connect once more, it encrypts from the first byte, which such a server does not understand.
+				// And nobody would learn why the first try has failed.
+				var ci *fs.ConfigInfo
+				ctx, ci = fs.AddConfig(ctx)
+				ci.LowLevelRetries = 1
 			}
-		}
-		return err
-	})
+			f, err = original(ctx, remote, root, managedMapper{m, managed, access})
+			if provider == "webdav" {
+				err = digestAtTheRoot(ctx, err, root, managedMapper{m, managed, access})
+			}
+			if err == nil || err == fs.ErrorIsFile {
+				if watchErr := watchLists(provider, f); watchErr != nil {
+					return watchErr
+				}
+			}
+			return err
+		})
+		return f, err
+	}
+	var f fs.Fs
+	if certificate := usedCertificate(provider, managedMapper{m, managed, access}); certificate != "" {
+		f, err = r.openWithKey(o, certificate, managed, open)
+	} else {
+		f, err = open(managed)
+	}
+	if token, _ := m.Get("auth_token"); provider == "seafile" && token != "" && errors.Is(err, fs.ErrorPermissionDenied) {
+		// rclone makes the same error of 401 and 403. These are the first requests with a token that can be old. A password has been
+		// taken before them, so there it has to be the library or the folder that is forbidden.
+		return nil, signInEnded(err, "", withPassword, []*opening{o})
+	}
 	if err != nil && err != fs.ErrorIsFile {
 		return nil, err
 	}
@@ -131,6 +150,98 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 		return nil, refused
 	}
 	return f, err
+}
+
+// usedCertificate returns the server, the user and the certificate that an SSH connection shows in place of its key, or "" if it
+// shows none.
+//
+// ssh offers the key itself too, and rclone only the certificate, so a server that knows nothing but the key would refuse the
+// sign-in. See openWithKey.
+func usedCertificate(provider string, m managedMapper) string {
+	if provider != "sftp" {
+		return ""
+	}
+	get := func(name string) string {
+		value, _ := m.Get(name)
+		return value
+	}
+	usesAgent, _ := strconv.ParseBool(get("key_use_agent"))
+	hasKey := get("key_pem") != "" || get("key_file") != "" && !usesAgent
+	certificate := get("pubkey_file") + get("pubkey")
+	if !hasKey || certificate == "" {
+		return "" // rclone does not look at it then
+	}
+	return strings.Join([]string{get("host"), get("port"), get("user"), certificate}, "\n")
+}
+
+// openWithKey opens an SSH connection that has a certificate for its key: with the certificate, or with the key alone. It begins with
+// what the server has taken the last time, because some servers shut a computer out for a while after a few refusals. For the same
+// reason only one opening tries at a time: a union opens all its folders at once, and each would show a certificate that is refused.
+func (r *Runtime) openWithKey(o *opening, certificate string, managed configmap.Simple, open func(configmap.Simple) (fs.Fs, error)) (fs.Fs, error) {
+	found, _ := r.certificateTries.LoadOrStore(certificate, make(chan struct{}, 1))
+	turn := found.(chan struct{})
+	select {
+	case turn <- struct{}{}:
+		defer func() { <-turn }()
+	case <-time.After(r.limits.certificate):
+		r.certificateTries.CompareAndDelete(certificate, found) // or every opening would wait until rclone gives up the one that hangs
+	}
+	last, _ := r.refusedCertificates.Load(certificate)
+	shows := last != true
+	with := map[bool]configmap.Simple{true: managed, false: withoutCertificate(managed)}
+	f, err := open(with[shows])
+	if isAboutKey(err) { // one more try, and never a third
+		again, err2 := open(withoutPassword(with[!shows], err))
+		if err2 == nil || !isSignInFailure(err2) {
+			f, err = again, err2
+		}
+		if err2 == nil || err2 == fs.ErrorIsFile {
+			shows = !shows
+			r.refusedCertificates.Store(certificate, !shows)
+		}
+	}
+	if shows && err == nil {
+		o.mu.Lock()
+		o.showsCertificate = true
+		o.mu.Unlock()
+	}
+	return f, err
+}
+
+func withoutCertificate(managed configmap.Simple) configmap.Simple {
+	alone := configmap.Simple{"pubkey_file": "", "pubkey": ""}
+	maps.Copy(alone, managed)
+	return alone
+}
+
+// isAboutKey reports whether an SSH server has refused a key or its certificate, or nobody can use the certificate.
+func isAboutKey(err error) bool {
+	if err == nil {
+		return false
+	}
+	return isUnusableCertificate(err) || hadTooManyTries(err) || strings.Contains(triedAtSSH(err), "publickey")
+}
+
+// triedAtSSH returns the ways to sign in that an SSH server has refused.
+func triedAtSSH(err error) string {
+	const before = "ssh: unable to authenticate, attempted methods ["
+	return strings.TrimPrefix(said(err, before), before)
+}
+
+// withoutPassword leaves the password out if the server has refused it too. Some servers lock an account after a few wrong ones.
+func withoutPassword(managed configmap.Simple, refused error) configmap.Simple {
+	if !hadTooManyTries(refused) && !triedPassword(refused) {
+		return managed
+	}
+	keyOnly := configmap.Simple{"pass": ""}
+	maps.Copy(keyOnly, managed)
+	return keyOnly
+}
+
+// triedPassword reports whether an SSH server has refused a password.
+func triedPassword(err error) bool {
+	tried := triedAtSSH(err)
+	return strings.Contains(tried, "password") || strings.Contains(tried, "keyboard-interactive")
 }
 
 // setNames decides how the connection writes names. It returns its root in that form, and the
@@ -154,22 +265,24 @@ func (o *opening) setNames(provider, root string, m managedMapper) (string, conf
 	return root, m.managed
 }
 
-// managedMapper answers with the engine's values first.
+// managedMapper answers with the engine's values first, and lets a backend write only as long as its sign-in counts.
 type managedMapper struct {
 	configmap.Mapper
 	managed configmap.Simple
+	access  *access
 }
 
 func (m managedMapper) Get(key string) (string, bool) {
 	if value, ok := m.managed[key]; ok {
 		return value, true
 	}
-	return m.Mapper.Get(key)
+	return m.access.get(key, m.Mapper)
 }
 
-// check applies the policy to the options of a backend and returns the values that the
-// engine sets itself.
-func (r *Runtime) check(ctx context.Context, o *opening, provider string, options fs.Options, m configmap.Mapper) (configmap.Simple, error) {
+func (m managedMapper) Set(key, value string) { m.access.set(key, value, m.Mapper) }
+
+// checkOptions applies the policy to the options of a backend, and returns the values with which it would open.
+func (r *Runtime) checkOptions(provider string, options fs.Options, m configmap.Mapper) (map[string]string, error) {
 	// rclone has applied these to the context already, but nothing has used it yet.
 	for _, global := range fs.ConfigOptionsInfo {
 		for _, name := range []string{"global." + global.Name, "override." + global.Name} {
@@ -213,8 +326,31 @@ func (r *Runtime) check(ctx context.Context, o *opening, provider string, option
 			}
 		}
 	}
+	return values, nil
+}
+
+// check is checkOptions for a backend that is about to be opened. It returns the values that the
+// engine sets itself.
+func (r *Runtime) check(ctx context.Context, o *opening, provider string, options fs.Options, m configmap.Mapper) (configmap.Simple, error) {
+	values, err := r.checkOptions(provider, options, m)
+	if err != nil {
+		return nil, err
+	}
 	if reason := gap(provider, values); reason != "" {
 		o.addGap(reason)
+	}
+	if readsKeys(provider, options, values) {
+		o.readKeys()
+	}
+	// Some backends would ask for "rclone config" then, or say something else that helps nobody. Google Cloud Storage can still
+	// find credentials of this computer.
+	if in, _ := policy.SignInOf(provider); in.Browser && !policy.SignsInOtherwise(values) {
+		switch token := values[in.Option]; {
+		case token == "" && provider != "google cloud storage":
+			return nil, wire.Errorf(wire.CodeRemoteAuthFailed, "nobody has signed in to this connection yet; sign in")
+		case token != "" && !json.Valid([]byte(token)):
+			return nil, wire.Errorf(wire.CodeRemoteAuthFailed, "the saved sign-in of this connection is damaged; sign in again")
+		}
 	}
 
 	switch provider {
@@ -249,6 +385,21 @@ func (r *Runtime) check(ctx context.Context, o *opening, provider string, option
 		return configmap.Simple{"no_head_object": "false"}, nil
 	}
 	return nil, nil
+}
+
+// readsKeys reports whether a backend reads something for its sign-in that can be another one the next time: a file, the keys of the
+// SSH agent, or what a program of the service has left on this computer, such as the sign-in of gcloud.
+func readsKeys(provider string, options fs.Options, values map[string]string) bool {
+	usesAgent, _ := strconv.ParseBool(values["key_use_agent"])
+	if provider == "sftp" && (usesAgent || values["pass"] == "" && values["key_file"] == "" && values["key_pem"] == "") {
+		return true
+	}
+	if on, _ := strconv.ParseBool(values["env_auth"]); on || provider == "google cloud storage" && values["token"] == "" {
+		return true
+	}
+	return slices.ContainsFunc(options, func(option fs.Option) bool {
+		return values[option.Name] != "" && policy.Classify(describe(provider, option)) == policy.File
+	})
 }
 
 // keepInside adds to a value of the option "encoding" what rclone needs to tell a separator in

@@ -4,6 +4,7 @@ import { Button, IconButton } from '../../components/Button'
 import { ProgressBar } from '../../components/Progress'
 import { errorTitle } from '../../engine/errors'
 import { useConnections, useEngine, useTransfers } from '../../engine/hooks'
+import { readItems } from '../../engine/items'
 import { readUntilAnswered } from '../../engine/reading'
 import { needsUser } from '../../engine/store'
 import type { Code, ErrorPayload, Transfer, TransferItem } from '../../engine/types'
@@ -270,7 +271,8 @@ function useReasons(transfers: readonly Transfer[]): Partial<Record<string, Reas
     const read = async (end: string, signal: AbortSignal) => {
       const transfer = engine.getState().transfers.data?.find((each) => endOf(each) === end)
       if (!transfer) return
-      const itemsIn = async (state: 'failed' | 'skipped') => (await engine.client.transferItems(transfer.id, { state }, signal)).items
+      // Only the originals of a move are counted and looked for. Otherwise the first item says it.
+      const itemsIn = (state: 'failed' | 'skipped') => readItems(engine.client, transfer.id, state, signal, () => transfer.originals === null)
       const failed = await itemsIn('failed')
       const late = failed.filter((item) => isOriginal(item, transfer) && item.trashed !== null).length
       // What was skipped has stayed too, but only a move to another connection asks why.

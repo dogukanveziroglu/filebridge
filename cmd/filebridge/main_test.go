@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,7 @@ const (
 
 // fakeEngine is an engine without rclone. It serves the real API.
 type fakeEngine struct {
+	*fakeDrafts
 	home      string
 	stopped   func()
 	asked     func() // called by Engine, if set
@@ -50,11 +52,20 @@ type fakeEngine struct {
 	challenge *wire.Challenge // open, until Trust answers it
 	decision  string
 	noScreens bool
-	typ       string           // of every connection; empty is sftp
-	lost      error            // the answer of Get, if set
-	folders   []wire.NewFolder // that NewFolder was asked for, with the connection in front of the path
-	refused   map[string]error // the answers of NewFolder, in the same way
+	typ       string                   // of every connection; empty is sftp
+	lost      error                    // the answer of Get, if set
+	folders   []wire.NewFolder         // that NewFolder was asked for, with the connection in front of the path
+	refused   map[string]error         // the answers of NewFolder, in the same way
+	forms     map[string]wire.Provider // more than sftp
 	queue     fakeQueue
+	fields    []wire.Field // more options of the provider
+	types     []string     // of more providers
+	summaries []wire.ProviderSummary
+	noChange  error // the answer of Update, if set
+	noDelete  error // the answer of Delete, if set
+	noList    error // the answer of Files, if set
+	server    *httptest.Server
+	options   map[string]wire.OptionValue // of the saved connections
 }
 
 func (f *fakeEngine) Engine() wire.Engine {
@@ -67,18 +78,21 @@ func (f *fakeEngine) Engine() wire.Engine {
 func (f *fakeEngine) Stop() { f.stopped() }
 
 func (f *fakeEngine) Providers() []wire.ProviderSummary {
-	return []wire.ProviderSummary{{Type: "sftp", Title: "SSH/SFTP"}}
+	return append([]wire.ProviderSummary{{Type: "sftp", Title: "SSH/SFTP"}}, f.summaries...)
 }
 
 func (f *fakeEngine) Provider(typ string) (wire.Provider, error) {
-	if typ != "sftp" {
+	if form, ok := f.forms[typ]; ok {
+		return form, nil
+	}
+	if typ != "sftp" && typ != f.typ && !slices.Contains(f.types, typ) {
 		return wire.Provider{}, wire.Errorf(wire.CodeNotFound, "unknown provider %q", typ)
 	}
-	return wire.Provider{Type: "sftp", Title: "SSH/SFTP", Fields: []wire.Field{
+	return wire.Provider{Type: "sftp", Title: "SSH/SFTP", Fields: append([]wire.Field{
 		{Name: "host", Kind: wire.KindText, Class: "plain", Required: true, Help: "The server.\nA name or address."},
 		{Name: "pass", Kind: wire.KindPassword, Class: "secret"},
 		{Name: "key_file_pass", Kind: wire.KindPassword, Class: "secret"},
-	}}, nil
+	}, f.fields...)}, nil
 }
 
 func (f *fakeEngine) List() ([]wire.Connection, error) {
@@ -86,11 +100,14 @@ func (f *fakeEngine) List() ([]wire.Connection, error) {
 }
 
 func (f *fakeEngine) Get(id string) (wire.Connection, error) {
-	return wire.Connection{ID: id, Label: "NAS", Type: cmp.Or(f.typ, "sftp")}, f.lost
+	return wire.Connection{ID: id, Label: "NAS", Type: cmp.Or(f.typ, "sftp"), Options: f.options}, f.lost
 }
 
 func (f *fakeEngine) Update(_ context.Context, id string, c wire.ConnectionChange) (wire.Connection, error) {
 	f.changed = c.Options
+	if f.noChange != nil {
+		return wire.Connection{}, f.noChange
+	}
 	return f.Get(id)
 }
 
@@ -104,7 +121,7 @@ func (f *fakeEngine) Create(_ context.Context, n wire.NewConnection) (wire.Conne
 
 func (f *fakeEngine) Delete(id string, force bool) error {
 	f.deleted, f.forced = id, force
-	return nil
+	return f.noDelete
 }
 
 func (f *fakeEngine) Check(ctx context.Context, id string) (wire.Check, error) {
@@ -118,7 +135,7 @@ func (f *fakeEngine) Files(_ context.Context, _, path string) (wire.Listing, err
 		return wire.Listing{}, &wire.Error{Code: wire.CodeTrustRequired, Message: "the server key is not trusted",
 			Details: &wire.Details{Challenge: f.challenge}}
 	}
-	return f.listing, nil
+	return f.listing, f.noList
 }
 
 func (f *fakeEngine) NewFolder(_ context.Context, id string, n wire.NewFolder) (wire.Entry, error) {
@@ -147,8 +164,10 @@ func (f *fakeEngine) Trust(_ context.Context, id, decision string) error {
 
 func startFake(t *testing.T) *fakeEngine {
 	t.Helper()
-	t.Setenv("FILEBRIDGE_HOME", "") // that of the caller must not matter
+	t.Setenv("FILEBRIDGE_HOME", "")                            // that of the caller must not matter
+	t.Setenv("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22") // so that no test opens the browser of the user
 	f := &fakeEngine{home: t.TempDir(), listing: wire.Listing{Complete: true}}
+	f.fakeDrafts = &fakeDrafts{create: f.Create}
 	const token, proofKey = "fbk_test", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 	key, _ := hex.DecodeString(proofKey)
 	server := httptest.NewUnstartedServer(nil)
@@ -178,7 +197,7 @@ func startFake(t *testing.T) *fakeEngine {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.stopped = func() { dirs.RemoveRuntime() }
+	f.stopped, f.server = func() { dirs.RemoveRuntime() }, server
 	return f
 }
 
@@ -319,6 +338,26 @@ func TestProviders(t *testing.T) {
 	contains(t, "form", r.out, "host (text, required)\n    The server.\n    A name or address.\n", "pass (password, secret)")
 }
 
+// People write the name of a service and not the one that rclone has for it.
+func TestTypeThatIsNotThere(t *testing.T) {
+	f := startFake(t)
+	f.summaries = []wire.ProviderSummary{{Type: "drive", Title: "Google Drive"}, {Type: "google photos", Title: "Google Photos"}, {Type: "onedrive", Title: "Microsoft OneDrive"}}
+	for typ, want := range map[string]string{
+		"Google Drive": "unknown provider \"Google Drive\". Did you mean drive (Google Drive)? (not_found)",
+		"OneDrive":     "Did you mean onedrive (Microsoft OneDrive)?",
+		"Google":       "Did you mean drive (Google Drive) or 'google photos' (Google Photos)?",
+		"nextcloud":    "See all types with: filebridge --home " + f.home + " providers (not_found)",
+	} {
+		for _, args := range [][]string{{"connections", "add", typ, "--label", "x", "--secret", "pass"}, {"providers", typ}} {
+			r := f.run(t, "secret\n", args...)
+			if r.code != exitError || f.begun != nil {
+				t.Errorf("%q: %+v", args, r)
+			}
+			contains(t, typ, r.errOut, want)
+		}
+	}
+}
+
 func TestJSONIsUnchanged(t *testing.T) {
 	f := startFake(t)
 	f.listing.Entries = []wire.Entry{{Name: "a\x1b<b", Path: "a\x1b<b", Kind: wire.File}}
@@ -384,6 +423,8 @@ func TestConnections(t *testing.T) {
 	if r := f.run(t, "", "connections", "rm", "--force", "c_1"); r.code != exitOK || !f.forced {
 		t.Errorf("rm --force: %+v, forced %t", r, f.forced)
 	}
+	f.noDelete = wire.Errorf(wire.CodeInUse, "something is in its trash.")
+	contains(t, "rm", f.run(t, "", "connections", "rm", "c_1").errOut, "in its trash. To remove", "use: filebridge --home "+f.home+" connections rm --force c_1 (in_use)\n")
 	if r := f.run(t, "", "connections", "check", "c_1"); r.code != exitOK {
 		t.Errorf("check: %+v", r)
 	}
@@ -436,7 +477,18 @@ func TestChangeConnection(t *testing.T) {
 	}
 	contains(t, "output", r.out+r.errOut, "Changed c_1 (NAS)", "connections check c_1", "!new secret")
 
+	// A key that has no passphrase any more. Without a line, it is not clear that somebody means that.
+	r = f.run(t, "\n", "connections", "change", "c_1", "--secret", "key_file_pass")
+	if want := map[string]string{"key_file_pass": ""}; r.code != exitOK || !maps.Equal(f.changed, want) {
+		t.Errorf("got %+v, changed %q", r, f.changed)
+	}
 	f.changed = nil
+	for input, name := range map[string]string{"": "key_file_pass", "\n": "pass"} {
+		if r := f.run(t, input, "connections", "change", "c_1", "--secret", name); r.code != exitError || f.changed != nil || !strings.Contains(r.errOut, "no value for "+name) {
+			t.Errorf("%s: %+v, changed %q", name, r, f.changed)
+		}
+	}
+
 	for _, args := range [][]string{{}, {"-o", "pass=hunter2"}, {"-o", "user"}} {
 		if r := f.run(t, "", append([]string{"connections", "change", "c_1"}, args...)...); r.code != exitUsage || f.changed != nil || strings.Contains(r.errOut, "hunter2") {
 			t.Errorf("%q: %+v, changed %q", args, r, f.changed)

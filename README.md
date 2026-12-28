@@ -28,7 +28,9 @@ What it can do now:
   and the originals go to the trash,
 - delete for good what is in the trash, on this computer and over SFTP and SMB, and in part over
   FTP and WebDAV,
-- keep connections and their passwords in an encrypted file,
+- sign in to online services such as OneDrive, Dropbox and Google Drive in the browser, also if the
+  browser is on another computer,
+- keep connections, their passwords and sign-ins in an encrypted file,
 - ask before it trusts an SSH server, and stop when the key of the server has changed.
 
 Nothing is replaced unless you ask for it, and then the old version goes to the trash. Nothing is
@@ -43,16 +45,15 @@ What it cannot do yet:
   them,
 - open or preview a file,
 - mount a connection as a disk or folder,
-- sign in to providers that need a browser for it, such as Google Drive, Dropbox and
-  OneDrive,
-- change the settings of a connection, except the user name, passwords and other secrets:
+- change the settings of a connection, except the user name, passwords, other secrets and the client ID:
   remove it and add it again, after its transfers have ended or were cancelled,
 - copy permissions, or symbolic links of this computer, which are skipped and named,
 - connect without encryption (plain FTP, `http://`), except to this computer,
 - keep connections or show this computer on Windows, where it only compiles.
 
 The tests run on Linux and macOS, with servers that are made for them and with real ones:
-OpenSSH, Samba, Apache, vsftpd and ProFTPD. Nothing has been tried with real cloud services yet.
+OpenSSH, Samba, Apache, vsftpd and ProFTPD. Nothing has been tried with real cloud services yet: the
+sign-in is tested with a program that stands for them.
 
 ## Build
 
@@ -228,7 +229,8 @@ again from the start.
 ./filebridge status
 ./filebridge providers                      # every type of server and service
 ./filebridge providers sftp                 # the options of one
-./filebridge connections change c_abcdefghijkl --secret pass    # a new password
+./filebridge connections change c_abcdefghijkl --secret pass    # a new password; signs in again if that is needed
+./filebridge connections sign-in c_abcdefghijkl     # signs in again to an online service
 ./filebridge connections rm c_abcdefghijkl  # files on the server stay
 ```
 
@@ -244,7 +246,109 @@ what it leads to.
 
 `--secret NAME` asks for the value without showing it. When standard input is not a
 terminal, it reads one line for each secret instead. `--json` prints the engine's answers
-as they are. `--help` explains every command.
+as they are, one in each line. `--help` explains every command.
+
+## Online services
+
+These commands do the same as *Add connection* on the screens. `./filebridge providers` shows all
+services, and `./filebridge connections add --help` explains the rest.
+
+```
+./filebridge connections add onedrive --label "Work files"
+./filebridge connections add dropbox --label Dropbox
+./filebridge connections add drive --label "Google Drive" -o client_id=ID --secret client_secret
+```
+
+The page of the service opens in your browser. Sign in there, and come back to the terminal when the
+page says so. Dropbox asks nothing more. OneDrive asks which files you mean, for example your own or
+those of a SharePoint site, and Google Drive whether you want a shared drive. The connection is saved
+after the last answer, if filebridge is still open then. Ctrl+C gives everything up before that.
+
+filebridge never sees the password that you enter there. It keeps what the service gives it in place
+of one, encrypted like all passwords. You can withdraw that at any time in the settings of your account.
+
+### A client ID of your own for Google
+
+Google wants to know which program asks for your files, and calls that a client ID. All users of
+rclone, and so of filebridge, share one, which is being switched off. So make your own. It costs
+nothing and takes about ten minutes:
+
+1. Open the [Google API Console](https://console.developers.google.com/) with any Google account,
+   and create a project.
+2. Under *Enable APIs and services*, search for "Drive" and enable the *Google Drive API*.
+3. Under *Credentials*, choose *Configure consent screen*. Enter a name and your mail address, and
+   choose *External*.
+4. Under *Data access*, add the scope `https://www.googleapis.com/auth/drive`.
+5. Under *Audience*, choose *Publish app*. If you leave it in testing, each sign-in ends after a week.
+6. Under *Overview*, choose *Create OAuth client* and then *Desktop app*. Google shows the client ID
+   and the client secret. The first one goes into the command above, and the command asks for the
+   second one.
+
+When you sign in, Google warns that it has not checked the app. The app is your own, so you can go
+on. The [page of rclone](https://rclone.org/drive/#making-your-own-client-id) has more details, also
+for the case that *Publish app* cannot be chosen. For Google Photos, see
+[its page](https://rclone.org/googlephotos/#making-your-own-client-id).
+
+If you leave out `client_id`, you are asked whether you want to use the shared one as long as it works.
+
+A saved connection gets another client ID, or a new secret of the same one, with a new sign-in:
+
+```
+./filebridge connections sign-in c_abcdefghijkl -o client_id=ID --secret client_secret
+```
+
+If the new one has no secret, leave out `--secret`. The secret of the old one is dropped then.
+
+### A server without a browser
+
+Run the same command there, for example over SSH. It shows an address in place of opening a browser:
+
+1. Open this address in a browser on any computer or phone, and sign in.
+2. At the end, the browser says that it cannot open a page. That is right: the page is on the server.
+3. Copy the address of this page. It begins with `http://localhost:53682/` or
+   `http://127.0.0.1:53682/`. Paste it into the terminal in which the command waits.
+
+Do it soon, because the address is only valid for a short time, and give it to nobody else: it opens your
+account. If you have connected with `ssh -L 53682:127.0.0.1:53682 SERVER`, there is nothing to copy:
+the browser finds its way back through SSH.
+
+With `--no-browser` it works in the same way on a desktop. If you use the screens of the server through
+SSH, the `ssh` line that `./filebridge ui` prints has this second `-L` already.
+
+### When a service wants a new sign-in
+
+A service can end a sign-in, for example after you have changed your password there. Then transfers
+wait, and go on by themselves after *Sign in again* next to the connection, or after:
+
+```
+./filebridge connections sign-in c_abcdefghijkl
+```
+
+Use the same account as before. Most services do not tell filebridge which one it is, and what waits goes
+to the account that you choose.
+
+Transfers also wait while the SSH agent does not have the key of a server, and go on by themselves after
+`ssh-add`.
+
+If the key file of a server has another passphrase, enter it anew. If the key has none any more, leave
+it empty, and filebridge forgets the old one:
+
+```
+./filebridge connections change c_abcdefghijkl --secret key_file_pass
+```
+
+If the service does not take the client ID any more, the button is called *Sign in with another client id*,
+and the command that fails shows how to do the same. The connection stays, so nothing has to be added again.
+
+### In scripts
+
+Without a terminal and with `--json`, nobody is asked. `--answer` gives an answer before the question,
+and `--secret` reads one from standard input. If one is missing or wrong, the command shows the question
+with its choices, ends with the exit code 1 and saves nothing:
+
+```
+./filebridge connections add onedrive --label Work --answer config_type=onedrive --answer config_driveid=ID
+```
 
 ## Try it without a trace
 

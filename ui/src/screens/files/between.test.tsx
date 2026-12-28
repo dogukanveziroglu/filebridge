@@ -818,6 +818,13 @@ test('what was taken off the list is not deleted by hand with the others', async
 })
 
 test('those that are in the trash too are told apart from those that have stayed, also when the others are back', async () => {
+  // There can be so many of them that the engine shows them on more than one page.
+  const read = store.client.transferItems.bind(store.client)
+  vi.spyOn(store.client, 'transferItems').mockImplementation(async (transfer, { cursor, ...query } = {}, signal) => {
+    const { items } = await read(transfer, query, signal)
+    const at = Number(cursor ?? 0)
+    return { items: items.slice(at, at + 1), next: at + 1 < items.length ? String(at + 1) : null }
+  })
   show()
   await move(...manyFolders(4))
   const id = latest()?.id ?? ''

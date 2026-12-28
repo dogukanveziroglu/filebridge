@@ -54,6 +54,8 @@ reviews:
     - "!**/*.test.ts"
     - "!**/*.test.tsx"
     - "!**/testdata/**"
+    - "!internal/test*/**"
+    - "!docs/coverage.md"
     - "!ui/e2e/**"
     - "!ui/src/fake/**"
 

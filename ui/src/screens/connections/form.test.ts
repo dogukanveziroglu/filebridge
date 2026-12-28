@@ -8,16 +8,21 @@ import {
   draftOf,
   emptyDraft,
   keyOf,
+  lacksClientSecret,
   matches,
   needsConnection,
+  newClientFields,
+  newClientProblems,
   optionsOf,
+  ownClientFields,
   placeOf,
   problemsOf,
   searchFields,
+  secretIsMissing,
   sectionsOf,
   signInFields,
   variantOf,
-  wantsSignIn,
+  willAsk,
   withValue,
 } from './form'
 
@@ -235,12 +240,6 @@ test('the filter looks at the name, the label and the help', () => {
 test('it knows providers that cannot work yet', () => {
   expect(needsConnection(form('crypt'))).toBe(true)
   expect(needsConnection(form('sftp'))).toBe(false)
-  const drive = { ...form('drive'), fields: [...form('drive').fields, made('auth_url', { advanced: true })] }
-  expect(wantsSignIn(drive)).toBe(true)
-  expect(wantsSignIn(form('webdav'))).toBe(false)
-  // Mail.ru has the addresses for a sign-in too, but takes a password.
-  const mailru = { type: 'mailru', title: 'Mail.ru', fields: [made('user', { required: true }), made('auth_url', { advanced: true })] }
-  expect(wantsSignIn(mailru)).toBe(false)
 })
 
 test('a connection that is entered again has everything but its secrets', () => {
@@ -265,6 +264,96 @@ test('a connection that is entered again has everything but its secrets', () => 
   expect(names(again.secrets)).toEqual(['url'])
 })
 
+test('nobody is asked to type what the sign-in gives, or what it asks for again', () => {
+  const secret = { kind: 'password', class: 'secret' } as const
+  const fields = [made('client_secret', secret), made('token', secret), made('team_drive'), made('root_folder_id'), made('trashed_only', { kind: 'bool' }), made('size_only', { kind: 'tristate' })]
+  const connection: Connection = {
+    id: 'c_a',
+    label: 'Files',
+    type: 'drive',
+    root: '',
+    options: {
+      client_secret: { set: true },
+      token: { set: true },
+      team_drive: { value: 'team2' },
+      root_folder_id: { value: 'r1' },
+      trashed_only: { value: 'True' },
+      size_only: { value: 'F' },
+    },
+    built_in: false,
+    created_at: null,
+  }
+  const { draft, secrets } = draftOf({ type: 'drive', title: 'Google Drive', fields }, connection)
+  expect(names(secrets)).toEqual(['client_secret'])
+  // With a shared drive there, rclone does not ask whether it is to be "My Drive". A box shows only "true" as on.
+  expect(draft.values).toEqual({ root_folder_id: 'r1', trashed_only: 'true', size_only: 'false' })
+  // The token of Linkbox comes from the user.
+  expect(names(draftOf({ type: 'linkbox', title: '', fields }, { ...connection, type: 'linkbox' }).secrets)).toEqual(['client_secret', 'token'])
+})
+
+test('a new client id can come without a secret, and Google mostly wants one', () => {
+  const fields = [made('client_id'), made('client_secret', { class: 'secret' }), made('token', { class: 'secret' })]
+  const of = (type: string) => ({ type, title: type, fields })
+  const connection = (options: Connection['options']) => ({ options }) as Connection
+  const old = connection({ client_id: { value: 'old' }, client_secret: { set: true } })
+  expect(names(newClientFields(of('drive')))).toEqual(['client_id', 'client_secret'])
+  expect(newClientFields(of('sftp'))).toEqual([])
+  expect(newClientProblems(of('dropbox'), old, { client_id: 'new' })).toEqual({})
+  expect(newClientProblems(of('drive'), old, { client_id: 'new' })).toEqual({ client_secret: secretIsMissing })
+  // The service refuses the old one, so it makes no sense to begin with that again.
+  for (const same of ['', 'old', ' ']) expect(newClientProblems(of('dropbox'), old, { client_id: same }, true)).toHaveProperty('client_id')
+  expect(newClientProblems(of('dropbox'), old, { client_secret: 'x' }, true)).toEqual({})
+  expect(newClientProblems(of('dropbox'), old, { client_id: 'new', client_secret: 'x' })).toEqual({})
+  expect(newClientProblems(of('dropbox'), old, { client_id: 'old', client_secret: '' })).toEqual({})
+  expect(newClientProblems(of('dropbox'), old, { client_secret: 'x' })).toEqual({})
+  expect(newClientProblems(of('dropbox'), connection({}), { client_id: 'new' })).toEqual({})
+  expect(newClientProblems(of('dropbox'), connection({}), { client_secret: 'x' })).toHaveProperty('client_id')
+  expect(newClientProblems(of('drive'), connection({}), { client_id: 'new' })).toEqual({ client_secret: secretIsMissing })
+  expect(lacksClientSecret(of('drive'), {})).toBe(false)
+  expect(lacksClientSecret(of('dropbox'), { client_id: 'a' })).toBe(false)
+})
+
+test('what a sign-in has given is not offered as a field', () => {
+  const pikpak = {
+    type: 'pikpak',
+    title: 'PikPak',
+    fields: [made('user'), made('pass', { class: 'secret' }), made('token', { class: 'secret' }), made('client_secret', { class: 'secret' })],
+  }
+  const set = { set: true }
+  expect(names(signInFields(pikpak, { options: { pass: set, token: set, client_secret: set } }))).toEqual(['user', 'pass'])
+  // The token of Linkbox comes from the user.
+  expect(names(signInFields({ ...pikpak, type: 'linkbox' }, { options: { token: set } }))).toEqual(['user', 'pass', 'token'])
+})
+
+test('only Google asks for a client id in the main part, and says when it is missing', () => {
+  const fields = [made('client_id'), made('client_secret', { class: 'secret' }), made('auth_url', { advanced: true })]
+  const dropbox = { type: 'dropbox', title: 'Dropbox', fields }
+  expect(names(sectionsOf(dropbox, {}).main)).toEqual([])
+  expect(names(sectionsOf(dropbox, {}).advanced)).toEqual(['client_id', 'client_secret', 'auth_url'])
+  // Another program can have a client id that is something else.
+  expect(names(sectionsOf({ ...dropbox, type: 'sftp' }, {}).main)).toEqual(['client_id', 'client_secret'])
+
+  const drive = { type: 'drive', title: 'Google Drive', fields }
+  expect(names(ownClientFields(drive))).toEqual(['client_id', 'client_secret'])
+  expect(names(sectionsOf(drive, {}).advanced)).toEqual(['auth_url'])
+  expect(optionsOf(drive, { client_id: ' a ', client_secret: 'b' })).toEqual({ client_id: 'a', client_secret: 'b' })
+  const missing = (values: Record<string, string>, shared = false) => problemsOf(drive, { label: 'A', root: '', values }, shared)['client_id']
+  expect(missing({})).toMatch(/^Enter a client id/)
+  expect(missing({}, true)).toBeUndefined()
+  expect(missing({ service_account_file: '/a.json' })).toBeUndefined()
+  expect(placeOf(refused('client_id'), drive, {})).toBe('client_id')
+})
+
+test('it knows whether questions follow, as far as the form says it', () => {
+  const of = (type: string) => ({ type, title: type, fields: [] })
+  expect(willAsk(of('onedrive'), {})).toBe(true)
+  expect(willAsk(of('google cloud storage'), { service_account_credentials: '{}' })).toBe(false)
+  expect(willAsk(of('seafile'), {})).toBe(false)
+  expect(willAsk(of('seafile'), { '2fa': 'true' })).toBe(true)
+  expect(willAsk(of('sftp'), {})).toBe(false)
+  expect(willAsk(of('pikpak'), {})).toBe(false)
+})
+
 test('only who signs in and the secrets of a saved connection can be entered again', () => {
   const nas: Connection = {
     id: 'c_a',
@@ -279,8 +368,8 @@ test('only who signs in and the secrets of a saved connection can be entered aga
   // The password too, although this connection has none yet.
   expect(names(signInFields(sftp, nas)).toSorted()).toEqual(['key_pem', 'pass', 'user'])
   const typed = { user: ' me ', pass: ' secret ', key_pem: '', host: 'evil.example' }
-  expect(changesOf(sftp, nas, typed)).toEqual({ pass: ' secret ' })
-  expect(changesOf(sftp, nas, { user: 'you' })).toEqual({ user: 'you' })
+  expect(changesOf(signInFields(sftp, nas), nas, typed)).toEqual({ pass: ' secret ' })
+  expect(changesOf(signInFields(sftp, nas), nas, { user: 'you' })).toEqual({ user: 'you' })
 
   // The account of B2 is the id of its key. For Azure, the server is named after it.
   const fields = [made('account'), made('key', { class: 'secret' })]

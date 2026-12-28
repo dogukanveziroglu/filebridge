@@ -93,6 +93,28 @@ func TestEraseOriginals(t *testing.T) {
 	}
 }
 
+// Two originals are in one folder of the trash. The one that has to be compared first goes in a step of its own, also if it is the last
+// one of that folder: what a program writes into it while others go must be seen.
+func TestComparedOriginalIsTheLastOfItsFolder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, v, _ := newBetween(t)
+		v.put("other", "other")
+		b.finish(b.take("x", "docs").ID)
+		b.finish(b.remove(at(there, "other")).ID)
+		b.files.set(func() { b.files.calls = nil })
+		if tr := b.finish(b.erase("x", "docs", "other").ID); tr.Files.Done != 3 {
+			t.Errorf("got %+v", tr.Files)
+		}
+		b.files.set(func() {
+			read := slices.Index(b.files.calls, "list c_1:.filebridge-trash/op/docs")
+			if first := slices.Index(b.files.calls, "erase c_1:.filebridge-trash/op"); first < 0 || read < first {
+				t.Errorf("it was read before the other one had gone: %q", b.files.calls)
+			}
+		})
+		b.clean(t)
+	})
+}
+
 // Only of an original it is known how large the files in it are. Some servers give a folder a size of its own.
 func TestSizesInTheTrash(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

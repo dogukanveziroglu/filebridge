@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +20,7 @@ import (
 
 	_ "github.com/dogukanveziroglu/filebridge/internal/rcenv"
 
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/signin"
 	"github.com/dogukanveziroglu/filebridge/internal/redact"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -53,12 +56,19 @@ type Runtime struct {
 	keys     *hostKeys
 	// openings finds the opening a nested backend belongs to: *fs.ConfigInfo to *opening.
 	openings sync.Map
+	// refusedCertificates says of a certificate whether its server has refused it and taken the key alone, see usedCertificate.
+	refusedCertificates sync.Map
+	certificateTries    sync.Map // of chan struct{}, by the same key: whose turn it is to show it
 	// running ends, with a cause for the clients, when Close is called.
 	running context.Context
 	stop    context.CancelCauseFunc
+	// callback gets what the browser brings back from a sign-in.
+	callback *signin.Callback
 	// work counts our goroutines and the calls on backends. Once closed is set, only
 	// those counted already, or Close itself, may add to it.
 	work sync.WaitGroup
+
+	ends endedSessions
 
 	mu          sync.Mutex // guards everything below and the fields of generation
 	closed      bool
@@ -74,6 +84,10 @@ type limits struct {
 	challenge time.Duration // the life of a challenge
 	unused    time.Duration // until an unused backend is closed
 	resave    time.Duration // until a failed save is tried again
+	session   time.Duration // how long a new session has to last, see endedSessions
+	// certificate is how long an opening waits for another one that shows the same certificate. That one can hang at a server that
+	// has forgotten it.
+	certificate time.Duration
 }
 
 var defaultLimits = limits{
@@ -86,6 +100,9 @@ var defaultLimits = limits{
 	challenge: 10 * time.Minute,
 	unused:    5 * time.Minute,
 	resave:    30 * time.Second,
+	session:   time.Minute,
+
+	certificate: 10 * time.Second,
 }
 
 // active is the runtime that the guard and the log handler of this process serve.
@@ -103,7 +120,9 @@ func start(cfg Config, limits limits) (*Runtime, error) {
 		log:         cfg.Redactor.Handler(cfg.Logger.Handler()),
 		cacheDir:    cfg.CacheDir,
 		limits:      limits,
+		callback:    signin.NewCallback(),
 		generations: make(map[string]*generation),
+		ends:        endedSessions{last: make(map[string]time.Time)},
 	}
 	r.running, r.stop = context.WithCancelCause(context.Background())
 	learn := func(typ, name, value string) { r.learn(typ, name, value) }
@@ -245,13 +264,45 @@ func (r *Runtime) Warnings() []string { return r.config.warnings() }
 
 // Prepare runs rclone's own set-up for a new connection on a draft that exists only
 // in memory, and returns the options to store, with passwords obscured. It does not
-// touch the store. It returns setup_required when the provider asks a question.
+// touch the store. It returns setup_required when the provider asks a question; a Setup answers those.
 func (r *Runtime) Prepare(ctx context.Context, draft store.Connection) (map[string]string, error) {
-	if _, err := fs.Find(draft.Type); err != nil {
+	provider, err := fs.Find(draft.Type)
+	if err != nil {
 		return nil, wire.Errorf(wire.CodeNotFound, "unknown provider %q", draft.Type)
 	}
+	params, err := r.typedOptions(draft)
+	if err != nil {
+		return nil, err
+	}
+	section := r.config.addDraft()
+	defer r.config.takeDraft(section)
+	var question *fs.ConfigOut
+	err = r.ask(ctx, provider, func(ctx context.Context) (err error) {
+		question, err = config.CreateRemote(ctx, section, draft.Type, params, config.UpdateRemoteOpt{
+			NonInteractive: true,
+			// Without this, a typed password that looks obscured would be stored as it is.
+			Obscure: true,
+		})
+		return err
+	})
+	switch {
+	case err != nil:
+		return nil, err
+	case question == nil:
+	case question.State != "":
+		return nil, wire.Errorf(wire.CodeSetupRequired, "%s needs a sign-in or asks questions before the connection can be saved", draft.Type)
+	case question.Error != "":
+		return nil, r.Clean(errors.New(strings.TrimSpace(question.Error)))
+	}
+	options := newOptions(r.config.takeDraft(section))
+	r.learnAll(draft.Type, options)
+	return options, nil
+}
+
+// typedOptions checks the options that somebody has entered, and returns them for rclone.
+func (r *Runtime) typedOptions(draft store.Connection) (rc.Params, error) {
 	params, typed := make(rc.Params, len(draft.Options)), make(map[string]string, len(draft.Options))
-	for name, value := range draft.Options {
+	for name, value := range withSwitches(draft.Type, draft.Options) {
 		if strings.ContainsAny(value, "\r\n") {
 			return nil, wire.Errorf(wire.CodeOptionInvalid, "the value must be a single line").WithField(name)
 		}
@@ -263,35 +314,31 @@ func (r *Runtime) Prepare(ctx context.Context, draft store.Connection) (map[stri
 		}
 	}
 	r.learnAll(draft.Type, typed)
+	return params, nil
+}
 
-	section := r.config.addDraft()
-	defer r.config.takeDraft(section)
-	ctx, cancel := withIdleLimit(ctx, r.limits.call)
-	defer cancel()
-	var question *fs.ConfigOut
-	err := r.Do(ctx, func(ctx context.Context) (err error) {
-		question, err = config.CreateRemote(ctx, section, draft.Type, params, config.UpdateRemoteOpt{
-			NonInteractive: true,
-			// Without this, a typed password that looks obscured would be stored as it is.
-			Obscure: true,
-		})
-		return err
-	})
+// withSwitches returns options in which every switch has one of the words "true" and "false". rclone takes others too, such as "1",
+// but its questions do not: Seafile would not ask for the code of a second factor then, and the connection could never sign in.
+func withSwitches(typ string, options map[string]string) map[string]string {
+	ri, err := fs.Find(typ)
 	if err != nil {
-		return nil, err
+		return options
 	}
-	if question != nil && question.State != "" {
-		return nil, wire.Errorf(wire.CodeSetupRequired, "%s needs a sign-in or further questions, which this version cannot do yet", draft.Type)
-	}
-	options := r.config.takeDraft(section)
-	delete(options, "type")
+	options = maps.Clone(options)
 	for name, value := range options {
-		if value == "" {
-			delete(options, name)
+		if o := ri.Options.Get(name); o != nil && (o.Type() == "bool" || o.Type() == "Tristate") {
+			if on, err := strconv.ParseBool(value); err == nil {
+				options[name] = strconv.FormatBool(on)
+			}
 		}
 	}
-	r.learnAll(draft.Type, options)
-	return options, nil
+	return options
+}
+
+// newOptions returns what to store of the content of a draft.
+func newOptions(draft map[string]string) map[string]string {
+	maps.DeleteFunc(draft, func(name, value string) bool { return name == "type" || value == "" })
+	return draft
 }
 
 // List returns one folder of a connection (or of wire.LocalID). The path is relative
@@ -342,7 +389,18 @@ func (r *Runtime) Stat(ctx context.Context, id, path string) (wire.Entry, error)
 // Invalidate makes the next use of the connection, and of every connection that
 // refers to it, open a new backend. Call it after a delete or an edit.
 func (r *Runtime) Invalidate(id string) {
+	r.ends.forget(id)
 	r.retireIf(func(o *opening) bool { return o.id == id || o.refersTo(id) })
+}
+
+// Replace gives a connection new options that the user has entered, such as a password or a new sign-in. Backends that are
+// open already cannot write over them, and the next use opens a new one.
+func (r *Runtime) Replace(id string, options map[string]string) error {
+	if err := r.config.replace(id, options); err != nil {
+		return err
+	}
+	r.Invalidate(id)
+	return nil
 }
 
 // Answer decides an open SSH key challenge. Accepting a changed key without replace

@@ -14,9 +14,9 @@ import (
 )
 
 // Words in names and help texts of options that may start a program, read a local
-// file, carry a password in an address or weaken the encryption.
+// file, carry a password in an address, become a part of the name of a server or weaken the encryption.
 var (
-	suspiciousName = regexp.MustCompile(`(?i)command|cmd|exec|_file|path|profile|env_|ssh|ur[li]$|_url|endpoint|proxy|insecure|certificate|cipher|tls|https|protocol|protection|redirect|socket|ask_`)
+	suspiciousName = regexp.MustCompile(`(?i)command|cmd|exec|_file|path|profile|env_|ssh|ur[li]$|_url|endpoint|proxy|insecure|certificate|cipher|tls|https|protocol|protection|redirect|socket|ask_|region|zone|satellite|hostname`)
 	suspiciousHelp = regexp.MustCompile(`(?i)command to|command used|path or command|cli tool|executable|binary\.|path to a|path to the|path to pem|optional path|json file|credentials file|environment variable|user:pass|http://|unencrypted|insecure|verification`)
 )
 

@@ -158,7 +158,7 @@ test('the bar at the bottom sums up the transfers', async () => {
   await open()
   expect(transferLink().textContent).toBe('No transfers running')
   act(() => addTransfers(fake))
-  await waitFor(() => expect(transferLink().textContent).toMatch(/3 running · 1 waiting · 1 paused.*1 needs you · 8 failed/))
+  await waitFor(() => expect(transferLink().textContent).toMatch(/3 running · 1 waiting · 1 paused.*2 need you · 8 failed/))
   expect(transferLink().getAttribute('href')).toBe('/transfers')
 })
 

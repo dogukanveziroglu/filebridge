@@ -459,6 +459,11 @@ func TestAdviceNamesOnlyWhatWasChosen(t *testing.T) {
 	f.queue.trash[""] = wire.Trash{Entries: []wire.TrashEntry{old, inside, deleted}, Totals: &totals}
 	contains(t, "something new in it", f.run(t, "", "trash", "delete", "e_2", "--yes").out,
 		"and go too.\nSomething of that can be nowhere else. Look at it before:\n  c_1:"+inside.Place+" (it was changed)\nThen take it off")
+	// An erase in another window has found that somebody has written into the thing itself since.
+	old.Kind, old.Holds = ptr(wire.File), 0
+	f.queue.trash[""] = wire.Trash{Entries: []wire.TrashEntry{lookedAt(old, true, wire.CodeChanged, "it is newer now"), deleted}, Totals: &totals}
+	contains(t, "something new since", f.run(t, "", "trash", "delete", "e_2", "--yes").out,
+		"can still be put back.\nSomething of that can be nowhere else. Look at it before:\n  c_1:"+old.Place+" (it is newer now)\nThen take it off")
 }
 
 // With --yes, what has come into the trash meanwhile goes too. But the command does not try it for ever.

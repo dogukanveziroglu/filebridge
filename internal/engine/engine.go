@@ -280,6 +280,7 @@ type core interface {
 	Files(ctx context.Context, id, path string) (wire.Listing, error)
 	NewFolder(ctx context.Context, id string, n wire.NewFolder) (wire.Entry, error)
 	Trust(ctx context.Context, challengeID, decision string) error
+	api.Drafts
 	Transfers() api.Transfers
 	// StoreOpened is called once the store can be used, at the start or later.
 	StoreOpened()

@@ -44,12 +44,16 @@ export type Query = Record<string, string | null | undefined>
 
 /** The address of a screen, for a link. Without a query, it is the last one of that screen. */
 export function addressOf(name: ScreenName, query?: Query): string {
-  const params = query ? new URLSearchParams() : queries[name]
-  for (const [key, value] of Object.entries(query ?? {})) {
+  const text = (query ? paramsOf(query) : queries[name]).toString()
+  return `/${name}${text && `?${text}`}`
+}
+
+function paramsOf(query: Query): URLSearchParams {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) {
     if (value !== null && value !== undefined) params.set(key, value)
   }
-  const text = params.toString()
-  return `/${name}${text && `?${text}`}`
+  return params
 }
 
 /**
@@ -75,13 +79,21 @@ export function stay(): () => boolean {
 }
 
 /**
- * Gives a screen its first address again. If the user is on another one, they stay there: the end
+ * Gives a screen another address, or its first one again. If the user is on another screen, they stay there: the end
  * of something that takes time must not pull them back.
  */
-export function reset(name: ScreenName): void {
-  if (screen === name) return navigate(name, {}, { replace: true })
-  queries[name] = new URLSearchParams()
+export function reset(name: ScreenName, query: Query = {}, options = { replace: true }): void {
+  if (screen === name) return navigate(name, query, options)
+  queries[name] = paramsOf(query)
   for (const listener of listeners) listener()
+}
+
+/**
+ * Ends a way through a screen that has begun on another one: that one takes its place again. If the user has gone on
+ * meanwhile, they stay where they are.
+ */
+export function returnTo(name: ScreenName, from: ScreenName): void {
+  if (screen === from) navigate(name, undefined, { replace: true })
 }
 
 /** The visible screen. */

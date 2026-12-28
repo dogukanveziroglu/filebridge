@@ -59,13 +59,14 @@ func (r *Redactor) Add(secrets ...string) {
 	}
 }
 
-// String returns s with every known secret replaced.
+// String returns s with every known secret replaced, and with the keys in addresses, which nobody has to register.
 func (r *Redactor) String(s string) string {
-	known := r.known.Load()
-	if known == nil {
-		return s
+	var known index
+	if all := r.known.Load(); all != nil {
+		known = *all
 	}
-	found := known.findEncoded(s)
+	find := func(text string) []span { return append(known.findEncoded(text), findUnknown(text)...) }
+	found := find(s)
 	text, offsets := s, []int(nil)
 	for range maxLevels {
 		if !strings.ContainsAny(text, `\&`) {
@@ -81,7 +82,7 @@ func (r *Redactor) String(s string) string {
 			}
 		}
 		text, offsets = plain, inText
-		found = append(found, inOriginal(known.findEncoded(text), offsets)...)
+		found = append(found, inOriginal(find(text), offsets)...)
 	}
 	if len(found) == 0 {
 		return s

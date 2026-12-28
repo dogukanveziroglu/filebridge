@@ -10,10 +10,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/signin"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/fs/config"
+	"github.com/rclone/rclone/fs/config/configmap"
 )
 
 // storage is rclone's configuration file, backed by our store. A section is a stored
@@ -25,14 +27,17 @@ type storage struct {
 	resave time.Duration
 
 	saving sync.Mutex // one Save at a time
+	// writing is held for reading while an open backend writes, and alone while the user signs in again.
+	writing sync.RWMutex
 
 	mu     sync.Mutex // guards the rest; never held during a call of the store
 	drafts map[string]map[string]string
 	// unsaved holds changes the store has not accepted yet. They are used from here
 	// until then, because the old token may no longer work.
 	unsaved map[option]*change
-	saved   int   // counts the changes that the store has accepted
-	failed  error // of the last Save
+	saved   int            // counts the changes that the store has accepted
+	signIns map[string]int // counts how often the user has given a connection new secrets
+	failed  error          // of the last Save
 	retry   *time.Timer
 	closed  bool
 }
@@ -55,6 +60,7 @@ func newStorage(s store.Store, learn func(typ, name, value string), resave time.
 		resave:  resave,
 		drafts:  make(map[string]map[string]string),
 		unsaved: make(map[option]*change),
+		signIns: make(map[string]int),
 	}
 }
 
@@ -241,6 +247,115 @@ func (s *storage) Save() error {
 		s.retry = time.AfterFunc(s.resave, func() { _ = s.Save() })
 	}
 	return nil
+}
+
+// replace saves what the user has entered. A backend that is open already can still renew the sign-in before that one, and
+// would write it over the new one. So it cannot write any more from now on, and what it has written but the store has not
+// accepted yet is dropped. After an error, everything is as before.
+func (s *storage) replace(section string, values map[string]string) error {
+	s.writing.Lock()
+	defer s.writing.Unlock()
+	s.saving.Lock()
+	defer s.saving.Unlock()
+	if err := s.store.SetOptions(section, values); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.signIns[section]++
+	s.saved++
+	maps.DeleteFunc(s.unsaved, func(o option, _ *change) bool { return o.section == section })
+	if len(s.unsaved) == 0 {
+		s.failed = nil
+	}
+	return nil
+}
+
+// access is the way of one open backend to the options of its connection.
+type access struct {
+	storage  *storage
+	section  string
+	provider string
+	signIn   int // storage.signIns when the backend was opened
+
+	mu    sync.Mutex
+	token string // the last one that the backend has read or written
+}
+
+// newAccess returns the access of a backend that is about to be opened. rclone adds a suffix in braces to the name of a
+// remote with changed options, but it saves them under the plain name.
+func (s *storage) newAccess(remote string) *access {
+	section, _, _ := strings.Cut(remote, "{")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return &access{storage: s, section: section, signIn: s.signIns[section]}
+}
+
+// isOver is true once the user has signed in again.
+func (a *access) isOver() bool {
+	a.storage.mu.Lock()
+	defer a.storage.mu.Unlock()
+	return a.storage.signIns[a.section] != a.signIn
+}
+
+// get reads an option. A backend whose time is over does not get the new sign-in. It could renew it, and with many services
+// that ends the one in the store.
+func (a *access) get(key string, from configmap.Getter) (string, bool) {
+	if key != config.ConfigToken {
+		return from.Get(key)
+	}
+	a.storage.writing.RLock() // or the new sign-in could come between the two steps
+	defer a.storage.writing.RUnlock()
+	if a.isOver() {
+		return "", false
+	}
+	value, found := from.Get(key)
+	a.saw(value)
+	return value, found
+}
+
+// set writes an option, unless the time of the backend is over.
+func (a *access) set(key, value string, to configmap.Setter) {
+	a.storage.writing.RLock()
+	defer a.storage.writing.RUnlock()
+	if len(value) > signin.MaxToken+4<<10 { // with everything around it
+		return
+	}
+	// Also if nobody saves it, because the time of the backend is over or the connection was deleted: until its last call has ended, the
+	// backend works with it, and the service can repeat it in an error.
+	a.storage.learn(a.provider, key, value)
+	if a.isOver() {
+		return
+	}
+	if key == config.ConfigToken {
+		a.saw(value)
+	}
+	to.Set(key, value)
+}
+
+func (a *access) saw(token string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.token = token
+}
+
+func (a *access) hasToken() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.token != ""
+}
+
+// isBehind is true if the connection has another sign-in than the one that the backend knows. At many services a refresh
+// token works only once. If two backends of a connection use the same one, the service refuses the second.
+func (a *access) isBehind() bool {
+	if a.isOver() {
+		return true
+	}
+	a.mu.Lock()
+	known := a.token
+	a.mu.Unlock()
+	current, _ := a.storage.GetValue(a.section, config.ConfigToken)
+	return known != "" && current != "" && current != known
 }
 
 // Serialize implements config.Storage. Nothing in the engine may dump all secrets.

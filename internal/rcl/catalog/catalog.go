@@ -131,7 +131,7 @@ func checkValue(ri *fs.RegInfo, name, value, variant string) error {
 		}
 		return wire.Errorf(wire.CodeOptionInvalid, "the value of %s is not valid: %w", name, err).WithField(name)
 	}
-	if o.Exclusive && !slices.ContainsFunc(o.Examples, func(e fs.OptionExample) bool {
+	if onlyChoices(ri.Name, o) && !slices.ContainsFunc(o.Examples, func(e fs.OptionExample) bool {
 		return e.Value == value && fs.MatchProvider(e.Provider, variant)
 	}) {
 		return wire.Errorf(wire.CodeOptionInvalid, "the value of %s is not one of its choices", name).WithField(name)
@@ -157,10 +157,22 @@ func classify(provider string, o *fs.Option) policy.Class {
 	return policy.Classify(policyOption(provider, o))
 }
 
+// needed are options that rclone does not call required, although nothing works without them.
+var needed = map[string]string{
+	"kdrive": "drive_id", // every request names it, and no question asks for it
+	"zoho":   "region",   // the names of all servers end with it, and the sign-in begins there
+}
+
 // required is true for every reference: archive does not ask for its own, but would
 // then read the root of the connection as an rclone remote.
 func required(provider string, o *fs.Option) bool {
-	return o.Required && defaultValue(o) == "" || classify(provider, o) == policy.Reference
+	return o.Required && defaultValue(o) == "" || classify(provider, o) == policy.Reference || needed[provider] == o.Name
+}
+
+// onlyChoices reports whether an option takes nothing but its choices. rclone also takes any other region of Zoho, but
+// policy.CheckTransport does not.
+func onlyChoices(provider string, o *fs.Option) bool {
+	return o.Exclusive || provider == "zoho" && o.Name == "region"
 }
 
 // defaultValue ignores a value set at run time.
@@ -174,14 +186,14 @@ func field(provider string, o *fs.Option) wire.Field {
 	class := classify(provider, o)
 	f := wire.Field{
 		Name:        o.Name,
-		Kind:        kind(o, class),
+		Kind:        kind(provider, o, class),
 		Help:        o.Help,
 		Default:     defaultValue(o),
 		Required:    required(provider, o),
 		Advanced:    o.Advanced || o.Hide&fs.OptionHideConfigurator != 0,
 		Class:       string(class),
 		Provider:    o.Provider,
-		OnlyChoices: o.Exclusive,
+		OnlyChoices: onlyChoices(provider, o),
 	}
 	for _, e := range o.Examples {
 		f.Choices = append(f.Choices, wire.Choice{Value: e.Value, Help: e.Help, Provider: e.Provider})
@@ -197,7 +209,7 @@ func field(provider string, o *fs.Option) wire.Field {
 }
 
 // kind maps rclone's option types. Everything secret is masked, not only passwords.
-func kind(o *fs.Option, class policy.Class) wire.Kind {
+func kind(provider string, o *fs.Option, class policy.Class) wire.Kind {
 	if class == policy.Reference {
 		return wire.KindConnectionRef
 	}
@@ -212,7 +224,7 @@ func kind(o *fs.Option, class policy.Class) wire.Kind {
 		switch {
 		case class == policy.Secret:
 			return wire.KindPassword
-		case o.Exclusive:
+		case onlyChoices(provider, o):
 			return wire.KindChoice
 		}
 		return wire.KindText

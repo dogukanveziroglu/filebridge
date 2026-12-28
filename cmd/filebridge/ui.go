@@ -7,6 +7,7 @@ import (
 	"html"
 	"io/fs"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,6 +21,10 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
+
+// signInPort is where online services send the browser back to after a sign-in. They know the address, so it is always the
+// same. With a second port forwarding, that also works from another computer.
+const signInPort = "53682"
 
 func (a *app) uiCommand() *cobra.Command {
 	return &cobra.Command{
@@ -61,59 +66,92 @@ func (a *app) openScreens(ctx context.Context) error {
 	return nil
 }
 
-// signInByFile opens a file in the browser that leads to the web screens. The ticket is in
-// the file and not in the command, where other users of the computer could read it. The
-// result is false if the browser has not used the ticket.
+// signInByFile opens the web screens in the browser, with a ticket. The result is false if the
+// browser has not used the ticket.
 func (a *app) signInByFile(ctx context.Context, address string, enter <-chan error) (signedIn bool, err error) {
-	dirs, err := a.dirs()
-	if err != nil {
-		return false, err
-	}
 	t, err := a.newTicket(ctx)
 	if err != nil {
 		return false, err
 	}
-	if err := removeOldRedirects(dirs.Runtime); err != nil {
-		say(a.errOut, "Cannot delete an old file for the browser: %s\n", err)
-	}
-	file, err := writeRedirect(dirs.Runtime, address+"#ticket="+url.QueryEscape(t.Ticket))
+	p, err := a.openPage(address+"#ticket="+url.QueryEscape(t.Ticket), "Open filebridge")
 	if err != nil {
-		return false, fmt.Errorf("cannot write the file for the browser: %w", err)
+		return false, err
 	}
 	// Not before the browser had time to read it, which it does long after the command that
 	// opens it has ended.
-	defer func() {
-		if e := os.Remove(file); !errors.Is(e, fs.ErrNotExist) {
-			err = errors.Join(err, e)
-		}
-	}()
+	defer func() { err = errors.Join(err, p.remove()) }()
+	say(a.errOut, "Opening the web screens in your browser.\n")
+	if a.atTerminal() {
+		say(a.errOut, "If they do not appear, press Enter here.\n")
+	}
+	return a.waitForSignIn(ctx, t, enter, p.failed)
+}
 
+// page is a file that leads the browser to a page.
+type page struct {
+	file   string
+	failed <-chan error // gets an error if no browser was opened
+}
+
+// openPage opens a page in the browser whose address has a secret in it. The address is in a file and not in the
+// command, where other users of the computer could read it. The text is for a browser that does not go on by itself.
+func (a *app) openPage(target, text string) (*page, error) {
+	if !isWebPage(target) {
+		return nil, errors.New("the address does not lead to an encrypted page, nor to this computer")
+	}
+	dirs, err := a.dirs()
+	if err != nil {
+		return nil, err
+	}
+	if err := removeOldRedirects(dirs.Runtime); err != nil {
+		say(a.errOut, "Cannot delete an old file for the browser: %s\n", err)
+	}
+	file, err := writeRedirect(dirs.Runtime, target, text)
+	if err != nil {
+		return nil, fmt.Errorf("cannot write the file for the browser: %w", err)
+	}
 	opener := openCommand(file)
 	// Set by internal/rcenv for this program only.
 	opener.Env = slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "RCLONE_CONFIG=") })
-	if err := opener.Start(); err != nil {
-		say(a.errOut, "Cannot open the browser: %s\n", err)
-		return false, nil
-	}
 	failed := make(chan error, 1)
+	if err := opener.Start(); err != nil {
+		failed <- err
+		return &page{file, failed}, nil
+	}
 	go func() {
 		// It can also be the browser itself, which goes on for hours.
 		if err := opener.Wait(); err != nil {
 			failed <- err
 		}
 	}()
-	say(a.errOut, "Opening the web screens in your browser.\n")
-	if a.atTerminal() {
-		say(a.errOut, "If they do not appear, press Enter here.\n")
+	return &page{file, failed}, nil
+}
+
+// isWebPage reports whether an address can be opened without danger. A browser would also open a file of this computer or
+// start another program, and the address of a sign-in can come from the network.
+func isWebPage(address string) bool {
+	u, err := url.Parse(address)
+	if err != nil || u.Hostname() == "" {
+		return false
 	}
-	return a.waitForSignIn(ctx, t, enter, failed)
+	ip, err := netip.ParseAddr(u.Hostname())
+	isHere := u.Hostname() == "localhost" || err == nil && ip.IsLoopback()
+	return u.Scheme == "https" || u.Scheme == "http" && isHere
+}
+
+// remove deletes the file. Another command can have done it already.
+func (p *page) remove() error {
+	if err := os.Remove(p.file); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // redirectName matches what os.CreateTemp makes of the name in writeRedirect.
 var redirectName = regexp.MustCompile(`^ui-\d+\.html$`)
 
-// removeOldRedirects deletes what is left of commands that were killed. After a minute, the
-// ticket in a file is useless and no command waits for it any more.
+// removeOldRedirects deletes what is left of commands that were killed. After a minute, every
+// browser has read its file, also if the command still waits for the user.
 func removeOldRedirects(folder string) error {
 	entries, err := os.ReadDir(folder)
 	for _, entry := range entries {
@@ -132,7 +170,7 @@ func removeOldRedirects(folder string) error {
 }
 
 // writeRedirect makes a file that only the user can read, in the folder of the runtime file.
-func writeRedirect(folder, target string) (name string, err error) {
+func writeRedirect(folder, target, text string) (name string, err error) {
 	f, err := os.CreateTemp(folder, "ui-*.html") // mode 0600
 	if err != nil {
 		return "", err
@@ -146,9 +184,9 @@ func writeRedirect(folder, target string) (name string, err error) {
 <meta http-equiv="refresh" content="0;url=%s">
 <title>filebridge</title>
 </head>
-<body><a href="%s">Open filebridge</a></body>
+<body><a href="%s">%s</a></body>
 </html>
-`, target, target)
+`, target, target, html.EscapeString(text))
 	if err = errors.Join(err, f.Close()); err != nil {
 		os.Remove(f.Name())
 		return "", err
@@ -164,8 +202,8 @@ func (a *app) signInByCode(ctx context.Context, address string, enter <-chan err
 		return err
 	}
 	say(a.errOut, "Open this page in a browser:\n  %s\n", address)
-	say(a.errOut, "If the browser is on another computer, run this there first, with the name of this computer:\n  ssh -L %s:%s NAME\n",
-		parsed.Port(), parsed.Host)
+	say(a.errOut, "If the browser is on another computer, run this there first, with the name of this computer:\n  ssh -L %s:%s -L %s:127.0.0.1:%s NAME\n",
+		parsed.Port(), parsed.Host, signInPort, signInPort)
 	terminal := a.atTerminal()
 	question := "The page asks for a code. When you see it, press Enter here to get one."
 	for {

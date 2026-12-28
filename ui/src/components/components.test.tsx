@@ -280,7 +280,7 @@ test('a screen reader is told what a question says', () => {
 describe('the same message again', () => {
   const texts = () => [...screen.getByRole('status').querySelectorAll('p')].map((text) => text.textContent)
   const show = (text: string, to?: string, onSelect = () => {}) =>
-    act(() => toast({ text, tone: 'danger', action: { label: 'Show it', onSelect, ...(to !== undefined && { to }) } }))
+    act(() => void toast({ text, tone: 'danger', action: { label: 'Show it', onSelect, ...(to !== undefined && { to }) } }))
   const closeAll = async () => {
     for (const button of screen.queryAllByRole('button', { name: 'Close this message' })) await userEvent.click(button)
   }
@@ -311,9 +311,9 @@ describe('the same message again', () => {
     await closeAll()
     show('Putting back 1 entry')
     show('Putting back 1 entry')
-    act(() => toast({ text: 'Putting back 1 entry' }))
+    act(() => void toast({ text: 'Putting back 1 entry' }))
     expect(texts()).toHaveLength(3)
-    act(() => toast({ text: 'Putting back 1 entry' }))
+    act(() => void toast({ text: 'Putting back 1 entry' }))
     expect(texts()).toHaveLength(3)
     await closeAll()
   })
@@ -329,9 +329,9 @@ describe('the same message again', () => {
     vi.useFakeTimers()
     try {
       render(<Toasts />)
-      act(() => toast({ text: 'Copy started' }))
+      act(() => void toast({ text: 'Copy started' }))
       act(() => void vi.advanceTimersByTime(5000))
-      act(() => toast({ text: 'Copy started' }))
+      act(() => void toast({ text: 'Copy started' }))
       act(() => void vi.advanceTimersByTime(5000))
       expect(texts()).toEqual(['Copy started'])
       act(() => void vi.advanceTimersByTime(1000))
@@ -339,6 +339,16 @@ describe('the same message again', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  test('goes with the one who has said it last', () => {
+    render(<Toasts />)
+    const takeAway: (() => void)[] = []
+    for (let n = 0; n < 2; n++) act(() => void takeAway.push(toast({ text: 'The answer is on its way' })))
+    act(() => takeAway[0]?.())
+    expect(texts()).toEqual(['The answer is on its way'])
+    act(() => takeAway[1]?.())
+    expect(texts()).toEqual([])
   })
 })
 

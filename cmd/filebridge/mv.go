@@ -341,7 +341,7 @@ func (a *app) findOriginals(ctx context.Context, t wire.Transfer) (found origina
 			found.stuck++
 		}
 	}
-	found.inside, err = a.findOthersInside(ctx, found.entries)
+	found.inside, _, err = a.findOthersInside(ctx, found.entries)
 	return found, err
 }
 
