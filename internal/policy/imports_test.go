@@ -21,6 +21,7 @@ func TestImportOption(t *testing.T) {
 		{"sftp", "global.http_proxy", "proxy.example", LeaveOut},
 		{"s3", "override.no_check_certificate", "true", LeaveOut},
 		{"ftp", "no_check_certificate", "false", Keep},
+		{"sftp", "jump", "c_53swdq2r26vq", LeaveOut},
 
 		// Without them it would be another connection.
 		{"sftp", "ssh", "ssh -J hop host", Block},

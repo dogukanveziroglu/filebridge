@@ -214,8 +214,11 @@ and why. filebridge never changes these files, and later changes in them do not 
   it, or filebridge takes the key from the SSH agent. A key with a certificate needs its passphrase.
 - **Keys of servers** that SSH knows are trusted by filebridge too, if you agree. You see their
   fingerprints first.
+- **Servers behind another one** (`ProxyJump`, or a `ProxyCommand` with `ssh -W` or `nc`) come over
+  together with the server that leads to them. If that one is saved already, filebridge uses it. If it
+  needs a password, you are asked for it.
 - **Left out** are settings that make a connection less safe, such as `no_check_certificate`.
-- **Not possible yet:** servers behind a `ProxyJump` or `ProxyCommand`, unencrypted servers, everything
+- **Not possible yet:** servers that SSH reaches through any other program, unencrypted servers, everything
   that starts a program on this computer, and connections of rclone that are built on others, such as `crypt`
   and `union`.
 
@@ -244,7 +247,8 @@ Passwords are read from standard input then, one line for each: first the one of
 then what is missing, in the order in which `--only` names the connections. What is there already keeps its
 line, so the same input works each time. If there are more or fewer lines than that, also empty ones, nothing
 is saved, because a password could go to the wrong server. If nothing that is still to be saved lacks one, the lines
-are not read. `--only` and `--all` also take over the server keys;
+are not read. A server that only stands on the way to a named one has to be named too if it lacks something.
+`--only` and `--all` also take over the server keys;
 `--no-server-keys` leaves them out.
 
 ## The same on the command line

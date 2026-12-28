@@ -503,6 +503,12 @@
 - **Open:** one-time codes at a server on the way; FTP, WebDAV, S3 and SMB behind one.
 - **Files:** `internal/rcl/way/`, `internal/rcl/jump.go`, `internal/connection/`, `internal/queue/gate.go`
 
+## 2026-12-28 14:45 — Servers behind another SSH server: taking them over from `~/.ssh/config`
+- **Done:** `ProxyJump`, and a `ProxyCommand` with `ssh -W` or `nc`, are read as ssh reads them. The servers on the way come over too, all or none, or a saved connection is used for them.
+- **Rule:** a word that filebridge does not know blocks the entry and everything behind it. No program is started.
+- **Result:** random files give the same ways as `ssh -G`.
+- **Files:** `internal/imports/`, `internal/imports/sshconfig/jump.go`, `cmd/filebridge/import.go`
+
 ## 2026-12-28 15:42 — What the reviewers of the screens for replacing files found
 - **Found:** thirteen points of CodeRabbit and five of Kody on #21, all of them small. While a copy replaced files, the page Trash read both of its lists again every second. An old version that was selected went out of the list when more than a thousand new ones came between two readings. *Open the trash* could lead to the list that did not have what an erase had left.
 - **Done:** each list is read again only for what concerns it, and a held row is looked for in the next 10,000. What an erase has left is looked for in both lists. An update whose folders were not all read is not called up to date. The same message is there once and keeps the focus, but two with different buttons are both there.

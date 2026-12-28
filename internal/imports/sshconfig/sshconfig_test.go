@@ -69,7 +69,7 @@ func TestConnections(t *testing.T) {
 			map[string]string{"host": "nas", "user": "me", "key_file": key, "pubkey_file": home + "/c.pub /d"}, []string{"left_out pubkey_file"}},
 		{"Kerberos", "Host nas\nGSSAPIAuthentication yes\n", nil, map[string]string{"host": "nas", "user": "me"}, []string{"no_key key_file", "left_out GSSAPIAuthentication"}},
 		{"Kerberos beside a key", "Host nas\nGSSAPIAuthentication yes\n", []string{key}, map[string]string{"host": "nas", "user": "me", "key_file": key}, nil},
-		{"through another server", "Host nas\nProxyJump a\n", []string{key}, map[string]string{"host": "nas", "user": "me", "key_file": key}, []string{"!jump ProxyJump"}},
+		{"through another server", "Host nas\nProxyJump a\n", []string{key}, map[string]string{"host": "nas", "user": "me", "key_file": key, "through": "a"}, nil},
 		{"through a program", "Host nas\nProxyCommand nc a\n", []string{key}, map[string]string{"host": "nas", "user": "me", "key_file": key}, []string{"!jump ProxyCommand"}},
 		{"through nothing", "Host nas\nProxyJump none # a\nHost *\nProxyJump a\n", []string{key}, map[string]string{"host": "nas", "user": "me", "key_file": key}, nil},
 		{"through a program after nothing", "Host nas\nProxyJump none\nProxyCommand nc a\n", []string{key}, map[string]string{"host": "nas", "user": "me", "key_file": key}, []string{"!jump ProxyCommand"}},
@@ -123,6 +123,9 @@ func TestConnections(t *testing.T) {
 			}
 			if len(c.Certificates) > 0 {
 				c.Options["pubkey_file"] = strings.Join(c.Certificates, " ")
+			}
+			if c.Through != "" {
+				c.Options["through"] = c.Through
 			}
 			for name, value := range c.Options {
 				c.Options[name] = filepath.ToSlash(value)
@@ -191,7 +194,7 @@ func TestSample(t *testing.T) {
 			}
 		}
 	}
-	want := []string{"inc", "nas", "nas.example", "jump", "cmd", "cert", "krb", "exec1", "web1", "env", "weak", "none", "V6"}
+	want := []string{"inc", "nas", "nas.example", "hop1", "me@hop2:2200 via hop1", "jump", "cmd", "cert", "krb", "exec1", "web1", "env", "weak", "none", "V6"}
 	if !slices.Equal(names, want) {
 		t.Errorf("names %q, want %q", names, want)
 	}
@@ -301,10 +304,11 @@ func TestSettingsForAllUsers(t *testing.T) {
 		return options, notes, warnings
 	}
 	options, notes, warnings := read("Host nas\nPort 7\nHost web\nInclude more\n")
-	if len(options) != 2 || len(warnings) > 0 {
+	if len(options) != 3 || len(warnings) > 0 || options[0]["host"] != "gate" {
 		t.Fatalf("got %v, %q", options, warnings)
 	}
-	if want := map[string]string{"host": "nas", "user": "more", "port": "7"}; !maps.Equal(options[0], want) || !slices.Equal(notes[0], []string{"!jump ProxyJump", "no_key key_file"}) {
+	options, notes = options[1:], notes[1:]
+	if want := map[string]string{"host": "nas", "user": "more", "port": "7"}; !maps.Equal(options[0], want) || !slices.Equal(notes[0], []string{"no_key key_file"}) {
 		t.Errorf("nas: %v, %q, want %v", options[0], notes[0], want)
 	}
 	if want := map[string]string{"host": "web", "user": "all", "port": "6"}; !maps.Equal(options[1], want) || !slices.Equal(notes[1], []string{"no_key key_file"}) {
@@ -529,7 +533,7 @@ func TestManyValues(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n := testing.AllocsPerRun(5, func() { r.connection("nas") }); n > 1000 {
+		if n := testing.AllocsPerRun(5, func() { r.connection(hop{name: "nas"}, "nas", "sftp", "") }); n > 1000 {
 			t.Errorf("%s: a server takes %v pieces of memory", text, n)
 		}
 	}

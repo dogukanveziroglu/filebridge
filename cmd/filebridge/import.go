@@ -75,6 +75,8 @@ Scripts say with --only or --all what to take. What leads to the same place as a
 taken again then, and that is no error. If the address or the user name in the file has changed, it is
 another connection, and the old one stays.
 
+A server that SSH reaches through another one comes together with that one.
+
 The exit code is 1 if something that --only names cannot be taken, or is there already, but with another
 password than in the file. Nothing is saved then, and the command says how to give the saved connection
 the new one. With --all, it says that too, but takes the others and ends with 0. So it does if only the
@@ -212,15 +214,21 @@ func (r *importRun) sayDone(done wire.Imported) {
 	for _, c := range done.Connections {
 		say(r.out, "  %s  %s\n", c.ID, c.Label)
 	}
-	var ready, later []wire.Connection
+	var ready, ways, later []wire.Connection
 	for i, c := range done.Connections {
-		if hasNote(r.taken[i], signInLater) {
+		switch {
+		case i >= len(r.taken): // servers on the way that were saved when the preview was made, and are gone
+			ways = append(ways, c)
+		case hasNote(r.taken[i], signInLater):
 			later = append(later, c)
-		} else {
+		case slices.ContainsFunc(r.taken, func(e wire.ImportEntry) bool { return slices.Contains(e.LeadsTo, r.taken[i].Key) }):
+			ways = append(ways, c)
+		default:
 			ready = append(ready, c)
 		}
 	}
-	if len(ready) > 0 {
+	// A server on the way can lead to others and have no files, and a test of the one behind it tests both.
+	if ready = append(ready, ways...); len(ready) > 0 {
 		say(r.out, "They were not tested. Test one with: %s\n", r.command("connections", "check", ready[0].ID))
 	}
 	for _, c := range later {
@@ -355,6 +363,10 @@ func (r *importRun) explain(err error) error {
 	if !ok {
 		return err
 	}
+	if d := e.Details; d != nil && d.Entry != "" && !hasEntry(r.taken, d.Entry) {
+		// It was there at the time of the preview, so nobody was asked for what it lacks. The engine wanted to save it once more.
+		e = wire.Errorf(wire.CodeChanged, "the connection for %s was deleted meanwhile, and others are reached through it", d.Entry)
+	}
 	args := []string{"import", r.source}
 	hint := ""
 	switch e.Code {
@@ -433,7 +445,7 @@ func (r *importRun) chooseOnly(ctx context.Context, preview wire.Import) ([]wire
 		sayWarnings(r.errOut, preview) // one of them can say why a name is not there
 		return nil, fmt.Errorf("%w. Nothing was imported", err)
 	}
-	if err := r.sayBefore(ctx, preview, chosen); err != nil {
+	if err := r.sayBefore(ctx, preview, withWays(preview.Entries, chosen)); err != nil {
 		return nil, err
 	}
 	// The caller must not take that for a connection that works. Another sign-in is no error: many services renew it, and after a
@@ -448,9 +460,41 @@ func (r *importRun) chooseOnly(ctx context.Context, preview wire.Import) ([]wire
 	return withState(chosen, wire.ImportReady, wire.ImportNeeds), nil
 }
 
-// suggested returns what a user gets who names nothing.
+// suggested returns what a user gets who names nothing. The engine suggests nothing that leads through a server that needs an
+// answer.
 func suggested(entries []wire.ImportEntry) []wire.ImportEntry {
-	return slices.DeleteFunc(withState(entries, wire.ImportReady), func(e wire.ImportEntry) bool { return !e.Suggested })
+	return withWays(entries, slices.DeleteFunc(withState(entries, wire.ImportReady), func(e wire.ImportEntry) bool { return !e.Suggested }))
+}
+
+// waysOf returns the servers through which an entry leads, but for those that are saved already.
+func waysOf(entries []wire.ImportEntry, e wire.ImportEntry) (ways []wire.ImportEntry) {
+	possible := func(e wire.ImportEntry) bool { return e.State == wire.ImportReady || e.State == wire.ImportNeeds }
+	for next := []wire.ImportEntry{e}; len(next) > 0; next = next[1:] {
+		for _, key := range next[0].LeadsTo {
+			at := slices.IndexFunc(entries, func(e wire.ImportEntry) bool { return e.Key == key && possible(e) })
+			if at >= 0 && !hasEntry(ways, key) {
+				ways, next = append(ways, entries[at]), append(next, entries[at])
+			}
+		}
+	}
+	return ways
+}
+
+// withWays adds the servers through which the chosen ones lead, after them.
+func withWays(entries, chosen []wire.ImportEntry) []wire.ImportEntry {
+	all := slices.Clone(chosen)
+	for _, e := range chosen {
+		for _, way := range waysOf(entries, e) {
+			if !hasEntry(all, way.Key) {
+				all = append(all, way)
+			}
+		}
+	}
+	return all
+}
+
+func hasEntry(entries []wire.ImportEntry, key string) bool {
+	return slices.ContainsFunc(entries, func(e wire.ImportEntry) bool { return e.Key == key })
 }
 
 // knownWith returns what is there already and has a note with this code.
@@ -560,6 +604,7 @@ type missing struct {
 	field   string
 	file    string // the key file, or ""
 	entries []wire.ImportEntry
+	behind  []wire.ImportEntry // others that lead through one of these
 
 	value   string
 	agent   bool // the SSH agent has the key
@@ -568,9 +613,7 @@ type missing struct {
 }
 
 // has reports whether the question is about an entry.
-func (m *missing) has(key string) bool {
-	return slices.ContainsFunc(m.entries, func(e wire.ImportEntry) bool { return e.Key == key })
-}
+func (m *missing) has(key string) bool { return hasEntry(m.entries, key) }
 
 func missingIn(entries []wire.ImportEntry) (all []*missing) {
 	for _, e := range entries {
@@ -586,20 +629,30 @@ func missingIn(entries []wire.ImportEntry) (all []*missing) {
 			all[i].entries = append(all[i].entries, e)
 		}
 	}
+	for _, m := range all {
+		for _, e := range entries {
+			if !m.has(e.Key) && slices.ContainsFunc(waysOf(entries, e), func(way wire.ImportEntry) bool { return m.has(way.Key) }) {
+				m.behind = append(m.behind, e)
+			}
+		}
+	}
 	return all
 }
 
-// takeOver asks for what is missing and saves the entries, all or none.
-func (r *importRun) takeOver(ctx context.Context, preview wire.Import, entries []wire.ImportEntry) (done wire.Imported, answer []byte, err error) {
-	questions := missingIn(entries)
+// takeOver asks for what is missing and saves the chosen entries with the servers on their way, all or none.
+func (r *importRun) takeOver(ctx context.Context, preview wire.Import, chosen []wire.ImportEntry) (done wire.Imported, answer []byte, err error) {
+	questions := missingIn(withWays(preview.Entries, chosen))
+	// A server that only comes as the way to others is left out together with them.
+	left := func() []wire.ImportEntry {
+		return withWays(preview.Entries, slices.DeleteFunc(slices.Clone(chosen), func(e wire.ImportEntry) bool { return isOut(questions, e) }))
+	}
 	if len(questions) > 0 && !r.atTerminal() {
-		questions = missingIn(r.named)
-		if err := r.readAnswers(ctx, questions, preview.Agent); err != nil {
+		if questions, err = r.readAnswers(ctx, preview, left()); err != nil {
 			return done, nil, err
 		}
 	} else {
 		for _, m := range questions {
-			if !slices.ContainsFunc(m.entries, func(e wire.ImportEntry) bool { return !isOut(questions, e) }) {
+			if entries := left(); !slices.ContainsFunc(m.entries, func(e wire.ImportEntry) bool { return hasEntry(entries, e.Key) }) {
 				continue
 			}
 			if err := r.askMissing(ctx, m, preview.Agent); err != nil {
@@ -607,18 +660,15 @@ func (r *importRun) takeOver(ctx context.Context, preview wire.Import, entries [
 			}
 		}
 	}
-	trust, err := r.askKeys(ctx, slices.DeleteFunc(slices.Clone(entries), func(e wire.ImportEntry) bool { return isOut(questions, e) }))
+	trust, err := r.askKeys(ctx, left())
 	if err != nil {
 		return done, nil, err
 	}
 	for {
 		choice := wire.ImportChoice{Entries: []wire.ChosenEntry{}}
-		r.taken = nil
-		for _, e := range entries {
-			if !isOut(questions, e) {
-				choice.Entries = append(choice.Entries, chosenEntry(e, questions, trust))
-				r.taken = append(r.taken, e)
-			}
+		r.taken = left()
+		for _, e := range r.taken {
+			choice.Entries = append(choice.Entries, chosenEntry(e, questions, trust))
 		}
 		if len(choice.Entries) == 0 {
 			return done, []byte(`{"connections":[]}`), nil
@@ -636,8 +686,21 @@ func (r *importRun) takeOver(ctx context.Context, preview wire.Import, entries [
 
 // readAnswers reads the lines of a script. Nothing in them says which server a password is for, only their order. So what is there
 // already needs its line too, and nothing may be left over: the file can have changed since somebody wrote the script. An empty
-// line counts like any other, because it can be the answer that takes the key from the SSH agent.
-func (r *importRun) readAnswers(ctx context.Context, questions []*missing, agent bool) error {
+// line counts like any other, because it can be the answer that takes the key from the SSH agent. A server on the way to others has
+// no line unless it is named too: the file can lead over another one the next time.
+func (r *importRun) readAnswers(ctx context.Context, preview wire.Import, wanted []wire.ImportEntry) (questions []*missing, err error) {
+	isNamed := func(e wire.ImportEntry) bool { return hasEntry(r.named, e.Key) }
+	questions = missingIn(slices.Concat(r.named, slices.DeleteFunc(slices.Clone(wanted), isNamed)))
+	for _, m := range questions {
+		if !slices.ContainsFunc(m.entries, isNamed) {
+			return nil, fmt.Errorf("%s needs %s and is on the way to %s. Name it with --only too, because the lines on standard input go by these names. Nothing was imported",
+				names(m.entries), needWords(m.field), names(m.behind))
+		}
+	}
+	return questions, r.readLines(ctx, questions, preview.Agent)
+}
+
+func (r *importRun) readLines(ctx context.Context, questions []*missing, agent bool) error {
 	var known []wire.ImportEntry
 	answer := func(m *missing) error {
 		if len(withState(m.entries, wire.ImportKnown)) < len(m.entries) {
@@ -669,7 +732,7 @@ func (r *importRun) readAnswers(ctx context.Context, questions []*missing, agent
 }
 
 func isOut(questions []*missing, e wire.ImportEntry) bool {
-	return slices.ContainsFunc(questions, func(m *missing) bool { return m.out && m.has(e.Key) })
+	return slices.ContainsFunc(questions, func(m *missing) bool { return m.out && (m.has(e.Key) || hasEntry(m.behind, e.Key)) })
 }
 
 func chosenEntry(e wire.ImportEntry, questions []*missing, trust bool) wire.ChosenEntry {
@@ -746,6 +809,9 @@ func (r *importRun) askMissing(ctx context.Context, m *missing, agent bool) erro
 				}
 			}
 		}
+		if len(m.behind) > 0 {
+			say(r.errOut, "It is on the way to: %s\n", names(m.behind))
+		}
 		switch {
 		case agent:
 			prompt += " (only Enter takes the key from the SSH agent)"
@@ -772,7 +838,7 @@ func (r *importRun) askMissing(ctx context.Context, m *missing, agent bool) erro
 	if len(r.only) > 0 {
 		return fmt.Errorf("no value for %s. Nothing was imported", what)
 	}
-	say(r.errOut, "Left out: %s\n", names(m.entries))
+	say(r.errOut, "Left out: %s\n", names(slices.Concat(m.entries, m.behind)))
 	return nil
 }
 

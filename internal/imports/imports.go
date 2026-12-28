@@ -133,7 +133,6 @@ func (s *Service) NewImport(ctx context.Context, n wire.NewImport) (wire.Import,
 	if err != nil {
 		return wire.Import{}, err
 	}
-	p.entries = make(map[string]*entry, len(all))
 	p.view = wire.Import{
 		ID:        "i_" + strings.ToLower(rand.Text()),
 		Source:    n.Source,
@@ -144,32 +143,31 @@ func (s *Service) NewImport(ctx context.Context, n wire.NewImport) (wire.Import,
 	b := &builder{
 		Service: s, source: n.Source, own: path != "", saved: saved, labels: labelsOf(saved),
 		keyFiles: map[string]keyFile{}, forms: map[string]form{}, clean: secrets.String,
+		raws: map[string]raw{}, made: map[string]*entry{}, ways: map[string]place{},
 	}
+	p.entries = b.made
 	// All secrets first, so that no text about one entry has the one of another.
-	every := make([]raw, 0, len(all))
 	for _, c := range all {
 		if err := ctx.Err(); err != nil {
 			return wire.Import{}, err
 		}
-		every = append(every, b.raw(c, secrets))
+		// A reader that gives a key twice would be wrong, and nobody could choose the second.
+		if one := b.raw(c, secrets); b.raws[c.Key].options == nil {
+			b.raws[c.Key] = one
+		}
 	}
-	if slices.ContainsFunc(every, func(c raw) bool { return c.typ == "sftp" }) {
+	if slices.ContainsFunc(all, func(c found.Connection) bool { return b.raws[c.Key].typ == "sftp" }) {
 		b.known, warnings = s.computer.knownServers(warnings)
 		b.agentKeys, b.agent = s.computer.askAgent()
 		p.view.Agent = b.agent
 	}
-	for _, c := range every {
+	for _, c := range all {
 		if err := ctx.Err(); err != nil {
 			return wire.Import{}, err
 		}
-		if p.entries[c.Key] != nil {
-			continue // a reader that gives a key twice would be wrong, and nobody could choose the second
-		}
-		e, err := b.entry(c)
-		if err != nil {
+		if _, err := b.add(c.Key); err != nil {
 			return wire.Import{}, err
 		}
-		p.entries[c.Key] = e
 	}
 	b.settleKeys()
 	for _, e := range b.entries {

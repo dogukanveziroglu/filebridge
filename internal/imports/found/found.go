@@ -36,6 +36,8 @@ type Connection struct {
 	OwnList bool
 	// LeadsTo are the keys of other connections in the file, or the names in it, on which this one is built.
 	LeadsTo []string
+	// Through is the key of the connection over which the program reaches the server, or "" if it goes there directly.
+	Through string
 	Notes   []Note
 }
 
@@ -61,7 +63,7 @@ const (
 	BadValue    = "bad_value"        // a value that cannot be read
 	BuiltOn     = "built_on"         // it leads to another connection
 	Inherited   = "inherited"        // some of its options stand at another connection in the file
-	Jump        = "jump"             // it can only be reached through another computer or a program
+	Jump        = "jump"             // it is reached through another server or a program
 	OneKey      = "one_key"          // ssh would try more key files
 	NoKey       = "no_key"           // no key file is there
 	NotDecided  = "not_decided"      // a condition that only ssh could decide

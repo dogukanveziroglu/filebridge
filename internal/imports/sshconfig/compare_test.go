@@ -8,12 +8,15 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/dogukanveziroglu/filebridge/internal/imports/found"
 )
 
 // ssh itself is the judge: "ssh -G" says what it would use for a name. It asks no server for that. Its own files are not
@@ -103,6 +106,212 @@ func TestSampleSameAsSSH(t *testing.T) {
 	}
 }
 
+// ssh starts itself for the next server on the way. Here each of these calls is made with -G, so nothing is started and no
+// server is asked, and what ssh would use must be what we have.
+func TestWaySameAsSSH(t *testing.T) {
+	program := findSSH(t)
+	c := testConfig(t)
+	random := rand.New(rand.NewPCG(3, 4))
+	const files = 300
+	texts := make([]string, files)
+	dir := t.TempDir()
+	key := filepath.Join(dir, "k1") // ssh passes over one that is not there
+	write(t, key, "")
+	for i := range files {
+		texts[i] = randomWays(random, key)
+		write(t, filepath.Join(dir, strconv.Itoa(i)), texts[i])
+	}
+	var mu sync.Mutex
+	lengths, circles, programs := map[int]int{}, 0, 0
+	inParallel(files, func(i int) {
+		r, err := read([]byte(texts[i]), c)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		all, _, err := Read([]byte(texts[i]), c)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		for _, name := range []string{"a", "b", "c"} {
+			chain, _, problem := r.chain(hop{name: name})
+			if problem == "" && slices.Contains(r.names(), name) {
+				sameServers(t, r, chain, all, name, texts[i])
+			}
+			length, circle := followSSH(t, program, filepath.Join(dir, strconv.Itoa(i)), r, chain, name, texts[i])
+			isProgram := strings.Contains(problem, "ProxyCommand")
+			mu.Lock()
+			if circle {
+				circles++
+			} else if isProgram {
+				programs++
+			} else {
+				lengths[length]++
+			}
+			mu.Unlock()
+			if circle != (problem != "" && !isProgram) || !circle && length != len(chain) {
+				t.Errorf("%s: a way of %d servers (%q), and with ssh of %d (in a circle: %v)\n%s", name, len(chain), problem, length, circle, texts[i])
+			}
+		}
+	})
+	if lengths[1] < 50 || lengths[2] < 50 || lengths[3] < 10 || lengths[4] == 0 || circles < 50 || programs < 20 {
+		t.Errorf("these files show little: lengths %v, circles %d, programs %d", lengths, circles, programs)
+	}
+}
+
+// sameServers follows the way from one connection to the next. Several names can share one, but only if nothing differs.
+func sameServers(t *testing.T, r *reader, chain []hop, all []found.Connection, key, text string) {
+	for n, to := range chain {
+		i := slices.IndexFunc(all, func(c found.Connection) bool { return c.Key == key })
+		if i < 0 {
+			t.Errorf("server %d on the way to %s has no connection %q\n%s", n, chain[0].name, key, text)
+			return
+		}
+		got, want := all[i], r.connection(to, key, all[i].Type, all[i].Through)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("server %d on the way to %s is %+v, want %+v\n%s", n, chain[0].name, got, want, text)
+		}
+		key = got.Through
+	}
+	if key != "" {
+		t.Errorf("the way to %s goes on over %q\n%s", chain[0].name, key, text)
+	}
+}
+
+// What one ProxyJump means, and which ones ssh refuses. Versions of ssh differ in what they make of a comment behind it.
+func TestJumpSameAsSSH(t *testing.T) {
+	program := findSSH(t)
+	file := filepath.Join(t.TempDir(), "config")
+	for _, value := range []string{
+		"gate", "u@gate", "u@v@gate:22", "gate:", "gate:ssh", "a,b", "a, b", "a ,b", "none,b", "a,none", "u@a:1,v@b:2", "= gate",
+		"[2001:db8::1]:22", "[2001:db8::1]", "[h]:22", "ssh://u@h:22", "ssh://u@h:22/", "ssh://u@h/", "ssh://h", "ssh://u%41@h", "ssh://u;x=y@h", "ssh://a,ssh://b:3", "ssh://h_x",
+		`"gate"`, `'a',b`, "%r@gate", "gate%h",
+		"a,,b", ",a", "a,", "@h", "h:0", "h:70000", "h:x", "h/2222", "2001:db8::1", "x%h:%p", "[h]x", "[h", "ssh://u@h/x", "ssh://[2001:db8::1]:22", "SSH://h", "ssh://@h", "ssh://%h", "ssh://a,ssh://b/x",
+	} {
+		text := "Host nas\nProxyJump " + value + "\n"
+		write(t, file, text)
+		r, err := read([]byte(text), testConfig(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		theirs, output := askSSH(program, file, "nas")
+		if r.refused != (theirs == nil) {
+			t.Errorf("%s: we refuse it: %v, ssh does: %v (%s)", value, r.refused, theirs == nil, output)
+		}
+		if theirs == nil {
+			if w := r.resolve(hop{name: "nas"}).way; w.problem == "" {
+				t.Errorf("%s: ssh refuses it, and we have %+v", value, w)
+			}
+			continue
+		}
+		before, last := "", r.lines[1].args[0]
+		if i := strings.LastIndexByte(last, ','); i >= 0 {
+			before, last = last[:i+1], last[i+1:]
+		}
+		to, _ := readJump(last)
+		ours := to.name
+		if strings.Contains(ours, ":") {
+			ours = "[" + ours + "]"
+		}
+		if to.user != "" {
+			ours = to.user + "@" + ours
+		}
+		if to.port != "" {
+			ours += ":" + to.port
+		}
+		if want := theirs["proxyjump"]; len(want) != 1 || before+ours != want[0] {
+			t.Errorf("%s: %q, want %q as ssh", value, before+ours, want)
+		}
+	}
+}
+
+// followSSH compares each server of a way, and returns the number of servers on that of ssh.
+func followSSH(t *testing.T, program, file string, r *reader, chain []hop, name, text string) (length int, circle bool) {
+	words := []string{name}
+	for length <= maxHops {
+		theirs, output := askSSH(program, file, words...)
+		if theirs == nil && strings.Contains(output, "jumphost loop") {
+			return length, true
+		} else if theirs == nil {
+			t.Errorf("ssh %q: %s\n%s", words, output, text)
+			return length, false
+		}
+		one := func(key string) string { return strings.Join(theirs[key], "\n") }
+		if length < len(chain) {
+			h := r.resolve(chain[length])
+			ours := []string{h.address, h.user, h.port, strings.Join(h.keys, "\n"), h.values["hostkeyalias"]}
+			if len(h.keys) == 0 {
+				ours[3] = one("identityfile") // the usual ones
+			}
+			if want := []string{one("hostname"), one("user"), one("port"), one("identityfile"), one("hostkeyalias")}; !slices.Equal(ours, want) {
+				t.Errorf("server %d on the way to %s is %q, want %q as ssh\n%s", length, name, ours, want, text)
+				return length, false
+			}
+		}
+		length++
+		// ssh fills them in before it starts itself.
+		fill := strings.NewReplacer("%%", "%", "%h", one("hostname"), "%n", words[len(words)-1], "%p", one("port"), "%r", one("user")).Replace
+		jump, command := fill(one("proxyjump")), strings.Fields(fill(one("proxycommand")))
+		switch {
+		case set(jump):
+			before, last := "", jump
+			if i := strings.LastIndexByte(jump, ','); i >= 0 {
+				before, last = jump[:i], jump[i+1:]
+			}
+			user, address, hasUser := strings.Cut(last, "@")
+			if !hasUser {
+				user, address = "", last
+			}
+			host, port, hasPort := strings.Cut(address, ":")
+			words = nil
+			if hasUser {
+				words = append(words, "-l", user)
+			}
+			if hasPort {
+				words = append(words, "-p", port)
+			}
+			if before != "" {
+				words = append(words, "-J", before)
+			}
+			words = append(words, host)
+		case len(command) > 1 && command[0] == "ssh":
+			words = command[1:]
+			words[0] = strings.Replace(words[0], "-q", "-T", 1) // or it does not say why it ends
+		default:
+			return length, false
+		}
+	}
+	return length, true
+}
+
+// randomWays has blocks for the servers a, b, c and gate, which lead to each other.
+func randomWays(r *rand.Rand, key string) string {
+	pick := func(s ...string) string { return s[r.IntN(len(s))] }
+	var b strings.Builder
+	for range 2 + r.IntN(4) {
+		b.WriteString(pick("Host a", "Host b", "Host c", "Host gate", "Host a b", "Host *", "Host * !gate", "Match user u1", "Match host gate.example") + "\n")
+		for range 1 + r.IntN(3) {
+			switch r.IntN(9) {
+			case 0, 1, 2:
+				b.WriteString("ProxyJump " + pick("gate", "gate", "b", "c", "none", "u1@gate", "gate:2222", "%r@gate", "u2@b:22,gate", "b,c", "none,c", "b,c,gate", "x%n", "ssh://u3@c:7/", "gate.example"))
+			case 3:
+				b.WriteString("ProxyCommand " + pick("ssh -W %h:%p gate", "ssh -qTxa -l u4 -W [%h]:%p gate", "ssh -p 2222 -i "+key+" -J b -W %h:%p u5@gate", "ssh -q u1@gate nc -w 5 %h %p", "connect %h %p"))
+			case 4:
+				b.WriteString("HostName " + pick("%h.example", "gate.example", "b.example"))
+			case 5, 6:
+				b.WriteString("User " + pick("u1", "u2"))
+			case 7:
+				b.WriteString("Port " + pick("22", "2222"))
+			case 8:
+				b.WriteString(pick("IdentityFile "+key, "IdentityFile /k2", "HostKeyAlias alias"))
+			}
+			b.WriteString("\n")
+		}
+	}
+	return b.String()
+}
+
 // ssh refuses a file with a word that it does not know. What it says about its own settings is a part of its words.
 func TestWordsOfSSH(t *testing.T) {
 	program := findSSH(t)
@@ -120,7 +329,7 @@ func TestWordsOfSSH(t *testing.T) {
 }
 
 func compare(t *testing.T, r *reader, name string, theirs map[string][]string, text string) {
-	h := r.resolve(name)
+	h := r.resolve(hop{name: name})
 	account, _ := r.fill(h.values["user"], h, "r")
 	if account == "" {
 		account = r.User
@@ -223,8 +432,8 @@ func findSSH(t *testing.T) string {
 }
 
 // askSSH returns what ssh would use for a name, or nil if it refuses the file.
-func askSSH(program, file, name string) (map[string][]string, string) {
-	out, err := exec.Command(program, "-T", "-F", file, "-G", name).CombinedOutput()
+func askSSH(program, file string, words ...string) (map[string][]string, string) {
+	out, err := exec.Command(program, append([]string{"-T", "-F", file, "-G"}, words...)...).CombinedOutput()
 	if err != nil {
 		return nil, string(out)
 	}
