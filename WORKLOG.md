@@ -984,3 +984,9 @@
 - **An import** said "there is no such file" about a certificate in a mounted folder. It says now that filebridge uses no file from there.
 - **Result:** `TestKeyFileBehindALink`, `TestSetupWithAFileInAVolume`, `TestServiceTurnedOffAfterACrash` and `TestCertificateFile` fail without it.
 - **Files:** `internal/engine/volumes.go`, `internal/rcl/questions.go`, `internal/volume/{rows,service}.go`, `internal/imports/keys.go`
+## 2026-12-27 13:08 — Writing in mounted folders: the contract
+- **Done:** section 11 of the design has its interfaces, tables, routes and the division of the work into five parts. The tables and every step of their rows are built (`internal/changes`, database version 8); everything else returns "unsupported". No volume can be written to yet.
+- **Corrected in the rules:** what a program has read is forgotten with the engine, so its next save counts as a conflict if the file was changed since; a database that begins anew must not delete the files of the old one; a file that is saved every second is sent once a minute; a program may save while a transfer only reads the file; a rename or a deletion is for the file that the program has seen.
+- **Result:** a model with programs, the queue and crashes at random loses no version that was closed. Eight changes that break a rule on purpose each made a test fail.
+- **Next:** the five parts side by side; then the option for writing.
+- **Files:** `docs/design/volumes.md`, `internal/changes/`, `internal/spool/`, `internal/testspool/`, `internal/volume/writing.go`, `internal/state/changes.go`, `internal/api/changes.go`, `internal/wire/change.go`

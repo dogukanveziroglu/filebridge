@@ -224,6 +224,7 @@ mounts() {
 	wrapper=$alone start mounts packages $folder
 	linux || return 0
 	wrapper=$alone start mounts-programs packages -run '^TestVolume' ./internal/acceptance
+	wrapper=$alone start mounts-spool packages -run '^TestFullDiskOfTheSystem$' ./internal/spool
 	local tests="TestFilesAndFolders TestNameOfAVolumeIsNoOption TestErrorsThatProgramsSee TestWhatTheKernelKeeps TestFolderOfWhichSomethingIsMissing \
 		TestEndedProgramIsGone TestProgramThatIsOnlyDisturbed TestProgramsThatCatchTheSignal TestProgramEndsWhileTheEngineIsStopped \
 		TestDeadEngine TestKilledWhileItMounts TestEngineThatAsksApart TestEngineStartsProgramsWithItsOwnFileOpen TestContentIsTheSame \
@@ -233,7 +234,7 @@ mounts() {
 		TestVolumeWithANewPassword TestVolumeOfADeletedConnection TestVolumeAtStart TestVolumeInAMirror \
 		TestVolumeInABackup TestVolumeWithAMistakeInItsPath TestVolumeUnmountedFromInside"
 	need mounts $tests TestSomethingElseOnTop TestFolderOfAVolumeElsewhere TestAbortLeavesOthersAlone TestCleanUpLeavesOthersAlone \
-		TestContainerHasACopyOfTheMount TestSomethingElseAtThePlace TestCleanUpBelowAnotherMount TestProgramUsesTheVolumeAtItsSecondPlace
+		TestContainerHasACopyOfTheMount TestSomethingElseAtThePlace TestCleanUpBelowAnotherMount TestProgramUsesTheVolumeAtItsSecondPlace TestFullDiskOfTheSystem
 	if [ -n "${GITHUB_ACTIONS:-}" ]; then
 		world='' wrapper='' FILEBRIDGE_TEST_MOUNTS=1 start people packages $folder
 		world='' wrapper='' FILEBRIDGE_TEST_MOUNTS=1 start people-programs packages -run '^TestVolume' ./internal/acceptance
