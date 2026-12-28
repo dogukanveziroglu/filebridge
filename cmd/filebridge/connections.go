@@ -187,6 +187,9 @@ func (a *app) changeConnection(ctx context.Context, id string, options []string,
 	case canSignIn && slices.Contains(flags.secrets, given.Option):
 		return usageError{fmt.Errorf("nobody can enter the %s, because it comes from the sign-in; use: %s", given.Option, signIn)}
 	}
+	if err := secretWithoutID(c, options, flags); err != nil {
+		return err
+	}
 	answers, err := parseAnswers(flags.answers)
 	if err != nil {
 		return err

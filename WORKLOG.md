@@ -507,3 +507,8 @@
 - **Result:** each correction has a test that fails without it. All tests of the screens, also in a real browser, and those of the queue and the commands about erases pass.
 - **macOS:** the path of a socket has room for only 103 bytes there, so tests take a short one (`testssh.Socket`).
 - **Files:** `internal/queue/{erase,original}.go`, `cmd/filebridge/erase.go`, `internal/rcl/ftp_connection.go`, `ui/src/engine/items.ts`, `ui/src/screens/{files/Lines.tsx,transfers/Actions.tsx,trash/words.ts}`, `ui/src/components/Toast.module.css`
+
+## 2026-12-28 19:31 — What the review of the sign-in found
+- **Found:** three points of Kody on #24. `connections change --secret client_secret` began a whole sign-in although the connection has no client ID that the secret could belong to. What somebody had begun to type at the prompt for the address became the beginning of the next answer when the browser came back by itself. On Windows, each typed character of that address was shown twice.
+- **Result:** the first two have tests that fail without the correction. The third one is for a system on which no test runs yet.
+- **Files:** `cmd/filebridge/{signin,connections,trust,longlines_other}.go`

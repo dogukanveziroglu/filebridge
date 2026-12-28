@@ -179,6 +179,25 @@ func TestPasteALongAddress(t *testing.T) {
 	contains(t, "errors", j.errOut.String(), "Paste that address here: x\b \b"+long[:9]+"ü?\b \b\b \b"+long[9:]+"\nSigned in.\n")
 }
 
+// Somebody has begun to type at the prompt for the address, and the browser comes back by itself. That is no part of the next answer, which
+// nobody could correct there any more.
+func TestHalfAnAddressIsNoAnswer(t *testing.T) {
+	f := startFake(t)
+	f.steps = []wire.Draft{signInStep(), question("config_a", wire.QuestionText, ""), done}
+	fakeBrowser(t, "")
+	user, program := openTerminal(t)
+	j := f.background(t, program, addArgs()...)
+	j.find(t, "(Paste that address here: )")
+	waitForNoEcho(t, program)
+	typeIn(t, user, "half an address")
+	j.find(t, "(half an address)")
+	f.goOn()
+	j.find(t, "(Answer: )")
+	typeIn(t, user, "x\n")
+	code := j.wait(t)
+	f.wantDraft(t, result{code, j.out.String(), j.errOut.String()}, exitOK, "x")
+}
+
 // A page that shows an error does not send the browser back, so nobody here hears of it.
 func TestHintAboutTheClientID(t *testing.T) {
 	before := sayRefused

@@ -36,7 +36,7 @@ type app struct {
 	in      *os.File
 	lines   *bufio.Reader // reads in; there is one, because it can hold several answers
 	pending chan line     // gets the next line of in, if a read is going on; see nextLine
-	raw     atomic.Bool   // in is a terminal that does not collect lines; see longLines
+	raw     atomic.Int64  // odd as long as in is a terminal that does not collect lines; see longLines
 	out     io.Writer
 	errOut  io.Writer
 

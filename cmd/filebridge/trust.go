@@ -237,26 +237,31 @@ func (a *app) longLines() (end func()) {
 	if err != nil {
 		return func() {} // most lines are short enough
 	}
-	a.raw.Store(true)
+	a.raw.Add(1)
 	return func() {
-		a.raw.Store(false)
+		a.raw.Add(1)
 		restore()
 	}
 }
 
 // readTyped is readLine, and does the work of the terminal as long as that takes long lines.
 func (a *app) readTyped() (string, error) {
-	if !a.raw.Load() {
+	question := a.raw.Load()
+	isRaw := func() bool { return a.raw.Load()%2 == 1 }
+	if !isRaw() {
 		return readLine(a.lines)
 	}
 	var typed []rune
 	for {
 		key, _, err := a.lines.ReadRune()
+		if now := a.raw.Load(); now != question { // what was typed there without Enter is no part of this answer
+			typed, question = nil, now
+		}
 		if err != nil {
 			return string(typed), err
 		}
 		show := func(text string) {
-			if a.raw.Load() { // or the terminal shows it again
+			if isRaw() { // or the terminal shows it again
 				_, _ = io.WriteString(a.errOut, text) // say would spell the control characters out
 			}
 		}

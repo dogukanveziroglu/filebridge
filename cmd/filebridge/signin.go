@@ -81,6 +81,19 @@ For a server with a password, use "filebridge connections change".`,
 	return c
 }
 
+// secretWithoutID returns an error if somebody gives a client secret, and the connection has no client ID of its own. The service would
+// refuse it together with the ID that all share, but only at the end of the sign-in.
+func secretWithoutID(c wire.Connection, options []string, flags setupFlags) error {
+	isID := func(option string) bool {
+		id, ok := strings.CutPrefix(option, "client_id=")
+		return ok && id != ""
+	}
+	if !usesBrowser(c.Type) || !slices.Contains(flags.secrets, "client_secret") || c.Options["client_id"].Value != "" || slices.ContainsFunc(options, isID) {
+		return nil
+	}
+	return usageError{errors.New("this connection has no client ID of its own; add the one that belongs to the secret: -o client_id=ID")}
+}
+
 func (a *app) signInAgain(ctx context.Context, id string, options []string, flags setupFlags) error {
 	n := wire.NewDraft{Connection: id}
 	// Ask only when the rest is right.
@@ -95,9 +108,8 @@ func (a *app) signInAgain(ctx context.Context, id string, options []string, flag
 	if asks && slices.Contains(flags.secrets, given.Option) {
 		return usageError{fmt.Errorf("nobody can enter the %s, because it comes from the sign-in", given.Option)}
 	}
-	isID := func(option string) bool { return strings.HasPrefix(option, "client_id=") }
-	if given.Browser && slices.Contains(flags.secrets, "client_secret") && before.Options["client_id"].Value == "" && !slices.ContainsFunc(options, isID) {
-		return usageError{errors.New("this connection has no client ID of its own; add the one that belongs to the secret: -o client_id=ID")}
+	if err := secretWithoutID(before, options, flags); err != nil {
+		return err
 	}
 	if len(options)+len(flags.secrets) > 0 {
 		if n.Options, err = a.readOptions(ctx, form, options, &flags); err != nil {

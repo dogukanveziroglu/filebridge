@@ -329,6 +329,16 @@ func TestChangeWithASignIn(t *testing.T) {
 			t.Errorf("%s: sent %+v", name, *n)
 		}
 		contains(t, name, r.errOut+r.out, "This needs a new sign-in.", "Changed c_1 (NAS).", "!hunter2")
+
+		// The service would refuse a secret without its ID, but only at the end.
+		for _, options := range [][]string{nil, {"-o", "client_id="}} {
+			f.begun = nil
+			r = f.run(t, "hunter2\n", append([]string{"connections", "change", "c_1", "--secret", "client_secret"}, options...)...)
+			if r.code != exitUsage || f.begun != nil {
+				t.Errorf("%s, a secret without its ID and %q: %+v", name, options, r)
+			}
+			contains(t, name, r.errOut, "add the one that belongs to the secret: -o client_id=ID")
+		}
 	}
 
 	f := startFake(t)
