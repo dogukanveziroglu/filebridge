@@ -101,7 +101,8 @@ instead:
 If a name exists already at the target, the copy gets a new one, such as `name (2).ext`. At
 the bottom right you can choose something else: skip such files, replace them, or replace them
 only if the new one is newer. The old version of a replaced file goes to the trash. The choice to
-replace holds for the folder that is open on the other side. In another folder, filebridge keeps
+replace holds for the folder that is open on the other side. If you make it before you have selected
+anything, it holds for both open folders until the first copy. In another folder, filebridge keeps
 both again until you choose it there.
 
 If a password is changed at the server, a copy waits. Enter the new one with *Change the

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { showBlocking } from '../../app/blocked'
-import { navigate } from '../../app/router'
+import { navigate, stay } from '../../app/router'
 import { Button, IconButton } from '../../components/Button'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { toastError } from '../../components/Toast'
@@ -13,6 +13,7 @@ import type { Challenge, Transfer, Trash } from '../../engine/types'
 import type { IconName } from '../../icons/Icon'
 import { formatCount } from '../../lib/format'
 import { useMediaQuery } from '../../lib/media'
+import { stepsTo } from '../files/place'
 import { openQuestion } from './question'
 import { cancelText, connectionsOf, countOf, hasEnded, needsALook, oldVersionsOf, pauseNote } from './words'
 
@@ -75,11 +76,10 @@ export function Actions({
   const openTrash = async () => {
     const [connection, ...others] = connectionsOf(transfer)
     const only = others.length === 0 ? connection : undefined
-    const { href } = window.location
-    // If there is no answer, the trash says why.
+    const isHere = stay()
+    // If there is no answer, the trash says why. A folder is always in the first list.
     const show = await listWithFailed(store.client, id, only).catch(() => undefined)
-    // Whoever has gone on to something else meanwhile stays there.
-    if (window.location.href === href) navigate('trash', { connection: only, show })
+    if (isHere()) navigate('trash', { connection: only, show })
   }
   const review = async () => {
     const found = await openQuestion(store.client, transfer, seen)
@@ -183,18 +183,27 @@ export function Actions({
 
 /**
  * Which list of the trash has what an erase could not delete, as the address says it: that of the old versions, or
- * undefined for the first one. Only the first page of each list is read, because the list can be very long.
+ * undefined for the first one. Both are read at once until one of them has it. The error says that neither does, or that there was no
+ * answer in time.
  */
 async function listWithFailed(client: EngineClient, transfer: string, connection: string | undefined): Promise<'replaced' | undefined> {
-  const signal = AbortSignal.timeout(patience)
-  const [{ items }, deleted, replaced] = await Promise.all([
-    client.transferItems(transfer, { state: 'failed' }, signal),
-    client.trash({ connection: connection ?? null, replaced: false }, signal),
-    client.trash({ connection: connection ?? null, replaced: true }, signal),
-  ])
-  const failed = new Set(items.map(({ source }) => `${source.connection}:${source.path}`))
-  const has = ({ entries }: Trash) => entries.some((entry) => failed.has(`${entry.connection}:${entry.place}`))
-  // What is on neither page is further down in a list that goes on.
-  const isBelow = !has(deleted) && deleted.next === null && replaced.next !== null
-  return has(replaced) || isBelow ? 'replaced' : undefined
+  const end = new AbortController()
+  const signal = AbortSignal.any([AbortSignal.timeout(patience), end.signal])
+  const { items } = await client.transferItems(transfer, { state: 'failed' }, signal)
+  // It can also be inside of a folder that was to go.
+  const failed = new Set(items.flatMap(({ source }) => stepsTo(source.path).map((path) => `${source.connection}:${path}`)))
+  const find = async (show: 'replaced' | undefined) => {
+    let cursor: string | null = null
+    do {
+      const page: Trash = await client.trash({ connection: connection ?? null, replaced: show !== undefined, cursor }, signal)
+      if (page.entries.some((entry) => failed.has(`${entry.connection}:${entry.place}`))) return show
+      cursor = page.next
+    } while (cursor !== null)
+    throw new Error('it is not in this list')
+  }
+  try {
+    return await Promise.any([find('replaced'), find(undefined)])
+  } finally {
+    end.abort()
+  }
 }

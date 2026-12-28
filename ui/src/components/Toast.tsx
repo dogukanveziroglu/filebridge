@@ -8,10 +8,12 @@ import styles from './Toast.module.css'
 interface Message {
   text: string
   tone?: 'ok' | 'danger'
-  action?: { label: string; onSelect: () => void }
+  /** `to` names what it leads to. Without that, nobody knows whether it is the one of another message with the same text. */
+  action?: { label: string; onSelect: () => void; to?: string }
 }
 
-type Shown = Message & { id: number }
+/** `times` is how often it was said. */
+type Shown = Message & { id: number; times: number }
 
 let shown: readonly Shown[] = []
 let last = 0
@@ -27,9 +29,16 @@ function set(next: readonly Shown[]) {
  * goes away by itself, so never put something there that is not visible elsewhere.
  */
 export function toast(message: Message): void {
-  // Whoever tries the same again gets the same answer, and needs it only once.
-  const others = shown.filter(({ text }) => text !== message.text)
-  set([...others.slice(-3), { ...message, id: ++last }])
+  // Whoever tries the same again gets the same answer, and needs it only once. It keeps its id, and with that the focus.
+  const same = shown.find((each) => isSame(each, message))
+  if (same) set(shown.map((each) => (each === same ? { ...message, id: same.id, times: same.times + 1 } : each)))
+  else set([...shown.slice(-3), { ...message, id: ++last, times: 1 }])
+}
+
+/** The same words can be about two things, and then each action is needed. */
+function isSame(one: Message, other: Message): boolean {
+  if (one.text !== other.text) return false
+  return one.action === undefined ? other.action === undefined : one.action.to !== undefined && one.action.to === other.action?.to
 }
 
 /** For an action without a place of its own for the error, such as an item of a menu. */
@@ -60,13 +69,14 @@ export function Toasts() {
 
 const icons: Record<NonNullable<Message['tone']>, IconName> = { ok: 'ok', danger: 'error' }
 
-function ToastMessage({ message: { id, text, tone, action } }: { message: Shown }) {
+function ToastMessage({ message: { id, times, text, tone, action } }: { message: Shown }) {
   const [held, setHeld] = useState(false)
   useEffect(() => {
     if (held || tone === 'danger') return
     const timer = setTimeout(() => close(id), 6000)
     return () => clearTimeout(timer)
-  }, [held, id, tone])
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies
+  }, [held, id, tone, times])
 
   return (
     <div
@@ -81,7 +91,10 @@ function ToastMessage({ message: { id, text, tone, action } }: { message: Shown 
           <Icon name={icons[tone]} />
         </span>
       )}
-      <p className="server-text">{visibleText(text)}</p>
+      {/* Screen readers say it again only if it is a new one. */}
+      <p key={times} className="server-text">
+        {visibleText(text)}
+      </p>
       {action && (
         <Button
           onClick={() => {

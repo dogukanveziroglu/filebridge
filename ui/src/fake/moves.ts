@@ -55,13 +55,20 @@ export function checkRequest(request: NewTransfer, connection: (id: string) => F
 
 /** A copy that replaces must not take away what it still has to read. The target can ignore case. */
 function checkSources(sources: readonly Location[], target: Location, refuse: (field: string, message: string) => never): void {
-  const lower = ({ connection, path }: Location) => ({ connection, path: path.toLowerCase() })
+  /** What goes to each place. The root of a connection has no name, so what is in it goes to the target itself. */
+  const places = new Map<string, Location[]>()
   for (const one of sources) {
-    const place = lower({ ...target, path: join(target.path, nameOf(one.path)) })
-    for (const other of sources) {
-      const from = lower(other)
-      const isItself = other === one && from.path === place.path
-      if (isItself || from.connection !== place.connection || !isWithin(place.path, from.path)) continue
+    const place = (one.path === '' ? target.path : join(target.path, nameOf(one.path))).toLowerCase()
+    const others = places.get(place)
+    if (others) others.push(one)
+    else places.set(place, [one])
+  }
+  for (const other of sources) {
+    if (other.connection !== target.connection) continue
+    const from = other.path.toLowerCase()
+    for (let place: string | null = from; place !== null; place = place === '' ? null : parentOf(place)) {
+      const one = places.get(place)?.find((each) => each !== other || place !== from)
+      if (!one) continue
       const why = other === one ? 'is inside of the folder in which its copy would replace files' : `is at the place that "${one.path}" gets`
       refuse('sources', `"${other.path}" ${why}, so it could be replaced before it was copied`)
     }

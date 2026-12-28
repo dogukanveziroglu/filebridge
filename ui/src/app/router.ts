@@ -16,9 +16,11 @@ const queries: Record<ScreenName, URLSearchParams> = {
   connections: new URLSearchParams(),
 }
 let screen: ScreenName = 'files'
+let steps = 0
 const listeners = new Set<() => void>()
 
 function read(): void {
+  steps++
   const name = window.location.pathname.slice(1)
   screen = screens.find((each) => each === name) ?? 'files'
   if (queries[screen].toString() !== window.location.search.slice(1)) {
@@ -61,6 +63,15 @@ export function navigate(name: ScreenName, query?: Query, options: { replace?: b
     else window.history.pushState(null, '', address)
   }
   read()
+}
+
+/**
+ * Tells later whether the user is still there, and has not even gone away and come back. The end of something that takes time must
+ * not pull anybody back.
+ */
+export function stay(): () => boolean {
+  const before = steps
+  return () => steps === before
 }
 
 /**

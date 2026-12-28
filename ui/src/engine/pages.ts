@@ -30,8 +30,11 @@ interface Position {
 
 const start: Position = { part: 0, cursor: null }
 
-/** How many pages more than before are read at once to find a row again that has moved down. */
-const furtherAtOnce = 5
+/**
+ * How many pages more than before are read at once to find a row again that has moved down. The trash has 200 rows in each, and so
+ * many new ones do not come between two readings, also in a tab that the browser lets work only once a minute.
+ */
+const furtherAtOnce = 50
 
 /** More rows than any screen has. */
 const aScreen = 200

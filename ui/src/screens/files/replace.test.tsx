@@ -28,8 +28,9 @@ beforeEach(async () => {
   ;({ fake, store } = await signedIn())
   user = userEvent.setup()
   // Two of the three files are at the server too.
-  node('local', 'srv').children.set('site', folder({ 'about.html': file(9, 1), 'index.html': file(200, 1), 'style.css': file(30, 9) }))
-  node(backup, '').children.set('site', folder({ 'index.html': file(100, 9), 'style.css': file(30, 9) }))
+  const style = file(30, 9) // at one time, or a second can pass between two of them
+  node('local', 'srv').children.set('site', folder({ 'about.html': file(9, 1), 'index.html': file(200, 1), 'style.css': { ...style } }))
+  node(backup, '').children.set('site', folder({ 'index.html': file(100, 9), 'style.css': { ...style } }))
 })
 afterEach(async () => {
   for (const button of screen.queryAllByRole('button', { name: 'Close this message' })) await user.click(button)

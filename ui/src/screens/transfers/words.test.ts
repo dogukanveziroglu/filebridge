@@ -290,8 +290,8 @@ describe('a copy that replaces files', () => {
   test('what a cancelled one leaves, without a promise about the file that is being replaced', () => {
     const step = 'What the server is doing now may still be finished. Nothing else will be copied or replaced.'
     const text = (done: number, replaced: number) => cancelText(aReplacing({ files: files(20, done, 0, 0, { replaced }) }))
-    expect(text(12, 3)).toBe(`12 files copied so far stay at the target, and the old versions of 3 stay in the trash. ${step}`)
-    expect(text(12, 1)).toBe(`12 files copied so far stay at the target, and the old version of 1 stays in the trash. ${step}`)
+    expect(text(12, 3)).toBe(`12 files copied so far stay at the target, and the old versions of 3 went to the trash. ${step}`)
+    expect(text(12, 1)).toBe(`12 files copied so far stay at the target, and the old version of 1 went to the trash. ${step}`)
     expect(text(1, 0)).toBe(`1 file copied so far stays at the target. ${step}`)
     expect(text(0, 0)).toBe(step)
     const copy = 'What the server is doing now may still be finished. Nothing else will be copied.'
@@ -302,6 +302,7 @@ describe('a copy that replaces files', () => {
   test('the list of files does not call an update empty that had nothing to do', () => {
     const nothing = { files: files(0, 0, 0, 0, { unchanged }) }
     expect(emptyText('all', update(nothing))).toBe('Everything was up to date: 9,988 files')
+    expect(emptyText('all', update({ ...nothing, scanned: false }))).toBe('No file to copy was found, but the folders were not read to the end')
     expect(emptyText('all', update({ ...nothing, state: 'active', finished_at: null }))).toBe('No file to copy was found so far')
     // Nobody has looked at the rest of the folders.
     expect(emptyText('all', update({ ...nothing, state: 'cancelled', scanned: false }))).toBe('No file to copy was found before it was cancelled')

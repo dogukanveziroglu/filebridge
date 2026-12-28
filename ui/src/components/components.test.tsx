@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
-import { expect, test, vi } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import { EngineError } from '../engine/errors'
 import { EngineProvider } from '../engine/hooks'
 import { signedIn } from '../test/engine'
@@ -274,17 +274,62 @@ test('a screen reader is told what a question says', () => {
   expect(told?.textContent).toBe('Nobody can bring it back.')
 })
 
-test('the same message again takes the place of the first one', async () => {
-  const [first, second] = [vi.fn<() => void>(), vi.fn<() => void>()]
-  const show = (text: string, onSelect: () => void) => act(() => toast({ text, tone: 'danger', action: { label: 'Show it', onSelect } }))
-  render(<Toasts />)
-  show('It is in use', first)
-  show('It is broken', first)
-  show('It is in use', second)
-  expect([...screen.getByRole('status').querySelectorAll('p')].map((text) => text.textContent)).toEqual(['It is broken', 'It is in use'])
-  for (const button of screen.getAllByRole('button', { name: 'Show it' }).toReversed()) await userEvent.click(button)
-  expect([first, second].map(({ mock }) => mock.calls.length)).toEqual([1, 1])
-  expect(screen.queryByRole('button')).toBeNull()
+describe('the same message again', () => {
+  const texts = () => [...screen.getByRole('status').querySelectorAll('p')].map((text) => text.textContent)
+  const show = (text: string, to?: string, onSelect = () => {}) =>
+    act(() => toast({ text, tone: 'danger', action: { label: 'Show it', onSelect, ...(to !== undefined && { to }) } }))
+  const closeAll = async () => {
+    for (const button of screen.queryAllByRole('button', { name: 'Close this message' })) await userEvent.click(button)
+  }
+
+  test('is there once, says it once more, and keeps the focus in it', async () => {
+    const [first, second] = [vi.fn<() => void>(), vi.fn<() => void>()]
+    render(<Toasts />)
+    show('It is in use', 't_1', first)
+    show('It is broken', 't_1')
+    const [button] = screen.getAllByRole('button', { name: 'Show it' })
+    act(() => button?.focus())
+    const said = screen.getByText('It is in use')
+    show('It is in use', 't_1', second)
+    expect(texts()).toEqual(['It is in use', 'It is broken'])
+    // A screen reader hears only what is new.
+    expect(screen.getByText('It is in use')).not.toBe(said)
+    expect(document.activeElement).toBe(button)
+    await userEvent.keyboard('{Enter}')
+    expect([first, second].map(({ mock }) => mock.calls.length)).toEqual([0, 1])
+    await closeAll()
+  })
+
+  test('is another one if its button leads to something else, or if nobody knows that', async () => {
+    render(<Toasts />)
+    show('Putting back 1 entry', 't_1')
+    show('Putting back 1 entry', 't_2')
+    expect(texts()).toHaveLength(2)
+    await closeAll()
+    show('Putting back 1 entry')
+    show('Putting back 1 entry')
+    act(() => toast({ text: 'Putting back 1 entry' }))
+    expect(texts()).toHaveLength(3)
+    act(() => toast({ text: 'Putting back 1 entry' }))
+    expect(texts()).toHaveLength(3)
+    await closeAll()
+  })
+
+  test('stays as long as a new one', () => {
+    vi.useFakeTimers()
+    try {
+      render(<Toasts />)
+      act(() => toast({ text: 'Copy started' }))
+      act(() => void vi.advanceTimersByTime(5000))
+      act(() => toast({ text: 'Copy started' }))
+      act(() => void vi.advanceTimersByTime(5000))
+      expect(texts()).toEqual(['Copy started'])
+      act(() => void vi.advanceTimersByTime(1000))
+      expect(texts()).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 test('messages go away by themselves, errors do not', async () => {

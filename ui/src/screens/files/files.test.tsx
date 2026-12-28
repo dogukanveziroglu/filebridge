@@ -265,7 +265,9 @@ test('nothing is copied to a pane whose folder could not be read', async () => {
 })
 
 test('nothing is copied to a pane that is still being read, and nobody says that it cannot be read', async () => {
-  show(documents, `${backup}:slow`)
+  const read = store.client.files.bind(store.client)
+  vi.spyOn(store.client, 'files').mockImplementation((id, ...more) => (id === backup ? new Promise(() => {}) : read(id, ...more)))
+  show(documents, `${backup}:`)
   await user.click(await row('Left', 'empty.txt'))
   await user.click(copyButton('Left'))
   expect(await screen.findByText('The folder in the other pane is still being read. Try again in a moment.')).toBeTruthy()

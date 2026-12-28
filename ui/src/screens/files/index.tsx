@@ -49,8 +49,8 @@ const rules: Record<Rule, RuleText> = {
 const ruleNames: readonly Rule[] = ['keep_both', 'skip', 'replace', 'update']
 
 /**
- * The choice to replace files holds only in the folders that were open when somebody made it. As soon as something
- * is selected or copied, it is known which one of them is the target, and it holds only there.
+ * The choice to replace files holds only in the folders that were open when somebody made it. If something was selected
+ * then, that is only the one on the other side. Otherwise nobody can tell yet which one is meant, so it holds in both until the first copy.
  */
 interface Replacing {
   rule: Rule

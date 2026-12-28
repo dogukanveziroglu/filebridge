@@ -119,9 +119,9 @@ export function countOf({ operation }: Pick<Transfer, 'operation'>, n: number): 
   return operation === 'copy' ? plural(n, 'file') : plural(n, 'entry', 'entries')
 }
 
-/** What stands in the place of all numbers if an update had nothing to do, or null. */
-export function upToDate({ files: { total, unchanged } }: Transfer): string | null {
-  return total === 0 && unchanged > 0 ? `Everything was up to date: ${plural(unchanged, 'file')}` : null
+/** What stands in the place of all numbers if an update had nothing to do, or null. Nobody knows that before all folders are read. */
+export function upToDate({ scanned, files: { total, unchanged } }: Transfer): string | null {
+  return scanned && total === 0 && unchanged > 0 ? `Everything was up to date: ${plural(unchanged, 'file')}` : null
 }
 
 /** Whether a copy may give new files the names of old ones. The old ones go to the trash. */
@@ -282,9 +282,10 @@ export function cancelText(transfer: Transfer): string {
       if (!isReplacing(transfer)) {
         return cancelled(some && `${count} copied so far ${stay} at the target.`, 'Nothing else will be copied.')
       }
-      const old = files.replaced === 1 ? 'the old version of 1 stays' : `the old versions of ${formatCount(files.replaced)} stay`
+      // They can be back by now, or gone for good.
+      const old = `the old ${files.replaced === 1 ? 'version' : 'versions'} of ${formatCount(files.replaced)} went to the trash`
       return cancelled(
-        some && `${count} copied so far ${stay} at the target${files.replaced > 0 ? `, and ${old} in the trash` : ''}.`,
+        some && `${count} copied so far ${stay} at the target${files.replaced > 0 ? `, and ${old}` : ''}.`,
         'Nothing else will be copied or replaced.',
       )
     }

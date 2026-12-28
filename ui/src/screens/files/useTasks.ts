@@ -220,9 +220,8 @@ export function useTasks() {
     const text = replaced
       ? 'A copy that has replaced files cannot be undone in one step. The old versions went to the trash, and what is still there can be put back one by one.'
       : `Nothing was put back. ${why} If it has replaced files, the old versions went to the trash.`
-    const [first] = started
-    const onSelect = () => navigate('trash', oldVersionsOf(first ?? { target: null }))
-    toast({ text, tone: 'danger', action: { label: 'Old versions', onSelect } })
+    const place = oldVersionsOf(started[0] ?? { target: null })
+    toast({ text, tone: 'danger', action: { label: 'Old versions', to: place.connection ?? '', onSelect: () => navigate('trash', place) } })
   }
 
   const takeBack = async (deletion: Undoable): Promise<void> => {
@@ -233,7 +232,7 @@ export function useTasks() {
     const open = now.find((transfer) => !hasEnded(transfer))
     if (open) {
       const text = `Nothing was put back, because the ${isCopy ? 'copy' : 'deletion'} has not ended yet. You can cancel it.`
-      toast({ text, tone: 'danger', action: { label: 'Show it', onSelect: () => navigate('transfers', { id: open.id }) } })
+      toast({ text, tone: 'danger', action: { label: 'Show it', to: open.id, onSelect: () => navigate('transfers', { id: open.id }) } })
       return
     }
     if (isCopy) {
@@ -247,7 +246,7 @@ export function useTasks() {
       const text = deletion.lost
         ? 'The answer to the last deletion was lost. If it has happened, you can put everything back from the trash.'
         : 'The last deletion is not in the list of transfers any more. You can put everything back from the trash.'
-      toast({ text, tone: 'danger', action: { label: 'Open the trash', onSelect: () => navigate('trash', {}) } })
+      toast({ text, tone: 'danger', action: { label: 'Open the trash', to: 'trash', onSelect: () => navigate('trash', {}) } })
     } else if (now.length > 0 && now.every((one) => one.in_trash === 0)) {
       // Whoever has put it back or deleted it for good knows it. The one before is another wish.
       forget((each) => each === deletion)

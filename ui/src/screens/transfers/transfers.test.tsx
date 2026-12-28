@@ -524,17 +524,32 @@ test('the way from an erase that has failed leads to the list that has the thing
   expect(await erase('poster.pdf')).toBe(`?connection=${shop}&show=replaced`)
   fake.transfers.remove(fake.transfers.list()[0]?.id ?? '')
 
-  // It stands behind the first page, and the other list has nothing more to show.
-  for (let n = 0; n < 250; n++) fake.trash.put(shop, `${n}.pdf`, file(5), daysAgo(2), true)
-  expect(await erase('poster.pdf')).toBe(`?connection=${shop}&show=replaced`)
-  fake.transfers.remove(fake.transfers.list()[0]?.id ?? '')
+  // It stands behind the first page, and the other list can be short or long.
+  for (const isOld of [true, false]) {
+    for (let n = 0; n < 450; n++) fake.trash.put(shop, `${n}.pdf`, file(5), daysAgo(2), isOld)
+    expect(await erase('poster.pdf')).toBe(`?connection=${shop}&show=replaced`)
+    fake.transfers.remove(fake.transfers.list()[0]?.id ?? '')
+  }
+
+  // Somebody has taken it off the list, so it is in neither of them.
+  for (const isOldFirst of [true, false]) {
+    const trash = store.client.trash.bind(store.client)
+    const slow = vi.spyOn(store.client, 'trash').mockImplementation(async (query, signal) => {
+      if (query?.replaced !== isOldFirst) await new Promise((resolve) => setTimeout(resolve, 20))
+      const page = await trash(query, signal)
+      return { ...page, entries: page.entries.filter(({ id }) => id !== old) }
+    })
+    expect(await erase('poster.pdf')).toBe(`?connection=${shop}`)
+    slow.mockRestore()
+    fake.transfers.remove(fake.transfers.list()[0]?.id ?? '')
+  }
 
   // Whatever is wrong with the engine, the trash says it.
   vi.spyOn(store.client, 'trash').mockRejectedValue(new Error('broken'))
   expect(await erase('poster.pdf')).toBe(`?connection=${shop}`)
 })
 
-test('the way to the trash does not pull anybody back who has gone on meanwhile', async () => {
+test.each([false, true])('the way to the trash does not pull anybody away who has gone on meanwhile (and has come back: %s)', async (comesBack) => {
   const flyer = fake.trash.put('c_7yq4d2xj5mce', 'flyers', folder({}), daysAgo(3))
   fake.transfers.eraseTrash({ ids: [flyer] })
   await step(2)
@@ -551,9 +566,11 @@ test('the way to the trash does not pull anybody back who has gone on meanwhile'
   const button = () => rowOf('flyers').getByRole('button', { name: 'Open the trash' })
   await user.click(button())
   act(() => navigate('files', { left: 'local:srv' }))
+  if (comesBack) act(() => navigate('transfers'))
+  const { pathname } = window.location
   release()
   await waitFor(() => expect(button().getAttribute('aria-busy')).not.toBe('true'))
-  expect(window.location.pathname).toBe('/files')
+  expect(window.location.pathname).toBe(pathname)
 })
 
 test('an engine that never answers does not close the way to the trash', async () => {

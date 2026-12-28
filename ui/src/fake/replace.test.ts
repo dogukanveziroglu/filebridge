@@ -92,8 +92,9 @@ const reasons = async ({ id }: Transfer) =>
 
 /** A folder that both sides have. Only the target has the photo, and only the source has the page about.html. */
 function twoSites() {
-  put(local('srv/site'), folder({ 'index.html': file(200, 1), 'style.css': file(30, 9), css: folder({ 'a.css': file(7, 1) }), 'about.html': file(9, 1) }))
-  put(there('site'), folder({ 'index.html': file(100, 9), 'style.css': file(30, 9), css: folder({ 'a.css': file(6, 9) }), 'photo.jpg': file(1, 9) }))
+  const style = file(30, 9) // at one time, or a second can pass between two of them
+  put(local('srv/site'), folder({ 'index.html': file(200, 1), 'style.css': { ...style }, css: folder({ 'a.css': file(7, 1) }), 'about.html': file(9, 1) }))
+  put(there('site'), folder({ 'index.html': file(100, 9), 'style.css': { ...style }, css: folder({ 'a.css': file(6, 9) }), 'photo.jpg': file(1, 9) }))
 }
 
 test('every file gets its new version, the old ones are in the trash, and what only the target has stays', async () => {
@@ -199,6 +200,13 @@ test('at an FTP server, nobody can tell whether another spelling is the same nam
   })
   expect(names(shop(''))).not.toContain('Report.txt')
   expect(sizeOf(shop('docs/a.txt'))).toBe(2)
+  // It can also have got there during the upload.
+  const running = await client.createTransfer({ sources: [local('srv/New.txt')], target: shop('docs'), on_conflict: 'replace' })
+  step(1)
+  expect((await client.transferItems(running.id)).items).toMatchObject([{ state: 'verifying' }])
+  put(shop('docs/new.txt'), file(3, 1))
+  expect((await run(client.transfer(running.id))).files).toMatchObject({ done: 0, skipped: 1 })
+  expect(names(shop('docs')).toSorted()).toEqual(['a.txt', 'new.txt'])
   // Another server says it, and a copy that keeps both needs no answer.
   put(there('report.txt'), file(4, 9))
   expect((await run({ sources: [local('srv/Report.txt')], target: there(''), on_conflict: 'replace' })).files).toMatchObject({ done: 1, replaced: 0 })
@@ -369,4 +377,7 @@ test('what the engine refuses at once', async () => {
   await refused({ sources: [local('srv/site'), there('SITE/css')], target: there(''), on_conflict: 'replace' }, 'sources')
   // It would replace files of its own.
   await refused({ sources: [there('site/site')], target: there(''), on_conflict: 'replace' }, 'sources')
+  // What is in the root of a connection goes to the target itself, and not into a folder in it.
+  await refused({ sources: [local(''), there('site/css')], target: there('site'), on_conflict: 'replace' }, 'sources')
+  await refused({ sources: [local(''), there('site/css')], target: there('site'), on_conflict: 'update' }, 'sources')
 })

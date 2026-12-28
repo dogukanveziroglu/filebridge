@@ -539,11 +539,15 @@ export class FakeTransfers {
     }
     const parent = makeFolder(root, folders)
     const wanted = nameOf(path)
-    if (isReplacing(job.transfer) && parent.children.has(wanted)) {
-      // It can be another one than before the upload.
-      if (this.isLeftAlone(job, item)) return
-      this.trash.replace(job.transfer, item.target)
-      job.replaced.add(item.id)
+    if (isReplacing(job.transfer)) {
+      // What has the name can be something else than before the upload.
+      const why = this.whyNotThere(job, { source: item.source, into: parentOf(path), name: wanted }, false)
+      if (why !== null && settle(item, skipped(why))) return
+      if (parent.children.has(wanted)) {
+        if (this.isLeftAlone(job, item)) return
+        this.trash.replace(job.transfer, item.target)
+        job.replaced.add(item.id)
+      }
     }
     if (parent.children.has(wanted) && job.transfer.on_conflict === 'skip') {
       Object.assign(item, { state: 'skipped', bytes: 0, error: payload('bad_request', `"${wanted}" exists already at the target`) })

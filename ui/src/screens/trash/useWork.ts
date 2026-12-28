@@ -19,7 +19,7 @@ interface Asked extends Pick<TrashEntry, 'restoring' | 'erasing'> {
   since: number
 }
 
-const show = (id: string) => ({ label: 'Show details', onSelect: () => navigate('transfers', { id }) })
+const show = (id: string) => ({ label: 'Show details', to: id, onSelect: () => navigate('transfers', { id }) })
 
 /** Says why nothing was done. Without an answer, nobody knows that. */
 function tellRefusal(error: EngineError, operation: 'restore' | 'erase'): void {
