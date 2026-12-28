@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/rclone/rclone/backend/ftp"
 	"github.com/rclone/rclone/backend/internetarchive"
 	"github.com/rclone/rclone/backend/local"
+	"github.com/rclone/rclone/backend/s3"
 	"github.com/rclone/rclone/backend/sftp"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/accounting"
@@ -135,6 +138,7 @@ func readFolder(ctx context.Context, f fs.Fs, dir string) (contents, error) {
 	stats := accounting.Stats(ctx)
 	recorded := stats.GetErrors()
 	start := time.Now()
+	_, isSFTP := f.(*sftp.Fs)
 	if ctx.Value(unhurriedKey{}) != nil {
 		Patience(ctx, folderPatience)
 	}
@@ -143,15 +147,18 @@ func readFolder(ctx context.Context, f fs.Fs, dir string) (contents, error) {
 		allNames: true,
 	}
 	unusable := 0
-	_, isSFTP := f.(*sftp.Fs)
 	disk, isLocal := f.(*local.Fs)
 	var before os.FileInfo
 	if isLocal {
 		before, _ = os.Stat(pathOnDisk(disk, dir))
 	}
+	var count listCount
 	add := func(entries fs.DirEntries) error {
 		progress(ctx)
 		for _, entry := range entries {
+			if err := count.add(1, len(path.Base(entry.Remote()))); err != nil {
+				return err
+			}
 			if entry.Remote() == dir {
 				continue // some servers list the folder in itself
 			}
@@ -171,16 +178,7 @@ func readFolder(ctx context.Context, f fs.Fs, dir string) (contents, error) {
 		return ctx.Err()
 	}
 
-	var err error
-	if listP := f.Features().ListP; listP != nil {
-		err = listP(ctx, dir, add)
-	} else {
-		var entries fs.DirEntries
-		if entries, err = f.List(ctx, dir); err == nil {
-			err = add(entries)
-		}
-	}
-	if err != nil {
+	if err := eachPart(ctx, f, dir, add); err != nil {
 		return contents{}, err
 	}
 	if isLocal {
@@ -197,21 +195,25 @@ func readFolder(ctx context.Context, f fs.Fs, dir string) (contents, error) {
 		// Some backends, such as local, only record what they could not read.
 		problem = mapError(stats.GetLastError())
 		listing.Complete, listing.allNames = false, false
-		listing.Warnings = append(listing.Warnings, fmt.Sprintf("%d errors while reading the folder, the last one: %v", n, stats.GetLastError()))
+		listing.Lost = fmt.Sprintf("%d errors while reading the folder, the last one: %v", n, stats.GetLastError())
+		listing.Warnings = append(listing.Warnings, listing.Lost)
 	}
-	leftOut := func(n int, reason string) {
+	leftOut := func(n int, isLost bool, reason string) {
 		if n == 0 {
 			return
 		}
 		text := fmt.Sprintf("%d entries were left out because %s", n, reason)
+		if isLost && listing.Lost == "" {
+			listing.Lost = text
+		}
 		if problem == nil {
 			problem = wire.Errorf(wire.CodeRemoteError, "%s", text)
 		}
 		listing.Complete = false
 		listing.Warnings = append(listing.Warnings, text)
 	}
-	leftOut(unusable, "their names cannot be used in a path")
-	leftOut(len(listing.dead), "they are links whose target cannot be opened, or special files")
+	leftOut(unusable, true, "their names cannot be used in a path")
+	leftOut(len(listing.dead), false, "they are links whose target cannot be opened, or special files")
 	if isLocal && (problem == nil || len(listing.Entries) > 0) {
 		hidden, err := leftOutByLocal(disk, dir, listing.Entries)
 		if err != nil {
@@ -222,7 +224,7 @@ func readFolder(ctx context.Context, f fs.Fs, dir string) (contents, error) {
 	listing.Entries, listing.twins = withoutTwins(f, listing.Entries)
 	listing.allNames = listing.allNames && unusable == 0
 	if n := len(listing.twins); n > 0 {
-		leftOut(n, fmt.Sprintf("their paths, such as %q, lead to only one of several entries with this name", listing.twins[n-1]))
+		leftOut(n, true, fmt.Sprintf("their paths, such as %q, lead to only one of several entries with this name", listing.twins[n-1]))
 	}
 	reasons := gaps(ctx)
 	listing.allNames = listing.allNames && len(reasons) == 0
@@ -269,6 +271,8 @@ func newEntry(ctx context.Context, f fs.Fs, entry fs.DirEntry, name string, star
 	}
 	if e.Kind == wire.Folder || !f.Features().SlowModTime {
 		e.MTime = modTime(ctx, f, entry, start)
+	} else {
+		e.Listed = listedTime(entry, start)
 	}
 	return e
 }
@@ -280,12 +284,43 @@ func modTime(ctx context.Context, f fs.Fs, entry fs.DirEntry, start time.Time) *
 	if f.Precision() == fs.ModTimeNotSupported {
 		asked = start // the backend may have made the time up while it was listing
 	}
-	t := entry.ModTime(ctx)
+	return knownTime(entry.ModTime(ctx), asked)
+}
+
+// knownTime returns nil for the times with which backends say that they know none. One of them is the current time, so nothing that is
+// younger than asked counts.
+func knownTime(t, asked time.Time) *time.Time {
 	if t.IsZero() || t.Unix() == 0 || !t.Before(asked) && !t.After(time.Now()) {
 		return nil
 	}
 	t = t.UTC()
 	return &t
+}
+
+// listedTime returns wire.Entry.Listed, without a question to the server. rclone keeps it in private fields, and a test fails when their
+// names change.
+func listedTime(entry fs.DirEntry, start time.Time) *time.Time {
+	o, isFile := entry.(fs.Object)
+	if !isFile {
+		return nil
+	}
+	var at time.Time
+	var step time.Duration
+	switch o := fs.UnWrapObject(o).(type) {
+	case *s3.Object:
+		at = *(*time.Time)(reflect.ValueOf(o).Elem().FieldByName("lastModified").Addr().UnsafePointer())
+		step = time.Second // the answer about one object has no parts of a second, and most lists have some
+	case *ftp.Object:
+		at = (*ftp.FileInfo)(reflect.ValueOf(o).Elem().FieldByName("info").UnsafePointer()).ModTime
+		step = time.Minute
+	default:
+		return nil
+	}
+	known := knownTime(at, start)
+	if known != nil {
+		*known = known.Truncate(step)
+	}
+	return known
 }
 
 // whyMissing explains why rclone could not find dir. Several backends say "not found"
@@ -384,9 +419,11 @@ func checkFolder(ctx context.Context, f fs.Fs, dir string) error {
 	// Not every backend expects a question about the root.
 	_, isSFTP := f.(*sftp.Fs)
 	if dir != "" || isSFTP || f.Features().IsLocal {
-		_, err := f.NewObject(ctx, dir)
+		_, err := newObject(ctx, f, dir)
 		if errors.Is(err, fs.ErrorIsDir) {
 			return nil
+		} else if err != nil && (ctx.Err() != nil || isSignInFailure(err)) {
+			return err // a list would keep another connection waiting, or send the wrong password once more
 		}
 		if errors.Is(err, fs.ErrorObjectNotFound) && isSFTP && dir != "" { // whose folder above can take minutes
 			progress(ctx)
@@ -406,7 +443,7 @@ func isFile(ctx context.Context, f fs.Fs, path string) (bool, error) {
 	if path == "" || hasEmptySegment(path) {
 		return false, nil
 	}
-	if _, err := f.NewObject(ctx, path); err != nil {
+	if _, err := newObject(ctx, f, path); err != nil {
 		// Object stores have no folders to mistake for files, and say 403 instead of 404 to
 		// a user who may list but not read.
 		if isNotFound(err) || errors.Is(err, fs.ErrorIsDir) || errors.Is(err, fs.ErrorNotAFile) || f.Features().BucketBased {

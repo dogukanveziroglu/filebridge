@@ -215,7 +215,7 @@ func TestNamesBelowAWrapper(t *testing.T) {
 	if l, err := r.List(t.Context(), "c_top", "sftp/AC／DC"); err != nil || !slices.Equal(names(l), []string{"right"}) {
 		t.Errorf("%+v, %v", l, err)
 	}
-	if l, err := r.List(t.Context(), "c_top", "sftp/twins"); err != nil || l.Complete || !slices.Equal(names(l), []string{"c"}) {
+	if l, err := r.List(t.Context(), "c_top", "sftp/twins"); err != nil || l.Complete || l.Lost == "" || !slices.Equal(names(l), []string{"c"}) {
 		t.Errorf("%+v, %v", l, err)
 	}
 }
@@ -279,7 +279,7 @@ func TestTwoNamesWithOnePath(t *testing.T) {
 			t.Errorf("%s: %+v, %v", path, e, err)
 		}
 	}
-	if l, err := r.List(t.Context(), "c_chosen", "twins"); err != nil || l.Complete || len(l.Entries) != 0 || len(l.Warnings) != 1 {
+	if l, err := r.List(t.Context(), "c_chosen", "twins"); err != nil || l.Complete || l.Lost == "" || len(l.Entries) != 0 || len(l.Warnings) != 1 {
 		t.Errorf("only twins: %+v, %v", l, err)
 	}
 	// They say nothing about other names.

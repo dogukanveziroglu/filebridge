@@ -79,7 +79,7 @@ func TestWebDAVLeavesNothingOut(t *testing.T) {
 	s.add("c_moved", "webdav", map[string]string{"url": server.URL + "/moved", "vendor": "other"})
 	list := func(id, path string) (wire.Listing, error) { return r.List(t.Context(), id, path) }
 
-	if l, err := list("c_dav", "all"); err != nil || !l.Complete || len(l.Entries) != 2 {
+	if l, err := list("c_dav", "all"); err != nil || !l.Complete || l.Lost != "" || len(l.Entries) != 2 {
 		t.Errorf("all: %+v, %v", l, err)
 	}
 	if l, err := list("c_dav", "empty"); err != nil || !l.Complete || len(l.Entries) != 0 {
@@ -87,13 +87,13 @@ func TestWebDAVLeavesNothingOut(t *testing.T) {
 	}
 	for _, path := range []string{"some", "outside", ""} {
 		l, err := list("c_dav", path)
-		if err != nil || l.Complete || len(l.Warnings) != 1 || !slices.Equal(names(l), []string{"a.txt"}) {
+		if err != nil || l.Complete || l.Lost == "" || len(l.Warnings) != 1 || !slices.Equal(names(l), []string{"a.txt"}) {
 			t.Errorf("%q: %+v, %v", path, l, err)
 		}
 	}
 	for _, path := range []string{"refused", "short"} {
 		l, err := list("c_dav", path)
-		if err != nil || l.Complete || len(l.Warnings) != 1 || !slices.Equal(names(l), []string{"a.txt", "z.txt"}) {
+		if err != nil || l.Complete || l.Lost == "" || len(l.Warnings) != 1 || !slices.Equal(names(l), []string{"a.txt", "z.txt"}) {
 			t.Errorf("%q: %+v, %v", path, l, err)
 		}
 	}
@@ -255,7 +255,7 @@ func TestS3LeavesNothingOut(t *testing.T) {
 		"provider": "Minio", "endpoint": server.URL, "access_key_id": "key-id-1", "secret_access_key": "key-secret-1",
 	})
 	list := func(bucket string) (wire.Listing, error) { return r.List(t.Context(), "c_s3", bucket) }
-	if l, err := list("good"); err != nil || !l.Complete || !slices.Equal(names(l), []string{"a+b.txt", "sub"}) {
+	if l, err := list("good"); err != nil || !l.Complete || l.Lost != "" || !slices.Equal(names(l), []string{"a+b.txt", "sub"}) {
 		t.Errorf("good: %+v, %v", l, err)
 	}
 	if l, err := list("empty"); err != nil || !l.Complete || len(l.Entries) != 0 {
@@ -264,10 +264,10 @@ func TestS3LeavesNothingOut(t *testing.T) {
 	if l, err := list("plain"); err != nil || !l.Complete || len(l.Entries) != 1 {
 		t.Errorf("names that mean the same in both forms: %+v, %v", l, err)
 	}
-	if l, err := list("other"); err != nil || l.Complete || !strings.Contains(l.Warnings[0], "2 names") {
+	if l, err := list("other"); err != nil || l.Complete || l.Lost == "" || !strings.Contains(l.Warnings[0], "2 names") {
 		t.Errorf("other: %+v, %v", l, err)
 	}
-	if l, err := list("some"); err != nil || l.Complete || len(l.Warnings) != 1 || !slices.Equal(names(l), []string{"a.txt"}) {
+	if l, err := list("some"); err != nil || l.Complete || l.Lost == "" || len(l.Warnings) != 1 || !slices.Equal(names(l), []string{"a.txt"}) {
 		t.Errorf("some: %+v, %v", l, err)
 	}
 	_, err := list("none")
@@ -278,55 +278,61 @@ func TestS3LeavesNothingOut(t *testing.T) {
 // answer says that something went wrong.
 func ftpServer(t *testing.T, folders map[string]string) net.Listener {
 	control := listen(t)
-	serve := func(c net.Conn) {
-		defer func() { _ = c.Close() }()
-		data := listen(t)
-		folder := "/"
-		say := func(format string, args ...any) { fmt.Fprintf(c, format+"\r\n", args...) }
-		say("220 ready")
-		for lines := bufio.NewScanner(c); lines.Scan(); {
-			command, argument, _ := strings.Cut(lines.Text(), " ")
-			switch command {
-			case "USER":
-				say("331 password")
-			case "PASS":
-				say("230 logged in")
-			case "TYPE", "OPTS", "NOOP":
-				say("200 ok")
-			case "CWD":
-				folder = argument
-				say("250 ok")
-			case "PWD":
-				say("257 %q", folder)
-			case "EPSV":
-				say("229 (|||%d|)", data.Addr().(*net.TCPAddr).Port)
-			case "LIST":
-				list, err := data.Accept()
-				if err != nil {
-					return
-				}
-				say("150 here it comes")
-				if argument == "" || argument == "." {
-					argument = folder
-				}
-				_, _ = io.WriteString(list, folders[argument])
-				_ = list.Close()
-				say("226 Transfer done (but failed to open directory).")
-			default:
-				say("502 unknown")
-			}
-		}
-	}
 	go func() {
 		for {
 			c, err := control.Accept()
 			if err != nil {
 				return
 			}
-			go serve(c)
+			go serveFTPLists(c, func(list net.Conn, folder string) { _, _ = io.WriteString(list, folders[folder]) })
 		}
 	}()
 	return control
+}
+
+// serveFTPLists serves one connection to an FTP server that has only lists.
+func serveFTPLists(c net.Conn, send func(list net.Conn, folder string)) {
+	defer func() { _ = c.Close() }()
+	data, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return
+	}
+	defer testssh.CloseForGood(data)
+	folder := "/"
+	say := func(format string, args ...any) { fmt.Fprintf(c, format+"\r\n", args...) }
+	say("220 ready")
+	for lines := bufio.NewScanner(c); lines.Scan(); {
+		command, argument, _ := strings.Cut(lines.Text(), " ")
+		switch command {
+		case "USER":
+			say("331 password")
+		case "PASS":
+			say("230 logged in")
+		case "TYPE", "OPTS", "NOOP":
+			say("200 ok")
+		case "CWD":
+			folder = argument
+			say("250 ok")
+		case "PWD":
+			say("257 %q", folder)
+		case "EPSV":
+			say("229 (|||%d|)", data.Addr().(*net.TCPAddr).Port)
+		case "LIST":
+			list, err := data.Accept()
+			if err != nil {
+				return
+			}
+			say("150 here it comes")
+			if argument == "" || argument == "." {
+				argument = folder
+			}
+			send(list, argument)
+			_ = list.Close()
+			say("226 Transfer done (but failed to open directory).")
+		default:
+			say("502 unknown")
+		}
+	}
 }
 
 func TestFTPListsProveNothing(t *testing.T) {
@@ -339,10 +345,10 @@ func TestFTPListsProveNothing(t *testing.T) {
 	host, port, _ := net.SplitHostPort(server.Addr().String())
 	s.add("c_ftp", "ftp", map[string]string{"host": host, "port": port, "user": "u", "pass": obscure.MustObscure("ftp-pass-1")})
 	l, err := r.List(t.Context(), "c_ftp", "")
-	if err != nil || l.Complete || len(l.Warnings) != 1 || !slices.Equal(names(l), []string{"ok.txt", "secret"}) {
+	if err != nil || l.Complete || l.Lost != "" || len(l.Warnings) != 1 || !slices.Equal(names(l), []string{"ok.txt", "secret"}) {
 		t.Errorf("root: %+v, %v", l, err)
 	}
-	if l, err := r.List(t.Context(), "c_ftp", "secret"); err != nil || l.Complete || len(l.Entries) != 0 {
+	if l, err := r.List(t.Context(), "c_ftp", "secret"); err != nil || l.Complete || l.Lost != "" || len(l.Entries) != 0 {
 		t.Errorf("a folder that the server cannot open: %+v, %v", l, err)
 	}
 	_, err = r.List(t.Context(), "c_ftp", "strange-date.txt")
@@ -371,7 +377,7 @@ func TestOptionsThatHideEntries(t *testing.T) {
 			_ = s.Add(c)
 			r.Invalidate(c.ID)
 			l, err := r.List(t.Context(), c.ID, "")
-			if err != nil || l.Complete != complete || len(l.Entries) != 1 {
+			if err != nil || l.Complete != complete || l.Lost != "" || len(l.Entries) != 1 {
 				t.Errorf("%s with %s=%s: %+v, %v", test.typ, test.name, value, l, err)
 			}
 		}

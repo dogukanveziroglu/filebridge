@@ -247,7 +247,7 @@ func leadsAway(share *smb2.Share, file *smb2.File, path string) (bool, error) {
 	if id == 0 {
 		return false, ErrUntold
 	}
-	list, err := share.ReadDir(folder)
+	list, err := allInSMBFolder(share, folder)
 	if err != nil {
 		return false, err
 	}
@@ -284,7 +284,7 @@ func isInFolderBelow(share *smb2.Share, folder, path string, id uint64) (bool, e
 			return false, ErrUntold
 		}
 		folder, rest = strings.TrimPrefix(folder+`\`+name, `\`), more
-		list, err := share.ReadDir(folder)
+		list, err := allInSMBFolder(share, folder)
 		switch {
 		case errors.Is(err, os.ErrNotExist), isStatus(err, smbNoFolder):
 			return false, nil // nothing can be in there

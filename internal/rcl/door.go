@@ -47,7 +47,7 @@ func newBackend(o *opening, f fs.Fs) *Backend {
 // copy of a file: fn has to call Progress for every sign of life. Like Do, it returns when ctx
 // ends, even if fn has not, and its error is always a wire.Error, or an OpenError around one.
 func (r *Runtime) Use(ctx context.Context, ids []string, fn func(ctx context.Context, backends []*Backend) error) error {
-	return r.useFor(ctx, ids, func([]*Backend) time.Duration { return r.limits.transfer }, fn)
+	return r.useFor(ctx, ids, r.limits.transfer, func([]*Backend) time.Duration { return r.limits.transfer }, fn)
 }
 
 // UseSoon is Use for a request that a server answers at once, with the time limit of an API call. Only
@@ -59,11 +59,11 @@ func (r *Runtime) UseSoon(ctx context.Context, id string, fn func(ctx context.Co
 		}
 		return r.limits.call
 	}
-	return r.useFor(Unhurried(ctx), []string{id}, limit, func(ctx context.Context, b []*Backend) error { return fn(ctx, b[0]) })
+	return r.useFor(Unhurried(ctx), []string{id}, r.limits.call, limit, func(ctx context.Context, b []*Backend) error { return fn(ctx, b[0]) })
 }
 
 // folderPatience is how much longer than for an API call a server may be silent while it lists a folder.
-// OpenSSH sends the names of 50,000 files in 500 answers, and rclone says nothing before the last one.
+// Many read all the names before they send the first one.
 const folderPatience = 2 * time.Minute
 
 type unhurriedKey struct{}
@@ -85,11 +85,13 @@ func (r *Runtime) Outlive(ctx context.Context) (context.Context, context.CancelF
 	}
 }
 
-func (r *Runtime) useFor(ctx context.Context, ids []string, limit func([]*Backend) time.Duration, fn func(ctx context.Context, backends []*Backend) error) error {
+// useFor is Use with other times. If a call has waited for as long as patience, the next one opens the connection again, because
+// this one can be lost without anybody noticing. The call goes on for as long as limit.
+func (r *Runtime) useFor(ctx context.Context, ids []string, patience time.Duration, limit func([]*Backend) time.Duration, fn func(ctx context.Context, backends []*Backend) error) error {
 	var calls []*call
 	var backends []*Backend
 	for _, id := range ids {
-		c, err := r.acquireSoon(ctx, id)
+		c, err := r.acquireSoon(ctx, id, patience)
 		if err != nil {
 			for _, c := range calls {
 				r.release(c, false)
@@ -112,12 +114,12 @@ type OpenError struct {
 func (e *OpenError) Error() string { return e.Err.Error() }
 func (e *OpenError) Unwrap() error { return e.Err }
 
-// acquireSoon is acquire for a transfer. Opening a backend has the time limit of an API call.
-func (r *Runtime) acquireSoon(ctx context.Context, id string) (*call, error) {
+// acquireSoon is acquire with the time limit of an API call for opening a backend.
+func (r *Runtime) acquireSoon(ctx context.Context, id string, patience time.Duration) (*call, error) {
 	asked := time.Now()
 	ctx, cancel := withIdleLimit(ctx, r.limits.call)
 	defer cancel()
-	return r.acquire(ctx, id, asked, r.limits.transfer)
+	return r.acquire(ctx, id, asked, patience)
 }
 
 // Progress starts the time limit of Use again. Only an answer of a server is progress.
@@ -129,6 +131,17 @@ func Patience(ctx context.Context, extra time.Duration) {
 	if extend, ok := ctx.Value(patienceKey{}).(func(time.Duration)); ok {
 		extend(extra)
 	}
+}
+
+// Pause says that the caller of Use waits for something else than the server until done is called. That time does not count, and
+// nobody takes the connection for lost because of it.
+func Pause(ctx context.Context) (done func()) {
+	pause, _ := ctx.Value(pauseKey{}).(func(isPaused bool))
+	if pause == nil {
+		return func() {}
+	}
+	pause(true)
+	return func() { pause(false) }
 }
 
 // WithLimit returns a context with the time limit of Use: it ends once nobody has called Progress for so long. The tests
@@ -240,7 +253,7 @@ func (b *Backend) Has(ctx context.Context, path string) (bool, error) {
 	default:
 		return false, errors.ErrUnsupported
 	}
-	_, err := b.Fs.NewObject(ctx, path)
+	_, err := newObject(ctx, b.Fs, path)
 	switch {
 	case err == nil, errors.Is(err, fs.ErrorIsDir):
 		return true, nil
@@ -302,7 +315,7 @@ func (b *Backend) Look(ctx context.Context, path string) (wire.Entry, error) {
 	}
 	var denied error
 	if ask {
-		o, err := b.Fs.NewObject(ctx, path)
+		o, err := newObject(ctx, b.Fs, path)
 		switch {
 		case err == nil && !o.Storable():
 			return withRawPath(wire.Entry{Name: name, Path: path, Kind: wire.Special}), nil
@@ -518,7 +531,7 @@ func (b *Backend) Find(ctx context.Context, path string) (fs.Object, wire.Entry,
 	}
 	ctx = b.opening.mark(ctx)
 	start := time.Now()
-	o, err := b.Fs.NewObject(ctx, path)
+	o, err := newObject(ctx, b.Fs, path)
 	switch {
 	case err == nil && !o.Storable():
 		// Reading from a pipe, for example, can wait for ever.

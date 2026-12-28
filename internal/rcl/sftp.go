@@ -3,12 +3,14 @@ package rcl
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"reflect"
 	"sync"
 	"sync/atomic"
-	_ "unsafe" // for go:linkname
+	"time"
+	"unsafe" // also for go:linkname
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/sftp"
 	"github.com/rclone/rclone/fs"
+	"golang.org/x/crypto/ssh"
 )
 
 // lstatOnSFTP describes something on an SFTP server without following a link. rclone always follows them,
@@ -97,6 +100,95 @@ func (b *Backend) WithSFTP(ctx context.Context, path string, fn func(c *pkgsftp.
 	}
 	return fn(client, func(path string) string { return pathOnSFTP(f, path) })
 }
+
+// newObject is NewObject of a backend. On an SFTP server, the question goes over a connection that is cut when it has no answer: if the
+// number of connections is limited, one dead file would otherwise keep one of them for as long as the engine runs.
+func newObject(ctx context.Context, f fs.Fs, remote string) (fs.Object, error) {
+	onSFTP, ok := f.(*sftp.Fs)
+	if !ok {
+		return f.NewObject(ctx, remote)
+	}
+	c, err := getSFTPConnection(onSFTP, ctx)
+	if err != nil {
+		return nil, fmt.Errorf("stat: %w", err)
+	}
+	client, giveBack := c.sftpClient, lend(ctx, onSFTP, c)
+	info, err := client.Stat(pathOnSFTP(onSFTP, remote))
+	giveBack(err)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil, fs.ErrorObjectNotFound
+	case err != nil:
+		return nil, fmt.Errorf("stat failed: %w", err)
+	case info.IsDir():
+		return nil, fs.ErrorIsDir
+	}
+	return newSFTPObject(onSFTP, remote, info), nil
+}
+
+// newSFTPObject returns what rclone makes of a file on an SFTP server.
+func newSFTPObject(f *sftp.Fs, remote string, info os.FileInfo) *sftp.Object {
+	o := &sftp.Object{}
+	value := reflect.ValueOf(o).Elem()
+	*(**sftp.Fs)(value.FieldByName("fs").Addr().UnsafePointer()) = f
+	*(*string)(value.FieldByName("remote").Addr().UnsafePointer()) = remote
+	describeSFTPObject(o, info)
+	return o
+}
+
+// endsWithin is how long a server has to answer the last requests when nobody wants to know the answers any more.
+const endsWithin = 5 * time.Second
+
+// lend returns the function that gives a connection back. If that has not happened soon after the end of ctx, the connection is
+// cut. Otherwise a request about a dead disk of a healthy server would wait for as long as the engine runs, because the server
+// still answers the questions whether it is there. After some hundreds of them, the runtime would refuse all others.
+func lend(ctx context.Context, f *sftp.Fs, c *sftpConn) (giveBack func(err error)) {
+	var mu sync.Mutex
+	isBack := false
+	unhook := context.AfterFunc(ctx, func() {
+		time.AfterFunc(endsWithin, func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if !isBack {
+				c.cut()
+			}
+		})
+	})
+	return func(err error) {
+		unhook()
+		mu.Lock()
+		isBack = true
+		mu.Unlock()
+		putSFTPConnection(f, &c, err)
+	}
+}
+
+// sftpConn has the fields of a connection in the pool of rclone (backend/sftp/sftp.go). rclone hides them and these methods. A
+// test fails when they change.
+type sftpConn struct {
+	sshClient  [2]uintptr // an interface that rclone has only inside, see cut
+	sftpClient *pkgsftp.Client
+	err        chan error
+}
+
+// cut ends the connection without a word to the server, for whose answer rclone would wait. A program of the user that makes the
+// connection is left alone.
+func (c *sftpConn) cut() {
+	pool, _ := reflect.TypeFor[sftp.Fs]().FieldByName("pool")
+	client := reflect.NewAt(pool.Type.Elem().Elem(), unsafe.Pointer(c)).Elem().FieldByName("sshClient").Elem()
+	if server := client.FieldByName("srv"); server.IsValid() {
+		_ = (*ssh.Client)(server.UnsafePointer()).Close()
+	}
+}
+
+//go:linkname getSFTPConnection github.com/rclone/rclone/backend/sftp.(*Fs).getSftpConnection
+func getSFTPConnection(f *sftp.Fs, ctx context.Context) (*sftpConn, error)
+
+// putSFTPConnection gives a connection back. If err is not one of the usual answers, rclone tries the connection first, and closes
+// it if it is dead.
+//
+//go:linkname putSFTPConnection github.com/rclone/rclone/backend/sftp.(*Fs).putSftpConnection
+func putSFTPConnection(f *sftp.Fs, c **sftpConn, err error)
 
 // RemoveOnSFTP sends one request to remove a file. Every server that somebody has read deletes a link itself
 // then, and never what it leads to. The method of the library asks for a folder next if the server refuses,

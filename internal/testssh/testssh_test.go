@@ -3,6 +3,7 @@ package testssh
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -270,6 +271,94 @@ func TestMisbehaviour(t *testing.T) {
 	if err := <-dialled; err != nil {
 		t.Fatalf("after the key change: %v", err)
 	}
+}
+
+// A dead disk of a healthy server: whoever asks for something on it waits, and everybody else gets answers.
+func TestFrozenFolder(t *testing.T) {
+	s := Start(t, Config{})
+	for _, folder := range []string{"/dead", "/dead/deep", "/dead2"} {
+		s.Mkdir(folder)
+		s.WriteFile(folder+"/a", folder)
+	}
+	connect := func() *sftp.Client {
+		t.Helper()
+		c, err := dial(s, ssh.Password(Password), s.cfg.HostKeys[0].PublicKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		client, err := sftp.NewClient(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		return client
+	}
+	read := func(from io.Reader, want string) error {
+		if got, err := io.ReadAll(from); err != nil || string(got) != want {
+			return fmt.Errorf("got %q, %w", got, err)
+		}
+		return nil
+	}
+	reader := connect()
+	open, err := reader.Open("/dead/deep/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s.FreezeFolder("/dead")
+	asks := map[string]func(c *sftp.Client) error{
+		"list":     func(c *sftp.Client) error { _, err := c.ReadDir("/dead/deep"); return err },
+		"look":     func(c *sftp.Client) error { _, err := c.Lstat("/dead"); return err },
+		"open":     func(c *sftp.Client) error { _, err := c.Open("/dead/a"); return err },
+		"write":    func(c *sftp.Client) error { _, err := c.Create("/dead/new"); return err },
+		"move out": func(c *sftp.Client) error { return c.Rename("/dead/a", "/b") },
+		"move in":  func(c *sftp.Client) error { return c.PosixRename("/dead2/b", "/dead/b") },
+		"read on":  func(*sftp.Client) error { return read(open, "/dead/deep") },
+	}
+	s.WriteFile("/dead2/b", "")
+	type answer struct {
+		what string
+		err  error
+	}
+	answers := make(chan answer, len(asks))
+	for what, ask := range asks {
+		c := connect()
+		go func() { answers <- answer{what, ask(c)} }()
+	}
+	untilHeld := func(want int) {
+		t.Helper()
+		for s.Held() < want {
+			select {
+			case a := <-answers:
+				t.Fatalf("%s: the server has answered, %v", a.what, a.err)
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	untilHeld(len(asks))
+	healthy := connect()
+	if list, err := healthy.ReadDir("/"); err != nil || len(list) != 2 {
+		t.Errorf("the folder above has %d names, %v", len(list), err)
+	}
+	other, err := healthy.Open("/dead2/a")
+	if err == nil {
+		err = read(other, "/dead2")
+	}
+	if err != nil {
+		t.Errorf("the folder beside it: %v", err)
+	}
+
+	s.UnfreezeFolder("/dead")
+	for range asks {
+		if a := <-answers; a.err != nil && !errors.Is(a.err, os.ErrNotExist) { // the file was perhaps moved away before it was opened
+			t.Errorf("%s: %v", a.what, a.err)
+		}
+	}
+
+	s.FreezeFolder("/dead")
+	go func() { _, _ = healthy.ReadDir("/dead") }()
+	untilHeld(1)
+	s.Close() // must not wait for that
 }
 
 func TestProgram(t *testing.T) {

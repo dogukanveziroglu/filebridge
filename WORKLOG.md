@@ -781,3 +781,9 @@
 - **Left as it is:** before everything in the trash is deleted for good, the command reads the whole list, also with `--yes`, because what it has to say can be about the oldest entry. For 50,000 entries that took one second.
 - **Result:** `TestStoreCancelWithoutRoom` fails without it.
 - **Files:** `internal/queue/{room,schedule,service}.go`
+
+## 2026-12-28 16:27 — Lists that say what they have lost, and connections that say nothing
+- **Done:** `Listing.Lost` says why something is certainly missing in a list. Lists over SFTP, FTP and SMB come in parts and have a limit.
+- **Done:** What is silent is given up earlier: a lost connection of a transfer after 30 seconds and not after 10 minutes, and a connection that waits for a dead folder of a healthy SFTP server a few seconds after its last user has gone.
+- **Result:** All tests of `internal/rcl` pass with the race detector, with real servers.
+- **Files:** `internal/rcl/{listing,parts,sftp,ftp_connection,door,do,open}.go`

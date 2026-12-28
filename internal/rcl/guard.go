@@ -130,6 +130,7 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 				if watchErr := watchLists(provider, f); watchErr != nil {
 					return watchErr
 				}
+				listInParts(f)
 			}
 			return err
 		})

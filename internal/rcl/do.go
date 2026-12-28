@@ -53,6 +53,7 @@ func (r *Runtime) run(ctx context.Context, calls []*call, fn func(ctx context.Co
 	}
 	return r.do(ctx, openings, func(ctx context.Context) error {
 		// Not outside of do: fn can still be running when do returns.
+		context.AfterFunc(ctx, func() { r.leave(calls) })
 		defer func() {
 			for _, c := range calls {
 				r.release(c, ctx.Err() == nil)
@@ -64,7 +65,18 @@ func (r *Runtime) run(ctx context.Context, calls []*call, fn func(ctx context.Co
 			}
 			progress(ctx)
 		}
-		return fn(context.WithValue(ctx, progressKey{}, answered))
+		pause := func(isPaused bool) {
+			extra := time.Duration(0)
+			if isPaused {
+				extra = 24 * time.Hour
+			}
+			for _, c := range calls {
+				r.asks(c, time.Now().Add(extra))
+			}
+			Patience(ctx, extra)
+		}
+		inner := context.WithValue(ctx, progressKey{}, answered) // answered and pause need the outer one
+		return fn(context.WithValue(inner, pauseKey{}, pause))
 	})
 }
 
@@ -249,6 +261,7 @@ var errNoProgress = wire.Errorf(wire.CodeRemoteTimeout, "the server did not answ
 type (
 	progressKey struct{}
 	patienceKey struct{}
+	pauseKey    struct{}
 )
 
 // withIdleLimit returns a context that ends with errNoProgress once nobody has called

@@ -330,7 +330,7 @@ func (t *Files) MakeFolder(ctx context.Context, at wire.Location) error {
 		}
 		if isTop(b, at.Path) {
 			// rclone says that every share is there and that it can make one, without asking.
-			_, err := b.Fs.List(ctx, at.Path)
+			_, err := b.List(ctx, at.Path)
 			if err != nil && b.CodeOf(err) == wire.CodeRemoteError {
 				return wire.Errorf(wire.CodeBadRequest, "%q would be a share or another part of the connection itself, and cannot be made here: %w", at.Path, err)
 			}
@@ -409,7 +409,7 @@ func holder(ctx context.Context, b *rcl.Backend, path string) (fs.Object, error)
 		}
 		return nil, err
 	}
-	entries, err := b.Fs.List(ctx, folderOf(path))
+	entries, err := b.List(ctx, folderOf(path))
 	if errors.Is(err, fs.ErrorDirNotFound) {
 		return nil, nil
 	}

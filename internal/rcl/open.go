@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/rclone/rclone/backend/ftp"
 	"github.com/rclone/rclone/backend/hasher"
+	"github.com/rclone/rclone/backend/sftp"
 	"github.com/rclone/rclone/fs"
 )
 
@@ -46,8 +48,9 @@ type generation struct {
 	// last is the latest attempt, whatever has become of it. It knows the id, and as soon as
 	// it has come so far, what the connection refers to. Until then the ones before it do.
 	last      *opening
-	abandoned []*opening // attempts that nobody waits for any more and that are still running
-	stuck     int        // backends that were replaced because of isStuck and have not closed yet
+	abandoned []*opening     // attempts that nobody waits for any more and that are still running
+	stuck     int            // backends that were replaced because of isStuck and have not closed yet
+	left      map[*call]bool // the calls that still wait for the server although nobody waits for them
 }
 
 // backend is an open backend and the calls that use it.
@@ -190,6 +193,7 @@ func (r *Runtime) release(c *call, answered bool) {
 		b.silent = true
 	}
 	delete(b.calls, c)
+	delete(b.generation.left, c)
 	if len(b.calls) > 0 {
 		return
 	}
@@ -210,6 +214,57 @@ func (r *Runtime) answered(c *call) {
 	defer r.mu.Unlock()
 	c.since = time.Now()
 	c.backend.answered, c.backend.silent = c.since, false
+}
+
+// asks sets the time since which a call waits for the server, which can still be to come.
+func (r *Runtime) asks(c *call, since time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c.since = since
+}
+
+// leave notes that nobody waits for these calls any more, if they still wait for the server.
+func (r *Runtime) leave(calls []*call) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range calls {
+		if c.calls[c] {
+			if c.generation.left == nil {
+				c.generation.left = map[*call]bool{}
+			}
+			c.generation.left[c] = true
+			if c.opening.any(func(f fs.Fs) bool { _, isSFTP := f.(*sftp.Fs); return isSFTP && isLimited(f) }) {
+				time.AfterFunc(r.limits.call, func() { r.leaveBehind(c) }) // on a slow line, a healthy one can need a while
+			}
+		}
+	}
+}
+
+// leaveBehind makes the next call open the connection again if this one still waits for the server, although everything that lend can cut
+// was cut by then. That leaves the questions that a lens asks with functions of rclone. If the number of connections is limited, each of
+// them would keep one from all others until the server answers, and with a dead disk that can be never. Over FTP rclone gives up after
+// five minutes, and there a new sign-in could be refused with the words for a wrong password, because the old one still counts.
+func (r *Runtime) leaveBehind(c *call) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if g := c.generation; !r.closed && g.left[c] && g.current == c.backend && g.stuck < maxStuck {
+		c.stuck = true
+		g.stuck++
+		r.retire(g)
+	}
+}
+
+func isLimited(f fs.Fs) bool {
+	limit := ""
+	switch f.(type) {
+	case *ftp.Fs:
+		limit = "Concurrency"
+	case *sftp.Fs:
+		limit = "Connections"
+	default:
+		return false
+	}
+	return reflect.ValueOf(f).Elem().FieldByName("opt").FieldByName(limit).Int() > 0
 }
 
 // isStuck reports whether the server seems to have forgotten the backend: a call has been

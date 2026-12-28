@@ -204,6 +204,27 @@ func TestNamesInErrors(t *testing.T) {
 	}
 }
 
+// An SMB server says in many ways that it does not let a user in, also one that has locked the account after too many wrong passwords.
+func TestSignInRefusedBySMB(t *testing.T) {
+	for what, code := range map[string]uint32{
+		"wrong password": 0xC000006D, "restriction": 0xC000006E, "hours": 0xC000006F, "computer": 0xC0000070, "old password": 0xC0000071,
+		"disabled": 0xC0000072, "kind of sign-in": 0xC000015B, "expired": 0xC0000193, "first password": 0xC0000224, "locked": 0xC0000234,
+	} {
+		refused := &smb2.ResponseError{Code: code}
+		ticket := &smb2.InvalidResponseError{Message: "expected status: 0 or 0xC0000016, got " + strings.TrimPrefix(refused.Error(), "response error: ")}
+		for _, err := range []error{refused, ticket} {
+			if got := mapError(fmt.Errorf("couldn't connect SMB: %w", err)); wire.CodeOf(got) != wire.CodeRemoteAuthFailed {
+				t.Errorf("%s: %s, %v", what, wire.CodeOf(got), got)
+			}
+		}
+	}
+	for what, code := range map[string]uint32{"no access": 0xC0000022, "no such share": 0xC00000CC} {
+		if got := mapError(&smb2.ResponseError{Code: code}); wire.CodeOf(got) == wire.CodeRemoteAuthFailed {
+			t.Errorf("%s: %v", what, got)
+		}
+	}
+}
+
 // What some services and libraries say in words of their own, or only as the text of another error.
 func TestErrorsInOtherWords(t *testing.T) {
 	ticket := &smb2.InvalidResponseError{Message: "expected status: 0 or 0xC0000016, got The attempted logon is invalid. This is either due to a bad username"}

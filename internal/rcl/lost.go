@@ -22,6 +22,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/backend/azureblob"
+	httpbackend "github.com/rclone/rclone/backend/http"
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/qingstor"
 	"github.com/rclone/rclone/backend/s3"
@@ -146,6 +147,16 @@ func watchLists(provider string, f fs.Fs) error {
 		watcher = listWatcher{isList: isPropfind, check: checkMembers}
 		if client != nil {
 			client.Transport = tellDigest{deleteOnce{keepTarget{client.Transport}}}
+		}
+	case "http":
+		if client = httpClient(f.(*httpbackend.Fs), "httpClient"); client != nil {
+			// The page about a folder, and no other address, ends with a slash.
+			isPage := func(req *http.Request) bool {
+				return req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/")
+			}
+			asItIs := func(_ *http.Request, body []byte) ([]byte, error, error) { return body, nil, nil }
+			client.Transport = listWatcher{next: client.Transport, isList: isPage, check: asItIs}
+			return nil
 		}
 	case "s3":
 		client = httpClient(f.(*s3.Fs), "srv")
