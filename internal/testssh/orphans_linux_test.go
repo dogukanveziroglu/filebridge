@@ -37,20 +37,11 @@ func TestEndWithTests(t *testing.T) {
 			if err == nil {
 				t.Error("the tests have passed")
 			}
-			var program int
-			if _, err := fmt.Sscanf(string(out), "program %d", &program); err != nil {
+			var program string
+			if _, err := fmt.Sscanf(string(out), "program %s", &program); err != nil {
 				t.Fatalf("%v: %s", err, out)
 			}
-			for start := time.Now(); ; time.Sleep(10 * time.Millisecond) {
-				// Something that has ended can stay in the list of processes until somebody collects it, but
-				// without a command. In a container, that is perhaps never.
-				if command, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", program)); err != nil || len(command) == 0 {
-					break
-				}
-				if time.Since(start) > 20*time.Second {
-					t.Fatal("the program goes on")
-				}
-			}
+			waitForEnd(t, program)
 		})
 	}
 }

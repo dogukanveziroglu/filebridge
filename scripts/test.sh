@@ -7,9 +7,9 @@
 #
 # RACE= switches the race detector off, which makes SQLite many times slower. The logs go to $LOGS.
 #
-# On Linux, each part has a network and a disk in memory of its own and leaves nothing behind, see
-# scripts/alone.sh. Where that is not possible, and in the CI, the files of the tests go to
-# $TEST_TMPDIR. It should be in memory and have a short path: every copied file waits several times
+# On Linux, each part has a network and a disk in memory of its own and leaves no program and no temporary
+# file behind, see scripts/alone.sh. Where that is not possible, and in the CI, the files of the tests go
+# to $TEST_TMPDIR. It should be in memory and have a short path: every copied file waits several times
 # until it is on the disk, and sockets are below it.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1

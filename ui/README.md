@@ -33,6 +33,8 @@ They need Chromium in the version that belongs to Playwright: `npx playwright in
 
 Pictures of what has failed are in `node_modules/e2e-results`.
 
+`e2e/killed.spec.ts` belongs to a test of the tests: if they are killed, the browser ends too.
+
 Answer a question with `press('Enter')` on its button. It takes no click before anybody can have read it, and a test is faster than that.
 
 ## Structure

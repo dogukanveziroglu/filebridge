@@ -38,11 +38,16 @@ type screens struct {
 	printed  []*output
 }
 
-func startScreens(t *testing.T, env ...string) *screens {
+func needBrowser(t *testing.T) {
 	t.Helper()
 	if os.Getenv("FILEBRIDGE_BROWSER") == "" {
 		t.Skip("FILEBRIDGE_BROWSER is not set; ui/README.md says what the test needs")
 	}
+}
+
+func startScreens(t *testing.T, env ...string) *screens {
+	t.Helper()
+	needBrowser(t)
 	if _, err := os.Stat(filepath.Join(root, "internal", "webui", "dist", "index.html")); err != nil {
 		t.Fatalf("the program has no web screens: %v", err)
 	}
@@ -104,7 +109,8 @@ func (s *screens) browse(name string, answers map[string]func() any) {
 	control := httptest.NewServer(mux)
 	defer control.Close()
 
-	browser := exec.CommandContext(s.t.Context(), "npx", "--no-install", "playwright", "test", name+".spec.ts",
+	// Not with npx: that would stand between the tests and Playwright, and Playwright would not end with them.
+	browser := exec.CommandContext(s.t.Context(), "node", "node_modules/@playwright/test/cli.js", "test", name+".spec.ts",
 		"--output", "node_modules/e2e-results/"+name)
 	browser.Dir = filepath.Join(root, "ui")
 	browser.Env = append(os.Environ(), "FILEBRIDGE_E2E="+control.URL)
@@ -165,7 +171,7 @@ func TestWebScreensInBrowser(t *testing.T) {
 	describe := func() any {
 		return map[string]any{
 			"host": host, "port": port, "user": testssh.User, "password": testssh.Password,
-			"fingerprint": ssh.FingerprintSHA256(key.PublicKey()), "logins": server.LoginAttempts(), "target": target,
+			"fingerprint": ssh.FingerprintSHA256(key.PublicKey()), "logins": server.LoginAttemptsWithNewKeys(), "target": target,
 		}
 	}
 	s.browse("engine", map[string]func() any{
