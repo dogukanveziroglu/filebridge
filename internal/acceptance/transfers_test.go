@@ -458,8 +458,9 @@ func TestAnswersOfServersInTheListOfTransfers(t *testing.T) {
 	}) {
 		t.Errorf("the reason of the server is missing: %+v", items)
 	}
-	if len(stored) > 500_000 {
-		t.Errorf("the list has %d bytes", len(stored))
+	// The server says it 65,536 times. The size of the file would also count its tables.
+	if n := strings.Count(stored, " and so on"); n > 5_000 {
+		t.Errorf("the list has %d parts of the answer", n)
 	}
 	// What the user gets is short too, but has both ends.
 	_, err := e.list(from, "")

@@ -153,7 +153,7 @@ export interface Location {
  * What a transfer does. A restore is only made by restoreTransfer and restoreTrash, and an erase, which
  * deletes for good, only by eraseTrash.
  */
-export type Operation = 'copy' | 'move' | 'delete' | 'restore' | 'erase'
+export type Operation = 'copy' | 'move' | 'delete' | 'restore' | 'erase' | 'volume'
 
 /**
  * What happens if the name exists already at the target. `fail` is only for a move. The last two are only for a
@@ -207,6 +207,8 @@ export interface Transfer {
   originals: Originals | null
   /** Null unless something gets another place in an object store right now. */
   objects: ObjectProgress | null
+  /** Only for `volume`: what programs have done in a volume within an hour. Nobody can pause, cancel or repeat that. */
+  volume?: VolumeWork
   speed: number
   eta: number | null
   warnings: string[]
@@ -517,6 +519,8 @@ export interface Details {
   programs?: Program[]
   /** The ids of the volumes that are in the way, for `in_use`. */
   volumes?: string[]
+  /** The ids of the files that were not sent yet and are in the way, for `in_use`. */
+  changes?: string[]
 }
 
 /** Whether this computer can show volumes. */
@@ -780,4 +784,67 @@ export interface ChosenEntry {
 
 export interface Imported {
   connections: Connection[]
+}
+
+/**
+ * How far a file has come that a program has written in a volume. `settling`: whole for a moment. `incomplete`: a write has failed
+ * on this computer. `interrupted`: the engine has ended meanwhile, or the program was killed. `kept`: its name stays on this computer. The last four are not
+ * sent by themselves.
+ */
+export type ChangeState =
+  | 'open'
+  | 'settling'
+  | 'queued'
+  | 'sending'
+  | 'failed'
+  | 'incomplete'
+  | 'interrupted'
+  | 'deleted'
+  | 'kept'
+
+/** A file that a program has written in a volume and that is not at the server yet. */
+export interface Change {
+  id: string
+  /** The volume through which it was begun. It can be gone. */
+  volume: string
+  connection: string
+  /** Its place, or where it was. */
+  path: string
+  state: ChangeState
+  /** Which content this is. Whoever gives the change up names it. */
+  version: number
+  size: number
+  /** Nothing was at its place at the server. */
+  is_new: boolean
+  /** A program is writing the next version, or has not closed it. */
+  is_written: boolean
+  /** When the first version came that was not sent, or when the one began that is being written. */
+  since: string
+  /** When a program has last closed the content. Null if something was written since. */
+  closed_at: string | null
+  /** The transfer that sends or has deleted it, or empty. */
+  transfer: string
+  /** Why it was not sent, or what it waits for. */
+  reason: ErrorPayload | null
+}
+
+/** `path` is another place in the same connection, or empty. `force`: the folder at the server is the right one. */
+export interface RetryChange {
+  path: string
+  force: boolean
+}
+
+export interface RemovedChange {
+  id: string
+}
+
+/** What a transfer with the operation `volume` has done. */
+export interface VolumeWork {
+  id: string
+  name: string
+  sent: number
+  deleted: number
+  moved: number
+  /** Those of `sent` that got another name, because somebody else has changed the file. */
+  conflicts: number
 }

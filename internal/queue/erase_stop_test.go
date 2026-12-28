@@ -795,10 +795,10 @@ func TestEraseWhileTheServerIsAway(t *testing.T) {
 		b.fillTrash(there, 500)
 		b.files.set(func() { b.files.servers[there].down = errUnreachable })
 		tr := b.empty()
-		b.mustWrite("CREATE TABLE changes (n)")
-		b.mustWrite("CREATE TRIGGER counts AFTER UPDATE ON items BEGIN INSERT INTO changes VALUES (new.n); END")
+		b.mustWrite("CREATE TABLE noted (n)")
+		b.mustWrite("CREATE TRIGGER counts AFTER UPDATE ON items BEGIN INSERT INTO noted VALUES (new.n); END")
 		time.Sleep(time.Hour)
-		if n, tries := b.count("SELECT count(*) FROM changes"), b.files.count("folder"); tries < 10 || n > 3*tries {
+		if n, tries := b.count("SELECT count(*) FROM noted"), b.files.count("folder"); tries < 10 || n > 3*tries {
 			t.Errorf("%d changes for %d tries", n, tries)
 		}
 		if got := b.get(tr.ID); got.State != wire.TransferWaiting || got.Reason.Code != wire.CodeRemoteUnreachable {

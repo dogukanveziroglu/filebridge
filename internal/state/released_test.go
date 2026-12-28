@@ -17,6 +17,7 @@ var released = []string{
 	"89d4622e2d46c977d342f3c1a7c76b1adf7e881f585e3a9c51e779cf11c4368b",
 	"28157c6ab1a7b10b5d57d749acdd01a82c18e646956e66f7af088effd09b918a",
 	"14d4bd49a47742755b5459d518b67a81c954b29a590dc792f8449d89ddb4a4bf",
+	"d08b972574a0dd68d47d08ecb72a14f78fb5f403c8eb53355c8f06e2ec3a819a",
 }
 
 // At every start, the text of the tables is compared with that of a new database, and SQLite keeps the
