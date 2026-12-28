@@ -3,6 +3,7 @@ package sshconfig
 import (
 	"fmt"
 	"math/rand/v2"
+	"net"
 	"os"
 	"os/exec"
 	"os/user"
@@ -150,6 +151,17 @@ func compare(t *testing.T, r *reader, name string, theirs map[string][]string, t
 	}
 }
 
+// aZone is a network interface of this computer. The ssh of macOS takes any other out of an address.
+var aZone = sync.OnceValue(func() string {
+	all, _ := net.Interfaces()
+	for _, each := range all {
+		if each.Flags&net.FlagLoopback != 0 {
+			return each.Name
+		}
+	}
+	return "eth0"
+})
+
 func randomConfig(r *rand.Rand, me string, lines int, dir string) string {
 	pick := func(s ...string) string { return s[r.IntN(len(s))] }
 	var b strings.Builder
@@ -166,7 +178,7 @@ func randomConfig(r *rand.Rand, me string, lines int, dir string) string {
 		case 3:
 			b.WriteString("Match " + pick("final", "final host xa", "!final", "canonical", "canonical all", "final all", "final !host a", "originalhost a final") + end)
 		case 4:
-			b.WriteString(indent + pick("HostName", "hostname") + sep + pick("x%h", "y", "a", "b.%h", "Y", "2001:db8::1", "fe80::1%%eth0") + end)
+			b.WriteString(indent + pick("HostName", "hostname") + sep + pick("x%h", "y", "a", "b.%h", "Y", "2001:db8::1", "fe80::1%%"+aZone()) + end)
 		case 5:
 			b.WriteString(indent + "User" + sep + pick("u1", "u2", `"q q"`, `"u1"`, `q\ q`) + end)
 		case 6:
