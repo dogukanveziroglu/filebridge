@@ -11,7 +11,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/policy"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/way"
+	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/backend/ftp"
@@ -337,17 +340,47 @@ func (r *Runtime) remote(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	root := c.Root
-	if c.Type == "local" && !filepath.IsAbs(root) {
-		// rclone would start in the folder the engine happens to run in. Start in the
-		// home folder instead, as SFTP does.
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", wire.Errorf(wire.CodeInternal, "cannot find the home folder: %w", err)
-		}
-		root = filepath.Join(home, root)
+	if lens.IsLens(c) { // rclone would find neither the root below it nor the names of the engine there
+		return "", wire.Errorf(wire.CodeInternal, "nobody has asked where the files of %q are, which is built on another connection", c.Label)
 	}
-	return c.ID + ":" + root, nil
+	if policy.IsReadOnly(c.Type) && len(c.BuildsOn) > 0 {
+		if _, _, err := r.lenses.Written(c); err != nil {
+			return "", err
+		}
+	}
+	root, err := rootOf(c)
+	return c.ID + ":" + root, err
+}
+
+// rootOf returns the root of a connection as it is at the server.
+func rootOf(c store.Connection) (string, error) {
+	if c.Type != "local" || filepath.IsAbs(c.Root) {
+		return c.Root, nil
+	}
+	// rclone would start in the folder the engine happens to run in. Start in the
+	// home folder instead, as SFTP does.
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", wire.Errorf(wire.CodeInternal, "cannot find the home folder: %w", err)
+	}
+	return filepath.Join(home, c.Root), nil
+}
+
+// rootBelow returns the root of a connection as rclone writes it in a path. Nobody turns it later for a connection that rclone opens below
+// another one, see guard.
+func rootBelow(c store.Connection) (string, error) {
+	switch {
+	case c.ID == wire.LocalID:
+		return "/", nil
+	case c.Type == "local":
+		root, err := rootOf(c)
+		own, below, _ := encodingsOf(c.Type, c.Options["encoding"])
+		if own != localEncoding { // rclone turns it then where the engine opens the connection, see setNames
+			root = folderOf(root, own)
+		}
+		return turnNames(PathFromDisk(filepath.ToSlash(root)), localEncoding, below), err
+	}
+	return readPath(c, rootPath(c.Root)), nil
 }
 
 // IsLocal reports whether a connection leads to a disk of this computer. It opens nothing.
@@ -396,6 +429,9 @@ func (r *Runtime) open(g *generation, o *opening) {
 func (r *Runtime) newFs(o *opening) (fs.Fs, error) {
 	// Not earlier: from now on, Invalidate finds o and discards it.
 	remote, err := r.remote(o.id)
+	if err == nil {
+		err = r.tryBelow(o.id)
+	}
 	if err != nil {
 		return nil, err
 	}

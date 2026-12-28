@@ -1,6 +1,7 @@
 package rcl
 
 import (
+	"math"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -8,8 +9,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
+	"github.com/rclone/rclone/backend/crypt"
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/sftp"
 	"github.com/rclone/rclone/backend/webdav"
@@ -89,6 +92,71 @@ func rootPath(root string) string {
 	return strings.Join(names, "/")
 }
 
+// encodingsOf returns the encoding of a connection that the engine opens, and that of the same one where rclone opens it below another one.
+// value is its option "encoding". For all but the disk and SFTP, there is no difference, and both are 0.
+//
+// Nobody looks after the paths below another one, as setNames and ownPath do it for the first one. So the disk always gets the two that
+// keepInside gives to servers: without them, a ／ in a path would be a slash, and lead to a place of the engine that nobody has recognised.
+func encodingsOf(provider, value string) (own, below encoder.MultiEncoder, err error) {
+	var chosen, always encoder.MultiEncoder
+	switch provider {
+	case "local":
+		chosen, always = encoder.OS, encoder.EncodeSlash|encoder.EncodeDot
+	case "sftp":
+		chosen = encoder.Base
+	default:
+		return 0, 0, nil
+	}
+	if value != "" {
+		if err := chosen.Set(value); err != nil {
+			return 0, 0, wire.Errorf(wire.CodeOptionInvalid, "%w", err).WithField("encoding")
+		}
+	}
+	return ownEncoding(provider, chosen), chosen | always, nil
+}
+
+// folderOf returns the folder on this computer that rclone opens for a root with an encoding.
+func folderOf(path string, encoding encoder.MultiEncoder) string {
+	drive := filepath.VolumeName(path)
+	names := strings.Split(filepath.ToSlash(path[len(drive):]), "/")
+	for i, name := range names {
+		if name != "." && name != ".." { // see cleanRootPath in backend/local/local.go
+			names[i] = encoding.FromStandardName(name)
+		}
+	}
+	return drive + strings.Join(names, "/")
+}
+
+// readPath returns a path in a connection as rclone reads it where it opens that connection below another one. The engine writes a ／ in a
+// name on a disk as ‛／, and rclone mostly as ／, because of the other encoding.
+func readPath(c store.Connection, path string) string {
+	own, below, _ := encodingsOf(c.Type, c.Options["encoding"]) // the backend says what is wrong with it
+	return turnNames(path, own, below)
+}
+
+// placeOfRead returns where rclone finds a path that it reads like that, so it is the opposite of readPath. If the user has chosen the
+// encoding of a disk, there can be names that the engine cannot write in this connection, but in the built-in one.
+func placeOfRead(c store.Connection, path string) wire.Location {
+	own, below, _ := encodingsOf(c.Type, c.Options["encoding"])
+	at := wire.Location{Connection: c.ID, Path: turnNames(path, below, own)}
+	if c.Type == "local" && own != localEncoding && turnNames(at.Path, own, below) != path {
+		if root, err := rootBelow(c); err == nil {
+			at = wire.Location{Connection: wire.LocalID, Path: strings.TrimLeft(PathFromDisk(folderOf(root+"/"+path, below)), "/")}
+		}
+	}
+	return at
+}
+
+func turnNames(path string, from, to encoder.MultiEncoder) string {
+	if from == to {
+		return path
+	}
+	if !from.Has(encoder.EncodeSlash) {
+		path = exactPath(path)
+	}
+	return to.ToStandardPath(from.FromStandardPath(path))
+}
+
 // ownPath returns a path that passed CheckPath as the listings of the backend write it, or an
 // error if the backend cannot have it.
 func ownPath(f fs.Fs, path string) (string, error) {
@@ -109,12 +177,34 @@ func ownPath(f fs.Fs, path string) (string, error) {
 			return path, nil // see slashIn
 		}
 	default:
+		most := longestName(f)
+		if slices.ContainsFunc(strings.Split(path, "/"), func(name string) bool { return len(name) > most }) {
+			return "", wire.Errorf(wire.CodeBadRequest, "a name in the path is too long for the encrypted folder on which this connection is built").WithField("path")
+		}
 		return path, nil
 	}
 	if encoding.Has(encoder.EncodeSlash) {
 		return path, nil
 	}
 	return exactPath(path), nil
+}
+
+// longestName returns how many bytes a name can have for the encrypted folders that rclone opens below a backend. With a longer one its
+// cipher ends the program, because a union asks its parts in goroutines of its own. A lens refuses such names by itself.
+func longestName(f fs.Fs) int {
+	most := math.MaxInt
+	if below := f.Features().UnWrap; below != nil {
+		most = longestName(below())
+	}
+	for _, part := range partsOf(f) {
+		most = min(most, longestName(part))
+	}
+	if _, isCrypt := f.(*crypt.Fs); isCrypt {
+		// The cipher takes 2,047 bytes, of which a chunker or a compress needs some. And what it makes of a name is longer: less than twice as
+		// long and a block, also with the setting obfuscate.
+		most = max(min(2000, most/2-16), 0)
+	}
+	return most
 }
 
 // PathFromDisk returns the path that the engine uses for a file of this computer, in the

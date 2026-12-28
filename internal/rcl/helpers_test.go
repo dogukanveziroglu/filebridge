@@ -22,17 +22,28 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// fakeStore is the in-memory store with four differences: saves of rclone can fail, Add replaces a connection, as an
-// edit will do, something can happen between two reads, and an edit can take long. Reads go on meanwhile, as with a slow disk.
+// fakeStore is the in-memory store with some differences: saves of rclone can fail, and reads too, Add replaces a connection, as an
+// edit will do, something can happen between two reads or before Settle, and an edit can take long. Reads go on meanwhile, as with a slow disk.
 type fakeStore struct {
 	*store.Memory
 	mu         sync.Mutex
 	saveErr    error
 	replaceErr error                         // of Edit
 	editing    func(edit func() error) error // what Edit does in place of edit alone, if set
+	onSettle   func() error                  // what comes before Settle, if set
+	locked     int                           // how many of the next reads of a connection fail
 	reads      int                           // of a connection
 	at         int                           // the number of the read before which then runs, or 0
 	then       func()
+}
+
+func (s *fakeStore) Settle(c store.Connection) error {
+	if s.onSettle != nil {
+		if err := s.onSettle(); err != nil {
+			return err
+		}
+	}
+	return s.Memory.Settle(c)
 }
 
 func newFakeStore() *fakeStore { return &fakeStore{Memory: store.NewMemory()} }
@@ -54,6 +65,11 @@ func (s *fakeStore) save(do func() error) error {
 
 func (s *fakeStore) Connection(id string) (store.Connection, error) {
 	s.mu.Lock()
+	if s.locked > 0 {
+		s.locked--
+		s.mu.Unlock()
+		return store.Connection{}, wire.Errorf(wire.CodeStoreLocked, "locked")
+	}
 	s.reads++
 	do := s.then
 	if s.reads != s.at {

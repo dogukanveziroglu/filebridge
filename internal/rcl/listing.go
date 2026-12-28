@@ -2,7 +2,6 @@ package rcl
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -12,8 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/backend/ftp"
@@ -26,37 +25,10 @@ import (
 	"github.com/rclone/rclone/backend/webdav"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/accounting"
-	"github.com/rclone/rclone/lib/encoder"
 )
 
-// CheckPath refuses paths that are wrong for every backend, with bad_request. It does not need
-// the connection, so it can come before anything is asked of a server. Backend.Path knows more.
-func CheckPath(path string) error {
-	reason := ""
-	switch {
-	case strings.HasPrefix(path, "/"):
-		reason = "must not start with /, because it is relative to the root of the connection"
-	case strings.ContainsRune(path, 0):
-		reason = "must not contain a NUL character"
-	default:
-		for segment := range strings.SplitSeq(path, "/") {
-			// Some values of the option "encoding" make rclone turn look-alike characters
-			// into dots and slashes, and the path would leave the root of the connection.
-			// In a real name with such characters rclone puts a quote sign before them.
-			// A server on Windows takes a backslash for a slash.
-			isSeparator := func(c rune) bool { return c == '/' || c == '\\' }
-			for part := range strings.FieldsFuncSeq(encoder.Standard.Decode(segment), isSeparator) {
-				if part == "." || part == ".." {
-					reason = "must not contain . or .."
-				}
-			}
-		}
-	}
-	if reason == "" {
-		return nil
-	}
-	return wire.Errorf(wire.CodeBadRequest, "the path %s", reason).WithField("path")
-}
+// CheckPath is lens.CheckPath. Backend.Path knows more.
+func CheckPath(path string) error { return lens.CheckPath(path) }
 
 // hasEmptySegment reports whether a path that passed CheckPath ends with / or
 // contains //.
@@ -119,6 +91,9 @@ func contentsOf(ctx context.Context, f fs.Fs, dir string) (contents, error) {
 	listing, err := readFolder(ctx, f, dir)
 	if isNotFound(err) {
 		return contents{}, whyMissing(ctx, f, dir)
+	}
+	if err == nil {
+		listing = withHidden(ctx, f, dir, listing)
 	}
 	if err != nil {
 		err = mapError(lostFTP(err, marked(ctx)...), marked(ctx)...)
@@ -269,12 +244,7 @@ func entryName(f fs.Fs, dir, remote string) (string, bool) {
 }
 
 // withRawPath adds the path in another form if JSON would damage it.
-func withRawPath(e wire.Entry) wire.Entry {
-	if !utf8.ValidString(e.Path) {
-		e.PathB64 = base64.RawURLEncoding.EncodeToString([]byte(e.Path))
-	}
-	return e
-}
+func withRawPath(e wire.Entry) wire.Entry { return lens.WithPath(e, e.Path) }
 
 func newEntry(ctx context.Context, f fs.Fs, entry fs.DirEntry, name string, start time.Time) wire.Entry {
 	e := withRawPath(wire.Entry{Name: name, Path: entry.Remote(), Kind: wire.File})
@@ -395,7 +365,7 @@ const WhyHidden = "many FTP servers show names that start with a dot only if the
 
 // IsUnseen reports whether an error of Look means that the server has answered and does not show the
 // name, but that it can be there all the same.
-func IsUnseen(err error) bool { return errors.As(err, new(wire.Unseen)) }
+func IsUnseen(err error) bool { return lens.IsUnseen(err) }
 
 // lookUp finds path by listing its parent.
 func lookUp(ctx context.Context, f fs.Fs, path string) (wire.Entry, error) {
@@ -426,7 +396,7 @@ func find(ctx context.Context, f fs.Fs, path string) (entry wire.Entry, isDead b
 	var found wire.Entry
 	for _, entry := range listing.Entries {
 		// Object stores can have a file and a folder of the same name.
-		if entry.Path == path && found.Kind != wire.Folder {
+		if entry.Path == path && entry.Kind != wire.Foreign && found.Kind != wire.Folder {
 			found = entry
 		}
 	}

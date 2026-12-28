@@ -38,6 +38,9 @@ type Backend struct {
 	locating chan struct{}
 	// Jumps says by the backend of an FTP server whether that begins to send a file where it is told to, once somebody has tried it.
 	Jumps sync.Map
+
+	mu    sync.Mutex
+	whole map[string]version // by path, see isWhole
 }
 
 func newBackend(o *opening, f fs.Fs) *Backend {
@@ -368,7 +371,9 @@ func lookOnDisk(f *local.Fs, path, name string) (wire.Entry, error) {
 	switch {
 	case errors.Is(err, os.ErrNotExist) && strings.HasSuffix(name, fs.LinkSuffix) && isOn(f, "TranslateSymlinks"):
 		return wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "%q stands for a link, which can only be read and copied while the option links of the connection is on", shown(f, path))
-	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.ENAMETOOLONG):
+	case errors.Is(err, syscall.ENAMETOOLONG): // nothing new can get that name either, and a volume has to say so
+		return wire.Entry{}, wire.Errorf(wire.CodePathNotFound, "%q does not exist: %w", shown(f, path), syscall.ENAMETOOLONG)
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
 		return wire.Entry{}, wire.Errorf(wire.CodePathNotFound, "%q does not exist", shown(f, path))
 	case err != nil:
 		return wire.Entry{}, err
@@ -542,7 +547,14 @@ func (b *Backend) Find(ctx context.Context, path string) (fs.Object, wire.Entry,
 		// Reading from a pipe, for example, can wait for ever.
 		return nil, wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "%q is not a regular file", path)
 	case err == nil:
-		return o, newEntry(ctx, b.Fs, o, path[strings.LastIndex(path, "/")+1:], start), nil
+		if err := mayRead(o); err != nil {
+			return nil, wire.Entry{}, err
+		}
+		e := newEntry(ctx, b.Fs, o, path[strings.LastIndex(path, "/")+1:], start)
+		if err := b.isWhole(ctx, path, o, e); err != nil {
+			return nil, wire.Entry{}, err
+		}
+		return o, e, nil
 	case !isNotFound(err) && !errors.Is(err, fs.ErrorIsDir) && !errors.Is(err, fs.ErrorNotAFile):
 		return nil, wire.Entry{}, err
 	}

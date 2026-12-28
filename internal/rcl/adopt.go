@@ -42,6 +42,17 @@ func (r *Runtime) Adopt(typ string, options map[string]string, redactor *redact.
 	return unreadable
 }
 
+// IsEmptySecret reports whether a password in rclone's obscured form is an empty one. For an encrypted folder that is a key which everybody
+// knows.
+func (r *Runtime) IsEmptySecret(typ, name, value string) bool {
+	ri, err := fs.Find(typ)
+	if err != nil || ri.Options.Get(name) == nil || !ri.Options.Get(name).IsPassword || value == "" {
+		return false
+	}
+	plain, err := obscure.Reveal(value)
+	return err == nil && plain == ""
+}
+
 // OtherSecrets returns the names of the secrets in which two connections of one type differ. Those that one of
 // them lacks do not count, and neither do those of a session.
 func (r *Runtime) OtherSecrets(typ string, one, other map[string]string) (names []string) {

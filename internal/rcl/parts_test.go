@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	pkgsftp "github.com/pkg/sftp"
+	"github.com/rclone/rclone/backend/chunker"
 	"github.com/rclone/rclone/backend/ftp"
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/sftp"
@@ -29,12 +31,14 @@ import (
 // See TestConnectionsOfSMB. The lists themselves are tested with servers.
 func TestListsOfRclone(t *testing.T) {
 	for in, names := range map[reflect.Type]map[string]reflect.Type{
-		reflect.TypeFor[sftp.Object]():  {"fs": reflect.TypeFor[*sftp.Fs](), "remote": reflect.TypeFor[string](), "mode": reflect.TypeFor[os.FileMode]()},
-		reflect.TypeFor[local.Object](): {"mode": reflect.TypeFor[os.FileMode]()}, // see modeOf
-		reflect.TypeFor[ftp.Object]():   {"fs": reflect.TypeFor[*ftp.Fs](), "remote": reflect.TypeFor[string](), "info": reflect.TypeFor[*ftp.FileInfo]()},
-		reflect.TypeFor[ftp.FileInfo](): {"precise": reflect.TypeFor[bool]()},
-		reflect.TypeFor[ftp.Fs]():       {"fLstTime": reflect.TypeFor[bool]()},
-		reflect.TypeFor[pkgsftp.File](): {"offset": reflect.TypeFor[int64]()}, // see withoutGaps
+		reflect.TypeFor[sftp.Object]():    {"fs": reflect.TypeFor[*sftp.Fs](), "remote": reflect.TypeFor[string](), "mode": reflect.TypeFor[os.FileMode]()},
+		reflect.TypeFor[local.Object]():   {"mode": reflect.TypeFor[os.FileMode](), "path": reflect.TypeFor[string]()}, // see modeOf and mayRead
+		reflect.TypeFor[chunker.Object](): {"main": reflect.TypeFor[fs.Object](), "chunks": reflect.TypeFor[[]fs.Object](), "unsure": reflect.TypeFor[bool](), "isFull": reflect.TypeFor[bool]()},
+		reflect.TypeFor[chunker.Fs]():     {"nameRegexp": reflect.TypeFor[*regexp.Regexp](), "useMeta": reflect.TypeFor[bool](), "opt": reflect.TypeFor[chunker.Options]()},
+		reflect.TypeFor[ftp.Object]():     {"fs": reflect.TypeFor[*ftp.Fs](), "remote": reflect.TypeFor[string](), "info": reflect.TypeFor[*ftp.FileInfo]()},
+		reflect.TypeFor[ftp.FileInfo]():   {"precise": reflect.TypeFor[bool]()},
+		reflect.TypeFor[ftp.Fs]():         {"fLstTime": reflect.TypeFor[bool]()},
+		reflect.TypeFor[pkgsftp.File]():   {"offset": reflect.TypeFor[int64]()}, // see withoutGaps
 	} {
 		for name, want := range names {
 			if field, _ := in.FieldByName(name); field.Type != want {

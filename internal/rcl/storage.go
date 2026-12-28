@@ -27,6 +27,8 @@ type storage struct {
 	store  store.Store
 	learn  func(typ, name, value string)
 	resave time.Duration
+	// written returns the option in which rclone reads on what a connection is built, see lens.Table.Written.
+	written func(c store.Connection) (option, value string, err error)
 
 	saving sync.Mutex // one Save at a time
 
@@ -169,6 +171,11 @@ func (s *storage) section(section string) map[string]string {
 	values := maps.Clone(c.Options)
 	if values == nil {
 		values = make(map[string]string)
+	}
+	if len(c.BuildsOn) > 0 {
+		if option, value, err := s.written(c); err == nil { // else rclone says that it is missing
+			values[option] = value
+		}
 	}
 	s.mu.Lock()
 	if s.saved != saved {

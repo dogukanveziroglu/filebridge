@@ -450,6 +450,9 @@ func TestLook(t *testing.T) {
 					t.Errorf("%s, %s: %v", id, path, err)
 				}
 			}
+			if _, err := b[0].Look(ctx, strings.Repeat("n", 256)); id != "c_sftp" && (wire.CodeOf(err) != wire.CodePathNotFound || !errors.Is(err, syscall.ENAMETOOLONG)) {
+				t.Errorf("%s, a name that is too long: %v", id, err)
+			}
 			// The listing shows a name that is not on the disk.
 			if _, err := b[0].Look(ctx, "dead"+fs.LinkSuffix); id == "c_translates" && wire.CodeOf(err) != wire.CodeRemoteError {
 				t.Errorf("%s: %v", id, err)
