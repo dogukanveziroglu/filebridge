@@ -174,7 +174,7 @@ func newShownServer(t *testing.T, server testssh.Config, before ...func(n *shown
 	}
 	cfg := rcl.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir(), Store: connections, Redactor: redact.New(), Logger: slog.New(slog.NewTextHandler(n.log, nil))}
 	n.start = func() (err error) {
-		n.realCore, err = startWithFront(n.front, cfg, n.state, filepath.Join(n.state, "mounts.json"),
+		n.realCore, err = startWithFront(n.front, cfg, "", n.state, filepath.Join(n.state, "mounts.json"),
 			func() []string { return []string{n.state, "", filepath.Join(n.home, "stick", "key")} })
 		return err
 	}

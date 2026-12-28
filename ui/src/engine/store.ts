@@ -2,6 +2,7 @@ import { EngineClient, type Fetch } from './client'
 import { EngineError, isAbort, toEngineError } from './errors'
 import { readEvents, type ServerEvent } from './events'
 import { withPlace } from './places'
+import { HandOvers } from './handover'
 import { isProof, newNonce } from './proof'
 import { type HeldSession, markUsed, type SessionStore, wasUsed } from './session'
 import { isInTrash } from './trash'
@@ -101,6 +102,8 @@ const signedOut: State = {
  */
 export class EngineStore {
   readonly client: EngineClient
+  /** Files that are on their way from this page to the engine. That goes on whatever the user looks at. */
+  readonly handOvers = new HandOvers(this)
   private state: State = signedOut
   private readonly listeners = new Set<() => void>()
   private readonly session: SessionStore
@@ -299,6 +302,11 @@ export class EngineStore {
 
   startTransfer(transfer: NewTransfer): Promise<Transfer> {
     return this.replaying(() => this.client.createTransfer(transfer), this.putTransfer)
+  }
+
+  /** Lets the engine copy the files that this page has handed over. */
+  sendDrop(id: string, files: number, signal: AbortSignal): Promise<Transfer> {
+    return this.replaying(() => this.client.sendDrop(id, { files }, signal), this.putTransfer)
   }
 
   /** Brings back what a transfer has put into the trash. The result is another transfer. */

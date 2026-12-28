@@ -117,12 +117,13 @@ type fixture struct {
 	volumes *fakeVolumes
 	changes *fakeChanges
 	walks   *fakeWalks
+	drops   *fakeDrops
 	handler http.Handler
 	log     bytes.Buffer
 }
 
 func newFixture() *fixture {
-	f := &fixture{fake: &fake{}, queue: &fakeQueue{}, volumes: &fakeVolumes{}, changes: &fakeChanges{}, walks: &fakeWalks{}}
+	f := &fixture{fake: &fake{}, queue: &fakeQueue{}, volumes: &fakeVolumes{}, changes: &fakeChanges{}, walks: &fakeWalks{}, drops: &fakeDrops{}}
 	redactor := redact.New()
 	redactor.Add(password)
 	f.handler = New(Config{
@@ -131,6 +132,7 @@ func newFixture() *fixture {
 		Volumes:     f.volumes,
 		Changes:     f.changes,
 		Walks:       f.walks,
+		Drops:       f.drops,
 		Credentials: []Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: []byte("key")}},
 		Address:     address,
 		Logger:      slog.New(redactor.Handler(slog.NewTextHandler(&f.log, &slog.HandlerOptions{Level: slog.LevelDebug}))),

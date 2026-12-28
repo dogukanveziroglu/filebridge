@@ -9,6 +9,9 @@ import type {
   Draft,
   DraftAddress,
   DraftAnswer,
+  Drop,
+  DropFolder,
+  DropPiece,
   Engine,
   Entry,
   EntryKind,
@@ -27,6 +30,7 @@ import type {
   NewConnection,
   NewCopy,
   NewDraft,
+  NewDrop,
   NewFile,
   NewFolder,
   NewImport,
@@ -38,6 +42,7 @@ import type {
   ProviderSummary,
   RestoreTrash,
   RetryChange,
+  SendDrop,
   Session,
   Size,
   Transfer,
@@ -197,6 +202,32 @@ export class EngineClient {
   /** Makes an empty file. Whatever has the name already stays as it is, and the error is `exists`. */
   createFile(id: string, body: NewFile): Promise<Entry> {
     return this.json('POST', path`/v1/connections/${id}/files`, { body })
+  }
+
+  /** Begins to hand over files. Use HandOvers (handover.ts), which does it to the end. */
+  createDrop(body: NewDrop, signal: AbortSignal): Promise<Drop> {
+    return this.json('POST', '/v1/drops', { body, signal })
+  }
+
+  /** Hands over a piece of a file. The same request once more writes it to the same place. */
+  async sendPiece(id: string, piece: DropPiece, bytes: ArrayBuffer, signal: AbortSignal): Promise<void> {
+    const { n, from, size, ...rest } = piece
+    const query = { ...rest, n: String(n), from: String(from), size: String(size) }
+    await this.send('PUT', path`/v1/drops/${id}/content`, { query, bytes, signal })
+  }
+
+  async makeDropFolder(id: string, body: DropFolder, signal: AbortSignal): Promise<void> {
+    await this.send('POST', path`/v1/drops/${id}/folders`, { body, signal })
+  }
+
+  /** Lets the engine copy what it has got. The same request once more gives the same transfer. */
+  sendDrop(id: string, body: SendDrop, signal: AbortSignal): Promise<Transfer> {
+    return this.json('POST', path`/v1/drops/${id}/send`, { body, signal })
+  }
+
+  /** The error is `in_use` with the transfer if it was sent already. */
+  async deleteDrop(id: string, signal: AbortSignal): Promise<void> {
+    await this.send('DELETE', path`/v1/drops/${id}`, { signal })
   }
 
   /** Begins a way through all folders below some places. Use WalkFollower (walks.ts), which follows it to its end. */
@@ -377,13 +408,14 @@ export class EngineClient {
     const headers: Record<string, string> = {}
     if (token !== null) headers['Authorization'] = `Bearer ${token}`
     if (request.body !== undefined) headers['Content-Type'] = 'application/json'
+    if (request.bytes !== undefined) headers['Content-Type'] = 'application/octet-stream'
 
     let response: Response
     try {
       response = await this.fetch(url + queryString(request.query), {
         method,
         headers,
-        body: request.body === undefined ? null : JSON.stringify(request.body),
+        body: request.body === undefined ? (request.bytes ?? null) : JSON.stringify(request.body),
         signal: request.signal ?? null,
         cache: 'no-store',
         credentials: 'omit',
@@ -411,6 +443,8 @@ export class EngineClient {
 
 interface Request {
   body?: object
+  /** A body that is no JSON. */
+  bytes?: ArrayBuffer
   query?: Query
   signal?: AbortSignal | undefined
   anonymous?: boolean

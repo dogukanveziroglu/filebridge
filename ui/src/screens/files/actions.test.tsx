@@ -381,6 +381,8 @@ test('the menu has everything that the keys can do', async () => {
     'DeleteDel',
     'New folderF7',
     'New fileShift+F7',
+    'Upload files…',
+    'Upload a folder…',
     'Copy the list as…',
     'Select allCtrl+A',
     'Reload',

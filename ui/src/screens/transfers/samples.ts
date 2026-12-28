@@ -16,6 +16,7 @@ export function aTransfer(change: Partial<Transfer> = {}): Transfer {
   return {
     id: 't_1',
     operation: 'copy',
+    origin: '',
     sources: [{ connection: 'local', path: 'home/user/Documents/Contracts' }],
     target: { connection: 'c_1', path: 'photos' },
     name: '',

@@ -226,7 +226,6 @@ test('only what is in the clipboard of the system is pasted', async () => {
     [{ 'text/plain': 'a password' }, /something else was copied after these files/],
     // The same name, from another tab or from a file manager.
     [{ 'text/plain': 'empty.txt', 'application/x-filebridge-files': 'another' }, /something else was copied after these files/],
-    [{ 'text/plain': 'empty.txt', Files: '' }, /^Files that were copied in another program cannot be pasted here/],
     [{}, /something else was copied after these files/],
   ]
   for (const [data, text] of others) {
@@ -383,6 +382,18 @@ test('the list goes into the clipboard as the pane shows it, or only what is sel
   expect(await screen.findByText(/something else was copied after these files/)).toBeTruthy()
   await nextTurn()
   expect(list()).toEqual([])
+})
+
+test('a list that could not be read again is not called complete', async () => {
+  show(documents, `${backup}:photos`)
+  await row('Left', 'empty.txt')
+  vi.spyOn(store.client, 'files').mockRejectedValue(new EngineError({ code: 'remote_unreachable', message: 'no answer', retryable: true }))
+  await user.click(pane('Left').getByRole('button', { name: 'Reload' }))
+  await pane('Left').findByText(/This list is old/)
+  await user.pointer({ keys: '[MouseRight]', target: pane('Left').getByRole('grid') })
+  await user.click(screen.getByRole('menuitem', { name: 'Copy the list as…' }))
+  await user.click(within(screen.getByRole('menu', { name: 'Copy the list as' })).getByRole('menuitem', { name: 'Names' }))
+  expect(await screen.findByText(/^The names of \d+ entries can be pasted into another program\. The list is not complete\.$/)).toBeTruthy()
 })
 
 /** Stands in for the browser during a drag. */

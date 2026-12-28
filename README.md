@@ -17,6 +17,8 @@ What it can do now:
 - look for names in all folders below one, and work out how much is in a folder,
 - copy files and whole folders between this computer and servers, and from one server to
   another,
+- copy files and folders that you drop into the browser from other programs, paste there, or choose
+  with *Upload…*, also if the browser is on another computer,
 - go on with a copy by itself after a lost connection or a restart; pause, resume, cancel
   and try again what has failed,
 - verify every copy before it counts as done, and name everything that was not copied, with
@@ -110,9 +112,10 @@ instead:
    beginning in your home folder, on the right the server. Open the folder at the target,
    click a folder on the other side and press *Copy to ...*, or drag it over.
    Cut, copy and paste work too, with the usual keys or a right click. That menu also has *Duplicate*,
-   *New file*, and the list as text for other programs. Files are pasted in the tab that has copied them.
+   *New file*, and the list as text for other programs.
 4. **See how it goes.** The line below the panes shows the copy, *Show details* every file.
-   You can close the page: the engine does the work. After a restart of the engine, open the
+   You can close the page: the engine does the work. Only files from another program have to
+   be handed over first, and the page says when that is over. After a restart of the engine, open the
    screens again with `./filebridge ui`.
 
 If a name exists already at the target, the copy gets a new one, such as `name (2).ext`. At
@@ -121,6 +124,14 @@ only if the new one is newer. The old version of a replaced file goes to the tra
 replace holds for the folder that is open on the other side. If you make it before you have selected
 anything, it holds for both open folders until the first copy. In another folder, filebridge keeps
 both again until you choose it there.
+
+Files from another program, such as the file manager of your desktop, can be dropped into a pane or on a
+folder in it, or pasted with Ctrl+V. *Upload…* below each pane does the same without a mouse. If names
+are in use there, you are asked what shall happen before anything is sent. The browser hands the files to
+filebridge, which keeps them on the computer that it runs on until they are copied, so there has to be room for
+them, and 1 GiB more. If the target is on the same disk, they need twice their room until the copy has ended.
+Leave the page open until everything is handed over. Browsers leave out links, and hand over 100,000 files at a
+time at most. To copy a folder exactly, open it in a pane.
 
 To find something in the folders below, type a part of its name into *Filter* and press *Search all
 folders below*, or Shift+Enter. With `*` or `?` in it, as in `*.pdf`, the text has to fit the whole name.
@@ -753,6 +764,10 @@ The list of transfers and of the trash is a file of its own, `state.db`, on Linu
 `~/.local/state/filebridge`. It is not encrypted: it names files and servers, and says when you have
 used each connection for the last time, but holds no passwords. Without it, filebridge cannot put
 anything back, but the things are still in their folders.
+
+Files that you hand over to the web screens are kept in `~/filebridge/.incoming` until they are copied,
+or in `.incoming` in the folder that you have chosen with `--home`. What could not be copied stays there for
+another try, and is deleted if you remove the transfer from the list.
 
 Nobody can open the connections without their key. If the key is lost, stop the engine and
 move `connections.sealed` and `connections.sealed.bak` to another folder. Then begin again

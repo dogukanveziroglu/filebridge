@@ -235,6 +235,17 @@ test('deleting says what becomes of the trash, and asks once more', async () => 
   expect((await screen.findByRole('dialog')).textContent).not.toContain('trash')
 })
 
+test('while a page hands files over, no button deletes their connection anyway', async () => {
+  await show()
+  fake.drops.create({ target: { connection: 'c_k3v7m2q9ab4x', path: '' }, files: 1, bytes: 1 })
+  await askToDelete('Backup server')
+  const dialog = await screen.findByRole('dialog')
+  await user.click(button('Delete connection', dialog))
+  expect((await screen.findByRole('alert')).textContent).toContain('A page is still handing files over')
+  expect(screen.queryByRole('button', { name: 'Delete anyway' })).toBeNull()
+  expect(fake.connections.some((each) => each.label === 'Backup server')).toBe(true)
+})
+
 test('from the question before a connection goes, one can empty its trash first', async () => {
   await show()
   fake.trash.put('c_k3v7m2q9ab4x', 'photos/a.jpg', file(5), daysAgo(3))
@@ -578,6 +589,8 @@ test('what somebody has written about a connection that has never worked goes al
   await fillIn('Folder', '/other')
   await user.click(button(/^Advanced settings/))
   await fillIn('Description', 'New')
+  // The first answer about the new one is lost.
+  vi.spyOn(store.client, 'connection').mockRejectedValueOnce(new EngineError({ code: 'engine_unreachable', message: 'the engine does not answer', retryable: true }))
   await user.click(button('Save and check'))
   await waitFor(() => expect(requests('DELETE')).toHaveLength(2))
   expect(now()).toEqual([{ ...written, note: `New\n${written.note}`, start: '' }])

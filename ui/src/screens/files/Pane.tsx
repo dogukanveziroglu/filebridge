@@ -1,7 +1,7 @@
 import { type DragEvent, type KeyboardEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { navigate } from '../../app/router'
 import { Button, IconButton, Spinner } from '../../components/Button'
-import { Menu, type MenuItem, type Point } from '../../components/Menu'
+import { Menu, MenuButton, type MenuItem, type Point } from '../../components/Menu'
 import { Name } from '../../components/Name'
 import { toast } from '../../components/Toast'
 import { type Column, VirtualList } from '../../components/VirtualList'
@@ -18,6 +18,7 @@ import { type Clip, writeClipboard } from './clipboard'
 import { ListNotes, LostStart, NoRows } from './Contents'
 import { beginDrag, canDrop, canLead, type Drag, dropFor, isDrag, useSpring } from './drag'
 import styles from './Files.module.css'
+import { type Source, sourcesIn } from './given'
 import { type ListForm, listText, whatText } from './listText'
 import { useMoved } from './moved'
 import { NameDialog } from './NameDialog'
@@ -169,7 +170,10 @@ export interface PaneProps {
   drag: { get: () => Drag | null; set: (drag: Drag | null) => void }
   /** What a drop does otherwise than a copy with the button. The pointer carries it along. */
   dropNote: string | undefined
-  onDrop: (drag: Drag, target: Location, operation: 'copy' | 'move') => void
+  /** `sources` are the files of a drag that comes from another program. */
+  onDrop: (drag: Drag, target: Location, operation: 'copy' | 'move', sources: readonly Source[] | null) => void
+  /** Called when the user begins to choose files in the browser. The result copies them to this place. */
+  onUpload: (target: Location) => (sources: readonly Source[]) => void
 }
 
 export function Pane({
@@ -196,6 +200,7 @@ export function Pane({
   drag,
   dropNote,
   onDrop,
+  onUpload,
 }: PaneProps) {
   const { side, place, view, search, list, chosen, selected, growing } = pane
   const box = useRef<HTMLDivElement>(null)
@@ -204,6 +209,11 @@ export function Pane({
   const [typing, setTyping] = useState(false)
   // The key of the folder that a drop would go into, or "" for the folder of the pane.
   const [over, setOver] = useState<string | null>(null)
+  /** What a drop of files from another program would do. Everything that is dragged from here has a text of its own. */
+  const [hint, setHint] = useState<string | null>(null)
+  const chooser = useRef<HTMLInputElement>(null)
+  /** Takes the files that the user is choosing now. */
+  const upload = useRef<ReturnType<PaneProps['onUpload']> | null>(null)
   const [menu, setMenu] = useState<{ row: Row | null; at: Point; forms?: boolean } | null>(null)
   // The dialog for another name of a row, or for that of something new.
   const [asking, setAsking] = useState<{ what: Row | 'folder' | 'file'; place: Location | null } | null>(null)
@@ -273,6 +283,13 @@ export function Pane({
   const add = (what: 'folder' | 'file') => {
     if (canAdd) setAsking({ what, place })
   }
+  /** The browser can ask for files or for a folder, but not for both at once. */
+  const choose = (areFolders: boolean) => {
+    if (!canAdd || !chooser.current) return
+    upload.current = onUpload(place)
+    chooser.current.webkitdirectory = areFolders
+    chooser.current.click()
+  }
   const selectAll = () => {
     unmark()
     pane.selectAll()
@@ -284,7 +301,7 @@ export function Pane({
       toast({ text: 'The browser does not let filebridge use the clipboard.', tone: 'danger' })
       return
     }
-    const lacks = search ? search.end === null || whyNotAll(search).length > 0 : view.partial || !view.folder?.complete
+    const lacks = search ? search.end === null || whyNotAll(search).length > 0 : view.partial || view.error !== null || !view.folder?.complete
     const isPart = (some.length === list.rows.length || growing) && lacks
     const text = `${what} ${some.length === 1 ? whatText(some) : plural(some.length, 'entry', 'entries')} can be pasted into another program.`
     toast({ text: isPart ? `${text} The list is not complete.` : text, tone: isPart ? 'danger' : 'ok' })
@@ -342,6 +359,7 @@ export function Pane({
       event.preventDefault()
       event.dataTransfer.dropEffect = operation
       setOver(row?.key ?? '')
+      setHint(held.type === 'Files' ? (row ? `Copy to "${visibleText(row.entry.name)}"` : 'Copy here') : null)
     } else if (!row) setOver(null)
     else if (isOurs && target) {
       setOver(null)
@@ -368,7 +386,7 @@ export function Pane({
     }
     event.preventDefault()
     setOver(null)
-    onDrop(held, target, operation)
+    onDrop(held, target, operation, held.type === 'Files' ? sourcesIn(event.dataTransfer) : null)
     drag.set(null)
   }
   const pull = (event: DragEvent, row: Row) => {
@@ -504,6 +522,16 @@ export function Pane({
           <span className={styles['buttons']}>
             <IconButton icon="newFolder" label="New folder" tip="New folder (F7)" disabled={!canAdd} onClick={() => add('folder')} />
             <IconButton icon="newFile" label="New file" tip="New file (Shift+F7)" disabled={!canAdd} onClick={() => add('file')} />
+            <MenuButton
+              icon="upload"
+              iconOnly
+              label="Upload…"
+              disabled={!canAdd}
+              items={[
+                { label: 'Files…', icon: 'file', onSelect: () => choose(false) },
+                { label: 'A folder…', icon: 'folder', onSelect: () => choose(true) },
+              ]}
+            />
             <IconButton icon="edit" label="Rename" tip="Rename (F2)" disabled={!named} onClick={rename} />
             <IconButton
               icon="trash"
@@ -541,6 +569,24 @@ export function Pane({
         </div>
       </div>
       <div ref={dragImage} aria-hidden="true" className={styles['dragImage']} />
+      {over !== null && hint !== null && (
+        <div aria-hidden="true" className={styles['dropHint']}>
+          {hint}
+        </div>
+      )}
+      <input
+        ref={chooser}
+        type="file"
+        multiple
+        hidden
+        aria-label="Files to upload"
+        onChange={({ currentTarget: input }) => {
+          const files = Array.from(input.files ?? [])
+          // The same ones can be chosen once more.
+          input.value = ''
+          if (files.length > 0) upload.current?.(files)
+        }}
+      />
       {menu?.forms && (
         <Menu
           key="forms"
@@ -565,6 +611,7 @@ export function Pane({
           onDelete={remove}
           onDuplicate={duplicate}
           onNew={add}
+          onChoose={choose}
           onSelectAll={selectAll}
           clip={clip}
           onTake={onTake}
@@ -635,6 +682,7 @@ function RowMenu({
   onDelete,
   onDuplicate,
   onNew,
+  onChoose,
   onSelectAll,
   clip,
   onTake,
@@ -658,6 +706,8 @@ function RowMenu({
   onDelete: () => void
   onDuplicate: () => void
   onNew: (what: 'folder' | 'file') => void
+  /** Uploads files, or a folder. */
+  onChoose: (areFolders: boolean) => void
   onSelectAll: () => void
   clip: Clip | null
   onTake: (operation: Clip['operation']) => void
@@ -684,6 +734,8 @@ function RowMenu({
     'separator',
     { label: 'New folder', icon: 'newFolder', shortcut: 'F7', disabled: !canAdd, onSelect: () => onNew('folder') },
     { label: 'New file', icon: 'newFile', shortcut: 'Shift+F7', disabled: !canAdd, onSelect: () => onNew('file') },
+    { label: 'Upload files…', icon: 'upload', disabled: !canAdd, onSelect: () => onChoose(false) },
+    { label: 'Upload a folder…', disabled: !canAdd, onSelect: () => onChoose(true) },
     'separator',
     { label: 'Copy the list as…', disabled: list.rows.length === 0, onSelect: onForms },
     { label: 'Select all', shortcut: 'Ctrl+A', disabled: list.rows.length === 0, onSelect: onSelectAll },

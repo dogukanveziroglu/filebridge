@@ -171,13 +171,16 @@ func (s *Service) Create(ctx context.Context, n wire.NewTransfer) (wire.Transfer
 	if err := check(&n); err != nil {
 		return wire.Transfer{}, err
 	}
-	q := request{operation: n.Operation, name: n.Name, targetHas: n.TargetHas, onConflict: n.OnConflict}
+	q := request{operation: n.Operation, name: n.Name, targetHas: n.TargetHas, onConflict: n.OnConflict, origin: n.Origin}
 	if n.Target != nil {
 		q.target = *n.Target
 	}
 	for _, source := range n.Sources {
 		q.chosen = append(q.chosen, source.Location)
 		q.connections = appendNew(q.connections, source.Connection) // which tell the two kinds of moves apart
+	}
+	if n.Origin != "" { // nobody has chosen these places, and each event has all of them
+		q.chosen = q.chosen[:min(len(q.chosen), mostSources)]
 	}
 	switch {
 	case q.copies():
@@ -200,10 +203,18 @@ func (s *Service) Create(ctx context.Context, n wire.NewTransfer) (wire.Transfer
 			return wire.Transfer{}, err
 		}
 	}
-	return s.add(ctx, func(*sql.Tx) (request, error) { return q, nil })
+	return orNoRoom(s.add(ctx, func(*sql.Tx) (request, error) { return q, nil }))
 }
 
-// add writes down a new transfer, unless another one is in its way.
+// orNoRoom says what add could not do on a full disk. With this code, a page keeps the files that it has handed over, and tries again.
+func orNoRoom(t wire.Transfer, err error) (wire.Transfer, error) {
+	if state.IsFull(err) {
+		err = wire.Errorf(wire.CodeNoRoom, "The disk of this computer is full, so filebridge cannot write down what it has to do. Make room, and try it again: %w", err)
+	}
+	return t, err
+}
+
+// add writes down a new transfer, unless another one is in its way. Whoever calls it explains a full disk.
 func (s *Service) add(ctx context.Context, prepare func(*sql.Tx) (request, error)) (wire.Transfer, error) {
 	id := "t_" + strings.ToLower(rand.Text()[:12])
 	var q request
@@ -218,9 +229,9 @@ func (s *Service) add(ctx context.Context, prepare func(*sql.Tx) (request, error
 		for _, it := range q.items {
 			q.connections = appendNew(q.connections, it.source.Connection)
 		}
-		err = tx.QueryRow(`INSERT INTO transfers (id, operation, connections, target_connection, target_path, target_mount, name, target_has, on_conflict, state, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?) RETURNING n`,
-			id, q.operation, packJSON(q.connections), q.target.Connection, q.target.Path, q.mount, q.name, q.targetHas, q.onConflict, time.Now().UnixMilli()).Scan(&q.n)
+		err = tx.QueryRow(`INSERT INTO transfers (id, operation, connections, target_connection, target_path, target_mount, name, target_has, on_conflict, origin, state, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?) RETURNING n`,
+			id, q.operation, packJSON(q.connections), q.target.Connection, q.target.Path, q.mount, q.name, q.targetHas, q.onConflict, q.origin, time.Now().UnixMilli()).Scan(&q.n)
 		if err == nil {
 			err = exec(tx, sqlf("INSERT INTO sources (transfer, list) VALUES (?, ?)", q.n, packJSON(q.chosen)))
 		}
@@ -369,7 +380,9 @@ func check(n *wire.NewTransfer) error {
 		})
 	}
 	n.Sources = sources
-	if n.OnConflict == wire.Replace || n.OnConflict == wire.Update {
+	// The folder of a drop has a new name each time, so nothing in it has a path that leads there and could replace a part of the same drop.
+	isDropped := strings.HasPrefix(n.Origin, wire.DropOrigin)
+	if !isDropped && (n.OnConflict == wire.Replace || n.OnConflict == wire.Update) {
 		if err := checkGoals(*n); err != nil {
 			return err
 		}
@@ -564,7 +577,7 @@ func has(tx *sql.Tx, query string, args ...any) (found bool, err error) {
 
 func (s *Service) view(t transfer, scanned bool) wire.Transfer {
 	v := wire.Transfer{
-		ID: t.id, Operation: t.operation, Name: t.name,
+		ID: t.id, Operation: t.operation, Name: t.name, Origin: t.origin,
 		State: wire.TransferState(t.state), Scanned: scanned, Files: t.files,
 		Warnings: t.warnings, CreatedAt: t.createdAt, FinishedAt: t.finishedAt,
 	}

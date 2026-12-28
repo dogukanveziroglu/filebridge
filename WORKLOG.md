@@ -1178,3 +1178,33 @@
 - **Tests:** in `TestProgramChangesTheModeOfAFileThatGoes`, the copy could be over before the program looked. It is on its way now for certain.
 - **Result:** each correction has a test that fails without it.
 - **Files:** `internal/connection/change.go`, `internal/rcl/{open,storage}.go`, `internal/engine/core.go`, `internal/volume/{writable,overlay}.go`, `cmd/filebridge/change.go`, `ui/src/screens/{connections,files}/`
+## 2026-12-28 21:07 — More of what a file manager can do
+- **Done:** new empty files, second copies, cut, copy and paste, folders that open during a drag, and lists as text; a search below a folder, and the sizes of folders; files of other programs that are dropped, pasted or uploaded.
+- **Where they met:** a cut or a copy of what a search has found, and a search whose connection leads somewhere else by now, which is forgotten.
+- **Found while joining:** files that a page was still handing over did not count among what depends on a connection. Whoever led it to another server meanwhile was not asked, and the files went there. Now they count (`TestDropWhileItsConnectionChanges`).
+- **Result:** 1,627 tests of the screens, 101 browser tests and all parts of `scripts/test.sh` pass.
+- **Open:** a real file manager, Firefox and Safari were not tried. Two volumes on one disk are not always recognised, so a full disk can still end a copy.
+- **Files:** `internal/{walk,drops}/`, `internal/engine/{folder,walks,drops}.go`, `cmd/filebridge/walk.go`, `ui/src/screens/files/`, `ui/src/engine/handover.ts`, `docs/design/browser.md`
+
+## 2026-12-29 13:12 — More of what a file manager can do, read line by line once more
+- **Found** about searches and sizes:
+  - Two links that lead back made a search, a count and a copy read without an end, where a server shows no times of folders, as web pages do.
+  - At a server that had no connection left, folders that were fine were given up. Now a refusal counts against a folder only if the root of its server has an answer.
+  - If the connection was led elsewhere meanwhile, one result mixed both places. The walk ends and says so.
+- **About files that a page hands over:** what had failed was deleted if the home folder has two paths. On a full disk the page threw away all that it had handed over; now it waits. The room for the copy to the same disk was given away at the moment of sending.
+- **In the screens:** "Replace", "Move to" and "Rename" that were answered for one server also held for the next one, also behind another jump server. "Replace" could take away a file that the question had not named, and "Cancel" did nothing while a disk was silent.
+- **Result:** each correction has a test that fails without it.
+- **Files:** `internal/walk`, `internal/names/loops.go`, `internal/drops`, `internal/queue/plan.go`, `ui/src/screens/files`, `ui/src/engine/handover.ts`
+
+## 2026-12-29 17:55 — More of what a file manager can do, together with the mounted folders
+- **Found** by the same readers, and corrected:
+  - A search at a server that takes no more connections sent a new, wrong password five times. It asks the gate again now if the sign-in has changed meanwhile, and sends it once.
+  - After the computer had slept, a search or a count gave up folders that were fine, because the mounted folder beside it had an answer already. A list that began before the sleep is asked for once more.
+  - A new, empty file could take the name of a file that a program has saved and nobody has sent. It is refused now, as a new folder is.
+  - An upload that waits for a file which needs a decision said that this goes on by itself. It says what helps, and leads there.
+- **Files:** `internal/walk/walk.go`, `internal/engine/{folder,sleep}.go`, `ui/src/screens/files/useUploads.tsx`
+
+## 2026-12-29 22:20 — File uploads with the volume and trash tests
+- **Done** The test engine now has the upload service as soon as connection removal uses it. Restoring from the trash reports `no_room` when the database has no space. The list checks both the connection generation and whether the server follows links.
+- **Result** Reproduced the missing service panic and the raw SQLite error on the upload commit. Both tests then passed three times with the race detector, together with selected connection and list checks. Go vet passed.
+- **Files** `internal/engine/changes_test.go`, `internal/queue/trash.go`, `internal/volume/list.go`.

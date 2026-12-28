@@ -1122,7 +1122,7 @@ func TestNewsFromBeforeAnUpdate(t *testing.T) {
 		b.finish(b.erase("a").ID)
 		b.prepare = func() {
 			b.prepare = nil
-			for _, statement := range slices.Concat(beforeUses, beforeChanges, beforeVolumes, beforeObjects, beforeMoves, beforeNews, []string{"PRAGMA user_version = 4"}) {
+			for _, statement := range slices.Concat(beforeOrigin, beforeUses, beforeChanges, beforeVolumes, beforeObjects, beforeMoves, beforeNews, []string{"PRAGMA user_version = 4"}) {
 				b.mustWrite(statement)
 			}
 			if err := b.db.Close(); err != nil {
@@ -1551,7 +1551,8 @@ func TestForgetEntries(t *testing.T) {
 	})
 }
 
-// On a full disk, the trash cannot be emptied, because nobody can write down what goes. The answer says so.
+// On a full disk, the trash cannot be emptied, because nobody can write down what goes. The answer says so, and only that. Nothing can be put
+// back either.
 func TestEraseOnAFullDisk(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBench(t)
@@ -1559,9 +1560,12 @@ func TestEraseOnAFullDisk(t *testing.T) {
 		pages := b.count("PRAGMA page_count")
 		b.mustWrite(fmt.Sprintf("PRAGMA max_page_count = %d", pages))
 		_, err := b.EraseTrash(context.Background(), b.all(wire.TrashFilter{}))
-		if e := wantCode(t, err, wire.CodeInternal); !strings.Contains(e.Message, "the disk of this computer is full") || !strings.Contains(e.Message, "has deleted nothing") {
+		const text = "the disk of this computer is full, so filebridge cannot write down what it deletes, and has deleted nothing; make a little room first: database or disk is full (13)"
+		if e := wantCode(t, err, wire.CodeInternal); e.Message != text {
 			t.Errorf("got %v", err)
 		}
+		_, err = b.RestoreTrash(context.Background(), b.ids())
+		wantCode(t, err, wire.CodeNoRoom)
 		b.mustWrite("PRAGMA max_page_count = 1000000")
 		b.finish(b.empty().ID)
 		b.clean(t)

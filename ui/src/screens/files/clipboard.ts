@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { toast } from '../../components/Toast'
+import { type Source, sourcesIn } from './given'
 import { listText } from './listText'
 import { useMoved } from './moved'
 import type { Side } from './place'
@@ -45,9 +46,6 @@ function fill(event: ClipboardEvent, text: string, id: string): boolean {
 
 /** Why the clipboard has nothing that can be pasted here, or null if it has this clip. */
 function whyNot(clip: Clip | null, data: DataTransfer | null): string | null {
-  if (data?.types.includes('Files')) {
-    return 'Files that were copied in another program cannot be pasted here. Open their folder in a pane, and copy them from there.'
-  }
   const id = data?.getData(type) ?? ''
   if (!clip) return 'There is nothing to paste. Copy the files in this tab first. What was cut can be pasted only once.'
   // Windows has two characters for the end of a line, and some programs keep only the text.
@@ -58,12 +56,13 @@ function whyNot(clip: Clip | null, data: DataTransfer | null): string | null {
 /**
  * Cut, copy and paste. The keys work in the pane whose list has the focus, which `focused` tells, and if the user has
  * marked a text, that is copied. `pickedIn` is what is selected in a pane. The result of `onPaste` is true if all of
- * it has started.
+ * it has started. `onFiles` gets files that were copied in another program.
  */
 export function useClipboard(
   focused: () => Side | undefined,
   pickedIn: (side: Side) => Picked | null,
   onPaste: (clip: Clip, side: Side) => Promise<boolean>,
+  onFiles: (sources: Source[], side: Side) => void,
 ) {
   const [clip, setClip] = useState<Clip | null>(null)
   useMoved([clip?.picked.from.connection], () => setClip(null))
@@ -99,6 +98,12 @@ export function useClipboard(
     if (!side || !picked) return
     if (event.type === 'paste') {
       event.preventDefault()
+      const sources = sourcesIn(event.clipboardData)
+      if (sources.length > 0) {
+        setClip(null) // something else was copied after it
+        onFiles(sources, side)
+        return
+      }
       const why = whyNot(clip, event.clipboardData)
       if (why === null && clip) void paste(clip, side)
       else {

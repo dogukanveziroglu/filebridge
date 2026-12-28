@@ -1,4 +1,4 @@
-import { type DragEvent, useEffect, useRef } from 'react'
+import { type DragEvent, useEffect, useEffectEvent, useRef } from 'react'
 import type { Location } from '../../engine/types'
 import type { Side, Trail } from './place'
 import { areIn, type Picked, refusal } from './requests'
@@ -42,8 +42,45 @@ function whenOver(row: Element, onEnd: () => void): void {
   document.addEventListener('pointermove', () => !row.isConnected && end(), { signal, capture: true })
 }
 
-/** With Shift, a drop moves. */
-export const dropFor = ({ shiftKey }: DragEvent): 'copy' | 'move' => (shiftKey ? 'move' : 'copy')
+/** Something from another program. Only the drop itself says which files these are, and until then it has no rows. */
+export const fromOutside = (): Drag => ({ type: 'Files', from: { connection: '', path: '' }, rows: [], opened: new Map(), pointer: { at: '', isStill: false } })
+
+/**
+ * Calls `begin` when files from another program are over the page, again and again, and `end` when they have left it without a drop. The
+ * browser never says that the user has given up. Some also say in the middle of the page that nothing comes next, so it is
+ * only over if the next event stays away.
+ */
+export function useOutside(begin: () => void, end: () => void): void {
+  const onOver = useEffectEvent(begin)
+  const onEnd = useEffectEvent(end)
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const over = ({ dataTransfer }: globalThis.DragEvent) => {
+      clearTimeout(timer)
+      if (dataTransfer?.types.includes('Files')) onOver()
+    }
+    const leave = ({ relatedTarget }: globalThis.DragEvent) => {
+      clearTimeout(timer)
+      if (!relatedTarget) timer = setTimeout(onEnd, 600)
+    }
+    const drop = () => clearTimeout(timer)
+    window.addEventListener('dragover', refuseFiles)
+    // Before the rows and the panes, which ask what is being dragged.
+    window.addEventListener('dragover', over, true)
+    window.addEventListener('dragleave', leave, true)
+    window.addEventListener('drop', drop, true)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('dragover', refuseFiles)
+      window.removeEventListener('dragover', over, true)
+      window.removeEventListener('dragleave', leave, true)
+      window.removeEventListener('drop', drop, true)
+    }
+  }, [])
+}
+
+/** With Shift, a drop moves. What comes from another program is only copied: nobody here knows where it is. */
+export const dropFor = ({ shiftKey, dataTransfer }: DragEvent): 'copy' | 'move' => (shiftKey && !dataTransfer.types.includes('Files') ? 'move' : 'copy')
 
 /** Whether a drop can go to a folder. In its own folder it is a slip of the hand, and not a wish for a second copy. */
 export function canDrop(drag: Drag, operation: 'copy' | 'move', target: Location): boolean {
@@ -83,9 +120,9 @@ export function isDrag(event: DragEvent, drag: Drag | null): drag is Drag {
   return drag !== null && event.dataTransfer.types.includes(drag.type)
 }
 
-/** Keeps the browser from leaving the page for a file that is dropped from the desktop. */
-export function refuseFiles(event: DragEvent): void {
-  if (event.defaultPrevented || !event.dataTransfer.types.includes('Files')) return
+/** Keeps the browser from leaving the page for a file that is dropped where it cannot go, also beside the panes. */
+function refuseFiles(event: globalThis.DragEvent): void {
+  if (event.defaultPrevented || !event.dataTransfer?.types.includes('Files')) return
   event.preventDefault()
   event.dataTransfer.dropEffect = 'none'
 }

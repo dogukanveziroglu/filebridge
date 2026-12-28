@@ -16,6 +16,7 @@ const media = 'c_w5t2hn6p3rzd'
 const website = 'c_h8d3k6v9n2qs'
 const printShop = 'c_p2f6s3u7k4vb'
 const nas = 'c_z3m5x7c2h6fq'
+const documents = 'local:home/user/Documents'
 const webServer = 'c_a6n3g5z2wq7t'
 
 let fake: FakeEngine
@@ -268,6 +269,19 @@ test('a server that is away is waited for, and one that wants something gets it 
   expect(pane('Left').queryByRole('alert')).toBeNull()
 })
 
+test('a search whose connection was changed meanwhile says that, and not that it has waited', async () => {
+  const connection = fake.connections.find(({ id }) => id === backup)
+  if (!connection) throw new Error('no connection')
+  fake.walks.pace = 0
+  show(`${backup}:`)
+  await search('IMG')
+  await waitFor(() => expect(fake.walks.all).toHaveLength(1))
+  connection.fails = ['changed', 'This connection was changed meanwhile and can lead to other files. Begin again.']
+  fake.walks.giveUp()
+  expect(await pane('Left').findByText(/^This connection was changed meanwhile and can lead to other files\. Begin again\. 1 folder could not be read/)).toBeTruthy()
+  expect(pane('Left').queryByText(/for too long/)).toBeNull()
+})
+
 test('a search that cannot begin says why, and one that has waited too long says what is missing', async () => {
   show(`${nas}:`)
   expect(await pane('Left').findByText('The server cannot be reached')).toBeTruthy()
@@ -346,6 +360,51 @@ test('a hit leads to its folder, and is selected there', async () => {
   expect(pane('Left').queryByRole('region', { name: 'Search' })).toBeNull()
 })
 
+test('a hit in a long folder is in sight when somebody goes to it, also if the folder was known already', async () => {
+  show(`${backup}:photos/2023 Garden`)
+  await search('IMG_00400')
+  await hasEnded()
+  await choose('Left', 'IMG_00400', 'Go to its folder')
+  const chosen = await row('Left', 'IMG_00400')
+  expect(chosen.getAttribute('aria-selected')).toBe('true')
+  expect(pane('Left').getByRole('grid').getAttribute('aria-activedescendant')).toBe(chosen.id)
+  // Whoever goes on and comes back does not begin there again.
+  await user.click(button('Left', 'Folder above'))
+  await waitFor(() => expect(address()['left']).toBe(`${backup}:photos`))
+  await user.dblClick(await row('Left', '2023 Garden'))
+  const first = await row('Left', 'IMG_00001')
+  await waitFor(() => expect(pane('Left').getByRole('grid').getAttribute('aria-activedescendant')).toBe(first.id))
+})
+
+test('a link to the folder that was searched shows the folder and not the hits', async () => {
+  reports()
+  show(documents, 'local:srv')
+  await search('reports.txt', 'Right')
+  await hasEnded('Right')
+  expect(names('Right')).toEqual(['reports.txt'])
+  act(() => navigate('files', { right: 'local:srv' }))
+  await row('Right', 'backup')
+  expect(pane('Right').queryByRole('region', { name: 'Search' })).toBeNull()
+})
+
+test('a link that names both panes shows the folder in each of them, and the back button still leads to the hits', async () => {
+  reports()
+  show('local:srv', documents)
+  await search('reports.txt')
+  await hasEnded()
+  // As "Open in Files" makes it for a connection with a folder for downloads.
+  act(() => navigate('files', { left: 'local:srv', right: `${backup}:photos`, side: 'right' }))
+  await row('Right', '2023 Garden')
+  await row('Left', 'backup')
+  expect(pane('Left').queryByRole('region', { name: 'Search' })).toBeNull()
+
+  await search('reports.txt')
+  await hasEnded()
+  act(() => navigate('files', { left: 'local:srv', right: documents }))
+  await row('Right', 'empty.txt')
+  expect(names('Left')).toEqual(['reports.txt'])
+})
+
 test('hits from many folders are copied at once, and what is in a folder goes along with it', async () => {
   reports()
   show('local:srv', `${backup}:daily`)
@@ -397,6 +456,32 @@ test('what was deleted stays in sight as deleted, and is a normal hit again when
   await work(5)
   await waitFor(async () => expect((await reportsFolder()).textContent).not.toContain('deleted'))
   expect((await row('Left', 'Report 1.pdf')).textContent).not.toContain('deleted')
+})
+
+test('what was deleted is no normal hit after a look into another folder, also when the transfer is off the list', async () => {
+  reports()
+  show('local:srv', `${backup}:daily`)
+  const lookAway = async (meanwhile: () => Promise<unknown>) => {
+    await user.dblClick(await row('Left', '2024'))
+    await row('Left', 'old')
+    await meanwhile()
+    await user.click(button('Left', 'Back'))
+  }
+  const clear = () => act(() => store.clearTransfers())
+  node('local', 'srv/2025').children.set('reports 2024.txt', file(8))
+  await search('2024')
+  await hasEnded()
+  await user.click(await row('Left', 'reports 2024.txt'))
+  await user.keyboard('{Delete}')
+  await work(5)
+  const isDeleted = () => waitFor(async () => expect((await row('Left', 'reports 2024.txt')).textContent).toMatch(/, deleted/))
+  await isDeleted()
+  await lookAway(clear)
+  await isDeleted()
+  await lookAway(async () => {})
+  await isDeleted()
+  await user.click(await row('Left', 'reports 2024.txt'))
+  expect(button('Left', /^Delete/)).toHaveProperty('disabled', true)
 })
 
 test('a deletion that did not work, or that nobody knows of any more, leaves a doubt and no lie', async () => {

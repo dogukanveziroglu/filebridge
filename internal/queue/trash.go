@@ -859,7 +859,7 @@ func (all askers) refuse(e trashRow) error {
 
 // restore makes a transfer that brings back what choose returns. also belongs to the same transaction, unless it is nil.
 func (s *Service) restore(ctx context.Context, choose func(tx *sql.Tx) ([]trashRow, error), also func(tx *sql.Tx) error) (wire.Transfer, error) {
-	return s.add(ctx, func(tx *sql.Tx) (request, error) {
+	return orNoRoom(s.add(ctx, func(tx *sql.Tx) (request, error) {
 		rows, err := choose(tx)
 		if err != nil {
 			return request{}, err
@@ -873,7 +873,7 @@ func (s *Service) restore(ctx context.Context, choose func(tx *sql.Tx) ([]trashR
 			})
 		}
 		return q, nil
-	})
+	}))
 }
 
 // nextFromTrash finds the place of what an item brings back, which can have changed since the transfer

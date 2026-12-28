@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { linkTo } from '../../app/router'
 import { Button, IconButton } from '../../components/Button'
 import { ProgressBar } from '../../components/Progress'
@@ -27,6 +27,7 @@ import {
   hasLeftTrash,
   isDuplicate,
   isAtOriginals,
+  isFromPage,
   isOriginal,
   isTooEarly,
   needsALook,
@@ -38,6 +39,7 @@ import {
   progressOf,
   shownWarnings,
   statusOf,
+  titleOf,
   unclearOf,
   unsettledOf,
   upToDate,
@@ -61,6 +63,7 @@ export function Lines({
   onPutBack,
   onAsk,
   onHide,
+  children,
 }: {
   lines: readonly Started[]
   /** The way back of these transfers is being asked for. */
@@ -69,6 +72,8 @@ export function Lines({
   /** The line with a question that is open, or null. */
   onAsk: (line: Started | null) => void
   onHide: (line: Started) => void
+  /** Lines for what is no transfer yet. */
+  children: ReactNode
 }) {
   const { data } = useTransfers()
   const { data: connections } = useConnections()
@@ -94,7 +99,7 @@ export function Lines({
     if (isAtOriginals(whole)) return `${copiedText(whole)} ${running} the originals to the trash`
     const [first] = whole.sources
     if (doingOf(whole) === 'rename' && first) return `${running} "${visibleText(nameOf(first.path))}"`
-    const what = `${running} ${plural(whole.sources.length, 'entry', 'entries')}`
+    const what = `${running} ${isFromPage(whole) ? visibleText(titleOf(whole, connections)) : plural(whole.sources.length, 'entry', 'entries')}`
     return whole.target ? `${what} to ${visibleText(placeName(whole.target, connections))}` : what
   }
 
@@ -106,6 +111,7 @@ export function Lines({
           <span key={whole.id}>{newsOf(whole)}</span>
         ))}
       </p>
+      {children}
       {shown.map(({ line, whole, parts }, index) => (
         <Line
           key={whole.id}
@@ -113,6 +119,7 @@ export function Lines({
           about={say(whole)}
           parts={parts}
           leftOut={line.leftOut}
+          note={line.note}
           copies={line.copies && placeName(line.copies, connections)}
           isLast={index === 0}
           restoring={isPuttingBack(parts.map(({ id }) => id))}
@@ -134,6 +141,7 @@ function Line({
   about: { text, tone: own },
   parts,
   leftOut,
+  note,
   copies,
   isLast,
   restoring,
@@ -145,6 +153,7 @@ function Line({
   about: { text: string; tone: Tone | null }
   parts: readonly Transfer[]
   leftOut: string
+  note: string | undefined
   /** Where the copies of the originals are that this puts back. */
   copies: string | undefined
   isLast: boolean
@@ -229,6 +238,12 @@ function Line({
         <p className={styles['leftOut']}>
           <Icon name="warning" />
           {leftOut}
+        </p>
+      )}
+      {note && (
+        <p className={styles['below']}>
+          <Icon name="info" />
+          {note}
         </p>
       )}
     </>

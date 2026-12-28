@@ -86,6 +86,7 @@ TestNoSpaceAtTheTargetOfAMove 38 TestCutConnectionsDuringAMoveBetweenServers 30
 TestTroubleInAnObjectStore 1200 TestSilentObjectStore 500 TestKilledInAnObjectStore 350 TestCancelledInAnObjectStore 110
 TestKilledOnRealServers 250 TestObjectStoreOnRealServers 60 TestLockedFilesOnRealServers 5 TestRealObjectStoresAndAnotherConnection 10
 TestFindThroughAnOutage 45 TestFindWithManyRequests 20 TestFindVeryMany 10
+TestDropWithAFailure 40 TestKilledDuringADrop 20
 TestManyFilesInAnObjectStore 90 TestObjectStoreIsAway 60 TestPauseAndCancelInAnObjectStore 50 TestCancelledDuringTheTryOut 20
 
 internal/rcl/transfer:
@@ -168,7 +169,7 @@ programs() { # NUMBER OF
 			TestEmptyTheTrashOfOneMove TestWrittenIntoAnOriginalInTheTrash TestMovesBetweenConnectionsInTheWay \
 			TestOriginalsThatChangeMeanwhileStay TestMoveBetweenTwoWaysToOneFolder TestLinksOnAServerGoWithoutWhatTheyLeadTo \
 			TestMoveBetweenConnectionsWithAMountedDisk TestQuestionBeforeManyCopiesInAnObjectStore TestQuestionWithoutASizeInAnObjectStore \
-			TestMoveFromRealServers TestMoveToRealServers TestFindAndSizeOnRealServers
+			TestMoveFromRealServers TestMoveToRealServers TestFindAndSizeOnRealServers TestDropsOnAFullDisk
 		local server
 		for server in MinIO Versity; do
 			need programs TestObjectStoreOnRealServers/$server TestKilledOnRealServers/$server TestRealObjectStoresAndAnotherConnection/$server \

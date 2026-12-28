@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
@@ -433,6 +434,47 @@ func (p *place) label() string {
 		p.t.Fatal(err)
 	}
 	return c.Label
+}
+
+// Files that somebody drops from the disk into a pane, or chooses in the browser, on their way to a server; ui/e2e/upload.spec.ts.
+func TestUploadInBrowser(t *testing.T) {
+	home, files := t.TempDir(), t.TempDir()
+	s := startScreens(t, "HOME="+home)
+	given := map[string]string{
+		"Çalışma/film.mov": large("film"), "Çalışma/ığdır.txt": "a journey", "Çalışma/empty.txt": "", "Çalışma/empty/": "",
+		"index.html": "<p>new", "new.css": "p {}", "one/report.pdf": "one", "two/report.pdf": "two",
+	}
+	for n := range 250 {
+		given[fmt.Sprintf("Çalışma/notes/note %d.txt", n)] = fmt.Sprint("note ", n)
+	}
+	put(t, files, given)
+	server := overSFTP(s.engine, t.TempDir(), "")
+	put(t, server.root, map[string]string{"web/index.html": "<p>old", "web/img/": ""})
+	here := readTree(t, files) // before the link, which the browser leaves out
+	if err := os.Symlink("film.mov", filepath.Join(files, "Çalışma", "link")); err != nil {
+		t.Fatal(err)
+	}
+	s.browse("upload", map[string]func() any{
+		"places":   func() any { return map[string]string{"home": home[1:], "server": server.connection, "files": files} },
+		"incoming": func() any { return append([]string{}, s.incoming()...) },
+	})
+	want := tree{"web/": "", "web/img/": "", "web/index.html": here["index.html"], "web/new.css": here["new.css"]}
+	for name, content := range here {
+		if strings.HasPrefix(name, "Çalışma/") {
+			want["web/img/"+name] = content
+		}
+	}
+	want["web/report.pdf"], want["web/report (2).pdf"] = here["one/report.pdf"], here["two/report.pdf"]
+	got := readTree(t, server.root)
+	for name := range got {
+		if strings.Contains(name, ".filebridge-trash/") {
+			delete(got, name)
+		}
+	}
+	compareTrees(t, "the server", got, want)
+	if trash := server.trash(); len(trash) != 1 || trash[0].Path != "web/index.html" {
+		t.Errorf("in the trash is %+v", trash)
+	}
 }
 
 // Things go for good from the page of the trash: one entry, all of a server, and then all; ui/e2e/trash.spec.ts.

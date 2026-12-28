@@ -64,7 +64,7 @@ export function TransfersScreen() {
               title="This transfer is not in the list"
               action={<Button onClick={() => navigate('transfers', {}, { replace: true })}>Show all transfers</Button>}
             >
-              It was removed from the list, or the address is wrong. Removing a transfer deletes no file.
+              It was removed from the list, or the address is wrong. Removing a transfer deletes nothing that was copied.
             </EmptyState>
           </Transfers>
         </Screen>

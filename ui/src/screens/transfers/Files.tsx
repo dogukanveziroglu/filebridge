@@ -15,7 +15,7 @@ import styles from './Files.module.css'
 import { emptyText, type FilterName, filters } from './filters'
 import { ItemList } from './items'
 import { OldNote } from './Parts'
-import { baseName, copiesFiles, folderOf, isOriginal, itemReason, itemStatus, placeName, verifiedText } from './words'
+import { aBrowser, baseName, copiesFiles, folderOf, isFromPage, isOriginal, itemReason, itemStatus, placeName, verifiedText } from './words'
 
 /**
  * The last row while more files follow. The list makes it only when it comes into sight, and
@@ -188,7 +188,7 @@ function FileDialog({ item, transfer, onClose }: { item: TransferItem; transfer:
           </>
         )}
         <dt>From</dt>
-        <dd>{visibleText(placeName(item.source, connections))}</dd>
+        <dd>{isFromPage(transfer) ? aBrowser : visibleText(placeName(item.source, connections))}</dd>
         {item.target && (
           <>
             <dt>To</dt>

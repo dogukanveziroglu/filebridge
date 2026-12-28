@@ -111,3 +111,33 @@ func TestMountOfAFolderThatGoes(t *testing.T) {
 	stop.Store(true)
 	other.Wait()
 }
+
+func TestOnOneDisk(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "one/", "two/")
+	at := func(name string) string { return filepath.Join(dir, name) }
+	if !OnOneDisk(at("one"), at("two")) {
+		t.Error("two folders beside each other are on two disks")
+	}
+	if OnOneDisk(at("one"), at("gone")) || OnOneDisk(at("gone"), at("gone")) {
+		t.Error("nobody can say where a folder is that is gone")
+	}
+	if runtime.GOOS == "linux" && OnOneDisk(at("one"), "/proc") {
+		t.Error("/proc is on the disk of the test")
+	}
+}
+
+func TestRoomOnDisk(t *testing.T) {
+	if room, err := RoomOnDisk(t.TempDir()); err != nil || room <= 0 {
+		t.Errorf("%d %v", room, err)
+	}
+	if _, err := RoomOnDisk(filepath.Join(t.TempDir(), "gone")); err == nil {
+		t.Error("a folder that is gone has room")
+	}
+	// It has no size, as a disk in memory without a limit. That says that nothing is free, and takes files all the same.
+	if runtime.GOOS == "linux" {
+		if room, err := RoomOnDisk("/proc"); err == nil {
+			t.Errorf("a disk without a size has room for %d bytes", room)
+		}
+	}
+}

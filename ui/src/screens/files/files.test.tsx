@@ -383,7 +383,7 @@ test('a small slip with the mouse copies nothing, and neither does a drag from e
   // A file from the desktop would take the place of the page if nobody refused it.
   const desktop = carrier()
   desktop.setData('Files', '')
-  expect(dragOver(await row('Right', 'photos'), desktop)).toBe('none')
+  expect(dragOver(screen.getByRole('button', { name: /^If a name exists/ }), desktop)).toBe('none')
   expect(fake.transfers.list()).toEqual([])
 })
 

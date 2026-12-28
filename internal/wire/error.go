@@ -46,6 +46,7 @@ const (
 	CodeFileInvalid        Code = "file_invalid"
 	CodeCannotWrite        Code = "cannot_write"
 	CodeMountUnavailable   Code = "mount_unavailable" // this computer cannot show servers as folders
+	CodeNoRoom             Code = "no_room"           // on a disk of this computer
 )
 
 // Status returns the HTTP status that belongs to the code.
@@ -74,6 +75,8 @@ func (c Code) Status() int {
 		return http.StatusServiceUnavailable
 	case CodeRemoteTimeout:
 		return http.StatusGatewayTimeout
+	case CodeNoRoom:
+		return http.StatusInsufficientStorage
 	default:
 		return http.StatusInternalServerError
 	}

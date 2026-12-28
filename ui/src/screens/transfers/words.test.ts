@@ -225,6 +225,18 @@ describe('names', () => {
     expect(folderOf(at('a/bc/d.txt'), from('a/b'))).toBe('a/bc') // "a/b" is another folder
     expect(folderOf(at('a/d.txt'), from(''))).toBe('a')
   })
+
+  test('files from a page come from no folder that anybody knows', () => {
+    const folder = 'home/user/filebridge/.incoming/d_1'
+    const sources = [`${folder}/docs`, `${folder}/a.txt`].map((path) => ({ connection: 'local', path }))
+    const dropped = aTransfer({ origin: 'drop:d_1', sources, files: files(214, 0) })
+    expect(titleOf(dropped, connections)).toBe('214 files')
+    expect(titleOf({ ...dropped, files: files(0, 0) }, connections)).toBe('docs and a.txt')
+    expect(titleOf({ ...dropped, sources: sources.slice(0, 1) }, connections)).toBe('docs')
+    expect(routeOf(dropped, connections)[0]).toEqual({ word: 'From', place: 'a browser' })
+    const inside = (path: string) => folderOf(anItem({ source: { connection: 'local', path: `${folder}/${path}` } }), dropped)
+    expect([inside('a.txt'), inside('docs/2024/b.txt'), inside('others/c.txt')]).toEqual(['', 'docs/2024', 'others'])
+  })
 })
 
 describe('the state of a file', () => {

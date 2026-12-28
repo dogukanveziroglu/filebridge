@@ -12,6 +12,7 @@ const notForBrowsers = ['RuntimeFile', 'Ticket', 'Error']
 // Where this side says more than a plain "string".
 const narrower: Record<string, string> = {
   'NewTransfer.on_conflict': 'OnConflict',
+  'NewDrop.on_conflict': 'OnConflict',
   'Check.trash': "Way | ''",
   'TrustDecision.decision': "'accept' | 'replace'",
 }

@@ -170,6 +170,7 @@ test('a transfer that went well is removed at once, one with failed files only a
   await user.click(rowOf('Contracts').getByRole('button', { name: 'Remove from the list' }))
   const dialog = within(screen.getByRole('dialog', { name: 'Remove this transfer from the list?' }))
   expect(dialog.getByText(/3 of 38 files failed/)).toBeTruthy()
+  expect(dialog.getByText('No file is deleted.')).toBeTruthy()
   await user.click(dialog.getByRole('button', { name: 'Remove from the list' }))
   await screen.findByRole('heading', { name: 'No transfers' })
 })

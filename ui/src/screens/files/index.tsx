@@ -5,6 +5,7 @@ import { MenuButton } from '../../components/Menu'
 import { SplitPane } from '../../components/SplitPane'
 import { panelProps, TabList } from '../../components/Tabs'
 import { toast } from '../../components/Toast'
+import { useEngine } from '../../engine/hooks'
 import type { Entry, Location } from '../../engine/types'
 import { cx } from '../../lib/cx'
 import { useKeptFocus } from '../../lib/focus'
@@ -12,9 +13,10 @@ import { formatCount } from '../../lib/format'
 import { useMediaQuery } from '../../lib/media'
 import { visibleText } from '../../lib/text'
 import { useClipboard } from './clipboard'
-import { type Drag, refuseFiles } from './drag'
+import { type Drag, fromOutside, useOutside } from './drag'
 import styles from './Files.module.css'
 import { Lines } from './Lines'
+import { hasMoved, useMoved } from './moved'
 import { MoveQuestion } from './MoveQuestion'
 import { focusList, listOf, Pane } from './Pane'
 import { nameOf, paneNames, pathIn, placeAt, placeText, readPlace, samePlace, type Side, sides } from './place'
@@ -23,11 +25,14 @@ import { keyFor, toRows, visibleRows } from './rows'
 import { load, type Rule, safeRule, save } from './saved'
 import { type PaneState, usePane } from './usePane'
 import { useTasks } from './useTasks'
+import { useUploads } from './useUploads'
 
 /** Why nothing can be copied or moved. */
 const noTarget = 'The other pane has no folder that could be read. Open one there first'
 
 const other = (side: Side): Side => (side === 'left' ? 'right' : 'left')
+/** Why nothing can be pasted among hits. */
+const notHere = 'this pane shows what a search has found, from many folders. Go back to the folder first'
 /** The pane whose list the keys go to. */
 const focused = () => sides.find((side) => listOf(side) === document.activeElement)
 
@@ -83,6 +88,9 @@ export function FilesScreen() {
   // It ends with the page, and is only for the buttons and keys that say "Copy to".
   const [replacing, setReplacing] = useState<Replacing | null>(null)
   const { into = {} } = replacing ?? {}
+  const leaves = (side: Side) => setReplacing((now) => now && { ...now, into: { ...now.into, [side]: null } })
+  useMoved([into.left?.connection], () => leaves('left'))
+  useMoved([into.right?.connection], () => leaves('right'))
   const isInto = (side: Side) => side in into && samePlace(into[side] ?? null, panes[side].place)
   const ruleFrom = (side: Side): Rule => (replacing && isInto(other(side)) ? replacing.rule : onConflict)
   // Whoever looks at the target makes that pane the active one, and the next copy still comes from the other one.
@@ -97,10 +105,15 @@ export function FilesScreen() {
   const { short, note } = rules[present]
   const narrow = useMediaQuery('(max-width: 719px)')
   const tabs = useId()
+  const engine = useEngine()
   const drag = useRef<Drag | null>(null)
+  /** The connections as they were when it has begun. */
+  const before = useRef(engine.getState().connections.data)
   const tasks = useTasks()
+  const uploads = useUploads(tasks.adopt)
   /** A drop with Shift, as long as nobody has said what to do with it. */
   const [dropped, setDropped] = useState<{ picked: Picked; target: Location; to: string; note: string | undefined; seen: readonly Entry[] } | null>(null)
+  useMoved([dropped?.picked.from.connection, dropped?.target.connection], () => setDropped(null))
 
   const pickedIn = (side: Side): Picked | null => {
     const { place, chosen, growing } = panes[side]
@@ -122,16 +135,42 @@ export function FilesScreen() {
   const clipboard = useClipboard(focused, pickedIn, async ({ operation, picked }, side) => {
     const { place: target, view, search } = panes[side]
     if (!target || !view.folder || search) {
-      const why = search ? 'this pane shows what a search has found, from many folders. Go back to the folder first' : 'this folder has not been read'
+      const why = search ? notHere : 'this folder has not been read'
       toast({ text: `Nothing was pasted, because ${why}.`, tone: 'danger' })
       return false
     }
     const { isWhole } = await tasks.run(picked, operation === 'copy' ? { operation, target, onConflict } : { operation, target, onConflict, seen: seenIn(side) })
     return isWhole
+  }, (sources, side) => {
+    const { place: target, search } = panes[side]
+    if (target && !search) uploads.giveTo(target, true)(sources)
+    else toast({ text: `Nothing was pasted, because ${notHere}.`, tone: 'danger' })
   })
 
   // A drag that has ended somewhere else has only looked into the folders that it has opened.
   const [ended, setEnded] = useState<Drag | null>(null)
+  const endDrag = () => {
+    // The panes are drawn once more before one of them goes back.
+    if (drag.current) setEnded(drag.current)
+    drag.current = null
+  }
+  const beginDrag = (next: Drag) => {
+    drag.current = next
+    before.current = engine.getState().connections.data
+  }
+  /** What is being dragged. Its rows are none of the server to which the connection leads since then. */
+  const dragged = () => {
+    if (drag.current && hasMoved(drag.current.from.connection, before.current, engine.getState().connections.data ?? [])) endDrag()
+    return drag.current
+  }
+  useOutside(
+    () => {
+      if (drag.current?.type !== 'Files') drag.current = fromOutside()
+    },
+    () => {
+      if (drag.current?.type === 'Files') endDrag()
+    },
+  )
   const goBack = useEffectEvent(({ opened }: Drag) => {
     if (opened.size === 0) return
     const [toLeft, toRight] = sides.map((side) => {
@@ -170,8 +209,11 @@ export function FilesScreen() {
     // oxlint-disable-next-line react/set-state-in-effect
     if (isLeft) endChoice()
   }, [isLeft])
-  // A link to one pane is meant to be seen, also where only one of them has room.
-  useCompleteAddress(left.place, right.place, setActive)
+  // A link to one pane is meant to be seen, also where only one of them has room, and the folder and not what a search has found in it.
+  useCompleteAddress(left.place, right.place, (side, named) => {
+    setActive(side)
+    for (const each of named) if (panes[each].search) panes[each].closeSearch()
+  })
   // The keys work from the start, and also when the browser went back to another folder, whose
   // new list has taken the place of the one with the focus. The link that leads to this screen
   // has done its work.
@@ -264,17 +306,18 @@ export function FilesScreen() {
           focusList(other(side))
         }}
         drag={{
-          get: () => drag.current,
-          set: (next) => {
-            // With null, it is over. The panes are drawn once more before one of them goes back.
-            if (!next && drag.current) setEnded(drag.current)
-            drag.current = next
-          },
+          get: dragged,
+          set: (next) => (next ? beginDrag(next) : endDrag()),
         }}
         dropNote={copyNote === undefined ? undefined : 'A drop keeps both'}
-        onDrop={(held, target, operation) => {
+        onUpload={uploads.giveTo}
+        onDrop={(held, target, operation, sources) => {
           held.opened.delete(side)
           pane.settle()
+          if (sources) {
+            uploads.giveTo(target)(sources)
+            return
+          }
           if (operation === 'copy') {
             void start(held, { operation, target, onConflict })
             return
@@ -298,7 +341,7 @@ export function FilesScreen() {
   }
 
   return (
-    <div role="presentation" className={styles['screen']} onDragOver={refuseFiles} onKeyDown={onKeyDown}>
+    <div role="presentation" className={styles['screen']} onKeyDown={onKeyDown}>
       <h1 tabIndex={-1} className="visually-hidden">
         Files
       </h1>
@@ -330,7 +373,9 @@ export function FilesScreen() {
           onPutBack={(ids) => void tasks.putBack(ids)}
           onAsk={tasks.hold}
           onHide={tasks.hide}
-        />
+        >
+          {uploads.lines}
+        </Lines>
         <span className={cx(styles['rule'], note !== undefined && styles['replaces'])}>
           <MenuButton
             label={`If a name exists: ${short}`}
@@ -345,6 +390,7 @@ export function FilesScreen() {
         </span>
       </div>
       {tasks.question}
+      {uploads.question}
       {dropped && (
         <MoveQuestion
           picked={dropped.picked}
@@ -370,15 +416,16 @@ function whyUnseen(entry: Entry, { filter, showHidden }: PaneState): string | nu
 
 /**
  * Puts both places into the address, so that a reload and the back button find them there. A link is about the only pane
- * that it names, or about its `side`. That one is brought to the front, and gets the keys.
+ * that it names, or about its `side`. `onLink` gets that one, and all that the link names.
  */
-function useCompleteAddress(left: Location | null, right: Location | null, onLink: (side: Side) => void): void {
+function useCompleteAddress(left: Location | null, right: Location | null, onLink: (side: Side, named: readonly Side[]) => void): void {
   const query = useQuery('files')
+  const link = useEffectEvent(onLink)
   useEffect(() => {
     const given = sides.filter((side) => readPlace(query.get(side)))
     const meant = given.length === sides.length ? sides.find((side) => side === query.get('side')) : given[0]
     if (!left || !right || (given.length === sides.length && !meant)) return
-    if (meant) onLink(meant)
+    if (meant) link(meant, given)
     navigate('files', { left: placeText(left), right: placeText(right) }, { replace: true })
-  }, [query, left, right, onLink])
+  }, [query, left, right])
 }

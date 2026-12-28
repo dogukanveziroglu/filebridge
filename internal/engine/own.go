@@ -42,6 +42,8 @@ type ownFiles struct {
 	places  func() []string
 	home    string // the home folder of the user, or empty
 	shown   *shown
+	// incoming is the folder for files that a page hands over, see incomingFolder. A transfer can read there, but nothing is mounted there.
+	incoming string
 	// patience is how long a request may wait for the answers of refused. A network drive whose server is off
 	// never gives one.
 	patience time.Duration

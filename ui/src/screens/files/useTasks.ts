@@ -20,6 +20,8 @@ import { useSizeQuestion } from './SizeQuestion'
 export interface Started {
   started: readonly Transfer[]
   leftOut: string
+  /** What can be missing without anybody knowing. */
+  note?: string
   /** If it puts back the originals of a move, where their copies are. They stay there. */
   copies?: Location | undefined
 }
@@ -210,6 +212,15 @@ export function useTasks() {
     return kind === 'folder' ? engine.client.createFolder(place.connection, what) : engine.client.createFile(place.connection, what)
   }
 
+  /** Tells of a transfer that somebody else has started here: the one with the files that this page has handed over. */
+  const adopt = (transfer: Transfer, leftOut: string, note: string): void => {
+    addLine({ started: [transfer], leftOut, note })
+    // The line goes with the next one, and what is missing has to be read before that.
+    if (leftOut !== '') toast({ text: leftOut, tone: 'danger' })
+    else if (note !== '') toast({ text: note })
+    if (isReplacing(transfer)) remember('copy', [transfer], Promise.resolve(null))
+  }
+
   /** Brings back what some transfers have put into the trash. */
   const putBack = async (ids: readonly string[]): Promise<void> => {
     await inTurn(wishBack(ids), async () => {
@@ -355,6 +366,7 @@ export function useTasks() {
     run,
     rename,
     make,
+    adopt,
     putBack,
     undo,
     /** Whether the engine has not answered to this yet. */

@@ -218,13 +218,51 @@ export interface NewTransfer {
   on_conflict?: OnConflict
 }
 
+/** Files that a page hands over, because it gets only their content and never their place. */
+export interface NewDrop {
+  target: Location
+  target_has?: string
+  on_conflict?: OnConflict
+  /** Without the folders. 100,000 are the most. */
+  files: number
+  bytes: number
+}
+
+/** The engine forgets it after ten minutes without a piece. */
+export interface Drop {
+  id: string
+}
+
+/** The query of a piece of a file. The body is the piece, of 4 MiB at most, and the pieces of a file come one after the other. */
+export interface DropPiece {
+  /** The number of the file, from 1. */
+  n: number
+  path: string
+  from: number
+  /** Of the whole file. */
+  size: number
+  mtime: string
+}
+
+/** For a folder without files. */
+export interface DropFolder {
+  path: string
+}
+
+/** How many files the page has handed over to their ends. The others are not copied. */
+export interface SendDrop {
+  files: number
+}
+
 export type TransferState = 'active' | 'waiting' | 'paused' | 'finished' | 'cancelled'
 
 /** One job. `finished` does not mean that everything has worked: that is in `files`. */
 export interface Transfer {
   id: string
   operation: Operation
-  /** What the user has chosen. An erase shows only the first ones: `files.total` is how many there are. */
+  /** `drop:` with the id of a drop, or empty. The sources of a drop are in a folder of the engine, and nobody has chosen their places. */
+  origin: string
+  /** What the user has chosen. An erase and a drop show only the first ones: `files.total` is how many files there are. */
   sources: Location[]
   /** Null for a delete, a restore and an erase. */
   target: Location | null
@@ -532,6 +570,7 @@ export type Code =
   | 'file_invalid'
   | 'cannot_write'
   | 'mount_unavailable'
+  | 'no_room'
 
 export interface ErrorBody {
   error: ErrorPayload
