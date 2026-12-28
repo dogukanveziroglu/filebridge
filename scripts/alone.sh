@@ -23,6 +23,9 @@ if [ -L "$disk" ] || [ ! -d "$disk" ] || [ ! -O "$disk" ]; then
 	echo "$0: $disk is no folder of this user" >&2
 	exit 1
 fi
+# If somebody removes this folder, all tests that run at that moment lose their disks, although each of them has it in a world of its own.
+# With something in it, rmdir leaves it alone, and so does what tidies up /tmp, as long as that is new.
+touch "$disk/in-use"
 session=/run/user/$(id -u)
 umask 022 # as in the CI, so that tests which depend on it do not fail only there
 exec unshare --user --map-current-user --keep-caps --net --mount-proc --pid --fork --kill-child sh -c '

@@ -227,6 +227,9 @@ func (a *app) report(ctx context.Context, err error) int {
 			say(a.errOut, "Give it up with: %s\n", a.command("transfers", "cancel", e.Details.Transfer))
 		}
 	}
+	if e.Details != nil && len(e.Details.Connections) > 0 {
+		a.sayNeededBy(ctx, e.Details.Connections)
+	}
 	return exitError
 }
 

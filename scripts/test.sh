@@ -139,7 +139,9 @@ programs() { # NUMBER OF
 	start "programs-$1-of-$2" acceptance_tests "$1" "$2"
 	[ "$1" != "$2" ] || start commands packages ./cmd/filebridge
 	if linux; then
-		need programs TestLinksAreNotReplacedOnRealServers TestLinksAreDeletedAsLinksOnRealServers \
+		need programs TestServerBehindABastion TestBastionThatLeadsSomewhereElse TestServerBehindTwoOthers \
+			TestServerOnTheWayWithATransferOfItsOwn TestKilledServerOnTheWay TestFrozenServerOnTheWay TestKilledServerOnTheWayDuringARename \
+			TestLinksAreNotReplacedOnRealServers TestLinksAreDeletedAsLinksOnRealServers \
 			TestRoundTripOnGuardedServers TestUploadsBreakOffOnGuardedServers TestGuardsOfRealServers \
 			TestServersWithFewConnections TestListAfterARestartOfTheServer \
 			TestUnmountedDisk TestNoSpaceOnTheDisk TestCopyWaitsForTheVault TestFirstStartOnADesktop TestVaultThatDoesNotAnswer \
@@ -159,7 +161,8 @@ rcl() { # [HALF]
 	[ "${1:-}" = files ] || start rcl-rest packages $(go list ./internal/rcl/... | grep -v '/transfer$')
 	[ "${1:-}" = rest ] || start rcl-files packages ./internal/rcl/transfer
 	if linux && [ $# = 0 ]; then
-		need rcl TestUploadToFTPWithTLS TestNoServerIsNoSuccess TestMoveOnSMB TestMoveRefusedByOpenSSH TestLookAtLinksOnSMB TestMoveWithDisks \
+		need rcl TestCertificateAtOpenSSH TestOpenSSHOnTheWay TestOpenSSHWithoutFiles TestOpenSSHEndsOnTheWay \
+			TestOpenSSHFreezesBehindAnother TestUploadToFTPWithTLS TestNoServerIsNoSuccess TestMoveOnSMB TestMoveRefusedByOpenSSH TestLookAtLinksOnSMB TestMoveWithDisks \
 			TestMoveWithADiskThatHasAnotherPath TestEraseLeavesDisksAlone TestEraseWithoutStatx TestEraseWhereNobodyKnowsTheDisks \
 			TestEraseBelowADisk TestEraseWithDisks TestEraseWithADiskThatHasAnotherPath TestEraseWhileDisksAreMounted \
 			TestEraseWhenADiskComesAlong TestEraseOnAFullDisk TestEraseOnSMB TestEraseWithADiskOnSMB \

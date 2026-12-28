@@ -71,7 +71,7 @@ func (r *Runtime) run(ctx context.Context, calls []*call, fn func(ctx context.Co
 // do is Do for work that uses the backends of openings. With openings, which the caller
 // has acquired, it always calls fn.
 func (r *Runtime) do(ctx context.Context, openings []*opening, fn func(ctx context.Context) error) error {
-	ctx, cancel := context.WithCancelCause(ctx)
+	ctx, cancel := context.WithCancelCause(context.WithValue(ctx, startedKey{}, time.Now()))
 	defer cancel(nil)
 	unhook := context.AfterFunc(r.running, func() { cancel(context.Cause(r.running)) })
 	defer unhook()
@@ -107,22 +107,31 @@ func (r *Runtime) do(ctx context.Context, openings []*opening, fn func(ctx conte
 		}
 		return err
 	case <-ctx.Done():
+		if errors.Is(context.Cause(ctx), errNoProgress) {
+			if err := r.waitsForAgent(openings...); err != nil {
+				return err
+			}
+		}
 		return endError(ctx)
 	}
 }
 
-// explain is the common error path of all operations. An SSH server whose key has
+// explain is the common error path of all operations. If a server on the way to another one has
+// failed, only the way knows that. An SSH server whose key has
 // changed gives only a plain text error, so after a failed handshake we look at the
 // keys of all servers behind the operation. The text of a server can repeat a secret, or be a
 // whole web page, and the queue writes errors to its database, so it is filtered here and not
 // only in the API.
 func (r *Runtime) explain(ctx context.Context, err error, openings ...*opening) error {
+	if failed := failureOnTheWay(ctx, err, openings); failed != nil {
+		return r.Clean(failed)
+	}
 	if len(openings) > 0 && isHandshakeError(err) {
 		progress(ctx)
 		for _, o := range openings {
 			for _, server := range o.sshServers() {
 				if changed := r.keys.changed(ctx, server); changed != nil {
-					return changed
+					return about(changed, server.leads)
 				}
 			}
 		}
@@ -157,7 +166,9 @@ func (r *Runtime) explain(ctx context.Context, err error, openings ...*opening) 
 // has to do anything, unless the server has refused a password with it: that is not sent a second time.
 func (r *Runtime) readAgain(err error, openings []*opening) error {
 	r.retireIf(func(o *opening) bool { return slices.Contains(openings, o) && o.readsKeys() })
-	if strings.Contains(triedAtSSH(err), "publickey") && !triedPassword(err) && slices.ContainsFunc(openings, (*opening).hasCertificate) {
+	e, _ := errors.AsType[*wire.Error](err)
+	isOnTheWay := e != nil && e.Details != nil && e.Details.Connection != "" // a way reads its files anew each time that it signs in
+	if strings.Contains(triedAtSSH(err), "publickey") && !triedPassword(err) && !isOnTheWay && slices.ContainsFunc(openings, (*opening).hasCertificate) {
 		// Also if the key and the certificate are in the options, so that readsKeys is false.
 		r.retireIf(func(o *opening) bool { return slices.Contains(openings, o) && o.hasCertificate() })
 		return wire.Errorf(wire.CodeRemoteUnreachable, "%w", reworded{err, "the server does not take the certificate of this connection any more; try again"})

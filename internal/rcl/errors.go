@@ -18,6 +18,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/way"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/cloudsoda/go-smb2"
@@ -43,14 +44,13 @@ func mapError(err error, openings ...*opening) error {
 	if err == nil {
 		return nil
 	}
-	var known *wire.Error
-	if errors.As(err, &known) {
+	if known := knownError(err); known != nil {
 		return known
 	}
 	if ended := oauthError(err, openings...); ended != nil {
 		return ended
 	}
-	if unusable := keyError(err); unusable != nil {
+	if unusable := keyError(err, "this connection"); unusable != nil {
 		return unusable
 	}
 	var status httpclient.InvalidStatusError // of Koofr. Its text has all headers of the answer, also cookies.
@@ -65,6 +65,9 @@ func mapError(err error, openings ...*opening) error {
 		err = answer{err, aws}
 	}
 	switch {
+	case said(err, "couldn't initialise SFTP") != "" && (code == wire.CodeRemoteError || errors.Is(err, io.EOF)):
+		// The second is what a lost connection looks like too. But rclone has tried it three times by then.
+		return wire.Errorf(wire.CodeRemoteError, "the sign-in has worked, but this server gives no files over SFTP; if it only leads to other servers, that still works: %w", err)
 	case code == wire.CodeRemoteAuthFailed && isAWS:
 		return wire.Errorf(code, "the server refused the sign-in; check the access key and the secret key: %w", err)
 	case code == wire.CodeRemoteAuthFailed:
@@ -78,6 +81,26 @@ func mapError(err error, openings ...*opening) error {
 		return wire.Errorf(code, "the service has no time at the moment: %w", err)
 	}
 	return wire.Errorf(code, "%w", err)
+}
+
+// knownError returns the outermost error in err that can be shown as it is, or nil. One of a way gets its text here.
+func knownError(err error) error {
+	for at := err; at != nil; at = errors.Unwrap(at) {
+		switch at := at.(type) {
+		case *wire.Error:
+			return at
+		case *way.Error:
+			return wayError(at)
+		}
+	}
+	// One of several errors.
+	if known := (*wire.Error)(nil); errors.As(err, &known) {
+		return known
+	}
+	if failed := (*way.Error)(nil); errors.As(err, &failed) {
+		return wayError(failed)
+	}
+	return nil
 }
 
 // said returns the text of err, or of an error that it wraps, if it begins with one of some texts, or "".
@@ -106,14 +129,17 @@ func said(err error, beginnings ...string) string {
 	return ""
 }
 
-// keyError explains why the key of an SSH connection does not work, or returns nil if err is about something else.
+// keyError explains why the key of an SSH connection does not work, or returns nil if err is about something else. whose is how the
+// text names the connection.
 //
 // An agent without the key is no refusal, because no server was asked. So transfers try again by themselves until somebody has
 // given the key to the agent. Everything else needs the user.
-func keyError(err error) error {
+func keyError(err error, whose string) error {
 	says := func(beginnings ...string) bool { return said(err, beginnings...) != "" }
 	code, advice := wire.CodeRemoteAuthFailed, ""
 	switch {
+	case errors.Is(err, way.ErrAgent):
+		code, advice = wire.CodeRemoteUnreachable, "unlock the SSH agent, or confirm there that the key of this connection may be used"
 	case says("private key not found in the ssh-agent"):
 		code, advice = wire.CodeRemoteUnreachable, "the SSH agent does not have the key of this connection; add it with ssh-add"
 	case says("couldn't connect to ssh-agent", "couldn't read ssh agent signers"):
@@ -124,6 +150,8 @@ func keyError(err error) error {
 		advice = "the key of this connection has a passphrase; enter it"
 	case says("ssh: key is not password protected", "ssh: not an encrypted key"):
 		advice = "this connection has a passphrase for its key, but the key has none, or is in a form that cannot be used here; if you have taken the passphrase off, enter any new one, and the old one is forgotten; if not, give the key that passphrase with ssh-keygen -p, which also writes it in the usual form"
+	case says("failed to read private key file", "failed to read public key file", "unable to read cert file") && errors.Is(err, os.ErrDeadlineExceeded):
+		code, advice = wire.CodeRemoteUnreachable, "the disk with the key file or the certificate of this connection does not answer; check that it is connected"
 	case says("failed to read private key file", "failed to read public key file"):
 		advice = "the key file of this connection is not there or cannot be read; put it back"
 	case says("failed to parse public key file"):
@@ -137,7 +165,7 @@ func keyError(err error) error {
 	default:
 		return nil
 	}
-	return wire.Errorf(code, "%s: %w", advice, err)
+	return wire.Errorf(code, "%s: %w", strings.ReplaceAll(advice, "this connection", whose), err)
 }
 
 // isUnusableCertificate reports whether rclone could not even begin with the certificate of an SSH key.

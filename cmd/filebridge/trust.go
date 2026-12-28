@@ -61,7 +61,7 @@ func (a *app) withTrust(ctx context.Context, do func() error) error {
 		if c == nil || a.json || !term.IsTerminal(int(a.in.Fd())) {
 			return err
 		}
-		a.describe(c)
+		a.describe(ctx, err)
 		decision, word := wire.DecisionAccept, "yes"
 		if c.OldFingerprint != "" {
 			decision, word = wire.DecisionReplace, "replace"
@@ -72,7 +72,7 @@ func (a *app) withTrust(ctx context.Context, do func() error) error {
 			return err
 		}
 		if strings.TrimSpace(reply) != word {
-			return errors.New("the server is not trusted, so no login was attempted")
+			return errors.New("the server is not trusted, so no login was attempted there")
 		}
 		if err := a.answer(ctx, c.ID, decision); err != nil {
 			return err
@@ -80,30 +80,69 @@ func (a *app) withTrust(ctx context.Context, do func() error) error {
 	}
 }
 
-// describe shows a challenge.
-func (a *app) describe(c *wire.Challenge) {
+// describe shows the challenge in an error.
+func (a *app) describe(ctx context.Context, err error) {
+	c := challenge(err)
+	sayWhich := func() {
+		if id := onTheWay(err); id != "" {
+			say(a.errOut, "It is \"%s\", through which the server that you want is reached.\n", a.labelOf(ctx, id))
+		}
+	}
+	through := "" // the last server on the way could show a key of its own; those before it cannot
+	if n := len(c.Via); n > 0 {
+		through = c.Via[n-1].Label
+	}
 	if c.OldFingerprint == "" {
 		say(a.errOut, "\nThe server %s is not known yet.\n", c.Address)
+		sayWhich()
 		say(a.errOut, "  %s key: %s\n", c.KeyType, c.Fingerprint)
-		say(a.errOut, "Compare this fingerprint with one you got from the owner of the server.\n")
+		if through == "" {
+			say(a.errOut, "Compare this fingerprint with one you got from the owner of the server.\n")
+		} else {
+			say(a.errOut, "This key came through \"%[1]s\". Compare its fingerprint with one you got from the owner of the server\nitself, and not with what \"%[1]s\" says.\n", through)
+		}
 		return
 	}
 	say(a.errOut, "\nWARNING: THE KEY OF THE SERVER %s HAS CHANGED.\n", c.Address)
+	sayWhich()
 	say(a.errOut, "  old key: %s\n", c.OldFingerprint)
 	say(a.errOut, "  new key: %s (%s)\n", c.Fingerprint, c.KeyType)
-	say(a.errOut, "The server may have been set up again, or somebody may be reading this connection.\nAsk the owner of the server before you go on.\n")
+	say(a.errOut, "The server may have been set up again, or somebody may be reading this connection.\n")
+	if through != "" {
+		say(a.errOut, "The new key came through \"%s\", which could have sent one of its own.\n", through)
+	}
+	say(a.errOut, "Ask the owner of the server before you go on.\n")
+}
+
+// onTheWay returns the id of the connection that an error is about, if it is not the one that the user has asked for.
+func onTheWay(err error) string {
+	if e, ok := errors.AsType[*wire.Error](err); ok && e.Details != nil {
+		return e.Details.Connection
+	}
+	return ""
+}
+
+// labelOf returns the name of a connection, or its id if the engine does not know the name.
+func (a *app) labelOf(ctx context.Context, id string) string {
+	var c wire.Connection
+	_, _ = a.call(ctx, http.MethodGet, connectionPath(id, ""), nil, &c)
+	return cmp.Or(c.Label, id)
 }
 
 // explain says what the user can do about an error: how to answer the challenge in it, or how to sign in again.
 func (a *app) explain(ctx context.Context, err error) {
-	if wire.CodeOf(err) == wire.CodeRemoteAuthFailed {
+	id := onTheWay(err)
+	switch code := wire.CodeOf(err); {
+	case code == wire.CodeRemoteAuthFailed:
 		a.sayHowToSignIn(ctx, err)
+	case id != "" && (code == wire.CodeRemoteUnreachable || code == wire.CodeRemoteTimeout):
+		say(a.errOut, "To test \"%s\" alone, use: %s\n", a.labelOf(ctx, id), a.command("connections", "check", id))
 	}
 	c := challenge(err)
 	if c == nil {
 		return
 	}
-	a.describe(c)
+	a.describe(ctx, err)
 	args := []string{"trust", c.ID}
 	if c.OldFingerprint != "" {
 		args = append(args, "--replace")
@@ -113,10 +152,14 @@ func (a *app) explain(ctx context.Context, err error) {
 
 // sayHowToSignIn names the commands that help after a server or a service has refused a sign-in.
 func (a *app) sayHowToSignIn(ctx context.Context, refused error) {
+	if e, _ := errors.AsType[*wire.Error](refused); e != nil && e.Details != nil && e.Details.Asked != "" {
+		return // the server would take a password for a wrong answer to its question
+	}
 	var c wire.Connection
 	var form wire.Provider
-	if a.about != "" {
-		c, form, _ = a.connection(ctx, a.about) // without an answer, some general advice has to do
+	between := onTheWay(refused)
+	if about := cmp.Or(between, a.about); about != "" {
+		c, form, _ = a.connection(ctx, about) // without an answer, some general advice has to do
 	}
 	isKnown := form.Type != ""
 	if isAboutClientID(refused) && (!isKnown || usesBrowser(c.Type)) {
@@ -143,7 +186,11 @@ func (a *app) sayHowToSignIn(ctx context.Context, refused error) {
 		say(a.errOut, "To sign in, use: %s\n", r.signIn)
 	}
 	if r.password != "" {
-		say(a.errOut, "To enter a new password or key, use: %s\n", r.password)
+		where := ""
+		if between != "" {
+			where = " for \"" + c.Label + "\""
+		}
+		say(a.errOut, "To enter a new password or key%s, use: %s\n", where, r.password)
 	}
 	if c.Options[keyPassphrase].Set {
 		say(a.errOut, "If the key has no passphrase any more, leave %s empty there.\n", keyPassphrase)

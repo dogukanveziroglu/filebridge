@@ -25,7 +25,8 @@ type fakeImports struct {
 	preview  wire.Import
 	password string // of the file
 	refuse   func(wire.ImportChoice) error
-	reading  func() // called while the file is read, if set
+	reading  func()            // called while the file is read, if set
+	along    []wire.Connection // that are saved too, although nobody has chosen them
 
 	asked   []wire.NewImport
 	open    bool // the preview lives
@@ -65,6 +66,7 @@ func (f *fakeImports) TakeOver(_ context.Context, id string, c wire.ImportChoice
 	for _, e := range c.Entries {
 		done.Connections = append(done.Connections, wire.Connection{ID: "c_" + e.Key, Label: e.Key})
 	}
+	done.Connections = append(done.Connections, f.along...)
 	return done, nil
 }
 

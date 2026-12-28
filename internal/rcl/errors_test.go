@@ -154,6 +154,7 @@ func TestNamesInErrors(t *testing.T) {
 		"private key not found in the ssh-agent", "couldn't connect to ssh-agent", "ssh: not an encrypted key", "failed to read private key file",
 		"failed to parse public key file", "failed to parse private key file", "this is not a certificate", "public key file is not a certificate",
 		"unable to read cert file", "ssh: disconnect, too many authentication failures", "ssh: handshake failed",
+		"couldn't initialise SFTP",
 	})
 	for _, text := range texts {
 		for what, err := range map[string]error{

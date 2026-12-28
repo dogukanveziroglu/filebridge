@@ -22,6 +22,7 @@ const (
 	Secret    Class = "secret"
 	URL       Class = "url"
 	Reference Class = "reference"
+	Through   Class = "through" // another connection, by its id, over which the server is reached
 	File      Class = "file"
 	Exec      Class = "exec"
 	Weakens   Class = "weakens"

@@ -709,7 +709,7 @@ func TestCopyIsOffered(t *testing.T) {
 func TestNewerVersion(t *testing.T) {
 	s := newStore(t)
 	must(t, s.Add(nas()))
-	newer := []byte(`{"format":"filebridge-store","version":2,"cipher":"something else"}` + "\nsealed")
+	newer := []byte(`{"format":"filebridge-store","version":3,"cipher":"something else"}` + "\nsealed")
 	write(t, s.path(), newer)
 	s.reopen()
 	wantState(t, s.Sealed, Damaged)

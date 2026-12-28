@@ -18,6 +18,13 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
+const (
+	// jumpOption names another connection, through which a server is reached.
+	jumpOption = "jump"
+	// onlyAWay is the type of an SSH server that only leads to others.
+	onlyAWay = "ssh"
+)
+
 func (a *app) connectionsCommand() *cobra.Command {
 	list := func(cmd *cobra.Command, _ []string) error { return a.listConnections(cmd.Context()) }
 	c := &cobra.Command{
@@ -35,7 +42,9 @@ func (a *app) connectionsCommand() *cobra.Command {
 This is refused while a transfer uses the connection, while the engine still has to delete an
 unfinished copy there, and while something is in the trash of the connection. With --force,
 the unfinished copy and the trash stay on the server, and filebridge can neither put anything back
-nor delete it for good.`,
+nor delete it for good.
+
+It is always refused while other connections lead through this one.`,
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			rest := ""
@@ -76,12 +85,52 @@ func (a *app) listConnections(ctx context.Context) error {
 	if err := a.show(ctx, http.MethodGet, "/v1/connections", nil, &all); err != nil || a.json {
 		return err
 	}
-	w := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
-	say(w, "ID\tTYPE\tROOT\tLABEL\n")
+	labels, hasWays := map[string]string{}, false
 	for _, c := range all {
-		say(w, "%s\t%s\t%s\t%s\n", c.ID, c.Type, c.Root, c.Label)
+		labels[c.ID] = c.Label
+		hasWays = hasWays || c.Options[jumpOption].Value != ""
+	}
+	w := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
+	if !hasWays {
+		say(w, "ID\tTYPE\tROOT\tLABEL\n")
+	} else {
+		say(w, "ID\tTYPE\tROOT\tTHROUGH\tLABEL\n")
+	}
+	for _, c := range all {
+		say(w, "%s\t%s\t%s\t", c.ID, c.Type, c.Root)
+		if hasWays {
+			way := c.Options[jumpOption].Value
+			say(w, "%s\t", cmp.Or(labels[way], way, "-"))
+		}
+		say(w, "%s\n", c.Label)
 	}
 	return w.Flush()
+}
+
+// sayNeededBy names the connections that lead through one that cannot be removed for that.
+func (a *app) sayNeededBy(ctx context.Context, ids []string) {
+	var all []wire.Connection
+	_, _ = a.call(ctx, http.MethodGet, "/v1/connections", nil, &all) // the ids have to do then
+	byID := map[string]wire.Connection{}
+	for _, c := range all {
+		byID[c.ID] = c
+	}
+	length := func(id string) (n int) {
+		for ; id != "" && n < len(all); n++ {
+			id = byID[id].Options[jumpOption].Value
+		}
+		return n
+	}
+	// One of them can lead through another one.
+	ids = slices.SortedStableFunc(slices.Values(ids), func(x, y string) int { return length(y) - length(x) })
+	if len(ids) == 1 {
+		say(a.errOut, "This connection leads through it. Remove it first:\n")
+	} else {
+		say(a.errOut, "These connections lead through it. Remove them first, in this order:\n")
+	}
+	for _, id := range ids {
+		say(a.errOut, "  %s: %s\n", cmp.Or(byID[id].Label, id), a.command("connections", "rm", id))
+	}
 }
 
 func (a *app) checkConnection(ctx context.Context, id string) error {
@@ -118,6 +167,10 @@ says that it cannot open a page. Copy the address of this page and paste it here
 services ask questions, for example which drive you mean. Nothing is saved before the last answer,
 and Ctrl+C gives everything up.
 
+If you can reach a server only through another SSH server, as with ProxyJump in SSH, add that other one
+first: with the type ssh if it only leads to others, or with sftp if you want its files too. Then
+name its ID: -o jump=ID. filebridge signs in there and goes on to your server from there.
+
 Google Drive and Google Photos need a client ID of your own. The README says how to get one.
 
 Without a terminal and with --json, nobody is asked. Then --answer NAME=VALUE answers the question
@@ -129,6 +182,8 @@ connection at the end.
 
 Adding a connection does not test it; "filebridge connections check" does.`,
 		Example: `  filebridge connections add sftp --label NAS -o host=nas.example -o user=me --secret pass
+  filebridge connections add ssh --label Gate -o host=gate.example -o user=me -o key_file=~/.ssh/id_ed25519
+  filebridge connections add sftp --label Inner -o host=inner -o user=me --secret pass -o jump=c_abcdefghijkl
   filebridge connections add dropbox --label Dropbox
   filebridge connections add drive --label Drive -o client_id=ID --secret client_secret
   filebridge connections add onedrive --label Work --no-browser --answer config_type=onedrive`,
@@ -153,11 +208,12 @@ func (a *app) connectionsChangeCommand() *cobra.Command {
 		Use:   "change ID",
 		Short: "Enter a new password, another secret or the user name of a connection",
 		Long: `Give a connection a new password, another secret or a new user name, for example after the
-password was changed at the server. Transfers that wait for it go on by themselves.
+password was changed at the server. Transfers that wait for it go on by themselves, also those at
+servers that are reached through it.
 
-All other options stay as they are: another server is another connection. As in
-"filebridge connections add", the program asks for the value of each --secret. If somebody has taken
-the passphrase off an SSH key, give an empty key_file_pass.
+All other options stay as they are: another server is another connection, and so is the same server
+through another one. As in "filebridge connections add", the program asks for the value of each
+--secret. If somebody has taken the passphrase off an SSH key, give an empty key_file_pass.
 
 Some services want a new sign-in or ask a question then, such as iCloud for a code. It works as in
 "filebridge connections sign-in", and nothing is changed before the end.`,
@@ -376,6 +432,11 @@ func (a *app) addConnection(ctx context.Context, n wire.NewDraft, options []stri
 	if n.Label == "" {
 		return usageError{errors.New("--label is missing")}
 	}
+	// For the engine, this is a direct connection. But a script can have an empty variable there, and in the network of this
+	// computer another server can have the same address.
+	if slices.Contains(options, jumpOption+"=") {
+		return usageError{fmt.Errorf("%s needs the ID of a connection; leave the option out to connect directly", jumpOption)}
+	}
 	// Ask only when the rest is right.
 	if _, err := parseAnswers(flags.answers); err != nil {
 		return err
@@ -392,6 +453,9 @@ func (a *app) addConnection(ctx context.Context, n wire.NewDraft, options []stri
 		return err
 	}
 	say(a.out, "Added %s (%s). Test it with: %s\n", created.ID, created.Label, a.command("connections", "check", created.ID))
+	if n.Type == onlyAWay {
+		say(a.out, "Reach other servers through it with: %s\n", a.command("connections", "add", "sftp", "--label", "NAME", "-o", "host=SERVER", "-o", jumpOption+"="+created.ID))
+	}
 	return nil
 }
 

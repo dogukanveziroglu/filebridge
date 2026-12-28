@@ -17,7 +17,11 @@ const newFolderLimit = time.Minute
 
 // NewFolder makes a folder and returns it as a listing shows it.
 func (c *realCore) NewFolder(ctx context.Context, id string, n wire.NewFolder) (wire.Entry, error) {
-	if _, err := c.Get(id); err != nil {
+	in, err := c.Get(id)
+	if err == nil {
+		err = checkFiles("path", in)
+	}
+	if err != nil {
 		return wire.Entry{}, err
 	}
 	at := wire.Location{Connection: id, Path: n.Path}
@@ -38,7 +42,7 @@ func (c *realCore) NewFolder(ctx context.Context, id string, n wire.NewFolder) (
 	ctx, cancel := context.WithTimeout(ctx, newFolderLimit)
 	defer cancel()
 	isTop := false // a bucket or a share
-	err := c.runtime.Use(ctx, []string{id}, func(_ context.Context, b []*rcl.Backend) error {
+	err = c.runtime.Use(ctx, []string{id}, func(_ context.Context, b []*rcl.Backend) error {
 		f := b[0].Fs
 		isTop = f.Features().BucketBased && !strings.Contains(strings.Trim(f.Root()+"/"+n.Path, "/"), "/")
 		return nil

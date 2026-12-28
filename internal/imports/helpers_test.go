@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -233,7 +234,7 @@ func wantError(t *testing.T, err error, code wire.Code, details wire.Details) {
 	if e.Details != nil {
 		got = *e.Details
 	}
-	if got != details {
+	if !reflect.DeepEqual(got, details) {
 		t.Errorf("%v: details %+v, want %+v", err, got, details)
 	}
 }

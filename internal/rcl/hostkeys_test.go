@@ -138,13 +138,13 @@ func TestLateQuestionSeesTheApprovedKey(t *testing.T) {
 	k := newHostKeys(t.Context(), s, defaultLimits)
 	first, second := testssh.NewKey(t, ssh.KeyAlgoED25519).PublicKey(), testssh.NewKey(t, ssh.KeyAlgoED25519).PublicKey()
 	const address = "server:22"
-	if _, err := k.answer(wantChallenge(t, k.ask(address, first)).ID, false); err != nil {
+	if _, err := k.answer(wantChallenge(t, k.ask(sshServer{address: address}, first)).ID, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := k.ask(address, first); err != nil {
+	if err := k.ask(sshServer{address: address}, first); err != nil {
 		t.Errorf("the approved key: %v", err)
 	}
-	c := wantChallenge(t, k.ask(address, second))
+	c := wantChallenge(t, k.ask(sshServer{address: address}, second))
 	if c.OldFingerprint != ssh.FingerprintSHA256(first) {
 		t.Errorf("a changed key passes for a new one: %+v", c)
 	}
@@ -176,7 +176,7 @@ func TestAnswerDuringAnImport(t *testing.T) {
 		}
 		s := &importingStore{fakeStore: newFakeStore()}
 		k := newHostKeys(t.Context(), s, defaultLimits)
-		c := wantChallenge(t, k.ask(address, shown))
+		c := wantChallenge(t, k.ask(sshServer{address: address}, shown))
 		s.brings = []store.TrustedKey{{Address: address, Type: brings.Type(), Key: encodeKey(brings)}}
 		_, err := k.answer(c.ID, false)
 		if isSame != (err == nil) || !isSame && wire.CodeOf(err) != wire.CodeNotFound {

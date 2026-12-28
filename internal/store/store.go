@@ -27,10 +27,13 @@ type Connection struct {
 	CreatedAt time.Time         `json:"created_at"`
 }
 
+// Jump returns the id of the connection through which the server of this one is reached, or "".
+func (c Connection) Jump() string { return c.Options["jump"] }
+
 // TrustedKey is an approved SSH server key.
 type TrustedKey struct {
 	// Address is host:port in lower case, with an IPv6 host in brackets. For a server
-	// behind a proxy, " via " and host:port of the proxy follow.
+	// behind a proxy or another server, " via " and host:port of that one follow.
 	Address string `json:"address"`
 	// Type and Key are the second and third field of a known_hosts line.
 	Type       string    `json:"type"`

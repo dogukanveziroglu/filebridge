@@ -102,6 +102,12 @@ type Details struct {
 	Challenge *Challenge `json:"challenge,omitempty"`
 	// Transfer is the id of the transfer that is in the way, for in_use.
 	Transfer string `json:"transfer,omitempty"`
+	// Connection is the id of the one that the error is about, if it is not the one that somebody has asked for: a server on the
+	// way there. Connections are those that need this one, for in_use.
+	Connection  string   `json:"connection,omitempty"`
+	Connections []string `json:"connections,omitempty"`
+	// Asked is a question of the server that nobody can answer here, for remote_auth_failed. A new password does not help then.
+	Asked string `json:"asked,omitempty"`
 	// Entry is the key of the one that an import cannot take over, and Line the number of the line that nobody can read.
 	Entry string `json:"entry,omitempty"`
 	Line  int    `json:"line,omitempty"`

@@ -27,11 +27,12 @@ import (
 // whose program is not installed are left out.
 func everyDisk(t *testing.T, test func(t *testing.T, to *target)) {
 	for name, make := range map[string]func(t testing.TB) *target{
-		"local":   func(t testing.TB) *target { return localDisk(t) },
-		"openssh": func(t testing.TB) *target { return openSSH(t, nil) },
-		"webdav":  func(t testing.TB) *target { return webDAV(t, nil) },
-		"ftp":     func(t testing.TB) *target { return ftpServer(t, ftpConfig{}) },
-		"smb":     func(t testing.TB) *target { return smbShare(t, "data", nil) },
+		"local":          func(t testing.TB) *target { return localDisk(t) },
+		"openssh":        func(t testing.TB) *target { return openSSH(t, nil) },
+		"openssh-behind": openSSHBehind,
+		"webdav":         func(t testing.TB) *target { return webDAV(t, nil) },
+		"ftp":            func(t testing.TB) *target { return ftpServer(t, ftpConfig{}) },
+		"smb":            func(t testing.TB) *target { return smbShare(t, "data", nil) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -294,6 +295,21 @@ func losing(t *testing.T, test func(t *testing.T, to *target, renames *atomic.In
 					server.DropConnections()
 					return nil
 				}})
+				return to
+			},
+			"sftp on the way": func(t testing.TB, renames *atomic.Int32) *target {
+				var gate *testssh.Server
+				to, _ := sftpServer(t, testssh.Config{OnCommand: func(method, _, _ string, do func() error) error {
+					if method != "Rename" || renames.Add(1) > 1 {
+						return do()
+					}
+					if works {
+						_ = do()
+					}
+					gate.DropConnections()
+					return nil
+				}})
+				gate = putBehind(t, to.id)
 				return to
 			},
 			"openssh": func(t testing.TB, renames *atomic.Int32) *target {

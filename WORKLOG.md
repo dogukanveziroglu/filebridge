@@ -494,6 +494,15 @@
 - **Open:** over SFTP, a private new file and its folder are closed by their names, so a link that somebody puts there in that moment is followed. That waits for a branch that replaces this code.
 - **Files:** `internal/rcl/transfer/{upload,verify,replace}.go`, `internal/queue/{copy,erase,replace,service,trash}.go`, `internal/state/schema.go`, `internal/home/home.go`, `cmd/filebridge/erase.go`, `ui/src/screens/trash/news.ts`, `ui/src/lib/focus.ts`
 
+## 2026-12-28 14:45 — Servers behind another SSH server: the engine and the commands
+- **Done:** an SSH connection can name another one in `jump`, as with `ProxyJump` in SSH, also several in a row. The engine signs in to each server on the way itself and gives rclone a SOCKS server on this computer. A server that only leads to others is of the new type `ssh`.
+- **Rules:** the key of each server is asked for, from the outside in, and no server gets a password before. An error names the server that it is about. A server that others need cannot be deleted before them.
+- **Safe with older versions:** as soon as a connection has a `jump`, the file of the connections has version 2, so an older engine cannot connect directly by mistake.
+- **After a review:** nothing waits without an end for an SSH agent, a hanging disk or a frozen server, and nobody is asked twice. A server that wants a one-time code is named, and what it has refused is remembered for 30 seconds.
+- **Result:** tested with real OpenSSH servers, also with one that is killed or frozen during a copy and during a rename.
+- **Open:** one-time codes at a server on the way; FTP, WebDAV, S3 and SMB behind one.
+- **Files:** `internal/rcl/way/`, `internal/rcl/jump.go`, `internal/connection/`, `internal/queue/gate.go`
+
 ## 2026-12-28 15:42 — What the reviewers of the screens for replacing files found
 - **Found:** thirteen points of CodeRabbit and five of Kody on #21, all of them small. While a copy replaced files, the page Trash read both of its lists again every second. An old version that was selected went out of the list when more than a thousand new ones came between two readings. *Open the trash* could lead to the list that did not have what an erase had left.
 - **Done:** each list is read again only for what concerns it, and a held row is looked for in the next 10,000. What an erase has left is looked for in both lists. An update whose folders were not all read is not called up to date. The same message is there once and keeps the focus, but two with different buttons are both there.

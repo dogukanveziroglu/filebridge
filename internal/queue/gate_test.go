@@ -445,6 +445,178 @@ func TestDamagedList(t *testing.T) {
 	}
 }
 
+// Several connections lead through one server, and transfers with all of them wait for it. One step is enough to find out what
+// has become of that server: more of them would each send a wrong password, or wait for minutes although it is back.
+//
+// The server can have transfers of its own. Its own errors do not name it, as in internal/rcl, but the transfers behind it have to
+// say which server they wait for, whoever has found that out.
+func TestSameServerOnTheWay(t *testing.T) {
+	behind := []string{"c_1", "c_2", "c_3"}
+	for itself := range len(behind) + 1 { // which one of them is the server on the way, or none
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t, here, "c_1", "c_2", "c_3", "c_gate", "c_other")
+			b.files.servers[here].put("a", "a")
+			targets := slices.Clone(behind)
+			if itself < len(targets) {
+				targets[itself] = "c_gate"
+			}
+			works := func() {
+				b.files.set(func() {
+					for _, target := range targets {
+						b.files.servers[target].down = nil
+					}
+				})
+			}
+			become := func(code wire.Code, text string) {
+				b.files.set(func() {
+					for _, target := range targets {
+						down := &wire.Error{Code: code, Message: text}
+						if target != "c_gate" {
+							down.Details = &wire.Details{Connection: "c_gate"}
+						}
+						b.files.servers[target].down = down
+					}
+				})
+			}
+			tries := func() (n int) {
+				for _, target := range targets {
+					n += b.files.count("names " + target)
+				}
+				return n
+			}
+			become(wire.CodeRemoteUnreachable, "the server on the way is off")
+			b.files.servers["c_other"].down = errUnreachable
+			other := b.create("", at("c_other", ""), at(here, "a"))
+			var ids []string
+			for _, target := range targets {
+				ids = append(ids, b.create("", at(target, ""), at(here, "a")).ID)
+				time.Sleep(time.Minute) // so that they do not try at the same time
+			}
+			all := func(what string, state wire.TransferState, code wire.Code) {
+				t.Helper()
+				for i, id := range ids {
+					got := b.get(id)
+					if got.State != state || code != "" && got.Reason.Code != code {
+						t.Errorf("%s, %s: got %+v, %+v", what, targets[i], got, got.Reason)
+					} else if code != "" && targets[i] != "c_gate" && (got.Reason.Details == nil || got.Reason.Details.Connection != "c_gate") {
+						t.Errorf("%s, %s: the reason does not name the server on the way: %+v", what, targets[i], got.Reason)
+					} else if wasItself := what == "with a wrong password" && itself == 0; wasItself && targets[i] != "c_gate" && got.Reason.Message != "a server on the way there says: wrong password" {
+						t.Errorf("%s, %s: the reason does not say whose words it has: %q", what, targets[i], got.Reason.Message)
+					}
+				}
+			}
+			time.Sleep(20 * time.Minute)
+			all("off", wire.TransferWaiting, wire.CodeRemoteUnreachable)
+
+			before := tries()
+			become(wire.CodeRemoteAuthFailed, "wrong password")
+			time.Sleep(20 * time.Minute)
+			all("with a wrong password", wire.TransferWaiting, wire.CodeRemoteAuthFailed)
+			if n := tries() - before; n != 1 {
+				t.Errorf("the wrong password was sent %d times", n)
+			}
+			if got := b.get(other.ID); got.Reason.Code != wire.CodeRemoteUnreachable {
+				t.Errorf("another server: %+v", got.Reason)
+			}
+
+			// Somebody has repaired it at the server, and says so for one of them.
+			works()
+			time.Sleep(20 * time.Minute)
+			all("before anybody says so", wire.TransferWaiting, wire.CodeRemoteAuthFailed)
+			if _, err := b.Resume(t.Context(), ids[1]); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Second)
+			all("repaired", wire.TransferFinished, "")
+
+			become(wire.CodeRemoteUnreachable, "the server on the way is off again")
+			for i, target := range targets {
+				ids[i] = b.create("", at(target, "again"), at(here, "a")).ID
+				time.Sleep(time.Minute)
+			}
+			time.Sleep(20 * time.Minute)
+			works()
+			finished := func(id string) bool { return b.get(id).State == wire.TransferFinished }
+			for !slices.ContainsFunc(ids, finished) {
+				time.Sleep(time.Second)
+			}
+			time.Sleep(time.Second)
+			all("back", wire.TransferFinished, "")
+			if got := b.get(other.ID); got.State != wire.TransferWaiting {
+				t.Errorf("another server: %+v", got)
+			}
+
+			// A new password for the server on the way counts for all of them.
+			become(wire.CodeRemoteAuthFailed, "wrong password again")
+			for i, target := range targets {
+				ids[i] = b.create("", at(target, "with a new password"), at(here, "a")).ID
+				time.Sleep(time.Minute)
+			}
+			all("with a wrong password again", wire.TransferWaiting, wire.CodeRemoteAuthFailed)
+			works()
+			for _, target := range targets {
+				b.Changed(target)
+			}
+			time.Sleep(time.Second)
+			all("with a new password", wire.TransferFinished, "")
+		})
+	}
+}
+
+// A step was still waiting for an answer when the user gave another connection through the same server a new sign-in. What it hears
+// then is older than that, and must not close the other one again: nobody would open it any more.
+func TestLateRefusalOnTheWay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t, here, "c_1", "c_2", "c_from")
+		b.files.servers[here].put("a", "a")
+		b.files.servers["c_from"].put("b", "b")
+		refused := &wire.Error{Code: wire.CodeRemoteAuthFailed, Message: "wrong password", Details: &wire.Details{Connection: "c_gate"}}
+		answer := make(chan struct{})
+		b.files.set(func() {
+			b.files.servers["c_2"].down = refused
+			b.files.servers["c_from"].down = errUnreachable
+			b.files.hook = func(ctx context.Context, call string) error {
+				if strings.Contains(call, " c_1:") {
+					select {
+					case <-answer:
+					case <-ctx.Done():
+					}
+					return refused
+				}
+				return nil
+			}
+		})
+		late := b.create("", at("c_1", ""), at(here, "a"))
+		time.Sleep(quietLimit) // the first step with a connection goes alone, but not for longer
+		first := b.create("", at("c_2", ""), at(here, "a"))
+		time.Sleep(time.Second)
+		if got := b.get(first.ID); got.State != wire.TransferWaiting || got.Reason.Code != wire.CodeRemoteAuthFailed {
+			t.Fatalf("got %+v, %+v", got, got.Reason)
+		}
+		if _, err := b.Cancel(t.Context(), first.ID); err != nil {
+			t.Fatal(err)
+		}
+		b.create("", at(here, ""), at("c_from", "b")) // finds out that c_from is off, so that the next one cannot begin
+		time.Sleep(time.Second)
+		second := b.create("", at("c_2", ""), at("c_from", "b"))
+		time.Sleep(time.Second)
+
+		b.files.set(func() { b.files.servers["c_2"].down = nil })
+		b.Changed("c_2")
+		synctest.Wait()
+		close(answer)
+		synctest.Wait()
+		if got := b.get(late.ID); got.State != wire.TransferWaiting || got.Reason.Code != wire.CodeRemoteAuthFailed {
+			t.Errorf("got %+v, %+v", got, got.Reason)
+		}
+		b.files.set(func() { b.files.servers["c_from"].down = nil })
+		time.Sleep(20 * time.Minute)
+		if got := b.get(second.ID); got.State != wire.TransferFinished {
+			t.Errorf("got %+v, %+v", got, got.Reason)
+		}
+	})
+}
+
 // Whoever approves the key of one server has not changed the password at another one.
 func TestApprovedKeySendsNoPassword(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

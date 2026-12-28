@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/dogukanveziroglu/filebridge/internal/connection"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -16,6 +17,14 @@ import (
 func checkPath(field, path string) error {
 	if err, ok := errors.AsType[*wire.Error](rcl.CheckPath(path)); ok {
 		return wire.Errorf(err.Code, "%q: %s", path, err.Message).WithField(field)
+	}
+	return nil
+}
+
+// checkFiles refuses a connection that only leads to others.
+func checkFiles(field string, c wire.Connection) error {
+	if err, ok := errors.AsType[*wire.Error](connection.HasFiles(c.Label, c.Type)); ok {
+		return err.WithField(field)
 	}
 	return nil
 }

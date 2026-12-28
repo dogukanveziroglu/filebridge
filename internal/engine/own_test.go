@@ -101,6 +101,7 @@ func newDisk(t *testing.T) *disk {
 		os.Symlink("nowhere", filepath.Join(d.folder, "dead link")),
 		d.connections.Add(store.Connection{ID: "c_home", Type: "local", Root: d.home}),
 		d.connections.Add(store.Connection{ID: "c_server", Type: "sftp", Root: "/"}),
+		d.connections.Add(store.Connection{ID: "c_way", Label: "gate", Type: "ssh"}),
 		d.connections.Add(store.Connection{ID: "c_shares", Type: "smb"}),
 		d.connections.Add(store.Connection{ID: "c_share", Type: "smb", Root: "/music/"}),
 	); err != nil {

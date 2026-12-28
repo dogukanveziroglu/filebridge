@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -66,7 +67,7 @@ func TestCriterion9UnknownServer(t *testing.T) {
 			t.Errorf("challenge %+v", c)
 		}
 		c.ID, c.ExpiresAt = "", time.Time{}
-		if c != want {
+		if !reflect.DeepEqual(c, want) {
 			t.Errorf("challenge %+v, want %+v", c, want)
 		}
 	}

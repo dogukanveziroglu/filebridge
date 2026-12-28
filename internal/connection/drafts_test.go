@@ -480,7 +480,7 @@ func TestDraftOfAConnectionThatExists(t *testing.T) {
 		wantCalls(t, f, "replace c_1", "changed c_1") // the transfers that wait go on
 
 		// Somebody has entered something new, such as a password. It must not lead anywhere else.
-		for name, code := range map[string]wire.Code{"url": wire.CodeOptionDenied, "none": wire.CodeOptionInvalid} {
+		for name, code := range map[string]wire.Code{"url": wire.CodeOptionDenied, "jump": wire.CodeOptionDenied, "none": wire.CodeOptionInvalid} {
 			_, err := s.CreateDraft(t.Context(), wire.NewDraft{Connection: "c_1", Options: map[string]string{name: "x"}})
 			wantCode(t, err, code)
 		}

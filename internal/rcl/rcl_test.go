@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/redact"
@@ -175,13 +176,9 @@ func TestStorage(t *testing.T) {
 	// A failed save is not lost: rclone sees the new value, the user a warning, and the
 	// store gets it later.
 	s.failSaves(errors.New("disk full"))
-	start := time.Now()
 	_ = config.SetValueAndSave("c_drive", "token", "third")
 	config.FileDeleteKey("c_drive", "scope")
 	config.SaveConfig()
-	if took := time.Since(start); took > 500*time.Millisecond {
-		t.Errorf("rclone was held up for %v", took)
-	}
 	if stored("token") != "second" || get("token") != "third" || get("scope") != "" {
 		t.Errorf("stored token = %q, token = %q, scope = %q", stored("token"), get("token"), get("scope"))
 	}
@@ -212,6 +209,28 @@ func TestStorage(t *testing.T) {
 	if out, err := config.LoadedData().Serialize(); err == nil {
 		t.Errorf("Serialize = %q", out)
 	}
+}
+
+// rclone sleeps up to a second after a save that has failed and tries again, while whoever has renewed a token waits. So it must not get
+// to know. Here, time goes on only when somebody sleeps.
+func TestFailedSaveHoldsNobodyUp(t *testing.T) {
+	r, _ := testRuntime(t, nil)
+	defer config.SetData(r.config)
+	synctest.Test(t, func(t *testing.T) {
+		s := newFakeStore()
+		s.add("c_drive", "drive", map[string]string{"token": "old", "scope": "drive"})
+		s.failSaves(errors.New("disk full"))
+		c := newStorage(s, func(string, string, string) {}, time.Minute)
+		defer c.close()
+		config.SetData(c)
+		start := time.Now()
+		_ = config.SetValueAndSave("c_drive", "token", "new")
+		config.FileDeleteKey("c_drive", "scope")
+		config.SaveConfig()
+		if took := time.Since(start); took != 0 || len(c.warnings()) != 1 {
+			t.Errorf("rclone was held up for %v, warnings = %v", took, c.warnings())
+		}
+	})
 }
 
 // A token moves from the unsaved changes to the store. A reader that looks at the store

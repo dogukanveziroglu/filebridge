@@ -72,7 +72,7 @@ func (f *fake) Provider(typ string) (wire.Provider, error) {
 			{Name: "password", Class: string(policy.Secret)},
 		}}, nil
 	}
-	if typ != "test" {
+	if typ != "test" && typ != onlyAWay {
 		return wire.Provider{}, wire.Errorf(wire.CodeNotFound, "no provider %q", typ)
 	}
 	return wire.Provider{Type: typ, Fields: []wire.Field{
@@ -87,6 +87,9 @@ func (f *fake) Provider(typ string) (wire.Provider, error) {
 		{Name: "url", Class: string(policy.URL)},
 		{Name: "unclear", Class: string(policy.URL)},
 		{Name: "command", Class: string(policy.Exec)},
+		{Name: "jump", Class: string(policy.Through), Accepts: []string{"test", onlyAWay}},
+		{Name: "socks_proxy", Class: string(policy.URL)},
+		{Name: "http_proxy", Class: string(policy.URL)},
 		{Name: "mixed", Class: string(policy.Secret), Provider: "one"},
 		{Name: "mixed", Class: string(policy.Plain), Provider: "two"},
 	}}, nil
@@ -362,6 +365,7 @@ func TestOptionsAreMaskedByClass(t *testing.T) {
 	err := f.Store.Add(store.Connection{ID: "c_1", Label: "a", Type: "test", Options: map[string]string{
 		"host":       "example.org",
 		"key_file":   "/home/me/.ssh/id",
+		"jump":       "c_gate",
 		"pass":       secret,
 		"command":    "echo " + secret,
 		"mixed":      secret,
@@ -397,6 +401,7 @@ func TestOptionsAreMaskedByClass(t *testing.T) {
 	for name, want := range map[string]wire.OptionValue{
 		"host":       {Value: "example.org"},
 		"key_file":   {Value: "/home/me/.ssh/id"},
+		"jump":       {Value: "c_gate"},
 		"pass":       {Set: true},
 		"command":    {Set: true},
 		"mixed":      {Set: true},
@@ -507,7 +512,7 @@ func TestUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantCalls(t, f, "validate", "prepare", "replace c_1")
+	wantCalls(t, f, "validate", "prepare", "replace c_1", "changed c_1") // the transfers that wait go on
 	want := map[string]string{"host": "example.org", "user": "you", "pass": "obscured:" + secret, "mixed": "obscured:other", "not_listed": "renewed"}
 	if !reflect.DeepEqual(stored(f), want) {
 		t.Errorf("stored %q, want %q", stored(f), want)
@@ -529,6 +534,7 @@ func TestUpdate(t *testing.T) {
 	}{
 		"another server":     {"c_1", map[string]string{"host": "example.com", "pass": secret}, wire.CodeOptionDenied, "host"},
 		"another address":    {"c_1", map[string]string{"url": "https://example.com"}, wire.CodeOptionDenied, "url"},
+		"another way":        {"c_1", map[string]string{"jump": "c_2"}, wire.CodeOptionDenied, "jump"},
 		"a program":          {"c_1", map[string]string{"command": "id"}, wire.CodeOptionDenied, "command"},
 		"an unknown option":  {"c_1", map[string]string{"not_listed": "x"}, wire.CodeOptionInvalid, "not_listed"},
 		"an empty password":  {"c_1", map[string]string{"pass": ""}, wire.CodeOptionInvalid, "pass"},

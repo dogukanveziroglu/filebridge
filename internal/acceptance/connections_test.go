@@ -34,7 +34,7 @@ func TestCriterion7EveryProviderHasAForm(t *testing.T) {
 	}
 	classes := []policy.Class{
 		policy.Plain, policy.Secret, policy.URL, policy.Reference, policy.File, policy.Exec,
-		policy.Weakens, policy.Managed,
+		policy.Weakens, policy.Managed, policy.Through,
 	}
 	e := start(t)
 	var all []wire.ProviderSummary

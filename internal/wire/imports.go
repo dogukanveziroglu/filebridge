@@ -62,7 +62,8 @@ type ImportEntry struct {
 	Suggested bool     `json:"suggested"`
 	Needs     []string `json:"needs"` // names of options
 	SameAs    string   `json:"same_as"`
-	// LeadsTo are the keys of other entries, or the names that they have in the file, on which this one is built.
+	// LeadsTo are the keys of other entries, or the names that they have in the file, on which this one is built. A server on the way
+	// is missing if a saved connection leads there in its place, and a note names that one.
 	LeadsTo []string `json:"leads_to"`
 	// ServerKey is the key by which SSH knows the server already.
 	ServerKey *ImportKey   `json:"server_key"`

@@ -162,6 +162,18 @@ func (m *Memory) payload() payload {
 	return payload{Connections: connections, TrustedKeys: slices.Collect(maps.Values(m.keys))}
 }
 
+// version returns the oldest version of the file that says everything about the content.
+func (m *Memory) version() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, c := range m.connections {
+		if c.Jump() != "" {
+			return withJumps
+		}
+	}
+	return withoutJumps
+}
+
 func (m *Memory) clone() *Memory { return newContent(m.payload()) }
 
 // copyConnection returns c with its own option map, which is never nil.

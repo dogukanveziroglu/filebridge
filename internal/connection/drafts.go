@@ -125,6 +125,9 @@ func (s *Service) draftOf(ctx context.Context, n wire.NewDraft) (c store.Connect
 		if c, err = s.store.Connection(n.Connection); err == nil && len(n.Options) > 0 {
 			_, err = s.changed(ctx, c, n.Options, true)
 		}
+		if err == nil {
+			err = s.checkWay(c)
+		}
 		return c, true, err
 	}
 	c, err = s.checked(wire.NewConnection{Label: n.Label, Type: n.Type, Root: n.Root, Options: n.Options})
@@ -409,11 +412,11 @@ func (s *Service) save(d *draft) error {
 	c := d.connection
 	if d.again {
 		if err = s.replaceSignIn(c, options); err == nil {
-			s.queue.Changed(c.ID)
+			s.signsInAnew(c.ID)
 		}
 	} else {
 		c.ID, c.Options, c.CreatedAt = newID(), options, time.Now().UTC()
-		err = s.store.Add(c)
+		err = s.add(c)
 	}
 
 	s.drafts.mu.Lock()

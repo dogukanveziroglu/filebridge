@@ -21,6 +21,7 @@ import (
 	_ "github.com/dogukanveziroglu/filebridge/internal/rcenv"
 
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/signin"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/way"
 	"github.com/dogukanveziroglu/filebridge/internal/redact"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -54,6 +55,7 @@ type Runtime struct {
 	limits   limits
 	config   *storage
 	keys     *hostKeys
+	ways     *way.Ways // to servers behind others
 	// openings finds the opening a nested backend belongs to: *fs.ConfigInfo to *opening.
 	openings sync.Map
 	// refusedCertificates says of a certificate whether its server has refused it and taken the key alone, see usedCertificate.
@@ -85,6 +87,7 @@ type limits struct {
 	unused    time.Duration // until an unused backend is closed
 	resave    time.Duration // until a failed save is tried again
 	session   time.Duration // how long a new session has to last, see endedSessions
+	ways      way.Limits
 	// certificate is how long an opening waits for another one that shows the same certificate. That one can hang at a server that
 	// has forgotten it.
 	certificate time.Duration
@@ -101,6 +104,7 @@ var defaultLimits = limits{
 	unused:    5 * time.Minute,
 	resave:    30 * time.Second,
 	session:   time.Minute,
+	ways:      way.DefaultLimits,
 
 	certificate: 10 * time.Second,
 }
@@ -128,6 +132,7 @@ func start(cfg Config, limits limits) (*Runtime, error) {
 	learn := func(typ, name, value string) { r.learn(typ, name, value) }
 	r.config = newStorage(cfg.Store, learn, limits.resave)
 	r.keys = newHostKeys(r.running, cfg.Store, limits)
+	r.ways = way.New(limits.ways, func(secret string) { r.redactor.Add(secret) }, func(text string) { fs.Debugf(nil, "%s", text) })
 	if !active.CompareAndSwap(nil, r) {
 		return nil, errors.New("rclone is already running in this process")
 	}
@@ -174,6 +179,7 @@ var fixedSettings = sync.OnceValue(func() error {
 	fshttp.NewTransport(context.Background())
 
 	fs.SetLogger(logHandler{})
+	installJump()
 	installGuard()
 	return nil
 })
@@ -248,10 +254,15 @@ func (r *Runtime) Close(ctx context.Context) error {
 		atexit.Run()
 		r.work.Wait()
 	}()
+	// Calls to servers behind others end only with the way there, which can wait for a person.
+	waysErr := r.ways.Close(ctx)
 	var err error
 	select {
 	case <-done:
 	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	if err != nil || waysErr != nil {
 		err = errors.New("some connections did not close in time")
 	}
 	r.config.close()
@@ -387,9 +398,10 @@ func (r *Runtime) Stat(ctx context.Context, id, path string) (wire.Entry, error)
 }
 
 // Invalidate makes the next use of the connection, and of every connection that
-// refers to it, open a new backend. Call it after a delete or an edit.
+// refers to it or is reached through it, open a new backend. Call it after a delete or an edit.
 func (r *Runtime) Invalidate(id string) {
 	r.ends.forget(id)
+	r.ways.Forget(id)
 	r.retireIf(func(o *opening) bool { return o.id == id || o.refersTo(id) })
 }
 

@@ -32,7 +32,8 @@ What it can do now:
   browser is on another computer,
 - keep connections, their passwords and sign-ins in an encrypted file,
 - take over connections that rclone and SSH know already,
-- ask before it trusts an SSH server, and stop when the key of the server has changed.
+- ask before it trusts an SSH server, and stop when the key of the server has changed,
+- reach a server through one or more other SSH servers, as with `ProxyJump` in SSH.
 
 Nothing is replaced unless you ask for it, and then the old version goes to the trash. Nothing is
 deleted for good before you ask for that there. The few cases in which a server or a disk does not
@@ -44,6 +45,8 @@ What it cannot do yet:
   servers that it does not know: there, what is in the trash still takes up space,
 - rename or delete in object stores such as S3, which have no real folders, or move something out of
   them,
+- reach FTP, WebDAV, S3 and SMB servers through an SSH server, and enter a one-time code at an SSH server that
+  leads to another one,
 - open or preview a file,
 - mount a connection as a disk or folder,
 - change the settings of a connection, except the user name, passwords, other secrets and the client ID:
@@ -258,6 +261,20 @@ itself. It follows the copy to its end and prints what was not copied and why. T
 everything was copied, 4 if something was only skipped, and 1 if something has failed. Ctrl+C
 pauses the copy. Files that are only half copied at a pause, or when the engine stops, begin
 again from the start.
+
+If you can reach a server only through another SSH server, add that one first: with the type `ssh` if it
+only leads to others, or with `sftp` if you want its files too. Then name its ID:
+
+```
+./filebridge connections add ssh --label Gate -o host=gate.example.com -o user=me -o key_file=~/.ssh/id_ed25519
+./filebridge connections add sftp --label Inner -o host=inner -o user=me --secret pass -o jump=c_abcdefghijkl
+```
+
+filebridge signs in there itself and starts no `ssh`. It asks for the key of each server on the way, one after
+the other, and signs in to none before you have answered. The key of a server behind another one comes through
+that one, so compare it with what the owner of the server itself says. A connection through which others lead
+can only be removed after those. As soon as a connection leads through another one, an older version of
+filebridge cannot open your connections any more: it says so and changes nothing.
 
 ```
 ./filebridge cp c_abcdefghijkl:backup/report.pdf .
