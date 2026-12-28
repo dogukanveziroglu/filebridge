@@ -47,6 +47,12 @@ func (r *Rights) forNew(hasGroupAndList bool) fs.FileMode {
 	return both<<3 | both
 }
 
+// forUpload returns the mode with which the next version of the file can arrive, in the group that new files get: whoever can read r can
+// read it, and only its owner can write.
+func (r *Rights) forUpload(gid int) fs.FileMode {
+	return private | r.mode&0o700 | r.forNew(gid == r.gid)&^0o022
+}
+
 // private is the mode of a file that only its owner can read.
 const private fs.FileMode = 0o600
 
@@ -65,61 +71,57 @@ type opened interface {
 // ErrTooOpen means that a new file would be open to more people than the old one.
 var ErrTooOpen = errors.New("more people could read or change the new file than the old one")
 
-// makeApart makes an empty file that nobody else could ever open: in a folder that only its owner can enter, from where it
-// goes to its place, open as it is. RemoveApart deletes what is left of that if the connection is lost meanwhile. isTaken says that
-// another file has the place, because the server lets nobody delete anything. That goes to the folder and stays there. first is the
-// mode that every new file gets there.
-func makeApart(client *pkgsftp.Client, name string, isTaken bool) (o *openedOnSFTP, first fs.FileMode, err error) {
+// makeApart makes an empty file in a folder that only its owner can enter, for a server that opens new files for others whatever mode
+// comes with the request. It leaves that folder when it is complete: some servers give an open file no other name, or change
+// its permissions only at the end. RemoveApart deletes what a lost connection leaves there. isTaken says that another file has the place,
+// because the server lets nobody delete anything. That goes to the folder and stays there.
+func makeApart(client *pkgsftp.Client, name string, isTaken bool, was *Rights, mode fs.FileMode) (o *openedOnSFTP, err error) {
 	folder, newFile, openFile := apart(name)
 	if err := client.Mkdir(folder); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	info, err := client.Lstat(folder)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	group := rightsOnSFTP(info).gid // which every new file gets there too
 	// If somebody has put a link there meanwhile, that would lead to another folder. A folder can have a bit that gives its group to
 	// all new files in it, and that stays.
 	if info.IsDir() {
 		if err := client.Chmod(folder, info.Mode()&^forOthers); err != nil && !IsAnswerOfSFTP(err) {
-			return nil, 0, err
+			return nil, err
 		}
 		if info, err = client.Lstat(folder); err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 	}
 	if !info.IsDir() || info.Mode()&forOthers != 0 {
-		return nil, 0, errors.Join(ErrTooOpen, client.RemoveDirectory(folder))
+		return nil, errors.Join(ErrTooOpen, client.RemoveDirectory(folder))
 	}
 	if isTaken {
 		if err := client.Rename(name, openFile); err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 	}
-	o, open, err := makeOnSFTP(client, newFile, os.O_EXCL)
+	o, has, err := makeWithMode(client, newFile, mode)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	// Some servers change a file only by its name, which nobody else can have given to something else in there. Others refuse that too,
-	// or say yes and do nothing.
-	if err = o.file.Chmod(private); IsAnswerOfSFTP(err) {
-		err = client.Chmod(newFile, private)
+	// The folder is enough, as long as nobody exchanges it. Some servers refuse to change an open file, or say yes and do nothing.
+	for _, chmod := range []func() error{
+		func() error { return o.file.Chmod(private) },
+		func() error { return client.Chmod(newFile, private) },
+	} {
+		if err == nil && !was.mayHave(has) {
+			if err = chmod(); err == nil || IsAnswerOfSFTP(err) {
+				has, err = o.rights()
+			}
+		}
 	}
-	if err == nil || IsAnswerOfSFTP(err) {
-		err = client.Rename(newFile, name)
-	}
-	if err != nil {
+	if err != nil && !IsAnswerOfSFTP(err) { // some servers say nothing of a file that is not complete
 		o.close()
-		return nil, 0, err
+		return nil, err
 	}
-	o.path = name
-	// Without its folder, the file is as good.
-	if err := client.RemoveDirectory(folder); err != nil && !IsAnswerOfSFTP(err) {
-		o.close()
-		return nil, 0, err
-	}
-	return o, open.mode&0o700 | open.forNew(open.gid == group), nil
+	return o, nil
 }
 
 // apart returns the names that makeApart uses for a temporary file: its folder, the file in there that nobody else could ever open,

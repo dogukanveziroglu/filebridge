@@ -2,6 +2,9 @@ package transfer
 
 import (
 	"bufio"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -16,10 +19,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/fs/config/obscure"
+	"golang.org/x/crypto/ssh"
 )
 
 // everyFTP runs a test with the server of the tests in each of the kinds that give a proof about folders, and
@@ -35,6 +40,83 @@ func everyFTP(t *testing.T, test func(t *testing.T, to *target, kind string)) {
 			test(t, realFTP(t, kind, ""), kind)
 		})
 	}
+}
+
+// proSFTP starts a real ProFTPD on a folder that speaks SFTP, with its default settings and some more.
+func proSFTP(t testing.TB, settings ...string) *target {
+	t.Helper()
+	program, err := exec.LookPath("proftpd")
+	if err != nil {
+		t.Skip(err)
+	}
+	modules := filepath.Join(filepath.Dir(program), "../lib/proftpd")
+	if _, err := os.Stat(filepath.Join(modules, "mod_sftp.so")); err != nil {
+		t.Skip(err)
+	}
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	group, err := user.LookupGroupId(me.Gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, own := t.TempDir(), t.TempDir()
+	public, secret, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(secret, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewPublicKey(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := testssh.Port(t)
+	_, port, _ := net.SplitHostPort(address)
+	const password = "$1$filebrid$ZeHPZNk7PiMYU47zguhMF0" // ftp-pass-1
+	for name, content := range map[string]string{
+		"key": string(pem.EncodeToMemory(block)), "users": fmt.Sprintf("u:%s:%s:%s::%s:/bin/sh\n", password, me.Uid, me.Gid, root),
+		"conf": strings.Join(append([]string{
+			"ModulePath " + modules, "LoadModule mod_ls.c", "LoadModule mod_xfer.c", "LoadModule mod_sftp.c",
+			"ServerType standalone", "DefaultAddress 127.0.0.1", "SocketBindTight on", "Port " + port, "UseIPv6 off", "AllowOverwrite on",
+			"User " + me.Username, "Group " + group.Name, "AuthOrder mod_auth_file.c", "AuthUserFile " + own + "/users", "RequireValidShell off",
+			"WtmpLog off", "TransferLog none", "SystemLog " + own + "/log", "ScoreboardFile " + own + "/board", "PidFile " + own + "/pid",
+			"SFTPEngine on", "SFTPLog " + own + "/log", "SFTPHostKey " + own + "/key", "SFTPAuthMethods password",
+		}, append(settings, "")...), "\n"),
+	} {
+		if err := os.WriteFile(filepath.Join(own, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	command := exec.Command(program, "-n", "-q", "-c", filepath.Join(own, "conf"))
+	testssh.EndWithTests(command)
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = command.Process.Kill()
+		_ = command.Wait()
+		if log, err := os.ReadFile(filepath.Join(own, "log")); err == nil && t.Failed() {
+			t.Logf("%s", log[max(0, len(log)-4000):])
+		}
+	})
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if c, err := net.Dial("tcp", address); err == nil {
+			_ = c.Close()
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("proftpd has not started: %v", err)
+		}
+	}
+	if err := connections.Trust(store.TrustedKey{
+		Address: address, Type: key.Type(), Key: base64.StdEncoding.EncodeToString(key.Marshal()),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return onDisk(t, connect(t, "sftp", root, map[string]string{"host": "127.0.0.1", "port": port, "user": "u", "pass": obscure.MustObscure("ftp-pass-1")}), root)
 }
 
 // realFTP starts a real FTP server on a folder, with its default settings and one more. All of them run

@@ -8,6 +8,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
+	iofs "io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -114,7 +116,7 @@ func TestUploadWritesOnlyIntoItsFile(t *testing.T) {
 				}
 			}
 		},
-		// A new file gets its permissions when it is complete.
+		// A new file gets its permissions when it is complete, whatever comes with the request.
 		"late permissions": func(root string, packet []byte) {
 			if packet[4] == closing {
 				files, _ := filepath.Glob(filepath.Join(root, "*", "fb-*.partial"))
@@ -124,7 +126,7 @@ func TestUploadWritesOnlyIntoItsFile(t *testing.T) {
 					}
 				}
 			}
-			changeNothing(packet)
+			ignoreMode(packet)
 		},
 		"changes only by name": func(_ string, packet []byte) {
 			if packet[4] == fstat || packet[4] == fsetstat {
@@ -612,94 +614,240 @@ func TestPutNewWithoutASize(t *testing.T) {
 	})
 }
 
-// A server gives a new file its permissions only when it is complete. They are those of the old version, but until then everybody can read
-// the file. So nothing of the new version may be in it before, and nothing of what was in it before may stay. Some of these servers open a
-// complete file for nobody who wants to write, and some do not show a file before it is complete.
-func TestNewVersionWaitsForItsPermissions(t *testing.T) {
-	const open, closing, write, lstat, fstat, extended = 3, 4, 6, 7, 8, 200
+// stranger is another account on the computer of a server. It looks at everything there all the time, opens what the permissions allow it to
+// open, and can read that for ever.
+type stranger struct {
+	root     string
+	isMember bool // of the group that all files have
+
+	mu     sync.Mutex
+	opened []*os.File
+}
+
+func (s *stranger) look(t testing.TB) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	reads, enters := os.FileMode(0o004), os.FileMode(0o001)
+	if s.isMember {
+		reads, enters = 0o044, 0o011
+	}
+	_ = filepath.WalkDir(s.root, func(name string, _ iofs.DirEntry, _ error) error {
+		info, err := os.Lstat(name)
+		switch {
+		case err != nil: // it has gone meanwhile
+			return nil
+		case info.IsDir() && name != s.root && info.Mode()&enters == 0:
+			return filepath.SkipDir
+		case !info.Mode().IsRegular() || info.Mode()&reads == 0:
+			return nil
+		}
+		for _, file := range s.opened {
+			if has, err := file.Stat(); err == nil && os.SameFile(has, info) {
+				return nil
+			}
+		}
+		if file, err := os.Open(name); err == nil {
+			s.opened = append(s.opened, file)
+			t.Cleanup(func() { _ = file.Close() })
+		}
+		return nil
+	})
+}
+
+// hasRead reports whether something with this text in it was ever open for the stranger.
+func (s *stranger) hasRead(t testing.TB, content string) bool {
+	t.Helper()
+	s.look(t)
+	for _, file := range s.opened {
+		found, err := io.ReadAll(io.NewSectionReader(file, 0, 1<<30))
+		if err != nil {
+			t.Error(err)
+		}
+		if strings.Contains(string(found), content) {
+			return true
+		}
+	}
+	return false
+}
+
+// putVersion writes the next version of the file old, which has these permissions, and returns what PutNew says about its mode.
+func putVersion(t testing.TB, to *target, name, content string, size int64, old os.FileMode) (mode os.FileMode, err error) {
+	t.Helper()
+	if err := os.Chmod(filepath.Join(to.root, "old"), old); err != nil {
+		t.Fatal(err)
+	}
+	n := rcl.NewFile{Name: name, Content: strings.NewReader(content), Size: size, Time: time.Now(), Replaces: "old"}
+	err = withBackend(t, to.id, func(b *rcl.Backend) (err error) {
+		_, mode, err = b.PutNew(t.Context(), n)
+		return err
+	})
+	return mode, err
+}
+
+// Nobody who cannot read the old version can read the new one while it arrives. OpenSSH gives a file the mode that comes with the request.
+// Other servers ignore that, give a file its permissions only when it is complete, do not show it before, or change nothing about it.
+func TestNewVersionIsNotOpenForOthers(t *testing.T) {
+	const open, closing, lstat, fstat, fsetstat, mkdir, rename, extended = 3, 4, 7, 8, 10, 14, 18, 200
 	content := text(3000)
 	for name, habits := range map[string]struct {
-		opensOnce, isHidden bool
-		theirs              os.FileMode // if somebody else puts a file there, before anybody has looked
-		gets                os.FileMode // what every new file gets there
+		ignoresMode, isHidden, staysPut bool
+		gets                            os.FileMode // what every new file has when it is complete
 	}{
-		"late permissions": {gets: 0o640}, "opens it only once": {opensOnce: true, gets: 0o640}, "shows it late": {opensOnce: true, isHidden: true, gets: 0o640},
-		// That must not say what the new one gets, or who can read it meanwhile.
-		"a file for everybody": {theirs: 0o777, gets: 0o644}, "a file for nobody else": {theirs: 0o600, gets: 0o644},
+		"openssh":                  {gets: 0o644},
+		"no mode with the request": {ignoresMode: true, gets: 0o644}, "late permissions": {ignoresMode: true, gets: 0o640},
+		"shows it late": {ignoresMode: true, isHidden: true, gets: 0o640}, "takes the mode, and shows it late": {isHidden: true, gets: 0o644},
+		"changes nothing that is open": {ignoresMode: true, staysPut: true, gets: 0o644},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			var wasSeen, isComplete atomic.Bool
+			var isComplete, hasFolder atomic.Bool
+			var strangers atomic.Pointer[[2]*stranger]
 			to := trusted(t, testssh.Config{Dir: root, Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
-				refuse := func() {
-					packet[4] = extended
-					copy(packet[13:], "none")
+				if now := strangers.Load(); now != nil && (isComplete.Load() || !habits.isHidden) { // nobody can open what the server does not show
+					now[0].look(t)
+					now[1].look(t)
 				}
-				files, _ := filepath.Glob(filepath.Join(root, "new*"))
+				isNew := bytes.Contains(packet, []byte("new")) && !isComplete.Load()
 				switch packet[4] {
 				case open:
-					flags := binary.BigEndian.Uint32(packet[13+binary.BigEndian.Uint32(packet[9:]):])
-					if isComplete.Store(false); habits.opensOnce && flags == 1|2 { // to read and write, and not to make it
-						refuse()
+					if isComplete.Store(false); habits.ignoresMode {
+						ignoreMode(packet)
 					}
+				case closing:
+					found, _ := filepath.Glob(filepath.Join(root, "new*"))
+					inside, _ := filepath.Glob(filepath.Join(root, "new*.new*", "*.new"))
+					for _, name := range append(found, inside...) {
+						if info, err := os.Lstat(name); err == nil && info.Mode().IsRegular() && habits.ignoresMode && info.Mode().Perm() == 0o644 {
+							_ = os.Chmod(name, habits.gets)
+						}
+					}
+					isComplete.Store(true)
 				case fstat, lstat:
-					if habits.isHidden && len(files) > 0 && !isComplete.Load() && bytes.Contains(packet, []byte("new")) || habits.isHidden && packet[4] == fstat {
+					if habits.isHidden && (packet[4] == fstat || isNew && !bytes.HasSuffix(packet, []byte(".new"))) {
 						packet[4] = lstat
 						copy(packet[13:], "/gone")
 						binary.BigEndian.PutUint32(packet[9:], min(5, binary.BigEndian.Uint32(packet[9:])))
 					}
+				case mkdir:
+					hasFolder.Store(true)
 				}
-				for _, name := range files {
-					info, err := os.Lstat(name)
-					switch isOpen := err == nil && info.Mode().Perm() == 0o644; {
-					case isOpen && packet[4] == closing && habits.theirs != 0:
-						if info.Size() == 0 {
-							_ = errors.Join(os.Remove(name), os.WriteFile(name, nil, 0o600), os.Chmod(name, habits.theirs))
-						}
-					case isOpen && packet[4] == closing:
-						_ = os.Chmod(name, 0o640)
-						isComplete.Store(true)
-					case isOpen && packet[4] == write && bytes.Contains(packet, []byte(content[:5])):
-						wasSeen.Store(true)
-					}
+				if habits.staysPut && (packet[4] == fsetstat || packet[4] == rename && !isComplete.Load()) {
+					packet[4] = extended
+					copy(packet[13:], "none")
 				}
 				return testssh.Fate{}
 			}})
 			to.write("old", theOld)
 			for i := range 12 {
 				size, isKnown, old := []int{0, 5, 3000}[i%3], i%2 == 0, []os.FileMode{0o640, 0o600}[i/6]
-				if err := os.Chmod(filepath.Join(root, "old"), old); err != nil {
-					t.Fatal(err)
-				}
-				n := rcl.NewFile{Name: fmt.Sprintf("new %d %v beside %v", size, isKnown, old), Content: strings.NewReader(content[:size]), Size: -1, Time: time.Now(), Replaces: "old"}
+				// The group can read the old version with 0640, and the others cannot read any.
+				strangers.Store(&[2]*stranger{{root: root}, {root: root, isMember: old == 0o600}})
+				name, said := fmt.Sprintf("new %d %v beside %v", size, isKnown, old), int64(-1)
 				if isKnown {
-					n.Size = int64(size)
+					said = int64(size)
 				}
-				var mode os.FileMode
-				err := withBackend(t, to.id, func(b *rcl.Backend) (err error) {
-					_, mode, err = b.PutNew(t.Context(), n)
-					return err
-				})
-				if habits.isHidden && old == 0o600 { // it would be open to others as soon as it is complete
-					if _, lookErr := os.Lstat(filepath.Join(root, n.Name)); !errors.Is(err, rcl.ErrTooOpen) || !errors.Is(lookErr, os.ErrNotExist) {
-						t.Errorf("%s: %v, and there is something: %v", n.Name, err, lookErr)
-					}
-					continue
-				}
+				mode, err := putVersion(t, to, name, content[:size], said, old)
 				if err != nil {
-					t.Errorf("%s: %v", n.Name, err)
+					t.Errorf("%s: %v", name, err)
 				}
-				to.wantFile(t, n.Name, content[:size])
+				to.wantFile(t, name, content[:size])
+				for _, one := range strangers.Load() {
+					if size > 0 && one.hasRead(t, content[:size]) {
+						t.Errorf("%s: somebody else has read it", name)
+					}
+				}
 				// It has what every new file gets there, or that is known.
-				info, err := os.Lstat(filepath.Join(root, n.Name))
-				isUnknown := habits.theirs == 0o600 && mode&^habits.gets == 0 // it gets less then, and not more
-				if err != nil || size > 0 && info.Mode()&^old != 0 || !isUnknown && ((info.Mode() == habits.gets) != (mode == 0) || mode != 0 && mode != habits.gets) {
-					t.Errorf("%s: %v, %v, and a new file gets %v", n.Name, info, err, mode)
+				info, err := os.Lstat(filepath.Join(root, name))
+				if err != nil || info.Mode()&^old != 0 || (info.Mode() == habits.gets) != (mode == 0) || mode != 0 && mode != habits.gets {
+					t.Errorf("%s: %v, %v, and a new file gets %v", name, info, err, mode)
+				}
+				if err := os.Remove(filepath.Join(root, name)); err != nil { // the next stranger may read this one
+					t.Error(err)
 				}
 			}
-			if wasSeen.Load() && !habits.isHidden { // nobody can open a file that the server does not show
-				t.Error("the new version was in a file that everybody could read")
+			if hasFolder.Load() != habits.ignoresMode {
+				t.Errorf("a folder for the file: %v", hasFolder.Load())
+			}
+		})
+	}
+}
+
+// Another account that may write into the folder can put something else in the place of any name there, between any two requests. It must not
+// read the new version of a file that it cannot read, nor say what that gets.
+func TestStrangerReadsNoNewVersion(t *testing.T) {
+	t.Parallel()
+	content := text(3000)
+	put := func(mode os.FileMode) func(name string) error {
+		return func(name string) error { return errors.Join(os.WriteFile(name, nil, 0o600), os.Chmod(name, mode)) }
+	}
+	folder := func(name string) error { return errors.Join(os.Mkdir(name, 0o700), os.Chmod(name, 0o777)) }
+	for what, theirs := range map[string]struct {
+		name string
+		put  func(name string) error
+	}{
+		"a file for nobody else": {"new", put(0o600)}, "a file for everybody": {"new", put(0o777)}, "a folder": {"new", folder},
+		"their folder": {"new.new", folder},
+	} {
+		for _, isForLong := range []bool{false, true} {
+			t.Run(fmt.Sprint(what, "/", isForLong), func(t *testing.T) {
+				t.Parallel()
+				for at, isOver := int32(1), false; !isOver; at++ {
+					root := t.TempDir()
+					one, name := &stranger{root: root, isMember: true}, filepath.Join(root, theirs.name)
+					var n atomic.Int32
+					to := trusted(t, testssh.Config{Dir: root, Program: testssh.OpenSSH(t), OnRequest: func([]byte) testssh.Fate {
+						one.look(t)
+						switch now := n.Add(1); {
+						case now == at:
+							_ = os.Rename(name, name+" of the user")
+							if err := theirs.put(name); err != nil {
+								t.Error(err)
+							}
+						case now == at+1 && !isForLong:
+							if err := os.RemoveAll(name); err != nil {
+								t.Error(err)
+							}
+							_ = os.Rename(name+" of the user", name)
+						}
+						one.look(t)
+						return testssh.Fate{}
+					}})
+					to.write("old", theOld)
+					mode, err := putVersion(t, to, "new", content, int64(len(content)), 0o600)
+					if one.hasRead(t, content) {
+						t.Errorf("at request %d: the stranger has read it, and the result is %v", at, err)
+					}
+					if mode&^0o644 != 0 {
+						t.Errorf("at request %d: every new file gets %v", at, mode)
+					}
+					isOver = n.Load() < at
+				}
+			})
+		}
+	}
+}
+
+// ProFTPD can show an upload only when it is complete, and gives an open file no other name then. It can also ignore the mode that comes
+// with a new file.
+func TestReplaceOnProFTPDOverSFTP(t *testing.T) {
+	for name, settings := range map[string][]string{
+		"default": nil, "shows it late": {"HiddenStores on"}, "ignores the mode": {"SFTPOptions IgnoreSFTPUploadPerms"},
+		"both": {"HiddenStores on", "SFTPOptions IgnoreSFTPUploadPerms"}, "only for the group": {"HiddenStores on", "Umask 027"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			to := proSFTP(t, settings...)
+			for _, mode := range []os.FileMode{0o600, 0o640, 0o644} {
+				s := prepared(t, to, mode)
+				err := s.upload(t)
+				if err == nil {
+					err = s.finish(t)
+				}
+				if err != nil {
+					t.Errorf("%v: %v", mode, err)
+				}
+				s.wantNew(t, mode)
 			}
 		})
 	}

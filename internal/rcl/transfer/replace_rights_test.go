@@ -304,11 +304,19 @@ func TestReplaceWarnsAboutRights(t *testing.T) {
 // kind of the request there are an id, a path or the number of an open file with its length, and what shall change.
 func changeNothing(packet []byte) bool {
 	const setstat, fsetstat = 9, 10
-	if packet[4] != setstat && packet[4] != fsetstat {
+	if ignoreMode(packet); packet[4] != setstat && packet[4] != fsetstat {
 		return false
 	}
 	clear(packet[13+binary.BigEndian.Uint32(packet[9:]):][:4])
 	return true
+}
+
+// ignoreMode lets a request for a new file ask for what every other one gets, if it brings a mode along.
+func ignoreMode(packet []byte) {
+	const open, hasMode = 3, 4 // SSH_FXP_OPEN, SSH_FILEXFER_ATTR_PERMISSIONS
+	if at := len(packet) - 8; packet[4] == open && binary.BigEndian.Uint32(packet[at:]) == hasMode {
+		binary.BigEndian.PutUint32(packet[at+4:], 0o666)
+	}
 }
 
 // If no file has the name after all, the new one gets what every new file gets.
@@ -572,8 +580,9 @@ func TestUploadWasNeverOpen(t *testing.T) {
 	for _, test := range []struct {
 		mode    uint32
 		inGroup bool
+		temp    fs.FileMode
 		isOpen  bool
-	}{{0o600, false, false}, {0o604, false, false}, {0o640, true, false}, {0o666, false, true}} {
+	}{{0o600, false, 0o600, false}, {0o604, false, 0o604, true}, {0o640, true, 0o600, false}, {0o666, false, 0o600, true}} {
 		if test.inGroup && group < 0 {
 			continue
 		}
@@ -601,7 +610,7 @@ func TestUploadWasNeverOpen(t *testing.T) {
 		mu.Lock()
 		_, wasOpen := seen[info.Sys().(*syscall.Stat_t).Ino]
 		mu.Unlock()
-		if info.Mode() != 0o600 || wasOpen != test.isOpen {
+		if info.Mode() != test.temp || wasOpen != test.isOpen {
 			t.Errorf("%o: the temporary file has the mode %v, and was open: %v", test.mode, info.Mode(), wasOpen)
 		}
 		if mode := files.items[u.Item].newMode; uint32(mode) != newMode(t) {
@@ -724,16 +733,16 @@ func TestReplaceOnAServerThatChangesByName(t *testing.T) {
 // A server that gives every new file to its owner alone is asked for no more, also if it refuses to change permissions.
 func TestUploadToAServerWithPrivateFiles(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root, program := t.TempDir(), filepath.Join(t.TempDir(), "server")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\numask 077\nexec '"+testssh.OpenSSH(t)+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	var isArmed atomic.Bool
 	var folders atomic.Int32
-	to := trusted(t, testssh.Config{Dir: root, Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
-		const closing, mkdir = 4, 14
+	to := trusted(t, testssh.Config{Dir: root, Program: program, OnRequest: func(packet []byte) testssh.Fate {
+		const mkdir = 14
 		if isArmed.Load() && packet[4] == mkdir {
 			folders.Add(1)
-		}
-		if entries, _ := filepath.Glob(filepath.Join(root, "fb-*")); packet[4] == closing && len(entries) == 1 {
-			_ = os.Chmod(entries[0], 0o600)
 		}
 		changeNothing(packet)
 		return testssh.Fate{}
