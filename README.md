@@ -246,13 +246,20 @@ If other settings have changed in the file, such as `chunk_size`, `--all` names 
 `--all` also leaves out what makes no sense, such as the same server under a second name. `--only` takes
 whatever you name. So it saves a server with other settings once more, as a second connection.
 
-Passwords are read from standard input then, one line for each: first the one of the file, if it has one,
-then what is missing, in the order in which `--only` names the connections. What is there already keeps its
-line, so the same input works each time. If there are more or fewer lines than that, also empty ones, nothing
-is saved, because a password could go to the wrong server. If nothing that is still to be saved lacks one, the lines
-are not read. A server that only stands on the way to a named one has to be named too if it lacks something.
-`--only` and `--all` also take over the server keys;
-`--no-server-keys` leaves them out.
+Passwords are read from standard input then. Each `--secret` says for whom one line of it is, and what, so a
+password never goes to another server, whatever has changed in the file:
+
+```
+printf '%s\n' "$NAS" "$KEY" | ./filebridge import ssh --only nas --only web --secret nas:pass --secret web:key_file_pass
+```
+
+`pass` is the password of a server, and `key_file_pass` the passphrase of its key, which counts for all servers
+with that key. An empty line takes the key from the SSH agent. If something is missing and has no `--secret`,
+nothing is saved, and the command says which one to add. A connection that is there already, or lacks nothing any
+more, does not use its line, so the same command works each time. If `rclone.conf` itself has a password, that is
+the first line, and `--file-password` says so.
+
+`--only` and `--all` also take over the server keys; `--no-server-keys` leaves them out.
 
 ## The same on the command line
 

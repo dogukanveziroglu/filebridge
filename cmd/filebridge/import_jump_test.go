@@ -40,8 +40,8 @@ func TestImportOfServersBehindOthers(t *testing.T) {
 		args, input string
 		want        []string
 	}{
-		{"--only inner --only gate", "secret\n", []string{"inner", "gate", "gate2"}},
-		{"--only gate --only gate2 --only alone", "secret\n", []string{"gate", "gate2", "alone"}},
+		{"--only inner --secret gate:pass", "secret\n", []string{"inner", "gate2", "gate"}},
+		{"--only gate2 --only alone --secret gate:pass", "secret\n", []string{"gate2", "alone", "gate"}},
 		{"--only other", "", []string{"other", "door"}},
 		{"--only door --only other", "", []string{"door", "other"}},
 		{"--only home", "", []string{"home"}},
@@ -55,17 +55,27 @@ func TestImportOfServersBehindOthers(t *testing.T) {
 		if at := slices.Index(test.want, "gate"); at >= 0 && i.choices[0].Entries[at].Secrets["pass"] != "secret" {
 			t.Errorf("%s: the password is missing: %+v", test.args, i.choices[0])
 		}
-		if test.args == "--only inner --only gate" {
+		if test.args == "--only inner --secret gate:pass" {
 			contains(t, "preview", r.errOut, "  inner  sftp  ready, but only by name  inner.example\n                                        through: gate2\n", "  gate   sftp  needs the password       gate.example\n")
 		}
 	}
 
-	// The lines go by the names. The file could lead over another server the next time, and that one would get this password.
+	// The file leads over another server than at the time when somebody wrote the script. That one must not get this password.
 	f, i := importBehind(t)
-	if r := f.run(t, "secret\n", "import", "ssh", "--only", "inner"); r.code != exitError || len(i.choices) > 0 {
-		t.Errorf("a server on the way that nobody has named: %+v, chosen %+v", r, i.choices)
+	if r := f.run(t, "secret\n", "import", "ssh", "--only", "inner", "--secret", "door:pass"); r.code != exitError || len(i.choices) > 0 {
+		t.Errorf("another server on the way: %+v, chosen %+v", r, i.choices)
 	} else {
-		contains(t, "not named", r.errOut, "gate needs the password and is on the way to inner, gate2. Name it with --only too, because the lines on standard input go by these names. Nothing was imported\n")
+		contains(t, "another way", r.errOut, "gate needs the password, and is on the way to inner, gate2. Give it as a line of standard input, and say so with: --secret gate:pass. Nothing was imported\n")
+	}
+
+	// A server on the way that is there already can have another password in the file by now. Whoever takes what is behind it hears of that.
+	f, i = importBehind(t)
+	i.preview.Entries[7].Notes = []wire.ImportNote{{Code: "other_secret", Field: "pass", Message: "Its password in the file is another one."}}
+	i.preview.Entries[7].Needs = []string{"pass"}
+	if r := f.run(t, "", "import", "ssh", "--only", "home"); r.code != exitOK || len(i.choices) != 1 {
+		t.Errorf("a server on the way with another password: %+v, chosen %+v", r, i.choices)
+	} else {
+		contains(t, "another password on the way", r.errOut, "There already, but with another password or key. If one does not work any more, give it the new one:\n  saved\n")
 	}
 
 	// A server on the way can have no files, so its test could fail although everything is right.
@@ -93,7 +103,7 @@ func TestImportOfServersBehindOthers(t *testing.T) {
 	// A file can have a circle, and the engine says what is wrong with it.
 	f, i = importBehind(t)
 	i.preview.Entries[3].LeadsTo = []string{"inner"}
-	if r := f.run(t, "secret\n", "import", "ssh", "--only", "gate"); r.code != exitOK || len(i.choices) != 1 || len(i.choices[0].Entries) != 3 {
+	if r := f.run(t, "secret\n", "import", "ssh", "--only", "gate", "--secret", "gate:pass"); r.code != exitOK || len(i.choices) != 1 || len(i.choices[0].Entries) != 3 {
 		t.Errorf("a circle: %+v, chosen %+v", r, i.choices)
 	}
 }
