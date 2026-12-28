@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // EndWithTests lets the system end a program that a test starts as soon as the tests are gone. It has to come
@@ -31,6 +33,10 @@ const killed = "FILEBRIDGE_TEST_KILLED"
 func KillTests(t *testing.T, begin func(kill func())) {
 	t.Helper()
 	if os.Getenv(killed) != "" {
+		// What a program leaves alone at its end belongs to these tests then, and not to the system. So it is in the list below.
+		if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
+			t.Fatal(err)
+		}
 		begin(func() {
 			fmt.Println("\nprograms", programsBelow(t, os.Getpid()))
 			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)

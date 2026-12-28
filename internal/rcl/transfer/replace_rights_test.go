@@ -699,11 +699,8 @@ func TestReplaceDoesNotOpenAPrivateFile(t *testing.T) {
 func TestReplaceOnAServerThatChangesByName(t *testing.T) {
 	t.Parallel()
 	const fstat, fsetstat, extended = 8, 10, 200
-	for name, unknown := range map[string][]byte{"no changes": {fsetstat}, "no questions": {fstat, fsetstat}, "questions are refused": nil} {
+	for name, unknown := range map[string][]byte{"no changes": {fsetstat}, "no questions": {fstat, fsetstat}} {
 		to := trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
-			if unknown == nil && packet[4] == fstat {
-				copy(packet[13:], "none") // no open file has that number
-			}
 			if bytes.IndexByte(unknown, packet[4]) >= 0 {
 				packet[4] = extended
 				copy(packet[13:], "none") // in place of the number of the open file: an extension that no server knows

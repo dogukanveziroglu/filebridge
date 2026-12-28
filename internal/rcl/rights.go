@@ -131,8 +131,7 @@ func (b *Backend) makePrivateOnSFTP(ctx context.Context, f *sftp.Fs, name, old s
 	return makeApart(client, path, err != nil)
 }
 
-// makeOnSFTP makes an empty file and closes it for others. It returns the permissions before and after that. Some servers give a file
-// its permissions only when it is complete. So it is opened once more for the change, see openedOnSFTP.
+// makeOnSFTP makes an empty file and closes it for others. It returns the permissions before and after that.
 func makeOnSFTP(client *pkgsftp.Client, path string) (open, closed Rights, err error) {
 	file, err := client.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
@@ -145,22 +144,22 @@ func makeOnSFTP(client *pkgsftp.Client, path string) (open, closed Rights, err e
 	if err != nil {
 		return open, closed, err
 	}
-	if !info.Mode().IsRegular() {
-		return open, closed, errOther(path)
-	}
 	if open = rightsOnSFTP(info); open.mode&forOthers == 0 {
 		return open, open, nil
 	}
-	o := &openedOnSFTP{client: client, path: path, info: info, done: func() {}}
-	defer o.close()
-	// Some servers refuse this, and others say yes and do nothing.
-	if err := o.chmod(private); err != nil && !IsAnswerOfSFTP(err) {
-		return open, closed, err
-	}
-	if info, err = client.Lstat(path); err != nil {
+	info, err = closeOnSFTP(client, path, private)
+	if err != nil {
 		return open, closed, err
 	}
 	return open, rightsOnSFTP(info), nil
+}
+
+// closeOnSFTP gives something a mode and describes it. Some servers refuse this, and others say yes and do nothing.
+func closeOnSFTP(client *pkgsftp.Client, path string, mode fs.FileMode) (os.FileInfo, error) {
+	if err := client.Chmod(path, mode); err != nil && !IsAnswerOfSFTP(err) {
+		return nil, err
+	}
+	return client.Lstat(path)
 }
 
 // makeApart makes an empty file that nobody else could ever open: in a folder that only its owner can enter, from where it
@@ -176,15 +175,9 @@ func makeApart(client *pkgsftp.Client, name string, isTaken bool) (first, now fs
 		return 0, 0, err
 	}
 	group := rightsOnSFTP(info).gid // which every new file gets there too
-	// If somebody has put a link there meanwhile, that would lead to another folder. A folder can have a bit that gives its group to
-	// all new files in it, and that stays.
-	if info.IsDir() {
-		if err := client.Chmod(folder, info.Mode()&^forOthers); err != nil && !IsAnswerOfSFTP(err) {
-			return 0, 0, err
-		}
-		if info, err = client.Lstat(folder); err != nil {
-			return 0, 0, err
-		}
+	// A folder can have a bit that gives its group to all new files in it, and that stays.
+	if info, err = closeOnSFTP(client, folder, info.Mode()&^forOthers); err != nil {
+		return 0, 0, err
 	}
 	if !info.IsDir() || info.Mode()&forOthers != 0 {
 		return 0, 0, errors.Join(ErrTooOpen, client.RemoveDirectory(folder))
@@ -430,10 +423,10 @@ func rightsOnSFTP(info os.FileInfo) Rights {
 	return r
 }
 
-// stat describes the open file. Some servers answer only questions with a name, or say more then.
+// stat describes the open file. Some servers know only questions and changes with a name, or say more then.
 func (o *openedOnSFTP) stat() (os.FileInfo, error) {
 	info, err := o.file.Stat()
-	if IsAnswerOfSFTP(err) || err == nil && !saysMode(info) {
+	if isUnknownToSFTP(err) || err == nil && !saysMode(info) {
 		return o.client.Lstat(o.path)
 	}
 	return info, err

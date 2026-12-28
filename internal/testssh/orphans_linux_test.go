@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -44,4 +47,29 @@ func TestEndWithTests(t *testing.T) {
 			waitForEnd(t, program)
 		})
 	}
+}
+
+// A program can start another one and end without it. KillTests has to know that too, or it would not notice that it goes on.
+func TestKillTestsKnowsWhatWasLeftAlone(t *testing.T) {
+	KillTests(t, func(kill func()) {
+		c := exec.Command("sleep", "300")
+		EndWithTests(c)
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command("sh", "-c", "sleep 300 >/dev/null 2>&1 & echo $!").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		alone, err := strconv.Atoi(strings.TrimSpace(string(out)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := programsBelow(t, os.Getpid())
+		_ = syscall.Kill(alone, syscall.SIGKILL) // nothing else ends it
+		if !slices.Contains(found, c.Process.Pid) || !slices.Contains(found, alone) {
+			t.Fatalf("got %v, want %d and %d", found, c.Process.Pid, alone)
+		}
+		kill()
+	})
 }
