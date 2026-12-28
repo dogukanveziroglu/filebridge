@@ -787,3 +787,23 @@
 - **Done:** What is silent is given up earlier: a lost connection of a transfer after 30 seconds and not after 10 minutes, and a connection that waits for a dead folder of a healthy SFTP server a few seconds after its last user has gone.
 - **Result:** All tests of `internal/rcl` pass with the race detector, with real servers.
 - **Files:** `internal/rcl/{listing,parts,sftp,ftp_connection,door,do,open}.go`
+
+## 2026-12-28 16:27 — Design: a connection as a folder of this computer
+- **Done:** the design says how Linux shows a server as a folder: the model, the core, the front, a server that does not answer, the life of a mount, the API, commands and screens, the contract and the table. Its second part has the rules for writing, which comes later. `docs/design/volumes.md` begins with the rules and the streams, and grows with the code.
+- **Decisions:** reading only at first. A new version of a file is a new file for the kernel. A list with a known gap ends with an error, so that `rsync --delete` deletes nothing. Streams belong to the volume and not to an open file. One gate for volumes and transfers.
+- **Result:** a trial of the core and the front with the real kernel: 600 open files with 7 streams, and a frozen server costs only the first program its 30 seconds. rclone reads wrong bytes from web servers that ignore ranges, so each jump is proven.
+- **Next / open issue:** where the folders are, because backups of the home folder would read every server; nothing was tried with `fusermount3` outside of a namespace.
+- **Files:** `docs/design/volumes.md`
+
+## 2026-12-28 16:27 — Design: a connection as a folder, corrected after three reviews
+- **Done:** the design has the corrections. The engine never asks its own mounts, and the next start frees one that could not end. A mount is known by its number and not by its path. Streams and lists share their places by connection, and what resting streams keep has one limit. The queue tries the gate of a volume by itself. Programs that catch Ctrl-C end too.
+- **Decisions:** the folder of a volume stays closed while it is off, so that nobody writes there by mistake. The folder of a volume itself is no source of a copy. The name stays in the table of mounts, with its commas escaped. For writing: a version that was closed is never written to again, the base is what the program has read, and what was deleted before it was sent can be put back.
+- **Result:** the contract compiles beside the packages of today. Tried: a dying engine shows `KILL` as pending, and `fusermount3` takes escaped names.
+- **Next / open issue:** a real sleep of the computer and the gate in the real queue were not tried.
+- **Files:** `docs/design/volumes.md`
+
+## 2026-12-28 16:27 — Volumes: streams, room and space
+- **Done:** `Open`, `Whole`, `Room` and `Space` for all backends. A stream asks for 256 KiB first, proves each jump, compares the file with the one that was shown, and rests after 2 seconds. Over SFTP it has a connection for itself, and over FTP servers without `MLST` it needs no list of the folder.
+- **Result:** All tests of `internal/rcl` pass with the race detector, with real servers and through each wrapper. 38 of 39 changes that break a rule on purpose made a test fail; the last one changes nothing that can be seen.
+- **Files:** `internal/rcl/{reading,sftp,ftp_connection,lost,open}.go`, `internal/rcl/transfer/{open,stream,space}.go`
+- **Next / open issue:** What a lens, such as `crypt`, asks about one dead file still keeps its connection. A lens over FTP still reads the list of the folder for each stream.

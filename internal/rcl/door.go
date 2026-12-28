@@ -36,6 +36,8 @@ type Backend struct {
 	// locating has room for the one that looks for the region of the bucket, see S3.canMove. If several hear at the same time that it is
 	// another one, rclone only helps the first.
 	locating chan struct{}
+	// Jumps says by the backend of an FTP server whether that begins to send a file where it is told to, once somebody has tried it.
+	Jumps sync.Map
 }
 
 func newBackend(o *opening, f fs.Fs) *Backend {

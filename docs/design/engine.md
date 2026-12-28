@@ -63,12 +63,12 @@ Start order: clean the environment (section 4), take the locks, delete a runtime
 | `internal/queue` | what was asked, what is done and what comes next; plans, schedules and retries; does not import rclone | 1 |
 | `internal/rcl/transfer` | copies, proves, renames and discards one file, and in an object store gives a thing with all of its objects another place | 1 |
 | `internal/rcl/safety` | our own layer around a backend: read-only, append-only, recorded listing errors | 1 |
-| `internal/rcl/mount` | mount drivers | 2 |
+| `internal/volume` | folders of connections as folders of this computer; see [volumes.md](volumes.md) | 2 |
 | `internal/items`, `internal/watch`, `internal/content` | item ids, change detection, verified local copies | 3 |
 | `ui/` | the web screens in TypeScript and React; `ui/README.md` describes them | 1 |
 | `apple/`, `windows/` | Swift (0 trial, 3), Windows shell (6) | |
 
-`internal/rcl/safety` and everything of phase 2 and later do not exist yet.
+`internal/rcl/safety` and everything of phase 3 and later do not exist yet. `internal/volume` is being built, and the engine does not use it yet.
 
 **Import rule, checked by a test:** only `internal/rcl` and packages below it import `github.com/rclone/...`. An rclone upgrade then touches one folder.
 
@@ -791,7 +791,7 @@ Each chosen thing has two rows in `items`. The first one is that of the copy, an
 
 rclone's VFS cannot serve this layer. Its inode numbers are a process counter (`vfs/vfs.go:515`), and its change notifications start at "now" and carry only a path.
 
-- **Volume:** a connection, a root and a mode (`online`, `smart`, `integrated`). One volume maps to one File Provider domain, one mount or one Cloud Files root.
+- **Volume:** a connection, a root and a mode (`online`, `smart`, `integrated`). What [volumes.md](volumes.md) describes is the mode `online`. One volume maps to one File Provider domain, one mount or one Cloud Files root.
 - **Item id:** `<generation>.<n>`. `n` is a never reused row number; the generation is random per volume and changes if the database is lost. An id from another generation gives its own code, `generation_changed`. A shell must never turn that into "no such item", which would delete local copies. The macOS extension returns a transient error and calls [reimportItems](https://developer.apple.com/documentation/fileprovider/nsfileprovidermanager/reimportitems(below:completionhandler:)), which Apple provides for lost identifiers.
 - **Matching a new listing to known rows:** (name, backend id), then (name, kind), then the backend id anywhere in the volume, which is a move. Backend ids are only hints; on B2 they change with every upload. Renames are never guessed from size and time.
 - **Deletions** need a complete listing (section 7), and large ones need the user. An unmounted disk on the server lists as an empty folder every time, at the root or below it, so asking again proves nothing. If one poll would remove more than a quarter of the volume, or everything in a folder that held 10 or more items, the engine pauses the volume, keeps all local copies and asks. The two limits are settings.

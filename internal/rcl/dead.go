@@ -33,6 +33,11 @@ func askAgain(ctx context.Context, o *opening, ask func() error) error {
 	}
 }
 
+// AskAgain is askAgain for the callers of Use.
+func (b *Backend) AskAgain(ctx context.Context, ask func() error) error {
+	return askAgain(ctx, b.opening, ask)
+}
+
 // hasEnded reports whether an FTP, SFTP or SMB server has ended a connection. FTP servers can say so before they do it.
 func hasEnded(err error) bool {
 	var said *textproto.Error

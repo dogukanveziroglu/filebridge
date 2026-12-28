@@ -304,15 +304,19 @@ func (b *Backend) TimeOnFTP(ctx context.Context, name string) (*time.Time, error
 	if err != nil {
 		return nil, err
 	}
+	at, err := timeOnFTP(conn, b.FTPPath(name))
+	putFTPConnection(f, &conn, err)
+	return at, err
+}
+
+func timeOnFTP(conn *ftplib.ServerConn, path string) (*time.Time, error) {
 	if !conn.IsGetTimeSupported() { // the server has started again since rclone has asked what it can do
-		putFTPConnection(f, &conn, nil)
 		return nil, nil
 	}
-	at, err := conn.GetTime(b.FTPPath(name))
-	putFTPConnection(f, &conn, err)
+	at, err := conn.GetTime(path)
 	var refused *textproto.Error
 	switch {
-	case errors.As(err, &refused) && refused.Code >= 500, errors.As(err, new(*time.ParseError)), err == nil && at.Unix() == 0: // see modTime
+	case errors.As(err, &refused) && refused.Code >= 500, errors.As(err, new(*time.ParseError)):
 		return nil, nil
 	case err != nil:
 		return nil, err

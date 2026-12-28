@@ -267,6 +267,28 @@ func isLimited(f fs.Fs) bool {
 	return reflect.ValueOf(f).Elem().FieldByName("opt").FieldByName(limit).Int() > 0
 }
 
+// IsCurrent reports whether new calls of a connection get this backend, and not one with other options or another password.
+func (r *Runtime) IsCurrent(id string, b *Backend) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g := r.generations[id]
+	return g != nil && g.current != nil && g.current.door == b
+}
+
+// Left returns how many calls of a connection still wait for the server although nobody waits for them. Each keeps one of its connections.
+func (r *Runtime) Left(id string) (count int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if g := r.generations[id]; g != nil {
+		for c := range g.left {
+			if c.backend == g.current { // the connections of an older one do not count
+				count++
+			}
+		}
+	}
+	return count
+}
+
 // isStuck reports whether the server seems to have forgotten the backend: a call has been
 // waiting for the whole time limit, whether its caller still waits or not, and nothing else
 // was answered meanwhile. Such a backend can wait for a lost connection for minutes, while a

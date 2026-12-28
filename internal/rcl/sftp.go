@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"path"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -101,6 +104,22 @@ func (b *Backend) WithSFTP(ctx context.Context, path string, fn func(c *pkgsftp.
 	return fn(client, func(path string) string { return pathOnSFTP(f, path) })
 }
 
+// WithOwnSFTP is WithSFTP with a connection that nobody else uses until fn returns, for questions that a dead disk leaves without an
+// answer.
+func (b *Backend) WithOwnSFTP(ctx context.Context, fn func(c *pkgsftp.Client, at func(path string) string) error) (err error) {
+	f, ok := b.Fs.(*sftp.Fs)
+	if !ok {
+		return errors.ErrUnsupported
+	}
+	c, err := getSFTPConnection(f, ctx)
+	if err != nil {
+		return err
+	}
+	client, giveBack := c.sftpClient, lend(ctx, f, c)
+	defer func() { giveBack(err) }()
+	return fn(client, func(path string) string { return pathOnSFTP(f, path) })
+}
+
 // newObject is NewObject of a backend. On an SFTP server, the question goes over a connection that is cut when it has no answer: if the
 // number of connections is limited, one dead file would otherwise keep one of them for as long as the engine runs.
 func newObject(ctx context.Context, f fs.Fs, remote string) (fs.Object, error) {
@@ -136,6 +155,50 @@ func newSFTPObject(f *sftp.Fs, remote string, info os.FileInfo) *sftp.Object {
 	return o
 }
 
+// SFTPFile is a file on an SFTP server that is open to read it. It stays the same file, also if another one gets its name.
+type SFTPFile struct {
+	*pkgsftp.File
+	path     string
+	size     int64           // as the server has said it, if it is known
+	giveBack func(err error) // the connection
+}
+
+// OpenOnSFTP opens a file on an SFTP server. The caller has to call Done. For all other backends the error is
+// errors.ErrUnsupported.
+//
+// Until then the connection belongs to the caller. rclone gives it to others while it reads a file: if the disk with that file
+// says nothing any more, neither do the answers to their requests come, because a server keeps to the order of the requests.
+// Only a connection that is allowed to be the only one is shared, or nobody could look into a folder while somebody reads.
+func (b *Backend) OpenOnSFTP(ctx context.Context, path string) (*SFTPFile, error) {
+	f, ok := b.Fs.(*sftp.Fs)
+	if !ok {
+		return nil, errors.ErrUnsupported
+	}
+	path, err := b.Path(path)
+	if err != nil {
+		return nil, err
+	}
+	return openOnSFTP(ctx, f, path)
+}
+
+func openOnSFTP(ctx context.Context, f *sftp.Fs, path string) (*SFTPFile, error) {
+	c, err := getSFTPConnection(f, ctx)
+	if err != nil {
+		return nil, err
+	}
+	file := &SFTPFile{path: path, giveBack: lend(ctx, f, c)}
+	if file.File, err = c.sftpClient.Open(pathOnSFTP(f, path)); err != nil {
+		file.giveBack(err)
+		return nil, err
+	}
+	if reflect.ValueOf(f).Elem().FieldByName("opt").FieldByName("Connections").Int() == 1 {
+		done := keepOpen(f)
+		file.giveBack(nil)
+		file.giveBack = func(error) { done() }
+	}
+	return file, nil
+}
+
 // endsWithin is how long a server has to answer the last requests when nobody wants to know the answers any more.
 const endsWithin = 5 * time.Second
 
@@ -161,6 +224,81 @@ func lend(ctx context.Context, f *sftp.Fs, c *sftpConn) (giveBack func(err error
 		mu.Unlock()
 		putSFTPConnection(f, &c, err)
 	}
+}
+
+// Describe returns what the server says about the open file.
+func (f *SFTPFile) Describe() (wire.Entry, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return wire.Entry{}, err
+	}
+	entry := withRawPath(wire.Entry{Name: f.path[strings.LastIndex(f.path, "/")+1:], Path: f.path, Kind: wire.Special})
+	switch mode := info.Mode(); {
+	case mode.IsDir():
+		entry.Kind = wire.Folder
+	case mode.IsRegular():
+		f.size = info.Size()
+		size := f.size
+		entry.Kind, entry.Size = wire.File, &size
+	}
+	t := info.ModTime().UTC() // also the beginning of 1970, see EntryOf
+	entry.MTime = &t
+	return entry, nil
+}
+
+// ReadAt is that of the library, for which an answer with less than it has asked for is the end of the file. But if the option chunk_size is
+// more than a server knows, every answer is like that. OpenSSH sends at most 255 KiB.
+func (f *SFTPFile) ReadAt(p []byte, at int64) (n int, err error) {
+	for n < len(p) {
+		more, err := f.File.ReadAt(p[n:], at+int64(n))
+		if n += more; more == 0 {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
+// WriteTo is that of the library, which asks for many parts at once. After an answer with less than it has asked for, it goes on with the
+// next part, or takes that for the end of the file, and the rest of the part is missing. From there on, this one asks for one small part
+// after the other.
+func (f *SFTPFile) WriteTo(to io.Writer) (written int64, err error) {
+	from, err := f.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return 0, err
+	}
+	w := &withoutGaps{to: to, file: f.File, at: from}
+	_, err = f.File.WriteTo(w)
+	if hasGap := errors.Is(err, errGap) || err == nil && w.at < f.size; !hasGap {
+		return w.at - from, err
+	}
+	written, err = io.CopyBuffer(to, io.NewSectionReader(f, w.at, math.MaxInt64-w.at), make([]byte, 32<<10))
+	return w.at - from + written, err
+}
+
+var errGap = errors.New("the server has sent less than it was asked for")
+
+// withoutGaps takes only what comes right after the bytes before it.
+type withoutGaps struct {
+	to   io.Writer
+	file *pkgsftp.File
+	at   int64
+}
+
+func (w *withoutGaps) Write(p []byte) (int, error) {
+	if end := reflect.ValueOf(w.file).Elem().FieldByName("offset").Int(); end != w.at+int64(len(p)) {
+		return 0, errGap
+	}
+	n, err := w.to.Write(p)
+	w.at += int64(n)
+	return n, err
+}
+
+// Done closes the file. err is what has ended the reading, or nil.
+func (f *SFTPFile) Done(err error) {
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	f.giveBack(err)
 }
 
 // sftpConn has the fields of a connection in the pool of rclone (backend/sftp/sftp.go). rclone hides them and these methods. A

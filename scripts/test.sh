@@ -193,7 +193,9 @@ rcl_files() { # NUMBER OF
 			TestEraseWhenADiskComesAlong TestEraseOnAFullDisk TestEraseOnSMB TestEraseWithADiskOnSMB \
 			TestEraseOnAFullDiskOverSMB TestEraseWithDisksOnWebDAV TestEraseOnRealApache \
 			TestEraseOnFTP/real_vsftpd TestEraseOnFTP/real_proftpd \
-			TestReplaceWithAFault TestReplaceAnOpenFile TestReplaceKeepsTheAccessList TestReplaceOnProFTPDOverSFTP
+			TestReplaceWithAFault TestReplaceAnOpenFile TestReplaceKeepsTheAccessList TestReplaceOnProFTPDOverSFTP \
+			TestReadEverywhere/smb TestReadEverywhere/real_vsftpd TestReadWhileOthersReplace/smb \
+			TestReadWhileOthersReplace/vsftpd TestNoFileStaysOpen/smb TestNoFileStaysOpen/vsftpd
 		local server
 		for server in openssh samba apache vsftpd proftpd; do
 			need rcl-files TestOriginalsLookTheSameInTheTrash/$server TestTrashOnlyToFindOut/$server TestTrashInAClosedFolder/$server
