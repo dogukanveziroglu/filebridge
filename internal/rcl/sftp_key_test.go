@@ -87,7 +87,7 @@ func (k userKey) certificate(t *testing.T, principals ...string) (cert *ssh.Cert
 // startAgent starts an SSH agent, and lets rclone find it.
 func startAgent(t *testing.T, keys ...userKey) agent.Agent {
 	t.Helper()
-	socket := filepath.Join(t.TempDir(), "agent")
+	socket := testssh.Socket(t)
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)

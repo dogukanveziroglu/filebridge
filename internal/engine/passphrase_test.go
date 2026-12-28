@@ -167,7 +167,7 @@ func TestPassphraseInPlaceOfTheAgent(t *testing.T) {
 // goes on by itself.
 func TestTransferWaitsForTheAgent(t *testing.T) {
 	n := newNAS(t)
-	socket := filepath.Join(t.TempDir(), "agent")
+	socket := testssh.Socket(t)
 	t.Setenv("SSH_AUTH_SOCK", socket)
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
