@@ -282,7 +282,7 @@ func (t *taking) complete(e *entry, one wire.ChosenEntry) (map[string]string, er
 			return nil, err
 		}
 		// The preview could not tell whether they belong together, and has said so.
-		certificate, err := readCertificate(t.computer.expand(options["pubkey_file"]))
+		certificate, err := t.computer.readCertificate(t.computer.expand(options["pubkey_file"]))
 		if t.view.Source == wire.ImportSSH && err == nil && !sameKey(certificate.Key, half) {
 			delete(options, "pubkey_file")
 		}
@@ -300,7 +300,7 @@ type openedKey struct {
 // open opens the key of a connection, and returns its public half.
 func (t *taking) open(options map[string]string, passphrase string) (ssh.PublicKey, error) {
 	key, err := connection.PrivateKey(options, func(path string) ([]byte, error) {
-		data, _, err := readUsual(t.computer.expand(path))
+		data, _, err := t.computer.readUsual(t.computer.expand(path))
 		return data, err
 	})
 	if err != nil {

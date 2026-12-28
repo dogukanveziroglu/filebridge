@@ -12,7 +12,8 @@
 # in test.sh.
 #
 # Nothing leads into the session of the user either: not to the vault with the passwords, not to the SSH agent,
-# and not to the screen. The sockets of all of them are in one folder, which is empty here.
+# and not to the screen. The sockets of all of them are in one folder, which is empty here. Neither does anything
+# lead to the system bus: an engine with a volume would hold up the sleep of this computer.
 
 # An empty folder for all runs of this user, in which only the command sees its disk. The path is short, because
 # sockets are below it. If it belonged to somebody else, they could put another folder in its place while the
@@ -36,6 +37,6 @@ exec unshare --user --map-current-user --keep-caps --net --mount-proc --pid --fo
 	mount -t tmpfs -o size=8g,mode=1777 tmpfs "$disk" &&
 	{ [ ! -d "$session" ] || mount -t tmpfs -o mode=700 tmpfs "$session"; } &&
 	unset DISPLAY WAYLAND_DISPLAY SSH_AUTH_SOCK XDG_RUNTIME_DIR &&
-	DBUS_SESSION_BUS_ADDRESS=disabled: TMPDIR=$disk GOTMPDIR=$disk setpriv --inh-caps=-all --ambient-caps=-all "$@"
+	DBUS_SESSION_BUS_ADDRESS=disabled: DBUS_SYSTEM_BUS_ADDRESS=disabled: TMPDIR=$disk GOTMPDIR=$disk setpriv --inh-caps=-all --ambient-caps=-all "$@"
 	exit $? # The shell has to stay, because it collects the programs that nobody waits for.
 ' sh "$disk" "$session" "$@"

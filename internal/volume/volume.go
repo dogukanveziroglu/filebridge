@@ -13,7 +13,8 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-// Files is what a volume needs from the servers. internal/rcl/transfer implements it. Errors are wire.Errors.
+// Files is what a volume needs from the servers. internal/rcl/transfer implements it, and each layer of internal/engine in front of
+// that. Errors are wire.Errors.
 type Files interface {
 	// List and Look are those of queue.Files.
 	List(ctx context.Context, at wire.Location) (wire.Listing, error)

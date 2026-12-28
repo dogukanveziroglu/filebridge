@@ -23,7 +23,7 @@ import (
 
 // passed is what ownFiles lets through. It notes the calls that change something.
 type passed struct {
-	queue.Files
+	servers
 	calls *[]string
 	move  error // the answer of Move
 }
@@ -371,7 +371,7 @@ func TestRefusalAfterALostAnswer(t *testing.T) {
 
 // eraser stands for what deletes for good. It notes what gets through the checks, and touches nothing.
 type eraser struct {
-	queue.Files
+	servers
 	asked, erased []queue.Erase
 	gone          []string // the things that an earlier call has taken
 	err           error    // the answer to a question

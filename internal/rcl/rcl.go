@@ -34,7 +34,7 @@ import (
 	"github.com/rclone/rclone/lib/atexit"
 )
 
-// Config is what the runtime needs. All fields are required.
+// Config is what the runtime needs. All fields but MayOpen are required.
 type Config struct {
 	// ConfigDir is only used to build a file name that is never created.
 	ConfigDir string
@@ -43,6 +43,9 @@ type Config struct {
 	Logger    *slog.Logger
 	// Redactor receives every secret that rcl gets to see, in plain and obscured form.
 	Redactor *redact.Redactor
+	// MayOpen refuses a path of this computer that a connection would open: the folder of a backend here, or a file that an option
+	// names. It is asked before anything looks there. Without it, all are allowed.
+	MayOpen func(path string) error
 }
 
 // Runtime is rclone inside this process. rclone keeps global state, so there can be
@@ -52,6 +55,7 @@ type Runtime struct {
 	redactor *redact.Redactor
 	log      slog.Handler
 	cacheDir string
+	mayOpen  func(path string) error // see Config
 	limits   limits
 	config   *storage
 	keys     *hostKeys
@@ -123,6 +127,7 @@ func start(cfg Config, limits limits) (*Runtime, error) {
 		redactor:    cfg.Redactor,
 		log:         cfg.Redactor.Handler(cfg.Logger.Handler()),
 		cacheDir:    cfg.CacheDir,
+		mayOpen:     cfg.MayOpen,
 		limits:      limits,
 		callback:    signin.NewCallback(),
 		generations: make(map[string]*generation),
@@ -289,6 +294,9 @@ func (r *Runtime) Prepare(ctx context.Context, draft store.Connection) (map[stri
 	defer r.config.takeDraft(section)
 	var question *fs.ConfigOut
 	err = r.ask(ctx, provider, func(ctx context.Context) (err error) {
+		if err := r.mayRead(provider, params); err != nil {
+			return err
+		}
 		question, err = config.CreateRemote(ctx, section, draft.Type, params, config.UpdateRemoteOpt{
 			NonInteractive: true,
 			// Without this, a typed password that looks obscured would be stored as it is.
@@ -396,6 +404,12 @@ func (r *Runtime) Stat(ctx context.Context, id, path string) (wire.Entry, error)
 		return wire.Entry{}, err
 	}
 	return entry, nil
+}
+
+// WithPath returns an entry of a listing with another path, as if its folder had that one.
+func WithPath(e wire.Entry, path string) wire.Entry {
+	e.Path, e.PathB64 = path, ""
+	return withRawPath(e)
 }
 
 // Invalidate makes the next use of the connection, and of every connection that

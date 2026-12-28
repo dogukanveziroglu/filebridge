@@ -72,12 +72,18 @@ func ExpandPath(path, home string, getenv func(string) string) string {
 }
 
 // readKeyFile reads a key file of a saved connection.
-func readKeyFile(path string) ([]byte, error) {
+func (s *Service) readKeyFile(path string) ([]byte, error) {
 	home := os.Getenv("HOME") // rclone asks for it on every system
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
-	data, _, err := ReadUsual(ExpandPath(path, home, os.Getenv), maxKeyFile)
+	path = ExpandPath(path, home, os.Getenv)
+	if s.MayOpen != nil {
+		if err := s.MayOpen(path); err != nil {
+			return nil, err
+		}
+	}
+	data, _, err := ReadUsual(path, maxKeyFile)
 	return data, err
 }
 

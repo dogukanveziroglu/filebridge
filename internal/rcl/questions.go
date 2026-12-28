@@ -446,6 +446,9 @@ func (s *Setup) step(ctx context.Context, at position) (*fs.ConfigOut, error) {
 		params = maps.Clone(s.typed)
 	}
 	err := s.r.ask(ctx, s.provider, func(ctx context.Context) (err error) {
+		if err := s.r.mayRead(s.provider, params); err != nil {
+			return err
+		}
 		out, err = config.CreateRemote(ctx, s.section, s.provider.Name, params, config.UpdateRemoteOpt{
 			NonInteractive: true,
 			Obscure:        true, // as in Prepare

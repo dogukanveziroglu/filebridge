@@ -1,6 +1,7 @@
 package imports
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -267,5 +268,49 @@ func TestDiskThatStopsAnswering(t *testing.T) {
 	wantError(t, err, wire.CodeFileInvalid, wire.Details{})
 	if i := w.preview(wire.ImportRclone, one("sftp", nas, map[string]string{"pass": w.hidden("a")})); len(i.Warnings) != 1 || !strings.Contains(i.Warnings[0], "list of known servers") {
 		t.Errorf("got %+v", i)
+	}
+}
+
+// A path in the settings can lead into a folder that the engine shows itself. Nothing may look at it there.
+func TestNothingFromAVolume(t *testing.T) {
+	w := withSSH(t)
+	volume := filepath.Dir(w.write("NAS/id", newKey(t, "").private))
+	w.write("NAS/more.conf", "Host more\n")
+	w.write("NAS/known_hosts", "")
+	settings := "Include ~/NAS/more.conf ~/NAS/*.conf\nHost web\n  IdentityFile ~/NAS/id\n"
+	if i := w.fromSSH(settings); len(i.Entries) != 2 || i.Entries[1].Options["key_file"].Value != filepath.Join(volume, "id") {
+		t.Fatalf("on this computer: %+v", i)
+	}
+	w.computer.mayOpen = func(path string) error {
+		if strings.HasPrefix(path, volume) {
+			return errors.New("in a volume")
+		}
+		return nil
+	}
+	i := w.fromSSH(settings)
+	if len(i.Entries) != 1 || i.Entries[0].Options["key_file"].Value != "" || len(i.Warnings) != 2 {
+		t.Errorf("in a volume: %+v", i)
+	}
+	// Nobody goes through it either, on the way to something with a name that fits.
+	w.write("other [1]/more.conf", "Host other\n")
+	oldFind := findAll
+	defer func() { findAll = oldFind }()
+	findAll = func(pattern string) ([]string, error) {
+		names, err := oldFind(pattern)
+		for _, name := range names {
+			if strings.HasPrefix(name, volume+"/") {
+				t.Errorf("%s was found with %s", name, pattern)
+			}
+		}
+		return names, err
+	}
+	if i := w.fromSSH("Include ~/*/more.conf\nInclude ~/*/*.conf\n"); len(i.Entries) != 1 || i.Entries[0].Key != "other" || len(i.Warnings) != 0 {
+		t.Errorf("with a star on the way: %+v", i)
+	}
+	if w.computer.firstThatExists([]string{filepath.Join(volume, "not there"), filepath.Join(volume, "id")}) != filepath.Join(volume, "not there") {
+		t.Error("somebody has looked for a file there")
+	}
+	if _, err := w.computer.readSettings(filepath.Join(volume, "more.conf")); wire.CodeOf(err) != wire.CodeFileInvalid {
+		t.Errorf("settings in a volume: %v", err)
 	}
 }

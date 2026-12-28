@@ -9,6 +9,7 @@ export interface Engine {
   started_at: string
   store: string
   warnings: string[]
+  volumes: VolumeSupport
 }
 
 export interface ProviderSummary {

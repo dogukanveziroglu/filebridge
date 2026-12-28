@@ -17,6 +17,8 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/transfer"
 	"github.com/dogukanveziroglu/filebridge/internal/state"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
+	"github.com/dogukanveziroglu/filebridge/internal/volume"
+	"github.com/dogukanveziroglu/filebridge/internal/volume/fusefront"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -31,8 +33,13 @@ type realCore struct {
 	files   *ownFiles
 	// objects is what files is made of, for what only an object store has. The engine has no place there.
 	objects objects
-	// using makes sure that no connection is deleted while a new transfer begins to use it.
+	volumes *volume.Service
+	front   volume.Front
+	sleeper *sleeper
+	// using makes sure that no connection is deleted while a new transfer or a volume begins to use it.
 	using sync.RWMutex
+	// left is what the last engine has left behind, see volume.CleanUp.
+	left map[string]volume.Leftover
 	// closedRoots has the ids of connections whose last check could not list the root, while something waits for them, see hasRead.
 	closedRoots sync.Map
 }
@@ -40,10 +47,19 @@ type realCore struct {
 // imports is a name for the embedded field, because connection.Service has the same one.
 type imports = *imported.Service
 
-// startCore starts rclone and then the queue, which goes on with its transfers at once. own returns
-// the places of the engine itself, which no transfer may touch.
-func startCore(cfg rcl.Config, stateDir string, own func() []string) (core, error) {
-	c := &realCore{}
+// startCore starts rclone and then the queue, which goes on with its transfers at once. mounts is the file that says what a
+// dead engine has mounted. own returns the places of the engine itself, which no transfer may touch.
+func startCore(cfg rcl.Config, stateDir, mounts string, own func() []string) (core, error) {
+	c, err := startWithFront(fusefront.New(cfg.Logger), cfg, stateDir, mounts, own)
+	if err != nil {
+		return nil, err // and no core at all, not even one that is nil
+	}
+	return c, nil
+}
+
+func startWithFront(front volume.Front, cfg rcl.Config, stateDir, mounts string, own func() []string) (*realCore, error) {
+	c, shown := &realCore{front: front}, &shown{}
+	cfg.MayOpen = shown.mayOpen
 	forRclone := cfg
 	forRclone.Logger = slog.New(calmer{cfg.Logger.Handler()})
 	var err error
@@ -56,14 +72,38 @@ func startCore(cfg rcl.Config, stateDir string, own func() []string) (core, erro
 	files := transfer.New(c.runtime)
 	c.objects = files
 	c.files = newOwnFiles(files, cfg.Store, c.runtime, own)
+	c.files.shown = shown
+	// Before the first step of the queue: whoever looks at the folder of a dead mount gets an error, or waits for another engine.
+	if c.left, err = volume.CleanUp(context.Background(), c.db, mounts, c.front); err != nil {
+		return nil, errors.Join(err, c.Close())
+	}
 	if c.queue, err = queue.Open(c.db, c.files, cfg.Logger); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
-	c.Service = connection.New(cfg.Store, runtimeOf{c.runtime}, catalog.Catalog{}, c.queue)
+	c.Service = connection.New(cfg.Store, runtimeOf{c.runtime}, catalog.Catalog{}, news{c.queue, c})
+	c.Service.MayOpen = shown.mayOpen
+	c.volumes, err = shown.open(func() (*volume.Service, error) { return c.openVolumes(cfg.Logger, mounts) })
+	if err != nil {
+		return nil, errors.Join(err, c.Close())
+	}
+	c.sleeper = c.newSleeper(cfg.Logger)
 	c.imports = imported.New(imported.Config{
-		Store: cfg.Store, Connections: c.Service, Runtime: c.runtime, Catalog: catalog.Catalog{}, Redactor: cfg.Redactor,
+		Store: cfg.Store, Connections: c.Service, Runtime: c.runtime, Catalog: catalog.Catalog{}, Redactor: cfg.Redactor, MayOpen: shown.mayOpen,
 	})
 	return c, nil
+}
+
+// news is the queue as the connections see it. The volumes have to hear of the same.
+type news struct {
+	*queue.Service
+	core *realCore
+}
+
+// Changed implements connection.Queue.
+func (n news) Changed(connection string) {
+	n.core.closedRoots.Delete(connection) // a list that began before the change proves nothing about the new password
+	n.Service.Changed(connection)
+	n.core.volumes.Changed(connection)
 }
 
 // runtimeOf is rclone as the connections see it.
@@ -105,18 +145,12 @@ func withoutSecrets(c store.Connection) map[string]string {
 	return options
 }
 
-// Delete refuses while a transfer uses the connection.
-func (c *realCore) Delete(id string, force bool) error {
-	c.using.Lock()
-	defer c.using.Unlock()
-	return c.Service.Delete(id, force)
-}
-
 // Trust also lets transfers go on that wait for the answer.
 func (c *realCore) Trust(ctx context.Context, challengeID, decision string) error {
 	err := c.Service.Trust(ctx, challengeID, decision)
 	if err == nil {
 		c.queue.Recheck()
+		c.volumes.Changed("")
 	}
 	return err
 }
@@ -127,13 +161,17 @@ func (c *realCore) TakeOver(ctx context.Context, id string, choice wire.ImportCh
 	done, err := c.imports.TakeOver(ctx, id, choice)
 	if err == nil {
 		c.queue.Recheck()
+		c.volumes.Changed("")
 	}
 	return done, err
 }
 
 func (c *realCore) Transfers() api.Transfers { return &transfers{c.queue, c, c.queue} }
 
-func (c *realCore) StoreOpened() { c.queue.StoreOpened() }
+func (c *realCore) StoreOpened() {
+	c.queue.StoreOpened()
+	c.volumes.StoreOpened()
+}
 
 // transfers is the queue for the API. The queue itself does not know the connections.
 type transfers struct {
@@ -171,6 +209,11 @@ func (t *transfers) Create(ctx context.Context, n wire.NewTransfer) (wire.Transf
 	}
 	t.core.using.RLock()
 	defer t.core.using.RUnlock()
+	asking, cancel := context.WithTimeout(ctx, t.core.files.patience)
+	defer cancel()
+	if err := t.core.turn(asking, &n); err != nil {
+		return wire.Transfer{}, err
+	}
 	connections := map[string]wire.Connection{}
 	know := func(field, id string) (err error) {
 		if _, known := connections[id]; !known {
@@ -191,8 +234,6 @@ func (t *transfers) Create(ctx context.Context, n wire.NewTransfer) (wire.Transf
 		}
 	}
 	var err error
-	asking, cancel := context.WithTimeout(ctx, t.core.files.patience)
-	defer cancel()
 	switch {
 	case n.Operation == wire.OperationMove || n.Operation == wire.OperationDelete:
 		err = t.core.mayMove(asking, n, connections)
@@ -291,10 +332,10 @@ func isWithoutProblem(t wire.Transfer) bool {
 }
 
 func (c *realCore) Warnings() []string {
-	return slices.Concat(c.runtime.Warnings(), c.db.Warnings())
+	return slices.Concat(c.runtime.Warnings(), c.db.Warnings(), c.volumes.Warnings())
 }
 
-// Close stops the sign-ins and the transfers first, so that they end in good order, and closes the database
+// Close stops the sign-ins, the volumes and the transfers first, so that they end in good order, and closes the database
 // last. It also works if the start has failed half-way.
 func (c *realCore) Close() error {
 	limited := func(end func(context.Context) error) error {
@@ -305,6 +346,12 @@ func (c *realCore) Close() error {
 	var errs []error
 	if c.Service != nil {
 		errs = append(errs, limited(c.CloseDrafts))
+	}
+	if c.sleeper != nil {
+		c.sleeper.close()
+	}
+	if c.volumes != nil {
+		errs = append(errs, limited(c.volumes.Close))
 	}
 	if c.queue != nil {
 		errs = append(errs, limited(c.queue.Close))

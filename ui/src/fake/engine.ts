@@ -87,6 +87,7 @@ export class FakeEngine {
     warnings: [
       'The key that protects your connections is in a plain file. Anyone who can read that file can read your passwords.',
     ],
+    volumes: { problem: null, folder: '/home/user/filebridge' },
   }
   readonly connections: FakeConnection[] = connections()
   private readonly disk = {

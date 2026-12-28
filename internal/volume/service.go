@@ -62,7 +62,7 @@ var startPauses = []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.S
 
 var errClosing = wire.Errorf(wire.CodeEngineStopping, "the engine is stopping")
 
-// Service has the volumes of an engine. Its errors are wire.Errors, not_found for an unknown id.
+// Service has the volumes of an engine. Its errors are wire.Errors, not_found for an unknown id. It implements api.Volumes.
 type Service struct {
 	cfg    Config
 	common *Common

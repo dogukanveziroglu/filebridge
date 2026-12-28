@@ -238,7 +238,7 @@ others() {
 	start others packages $all
 	mounts
 	if linux; then
-		need others TestGnomeKeyring TestUnlock TestPlacesInTheWorldOfAnotherProgram TestPlacesThatAreMountedTwice
+		need others TestGnomeKeyring TestUnlock TestLogind TestPlacesInTheWorldOfAnotherProgram TestPlacesThatAreMountedTwice TestAnotherDiskAtThePlaceOfAVolume
 	elif [ -n "${FILEBRIDGE_TEST_KEYCHAIN:-}" ]; then
 		need others TestKeychain
 		# The program is built without cgo, the race detector needs it, and the calls into the

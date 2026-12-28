@@ -29,9 +29,10 @@ type objects interface {
 // listsBuckets reports whether the root of a connection to an object store is the list of all buckets.
 func listsBuckets(c wire.Connection) bool { return strings.Trim(c.Root, "/") == "" }
 
-// Files implements api.Backend. An object store has an empty list for every name, so a folder that has gone with the last
-// thing in it would look like one that is there. The queue does not list folders here: a copy can go to a new name.
-func (c *realCore) Files(ctx context.Context, id, path string) (wire.Listing, error) {
+// listShown lists a folder of a connection for people. An object store has an empty list for every name, so a folder that has
+// gone with the last thing in it would look like one that is there. The queue does not list folders here: a copy can go to a
+// new name.
+func (c *realCore) listShown(ctx context.Context, id, path string) (wire.Listing, error) {
 	listing, err := c.Service.Files(ctx, id, path)
 	c.hasRead(id, err)
 	if err != nil || len(listing.Entries) > 0 || path == "" {
@@ -57,6 +58,9 @@ func (c *realCore) Size(ctx context.Context, id, path string, kind wire.EntryKin
 		return wire.Size{}, err
 	}
 	if err := checkPath("path", path); err != nil {
+		return wire.Size{}, err
+	}
+	if err := c.notInVolume(ctx, id, path); err != nil {
 		return wire.Size{}, err
 	}
 	at := wire.Location{Connection: id, Path: path}
@@ -123,6 +127,11 @@ func (c *realCore) Check(ctx context.Context, id string) (wire.Check, error) {
 		return wire.Check{}, err // each more look into a locked store could be one more window that asks for a password
 	}
 	hasFiles := connection.HasFiles(known.Label, known.Type) == nil
+	if hasFiles {
+		if err := c.notInVolume(ctx, id, ""); err != nil {
+			return wire.Check{}, err
+		}
+	}
 	before, err := c.Before(id)
 	if err != nil {
 		return wire.Check{}, err

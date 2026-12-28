@@ -41,6 +41,9 @@ func (c *realCore) NewFolder(ctx context.Context, id string, n wire.NewFolder) (
 	if err := checkPath("path", n.Path); err != nil {
 		return wire.Entry{}, err
 	}
+	if err := c.notInVolume(ctx, id, n.Path); err != nil {
+		return wire.Entry{}, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, newFolderLimit)
 	defer cancel()
 	isTop := false // a bucket or a share

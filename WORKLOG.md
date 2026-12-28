@@ -890,6 +890,18 @@
 - **Done:** a step looks once. And whoever gets a folder in the trash says that it uses the folder before the next one has its turn there. There was a moment in which nobody seemed to use it.
 - **Result:** `TestFolderThatIsMadeAgain` and `TestFolderIsUsedBeforeTheNextTurn` fail without it. All tests of the queue pass.
 - **Files:** `internal/queue/trash.go`
+## 2026-12-28 16:27 — Connections as folders: the contract
+- **Done:** `internal/volume` has the interfaces of `docs/design/volumes.md`, section 9, with a file for each part. The routes, the events and the types of the screens are there, the database has version 7 with the table `volumes`, and `go-fuse` 2.11.0 is a new dependency (BSD).
+- **Shared rules:** the names that belong to filebridge, and the rule about links that lead back, are in `internal/names` now, because the queue and the volumes have to agree on them.
+- **For the tests:** the SSH server can freeze one folder and says how many requests wait there. An HTTP server ignores ranges.
+- **Files:** `internal/volume/`, `internal/names/`, `internal/wire/volume.go`, `internal/api/volumes.go`, `internal/engine/volumes.go`, `internal/queue/visit.go`, `internal/rcl/transfer/open.go`, `internal/testssh/frozen.go`, `ui/src/engine/types.ts`
+
+## 2026-12-28 16:27 — Connections as folders of this computer: the service and the engine
+- **Done:** the list of volumes with their places, mounting and unmounting, and what a crash leaves behind (`internal/volume`). The engine never asks the system about something in its own volumes: a copy out of one comes from the server, the page Files too, and everything else is refused, also for key files, connections of this computer and imports. Programs get their answers before the computer goes to sleep.
+- **Result:** the tests of the touched packages pass with the race detector. In a copy with the FUSE front, an engine that was killed 85 times around a mount came back with the volume, or with nothing mounted.
+- **Decided:** a folder with a mounted volume in it cannot be moved or deleted with filebridge, because the volume would go along into the trash.
+- **Files:** `internal/volume/{service,mount,place,rows,dead,events}.go`, `internal/engine/{volumes,sleep,own}.go`, `internal/rcl/guard.go`
+
 ## 2026-12-29 03:07 — Mounted folders: one made-up list of processes for all tests on macOS
 - **Found** at GitHub: on a system without `/proc`, each test of the volumes made a folder in its place and took it away at its end, also from the tests that ran beside it. So `TestWriteAfterACrash` failed now and then.
 - **Done:** all tests share one, for as long as they run. On Linux with `/proc` out of sight, the old way failed in three of four runs, and the new one never.

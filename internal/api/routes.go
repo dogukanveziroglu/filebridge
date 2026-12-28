@@ -10,7 +10,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-// routes is the whole API. Every other path outside of /v1 is one of the web screens.
+// routes is the API without the volumes, see volumeRoutes. Every other path outside of /v1 is one of the web screens.
 func (s *server) routes() []route {
 	const ok = http.StatusOK
 	return []route{
@@ -90,6 +90,7 @@ func (s *server) hello(r *http.Request) (any, error) {
 func (s *server) engine(*http.Request) (any, error) {
 	e := s.Backend.Engine()
 	e.Warnings = s.redacted(slices.Concat(e.Warnings, s.sessions.allWarnings()))
+	e.Volumes.Problem = s.reason(e.Volumes.Problem)
 	return e, nil
 }
 

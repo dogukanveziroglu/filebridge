@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -385,5 +386,65 @@ func TestCompressNeedsRealFolders(t *testing.T) {
 		if e := wantCode(t, openOnly(r, id), wire.CodeOptionDenied); !strings.Contains(e.Message, "compress") {
 			t.Error(e)
 		}
+	}
+}
+
+// The engine must never open a folder or a file that it shows itself. It is asked before anything looks there, with the path as the
+// system knows it, also for what a wrapper is built on.
+func TestGuardAsksForPathsOfThisComputer(t *testing.T) {
+	if os.PathSeparator != '/' {
+		t.Skip("no volume is shown here")
+	}
+	r, s := testRuntime(t, nil)
+	folder := filepath.Join(t.TempDir(), "a\nb")
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var asked []string
+	refused := folder
+	r.mayOpen = func(path string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, path)
+		if path == refused || strings.HasPrefix(path, refused+"/") {
+			return wire.Errorf(wire.CodeBadRequest, "not there")
+		}
+		return nil
+	}
+	_ = s.Add(store.Connection{ID: "c_local", Type: "local", Root: folder})
+	ids := []string{"c_local"}
+	for typ, options := range wrappers(strings.ReplaceAll(folder, "\n", "␊")) {
+		ids = append(ids, s.add("c_"+typ, typ, options))
+	}
+	for _, id := range ids {
+		if err := openOnly(r, id); wire.CodeOf(err) != wire.CodeBadRequest || !strings.Contains(err.Error(), "not there") {
+			t.Errorf("%s: %v; asked for %q", id, err, asked)
+		}
+	}
+	server := trustedServer(t, s, "c_server", testssh.Config{})
+	options := server.Options()
+	key := filepath.Join(folder, "key")
+	wrong := s.add("c_key", "sftp", map[string]string{"host": options["host"], "port": options["port"], "user": options["user"], "key_file": "${FOLDER}/key"})
+	t.Setenv("FOLDER", folder)
+	e := wantCode(t, openOnly(r, wrong), wire.CodeBadRequest)
+	if e.Details == nil || e.Details.Field != "key_file" || server.LoginAttempts() != 0 || !strings.Contains(strings.Join(asked, "\n"), key) {
+		t.Errorf("a key file: %+v, asked for %q, with %d logins", e, asked, server.LoginAttempts())
+	}
+	for _, ticket := range []string{key, "FILE:" + key, "DIR:" + folder} {
+		id := s.add("c_ticket", "smb", map[string]string{"host": "127.0.0.1", "port": "1", "use_kerberos": "true", "kerberos_ccache": ticket})
+		if e := wantCode(t, openOnly(r, id), wire.CodeBadRequest); e.Details == nil || e.Details.Field != "kerberos_ccache" {
+			t.Errorf("%s: %+v", ticket, e)
+		}
+		if err := s.Delete(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused = "nothing"
+	if err := openOnly(r, "c_local"); err != nil {
+		t.Errorf("a folder that is allowed: %v", err)
+	}
+	if err := openOnly(r, wire.LocalID); err != nil || asked[len(asked)-1] != "/" {
+		t.Errorf("this computer: %v; asked for %q", err, asked)
 	}
 }

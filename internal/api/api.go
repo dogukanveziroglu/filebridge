@@ -113,6 +113,7 @@ type Credentials struct {
 type Config struct {
 	Backend     Backend
 	Transfers   Transfers
+	Volumes     Volumes
 	Credentials []Credentials
 	// Address is the real listening address, such as 127.0.0.1:41733.
 	Address  string
@@ -137,12 +138,15 @@ func New(cfg Config) http.Handler {
 		}
 		s.Screens.ServeHTTP(patient{w}, r)
 	})
-	for _, rt := range s.routes() {
+	for _, rt := range append(s.routes(), s.volumeRoutes()...) {
 		s.add(rt)
 	}
 	cfg.Transfers.Subscribe(
 		func(t wire.Transfer) { s.events.add(t.ID, wire.EventTransfer, s.transfer(t)) },
 		func(id string) { s.events.add(id, wire.EventRemoved, wire.RemovedTransfer{ID: id}) })
+	cfg.Volumes.Subscribe(
+		func(v wire.Volume) { s.events.add(v.ID, wire.EventVolume, s.volume(v)) },
+		func(id string) { s.events.add(id, wire.EventVolumeRemoved, wire.RemovedVolume{ID: id}) })
 	return s
 }
 

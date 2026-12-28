@@ -39,7 +39,8 @@ var (
 type computer struct {
 	home, user, name string
 	getenv           func(string) string
-	systemSSH        string // the folder with the settings for all users, or ""
+	systemSSH        string                  // the folder with the settings for all users, or ""
+	mayOpen          func(path string) error // see Config; nil allows everything
 	// pause waits for the moment in which rclone replaces its file.
 	pause func(context.Context) error
 }
@@ -79,8 +80,11 @@ func (c computer) places(source string) ([]string, error) {
 	return slices.Compact(append(places, filepath.Join(c.home, ".rclone.conf"))), nil
 }
 
-func firstThatExists(places []string) string {
+func (c computer) firstThatExists(places []string) string {
 	for _, path := range places {
+		if c.elsewhere(path) {
+			return path
+		}
 		if _, err := stat(path); !errors.Is(err, fs.ErrNotExist) {
 			return path // also one that cannot be looked at: the user has to hear about it
 		}
@@ -100,12 +104,12 @@ func (c computer) readFirst(ctx context.Context, places []string) (data []byte, 
 				return nil, "", err
 			}
 		}
-		at := slices.Index(left, firstThatExists(left))
+		at := slices.Index(left, c.firstThatExists(left))
 		if at < 0 {
 			continue
 		}
 		left = left[:at+1]
-		if now, problem := readSettings(left[at]); !errors.Is(problem, fs.ErrNotExist) {
+		if now, problem := c.readSettings(left[at]); !errors.Is(problem, fs.ErrNotExist) {
 			data, path, err = now, left[at], problem
 			if at == 0 {
 				break
@@ -129,8 +133,8 @@ func pause(ctx context.Context) error {
 
 // readSettings reads a file with settings of the user. As for ssh, nobody else may be able to change
 // it: whoever can do that decides where passwords go. Its errors are wire.Errors or fs.ErrNotExist.
-func readSettings(path string) ([]byte, error) {
-	data, info, err := readUsual(path)
+func (c computer) readSettings(path string) ([]byte, error) {
+	data, info, err := c.readUsual(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil, err
@@ -164,10 +168,12 @@ func tooLarge(what string) error {
 }
 
 // readUsual reads a usual file that is not too large.
-func readUsual(path string) ([]byte, fs.FileInfo, error) { return readAtMost(path, maxFile) }
+func (c computer) readUsual(path string) ([]byte, fs.FileInfo, error) {
+	return c.readAtMost(path, maxFile)
+}
 
-func readAtMost(path string, most int64) ([]byte, fs.FileInfo, error) {
-	if elsewhere(path) {
+func (c computer) readAtMost(path string, most int64) ([]byte, fs.FileInfo, error) {
+	if c.elsewhere(path) {
 		return nil, nil, connection.ErrUnusual
 	}
 	var data []byte
@@ -221,15 +227,15 @@ func inTime(path string, ask func()) bool {
 }
 
 // elsewhere reports whether a path leads to another computer. Windows signs in there as soon as
-// somebody looks at it, and the path can come from a stranger.
-func elsewhere(path string) bool {
-	return runtime.GOOS == "windows" && strings.HasPrefix(filepath.ToSlash(path), "//")
+// somebody looks at it, and the path can come from a stranger. And the engine must not look into its own volumes, see Config.
+func (c computer) elsewhere(path string) bool {
+	return c.mayOpen != nil && c.mayOpen(path) != nil || runtime.GOOS == "windows" && strings.HasPrefix(filepath.ToSlash(path), "//")
 }
 
 // isFile reports whether a usual file is there. On a disk that does not answer, there can be one, and whoever reads it hears why
 // that does not work.
-func isFile(path string) bool {
-	if elsewhere(path) {
+func (c computer) isFile(path string) bool {
+	if c.elsewhere(path) {
 		return false
 	}
 	info, err := stat(path)
@@ -244,10 +250,10 @@ func (c computer) include(pattern string) (files map[string][]byte, order []stri
 	} else if !filepath.IsAbs(pattern) {
 		pattern = filepath.Join(c.home, ".ssh", pattern)
 	}
-	if elsewhere(pattern) {
+	if c.elsewhere(pattern) {
 		return nil, nil, connection.ErrUnusual
 	}
-	names, err := glob(pattern)
+	names, err := c.glob(pattern)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -267,7 +273,7 @@ func (c computer) include(pattern string) (files map[string][]byte, order []stri
 		if together > maxTogether {
 			break
 		}
-		data, err := readSettings(name)
+		data, err := c.readSettings(name)
 		if err != nil {
 			why, _ := asError(err)
 			bad = append(bad, sshconfig.BadFile{Name: name, Why: why})
@@ -286,16 +292,43 @@ func (c computer) include(pattern string) (files map[string][]byte, order []stri
 // signs changes a pattern of ssh into one of Go. In a class of characters, only ! means that all others fit.
 var signs = strings.NewReplacer(`\\`, `\\`, `\[`, `\[`, "[!", "[^", "[^", `[\^`)
 
+// asItIs makes a pattern of Go out of a name that can have its signs in it.
+var asItIs = strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)
+
+// find is filepath.Glob, which goes into every folder that fits. This one goes on folder by folder, because it must not even look into one
+// that the engine shows itself.
+func (c computer) find(pattern string) ([]string, error) {
+	if c.mayOpen == nil || runtime.GOOS == "windows" { // where there are no volumes
+		return findAll(pattern)
+	}
+	found := []string{"/"}
+	for part := range strings.SplitSeq(strings.TrimPrefix(pattern, "/"), "/") {
+		var next []string
+		for _, folder := range found {
+			if c.elsewhere(filepath.Join(folder, part)) {
+				continue
+			}
+			names, err := findAll(filepath.Join(asItIs.Replace(folder), part))
+			if err != nil {
+				return nil, err
+			}
+			next = append(next, names...)
+		}
+		found = next
+	}
+	return found, nil
+}
+
 // glob returns the usual files that ssh takes for a pattern, in its order. filepath.Glob is close to that, but a * there also
 // fits names that begin with a dot, such as the open files of an editor, and it has other signs.
-func glob(pattern string) ([]string, error) {
+func (c computer) glob(pattern string) ([]string, error) {
 	pattern = filepath.Clean(pattern)
 	if strings.Contains(pattern, "[[:") {
 		return nil, errors.New("no classes of characters by their names")
 	}
 	var names []string
 	var err error
-	if !inTime(pattern, func() { names, err = findAll(signs.Replace(pattern)) }) {
+	if !inTime(pattern, func() { names, err = c.find(signs.Replace(pattern)) }) {
 		return nil, errSilent
 	}
 	if err != nil {
@@ -309,7 +342,7 @@ func glob(pattern string) ([]string, error) {
 				return true
 			}
 		}
-		return !isFile(name)
+		return !c.isFile(name)
 	})
 	slices.Sort(names) // the whole paths, and not folder by folder
 	return names, nil

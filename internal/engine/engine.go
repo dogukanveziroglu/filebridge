@@ -25,6 +25,8 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/redact"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/vault"
+	"github.com/dogukanveziroglu/filebridge/internal/volume"
+	"github.com/dogukanveziroglu/filebridge/internal/volume/fusefront"
 	"github.com/dogukanveziroglu/filebridge/internal/webui"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -60,7 +62,7 @@ func Run(ctx context.Context, opts Options) error {
 	return run(ctx, opts, startCore)
 }
 
-func run(ctx context.Context, opts Options, start func(cfg rcl.Config, stateDir string, own func() []string) (core, error)) error {
+func run(ctx context.Context, opts Options, start func(cfg rcl.Config, stateDir, mounts string, own func() []string) (core, error)) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 
@@ -79,7 +81,8 @@ func run(ctx context.Context, opts Options, start func(cfg rcl.Config, stateDir 
 	if err := opts.Dirs.Create(); err != nil {
 		return fmt.Errorf("cannot prepare the engine's folders: %w", err)
 	}
-	unlock, err := lock(opts.Dirs)
+	mounts := filepath.Join(opts.Dirs.Runtime, "mounts.json")
+	unlock, err := lockSoon(ctx, opts.Dirs, func() bool { return volume.FreeDead(mounts, fusefront.New(logger)) })
 	if err != nil {
 		return err
 	}
@@ -120,7 +123,7 @@ func run(ctx context.Context, opts Options, start func(cfg rcl.Config, stateDir 
 		Store:     b.store,
 		Logger:    logger,
 		Redactor:  redactor,
-	}, opts.Dirs.State, func() []string {
+	}, opts.Dirs.State, mounts, func() []string {
 		return []string{opts.Dirs.Config, opts.Dirs.State, opts.Dirs.Cache, opts.Dirs.Runtime, sealed.KeyFile()}
 	})
 	if err != nil {
@@ -142,6 +145,23 @@ func run(ctx context.Context, opts Options, start func(cfg rcl.Config, stateDir 
 	}()
 
 	return b.serve(ctx, opts, logger, redactor)
+}
+
+// freeLimit is the time that an engine has to end after its mounts were taken away.
+const freeLimit = 3 * time.Second
+
+// lockSoon is lock for an engine that takes the place of one which was killed. That one cannot end while one of its threads waits for a
+// mount that only it has served, and would hold the lock until the computer is started again. freeDead is volume.FreeDead.
+func lockSoon(ctx context.Context, dirs home.Dirs, freeDead func() bool) (unlock func(), err error) {
+	unlock, err = lock(dirs)
+	if !errors.Is(err, ErrAlreadyRunning) || !freeDead() {
+		return unlock, err
+	}
+	for end := time.Now().Add(freeLimit); errors.Is(err, ErrAlreadyRunning) && time.Now().Before(end) && ctx.Err() == nil; {
+		pause(ctx, 20*time.Millisecond)
+		unlock, err = lock(dirs)
+	}
+	return unlock, err
 }
 
 // lock makes sure that there is one engine for each folder with something that only one may change. The folders can be chosen
@@ -208,6 +228,7 @@ func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, 
 		Handler: api.New(api.Config{
 			Backend:     b,
 			Transfers:   b.Transfers(),
+			Volumes:     b.Volumes(),
 			Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: rawKey}},
 			Address:     address,
 			Logger:      logger,
@@ -284,11 +305,13 @@ type core interface {
 	api.Drafts
 	api.Imports
 	Transfers() api.Transfers
+	Volumes() api.Volumes
+	VolumeSupport() wire.VolumeSupport
 	// StoreOpened is called once the store can be used, at the start or later.
 	StoreOpened()
 	// Warnings returns the problems the user should know about.
 	Warnings() []string
-	// Close stops the transfers and closes everything. Each step takes stopLimit at most.
+	// Close stops the volumes and the transfers and closes everything. Each step takes stopLimit at most.
 	Close() error
 }
 
@@ -310,6 +333,7 @@ func (b *backend) Engine() wire.Engine {
 		StartedAt:     b.started,
 		Store:         string(b.store.State()),
 		Warnings:      slices.Concat(b.store.Warnings(), b.core.Warnings()),
+		Volumes:       b.core.VolumeSupport(),
 	}
 }
 

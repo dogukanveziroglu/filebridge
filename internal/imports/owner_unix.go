@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/dogukanveziroglu/filebridge/internal/connection"
 )
 
 // othersCanChange reports whether a file belongs to another user than this one or root, and who else may write into it, or "".
@@ -65,7 +67,7 @@ func isOwnGroup(gid int) bool {
 
 // accountsIn returns the first four parts of each line of a list. In a line that leads to another list, the numbers are empty.
 func accountsIn(list string) (all [][]string) {
-	data, _, err := readUsual(filepath.Join(accounts, list))
+	data, _, err := connection.ReadUsual(filepath.Join(accounts, list), maxFile)
 	if err != nil {
 		return nil
 	}

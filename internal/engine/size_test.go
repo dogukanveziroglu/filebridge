@@ -19,8 +19,8 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/catalog"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/transfer"
 	"github.com/dogukanveziroglu/filebridge/internal/s3test"
-	"github.com/dogukanveziroglu/filebridge/internal/state"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
+	"github.com/dogukanveziroglu/filebridge/internal/teststate"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -59,7 +59,7 @@ func TestSizeWithoutObjects(t *testing.T) {
 
 // bucketStore is what transfer.Files says about object stores, with the keys of one bucket.
 type bucketStore struct {
-	queue.Files
+	servers
 	keys       []string
 	asked      []string // what it was asked for, and with which path
 	store      queue.Store
@@ -271,7 +271,7 @@ func TestFilesInABucket(t *testing.T) {
 // idleQueue has no transfer, and its gates are open.
 func (d *disk) idleQueue(t *testing.T) *queue.Service {
 	t.Helper()
-	db, err := state.Open(t.TempDir())
+	db, err := teststate.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,7 +441,7 @@ func TestSizeOfSomethingInUse(t *testing.T) {
 
 // oneKind is a server that has one answer to CanMove for files, and one for folders.
 type oneKind struct {
-	queue.Files
+	servers
 	files, folders error
 }
 
