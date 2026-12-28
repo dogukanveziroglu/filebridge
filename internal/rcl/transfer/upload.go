@@ -534,7 +534,11 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 		} else if final != nil {
 			return t.errTaken(ctx, b, u.Target.Connection, i, final, o)
 		} else if err == nil && !i.late.isOpen() {
-			i.isNamed, i.isClear = false, isAtOnce(b)
+			_, isLocal := b.Fs.(*local.Fs)
+			i.isNamed, i.isClear = false, isLocal || isAtOnce(b) && t.hear(u.Target.Connection, i).isOver(onItsWayFor)
+			if !i.isKnown && !i.isClear && isAtOnce(b) {
+				return errAtWork // one of the engine before this one can still be on its way
+			}
 		}
 		// rclone would send it again at once, without a look. See keepTarget.
 		if try == mostRenames || !isSent || status != 0 {

@@ -463,53 +463,82 @@ func TestRefusedRenameIsNoDoubt(t *testing.T) {
 	}
 }
 
-// The same after a restart, on a server that does a rename at once or never: the engine before this one can have nothing on its way.
-func TestRefusedRenameAfterARestartIsNoDoubt(t *testing.T) {
+// refusing is a server that does a rename at once or never, and refuses to give a new file its name as long as isOn says so.
+func refusing(t testing.TB, isOn *atomic.Bool) *target {
 	const rename, extended = 18, 200
+	return trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
+		from := packet[9:]
+		if packet[4] == extended && bytes.Contains(packet, []byte("posix-rename@")) {
+			from = from[4+binary.BigEndian.Uint32(from):]
+		} else if packet[4] != rename {
+			return testssh.Fate{}
+		}
+		if name := from[4 : 4+binary.BigEndian.Uint32(from)]; isOn.Load() && bytes.HasSuffix(name, []byte(".partial")) {
+			packet[4] = extended
+			copy(packet[13:], "none")
+		}
+		return testssh.Fate{}
+	}})
+}
+
+// The same after a restart. As soon as nothing of the engine before this one can be on its way any more, the refusal counts.
+func TestRefusedRenameAfterARestartIsNoDoubt(t *testing.T) {
 	for _, replaces := range []bool{false, true} {
 		t.Run(fmt.Sprintf("replaces %v", replaces), func(t *testing.T) {
 			t.Parallel()
-			var refused atomic.Int32
-			s := newScene(t, trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
-				from := packet[9:]
-				if packet[4] == extended && bytes.Contains(packet, []byte("posix-rename@")) {
-					from = from[4+binary.BigEndian.Uint32(from):]
-				} else if packet[4] != rename {
-					return testssh.Fate{}
-				}
-				if name := from[4 : 4+binary.BigEndian.Uint32(from)]; bytes.HasSuffix(name, []byte(".partial")) {
-					refused.Add(1)
-					packet[4] = extended
-					copy(packet[13:], "none")
-				}
-				return testssh.Fate{}
-			}}))
+			var isRefusing atomic.Bool
+			isRefusing.Store(true)
+			s := newScene(t, refusing(t, &isRefusing))
+			call := func() error { _, err := s.files.Replace(t.Context(), s.u, s.r, s.old); return err }
 			if !replaces {
 				if err := os.Remove(s.onDisk("a.txt")); err != nil {
 					t.Fatal(err)
 				}
+				call = func() error { return s.files.Commit(t.Context(), s.u, s.r) }
 			}
-			call := func() error {
-				if replaces {
-					_, err := s.files.Replace(t.Context(), s.u, s.r, s.old)
-					return err
-				}
-				return s.files.Commit(t.Context(), s.u, s.r)
-			}
-			for _, when := range []string{"before the restart", "after it", "once more"} {
-				err := call()
-				if errors.Is(err, queue.ErrAtWork) { // Replace waits for what the engine before this one can have sent
-					s.wait()
-					err = call()
-				}
-				if err == nil || errors.As(err, new(queue.Unproven)) || refused.Swap(0) == 0 {
+			isPlain := func(when string, err error) {
+				t.Helper()
+				if err == nil || errors.Is(err, queue.ErrAtWork) || errors.As(err, new(queue.Unproven)) {
 					t.Errorf("%s: got error %v", when, err)
 				}
-				if when == "before the restart" {
-					s.restart()
-				}
+			}
+			isPlain("before the restart", call())
+			s.restart()
+			if err := call(); !errors.Is(err, queue.ErrAtWork) {
+				t.Errorf("right after it: got error %v", err)
+			}
+			s.wait()
+			isPlain("later", call())
+			isPlain("once more", call())
+			isRefusing.Store(false)
+			if err := call(); err != nil || s.inFolder(t)["a.txt"] != theNew {
+				t.Errorf("%v, and there is %q", err, s.inFolder(t))
 			}
 		})
+	}
+}
+
+// Such a rename happens after the first look of the new engine, and the server has lost a part of the copy.
+func TestRenameOfTheEngineBefore(t *testing.T) {
+	t.Parallel()
+	var isRefusing atomic.Bool
+	isRefusing.Store(true)
+	s := newScene(t, refusing(t, &isRefusing))
+	if err := os.Remove(s.onDisk("a.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.files.Commit(t.Context(), s.u, s.r); err == nil { // which gives it the permissions of a new file
+		t.Error("nothing was refused")
+	}
+	s.restart()
+	if err := s.files.Commit(t.Context(), s.u, s.r); !errors.Is(err, queue.ErrAtWork) {
+		t.Errorf("got error %v", err)
+	}
+	if err := errors.Join(os.Rename(s.onDisk(s.temp()), s.onDisk("a.txt")), os.WriteFile(s.onDisk("a.txt"), []byte(damaged), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.files.Commit(t.Context(), s.u, s.r); wire.CodeOf(err) != wire.CodeChanged {
+		t.Errorf("a damaged copy is %v", err)
 	}
 }
 

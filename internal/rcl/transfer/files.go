@@ -68,7 +68,7 @@ type item struct {
 	// nothing. So what has that name can be the copy.
 	isNamed bool
 	// isClear says that no rename of an engine before this one can give the copy its final name any more: a look has shown that none
-	// has, and the server does one at once or never.
+	// has, the server does one at once or never, and none can be on its way any more.
 	isClear bool
 	// isUnheard says that nobody has heard how the last call has ended, because its caller had given up. The next one has to
 	// know that this process has made the upload, or it would wait for what the engine before this one can have sent.
