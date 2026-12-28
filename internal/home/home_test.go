@@ -424,7 +424,11 @@ func TestEmptyTemp(t *testing.T) {
 		t.Fatal(err)
 	}
 	precious := filepath.Join(t.TempDir(), "precious.txt")
+	// The user has chosen a folder for --home that a program with such a folder uses too.
+	notes := filepath.Join(dirs.State, "tmp", "notes.txt")
 	err = errors.Join(
+		os.MkdirAll(filepath.Dir(notes), 0o700),
+		os.WriteFile(notes, []byte("not ours"), 0o600),
 		dirs.Create(),
 		dirs.EmptyTemp(), // there is none yet
 		os.WriteFile(precious, []byte("not ours"), 0o600),
@@ -448,8 +452,10 @@ func TestEmptyTemp(t *testing.T) {
 	if info, err := os.Lstat(dirs.Temp()); err != nil || !info.IsDir() {
 		t.Errorf("the folder is %v, %v", info, err)
 	}
-	if text, err := os.ReadFile(precious); string(text) != "not ours" {
-		t.Errorf("the file of somebody else has %q, %v", text, err)
+	for _, name := range []string{precious, notes} {
+		if text, err := os.ReadFile(name); string(text) != "not ours" {
+			t.Errorf("%s of somebody else has %q, %v", name, text, err)
+		}
 	}
 }
 
@@ -461,11 +467,11 @@ func TestEmptyTempKeepsTheOtherFolders(t *testing.T) {
 		t.Skip(err)
 	}
 	for name, dirs := range map[string]Dirs{
-		"config":              {Config: filepath.Join(base, "s", "tmp", "c"), Cache: "cache", Runtime: "run"},
-		"cache":               {Config: "config", Cache: filepath.Join(base, "s", "tmp"), Runtime: "run"},
-		"runtime":             {Config: "config", Cache: "cache", Runtime: filepath.Join(base, "s", "tmp", "a", "b")},
-		"config, by the link": {Config: filepath.Join(link, "s", "tmp", "c"), Cache: "cache", Runtime: "run"},
-		"beside it":           {Config: filepath.Join(base, "s", "tmp2"), Cache: filepath.Join(base, "s"), Runtime: filepath.Join(base, "s", "..tmp")},
+		"config":              {Config: filepath.Join(base, "s", "filebridge-tmp", "c"), Cache: "cache", Runtime: "run"},
+		"cache":               {Config: "config", Cache: filepath.Join(base, "s", "filebridge-tmp"), Runtime: "run"},
+		"runtime":             {Config: "config", Cache: "cache", Runtime: filepath.Join(base, "s", "filebridge-tmp", "a", "b")},
+		"config, by the link": {Config: filepath.Join(link, "s", "filebridge-tmp", "c"), Cache: "cache", Runtime: "run"},
+		"beside it":           {Config: filepath.Join(base, "s", "filebridge-tmp2"), Cache: filepath.Join(base, "s"), Runtime: filepath.Join(base, "s", "..filebridge-tmp")},
 	} {
 		dirs.State = filepath.Join(base, "s")
 		for _, dir := range []*string{&dirs.Config, &dirs.Cache, &dirs.Runtime} {

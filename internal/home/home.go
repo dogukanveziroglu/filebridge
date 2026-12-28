@@ -124,8 +124,9 @@ func (d Dirs) Create() error {
 }
 
 // Temp is the folder for files that are needed only for a moment. Some backends keep a whole file there during an
-// upload.
-func (d Dirs) Temp() string { return filepath.Join(d.State, "tmp") }
+// upload. The engine empties it at each start, and --home can lead to a folder that somebody else uses too. So it has a name
+// that nobody else gives to a folder.
+func (d Dirs) Temp() string { return filepath.Join(d.State, appName+"-tmp") }
 
 // UseTemp makes this process, with rclone and all libraries, use that folder and not the one of the system.
 func (d Dirs) UseTemp() error {
