@@ -543,8 +543,8 @@ func (s *setup) reply(ctx context.Context) (string, error) {
 func (s *setup) askSecretAnswer(ctx context.Context, name string) (string, error) {
 	if s.pending != nil && s.atTerminal() {
 		say(s.errOut, "Press Enter to go on.\n")
-		if _, err := s.readLine(ctx); err != nil {
-			return "", err
+		if l := s.readEnter(ctx); l.err != nil {
+			return "", l.err
 		}
 	}
 	for {

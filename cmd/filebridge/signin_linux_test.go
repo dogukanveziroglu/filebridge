@@ -259,8 +259,9 @@ func TestSlowProvider(t *testing.T) {
 // Nobody who looks at the screen sees the answer, also if a read from the sign-in before is still going on.
 func TestSecretAnswerAtTheTerminal(t *testing.T) {
 	for name, steps := range map[string][]wire.Draft{
-		"at once":         {secretQuestion("config_2fa"), done},
-		"after a sign-in": {signInStep(), secretQuestion("config_2fa"), done},
+		"at once":               {secretQuestion("config_2fa"), done},
+		"after a sign-in":       {signInStep(), secretQuestion("config_2fa"), done},
+		"after half an address": {signInStep(), secretQuestion("config_2fa"), done},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := startFake(t)
@@ -269,6 +270,11 @@ func TestSecretAnswerAtTheTerminal(t *testing.T) {
 			j := f.background(t, program, addArgs()...)
 			if len(steps) == 3 {
 				j.find(t, "(Paste that address here: )")
+				if name == "after half an address" {
+					waitForNoEcho(t, program)
+					typeIn(t, user, "half an address")
+					j.find(t, "(half an address)")
+				}
 				f.goOn()
 				j.find(t, "(Press Enter to go on)")
 				typeIn(t, user, "\n")

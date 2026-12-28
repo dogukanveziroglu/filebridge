@@ -202,7 +202,9 @@ func (a *app) readSecret(ctx context.Context, question string) (string, error) {
 // line is a line of standard input, or why there is none.
 type line struct {
 	text string
-	err  error
+	// isLate says that only its Enter came after the question that the rest was for. That is not in text, and nobody has answered.
+	isLate bool
+	err    error
 }
 
 // nextLine returns a channel that gets the next line of standard input. A read cannot be interrupted, so
@@ -212,22 +214,28 @@ func (a *app) nextLine() <-chan line {
 	if a.pending == nil {
 		next := make(chan line, 1)
 		a.pending = next
-		go func() {
-			text, err := a.readTyped()
-			next <- line{text, err}
-		}()
+		go func() { next <- a.readTyped() }()
 	}
 	return a.pending
 }
 
 // readLine reads a line of standard input. The last one does not need a line end.
 func (a *app) readLine(ctx context.Context) (string, error) {
+	for {
+		if l := a.readEnter(ctx); !l.isLate {
+			return l.text, l.err
+		}
+	}
+}
+
+// readEnter reads a line, and also takes one that is late.
+func (a *app) readEnter(ctx context.Context) line {
 	select {
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return line{err: ctx.Err()}
 	case l := <-a.nextLine():
 		a.pending = nil
-		return l.text, l.err
+		return l
 	}
 }
 
@@ -244,36 +252,35 @@ func (a *app) longLines() (end func()) {
 	}
 }
 
-// readTyped is readLine, and does the work of the terminal as long as that takes long lines.
-func (a *app) readTyped() (string, error) {
+// readTyped reads a line, and does the work of the terminal as long as that takes long lines.
+func (a *app) readTyped() line {
 	question := a.raw.Load()
 	isRaw := func() bool { return a.raw.Load()%2 == 1 }
 	if !isRaw() {
-		return readLine(a.lines)
+		text, err := readLine(a.lines)
+		return line{text: text, err: err}
+	}
+	show := func(text string) {
+		if isRaw() { // or the terminal shows it again
+			_, _ = io.WriteString(a.errOut, text) // say would spell the control characters out
+		}
 	}
 	var typed []rune
 	for {
 		key, _, err := a.lines.ReadRune()
+		isLate := false
 		if now := a.raw.Load(); now != question { // what was typed there without Enter is no part of this answer
-			isLate := len(typed) > 0 && key == '\n'
-			if typed, question = nil, now; isLate {
-				continue // nor does its Enter agree to what this question suggests
-			}
-		}
-		if err != nil {
-			return string(typed), err
-		}
-		show := func(text string) {
-			if isRaw() { // or the terminal shows it again
-				_, _ = io.WriteString(a.errOut, text) // say would spell the control characters out
-			}
+			isLate = len(typed) > 0
+			typed, question = nil, now
 		}
 		switch {
+		case err != nil:
+			return line{text: string(typed), err: err}
 		case key == '\n':
 			show("\n")
-			return string(typed), nil
+			return line{text: string(typed), isLate: isLate}
 		case key == '\x04' && len(typed) == 0: // Ctrl+D
-			return "", io.EOF
+			return line{err: io.EOF}
 		case key == '\b' || key == '\x7f': // Backspace
 			if len(typed) > 0 {
 				typed = typed[:len(typed)-1]
