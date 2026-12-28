@@ -520,12 +520,14 @@ func yesOrNo(reply string) string {
 	return ""
 }
 
+var errNotAnswered = errors.New("the question was not answered")
+
 // reply reads what the user types.
 func (s *setup) reply(ctx context.Context) (string, error) {
 	for {
 		reply, err := s.readLine(ctx)
 		if errors.Is(err, io.EOF) {
-			return "", errors.New("the question was not answered")
+			return "", errNotAnswered
 		}
 		reply = strings.TrimSpace(reply)
 		// Many browsers show an address without its beginning.
@@ -543,7 +545,9 @@ func (s *setup) reply(ctx context.Context) (string, error) {
 func (s *setup) askSecretAnswer(ctx context.Context, name string) (string, error) {
 	if s.pending != nil && s.atTerminal() {
 		say(s.errOut, "Press Enter to go on.\n")
-		if l := s.readEnter(ctx); l.err != nil {
+		if l := s.readEnter(ctx); errors.Is(l.err, io.EOF) { // Ctrl+D
+			return "", errNotAnswered
+		} else if l.err != nil {
 			return "", l.err
 		}
 	}
