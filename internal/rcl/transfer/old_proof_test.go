@@ -236,6 +236,45 @@ func TestCommitThatCannotReadTheName(t *testing.T) {
 	}
 }
 
+// The same after the second rename of a replacement: the temporary file is gone then, so the new version can have the name.
+func TestReplaceThatCannotReadTheName(t *testing.T) {
+	for _, isOld := range []bool{false, true} {
+		t.Run(fmt.Sprintf("old %v", isOld), func(t *testing.T) {
+			t.Parallel()
+			for from, isRefused := 1, true; isRefused; from++ {
+				var s *scene
+				isNamed, asked := false, 0
+				s = newScene(t, webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool { // one after the other
+					switch {
+					case s == nil:
+						return false
+					case r.Method == "MOVE" && strings.HasSuffix(r.Header.Get("Destination"), "/"+s.folder+"/a.txt"):
+						if isNamed = true; isOld {
+							age(s.files, s.u)
+						}
+						return false
+					case !isNamed || r.URL.Path != "/"+s.folder+"/a.txt":
+						return false
+					}
+					if asked++; asked < from {
+						return false
+					}
+					w.WriteHeader(http.StatusForbidden)
+					return true
+				}))
+				_, err := s.files.Replace(t.Context(), s.u, s.r, s.old)
+				if isRefused = asked >= from; !isRefused && err != nil {
+					t.Error(err)
+				}
+				if isRefused && (wire.CodeOf(err) != wire.CodeRemoteDenied || !errors.As(err, new(queue.Unproven))) {
+					t.Errorf("refused from question %d on, it does not say that the new version can have its name: %v", from, err)
+				}
+				s.wantFiles(t, map[string]string{"a.txt": theNew, s.place(): theOld})
+			}
+		})
+	}
+}
+
 // The same during the second rename of a replacement. The old file stays in the trash, and the answer says so.
 func TestReplaceWhileTheServerIsAway(t *testing.T) {
 	for server, make := range faultyServers {

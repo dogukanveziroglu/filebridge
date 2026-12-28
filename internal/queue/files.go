@@ -302,7 +302,8 @@ func (e *ConnectionError) Unwrap() error { return e.Err }
 // deleted before it got its final name.
 var ErrDamaged = errors.New("the copy was damaged after it was verified")
 
-// Unproven is the cause of an error of Commit if the copy can have its final name, but nobody could look at it or read it there.
+// Unproven is the cause of an error of Commit or Replace if the copy can have its final name, but nobody could look at it or read it
+// there.
 type Unproven struct{ Err error }
 
 func (u Unproven) Error() string { return u.Err.Error() }

@@ -302,6 +302,9 @@ func openEnd(err error) error {
 		code = wire.CodeRemoteError
 	}
 	plain := wire.Errorf(code, "%s", textOf(err))
+	if errors.As(err, new(queue.Unproven)) { // which is no answer either
+		plain = wire.Errorf(code, "%w", queue.Unproven{Err: errors.New(textOf(err))})
+	}
 	if known := (*wire.Error)(nil); errors.As(err, &known) {
 		plain.Details = known.Details
 	}
@@ -514,6 +517,14 @@ func (x *replacing) look(ctx context.Context) (p places, err error) {
 	}
 	if err != nil {
 		return p, err
+	}
+	if temp == nil {
+		// The new version can have its name, and without an answer nobody has proven it there.
+		defer func() {
+			if err != nil {
+				err = unproven(x.b, err)
+			}
+		}()
 	}
 	name, err := x.lookAtName(ctx)
 	if err != nil {

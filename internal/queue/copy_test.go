@@ -489,6 +489,24 @@ func TestCopyThatNobodyCanReadUnderItsName(t *testing.T) {
 	})
 }
 
+// The same for a file that replaces another one. Another try of an update could take it for unchanged, so there is none.
+func TestNewVersionThatNobodyCanReadUnderItsName(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		b.files.servers[here].putAt("a", "content", time.Unix(9000, 0))
+		b.files.servers[there].timeStep = time.Second // an update has to know the times
+		b.files.servers[there].putAt("a", "old", time.Unix(5000, 0))
+		b.files.failing("after replace c_1:a", 1000, Unproven{wire.Errorf(wire.CodeRemoteDenied, "cannot read the copy back")})
+		tr := b.finish(b.create(wire.Update, at(there, ""), at(here, "a")).ID)
+		it := one(t, b.items(tr.ID, wire.ItemFailed))
+		if it.Error.Code != wire.CodeChanged || !strings.Contains(it.Error.Message, "look for the old version") || !strings.Contains(it.Error.Message, "cannot read the copy back") {
+			t.Errorf("got %+v", it.Error)
+		}
+		_, err := b.Retry(t.Context(), tr.ID)
+		wantCode(t, err, wire.CodeChanged)
+	})
+}
+
 // The disk of the target is away while a copy gets its name. The disk below has another file of that name, which says nothing about
 // the copy.
 func TestOtherFileOnTheDiskBelow(t *testing.T) {

@@ -677,7 +677,9 @@ func errOtherVersion(u upload) error {
 // the trash then. What is left of the copy is deleted next, unless it is needed.
 func (s *Service) doubtful(tx *sql.Tx, t transfer, u upload, row trashRow, err error, copied restOfCopy) error {
 	code := wire.CodeOf(err)
-	if !isOutage(err) {
+	if errors.As(err, new(Unproven)) {
+		code = wire.CodeChanged // or another try of an update could take a damaged file for unchanged, see failedAgain
+	} else if !isOutage(err) {
 		code = wire.CodeRemoteError // clients take the others for a proof that nothing has happened
 	}
 	old, temporary := replacement{u, row}.places()
