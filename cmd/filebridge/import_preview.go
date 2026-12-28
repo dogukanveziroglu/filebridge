@@ -192,6 +192,21 @@ func hasKnown(entries []wire.ImportEntry) bool {
 // addresses for tokens.
 func leadsTo(e wire.ImportEntry, form wire.Provider) []string {
 	place := ""
+	var more, account []string
+	for i, folder := range e.BuildsOn {
+		on := folder.Entry + ": " + folder.Path
+		if folder.Entry == "" {
+			on = "/" + folder.Path + " on this computer"
+		}
+		if folder.Name != "" {
+			on = folder.Name + " = " + on
+		}
+		if on = strings.TrimSpace(on); i == 0 {
+			place = on
+		} else {
+			more = append(more, on)
+		}
+	}
 	if host := e.Options["host"].Value; host != "" {
 		if port := e.Options["port"].Value; port != "" {
 			host = net.JoinHostPort(host, port)
@@ -201,7 +216,6 @@ func leadsTo(e wire.ImportEntry, form wire.Provider) []string {
 		}
 		place = host
 	}
-	var more, account []string
 	seen := map[string]bool{"host": true}
 	for _, f := range form.Fields { // a name can be there several times, for example once for each kind of S3
 		value := e.Options[f.Name].Value
@@ -223,7 +237,7 @@ func leadsTo(e wire.ImportEntry, form wire.Provider) []string {
 	}
 	if place == "" {
 		place = strings.Join(e.LeadsTo, ", ")
-	} else if len(e.LeadsTo) > 0 {
+	} else if len(e.LeadsTo) > 0 && len(e.BuildsOn) == 0 {
 		more = slices.Insert(more, 0, "through: "+strings.Join(e.LeadsTo, ", "))
 	}
 	if e.Root != "" {

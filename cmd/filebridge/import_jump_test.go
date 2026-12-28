@@ -118,7 +118,7 @@ func TestImportOfServersBehindOthers(t *testing.T) {
 		return &wire.Error{Code: wire.CodeOptionInvalid, Message: "key_file_pass is missing", Details: &wire.Details{Entry: "saved", Field: "key_file_pass"}}
 	}
 	contains(t, "deleted meanwhile", f.run(t, "", "import", "ssh", "--only", "home").errOut,
-		"the connection for saved was deleted meanwhile, and others are reached through it. Nothing was imported. Begin again with: filebridge --home ", " import ssh\n", "!key_file_pass")
+		"the connection for saved was deleted meanwhile, and others need it. Nothing was imported. Begin again with: filebridge --home ", " import ssh\n", "!key_file_pass")
 
 	// A file can have a circle, and the engine says what is wrong with it.
 	f, i = importBehind(t)

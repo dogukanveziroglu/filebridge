@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -149,15 +150,19 @@ func (c *counting) count(ctx context.Context, n wire.NewTransfer) error {
 	var all []wire.Location
 	chosen := map[wire.Location]bool{}
 	for _, source := range n.Sources {
-		if n.Target != nil && n.Target.Connection != source.Connection {
-			return nil // that copies everything through this computer anyway
-		}
 		if !chosen[source.Location] {
 			store, err := c.connectionOf(ctx, source.Connection)
 			if err != nil {
 				return err // nobody knows whether that is an object store
 			}
 			if store.Counts {
+				saved, err := c.saved(ctx)
+				if err != nil {
+					return err // nor whether it stays there: two connections can be folders of one bucket
+				}
+				if n.Target != nil && !canBeRenamed(saved, source.Location, *n.Target) {
+					return nil // that copies everything through this computer anyway
+				}
 				all = append(all, source.Location)
 			}
 		}
@@ -256,6 +261,36 @@ func askedFor(files []wire.Size, bytes int64) (most, least int64) {
 		return 0, 0
 	}
 	return max(above.Requests, least), least
+}
+
+// canBeRenamed reports whether one new name at the server can bring something from one place to another. The engine has the same rule, see
+// lens.Table.Meet: one server has both, and they are encrypted with the same keys.
+func canBeRenamed(all []wire.Connection, thing, folder wire.Location) bool {
+	return slices.Equal(wayOf(all, thing), wayOf(all, folder))
+}
+
+// wayOf returns the encrypted folders through which a place leads, and the server at the end.
+func wayOf(all []wire.Connection, at wire.Location) (way []string) {
+	for range lens.Most {
+		i := slices.IndexFunc(all, func(c wire.Connection) bool { return c.ID == at.Connection })
+		if i < 0 || len(all[i].BuildsOn) == 0 {
+			break
+		}
+		base := all[i].BuildsOn[0]
+		switch all[i].Type {
+		case encrypted:
+			way = append(way, at.Connection)
+		case "combine":
+			name, rest, _ := strings.Cut(at.Path, "/")
+			part := slices.IndexFunc(all[i].BuildsOn, func(r wire.Reference) bool { return r.Name == name })
+			if part < 0 {
+				return append(way, at.Connection)
+			}
+			base, at.Path = all[i].BuildsOn[part], rest
+		}
+		at = below(base.Connection, base.Path, at.Path)
+	}
+	return append(way, at.Connection)
 }
 
 // leaveOut is for the rest of the things if nobody can say how much they have. Nothing is copied of those in a bucket that

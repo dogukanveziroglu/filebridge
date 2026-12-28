@@ -47,35 +47,36 @@ func TestSample(t *testing.T) {
 		options   map[string]string
 		leads     []string
 		notes     []string // code and field, with a ! if it blocks
+		on        []found.Folder
 	}{
-		{"nas", "sftp", nas, nil, nil},
-		{"nas.work", "sftp", work, nil, []string{"inherited "}},
+		{"nas", "sftp", nas, nil, nil, nil},
+		{"nas.work", "sftp", work, nil, []string{"inherited "}, nil},
 		{"gdrive", "drive", map[string]string{"scope": "drive",
-			"token": `{"access_token":"ACCESS","token_type":"Bearer","refresh_token":"REFRESH","expiry":"2026-01-01T00:00:00Z"}`}, nil, nil},
-		{"secret", "crypt", map[string]string{"password": "hidden-one", "password2": "hidden-two"}, []string{"nas"}, []string{"!built_on remote"}},
-		{"inline", "crypt", hidden, nil, []string{"!built_on remote", "!built_on remote"}},
-		{"withopt", "alias", nil, []string{"nas"}, []string{"!built_on remote", "!built_on remote"}},
-		{"localalias", "alias", nil, nil, []string{"!built_on remote"}},
-		{"both", "union", nil, []string{"nas", "gdrive"}, []string{"!built_on upstreams"}},
-		{"comb", "combine", nil, []string{"nas", "gdrive"}, []string{"!built_on upstreams"}},
-		{"loop1", "alias", nil, []string{"loop2"}, []string{"!built_on remote"}},
-		{"loop2", "alias", nil, []string{"loop1"}, []string{"!built_on remote"}},
-		{"gone", "crypt", nil, []string{"missing"}, []string{"!built_on remote", "!built_on remote"}},
-		{"broken", "union", nil, nil, []string{"!built_on upstreams"}},
-		{"tardi", "tardigrade", map[string]string{"access_grant": "hidden-grant"}, nil, nil},
-		{"üñï çode +@", "local", nil, nil, nil},
-		{"bad/name", "local", nil, nil, []string{"bad_name "}},
-		{"-dash", "local", nil, nil, []string{"bad_name "}},
-		{"notype", "", map[string]string{"host": "nothing"}, nil, []string{"!unknown_type type"}},
-		{"quoted", "sftp", map[string]string{"host": "quoted.example", "a key": "b", "user": `"me"`, "description": "a : b = c ; no comment # either"}, nil, nil},
-		{"lists", "local", map[string]string{"#1": "first", "#2": "second"}, nil, nil},
+			"token": `{"access_token":"ACCESS","token_type":"Bearer","refresh_token":"REFRESH","expiry":"2026-01-01T00:00:00Z"}`}, nil, nil, nil},
+		{"secret", "crypt", map[string]string{"password": "hidden-one", "password2": "hidden-two"}, []string{"nas"}, nil, []found.Folder{{Key: "nas", Path: "enc"}}},
+		{"inline", "crypt", hidden, nil, []string{"!built_on remote"}, nil},
+		{"withopt", "alias", nil, []string{"nas"}, []string{"!built_on remote"}, nil},
+		{"localalias", "alias", nil, nil, []string{"!built_on remote"}, nil},
+		{"both", "union", nil, []string{"nas", "gdrive"}, nil, []found.Folder{{Key: "nas", Path: "a"}, {Key: "gdrive", Path: "b c"}, {Path: "/local"}, {Key: "nas", Path: "b"}}},
+		{"comb", "combine", nil, []string{"nas", "gdrive"}, nil, []found.Folder{{Key: "nas", Path: "x", Name: "one"}, {Key: "gdrive", Path: "y z", Name: "two"}}},
+		{"loop1", "alias", nil, []string{"loop2"}, nil, []found.Folder{{Key: "loop2"}}},
+		{"loop2", "alias", nil, []string{"loop1"}, nil, []found.Folder{{Key: "loop1", Path: "x"}}},
+		{"gone", "crypt", nil, []string{"missing"}, []string{"!built_on remote"}, nil},
+		{"broken", "union", nil, nil, []string{"!built_on upstreams"}, nil},
+		{"tardi", "tardigrade", map[string]string{"access_grant": "hidden-grant"}, nil, nil, nil},
+		{"üñï çode +@", "local", nil, nil, nil, nil},
+		{"bad/name", "local", nil, nil, []string{"bad_name "}, nil},
+		{"-dash", "local", nil, nil, []string{"bad_name "}, nil},
+		{"notype", "", map[string]string{"host": "nothing"}, nil, []string{"!unknown_type type"}, nil},
+		{"quoted", "sftp", map[string]string{"host": "quoted.example", "a key": "b", "user": `"me"`, "description": "a : b = c ; no comment # either"}, nil, nil, nil},
+		{"lists", "local", map[string]string{"#1": "first", "#2": "second"}, nil, nil, nil},
 	}
 	if len(all) != len(want) {
 		t.Errorf("%d connections, want %d", len(all), len(want))
 	}
 	for i, c := range all[:min(len(all), len(want))] {
 		w := want[i]
-		if c.Key != w.key || c.Name != w.key || c.Type != w.kind || !maps.Equal(c.Options, w.options) || !slices.Equal(c.LeadsTo, w.leads) {
+		if c.Key != w.key || c.Name != w.key || c.Type != w.kind || !maps.Equal(c.Options, w.options) || !slices.Equal(c.LeadsTo, w.leads) || !slices.Equal(c.BuiltOn, w.on) {
 			t.Errorf("%+v\nwant %+v", c, w)
 		}
 		if got := codes(c); !slices.Equal(got, w.notes) {
@@ -85,6 +86,30 @@ func TestSample(t *testing.T) {
 			if strings.Contains(n.Message, "hidden") || strings.Contains(n.Message, "touch") {
 				t.Errorf("%s: a note repeats the file: %s", c.Key, n.Message)
 			}
+		}
+	}
+}
+
+// What rclone may write in the folder of a union stands behind it. Only the last one does, and only behind the colon of a server.
+func TestFoldersOfAUnion(t *testing.T) {
+	for text, want := range map[string]found.Folder{
+		"nas:a:ro":        {Key: "nas", Path: "a"},
+		"nas:a:nc":        {Key: "nas", Path: "a"},
+		"nas:a:writeback": {Key: "nas", Path: "a"},
+		"nas:a:ro:ro":     {Key: "nas", Path: "a:ro"},
+		"nas:ro":          {Key: "nas", Path: "ro"},
+		"nas::ro":         {Key: "nas"},
+		"/a:ro":           {Path: "/a"},
+		"/a:b":            {Path: "/a:b"},
+	} {
+		all, _, err := Read([]byte("[nas]\ntype = memory\n[u]\ntype = union\nupstreams = "+text+"\n"), "")
+		if err != nil || len(all) != 2 || !slices.Equal(all[1].BuiltOn, []found.Folder{want}) {
+			t.Errorf("%s: %+v, %v", text, all, err)
+		}
+		// All others have it in their names.
+		all, _, err = Read([]byte("[nas]\ntype = memory\n[a]\ntype = alias\nremote = "+text+"\n"), "")
+		if path := strings.TrimPrefix(text, "nas:"); err != nil || len(all) != 2 || !slices.Equal(all[1].BuiltOn, []found.Folder{{Key: want.Key, Path: path}}) {
+			t.Errorf("%s in an alias: %+v, %v", text, all, err)
 		}
 	}
 }
