@@ -2,12 +2,14 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -92,9 +94,11 @@ func (a *app) describe(c *wire.Challenge) {
 	say(a.errOut, "The server may have been set up again, or somebody may be reading this connection.\nAsk the owner of the server before you go on.\n")
 }
 
-// explainTrust shows the challenge in an error, if there is one, and how to answer it with
-// a command.
-func (a *app) explainTrust(err error) {
+// explain says what the user can do about an error: how to answer the challenge in it, or how to sign in again.
+func (a *app) explain(ctx context.Context, err error) {
+	if wire.CodeOf(err) == wire.CodeRemoteAuthFailed {
+		a.sayHowToSignIn(ctx, err)
+	}
 	c := challenge(err)
 	if c == nil {
 		return
@@ -107,22 +111,81 @@ func (a *app) explainTrust(err error) {
 	say(a.errOut, "If the fingerprint is right, trust the server with: %s\n", a.command(args...))
 }
 
+// sayHowToSignIn names the commands that help after a server or a service has refused a sign-in.
+func (a *app) sayHowToSignIn(ctx context.Context, refused error) {
+	var c wire.Connection
+	var form wire.Provider
+	if a.about != "" {
+		c, form, _ = a.connection(ctx, a.about) // without an answer, some general advice has to do
+	}
+	isKnown := form.Type != ""
+	if isAboutClientID(refused) && (!isKnown || usesBrowser(c.Type)) {
+		again := a.command("connections", "sign-in", cmp.Or(a.about, "CONNECTION"), "-o", "client_id=ID", "--secret", "client_secret")
+		if a.settingUp && a.about == "" { // nothing is saved
+			again = "the same command with -o client_id=ID --secret client_secret"
+		}
+		say(a.errOut, "To sign in with another client ID, use: %s\n", again)
+		say(a.errOut, "Leave out --secret client_secret only if the service has given you no secret with the ID.\n")
+		if c.Options["client_id"].Value != "" { // or the ID is the one of rclone
+			say(a.errOut, "If only the secret is new, leave out -o client_id=ID.\n")
+		}
+		return
+	}
+	if !isKnown {
+		if !a.settingUp {
+			say(a.errOut, "To sign in again to an online service, use: %s\nFor a new password of a server, use: %s\n",
+				a.command("connections", "sign-in", "ID"), a.command("connections", "change", "ID", "--secret", "pass"))
+		}
+		return
+	}
+	r := a.renewalOf(c, form)
+	if r.signIn != "" && !a.settingUp { // or that has just failed
+		say(a.errOut, "To sign in, use: %s\n", r.signIn)
+	}
+	if r.password != "" {
+		say(a.errOut, "To enter a new password or key, use: %s\n", r.password)
+	}
+	if c.Options[keyPassphrase].Set {
+		say(a.errOut, "If the key has no passphrase any more, leave %s empty there.\n", keyPassphrase)
+	}
+	for _, name := range []string{"service_account_file", "box_config_file"} {
+		if file := c.Options[name].Value; file != "" {
+			say(a.errOut, "This connection signs in with the file %s. If its key is not valid any more, put a new file in its place.\n", file)
+		}
+	}
+	// The user can have given the file a passphrase meanwhile.
+	if c.Options["key_file"].Value != "" && !c.Options[keyPassphrase].Set {
+		say(a.errOut, "To enter the passphrase of its key file, use: %s\n", a.command("connections", "change", c.ID, "--secret", keyPassphrase))
+	}
+}
+
+// noValue is the error of askSecret about an empty value.
+type noValue struct{ error }
+
 // askSecret reads the value of a secret option: without echo from a terminal,
 // otherwise one line from standard input.
 func (a *app) askSecret(ctx context.Context, name string) (string, error) {
-	fd := int(a.in.Fd())
-	if !term.IsTerminal(fd) {
-		value, err := a.readLine(ctx)
-		if errors.Is(err, io.EOF) || err == nil && value == "" {
-			return "", errors.New("no value for " + name + " on standard input")
-		}
-		return value, err
+	value, err := a.readSecret(ctx, name)
+	switch {
+	case errors.Is(err, io.EOF) || err == nil && value == "" && !a.atTerminal():
+		return "", noValue{errors.New("no value for " + name + " on standard input")}
+	case err == nil && value == "":
+		return "", noValue{errors.New("no value for " + name)}
 	}
+	return value, err
+}
+
+// readSecret is askSecret for a value that can be empty. It returns io.EOF if there is no line any more.
+func (a *app) readSecret(ctx context.Context, question string) (string, error) {
+	if !a.atTerminal() {
+		return a.readLine(ctx)
+	}
+	fd := int(a.in.Fd())
 	state, err := term.GetState(fd)
 	if err != nil {
 		return "", err
 	}
-	say(a.errOut, "%s: ", name)
+	say(a.errOut, "%s: ", question)
 	value, err := wait(ctx, func() (string, error) {
 		b, err := term.ReadPassword(fd)
 		return string(b), err
@@ -133,15 +196,86 @@ func (a *app) askSecret(ctx context.Context, name string) (string, error) {
 		term.Restore(fd, state)
 		return "", err
 	}
-	if value == "" {
-		return "", errors.New("no value for " + name)
-	}
 	return value, nil
+}
+
+// line is a line of standard input, or why there is none.
+type line struct {
+	text string
+	err  error
+}
+
+// nextLine returns a channel that gets the next line of standard input. A read cannot be interrupted, so
+// one that nobody waits for any more goes on and serves the next caller. Whoever takes the line sets
+// a.pending to nil.
+func (a *app) nextLine() <-chan line {
+	if a.pending == nil {
+		next := make(chan line, 1)
+		a.pending = next
+		go func() {
+			text, err := a.readTyped()
+			next <- line{text, err}
+		}()
+	}
+	return a.pending
 }
 
 // readLine reads a line of standard input. The last one does not need a line end.
 func (a *app) readLine(ctx context.Context) (string, error) {
-	return wait(ctx, func() (string, error) { return readLine(a.lines) })
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case l := <-a.nextLine():
+		a.pending = nil
+		return l.text, l.err
+	}
+}
+
+// longLines lets the user paste a line of any length, until the returned function is called.
+func (a *app) longLines() (end func()) {
+	restore, err := takeLongLines(int(a.in.Fd()))
+	if err != nil {
+		return func() {} // most lines are short enough
+	}
+	a.raw.Store(true)
+	return func() {
+		a.raw.Store(false)
+		restore()
+	}
+}
+
+// readTyped is readLine, and does the work of the terminal as long as that takes long lines.
+func (a *app) readTyped() (string, error) {
+	if !a.raw.Load() {
+		return readLine(a.lines)
+	}
+	var typed []rune
+	for {
+		key, _, err := a.lines.ReadRune()
+		if err != nil {
+			return string(typed), err
+		}
+		show := func(text string) {
+			if a.raw.Load() { // or the terminal shows it again
+				_, _ = io.WriteString(a.errOut, text) // say would spell the control characters out
+			}
+		}
+		switch {
+		case key == '\n':
+			show("\n")
+			return string(typed), nil
+		case key == '\x04' && len(typed) == 0: // Ctrl+D
+			return "", io.EOF
+		case key == '\b' || key == '\x7f': // Backspace
+			if len(typed) > 0 {
+				typed = typed[:len(typed)-1]
+				show("\b \b")
+			}
+		case !unicode.IsControl(key):
+			typed = append(typed, key)
+			show(string(key))
+		}
+	}
 }
 
 func readLine(r *bufio.Reader) (string, error) {

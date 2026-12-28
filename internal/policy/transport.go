@@ -27,7 +27,10 @@ import (
 //     that gets the sign-in (see CheckGoogleKey for a key in a file);
 //   - swift, with an address from the environment;
 //   - every option of class URL that says http://. An address without a scheme
-//     becomes https or an error in all of them.
+//     becomes https or an error in all of them, except for the two of a sign-in
+//     (see CheckSignInServer).
+//
+// It also refuses a value that makes another address of the one that people expect (see checkParts).
 //
 // Three cases pass on purpose. smb signs in without sending the password, but only
 // the server decides whether files are encrypted, so the options do not tell. mega
@@ -37,6 +40,9 @@ import (
 // Addresses that a server hands out later cannot be checked here: swift's storage
 // URL and seafile's transfer links can be http:// although the sign-in was not.
 func CheckTransport(provider string, options map[string]string) error {
+	if err := checkParts(provider, options); err != nil {
+		return err
+	}
 	switch provider {
 	case "ftp":
 		if err := checkFTP(options); err != nil {
@@ -64,6 +70,7 @@ func CheckTransport(provider string, options map[string]string) error {
 			return err
 		}
 	}
+	signIn, _ := SignInOf(provider)
 	for _, name := range slices.Sorted(maps.Keys(options)) {
 		if options[name] == "" || Classify(Option{Provider: provider, Name: name}) != URL {
 			continue
@@ -74,8 +81,17 @@ func CheckTransport(provider string, options map[string]string) error {
 		if name == "socks_proxy" || name == "http_proxy" {
 			continue
 		}
-		if err := checkAddress(name, options[name]); err != nil {
+		check := checkAddress
+		if name == "auth_url" || name == "token_url" {
+			check = CheckSignInServer
+		}
+		if err := check(name, options[name]); err != nil {
 			return err
+		}
+		// These have to be the plain address of a server. The usual page of a service, with values in its address, can be asked to
+		// let in the program of somebody else and to send the answer to his server.
+		if (signIn.Browser || name == "auth_url" || name == "token_url") && strings.ContainsAny(options[name], "?#") {
+			return wire.Errorf(wire.CodeOptionInvalid, "%s cannot contain ? or #: what follows can lead the sign-in to somebody else", name).WithField(name)
 		}
 	}
 	return nil

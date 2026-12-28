@@ -449,3 +449,86 @@ export interface Session {
   token: string
   proof_key: string
 }
+
+/** What a draft waits for. */
+export type DraftState = 'working' | 'question' | 'sign_in' | 'failed' | 'done'
+
+/**
+ * A connection that is about to be made, or the id of one that signs in again. That one can only have new secrets, another
+ * user name and another client id.
+ */
+export interface NewDraft {
+  label?: string
+  type?: string
+  root?: string
+  options?: Record<string, string>
+  connection?: string
+}
+
+/**
+ * A connection on its way: many providers need a sign-in in the browser or ask questions, one after the other. Nothing is
+ * saved before it is done.
+ */
+export interface Draft {
+  id: string
+  state: DraftState
+  /** Goes up with every question and every sign-in. An answer names the step that it is for. */
+  step: number
+  type: string
+  label: string
+  /** The one that signs in again, or the new one when the draft is done. */
+  connection: string | null
+  question: Question | null
+  sign_in: SignIn | null
+  /** What the provider has said about the last answer, or "". */
+  note: string
+  error: ErrorPayload | null
+  /** When the draft fails if nobody answers. */
+  expires_at: string
+}
+
+/** How to ask. The answer to `yes_no` is "true" or "false". */
+export type QuestionKind = 'text' | 'choice' | 'yes_no'
+
+/** One question of a provider. */
+export interface Question {
+  /** How rclone calls it. The screens have words of their own for those that they know. */
+  name: string
+  kind: QuestionKind
+  title: string
+  help: string
+  default: string
+  required: boolean
+  secret: boolean
+  /** No other answer than one of the choices is taken. */
+  only_choices: boolean
+  choices: Choice[]
+}
+
+/** A sign-in in the browser. */
+export interface SignIn {
+  /** The page of the service. */
+  url: string
+  /** Of `url`, for people. */
+  host: string
+  /** How the last address begins. A browser on another computer cannot open that, so the user pastes it. */
+  returns_to: string
+  /** The servers that get the sign-in, or what it gives, because the options of the connection name them. */
+  own_servers: string[]
+}
+
+export interface DraftAnswer {
+  step: number
+  answer: string
+}
+
+/** The address at which the browser has ended. */
+export interface DraftAddress {
+  step: number
+  address: string
+}
+
+/** The last question again, or a new address for the sign-in. */
+export interface DraftStep {
+  step: number
+}

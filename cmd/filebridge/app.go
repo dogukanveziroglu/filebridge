@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 
 	"github.com/spf13/cobra"
 
@@ -32,14 +33,19 @@ const (
 
 // app is one run of the program.
 type app struct {
-	in     *os.File
-	lines  *bufio.Reader // reads in; there is one, because it can hold several answers
-	out    io.Writer
-	errOut io.Writer
+	in      *os.File
+	lines   *bufio.Reader // reads in; there is one, because it can hold several answers
+	pending chan line     // gets the next line of in, if a read is going on; see nextLine
+	raw     atomic.Bool   // in is a terminal that does not collect lines; see longLines
+	out     io.Writer
+	errOut  io.Writer
 
 	home   string // --home
 	json   bool   // --json
 	client *client.Client
+
+	settingUp bool   // the command makes a connection or signs in again, so nobody has to be told how to do that
+	about     string // the id of the connection that an error is about, or "" if it can be one of several
 }
 
 // usageError is a mistake on the command line.
@@ -200,7 +206,7 @@ func (a *app) report(ctx context.Context, err error) int {
 			Code: e.Code, Message: e.Message, Retryable: e.Code.Retryable(), Details: e.Details,
 		}})
 	}
-	a.explainTrust(err)
+	a.explain(ctx, err)
 	say(a.errOut, "filebridge: %s (%s)\n", e.Message, string(e.Code))
 	// The other fields with a name of their own are not something a user has typed.
 	isOption := e.Code == wire.CodeOptionInvalid || e.Code == wire.CodeOptionDenied

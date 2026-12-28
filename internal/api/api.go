@@ -35,6 +35,19 @@ type Backend interface {
 	// NewFolder makes a folder and returns it as a listing shows it.
 	NewFolder(ctx context.Context, id string, n wire.NewFolder) (wire.Entry, error)
 	Trust(ctx context.Context, challengeID, decision string) error
+
+	Drafts
+}
+
+// Drafts are connections whose providers ask questions before they can be saved. Each call returns the draft as it is
+// afterwards. The errors are not_found if it is over, and changed if the step is.
+type Drafts interface {
+	CreateDraft(ctx context.Context, n wire.NewDraft) (wire.Draft, error)
+	Draft(id string) (wire.Draft, error)
+	AnswerDraft(ctx context.Context, id string, a wire.DraftAnswer) (wire.Draft, error)
+	PasteAddress(ctx context.Context, id string, a wire.DraftAddress) (wire.Draft, error)
+	RetryDraft(ctx context.Context, id string, a wire.DraftStep) (wire.Draft, error)
+	DeleteDraft(id string) error
 }
 
 // Transfers is the queue as the API sees it. Its errors are wire.Errors, not_found for an

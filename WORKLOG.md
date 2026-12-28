@@ -417,6 +417,14 @@
 - **Result:** a server that locks names in the same way makes the test fail without the correction. With a real MinIO, files of 12 MB and trees of 1,500 files arrive.
 - **Files:** `internal/rcl/transfer/upload.go`, `internal/rcl/door.go`, `internal/rcl/transfer/upload_lock_test.go`
 
+## 2026-12-27 13:27 — Signing in to services: the engine and the commands
+- **Done:** `connections add`, `sign-in` and `change` sign in to Google Drive, OneDrive, Dropbox, Box and twelve more services in the browser, and ask what iCloud Drive, Internxt, PikPak, Seafile and SugarSync want to know. A connection is a draft until the last answer.
+- **Rules:** nothing is saved before the end. Every server that would get the sign-in because an option names it is shown before a page opens. A sign-in that has ended lets transfers wait for the user; a service that is only busy or in trouble does not.
+- **Found by reviews:** a service that gives the same token again lost the sign-in; a wrong passphrase was saved for an SSH connection that had worked; a page of a hotel or a proxy counted as a refusal.
+- **Result:** two rounds of reviews of this and the import reported 106 problems, many of them twice, and all are corrected or were shown to be none. All parts of `scripts/test.sh` pass with the race detector (400 seconds).
+- **Open:** never tried with a real service, because that needs accounts.
+- **Files:** `internal/rcl/questions.go`, `internal/rcl/signin/`, `internal/rcl/oauth_errors.go`, `internal/connection/drafts.go`, `internal/testcloud/`, `cmd/filebridge/signin.go`
+
 ## 2026-12-27 13:30 — Moves between two connections, read line by line before their pull requests
 - **Done:** four have read this part side by side and found 38 things, each with a proof. Four others have corrected them, each in a working copy of their own.
 - **Three could lose something:** the numbers and the time of an original were those of an earlier try; whoever took an original off the list that may have the only version of a file could still delete the folder around it with "empty the trash"; and a question that was open deleted a thing of which something new had been found out meanwhile.
@@ -425,12 +433,27 @@
 - **Result:** each correction has a test that fails without it. 1,200 random runs in which somebody also takes things off the list lose nothing; without the protection, four of them do.
 - **Files:** `internal/queue/original.go`, `erase.go`, `trash.go`, `cmd/filebridge/`, `ui/src/screens/{files,transfers,trash}/`, `docs/design/engine.md`
 
+## 2026-12-27 13:58 — Signing in to services, read line by line before its pull requests
+- **Done:** three have read this part side by side and found 25 things, each with a proof. Three others have corrected them, each in a working copy of their own.
+- **Two could give something away:** an option such as the `tenant` of OneDrive became a part of the address of the sign-in, so settings that somebody passes on could let a stranger's program in; and addresses that carry a key of their own, as for each upload to SharePoint, got into errors, the database and the log. Now no option can bring another server, path or parameter into such an address, and everything behind the question mark of an address is hidden.
+- **Others:** a sign-in that somebody had cancelled could still count; of two windows, the token of one was saved with the client id of the other; ended sessions of iCloud, OpenDrive and Seafile begin again by themselves, once; services that are only busy let their files wait; a new key without a passphrase left the connection unusable.
+- **Result:** each correction has a test that fails without it. 1,173 tests of the screens pass, and those of the engine with a made-up service. Never tried with a real one.
+- **Files:** `internal/policy/transport.go`, `internal/redact/addresses.go`, `internal/rcl/sessions.go`, `internal/rcl/oauth_errors.go`, `internal/connection/drafts.go`, `ui/src/screens/connections/`
+
 ## 2026-12-27 16:13 — What the review of the real file servers found
 - **Found (review):** the last look at a name could be given up at a server that is only slow, and one slow answer turned it off for all later uploads. A file that somebody else had just stored could be replaced, for certain with chunker, which gives the name with a copy that has no condition.
 - **Done:** the engine goes on without that look only if the server answers about another name and not about this one, which is a lock. It believes that for good only if a late answer shows its own new file.
 - **Also:** `shut_timeout` counts for the whole end of an FTP upload with TLS, also above five minutes and for `off`. A WebDAV server that takes only Digest is named as that also if the connection has a root. Three tests do not depend on the speed of the computer any more.
 - **Result:** the tests of `internal/rcl` and `internal/rcl/transfer` with the race detector and those with real servers pass; the new ones fail with the old code.
 - **Files:** `internal/rcl/transfer/upload.go`, `internal/rcl/transfer/ftp_upload.go`, `internal/rcl/dav_digest.go`, `internal/rcl/guard.go` | **PR:** #20
+
+## 2026-12-27 16:26 — Taking connections over, read line by line before the pull requests
+- **Done:** two have read this part and found 17 things, each with a proof; two others have corrected them.
+- **Two could show a password:** the preview showed the password in an address that can be read in two ways, and the end of one import left the passwords of the next preview in the engine.
+- **One doubled everything:** two windows or two scripts with the same file saved every connection twice. All chosen entries are compared with the store again right before the save, under one lock. Three imports of 300 servers at once give 300 connections.
+- **Others:** a key file on a dead disk held the import up without a limit; the SSH agent was offered for keys that it does not have; the key of a server was offered although ssh or rclone would refuse it; a server that was left out was ticked again after a new look at the file.
+- **Result:** each correction has a test that fails without it. All tests of the import, the commands and the screens pass.
+- **Files:** `internal/imports/`, `internal/connection/`, `cmd/filebridge/import*.go`, `ui/src/screens/connections/`
 
 ## 2026-12-27 17:59 — Three tests that failed once on a very busy computer
 - **One was a fault of the program:** if an FTP server deletes the folder of an operation in the trash and the connection is lost at that answer, the next try found the folder gone and gave up, so an empty `filebridge-trash` could stay. Now it looks at the trash around it too. The old program failed in 4 of 893 runs, the new one in none of 822.

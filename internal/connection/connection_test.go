@@ -1,20 +1,32 @@
 package connection
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
+
+	"golang.org/x/crypto/ssh"
 )
 
 const secret = "hunter2-secret"
@@ -39,6 +51,9 @@ type fake struct {
 	unfinishedErr error
 	inTrash       map[string]int // by connection
 	trashErr      error
+	setup         func(c store.Connection, again bool) (Setup, error)
+	typed         map[string]string // for the last new sign-in
+	replaceErr    error
 }
 
 func (f *fake) record(call string) { f.calls = append(f.calls, call) }
@@ -49,6 +64,14 @@ func (f *fake) Validate(string, map[string]string) error {
 }
 
 func (f *fake) Provider(typ string) (wire.Provider, error) {
+	if typ == "dropbox" { // where people sign in on a page
+		return wire.Provider{Type: typ, Fields: []wire.Field{
+			{Name: "client_id", Class: string(policy.Plain)},
+			{Name: "client_secret", Class: string(policy.Secret)},
+			{Name: "token", Class: string(policy.Secret)},
+			{Name: "password", Class: string(policy.Secret)},
+		}}, nil
+	}
 	if typ != "test" {
 		return wire.Provider{}, wire.Errorf(wire.CodeNotFound, "no provider %q", typ)
 	}
@@ -56,6 +79,9 @@ func (f *fake) Provider(typ string) (wire.Provider, error) {
 		{Name: "host", Class: string(policy.Plain)},
 		{Name: "user", Class: string(policy.Plain)},
 		{Name: "key_file", Class: string(policy.File)},
+		{Name: "key_file_pass", Class: string(policy.Secret)},
+		{Name: "key_pem", Class: string(policy.Secret)},
+		{Name: "key_use_agent", Class: string(policy.Plain)},
 		{Name: "pass", Class: string(policy.Secret), Provider: "one"},
 		{Name: "pass", Class: string(policy.Secret), Provider: "two"},
 		{Name: "url", Class: string(policy.URL)},
@@ -76,6 +102,23 @@ func (f *fake) List(_ context.Context, id, path string) (wire.Listing, error) {
 }
 
 func (f *fake) Invalidate(id string) { f.record("invalidate " + id) }
+
+func (f *fake) Replace(id string, options map[string]string) error {
+	f.record("replace " + id)
+	if f.replaceErr != nil {
+		return f.replaceErr
+	}
+	return f.Store.SetOptions(id, options)
+}
+
+func (f *fake) NewSetup(_ context.Context, c store.Connection) (Setup, error) {
+	return f.setup(c, false)
+}
+
+func (f *fake) SetupAgain(_ context.Context, c store.Connection, typed map[string]string) (Setup, error) {
+	f.typed = typed
+	return f.setup(c, true)
+}
 
 func (f *fake) Answer(_ context.Context, challenge string, replace bool) error {
 	if replace {
@@ -127,6 +170,8 @@ func (q fakeQueue) Unfinished(_ context.Context, id string) (string, error) {
 func (q fakeQueue) InTrash(_ context.Context, id string) (int, error) {
 	return q.inTrash[id], q.trashErr
 }
+
+func (q fakeQueue) Changed(id string) { q.record("changed " + id) }
 
 func (q fakeQueue) ForgetTrash(_ context.Context, id string) error {
 	q.record("forget the trash of " + id)
@@ -459,7 +504,7 @@ func TestUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantCalls(t, f, "validate", "prepare", "invalidate c_1")
+	wantCalls(t, f, "validate", "prepare", "replace c_1")
 	want := map[string]string{"host": "example.org", "user": "you", "pass": "obscured:" + secret, "mixed": "obscured:other", "not_listed": "renewed"}
 	if !reflect.DeepEqual(stored(f), want) {
 		t.Errorf("stored %q, want %q", stored(f), want)
@@ -494,14 +539,26 @@ func TestUpdate(t *testing.T) {
 			f.prepare = func(store.Connection) (map[string]string, error) { return nil, broken }
 			_, err := s.Update(t.Context(), test.id, wire.ConnectionChange{Options: test.options})
 			e := wantCode(t, err, test.code)
+			if name == "a sign-in question" && !strings.Contains(e.Message, "POST /v1/drafts") {
+				t.Errorf("the text does not say how the new value gets there: %s", e.Message)
+			}
 			if test.field != "" && (e.Details == nil || e.Details.Field != test.field) {
 				t.Errorf("details = %+v, want the field %s", e.Details, test.field)
 			}
-			if !reflect.DeepEqual(stored(f), old) || slices.Contains(f.calls, "invalidate c_1") {
+			if !reflect.DeepEqual(stored(f), old) || slices.Contains(f.calls, "replace c_1") {
 				t.Errorf("something has changed: %q, calls %q", stored(f), f.calls)
 			}
 		})
 	}
+	// A client id can be another one, but only together with a new sign-in.
+	if err := f.Store.Add(store.Connection{ID: "c_2", Label: "b", Type: "dropbox", Options: map[string]string{"client_id": "old"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Update(t.Context(), "c_2", wire.ConnectionChange{Options: map[string]string{"client_id": "new"}})
+	if e := wantCode(t, err, wire.CodeOptionDenied); !strings.Contains(e.Message, "POST /v1/drafts") || e.Details == nil || e.Details.Field != "client_id" {
+		t.Errorf("the text does not say how another client id gets there: %s, %+v", e.Message, e.Details)
+	}
+
 	for _, option := range []struct {
 		typ, name string
 		who       bool
@@ -510,6 +567,194 @@ func TestUpdate(t *testing.T) {
 			t.Errorf("%s of %s: want %v", option.name, option.typ, option.who)
 		}
 	}
+}
+
+// rclone does not read the key file of a connection that takes its key from the SSH agent, so a passphrase alone would change
+// nothing. And a wrong one would end the use of the agent for nothing: nobody can turn that on again.
+func TestPassphraseEndsTheUseOfTheAgent(t *testing.T) {
+	folder := t.TempDir()
+	t.Setenv("HOME", folder)
+	t.Setenv("USERPROFILE", folder)
+	t.Setenv("FILEBRIDGE_TEST_KEYS", folder)
+	key, open, broken := filepath.Join(folder, "id"), filepath.Join(folder, "open"), filepath.Join(folder, "broken")
+	private, public := newKey(t, secret)
+	without, _ := newKey(t, "")
+	both, openssl := filepath.Join(folder, "both"), filepath.Join(folder, "openssl")
+	putty, cipher := filepath.Join(folder, "putty"), filepath.Join(folder, "cipher")
+	for path, content := range map[string]string{
+		key: private, key + ".pub": public, open: without, broken: "nonsense",
+		putty: "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: aes256-cbc\n", cipher: otherCipher(t, secret),
+		both: public + private, openssl: "-----BEGIN ENCRYPTED PRIVATE KEY-----\naGVsbG8=\n-----END ENCRYPTED PRIVATE KEY-----\n",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const file, pem, agent, pass, wrong = "key_file", "key_pem", "key_use_agent", "key_file_pass", "hunter2-secert"
+	inOneLine := strings.ReplaceAll(private, "\n", `\n`) // as rclone writes it
+	openLine := strings.ReplaceAll(without, "\n", `\n`)
+	const doesNotOpen = "this passphrase does not open the key"
+	for name, test := range map[string]struct {
+		saved, change map[string]string
+		agent         string // afterwards
+		refused       string // a part of the reason
+	}{
+		"the agent and a key file":       {map[string]string{file: key, agent: "true"}, map[string]string{pass: secret}, "false", ""},
+		"a key file somewhere at home":   {map[string]string{file: "~/id", agent: "true"}, map[string]string{pass: secret}, "false", ""},
+		"a key file and a variable":      {map[string]string{file: "$FILEBRIDGE_TEST_KEYS/id", agent: "true"}, map[string]string{pass: secret}, "false", ""},
+		"a key file and no agent":        {map[string]string{file: key}, map[string]string{pass: secret}, "", ""},
+		"a key among the options":        {map[string]string{pem: inOneLine, agent: "true"}, map[string]string{pass: secret}, "true", ""},
+		"another user name":              {map[string]string{file: key, agent: "true"}, map[string]string{"user": "you"}, "true", ""},
+		"the agent alone":                {map[string]string{agent: "true"}, map[string]string{pass: secret}, "true", "names no key file"},
+		"neither a key nor the agent":    {map[string]string{"pass": "x"}, map[string]string{pass: secret}, "", "names no key file"},
+		"the key file is not there":      {map[string]string{file: key + "2", agent: "true"}, map[string]string{pass: secret}, "true", "is not there"},
+		"not there and no agent":         {map[string]string{file: "~/id2"}, map[string]string{pass: secret}, "", "is not there"},
+		"the key file is a folder":       {map[string]string{file: folder, agent: "true"}, map[string]string{pass: secret}, "true", "cannot read the key file"},
+		"only the public half is named":  {map[string]string{file: key + ".pub", agent: "true"}, map[string]string{pass: secret}, "true", "public half"},
+		"only the public half was named": {map[string]string{file: key + ".pub"}, map[string]string{pass: secret}, "", "public half"},
+		"mistyped, with the agent":       {map[string]string{file: key, agent: "true"}, map[string]string{pass: wrong}, "true", doesNotOpen},
+		"mistyped, without the agent":    {map[string]string{file: "~/id"}, map[string]string{pass: wrong}, "", doesNotOpen},
+		"mistyped, among the options":    {map[string]string{pem: inOneLine}, map[string]string{pass: wrong}, "", doesNotOpen},
+		"a key without a passphrase":     {map[string]string{file: open}, map[string]string{pass: secret}, "", "needs no passphrase"},
+		"no key and an empty value":      {map[string]string{agent: "true"}, map[string]string{pass: ""}, "true", "names no key file"},
+		"an empty one for a locked key":  {map[string]string{file: key, pass: "old"}, map[string]string{pass: ""}, "", "the key of this connection has a passphrase"},
+		"both halves in one file":        {map[string]string{file: both}, map[string]string{pass: secret}, "", ""},
+		"a form that rclone cannot read": {map[string]string{file: openssl}, map[string]string{pass: secret}, "", "ssh-keygen -p -f FILE"},
+		"a cipher that rclone lacks":     {map[string]string{file: cipher}, map[string]string{pass: secret}, "", "ssh-keygen -p -f FILE"},
+		"a key of PuTTY":                 {map[string]string{file: putty}, map[string]string{pass: secret}, "", "puttygen FILE -O private-openssh"},
+		"no key at all":                  {map[string]string{file: broken}, map[string]string{pass: secret}, "", "in a form that cannot be used here"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, f := newService()
+			if err := f.Store.Add(store.Connection{ID: "c_1", Label: "a", Type: "test", Options: test.saved}); err != nil {
+				t.Fatal(err)
+			}
+			f.setup = func(store.Connection, bool) (Setup, error) {
+				return nil, wire.Errorf(wire.CodeBadRequest, "it is asked")
+			}
+			_, draftErr := s.CreateDraft(t.Context(), wire.NewDraft{Connection: "c_1", Options: test.change})
+			_, err := s.Update(t.Context(), "c_1", wire.ConnectionChange{Options: test.change})
+			if test.refused == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantCode(t, draftErr, wire.CodeBadRequest)
+			} else {
+				for _, err := range []error{err, draftErr} {
+					if e := wantCode(t, err, wire.CodeOptionInvalid); !strings.Contains(e.Message, test.refused) || e.Details == nil || e.Details.Field != pass {
+						t.Errorf("%s, %+v", e.Message, e.Details)
+					}
+				}
+			}
+			c, _ := f.Store.Connection("c_1")
+			if c.Options[agent] != test.agent || test.refused != "" && c.Options[pass] != test.saved[pass] || test.refused == "" && (c.Options[pass] == "") != (test.change[pass] == "") {
+				t.Errorf("stored %q", c.Options)
+			}
+		})
+	}
+
+	// rclone refuses a passphrase for a key that has none. So the old one goes with the old key, and also if somebody has taken it
+	// off the key file.
+	for name, test := range map[string]struct {
+		saved, change map[string]string
+		pass, agent   string // afterwards
+	}{
+		"a new key without one":           {map[string]string{pem: inOneLine, pass: "old"}, map[string]string{pem: openLine}, "", ""},
+		"a new key, and one for nothing":  {map[string]string{pem: inOneLine, pass: "old"}, map[string]string{pem: openLine, pass: secret}, "", ""},
+		"a new key with the same one":     {map[string]string{pem: "x", pass: "old"}, map[string]string{pem: inOneLine}, "old", ""},
+		"a new key with another one":      {map[string]string{pem: "x", pass: "old"}, map[string]string{pem: inOneLine, pass: secret}, secret, ""},
+		"another password":                {map[string]string{pem: openLine, pass: "old"}, map[string]string{"pass": secret}, "old", ""},
+		"taken off the file":              {map[string]string{file: open, pass: "old"}, map[string]string{pass: ""}, "", ""},
+		"taken off, and something typed":  {map[string]string{file: open, pass: "old"}, map[string]string{pass: secret}, "", ""},
+		"taken off, but the agent has it": {map[string]string{file: open, pass: "old", agent: "true"}, map[string]string{pass: ""}, "", "false"},
+		"taken off a key in the options":  {map[string]string{pem: openLine, pass: "old", agent: "true"}, map[string]string{pass: ""}, "", "true"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, f := newService()
+			if err := f.Store.Add(store.Connection{ID: "c_1", Label: "a", Type: "test", Options: maps.Clone(test.saved)}); err != nil {
+				t.Fatal(err)
+			}
+			var draft store.Connection
+			prepare := f.prepare
+			f.prepare = func(c store.Connection) (map[string]string, error) { draft = c; return prepare(c) }
+			if _, err := s.Update(t.Context(), "c_1", wire.ConnectionChange{Options: test.change}); err != nil {
+				t.Fatal(err)
+			}
+			c, _ := f.Store.Connection("c_1")
+			if c.Options[pass] != test.pass || c.Options[agent] != test.agent || test.change[pem] != "" && c.Options[pem] != test.change[pem] {
+				t.Errorf("stored %q", c.Options)
+			}
+			if draft.Options[pass] == "old" {
+				t.Error("a saved passphrase was obscured once more")
+			}
+		})
+	}
+}
+
+// newKey returns both halves of an SSH key as they stand in their files. The passphrase is in the old form: the one of today takes
+// long on purpose.
+// otherCipher returns a key as from "ssh-keygen -Z aes256-gcm@openssh.com". Only its beginning is right.
+func otherCipher(t *testing.T, passphrase string) string {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKeyWithPassphrase(key, "", []byte(passphrase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block.Bytes = bytes.Replace(block.Bytes, []byte("aes256-ctr"), []byte("aes256-gcm"), 1)
+	return string(pem.EncodeToMemory(block))
+}
+
+func newKey(t *testing.T, passphrase string) (private, public string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := &pem.Block{Type: "EC PRIVATE KEY", Bytes: der}
+	if passphrase != "" {
+		block, err = x509.EncryptPEMBlock(rand.Reader, block.Type, der, []byte(passphrase), x509.PEMCipherAES256)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := ssh.NewPublicKey(key.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(block)), string(ssh.MarshalAuthorizedKey(other))
+}
+
+// The key file can lie on a disk in a network that is gone.
+func TestKeyFileThatDoesNotAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, f := newService()
+		answer := make(chan struct{})
+		defer close(answer)
+		s.readKey = func(string) ([]byte, error) { <-answer; return nil, nil }
+		saved := map[string]string{"key_file": "/net/id", "key_use_agent": "true"}
+		if err := f.Store.Add(store.Connection{ID: "c_1", Label: "a", Type: "test", Options: saved}); err != nil {
+			t.Fatal(err)
+		}
+		typed := map[string]string{"key_file_pass": secret}
+		_, err := s.Update(t.Context(), "c_1", wire.ConnectionChange{Options: typed})
+		_, draftErr := s.CreateDraft(t.Context(), wire.NewDraft{Connection: "c_1", Options: typed})
+		for _, err := range []error{err, draftErr} {
+			if e := wantCode(t, err, wire.CodeRemoteTimeout); !strings.Contains(e.Message, "/net/id") {
+				t.Errorf("%v does not name the file", err)
+			}
+		}
+		if c, _ := f.Store.Connection("c_1"); !maps.Equal(c.Options, saved) {
+			t.Errorf("stored %q", c.Options)
+		}
+	})
 }
 
 func TestDelete(t *testing.T) {

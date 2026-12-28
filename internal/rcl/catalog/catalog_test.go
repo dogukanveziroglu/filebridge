@@ -147,7 +147,7 @@ func TestFields(t *testing.T) {
 
 func TestUnknownOptionTypeIsText(t *testing.T) {
 	type newType struct{}
-	if k := kind(&fs.Option{Name: "x", Default: newType{}}, policy.Plain); k != wire.KindText {
+	if k := kind("x", &fs.Option{Name: "x", Default: newType{}}, policy.Plain); k != wire.KindText {
 		t.Errorf("got %s", k)
 	}
 }
@@ -187,6 +187,10 @@ func TestValidateRefuses(t *testing.T) {
 		{"missing host", "sftp", nil, invalid, "host"},
 		{"empty host", "sftp", opts{"host": ""}, invalid, "host"},
 		{"missing for this variant", "koofr", opts{"provider": "other", "user": "u", "password": "p"}, invalid, "endpoint"},
+		{"missing drive of kDrive", "kdrive", nil, invalid, "drive_id"},
+		{"missing region of Zoho", "zoho", nil, invalid, "region"},
+		{"region of somebody else", "zoho", opts{"region": "eu.evil.example"}, invalid, "region"},
+		{"sign-in page without a scheme", "dropbox", opts{"auth_url": "evil.example/authorize"}, invalid, "auth_url"},
 		{"variant not chosen", "koofr", opts{"user": "u", "password": "p"}, invalid, "provider"},
 		{"missing reference", "crypt", opts{"password": "p"}, invalid, "remote"},
 		{"missing reference rclone does not ask for", "archive", nil, invalid, "remote"},
@@ -244,12 +248,30 @@ func TestValidateAccepts(t *testing.T) {
 		{"smb", opts{"host": "example.com"}},
 		{"sia", opts{"api_password": "p"}}, // the default address is on loopback
 		{"mega", opts{"user": "u", "pass": "p"}},
+		{"kdrive", opts{"drive_id": "7"}},
 		{"hdfs", opts{"namenode": "localhost:8020"}},
 		{"onedrive", opts{"access_scopes": "Files.Read offline_access", "metadata_permissions": "read,write"}},
 	}
 	for _, tt := range tests {
 		if err := (Catalog{}).Validate(tt.typ, tt.options); err != nil {
 			t.Errorf("%s %v: %v", tt.typ, tt.options, err)
+		}
+	}
+}
+
+// The policy has a list of its own, because it does not know rclone.
+func TestRegionsOfZoho(t *testing.T) {
+	p, err := Catalog{}.Provider("zoho")
+	if err != nil {
+		t.Fatal(err)
+	}
+	region := p.Fields[slices.IndexFunc(p.Fields, func(f wire.Field) bool { return f.Name == "region" })]
+	if !region.Required || !region.OnlyChoices || region.Kind != wire.KindChoice || len(region.Choices) < 6 {
+		t.Errorf("%+v", region)
+	}
+	for _, c := range region.Choices {
+		if err := (Catalog{}).Validate("zoho", map[string]string{"region": c.Value}); err != nil {
+			t.Errorf("%s: %v", c.Value, err)
 		}
 	}
 }

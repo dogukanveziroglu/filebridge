@@ -3,7 +3,9 @@ package rcl
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -19,9 +21,15 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/cloudsoda/go-smb2"
+	httpclient "github.com/koofr/go-httpclient"
 	"github.com/pkg/sftp"
+	b2 "github.com/rclone/rclone/backend/b2/api"
+	gofile "github.com/rclone/rclone/backend/gofile/api"
+	"github.com/rclone/rclone/backend/opendrive"
+	"github.com/rclone/rclone/backend/pixeldrain"
 	webdav "github.com/rclone/rclone/backend/webdav/api"
 	"github.com/rclone/rclone/fs"
+	"golang.org/x/crypto/ssh"
 )
 
 // mapError turns an error of rclone or of the network into a wire.Error. A
@@ -29,13 +37,26 @@ import (
 //
 // It never returns path_not_found: rclone also says "not found" for things it could
 // not look at. Only listFolder can tell the two apart.
-func mapError(err error) error {
+//
+// openings are those that the work has used. They say which providers it is about; without them, nobody knows that.
+func mapError(err error, openings ...*opening) error {
 	if err == nil {
 		return nil
 	}
 	var known *wire.Error
 	if errors.As(err, &known) {
 		return known
+	}
+	if ended := oauthError(err, openings...); ended != nil {
+		return ended
+	}
+	if unusable := keyError(err); unusable != nil {
+		return unusable
+	}
+	var status httpclient.InvalidStatusError // of Koofr. Its text has all headers of the answer, also cookies.
+	if errors.As(err, &status) {
+		says := strings.TrimSpace(fmt.Sprintf("the server says %d %s %s", status.Got, http.StatusText(status.Got), status.Content))
+		err = reworded{err, strings.ReplaceAll(err.Error(), status.Error(), says)}
 	}
 	code := errorCode(err)
 	var aws awsError
@@ -50,8 +71,84 @@ func mapError(err error) error {
 		return wire.Errorf(code, "the server refused the sign-in: %w", err)
 	case isFullBeforeTLS(err):
 		return wire.Errorf(code, "the server refused the connection with the code 421; perhaps it takes no more connections at the moment: %w", err)
+	case isBusy(err):
+		if err.Error() == "" { // of Dropbox, if the answer has no body
+			err = reworded{err, "it does not say why"}
+		}
+		return wire.Errorf(code, "the service has no time at the moment: %w", err)
 	}
 	return wire.Errorf(code, "%w", err)
+}
+
+// said returns the text of err, or of an error that it wraps, if it begins with one of some texts, or "".
+//
+// rclone has no types for many errors, so their texts must do. Such a text counts only where an error begins with it: further
+// inside it can be the name of a file, and that can be anything. A file called "HTTP Error: 401.html" that nobody may read would
+// look like a wrong password then, and stop all transfers of its connection.
+func said(err error, beginnings ...string) string {
+	if err == nil {
+		return ""
+	}
+	text := strings.TrimPrefix(err.Error(), "upload large error: ") // rclone puts only the text of another error behind that, for Zoho
+	if slices.ContainsFunc(beginnings, func(beginning string) bool { return strings.HasPrefix(text, beginning) }) {
+		return text
+	}
+	switch err := err.(type) {
+	case interface{ Unwrap() error }:
+		return said(err.Unwrap(), beginnings...)
+	case interface{ Unwrap() []error }: // such as those of a union
+		for _, err := range err.Unwrap() {
+			if text := said(err, beginnings...); text != "" {
+				return text
+			}
+		}
+	}
+	return ""
+}
+
+// keyError explains why the key of an SSH connection does not work, or returns nil if err is about something else.
+//
+// An agent without the key is no refusal, because no server was asked. So transfers try again by themselves until somebody has
+// given the key to the agent. Everything else needs the user.
+func keyError(err error) error {
+	says := func(beginnings ...string) bool { return said(err, beginnings...) != "" }
+	code, advice := wire.CodeRemoteAuthFailed, ""
+	switch {
+	case says("private key not found in the ssh-agent"):
+		code, advice = wire.CodeRemoteUnreachable, "the SSH agent does not have the key of this connection; add it with ssh-add"
+	case says("couldn't connect to ssh-agent", "couldn't read ssh agent signers"):
+		code, advice = wire.CodeRemoteUnreachable, "the SSH agent does not answer, and this connection takes its key from there; start the agent, and add the key with ssh-add"
+	case errors.Is(err, x509.IncorrectPasswordError):
+		advice = "the passphrase of this connection does not open its key; enter the right one"
+	case errors.As(err, new(*ssh.PassphraseMissingError)):
+		advice = "the key of this connection has a passphrase; enter it"
+	case says("ssh: key is not password protected", "ssh: not an encrypted key"):
+		advice = "this connection has a passphrase for its key, but the key has none, or is in a form that cannot be used here; if you have taken the passphrase off, enter any new one, and the old one is forgotten; if not, give the key that passphrase with ssh-keygen -p, which also writes it in the usual form"
+	case says("failed to read private key file", "failed to read public key file"):
+		advice = "the key file of this connection is not there or cannot be read; put it back"
+	case says("failed to parse public key file"):
+		advice = "the public half of the key of this connection, beside its file with .pub at the end, is missing or damaged, and without it the key cannot be found in the SSH agent; put it back"
+	case says("failed to parse private key file", "pem key not formatted properly"):
+		advice = "the key of this connection is damaged, or in a form that cannot be used here; put the right file in its place"
+	case isUnusableCertificate(err):
+		advice = "the server refuses the key of this connection alone, and its certificate cannot be used; put the right certificate in its place"
+	case hadTooManyTries(err):
+		advice = "the server has ended the sign-in after too many tries; leave only the right key in the SSH agent, or add the connection again with its key file"
+	default:
+		return nil
+	}
+	return wire.Errorf(code, "%s: %w", advice, err)
+}
+
+// isUnusableCertificate reports whether rclone could not even begin with the certificate of an SSH key.
+func isUnusableCertificate(err error) bool {
+	return said(err, "unable to read cert file", "unable to parse cert file", "public key provided is not a certificate",
+		"public key file is not a certificate", "error generating cert signer") != ""
+}
+
+// hadTooManyTries reports whether an SSH server has ended the sign-in, because it was offered too many keys or passwords.
+func hadTooManyTries(err error) bool {
+	return strings.Contains(strings.ToLower(said(err, "ssh: disconnect, ")), "too many authentication failures")
 }
 
 // awsError is an error that an S3 server has sent.
@@ -87,7 +184,7 @@ func errorCode(err error) wire.Code {
 	// "permission denied".
 	var timeout net.Error
 	switch {
-	case isUnreachable(err), isFull(err): // the second is not in the first, because such a server has answered
+	case isUnreachable(err), isBusy(err), isFull(err): // the last two are not in the first, because such a server has answered
 		return wire.CodeRemoteUnreachable
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled),
 		errors.As(err, &timeout) && timeout.Timeout():
@@ -165,12 +262,16 @@ func isFullBeforeTLS(err error) bool {
 	return errors.As(err, &plain) && string(plain.RecordHeader[:4]) == strconv.Itoa(closing)+" "
 }
 
-// signInTexts are errors without a type that mean a wrong user name or password, from
-// sftp, smb and http. rclone has no common type for them; phase 1 completes the list.
+// signInTexts are how errors without a type begin that mean a wrong user name, password or key. rclone has no common type for
+// them, so this list is never complete.
 var signInTexts = []string{
 	"ssh: unable to authenticate",
-	"The attempted logon is invalid",
+	"response error: The attempted logon is invalid", // smb
 	"HTTP Error: 401",
+	"pd api: authentication failed", // Pixeldrain
+	// Seafile
+	"Unable to login with provided credentials",
+	"Two factor auth token is",
 }
 
 // signInCodes are what S3 servers say about a wrong or an old key, with the status 403.
@@ -186,17 +287,32 @@ func isSignInFailure(err error) bool {
 	if errors.As(err, &ftp) && ftp.Code == notLoggedIn || httpStatus(err) == http.StatusUnauthorized {
 		return true
 	}
-	text := err.Error()
-	for _, s := range signInTexts {
-		if strings.Contains(text, s) {
-			return true
-		}
+	if e := (*opendrive.Error)(nil); errors.As(err, &e) {
+		// Later it can mean that the session is over, which the right password would not change.
+		return e.Info.Code == http.StatusUnauthorized && said(err, noSession) != ""
 	}
-	return false
+	if e := (*b2.Error)(nil); errors.As(err, &e) {
+		// Later it can be about the rights of the key.
+		return e.Status == http.StatusUnauthorized && said(err, "failed to authorize account") != ""
+	}
+	if e := (gofile.Error{}); errors.As(err, &e) {
+		return strings.HasPrefix(e.Status, "401 ") || strings.HasPrefix(e.Status, "error-") && strings.HasSuffix(strings.ToLower(e.Status), "token")
+	}
+	if e := (pixeldrain.APIError{}); errors.As(err, &e) {
+		return e.StatusCode == "authentication_required"
+	}
+	if refused := said(err, "invalid response error: expected status: "); strings.Contains(refused, "The attempted logon is invalid") {
+		return true // a Kerberos ticket, over SMB
+	}
+	return said(err, signInTexts...) != ""
 }
 
-// httpStatus returns the status in an error of webdav or s3, or 0.
+// httpStatus returns the status in an error of webdav, s3, Internxt or Koofr, or 0.
 func httpStatus(err error) int {
+	var koofr httpclient.InvalidStatusError
+	if errors.As(err, &koofr) {
+		return koofr.Got
+	}
 	var dav *webdav.Error
 	if errors.As(err, &dav) {
 		return dav.StatusCode
@@ -204,6 +320,10 @@ func httpStatus(err error) int {
 	var aws interface{ HTTPStatusCode() int }
 	if errors.As(err, &aws) {
 		return aws.HTTPStatusCode()
+	}
+	var internxt interface{ StatusCode() int }
+	if errors.As(err, &internxt) {
+		return internxt.StatusCode()
 	}
 	return 0
 }

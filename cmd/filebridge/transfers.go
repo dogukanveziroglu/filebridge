@@ -184,9 +184,31 @@ func (a *app) showTransfer(ctx context.Context, id string) (wire.Transfer, error
 	}
 	say(a.out, "%s: %s\n", t.ID, describeTransfer(t))
 	if t.Reason != nil {
-		a.explainTrust(&wire.Error{Code: t.Reason.Code, Message: t.Reason.Message, Details: t.Reason.Details})
+		a.about = onlyServer(t)
+		a.explain(ctx, &wire.Error{Code: t.Reason.Code, Message: t.Reason.Message, Details: t.Reason.Details})
 	}
 	return t, a.sayWhatNext(ctx, t, failed)
+}
+
+// onlyServer returns the id of the only connection of a transfer besides this computer, or "" if there are two.
+func onlyServer(t wire.Transfer) (id string) {
+	if sourcesOf(t) > int64(len(t.Sources)) {
+		return "" // nobody knows the others here
+	}
+	places := t.Sources
+	if t.Target != nil {
+		places = append(slices.Clone(places), *t.Target)
+	}
+	for _, at := range places {
+		if at.Connection == wire.LocalID || at.Connection == id {
+			continue
+		}
+		if id != "" {
+			return ""
+		}
+		id = at.Connection
+	}
+	return id
 }
 
 // sayWhatNext names the commands for what has failed and for what is in the trash.

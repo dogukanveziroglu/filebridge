@@ -375,6 +375,7 @@ func (f *follower) follow(ctx context.Context, id string) error {
 			return nil
 		}
 		if t.State == wire.TransferWaiting && t.Reason != nil && !t.Reason.Retryable {
+			f.about = onlyServer(t)
 			reason := &wire.Error{Code: t.Reason.Code, Message: t.Reason.Message, Details: t.Reason.Details}
 			c := challenge(reason)
 			if c == nil {

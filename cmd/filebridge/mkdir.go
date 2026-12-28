@@ -35,6 +35,7 @@ and the name must be free, or the exit code is 1. The folders after that are mad
 			ctx := cmd.Context()
 			failed := 0
 			for _, at := range places {
+				a.about = at.Connection
 				n := wire.NewFolder{Path: at.Path, Parents: parents}
 				err := a.withTrust(ctx, func() error {
 					return a.show(ctx, http.MethodPost, connectionPath(at.Connection, "/folders"), n, nil)

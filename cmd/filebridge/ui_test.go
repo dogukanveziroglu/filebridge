@@ -248,7 +248,7 @@ func TestUIOverSSH(t *testing.T) {
 	address := f.address(t)
 	port := regexp.MustCompile(`\d+/$`).FindString(address)
 	port = port[:len(port)-1]
-	contains(t, "errors", j.errOut.String(), "\n  "+address+"\n", "ssh -L "+port+":127.0.0.1:"+port+" NAME\n")
+	contains(t, "errors", j.errOut.String(), "\n  "+address+"\n", "ssh -L "+port+":127.0.0.1:"+port+" -L 53682:127.0.0.1:53682 NAME\n")
 	signIn(t, address, code)
 	if code := j.wait(t); code != exitOK {
 		t.Errorf("code %d, %s", code, j.errOut.String())

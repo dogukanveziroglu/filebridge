@@ -30,6 +30,7 @@ web pages, which do not tell everything.`,
 		Args:    usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, path, _ := strings.Cut(args[0], ":")
+			a.about = id
 			return a.withTrust(cmd.Context(), func() error { return a.list(cmd.Context(), id, path) })
 		},
 	}

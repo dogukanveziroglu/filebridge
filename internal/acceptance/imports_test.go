@@ -138,6 +138,7 @@ var whereItIsSafe = map[string]string{
 	"smb_rename.go keepWhatLinksLeadTo":  "gives the backend below a wrapper a DirMove that asks first whether the server follows a link",
 	"smb_rename.go RenameOnSMB":          "one request, which the server refuses if something has the new name, after it has said that it moves the thing itself",
 	"smb_share.go Remove":                "one request; see erase_smb.go, which has asked before whether the name is a link",
+	"sessions.go forgetICloudServers":    "one small file in the cache folder of the engine, which only rclone writes; it asks iCloud for the content again",
 	"sftp.go RemoveOnSFTP":               "one request, for which no server that somebody has read follows a link",
 	"transfer/erase_dav.go send":         "only hands the path of one file in the trash on to DeleteOnDAV",
 	"transfer/erase_ftp.go askForReal":   "the folders of the trash while something is in them, once the server has refused RMD for such a folder of its own",

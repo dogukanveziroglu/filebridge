@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -39,7 +42,7 @@ func providerPath(typ string) string { return "/v1/providers/" + url.PathEscape(
 func (a *app) showProvider(cmd *cobra.Command, typ string) error {
 	var p wire.Provider
 	if err := a.show(cmd.Context(), http.MethodGet, providerPath(typ), nil, &p); err != nil || a.json {
-		return err
+		return a.suggestType(cmd.Context(), typ, err)
 	}
 	say(a.out, "%s: %s\n", p.Type, p.Title)
 	for _, f := range p.Fields {
@@ -60,14 +63,46 @@ func (a *app) showProvider(cmd *cobra.Command, typ string) error {
 			notes = append(notes, "default "+f.Default)
 		}
 		say(a.out, "\n%s (%s)\n", f.Name, strings.Join(notes, ", "))
-		for line := range strings.Lines(f.Help) {
-			// Escaped tabs would be shown as codes.
-			say(a.out, "    %s\n", strings.ReplaceAll(strings.TrimRight(line, "\t\r\n"), "\t", "    "))
-		}
+		sayLines(a.out, "    ", f.Help)
 		for _, c := range f.Choices {
 			first, _, _ := strings.Cut(c.Help, "\n")
 			say(a.out, "      %s  %s\n", c.Value, first)
 		}
 	}
 	return nil
+}
+
+// suggestType adds to the error about an unknown type which one the user can have meant. People write the name of the service.
+func (a *app) suggestType(ctx context.Context, typ string, err error) error {
+	e, ok := errors.AsType[*wire.Error](err)
+	var all []wire.ProviderSummary
+	if !ok || e.Code != wire.CodeNotFound || a.json {
+		return err
+	}
+	if _, listErr := a.call(ctx, http.MethodGet, "/v1/providers", nil, &all); listErr != nil {
+		return err
+	}
+	plain := func(text string) string {
+		return strings.NewReplacer(" ", "", "-", "", ".", "", "_", "").Replace(strings.ToLower(text))
+	}
+	wanted := plain(typ)
+	var same, similar []string
+	for _, p := range all {
+		text := fmt.Sprintf("%s (%s)", quote(p.Type), p.Title)
+		if plain(p.Type) == wanted || plain(p.Title) == wanted {
+			same = append(same, text)
+		} else if len(wanted) > 2 && strings.Contains(plain(p.Title), wanted) {
+			similar = append(similar, text)
+		}
+	}
+	if len(same) == 0 {
+		same = similar
+	}
+	hinted := *e
+	if len(same) > 0 {
+		hinted.Message += ". Did you mean " + strings.Join(same, " or ") + "?"
+	} else {
+		hinted.Message += ". See all types with: " + a.command("providers")
+	}
+	return &hinted
 }

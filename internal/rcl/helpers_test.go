@@ -20,12 +20,13 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// fakeStore is the in-memory store with two differences: saves can fail, and Add replaces
+// fakeStore is the in-memory store with two differences: saves of rclone can fail, and Add replaces
 // a connection, as an edit will do.
 type fakeStore struct {
 	*store.Memory
-	mu      sync.Mutex
-	saveErr error
+	mu         sync.Mutex
+	saveErr    error
+	replaceErr error // of SetOptions
 }
 
 func newFakeStore() *fakeStore { return &fakeStore{Memory: store.NewMemory()} }
@@ -48,6 +49,13 @@ func (s *fakeStore) save(do func() error) error {
 func (s *fakeStore) Add(c store.Connection) error {
 	_ = s.Delete(c.ID)
 	return s.Memory.Add(c)
+}
+
+func (s *fakeStore) SetOptions(id string, options map[string]string) error {
+	if s.replaceErr != nil {
+		return s.replaceErr
+	}
+	return s.Memory.SetOptions(id, options)
 }
 
 func (s *fakeStore) SetOption(id, name, value string) error {

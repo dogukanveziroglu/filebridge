@@ -135,7 +135,7 @@ func fewestOptions(ri *fs.RegInfo, address string) map[string]string {
 		"sftp":                 {"host": host, "port": port},
 		"sharefile":            {"endpoint": url, "root_folder_id": "x"},
 		"smb":                  {"host": host, "port": port},
-		"sugarsync":            {"refresh_token": "x", "access_key_id": "x", "private_access_key": "x", "app_id": "x", "root_id": url, "authorization": "x", "authorization_expiry": "2999-01-01T00:00:00Z"},
+		"sugarsync":            {"refresh_token": "x", "access_key_id": "x", "private_access_key": "x", "app_id": "x", "root_id": "https://api.sugarsync.com/folder/x", "authorization": "x", "authorization_expiry": "2999-01-01T00:00:00Z"},
 		"swift":                {"auth": url + "/v3", "user": "x", "key": "x"},
 		"ulozto":               {"username": "x", "password": pass, "app_token": "x"},
 		"zoho":                 {"region": "com"},
@@ -179,7 +179,7 @@ func offlineChild(t *testing.T) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for _, ri := range fs.Registry {
-		if ri.Name == "local" || ri.Name == "memory" || ri.Name == "fbtestfatal" || fewestOptions(ri, closed) == nil {
+		if ri.Name == "local" || ri.Name == "memory" || ri.Name == "fbtestfatal" || ri.Name == "testquestions" || fewestOptions(ri, closed) == nil {
 			continue
 		}
 		providers++

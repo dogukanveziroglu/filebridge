@@ -133,7 +133,9 @@ type Server struct {
 	keys     int // how often SetHostKeys was called
 	newKeys  int // the logins since then, on connections with these keys
 	wrong    int
-	closed   bool
+	// refusedKeys also counts certificates.
+	refusedKeys int
+	closed      bool
 }
 
 // Start runs a server until the test ends.
@@ -225,6 +227,13 @@ func (s *Server) SetHostKeys(keys ...ssh.Signer) {
 	s.newKeys = 0
 }
 
+// SetAuthorizedKey changes the key that may sign in, as if a certificate had ended. Open connections stay.
+func (s *Server) SetAuthorizedKey(key ssh.PublicKey) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg.AuthorizedKey = key
+}
+
 // DropConnections closes all open connections, like a restart of the server.
 func (s *Server) DropConnections() {
 	s.mu.Lock()
@@ -300,6 +309,13 @@ func (s *Server) LoginAttemptsWithNewKeys() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.newKeys
+}
+
+// RefusedKeys returns how many keys and certificates the server has refused.
+func (s *Server) RefusedKeys() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.refusedKeys
 }
 
 // WrongPasswords returns how many of the login requests had a wrong password. Some servers lock an
@@ -425,7 +441,7 @@ func (s *Server) accept() {
 
 // sshConfig is called with the lock held.
 func (s *Server) sshConfig() *ssh.ServerConfig {
-	errRefused, keys := errors.New("login refused"), s.keys
+	errRefused, keys, allowed := errors.New("login refused"), s.keys, s.cfg.AuthorizedKey
 	config := &ssh.ServerConfig{
 		PasswordCallback: func(meta ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 			if s.cfg.OnLogin != nil {
@@ -437,7 +453,6 @@ func (s *Server) sshConfig() *ssh.ServerConfig {
 			return nil, errRefused
 		},
 		PublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			allowed := s.cfg.AuthorizedKey
 			if meta.User() == User && allowed != nil && bytes.Equal(key.Marshal(), allowed.Marshal()) {
 				return nil, nil
 			}
@@ -450,8 +465,12 @@ func (s *Server) sshConfig() *ssh.ServerConfig {
 			if keys == s.keys {
 				s.newKeys++
 			}
-			if method == "password" && err != nil {
+			switch {
+			case err == nil:
+			case method == "password":
 				s.wrong++
+			case method == "publickey":
+				s.refusedKeys++
 			}
 		},
 	}

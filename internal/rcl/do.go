@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -28,15 +29,20 @@ func (r *Runtime) use(ctx context.Context, id string, fn func(ctx context.Contex
 	asked := time.Now()
 	ctx, cancel := withIdleLimit(ctx, r.limits.call)
 	defer cancel()
-	c, err := r.acquire(ctx, id, asked, r.limits.call)
-	if err != nil {
-		return err
+	for isAgain := false; ; isAgain = true {
+		c, err := r.acquire(ctx, id, asked, r.limits.call)
+		if err != nil {
+			return err
+		}
+		// An open backend is no progress yet: some open without an answer from the server.
+		err = r.run(ctx, []*call{c}, func(ctx context.Context) error {
+			ctx = c.opening.mark(ctx)
+			return askAgain(ctx, c.opening, func() error { return fn(ctx, c.fs) })
+		})
+		if isAgain || !errors.As(err, new(sessionOver)) {
+			return err
+		}
 	}
-	// An open backend is no progress yet: some open without an answer from the server.
-	return r.run(ctx, []*call{c}, func(ctx context.Context) error {
-		ctx = c.opening.mark(ctx)
-		return askAgain(ctx, c.opening, func() error { return fn(ctx, c.fs) })
-	})
 }
 
 // run is do for work on acquired backends. It releases them.
@@ -81,9 +87,12 @@ func (r *Runtime) do(ctx context.Context, openings []*opening, fn func(ctx conte
 		if err != nil && ctx.Err() == nil {
 			// Here and not below, because it can wait for a server.
 			err = r.explain(ctx, err, openings...)
-			if wire.CodeOf(err) == wire.CodeTrustRequired {
+			switch wire.CodeOf(err) {
+			case wire.CodeTrustRequired:
 				// Until the user has decided, the guard now answers without connecting.
 				r.retireIf(func(o *opening) bool { return slices.Contains(openings, o) })
+			case wire.CodeRemoteAuthFailed:
+				err = r.readAgain(err, openings)
 			}
 		}
 		done <- err
@@ -118,7 +127,54 @@ func (r *Runtime) explain(ctx context.Context, err error, openings ...*opening) 
 			}
 		}
 	}
-	return r.Clean(lostFTP(err, openings...))
+	if over := r.beginAnew(ctx, err, openings); over != nil {
+		return r.Clean(over)
+	}
+	err = r.Clean(mapError(lostFTP(err, openings...), openings...))
+	if wire.CodeOf(err) != wire.CodeRemoteAuthFailed {
+		return err
+	}
+	// First, because an attempt that ends between the two has saved its token before.
+	mayRenew := slices.ContainsFunc(openings, r.hasOthers)
+	switch {
+	case slices.ContainsFunc(openings, (*opening).isBehind):
+		// The refusal is about the old sign-in. The next use opens a backend with the new one.
+		r.retireIf(func(o *opening) bool { return slices.Contains(openings, o) })
+		return wire.Errorf(wire.CodeRemoteUnreachable, "%w", reworded{err, "the sign-in of this connection was renewed at the same moment; try again"})
+	case mayRenew:
+		// Nothing is retired, because then nobody would know of the other one any more.
+		return wire.Errorf(wire.CodeRemoteUnreachable, "%w", reworded{err, "an earlier request may still be renewing the sign-in of this connection; try again"})
+	}
+	return err
+}
+
+// readAgain is for a refusal after a connection was opened. What was read for that, such as the file with a key or its
+// certificate, or the sign-in of another program, can be another one by now, or after the user has looked. So the next use opens the
+// connection again. All others stay, because everything else changes only through the engine, which ends their backends itself. Some
+// servers refuse a sign-in when there are too many, and then the connections that a backend has are all that still work.
+//
+// A certificate comes to its end while it is used, and ssh would go on with the key alone. The next opening tries that too, so nobody
+// has to do anything, unless the server has refused a password with it: that is not sent a second time.
+func (r *Runtime) readAgain(err error, openings []*opening) error {
+	r.retireIf(func(o *opening) bool { return slices.Contains(openings, o) && o.readsKeys() })
+	if strings.Contains(triedAtSSH(err), "publickey") && !triedPassword(err) && slices.ContainsFunc(openings, (*opening).hasCertificate) {
+		// Also if the key and the certificate are in the options, so that readsKeys is false.
+		r.retireIf(func(o *opening) bool { return slices.Contains(openings, o) && o.hasCertificate() })
+		return wire.Errorf(wire.CodeRemoteUnreachable, "%w", reworded{err, "the server does not take the certificate of this connection any more; try again"})
+	}
+	return err
+}
+
+// hasOthers reports whether an earlier backend of a connection with a token is still at work, although nobody waits for it any
+// more. It can have used up the refresh token, and saves the new one when the service answers.
+func (r *Runtime) hasOthers(o *opening) bool {
+	if !o.hasToken() {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g := r.generations[o.id]
+	return g != nil && (len(g.abandoned) > 0 || g.stuck > 0)
 }
 
 // Clean makes a wire.Error of an error, without any secret that a server repeats in its text. Use does

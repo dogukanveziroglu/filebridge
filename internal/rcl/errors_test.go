@@ -11,6 +11,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -19,6 +20,8 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/cloudsoda/go-smb2"
+	internxt "github.com/internxt/rclone-adapter/errors"
+	"github.com/rclone/rclone/backend/union"
 	webdav "github.com/rclone/rclone/backend/webdav/api"
 	"github.com/rclone/rclone/fs"
 	"golang.org/x/crypto/ssh"
@@ -51,6 +54,7 @@ func TestMapError(t *testing.T) {
 		{"http 401", errors.New("HTTP Error: 401 Unauthorized"), wire.CodeRemoteAuthFailed},
 		{"ftp login", &textproto.Error{Code: 530, Msg: "Login incorrect."}, wire.CodeRemoteAuthFailed},
 		{"ssh login", sshLoginError(t), wire.CodeRemoteAuthFailed},
+		{"many tries at ftp", &textproto.Error{Code: 530, Msg: "Too many authentication failures"}, wire.CodeRemoteAuthFailed}, // no key helps
 		{"ftp server that is full", &textproto.Error{Code: 421, Msg: "There are too many connections from your internet address."}, wire.CodeRemoteUnreachable},
 		{"ProFTPD that is full", &textproto.Error{Code: 530, Msg: "Sorry, the maximum number of clients (2) from your host are already connected."}, wire.CodeRemoteUnreachable},
 		{"ProFTPD that is full for everybody", &textproto.Error{Code: 530, Msg: "Sorry, the maximum number of allowed clients (30) are already connected."}, wire.CodeRemoteUnreachable},
@@ -65,6 +69,8 @@ func TestMapError(t *testing.T) {
 		{"webdav 429", &webdav.Error{StatusCode: 429}, wire.CodeRemoteUnreachable},
 		{"webdav 503", &webdav.Error{StatusCode: 503}, wire.CodeRemoteUnreachable},
 		{"webdav 504", &webdav.Error{StatusCode: 504}, wire.CodeRemoteError},
+		{"internxt 401", &internxt.HTTPError{Response: &http.Response{StatusCode: 401}, Operation: "login"}, wire.CodeRemoteAuthFailed},
+		{"internxt 429", &internxt.HTTPError{Response: &http.Response{StatusCode: 429}, Operation: "list"}, wire.CodeRemoteUnreachable},
 
 		{"file", fs.ErrorIsFile, wire.CodeNotAFolder},
 		{"not found is never certain", fs.ErrorDirNotFound, wire.CodeRemoteError},
@@ -137,6 +143,54 @@ func TestMapError(t *testing.T) {
 	if got := mapError(fmt.Errorf("couldn't connect: %w", known)); got != error(known) {
 		t.Errorf("got %v, want the wire.Error from the chain", got)
 	}
+}
+
+// The name of a file stands in many errors, and anybody can choose it. It must not decide what an error is: after a sign-in that
+// is refused, all transfers of a connection wait until the user has done something, and nothing that the user does would help.
+func TestNamesInErrors(t *testing.T) {
+	texts := slices.Concat(signInTexts, notRenewed, noToken, renewalAdvice, []string{
+		"google: could not find default credentials", "trust token expired, please reauth", "sign in failed: incorrect username or password",
+		"unexpected status code (401) response while doing ", "HTTP error 401 (", "HTTP error 429 (", "failed to create session",
+		"private key not found in the ssh-agent", "couldn't connect to ssh-agent", "ssh: not an encrypted key", "failed to read private key file",
+		"failed to parse public key file", "failed to parse private key file", "this is not a certificate", "public key file is not a certificate",
+		"unable to read cert file", "ssh: disconnect, too many authentication failures", "ssh: handshake failed",
+	})
+	for _, text := range texts {
+		for what, err := range map[string]error{
+			"this computer":     fmt.Errorf("failed to open source object: %w", &os.PathError{Op: "open", Path: "/home/me/" + text + ".html", Err: os.ErrPermission}),
+			"a move":            &os.LinkError{Op: "rename", Old: text, New: text + "2", Err: os.ErrPermission},
+			"a server":          fmt.Errorf("cannot open %s: %w", text, fs.ErrorPermissionDenied),
+			"one of several":    errors.Join(errors.New("cannot read "+text), fs.ErrorPermissionDenied),
+			"a server's answer": &webdav.Error{StatusCode: http.StatusForbidden, Message: "no access to " + text},
+		} {
+			if got := mapError(err); wire.CodeOf(got) != wire.CodeRemoteDenied {
+				t.Errorf("%s: %s, %v", what, wire.CodeOf(got), got)
+			}
+		}
+	}
+}
+
+// What some services and libraries say in words of their own, or only as the text of another error.
+func TestErrorsInOtherWords(t *testing.T) {
+	ticket := &smb2.InvalidResponseError{Message: "expected status: 0 or 0xC0000016, got The attempted logon is invalid. This is either due to a bad username"}
+	for err, want := range map[error]wire.Code{
+		errors.New("mnemonic is required - please run: rclone config reconnect c_1:"):      wire.CodeRemoteAuthFailed, // Internxt
+		errors.New("failed to get token - please run: rclone config reconnect c_1:"):       wire.CodeRemoteAuthFailed,
+		errors.New("no refresh token found - run `rclone config reconnect`"):               wire.CodeRemoteAuthFailed,  // SugarSync
+		errors.New("upload large error: couldn't fetch token: oauth2: cannot fetch token"): wire.CodeRemoteUnreachable, // Zoho
+		errors.New("upload large error: couldn't fetch token: x: rclone config reconnect"): wire.CodeRemoteAuthFailed,
+		ticket: wire.CodeRemoteAuthFailed, // of Kerberos
+	} {
+		if got := mapError(fmt.Errorf("NewFs: %w", err)); wire.CodeOf(got) != want {
+			t.Errorf("%v: %s, want %s", err, wire.CodeOf(got), want)
+		}
+	}
+}
+
+// A union says of each of its connections what is wrong.
+func TestSignInOfOneOfSeveral(t *testing.T) {
+	refused := fmt.Errorf("c_nas: %w", sshLoginError(t))
+	wantCode(t, mapError(union.Errors{errors.New("c_other: no space"), refused}), wire.CodeRemoteAuthFailed)
 }
 
 // The same with the library itself.

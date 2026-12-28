@@ -25,6 +25,14 @@ func say(w io.Writer, format string, args ...any) {
 	fmt.Fprintf(w, format, args...)
 }
 
+// sayLines prints a text of several lines, with something in front of each, and nothing for an empty one.
+func sayLines(w io.Writer, before, text string) {
+	for line := range strings.Lines(strings.TrimRight(text, "\t\r\n ")) {
+		// Escaped tabs would be shown as codes.
+		say(w, "%s%s\n", before, strings.ReplaceAll(strings.TrimRight(line, "\t\r\n"), "\t", "    "))
+	}
+}
+
 // done confirms a command that has nothing else to show.
 func (a *app) done(text string) {
 	if !a.json {

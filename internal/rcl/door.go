@@ -138,7 +138,7 @@ func (b *Backend) Hashes() hash.Set { return b.hashes() }
 
 // CodeOf returns the code that an error of this backend gets when Use returns it.
 func (b *Backend) CodeOf(err error) wire.Code {
-	return wire.CodeOf(mapError(lostFTP(err, b.opening)))
+	return wire.CodeOf(mapError(lostFTP(err, b.opening), b.opening))
 }
 
 // WasLost reports whether an error says that the connection has ended without an answer. A server or a

@@ -78,11 +78,16 @@ type opening struct {
 
 	mu          sync.Mutex // union and combine open their members in parallel
 	connections []string   // names of all backends that were opened on the way
+	providers   []string   // of these backends
 	servers     []sshServer
-	opened      []fs.Fs  // in the order they were ready, so wrappers come after their base
+	opened      []fs.Fs // in the order they were ready, so wrappers come after their base
+	accesses    []*access
 	gaps        []string // why a listing can miss entries without an error
 	refused     error
 	slash       string // see Backend.Slash
+	// showsCertificate says that an SSH connection was opened with the certificate of its key, see Runtime.openWithKey.
+	showsCertificate bool
+	hasReadKeys      bool // see readsKeys
 }
 
 // acquire starts a call on the open backend of a connection. The caller must release it.
@@ -378,11 +383,11 @@ func (r *Runtime) retireUnused(g *generation, b *backend) {
 // saw records the name of a backend that is being opened, and reports whether it is the first
 // one: the connection itself, and not one that it is built on. rclone adds a suffix in braces to
 // the name of a remote with changed options.
-func (o *opening) saw(name string) (first bool) {
+func (o *opening) saw(name, provider string) (first bool) {
 	name, _, _ = strings.Cut(name, "{")
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.connections = append(o.connections, name)
+	o.connections, o.providers = append(o.connections, name), append(o.providers, provider)
 	return len(o.connections) == 1
 }
 
@@ -390,6 +395,55 @@ func (o *opening) refersTo(id string) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return slices.Contains(o.connections, id)
+}
+
+// anyProvider reports whether a provider behind one of the openings matches.
+func anyProvider(openings []*opening, match func(provider string) bool) bool {
+	return slices.ContainsFunc(openings, func(o *opening) bool {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		return slices.ContainsFunc(o.providers, match)
+	})
+}
+
+func (o *opening) addAccess(a *access) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.accesses = append(o.accesses, a)
+}
+
+// isBehind reports whether one of the connections has another sign-in by now than its backend knows.
+func (o *opening) isBehind() bool {
+	o.mu.Lock()
+	accesses := slices.Clone(o.accesses)
+	o.mu.Unlock()
+	return slices.ContainsFunc(accesses, (*access).isBehind)
+}
+
+func (o *opening) readKeys() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.hasReadKeys = true
+}
+
+func (o *opening) readsKeys() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.hasReadKeys
+}
+
+func (o *opening) hasCertificate() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.showsCertificate
+}
+
+// hasToken reports whether one of the connections signs in with a token.
+func (o *opening) hasToken() bool {
+	o.mu.Lock()
+	accesses := slices.Clone(o.accesses)
+	o.mu.Unlock()
+	return slices.ContainsFunc(accesses, (*access).hasToken)
 }
 
 func (o *opening) addServer(s sshServer) {

@@ -48,8 +48,27 @@ func startCore(cfg rcl.Config, stateDir string, own func() []string) (core, erro
 	if c.queue, err = queue.Open(c.db, c.files, cfg.Logger); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
-	c.Service = connection.New(cfg.Store, c.runtime, catalog.Catalog{}, c.queue)
+	c.Service = connection.New(cfg.Store, runtimeOf{c.runtime}, catalog.Catalog{}, c.queue)
 	return c, nil
+}
+
+// runtimeOf is rclone as the connections see it.
+type runtimeOf struct{ *rcl.Runtime }
+
+func (r runtimeOf) NewSetup(ctx context.Context, c store.Connection) (connection.Setup, error) {
+	setup, err := r.Runtime.NewSetup(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	return setup, nil
+}
+
+func (r runtimeOf) SetupAgain(ctx context.Context, c store.Connection, typed map[string]string) (connection.Setup, error) {
+	setup, err := r.Runtime.SetupAgain(ctx, c, typed)
+	if err != nil {
+		return nil, err
+	}
+	return setup, nil
 }
 
 // withoutSecrets returns the options that clients may see, which are those that hold no
@@ -258,7 +277,7 @@ func (c *realCore) Warnings() []string {
 	return slices.Concat(c.runtime.Warnings(), c.db.Warnings())
 }
 
-// Close stops the transfers first, so that they end in good order, and closes the database
+// Close stops the sign-ins and the transfers first, so that they end in good order, and closes the database
 // last. It also works if the start has failed half-way.
 func (c *realCore) Close() error {
 	limited := func(end func(context.Context) error) error {
@@ -267,6 +286,9 @@ func (c *realCore) Close() error {
 		return end(ctx)
 	}
 	var errs []error
+	if c.Service != nil {
+		errs = append(errs, limited(c.CloseDrafts))
+	}
 	if c.queue != nil {
 		errs = append(errs, limited(c.queue.Close))
 	}
