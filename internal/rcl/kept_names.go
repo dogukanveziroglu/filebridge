@@ -212,6 +212,9 @@ func (k *keptNames) list(ctx context.Context, req *http.Request) *http.Response 
 	}
 	// All servers know this first form of lists.
 	name := &s3.ListObjectsInput{Bucket: &bucket, Prefix: &key, MaxKeys: new(int32(1)), EncodingType: types.EncodingTypeUrl}
+	if options.RequesterPays {
+		name.RequestPayer = types.RequestPayerRequester
+	}
 	answers := make(chan *http.Response, 1)
 	ask := func() {
 		list, err := client.ListObjects(ctx, name)

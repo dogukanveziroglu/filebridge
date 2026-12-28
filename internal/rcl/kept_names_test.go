@@ -88,6 +88,7 @@ func TestLastLookAsksForAListOfTheName(t *testing.T) {
 		"odd name":                        {path, "https://store.example", "bucket", odd, "store.example/bucket", odd},
 		"odd name, bucket in the host":    {host, "https://store.example", "bucket", odd, "bucket.store.example/", odd},
 		"first form of lists":             {map[string]string{"list_version": "1"}, "https://store.example", "bucket", "a", "store.example/bucket", "a"},
+		"whoever asks pays":               {map[string]string{"requester_pays": "true"}, "https://store.example", "bucket", "a", "store.example/bucket", "a"},
 	} {
 		for _, isTaken := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, taken %t", name, isTaken), func(t *testing.T) {
@@ -101,6 +102,9 @@ func TestLastLookAsksForAListOfTheName(t *testing.T) {
 					query := req.URL.Query()
 					if address := req.URL.Host + req.URL.Path; address != test.wantAddress || query.Get("prefix") != test.wantNamed || query.Get("delimiter") != "" {
 						t.Errorf("asked for %s, %q", address, query)
+					}
+					if payer := req.Header.Get("X-Amz-Request-Payer"); payer != "" != (test.options["requester_pays"] != "") {
+						t.Errorf("the one who pays is %q", payer)
 					}
 					keys := []string{url.QueryEscape(test.wantNamed + ".txt")}
 					if isTaken {
