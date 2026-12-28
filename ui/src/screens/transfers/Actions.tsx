@@ -8,9 +8,10 @@ import { TrustDialog } from '../../components/TrustDialog'
 import type { EngineClient } from '../../engine/client'
 import { isAbort, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
+import { readItems } from '../../engine/items'
 import { readUntilAnswered } from '../../engine/reading'
 import { needsUser } from '../../engine/store'
-import type { Challenge, Transfer, Trash } from '../../engine/types'
+import type { Challenge, Transfer, TransferItem, Trash } from '../../engine/types'
 import type { IconName } from '../../icons/Icon'
 import { formatCount, plural } from '../../lib/format'
 import { useMediaQuery } from '../../lib/media'
@@ -193,6 +194,8 @@ export function Actions({
   )
 }
 
+const hasOther = (items: readonly TransferItem[]) => items.some(({ error }) => error?.code !== 'changed')
+
 /**
  * Whether another try would do nothing, because all that has failed are originals in the trash that somebody has to
  * look at first. One of them can also be there without anybody having seen it, and then a try looks again.
@@ -206,8 +209,8 @@ function useIsLate(transfer: Transfer): boolean {
   useEffect(() => {
     if (which === null) return
     return readUntilAnswered(async (signal) => {
-      const { items } = await client.transferItems(id, { state: 'failed' }, signal)
-      if (!signal.aborted && items.some(({ error }) => error?.code !== 'changed')) setOpen(which)
+      const items = await readItems(client, id, 'failed', signal, hasOther)
+      if (!signal.aborted && hasOther(items)) setOpen(which)
     })
   }, [client, id, which])
   return which !== null && which !== open

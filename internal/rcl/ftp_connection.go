@@ -300,6 +300,10 @@ func (b *Backend) TimeOnFTP(ctx context.Context, name string) (*time.Time, error
 	if err != nil {
 		return nil, err
 	}
+	if !conn.IsGetTimeSupported() { // the server has started again since rclone has asked what it can do
+		putFTPConnection(f, &conn, nil)
+		return nil, nil
+	}
 	at, err := conn.GetTime(b.FTPPath(name))
 	putFTPConnection(f, &conn, err)
 	var refused *textproto.Error

@@ -101,7 +101,8 @@ func checkRead(tx *sql.Tx, rows []trashRow, read map[string]string) error {
 	}
 	for _, e := range found {
 		isUnclear := doubts.about(e) != nil
-		if (chosen[e.n] || goesAlong(e)) && e.shownMark(isUnclear) != read[e.id] {
+		// Without a mark there is nothing to read any more, also if there was something.
+		if mark := e.shownMark(isUnclear); mark != "" && mark != read[e.id] && (chosen[e.n] || goesAlong(e)) {
 			return wire.Errorf(wire.CodeChanged, "something was found out about %q since you have looked at the trash, so nothing was deleted: %s", shown(e.was()), e.toRead(isUnclear).Message)
 		}
 	}

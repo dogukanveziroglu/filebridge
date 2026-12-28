@@ -527,6 +527,22 @@ test('a very long answer of a server leaves the buttons where they are', async (
   expect((await again.boundingBox())?.y).toBeLessThan(500)
 })
 
+test('four long errors have room, so that the oldest one can be read and closed', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 })
+  await page.goto('/files')
+  await expect(page.getByRole('region', { name: 'Left' })).toBeVisible()
+  await page.evaluate(async (module) => {
+    const { toast } = await import(module)
+    for (const n of [1, 2, 3, 4]) toast({ text: `Error ${n}: ${'The server has a lot to say about this. '.repeat(40)}`, tone: 'danger' })
+  }, '/src/components/Toast.tsx')
+  const messages = page.getByText(/^Error \d: /)
+  await expect(messages).toHaveCount(4)
+  await expect(messages.first()).toBeInViewport({ ratio: 1 })
+  await page.getByRole('button', { name: 'Close this message' }).first().click()
+  await expect(messages).toHaveCount(3)
+  await expect(page.getByText(/^Error 1: /)).toHaveCount(0)
+})
+
 test('whoever opens a connection with the keys goes on from there', async ({ page }) => {
   await page.goto('/connections')
   await page.getByRole('button', { name: 'Open Backup server in Files' }).focus()

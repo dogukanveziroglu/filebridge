@@ -23,7 +23,7 @@ import { EraseQuestion, ForgetQuestion } from './questions'
 import styles from './Trash.module.css'
 import { otherTab, type Tab, tabNamed, tabs, type TrashView, useTrash } from './useTrash'
 import { useWork } from './useWork'
-import { emptyTitle, isBusy, isMissing, limitsFor, limitsText, noteOf, numbersOf, tabWords, warningsOf, whatIsEmptied, whatIsSaid, whereTheyWere } from './words'
+import { emptyTitle, isBusy, isMissing, limitsFor, limitsText, movesOf, noteOf, numbersOf, tabWords, warningsOf, whatIsEmptied, whatIsSaid, whereTheyWere } from './words'
 
 /** The last row while more follows. It reads the next page when it comes into sight. */
 interface MoreRow {
@@ -314,7 +314,7 @@ export function TrashScreen() {
           about={whereTheyWere(question.entries, connections)}
           limits={limitsText(limitsFor(question.entries, connections))}
           numbers={numbersOf(question.entries)}
-          warnings={warningsOf(moves.filter(({ id }) => question.entries.some(({ transfer }) => transfer === id)), question.entries)}
+          warnings={warningsOf(movesOf(moves, question.entries), question.entries)}
           // The reason can be the same as before, and only the file another one.
           hasChanged={question.isNewer}
           // Nothing goes that these numbers do not have, or that somebody has to look at without having heard of it.

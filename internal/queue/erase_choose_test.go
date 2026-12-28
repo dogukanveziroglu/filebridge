@@ -910,6 +910,28 @@ func TestEraseWhatNobodyHasReadOf(t *testing.T) {
 	}
 }
 
+// Somebody has read what speaks against a deletion. While they think about it, an erase in another window has begun and has stopped in
+// the middle. So there is nothing to read any more, and their yes counts.
+func TestEraseWithAMarkFromBefore(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, _, _ := newBetween(t)
+		b.finish(b.take("docs").ID)
+		b.mustWrite("UPDATE trash SET forgotten = 'docs/old'")
+		seen := b.entry("docs")
+		b.mustWrite("UPDATE trash SET erased = 1")
+		if now := b.entry("docs"); seen.Mark == "" || now.Mark != "" {
+			t.Fatalf("got the marks %q and %q", seen.Mark, now.Mark)
+		}
+		tr, err := b.EraseTrash(t.Context(), wire.EraseTrash{IDs: []string{seen.ID}, Holds: map[string]int64{seen.ID: 0}, Marks: map[string]string{seen.ID: seen.Mark}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tr = b.finish(tr.ID); tr.Files.Done != 1 || len(b.trash("")) != 0 {
+			t.Errorf("got %+v, and the list has %q", tr.Files, b.inTrash())
+		}
+	})
+}
+
 // The other program has written once more, and an erase has found that, but the server does not say what is there. So the list still
 // has the version of which the user has read. He has not read of this one, and it must not go with its folder.
 func TestEraseWhatTheListDoesNotHave(t *testing.T) {

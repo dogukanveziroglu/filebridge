@@ -345,6 +345,8 @@ func TestWhatIsNewComesFirstInTheQuestion(t *testing.T) {
 	inside.Unproven, inside.Problem, inside.DeletedAt, inside.Place, quiet.Place = true, isNew, day, around.Place+"/bin/log", around.Place+"/bin/quiet"
 	elsewhere := inside
 	elsewhere.ID, elsewhere.Path, elsewhere.Connection = "e_4", "docs/elsewhere", "c_2"
+	calm, along := binned("e_5", "calm", wire.Folder, nil), movedAway("e_6", "docs", "along", wire.File)
+	calm.Holds, calm.DeletedAt, along.Place = 1, day, calm.Place+"/bin/along"
 
 	const warning = "What is in that was not copied."
 	move := between(wire.TransferFinished, 120, 3)
@@ -360,9 +362,10 @@ func TestWhatIsNewComesFirstInTheQuestion(t *testing.T) {
 		{"inside of another one", []string{"m_0", "e_1"}, line("log", inside, "inside of another one, ") + "  c_1:old/, deleted 2026-12-24 17:00:00 (2 more things of this list are inside of it)\n  c_1:many/0, deleted 2026-12-24 17:00:00\n", true},
 		{"both of them", []string{"e_1", "e_2"}, line("log", inside, "") + "  c_1:old/, deleted", true},
 		{"nothing new", []string{"m_1"}, "  c_1:many/1, deleted 2026-12-24 17:00:00\n", false},
+		{"an original in it, and nothing new", []string{"e_5"}, "  c_1:calm/, deleted 2026-12-24 17:00:00 (1 more thing of this list is inside of it)\n", true},
 	} {
 		f := startFake(t)
-		f.queue.trash = map[string]wire.Trash{"": {Entries: append([]wire.TrashEntry{around}, entries...), Next: ptr("+2")}, "+2": {Entries: []wire.TrashEntry{elsewhere, quiet, inside}}}
+		f.queue.trash = map[string]wire.Trash{"": {Entries: append([]wire.TrashEntry{around}, entries...), Next: ptr("+2")}, "+2": {Entries: []wire.TrashEntry{elsewhere, quiet, inside, calm, along}}}
 		f.queue.set(move)
 		user, program := openTerminal(t)
 		if _, err := user.WriteString("no\n"); err != nil {

@@ -33,6 +33,11 @@
   overflow-wrap: anywhere;
 }
 
+/* There are at most four, and errors stay. All of them have room, so that the oldest one can be read and closed. */
+.toast:not(:only-child) p {
+  max-height: max(3em, calc(25dvh - 5em));
+}
+
 /* Beside the button, a narrow window has no room for a sentence. */
 @media (max-width: 719px) {
   .offers {

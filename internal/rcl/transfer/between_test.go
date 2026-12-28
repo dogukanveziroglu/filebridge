@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -256,5 +257,34 @@ func TestTimeOfOneFileOnFTP(t *testing.T) {
 	cancel()
 	if entry, err := New(runtime).Look(stopped, to.at("papers/a")); err == nil {
 		t.Errorf("%+v, although nobody has answered", entry)
+	}
+}
+
+// The server starts again with other settings, and the new connection cannot be asked for a time any more. The file is there all the same.
+func TestServerThatForgetsHowToSayATime(t *testing.T) {
+	t.Parallel()
+	var hasStarted, ends atomic.Bool
+	server := ftpServer(t, ftpConfig{
+		hasSizes: true,
+		drops:    func(command, _ string) bool { return command == "LIST" && ends.CompareAndSwap(true, false) },
+		before: func(command, _ string) string {
+			if command == "FEAT" && hasStarted.Load() {
+				return "211-Features:\r\n SIZE\r\n211 End"
+			}
+			return ""
+		},
+	})
+	server.write("a", "A")
+	files := New(runtime)
+	if entry, err := files.Look(t.Context(), server.at("a")); err != nil || entry.MTime == nil {
+		t.Fatalf("before: %+v, %v", entry, err)
+	}
+	hasStarted.Store(true)
+	ends.Store(true)
+	if _, err := files.Look(t.Context(), server.at("a")); wire.CodeOf(err) != wire.CodeRemoteUnreachable || ends.Load() {
+		t.Errorf("while the connection ends: %v", err)
+	}
+	if entry, err := files.Look(t.Context(), server.at("a")); err != nil || entry.Name != "a" || entry.MTime != nil {
+		t.Errorf("after it: %+v, %v", entry, err)
 	}
 }

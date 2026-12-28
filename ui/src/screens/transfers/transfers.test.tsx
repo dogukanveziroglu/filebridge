@@ -827,6 +827,25 @@ test('an original in the trash that somebody has to look at leads there, and to 
   await waitFor(() => expect(window.location.pathname + window.location.search).toBe('/trash?connection=local'))
 })
 
+test('what can be tried again is found, however many others somebody has to look at first', async () => {
+  const srv = find(fake.connections[0]?.tree ?? folder(), 'srv')
+  if (srv?.kind !== 'folder') throw new Error('no folder')
+  srv.children.set('site', folder({ 'a.html': file(1) }))
+  const { id } = fake.transfers.create({ operation: 'move', sources: [local('srv/site')], target: { connection: 'c_k3v7m2q9ab4x', path: '' } })
+  while (fake.trash.placesOf(id).length === 0) fake.transfers.step(1)
+  const there = find(fake.connections[0]?.tree ?? folder(), fake.trash.placesOf(id)[0] ?? '')
+  if (there?.kind === 'folder') there.children.set('late.html', file(1))
+  await step(5)
+  const read = store.client.transferItems.bind(store.client)
+  vi.spyOn(store.client, 'transferItems').mockImplementation(async (transfer, query, signal) => {
+    const page = await read(transfer, { state: 'failed' }, signal)
+    if (!query?.cursor) return { ...page, next: '1' }
+    return { items: page.items.map((item) => ({ ...item, error: { code: 'remote_error', message: 'bad luck', retryable: true } })), next: null }
+  })
+  show()
+  expect(await rowOf('site').findByRole('button', { name: 'Retry the one that failed' })).toBeTruthy()
+})
+
 test('if the numbers do not say that another try can do nothing, the engine does', async () => {
   const srv = find(fake.connections[0]?.tree ?? folder(), 'srv')
   if (srv?.kind !== 'folder') throw new Error('no folder')

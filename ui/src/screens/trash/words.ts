@@ -5,6 +5,7 @@ import type { Connection, Location, Transfer, TrashEntry, TrashTotals } from '..
 import type { IconName } from '../../icons/Icon'
 import { formatBytes, formatCount, formatTime, plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
+import { isWithin } from '../files/place'
 import { baseName, parentOf, placeName } from '../transfers/words'
 import { hasNews } from './news'
 import type { Tab } from './useTrash'
@@ -150,14 +151,28 @@ const namesCopy = /^".*" exists already at the target, so the copy is called ".*
 /** A path as the engine writes it in a text: those of this computer have a slash in front. */
 const written = ({ connection, path }: Location) => (connection === 'local' ? `/${path}` : path)
 
+/** Whether an original was moved out of a folder that was deleted later. Then it is in the trash inside of that folder, and goes with it. */
+function goesAlong({ connection, path }: Location, { in_trash: inTrash }: Transfer, entry: TrashEntry): boolean {
+  return inTrash > 0 && entry.holds > 0 && entry.connection === connection && entry.path !== path && isWithin(entry.path, path)
+}
+
+/** The moves whose originals would go for good with the chosen entries. */
+export function movesOf(moves: readonly Transfer[], chosen: readonly TrashEntry[]): Transfer[] {
+  return moves.filter((move) =>
+    chosen.some((entry) => entry.transfer === move.id || move.sources.some((source) => goesAlong(source, move, entry))),
+  )
+}
+
 /**
  * What moves to another connection have warned about, for whoever deletes their originals. Something can be in those
  * that was never copied. With `chosen`, what is said about others of their things is left out.
  */
 export function warningsOf(moves: readonly Transfer[], chosen?: readonly TrashEntry[]): string[] {
-  const own = chosen && new Set(chosen.map(({ path }) => path))
-  const all = moves.flatMap(({ sources, warnings }) => {
-    const others = own ? sources.filter(({ path }) => !own.has(path)) : []
+  const all = moves.flatMap((move) => {
+    const { sources, warnings } = move
+    const others = chosen
+      ? sources.filter((source) => !chosen.some((entry) => entry.path === source.path || goesAlong(source, move, entry)))
+      : []
     return warnings.filter((warning) => !namesCopy.test(warning) && !others.some((other) => warning.startsWith(`"${written(other)}" `)))
   })
   return [...new Set(all)].map(sentence)

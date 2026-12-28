@@ -405,6 +405,9 @@
 
 .roomy .lastText {
   display: block;
+  /* As much as .server-text has: a long reason of a server must not push the buttons away. */
+  max-height: 12em;
+  overflow-y: auto;
   overflow-wrap: anywhere;
   white-space: normal;
 }

@@ -500,3 +500,10 @@
 - **Result:** each correction has a test that fails without it. All tests of the queue, the commands and the screens pass.
 - **Also:** the free reviewer reads at most 100 files of a pull request, so it leaves out the tests from now on.
 - **Files:** `internal/queue/{original,plan}.go`, `internal/engine/log.go`, `ui/src/screens/trash/words.ts`, `ui/src/fake/transfers.ts`, `.coderabbit.yaml`
+
+## 2026-12-28 19:03 — What the second review of the moves between connections found
+- **Found:** nine points of CodeRabbit on #23, all of them right. The heaviest: whoever deletes a folder for good that has the trash of a move in it did not hear the warnings of that move, and the command could tell somebody to delete a thing by hand although another erase had found something new in it since.
+- **Also:** a mark that was not true any more ended the request with a crash. An original that has to be compared first was read too early if it was the last one of its folder. An FTP server that forgets how to say a time hid the file. If more than 500 originals had failed, the screens did not see all of them. Four long errors at once left no way to close the oldest one.
+- **Result:** each correction has a test that fails without it. All tests of the screens, also in a real browser, and those of the queue and the commands about erases pass.
+- **macOS:** the path of a socket has room for only 103 bytes there, so tests take a short one (`testssh.Socket`).
+- **Files:** `internal/queue/{erase,original}.go`, `cmd/filebridge/erase.go`, `internal/rcl/ftp_connection.go`, `ui/src/engine/items.ts`, `ui/src/screens/{files/Lines.tsx,transfers/Actions.tsx,trash/words.ts}`, `ui/src/components/Toast.module.css`
