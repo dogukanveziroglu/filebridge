@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -62,7 +64,9 @@ func (a *app) linksCommand() *cobra.Command {
 		Use:   "links [ID|ID:PATH]",
 		Short: "List the links to files that still work",
 		Long: `List the links to files that filebridge has made and that still work, the newest first. With the ID of a
-connection, only those of that one, and with a path, only those to that file or to what is in that folder.
+connection, only those of that one, and with a path, only those to that file or to what is in that folder. A
+connection that is built on another one has no links of its own, so these are the links to what is there. For an
+encrypted folder, they can be those to any file in it.
 
 Links that somebody has made with another program are not in the list. filebridge does not keep the address of a
 link, so the list does not have it. A link leaves the list when it ends, and not before: if you rename or delete
@@ -76,7 +80,8 @@ the file, the link opens whatever file gets that name next.`,
 					return err
 				}
 			}
-			return a.listLinks(cmd.Context(), at.Connection, strings.TrimRight(at.Path, "/"))
+			at.Path = strings.TrimRight(at.Path, "/")
+			return a.listLinks(cmd.Context(), at)
 		},
 	}
 }
@@ -165,10 +170,34 @@ func linkTerms(offer wire.LinkOffer, ends time.Time) []string {
 	return terms
 }
 
-func (a *app) listLinks(ctx context.Context, id, path string) error {
-	var all []wire.MadeLink
-	if err := a.show(ctx, http.MethodGet, linksPath(id, path), nil, &all); err != nil || a.json {
-		return err
+// listLinks also asks for what is below a place in a connection that is built on others: a link belongs to the one whose key has signed it, and
+// an empty list would say that nobody else can open a file there.
+func (a *app) listLinks(ctx context.Context, at wire.Location) error {
+	places := []wire.Location{at}
+	var unknown error // whether it is built on others, because the store is locked. The list of links is not in it
+	if at.Connection != "" && at.Connection != wire.LocalID {
+		var saved []wire.Connection
+		saved, unknown = a.saved(ctx)
+		places = stepsOf(saved, at, true, 0)
+	}
+	all := []wire.MadeLink{}
+	for _, place := range places {
+		var some []wire.MadeLink
+		if _, err := a.call(ctx, http.MethodGet, linksPath(place.Connection, place.Path), nil, &some); err != nil {
+			return err
+		}
+		for _, l := range some { // two folders side by side can be in each other
+			if !slices.ContainsFunc(all, func(known wire.MadeLink) bool { return known.ID == l.ID }) {
+				all = append(all, l)
+			}
+		}
+	}
+	if len(all) == 0 && unknown != nil {
+		return unknown
+	}
+	slices.SortStableFunc(all, func(x, y wire.MadeLink) int { return y.CreatedAt.Compare(x.CreatedAt) })
+	if a.json {
+		return json.NewEncoder(a.out).Encode(all)
 	}
 	if len(all) == 0 {
 		a.done("No link of filebridge works there.")

@@ -28,8 +28,9 @@ import (
 // helloLimit is the time a program at the engine's address has to prove itself.
 const helloLimit = 5 * time.Second
 
-// ErrTooLarge means that a request was not sent, because the engine would refuse it.
-var ErrTooLarge = errors.New("the request is larger than the engine allows")
+// ErrTooLarge means that a request was not sent, because the engine would refuse it. It is what the engine would answer, so nobody thinks that
+// only the answer is missing.
+var ErrTooLarge = wire.Errorf(wire.CodeBadRequest, "the request is larger than the engine allows")
 
 // Client is a verified connection to an engine. Its methods return the wire.Error
 // the engine sent.
@@ -145,7 +146,7 @@ func (c *Client) Raw(ctx context.Context, method, path string, body any) ([]byte
 		// instead of changing it.
 		data, err := jsonv2.Marshal(body)
 		if err != nil {
-			return nil, fmt.Errorf("cannot send this as JSON: %w", err)
+			return nil, wire.Errorf(wire.CodeBadRequest, "cannot send this as JSON: %w", err) // so nobody thinks that only the answer is missing
 		}
 		if len(data) > api.MaxBody(path) {
 			return nil, ErrTooLarge

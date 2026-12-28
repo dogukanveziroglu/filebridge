@@ -34,7 +34,7 @@ Where a command wants the ID of a connection here, its whole name does it too.`,
 		Args: usage(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error { return a.listConnections(cmd.Context(), "", "") },
 	}
-	var force bool
+	var force, yes bool
 	rm := &cobra.Command{
 		Use:   "rm ID",
 		Short: "Remove a connection; files on the server are not touched",
@@ -45,15 +45,23 @@ unfinished copy there, and while something is in the trash of the connection. Wi
 the unfinished copy and the trash stay on the server, and filebridge can neither put anything back
 nor delete it for good.
 
-It is always refused while other connections lead through this one, and while a folder of this computer shows
-it. Such folders that are unmounted are taken off the list too, and the lock files of office programs in them,
-which are only on this computer, are deleted. So are links to files taken off the list, but those go on working.`,
+It is always refused while other connections lead through this one or are built on it, and
+while a folder of this computer shows it. Such folders that are unmounted are taken off the list too, and the
+lock files of office programs in them, which are only on this computer, are deleted. So are links to files taken
+off the list, but those go on working.
+
+Without the password of an encrypted folder, nobody can read its files any more. So the command asks whether you
+have it. Without a terminal or with --json, add --yes.`,
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := a.idOf(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
+			if err := a.askAboutPassword(cmd.Context(), id, yes); err != nil {
+				return err
+			}
+			a.removing = true
 			rest := ""
 			if force {
 				rest = "?force=true"
@@ -89,12 +97,14 @@ which are only on this computer, are deleted. So are links to files taken off th
 		},
 	}
 	rm.Flags().BoolVar(&force, "force", false, "also if an unfinished copy or something in the trash stays on the server")
+	yesFlag(rm, &yes)
 	c.AddCommand(
 		a.connectionsListCommand(),
 		a.connectionsAddCommand(),
 		a.connectionsChangeCommand(),
 		a.connectionsCopyCommand(),
 		a.connectionsSignInCommand(),
+		a.connectionsRecoveryCommand(),
 		&cobra.Command{
 			Use:   "check ID",
 			Short: "Contact the server and read the first folder",
@@ -111,26 +121,58 @@ which are only on this computer, are deleted. So are links to files taken off th
 	return c
 }
 
-// sayNeededBy names the connections that lead through one that cannot be removed for that.
-func (a *app) sayNeededBy(ctx context.Context, ids []string) {
+// askAboutPassword asks whether somebody has the password of an encrypted folder that is removed. For all others there is nothing to ask.
+func (a *app) askAboutPassword(ctx context.Context, id string, yes bool) error {
+	var c wire.Connection
+	if _, err := a.call(ctx, http.MethodGet, connectionPath(id, ""), nil, &c); err != nil || c.Type != encrypted {
+		return nil // the engine says what is wrong when it has to remove it
+	}
+	if err := a.canAsk("connections rm", "takes the password of an encrypted folder away", yes); err != nil || yes {
+		return err
+	}
+	needed := "Without the password nobody can read them."
+	if onlyNames, _ := strconv.ParseBool(c.Options["no_data_encryption"].Value); onlyNames {
+		needed = "What is in them is not encrypted, but their names can need the password."
+	}
+	say(a.errOut, "The files in \"%s\" stay on the server. %s To see it, use: %s\nDo you have the password? [y/N] ", c.Label, needed, a.command("connections", "recovery", id))
+	return a.agrees(ctx, "nothing was removed")
+}
+
+// sayWhichConnections names the connections that are in the way, and how to remove them if another one cannot be removed before. For
+// everything else the engine has said what helps: they can still have something in the trash, or be the only place with a password.
+func (a *app) sayWhichConnections(ctx context.Context, ids []string) {
 	var all []wire.Connection
 	_, _ = a.call(ctx, http.MethodGet, "/v1/connections", nil, &all) // the ids have to do then
 	byID := map[string]wire.Connection{}
 	for _, c := range all {
 		byID[c.ID] = c
 	}
-	length := func(id string) (n int) {
-		for ; id != "" && n < len(all); n++ {
-			id = byID[id].Options[jumpOption].Value
+	if !a.removing {
+		for _, id := range ids {
+			say(a.errOut, "  %s: %s\n", cmp.Or(byID[id].Label, id), id)
 		}
-		return n
+		return
 	}
-	// One of them can lead through another one.
-	ids = slices.SortedStableFunc(slices.Values(ids), func(x, y string) int { return length(y) - length(x) })
+	var length func(id string, above int) int // of the longest way down from one
+	length = func(id string, above int) (most int) {
+		c, isKnown := byID[id]
+		if !isKnown || above > len(all) {
+			return above
+		}
+		if way := c.Options[jumpOption].Value; way != "" {
+			most = length(way, above+1)
+		}
+		for _, r := range c.BuildsOn {
+			most = max(most, length(r.Connection, above+1))
+		}
+		return max(most, above)
+	}
+	// One of them can need another one.
+	ids = slices.SortedStableFunc(slices.Values(ids), func(x, y string) int { return length(y, 0) - length(x, 0) })
 	if len(ids) == 1 {
-		say(a.errOut, "This connection leads through it. Remove it first:\n")
+		say(a.errOut, "This connection needs it. Remove it first:\n")
 	} else {
-		say(a.errOut, "These connections lead through it. Remove them first, in this order:\n")
+		say(a.errOut, "These connections need it. Remove them first, in this order:\n")
 	}
 	for _, id := range ids {
 		say(a.errOut, "  %s: %s\n", cmp.Or(byID[id].Label, id), a.command("connections", "rm", id))
@@ -148,16 +190,33 @@ func (a *app) checkConnection(ctx context.Context, id string) error {
 	}
 	// Not an error: FTP servers and web pages never give a list that is surely complete.
 	a.warn(c.Warnings)
+	if c.Encryption == wire.LookWrong || c.Encryption == wire.LookOther {
+		return errors.New(encryptions[c.Encryption])
+	}
 	a.done("The connection works.")
 	if !a.json {
+		if text := encryptions[c.Encryption]; text != "" {
+			say(a.out, "%s\n", text)
+		}
 		a.sayHowThingsAreDeleted(c)
 	}
 	return nil
 }
 
+// encryptions say what a check has found in an encrypted folder.
+var encryptions = map[wire.LookState]string{
+	wire.LookFits:    "Its password opens the files there.",
+	wire.LookEmpty:   "There is no file in it yet.",
+	wire.LookMissing: "Its folder is not there.",
+	wire.LookPlain:   "There are files in its folder, but none is encrypted.",
+	wire.LookUnknown: "Nothing that could be read in it so far shows whether the password is right, so nothing is written yet. Another check looks further.",
+	wire.LookWrong:   "nothing in this folder opens with its password",
+	wire.LookOther:   "the password is right, but the files in this folder were written with other settings",
+}
+
 func (a *app) connectionsAddCommand() *cobra.Command {
 	var n wire.NewDraft
-	var options []string
+	var options, on []string
 	var flags setupFlags
 	c := &cobra.Command{
 		Use:   "add TYPE|ADDRESS --label NAME",
@@ -194,6 +253,12 @@ question and ends with exit code 1. An address that you paste also comes from st
 --json, each question and each sign-in is printed as the engine describes it, and the new
 connection at the end.
 
+A connection can also be a folder of another one, or of this computer, with a name of its own: that is the type
+alias, with --on ID:PATH. The type combine shows several folders side by side, also of different servers, with
+--on NAME=ID:PATH for each of them. Both use the sign-in and the trash of the servers below, so nobody signs in.
+Folders that rclone has made with the types union, chunker and compress can be added in the same way, and
+filebridge only reads there. For an encrypted folder, use "filebridge encrypt".
+
 Adding a connection does not test it; "filebridge connections check" does.`,
 		Example: `  filebridge connections add sftp --label NAS -o host=nas.example -o user=me --secret pass
   filebridge connections add sftp://me@nas.example/srv/photos --secret pass
@@ -201,7 +266,9 @@ Adding a connection does not test it; "filebridge connections check" does.`,
   filebridge connections add sftp --label Inner -o host=inner -o user=me --secret pass -o jump=c_abcdefghijkl
   filebridge connections add dropbox --label Dropbox
   filebridge connections add drive --label Drive -o client_id=ID --secret client_secret
-  filebridge connections add onedrive --label Work --no-browser --answer config_type=onedrive`,
+  filebridge connections add onedrive --label Work --no-browser --answer config_type=onedrive
+  filebridge connections add alias --label Photos --on c_abcdefghijkl:media/photos
+  filebridge connections add combine --label Everything --on nas=c_abcdefghijkl: --on papers=~/Documents`,
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if n.Type = args[0]; looksLikeAddress(n.Type) {
@@ -214,7 +281,7 @@ Adding a connection does not test it; "filebridge connections check" does.`,
 				}
 				options = append(more, options...)
 			}
-			return a.addConnection(cmd.Context(), n, options, flags)
+			return a.addConnection(cmd.Context(), n, options, on, flags)
 		},
 	}
 	c.Flags().StringVar(&n.Label, "label", "", "the `name` shown to people (required without an address)")
@@ -222,6 +289,7 @@ Adding a connection does not test it; "filebridge connections check" does.`,
 	c.Flags().BoolVar(&n.MakePublic, "make-public", false, makePublicHelp)
 	// Not a StringSlice, which would split values at commas.
 	c.Flags().StringArrayVarP(&options, "option", "o", nil, "set an option, as `name=value`; can be repeated")
+	c.Flags().StringArrayVar(&on, "on", nil, "the `place` on which it is built, as ID:PATH, and as NAME=ID:PATH for combine; can be repeated")
 	flags.add(c)
 	return c
 }
@@ -363,7 +431,7 @@ func (a *app) askSecrets(ctx context.Context, values map[string]string, secrets 
 			return usageError{fmt.Errorf("the option %s is given twice", name)}
 		}
 		ask := a.askSecret
-		if name == keyPassphrase { // the key can have none, or none any more
+		if name == keyPassphrase || name == password2 { // there can be none, or none any more
 			ask = a.readSecret
 		}
 		value, err := ask(ctx, name)
@@ -378,7 +446,10 @@ func (a *app) askSecrets(ctx context.Context, values map[string]string, secrets 
 	return nil
 }
 
-func (a *app) addConnection(ctx context.Context, n wire.NewDraft, options []string, flags setupFlags) error {
+func (a *app) addConnection(ctx context.Context, n wire.NewDraft, options, on []string, flags setupFlags) error {
+	if n.Type == encrypted {
+		return usageError{errors.New("to make an encrypted folder, or to open one with its password, use: " + a.command("encrypt", "ID:PATH"))}
+	}
 	if n.Label == "" {
 		return usageError{errors.New("--label is missing")}
 	}
@@ -395,8 +466,14 @@ func (a *app) addConnection(ctx context.Context, n wire.NewDraft, options []stri
 	if err != nil {
 		return a.suggestType(ctx, n.Type, err)
 	}
+	if form.BuildsOn == nil && len(on) > 0 {
+		return usageError{fmt.Errorf("a connection of the type %s has files of its own; leave out --on", n.Type)}
+	}
 	if n.Options, err = a.readOptions(ctx, form, options, &flags); err != nil {
 		return err
+	}
+	if form.BuildsOn != nil {
+		return a.addOnOthers(ctx, wire.NewConnection{Label: n.Label, Type: n.Type, Root: n.Root, Options: n.Options}, on, form.BuildsOn.Named)
 	}
 	created, err := a.setUp(ctx, n, flags)
 	if err != nil || a.json {
@@ -406,6 +483,39 @@ func (a *app) addConnection(ctx context.Context, n wire.NewDraft, options []stri
 	if n.Type == onlyAWay {
 		say(a.out, "Reach other servers through it with: %s\n", a.command("connections", "add", "sftp", "--label", "NAME", "-o", "host=SERVER", "-o", jumpOption+"="+created.ID))
 	}
+	return nil
+}
+
+// addOnOthers adds a connection that is built on folders of others. No server is asked, and nobody signs in.
+func (a *app) addOnOthers(ctx context.Context, n wire.NewConnection, on []string, areNamed bool) error {
+	how := "--on ID:PATH"
+	if areNamed {
+		how = "--on NAME=ID:PATH"
+	}
+	if len(on) == 0 {
+		return usageError{fmt.Errorf("a connection of the type %s is built on a folder of another one; name it with %s", n.Type, how)}
+	}
+	for _, place := range on {
+		var r wire.Reference
+		if areNamed {
+			name, rest, ok := strings.Cut(place, "=")
+			if !ok || name == "" {
+				return usageError{fmt.Errorf("%q does not say which name the folder gets; write %s", place, how)}
+			}
+			r.Name, place = name, rest
+		}
+		at, err := a.parseTarget(ctx, place)
+		if err != nil {
+			return err
+		}
+		r.Connection, r.Path = at.Connection, at.Path
+		n.BuildsOn = append(n.BuildsOn, r)
+	}
+	var made wire.Created
+	if err := a.show(ctx, http.MethodPost, "/v1/connections", n, &made); err != nil || a.json {
+		return err
+	}
+	say(a.out, "Added %s (%s). Test it with: %s\n", made.ID, made.Label, a.command("connections", "check", made.ID))
 	return nil
 }
 

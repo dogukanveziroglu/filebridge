@@ -234,6 +234,27 @@ func TestLinks(t *testing.T) {
 	if got := strings.Join(f.services.asked, "|"); got != "links|links|links c_1|links c_1 docs" {
 		t.Errorf("asked %s", got)
 	}
+	// A folder of another connection has no links of its own, and an empty list would say that nobody else can open its files.
+	f.listed = []wire.Connection{
+		{ID: "c_1", Label: "bucket", Type: "s3"}, {ID: "c_docs", Label: "Docs", Type: "alias", BuildsOn: []wire.Reference{{Connection: "c_1", Path: "docs"}}},
+		{ID: "c_vault", Label: "Vault", Type: "crypt", BuildsOn: []wire.Reference{{Connection: "c_1", Path: "vault"}}},
+		{ID: "c_all", Label: "All", Type: "combine", BuildsOn: []wire.Reference{{Connection: "c_docs", Name: "docs"}, {Connection: "c_vault", Name: "vault"}, {Connection: "c_2", Name: "other"}}},
+	}
+	for arg, want := range map[string]string{
+		"Docs": "links c_docs|links c_1 docs", "c_docs:2026/a.txt": "links c_docs 2026/a.txt|links c_1 docs/2026/a.txt",
+		"Vault:letter.txt": "links c_vault letter.txt|links c_1 vault", // its name in the bucket is another one
+		"All":              "links c_all|links c_docs|links c_1 docs|links c_vault|links c_1 vault|links c_2", "All:docs/x": "links c_all docs/x|links c_docs x|links c_1 docs/x",
+	} {
+		f.services.asked = nil
+		r := f.run(t, "", "links", arg)
+		if got := strings.Join(f.services.asked, "|"); got != want || strings.Count(r.out, "a.txt") != 1 || strings.Index(r.out, "evil") > strings.Index(r.out, "a.txt") {
+			t.Errorf("%s: asked %s, want %s; got %+v", arg, got, want, r)
+		}
+	}
+	if r := f.run(t, "", "links", "--json", "Docs"); r.code != exitOK || strings.Count(r.out, `"id":"l_1"`) != 1 {
+		t.Errorf("got %+v", r)
+	}
+	f.listed = nil
 	for _, arg := range []string{"", ":docs"} {
 		if r := f.run(t, "", "links", arg); r.code != exitUsage || !strings.Contains(r.errOut, "the ID of the connection is empty") {
 			t.Errorf("%q: got %+v", arg, r)
