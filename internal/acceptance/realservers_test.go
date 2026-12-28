@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -208,6 +209,7 @@ type realProcess struct {
 func (r *realProcess) start() bool {
 	r.t.Helper()
 	r.command = exec.Command(r.program, r.args...)
+	testssh.EndWithTests(r.command) // Samba and vsftpd would end by themselves, and others would not
 	var err error
 	if r.input, err = r.command.StdinPipe(); err == nil { // Samba ends when this does
 		err = r.command.Start()
