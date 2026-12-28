@@ -56,6 +56,9 @@ func (s *Service) TakeOver(ctx context.Context, id string, c wire.ImportChoice) 
 func (t *taking) save(ctx context.Context) ([]wire.Connection, error) {
 	t.saving.Lock()
 	defer t.saving.Unlock()
+	if err := ctx.Err(); err != nil { // the lists of ssh can take long, and others wait for this
+		return nil, err
+	}
 	if err := t.lookAgain(); err != nil {
 		return nil, err
 	}

@@ -170,20 +170,25 @@ func (r *reader) connection(name string) found.Connection {
 }
 
 // otherList reports whether a setting names another list of server keys than the usual one, also beside it: that list can
-// revoke a key of the usual one, or have a newer one. ssh itself adds a second list, whose name ends with a 2.
+// revoke a key of the usual one, or have a newer one. ssh itself adds a second list, whose name ends with a 2, and whoever
+// names only the first one leaves that out.
 func (r *reader) otherList(h *host, setting, usual string) bool {
 	names := h.values[setting]
-	for _, usual := range []string{usual, usual + "2"} {
-		if names == "" {
-			break
-		}
-		var name string
-		name, names, _ = strings.Cut(names, "\n")
-		if path, ok := r.path(name, h); !ok || path != usual {
-			return true
-		}
+	if names == "" {
+		return false
 	}
-	return names != ""
+	is := func(name, usual string) bool {
+		path, ok := r.path(name, h)
+		return ok && path == usual
+	}
+	first, second, both := strings.Cut(names, "\n")
+	if !is(first, usual) {
+		return true
+	}
+	if both {
+		return !is(second, usual+"2")
+	}
+	return r.Exists(usual + "2")
 }
 
 // keys finds what ssh would use to sign in without a password: all key files that are there, in its order, and all certificates.

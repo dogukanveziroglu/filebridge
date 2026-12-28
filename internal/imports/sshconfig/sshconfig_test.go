@@ -382,6 +382,23 @@ func TestKeysThatAreNotInAFile(t *testing.T) {
 	}
 }
 
+// Whoever names only the first of the two usual lists leaves the second one out. filebridge reads both.
+func TestSecondListThatIsLeftOut(t *testing.T) {
+	for text, second := range map[string]string{
+		"UserKnownHostsFile ~/.ssh/known_hosts":         home + "/.ssh/known_hosts2",
+		"GlobalKnownHostsFile /etc/ssh/ssh_known_hosts": "/etc/ssh/ssh_known_hosts2",
+	} {
+		for text, want := range map[string]bool{"": false, text: true, text + " " + second: false} {
+			c := here(second)
+			c.System = "/etc/ssh"
+			all, _, err := Read([]byte("Host nas\n"+text+"\n"), c)
+			if err != nil || len(all) != 1 || all[0].OwnList != want {
+				t.Errorf("%q beside %s: %+v, %v, want %v", text, second, all, err, want)
+			}
+		}
+	}
+}
+
 // Without the folder for all users, nobody reads the list of server keys in it either.
 func TestOtherListForAllUsers(t *testing.T) {
 	all, _, err := Read([]byte("Host nas\nGlobalKnownHostsFile none\n"), here())

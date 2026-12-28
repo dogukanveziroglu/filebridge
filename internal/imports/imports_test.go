@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -658,6 +659,51 @@ func TestServerKeyIsRevokedDuringTheSave(t *testing.T) {
 	wantError(t, <-done, wire.CodeChanged, wire.Details{Entry: "one"})
 	if _, ok, _ := w.store.TrustedKey("nas.example:22"); ok || len(w.stored()) > 0 {
 		t.Errorf("trusted: %v, saved %+v", ok, w.stored())
+	}
+}
+
+// The lists of ssh can lie on a slow disk, and all other imports wait as long as one of them saves.
+func TestNobodyReadsTheListsForAnImportThatWasGivenUp(t *testing.T) {
+	w := newWorld(t)
+	w.write("keys/id", lockedKey(t).private)
+	w.write(".ssh/known_hosts", "nas.example "+newKey(t, "").text()+"\n")
+	opens := make(chan struct{}, 100)
+	w.computer.getenv = func(name string) string {
+		if name != "KEYS" {
+			return ""
+		}
+		opens <- struct{}{}
+		return filepath.Join(w.computer.home, "keys")
+	}
+	i := w.preview(wire.ImportRclone, one("sftp", nas, map[string]string{"key_file": "$KEYS/id"}))
+	for len(opens) > 0 {
+		<-opens
+	}
+	var reads atomic.Int32
+	old := readFile
+	readFile = func(path string, most int64) ([]byte, fs.FileInfo, error) {
+		if strings.Contains(path, "known_hosts") {
+			reads.Add(1)
+		}
+		return old(path, most)
+	}
+	t.Cleanup(func() { readFile = old })
+	choice := wire.ImportChoice{Entries: []wire.ChosenEntry{{Key: "one", Trust: true, Secrets: map[string]string{"key_file_pass": "open sesame"}}}}
+	w.saving.Lock() // another import saves
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.TakeOver(ctx, i.ID, choice)
+		done <- err
+	}()
+	<-opens // after this, only the save asks whether somebody still waits
+	cancel()
+	w.saving.Unlock()
+	if err := <-done; !errors.Is(err, context.Canceled) || reads.Load() > 0 {
+		t.Errorf("%v after %d lists", err, reads.Load())
+	}
+	if _, err := w.TakeOver(t.Context(), i.ID, choice); err != nil || reads.Load() == 0 {
+		t.Errorf("the next one: %v after %d lists", err, reads.Load())
 	}
 }
 

@@ -437,6 +437,7 @@ type servers struct {
 	lines   []knownLine
 	revoked map[string]bool // keys, in the form of Marshal
 	broken  bool            // one of the lists cannot be used
+	unread  bool            // or not even read, so nobody knows which keys it revokes
 	asked   map[string]knownKey
 	cost    int // of a question about a server
 	left    int // for all questions of a preview
@@ -500,7 +501,12 @@ func (c computer) knownServers(warnings []string) (*servers, []string) {
 			}
 		}
 		lines, ok := s.read(data)
-		if err != nil || why != "" || !ok {
+		if err != nil {
+			s.broken, s.unread = true, true
+			warnings = append(warnings, "The list of known servers in "+path+" cannot be read. It can say that a key is revoked, so filebridge will ask you about the keys of all servers.")
+			continue
+		}
+		if why != "" || !ok {
 			s.broken = true
 			warnings = append(warnings, "The list of known servers in "+path+" cannot be used, so filebridge will ask you about the keys of these servers."+why)
 			continue
@@ -615,7 +621,7 @@ func (s *servers) counts(host, port string, key, pinned ssh.PublicKey) bool {
 
 // key returns what ssh knows about a server. Behind a proxy, there is no host.
 func (s *servers) key(host, port string) knownKey {
-	if host == "" {
+	if host == "" || s.unread {
 		return knownKey{unclear: s.broken}
 	}
 	server := knownhosts.Normalize(net.JoinHostPort(host, port))

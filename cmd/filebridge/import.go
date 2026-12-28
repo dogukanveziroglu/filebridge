@@ -89,7 +89,8 @@ the order in which --only names the connections. The passphrase of a key file co
 several servers use it. An empty line in its place takes the key from the SSH agent, if the engine can
 use that and the key has no certificate. What is there already keeps its line, so a script can run again
 with the same input. Standard input has to end after these lines. If there are more or fewer of them,
-also empty ones, nothing is saved, because a password could go to the wrong server.
+also empty ones, nothing is saved, because a password could go to the wrong server. If nothing that is
+still to be saved lacks one, standard input is not read.
 
 If SSH or rclone know the key of a server already, filebridge can trust the same key. The preview shows
 its fingerprint. The command asks for that at the terminal, and does it with --only and --all. With

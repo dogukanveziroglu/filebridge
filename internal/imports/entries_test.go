@@ -422,6 +422,27 @@ func TestAllListsOfSSH(t *testing.T) {
 	}
 }
 
+// A list that nobody can read can revoke each key.
+func TestListThatCannotBeRead(t *testing.T) {
+	w := newWorld(t)
+	k := newKey(t, "")
+	w.write(".ssh/known_hosts", "nas.example "+k.text()+"\n")
+	w.write("etc/ssh_known_hosts", strings.Repeat("#", maxKnown+1))
+	for _, pinned := range []string{"", k.text()} {
+		c := one("sftp", nas, map[string]string{"pass": w.hidden("x")})
+		c.HostKey = pinned
+		i := w.preview(wire.ImportRclone, c)
+		if len(i.Warnings) != 1 || !strings.Contains(i.Warnings[0], "ssh_known_hosts cannot be read") || i.Entries[0].ServerKey != nil {
+			t.Errorf("pinned %q: offers %+v, warnings %q", pinned, i.Entries[0].ServerKey, i.Warnings)
+		}
+	}
+	w.write("etc/ssh_known_hosts", "")
+	i := w.preview(wire.ImportRclone, one("sftp", nas, map[string]string{"pass": w.hidden("x")}))
+	w.write("etc/ssh_known_hosts", strings.Repeat("#", maxKnown+1)) // before the save
+	_, err := w.TakeOver(t.Context(), i.ID, wire.ImportChoice{Entries: []wire.ChosenEntry{{Key: "one", Trust: true}}})
+	wantError(t, err, wire.CodeChanged, wire.Details{Entry: "one"})
+}
+
 // A key that rclone has pinned must not come back if ssh has a reason not to take it.
 func TestPinnedKeyThatSSHDoesNotTake(t *testing.T) {
 	w := newWorld(t)
