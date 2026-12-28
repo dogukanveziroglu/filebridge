@@ -178,6 +178,123 @@
   padding: var(--s2);
 }
 
+/* In the place where the rows begin, so that it is seen while somebody types. */
+.offer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  padding: 2px var(--s2) 2px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.offer kbd {
+  color: var(--text-muted);
+}
+
+.search {
+  flex: none;
+}
+
+/* Below the rows. Most of the room stays theirs. */
+.about {
+  flex: none;
+  max-height: 40%;
+  overflow-y: auto;
+}
+
+/* Then it is no part of the page for a screen reader either. */
+.about:empty {
+  display: none;
+}
+
+.about > :is(div, p) {
+  max-height: none;
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+}
+
+.found {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s2);
+  padding: 6px var(--s2);
+  border-bottom: 1px solid var(--line);
+}
+
+.found > svg {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.found p {
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* They change all the time, and nothing behind them may move. */
+.numbers {
+  font-variant-numeric: tabular-nums;
+}
+
+.choices {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: var(--s1);
+}
+
+.ask {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s2);
+  padding: 6px var(--s2);
+  background: var(--warn-soft);
+}
+
+.ask > svg {
+  flex: none;
+  color: var(--warn);
+}
+
+.ask p {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wait {
+  display: flex;
+  flex: none;
+  gap: var(--s2);
+  padding: 6px var(--s2);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.wait svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.size {
+  display: flex;
+  align-items: center;
+  gap: var(--s1);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.size svg {
+  flex: none;
+}
+
 .incomplete {
   display: flex;
   flex: none;

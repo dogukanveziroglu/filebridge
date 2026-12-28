@@ -370,6 +370,7 @@ test('the menu has everything that the keys can do', async () => {
   const items = () => screen.getAllByRole('menuitem').map((item) => item.textContent)
   expect(items()).toEqual([
     'OpenEnter',
+    'Work out the size',
     'Copy to This computer: srvCtrl+Enter',
     'Move to This computer: srv',
     'CutCtrl+X',

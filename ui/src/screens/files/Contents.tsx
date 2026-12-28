@@ -134,7 +134,7 @@ function Unreadable({
 }
 
 /** Leads to the place where the user can sign in again, if the service or the server has refused them. */
-function SignIn({ error, connection: id }: { error: EngineError; connection: string }) {
+export function SignIn({ error, connection: id }: { error: EngineError; connection: string }) {
   const connections = useConnections().data
   const connection = connections?.find((each) => each.id === id)
   if (error.code !== 'remote_auth_failed' || error.details?.asked !== undefined || !connection || connection.built_in) return null

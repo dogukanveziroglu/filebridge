@@ -1,7 +1,7 @@
 import { type DragEvent, useEffect, useRef } from 'react'
 import type { Location } from '../../engine/types'
-import { samePlace, type Side, type Trail } from './place'
-import { type Picked, refusal } from './requests'
+import type { Side, Trail } from './place'
+import { areIn, type Picked, refusal } from './requests'
 
 /** What is being dragged. Only this page knows it: the browser gets a type and no names. */
 export interface Drag extends Picked {
@@ -47,11 +47,11 @@ export const dropFor = ({ shiftKey }: DragEvent): 'copy' | 'move' => (shiftKey ?
 
 /** Whether a drop can go to a folder. In its own folder it is a slip of the hand, and not a wish for a second copy. */
 export function canDrop(drag: Drag, operation: 'copy' | 'move', target: Location): boolean {
-  return !samePlace(drag.from, target) && refusal(drag, { operation, target }) === null
+  return !areIn(drag, target) && refusal(drag, { operation, target }) === null
 }
 
 /** Whether something can be meant for a place below a folder: not if that folder is dragged itself. */
-export const canLead = (drag: Drag, target: Location) => samePlace(drag.from, target) || canDrop(drag, 'copy', target)
+export const canLead = (drag: Drag, target: Location) => areIn(drag, target) || canDrop(drag, 'copy', target)
 
 /** So long something is held over a folder until that opens. */
 const patience = 800

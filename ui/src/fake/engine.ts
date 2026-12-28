@@ -32,6 +32,7 @@ import type {
   NewImport,
   NewTransfer,
   NewVolume,
+  NewWalk,
   Provider,
   RetryChange,
   Session,
@@ -53,6 +54,7 @@ import { FakeTransfers } from './transfers'
 import { FakeTrash } from './trash'
 import { type FakeNode, file, find, folder } from './tree'
 import { FakeVolumes } from './volumes'
+import { FakeWalks } from './walks'
 import { mayBePublic, type Plan, planOf } from './where'
 import { connections, type FakeConnection, noDetails } from './world'
 
@@ -65,6 +67,7 @@ const queries: Record<string, readonly string[]> = {
   'DELETE /connections/*': ['force'],
   'GET /transfers/*/items': ['state', 'cursor'],
   'DELETE /changes/*': ['version'],
+  'GET /walks/*': ['cursor'],
   'GET /trash': ['connection', 'before', 'replaced', 'transfer', 'cursor'],
 }
 
@@ -145,6 +148,7 @@ export class FakeEngine {
     reach: (connection) => this.reach(connection),
     emit: (event, data) => this.emit(event, data),
   })
+  readonly walks = new FakeWalks({ connection: (id) => this.connection(id), reach: (connection) => this.reach(connection) })
   private readonly tickets = new Map<string, string | null>()
   private readonly sessions = new Map<string, Required<HeldSession>>() // by the token
   private readonly challenges = new Map<string, { challenge: Challenge; connection: FakeConnection }>()
@@ -172,6 +176,7 @@ export class FakeEngine {
   /** What happens when the engine starts again: no session is valid any more. */
   endSessions(): void {
     this.sessions.clear()
+    this.walks.forget()
     this.drafts.forget()
     this.imports.expire()
     for (const each of this.connections) each.where = `w_${++this.places}`
@@ -324,6 +329,16 @@ export class FakeEngine {
       case 'POST /transfers/*/cancel':
       case 'POST /transfers/*/retry':
         return { status: 200, body: this.transfers.control(id, path[2] ?? '') }
+      case 'POST /walks':
+        return { status: 201, body: this.walk(fields(body, 'at', 'find', 'count') as unknown as NewWalk) }
+      case 'GET /walks/*':
+        return { status: 200, body: this.walks.get(id, query.get('cursor')) }
+      case 'POST /walks/*/go_on':
+        this.walks.goOn(id)
+        return { status: 204 }
+      case 'DELETE /walks/*':
+        this.walks.stop(id)
+        return { status: 204 }
       case 'GET /volumes':
         return { status: 200, body: this.volumes.list() }
       case 'POST /volumes':
@@ -588,6 +603,13 @@ export class FakeEngine {
   private saveChange(id: string, place: Partial<Location>): object {
     checkPath(place.path ?? '')
     return this.changes.save(id, place)
+  }
+
+  private walk(walk: NewWalk): object {
+    for (const { path } of walk.at) checkPath(path)
+    // The screens send no more than that. Without a filter, nobody could see that this one ignores it.
+    if (walk.find) fields(walk.find, 'name', 'hidden')
+    return this.walks.start(walk)
   }
 
   private transfer(request: Record<string, unknown>): object {

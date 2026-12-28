@@ -120,6 +120,7 @@ type Config struct {
 	Transfers   Transfers
 	Volumes     Volumes
 	Changes     Changes
+	Walks       Walks
 	Credentials []Credentials
 	// Address is the real listening address, such as 127.0.0.1:41733.
 	Address  string
@@ -144,7 +145,7 @@ func New(cfg Config) http.Handler {
 		}
 		s.Screens.ServeHTTP(patient{w}, r)
 	})
-	for _, rt := range slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes()) {
+	for _, rt := range s.allRoutes() {
 		s.add(rt)
 	}
 	cfg.Transfers.Subscribe(
@@ -157,6 +158,10 @@ func New(cfg Config) http.Handler {
 		func(c wire.Change) { s.events.add(c.ID, wire.EventChange, s.change(c)) },
 		func(id string) { s.events.add(id, wire.EventChangeRemoved, wire.RemovedChange{ID: id}) })
 	return s
+}
+
+func (s *server) allRoutes() []route {
+	return slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes(), s.walkRoutes())
 }
 
 // Proof computes the answer to a hello question. The client uses it too.

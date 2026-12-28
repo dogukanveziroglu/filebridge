@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { ask, lastCopy, left, open, right, watch } from './engine'
 
-// New files, second copies, the clipboard, and dragging with the real engine, on this computer and at an SSH server.
+// New files, second copies, the clipboard, dragging, and what a search has found, with the real engine, on this computer and at an SSH server.
 // TestBrowseInBrowser in internal/acceptance runs this file and looks at both disks in the end.
 
 const row = (pane: ReturnType<typeof left>, name: string) => pane.getByRole('row', { name: new RegExp(`^${name.replaceAll(/[.()]/g, String.raw`\$&`)}`) })
@@ -83,6 +83,32 @@ test('new files, second copies, the clipboard, and dragging', async ({ page, con
     await expect(row(left(page), 'old.css')).toHaveCount(0)
     await row(right(page), '2026').dblclick()
     await expect(row(right(page), 'old.css')).toBeVisible()
+  })
+
+  await test.step('two files of the same name are found in two folders, get second copies, and are cut and put back', async () => {
+    const hit = (folder: string) => row(left(page), 'plan.md').filter({ has: page.getByRole('gridcell', { name: folder, exact: true }) })
+    const both = async () => {
+      await hit('notes').click()
+      await hit('img/deep').click({ modifiers: ['ControlOrMeta'] })
+    }
+    await left(page).getByRole('searchbox').fill('plan*')
+    await left(page).getByRole('searchbox').press('Shift+Enter')
+    await expect(left(page).getByRole('region', { name: 'Search' })).toContainText('The search has ended. 2 found, 3 folders read.')
+    await both()
+    await page.keyboard.press('ControlOrMeta+d')
+    await expect(lastCopy(page)).toContainText(/(?<! of )2 files copied/) // while they are on their way, nobody can move them
+    await expect(lastCopy(page)).not.toContainText('warning')
+
+    await both()
+    await page.keyboard.press('ControlOrMeta+x')
+    await right(page).getByRole('grid').focus()
+    await page.keyboard.press('ControlOrMeta+v')
+    await expect(page.getByRole('group', { name: 'Last move' })).toContainText('2 entries moved')
+    for (const name of ['plan.md', 'plan (2).md']) await expect(row(right(page), name)).toBeVisible()
+    for (const folder of ['notes', 'img/deep']) await expect(hit(folder)).toContainText(', moved')
+    await page.keyboard.press('ControlOrMeta+z')
+    for (const folder of ['notes', 'img/deep']) await expect(hit(folder)).not.toContainText(', moved')
+    await expect(page.getByRole('group', { name: 'Last restore' })).toContainText('put back')
   })
 
   expect(problems).toEqual([])

@@ -25,6 +25,11 @@ test('the next tab gets the look of the lists, but no names of folders and no ru
   expect(onConflict).toBe('keep_both')
 })
 
+test('the order of the hits of a search is not that of a folder', () => {
+  save({ left: { ...pane('a'), sort: { column: 'folder', descending: true } }, right: { ...pane('b'), sort: { column: 'name', descending: true } }, active: 'left', onConflict: 'skip' })
+  expect(load()).toMatchObject({ left: { sort: { column: 'name', descending: false } }, right: { sort: { column: 'name', descending: true } } })
+})
+
 test.each(['', '{', 'null', '[]', '{"left":{"places":[1],"at":0,"sort":7,"filter":"x"}}', '{"left":{"places":["local:a"],"at":9}}'])(
   'stored nonsense is ignored: %s',
   (text) => {

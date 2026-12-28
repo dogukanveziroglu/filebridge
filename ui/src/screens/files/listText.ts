@@ -1,26 +1,39 @@
 import { formatTime, plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
-import { fieldText } from './place'
+import { fieldText, parentOf } from './place'
 import type { Row } from './rows'
+import { isCounted, whyNotAll } from './walkWords'
 
 /** A list as text: one name or one whole path in each line, or a table for a spreadsheet. */
 export type ListForm = 'names' | 'paths' | 'table'
 
 /**
  * The rows as text, in their order. Names and paths are written as the page shows them, so a line break in one
- * makes no second line, and no hidden character gets into a terminal. The table has the names as they are.
+ * makes no second line, and no hidden character gets into a terminal. The table has the names as they are. With
+ * `areHits`, the rows come from many folders, and the table says from which.
  */
-export function listText(rows: readonly Row[], form: ListForm, root = ''): string {
+export function listText(rows: readonly Row[], form: ListForm, root = '', areHits = false): string {
   if (form === 'names') return rows.map(({ entry }) => visibleText(entry.name)).join('\n')
   if (form === 'paths') return rows.map(({ entry }) => visibleText(fieldText(entry.path, root))).join('\n')
-  const lines = rows.map(({ entry: { name, kind, size, mtime } }) => [
-    cell(name),
-    kind,
-    // What nobody knows is empty, and never a zero.
-    kind === 'file' && size !== null ? String(size) : '',
-    mtime === null ? '' : formatTime(mtime),
-  ])
-  return [['Name', 'Kind', 'Size in bytes', 'Changed'], ...lines].map((line) => line.join('\t')).join('\n')
+  const lines = rows.map((row) => {
+    const { name, path, kind, mtime } = row.entry
+    const size = bytesOf(row)
+    return [
+      cell(name),
+      ...(areHits ? [cell(fieldText(parentOf(path), root))] : []),
+      kind,
+      // What nobody knows is empty, and never a zero.
+      size === null ? '' : String(size),
+      mtime === null ? '' : formatTime(mtime),
+    ]
+  })
+  return [['Name', ...(areHits ? ['Folder'] : []), 'Kind', 'Size in bytes', 'Changed'], ...lines].map((line) => line.join('\t')).join('\n')
+}
+
+/** The size of a file, or that of a folder if somebody has counted all of it. "At least" is no number. */
+function bytesOf({ entry: { kind, size }, size: counted }: Row): number | null {
+  if (kind === 'file') return size
+  return counted && isCounted(counted) && whyNotAll(counted).length === 0 ? (counted.walk?.bytes ?? null) : null
 }
 
 /**

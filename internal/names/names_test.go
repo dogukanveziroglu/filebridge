@@ -64,7 +64,7 @@ func TestLeadsBack(t *testing.T) {
 		{"three without files", list(folder("x")), [][]wire.Entry{list(folder("x")), list(folder("x")), list(folder("x"))}, 3},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got := LeadsBack(test.list, func(yield func(Step) bool) {
+			got := LeadsBack(test.list, false, func(yield func(Step) bool) {
 				for _, above := range test.above {
 					if !yield(Step{Below: folder("x"), Print: func() Print { return PrintOf(above) }}) {
 						return
@@ -76,8 +76,36 @@ func TestLeadsBack(t *testing.T) {
 			}
 		})
 	}
+	// A page with a list shows no times of folders. Then only the way down is without one.
+	bare := func(name string) wire.Entry { return wire.Entry{Name: name, Kind: wire.Folder} }
+	for _, test := range []struct {
+		name       string
+		list       []wire.Entry
+		above      []wire.Entry // the list of each folder above
+		many, want int
+	}{
+		{"the same files", list(bare("x"), file("a", 1)), list(bare("x"), file("a", 1)), 1, 1},
+		{"another size", list(bare("x"), file("a", 1)), list(bare("x"), file("a", 2)), 8, 0},
+		{"digits of a number", list(bare("x"), bare("y")), list(bare("x"), bare("y")), 8, 0},
+		{"links without a file", list(bare("x"), bare("y")), list(bare("x"), bare("y")), 9, 9},
+		{"only one of them has a time", list(folder("x"), file("a", 1)), list(bare("x"), file("a", 1)), 20, 0},
+	} {
+		way := func(yield func(Step) bool) {
+			for range test.many {
+				if !yield(Step{Below: bare("x"), Print: func() Print { return PrintOf(test.above) }}) {
+					return
+				}
+			}
+		}
+		if got := LeadsBack(test.list, true, way); got != test.want {
+			t.Errorf("%s, without times of folders: got %d, want %d", test.name, got, test.want)
+		}
+		if got := LeadsBack(test.list, false, way); got != 0 {
+			t.Errorf("%s, where no server follows links: got %d", test.name, got)
+		}
+	}
 	later := noon.Add(time.Nanosecond)
-	if LeadsBack(list(folder("x"), file("a", 1)), slices.Values([]Step{{
+	if LeadsBack(list(folder("x"), file("a", 1)), true, slices.Values([]Step{{
 		Below: wire.Entry{Name: "x", MTime: &later},
 		Print: func() Print { t.Error("nobody needs the list of a folder with another time"); return Print{} },
 	}})) != 0 {

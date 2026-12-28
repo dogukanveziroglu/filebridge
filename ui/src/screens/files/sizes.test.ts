@@ -74,6 +74,12 @@ test('if a list does not say how large the files are, the engine is asked about 
   }
 })
 
+test('what a search has found in a chosen folder counts only with that folder', async () => {
+  ask.mockResolvedValue(size())
+  expect(await all(entry('a'), entry('a/b'), entry('a/b/c', { kind: 'file', size: 10 }))).toEqual(size())
+  expect(ask).toHaveBeenCalledTimes(1)
+})
+
 test('files that were chosen one by one take more requests, and those count too', async () => {
   expect(isMuch(size({ requests: 9_999 }))).toBe(false)
   expect(isMuch(size({ requests: 10_000 }))).toBe(true)

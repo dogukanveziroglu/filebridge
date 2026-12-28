@@ -89,7 +89,7 @@ func (a *app) rootCommand() *cobra.Command {
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 	},
 		a.initCommand(), a.engineCommand(), a.statusCommand(), a.uiCommand(), a.providersCommand(),
-		a.connectionsCommand(), a.importCommand(), a.lsCommand(), a.trustCommand(),
+		a.connectionsCommand(), a.importCommand(), a.lsCommand(), a.findCommand(), a.sizeCommand(), a.trustCommand(),
 		a.cpCommand(), a.mvCommand(), a.renameCommand(), a.rmCommand(), a.mkdirCommand(), a.touchCommand(),
 		a.trashCommand(), a.transfersCommand(),
 		a.mountCommand(), a.mountsCommand(), a.unmountCommand(), a.unsentCommand())

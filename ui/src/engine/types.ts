@@ -596,6 +596,65 @@ export interface VolumeSupport {
   folder: string
 }
 
+/** Looks for something in all folders below `at`, or adds up what is there. Either `find` or `count` is set. */
+export interface NewWalk {
+  at: Location[]
+  find?: Find
+  count?: boolean
+}
+
+/** Everything that is set has to fit. Only files have a size. */
+export interface Find {
+  /** Fits every name that has it somewhere in it, or with `*` or `?` every one that it describes as a whole. */
+  name?: string
+  /** `file` or `folder`. */
+  kind?: EntryKind
+  /** Also names with a dot in front, and what is in such folders. */
+  hidden?: boolean
+  larger?: number
+  smaller?: number
+  /** Changed at this time or later, or for an object store, stored there. */
+  after?: string
+  before?: string
+}
+
+/** `working` also stands for a walk that waits until the client fetches what was found. */
+export type WalkState = 'working' | 'waiting' | 'asks' | 'done' | 'stopped'
+
+/** The engine forgets it when nobody has asked for it for five minutes. */
+export interface Walk {
+  id: string
+  state: WalkState
+  /** What it waits for, or why it has ended before it was done. */
+  reason: ErrorPayload | null
+  folders: number
+  files: number
+  bytes: number
+  /** To services that can charge for them. */
+  requests: number
+  /** Files of which nobody knows the size. */
+  unsized: number
+  /** Files and folders of which nobody knows whether they fit, because the server shows no size or time. */
+  unknown: number
+  /** Folders that were not read, or not wholly. */
+  unread: number
+  /** The first 100 of the unread folders. */
+  problems: Problem[]
+  /** False if a server never says whether a list is whole. */
+  is_proven: boolean
+  hits: Hit[]
+  /** Gets what comes after these hits. Without it, nothing more will come. */
+  next: string | null
+}
+
+export interface Hit extends Entry {
+  connection: string
+}
+
+export interface Problem extends Location {
+  error: ErrorPayload
+}
+
 /** `waiting`: programs can use the folder, but the server does not answer or wants something from the user. Without a reason, it was asked and has not answered yet. */
 export type VolumeState = 'off' | 'starting' | 'on' | 'waiting' | 'stopping'
 

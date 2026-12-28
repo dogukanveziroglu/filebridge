@@ -25,6 +25,7 @@ import {
   fileWordsFor,
   hasEnded,
   hasLeftTrash,
+  isDuplicate,
   isAtOriginals,
   isOriginal,
   isTooEarly,
@@ -35,6 +36,7 @@ import {
   originalsText,
   placeName,
   progressOf,
+  shownWarnings,
   statusOf,
   unclearOf,
   unsettledOf,
@@ -45,6 +47,7 @@ import {
 import { shortened, warningsOf } from '../trash/words'
 import { DeleteOriginals, freeSpaceText, useOriginals } from './DeleteOriginals'
 import styles from './Files.module.css'
+import { samePlace } from './place'
 import type { Started } from './useTasks'
 
 /**
@@ -315,6 +318,7 @@ export function together(parts: readonly Transfer[]): Transfer | null {
   const sum = (value: (part: Transfer) => number) => parts.reduce((total, part) => total + value(part), 0)
   return {
     ...worst,
+    target: parts.every(({ target }) => samePlace(target, worst.target)) ? worst.target : null,
     id: parts.map(({ id }) => id).join(),
     sources: parts.flatMap(({ sources }) => sources),
     in_trash: sum((part) => part.in_trash),
@@ -340,7 +344,8 @@ export function together(parts: readonly Transfer[]): Transfer | null {
     // Of several transfers that work in an object store, the one that is least far says it.
     objects: parts.find((part) => part.objects !== null && part.state === worst.state)?.objects ?? null,
     speed: sum(({ speed }) => speed),
-    warnings: parts.flatMap(({ warnings }) => warnings),
+    // Second copies in several folders are none of the whole.
+    warnings: parts.flatMap((part) => (isDuplicate(part) ? shownWarnings(part) : part.warnings)),
   }
 }
 

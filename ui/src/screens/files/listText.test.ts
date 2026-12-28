@@ -1,8 +1,8 @@
 import { expect, test } from 'vitest'
-import type { Entry } from '../../engine/types'
+import type { Entry, Walk } from '../../engine/types'
 import { formatTime } from '../../lib/format'
 import { listText, whatText } from './listText'
-import { toRows } from './rows'
+import { type Row, toRows } from './rows'
 
 const entry = (name: string, more: Partial<Entry> = {}): Entry => ({ name, path: `web/${name}`, kind: 'file', size: 7, mtime: null, ...more })
 const nameIn = (name: string) => listText(toRows([entry(name)]), 'table').slice('Name\tKind\tSize in bytes\tChanged\n'.length)
@@ -38,6 +38,22 @@ test('the table has exact sizes, and nothing where nobody knows', () => {
     'a\tfile\t1234567\t',
     'b\tfile\t\t',
     'c\tfile\t0\t',
+  ])
+})
+
+test('the table of hits has the folder of each, and the sizes of folders that are known for certain', () => {
+  const walk: Walk = { id: 'w_1', state: 'done', reason: null, folders: 1, files: 2, bytes: 70, requests: 0, unsized: 0, unknown: 0, unread: 0, problems: [], is_proven: true, hits: [], next: null }
+  const rows = toRows([entry('a', { path: '=x/a' }), entry('b', { path: 'b' }), ...['c', 'd', 'e'].map((name) => entry(name, { kind: 'folder', size: null }))])
+  const counted = (more: Partial<Walk>, end: 'done' | null = 'done') => ({ walk: { ...walk, ...more }, hits: [], end, error: null, isAnswered: false })
+  const [a, b, c, d, e] = rows as [Row, Row, Row, Row, Row]
+  const known = [a, b, { ...c, size: counted({}) }, { ...d, size: counted({ unread: 1 }) }, { ...e, size: counted({}, null) }]
+  expect(listText(known, 'table', '', true).split('\n')).toEqual([
+    'Name\tFolder\tKind\tSize in bytes\tChanged',
+    "a\t'=x\tfile\t7\t",
+    'b\t\tfile\t7\t',
+    'c\tweb\tfolder\t70\t',
+    'd\tweb\tfolder\t\t',
+    'e\tweb\tfolder\t\t',
   ])
 })
 

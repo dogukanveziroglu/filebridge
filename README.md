@@ -14,6 +14,7 @@ command line.
 What it can do now:
 
 - list the folders of this computer and of servers, two of them side by side in the browser,
+- look for names in all folders below one, and work out how much is in a folder,
 - copy files and whole folders between this computer and servers, and from one server to
   another,
 - go on with a copy by itself after a lost connection or a restart; pause, resume, cancel
@@ -120,6 +121,13 @@ only if the new one is newer. The old version of a replaced file goes to the tra
 replace holds for the folder that is open on the other side. If you make it before you have selected
 anything, it holds for both open folders until the first copy. In another folder, filebridge keeps
 both again until you choose it there.
+
+To find something in the folders below, type a part of its name into *Filter* and press *Search all
+folders below*, or Shift+Enter. With `*` or `?` in it, as in `*.pdf`, the text has to fit the whole name.
+You can copy, cut, move, duplicate and delete what was found, from many folders at once. To paste
+something, go back to a folder first. A right click on a folder has *Work out the size*. If a folder
+could not be read, both say that there can be more. In a bucket, each folder is a request for which the
+service can charge: after 10,000 of them you are asked.
 
 If a password is changed at the server, a copy waits. Enter the new one with *Change the
 sign-in* next to the connection, and the copy goes on.
@@ -516,6 +524,9 @@ filebridge cannot open your connections any more: it says so and changes nothing
 ./filebridge transfers resume t_abcdefghijkl    # also: pause, cancel, retry, rm
 ./filebridge transfers clear                # takes those off the list that ended without a problem
 ./filebridge mount c_abcdefghijkl:photos    # as a folder of this computer; also: mounts, unmount NAME
+./filebridge find c_abcdefghijkl:photos istanbul    # in all folders below; "*.jpg" fits a whole name
+./filebridge find ~/Documents --files --larger 100M --newer 2026-12-01 --long
+./filebridge size c_abcdefghijkl:photos     # everything below it, added up
 ./filebridge ls local:                      # this computer, from its root
 ./filebridge status
 ./filebridge providers                      # every type of server and service
@@ -535,6 +546,11 @@ ends with 4 if nothing has failed, but something stays because another transfer 
 somebody has to look at it first. To have nothing to delete is no error. Without a `/` at its end, the
 name of a symbolic link means the link itself. `rm` and `mv` take no other form, so that they never touch
 what it leads to.
+
+`find` and `size` read every folder, so they can take a while in a large tree. They end with 1 if there can be
+more than what they say, and name the first 100 folders that nobody could read. For FTP servers that is always
+so, because these never say whether a list is complete. In a bucket, each folder is a request for which the
+service can charge: after 10,000 of them you are asked, and `--yes` is the answer in a script.
 
 `--secret NAME` asks for the value without showing it. When standard input is not a
 terminal, it reads one line for each secret instead. `--json` prints the engine's answers

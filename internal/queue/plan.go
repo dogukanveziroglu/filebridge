@@ -837,7 +837,7 @@ func (s *Service) leadsBack(ctx context.Context, r *run, it item, listing wire.L
 				}
 			}
 		}
-		if n := names.LeadsBack(listing.Entries, steps); n > 0 {
+		if n := names.LeadsBack(listing.Entries, listing.FollowsLinks, steps); n > 0 {
 			found = &above[n]
 		}
 		return failed

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import type { Entry } from '../../engine/types'
 import { aDelete, anErase } from '../transfers/samples'
-import { fold, keyFor, leavingFrom, nameOrder, sortRows, toRows, visibleRows } from './rows'
+import { keyFor, leavingFrom, nameOrder, sortRows, toRows, visibleRows } from './rows'
 
 const file = (name: string, more: Partial<Entry> = {}): Entry => ({
   name,
@@ -57,6 +57,20 @@ describe('sorting', () => {
     }
   })
 
+  test('folders whose size is known are in its order, and before the others', () => {
+    const rows = toRows([folder('a'), folder('b'), folder('c'), file('d', { size: 5 })])
+    const counted = new Map([['b', 3], ['c', 7]])
+    const names = (descending: boolean) => sortRows(rows, { column: 'size', descending }, nameOrder(['en']), counted).map(({ entry }) => entry.name)
+    expect(names(false)).toEqual(['b', 'c', 'a', 'd'])
+    expect(names(true)).toEqual(['c', 'b', 'a', 'd'])
+  })
+
+  test('hits are sorted by the folder that they are in', () => {
+    const entries = [file('z', { path: 'z' }), file('b', { path: 'x10/b' }), file('c', { path: 'x9/c' }), file('a', { path: 'x9/a' })]
+    expect(sorted(entries, 'folder')).toEqual(['z', 'a', 'c', 'b'])
+    expect(sorted(entries, 'folder', true)).toEqual(['b', 'a', 'c', 'z'])
+  })
+
   test('times are compared as times, whatever their time zone', () => {
     const entries = [
       file('later', { mtime: '2026-03-01T10:30:00.5Z' }),
@@ -100,12 +114,11 @@ test('what is deleted for good is not what has the same name now', () => {
 
 describe('what is visible', () => {
   test('the filter takes letters for the same that people type for each other', () => {
-    for (const text of ['ığdır gezisi', 'IĞDIR GEZİSİ', 'İğdir Gezisi']) expect(fold(text)).toBe('igdir gezisi')
-    // The same letter as one character and as two.
-    expect(fold('\u00e7')).toBe(fold('c\u0327'))
     const rows = toRows([file('Çalışma.txt'), file('Budget.xlsx')])
     expect(visibleRows(rows, 'calis', false).rows).toHaveLength(1)
     expect(visibleRows(rows, 'ÇALIŞ', false).rows).toHaveLength(1)
+    // As a search in the folders below does.
+    expect(visibleRows(rows, '*.txt', false).rows).toHaveLength(1)
   })
 
   test('it counts what it leaves out', () => {

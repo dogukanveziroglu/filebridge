@@ -563,7 +563,7 @@ func (v *view) read(of *folder, dir Node, listing wire.Listing, before *lines, b
 	})
 	l.hasOthers = l.hasOthers || len(dead) > 0
 	if of.key.name == "" {
-		l.leadsBack = v.leadsBack(dir, entries, of.epoch)
+		l.leadsBack = v.leadsBack(dir, entries, of.epoch, listing.FollowsLinks)
 	}
 	loses := func(format, name string) {
 		if l.lost == "" {
@@ -655,7 +655,7 @@ type print struct {
 
 // leadsBack reports whether a folder has the content of one above it, and remembers its own. A list from before everything was forgotten
 // can be that of another server, so it is compared with nothing, and nothing is remembered of it.
-func (v *view) leadsBack(dir Node, entries []wire.Entry, epoch int) bool {
+func (v *view) leadsBack(dir Node, entries []wire.Entry, epoch int, followsLinks bool) bool {
 	own := &print{key: printKey{v, dir.Path}, print: names.PrintOf(entries), mtime: dir.MTime}
 	c := v.common
 	var way []names.Step
@@ -681,5 +681,5 @@ func (v *view) leadsBack(dir Node, entries []wire.Entry, epoch int) bool {
 		path, mtime = above, known.mtime
 	}
 	c.mu.Unlock()
-	return names.LeadsBack(entries, slices.Values(way)) > 0
+	return names.LeadsBack(entries, followsLinks, slices.Values(way)) > 0
 }

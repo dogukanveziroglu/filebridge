@@ -567,8 +567,8 @@ func TestOtherPaths(t *testing.T) {
 	if err := errors.Join(os.MkdirAll(in("a/x/y"), 0o700), os.Symlink("a", in("second")), os.Symlink("a/x", in("third")), os.MkdirAll(in("ab/x"), 0o700)); err != nil {
 		t.Skipf("no links here: %v", err)
 	}
-	table := []mount{{"9", "/", in("a")}, {"1", "/", in("a")}, {"2", "/", base}, {"1", "/", in("second")}, {"1", "/x", in("third")},
-		{"1", "/", in("nowhere")}, {"1", "/x/yy", in("ab")}, {"1", "/", in("ab")}, {"9", "/", in("second")}}
+	table := []mount{{"9", "/", in("a"), "ext4"}, {"1", "/", in("a"), "ext4"}, {"2", "/", base, "ext4"}, {"1", "/", in("second"), "ext4"}, {"1", "/x", in("third"), "ext4"},
+		{"1", "/", in("nowhere"), "ext4"}, {"1", "/x/yy", in("ab"), "ext4"}, {"1", "/", in("ab"), "ext4"}, {"9", "/", in("second"), "ext4"}}
 	for name, want := range map[string][]string{
 		"a/x/y": {in("second/x/y"), in("third/y")}, "a/x": {in("second/x")}, "ab": nil, "a/missing": nil,
 	} {

@@ -1,6 +1,8 @@
 import type { Sort } from '../../components/VirtualList'
 import { isTrash } from '../../engine/trash'
 import type { Entry, Location, Transfer } from '../../engine/types'
+import type { Followed } from '../../engine/walks'
+import { fitting } from '../../lib/match'
 import { doingOf } from '../transfers/words'
 import { parentOf } from './place'
 
@@ -16,6 +18,8 @@ export interface Row {
   leaving?: string
   /** It was cut, and moves as soon as somebody pastes it. */
   isCut?: boolean
+  /** What is known of the size of a folder, if somebody wants to know it. */
+  size?: Followed
 }
 
 /** Gives every entry a key of its own, also if two of them have the same name. */
@@ -50,12 +54,17 @@ export function nameOrder(languages: readonly string[]): (a: string, b: string) 
 
 /**
  * Sorts a copy of the rows. Folders are always first, and what the engine does not know is
- * always last, so that an unknown size does not look like the smallest one.
+ * always last, so that an unknown size does not look like the smallest one. `counted` are the sizes of folders, by path.
  */
-export function sortRows(rows: readonly Row[], sort: Sort, compare: (a: string, b: string) => number): Row[] {
+export function sortRows(
+  rows: readonly Row[],
+  sort: Sort,
+  compare: (a: string, b: string) => number,
+  counted?: ReadonlyMap<string, number>,
+): Row[] {
   const sign = sort.descending ? -1 : 1
   const valueOf = ({ entry }: Row): number | null => {
-    if (sort.column === 'size') return entry.kind === 'file' ? entry.size : null
+    if (sort.column === 'size') return entry.kind === 'file' ? entry.size : (counted?.get(entry.path) ?? null)
     const time = sort.column === 'mtime' && entry.mtime !== null ? Date.parse(entry.mtime) : Number.NaN
     return Number.isNaN(time) ? null : time
   }
@@ -65,19 +74,13 @@ export function sortRows(rows: readonly Row[], sort: Sort, compare: (a: string, 
     .toSorted((a, b) => {
       if (a.folder !== b.folder) return a.folder ? -1 : 1
       if (sort.column === 'name') return sign * byName(a.row, b.row)
+      if (sort.column === 'folder') return sign * compare(parentOf(a.row.entry.path), parentOf(b.row.entry.path)) || byName(a.row, b.row)
       if (a.value === b.value) return byName(a.row, b.row)
       if (a.value === null) return 1
       if (b.value === null) return -1
       return sign * (a.value - b.value)
     })
     .map(({ row }) => row)
-}
-
-const marks = /[\u0300-\u036f]/g
-
-/** A text for searching: "Çalışma" and "calisma" are the same, and so are I, İ, ı and i. */
-export function fold(text: string): string {
-  return text.normalize('NFKD').replace(marks, '').toLowerCase().replaceAll('ı', 'i')
 }
 
 export interface Visible {
@@ -97,8 +100,8 @@ export interface Visible {
 export function visibleRows(rows: readonly Row[], filter: string, showHidden: boolean): Visible {
   const own = showHidden ? rows : rows.filter(({ entry }) => !isTrashFolder(entry))
   const all = showHidden ? rows : own.filter(({ entry }) => !entry.name.startsWith('.'))
-  const wanted = fold(filter)
-  const matching = wanted === '' ? all : all.filter(({ entry }) => fold(entry.name).includes(wanted))
+  const fits = fitting(filter)
+  const matching = filter === '' ? all : all.filter(({ entry }) => fits(entry.name))
   return {
     rows: matching,
     hidden: own.length - all.length,
@@ -142,5 +145,14 @@ export function markLeaving(rows: readonly Row[], leaving: Leaving): readonly Ro
   return rows.map((row) => {
     const word = leaving.get(row.entry.path)
     return word === undefined ? row : { ...row, leaving: word }
+  })
+}
+
+/** The same rows, with what is known of the sizes of folders. */
+export function markSizes(rows: readonly Row[], sizes: ReadonlyMap<string, Followed>): readonly Row[] {
+  if (sizes.size === 0) return rows
+  return rows.map((row) => {
+    const size = row.entry.kind === 'folder' && row.problem === null ? sizes.get(row.entry.path) : undefined
+    return size === undefined ? row : { ...row, size }
   })
 }

@@ -233,6 +233,7 @@ func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, 
 			Transfers:   b.Transfers(),
 			Volumes:     b.Volumes(),
 			Changes:     b.Changes(),
+			Walks:       b.Walks(),
 			Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: rawKey}},
 			Address:     address,
 			Logger:      logger,
@@ -333,11 +334,12 @@ type core interface {
 	Volumes() api.Volumes
 	Changes() api.Changes
 	VolumeSupport() wire.VolumeSupport
+	Walks() api.Walks
 	// StoreOpened is called once the store can be used, at the start or later.
 	StoreOpened()
 	// Warnings returns the problems the user should know about.
 	Warnings() []string
-	// Close stops the volumes and the transfers and closes everything. Each step takes stopLimit at most.
+	// Close stops the walks, the volumes and the transfers and closes everything. Each step takes stopLimit at most.
 	Close() error
 }
 

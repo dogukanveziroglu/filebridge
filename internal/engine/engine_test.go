@@ -57,6 +57,8 @@ func (f *fakeCore) Changes() api.Changes {
 	return fakeChanges{}
 }
 
+func (f *fakeCore) Walks() api.Walks { return nil }
+
 func (f *fakeCore) VolumeSupport() wire.VolumeSupport { return wire.VolumeSupport{} }
 
 func (f *fakeCore) StoreOpened() {

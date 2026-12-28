@@ -2,7 +2,7 @@
 
 The engine is the Go program behind every filebridge app. It embeds rclone, owns all connections and state, and serves a private HTTP API to the command line tool, the web screens, and the macOS and Windows shells. `PLAN.md` holds the product decisions, `docs/coverage.md` the feature checklist.
 
-Built are the engine with its encrypted store, copying with its queue, the command line and the web screens, as listed in section 13; only the File Provider trial is missing there. Of phase 2, connections can be folders of this computer on Linux, in which programs can read, and also save if the user wants that ([volumes.md](volumes.md)). Later parts are contracts to build against and say so. Written in December 2026 for Go 1.27.5 and rclone v1.76.1; source references such as `fs/newfs.go:87` are relative to that rclone tree. "Tested" means a throwaway program confirmed it on Linux while this document was written. "Unverified" means nobody has confirmed it yet.
+Built are the engine with its encrypted store, copying with its queue, the command line and the web screens, as listed in section 13; only the File Provider trial is missing there. Of phase 2, connections can be folders of this computer on Linux, in which programs can read, and also save if the user wants that ([volumes.md](volumes.md)). Names can be looked for in all folders below one, sizes of folders can be worked out, and the screens cut, copy, paste, duplicate and make empty files ([browser.md](browser.md)). Later parts are contracts to build against and say so. Written in December 2026 for Go 1.27.5 and rclone v1.76.1; source references such as `fs/newfs.go:87` are relative to that rclone tree. "Tested" means a throwaway program confirmed it on Linux while this document was written. "Unverified" means nobody has confirmed it yet.
 
 ## 1. Goals and non-goals
 
@@ -66,6 +66,7 @@ Start order: clean the environment (section 4), take the locks (if an engine tha
 | `internal/rcl/safety` | our own layer around a backend: read-only, append-only, recorded listing errors | 1 |
 | `internal/changes`, `internal/spool` | what programs have written in such folders and what is not at the server yet: the tables with their rules, and the files; see [volumes.md](volumes.md) | 2 |
 | `internal/volume`, with `fusefront` below it | folders of connections as folders of this computer: names, lists, streams and mounts, and FUSE for Linux; see [volumes.md](volumes.md) | 2 |
+| `internal/walk` | goes through all folders below a place, to find something or to add up the sizes; does not import rclone; see [browser.md](browser.md) | 2 |
 | `internal/items`, `internal/watch`, `internal/content` | item ids, change detection, verified local copies | 3 |
 | `ui/` | the web screens in TypeScript and React; `ui/README.md` describes them | 1 |
 | `apple/`, `windows/` | Swift (0 trial, 3), Windows shell (6) | |
@@ -397,7 +398,7 @@ A draft has `state`, `step`, `question`, `sign_in`, `note` (what the provider ha
 | `GET /v1/ui/tickets/{id}` | the same without `ticket`; the id is a hash of the ticket and no secret |
 | `POST /v1/ui/session` `{ticket}` | 201 `{token, client, proof_key}`; no token needed; a wrong, old or used ticket answers 401 `unauthorized` |
 
-Later in phase 1, `check` also returns the capabilities (section 8). Reserved for later phases: `/v1/clients`. The routes of `/v1/volumes` and `/v1/changes` are in sections 7 and 11 of [volumes.md](volumes.md).
+Later in phase 1, `check` also returns the capabilities (section 8). Reserved for later phases: `/v1/clients`. The routes of `/v1/volumes` and `/v1/changes` are in sections 7 and 11 of [volumes.md](volumes.md), and those of `/v1/walks` in section 5 of [browser.md](browser.md).
 
 **Form schema.** Each field has `name`, `kind` (text, password, bool, int, float, size, duration, time, tristate, list, choice, multi_choice, encoding, connection_ref), help, default, `required`, `advanced`, `class`, `choices`, `only_choices` and `provider` (rclone's filter, including the `!A,B` form). An unknown type becomes `text`. Fields are a list, not a map: `koofr.password` exists three times with different provider filters. Hidden backends are left out. Options that rclone hides from its own form are included as `advanced`, so that clients know the class of everything that can be stored.
 
@@ -974,6 +975,8 @@ filebridge connections change ID [--label NAME] [--note TEXT|-] [--group NAME]..
                                  [--root PATH] [-o name=value]... [--secret NAME]... [--same-files] [--make-public]
 filebridge connections copy ID --label NAME ...               a second one with the same sign-in, and all that a change can have
 filebridge ls ID[:PATH]                  shows a challenge and asks before trusting a server
+filebridge find PATH [TEXT]              looks in all folders below; [--files | --folders] [--larger SIZE] [--newer DAY] [--long] [--yes]
+filebridge size PATH...                  adds up everything below; [--yes]
 filebridge trust CHALLENGE [--replace]   the same for scripts
 filebridge cp SOURCE... [TARGET]         copies into the folder TARGET, or one source into the folder for downloads of its connection; [--skip-existing | --replace | --update] [--detach]
 filebridge mv SOURCE... TARGET           moves into the folder TARGET, also of another connection; [--skip-existing] [--yes] [--detach]
@@ -994,7 +997,7 @@ filebridge transfers [ID]                also: pause ID | resume ID | cancel ID 
 
 The commands below `connections` take the whole name of a connection too. If several have it, they do nothing and list the IDs.
 
-A place in `cp`, `mv`, `rename`, `rm`, `mkdir`, `touch` and `ui` is `ID:PATH` or a path on this computer. With a `/` after the name of a symbolic link, what it leads to is copied. `mv`, `rename` and `rm` refuse that form, and `.` and `..`, so that they never touch something that nobody has named. `cp` follows the transfer to its end by asking for its state, and prints what was not copied and why. It exits with 0 if everything was copied or is unchanged, with 4 if nothing has failed but something was skipped, and with 1 otherwise. Ctrl+C pauses the transfer and says how to go on. A question about a server key is asked at the terminal, and the transfer goes on after the answer.
+A place in `cp`, `mv`, `rename`, `rm`, `mkdir`, `touch`, `find`, `size` and `ui` is `ID:PATH` or a path on this computer. With a `/` after the name of a symbolic link, what it leads to is copied. `mv`, `rename` and `rm` refuse that form, and `.` and `..`, so that they never touch something that nobody has named. `cp` follows the transfer to its end by asking for its state, and prints what was not copied and why. It exits with 0 if everything was copied or is unchanged, with 4 if nothing has failed but something was skipped, and with 1 otherwise. Ctrl+C pauses the transfer and says how to go on. A question about a server key is asked at the terminal, and the transfer goes on after the answer.
 
 `mv`, `rename` and `rm` ask at a terminal before an object store copies 1,000 files or more, or needs 10,000 requests or more for that, or if nobody knows how much it is. `--yes` answers that.
 

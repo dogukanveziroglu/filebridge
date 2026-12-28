@@ -114,18 +114,20 @@ export function FilesScreen() {
   }
 
   const start = async (picked: Picked, task: Task) => {
-    if (!(await tasks.run(picked, task))) return
+    const { rows } = await tasks.run(picked, task)
     // What is on its way is not selected any more, so that the same key does not take it twice.
-    for (const pane of [left, right]) pane.deselect(picked.from, picked.rows)
+    for (const pane of [left, right]) pane.deselect(picked.from, rows)
   }
 
   const clipboard = useClipboard(focused, pickedIn, async ({ operation, picked }, side) => {
-    const { place: target, view } = panes[side]
-    if (!target || !view.folder) {
-      toast({ text: 'Nothing was pasted, because this folder has not been read.', tone: 'danger' })
+    const { place: target, view, search } = panes[side]
+    if (!target || !view.folder || search) {
+      const why = search ? 'this pane shows what a search has found, from many folders. Go back to the folder first' : 'this folder has not been read'
+      toast({ text: `Nothing was pasted, because ${why}.`, tone: 'danger' })
       return false
     }
-    return tasks.run(picked, operation === 'copy' ? { operation, target, onConflict } : { operation, target, onConflict, seen: seenIn(side) })
+    const { isWhole } = await tasks.run(picked, operation === 'copy' ? { operation, target, onConflict } : { operation, target, onConflict, seen: seenIn(side) })
+    return isWhole
   })
 
   // A drag that has ended somewhere else has only looked into the folders that it has opened.
@@ -135,7 +137,7 @@ export function FilesScreen() {
     const [toLeft, toRight] = sides.map((side) => {
       const trail = opened.get(side)
       // The list begins at the folder that was opened, and not at its top.
-      if (trail) panes[side].setTrail({ ...trail, from: panes[side].place })
+      if (trail) panes[side].settle({ ...trail, from: panes[side].place })
       const place = trail ? placeAt(trail) : panes[side].place
       return place && placeText(place)
     })
@@ -250,7 +252,7 @@ export function FilesScreen() {
         }}
         onNew={add}
         onDuplicate={() => {
-          if (picked && picked.rows.length > 0) void start(picked, { operation: 'copy', target: picked.from, onConflict })
+          if (picked && picked.rows.length > 0) void start(picked, { operation: 'copy', target: null })
         }}
         clip={clip}
         onTake={(operation) => picked && clipboard.take(operation, picked)}
@@ -272,6 +274,7 @@ export function FilesScreen() {
         dropNote={copyNote === undefined ? undefined : 'A drop keeps both'}
         onDrop={(held, target, operation) => {
           held.opened.delete(side)
+          pane.settle()
           if (operation === 'copy') {
             void start(held, { operation, target, onConflict })
             return

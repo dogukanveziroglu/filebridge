@@ -1,22 +1,26 @@
 import { isTemporary, isTrash } from '../../engine/trash'
 import type { Entry, Location, NewTransfer, Source } from '../../engine/types'
+import { formatCount } from '../../lib/format'
 import { isWithin } from '../../lib/paths'
 import { visibleText } from '../../lib/text'
-import { samePlace } from './place'
+import { parentOf, placeText, samePlace, stepsTo } from './place'
 import type { Row } from './rows'
 import type { Rule, SafeRule } from './saved'
 
-/** The rows of one folder that somebody wants to copy, move or delete. */
+/** The rows that somebody wants to copy, move or delete. */
 export interface Picked {
+  /** The folder of the list. If that shows what a search has found, the rows are in it or anywhere below. */
   from: Location
   rows: readonly Row[]
-  /** True if everything was selected, but not everything has been read yet. */
-  partial?: boolean
+  /** True if everything was selected, but not everything has been read yet, or found. */
+  partial?: boolean | 'search'
 }
 
 /** What to do with them. */
 export type Task =
   | { operation: 'copy'; target: Location; onConflict: Rule }
+  /** A second copy of each, beside it. */
+  | { operation: 'copy'; target: null }
   /** Nothing is ever replaced by a move. `seen` are the entries of the target folder that are known, without those that are on their way out. */
   | { operation: 'move'; target: Location; onConflict: SafeRule; seen: readonly Entry[] }
   | { operation: 'delete' }
@@ -27,16 +31,51 @@ export const verbs: Record<Task['operation'], { plain: string; past: string; sub
   delete: { plain: 'delete', past: 'deleted', subject: 'The deletion' },
 }
 
+/** Without those that go along with a folder among them. A search finds a folder and what is in it, and nothing must go or count twice. */
+export function withoutNested(rows: readonly Row[]): readonly Row[] {
+  let own = known.get(rows)
+  if (!own) known.set(rows, (own = leaveNested(rows)))
+  return own
+}
+
+// Everything that is dragged asks for it with each move of the pointer, and that can be 10,000 hits.
+const known = new WeakMap<readonly Row[], readonly Row[]>()
+
+function leaveNested(rows: readonly Row[]): readonly Row[] {
+  const folders = new Set(rows.filter(({ entry, problem }) => entry.kind === 'folder' && problem === null).map(({ entry }) => entry.path))
+  return folders.size === 0 ? rows : rows.filter(({ entry }) => !stepsTo(parentOf(entry.path)).some((above) => folders.has(above)))
+}
+
+/** The folder that something is in. What a search has found is not directly in the folder of the list. */
+const folderOf = (from: Location, { path }: Entry): Location => ({ ...from, path: parentOf(path) })
+
+/** Whether all of it is directly in a folder already. */
+export function areIn({ from, rows }: Picked, target: Location): boolean {
+  const own = withoutNested(rows)
+  return own.length > 0 && own.every(({ entry }) => samePlace(folderOf(from, entry), target))
+}
+
+/** Each folder needs a transfer of its own for second copies, and nobody could follow very many. */
+const mostFolders = 100
+
 /** Why this cannot be done with these rows, or null if it can. */
-export function refusal({ from, rows, partial }: Picked, task: Pick<Task, 'operation'> & { target?: Location }): string | null {
+export function refusal(picked: Picked, task: Pick<Task, 'operation'> & { target?: Location | null }): string | null {
+  const { from, partial } = picked
   const { plain, past } = verbs[task.operation]
   const { target } = task
+  const isMove = task.operation === 'move'
   // A copy beside the original gets another name.
-  if (task.operation === 'move' && target && samePlace(from, target)) return 'The files are in this folder already.'
+  if (isMove && target && areIn(picked, target)) return 'The files are in this folder already.'
   if (partial) {
     const verb = plain.slice(0, 1).toUpperCase() + plain.slice(1)
-    return `You have selected everything, but this folder is still being read. ${verb} it when the list is complete.`
+    return `You have selected everything, but ${partial === 'search' ? 'the search still goes on' : 'this folder is still being read'}. ${verb} it when the list is complete.`
   }
+  const rows = withoutNested(picked.rows)
+  const folders = target === null ? new Set(rows.map(({ entry }) => parentOf(entry.path))).size : 0
+  if (folders > mostFolders) return `These are in ${formatCount(folders)} folders, and second copies can be made in ${mostFolders} at a time. Select fewer.`
+  // They would only get other names there.
+  const there = isMove && target ? rows.find(({ entry }) => samePlace(folderOf(from, entry), target)) : undefined
+  if (there) return `"${visibleText(there.entry.name)}" is in this folder already. Leave it out to move the others.`
   const itself =
     from.connection === target?.connection &&
     rows.find(({ entry }) => entry.kind === 'folder' && isWithin(entry.path, target.path))
@@ -68,7 +107,7 @@ export function targetHas(seen: readonly Entry[]): string | undefined {
 const mostBytes = 1_000_000
 
 /**
- * The requests for a task: one, or a few if there are very many files. Rows that the engine
+ * The requests for a task: one for each folder that gets something, or a few if there are very many files. Rows that the engine
  * cannot be asked for exactly are not in them. Taking another file with the same name instead,
  * and calling that done, would be worse than leaving it out.
  */
@@ -79,29 +118,35 @@ export function requestsFor(
 ): { requests: NewTransfer[]; leftOut: Row[] } {
   const encoder = new TextEncoder()
   const requests: NewTransfer[] = []
-  let room = 0
-  for (const { entry, problem } of rows) {
+  /** The last request for each place, and how much it can still take. */
+  const last = new Map<string, { request: NewTransfer; room: number }>()
+  const has = task.operation === 'move' ? targetHas(task.seen) : undefined
+  const own = withoutNested(rows)
+  for (const { entry, problem } of own) {
     if (problem !== null) continue
     const source = task.operation === 'copy' ? { connection: from.connection, path: entry.path } : sourceOf(from, entry)
     const bytes = encoder.encode(JSON.stringify(source)).length + 1
-    let request = requests.at(-1)
-    if (!request || bytes > room) {
-      request = emptyRequest(task)
-      requests.push(request)
-      room = limit
+    const goal = goalOf(task, folderOf(from, entry))
+    const key = `${goal.target && placeText(goal.target)} ${goal.on_conflict}`
+    let to = last.get(key)
+    if (!to || bytes > to.room) {
+      to = { request: { operation: task.operation, sources: [], ...goal, ...(has !== undefined && { target_has: has }) }, room: limit }
+      last.set(key, to)
+      requests.push(to.request)
     }
-    request.sources.push(source)
-    room -= bytes
+    to.request.sources.push(source)
+    to.room -= bytes
   }
-  return { requests, leftOut: rows.filter(({ problem }) => problem !== null) }
+  return { requests, leftOut: own.filter(({ problem }) => problem !== null) }
 }
 
-function emptyRequest(task: Task): NewTransfer {
+/** Where something in `folder` goes, and what happens if its name is taken there. */
+function goalOf(task: Task, folder: Location): Pick<NewTransfer, 'target' | 'on_conflict'> {
   const { operation } = task
-  if (operation === 'delete') return { operation, sources: [] }
-  const { target, onConflict } = task
-  const has = operation === 'move' ? targetHas(task.seen) : undefined
-  return { operation, sources: [], target, ...(has !== undefined && { target_has: has }), on_conflict: onConflict }
+  if (operation === 'delete') return {}
+  // In its own folder, a copy can only be a second one, whatever is chosen for names that exist.
+  if (operation === 'copy' && (task.target === null || samePlace(task.target, folder))) return { target: folder, on_conflict: 'keep_both' }
+  return { target: task.target, on_conflict: task.onConflict }
 }
 
 /** What to tell the user about rows that were left out. */

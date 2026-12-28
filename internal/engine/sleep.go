@@ -68,6 +68,7 @@ func (c *realCore) sleep(isAsleep bool) {
 	}
 	c.volumes.Sleep(false)
 	c.queue.Awake()
+	c.walks.Awake()
 }
 
 func (s *sleeper) look() {

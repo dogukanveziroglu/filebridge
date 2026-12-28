@@ -7,11 +7,11 @@ import { type EngineError, errorTitle, fromPayload, isUnsure, toEngineError } fr
 import { useEngine } from '../../engine/hooks'
 import { needsUser } from '../../engine/store'
 import type { Entry, Location, Transfer } from '../../engine/types'
-import { formatCount } from '../../lib/format'
+import { plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
 import { hasEnded, isAtOriginals, isBeingFinished, isReplacing, isTooEarly, oldVersionsOf, unsettledOf } from '../transfers/words'
 import { mustBeSame } from './moved'
-import { pathIn, placeText, samePlace } from './place'
+import { pathIn, placeText, stepsTo } from './place'
 import { leftOutText, type Picked, refusal, requestsFor, sourceOf, type Task, verbs } from './requests'
 import type { Row } from './rows'
 import { useSizeQuestion } from './SizeQuestion'
@@ -39,6 +39,13 @@ interface Undoable {
   lost: boolean
   undoing: boolean
 }
+
+/** What has become of a wish: whether all of it is on its way, and the rows that are. */
+interface Begun {
+  isWhole: boolean
+  rows: readonly Row[]
+}
+const nothingBegun: Begun = { isWhole: false, rows: [] }
 
 /** Longer than a server needs for a new name, and shorter than the patience in front of a dialog. */
 const patience = 3_000
@@ -104,30 +111,29 @@ export function useTasks() {
     }
   }
 
-  /** Starts a copy, a move or a delete. The result is true if all of it has started. */
-  const run = async (picked: Picked, wanted: Task): Promise<boolean> => {
-    // In its own folder, a copy can only be a second one, whatever is chosen for names that exist.
-    const isSecond = wanted.operation === 'copy' && samePlace(picked.from, wanted.target)
-    const task: Task = isSecond ? { ...wanted, onConflict: 'keep_both' } : wanted
+  /** Starts a copy, a move or a delete. The result says whether all of it has started, and with which rows. */
+  const run = async (picked: Picked, task: Task): Promise<Begun> => {
     const refused = refusal(picked, task)
     if (refused !== null) {
       toast({ text: refused, tone: 'danger' })
-      return false
+      return nothingBegun
     }
     const started: Transfer[] = []
+    const wanted = requestsFor(picked, task)
     // It can wait for others or for an answer, and is only about what the user has seen.
     const look = lookAt([picked.from, 'target' in task ? task.target : null])
-    const turn = inTurn(wishFor(picked, task), () => start(picked, task, started, look))
-    if (turn === null) return false
+    const turn = inTurn(wishFor(picked, task), () => start(picked, task, wanted, started, look))
+    if (turn === null) return nothingBegun
     if (task.operation === 'delete') remember('delete', started, turn)
     else if (task.operation === 'move') remember(task.target.connection === picked.from.connection ? 'move' : 'away', started, turn)
-    else if (isReplacing({ operation: task.operation, on_conflict: task.onConflict })) remember('copy', started, turn)
-    return (await turn) === null && started.length > 0
+    else if (wanted.requests.some(({ on_conflict: rule }) => rule && isReplacing({ operation: 'copy', on_conflict: rule }))) remember('copy', started, turn)
+    if ((await turn) === null && started.length > 0) return { isWhole: true, rows: picked.rows }
+    const paths = new Set(started.flatMap(({ sources }) => sources.map(({ path }) => path)))
+    return { isWhole: false, rows: picked.rows.filter(({ entry }) => stepsTo(entry.path).some((step) => paths.has(step))) }
   }
 
   /** Adds the transfers to `started` as they come, and returns the error that has ended it. */
-  const start = async (picked: Picked, task: Task, started: Transfer[], look: () => void): Promise<EngineError | null> => {
-    const { requests, leftOut: rows } = requestsFor(picked, task)
+  const start = async (picked: Picked, task: Task, { requests, leftOut: rows }: ReturnType<typeof requestsFor>, started: Transfer[], look: () => void): Promise<EngineError | null> => {
     const leftOut = leftOutText(rows, task.operation)
     const name = picked.rows.length === 1 ? picked.rows[0]?.entry.name : undefined
     try {
@@ -145,7 +151,10 @@ export function useTasks() {
         // One after the other, because each of them can be the one that fails.
         started.push(await engine.startTransfer(request))
       }
-      if (requests.length > 1) toast({ text: `This is a lot, so it became ${requests.length} transfers.` })
+      const folders = new Set(requests.map(({ target }) => target && placeText(target))).size
+      if (folders > 1) toast({ text: `These are in ${folders} folders, and each of them has a transfer of its own.` })
+      // What is in the target already gets a second copy, by a transfer of its own.
+      else if (requests.length > new Set(requests.map(({ on_conflict: rule }) => rule)).size) toast({ text: `This is a lot, so it became ${requests.length} transfers.` })
       if (leftOut !== '') toast({ text: leftOut, tone: 'danger' })
     } catch (err) {
       error = toEngineError(err)
@@ -367,7 +376,7 @@ function failureText(
 ): string {
   const { past, subject } = verb
   const entries = started.reduce((sum, { sources }) => sum + sources.length, 0)
-  const some = `Only the first ${formatCount(entries)} entries are being ${past}.`
+  const some = `Only ${plural(entries, 'entry', 'entries')} ${entries === 1 ? 'is' : 'are'} being ${past}.`
   // What a program has saved and nobody has sent is no transfer, and the message says what to do.
   if (error.code === 'in_use' && error.details?.changes === undefined) {
     if (name !== undefined) return `"${visibleText(name)}" was not ${past}: another transfer still works with it.`

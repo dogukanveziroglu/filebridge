@@ -21,6 +21,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
 	"github.com/dogukanveziroglu/filebridge/internal/volume/fusefront"
+	"github.com/dogukanveziroglu/filebridge/internal/walk"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -37,6 +38,7 @@ type realCore struct {
 	objects objects
 	volumes *volume.Service
 	front   volume.Front
+	walks   *walk.Service
 	sleeper *sleeper
 	uses    *uses
 	// using makes sure that no connection is deleted or led somewhere else while a new transfer or a volume begins to use it.
@@ -99,6 +101,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, stateDir, mounts string,
 	if err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
+	c.walks = walk.New(walked{c.files, c.Service}, c.queue)
 	c.sleeper = c.newSleeper(cfg.Logger)
 	c.imports = imported.New(imported.Config{
 		Store: cfg.Store, Connections: c.Service, Runtime: c.runtime, Catalog: catalog.Catalog{}, Redactor: cfg.Redactor, MayOpen: shown.mayOpen,
@@ -385,7 +388,7 @@ func (c *realCore) Warnings() []string {
 	return slices.Concat(c.runtime.Warnings(), c.db.Warnings(), c.warnings, c.volumes.Warnings())
 }
 
-// Close stops the sign-ins, the volumes and the transfers first, so that they end in good order, and closes the database
+// Close stops the sign-ins, the walks, the volumes and the transfers first, so that they end in good order, and closes the database
 // last. It also works if the start has failed half-way.
 func (c *realCore) Close() error {
 	within := func(limit time.Duration, end func(context.Context) error) error {
@@ -400,6 +403,9 @@ func (c *realCore) Close() error {
 	}
 	if c.sleeper != nil {
 		c.sleeper.close()
+	}
+	if c.walks != nil {
+		c.walks.Close()
 	}
 	if c.volumes != nil {
 		errs = append(errs, within(stopLimit+5*time.Second, c.volumes.Close)) // programs have 5 seconds to close what they write

@@ -33,6 +33,7 @@ import type {
   NewSession,
   NewTransfer,
   NewVolume,
+  NewWalk,
   Provider,
   ProviderSummary,
   RestoreTrash,
@@ -45,6 +46,7 @@ import type {
   TrustDecision,
   Volume,
   VolumeChange,
+  Walk,
 } from './types'
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>
@@ -195,6 +197,24 @@ export class EngineClient {
   /** Makes an empty file. Whatever has the name already stays as it is, and the error is `exists`. */
   createFile(id: string, body: NewFile): Promise<Entry> {
     return this.json('POST', path`/v1/connections/${id}/files`, { body })
+  }
+
+  /** Begins a way through all folders below some places. Use WalkFollower (walks.ts), which follows it to its end. */
+  startWalk(body: NewWalk): Promise<Walk> {
+    return this.json('POST', '/v1/walks', { body })
+  }
+
+  /** The walk, with the hits behind a cursor. Those before it are gone then. */
+  walk(id: string, cursor: string | null): Promise<Walk> {
+    return this.json('GET', path`/v1/walks/${id}`, { query: { cursor } })
+  }
+
+  async goOnWithWalk(id: string): Promise<void> {
+    await this.send('POST', path`/v1/walks/${id}/go_on`)
+  }
+
+  async stopWalk(id: string): Promise<void> {
+    await this.send('DELETE', path`/v1/walks/${id}`)
   }
 
   transfers(signal?: AbortSignal): Promise<Transfer[]> {

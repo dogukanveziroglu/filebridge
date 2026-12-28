@@ -378,13 +378,15 @@ func TestMovesInBrowser(t *testing.T) {
 	compareTrees(t, "the server", got, want)
 }
 
-// New files, second copies, the clipboard and dragging, beginning in a folder of a server; ui/e2e/browse.spec.ts.
+// New files, second copies, the clipboard, dragging, and hits from two folders, beginning in a folder of a server; ui/e2e/browse.spec.ts.
 func TestBrowseInBrowser(t *testing.T) {
 	home := t.TempDir()
 	s := startScreens(t, "HOME="+home)
 	put(t, home, map[string]string{"Inbox/2026/": "", "=sum.csv": "1;2"})
 	server := overSFTP(s.engine, t.TempDir(), "")
-	put(t, server.root, map[string]string{"web/index.html": "<p>hello", "web/img/logo.svg": "<svg/>", "web/old.css": "p {}"})
+	put(t, server.root, map[string]string{
+		"web/index.html": "<p>hello", "web/img/logo.svg": "<svg/>", "web/old.css": "p {}", "web/img/deep/plan.md": "a plan", "web/notes/plan.md": "another plan",
+	})
 	here, there := readTree(t, home), readTree(t, server.root)
 	s.browse("browse", map[string]func() any{
 		"ui":     func() any { return s.open(server.connection + ":web") },
@@ -397,12 +399,12 @@ func TestBrowseInBrowser(t *testing.T) {
 	})
 	wantTree(t, home, tree{
 		"=sum.csv": here["=sum.csv"], "Inbox/": "", "Inbox/2026/": "", "Inbox/index.html": there["web/index.html"], "Inbox/index (2).html": there["web/index.html"],
-		"Inbox/2026/old.css": there["web/old.css"],
+		"Inbox/2026/old.css": there["web/old.css"], "Inbox/2026/plan.md": there["web/img/deep/plan.md"], "Inbox/2026/plan (2).md": there["web/notes/plan.md"],
 	})
 	got := readTree(t, server.root)
 	for name, content := range got {
 		// The empty file has a time of its own, and the original of what was moved is in the trash.
-		if strings.HasPrefix(name, ".filebridge-trash/") || strings.HasPrefix(name, "web/.filebridge-trash/") {
+		if strings.Contains(name, ".filebridge-trash/") {
 			delete(got, name)
 		} else if name == "web/günlük.txt" {
 			if info, err := os.Stat(filepath.Join(server.root, name)); err != nil || info.Size() != 0 {
@@ -414,7 +416,9 @@ func TestBrowseInBrowser(t *testing.T) {
 	}
 	compareTrees(t, "the server", got, tree{
 		"web/": "", "web/index.html": there["web/index.html"], "web/index (2).html": there["web/index.html"], "web/robots.txt": there["web/robots.txt"],
-		"web/img/": "", "web/img/logo.svg": there["web/img/logo.svg"], "the new file": "",
+		"web/img/": "", "web/img/logo.svg": there["web/img/logo.svg"], "the new file": "", "web/img/deep/": "", "web/notes/": "",
+		"web/img/deep/plan.md": there["web/img/deep/plan.md"], "web/img/deep/plan (2).md": there["web/img/deep/plan.md"],
+		"web/notes/plan.md": there["web/notes/plan.md"], "web/notes/plan (2).md": there["web/notes/plan.md"],
 	})
 	if trash := server.trash(); len(trash) != 1 || trash[0].Path != "web/old.css" {
 		t.Errorf("in the trash is %+v", trash)

@@ -597,6 +597,19 @@ func TestCoreLeadsBack(t *testing.T) {
 		if _, err := b.find("loop/loop"); err != ErrLeadsBack {
 			t.Errorf("got %v", err)
 		}
+		// Without the times of folders, only a server that has links can have shown one.
+		for _, followsLinks := range []bool{false, true} {
+			b := newCoreBench(t, "")
+			b.common.files = coreListing{b.coreServer, wire.Listing{Complete: true, FollowsLinks: followsLinks, Entries: []wire.Entry{
+				{Name: "copy", Kind: wire.Folder}, {Name: "file", Kind: wire.File, Size: &size, MTime: &mtime},
+			}}}
+			if _, err := b.names(""); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := b.names("copy"); (err == ErrLeadsBack) != followsLinks {
+				t.Errorf("a server with links %v: %v", followsLinks, err)
+			}
+		}
 		for i := range mostPrints + 100 {
 			b.View.List(t.Context(), Node{Kind: wire.Folder, Path: fmt.Sprintf("folder %d", i)})
 		}

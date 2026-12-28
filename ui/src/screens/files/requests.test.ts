@@ -82,6 +82,54 @@ test('a move into the same folder, or of a folder into itself, is refused', () =
   expect(to('')).toBeNull()
 })
 
+test('what a search has found in many folders goes from each of them, and a folder takes along what is in it', () => {
+  const folder = (path: string) => entry(path, { kind: 'folder' })
+  const rows = toRows([entry('home/a/x.txt'), folder('home/a'), entry('home/ab/x.txt'), entry('home/x.txt'), entry('home/b/c/x.txt'), folder('home/b/c')])
+  const paths = (task: Task) => requestsFor({ from, rows }, task).requests.flatMap(({ sources }) => sources.map(({ path }) => path))
+  expect(paths(copy)).toEqual(['home/a', 'home/ab/x.txt', 'home/x.txt', 'home/b/c'])
+  expect(paths({ operation: 'delete' })).toEqual(['home/a', 'home/ab/x.txt', 'home/x.txt', 'home/b/c'])
+
+  const to = (operation: 'copy' | 'move', path: string, some = rows) => refusal({ from, rows: some }, { operation, target: { connection: 'local', path } })
+  // One of them is there already. A copy beside it gets another name, but nobody wants that of a move.
+  expect(to('copy', 'home/ab')).toBeNull()
+  expect(to('move', 'home/ab')).toBe('"x.txt" is in this folder already. Leave it out to move the others.')
+  expect(to('move', 'home/ab', rows.slice(2, 3))).toBe('The files are in this folder already.')
+  expect(to('move', 'home', rows.slice(0, 1))).toBeNull()
+  // What is in a selected folder is not the reason, because it goes along with that.
+  expect(to('move', 'home/a', rows.slice(0, 2))).toBe('The folder "a" cannot be moved into itself.')
+  expect(refusal({ from, rows, partial: 'search' }, { operation: 'delete' })).toContain('but the search still goes on.')
+
+  // What goes along with a folder counts for nothing else: neither for where the files are, nor for what is left out.
+  const inside = toRows([folder('home/a'), entry('home/a/x.txt'), entry('home/a/b\ufffd', { path_b64: 'aG9tZS9hL2L_' })])
+  expect(to('move', 'home', inside)).toBe('The files are in this folder already.')
+  expect(requestsFor({ from, rows: inside }, copy)).toMatchObject({ requests: [{ sources: [{ path: 'home/a' }] }], leftOut: [] })
+  // A folder that cannot be asked for takes nothing along.
+  const odd = toRows([entry('home/\ufffd', { kind: 'folder', path_b64: 'aG9tZS__' }), entry('home/\ufffd/x.txt')])
+  expect(requestsFor({ from, rows: odd }, copy)).toMatchObject({ requests: [{ sources: [{ path: 'home/\ufffd/x.txt' }] }], leftOut: [odd[0]] })
+})
+
+test('a second copy goes beside each original, with a transfer for each folder', () => {
+  const folder = (path: string) => entry(path, { kind: 'folder' })
+  const rows = toRows([entry('home/a/x.txt'), entry('home/b/x.txt'), folder('home/c'), entry('home/c/x.txt'), entry('home/a/y.txt'), entry('z')])
+  const wants = (some: typeof rows, task: Task) => requestsFor({ from, rows: some }, task).requests.map(({ sources, target: to, on_conflict: rule }) => [sources.map(({ path }) => path).join(), to?.path, rule])
+  expect(wants(rows, { operation: 'copy', target: null })).toEqual([
+    ['home/a/x.txt,home/a/y.txt', 'home/a', 'keep_both'],
+    ['home/b/x.txt', 'home/b', 'keep_both'],
+    ['home/c', 'home', 'keep_both'],
+    ['z', '', 'keep_both'],
+  ])
+  // What is in the target already can only get a second copy, whatever is chosen for names that exist. That is not about the others.
+  const into = (path: string): Task => ({ operation: 'copy', target: { connection: 'local', path }, onConflict: 'replace' })
+  expect(wants(rows.slice(0, 2), into('home/a'))).toEqual([['home/a/x.txt', 'home/a', 'keep_both'], ['home/b/x.txt', 'home/a', 'replace']])
+  // Being in the folder that was searched is not enough for that: these are further below.
+  expect(wants(rows.slice(0, 2), into('home'))).toEqual([['home/a/x.txt,home/b/x.txt', 'home', 'replace']])
+
+  const many = (count: number) => toRows(Array.from({ length: count }, (_, n) => entry(`home/${n}/x.txt`)))
+  expect(refusal({ from, rows: many(100) }, { operation: 'copy', target: null })).toBeNull()
+  expect(refusal({ from, rows: many(1_234) }, { operation: 'copy', target: null })).toBe('These are in 1,234 folders, and second copies can be made in 100 at a time. Select fewer.')
+  expect(refusal({ from, rows: many(1_234) }, { operation: 'copy', target })).toBeNull()
+})
+
 test('a move and a delete say what the list has shown, so that nothing else goes away in its place', () => {
   const time = '2026-01-02T03:04:05Z'
   const rows = toRows([entry('home/a.txt', { size: 0, mtime: time }), entry('home/a', { kind: 'folder', size: null, mtime: time })])

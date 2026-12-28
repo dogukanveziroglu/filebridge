@@ -453,6 +453,26 @@ test('with Shift, a drop moves, but only after a question', async () => {
   expect(create.mock.calls[2]?.[0]).not.toHaveProperty('target_has')
 })
 
+test('a drop on the folder that it comes from is a slip of the hand, and does not go into the one around it', async () => {
+  node('local', 'home/user').children.set('notes.txt', file(1))
+  show(documents, 'local:home/user')
+  const held = carrier()
+  fireEvent.dragStart(await row('Left', 'empty.txt'), { dataTransfer: held })
+  const own = await row('Right', 'Documents')
+  expect(drag('dragOver', pane('Right').getByRole('grid'), held)).toBe('copy')
+  expect(drag('dragOver', own, held)).toBeNull()
+  expect(document.querySelector(`.${styles['over']}`)).toBeNull()
+  drag('drop', own, held)
+  // Below a file, the folder of the pane is meant.
+  expect(drag('dragOver', await row('Right', 'notes.txt'), held)).toBe('copy')
+  await nextTurn()
+  expect(list()).toEqual([])
+  // Nobody may leave the page for a file that is dropped from the desktop, wherever that is.
+  const event = createEvent.dragOver(own, { dataTransfer: { types: ['Files'], dropEffect: '' } })
+  fireEvent(own, event)
+  expect(event.defaultPrevented).toBe(true)
+})
+
 test('a folder opens below something that is held over it, and closes again if that is dropped elsewhere', async () => {
   node('local', 'home/user').children.set('Empty', folder())
   const page = show('local:home/user', `${backup}:photos`)

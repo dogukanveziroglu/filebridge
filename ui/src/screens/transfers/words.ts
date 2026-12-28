@@ -195,7 +195,7 @@ const waitsForRoom = / go as soon as other large folders are done\. The original
 const isCounted = /^".*" is being counted, and nothing has happened to it yet\.$/s
 
 /** Whether somebody has only made second copies, beside the originals. */
-function isDuplicate({ operation, sources, target }: Transfer): boolean {
+export function isDuplicate({ operation, sources, target }: Transfer): boolean {
   return operation === 'copy' && sources.every(({ connection, path }) => connection === target?.connection && parentOf(path) === target.path)
 }
 

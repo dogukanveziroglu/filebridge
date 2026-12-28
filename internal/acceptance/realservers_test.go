@@ -267,8 +267,13 @@ func (r *realProcess) stop() {
 
 // atEveryRealServer runs a test with each server that is installed, and an engine for each.
 func atEveryRealServer(t *testing.T, test func(t *testing.T, p *place, s realServer)) {
+	t.Helper()
+	atEach(t, realServers, test)
+}
+
+func atEach(t *testing.T, servers map[string]realServer, test func(t *testing.T, p *place, s realServer)) {
 	t.Parallel()
-	for name, s := range realServers {
+	for name, s := range servers {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			test(t, s.start(start(t)), s)

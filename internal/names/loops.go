@@ -51,8 +51,9 @@ type Step struct {
 	Print func() Print
 }
 
-// mostRepeats is how many folders above it a folder without files may look like.
-const mostRepeats = 2
+// mostRepeats is how many folders above it a folder without files may look like. mostUnknown is the same if the server shows no times of
+// folders. Then only the names are left, and a folder with many files can have 0 to 9 on several levels, one for each digit of a number.
+const mostRepeats, mostUnknown = 2, 8
 
 // LeadsBack returns the folder above it that a folder seems to be, or 0: 1 is the one that it is in. Most servers follow
 // symbolic links and do not tell. A link to a folder above itself could then be read deeper
@@ -62,16 +63,25 @@ const mostRepeats = 2
 // archive all of them can have the same time. So the names alone prove nothing: there have to be
 // files, all with the same size and time, or the same names again and again.
 //
+// Most web pages with a list show no times of folders. A folder without one can only be a link if followsLinks says that this server has
+// some, see wire.Listing. Object stores show no times either, and a copy of a folder that somebody keeps in it looks the same there.
+//
 // entries is the list of the folder, and way goes up from it as far as the lists are known.
-func LeadsBack(entries []wire.Entry, way iter.Seq[Step]) int {
+func LeadsBack(entries []wire.Entry, followsLinks bool, way iter.Seq[Step]) int {
 	var own Print // as soon as somebody needs it
 	repeats, above := 0, 0
 	for step := range way {
 		above++
+		most, when := mostRepeats, step.Below.MTime
+		if when == nil {
+			if most = mostUnknown; !followsLinks {
+				continue
+			}
+		}
 		// If the two are the same folder, the way down is in both of them. This is quick
 		// to see, and hardly ever so for two that are not the same.
 		if !slices.ContainsFunc(entries, func(e wire.Entry) bool {
-			return e.Kind == wire.Folder && e.Name == step.Below.Name && e.MTime != nil && step.Below.MTime != nil && e.MTime.Equal(*step.Below.MTime)
+			return e.Kind == wire.Folder && e.Name == step.Below.Name && (e.MTime == nil && when == nil || e.MTime != nil && when != nil && e.MTime.Equal(*when))
 		}) {
 			continue
 		}
@@ -83,7 +93,7 @@ func LeadsBack(entries []wire.Entry, way iter.Seq[Step]) int {
 			continue
 		}
 		repeats++
-		if own.Files != [sha256.Size]byte{} && other.Files == own.Files || repeats > mostRepeats {
+		if own.Files != [sha256.Size]byte{} && other.Files == own.Files || repeats > most {
 			return above
 		}
 	}

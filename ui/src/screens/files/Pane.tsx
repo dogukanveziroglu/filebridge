@@ -8,6 +8,7 @@ import { type Column, VirtualList } from '../../components/VirtualList'
 import { useConnections } from '../../engine/hooks'
 import { isOnlyAWay } from '../../engine/jump'
 import type { EntryKind, Location, Operation } from '../../engine/types'
+import type { Followed } from '../../engine/walks'
 import { Icon } from '../../icons/Icon'
 import { cx } from '../../lib/cx'
 import { useKeptFocus } from '../../lib/focus'
@@ -21,9 +22,12 @@ import { type ListForm, listText, whatText } from './listText'
 import { useMoved } from './moved'
 import { NameDialog } from './NameDialog'
 import { PathBar } from './PathBar'
-import { nameOf, parentOf, placeText, samePlace, type Side, startOf } from './place'
+import { nameOf, parentOf, samePlace, type Side, startOf } from './place'
+import { withoutNested } from './requests'
 import { isTrashFolder, type Row } from './rows'
+import { NoHits, SearchBar, WalkNotes } from './SearchNotes'
 import type { PaneState } from './usePane'
+import { placeBelow, sizeText, whyNotAll } from './walkWords'
 
 const problems: Record<NonNullable<Row['problem']>, string> = {
   bytes: 'This name is not valid text. filebridge can show it, but not open or copy it yet.',
@@ -53,7 +57,7 @@ const columns: readonly Column<Row>[] = [
         {kinds[entry.kind] && <span className="visually-hidden">, {kinds[entry.kind]}</span>}
         {leaving && (
           <span className={styles['note']} data-tip={`This is ${leaving}`}>
-            <Icon name="waiting" />
+            <Icon name={leaving.startsWith('being') ? 'waiting' : leaving.startsWith('perhaps') ? 'warning' : 'check'} />
             <span className="visually-hidden">, {leaving}</span>
           </span>
         )}
@@ -79,7 +83,7 @@ const columns: readonly Column<Row>[] = [
     align: 'end',
     from: 300,
     sortable: true,
-    render: ({ entry }) => entry.kind === 'file' && formatBytes(entry.size),
+    render: ({ entry, size }) => (entry.kind === 'file' ? formatBytes(entry.size) : size && <FolderSize size={size} path={entry.path} />),
   },
   {
     id: 'mtime',
@@ -95,6 +99,25 @@ const forms: readonly [ListForm, string][] = [
   ['paths', 'Paths'],
   ['table', 'Table'],
 ]
+
+/** The folder of a hit takes the place of the numbers first. */
+const columnsIn = (folder: string): readonly Column<Row>[] => [
+  ...columns.filter(({ id }) => id === 'name'),
+  {
+    id: 'folder',
+    title: 'Folder',
+    width: 'minmax(90px, 0.8fr)',
+    sortable: true,
+    render: ({ entry }) => {
+      const above = parentOf(entry.path)
+      return above === folder ? <span className={styles['time']}>(this folder)</span> : <Name>{placeBelow(folder, above)}</Name>
+    },
+  },
+  ...columns.filter(({ id }) => id !== 'name').map((column) => ({ ...column, from: (column.from ?? 0) + 140 })),
+]
+/** A size that is not certain has more words than a number. */
+const withRoom = (all: readonly Column<Row>[]) => all.map((column) => (column.id === 'size' ? { ...column, width: '132px' } : column))
+
 const keyOf = (row: Row) => row.key
 const textOf = (row: Row) => row.entry.name
 
@@ -174,7 +197,7 @@ export function Pane({
   dropNote,
   onDrop,
 }: PaneProps) {
-  const { side, place, view, list, chosen, selected, growing } = pane
+  const { side, place, view, search, list, chosen, selected, growing } = pane
   const box = useRef<HTMLDivElement>(null)
   const filterField = useRef<HTMLInputElement>(null)
   const dragImage = useRef<HTMLDivElement>(null)
@@ -189,15 +212,22 @@ export function Pane({
   /** The last event of a drag that was about a row. The pane gets it too. */
   const overRow = useRef<Event | null>(null)
 
-  const cut = clip?.operation === 'move' && samePlace(clip.picked.from, place) ? clip : null
+  // Also in the hits of a search, and in the folder of a hit.
+  const cut = clip?.operation === 'move' && clip.picked.from.connection === place?.connection ? clip : null
   const rows = useMemo(() => {
     const keys = new Set(cut?.picked.rows.map(({ key }) => key))
     return keys.size === 0 ? list.rows : list.rows.map((row) => (keys.has(row.key) ? { ...row, isCut: true } : row))
   }, [cut, list.rows])
 
+  const folder = search && place ? place.path : null
+  const isWide = list.rows.some(({ size }) => size !== undefined && size.end !== null)
+  const shown = useMemo(() => {
+    const all = folder === null ? columns : columnsIn(folder)
+    return isWide ? withRoom(all) : all
+  }, [folder, isWide])
+
   // Every folder has a new list, and the focus has to go along to it.
   const follow = useRef(false)
-  const here = place && placeText(place)
   useLayoutEffect(() => {
     if (follow.current) focusList(side)
     follow.current = false
@@ -206,11 +236,11 @@ export function Pane({
   // "Try again" and the other buttons in place of the rows go away when they have worked.
   useKeptFocus(box, () => listOf(side))
 
-  const goTo = (path: string) => {
+  const goTo = (path: string, from?: Row) => {
     if (!place) return
     follow.current = true
     setTyping(false)
-    pane.go({ ...place, path })
+    pane.go({ ...place, path }, from)
   }
   const along = (move: (() => void) | null) => {
     if (!move) return
@@ -222,14 +252,21 @@ export function Pane({
     setTyping(false)
   }
   const above = place && place.path !== '' ? { ...place, path: parentOf(place.path) } : null
-  const open = ({ entry, problem }: Row) => {
-    if (entry.kind === 'folder' && problem !== 'bytes') goTo(entry.path)
+  const goUp = search ? pane.closeSearch : above && (() => pane.go(above))
+  const open = (row: Row) => {
+    if (row.entry.kind === 'folder' && row.problem !== 'bytes') goTo(row.entry.path, row)
+  }
+  const startSearch = () => {
+    if (!place || pane.filter === '') return
+    follow.current = true
+    pane.startSearch(pane.filter)
   }
 
-  // The one row that can get another name.
   const [first] = chosen
-  const named = chosen.length === 1 && !growing && first?.problem === null ? first : null
-  const canAdd = place !== null && view.folder !== null
+  const only = chosen.length === 1 && !growing && first?.problem === null ? first : null
+  // The one row that can get another name.
+  const named = search ? null : only
+  const canAdd = place !== null && view.folder !== null && !search
   const rename = () => {
     if (named) setAsking({ what: named, place })
   }
@@ -243,11 +280,12 @@ export function Pane({
   /** Copies the names of some rows, or more of them, for other programs. */
   const copyList = (some: readonly Row[], form: ListForm) => {
     const what = { names: 'The names of', paths: 'The paths of', table: 'A table with' }[form]
-    if (!writeClipboard(listText(some, form, pane.connection?.root))) {
+    if (!writeClipboard(listText(some, form, pane.connection?.root, search !== null))) {
       toast({ text: 'The browser does not let filebridge use the clipboard.', tone: 'danger' })
       return
     }
-    const isPart = (some.length === list.rows.length || growing) && (view.partial || !view.folder?.complete)
+    const lacks = search ? search.end === null || whyNotAll(search).length > 0 : view.partial || !view.folder?.complete
+    const isPart = (some.length === list.rows.length || growing) && lacks
     const text = `${what} ${some.length === 1 ? whatText(some) : plural(some.length, 'entry', 'entries')} can be pasted into another program.`
     toast({ text: isPart ? `${text} The list is not complete.` : text, tone: isPart ? 'danger' : 'ok' })
   }
@@ -275,7 +313,7 @@ export function Pane({
     } else if (event.altKey && event.key === 'ArrowLeft') along(pane.back)
     else if (event.altKey && event.key === 'ArrowRight') along(pane.forward)
     else if (event.key === 'Backspace' || (event.altKey && event.key === 'ArrowUp')) {
-      if (above) goTo(above.path)
+      along(goUp)
     } else if (event.key === '/') setTyping(true)
     else if (event.key === 'F6') onOther()
     else return
@@ -286,10 +324,10 @@ export function Pane({
   /** Where a drop on this row goes, or a drop next to all rows. Null if it cannot go there. */
   const targetOf = (row: Row | null): Location | null => {
     if (!place) return null
-    if (!row) return view.folder && place
-    return row.entry.kind === 'folder' && row.problem === null ? { ...place, path: row.entry.path } : null
+    if (!row) return search ? null : view.folder && place
+    return row.entry.kind === 'folder' && row.problem === null && row.leaving === undefined ? { ...place, path: row.entry.path } : null
   }
-  // First the row gets the event, and then the pane, if the row has not taken it.
+  // First the row gets the event, and then the pane, if the row has not taken it. A folder that cannot take it is meant all the same.
   const hover = (event: DragEvent, row: Row | null) => {
     const held = drag.get()
     const target = targetOf(row)
@@ -299,18 +337,23 @@ export function Pane({
     }
     if (event.defaultPrevented) return
     const operation = dropFor(event)
-    if (isDrag(event, held) && target && canDrop(held, operation, target)) {
+    const isOurs = isDrag(event, held)
+    if (isOurs && target && canDrop(held, operation, target)) {
       event.preventDefault()
       event.dataTransfer.dropEffect = operation
       setOver(row?.key ?? '')
     } else if (!row) setOver(null)
+    else if (isOurs && target) {
+      setOver(null)
+      event.stopPropagation()
+    }
   }
-  const opener = (held: Drag, { key, entry }: Row) => ({
-    key,
+  const opener = (held: Drag, row: Row) => ({
+    key: row.key,
     open: () => {
       if (drag.get() !== held || !place) return
       if (!held.opened.has(side)) held.opened.set(side, pane.saved.trail)
-      pane.peek({ ...place, path: entry.path })
+      pane.peek({ ...place, path: row.entry.path }, row)
     },
   })
   const drop = (event: DragEvent, row: Row | null) => {
@@ -318,7 +361,11 @@ export function Pane({
     const held = drag.get()
     const target = targetOf(row)
     const operation = dropFor(event)
-    if (!isDrag(event, held) || !target || !canDrop(held, operation, target)) return
+    if (!isDrag(event, held) || !target) return
+    if (!canDrop(held, operation, target)) {
+      event.stopPropagation()
+      return
+    }
     event.preventDefault()
     setOver(null)
     onDrop(held, target, operation)
@@ -364,14 +411,20 @@ export function Pane({
         <span className={styles['buttons']}>
           <IconButton icon="left" label="Back" disabled={!pane.back} onClick={() => pane.back?.()} />
           <IconButton icon="right" label="Forward" disabled={!pane.forward} onClick={() => pane.forward?.()} />
-          <IconButton icon="up" label="Folder above" disabled={!above} onClick={() => above && pane.go(above)} />
-          <IconButton icon="refresh" label="Reload" disabled={!place} busy={view.loading && view.folder !== null} onClick={view.reload} />
+          <IconButton icon="up" label={search ? 'From the search to the folder' : 'Folder above'} disabled={!goUp} onClick={() => goUp?.()} />
+          <IconButton
+            icon="refresh"
+            label="Reload"
+            disabled={!place}
+            busy={search ? search.end === null : view.loading && view.folder !== null}
+            onClick={search ? pane.searchAgain : view.reload}
+          />
         </span>
         <input
           ref={filterField}
           type="search"
-          aria-label="Filter this folder"
-          placeholder="Filter"
+          aria-label={search ? 'Search all folders below' : 'Filter this folder'}
+          placeholder={search ? 'Search' : 'Filter'}
           autoComplete="off"
           spellCheck={false}
           className={cx(styles['input'], styles['filter'])}
@@ -379,10 +432,15 @@ export function Pane({
           onChange={(event) => {
             pane.setFilter(event.target.value)
             // The matches begin at the top, wherever the list was before.
-            listOf(side)?.scrollTo({ top: 0 })
+            if (!search) listOf(side)?.scrollTo({ top: 0 })
           }}
           onKeyDown={(event) => {
-            if (event.key === 'Escape') pane.setFilter('')
+            if (event.key === 'Enter' && (event.shiftKey || (search && pane.filter !== search.text)) && pane.filter !== '') {
+              event.preventDefault()
+              startSearch()
+              return
+            }
+            if (event.key === 'Escape') pane.setFilter(search?.text ?? '')
             if (['Escape', 'Enter', 'ArrowDown'].includes(event.key)) {
               event.preventDefault()
               focusList(side)
@@ -406,13 +464,14 @@ export function Pane({
           onGo={goTo}
         />
       )}
-      <LostStart pane={pane} />
-      <ListNotes pane={pane} />
+      {!search && <LostStart pane={pane} />}
+      <SearchBar pane={pane} onSearch={startSearch} />
+      {!search && <ListNotes pane={pane} />}
       <VirtualList
-        key={here}
-        label={place ? `Files in ${visibleText(name)}` : 'Files'}
+        key={pane.listKey}
+        label={place ? `${search ? 'Found' : 'Files'} in ${visibleText(name)}` : 'Files'}
         items={rows}
-        columns={columns}
+        columns={shown}
         keyOf={keyOf}
         textOf={textOf}
         selected={selected}
@@ -428,6 +487,7 @@ export function Pane({
         onSort={pane.setSort}
         {...(pane.initialKey !== undefined && { initialKey: pane.initialKey })}
         goTo={pane.arrived}
+        {...(search && { onHold: keepRows })}
         rowProps={(row) => ({
           draggable: row.leaving === undefined,
           className: cx(over === row.key && styles['overRow'], (row.leaving !== undefined || row.isCut) && styles['leaving']),
@@ -435,8 +495,9 @@ export function Pane({
           onDragOver: (event) => hover(event, row),
           onDrop: (event) => drop(event, row),
         })}
-        empty={<NoRows pane={pane} onGo={goTo} onStop={pane.leave && (() => along(pane.leave))} />}
+        empty={search ? <NoHits pane={pane} search={search} /> : <NoRows pane={pane} onGo={goTo} onStop={pane.leave && (() => along(pane.leave))} />}
       />
+      <WalkNotes pane={pane} />
       <div className={styles['foot']}>
         <Summary pane={pane} />
         <div role="group" aria-label="Actions" className={styles['actions']}>
@@ -509,6 +570,7 @@ export function Pane({
           onTake={onTake}
           onPaste={onPaste}
           onForms={() => setMenu({ ...menu, at: { ...menu.at }, forms: true })}
+          onGoToFolder={(row) => along(() => pane.goToFolderOf(row))}
           onClose={() => setMenu(null)}
         />
       )}
@@ -561,7 +623,7 @@ function AskName({
 function RowMenu({
   row,
   at,
-  pane: { place, list, chosen, view },
+  pane: { place, list, chosen, view, search, searchAgain, sizes },
   targetName,
   canBring,
   canRename,
@@ -578,6 +640,7 @@ function RowMenu({
   onTake,
   onPaste,
   onForms,
+  onGoToFolder,
   onClose,
 }: {
   row: Row | null
@@ -601,6 +664,8 @@ function RowMenu({
   onPaste: () => void
   /** Asks in which form the list is copied. */
   onForms: () => void
+  /** Leads from a hit to the folder that it is in. */
+  onGoToFolder: (row: Row) => void
   onClose: () => void
 }) {
   const nothing = !row || chosen.length === 0
@@ -622,8 +687,17 @@ function RowMenu({
     'separator',
     { label: 'Copy the list as…', disabled: list.rows.length === 0, onSelect: onForms },
     { label: 'Select all', shortcut: 'Ctrl+A', disabled: list.rows.length === 0, onSelect: onSelectAll },
-    { label: 'Reload', icon: 'refresh', disabled: !place, onSelect: view.reload },
+    { label: 'Reload', icon: 'refresh', disabled: !place, onSelect: search ? searchAgain : view.reload },
   ]
+  const folders = chosen.filter(({ entry, problem }) => entry.kind === 'folder' && problem === null).map(({ entry }) => entry.path)
+  const open = folders.filter((path) => sizes.all.get(path)?.end === null)
+  if (place && row && open.length > 0) {
+    items.unshift({ label: 'Stop working out the size', icon: 'stop', onSelect: () => sizes.stop(open) })
+  } else if (place && row && folders.length > 0) {
+    const what = folders.length === 1 ? 'Work out the size' : `Work out the sizes of ${plural(folders.length, 'folder')}`
+    items.unshift({ label: what, onSelect: () => sizes.count(folders.map((path) => ({ ...place, path }))) })
+  }
+  if (row && search) items.unshift({ label: 'Go to its folder', icon: 'right', onSelect: () => onGoToFolder(row) })
   if (row?.entry.kind === 'folder' && row.problem !== 'bytes') {
     items.unshift({ label: 'Open', icon: 'folder', shortcut: 'Enter', onSelect: () => onOpen(row) })
   }
@@ -666,9 +740,32 @@ function ConnectionPicker({ pane: { place, connection, server, go } }: { pane: P
   )
 }
 
+/** The browser draws the list anew for every hit, and nobody has to know which row it has kept in its place. */
+const keepRows = () => {}
+
+function FolderSize({ size, path }: { size: Followed; path: string }) {
+  const { text, tip, tone } = sizeText(size, path)
+  return (
+    <span className={cx(styles['size'], tone === 'counting' && styles['time'])} data-tip={tip}>
+      {tone === 'unsure' && <Icon name="warning" className={styles['warn']} />}
+      {text}
+      <span className="visually-hidden">. {tip}</span>
+    </span>
+  )
+}
+
 /** How much there is, how much of it is selected, and what is not shown. */
-function Summary({ pane: { view, list, chosen } }: { pane: PaneState }) {
+function Summary({ pane: { view, search, list, chosen } }: { pane: PaneState }) {
   const { folder, partial } = view
+  if (search) {
+    const total = list.rows.length
+    const text = `${plural(total, 'entry', 'entries')}${search.hidden ? '' : ' · without hidden ones'}`
+    return (
+      <span className={styles['summary']}>
+        <span>{chosen.length > 0 ? selectionText(chosen, total) : text}</span>
+      </span>
+    )
+  }
   if (!folder) return <span className={styles['summary']} />
   const total = list.rows.length + list.filtered
   const parts = [
@@ -694,17 +791,22 @@ function Summary({ pane: { view, list, chosen } }: { pane: PaneState }) {
 
 function selectionText(rows: readonly Row[], total: number): string {
   const files = rows.filter(({ entry }) => entry.kind === 'file')
-  const folders = rows.filter(({ entry }) => entry.kind === 'folder').length
+  const inside = rows.filter(({ entry }) => entry.kind === 'folder').map(({ size }) => (size?.end === null ? undefined : size))
+  const folders = inside.length
   const others = rows.length - files.length - folders
-  const bytes = files.reduce((sum, { entry }) => sum + (entry.size ?? 0), 0)
-  const unknown = files.some(({ entry }) => entry.size === null)
+  // Only if the user wanted to know it, somebody has counted what is in the folders.
+  const isCounted = folders > 0 && inside.every((size) => size?.walk)
+  const sizes = (isCounted ? withoutNested(rows) : files).flatMap(({ entry, size }) =>
+    entry.kind === 'file' ? [entry.size] : entry.kind === 'folder' ? [size?.walk?.bytes ?? null] : [],
+  )
+  const bytes = sizes.reduce<number>((sum, size) => sum + (size ?? 0), 0)
+  const unknown = sizes.includes(null) || (isCounted && inside.some((size) => size && whyNotAll(size).length > 0))
   const what = [
     folders > 0 && plural(folders, 'folder'),
     files.length > 0 && plural(files.length, 'file'),
     others > 0 && plural(others, 'link or special file', 'links or special files'),
   ]
-  // Nobody has counted what is in the folders.
-  const size = files.length > 0 && `${unknown ? 'at least ' : ''}${formatBytes(bytes)}${folders > 0 ? ' without the folders' : ''}`
+  const size = sizes.length > 0 && `${unknown ? 'at least ' : ''}${formatBytes(bytes)}${folders > 0 && !isCounted ? ' without the folders' : ''}`
   const whole = rows.length < total ? ` of ${plural(total, 'entry', 'entries')}` : ''
   return `${what.filter(Boolean).join(' and ')}${whole} selected${size ? `, ${size}` : ''}`
 }

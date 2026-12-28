@@ -7,10 +7,12 @@ import { isOnlyAWay } from '../../engine/jump'
 import type { Connection, Location, Transfer } from '../../engine/types'
 import { isWithin } from '../../lib/paths'
 import { cancelledInStore, copiesFiles, isLeaving, unsettledOf } from '../transfers/words'
+import { useFolderSizes } from './folderSizes'
 import { useMoved } from './moved'
-import { cameFrom, follow, placeAt, placeText, readPlace, samePlace, type Side, startOf, step, type Trail, visit, without } from './place'
-import { keyFor, type Leaving, leavingFrom, markLeaving, nameOrder, type Row, sortRows, toRows, type Visible, visibleRows } from './rows'
+import { cameFrom, follow, parentOf, placeAt, placeText, readPlace, samePlace, type Side, startOf, step, type Trail, visit, without } from './place'
+import { keyFor, type Leaving, leavingFrom, markLeaving, markSizes, nameOrder, type Row, sortRows, toRows, type Visible, visibleRows } from './rows'
 import type { SavedPane } from './saved'
+import { markTaken, type Search, useSearch } from './useSearch'
 
 /** One of the two panes: where it is, what is in it, and what is selected. */
 export interface PaneState {
@@ -20,16 +22,29 @@ export interface PaneState {
   connection: Connection | undefined
   /** The connection in words, also when it is not in the list. */
   server: string
+  /** The folder itself, also while the list shows what a search has found below it. */
   view: FolderView & { reload: () => void }
   /** The folder that the connection should show first, if it does not exist. Then the pane has the one where the connection begins. */
   lostStart: string | null
+  /** What the list shows in place of the folder, or null. */
+  search: Search | null
+  /** Looks for a text in all folders below, and shows what it finds. */
+  startSearch: (text: string) => void
+  searchAgain: () => void
+  stopSearch: () => void
+  goOnSearching: () => void
+  closeSearch: () => void
+  /** The sizes of folders that the user wants to know, by path. */
+  sizes: ReturnType<typeof useFolderSizes>
+  /** The key of the list: another one for each folder and for each search. */
+  listKey: string | null
   /** What is visible, sorted. */
   list: Visible
   selected: ReadonlySet<string>
   select: (selected: ReadonlySet<string>) => void
   selectAll: () => void
-  /** True while everything is selected and more of it is still being read. */
-  growing: boolean
+  /** True while everything is selected and more of it is still being read, or "search" if it is still being found. */
+  growing: boolean | 'search'
   /**
    * Takes these rows of a folder out of its selection, also if the pane has another one open by then. What the user has
    * selected since stays.
@@ -53,15 +68,19 @@ export interface PaneState {
   setSort: (sort: Sort) => void
   showHidden: boolean
   setShowHidden: (show: boolean) => void
+  /** The text of the field. During a search it hides nothing. */
   filter: string
   setFilter: (text: string) => void
   /** The row that the list begins at: the folder that the user comes back from. */
   initialKey: string | undefined
-  go: (place: Location) => void
+  /** Somebody who comes back to the hits of a search finds the row there from which he has gone. */
+  go: (place: Location, from?: Row) => void
   /** Opens a folder only while something is dragged. The back button of the browser does not lead through it. */
-  peek: (place: Location) => void
-  /** Goes back to where the pane was with this trail. The caller changes the address too. */
-  setTrail: (trail: Trail) => void
+  peek: (place: Location, from?: Row) => void
+  /** The end of a drag that has opened this folder: the pane stays here, or goes back to a trail. Then the caller changes the address too. */
+  settle: (back?: Trail) => void
+  /** Goes to the folder of a hit, and selects it there. */
+  goToFolderOf: (row: Row) => void
   back: (() => void) | null
   forward: (() => void) | null
   /** Goes to the folder that the pane has shown before this one. After "Back", that is the one ahead. */
@@ -94,42 +113,59 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
   }
 
   const [moves, setMoves] = useState(0)
-  useMoved([place?.connection, readPlace(selection.place)?.connection], () => {
+  /** The first folder of the connection, if it does not exist. */
+  const [lost, setLost] = useState<(Location & { unlisted?: true }) | null>(null)
+  const [expected, setExpected] = useState(nobody)
+  const [arrived, setArrived] = useState<{ key: string; place: string }>()
+  useMoved([place, readPlace(selection.place), readPlace(expected.place)].map((each) => each?.connection), () => {
     setMoves(moves + 1)
     setSelection({ place: '', keys: nothing, all: false })
+    setLost(null)
+    setExpected(nobody)
+    setArrived(undefined)
   })
 
   const view = useFolder(place?.connection ?? null, place?.path ?? '', moves)
-  const entries = view.folder?.entries
+  const searching = useSearch(place)
+  const { search } = searching
+  const listKey = search?.key ?? here
+  const sizes = useFolderSizes(listKey && `${moves} ${listKey}`, search ? null : view.folder, view.partial, searching.isLook)
+  const entries = search?.hits ?? view.folder?.entries
   const rows = useMemo(() => toRows(entries ?? []), [entries])
-  const sorted = useMemo(() => sortRows(rows, sort, compareNames), [rows, sort])
+  const counted = sort.column === 'size' ? sizes.counted : undefined
+  const sorted = useMemo(() => sortRows(rows, sort, compareNames, counted), [rows, sort, counted])
   // Another folder begins without a filter and without a selection.
   const text = filter.place === here ? filter.text : ''
-  const wanted = useDeferredValue(text)
+  const wanted = useDeferredValue(search ? '' : text)
   const leaving = useLeaving(place, view.folder, view.error !== null)
+  const isSearch = search !== null
   const visible = useMemo(() => visibleRows(sorted, wanted, showHidden), [sorted, wanted, showHidden])
-  const list = useMemo(() => ({ ...visible, rows: markLeaving(visible.rows, leaving) }), [visible, leaving])
+  const takenAway = searching.taken
+  const marked = useMemo(
+    () => (isSearch ? markTaken(visible.rows, takenAway) : markLeaving(visible.rows, leaving)),
+    [visible, isSearch, takenAway, leaving],
+  )
+  const list = useMemo(() => ({ ...visible, rows: markSizes(marked, sizes.all) }), [visible, marked, sizes.all])
   // "Select all" in a folder that is still being read means the rest of it too.
-  const all = selection.place === here && selection.all
+  const all = selection.place === listKey && selection.all
   const everything = useMemo(() => (all ? new Set(list.rows.map((row) => row.key)) : nothing), [all, list])
-  const selected = all ? everything : selection.place === here ? selection.keys : nothing
-  if (all && !view.partial) setSelection({ place: here, keys: everything, all: false })
+  const selected = all ? everything : selection.place === listKey ? selection.keys : nothing
+  const isGrowing = all && (search ? search.end === null && 'search' : view.partial)
+  if (all && !isGrowing) setSelection({ place: selection.place, keys: everything, all: false })
   const chosen = useMemo(
     () => list.rows.filter(({ key, leaving: gone }) => gone === undefined && selected.has(key)),
     [list, selected],
   )
 
-  const [expected, setExpected] = useState(nobody)
-  const [arrived, setArrived] = useState<{ key: string }>()
-  if (expected.key !== '' && expected.place === here && list.rows.some(({ key }) => key === expected.key)) {
+  if (expected.key !== '' && expected.place === listKey && list.rows.some(({ key }) => key === expected.key)) {
     setExpected(nobody)
-    setArrived({ key: expected.key })
-    setSelection({ place: here, keys: new Set([expected.key]), all: false })
+    setArrived(expected)
+    setSelection({ place: expected.place, keys: new Set([expected.key]), all: false })
   }
 
   const connection = connections?.find((each) => each.id === place?.connection)
-  const isLost = place !== null && place.path !== '' && place.path === connection?.start && view.error !== null && hasGone(view.error)
-  const [lost, setLost] = useState<(Location & { unlisted?: true }) | null>(null)
+  // The hits stay as long as somebody looks at them. The folder itself is only the way back then.
+  const isLost = !isSearch && place !== null && place.path !== '' && place.path === connection?.start && view.error !== null && hasGone(view.error)
   if (isLost && !samePlace(lost, place)) setLost(place)
   const leaveLost = useEffectEvent(() => {
     if (!place) return
@@ -143,14 +179,17 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
   const isAtBeginning = lost !== null && place !== null && samePlace(place, { ...lost, path: '' })
   if (isAtBeginning && trail.places.some((each) => samePlace(each, lost))) setTrail(without(trail, lost, place))
   // It can come back, for example because the user makes it. A server that lists it but does not open it has it no more than before.
-  const isListed = isAtBeginning && entries?.some(({ kind, path }) => kind === 'folder' && path === lost.path) === true
-  if (isAtBeginning && entries && !view.partial && !isListed && !lost.unlisted) setLost({ ...lost, unlisted: true })
-  const isBack = lost !== null && (samePlace(place, lost) ? entries !== undefined && view.error === null : isListed && lost.unlisted)
+  const own = view.folder?.entries // and not what a search has found
+  const isListed = isAtBeginning && own?.some(({ kind, path }) => kind === 'folder' && path === lost.path) === true
+  if (isAtBeginning && own && !view.partial && !isListed && !lost.unlisted) setLost({ ...lost, unlisted: true })
+  const isBack = lost !== null && (samePlace(place, lost) ? own !== undefined && view.error === null : isListed && lost.unlisted)
   if (lost !== null && (isBack || (!isAtBeginning && !samePlace(place, lost)))) setLost(null)
 
   useReloads(here, place, connection?.counts ?? false, view)
 
-  const go = (to: Location, options?: { replace: boolean }) => {
+  const go = (to: Location, from?: Row, options?: { replace: boolean }) => {
+    searching.leave(to, from?.key, options?.replace)
+    setArrived(undefined)
     setTrail((now) => visit(now, to))
     show(to, options)
   }
@@ -168,11 +207,17 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
 
   const select = (keys: ReadonlySet<string>, everyRow = false) => {
     setExpected(nobody)
-    setSelection({ place: here ?? '', keys, all: everyRow })
+    setSelection({ place: listKey ?? '', keys, all: everyRow })
   }
   // What another filter shows was not there when everything was selected.
   const keepSelection = () => {
     if (all) select(everything)
+  }
+
+  // The field belongs to the search then, and the folder is whole again after it.
+  const startSearch = (what: string, hidden = showHidden) => {
+    searching.begin(what, hidden)
+    setFilter({ place: '', text: '' })
   }
 
   const server = connection?.label ?? (connections ? 'Unknown connection' : 'Connection')
@@ -186,19 +231,28 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
     view,
     // The user can have chosen another one meanwhile.
     lostStart: isAtBeginning && connection?.start === lost.path ? lost.path : null,
+    search,
+    startSearch: (what) => startSearch(what),
+    searchAgain: () => search && startSearch(search.text),
+    stopSearch: searching.stop,
+    goOnSearching: searching.goOn,
+    closeSearch: searching.close,
+    sizes,
+    listKey,
     list,
     selected,
     select: (keys) => select(keys),
     selectAll: () => select(nothing, true),
-    growing: all && view.partial,
+    growing: isGrowing,
     deselect: (from, taken) => {
       const gone = new Set(taken.map(({ key }) => key))
-      setSelection((now) => (now.place === placeText(from) ? { ...now, keys: new Set([...now.keys].filter((key) => !gone.has(key))) } : now))
+      const at = [placeText(from), searching.keyAt(from)]
+      setSelection((now) => (at.includes(now.place) ? { ...now, keys: new Set([...now.keys].filter((key) => !gone.has(key))) } : now))
     },
     chosen,
     leaving,
     expect: () => {
-      const wish = { place: here ?? '', key: '' }
+      const wish = { place: listKey ?? '', key: '' }
       setExpected(wish)
       return (key) => setExpected((now) => (now === wish ? { ...wish, key } : now))
     },
@@ -209,16 +263,32 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
     setShowHidden: (next) => {
       keepSelection()
       setShowHidden(next)
+      if (search && search.hidden !== next) startSearch(search.text, next)
     },
-    filter: text,
+    filter: search?.typed ?? text,
     setFilter: (next) => {
+      if (search) {
+        searching.type(next)
+        return
+      }
       keepSelection()
       setFilter({ place: here ?? '', text: next })
     },
-    initialKey: child === null ? undefined : keyFor({ kind: 'folder', path: child }),
-    go: (to) => go(to),
-    peek: (to) => go(to, { replace: true }),
-    setTrail,
+    // What has arrived in the moment in which the list appears is there from its start.
+    initialKey: search ? search.left : arrived && arrived.place === here ? arrived.key : child === null ? undefined : keyFor({ kind: 'folder', path: child }),
+    go: (to, from) => go(to, from),
+    peek: (to, from) => go(to, from, { replace: true }),
+    settle: (back) => {
+      searching.settle(back !== undefined)
+      if (back) setTrail(back)
+      else sizes.settle()
+    },
+    goToFolderOf: (row) => {
+      if (!place) return
+      const folder = { ...place, path: parentOf(row.entry.path) }
+      go(folder, row)
+      setExpected({ place: placeText(folder), key: keyFor(row.entry) })
+    },
     back: along(-1),
     forward: along(1),
     leave: along(before ?? -1),
