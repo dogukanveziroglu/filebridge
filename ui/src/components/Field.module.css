@@ -101,6 +101,15 @@ textarea.control {
   grid-column: 2;
 }
 
+.radios {
+  display: grid;
+  gap: var(--s2);
+}
+
+.toggle > label {
+  overflow-wrap: anywhere;
+}
+
 .checkbox {
   width: 16px;
   height: 16px;

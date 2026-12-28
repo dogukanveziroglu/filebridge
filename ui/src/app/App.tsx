@@ -5,6 +5,7 @@ import { useEngineState } from '../engine/hooks'
 import { cx } from '../lib/cx'
 import { focusTitle } from '../lib/focus'
 import { ConnectionsScreen } from '../screens/connections'
+import { useHiddenDraft } from '../screens/connections/useDraft'
 import { FilesScreen } from '../screens/files'
 import { TransfersScreen } from '../screens/transfers'
 import { TrashScreen } from '../screens/trash'
@@ -42,6 +43,7 @@ export function App() {
 function Shell() {
   const screen = useScreen()
   const warnings = useEngineWarnings()
+  useHiddenDraft()
 
   useEffect(() => {
     document.title = `${names[screen]} – filebridge`

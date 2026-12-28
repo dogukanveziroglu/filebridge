@@ -1,5 +1,6 @@
 import type { Tone } from '../../components/Badge'
 import { errorTitle } from '../../engine/errors'
+import { refusesClient } from '../../engine/signin'
 import { needsUser } from '../../engine/store'
 import { folderBefore } from '../../engine/trash'
 import type { Connection, ErrorPayload, Location, Operation, Transfer, TransferItem } from '../../engine/types'
@@ -494,13 +495,15 @@ export function reasonOf(transfer: Transfer): Reason | null {
   return { title: errorTitle(reason), message, next: nextStep(reason) }
 }
 
-function nextStep({ code, retryable }: ErrorPayload): string {
+function nextStep(reason: ErrorPayload): string {
+  const { code, retryable } = reason
   if (retryable) return 'It goes on by itself when this is over.'
+  if (refusesClient(reason)) return 'Sign in again with another client id, or with a new secret. Then the transfer goes on by itself.'
   switch (code) {
     case 'trust_required':
       return 'Look at the server key and decide whether you trust it.'
     case 'remote_auth_failed':
-      return 'If the password was changed at the server, enter the new one under Connections, with “Change the sign-in”. Then the transfer goes on by itself.'
+      return 'If the password was changed at the server, enter the new one under Connections. If a service has ended the sign-in, sign in again there. Then the transfer goes on by itself.'
     case 'store_locked':
     case 'store_wrong_key':
       return 'Unlock the connections, then try again.'

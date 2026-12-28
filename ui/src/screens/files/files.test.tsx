@@ -370,6 +370,38 @@ test('unreadable and missing folders have their own words, and can be tried agai
   await row('Right', 'user')
 })
 
+test('a sign-in that has ended leads to the page for a new one', async () => {
+  show('c_d4s8n2k6v9xr:', `${backup}:`)
+  await pane('Left').findByText('The server refused the sign-in')
+  await row('Right', 'daily')
+  // The list that is there already says it as well. This server has a password, and no page for a sign-in.
+  const server = fake.connections.find(({ id }) => id === backup)
+  if (server) server.fails = ['remote_auth_failed', 'the password is wrong']
+  await user.click(pane('Right').getByRole('button', { name: 'Reload' }))
+  await user.click(await pane('Right').findByRole('button', { name: 'Open Connections' }))
+  expect(window.location.pathname + window.location.search).toBe('/connections')
+  expect(pane('Left').queryByRole('button', { name: 'Open Connections' })).toBeNull() // it has nothing for that service
+  await user.click(pane('Left').getByRole('button', { name: 'Sign in again' }))
+  expect(window.location.search).toBe('?sign_in=c_d4s8n2k6v9xr&from=files')
+})
+
+test('a service with a password leads to both: a new sign-in, and the place for a new password', async () => {
+  const cloud = fake.connections.find(({ id }) => id === 'c_d4s8n2k6v9xr')
+  Object.assign(cloud ?? {}, { type: 'iclouddrive', options: { apple_id: { value: 'me' }, password: { set: true }, trust_token: { set: true } } })
+  store.refresh()
+  show('c_d4s8n2k6v9xr:', `${backup}:`)
+  await user.click(await pane('Left').findByRole('button', { name: 'Open Connections' }))
+  expect(window.location.pathname + window.location.search).toBe('/connections')
+  expect(pane('Left').getByRole('button', { name: 'Sign in again' })).toBeDefined()
+})
+
+test('a client id that has stopped working leads to the fields for another one', async () => {
+  show('c_g7h2p5w9q3xk:', `${backup}:`)
+  await pane('Left').findByText('The service does not accept the client id')
+  await user.click(pane('Left').getByRole('button', { name: 'Sign in with another client id' }))
+  expect(window.location.search).toBe('?sign_in=c_g7h2p5w9q3xk&client=new&from=files')
+})
+
 test('when a second reading fails, the old list stays and is called old', async () => {
   show(documents, `${backup}:daily`)
   await row('Right', 'backup-001')

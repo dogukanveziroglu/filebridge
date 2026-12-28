@@ -1,3 +1,4 @@
+import { refusesClient } from './signin'
 import type { Code, Details, ErrorPayload } from './types'
 
 /** Codes that this page makes up itself, when no engine has answered. */
@@ -59,7 +60,7 @@ const titles: Record<Code | LocalCode, string> = {
   cannot_erase: 'It cannot be deleted for good here',
   option_invalid: 'A setting is not valid',
   option_denied: 'A setting is not allowed',
-  setup_required: 'This provider needs a sign-in that is not available yet',
+  setup_required: 'This provider needs a sign-in first',
   store_locked: 'The connections are locked',
   store_wrong_key: 'The key does not open the connections',
   store_damaged: 'The file with the connections is damaged',
@@ -80,5 +81,6 @@ const titles: Record<Code | LocalCode, string> = {
 export function errorTitle(error: { code: string; details?: Details | undefined }): string {
   // A server that is new to filebridge is normal. One with another key than before is not.
   if (error.details?.challenge?.old_fingerprint !== undefined) return 'The key of this server has changed'
+  if (refusesClient(error)) return 'The service does not accept the client id'
   return (titles as Record<string, string>)[error.code] ?? 'Something went wrong'
 }

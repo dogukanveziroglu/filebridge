@@ -4,6 +4,9 @@ import type { Connection, Field, OptionValue, ProviderSummary } from '../../engi
 export const common: readonly { type: string; name: string; about: string }[] = [
   { type: 'sftp', name: 'SFTP', about: 'Any server that you reach with SSH' },
   { type: 's3', name: 'S3', about: 'Amazon S3 and services that work like it' },
+  { type: 'drive', name: 'Google Drive', about: 'With a client id of your own from Google' },
+  { type: 'onedrive', name: 'Microsoft OneDrive', about: 'OneDrive and SharePoint, private or at work' },
+  { type: 'dropbox', name: 'Dropbox', about: 'You sign in with your browser' },
   { type: 'webdav', name: 'WebDAV', about: 'Nextcloud, ownCloud, SharePoint and others' },
   { type: 'smb', name: 'SMB', about: 'Windows shares, Samba and most NAS devices' },
   { type: 'ftp', name: 'FTP', about: 'Older web hosts; only with TLS' },
@@ -18,6 +21,7 @@ const keywords: Record<string, string> = {
   ftp: 'ftps web host',
   'google cloud storage': 'gcs bucket',
   drive: 'gdrive google docs',
+  onedrive: 'sharepoint office 365 teams',
   azureblob: 'container bucket',
   mailru: 'mail.ru',
   crypt: 'encryption encrypted',
@@ -27,6 +31,11 @@ const keywords: Record<string, string> = {
 /** The name of a provider in a list, where rclone's titles are often a whole sentence. */
 export function providerName(type: string, providers: readonly ProviderSummary[] | null): string {
   return common.find((each) => each.type === type)?.name ?? providers?.find((each) => each.type === type)?.title ?? type
+}
+
+/** The name in a sentence: "Google Cloud Storage (this is not Google Drive)" is too much there. */
+export function shortName(name: string): string {
+  return name.replace(/ \(.*\)$/, '')
 }
 
 function rank(type: string): number {
@@ -94,9 +103,15 @@ const formats: Partial<Record<Field['kind'], string>> = {
   time: 'A date such as 2026-12-31, or an age such as 2h.',
 }
 
-/** The help of an option: what always stands below the field, and the rest for those who ask. */
-export function helpOf(field: Field): { short: string; more: string } {
-  const text = field.help.trim()
+// "SSH password, leave blank to use ssh-agent." or a sentence of its own.
+const aboutBlank = /, leave blank\b[^.\n]*|(?<=^|[.\n] ?)(?:If you )?leave (?:it )?blank\b[^.\n]*\.?/gim
+
+/**
+ * The help of an option: what always stands below the field, and the rest for those who ask. If an empty field `keeps`
+ * what is saved, it does not mean what rclone says about it, so that is left out.
+ */
+export function helpOf(field: Field, keeps = false): { short: string; more: string } {
+  const text = (keeps ? field.help.replaceAll(aboutBlank, '') : field.help).trim()
   // Up to a line that begins something new: an empty one, a new sentence or a list. A line that
   // goes on in lower case only belongs to a text that was wrapped.
   const end = /\n(?=\s*(?:\n|[A-Z*-]))/.exec(text)?.index ?? text.length

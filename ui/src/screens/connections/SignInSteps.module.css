@@ -1,0 +1,88 @@
+.steps {
+  display: grid;
+  gap: var(--s4);
+  align-content: start;
+  max-width: 560px;
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.help {
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.waiting {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  color: var(--text-muted);
+}
+
+.muted {
+  color: var(--text-muted);
+}
+
+.notice,
+.note {
+  display: flex;
+  gap: var(--s2);
+  padding: var(--s3);
+  border: 1px solid var(--warn);
+  border-radius: var(--radius);
+  background: var(--warn-soft);
+  overflow-wrap: anywhere;
+}
+
+/* Room for the line around it when it has the focus. */
+.notice:first-child {
+  margin-top: var(--s1);
+}
+
+.notice > div {
+  display: grid;
+  gap: var(--s2);
+  justify-items: start;
+  min-width: 0;
+}
+
+.notice > svg,
+.note > svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--warn);
+}
+
+.problem {
+  display: flex;
+  gap: var(--s1);
+  color: var(--danger);
+  font-size: var(--small);
+}
+
+.elsewhere summary {
+  width: fit-content;
+  color: var(--text-muted);
+}
+
+.elsewhere form,
+.fields {
+  display: grid;
+  gap: var(--s3);
+  justify-items: start;
+  padding: var(--s3) 0 0 var(--s4);
+}
+
+.elsewhere form > div,
+.fields > div {
+  width: 100%;
+}
+
+.notice ul {
+  margin: 0;
+  padding-left: var(--s4);
+}

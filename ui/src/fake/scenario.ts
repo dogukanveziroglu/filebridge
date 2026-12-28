@@ -12,6 +12,7 @@ const media = 'c_w5t2hn6p3rzd'
 const webServer = 'c_a6n3g5z2wq7t'
 const nas = 'c_z3m5x7c2h6fq'
 const team = 'c_7yq4d2xj5mce'
+const work = 'c_d4s8n2k6v9xr'
 
 /** Gives the fake engine one transfer in every state that the screens have to show. */
 export function addTransfers({ transfers, trash, connections }: FakeEngine): void {
@@ -141,9 +142,11 @@ export function addTransfers({ transfers, trash, connections }: FakeEngine): voi
     sources: [local(`${documents}/Budget 2026.xlsx`), local(`${documents}/Contracts`)],
     target: { connection: nas, path: '' },
   })
+  const signedOut = transfers.create({ sources: [local(`${documents}/Budget 2026 (2).xlsx`)], target: { connection: work, path: 'Offers' } })
   transfers.step(1)
   started(blocked.id, 0.02)
   started(offline.id, 0.015)
+  started(signedOut.id, 0.014)
 
   const running = transfers.create({
     sources: [

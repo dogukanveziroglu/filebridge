@@ -18,15 +18,17 @@ interface FieldControlProps {
   problem: string | undefined
   /** Something that this form has to say about the field, before the help. */
   note?: string | undefined
+  /** It belongs to a saved connection, where an empty field changes nothing. */
+  keeps?: boolean
   onChange: (field: Field, value: string) => void
 }
 
 /** One option of a provider as the control that its kind asks for. An unknown kind is a line of text. */
 export const FieldControl = memo(function FieldControl(props: FieldControlProps) {
-  const { field, variant, required, value = '', problem, note } = props
+  const { field, variant, required, value = '', problem, note, keeps = false } = props
   const onChange = (next: string) => props.onChange(field, next)
   const label = labelOf(field.name)
-  const hint = <Help field={field} note={note} />
+  const hint = <Help field={field} note={note} keeps={keeps} />
   const common = { label, hint, value, onChange, required, error: problem }
 
   if (isSecret(field)) return <PasswordField {...common} onPaste={(event) => pasteKey(event, onChange)} />
@@ -165,9 +167,9 @@ function Several({ field, label, hint, error, value, onChange }: Common) {
   )
 }
 
-function Help({ field, note }: { field: Field; note: string | undefined }) {
+function Help({ field, note, keeps }: { field: Field; note: string | undefined; keeps: boolean }) {
   const [open, setOpen] = useState(false)
-  const { short, more } = helpOf(field)
+  const { short, more } = helpOf(field, keeps)
   return (
     <>
       {note && <strong className={styles['note']}>{note} </strong>}

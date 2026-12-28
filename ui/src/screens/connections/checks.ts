@@ -11,8 +11,11 @@ export type Checked =
 export interface Checks {
   /** A connection without an entry has not been checked. */
   last: Readonly<Record<string, Checked>>
-  /** Asks the engine to open the connection and to list its root. It never throws. */
-  run: (id: string) => Promise<Checked>
+  /**
+   * Asks the engine to open the connection and to list its root. It never throws. With `anew`, something about the connection
+   * has changed, so a check that is on its way says nothing any more.
+   */
+  run: (id: string, anew?: boolean) => Promise<Checked>
 }
 
 export function useChecks(): Checks {
@@ -21,14 +24,15 @@ export function useChecks(): Checks {
   const running = useRef(new Map<string, Promise<Checked>>())
 
   const run = useCallback(
-    (id: string) => {
+    (id: string, anew = false) => {
       const known = running.current.get(id)
-      if (known) return known
+      if (known && !anew) return known
       const check = async (): Promise<Checked> => {
         const result = await engine.client.check(id).then(
           ({ complete, warnings }): Checked => ({ state: 'works', at: now(), complete, warnings }),
           (err: unknown): Checked => ({ state: 'failed', at: now(), error: toEngineError(err) }),
         )
+        if (running.current.get(id) !== promise) return result
         running.current.delete(id)
         setLast((all) => ({ ...all, [id]: result }))
         // Another program has deleted it, so the list is old.

@@ -1,11 +1,11 @@
-import type { Challenge, Code, Connection } from '../engine/types'
+import type { Challenge, Code, Connection, Details } from '../engine/types'
 import { daysAgo, type FakeFolder, file, files, folder, other } from './tree'
 
 export interface FakeConnection extends Connection {
   tree: FakeFolder
   /** The server key that the user has to approve before anything else works. */
   key?: Omit<Challenge, 'id' | 'expires_at'>
-  fails?: [code: Code, message: string]
+  fails?: [code: Code, message: string, details?: Details]
   /** False if files have the time of the upload there, or none. An update cannot work with that. */
   keepsTimes?: false
 }
@@ -203,6 +203,32 @@ export function connections(): FakeConnection[] {
       created_at: daysAgo(320),
       fails: ['remote_unreachable', 'cannot connect to 192.0.2.80:445: no route to host'],
       tree: folder({}),
+    },
+    {
+      id: 'c_d4s8n2k6v9xr',
+      label: 'Work files',
+      type: 'onedrive',
+      root: '',
+      options: { token: secret, drive_id: option('b!fake-1'), drive_type: option('business') },
+      built_in: false,
+      created_at: daysAgo(210),
+      fails: ['remote_auth_failed', 'the sign-in has ended or was withdrawn'],
+      tree: folder({ Offers: folder(files(9, (n) => `Offer ${n}.docx`, 88_000)), 'Holidays.xlsx': file(21_000, 12) }),
+    },
+    {
+      id: 'c_g7h2p5w9q3xk',
+      label: 'Old photos',
+      type: 'drive',
+      root: '',
+      options: { token: secret, scope: option('drive') },
+      built_in: false,
+      created_at: daysAgo(700),
+      fails: [
+        'remote_auth_failed',
+        'the service does not accept the client id of this connection, or its secret, any more; sign in again with a client id of your own or with a new secret',
+        { field: 'client_id' },
+      ],
+      tree: folder({ '2019': folder(files(40, photo, 4_100_000)) }),
     },
   ]
 }

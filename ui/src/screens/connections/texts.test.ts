@@ -37,6 +37,15 @@ test('the first sentence of a help text is always there, the rest on demand', ()
   expect(helpOf(field('Key.', { class: 'file' })).short).toContain('on the computer it runs on')
 })
 
+test('nobody is told to leave a field of a saved connection blank, because that keeps the old value', () => {
+  const saved = (help: string) => helpOf(field(help), true)
+  expect(saved('SSH password, leave blank to use ssh-agent.')).toEqual({ short: 'SSH password.', more: '' })
+  expect(saved('OAuth Client Secret.\n\nLeave blank normally.')).toEqual({ short: 'OAuth Client Secret.', more: '' })
+  expect(saved('Client Secret\nLeave blank to use the shared one, or a service account.\nEnter it here.').more).toBe('Enter it here.')
+  expect(saved('Key (Base64). If you leave it blank, it is calculated.').short).toBe('Key (Base64).')
+  expect(saved('Password.')).toEqual({ short: 'Password.', more: '' })
+})
+
 test('providers are found by what people call them', () => {
   const found = (search: string) => searchProviders(providers, search).map((each) => each.type)
   expect(found('ssh')).toEqual(['sftp'])

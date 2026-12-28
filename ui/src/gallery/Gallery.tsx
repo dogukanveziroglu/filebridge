@@ -6,7 +6,7 @@ import { Button, IconButton } from '../components/Button'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Dialog } from '../components/Dialog'
 import { ErrorPanel } from '../components/ErrorPanel'
-import { Checkbox, PasswordField, Select, Switch, TextArea, TextField } from '../components/Field'
+import { Checkbox, PasswordField, RadioGroup, Select, Switch, TextArea, TextField } from '../components/Field'
 import { MenuButton, type MenuItem, useContextMenu } from '../components/Menu'
 import { Name } from '../components/Name'
 import { ProgressBar } from '../components/Progress'
@@ -95,6 +95,7 @@ function Buttons() {
 }
 
 function Fields() {
+  const [files, setFiles] = useState('mine')
   const [text, setText] = useState('')
   const [password, setPassword] = useState('')
   const [region, setRegion] = useState('eu')
@@ -118,6 +119,16 @@ function Fields() {
         <TextField label="Not available" disabled value="read only" onChange={() => {}} />
         <Checkbox label="Encrypt the connection" hint="Without it, the password can be read on the way." checked={on} onChange={setOn} />
         <Checkbox label="Some of them" mixed checked={false} onChange={() => {}} />
+        <h3 id="gallery-files">Which files?</h3>
+        <RadioGroup
+          labelledBy="gallery-files"
+          value={files}
+          onChange={setFiles}
+          options={[
+            { value: 'mine', label: 'My files' },
+            { value: 'shared', label: 'Shared files', hint: 'You choose the folder next.' },
+          ]}
+        />
         <Switch label="Show hidden files" checked={on} onChange={setOn} />
       </div>
     </Section>

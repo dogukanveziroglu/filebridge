@@ -3,6 +3,7 @@ import { Badge } from '../../components/Badge'
 import { Button, IconButton } from '../../components/Button'
 import { ErrorPanel } from '../../components/ErrorPanel'
 import { Name } from '../../components/Name'
+import { canSignInAgain, hasPassword, lacksSignIn, needsOtherClient } from '../../engine/signin'
 import type { Connection } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { formatTime } from '../../lib/format'
@@ -23,6 +24,7 @@ export function ConnectionRow({
   onAsk,
   onDelete,
   onSignIn,
+  onPassword,
   onChange,
 }: {
   connection: Connection
@@ -37,8 +39,10 @@ export function ConnectionRow({
   /** Shows the question about the server key. */
   onAsk: () => void
   onDelete: () => void
+  /** Signs in again, for a service that has asked for that before. With `client`, it needs another client id for that. */
+  onSignIn: (client: boolean) => void
   /** Enters a new password. */
-  onSignIn: () => void
+  onPassword: () => void
   /** Enters the settings again. Only for a connection that has never worked. */
   onChange: (() => void) | undefined
 }) {
@@ -54,6 +58,13 @@ export function ConnectionRow({
   const { label, root, built_in: builtIn } = connection
   const server = serverOf(connection)
   const name = visibleText(label)
+  const again = canSignInAgain(connection)
+  const password = !again || hasPassword(connection)
+  const lacking = lacksSignIn(connection)
+  // Google Cloud Storage can work with the sign-in of this computer.
+  const unsigned = lacking && checked?.state !== 'works'
+  const refused = !builtIn && checked?.state === 'failed' && checked.error.code === 'remote_auth_failed'
+  const client = refused && needsOtherClient(checked.error, connection)
   return (
     <li ref={row} tabIndex={-1} aria-label={name} className={styles['row']}>
       <Icon name={builtIn ? 'computer' : 'server'} />
@@ -75,29 +86,41 @@ export function ConnectionRow({
           Open
         </Button>
         <IconButton icon="refresh" label={`Check ${name}`} busy={checked?.state === 'checking'} onClick={onCheck} />
-        {!builtIn && <IconButton icon="edit" label={`Change the sign-in of ${name}`} onClick={onSignIn} />}
+        {again && <IconButton icon="key" label={`${lacking ? 'Sign in' : 'Sign in again'} to ${name}`} onClick={() => onSignIn(false)} />}
+        {!builtIn && password && <IconButton icon="edit" label={`Change the sign-in of ${name}`} onClick={onPassword} />}
         {!builtIn && <IconButton icon="trash" label={`Delete ${name}`} onClick={onDelete} />}
       </div>
       <div className={styles['more']}>
         <Outcome checked={checked} onCheck={onCheck} onAsk={onAsk} />
-        {onChange ? (
+        {(unsigned || refused || onChange) && (
           <div className={styles['again']}>
-            <Button icon="edit" onClick={onChange}>
-              Change the settings
-            </Button>
-            <span>This connection has not worked yet.</span>
-          </div>
-        ) : (
-          checked?.state === 'failed' &&
-          checked.error.code === 'remote_auth_failed' &&
-          !builtIn && (
-            <div className={styles['again']}>
-              <Button icon="edit" onClick={onSignIn}>
+            {(unsigned || (refused && again)) && (
+              <Button icon="key" onClick={() => onSignIn(client)}>
+                {client ? 'Sign in with another client id' : lacking ? 'Sign in' : 'Sign in again'}
+              </Button>
+            )}
+            {refused && password && (
+              <Button icon="edit" onClick={onPassword}>
                 Enter a new password
               </Button>
-              <span>For example if it was changed at the server.</span>
-            </div>
-          )
+            )}
+            {onChange && (
+              <Button icon="edit" onClick={onChange}>
+                Change the settings
+              </Button>
+            )}
+            <span>
+              {client
+                ? 'The connection stays the same, and transfers that wait for it go on afterwards.'
+                : unsigned
+                  ? 'Nobody has signed in to this connection yet.'
+                  : onChange
+                    ? 'This connection has not worked yet.'
+                    : again
+                      ? 'The service has ended the sign-in, or somebody has withdrawn it.'
+                      : 'For example if it was changed at the server.'}
+            </span>
+          </div>
         )}
         {!builtIn && <Settings connection={connection} provider={provider} />}
       </div>

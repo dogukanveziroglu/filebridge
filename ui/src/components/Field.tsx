@@ -155,6 +155,52 @@ export function Select({
   )
 }
 
+export interface RadioOption {
+  value: string
+  label: string
+  hint?: string | undefined
+}
+
+/** One of several, all of them in sight. `labelledBy` is the id of the question. */
+export function RadioGroup({
+  labelledBy,
+  describedBy,
+  options,
+  value,
+  onChange,
+}: {
+  labelledBy: string
+  describedBy?: string | undefined
+  options: readonly RadioOption[]
+  value: string
+  onChange: (value: string) => void
+}) {
+  const id = useId()
+  return (
+    <div role="radiogroup" aria-labelledby={labelledBy} aria-describedby={describedBy} className={styles['radios']}>
+      {options.map((option, n) => (
+        <div key={option.value} className={styles['toggle']}>
+          <input
+            type="radio"
+            name={id}
+            id={`${id}-${n}`}
+            className={styles['checkbox']}
+            aria-describedby={option.hint ? `${id}-${n}-note` : undefined}
+            checked={option.value === value}
+            onChange={() => onChange(option.value)}
+          />
+          <label htmlFor={`${id}-${n}`}>{option.label}</label>
+          {option.hint && (
+            <p id={`${id}-${n}-note`} className={styles['hint']}>
+              {option.hint}
+            </p>
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 interface ToggleProps extends Omit<ComponentPropsWithRef<'input'>, 'type' | 'checked' | 'onChange' | 'id' | 'className' | 'ref'> {
   label: string
   hint?: ReactNode

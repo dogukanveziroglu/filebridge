@@ -1,4 +1,5 @@
 import type { EngineError } from '../../engine/errors'
+import { asks, canSignInAgain, isGiven, isOn, takesClient, usesBrowser } from '../../engine/signin'
 import type { Choice, Connection, Field, Provider } from '../../engine/types'
 import { helpOf, labelOf, refusedBecause } from './texts'
 
@@ -60,13 +61,14 @@ export function sectionsOf(form: Provider, values: Draft['values']): Sections {
   const first = variantField(form)
   const variant = variantOf(form, values)
   if (first && !variant) return { main: [first], advanced: [], refused: [] }
-  const fitting = form.fields.filter((field) => matches(field.provider, variant))
-  const open = fitting.filter((field) => refusedBecause(field) === null)
-  const main = open.filter((field) => isRequired(form, field) || !field.advanced)
+  const useless = (field: Field) => usesBrowser(form.type) && !takesClient(form.type) && isClient(field)
+  const fitting = form.fields.filter((field) => matches(field.provider, variant) && !useless(field))
+  const open = fitting.filter((field) => refusedBecause(field) === null && !isOwnClient(form, field))
+  const main = open.filter((field) => isRequired(form, field) || !(field.advanced || (usesBrowser(form.type) && isClient(field))))
   return {
     main: main.toSorted((a, b) => rank(a) - rank(b)),
     advanced: open.filter((field) => !main.includes(field)),
-    refused: fitting.filter((field) => !open.includes(field)),
+    refused: fitting.filter((field) => refusedBecause(field) !== null),
   }
 
   function rank(field: Field): number {
@@ -79,12 +81,39 @@ export function needsConnection(form: Provider): boolean {
   return form.fields.some((field) => field.required && field.class === 'reference')
 }
 
+/** Who asks a service for a sign-in: filebridge with an id of its own, or with one that the user has made there. */
+const isClient = ({ name }: Field) => ['client_id', 'client_secret'].includes(name)
+
+/** The services that need a client id of the user's own. All others take the one that rclone has for them. */
+export function needsOwnClient(form: Provider): boolean {
+  return ['drive', 'google photos'].includes(form.type)
+}
+
+/** The fields for it, which have a place of their own in the form. */
+export function ownClientFields(form: Provider): Field[] {
+  return form.fields.filter((field) => isOwnClient(form, field))
+}
+
+function isOwnClient(form: Provider, field: Field): boolean {
+  return needsOwnClient(form) && isClient(field)
+}
+
 /**
- * True if a provider normally asks for a sign-in in the browser. The form does not say it, but
- * only these providers have an address for the sign-in and nothing that must be filled in.
+ * Whether the secret of a client id of Google is missing. Google mostly refuses that, but only after the sign-in, and there
+ * are ids without a secret, so the user decides.
  */
-export function wantsSignIn(form: Provider): boolean {
-  return form.fields.some((field) => field.name === 'auth_url') && !form.fields.some((field) => field.required)
+export function lacksClientSecret(form: Provider, values: Draft['values']): boolean {
+  return needsOwnClient(form) && Boolean(values['client_id']?.trim()) && !values['client_secret']
+}
+
+export const secretIsMissing = 'Google shows a secret with the client id, and mostly wants it too. If yours has none, press Continue again.'
+
+/**
+ * Whether the provider has a sign-in or questions after the form, as far as anybody can tell before. PikPak signs in with
+ * the password and only asks when that is done again.
+ */
+export function willAsk(form: Provider, values: Draft['values']): boolean {
+  return form.type !== 'pikpak' && asks(form.type, (name) => values[name])
 }
 
 /** The empty form. Plain FTP is refused, so FTP begins with the TLS that most servers offer. */
@@ -129,18 +158,22 @@ export function isChanged(field: Field, values: Draft['values']): boolean {
 export function optionsOf(form: Provider, values: Draft['values']): Record<string, string> {
   const { main, advanced } = sectionsOf(form, values)
   return Object.fromEntries(
-    [...main, ...advanced]
+    [...ownClientFields(form), ...main, ...advanced]
       .filter((field) => isChanged(field, values))
       .map((field) => [field.name, clean(field, values[keyOf(field)] ?? '')]),
   )
 }
 
 /**
- * What is missing. Whether a value is good is up to the engine, which reads it like rclone does.
+ * What is missing. Whether a value is good is up to the engine, which reads it like rclone does. With `sharedClient`,
+ * the user has chosen the client id of rclone.
  */
-export function problemsOf(form: Provider, draft: Draft): Problems {
+export function problemsOf(form: Provider, draft: Draft, sharedClient = false): Problems {
   const problems: Problems = {}
   if (draft.label.trim() === '') problems['label'] = 'Give the connection a name.'
+  if (needsOwnClient(form) && !sharedClient && !draft.values['client_id']?.trim() && willAsk(form, draft.values)) {
+    problems['client_id'] = 'Enter a client id, or choose the shared one below.'
+  }
   const { main, advanced } = sectionsOf(form, draft.values)
   for (const field of [...main, ...advanced]) {
     const value = draft.values[keyOf(field)]
@@ -159,7 +192,7 @@ export function placeOf(error: EngineError, form: Provider, values: Draft['value
   if (name === undefined) return null
   if (name === 'label' || name === 'root') return name
   const { main, advanced } = sectionsOf(form, values)
-  const field = [...main, ...advanced].find((each) => each.name === name)
+  const field = [...ownClientFields(form), ...main, ...advanced].find((each) => each.name === name)
   return field ? keyOf(field) : null
 }
 
@@ -170,21 +203,39 @@ function saysWho(type: string, name: string): boolean {
 
 /**
  * The fields that a saved connection can have new values for: who signs in, and the secrets that it
- * has. All others say where it leads, and the engine does not let them change.
+ * has. All others say where it leads, and the engine does not let them change. What a sign-in has given is not among
+ * them, because nobody can type it.
  */
 export function signInFields(form: Provider, { options }: Pick<Connection, 'options'>): Field[] {
+  const typed = (name: string) => !(canSignInAgain({ type: form.type, options }) || isGiven(form.type, name)) || ['pass', 'password'].includes(name)
   const variant = options['provider']?.value ?? variantOf(form, {})
   return form.fields.filter(
     (field) =>
       matches(field.provider, variant) &&
-      (saysWho(form.type, field.name) || (isSecret(field) && (options[field.name]?.set === true || field.name === 'pass'))),
+      (saysWho(form.type, field.name) || (isSecret(field) && typed(field.name) && (options[field.name]?.set === true || field.name === 'pass'))),
   )
 }
 
+/** What a new sign-in in the browser can bring besides itself: another client id. */
+export function newClientFields(form: Provider): Field[] {
+  return takesClient(form.type) ? form.fields.filter(isClient) : []
+}
+
+/**
+ * What is wrong with a new client id or secret. A new id can come without a secret, and then the engine drops the old one.
+ * With `refused`, the service does not take the old ones any more.
+ */
+export function newClientProblems(form: Provider, connection: Connection, values: Draft['values'], refused = false): Problems {
+  const { client_id: id, client_secret: secret } = changesOf(newClientFields(form), connection, values)
+  if (secret && !id && !connection.options['client_id']?.value) return { client_id: 'Enter the client id that belongs to the secret.' }
+  if (refused && !secret && !id) return { client_id: 'Enter another client id, or the new secret of this one.' }
+  return id && lacksClientSecret(form, values) ? { client_secret: secretIsMissing } : {}
+}
+
 /** The new values among those that were entered. */
-export function changesOf(form: Provider, connection: Connection, values: Draft['values']): Record<string, string> {
+export function changesOf(fields: readonly Field[], connection: Pick<Connection, 'options'>, values: Draft['values']): Record<string, string> {
   return Object.fromEntries(
-    signInFields(form, connection)
+    fields
       .map((field) => [field.name, clean(field, values[keyOf(field)] ?? '')] as const)
       .filter(([name, value]) => value !== '' && value !== connection.options[name]?.value),
   )
@@ -199,9 +250,15 @@ export function searchFields(fields: readonly Field[], search: string): Field[] 
   })
 }
 
+/** The value for the control of a field. A switch from the file of another program can be "True" or "1", as rclone reads it. */
+function asShown({ kind }: Field, value: string): string {
+  if (kind !== 'bool' && kind !== 'tristate') return value
+  return value === 'unset' ? '' : String(isOn(value))
+}
+
 /**
  * The form of a connection that is made again with changes. `secrets` are the fields that have
- * to be entered again, because the engine never gives a password back.
+ * to be entered again, because the engine never gives a password back. What the sign-in gives is not among them.
  */
 export function draftOf(form: Provider, connection: Connection): { draft: Draft; secrets: Field[] } {
   const values: Draft['values'] = {}
@@ -210,8 +267,10 @@ export function draftOf(form: Provider, connection: Connection): { draft: Draft;
   for (const field of form.fields) {
     const option = connection.options[field.name]
     if (!option || !matches(field.provider, variant)) continue
-    if (option.value) values[keyOf(field)] = option.value
-    if (option.set) secrets.push(field)
+    // Google asks for the shared drive after the sign-in, but not if there is one already.
+    if (form.type === 'drive' && field.name === 'team_drive') continue
+    if (option.value) values[keyOf(field)] = asShown(field, option.value)
+    if (option.set && !isGiven(form.type, field.name)) secrets.push(field)
   }
   return { draft: { label: connection.label, root: connection.root, values }, secrets }
 }

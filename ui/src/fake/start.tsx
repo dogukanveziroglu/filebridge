@@ -1,15 +1,26 @@
 import { FakeEngine } from './engine'
 import { addTransfers } from './scenario'
+import { onService, ServicePage } from './ServicePage'
 
-/** Starts the fake engine for "npm run dev -- --mode fake". The address /gallery shows the components. */
+const servicePath = '/fake-sign-in'
+
+/**
+ * Starts the fake engine for "npm run dev -- --mode fake". The address /gallery shows the components, and /fake-sign-in
+ * is the page of a service.
+ */
 export async function start() {
   const fake = new FakeEngine()
   addTransfers(fake)
   fake.delay = 80
   fake.run()
-  // For the console: fake.offline = true, fake.endSessions(), fake.info.warnings.push('...')
+  fake.drafts.pause = 700
+  fake.drafts.page = window.location.origin + servicePath
+  // For the console: fake.offline = true, fake.endSessions(), fake.drafts.expire(), fake.info.warnings.push('...')
   Object.assign(window, { fake })
-  const page = window.location.pathname === '/gallery' ? await gallery() : null
+  const path = window.location.pathname
+  if (path === servicePath) return { fetch: fake.fetch, ticket: fake.ticket(), page: <ServicePage /> }
+  onService((yes, state) => fake.drafts.browser(yes, state))
+  const page = path === '/gallery' ? await gallery() : null
   return { fetch: fake.fetch, ticket: fake.ticket(), page }
 }
 

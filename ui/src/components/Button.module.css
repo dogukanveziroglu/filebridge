@@ -47,6 +47,11 @@
   background: transparent;
 }
 
+.link {
+  text-decoration: none;
+  cursor: pointer;
+}
+
 .iconOnly {
   flex: none;
   width: var(--control);

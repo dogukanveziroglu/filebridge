@@ -23,6 +23,7 @@ test('there is a transfer in every state', async () => {
     ['active', true, null, 0], // an erase
     ['active', false, null, 0],
     ['active', true, null, 0],
+    ['waiting', false, 'remote_auth_failed', 0],
     ['waiting', false, 'remote_unreachable', 0],
     ['waiting', false, 'trust_required', 0],
     ['paused', true, null, 0],
@@ -37,9 +38,9 @@ test('there is a transfer in every state', async () => {
     ['finished', true, null, 0], // a move to another connection
     ['finished', true, null, 0], // a move
   ])
-  expect(transfers[14]).toMatchObject({ files: { done: 92 }, originals: { total: 2, done: 1, failed: 1 }, in_trash: 1 })
-  expect(transfers[10]?.files).toEqual({ total: 12, done: 12, skipped: 0, failed: 0, replaced: 9, unchanged: 9_988 })
-  const partly = transfers[7]?.id ?? ''
+  expect(transfers[15]).toMatchObject({ files: { done: 92 }, originals: { total: 2, done: 1, failed: 1 }, in_trash: 1 })
+  expect(transfers[11]?.files).toEqual({ total: 12, done: 12, skipped: 0, failed: 0, replaced: 9, unchanged: 9_988 })
+  const partly = transfers[8]?.id ?? ''
   const failed = await client.transferItems(partly, { state: 'failed' })
   expect(failed.items).toHaveLength(5)
   expect(failed.items.every((item) => item.error && item.verified === '')).toBe(true)
@@ -123,4 +124,11 @@ test('mistakes of a screen are refused as by the real engine', async () => {
   await expect(client.createConnection(connection)).rejects.toMatchObject({ code: 'option_invalid', details: { field: 'host' } })
   const ssh = { ...connection, options: { host: 'example.com', ssh: 'ssh x' } }
   await expect(client.createConnection(ssh)).rejects.toMatchObject({ code: 'option_denied' })
+})
+
+test('when the engine starts again, it forgets what was on its way', async () => {
+  const { fake } = await start()
+  const draft = fake.drafts.create({ label: 'A', type: 'dropbox', root: '', options: {} })
+  fake.endSessions()
+  expect(() => fake.drafts.get(draft.id)).toThrow(/over/)
 })

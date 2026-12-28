@@ -425,6 +425,12 @@
 - **Open:** never tried with a real service, because that needs accounts.
 - **Files:** `internal/rcl/questions.go`, `internal/rcl/signin/`, `internal/rcl/oauth_errors.go`, `internal/connection/drafts.go`, `internal/testcloud/`, `cmd/filebridge/signin.go`
 
+## 2026-12-27 13:27 — Signing in to services from the web screens
+- **Done:** *Add connection* opens the page of the service, waits for the answer and asks its questions. *Sign in again* is next to a connection, in a transfer that waits and in a folder that cannot be opened, and also takes another client ID.
+- **Rules:** a sign-in survives a reload, because its draft stands in the address. If the settings name another server for it, the button works only after a tick.
+- **Result:** 1020 tests of the screens and 30 in a browser pass.
+- **Files:** `ui/src/screens/connections/`, `ui/src/engine/signin.ts`, `ui/src/fake/drafts.ts`
+
 ## 2026-12-27 13:30 — Moves between two connections, read line by line before their pull requests
 - **Done:** four have read this part side by side and found 38 things, each with a proof. Four others have corrected them, each in a working copy of their own.
 - **Three could lose something:** the numbers and the time of an original were those of an earlier try; whoever took an original off the list that may have the only version of a file could still delete the folder around it with "empty the trash"; and a question that was open deleted a thing of which something new had been found out meanwhile.

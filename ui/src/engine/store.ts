@@ -207,6 +207,13 @@ export class EngineStore {
     return created
   }
 
+  /** Takes a connection into the list that a draft has saved. */
+  async draftSaved(id: string): Promise<Connection> {
+    const saved = await this.client.connection(id)
+    this.changeConnections((all) => (all.some((c) => c.id === id) ? all.map((c) => (c.id === id ? saved : c)) : [...all, saved]))
+    return saved
+  }
+
   async changeConnection(id: string, change: ConnectionChange): Promise<Connection> {
     const changed = await this.client.changeConnection(id, change)
     this.changeConnections((all) => all.map((c) => (c.id === id ? changed : c)))

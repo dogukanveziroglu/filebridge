@@ -37,6 +37,16 @@ export function Button({ variant, icon, busy = false, submit = false, off, class
   )
 }
 
+/** A link to a page of somebody else that looks like a button. It opens in a new tab, which learns nothing about this page. */
+export function LinkButton({ href, children, ...rest }: Omit<ComponentPropsWithRef<'a'>, 'target' | 'rel' | 'className'> & { href: string }) {
+  return (
+    <a {...rest} href={href} target="_blank" rel="noopener noreferrer" className={cx(styles['button'], styles['primary'], styles['link'])}>
+      <Icon name="link" />
+      {children}
+    </a>
+  )
+}
+
 export interface IconButtonProps extends Common {
   icon: IconName
   /** What the button does. It is the name for screen readers and the tooltip. */

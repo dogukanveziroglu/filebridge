@@ -67,6 +67,12 @@
   overflow-wrap: anywhere;
 }
 
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s3);
+}
+
 .reason h2 {
   font-size: var(--body);
 }

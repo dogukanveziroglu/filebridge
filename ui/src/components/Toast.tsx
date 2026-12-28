@@ -30,15 +30,20 @@ function set(next: readonly Shown[]) {
 
 /**
  * Says shortly that something has happened. Errors stay until the user closes them, the rest
- * goes away by itself, so never put something there that is not visible elsewhere.
+ * goes away by itself, so never put something there that is not visible elsewhere. The result takes the message away
+ * again, for something that does not stay true.
  */
-export function toast(message: Message): void {
+export function toast(message: Message): () => void {
   // Whoever tries the same again gets the same answer, and needs it only once. It keeps its id, and with that the focus.
   const same = shown.find((each) => isSame(each, message))
   const said = ++last
-  if (same) return set(shown.map((each) => (each === same ? { ...message, id: same.id, said } : each)))
-  const oldest = shown.length < most ? undefined : Math.min(...shown.map((each) => each.said))
-  set([...shown.filter((each) => each.said !== oldest), { ...message, id: said, said }])
+  if (same) set(shown.map((each) => (each === same ? { ...message, id: same.id, said } : each)))
+  else {
+    const oldest = shown.length < most ? undefined : Math.min(...shown.map((each) => each.said))
+    set([...shown.filter((each) => each.said !== oldest), { ...message, id: said, said }])
+  }
+  // If somebody has said it once more, it is still true.
+  return () => set(shown.filter((each) => each.said !== said))
 }
 
 /** The same words can be about two things, and then each action is needed. */

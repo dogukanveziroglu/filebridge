@@ -5,6 +5,8 @@ import { ErrorPanel } from '../../components/ErrorPanel'
 import { EmptyState, Loading } from '../../components/States'
 import type { EngineError } from '../../engine/errors'
 import { useConnections, useEngine } from '../../engine/hooks'
+import { canSignInAgain, hasPassword, lacksSignIn, needsOtherClient } from '../../engine/signin'
+import type { Location } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { formatCount, plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
@@ -18,7 +20,7 @@ export function NoRows({ pane, onGo }: { pane: PaneState; onGo: (path: string) =
   const { folder, loading, error } = view
   if (!place) return <NoPlace />
   if (!folder) {
-    if (error) return <Unreadable error={error} path={place.path} onRetry={view.reload} onGo={onGo} />
+    if (error) return <Unreadable error={error} place={place} onRetry={view.reload} onGo={onGo} />
     return <Waiting server={pane.server} onRetry={view.reload} />
   }
   if (loading && folder.entries.length === 0) return <Loading />
@@ -88,12 +90,12 @@ function NoPlace() {
 
 function Unreadable({
   error,
-  path,
+  place: { connection, path },
   onRetry,
   onGo,
 }: {
   error: EngineError
-  path: string
+  place: Location
   onRetry: () => void
   onGo: (path: string) => void
 }) {
@@ -105,12 +107,36 @@ function Unreadable({
   return (
     <Notice>
       <ErrorPanel error={error} onRetry={onRetry} {...(title && { title })} />
+      <SignIn error={error} connection={connection} />
       {path !== '' && error.code !== 'not_found' && (
         <Button icon="up" onClick={() => onGo(parentOf(path))}>
           Go to the folder above
         </Button>
       )}
     </Notice>
+  )
+}
+
+/** Leads to the place where the user can sign in again, if the service or the server has refused them. */
+function SignIn({ error, connection: id }: { error: EngineError; connection: string }) {
+  const connection = useConnections().data?.find((each) => each.id === id)
+  if (error.code !== 'remote_auth_failed' || !connection || connection.built_in) return null
+  const client = needsOtherClient(error, connection)
+  const again = canSignInAgain(connection)
+  return (
+    <>
+      {again && (
+        <Button icon="key" onClick={() => navigate('connections', { sign_in: id, ...(client && { client: 'new' }), from: 'files' })}>
+          {client ? 'Sign in with another client id' : lacksSignIn(connection) ? 'Sign in' : 'Sign in again'}
+        </Button>
+      )}
+      {/* A password that was changed at the service is entered there. */}
+      {(!again || hasPassword(connection)) && (
+        <Button icon={again ? 'edit' : 'key'} onClick={() => navigate('connections', {})}>
+          Open Connections
+        </Button>
+      )}
+    </>
   )
 }
 
@@ -157,7 +183,7 @@ function Waiting({ server, onRetry }: { server: string; onRetry: () => void }) {
 }
 
 /** Above the rows: what is wrong with a list that is there. */
-export function ListNotes({ pane: { view } }: { pane: PaneState }) {
+export function ListNotes({ pane: { place, view } }: { pane: PaneState }) {
   const { folder, loading, error, reload } = view
   if (!folder) return null
   if (error) {
@@ -167,6 +193,7 @@ export function ListNotes({ pane: { view } }: { pane: PaneState }) {
     return (
       <div className={styles['notes']}>
         <ErrorPanel error={error} title={title} onRetry={reload} />
+        {place && <SignIn error={error} connection={place.connection} />}
       </div>
     )
   }

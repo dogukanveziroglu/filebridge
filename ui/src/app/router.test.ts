@@ -17,3 +17,15 @@ test('on the screen itself it goes back to the beginning, and the back button sk
   expect(window.location.pathname + window.location.search).toBe('/connections')
   expect(window.history.length).toBe(steps)
 })
+
+test('a new address of a hidden screen waits there', () => {
+  navigate('files', {})
+  reset('connections', { add: 'dropbox', draft: 'd_a' })
+  expect(window.location.pathname).toBe('/files')
+  expect(addressOf('connections')).toBe('/connections?add=dropbox&draft=d_a')
+  navigate('connections', { add: 'dropbox' })
+  const steps = window.history.length
+  reset('connections', { add: 'dropbox', draft: 'd_a' }, { replace: false })
+  expect(window.location.search).toBe('?add=dropbox&draft=d_a')
+  expect(window.history.length).toBe(steps + 1)
+})

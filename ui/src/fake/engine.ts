@@ -1,25 +1,32 @@
 import type { Fetch } from '../engine/client'
+import { askingTypes, canSignInAgain, refusesClient, usesBrowser } from '../engine/signin'
 import type {
   AllTrash,
   Challenge,
   Code,
   Connection,
+  DraftAddress,
+  DraftAnswer,
   Engine,
   Entry,
   EraseTrash,
+  Field,
   ForgetTrash,
   ForgottenTrash,
   Listing,
   Location,
   NewConnection,
+  NewDraft,
   NewFolder,
   NewTransfer,
+  Provider,
   Session,
   TrashFilter,
 } from '../engine/types'
 import type { HeldSession } from '../engine/session'
 import { fromHex, toHex } from '../lib/hex'
-import { Failure } from './fail'
+import { FakeDrafts } from './drafts'
+import { Failure, payload } from './fail'
 import { forms, providers } from './providers'
 import { checkName, join, makeFolder, nameOf, parentOf } from './moves'
 import { FakeTransfers } from './transfers'
@@ -76,6 +83,26 @@ export class FakeEngine {
   }
   readonly trash = new FakeTrash(this.disk)
   readonly transfers = new FakeTransfers(this.disk, this.trash)
+  readonly drafts = new FakeDrafts({
+    check: (body) => this.checkNew(body),
+    save: (body, extra) => this.save({ ...body, options: { ...body.options, ...extra } }).id,
+    refuses: ({ connection: id, options = {} }) => {
+      if (options['client_id'] === 'wrong') return payload('remote_auth_failed', 'there is no such client', { field: 'client_id' })
+      const fails = id === undefined ? undefined : this.connection(id).fails
+      return fails && refusesClient({ code: fails[0], details: fails[2] }) && !hasClient(options) ? payload(...fails) : undefined
+    },
+    renew: ({ connection: id = '', options = {} }) => {
+      const connection = this.connection(id)
+      this.takeNew(connection, options)
+      if (usesBrowser(connection.type) && canSignInAgain(connection)) connection.options['token'] = { set: true }
+    },
+    saved: ({ connection: id = '', options = {} }) => {
+      const connection = this.connection(id)
+      this.checkNewValues(connection, options, ['client_id'])
+      const old = Object.entries(connection.options).map(([name, { value, set }]) => [name, value ?? (set ? 'secret' : '')] as const)
+      return { type: connection.type, label: connection.label, options: { ...Object.fromEntries(old), ...options } }
+    },
+  })
   private readonly tickets = new Map<string, string | null>()
   private readonly sessions = new Map<string, Required<HeldSession>>() // by the token
   private readonly challenges = new Map<string, { challenge: Challenge; connection: FakeConnection }>()
@@ -102,6 +129,7 @@ export class FakeEngine {
   /** What happens when the engine starts again: no session is valid any more. */
   endSessions(): void {
     this.sessions.clear()
+    this.drafts.forget()
     this.breakStreams()
   }
 
@@ -158,7 +186,7 @@ export class FakeEngine {
       case 'GET /connections':
         return { status: 200, body: this.connections.map(shown) }
       case 'POST /connections':
-        return { status: 201, body: this.add(fields(body, 'label', 'type', 'root', 'options')) }
+        return { status: 201, body: this.add(fields(body, 'label', 'type', 'root', 'options') as Partial<NewConnection>) }
       case 'GET /connections/*':
         return { status: 200, body: shown(this.connection(id)) }
       case 'PATCH /connections/*':
@@ -174,6 +202,19 @@ export class FakeEngine {
         return { status: 200, body: await this.list(id, query.get('path') ?? '', query.get('cursor'), signal) }
       case 'POST /connections/*/folders':
         return { status: 201, body: this.addFolder(id, fields(body, 'path', 'parents') as unknown as NewFolder) }
+      case 'POST /drafts':
+        return { status: 201, body: this.drafts.create(fields(body, 'label', 'type', 'root', 'options', 'connection') as NewDraft) }
+      case 'GET /drafts/*':
+        return { status: 200, body: this.drafts.get(id) }
+      case 'POST /drafts/*/answer':
+        return { status: 200, body: this.drafts.answer(id, fields(body, 'step', 'answer') as unknown as DraftAnswer) }
+      case 'POST /drafts/*/address':
+        return { status: 200, body: this.drafts.paste(id, fields(body, 'step', 'address') as unknown as DraftAddress) }
+      case 'POST /drafts/*/retry':
+        return { status: 200, body: this.drafts.retry(id, Number(fields(body, 'step').step)) }
+      case 'DELETE /drafts/*':
+        this.drafts.remove(id)
+        return { status: 204 }
       case 'POST /trust/*':
         this.trust(id, fields(body, 'decision').decision)
         return { status: 204 }
@@ -248,15 +289,20 @@ export class FakeEngine {
     return connection
   }
 
-  private add(request: Record<string, unknown>): Connection {
-    const { label, type, root, options } = request as unknown as NewConnection
+  private add(request: Partial<NewConnection>): Connection {
+    this.checkNew(request)
+    if (askingTypes.includes(request.type ?? '')) {
+      throw new Failure('setup_required', 'this provider needs a sign-in or asks questions; use a draft')
+    }
+    return this.save(request)
+  }
+
+  /** Refuses what is wrong before anybody is asked anything. */
+  private checkNew({ label = '', type = '', options = {} }: NewDraft): void {
     if (label.trim() === '' || label.length > 100) {
       throw new Failure('option_invalid', 'the label must have 1 to 100 characters', { field: 'label' })
     }
     const { fields: all } = form(type)
-    if (['drive', 'dropbox', 'onedrive', 'box'].includes(type)) {
-      throw new Failure('setup_required', 'this provider needs a sign-in, which is not supported yet')
-    }
     for (const [name, value] of Object.entries(options)) {
       const field = all.find((each) => each.name === name)
       if (!field) throw new Failure('option_invalid', `there is no option "${name}"`, { field: name })
@@ -269,8 +315,11 @@ export class FakeEngine {
       filter === '' || filter.replace('!', '').split(',').includes(options['provider'] ?? '') !== filter.startsWith('!')
     const missing = all.find((each) => each.required && each.default === '' && applies(each.provider) && !options[each.name])
     if (missing) throw new Failure('option_invalid', `the option "${missing.name}" is required`, { field: missing.name })
+  }
 
-    const secret = (name: string) => all.some((each) => each.name === name && each.class === 'secret')
+  private save({ label = '', type = '', root = '', options = {} }: NewDraft): Connection {
+    const { fields: all } = form(type)
+    const secret = (name: string) => all.some((each) => each.name === name && each.class === 'secret') || name.endsWith('token')
     const connection: FakeConnection = {
       id: `c_new${(++this.count).toString(36).padStart(9, 'a')}`,
       label,
@@ -294,20 +343,34 @@ export class FakeEngine {
     return shown(connection)
   }
 
-  /** Takes new values for the user name and for secrets. Any password is the right one. */
+  /** Takes new values for the user name and for secrets. PikPak only asks when somebody signs in again. */
   private change(id: string, options: unknown): Connection {
     const connection = this.connection(id)
     if (typeof options !== 'object' || options === null || connection.built_in) {
       throw new Failure('bad_request', 'there is nothing to change')
     }
-    for (const [name, value] of Object.entries(options)) {
-      const secret = form(connection.type).fields.some((each) => each.name === name && each.class === 'secret')
-      if (!secret && name !== 'user') throw new Failure('option_denied', `the option "${name}" cannot be changed`, { field: name })
-      if (value === '') throw new Failure('option_invalid', `the new value of "${name}" is empty`, { field: name })
-      connection.options[name] = secret ? { set: true } : { value }
+    this.checkNewValues(connection, options as Record<string, string>)
+    if (askingTypes.includes(connection.type) && connection.type !== 'pikpak') {
+      throw new Failure('setup_required', 'this provider needs a sign-in or asks questions; use a draft')
     }
-    if (connection.fails?.[0] === 'remote_auth_failed') delete connection.fails
+    this.takeNew(connection, options as Record<string, string>)
     return shown(connection)
+  }
+
+  private checkNewValues({ type }: Connection, options: Record<string, string>, also: readonly string[] = []): void {
+    for (const [name, value] of Object.entries(options)) {
+      if (!isSecret(type, name) && name !== 'user' && !also.includes(name)) {
+        throw new Failure('option_denied', `the option "${name}" cannot be changed`, { field: name })
+      }
+      if (value === '') throw new Failure('option_invalid', `the new value of "${name}" is empty`, { field: name })
+    }
+  }
+
+  /** Any password is the right one. The secret of the last client id does not belong to another one. */
+  private takeNew(connection: FakeConnection, options: Record<string, string>): void {
+    if (options['client_id'] && options['client_id'] !== connection.options['client_id']?.value) delete connection.options['client_secret']
+    for (const [name, value] of Object.entries(options)) connection.options[name] = isSecret(connection.type, name) ? { set: true } : { value }
+    if (connection.fails?.[0] === 'remote_auth_failed') delete connection.fails
   }
 
   private remove(id: string, force: boolean): void {
@@ -469,21 +532,21 @@ function shown(connection: FakeConnection): Connection {
   return { id, label, type, root, options, built_in, ...(home !== undefined && { home }), created_at }
 }
 
-function form(type: string) {
+const isSecret = (type: string, name: string) => form(type).fields.some((each) => each.name === name && each.class === 'secret')
+
+function form(type: string): Provider {
   const known = forms.find((each) => each.type === type)
   if (known) return known
   const title = providers.find((each) => each.type === type)?.title
   if (title === undefined) throw new Failure('not_found', 'no such provider')
   const help = 'The fake engine does not have the real form of this provider.'
   const field = { help, default: '', required: true, advanced: false, only_choices: false }
-  return {
-    type,
-    title,
-    fields: [
-      { ...field, name: 'user', kind: 'text' as const, class: 'plain' },
-      { ...field, name: 'pass', kind: 'password' as const, class: 'secret' },
-    ],
+  if (usesBrowser(type)) return { type, title, fields: [...signInFields(), ...(needed[type] ?? [])] }
+  if (type === 'seafile') {
+    const twice = { ...field, name: '2fa', kind: 'bool' as const, class: 'plain', required: false, default: 'false' }
+    return { type, title, fields: [{ ...field, name: 'url', kind: 'text', class: 'url' }, ...account(field), twice] }
   }
+  return { type, title, fields: account(field) }
 }
 
 /** The filter in an address, where everything is a text. What is neither true nor false stays one, and is refused. */
@@ -492,6 +555,50 @@ function filterIn(query: URLSearchParams): TrashFilter {
   const known: Record<string, boolean> = { true: true, false: false }
   return { ...rest, ...(replaced !== undefined && { replaced: known[replaced] ?? (replaced as never) }) }
 }
+
+function account(field: Omit<Field, 'name' | 'kind' | 'class'>): Field[] {
+  return [
+    { ...field, name: 'user', kind: 'text', class: 'plain' },
+    { ...field, name: 'pass', kind: 'password', class: 'secret' },
+  ]
+}
+
+/** What every service with a sign-in in the browser has. */
+function signInFields(): Field[] {
+  const field = { kind: 'text' as const, default: '', required: false, advanced: true, only_choices: false }
+  return [
+    { ...field, name: 'client_id', help: 'OAuth Client Id.\n\nLeave blank normally.', advanced: false, class: 'plain' },
+    { ...field, name: 'client_secret', help: 'OAuth Client Secret.\n\nLeave blank normally.', advanced: false, class: 'secret' },
+    { ...field, name: 'token', help: 'OAuth Access Token as a JSON blob.', class: 'secret' },
+    { ...field, name: 'auth_url', help: 'Auth server URL.\n\nLeave blank to use the provider defaults.', class: 'url' },
+    { ...field, name: 'token_url', help: 'Token server url.\n\nLeave blank to use the provider defaults.', class: 'url' },
+  ]
+}
+
+// What the engine requires before the sign-in, although rclone does not.
+const needed: Record<string, Field[]> = {
+  kdrive: [
+    { name: 'drive_id', kind: 'text', help: 'ID of the kDrive to use.', default: '', required: true, advanced: false, class: 'plain', only_choices: false },
+  ],
+  zoho: [
+    {
+      name: 'region',
+      kind: 'choice',
+      help: 'Zoho region to connect to.',
+      default: '',
+      required: true,
+      advanced: false,
+      class: 'plain',
+      only_choices: true,
+      choices: [
+        { value: 'com', help: 'United states / Global' },
+        { value: 'eu', help: 'Europe' },
+      ],
+    },
+  ],
+}
+
+const hasClient = (options: Record<string, string>) => ['client_id', 'client_secret'].some((name) => options[name])
 
 /** The body as an object. A field that the route does not know is refused, as in the engine. */
 function fields<Name extends string>(body: unknown, ...names: Name[]): Partial<Record<Name, unknown>> {

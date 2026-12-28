@@ -281,21 +281,20 @@ test('a new SSH server: form, check, approval of the key, check again', async ()
   await show()
   await openForm('ssh')
   await user.click(button('Save and check'))
-  expect(requests('POST /v1/connections')).toEqual([])
+  expect(requests('POST /v1/drafts')).toEqual([])
   expect(document.activeElement).toBe(screen.getByLabelText('Name (required)'))
   expect(screen.getAllByText('Fill this in.')).toHaveLength(1)
   await user.click(button('Cancel'))
 
   await addServer()
   const dialog = await screen.findByRole('dialog', { name: 'Is this mail.example.com:22?' })
-  expect(requests('POST /v1/connections')).toEqual([
+  expect(requests('POST /v1/drafts')).toEqual([
     {
       label: 'Mail server',
       type: 'sftp',
       root: '',
       options: { host: 'mail.example.com', user: 'admin', pass: 'hunter2 ' },
     },
-    undefined, // the check
   ])
   expect(dialog.querySelector('figure code')?.textContent).toBe('SHA256:Zk4XwR8sNfUe1LdTq6BvYp3HjC0mGaO7iS5rKxEt2Wn')
   expect(dialog.querySelectorAll('figure code span')).toHaveLength(12)
@@ -381,7 +380,7 @@ test('an error at a folded setting opens the settings and marks the field', asyn
     retryable: false,
     details: { field: 'chunk_size' },
   })
-  vi.spyOn(store.client, 'createConnection').mockRejectedValueOnce(failed)
+  vi.spyOn(store.client, 'createDraft').mockRejectedValueOnce(failed)
   expect(screen.queryByLabelText('Chunk size')).toBeNull()
   await user.click(button('Save and check'))
   const field = await screen.findByLabelText('Chunk size')
@@ -399,7 +398,7 @@ test('advanced settings can be filtered, and Enter there does not save', async (
   await fillIn('Server', 'a.example.com')
   await user.click(button(/^Advanced settings/))
   await user.type(screen.getByLabelText('Filter'), 'insecure cipher{Enter}')
-  expect(requests('POST /v1/connections')).toEqual([])
+  expect(requests('POST /v1/drafts')).toEqual([])
   expect(screen.queryByLabelText('Chunk size')).toBeNull()
   expect(screen.getByText('It makes the connection less secure.')).toBeDefined()
   await user.clear(screen.getByLabelText('Filter'))
@@ -421,22 +420,12 @@ test('an unencrypted FTP connection is refused at its switch', async () => {
     retryable: false,
     details: { field: 'explicit_tls' },
   })
-  const create = vi.spyOn(store.client, 'createConnection').mockRejectedValueOnce(failed)
+  const create = vi.spyOn(store.client, 'createDraft').mockRejectedValueOnce(failed)
   await user.click(button('Save and check'))
   await waitFor(() => expect(document.activeElement).toBe(explicit))
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ options: { host: 'ftp.example.com' } }))
   const note = document.getElementById(explicit.getAttribute('aria-describedby') ?? '')
   expect(note?.textContent).toContain('This connection is not encrypted')
-})
-
-test('a provider that needs a sign-in is explained, and what was typed stays', async () => {
-  await show()
-  await openForm('google drive')
-  await fillIn('Name', 'My drive')
-  await user.click(button('Save and check'))
-  await screen.findByRole('heading', { name: 'Google Drive needs a sign-in' })
-  expect(screen.getByText(/^Nothing was saved\. The provider wants to ask you something/)).toBeDefined()
-  expect(screen.getByLabelText<HTMLInputElement>('Name (required)').value).toBe('My drive')
 })
 
 test('a provider on top of another connection says so before anything is typed', async () => {
@@ -462,7 +451,7 @@ test('S3 shows the fields of the chosen service, and a value of one’s own is p
   await fillIn('Name', 'Bucket')
   await user.click(button('Save and check'))
   await row('Bucket')
-  expect(requests('POST /v1/connections')[0]).toMatchObject({ options: { provider: 'AWS', region: 'eu-central-1' } })
+  expect(requests('POST /v1/drafts')[0]).toMatchObject({ options: { provider: 'AWS', region: 'eu-central-1' } })
 })
 
 test('a private key keeps its line breaks when it is pasted', async () => {
@@ -474,7 +463,7 @@ test('a private key keeps its line breaks when it is pasted', async () => {
   await user.paste('-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\r\nbnNz\n-----END OPENSSH PRIVATE KEY-----\n')
   await user.click(button('Save and check'))
   await screen.findByRole('dialog')
-  expect(requests('POST /v1/connections')[0]).toMatchObject({
+  expect(requests('POST /v1/drafts')[0]).toMatchObject({
     options: { key_pem: String.raw`-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\nbnNz\n-----END OPENSSH PRIVATE KEY-----` },
   })
 })
@@ -500,7 +489,7 @@ test('a new connection that does not work can be entered again, without its pass
   expect(document.body.innerHTML).not.toContain('wrong')
 
   // The old one stays until the new one is there.
-  const create = vi.spyOn(store.client, 'createConnection')
+  const create = vi.spyOn(store.client, 'createDraft')
   create.mockRejectedValueOnce(new EngineError({ code: 'store_save_failed', message: 'disk full', retryable: false }))
   await user.type(password, 'right')
   await user.click(button('Save and check'))
@@ -512,6 +501,23 @@ test('a new connection that does not work can be entered again, without its pass
   await within(await row('Scans')).findByText('Works')
   expect(fake.connections.filter((each) => each.label === 'Scans')).toHaveLength(1)
   expect(fake.connections.at(-1)?.id).not.toBe(first)
+})
+
+test('a way that ends without a new connection leads back to where it began', async () => {
+  await show()
+  await user.click(button('Add connection'))
+  await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(document.activeElement).toBe(button('Add connection')))
+  await openForm('smb')
+  await fillIn('Name', 'Scans')
+  await fillIn('Server', 'nas.example.com')
+  const check = vi.spyOn(store.client, 'check')
+  check.mockRejectedValueOnce(new EngineError({ code: 'remote_error', message: 'no such share', retryable: false }))
+  await user.click(button('Save and check'))
+  await user.click(await screen.findByRole('button', { name: 'Change the settings' }))
+  await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+  const scans = await row('Scans')
+  await waitFor(() => expect(document.activeElement).toBe(scans))
 })
 
 test('a password that was changed at the server is entered again, and the connection stays the same', async () => {
@@ -527,6 +533,7 @@ test('a password that was changed at the server is entered again, and the connec
   const password = await within(dialog).findByLabelText<HTMLInputElement>('Password')
   expect(password.value).toBe('')
   expect(document.getElementById(password.getAttribute('aria-describedby') ?? '')?.textContent).toContain('Saved, not shown.')
+  expect(document.activeElement).toBe(password)
   // Where the connection leads cannot be changed here, or the password would go to another server.
   expect(within(dialog).queryByLabelText(/^Server/)).toBeNull()
   expect(button('Save and check', dialog).disabled).toBe(true)
@@ -542,6 +549,47 @@ test('a password that was changed at the server is entered again, and the connec
   expect(requests('PATCH /v1/connections/')).toEqual([{ options: { pass: 'new one' } }])
   expect(requests('DELETE')).toEqual([])
   expect(document.body.innerHTML).not.toContain('new one')
+})
+
+test('the dialog for a new password does not take the focus from whoever has gone on already', async () => {
+  await show()
+  const provider = store.client.provider.bind(store.client)
+  let read = () => {}
+  const wait = new Promise<void>((resolve) => (read = resolve))
+  vi.spyOn(store.client, 'provider').mockImplementation((type, signal) => wait.then(() => provider(type, signal)))
+  await user.click(button('Change the sign-in of Backup server'))
+  const dialog = await screen.findByRole('dialog', { name: 'Change the sign-in of “Backup server”' })
+  // Not on “Cancel”: Enter after a password that was typed too early would close the dialog without a word.
+  expect(dialog.contains(document.activeElement)).toBe(true)
+  expect(document.activeElement?.tagName).toBe('P')
+  act(() => button('Cancel', dialog).focus())
+  await act(async () => read())
+  const password = await within(dialog).findByLabelText<HTMLInputElement>('Password')
+  expect(document.activeElement).toBe(button('Cancel', dialog))
+  // What rclone says about an empty password is not true for one that is saved.
+  expect(document.getElementById(password.getAttribute('aria-describedby') ?? '')?.textContent).toBe('Saved, not shown. SSH password.')
+})
+
+test('a key that needs no passphrase any more: the dialog says how the old one goes', async () => {
+  const backup = fake.connections.find(({ label }) => label === 'Backup server')
+  if (!backup) throw new Error('the fake engine has no backup server')
+  const hintWith = async (options: typeof backup.options) => {
+    backup.options = options
+    await act(async () => store.refresh())
+    await waitFor(() => expect(store.getState().connections.data?.find(({ id }) => id === backup.id)?.options).toEqual(options))
+    await user.click(button('Change the sign-in of Backup server'))
+    const dialog = await screen.findByRole('dialog')
+    const field = await within(dialog).findByLabelText('Passphrase of the private key')
+    const hint = document.getElementById(field.getAttribute('aria-describedby') ?? '')?.textContent
+    await user.click(button('Cancel', dialog))
+    return hint
+  }
+  await show()
+  const host = { value: 'backup.example.com' }
+  // An empty field changes nothing.
+  expect(await hintWith({ host, key_file: { value: '/keys/id' }, key_file_pass: { set: true } })).toContain('If the key file needs none any more, enter any text here')
+  // A new key in the options takes the old passphrase away by itself.
+  expect(await hintWith({ host, key_pem: { set: true }, key_file_pass: { set: true } })).not.toContain('enter any text here')
 })
 
 test('an address alone does not have a connection deleted', async () => {

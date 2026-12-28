@@ -265,6 +265,59 @@ test('a refused sign-in waits for the user, who can try again', async () => {
   expect(resume.mock.calls).toEqual([[expect.any(String), 'resume']])
 })
 
+test('a transfer whose client id was refused leads to the fields for another one', async () => {
+  fake.transfers.create({ sources: [small], target: { connection: 'c_g7h2p5w9q3xk', path: '' } })
+  await step()
+  show()
+  await user.click(screen.getByRole('link', { name: 'sources.tar.zst' }))
+  const link = await screen.findByRole('link', { name: 'Sign in to “Old photos” with another client id' })
+  expect(link.getAttribute('href')).toBe('/connections?sign_in=c_g7h2p5w9q3xk&client=new')
+  expect(detail()).toContain('Sign in again with another client id, or with a new secret. Then the transfer goes on by itself.')
+})
+
+test('between two services, nobody is told that both have refused their client id', async () => {
+  fake.transfers.create({ sources: [{ connection: 'c_d4s8n2k6v9xr', path: 'Holidays.xlsx' }], target: { connection: 'c_g7h2p5w9q3xk', path: '' } })
+  const work = fake.connections.find(({ id }) => id === 'c_d4s8n2k6v9xr')
+  if (!work) throw new Error('the fake engine has no OneDrive')
+  delete work.fails
+  await step()
+  show()
+  await user.click(screen.getByRole('link', { name: 'Holidays.xlsx' }))
+  expect(await screen.findByRole('link', { name: 'Sign in again to “Old photos”' })).toBeDefined()
+  expect(screen.getByRole('link', { name: 'Sign in again to “Work files”' })).toBeDefined()
+})
+
+test('between two services, only one of which has a client id, there is no doubt which one was refused', async () => {
+  const work = fake.connections.find(({ id }) => id === 'c_d4s8n2k6v9xr')
+  if (!work) throw new Error('the fake engine has no OneDrive')
+  delete work.fails
+  Object.assign(work, { type: 'iclouddrive', label: 'Apple', options: { trust_token: { set: true } } })
+  await act(async () => store.refresh())
+  await waitFor(() => expect(store.getState().connections.data?.some(({ label }) => label === 'Apple')).toBe(true))
+  fake.transfers.create({ sources: [{ connection: 'c_d4s8n2k6v9xr', path: 'Holidays.xlsx' }], target: { connection: 'c_g7h2p5w9q3xk', path: '' } })
+  await step()
+  show()
+  await user.click(screen.getByRole('link', { name: 'Holidays.xlsx' }))
+  expect(await screen.findByRole('link', { name: 'Sign in again to “Apple”' })).toBeDefined()
+  expect(screen.getByRole('link', { name: 'Sign in to “Old photos” with another client id' })).toBeDefined()
+})
+
+test('a transfer that waits for a sign-in leads to it, and goes on by itself afterwards', async () => {
+  const { id } = fake.transfers.create({ sources: [small], target: { connection: 'c_d4s8n2k6v9xr', path: '' } })
+  await step()
+  show()
+  await user.click(screen.getByRole('link', { name: 'sources.tar.zst' }))
+  const link = await screen.findByRole('link', { name: 'Sign in again to “Work files”' })
+  expect(link.getAttribute('href')).toBe('/connections?sign_in=c_d4s8n2k6v9xr')
+  // It has no password that could be entered there.
+  expect(screen.queryByRole('link', { name: 'Open Connections' })).toBeNull()
+  const draft = await store.client.createDraft({ connection: 'c_d4s8n2k6v9xr' })
+  fake.drafts.browser(true)
+  await store.client.draft(draft.id)
+  await step(5)
+  expect(fake.transfers.get(id).state).not.toBe('waiting')
+})
+
 test('an opened transfer shows its files, reads more as needed, and filters them', async () => {
   const { id } = fake.transfers.create({ sources: [photos], target: usb }, 90_000_000_000)
   await step(60)

@@ -28,7 +28,7 @@ It prints an address that signs the browser in and works once, for 15 seconds. P
 
 They need Chromium in the version that belongs to Playwright: `npx playwright install --only-shell chromium`.
 
-- `npm run e2e` runs `e2e/fake.spec.ts`: a copy from pane to pane, the life of a transfer, new names and folders, a move, one to another connection, a copy that replaces files, the way into the trash and back, and the way out of it for good.
+- `npm run e2e` runs `e2e/fake.spec.ts`: a copy from pane to pane, the life of a transfer, new names and folders, a move, one to another connection, a copy that replaces files, the way into the trash and back, the way out of it for good, and a sign-in to a service with a second tab, also one that is cancelled.
 - `FILEBRIDGE_BROWSER=1 go test -run InBrowser ./internal/acceptance`, in the folder above, runs seven files with the program itself and an SSH server. `e2e/engine.spec.ts` goes from the sign-in to a new server, its key and a copy. `e2e/copy.spec.ts` copies in both directions, while the page is loaded again, the key of the server changes and the engine is restarted. `e2e/moves.spec.ts` renames, moves, deletes and puts back, here and at the server. `e2e/between.spec.ts` moves a folder to the server, puts the original back and deletes it for good. `e2e/trash.spec.ts` deletes for good. `e2e/replace.spec.ts` replaces files at the server and goes on to their old versions. `e2e/tabs.spec.ts` has more tabs open than a browser has connections. `browser_test.go` there has the other half of all seven. They test the screens that are built into the program, so run `npm run build` and `go generate ./internal/webui` first.
 
 Pictures of what has failed are in `node_modules/e2e-results`.
@@ -61,6 +61,8 @@ A screen uses `engine`, `components`, `icons`, `lib`, `app/router` and `app/bloc
 | `/transfers`, `?id=ID`, `&show=failed` | all transfers, one of them, one kind of its files |
 | `/trash`, `?connection=ID`, `&show=replaced` | everything that was deleted and is still there, that of one connection, the old versions of files that were replaced |
 | `/connections`, `?add=`, `?add=sftp` | all connections, the choice of a provider, its form |
+| `/connections?sign_in=ID` | a new sign-in for a connection that exists; with `&client=new` for another client id, and with `&from=files` for somebody who goes back to Files afterwards |
+| `&draft=ID`, after `?add=TYPE` or `?sign_in=ID` | a sign-in that is on its way |
 
 ## Data
 
@@ -70,12 +72,16 @@ A screen uses `engine`, `components`, `icons`, `lib`, `app/router` and `app/bloc
 - `useFolder(connection, path)` reads one folder with all of its pages. `useEngine().client` has the routes for everything else.
 - `PagedList` (`pages.ts`) reads a long list page by page as it comes into sight, and again after `touch()`. The files of a transfer and the trash use it. `head` is what the first page says about the whole list, such as the totals of the trash. `rest()` is for a list that nobody looks at, and `use()` for one that is shown again. `hold(id)` keeps a row in the list although new ones have pushed it out of the pages.
 - **`data: null` or `folder: null` means unknown, never empty.** Show `Loading` or `ErrorPanel`. `EmptyState` is only for something that was read and is empty. A folder with `complete: false` needs a visible note with its `warnings`.
+- A new connection is a **draft** first (`useDraft`). Many services want a sign-in in the browser or ask questions, one at a time, and nothing is saved before the last one. An answer names its `step`, so one that comes too late gets `changed`. The id of the draft stands in the address, so a page that is loaded again goes on with it. The engine saves a sign-in in the browser only when somebody has looked at the draft after its end, so `useHiddenDraft` looks as long as another screen is visible. When the id is not in the address any more, `useDraftKeeper` gives the draft up. `giveUp` tells the engine until it has heard it, and says meanwhile that it has not: never show a sign-in as cancelled before. What was on its way when the user has left a page must not change where they are; `isHere` knows that. A draft that the engine does not know can have been saved before: read the connections, and claim nothing else. A new password or client id for a saved connection goes into a draft too if the engine answers `setup_required`. The words for the questions are in `questions.ts`, and a test compares them with the source of rclone, if that is there.
+- **The address of a sign-in is a secret for as long as it is open**, and so is the one that the user pastes. They belong into no message, no log and no address of this page.
 - A transfer in the state `finished` can have failed files, and a file is only safe when its item is `done`. `failed` does not mean that nothing has happened: if the answer of the server was lost, a thing that was moved or deleted can be at its new place. `size: null` is shown as "–", never as 0; `formatBytes` does that.
 - A transfer copies, moves, deletes, puts back, or deletes for good (`erase`). Take its words from `wordsFor` and its numbers from `countOf`: only where files are copied (`copiesFiles`) they are counted, everything else counts what the user has chosen. `target` is null for the last three, and `folders` says which folders have to be read again at the end.
 - **A copy with the rule `replace` or `update` takes the names of files away**, and nobody can undo it in one step: its `in_trash` is 0, and an old version gets another name when it comes back and its own is taken. So only the buttons and keys that say "Copy" may start one. A drop, a move and a new name get `safeRule` (`screens/files/saved.ts`). The choice is not saved, and it holds only in the folder for which it was made. `files.replaced` says how many old versions the copy has put into the trash. They can be back or gone for good since, and nobody knows whether the new files are still there: never say either. What an update finds `unchanged` is in no other number and in no list, so a transfer can end well with a `total` of 0 (`upToDate`).
 - **A move to another connection** has `originals`, which is null for everything else. Its `files` and `bytes` are those of the copy, and only `originals.done` says what was moved: all files can be there and an original has stayed. So the words for its end and its bar go by the originals. `isAtOriginals` is true when nothing is left to copy. In the list of files an original has no `target`, and is there only if it has stayed or has something new in it; `failedOf` counts these too. An entry of the trash with `moved_to` is such an original. If the engine calls it `unproven`, something in it can be nowhere else, or nobody could look at it, and `problem` says why: never call its copy verified then, and name it with its reason in the question before it goes, also among others (`hasToBeSeen`). No code of a `problem` says that of an original. The question has the warnings of the move too (`warningsOf`): something can have gone along that was never copied. The deletion by filebridge is offered on every server, also where it can only fail, because it looks at each original once more; the question says so there. Nobody is told to delete the originals by hand on the server before each of them has `cannot_erase` from such a try, and the trash has said that all of them are proven, with 0 in `left` of its totals. `in_trash` counts an original only after the last look there. Until then a transfer that waits, or was paused or cancelled, has a warning, `unsettledOf`: never say then that the originals are where they were. `originals.unclear` of those in `in_trash` can still be at their old place: count only the others as in the trash (`certainOf`).
 - The trash has two lists, and `replaced` in the filter chooses one of them. An erase of all of them gets the filter of the list that the question was about. What is inside of a chosen folder goes with it, from both lists: `holds` counts it. All old versions of a file have the same name, so a question about one of them names its time and its folder.
 - **Only an erase deletes anything for good, and only what is in the trash.** Nobody can undo it, so there is one question before it, with the numbers of what goes. `eraseTrash` gets either the ids of entries, or `seen` from the totals that the question has shown. If the answer is `changed`, something would go that was not among them, and the question has to be asked again with the new numbers. An erase has only its first 100 things in `sources`, and nobody knows how far it is: show `erased`, which begins at 0 again after a pause or a break, and no percentage. What it could not delete is not tried again from the list of transfers, because it can be something else by now: the way leads to the trash, where the question has the present numbers.
+- If the error `remote_auth_failed` has the field `client_id`, the service does not take the client id of the connection any more, or its secret. The same sign-in again would only fail, so `needsOtherClient` (`signin.ts`) leads to the fields for another one. A new id without a secret drops the old secret. Jottacloud takes no client id of the user's own (`takesClient`).
+- What a check has found out before something was changed says nothing any more, so `run` in `checks.ts` begins one `anew` then.
 - Whoever shows a folder leaves out what `isTrash` (`trash.ts`) knows, and marks what a transfer is taking away.
 - Every failure is an `EngineError`. Decide by `code` and not by the text. The warnings of a transfer have no code, so `isAboutName` and `warningsOf` (`screens/trash/words.ts`) and `unsettledOf` (`screens/transfers/words.ts`) go by their words, which a test compares with `internal/queue`; what they do not know is shown. Unknown codes are normal, because the engine adds new ones. If `isUnsure` is true, only the answer is missing: never say then that nothing has happened, and read the list again.
 - `types.ts` follows `internal/wire`. A test compares the two.
@@ -95,7 +101,8 @@ A screen uses `engine`, `components`, `icons`, `lib`, `app/router` and `app/bloc
 | Component | Use |
 |---|---|
 | `Button`, `IconButton` | `busy` while the action runs; one `primary` in a view; `off` is the reason why a button cannot be used now |
-| `TextField`, `TextArea`, `PasswordField`, `Select`, `Checkbox`, `Switch` | with label, hint and error; `Field` wraps any other control |
+| `LinkButton` | a page of somebody else, in a new tab that learns nothing about this one |
+| `TextField`, `TextArea`, `PasswordField`, `Select`, `Checkbox`, `RadioGroup`, `Switch` | with label, hint and error; `Field` wraps any other control |
 | `Tabs`, `Breadcrumb`, `SplitPane`, `Screen` | layout of a screen. `SplitPane` can show `only` one pane and keep the other one as it is |
 | `MenuButton`, `useContextMenu` | menus; `Menu` is the part below both |
 | `Dialog`, `ConfirmDialog` | open as long as they are rendered; `data-autofocus` marks the first focus. The button of a `ConfirmDialog` that says yes takes no click in the first half second and no second half of a double click, which was meant for something else (`useOwnClick`) |
@@ -117,6 +124,15 @@ It answers like the real one, also with its errors, and forgets everything when 
 |---|---|
 | 20,000 entries in pages | "Media archive", `thumbnails` |
 | slow, timing out, refused, damaged, incomplete | "Backup server": `slow`, `very slow`, `private`, `damaged`, `links` |
+| a sign-in in the browser | "Dropbox"; the link leads to a page of the fake engine with "Yes" and "No" |
+| a sign-in and many questions | "Microsoft OneDrive"; only a part of "marketing" finds a site |
+| a client id of one's own | "Google Drive" |
+| a code that is wrong the first time | "seafile", with the second factor |
+| a code with a text message | "iCloud Drive and Photos", with "sms" as the first code |
+| a sign-in that has ended, and a transfer that waits for it | "Work files" |
+| a client id that the service does not take any more; only another one, or a new secret, helps | "Old photos" |
+| a client id that the service does not know | "Dropbox", with `wrong` as the client id |
+| a setting that the engine needs before the sign-in | "Zoho", "Infomaniak kDrive" |
 | never complete | "Print shop" |
 | a link and a special file, which cannot be copied | "This computer", `home/user/Downloads` |
 | new and changed server key | "New web server", "Old build server" |
@@ -135,4 +151,4 @@ It answers like the real one, also with its errors, and forgets everything when 
 | an erase that takes a minute | "2019 Raw", from the start |
 | `in_use`, because a transfer works with it | "This computer", `home/user/Documents/Projects` |
 
-In the console of the browser, `fake.offline = true` breaks the connection, `fake.endSessions()` ends the session, and `fake.info.warnings.push('...')` adds a warning.
+In the console of the browser, `fake.offline = true` breaks the connection, `fake.endSessions()` ends the session, `fake.drafts.portTaken = true` gives the port of the sign-in to another program, `fake.drafts.expire()` lets the time for an answer run out, `fake.drafts.browser(true)` signs in without the page, and `fake.info.warnings.push('...')` adds a warning.
