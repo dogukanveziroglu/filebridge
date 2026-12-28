@@ -1,11 +1,14 @@
-// Package volume is for folders of connections that this computer shows as folders of its own. So far it only says what that needs of the
-// servers. See docs/design/volumes.md. It imports neither rclone nor the queue.
+// Package volume shows folders of connections as folders of this computer. It knows paths, versions and streams, and nothing of the
+// file systems of an operating system: that is the work of a front. See docs/design/volumes.md.
+//
+// It imports neither rclone nor the queue. What it needs of them are Files and Gates.
 package volume
 
 import (
 	"context"
 	"errors"
 	"io"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -62,6 +65,66 @@ type Stream interface {
 
 // These errors are no wire.Errors, because no client gets them: a front turns them into those of the system.
 var (
-	ErrRests    = errors.New("the stream has given its connection back")
-	ErrTooLarge = errors.New("nobody knows the size of the file, and it is too large to find out")
+	ErrRests     = errors.New("the stream has given its connection back")
+	ErrLeadsBack = errors.New("the folder has the content of one above it, so it must be a link that leads back")
+	ErrTooLarge  = errors.New("nobody knows the size of the file, and it is too large to find out")
 )
+
+// Gates are those of the queue.
+type Gates interface {
+	// Ask makes a call for a place, with the rules of section 4 of the design, and returns after 30 seconds at the latest. The call may
+	// only read: it can be made twice, and it can go on when Ask has returned. ctx is that of the program, and does not reach the call.
+	Ask(ctx context.Context, at wire.Location, call func(ctx context.Context) error) error
+	// Heard tells of what happened outside of Ask, in a stream. nil: something came, so the server works, as after an answer
+	// to a call. An outage counts like the end of a call without an answer. It does not wait.
+	Heard(at wire.Location, err error)
+	// Keep makes the queue try the gate of a place by itself, also without a transfer, until done is called.
+	Keep(at wire.Location) (done func())
+	// Shut returns why calls for a place are refused at the moment, or nil.
+	Shut(at wire.Location) *wire.ErrorPayload
+	// Watch calls changed after a gate was shut or opened, one call after the other, until the queue is closed.
+	Watch(changed func())
+}
+
+// View is a volume as a front sees it. Every call ends soon after ctx, without waiting for the server, and what it has begun goes on for
+// the next one who asks.
+type View interface {
+	Root() Node // asks nobody
+	// Look finds something in a folder by the name that programs see. path_not_found: the list does not have it.
+	// If nobody can say whether something is gone that an older list had, it is another error.
+	Look(ctx context.Context, folder Node, name string) (Node, error)
+	// List returns a folder. If something in it is certainly missing, it returns the rest and an error.
+	List(ctx context.Context, folder Node) ([]Named, error)
+	// Open begins to read a file. changed: it is another one by now, and whoever looks again gets that.
+	Open(ctx context.Context, file Node) (Reader, error)
+	// Space never waits longer than 2 seconds. What nobody knows is nil.
+	Space(ctx context.Context) wire.Space
+}
+
+// Node is a file or a folder. No other kinds are shown.
+type Node struct {
+	Path string // as listings write it, relative to the folder of the volume; "" for that itself
+	// File is a text for which file this is. Fronts make their numbers and handles from it. For a file that is only read it changes with
+	// Version; that of a folder never does. A file that is being written keeps it, see section 11 of the design.
+	File  string
+	Kind  wire.EntryKind
+	Size  int64      // 0 if nobody knows it yet, and then the first Open says changed
+	MTime *time.Time // nil if nobody knows it
+	// Version is a text that says nothing by itself. Two nodes at one path with the same one have the same content, unless one IsWeak:
+	// then nobody can tell, and nothing of the content may be kept. That of a folder never changes.
+	Version string
+	IsWeak  bool
+}
+
+// Named is a node in the list of its folder.
+type Named struct {
+	Name string // as programs see it
+	Node
+}
+
+// Reader is an open file. Several calls can come at the same time.
+type Reader interface {
+	// ReadAt returns less than len(p) bytes only at the end of the file. changed: the file at the server is another one than at the Open.
+	ReadAt(ctx context.Context, p []byte, off int64) (int, error)
+	Close() error
+}

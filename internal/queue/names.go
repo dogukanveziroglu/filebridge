@@ -5,12 +5,10 @@ import (
 	"path"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"golang.org/x/text/unicode/norm"
-
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -156,24 +154,8 @@ func numbered(stem, ext string, number int) string {
 	}
 }
 
-// key returns the same text for all names that a target may take for the same one. Some
-// servers and macOS write "é" as two characters.
-func key(name string, ignoreCase bool) string {
-	name = norm.NFC.String(name)
-	if ignoreCase {
-		name = strings.Map(foldCase, name)
-	}
-	return name
-}
-
-// foldCase returns the smallest of the characters that differ only in case.
-func foldCase(r rune) rune {
-	smallest := r
-	for other := unicode.SimpleFold(r); other != r; other = unicode.SimpleFold(other) {
-		smallest = min(smallest, other)
-	}
-	return smallest
-}
+// key returns the same text for all names that a target may take for the same one.
+func key(name string, ignoreCase bool) string { return names.Key(name, ignoreCase) }
 
 // writeSlash returns a name with every ／ written as slash, unless that is empty. See Names.
 func writeSlash(name, slash string) string {

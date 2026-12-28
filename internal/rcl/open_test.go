@@ -164,7 +164,7 @@ func TestLostConnectionIsReplaced(t *testing.T) {
 	}
 }
 
-// The same for the short questions of a transfer. Only the copy of a file can wait for longer.
+// The same for the short questions of a transfer and of a volume. Only the copy of a file can wait for longer.
 func TestLostConnectionIsReplacedForATransfer(t *testing.T) {
 	r, s := testRuntime(t, func(l *limits) { l.call, l.transfer = 300*time.Millisecond, time.Minute })
 	server := trustedServer(t, s, "c_ssh", testssh.Config{})

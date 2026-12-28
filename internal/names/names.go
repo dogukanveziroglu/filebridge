@@ -1,0 +1,56 @@
+// Package names knows which names belong to filebridge itself, and when a folder can only be a link that leads back. The queue,
+// the volumes and what is in front of a server have to agree on both. It imports nothing of ours but wire.
+package names
+
+import (
+	"regexp"
+	"strings"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
+)
+
+// The names of the folders in which deleted things are, beside their old places.
+const (
+	Trash = ".filebridge-trash"
+	// VisibleTrash is for servers that refuse a dot in front, or do not show such names.
+	VisibleTrash = "filebridge-trash"
+)
+
+// IsTrash reports whether a folder has the name of a trash. If nobody but its owner can write
+// into a Trash, the others have folders of their own: Trash, a hyphen and the operation.
+func IsTrash(name string) bool {
+	name = Key(name, true)
+	for _, trash := range []string{Trash, VisibleTrash} {
+		if trash = Key(trash, true); name == trash || strings.HasPrefix(name, trash+"-") {
+			return true
+		}
+	}
+	return false
+}
+
+var temporary = regexp.MustCompile(`^\.?fb-[a-z0-9]{26}(\.new)?\.partial$`)
+
+// IsTemporary reports whether a name is exactly that of an unfinished copy: "fb-", an id of 26 characters, ".partial", and perhaps a dot
+// in front. With ".new" before the end, it is the folder in which that begins on some servers, see rcl.Backend.PutNew. What users may
+// not choose as a name is more than that, see engine/request.go.
+func IsTemporary(name string) bool { return temporary.MatchString(name) }
+
+// Key returns the same text for all names that a server may take for the same one. Some
+// servers and macOS write "é" as two characters.
+func Key(name string, ignoreCase bool) string {
+	name = norm.NFC.String(name)
+	if ignoreCase {
+		name = strings.Map(foldCase, name)
+	}
+	return name
+}
+
+// foldCase returns the smallest of the characters that differ only in case.
+func foldCase(r rune) rune {
+	smallest := r
+	for other := unicode.SimpleFold(r); other != r; other = unicode.SimpleFold(other) {
+		smallest = min(smallest, other)
+	}
+	return smallest
+}

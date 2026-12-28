@@ -159,8 +159,8 @@ type Entry struct {
 	Size    *int64     `json:"size"`
 	MTime   *time.Time `json:"mtime"`
 	// Listed is the time that a list has of a file if its server says MTime only when it is asked for this file alone: when a store has
-	// got the object, or the minute of the last change in the list of an FTP server, in the time of that server. Only the
-	// engine itself needs that.
+	// got the object, or the minute of the last change in the list of an FTP server, in the time of that server. Volumes show it, or
+	// programs would see a file without a time. Only the engine itself needs that.
 	Listed *time.Time `json:"-"`
 }
 
