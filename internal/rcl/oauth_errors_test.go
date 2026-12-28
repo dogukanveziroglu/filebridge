@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -330,12 +329,11 @@ func TestAnswerThatIsNoJSON(t *testing.T) {
 // Whoever has one of these addresses can read or write a file without a sign-in. The error of a lost connection repeats it, and rclone
 // also writes some of them to its log.
 func TestKeysInAddressesStayOut(t *testing.T) {
-	r, s := testRuntime(t, nil)
 	var log lockedBuffer
+	r, s := runtimeWithLog(t, &log, nil)
 	ci := fs.GetConfig(context.Background())
 	defer func(l fs.LogLevel) { ci.LogLevel = l }(ci.LogLevel)
 	ci.LogLevel = fs.LogLevelDebug
-	r.log = r.redactor.Handler(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	serveAll(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		switch path := r.URL.Path; {

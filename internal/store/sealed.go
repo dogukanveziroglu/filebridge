@@ -217,6 +217,11 @@ func (s *Sealed) Add(c Connection) error {
 	return s.change(func(m *Memory) error { return m.Add(c) }, (*Memory).clone)
 }
 
+// AddAll implements Store.
+func (s *Sealed) AddAll(connections []Connection, keys []TrustedKey) error {
+	return s.change(func(m *Memory) error { return m.AddAll(connections, keys) }, (*Memory).clone)
+}
+
 // Trust implements Store.
 func (s *Sealed) Trust(key TrustedKey) error {
 	return s.change(func(m *Memory) error { return m.Trust(key) }, (*Memory).clone)

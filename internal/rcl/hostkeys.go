@@ -234,6 +234,19 @@ func (k *hostKeys) answer(id string, replace bool) (address string, err error) {
 	return "", wire.Errorf(wire.CodeNotFound, "this question about a server key is unknown, answered or expired")
 }
 
+// settle ends the question about a server if the store has a key for it meanwhile. If the server has shown
+// another one, the next question says that the key has changed.
+func (k *hostKeys) settle(address string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if s := k.servers[address]; s == nil || !s.isOpen() {
+		return
+	}
+	if _, found, err := k.store.TrustedKey(address); err == nil && found {
+		delete(k.servers, address)
+	}
+}
+
 func trustRequired(c wire.Challenge) error {
 	format := "the key of the server %s has not been approved yet (%s)"
 	if c.OldFingerprint != "" {

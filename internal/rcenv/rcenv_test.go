@@ -15,6 +15,7 @@ func TestInit(t *testing.T) {
 				_, _ = os.Stdout.WriteString(entry + "\n")
 			}
 		}
+		_, _ = os.Stdout.WriteString("UserConfig=" + UserConfig + "\n")
 		os.Exit(0)
 	}
 	exe, err := os.Executable()
@@ -38,7 +39,7 @@ func TestInit(t *testing.T) {
 	}
 	got := strings.Fields(string(out))
 	slices.Sort(got)
-	want := []string{"GOOGLE_CLOUD_PROJECT=kept", "MY_RCLONE_NOTE=kept", "RCLONE_CONFIG=" + os.DevNull}
+	want := []string{"GOOGLE_CLOUD_PROJECT=kept", "MY_RCLONE_NOTE=kept", "RCLONE_CONFIG=" + os.DevNull, "UserConfig=/some/file"}
 	if !slices.Equal(got, want) {
 		t.Errorf("environment after init = %q, want %q", got, want)
 	}

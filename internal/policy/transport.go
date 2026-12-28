@@ -75,7 +75,7 @@ func CheckTransport(provider string, options map[string]string) error {
 		if options[name] == "" || Classify(Option{Provider: provider, Name: name}) != URL {
 			continue
 		}
-		if err := checkLogin(name, options[name]); err != nil {
+		if err := CheckLogin(name, options[name]); err != nil {
 			return err
 		}
 		if name == "socks_proxy" || name == "http_proxy" {
@@ -183,10 +183,10 @@ func checkAddress(name, address string) error {
 	return nil
 }
 
-// checkLogin refuses an address if it is not clear which part of it is the password. In
+// CheckLogin refuses an address if it is not clear which part of it is the password. In
 // https://a:1234/b@c, "a" can be the server, or a user whose password contains a slash that
 // should have been escaped. SplitURL would show the password or the wrong server.
-func checkLogin(name, address string) error {
+func CheckLogin(name, address string) error {
 	if name == "socks_proxy" {
 		// rclone ends the login at the first @, does not decode it, and knows no scheme.
 		if strings.Count(address, "@") > 1 || afterScheme(address) > 0 {

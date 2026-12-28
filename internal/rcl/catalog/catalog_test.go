@@ -96,6 +96,41 @@ func TestProviderNotFound(t *testing.T) {
 	}
 }
 
+func TestNamed(t *testing.T) {
+	for typ, want := range map[string]string{
+		"sftp":                 "sftp",
+		"google cloud storage": "google cloud storage",
+		"gcs":                  "google cloud storage", // its prefix
+		"googlecloudstorage":   "google cloud storage", // its file name
+		"tardigrade":           "storj",                // an old name
+		"amazon cloud drive":   "",
+		"":                     "",
+	} {
+		if got, ok := (Catalog{}).Named(typ); got != want || ok != (want != "") {
+			t.Errorf("Named(%q) = %q, %v, want %q", typ, got, ok, want)
+		}
+	}
+}
+
+// The form says what a command for the server can do.
+func TestCommandsForTheServerHaveAWarning(t *testing.T) {
+	p, err := Catalog{}.Provider("sftp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	warned := 0
+	for _, f := range p.Fields {
+		if strings.Contains(f.Help, "The server runs this command") {
+			warned++
+		} else if f.Name == "server_command" {
+			t.Error("server_command has no warning")
+		}
+	}
+	if warned != 8 {
+		t.Errorf("%d fields have the warning, want 8", warned)
+	}
+}
+
 func TestFields(t *testing.T) {
 	find := func(typ, name string) []wire.Field {
 		p, err := Catalog{}.Provider(typ)

@@ -81,6 +81,46 @@ func TestMemoryAddRefusesKnownID(t *testing.T) {
 	}
 }
 
+func TestMemoryAddsAllOrNone(t *testing.T) {
+	s := store.NewMemory()
+	add(t, s, store.Connection{ID: "c_1", Label: "old"})
+	trusted := store.TrustedKey{Address: "a:22", Key: "approved by the user"}
+	if err := s.Trust(trusted); err != nil {
+		t.Fatal(err)
+	}
+	keys := []store.TrustedKey{{Address: "a:22", Key: "from a file"}, {Address: "b:22", Key: "from a file"}}
+	for _, ids := range [][]string{{"c_2", "c_1"}, {"c_2", "c_2"}} {
+		all := []store.Connection{{ID: ids[0]}, {ID: ids[1]}}
+		if err := s.AddAll(all, keys); wire.CodeOf(err) != wire.CodeInternal {
+			t.Errorf("AddAll(%v): %v", ids, err)
+		}
+		if _, err := s.Connection("c_2"); wire.CodeOf(err) != wire.CodeNotFound {
+			t.Errorf("%v: a part was added", ids)
+		}
+		if _, found, _ := s.TrustedKey("b:22"); found {
+			t.Errorf("%v: a key was added", ids)
+		}
+	}
+
+	options := map[string]string{"host": "b"}
+	if err := s.AddAll([]store.Connection{{ID: "c_2", Options: options}, {ID: "c_3"}}, keys); err != nil {
+		t.Fatal(err)
+	}
+	options["host"] = "changed by the caller"
+	if c, err := s.Connection("c_2"); err != nil || c.Options["host"] != "b" {
+		t.Errorf("got %v, %v", c, err)
+	}
+	if _, err := s.Connection("c_3"); err != nil {
+		t.Error(err)
+	}
+	if key, _, _ := s.TrustedKey("a:22"); key != trusted {
+		t.Errorf("a trusted key was replaced: %v", key)
+	}
+	if _, found, _ := s.TrustedKey("b:22"); !found {
+		t.Error("the new key is missing")
+	}
+}
+
 func TestMemoryUnknownID(t *testing.T) {
 	s := store.NewMemory()
 	_, err := s.Connection("c_1")

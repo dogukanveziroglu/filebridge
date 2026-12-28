@@ -282,6 +282,44 @@ func TestSealedSurvivesARestart(t *testing.T) {
 	}
 }
 
+// All connections of an import are in one save, so a failure leaves nothing behind.
+func TestSealedAddsAllOrNone(t *testing.T) {
+	s := newStore(t)
+	must(t, s.Add(Connection{ID: "c_0"}))
+	all := []Connection{{ID: "c_1"}, {ID: "c_2"}, {ID: "c_3"}}
+	keys := []TrustedKey{{Address: "a:22", Key: "k"}}
+	before, err := os.ReadFile(s.path())
+	must(t, err)
+
+	must(t, os.Chmod(s.cfg.Dir, 0o500))
+	err = s.AddAll(all, keys)
+	must(t, os.Chmod(s.cfg.Dir, 0o700))
+	if os.Geteuid() != 0 { // root can write everywhere
+		if wire.CodeOf(err) != wire.CodeStoreSaveFailed {
+			t.Errorf("got %v", err)
+		}
+		if after, err := os.ReadFile(s.path()); err != nil || !bytes.Equal(before, after) {
+			t.Errorf("the file has changed (%v)", err)
+		}
+		if list, err := s.Connections(); err != nil || len(list) != 1 {
+			t.Errorf("got %v, %v", list, err)
+		}
+		must(t, s.AddAll(all, keys))
+	}
+
+	s.reopen()
+	if list, err := s.Connections(); err != nil || len(list) != 4 {
+		t.Errorf("after a restart: %v, %v", list, err)
+	}
+	if _, found, err := s.TrustedKey("a:22"); err != nil || !found {
+		t.Errorf("the key is missing (%v)", err)
+	}
+	// The copy has the state before all of them.
+	if list, err := s.copy().Connections(); err != nil || len(list) != 1 {
+		t.Errorf("the copy: %v, %v", list, err)
+	}
+}
+
 func TestSealedFileShowsNothing(t *testing.T) {
 	s := newStore(t)
 	must(t, s.Add(nas()))

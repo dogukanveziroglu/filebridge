@@ -23,3 +23,20 @@ func TestShorten(t *testing.T) {
 		}
 	}
 }
+
+func TestDetailsOfAnImport(t *testing.T) {
+	shared := Errorf(CodeOptionInvalid, "wrong").WithField("pass")
+	got := shared.WithEntry("nas")
+	if *got.Details != (Details{Field: "pass", Entry: "nas"}) || got.Code != CodeOptionInvalid || got.Message != "wrong" {
+		t.Errorf("got %+v with %+v", got, got.Details)
+	}
+	if shared.Details.Entry != "" {
+		t.Error("the first error was changed")
+	}
+	if got := Errorf(CodeOptionDenied, "no").WithEntry("nas"); *got.Details != (Details{Entry: "nas"}) {
+		t.Errorf("without a field: %+v", got.Details)
+	}
+	if got := Errorf(CodeFileInvalid, "no").WithLine(7); *got.Details != (Details{Line: 7}) {
+		t.Errorf("a line: %+v", got.Details)
+	}
+}

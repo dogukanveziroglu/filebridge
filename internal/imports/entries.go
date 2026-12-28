@@ -1,0 +1,781 @@
+package imports
+
+import (
+	"bytes"
+	"cmp"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"net"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/dogukanveziroglu/filebridge/internal/connection"
+	"github.com/dogukanveziroglu/filebridge/internal/imports/found"
+	"github.com/dogukanveziroglu/filebridge/internal/policy"
+	"github.com/dogukanveziroglu/filebridge/internal/redact"
+	"github.com/dogukanveziroglu/filebridge/internal/store"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// The codes of the notes that the rules add to those of the readers in the package found.
+const (
+	runsProgram   = "runs_program"      // it would start a program on this computer
+	notEncrypted  = "not_encrypted"     // the way to the server is open to everybody
+	readsFile     = "reads_file"        // it reads a file of this computer
+	missing       = "missing"           // a value that somebody has to enter
+	badKey        = "bad_key"           // a key file that is not there or cannot be read
+	usesAgent     = "agent"             // the SSH agent has to have the key
+	noFile        = "no_file"           // the file that it reads is not there
+	otherAddress  = "other_address"     // it leads to another server than its main address too
+	signInLater   = "sign_in_later"     // it comes without a sign-in
+	sharedSignIn  = "shared_sign_in"    // the other program has the same one
+	otherKey      = "other_server_key"  // the user trusts another key of this server already
+	otherSecret   = "other_secret"      // the saved connection has another password or key, which somebody has typed
+	otherSignIn   = "other_sign_in"     // it has another sign-in, because a service or somebody has renewed it
+	otherSettings = "other_settings"    // the saved connection of this name differs only in how it works
+	looksLike     = "looks_like"        // a saved connection is like it but for the sign-in, so it can be another account
+	nameTaken     = "name_taken"        // another connection has its name
+	sameEntry     = "same_entry"        // the file has the same connection above
+	gitServer     = "git_server"        // a server for source code, which lists no files
+	hasVariable   = "path_has_variable" // the path can lead to another place here
+)
+
+// maxUnknown is how many settings that nobody knows get a note of their own.
+const maxUnknown = 20
+
+// entry is one connection of the preview with what no client may see.
+type entry struct {
+	view    wire.ImportEntry
+	name    string            // the label before it got a number
+	options map[string]string // as they will be saved; nil if it is blocked
+	key     *store.TrustedKey // that of view.ServerKey
+	like    string            // the id of the saved connection that differs only in its settings
+	why     []wire.ImportNote // it is blocked
+	// What ssh would try for it: these key files, and the other keys of the SSH agent.
+	keyFiles  []string
+	asksAgent bool
+	clean     func(string) string
+}
+
+func (e *entry) note(code, field, format string, args ...any) {
+	// A secret that is cut in two would not be found any more, so it is shortened at the end.
+	message := wire.Shorten(e.clean(fmt.Sprintf(format, args...)))
+	e.view.Notes = append(e.view.Notes, wire.ImportNote{Code: code, Field: field, Message: message})
+}
+
+func (e *entry) block(code, field, format string, args ...any) {
+	e.view.State = wire.ImportBlocked
+	e.note(code, field, format, args...)
+	e.why = append(e.why, e.view.Notes[len(e.view.Notes)-1])
+}
+
+func (e *entry) need(code, field, format string, args ...any) {
+	e.view.Needs = append(e.view.Needs, field)
+	e.note(code, field, format, args...)
+}
+
+func (e *entry) blocked() bool { return e.view.State == wire.ImportBlocked }
+
+// builder makes the entries of one preview.
+type builder struct {
+	*Service
+	keyring
+	source   string
+	own      bool // the file is at its usual place, and nobody but the user could write it
+	agent    bool
+	saved    []store.Connection
+	known    *servers
+	labels   labels             // that are taken
+	keyFiles map[string]keyFile // many entries share one
+	forms    map[string]form    // by type; to compare many entries with many connections needs them often
+	clean    func(string) string
+	entries  []*entry // so far, in the order of the file
+}
+
+// form is what the rules need to know about the options of a provider.
+type form struct {
+	classes  map[string]policy.Class
+	defaults map[string]string
+	choices  map[string][]wire.Choice
+	switches map[string]bool // the options that are on or off
+}
+
+// oneWord returns the value of an option as it is saved. rclone takes several words for a switch that is on, but asks some of its
+// questions only for "true".
+func (f form) oneWord(name, value string) string {
+	if on, err := strconv.ParseBool(value); err == nil && f.switches[name] {
+		return strconv.FormatBool(on)
+	}
+	return value
+}
+
+func (b *builder) form(typ string) form {
+	f, ok := b.forms[typ]
+	if !ok {
+		f = form{b.Connections.Classes(typ), map[string]string{}, map[string][]wire.Choice{}, map[string]bool{}}
+		if provider, err := b.Catalog.Provider(typ); err == nil {
+			for _, field := range provider.Fields {
+				f.defaults[field.Name], f.choices[field.Name] = field.Default, field.Choices
+				f.switches[field.Name] = field.Kind == wire.KindBool
+			}
+		}
+		b.forms[typ] = f
+	}
+	return f
+}
+
+// raw is a connection of the other program with all its options in one place.
+type raw struct {
+	found.Connection
+	typ        string // the name that filebridge has for the provider, or ""
+	options    map[string]string
+	unreadable []string // passwords that are not in the form in which rclone writes them
+}
+
+// raw collects the options, and tells the redactor of the preview about the secrets in them.
+func (b *builder) raw(c found.Connection, secrets *redact.Redactor) raw {
+	r := raw{Connection: c, options: maps.Clone(c.Options)}
+	if r.options == nil {
+		r.options = map[string]string{}
+	}
+	maps.Copy(r.options, c.Hidden)
+	delete(r.options, "type")
+	maps.DeleteFunc(r.options, func(_, value string) bool { return value == "" }) // to rclone it is the same as none
+	if typ, ok := b.Catalog.Named(c.Type); ok {
+		r.typ = typ
+		if typ == "koofr" && r.options["provider"] == "" && r.options["endpoint"] == "" {
+			r.options["provider"] = "koofr" // as rclone reads an entry from before it had the option
+		}
+		r.unreadable = b.Runtime.Adopt(typ, r.options, secrets)
+	}
+	return r
+}
+
+// entry decides what becomes of a connection of the other program. Its error is one of the store.
+func (b *builder) entry(c raw) (*entry, error) {
+	e := &entry{options: map[string]string{}, clean: b.clean, view: wire.ImportEntry{
+		Key:     c.Key,
+		Type:    c.typ,
+		Label:   cleaned(c.Name),
+		Root:    c.Root,
+		Options: map[string]wire.OptionValue{},
+		State:   wire.ImportReady,
+		LeadsTo: slices.Clone(c.LeadsTo),
+	}}
+	e.name = e.view.Label
+	if err := b.fill(e, c); err != nil {
+		return nil, err
+	}
+	if e.blocked() {
+		// Nothing of it comes, so only the reason matters, and nobody has to keep its secrets.
+		e.view.Notes, e.view.Needs, e.view.ServerKey, e.key, e.options = e.why, nil, nil, nil, nil
+	} else if len(e.view.Needs) > 0 && e.view.State == wire.ImportReady {
+		e.view.State = wire.ImportNeeds
+	}
+	e.view.Suggested = e.view.State == wire.ImportReady && !e.has(sameEntry) && !e.has(otherSettings) && !e.has(gitServer)
+	b.entries = append(b.entries, e)
+	return e, nil
+}
+
+func (e *entry) has(code string) bool {
+	return slices.ContainsFunc(e.view.Notes, func(n wire.ImportNote) bool { return n.Code == code })
+}
+
+func (b *builder) fill(e *entry, c raw) error {
+	for _, n := range c.Notes {
+		if n.Blocks {
+			e.block(n.Code, n.Field, "%s", n.Message)
+		} else {
+			e.note(n.Code, n.Field, "%s", n.Message)
+		}
+	}
+	switch {
+	case c.Type == "" && !e.blocked():
+		e.block(found.Unknown, "", "It does not say what kind of server it is for.")
+		return nil
+	case c.Type == "":
+		return nil
+	case c.typ == "":
+		e.block(found.Unknown, "", "This version of filebridge does not know the service %q.", c.Type)
+		return nil
+	}
+	if !isText(c.Root) {
+		e.block(found.BadValue, "", "Its folder is not valid text.")
+		e.view.Root = ""
+	}
+
+	pinned := b.keep(e, c)
+	b.checkSignIn(e)
+	if c.typ == "sftp" {
+		b.checkSSH(e, c.Connection)
+		if !c.OwnList && !b.computer.hasOwnList(c.options["known_hosts_file"]) {
+			if err := b.findServerKey(e, c.KnownAs, pinned); err != nil {
+				return err
+			}
+		}
+		if e.options["user"] == "git" {
+			e.note(gitServer, "user", "Servers with the user git keep source code, and most of them list no files.")
+		}
+	}
+	b.checkRest(e)
+	b.checkAddresses(e)
+	if !e.blocked() {
+		b.compare(e)
+	}
+	e.view.Options = b.Connections.Show(c.typ, e.options)
+	return nil
+}
+
+// keep takes over the options that may come, and notes what happens to the others. It returns the key
+// of the server that the other program accepts.
+func (b *builder) keep(e *entry, c raw) (pinned ssh.PublicKey) {
+	typ, all := c.typ, c.options
+	form := b.form(typ)
+	classes := form.classes
+	pinned = parseKey(c.HostKey)
+	unknown := 0
+	for _, name := range slices.Sorted(maps.Keys(all)) {
+		value := all[name]
+		class, known := classes[name]
+		if !known {
+			class = policy.Classify(policy.Option{Provider: typ, Name: name})
+			if class != policy.Denied {
+				if unknown++; unknown <= maxUnknown {
+					name = shortened(name, connection.MaxLabel)
+					e.note(found.LeftOut, name, "%s is left out: %s has no such setting in this version.", name, typ)
+				}
+				continue
+			}
+		}
+		if !isText(value) {
+			e.block(found.BadValue, name, "The value of %s is not valid text.", name)
+			continue
+		}
+		if typ == "sftp" && name == "host_keys" && pinned != nil {
+			continue
+		}
+		switch policy.ImportOption(class, typ, name, value) {
+		case policy.Keep:
+			if slices.Contains(c.unreadable, name) {
+				e.need(found.OwnPassword, name, "%s is not written as the other program writes it, so nobody can read it. Enter it here.", name)
+				continue
+			}
+			e.options[name] = form.oneWord(name, value)
+			// That ssh uses the keys of the user is no news. The option shows which.
+			if class == policy.File && b.source != wire.ImportSSH {
+				if typ != "sftp" && b.computer.isGone(value) { // checkSSH says it for a key
+					e.note(noFile, name, "It uses the file %s, which is not on this computer.", value)
+				} else {
+					e.note(readsFile, name, "It uses the file %s on this computer.", value)
+				}
+				if strings.Contains(value, "$") {
+					e.note(hasVariable, name, "The path in %s has a variable, which can have another value for filebridge than in your shell.", name)
+				}
+			}
+		case policy.LeaveOut:
+			if name == "ask_password" && isOn(value) && all["pass"] == "" {
+				e.need(missing, "pass", "The other program asks for the password each time. Enter it here.")
+				continue
+			}
+			e.note(found.LeftOut, name, "%s", whyLeftOut(class, name, value))
+		case policy.Block:
+			if class == policy.Reference {
+				e.block(found.BuiltOn, name, "It is built on another connection, which filebridge cannot do yet.")
+			} else {
+				e.block(runsProgram, name, "It can start a program on this computer (%s). filebridge does not do that.", name)
+			}
+		}
+	}
+	if unknown > maxUnknown {
+		e.note(found.LeftOut, "", "%d more settings that %s does not have are left out.", unknown-maxUnknown, typ)
+	}
+	return pinned
+}
+
+// isGone reports whether a file is not on this computer, for a path that says exactly where it would be.
+func (c computer) isGone(path string) bool {
+	path = c.expand(path)
+	if !filepath.IsAbs(path) || elsewhere(path) {
+		return false
+	}
+	_, err := stat(path)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+func whyLeftOut(class policy.Class, name, value string) string {
+	switch class {
+	case policy.Managed:
+		if name == "known_hosts_file" || name == "host_keys" || name == "pin_host_key" || name == "host_key_algorithms" {
+			return name + " is left out: filebridge asks you itself about the key of a server."
+		}
+		return name + " is left out: filebridge decides about that itself."
+	case policy.Weakens:
+		return name + " is left out: it makes the connection less secure. If the server needs it, the connection will not work."
+	case policy.Denied:
+		return name + " is left out: it changes settings outside of the connection."
+	default:
+		return fmt.Sprintf("%s is left out: the server would run this command: %s", name, value)
+	}
+}
+
+// checkSignIn looks after providers where people sign in with a browser.
+func (b *builder) checkSignIn(e *entry) {
+	if signIn, _ := policy.SignInOf(e.view.Type); !signIn.Browser {
+		return
+	}
+	switch hasToken := e.options["token"] != ""; {
+	case hasToken && policy.OneHolder(e.view.Type):
+		delete(e.options, "token")
+		e.note(signInLater, "token", "Its sign-in stays with the other program, because only one can use it. Sign in after the import.")
+	case hasToken:
+		e.note(sharedSignIn, "token", "The other program goes on with the same sign-in. If the service refuses it one day, sign in again.")
+	case !policy.SignsInOtherwise(e.options):
+		e.note(signInLater, "token", "Nobody has signed in with it yet. Sign in after the import.")
+	}
+}
+
+// isAnybodys reports whether options do not say yet whose account it is: only a sign-in does, and there is none.
+func isAnybodys(typ string, options map[string]string) bool {
+	signIn, asks := policy.SignInOf(typ)
+	return asks && options[signIn.Option] == "" && options["user"] == "" && options["email"] == "" && options["apple_id"] == "" &&
+		!policy.SignsInOtherwise(options)
+}
+
+func isOn(value string) bool {
+	on, err := strconv.ParseBool(value)
+	return err == nil && on
+}
+
+// checkRest finds everything else that would refuse the connection later.
+func (b *builder) checkRest(e *entry) {
+	if e.blocked() {
+		return
+	}
+	err := b.Catalog.Validate(e.view.Type, e.whole()) // or the answer would only be what is missing
+	if err == nil {
+		return
+	}
+	message, field := asError(err)
+	switch {
+	case wire.CodeOf(err) == wire.CodeOptionDenied: // everything else that is denied is gone already
+		e.block(notEncrypted, field, "%s", message)
+	default:
+		e.block(found.BadValue, field, "%s", message)
+	}
+}
+
+// whole returns the options with something in place of what somebody has to enter.
+func (e *entry) whole() map[string]string {
+	if len(e.view.Needs) == 0 {
+		return e.options
+	}
+	whole := maps.Clone(e.options)
+	for _, name := range e.view.Needs {
+		whole[name] = "x"
+	}
+	return whole
+}
+
+// checkAddresses names each server beside the main address. A file can come from a stranger, and all of them get
+// requests of the connection, some with its password.
+func (b *builder) checkAddresses(e *entry) {
+	if e.blocked() {
+		return
+	}
+	form := b.form(e.view.Type)
+	main := ""
+	for _, name := range []string{"host", "url", "endpoint"} {
+		if main == "" && e.options[name] != "" {
+			main = name
+		}
+	}
+	shown := b.Connections.Show(e.view.Type, e.options)
+	for _, name := range slices.Sorted(maps.Keys(e.options)) {
+		value, class := e.options[name], form.classes[name]
+		if name == main || value == form.defaults[name] || !policy.NamesServer(class, e.view.Type, name) || policy.IsUsualSignIn(e.view.Type, value) {
+			continue
+		}
+		// Where rclone offers a list of names, these are the usual ones of the service.
+		if class != policy.URL && slices.ContainsFunc(form.choices[name], func(c wire.Choice) bool { return c.Value == value }) {
+			continue
+		}
+		format := "It leads to %s too (%s)."
+		switch {
+		case strings.HasSuffix(name, "proxy"):
+			format = "It goes by way of the proxy %s (%s)."
+		case name == "auth_url" || name == "token_url" || name == "tokenURL":
+			format = "Its sign-in goes to an address that is not the usual one: %s (%s)."
+		case main == "":
+			format = "It leads to %s (%s)."
+		}
+		address, _, _ := strings.Cut(shown[name].Value, "?") // what follows can be a secret, and does not say where it leads
+		e.note(otherAddress, name, format, address, name)
+	}
+}
+
+// alike are the saved connections that lead to the same place as an entry. Each is nil if there is none.
+type alike struct {
+	same     *store.Connection // with the same password or sign-in too
+	named    *store.Connection // only with the same name
+	changed  *store.Connection // with the same name and other settings
+	settings []string          // those
+	similar  *store.Connection // with another name, so it can be another account
+}
+
+// lookUp looks for the saved connections that are like an entry. A connection does not know where it comes from: another field in
+// the store would make its file unreadable for older versions.
+func (b *builder) lookUp(e *entry, saved []store.Connection) (a alike) {
+	for i := range saved {
+		c := &saved[i]
+		differ, elsewhere := b.difference(e, c.Type, c.Root, c.Options)
+		switch {
+		case elsewhere:
+		case len(differ) > 0:
+			if hasName(c.Label, e.name) {
+				a.changed, a.settings = c, differ
+			}
+		case b.sameAccount(e, c.Options):
+			if a.same == nil {
+				a.same = c
+			}
+		case hasName(c.Label, e.name):
+			a.named = c
+		default:
+			a.similar = c
+		}
+	}
+	return a
+}
+
+// compare says which saved connection an entry is, or which one above it in the file.
+func (b *builder) compare(e *entry) {
+	a := b.lookUp(e, b.saved)
+	switch {
+	case a.same != nil:
+		e.view.State, e.view.SameAs = wire.ImportKnown, a.same.ID
+		if isOn(a.same.Options["key_use_agent"]) && !isOn(e.options["key_use_agent"]) {
+			e.note(usesAgent, "key_use_agent", "“%s” takes its key from the SSH agent. If that does not work, change its sign-in.", a.same.Label)
+		}
+		return
+	case a.named != nil:
+		e.view.State, e.view.SameAs = wire.ImportKnown, a.named.ID
+		switch {
+		case isAnybodys(e.view.Type, e.options):
+		case b.hasOtherSecret(e, a.named.Options): // the password was changed, or there is a key in its place
+			differ := b.otherSecrets(e, a.named.Options)
+			if i := slices.IndexFunc(differ, func(name string) bool { return b.form(e.view.Type).classes[name] == policy.URL }); i >= 0 {
+				e.note(otherSecret, differ[i], "“%s” leads to the same place, but with another password in %s, or none. An address cannot be changed later. To use this one, remove “%[1]s” and import it again.", a.named.Label, differ[i])
+			} else {
+				e.note(otherSecret, "", "“%s” leads to the same place, but with another password or key, or none.", a.named.Label)
+			}
+		case isAnybodys(a.named.Type, a.named.Options):
+			e.note(otherSignIn, "", "“%s” leads to the same place, but nobody has signed in to it yet.", a.named.Label)
+		default:
+			e.note(otherSignIn, "", "“%s” leads to the same place and has another sign-in, because the service has renewed it or somebody has signed in again.", a.named.Label)
+		}
+		return
+	case a.similar != nil:
+		e.note(looksLike, "", "“%s” is the same but for the sign-in, so this can be another account.", a.similar.Label)
+	}
+	for _, other := range b.entries {
+		// One that lacks something must not stand in for one that has everything.
+		if other.blocked() || len(other.view.Needs) > len(e.view.Needs) {
+			continue
+		}
+		if differ, elsewhere := b.difference(e, other.view.Type, other.view.Root, other.options); !elsewhere && len(differ) == 0 && b.sameAccount(e, other.whole()) {
+			e.note(sameEntry, "", "It is the same as “%s” above.", other.view.Label)
+			break
+		}
+	}
+	if e.view.Label = b.labels.free(e.name); a.changed != nil {
+		e.like = a.changed.ID
+		text := "“%s” leads to the same place, but has other settings: %s."
+		if b.hasOtherSecret(e, a.changed.Options) {
+			text += " Its password or key is another one too."
+		}
+		e.note(otherSettings, "", text, a.changed.Label, strings.Join(a.settings, ", "))
+	} else if slices.ContainsFunc(b.saved, func(c store.Connection) bool { return c.Label == e.name }) {
+		e.note(nameTaken, "", "Another connection has the name “%s” and leads elsewhere.", e.name)
+	}
+}
+
+// sameAccount reports whether an entry has the same password or sign-in as other options for the same place.
+func (b *builder) sameAccount(e *entry, options map[string]string) bool {
+	typ := e.view.Type
+	if typ == "sftp" {
+		typedByHand := slices.ContainsFunc(e.view.Notes, func(n wire.ImportNote) bool { return n.Code == found.OwnPassword && n.Field == "pass" })
+		key, password := usesKey(e.options), e.options["pass"] != "" || typedByHand
+		otherKey, otherPassword := usesKey(options), options["pass"] != ""
+		if key != password && otherKey != otherPassword && key != otherKey {
+			return false // one has only a key, and the other one only a password
+		}
+	}
+	return !isAnybodys(typ, e.options) && !isAnybodys(typ, options) && len(b.otherSecrets(e, options)) == 0
+}
+
+// otherSecrets returns the secrets in which an entry differs from other options for the same place. What one side lacks
+// counts only if they have none in common: one of the two is for everybody then, or signs in in another way.
+func (b *builder) otherSecrets(e *entry, options map[string]string) []string {
+	typ, whole := e.view.Type, e.whole()
+	differ := b.Runtime.OtherSecrets(typ, e.options, options)
+	for name, class := range b.form(typ).classes {
+		if class != policy.URL {
+			continue
+		}
+		_, one := policy.SplitURL(e.options[name])
+		if _, other := policy.SplitURL(options[name]); one != other {
+			differ = append(differ, name)
+		}
+	}
+	if len(differ) > 0 || typ == "sftp" { // for which sameAccount has a rule of its own
+		return differ
+	}
+	signIn, _ := policy.SignInOf(typ)
+	for name, class := range b.form(typ).classes {
+		has, otherHas := whole[name] != "", options[name] != ""
+		if class != policy.Secret || !has && !otherHas || name != signIn.Option && isRenewed(typ, name, options) {
+			continue
+		}
+		if has && otherHas {
+			return nil
+		}
+		differ = append(differ, name)
+	}
+	return differ
+}
+
+// hasOtherSecret reports whether other options for the same place have another password or key than an entry, and not only
+// another sign-in.
+func (b *builder) hasOtherSecret(e *entry, options map[string]string) bool {
+	typ := e.view.Type
+	if typ == "sftp" {
+		return !b.sameAccount(e, options)
+	}
+	return slices.ContainsFunc(b.otherSecrets(e, options), func(name string) bool { return !isRenewed(typ, name, options) })
+}
+
+// isRenewed reports whether a secret can become another one without a new password: a sign-in gives it, or rclone writes it.
+// The secret of a client goes with its id, but where a program signs in itself, it is the password.
+func isRenewed(typ, name string, options map[string]string) bool {
+	signIn, asks := policy.SignInOf(typ)
+	return asks && name == signIn.Option || policy.WrittenBack(typ, name) != policy.ByUser ||
+		signIn.Browser && name == "client_secret" && !isOn(options["client_credentials"])
+}
+
+// usesKey reports whether an SFTP connection signs in with a key.
+func usesKey(options map[string]string) bool {
+	return options["key_file"] != "" || options["key_pem"] != "" || isOn(options["key_use_agent"])
+}
+
+// difference compares all options that are no secrets. It returns the settings that differ, or that the two do not lead to
+// the same place.
+func (b *builder) difference(e *entry, typ, root string, options map[string]string) (settings []string, elsewhere bool) {
+	if typ != e.view.Type || root != e.view.Root {
+		return nil, true
+	}
+	// A sign-in can end with the choice of a folder, so an entry without one does not lead elsewhere because of that.
+	open := isAnybodys(typ, e.options)
+	// ssh tries several keys, and which of them an import takes depends on what the agent has at the time.
+	triesKey := slices.ContainsFunc(e.keyFiles, func(path string) bool { return b.sameValue(typ, "key_file", path, options["key_file"]) })
+	for _, some := range []map[string]string{e.options, options} {
+		for name := range some {
+			switch one := e.options[name]; {
+			case b.sameValue(typ, name, one, options[name]), open && one == "" && policy.TellsApart(name):
+			case triesKey && (name == "key_file" || name == "pubkey_file"):
+			case policy.SaysWhere(b.form(typ).classes[name], typ, name):
+				return nil, true
+			case !slices.Contains(settings, name):
+				settings = append(settings, name)
+			}
+		}
+	}
+	slices.Sort(settings)
+	return settings, false
+}
+
+func (b *builder) sameValue(typ, name, one, other string) bool {
+	form := b.form(typ)
+	class := form.classes[name]
+	one, other = form.oneWord(name, one), form.oneWord(name, other)
+	if one == other || class == "" || class == policy.Secret || name == "description" || policy.RunsOnServer(typ, name) {
+		return true
+	}
+	if signIn, _ := policy.SignInOf(typ); signIn.Browser && name == "client_id" { // it says which program asks
+		return true
+	}
+	oneLacks := one == "" || other == ""
+	switch policy.WrittenBack(typ, name) {
+	case policy.Passing:
+		return true
+	case policy.Lasting:
+		if oneLacks {
+			return true
+		}
+	}
+	if typ == "sftp" {
+		switch name {
+		case "key_use_agent": // the user can have chosen it in an earlier import
+			return true
+		case "key_file", "pubkey_file": // a key says how to sign in, and it can be made later
+			if oneLacks {
+				return true
+			}
+		}
+	}
+	one, other = cmp.Or(one, form.defaults[name]), cmp.Or(other, form.defaults[name])
+	switch {
+	case class == policy.File:
+		return filepath.Clean(b.computer.expand(one)) == filepath.Clean(b.computer.expand(other))
+	case policy.NamesServer(class, typ, name):
+		if class == policy.URL { // otherSecrets compares the passwords in them
+			one, _ = policy.SplitURL(one)
+			other, _ = policy.SplitURL(other)
+		}
+		return policy.SameServer(one, other)
+	}
+	return one == other
+}
+
+// lacks reports whether a value is neither there nor already asked for.
+func (e *entry) lacks(name string) bool {
+	return e.options[name] == "" && !slices.Contains(e.view.Needs, name)
+}
+
+// findServerKey looks for the key of the server among those that the user has approved for the other
+// program or for ssh. A key that filebridge trusts already stays.
+func (b *builder) findServerKey(e *entry, knownAs string, pinned ssh.PublicKey) error {
+	address, err := b.Runtime.ServerAddress(e.options)
+	if e.blocked() || err != nil {
+		return nil // checkRest says what is wrong
+	}
+	if !b.own {
+		knownAs = "" // in a file from a stranger, it could make another server pass for one of the user
+	}
+	var key ssh.PublicKey
+	// With a proxy, the address has more parts, and behind that the same name can be another server.
+	if host, port, err := net.SplitHostPort(address); err == nil {
+		if knownAs != "" {
+			host, port = strings.ToLower(knownAs), "22" // ssh looks for such a name without the port
+		}
+		key = b.known.key(host, port)
+	}
+	ours, isTrusted, err := b.Store.TrustedKey(address)
+	if err != nil {
+		return err
+	}
+	if pinned != nil && (key == nil || !bytes.Equal(key.Marshal(), pinned.Marshal())) {
+		switch {
+		case !b.own: // for the same reason
+			if !isTrusted {
+				e.note(found.LeftOut, "host_keys", "host_keys is left out: only a file at its usual place can say which key a server has.")
+			}
+		case key == nil:
+			key = pinned
+		default: // the user decides when the server shows its key
+			if !isTrusted {
+				e.note(found.LeftOut, "host_keys", "host_keys is left out: ssh knows another key for this server. filebridge asks you when it sees the one of the server.")
+			}
+			return nil
+		}
+	}
+	if key == nil {
+		return nil
+	}
+	one := trusted(address, key)
+	switch {
+	case !isTrusted:
+		e.key = &one
+		e.view.ServerKey = &wire.ImportKey{Address: address, KeyType: key.Type(), Fingerprint: ssh.FingerprintSHA256(key)}
+	case ours.Key != one.Key:
+		e.note(otherKey, "", "You have approved another key for the server %s in filebridge than for the other program. The one of filebridge stays.", address)
+	}
+	return nil
+}
+
+// settleKeys takes the offers for a server back if they differ, for example because each entry has a HostKeyAlias of its own.
+// Only one of them could be trusted.
+func (b *builder) settleKeys() {
+	first, differ := map[string]string{}, map[string]bool{}
+	for _, e := range b.entries {
+		if e.key != nil {
+			if first[e.key.Address] == "" {
+				first[e.key.Address] = e.key.Key
+			}
+			differ[e.key.Address] = differ[e.key.Address] || first[e.key.Address] != e.key.Key
+		}
+	}
+	for _, e := range b.entries {
+		if e.key != nil && differ[e.key.Address] {
+			e.note(found.LeftOut, "", "The file has several keys for the server %s. filebridge asks you when it sees the one of the server.", e.key.Address)
+			e.key, e.view.ServerKey = nil, nil
+		}
+	}
+}
+
+// labels are the names that are taken.
+type labels map[string]bool
+
+func labelsOf(saved []store.Connection) labels {
+	l := make(labels, len(saved))
+	for _, c := range saved {
+		l[c.Label] = true
+	}
+	return l
+}
+
+// free returns the label, with a number if it is taken.
+func (l labels) free(label string) string {
+	one := label
+	for n := 2; l[one]; n++ {
+		one = numbered(label, n)
+	}
+	l[one] = true
+	return one
+}
+
+func numbered(label string, n int) string {
+	number := fmt.Sprintf(" (%d)", n)
+	return shortened(label, connection.MaxLabel-len(number)) + number
+}
+
+// hasName reports whether a label is the name, or the name with a number behind it.
+func hasName(label, name string) bool {
+	if label == name {
+		return true
+	}
+	number := label[strings.LastIndexByte(label, '(')+1:]
+	n, err := strconv.Atoi(strings.TrimSuffix(number, ")"))
+	return err == nil && n > 1 && label == numbered(name, n)
+}
+
+// cleaned makes a label of any name.
+func cleaned(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == utf8.RuneError {
+			return -1
+		}
+		return r
+	}, name)
+	if name = shortened(strings.TrimSpace(name), connection.MaxLabel); name == "" {
+		return "Without a name"
+	}
+	return name
+}
+
+func shortened(text string, most int) string {
+	if r := []rune(text); len(r) > most {
+		return strings.TrimSpace(string(r[:most]))
+	}
+	return text
+}
+
+// isText reports whether the store can keep a value.
+func isText(value string) bool { return utf8.ValidString(value) && !strings.ContainsRune(value, 0) }

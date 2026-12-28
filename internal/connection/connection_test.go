@@ -85,6 +85,7 @@ func (f *fake) Provider(typ string) (wire.Provider, error) {
 		{Name: "pass", Class: string(policy.Secret), Provider: "one"},
 		{Name: "pass", Class: string(policy.Secret), Provider: "two"},
 		{Name: "url", Class: string(policy.URL)},
+		{Name: "unclear", Class: string(policy.URL)},
 		{Name: "command", Class: string(policy.Exec)},
 		{Name: "mixed", Class: string(policy.Secret), Provider: "one"},
 		{Name: "mixed", Class: string(policy.Plain), Provider: "two"},
@@ -366,6 +367,7 @@ func TestOptionsAreMaskedByClass(t *testing.T) {
 		"mixed":      secret,
 		"not_listed": secret,
 		"url":        "https://me:" + secret + "@example.org/dav",
+		"unclear":    "https://me:" + secret + "/more@example.org/dav",
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -399,6 +401,7 @@ func TestOptionsAreMaskedByClass(t *testing.T) {
 		"command":    {Set: true},
 		"mixed":      {Set: true},
 		"not_listed": {Set: true},
+		"unclear":    {Set: true},
 	} {
 		if options[name] != want {
 			t.Errorf("%s = %+v, want %+v", name, options[name], want)

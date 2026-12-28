@@ -41,6 +41,8 @@ const (
 	CodeRemoteUnreachable  Code = "remote_unreachable"
 	CodeEngineStopping     Code = "engine_stopping"
 	CodeRemoteTimeout      Code = "remote_timeout"
+	CodePasswordRequired   Code = "password_required" // for a file that is encrypted
+	CodeFileInvalid        Code = "file_invalid"
 )
 
 // Status returns the HTTP status that belongs to the code.
@@ -58,7 +60,7 @@ func (c Code) Status() int {
 		return http.StatusNotFound
 	case CodeTrustRequired, CodeNotAFolder, CodeStoreUninitialised, CodeInUse, CodeExists, CodeChanged, CodeNotCopied:
 		return http.StatusConflict
-	case CodeOptionInvalid, CodeOptionDenied, CodeSetupRequired, CodeCannotMove, CodeCannotErase:
+	case CodeOptionInvalid, CodeOptionDenied, CodeSetupRequired, CodeCannotMove, CodeCannotErase, CodePasswordRequired, CodeFileInvalid:
 		return http.StatusUnprocessableEntity
 	case CodeStoreLocked, CodeStoreWrongKey:
 		return http.StatusLocked
@@ -100,6 +102,9 @@ type Details struct {
 	Challenge *Challenge `json:"challenge,omitempty"`
 	// Transfer is the id of the transfer that is in the way, for in_use.
 	Transfer string `json:"transfer,omitempty"`
+	// Entry is the key of the one that an import cannot take over, and Line the number of the line that nobody can read.
+	Entry string `json:"entry,omitempty"`
+	Line  int    `json:"line,omitempty"`
 }
 
 // Errorf builds an Error. A %w verb in format sets the cause.
@@ -111,6 +116,24 @@ func Errorf(code Code, format string, args ...any) *Error {
 // WithField names the option or parameter the error is about.
 func (e *Error) WithField(name string) *Error {
 	e.Details = &Details{Field: name}
+	return e
+}
+
+// WithEntry names the entry of an import that the error is about. A field stays. It returns a copy,
+// because errors can be shared.
+func (e *Error) WithEntry(key string) *Error {
+	with, details := *e, Details{}
+	if e.Details != nil {
+		details = *e.Details
+	}
+	details.Entry = key
+	with.Details = &details
+	return &with
+}
+
+// WithLine names the line of a file that nobody can read.
+func (e *Error) WithLine(number int) *Error {
+	e.Details = &Details{Line: number}
 	return e
 }
 

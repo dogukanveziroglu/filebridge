@@ -427,7 +427,7 @@ func (s *Service) view(c store.Connection) wire.Connection {
 	classes := s.classes(c.Type)
 	options := make(map[string]wire.OptionValue, len(c.Options))
 	for name, value := range c.Options {
-		options[name] = maskValue(classes[name], value)
+		options[name] = maskValue(classes[name], name, value)
 	}
 	return wire.Connection{
 		ID:        c.ID,
@@ -460,11 +460,14 @@ func (s *Service) classes(typ string) map[string]policy.Class {
 
 // maskValue shows only values of classes that are known to be harmless. Backends
 // also store values that no form mentions, such as session keys.
-func maskValue(class policy.Class, value string) wire.OptionValue {
+func maskValue(class policy.Class, name, value string) wire.OptionValue {
 	switch class {
 	case policy.Plain, policy.File:
 		return wire.OptionValue{Value: value}
 	case policy.URL:
+		if policy.CheckLogin(name, value) != nil {
+			return wire.OptionValue{Set: true} // nobody can tell its password from the rest, as in an import that cannot come
+		}
 		clean, password := policy.SplitURL(value)
 		return wire.OptionValue{Value: clean, Set: password != ""}
 	default:

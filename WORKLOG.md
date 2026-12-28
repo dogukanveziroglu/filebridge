@@ -431,6 +431,13 @@
 - **Result:** 1020 tests of the screens and 30 in a browser pass.
 - **Files:** `ui/src/screens/connections/`, `ui/src/engine/signin.ts`, `ui/src/fake/drafts.ts`
 
+## 2026-12-27 13:27 — Taking connections over from rclone and SSH: the engine and the commands
+- **Done:** `filebridge import rclone` and `import ssh` show what is in `rclone.conf` and `~/.ssh/config`, where each entry leads and what is left out, and save the chosen ones, all or none. The files are only read.
+- **Rules:** no program that a file names is ever started. What makes a connection less safe stays behind. What leads to the same place as a saved connection is not taken twice, so a script can run each week.
+- **Result:** the reader of ssh gives the same as `ssh -G` for 21,000 random files, and that of rclone the same as rclone itself for 200,000.
+- **Open:** servers behind a `ProxyJump` and connections that are built on others, such as `crypt`, are refused with a reason. Both come later.
+- **Files:** `internal/imports/`, `internal/policy/imports.go`, `cmd/filebridge/import.go`
+
 ## 2026-12-27 13:30 — Moves between two connections, read line by line before their pull requests
 - **Done:** four have read this part side by side and found 38 things, each with a proof. Four others have corrected them, each in a working copy of their own.
 - **Three could lose something:** the numbers and the time of an original were those of an earlier try; whoever took an original off the list that may have the only version of a file could still delete the folder around it with "empty the trash"; and a question that was open deleted a thing of which something new had been found out meanwhile.
@@ -507,6 +514,14 @@
 - **Result:** each correction has a test that fails without it. All tests of the screens, also in a real browser, and those of the queue and the commands about erases pass.
 - **macOS:** the path of a socket has room for only 103 bytes there, so tests take a short one (`testssh.Socket`).
 - **Files:** `internal/queue/{erase,original}.go`, `cmd/filebridge/erase.go`, `internal/rcl/ftp_connection.go`, `ui/src/engine/items.ts`, `ui/src/screens/{files/Lines.tsx,transfers/Actions.tsx,trash/words.ts}`, `ui/src/components/Toast.module.css`
+
+## 2026-12-28 19:27 — New files are written only through the file that was made for them
+- **Done:** on this computer and over SFTP, the content of a copy, its time and its permissions go only into the file that filebridge has made for it, and only that file counts as copied. Before, each step went by the name of the file, which can belong to something else by then if others may write into the folder.
+- **After two attacks on the finished work:** thirteen points, twelve corrected. Four of them were copies that had worked before: on SFTP servers that refuse to describe an open file, on servers that let nobody delete, on disks that number their files anew, and beside a program that has a lease on the new file.
+- **After the review of #25:** some servers give a file its permissions only when it is complete. There, the new version of a file was open to everybody while it arrived. Now nothing of it is written before. Three smaller points beside that.
+- **Left:** a new version gets the permissions of the file that it replaces in that moment, see section 11 of the design.
+- **Result:** all tests of the engine pass with real servers; each of the new tests fails without the change.
+- **Files:** `internal/rcl/{newfile,rights,rights_unix}.go`, `internal/rcl/transfer/{newfiles,verify,replace,mark}.go`
 
 ## 2026-12-28 19:31 — What the review of the sign-in found
 - **Found:** four points of Kody on #24. `connections change --secret client_secret` began a whole sign-in although the connection has no client ID that the secret could belong to. What somebody had begun to type at the prompt for the address became the beginning of the next answer when the browser came back by itself, and an Enter for it agreed to what the next question suggested. On Windows, each typed character of that address was shown twice.

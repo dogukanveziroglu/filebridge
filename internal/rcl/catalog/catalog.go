@@ -48,6 +48,24 @@ func (Catalog) Provider(typ string) (wire.Provider, error) {
 	return p, nil
 }
 
+// Named returns the provider that a file of rclone means with a type. Such a file can also have a short
+// name, or an old one that rclone still understands.
+func (Catalog) Named(typ string) (name string, ok bool) {
+	ri, err := fs.Find(typ)
+	if err != nil {
+		return "", false
+	}
+	if !ri.Hide {
+		return ri.Name, true
+	}
+	for _, other := range fs.Registry {
+		if !other.Hide && slices.Contains(other.Aliases, ri.Name) {
+			return other.Name, true
+		}
+	}
+	return "", false
+}
+
 // Validate checks the options of a new connection: provider, names, classes, value
 // formats, missing required options and transport security. Errors name the field.
 func (Catalog) Validate(typ string, options map[string]string) error {
@@ -194,6 +212,9 @@ func field(provider string, o *fs.Option) wire.Field {
 		Class:       string(class),
 		Provider:    o.Provider,
 		OnlyChoices: onlyChoices(provider, o),
+	}
+	if policy.RunsOnServer(provider, o.Name) {
+		f.Help += "\n\nThe server runs this command with everything that your account may do there. Take it only from somebody whom you trust."
 	}
 	for _, e := range o.Examples {
 		f.Choices = append(f.Choices, wire.Choice{Value: e.Value, Help: e.Help, Provider: e.Provider})

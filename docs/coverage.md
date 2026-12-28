@@ -741,8 +741,8 @@ CloudFront streaming (RTMP) is still described in the documentation but Amazon e
 
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
-| T98 Import from `~/.ssh/config` | reads it live ([sftp]) | reads it live | nothing | no | 1 |
-| T99 Import from `rclone.conf`, also when it is encrypted | - | no | full: rclone reads its own file; `config/unlock` for an encrypted one. Import a copy, never edit the user's file | no | 1 |
+| T98 Import from `~/.ssh/config` | reads it live ([sftp]) | reads it live | nothing: a reader of our own (`design/engine.md`, section 5); jump hosts are missing | no | 1 |
+| T99 Import from `rclone.conf`, also when it is encrypted | - | no | full: rclone reads its own file; `config/unlock` for an encrypted one. Import a copy, never edit the user's file. A reader of our own does it (`design/engine.md`, section 5); wrappers are missing | no | 1 |
 | T100 Import from Cyberduck and Mountain Duck (`.duck`) | shared folder ([md-ui]) | drag the file in ([cd-bookmarks]) | nothing | no | 5 |
 | T101 Import from FileZilla | - | yes ([cd-bookmarks]) | nothing | no | 5 |
 | T102 Import from WinSCP, Transmit, ExpanDrive, CloudMounter, CrossFTP, Total Commander, SmartFTP, FlashFXP, WS_FTP, Fetch, Flow, Interarchy, FireFTP, CloudBerry Explorer | Transmit 5 and CloudMounter 3.3.4, NetDrive 2 on Windows 1.6.0 (changelog) | yes ([cd-bookmarks]) | nothing | no | 5? |

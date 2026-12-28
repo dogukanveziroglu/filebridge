@@ -51,6 +51,9 @@ type Store interface {
 	Connection(id string) (Connection, error)
 	// Add refuses an id that exists.
 	Add(Connection) error
+	// AddAll adds connections and trusted keys in one save: all of them are there afterwards, or
+	// none. A key that is trusted for the same address already stays as it is.
+	AddAll([]Connection, []TrustedKey) error
 	// Delete also removes the secrets of the connection from any backup copy. Like all
 	// that follow, it returns not_found for an unknown id.
 	Delete(id string) error

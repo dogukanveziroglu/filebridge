@@ -1,0 +1,746 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/dogukanveziroglu/filebridge/internal/api"
+	"github.com/dogukanveziroglu/filebridge/internal/rcenv"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// This file has the commands that take connections over from other programs. What they show is in import_preview.go.
+
+const (
+	importsPath = "/v1/imports"
+	// answerReady is what a user types for everything that needs nothing more.
+	answerReady = "ready"
+)
+
+// The codes of notes about which this program does more than show their text.
+const (
+	signInLater = "sign_in_later" // it comes without the sign-in of an online service
+	otherSecret = "other_secret"  // the saved connection has another password or key
+	otherSignIn = "other_sign_in" // the saved connection has another sign-in
+	usesAgent   = "agent"         // what the SSH agent is good for
+)
+
+func (a *app) importCommand() *cobra.Command {
+	c := &cobra.Command{
+		Use:   "import",
+		Short: "Take over connections that rclone or SSH know already",
+		Long: `Take over connections from the settings of rclone and SSH. Without another word, the command shows
+which of these settings are on this computer. They stay as they are: filebridge only reads them, and
+later changes there do not come over.`,
+		Example: `  filebridge import
+  filebridge import rclone
+  filebridge import ssh --only nas`,
+		Args: usage(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, _ []string) error { return a.importSources(cmd.Context()) },
+	}
+	c.AddCommand(
+		a.importFromCommand(wire.ImportRclone, "Take over connections from rclone", `Take over connections from the configuration of rclone. Without FILE, the file is the one that the
+variable RCLONE_CONFIG names, or the one at the usual place.`),
+		a.importFromCommand(wire.ImportSSH, "Take over servers from the configuration of SSH", `Take over servers from the configuration of SSH. Without FILE, that is ~/.ssh/config with all files that
+it includes. Of any other FILE, only the file itself is read.`))
+	return c
+}
+
+func (a *app) importFromCommand(source, short, long string) *cobra.Command {
+	r := &importRun{app: a, source: source}
+	c := &cobra.Command{
+		Use:   source + " [FILE]",
+		Short: short,
+		Long: long + `
+
+The command shows what is there, what filebridge leaves out and why, and asks what to take. It saves
+everything that you have chosen, or nothing. It does not test the connections; "filebridge connections
+check" does.
+
+Scripts say with --only or --all what to take. What leads to the same place as a saved connection is not
+taken again then, and that is no error. If the address or the user name in the file has changed, it is
+another connection, and the old one stays.
+
+The exit code is 1 if something that --only names cannot be taken, or is there already, but with another
+password than in the file. Nothing is saved then, and the command says how to give the saved connection
+the new one. With --all, it says that too, but takes the others and ends with 0. So it does if only the
+sign-in at a service is another one, which can be normal: many services renew it all the time.
+
+--all leaves out what makes no sense, such as the same server under a second name, or a saved connection
+that has a few other settings in the file. --only takes whatever you name, so it saves these a second time.
+
+Passwords are never given as arguments. The command asks for them on the terminal, or reads one line
+for each from standard input: first the password of the file, if it has one, then what is missing, in
+the order of the preview. The passphrase of a key file counts once, also if several servers use it.
+An empty line in its place takes the key from the SSH agent, if the engine can use that and the key has
+no certificate.
+
+If SSH or rclone know the key of a server already, filebridge can trust the same key. The preview shows
+its fingerprint. The command asks for that at the terminal, and does it with --only and --all. With
+--no-server-keys, filebridge asks at the first contact instead.`,
+		Example: fmt.Sprintf(`  filebridge import %[1]s
+  filebridge import %[1]s --preview
+  filebridge import %[1]s --only nas --only backup`, source),
+		Args: usage(cobra.MaximumNArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 {
+				if args[0] == "" { // such as a variable that a script has not set
+					return usageError{errors.New("the name of the file is empty; leave it out for the usual place")}
+				}
+				r.file = args[0]
+			}
+			return r.run(cmd.Context())
+		},
+	}
+	c.Flags().StringArrayVar(&r.only, "only", nil, "take the connection with this `name`, without a question; can be repeated")
+	c.Flags().BoolVar(&r.all, "all", false, "take everything that is ready and makes sense, without a question")
+	c.Flags().BoolVar(&r.preview, "preview", false, "only show what is there")
+	c.Flags().BoolVar(&r.noKeys, "no-server-keys", false, "do not take over the server keys that are known already")
+	return c
+}
+
+func (a *app) importSources(ctx context.Context) error {
+	var all []wire.ImportSource
+	if err := a.show(ctx, http.MethodGet, importsPath+"/sources", nil, &all); err != nil || a.json {
+		return err
+	}
+	w := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
+	say(w, "FROM\tFILE\tSTATE\n")
+	found := ""
+	for _, s := range all {
+		state := "not there"
+		switch {
+		case s.Found && s.Encrypted:
+			state = "there, protected with a password"
+		case s.Found:
+			state = "there"
+		}
+		if s.Found {
+			found = cmp.Or(found, s.Source)
+		}
+		say(w, "%s\t%s\t%s\n", s.Source, s.Path, state)
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if file := rcenv.UserConfig; file != "" {
+		say(a.out, "\nFor rclone, the variable RCLONE_CONFIG names a file, which is taken instead: %s\n", file)
+		found = cmp.Or(found, wire.ImportRclone)
+	}
+	if found != "" {
+		say(a.out, "\nSee what can be taken over with: %s\n", a.command("import", found))
+	}
+	return nil
+}
+
+// importRun is one run of a command that imports.
+type importRun struct {
+	*app
+	source string
+	file   string // "" for the usual place
+	only   []string
+	all    bool
+	// preview is true if nothing shall be taken over.
+	preview bool
+	noKeys  bool
+
+	forms map[string]wire.Provider
+	taken []wire.ImportEntry // what the engine was asked to save, in that order
+}
+
+func (r *importRun) run(ctx context.Context) error {
+	if err := r.checkFlags(); err != nil {
+		return err
+	}
+	request, err := r.read(ctx)
+	if err != nil {
+		return err
+	}
+	preview, answer, err := r.open(ctx, request)
+	if err != nil {
+		return r.explain(err)
+	}
+	// The engine keeps the passwords of the file in memory as long as the preview lives.
+	defer r.forget(ctx, preview.ID)
+	if r.preview {
+		if r.json {
+			_, err := fmt.Fprintf(r.out, "%s\n", answer)
+			return err
+		}
+		return r.showPreview(ctx, r.out, preview, preview.Entries)
+	}
+	chosen, err := r.choose(ctx, preview)
+	if err != nil {
+		return err
+	}
+	done, answer, err := r.takeOver(ctx, preview, chosen)
+	if err != nil {
+		return r.explain(err)
+	}
+	if r.json {
+		_, err := fmt.Fprintf(r.out, "%s\n", answer)
+		return err
+	}
+	r.sayDone(done)
+	return nil
+}
+
+func (r *importRun) sayDone(done wire.Imported) {
+	if len(done.Connections) == 0 {
+		say(r.out, "Nothing was imported.\n")
+		return
+	}
+	say(r.out, "Imported %s:\n", count(int64(len(done.Connections)), "connection", "connections"))
+	for _, c := range done.Connections {
+		say(r.out, "  %s  %s\n", c.ID, c.Label)
+	}
+	var ready, later []wire.Connection
+	for i, c := range done.Connections {
+		if hasNote(r.taken[i], signInLater) {
+			later = append(later, c)
+		} else {
+			ready = append(ready, c)
+		}
+	}
+	if len(ready) > 0 {
+		say(r.out, "They were not tested. Test one with: %s\n", r.command("connections", "check", ready[0].ID))
+	}
+	for _, c := range later {
+		say(r.out, "%s has no sign-in yet. Sign in with: %s\n", c.Label, r.command("connections", "sign-in", c.ID))
+	}
+}
+
+func (r *importRun) checkFlags() error {
+	switch {
+	case slices.ContainsFunc(r.only, isBlank): // such as a variable that a script has not set
+		return usageError{errors.New("the name after --only is empty")}
+	case r.all && len(r.only) > 0:
+		return usageError{errors.New("use either --only or --all")}
+	case r.preview && (r.all || len(r.only) > 0):
+		return usageError{errors.New("--preview takes nothing over, so it does not go with --only or --all")}
+	case r.preview || r.all || len(r.only) > 0:
+		return nil
+	case r.json || !r.atTerminal():
+		return usageError{errors.New("this command asks what to take; without a terminal or with --json, use --only, --all or --preview")}
+	}
+	return nil
+}
+
+// isBlank reports whether a text for pick has no name in it.
+func isBlank(text string) bool { return strings.TrimSpace(strings.ReplaceAll(text, ",", " ")) == "" }
+
+// isUsual reports whether the named file is the one at the usual place. The engine reads that one itself, with the files that
+// it includes.
+func (r *importRun) isUsual(ctx context.Context) (bool, error) {
+	named, err := os.Stat(r.file)
+	if err != nil {
+		return false, nil // whoever reads it says why
+	}
+	var all []wire.ImportSource
+	if _, err := r.call(ctx, http.MethodGet, importsPath+"/sources", nil, &all); err != nil {
+		return false, err
+	}
+	for _, s := range all {
+		if s.Source != r.source || !s.Found {
+			continue
+		}
+		if usual, err := os.Stat(s.Path); err == nil && os.SameFile(named, usual) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// read returns the request for the preview. It has the content of the file if that is not at the usual place.
+func (r *importRun) read(ctx context.Context) (wire.NewImport, error) {
+	request := wire.NewImport{Source: r.source}
+	what := "the file"
+	// The engine does not know this variable, because it can have been started without the settings of the user's shell.
+	if r.file == "" && r.source == wire.ImportRclone && rcenv.UserConfig != "" {
+		r.file, what = rcenv.UserConfig, "the file that RCLONE_CONFIG names"
+	}
+	if r.file == "" {
+		return request, nil
+	}
+	if usual, err := r.isUsual(ctx); err != nil || usual {
+		r.file = ""
+		return request, err
+	}
+	// A pipe can be a file too, and then nobody knows when it ends.
+	data, err := wait(ctx, func() (string, error) {
+		f, err := os.Open(r.file)
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		data, err := io.ReadAll(io.LimitReader(f, api.MaxImport+1))
+		return string(data), err
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return request, err
+		}
+		return request, fmt.Errorf("cannot read %s: %w", what, err)
+	}
+	if len(data) > api.MaxImport {
+		return request, fmt.Errorf("%s has more than %s, so it is no such configuration: %s", what, formatSize(api.MaxImport), r.file)
+	}
+	if data == "" {
+		return request, fmt.Errorf("%s is empty: %s", what, r.file)
+	}
+	request.Data = new(base64.StdEncoding.EncodeToString([]byte(data)))
+	return request, nil
+}
+
+// open asks the engine for the preview, and the user for the password of the file if it has one.
+func (r *importRun) open(ctx context.Context, request wire.NewImport) (preview wire.Import, answer []byte, err error) {
+	// If a Ctrl+C ended this request, a preview could stay that nobody ends.
+	longer, cancel := outlive(ctx)
+	defer cancel()
+	for try := 0; ; try++ {
+		answer, err = r.call(longer, http.MethodPost, importsPath, request, &preview)
+		if wire.CodeOf(err) != wire.CodePasswordRequired || try > 0 && !r.atTerminal() || try == 3 {
+			return preview, answer, err
+		}
+		if r.atTerminal() {
+			if try == 0 {
+				say(r.errOut, "This file is protected with a password. filebridge needs it once and does not keep it.\n")
+			} else {
+				say(r.errOut, "This password does not open the file.\n")
+			}
+		}
+		request.Password, err = r.readSecret(ctx, "Password of the file")
+		if errors.Is(err, io.EOF) || err == nil && request.Password == "" {
+			err = errors.New("the file needs a password, and none was given")
+		}
+		if err != nil {
+			return preview, nil, err
+		}
+	}
+}
+
+// forget ends a preview. If that fails, the engine does it some minutes later.
+func (r *importRun) forget(ctx context.Context, id string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	_, _ = r.call(ctx, http.MethodDelete, importPath(id), nil, nil)
+}
+
+func importPath(id string) string { return importsPath + "/" + url.PathEscape(id) }
+
+// explain adds to an error what helps.
+func (r *importRun) explain(err error) error {
+	e, ok := errors.AsType[*wire.Error](err)
+	if !ok {
+		return err
+	}
+	args := []string{"import", r.source}
+	hint := ""
+	switch e.Code {
+	case wire.CodePathNotFound:
+		hint = "If the file is somewhere else, name it: " + r.command(append(args, "FILE")...)
+	case wire.CodeChanged, wire.CodeNotFound: // the file or a saved connection is another one, or the preview is over
+		if r.file != "" {
+			args = append(args, quote(r.file))
+		}
+		hint = "Nothing was imported. Begin again with: " + r.command(args...)
+	default:
+		return err
+	}
+	hinted := *e
+	hinted.Message = strings.TrimSuffix(e.Message, ".") + ". " + hint
+	return &hinted
+}
+
+// choose returns the entries that the user wants, in the order of the preview.
+func (r *importRun) choose(ctx context.Context, preview wire.Import) ([]wire.ImportEntry, error) {
+	switch {
+	case r.all:
+		if err := r.sayBefore(ctx, preview, preview.Entries); err != nil {
+			return nil, err
+		}
+		return suggested(preview.Entries), nil
+	case len(r.only) > 0:
+		return r.chooseOnly(ctx, preview)
+	}
+
+	if err := r.showPreview(ctx, r.errOut, preview, preview.Entries); err != nil {
+		return nil, err
+	}
+	if len(withState(preview.Entries, wire.ImportReady, wire.ImportNeeds, wire.ImportKnown)) == 0 {
+		return nil, nil
+	}
+	ready := suggested(preview.Entries)
+	question := "Import which? Type names with commas between them"
+	switch n := len(ready); {
+	case n == 1:
+		question += fmt.Sprintf(", or %q for the one that is ready", answerReady)
+	case n > 1:
+		question += fmt.Sprintf(", or %q for the %d that are ready", answerReady, n)
+	}
+	for {
+		say(r.errOut, "\n%s. Only Enter imports nothing: ", question)
+		reply, err := r.readLine(ctx)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		if strings.TrimSpace(reply) == "" {
+			return nil, nil
+		}
+		chosen, err := pick(preview.Entries, ready, reply)
+		if err == nil {
+			return chosen, nil
+		}
+		say(r.errOut, "%s\n", err)
+	}
+}
+
+// sayBefore says about some entries what a script or its owner has to know, and with --json only what needs somebody.
+func (r *importRun) sayBefore(ctx context.Context, preview wire.Import, entries []wire.ImportEntry) error {
+	if !r.json {
+		return r.showPreview(ctx, r.errOut, preview, entries)
+	}
+	sayWarnings(r.errOut, preview)
+	return r.sayRenewals(ctx, r.errOut, entries)
+}
+
+// chooseOnly returns what --only names. What is there already is not taken a second time, so a script can run
+// again.
+func (r *importRun) chooseOnly(ctx context.Context, preview wire.Import) ([]wire.ImportEntry, error) {
+	chosen, err := pick(preview.Entries, nil, r.only...)
+	if err != nil {
+		sayWarnings(r.errOut, preview) // one of them can say why a name is not there
+		return nil, fmt.Errorf("%w. Nothing was imported", err)
+	}
+	if err := r.sayBefore(ctx, preview, chosen); err != nil {
+		return nil, err
+	}
+	// The caller must not take that for a connection that works. Another sign-in is no error: many services renew it, and after a
+	// new one at filebridge it is another one for good, so the script would never end well again.
+	if other := knownWith(chosen, otherSecret); len(other) > 0 {
+		return nil, fmt.Errorf("there already, but with another password: %s. Nothing was imported", names(other))
+	}
+	if known := withState(chosen, wire.ImportKnown); len(known) > 0 && !r.json {
+		say(r.errOut, "\nNot taken again, because it is there already: %s\n", names(known))
+	}
+	return withState(chosen, wire.ImportReady, wire.ImportNeeds), nil
+}
+
+// suggested returns what a user gets who names nothing.
+func suggested(entries []wire.ImportEntry) []wire.ImportEntry {
+	return slices.DeleteFunc(withState(entries, wire.ImportReady), func(e wire.ImportEntry) bool { return !e.Suggested })
+}
+
+// knownWith returns what is there already and has a note with this code.
+func knownWith(entries []wire.ImportEntry, code string) []wire.ImportEntry {
+	return slices.DeleteFunc(withState(entries, wire.ImportKnown), func(e wire.ImportEntry) bool { return !hasNote(e, code) || !bringsSecret(e) })
+}
+
+// bringsSecret reports whether the file has a password, a key or a sign-in for an entry. Without one, a saved connection that
+// has got its password at filebridge lacks nothing.
+func bringsSecret(e wire.ImportEntry) bool {
+	return len(e.Needs) > 0 || e.Options["key_file"].Value != "" ||
+		slices.ContainsFunc(slices.Collect(maps.Values(e.Options)), func(o wire.OptionValue) bool { return o.Set })
+}
+
+// hasCertificate reports whether the key of an entry has a certificate. If the key came from the SSH agent, no server would get to
+// see that one. So the engine wants the passphrase.
+func hasCertificate(e wire.ImportEntry) bool { return e.Options["pubkey_file"].Value != "" }
+
+func hasNote(e wire.ImportEntry, code string) bool {
+	return slices.ContainsFunc(e.Notes, func(n wire.ImportNote) bool { return n.Code == code })
+}
+
+func withState(entries []wire.ImportEntry, states ...wire.ImportState) (found []wire.ImportEntry) {
+	for _, e := range entries {
+		if slices.Contains(states, e.State) {
+			found = append(found, e)
+		}
+	}
+	return found
+}
+
+// pick returns the entries with these names, in the order of the preview. A text can hold several names, with commas
+// or spaces between them, and the word for all entries in ready, if there are any.
+func pick(entries, ready []wire.ImportEntry, texts ...string) (found []wire.ImportEntry, err error) {
+	wanted := map[string]bool{}
+	var want func(text string, separators ...string) error
+	want = func(text string, separators ...string) error {
+		text = strings.TrimSpace(text)
+		// Names can have spaces and commas too, so the whole text comes first.
+		for _, name := range []string{text, unquoted(text)} {
+			if slices.ContainsFunc(entries, func(e wire.ImportEntry) bool { return e.Key == name }) {
+				wanted[name] = true
+				return nil
+			}
+		}
+		if len(ready) > 0 && strings.EqualFold(unquoted(text), answerReady) {
+			for _, e := range ready {
+				wanted[e.Key] = true
+			}
+			return nil
+		}
+		if len(separators) == 0 {
+			return fmt.Errorf("there is no %q in the file", text)
+		}
+		for part := range strings.SplitSeq(text, separators[0]) {
+			if strings.TrimSpace(part) == "" {
+				continue
+			}
+			if err := want(part, separators[1:]...); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, text := range texts {
+		if err := want(text, ",", " "); err != nil {
+			return nil, err
+		}
+	}
+	for _, e := range entries {
+		if wanted[e.Key] && e.State == wire.ImportBlocked {
+			return nil, fmt.Errorf("%q cannot be imported%s", e.Key, reasons(e))
+		}
+		if wanted[e.Key] {
+			found = append(found, e)
+		}
+	}
+	return found, nil
+}
+
+// unquoted removes the marks that people put around a name with spaces.
+func unquoted(text string) string {
+	if n := len(text); n > 1 && text[0] == text[n-1] && (text[0] == '"' || text[0] == '\'') {
+		return text[1 : n-1]
+	}
+	return text
+}
+
+// missing is something that has to be asked for. A passphrase is one question for all entries with the same key file.
+type missing struct {
+	field   string
+	file    string // the key file, or ""
+	entries []wire.ImportEntry
+
+	value   string
+	agent   bool // the SSH agent has the key
+	noAgent bool // the engine has refused that
+	out     bool // the user does not want these entries without an answer
+}
+
+// has reports whether the question is about an entry.
+func (m *missing) has(key string) bool {
+	return slices.ContainsFunc(m.entries, func(e wire.ImportEntry) bool { return e.Key == key })
+}
+
+func missingIn(entries []wire.ImportEntry) (all []*missing) {
+	for _, e := range entries {
+		for _, field := range e.Needs {
+			file := ""
+			if field == keyPassphrase {
+				file = e.Options["key_file"].Value
+			}
+			i := slices.IndexFunc(all, func(m *missing) bool { return file != "" && m.file == file })
+			if i < 0 {
+				i, all = len(all), append(all, &missing{field: field, file: file})
+			}
+			all[i].entries = append(all[i].entries, e)
+		}
+	}
+	return all
+}
+
+// takeOver asks for what is missing and saves the entries, all or none.
+func (r *importRun) takeOver(ctx context.Context, preview wire.Import, entries []wire.ImportEntry) (done wire.Imported, answer []byte, err error) {
+	questions := missingIn(entries)
+	for _, m := range questions {
+		if !slices.ContainsFunc(m.entries, func(e wire.ImportEntry) bool { return !isOut(questions, e) }) {
+			continue
+		}
+		if err := r.askMissing(ctx, m, preview.Agent); err != nil {
+			return done, nil, err
+		}
+	}
+	trust, err := r.askKeys(ctx, slices.DeleteFunc(slices.Clone(entries), func(e wire.ImportEntry) bool { return isOut(questions, e) }))
+	if err != nil {
+		return done, nil, err
+	}
+	for {
+		choice := wire.ImportChoice{Entries: []wire.ChosenEntry{}}
+		r.taken = nil
+		for _, e := range entries {
+			if !isOut(questions, e) {
+				choice.Entries = append(choice.Entries, chosenEntry(e, questions, trust))
+				r.taken = append(r.taken, e)
+			}
+		}
+		if len(choice.Entries) == 0 {
+			return done, []byte(`{"connections":[]}`), nil
+		}
+		answer, err = r.save(ctx, preview.ID, choice, &done)
+		again := r.wrong(err, questions)
+		if again == nil {
+			return done, answer, err
+		}
+		if err := r.askMissing(ctx, again, preview.Agent); err != nil {
+			return done, nil, err
+		}
+	}
+}
+
+func isOut(questions []*missing, e wire.ImportEntry) bool {
+	return slices.ContainsFunc(questions, func(m *missing) bool { return m.out && m.has(e.Key) })
+}
+
+func chosenEntry(e wire.ImportEntry, questions []*missing, trust bool) wire.ChosenEntry {
+	c := wire.ChosenEntry{Key: e.Key, Trust: trust && e.ServerKey != nil}
+	for _, m := range questions {
+		switch {
+		case !m.has(e.Key):
+		case m.agent:
+			c.UseAgent = true
+		default:
+			if c.Secrets == nil {
+				c.Secrets = map[string]string{}
+			}
+			c.Secrets[m.field] = m.value
+		}
+	}
+	return c
+}
+
+func (r *importRun) save(ctx context.Context, id string, choice wire.ImportChoice, done *wire.Imported) ([]byte, error) {
+	if ctx.Err() != nil { // Ctrl+C can have come while the engine read the file, and nothing has noticed it since
+		return nil, ctx.Err()
+	}
+	// If a Ctrl+C ended this request, nobody would know whether the connections are there.
+	longer, cancel := outlive(ctx)
+	defer cancel()
+	answer, err := r.call(longer, http.MethodPost, importPath(id)+"/connections", choice, done)
+	if _, isAnswer := errors.AsType[*wire.Error](err); err != nil && !isAnswer && ctx.Err() != nil {
+		say(r.errOut, "The engine has not answered. See what is there with: %s\n", r.command("connections"))
+	}
+	return answer, err
+}
+
+// wrong says what is wrong with an answer of the user, and returns its question. It returns nil if err is about
+// something else, or if nobody can answer again.
+func (r *importRun) wrong(err error, questions []*missing) *missing {
+	e, ok := errors.AsType[*wire.Error](err)
+	if !ok || e.Code != wire.CodeOptionInvalid || e.Details == nil || !r.atTerminal() {
+		return nil
+	}
+	aboutAgent := e.Details.Field == "use_agent"
+	for _, m := range questions {
+		if (m.field == e.Details.Field || aboutAgent && m.agent) && m.has(e.Details.Entry) {
+			say(r.errOut, "%s: %s\n", e.Details.Entry, e.Message)
+			m.noAgent = m.noAgent || aboutAgent
+			return m
+		}
+	}
+	return nil
+}
+
+// askMissing asks one question. Only Enter takes the key from the SSH agent, or leaves the entries out.
+func (r *importRun) askMissing(ctx context.Context, m *missing, agent bool) error {
+	agent = agent && !m.noAgent && r.agentHelps(m.field) && !slices.ContainsFunc(m.entries, hasCertificate)
+	what, prompt := needWords(m.field)+" of "+names(m.entries), "Value"
+	if m.field == keyPassphrase {
+		what, prompt = "the passphrase of the key of "+names(m.entries), "Passphrase"
+		if m.file != "" {
+			what = "the passphrase of the key " + m.file
+		}
+	}
+	if r.atTerminal() {
+		if m.file != "" {
+			say(r.errOut, "\nThe key %s has a passphrase. It is for: %s\n", m.file, names(m.entries))
+			if agent {
+				sayAboutAgent(r.errOut, m)
+			}
+		} else {
+			say(r.errOut, "\n%s needs %s.\n", names(m.entries), needWords(m.field))
+			for _, n := range m.entries[0].Notes {
+				if n.Field == m.field {
+					say(r.errOut, "%s\n", n.Message)
+				}
+			}
+		}
+		if agent {
+			prompt += " (only Enter takes the key from the SSH agent)"
+		} else {
+			prompt += " (only Enter leaves this out)"
+		}
+	}
+	value, err := r.readSecret(ctx, prompt)
+	switch {
+	case errors.Is(err, io.EOF):
+		return fmt.Errorf("no value for %s on standard input. Nothing was imported", what)
+	case err != nil:
+		return err
+	}
+	m.value, m.agent, m.out = value, value == "" && agent, value == "" && !agent
+	if !m.out {
+		return nil
+	}
+	if !r.atTerminal() {
+		return fmt.Errorf("the line for %s on standard input is empty. Nothing was imported", what)
+	}
+	say(r.errOut, "Left out: %s\n", names(m.entries))
+	return nil
+}
+
+// sayAboutAgent says what the engine knows about the SSH agent and a passphrase, such as that the agent does not have the key.
+func sayAboutAgent(w io.Writer, m *missing) {
+	said := map[string]bool{}
+	for _, e := range m.entries {
+		for _, n := range e.Notes {
+			if n.Code == usesAgent && n.Field == m.field && !said[n.Message] {
+				said[n.Message] = true
+				say(w, "%s\n", n.Message)
+			}
+		}
+	}
+}
+
+// askKeys reports whether to trust the server keys that the other program knows.
+func (r *importRun) askKeys(ctx context.Context, entries []wire.ImportEntry) (trust bool, err error) {
+	var keys []string
+	for _, e := range entries {
+		if e.ServerKey != nil {
+			keys = append(keys, keyWords(*e.ServerKey))
+		}
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	switch {
+	case r.noKeys || len(keys) == 0:
+		return false, nil
+	case r.all || len(r.only) > 0:
+		return true, nil // the help says so, and the fingerprints were shown
+	}
+	say(r.errOut, "\nThe keys of these servers are known already:\n")
+	for _, k := range keys {
+		say(r.errOut, "  %s\n", k)
+	}
+	say(r.errOut, "To trust them from now on, type %q. Otherwise filebridge asks at the first contact: ", "yes")
+	reply, err := r.readLine(ctx)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	return strings.TrimSpace(reply) == "yes", nil
+}

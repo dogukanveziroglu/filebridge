@@ -31,6 +31,7 @@ What it can do now:
 - sign in to online services such as OneDrive, Dropbox and Google Drive in the browser, also if the
   browser is on another computer,
 - keep connections, their passwords and sign-ins in an encrypted file,
+- take over connections that rclone and SSH know already,
 - ask before it trusts an SSH server, and stop when the key of the server has changed.
 
 Nothing is replaced unless you ask for it, and then the old version goes to the trash. Nothing is
@@ -186,6 +187,59 @@ lists everything that is there, and puts it back.
   shows the folder.
 - If you remove a connection, filebridge forgets what is in its trash. The files stay on the server, so
   empty its trash first.
+
+### Taking over what rclone and SSH know already
+
+If you use rclone or SSH on this computer, you need not type your servers in again. *Import* under
+*Connections* reads `rclone.conf` and `~/.ssh/config` with the files that it includes, and so does the
+command line:
+
+```
+./filebridge import                         # shows which of these files are there
+./filebridge import rclone                  # shows what is in it, and asks what to take
+./filebridge import ssh
+./filebridge import rclone backup.conf      # another file, also one from another computer
+```
+
+Before anything is saved, you see where each connection leads, which files it reads, what is left out
+and why. filebridge never changes these files, and later changes in them do not come over.
+
+- **Passwords and sign-ins** of `rclone.conf` come over. If the file itself has a password, you are asked
+  for it once. The sign-ins of Box and Jottacloud stay with rclone, because only one program can use
+  them. Their connections come over all the same, and you sign in to them once more afterwards.
+- **Key files** stay where they are. If one has a passphrase, you enter it once for all servers that use
+  it, or filebridge takes the key from the SSH agent. A key with a certificate needs its passphrase.
+- **Keys of servers** that SSH knows are trusted by filebridge too, if you agree. You see their
+  fingerprints first.
+- **Left out** are settings that make a connection less safe, such as `no_check_certificate`.
+- **Not possible yet:** servers behind a `ProxyJump` or `ProxyCommand`, unencrypted servers, everything
+  that starts a program on this computer, and connections of rclone that are built on others, such as `crypt`
+  and `union`.
+
+In a script, say what to take:
+
+```
+./filebridge import rclone --preview --json         # what is there, for a program
+./filebridge import rclone --all                    # everything that needs nothing more
+./filebridge import ssh --only nas --only backup    # these; the exit code is 1 if one cannot be taken
+```
+
+The script can run again. filebridge compares where connections lead, and not their names: what leads to
+the same place as a saved connection is not taken a second time. If the address or the user name in the
+file has changed, it is a new connection, and the old one stays.
+
+If only the password in the file is another one, the saved connection stays as it is, and the command
+shows how to give it the new one. If the file has a key now and the saved connection has only a password,
+remove the connection and import it again. With `--only`, the exit code is 1 then. Another sign-in at a service is
+only mentioned, because many services renew it all the time.
+
+If other settings have changed in the file, such as `chunk_size`, `--all` names them and changes nothing.
+`--all` also leaves out what makes no sense, such as the same server under a second name. `--only` takes
+whatever you name. So it saves a server with other settings once more, as a second connection.
+
+Passwords are read from standard input then, one line for each: first the one of the file, if it has one,
+then what is missing, in the order of the preview. `--only` and `--all` also take over the server keys;
+`--no-server-keys` leaves them out.
 
 ## The same on the command line
 

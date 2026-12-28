@@ -72,6 +72,8 @@ const titles: Record<Code | LocalCode, string> = {
   remote_unreachable: 'The server cannot be reached',
   engine_stopping: 'The engine is stopping',
   remote_timeout: 'The server did not answer in time',
+  password_required: 'The file needs a password',
+  file_invalid: 'The file cannot be read',
   engine_unreachable: 'The engine cannot be reached',
   bad_answer: 'The answer could not be read',
   not_the_engine: 'Another program answers in place of the engine',

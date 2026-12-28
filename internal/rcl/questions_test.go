@@ -1,13 +1,11 @@
 package rcl
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -520,17 +518,11 @@ func TestOwnSignInServer(t *testing.T) {
 func TestSignInStaysOutOfTheLog(t *testing.T) {
 	testcloud.HoldPort(t)
 	cloud := useCloud(t)
-	r, _ := testRuntime(t, nil)
-	var mu sync.Mutex
-	var log bytes.Buffer
+	var log lockedBuffer
+	r, _ := runtimeWithLog(t, &log, nil)
 	ci := fs.GetConfig(context.Background())
 	defer func(l fs.LogLevel) { ci.LogLevel = l }(ci.LogLevel)
 	ci.LogLevel = fs.LogLevelDebug
-	r.log = r.redactor.Handler(slog.NewTextHandler(writer(func(p []byte) (int, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		return log.Write(p)
-	}), &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	for way, comeBack := range map[string]func(s *setup, last string) error{
 		"pasted": func(s *setup, last string) error { return s.Paste(last) },
@@ -560,9 +552,7 @@ func TestSignInStaysOutOfTheLog(t *testing.T) {
 		}
 		_ = json.Unmarshal([]byte(s.result()["token"]), &token)
 
-		mu.Lock()
 		text := log.String()
-		mu.Unlock()
 		if text == "" {
 			t.Fatal("there is no log")
 		}
@@ -576,10 +566,6 @@ func TestSignInStaysOutOfTheLog(t *testing.T) {
 		}
 	}
 }
-
-type writer func([]byte) (int, error)
-
-func (w writer) Write(p []byte) (int, error) { return w(p) }
 
 func TestAnswersAreChecked(t *testing.T) {
 	testcloud.HoldPort(t)

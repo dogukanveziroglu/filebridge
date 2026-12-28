@@ -37,6 +37,7 @@ type Backend interface {
 	Trust(ctx context.Context, challengeID, decision string) error
 
 	Drafts
+	Imports
 }
 
 // Drafts are connections whose providers ask questions before they can be saved. Each call returns the draft as it is
@@ -48,6 +49,16 @@ type Drafts interface {
 	PasteAddress(ctx context.Context, id string, a wire.DraftAddress) (wire.Draft, error)
 	RetryDraft(ctx context.Context, id string, a wire.DraftStep) (wire.Draft, error)
 	DeleteDraft(id string) error
+}
+
+// Imports take connections over from the settings of other programs. A preview that is over gives not_found.
+type Imports interface {
+	ImportSources(ctx context.Context) ([]wire.ImportSource, error)
+	NewImport(ctx context.Context, n wire.NewImport) (wire.Import, error)
+	Import(id string) (wire.Import, error)
+	// TakeOver saves the chosen entries, all or none, and ends the preview.
+	TakeOver(ctx context.Context, id string, c wire.ImportChoice) (wire.Imported, error)
+	DeleteImport(id string) error
 }
 
 // Transfers is the queue as the API sees it. Its errors are wire.Errors, not_found for an

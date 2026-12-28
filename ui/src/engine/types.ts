@@ -413,6 +413,8 @@ export type Code =
   | 'remote_unreachable'
   | 'engine_stopping'
   | 'remote_timeout'
+  | 'password_required'
+  | 'file_invalid'
 
 export interface ErrorBody {
   error: ErrorPayload
@@ -430,6 +432,10 @@ export interface Details {
   challenge?: Challenge
   /** The transfer that is in the way, for `in_use`. */
   transfer?: string
+  /** The one that an import cannot take over. */
+  entry?: string
+  /** The number of the line that nobody can read. */
+  line?: number
 }
 
 /** The answer to GET /v1/hello. `proof` shows who has answered; see proof.ts. */
@@ -531,4 +537,98 @@ export interface DraftAddress {
 /** The last question again, or a new address for the sign-in. */
 export interface DraftStep {
   step: number
+}
+
+/** Settings of another program from which connections can be taken over. */
+export interface ImportSource {
+  source: string
+  /** Where it is, or where it usually would be. */
+  path: string
+  found: boolean
+  /** It needs a password to be read. */
+  encrypted: boolean
+}
+
+/** The engine reads the file at its usual place, or takes the content of another one. */
+export interface NewImport {
+  source: string
+  /** In base64: the text of a file would change bytes that are not UTF-8. */
+  data?: string
+  password?: string
+}
+
+/** What can be taken over. Nothing is saved before the user has chosen, and it lives for some minutes only. */
+export interface Import {
+  id: string
+  source: string
+  /** "" if the content was sent. */
+  path: string
+  expires_at: string
+  /** The engine can use the SSH agent of the user. */
+  agent: boolean
+  /** About the file as a whole. */
+  warnings: string[]
+  entries: ImportEntry[]
+}
+
+/** `needs`: something in `needs` is missing. `known`: there is a connection to the same place, `same_as`. */
+export type ImportState = 'ready' | 'needs' | 'known' | 'blocked'
+
+/** One connection in the settings of another program. */
+export interface ImportEntry {
+  /** Unique in the file. */
+  key: string
+  label: string
+  /** "" if filebridge does not know it. */
+  type: string
+  root: string
+  options: Record<string, OptionValue>
+  state: ImportState
+  /** Chosen until the user says something else. */
+  suggested: boolean
+  /** Names of options. */
+  needs: string[]
+  same_as: string
+  /** The other entries on which this one is built. */
+  leads_to: string[]
+  /** The key by which SSH knows the server already. */
+  server_key: ImportKey | null
+  notes: ImportNote[]
+}
+
+/** A server key from a list of known servers. */
+export interface ImportKey {
+  address: string
+  key_type: string
+  fingerprint: string
+}
+
+/** What was left out or is different, and why. The screens have words of their own for the codes that they know. */
+export interface ImportNote {
+  code: string
+  /** The option that it is about, or "". */
+  field: string
+  message: string
+}
+
+/** All of them are saved, or none. */
+export interface ImportChoice {
+  entries: ChosenEntry[]
+}
+
+/** One that the user wants to have. */
+export interface ChosenEntry {
+  key: string
+  /** Left out for the one in the preview. */
+  label?: string
+  /** What was missing, by the names of the options. */
+  secrets?: Record<string, string>
+  /** Takes the key from the SSH agent, in place of a passphrase. */
+  use_agent?: boolean
+  /** Takes over the server key of the preview. */
+  trust?: boolean
+}
+
+export interface Imported {
+  connections: Connection[]
 }

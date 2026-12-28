@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"sync"
@@ -84,6 +85,13 @@ func (s *fakeStore) trust(server *testssh.Server, key ssh.Signer) {
 // closed first, and nothing is left for Close to wait for.
 func testRuntime(t *testing.T, change func(*limits)) (*Runtime, *fakeStore) {
 	t.Helper()
+	return runtimeWithLog(t, t.Output(), change)
+}
+
+// runtimeWithLog is for tests that read the log. It gets that at the start: what a backend of an earlier test has left can write to the log at any
+// time, so nobody may exchange it later.
+func runtimeWithLog(t *testing.T, log io.Writer, change func(*limits)) (*Runtime, *fakeStore) {
+	t.Helper()
 	for _, name := range []string{"HOME", "USERPROFILE"} {
 		old := os.Getenv(name)
 		_ = os.Setenv(name, t.TempDir()) // t.Setenv would forbid parallel subtests
@@ -98,7 +106,7 @@ func testRuntime(t *testing.T, change func(*limits)) (*Runtime, *fakeStore) {
 		ConfigDir: t.TempDir(),
 		CacheDir:  t.TempDir(),
 		Store:     s,
-		Logger:    slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Logger:    slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Redactor:  redact.New(),
 	}, l)
 	if err != nil {

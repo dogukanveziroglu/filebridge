@@ -29,7 +29,7 @@ import (
 const helloLimit = 5 * time.Second
 
 // ErrTooLarge means that a request was not sent, because the engine would refuse it.
-var ErrTooLarge = fmt.Errorf("the request is larger than %d bytes", api.MaxBody)
+var ErrTooLarge = errors.New("the request is larger than the engine allows")
 
 // Client is a verified connection to an engine. Its methods return the wire.Error
 // the engine sent.
@@ -147,7 +147,7 @@ func (c *Client) Raw(ctx context.Context, method, path string, body any) ([]byte
 		if err != nil {
 			return nil, fmt.Errorf("cannot send this as JSON: %w", err)
 		}
-		if len(data) > api.MaxBody {
+		if len(data) > api.MaxBody(path) {
 			return nil, ErrTooLarge
 		}
 		payload = bytes.NewReader(data)

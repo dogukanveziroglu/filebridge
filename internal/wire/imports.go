@@ -1,0 +1,105 @@
+package wire
+
+import "time"
+
+// The settings of other programs from which connections can be taken over.
+const (
+	ImportRclone = "rclone" // rclone.conf
+	ImportSSH    = "ssh"    // ~/.ssh/config
+)
+
+// ImportSource is one entry of GET /v1/imports/sources.
+type ImportSource struct {
+	Source string `json:"source"`
+	Path   string `json:"path"` // where it is, or where it usually would be
+	Found  bool   `json:"found"`
+	// Encrypted is true if it needs a password to be read.
+	Encrypted bool `json:"encrypted"`
+}
+
+// NewImport is the body of POST /v1/imports. No route takes a path: a client that may use the API could look into every file
+// with it.
+type NewImport struct {
+	Source string `json:"source"`
+	// Data is the content of a file in base64, for one that is somewhere else. Without it, the engine reads the file at its
+	// usual place. "" is a file without anything in it, or the user would take their own settings for those of the other file.
+	Data     *string `json:"data,omitzero"`
+	Password string  `json:"password,omitzero"`
+}
+
+// Import shows what can be taken over. Nothing is saved before the user has chosen. It lives in memory for some minutes,
+// and its secrets never leave the engine.
+type Import struct {
+	ID        string    `json:"id"`
+	Source    string    `json:"source"`
+	Path      string    `json:"path"` // "" if a client has sent the content
+	ExpiresAt time.Time `json:"expires_at"`
+	// Agent is true if the engine can use the SSH agent of the user.
+	Agent    bool          `json:"agent"`
+	Warnings []string      `json:"warnings"` // about the file as a whole
+	Entries  []ImportEntry `json:"entries"`
+}
+
+// ImportState says what can be done with an entry.
+type ImportState string
+
+const (
+	ImportReady   ImportState = "ready"
+	ImportNeeds   ImportState = "needs"   // the fields in Needs are missing
+	ImportKnown   ImportState = "known"   // SameAs has the id of a connection that leads to the same place
+	ImportBlocked ImportState = "blocked" // it cannot be taken over, and Notes say why
+)
+
+// ImportEntry is one connection in the settings of another program.
+type ImportEntry struct {
+	Key     string                 `json:"key"` // unique in the file
+	Label   string                 `json:"label"`
+	Type    string                 `json:"type"` // "" if filebridge does not know it
+	Root    string                 `json:"root"`
+	Options map[string]OptionValue `json:"options"`
+	State   ImportState            `json:"state"`
+	// Suggested is true if a client chooses the entry until the user says something else.
+	Suggested bool     `json:"suggested"`
+	Needs     []string `json:"needs"` // names of options
+	SameAs    string   `json:"same_as"`
+	// LeadsTo are the keys of other entries, or the names that they have in the file, on which this one is built.
+	LeadsTo []string `json:"leads_to"`
+	// ServerKey is the key by which SSH knows the server already.
+	ServerKey *ImportKey   `json:"server_key"`
+	Notes     []ImportNote `json:"notes"`
+}
+
+// ImportKey is a server key from a list of known servers.
+type ImportKey struct {
+	Address     string `json:"address"`
+	KeyType     string `json:"key_type"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+// ImportNote says what was left out or is different, and why. Clients have words of their own for the codes that they know.
+type ImportNote struct {
+	Code    string `json:"code"`
+	Field   string `json:"field"` // the option that it is about, or ""
+	Message string `json:"message"`
+}
+
+// ImportChoice is the body of POST /v1/imports/{id}/connections. All of them are saved, or none.
+type ImportChoice struct {
+	Entries []ChosenEntry `json:"entries"`
+}
+
+// ChosenEntry is one that the user wants to have.
+type ChosenEntry struct {
+	Key     string            `json:"key"`
+	Label   string            `json:"label,omitzero"`   // "" for the one in the preview
+	Secrets map[string]string `json:"secrets,omitzero"` // what was missing, by the names of the options
+	// UseAgent takes the key from the SSH agent, in place of a passphrase.
+	UseAgent bool `json:"use_agent,omitzero"`
+	// Trust takes over the server key of the preview.
+	Trust bool `json:"trust,omitzero"`
+}
+
+// Imported is the answer to ImportChoice.
+type Imported struct {
+	Connections []Connection `json:"connections"`
+}

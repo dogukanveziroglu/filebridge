@@ -93,17 +93,6 @@ func (j *job) find(t *testing.T, pattern string) string {
 
 const codePattern = `Code, valid for 15 seconds: (\w+)\n`
 
-// noInput is standard input that is not a terminal.
-func noInput(t *testing.T) *os.File {
-	t.Helper()
-	in, err := os.Open(os.DevNull)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { in.Close() })
-	return in
-}
-
 // signIn does what the page does with a ticket, and returns the token of the session.
 func signIn(t *testing.T, address, ticket string) string {
 	t.Helper()
