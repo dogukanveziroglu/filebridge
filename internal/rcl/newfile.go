@@ -373,7 +373,8 @@ func makeForUpload(client *pkgsftp.Client, name, replaces string, size int64) (o
 		has, err := o.rights()
 		return o, open.mode, has.mode, err
 	}
-	// Some servers give a file its permissions only when it is complete, and others do not even show it before.
+	// Some servers give a file its permissions only when it is complete, and others do not even show it before. What has the name then can
+	// be the file of somebody else, so the one that gets the content is asked itself.
 	isHidden := o.born == nil
 	o.close()
 	info, err := client.Lstat(name)
@@ -386,19 +387,35 @@ func makeForUpload(client *pkgsftp.Client, name, replaces string, size int64) (o
 		return o, 0, 0, err
 	}
 	isTaken := err != nil
+	mayHaveIt := !isTaken && info.Mode().IsRegular() && was.mayHave(complete)
 	switch {
-	case isTaken || !info.Mode().IsRegular():
-	case isHidden && !was.mayHave(complete): // and it would have these permissions before anybody can change them
+	case isHidden && !mayHaveIt: // it would have these permissions before anybody can change them
 		return o, 0, 0, ErrTooOpen
 	case isHidden: // so nobody can read what is written into it
+		o, open, err = makeOnSFTP(client, name, os.O_EXCL)
+		if err == nil && o.born != nil && !was.mayHave(open) { // the first one was only gone for a moment
+			err = ErrTooOpen
+		}
+		return o, complete.mode, complete.mode, err
+	case mayHaveIt && size == 0: // there is nothing to read
 		o, _, err = makeOnSFTP(client, name, os.O_EXCL)
 		return o, complete.mode, complete.mode, err
-	case was.mayHave(complete):
+	case mayHaveIt:
 		o, err = makeComplete(client, name, size)
-		if err == nil || !IsAnswerOfSFTP(err) || errors.Is(err, os.ErrExist) {
-			return o, complete.mode, complete.mode, err
+		switch {
+		case err == nil:
+			has, err := o.rights()
+			if err == nil && has.uid != rightsOnSFTP(o.born).uid { // whoever could read the first bytes can have copied them
+				err = errOther(name)
+			}
+			if err != nil || was.mayHave(has) {
+				return o, has.mode, has.mode, err
+			}
+			o.close()
+		case !IsAnswerOfSFTP(err) || errors.Is(err, os.ErrExist):
+			return o, 0, 0, err
 		}
-		// The server opens a file only once, for example because nobody may write into a complete one.
+		// The server opens a file only once, for example because nobody may write into a complete one, or the look was wrong.
 		if err = RemoveOnSFTP(client, name); err != nil && !IsAnswerOfSFTP(err) {
 			return o, 0, 0, err
 		}
@@ -412,8 +429,10 @@ func makeForUpload(client *pkgsftp.Client, name, replaces string, size int64) (o
 	if err == nil && !was.mayHave(has) {
 		err = ErrTooOpen
 	}
-	if info.Mode().IsRegular() && complete.mode != open.mode { // what the open file shows is not what a new file gets there
-		first = complete.mode&0o700 | complete.forNew(has.gid == complete.gid)
+	if info.Mode().IsRegular() {
+		// What an open file shows can be more than a new file gets there. But somebody else can have put this one there, so it must not
+		// add anything.
+		first &= 0o700 | complete.forNew(has.gid == complete.gid)
 	}
 	return o, first, has.mode, err
 }
@@ -450,8 +469,8 @@ func makeOnSFTP(client *pkgsftp.Client, path string, exclusive int) (o *openedOn
 // file then proves that it is still the same one, and nothing is written before that. The content goes over it.
 func makeComplete(client *pkgsftp.Client, name string, size int64) (o *openedOnSFTP, err error) {
 	o, _, err = makeOnSFTP(client, name, os.O_EXCL)
-	if err != nil || size == 0 {
-		return o, err
+	if err != nil {
+		return nil, err
 	}
 	proof := []byte(rand.Text())
 	if size > 0 {

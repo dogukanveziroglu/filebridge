@@ -618,8 +618,14 @@ func TestPutNewWithoutASize(t *testing.T) {
 func TestNewVersionWaitsForItsPermissions(t *testing.T) {
 	const open, closing, write, lstat, fstat, extended = 3, 4, 6, 7, 8, 200
 	content := text(3000)
-	for name, habits := range map[string]struct{ opensOnce, isHidden bool }{
-		"late permissions": {}, "opens it only once": {opensOnce: true}, "shows it late": {opensOnce: true, isHidden: true},
+	for name, habits := range map[string]struct {
+		opensOnce, isHidden bool
+		theirs              os.FileMode // if somebody else puts a file there, before anybody has looked
+		gets                os.FileMode // what every new file gets there
+	}{
+		"late permissions": {gets: 0o640}, "opens it only once": {opensOnce: true, gets: 0o640}, "shows it late": {opensOnce: true, isHidden: true, gets: 0o640},
+		// That must not say what the new one gets, or who can read it meanwhile.
+		"a file for everybody": {theirs: 0o777, gets: 0o644}, "a file for nobody else": {theirs: 0o600, gets: 0o644},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -647,6 +653,10 @@ func TestNewVersionWaitsForItsPermissions(t *testing.T) {
 				for _, name := range files {
 					info, err := os.Lstat(name)
 					switch isOpen := err == nil && info.Mode().Perm() == 0o644; {
+					case isOpen && packet[4] == closing && habits.theirs != 0:
+						if info.Size() == 0 {
+							_ = errors.Join(os.Remove(name), os.WriteFile(name, nil, 0o600), os.Chmod(name, habits.theirs))
+						}
 					case isOpen && packet[4] == closing:
 						_ = os.Chmod(name, 0o640)
 						isComplete.Store(true)
@@ -683,7 +693,8 @@ func TestNewVersionWaitsForItsPermissions(t *testing.T) {
 				to.wantFile(t, n.Name, content[:size])
 				// It has what every new file gets there, or that is known.
 				info, err := os.Lstat(filepath.Join(root, n.Name))
-				if err != nil || info.Mode()&^old != 0 || (info.Mode() == 0o640) != (mode == 0) || mode != 0 && mode != 0o640 {
+				isUnknown := habits.theirs == 0o600 && mode&^habits.gets == 0 // it gets less then, and not more
+				if err != nil || size > 0 && info.Mode()&^old != 0 || !isUnknown && ((info.Mode() == habits.gets) != (mode == 0) || mode != 0 && mode != habits.gets) {
 					t.Errorf("%s: %v, %v, and a new file gets %v", n.Name, info, err, mode)
 				}
 			}
