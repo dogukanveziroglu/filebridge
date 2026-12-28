@@ -40,7 +40,8 @@ What it can do now:
   browser is on another computer,
 - keep connections, their passwords and sign-ins in an encrypted file, with notes, groups and a folder
   for downloads,
-- take over connections that rclone and SSH know already,
+- take over connections that rclone and SSH know already, and open an address such as
+  `sftp://nas.example.com/photos`,
 - ask before it trusts an SSH server, and stop when the key of the server has changed,
 - reach a server through one or more other SSH servers, as with `ProxyJump` in SSH.
 
@@ -653,6 +654,40 @@ everything that you have typed, and the first stays as it is. If nothing belongs
 itself, so begin with *Duplicate…* if you want to keep both. A service where you sign in in the browser may ask you to
 sign in again.
 
+### Names and addresses in place of the ID
+
+```
+./filebridge connections add sftp://anna@nas.example.com/srv/photos --secret pass --label NAS
+./filebridge ls NAS:srv/photos
+./filebridge cp ~/Pictures sftp://nas.example.com/srv/photos
+```
+
+Wherever a command takes `ID:PATH`, it also takes the whole name of the connection, and the address of a place if a
+connection leads there. What stands before the first colon is always a connection, so a server needs its
+`sftp://`. A command never adds a connection by itself: for a server that is not known it says how to add it. If
+two connections have the name, nothing happens, and the command names both. The same goes for an address to which
+connections of different users lead. Of those of one user, the command takes the one that begins highest on the server.
+
+| Address | Meaning |
+|---|---|
+| `sftp://anna@nas.example.com/srv/x`, `ssh://…` | SSH, from the top of the server |
+| `sftp://anna@nas.example.com/~/x` | SSH, from the home folder there |
+| `ftps://…`, `ftpes://…`, `ftp://…` | FTP, always encrypted: from the first byte at port 990, otherwise as soon as the server has answered |
+| `https://…`, `davs://…` | WebDAV at exactly this address; `http://` and `dav://` only on this computer |
+| `smb://anna@nas.example.com/share/x` | a shared folder of Windows, a NAS or Samba |
+| `s3://bucket/x`, `s3://nas.example.com:443/bucket/x` | S3 at Amazon, and on a server of your own, which needs its port |
+| `file:///home/me/x` | this computer |
+
+Write no password into an address: other users of this computer can read it, so the command refuses it. Give it with
+`--secret`. In a path, `%20` is a space, and `@` is better written as `%40`. For `connections add`,
+`anna@nas.example.com` alone means SSH and the home folder there.
+
+On the screens, type or paste an address into the field above the list of connections and choose *Connect*, or drop a
+link anywhere on that page. If a connection leads there, the folder opens. Otherwise the form for a new one is filled
+in, without the password, and nothing is saved before you say so. If a connection leads to the same server but begins
+at another folder, you can add a second one with the same sign-in. *Copy address* in the menu *More* gives you the
+address of a connection, without its password.
+
 ### Names, notes and groups
 
 On the screens, *Change…* also has the name of a connection, a note, its groups and two folders: the one that is
@@ -660,14 +695,13 @@ shown first, and the one for downloads. *Open* shows both, side by side. *Duplic
 the same server. Above the list are a search, which looks at the notes too, the groups, the order, such as *Last
 used*, and *Short rows*.
 
-The commands below `connections` take the whole name of a connection in place of its ID, as long as only one
-has it:
+The commands below `connections` take the whole name of a connection too, as long as only one has it:
 
 ```
 ./filebridge connections change NAS --group Home --group Backup    # exactly these groups; --no-groups for none
 ./filebridge connections change NAS --start photos/2026            # the folder that is shown first
 ./filebridge connections change NAS --download-to ~/Pictures       # for copies without a target:
-./filebridge cp c_abcdefghijkl:photos/2026/cat.jpg
+./filebridge cp NAS:photos/2026/cat.jpg
 ./filebridge connections change NAS --note - < note.txt            # not as an argument, because other users can read those
 ./filebridge connections list --group home --sort used             # also: name, server, type
 ./filebridge connections copy NAS --label "NAS, music" --root /srv/music

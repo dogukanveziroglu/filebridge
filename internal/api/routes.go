@@ -24,6 +24,7 @@ func (s *server) routes() []route {
 		{pattern: "GET /v1/connections/{id}", status: ok, handle: s.connection},
 		{pattern: "PATCH /v1/connections/{id}", status: ok, handle: s.update, body: true},
 		{pattern: "POST /v1/connections/{id}/copies", status: http.StatusCreated, handle: s.copyConnection, body: true},
+		{pattern: "POST /v1/addresses", status: ok, handle: s.address, body: true},
 		{pattern: "DELETE /v1/connections/{id}", status: http.StatusNoContent, handle: s.delete, query: []string{"force"}},
 		{pattern: "POST /v1/connections/{id}/check", status: ok, handle: s.checkConnection},
 		{pattern: "GET /v1/connections/{id}/files", status: ok, handle: s.files, query: []string{"path", "cursor"}},
@@ -140,6 +141,14 @@ func (s *server) copyConnection(r *http.Request) (any, error) {
 		return nil, err
 	}
 	return s.Backend.Copy(r.Context(), r.PathValue("id"), n)
+}
+
+func (s *server) address(r *http.Request) (any, error) {
+	var typed wire.TypedAddress
+	if err := decodeWithoutNull(r, &typed); err != nil {
+		return nil, err
+	}
+	return s.Backend.Address(typed)
 }
 
 func (s *server) delete(r *http.Request) (any, error) {

@@ -41,7 +41,7 @@ does not keep the address, so nobody can show it again. If it is lost, make a ne
   filebridge share c_abcdefghijkl:bucket/report.pdf --for 7d --yes`,
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			at, err := parsePlace(args[0])
+			at, err := a.parsePlace(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
@@ -69,18 +69,14 @@ link, so the list does not have it. A link leaves the list when it ends, and not
 the file, the link opens whatever file gets that name next.`,
 		Args: usage(cobra.MaximumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			connection, err := connectionIn(args)
-			if err != nil {
-				return err
-			}
-			id, path := "", ""
-			if connection != nil {
-				id, path, _ = strings.Cut(*connection, ":")
-				if id == "" {
-					return usageError{errors.New("the ID of the connection is empty")}
+			var at wire.Location // everything
+			if len(args) > 0 {
+				var err error
+				if at, err = a.parseConnection(cmd.Context(), args[0]); err != nil {
+					return err
 				}
 			}
-			return a.listLinks(cmd.Context(), id, strings.TrimRight(path, "/"))
+			return a.listLinks(cmd.Context(), at.Connection, strings.TrimRight(at.Path, "/"))
 		},
 	}
 }

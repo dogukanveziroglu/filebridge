@@ -8,7 +8,7 @@ declare const fake: {
 }
 
 const server = (page: Page, name: string) => page.getByRole('listitem', { name, exact: true })
-const search = (page: Page) => page.getByRole('searchbox', { name: 'Search the connections' })
+const search = (page: Page) => page.getByRole('searchbox', { name: 'Search, or enter an address' })
 
 /** Another program has changed something, also the note. A look at another order reads the list again. */
 async function change(page: Page, label: string, details: { note: string; [name: string]: unknown }) {

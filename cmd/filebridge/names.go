@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -9,6 +10,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/dogukanveziroglu/filebridge/internal/address"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -23,14 +25,29 @@ var toEngine, toDisk = rcl.PathFromDisk, rcl.PathToDisk
 // isID is true for the ids that the engine makes.
 var isID = regexp.MustCompile(`^c_[a-z2-7]{12}$`).MatchString
 
+// saved returns all connections. One command can name many places, so it asks for them once.
+func (a *app) saved(ctx context.Context) ([]wire.Connection, error) {
+	if a.connections == nil {
+		if _, err := a.call(ctx, http.MethodGet, "/v1/connections", nil, &a.connections); err != nil {
+			return nil, err
+		}
+	}
+	return a.connections, nil
+}
+
+func sameLabel(one, other string) bool { return norm.NFC.String(one) == norm.NFC.String(other) }
+
 // idOf returns the id of the connection that somebody means with its id or with its whole name. If several have the name, nothing may
 // happen to the wrong one.
 func (a *app) idOf(ctx context.Context, name string) (string, error) {
 	if name == wire.LocalID || isID(name) {
 		return name, nil
 	}
-	var all []wire.Connection
-	if _, err := a.call(ctx, http.MethodGet, "/v1/connections", nil, &all); err != nil {
+	if address.HasScheme(name) { // perhaps with a password in it
+		return "", usageError{errors.New("this needs the ID or the name of a connection, and not an address; to see all of them, use: " + a.command("connections"))}
+	}
+	all, err := a.saved(ctx)
+	if err != nil {
 		return "", err
 	}
 	var ids []string
@@ -38,7 +55,7 @@ func (a *app) idOf(ctx context.Context, name string) (string, error) {
 		if c.ID == name {
 			return name, nil
 		}
-		if !c.BuiltIn && norm.NFC.String(c.Label) == norm.NFC.String(name) {
+		if !c.BuiltIn && sameLabel(c.Label, name) {
 			ids = append(ids, c.ID)
 		}
 	}

@@ -160,9 +160,16 @@ func (a *app) connectionsAddCommand() *cobra.Command {
 	var options []string
 	var flags setupFlags
 	c := &cobra.Command{
-		Use:   "add TYPE --label NAME",
+		Use:   "add TYPE|ADDRESS --label NAME",
 		Short: "Add a connection, and sign in if the service needs that",
 		Long: `Add a connection. "filebridge providers TYPE" shows the options of a provider.
+
+In place of the type and its options you can give an address, such as sftp://anna@nas.example/srv/photos.
+Then the connection begins at the top of the server and shows that folder first. With /~/ or without a
+folder it begins in the home folder there, with https:// and davs:// at the address itself, and with
+s3:// in the bucket. Without --label it gets the name of the server. filebridge knows sftp://, ftps://,
+ftpes://, ftp://, davs://, https://, smb:// and s3://. Without that, anna@nas.example means SSH, and the
+home folder there.
 
 Passwords and other secrets are never given as arguments, because other users of this
 computer can read those. Name them with --secret: the program asks for each value on the
@@ -189,6 +196,7 @@ connection at the end.
 
 Adding a connection does not test it; "filebridge connections check" does.`,
 		Example: `  filebridge connections add sftp --label NAS -o host=nas.example -o user=me --secret pass
+  filebridge connections add sftp://me@nas.example/srv/photos --secret pass
   filebridge connections add ssh --label Gate -o host=gate.example -o user=me -o key_file=~/.ssh/id_ed25519
   filebridge connections add sftp --label Inner -o host=inner -o user=me --secret pass -o jump=c_abcdefghijkl
   filebridge connections add dropbox --label Dropbox
@@ -196,11 +204,20 @@ Adding a connection does not test it; "filebridge connections check" does.`,
   filebridge connections add onedrive --label Work --no-browser --answer config_type=onedrive`,
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			n.Type = args[0]
+			if n.Type = args[0]; looksLikeAddress(n.Type) {
+				if n.Root != "" {
+					return usageError{errors.New("the address says already where the connection begins; leave --root out, or give the type and its options in place of the address")}
+				}
+				more, err := a.fromAddress(cmd.Context(), args[0], &n)
+				if err != nil {
+					return err
+				}
+				options = append(more, options...)
+			}
 			return a.addConnection(cmd.Context(), n, options, flags)
 		},
 	}
-	c.Flags().StringVar(&n.Label, "label", "", "the `name` shown to people (required)")
+	c.Flags().StringVar(&n.Label, "label", "", "the `name` shown to people (required without an address)")
 	c.Flags().StringVar(&n.Root, "root", "", "the `path` to start from (default: the provider's own)")
 	c.Flags().BoolVar(&n.MakePublic, "make-public", false, makePublicHelp)
 	// Not a StringSlice, which would split values at commas.

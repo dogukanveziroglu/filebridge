@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/dogukanveziroglu/filebridge/internal/address"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -59,7 +60,7 @@ The server gets a copy of what is written at this moment, and the program goes o
 as "name (2).ext". The file itself stays in the list.`,
 			Args: usage(cobra.ExactArgs(2)),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				folder, err := parseTarget(args[1])
+				folder, err := a.parseTarget(cmd.Context(), args[1])
 				if err != nil {
 					return err
 				}
@@ -105,16 +106,21 @@ is the right one, say so with --force.`,
 // placeOfUnsent reads another place for a file. Everywhere else people write it with the connection in front, and that would be a strange
 // folder here.
 func (a *app) placeOfUnsent(ctx context.Context, id, arg string) (string, error) {
-	if connection, path, found := cutConnection(arg); found {
+	if strings.Index(arg, ":") > 0 {
+		at, err := a.parseConnection(ctx, arg)
+		if wire.CodeOf(err) == wire.CodeNotFound && !address.HasScheme(arg) {
+			return arg, nil // the name of a file with a colon
+		} else if err != nil {
+			return "", err
+		}
 		var c wire.Change
 		if _, err := a.call(ctx, http.MethodGet, unsentPath(id, ""), nil, &c); err != nil {
 			return "", err
 		}
-		if connection == c.Connection {
-			arg = path
-		} else if strings.HasPrefix(connection, "c_") {
-			return "", usageError{fmt.Errorf("the file can only go to a place of %s; for another connection, save a copy and copy that", c.Connection)}
+		if at.Connection != c.Connection {
+			return "", usageError{fmt.Errorf("the file can only go to a place of its own connection, written as %s:PATH; for another connection, save a copy and copy that", c.Connection)}
 		}
+		arg = at.Path
 	}
 	if arg == "" { // to the engine, that is the place at which the file was refused
 		return "", usageError{errors.New("the path is empty; leave it out for the place that the file had")}

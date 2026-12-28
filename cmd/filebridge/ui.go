@@ -42,7 +42,7 @@ code to type in there. It ends when the browser is signed in.`,
 			if len(args) == 0 {
 				return a.openScreens(cmd.Context(), nil)
 			}
-			at, err := parseTarget(args[0])
+			at, err := a.parseTarget(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}

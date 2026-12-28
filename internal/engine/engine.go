@@ -325,6 +325,7 @@ type core interface {
 	Create(ctx context.Context, n wire.NewConnection) (wire.Connection, error)
 	Update(ctx context.Context, id string, c wire.ConnectionChange) (wire.Connection, error)
 	Copy(ctx context.Context, id string, n wire.NewCopy) (wire.ConnectionCopy, error)
+	Address(typed wire.TypedAddress) (wire.Address, error)
 	Delete(id string, force bool) error
 	Check(ctx context.Context, id string) (wire.Check, error)
 	Files(ctx context.Context, id, path string) (wire.Listing, error)

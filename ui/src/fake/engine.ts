@@ -48,6 +48,7 @@ import type {
 } from '../engine/types'
 import type { HeldSession } from '../engine/session'
 import { fromHex, toHex } from '../lib/hex'
+import { addressOf, readAddress } from './addresses'
 import { FakeChanges } from './changes'
 import { cleanLabel, tidy } from './details'
 import { FakeDrafts } from './drafts'
@@ -267,13 +268,15 @@ export class FakeEngine {
       case 'GET /connections':
         return { status: 200, body: this.connections.map(shown) }
       case 'POST /connections':
-        return { status: 201, body: this.add(fields(body, 'label', 'type', 'root', 'options') as Partial<NewConnection>) }
+        return { status: 201, body: this.add(fields(body, 'label', 'type', 'root', 'start', 'options') as Partial<NewConnection>) }
       case 'GET /connections/*':
         return { status: 200, body: shown(this.connection(id)) }
       case 'PATCH /connections/*':
         return { status: 200, body: this.change(id, notNull(fields(body, 'label', 'note', 'groups', 'start', 'download_to', ...leading))) }
       case 'POST /connections/*/copies':
         return { status: 201, body: this.copy(id, notNull(fields(body, 'label', 'note', 'groups', 'start', 'download_to', ...leading))) }
+      case 'POST /addresses':
+        return { status: 200, body: readAddress(String(fields(body, 'address').address), this.connections) }
       case 'DELETE /connections/*':
         this.remove(id, query.get('force') === 'true')
         return { status: 204 }
@@ -317,7 +320,7 @@ export class FakeEngine {
       case 'POST /connections/*/files':
         return { status: 201, body: this.addFile(id, fields(body, 'path') as unknown as NewFile) }
       case 'POST /drafts':
-        return { status: 201, body: this.drafts.create(fields(body, 'label', 'type', 'connection', ...leading) as NewDraft) }
+        return { status: 201, body: this.drafts.create(fields(body, 'label', 'type', 'start', 'connection', ...leading) as NewDraft) }
       case 'GET /drafts/*':
         return { status: 200, body: this.drafts.get(id) }
       case 'POST /drafts/*/answer':
@@ -488,10 +491,11 @@ export class FakeEngine {
   }
 
   /** Refuses what is wrong before anybody is asked anything. */
-  private checkNew({ label = '', type = '', options = {}, make_public: agreed }: NewDraft): void {
+  private checkNew({ label = '', type = '', start = '', options = {}, make_public: agreed }: NewDraft): void {
     if (label.trim() === '' || label.length > 100) {
       throw new Failure('option_invalid', 'the label must have 1 to 100 characters', { field: 'label' })
     }
+    tidy({ id: '', type }, { start }, [])
     const { fields: all } = form(type)
     for (const [name, value] of Object.entries(options)) {
       const field = all.find((each) => each.name === name)
@@ -520,11 +524,11 @@ export class FakeEngine {
   }
 
   /** Saves what somebody has typed. The description is the note. */
-  private saveTyped({ label = '', type = '', root = '', options: { description = '', ...options } = {} }: NewDraft): Connection {
+  private saveTyped({ label = '', type = '', root = '', start = '', options: { description = '', ...options } = {} }: NewDraft): Connection {
     const { fields: all } = form(type)
     const secret = (name: string) => all.some((each) => each.name === name && each.class === 'secret') || name.endsWith('token')
     const hidden = Object.entries(options).map(([name, value]) => [name, secret(name) ? { set: true } : { value }] as const)
-    return this.save({ label, type, root, options: Object.fromEntries(hidden), note: description.trimEnd() }, false)
+    return this.save({ label, type, root, start, options: Object.fromEntries(hidden), note: description.trimEnd() }, false)
   }
 
   private addImported({ type, root, options, note, needs }: ImportEntry, label: string, trusted: boolean): Connection {
@@ -533,7 +537,7 @@ export class FakeEngine {
   }
 
   /** A new connection. An SSH server has a key that nobody has approved, unless it is trusted already. */
-  private save(from: Pick<Connection, 'label' | 'type' | 'root' | 'options'> & { note?: string }, trusted: boolean): Connection {
+  private save(from: Pick<Connection, 'label' | 'type' | 'root' | 'options'> & { note?: string; start?: string }, trusted: boolean): Connection {
     const connection: FakeConnection = {
       id: `c_new${(++this.count).toString(36).padStart(9, 'a')}`,
       ...noDetails,
@@ -885,7 +889,8 @@ export class FakeEngine {
 /** A connection without what only the fake engine may know. */
 function shown(connection: FakeConnection): Connection {
   const { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts, can, home, created_at, used_at } = connection
-  return { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts, can, ...(home !== undefined && { home }), created_at, used_at }
+  const address = addressOf(connection)
+  return { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts, can, address, ...(home !== undefined && { home }), created_at, used_at }
 }
 
 /** What says where a connection leads, see `ConnectionChange`. */

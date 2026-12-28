@@ -176,7 +176,7 @@ func TestWebScreensInBrowser(t *testing.T) {
 	describe := func() any {
 		return map[string]any{
 			"host": host, "port": port, "user": testssh.User, "password": testssh.Password,
-			"fingerprint": ssh.FingerprintSHA256(key.PublicKey()), "logins": server.LoginAttemptsWithNewKeys(), "target": target,
+			"fingerprint": ssh.FingerprintSHA256(key.PublicKey()), "logins": server.LoginAttemptsWithNewKeys(), "target": target, "files": files,
 		}
 	}
 	s.browse("engine", map[string]func() any{

@@ -133,6 +133,35 @@ func PathToDisk(path string) string {
 	return drive + localEncoding.FromStandardPath(path[len(drive):])
 }
 
+// Names turns the paths of people and other programs, who write names as they are on the server, into those of the engine, and back.
+type Names struct{}
+
+// FromServer returns the path of the engine.
+func (Names) FromServer(typ, path string) string {
+	switch typ {
+	case "local":
+		return PathFromDisk(path)
+	case "webdav":
+		return path // see slashIn
+	}
+	return rootPath(path)
+}
+
+// ToServer is the opposite of FromServer.
+func (Names) ToServer(typ, path string) string {
+	switch typ {
+	case "local":
+		return PathToDisk(path)
+	case "webdav":
+		return path
+	}
+	names := strings.Split(path, "/")
+	for i, name := range names {
+		names[i] = encoder.Standard.Decode(name)
+	}
+	return strings.Join(names, "/")
+}
+
 // Slash returns how the names of this connection write the character ／, or "" if nobody knows
 // or if a name can also have a real slash. See queue.Names.
 func (b *Backend) Slash() string {

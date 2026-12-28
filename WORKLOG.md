@@ -1242,3 +1242,34 @@
 - **Result:** each correction has a test that fails without it, but for two rare forms in mounted folders (a rename that must replace nothing, and a time for a file that is just being made). The general tests let each request be late before each later one, at 56,000 moments in object stores. Random runs with up to five late requests found two more faults, which are corrected too.
 - **Open:** a new way back within two minutes after a start of the engine, on a server without conditions (`docs/design/objects.md`, "Accepted risks"). SMB says "in use" as long as the server keeps a dead connection.
 - **Files:** `internal/rcl/transfer/{relocate,hide,erase_sftp,erase_ftp,mark,files}.go`, `internal/volume/{writable,writer,overlay}.go`, `internal/volume/fusefront/write_linux.go`, `docs/design/{objects,erase,volumes}.md`
+## 2026-12-28 21:07 — Links to files, old versions and addresses
+- **Done:** links to files in S3 with a list of those that work; the old versions of a file in S3, in Nextcloud and of what filebridge itself has replaced, which can be saved to this computer; names and addresses such as `sftp://nas.example/photos` in place of ids, in every command and above the list of connections.
+- **Rules:** the address of a link is kept nowhere. Reading an address asks no server, never adds a connection and never repeats a password. If several connections could be meant, nothing happens.
+- **While joining:** `versions` and `versions save` take names and addresses too. The table of links comes last in the database, because whoever has used the state before it has the column for uploads already.
+- **Also:** a deletion that only an option of the connection keeps back can be tried again, because options can change now.
+- **Result:** 1,684 tests of the screens, 118 browser tests and all parts of `scripts/test.sh` pass. With the race detector on a busy computer, `TestSameSignInOnTheWay` needs more time than it has, as before this work.
+- **Open:** no real Nextcloud and no bucket at Amazon was asked. Putting an old version back in its place comes later. A web address with `%2F` in a name does not fit its own connection afterwards.
+- **Files:** `internal/{links,address}/`, `internal/rcl/share/`, `internal/rcl/transfer/versions.go`, `internal/engine/versions.go`, `cmd/filebridge/{share,versions,place}.go`, `ui/src/screens/{shared,files,connections}/`, `docs/design/{services,connections}.md`
+
+## 2026-12-29 03:41 — Old versions: a test that was in a hurry
+- **Found** at GitHub on macOS: `TestSavingAVersionIsBrokenOff` gave Ctrl+C 50 milliseconds to be heard. On a slow computer the file was saved by then, and nothing was broken off.
+- **Done:** the test waits until the engine does not want the file any more. With a command that is held for 400 milliseconds, the old one fails and the new one passes.
+- **Files:** `internal/acceptance/versions_test.go`
+
+## 2026-12-29 13:12 — Links, old versions and addresses, read line by line once more
+- **Found:**
+  - What another program had written into a file in the trash was saved as the old version, with the name and the time of that one. Now the time is compared too, also with FTP servers that refuse to say a size.
+  - "Replaced by filebridge" was said of files of which nobody knew that. They are left out until it is known.
+  - A page for signing in counted as "the link opens the file". What the address opens has to have the ETag of the file, or its size and time if the service names none.
+  - `versions` and `versions save` did not ask about a new server key, as the other commands do.
+  - A cancelled transfer of which nothing was left still kept its connection from being led elsewhere.
+- **Tests that failed now and then:** one that started a script which another program still had open for writing, one whose whole upload fitted into the buffers of the connection, and one that crashed the run if the engine was killed before its request had begun. The faults were in the tests.
+- **Put together** with the corrections of mounted folders: a cancelled transfer counts by one rule, and a program that names a place for an unsent file can use names and addresses there too.
+- **Result:** 1,825 tests of the screens, 121 browser tests with the fake engine and twelve with the real one, and all parts of `scripts/test.sh` pass, also with the real servers on this computer.
+- **Files:** `internal/links`, `internal/rcl/share/s3.go`, `internal/rcl/transfer/versions.go`, `internal/queue/uses.go`, `cmd/filebridge/{versions,unsent}.go`
+
+## 2026-12-29 22:25 — Checking the file and connection features together
+- **Done** Carried the file actions, links, versions and connection addresses onto the updated volume code. A delayed listing now checks the connection generation before comparing folders on a server that follows links.
+- **Result** All 16 selected Go packages passed, including queue, volume, engine and commands. The UI built and passed type checks, lint and 1,844 tests. Browser tests with the engine passed for browsing, uploading, changing the connection and mounting a folder.
+- **Earlier layers** The integrated writable volume passed the 2,000 model runs again, 107 FUSE tests, 29 program tests and a full-disk test. The SMB restart error from an earlier branch did not recur in the focused repeats. Its original cause is unconfirmed.
+- **Files** `internal/volume/list.go`, `internal/engine/changes_test.go`, `internal/queue/trash.go` and the feature commits above.

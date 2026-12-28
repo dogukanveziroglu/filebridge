@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/dogukanveziroglu/filebridge/internal/address"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -28,7 +29,7 @@ goes there with the last thing in it, except for one that was made with this com
 		RunE: func(cmd *cobra.Command, args []string) error {
 			for i, arg := range args {
 				// Here a slash at the end means nothing, but the engine would refuse it.
-				if _, path, found := cutConnection(arg); found && strings.Trim(path, "/") != "" {
+				if _, path, found := cutConnection(arg); found && !address.HasScheme(arg) && strings.Trim(path, "/") != "" {
 					args[i] = strings.TrimRight(arg, "/")
 				}
 			}
@@ -55,7 +56,7 @@ Unlike the command of the system, this one never changes a file that is there, n
 		RunE: func(cmd *cobra.Command, args []string) error {
 			for _, arg := range args {
 				if strings.HasSuffix(arg, "/") {
-					return usageError{fmt.Errorf("%q ends with a slash, as only the name of a folder does; make a folder with: filebridge mkdir", arg)}
+					return usageError{fmt.Errorf("%s ends with a slash, as only the name of a folder does; make a folder with: filebridge mkdir", shown(arg))}
 				}
 			}
 			return a.makeEach(cmd.Context(), args, "/files", "not every file was made", func(path string) any {
@@ -71,7 +72,7 @@ func (a *app) makeEach(ctx context.Context, args []string, route, notAll string,
 	places := make([]wire.Location, len(args))
 	for i, arg := range args {
 		var err error
-		if places[i], err = parsePlace(arg); err != nil {
+		if places[i], err = a.parsePlace(ctx, arg); err != nil {
 			return err
 		}
 	}

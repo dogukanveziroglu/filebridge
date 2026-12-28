@@ -6,7 +6,7 @@ import { type EngineError, errorTitle, fromPayload, isUnsure, toEngineError } fr
 import { useEngine } from '../../engine/hooks'
 import { isOnlyAWay } from '../../engine/jump'
 import { takesClient, usesBrowser } from '../../engine/signin'
-import type { Connection, Draft, Field, NewDraft, Provider } from '../../engine/types'
+import type { Address, Connection, Draft, Field, NewDraft, Provider } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { isElsewhere } from '../../lib/focus'
 import { plural } from '../../lib/format'
@@ -16,6 +16,7 @@ import { ChangeQuestion } from './ChangeQuestion'
 import styles from './ConnectionForm.module.css'
 import { FieldControl } from './FieldControl'
 import {
+  draftFrom,
   draftOf,
   emptyDraft,
   isChanged,
@@ -58,6 +59,7 @@ export function ConnectionForm({
   replaces,
   replaced,
   filled,
+  begun,
   drafts,
   onCreated,
   onAdded,
@@ -72,6 +74,8 @@ export function ConnectionForm({
   replaced: string | null
   /** What was typed for another connection, which stays as it is. */
   filled: Filled | null
+  /** The address that the user has entered in place of all this. */
+  begun?: Address | undefined
   drafts: DraftKeeper
   /** At once, also when the user has left the page meanwhile. */
   onCreated: (id: string) => void
@@ -83,10 +87,11 @@ export function ConnectionForm({
 }) {
   const engine = useEngine()
   const [{ draft: start, secrets }] = useState(() =>
-    replaces ? draftOf(form, replaces) : (filled ?? { draft: emptyDraft(form), secrets: [] }),
+    replaces ? draftOf(form, replaces) : (filled ?? (begun ? draftFrom(form, begun) : { draft: emptyDraft(form), secrets: [] })),
   )
   const [label, setLabel] = useState(start.label)
   const [root, setRoot] = useState(start.root)
+  const [first, setFirst] = useState(begun?.start ?? '')
   const [values, setValues] = useState(start.values)
   const [problems, setProblems] = useState<Problems>({})
   const [error, setError] = useState<EngineError | null>(null)
@@ -138,7 +143,7 @@ export function ConnectionForm({
   const begin = (yes: Agreed): Promise<Draft> => {
     const options = optionsOf(form, values)
     if (shared) for (const field of ownClientFields(form)) delete options[field.name]
-    return engine.client.createDraft({ label, type: form.type, root, options, ...yes } satisfies NewDraft)
+    return engine.client.createDraft({ label, type: form.type, root, ...(first !== '' && { start: first }), options, ...yes } satisfies NewDraft)
   }
 
   /** The form has a field for a note too, and what is in there stays. If nobody can read it, nothing may take its place. */
@@ -341,6 +346,17 @@ export function ConnectionForm({
             ` Passwords are never shown again, so enter these again: ${secrets.map((field) => labelOf(field.name)).join(', ')}.`}
         </Notice>
       )}
+      {begun && (
+        <Notice title="Filled in from the address">
+          {[
+            'No server was asked yet, and nothing is saved.',
+            ...begun.left_out.map(
+              (what) => `The ${what !== 'password' ? 'key id' : form.type === 's3' ? 'secret access key' : 'password'} in the address was not taken over. Enter it below.`,
+            ),
+            ...begun.notes.map(({ message }) => sentence(message)),
+          ].join(' ')}
+        </Notice>
+      )}
       <TextField
         // The user has just asked for this form, and this is its first field.
         // oxlint-disable-next-line jsx-a11y/no-autofocus
@@ -366,6 +382,18 @@ export function ConnectionForm({
           onChange={(value) => {
             setRoot(value)
             setProblems((all) => without(all, 'root'))
+          }}
+        />
+      )}
+      {begun && begun.start !== '' && (
+        <TextField
+          label="Folder that is shown first"
+          hint="A folder below that one, without a slash at the start."
+          value={first}
+          error={problems['start']}
+          onChange={(value) => {
+            setFirst(value)
+            setProblems((all) => without(all, 'start'))
           }}
         />
       )}

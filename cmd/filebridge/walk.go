@@ -51,7 +51,7 @@ answers of the engine follow each other, one in a line, each with up to 500 hits
   filebridge find ~/Documents --files --newer 2026-12-01 --long`,
 		Args: usage(cobra.RangeArgs(1, 2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			at, err := parseTarget(args[0])
+			at, err := a.parseTarget(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
@@ -132,7 +132,7 @@ servers and web pages, which do not tell everything.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			n := wire.NewWalk{Count: true}
 			for _, arg := range args {
-				at, err := parseTarget(arg)
+				at, err := a.parseTarget(cmd.Context(), arg)
 				if err != nil {
 					return err
 				}

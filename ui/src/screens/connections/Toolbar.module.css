@@ -29,11 +29,26 @@
   outline-offset: -1px;
 }
 
+.search[data-over] {
+  outline: 2px solid var(--accent);
+  background: var(--selected);
+}
+
 /* The name of a group can be long. */
 .toolbar select {
   max-width: 220px;
 }
 
 .count {
+  color: var(--text-muted);
+}
+
+/* Below the field, whatever has room beside it. */
+.address {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
   color: var(--text-muted);
 }

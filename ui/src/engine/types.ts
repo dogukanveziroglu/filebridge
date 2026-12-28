@@ -64,6 +64,8 @@ export interface NewConnection {
   label: string
   type: string
   root: string
+  /** The folder that is shown first, see Connection. */
+  start?: string
   options: Record<string, string>
   /** Everybody may read what is uploaded, if the options say so. */
   make_public?: boolean
@@ -119,11 +121,45 @@ export interface Connection {
   counts: boolean
   /** What else is possible there: `links`. What is not in it has no place in a menu. */
   can: string[]
+  /** That of the folder in `start`, without a password. It is empty if no address can say where the connection leads. */
+  address: string
   /** The folder to show first. Only this computer has one. */
   home?: string
   created_at: string | null
   /** When somebody has used it for the last time. It can be a minute old. */
   used_at: string | null
+}
+
+/** What somebody has typed, pasted or dropped. A password can be in it. */
+export interface TypedAddress {
+  address: string
+  /** Asks for the connection that begins highest on the server, and not for the one that begins closest to the place. */
+  highest?: boolean
+}
+
+/** What somebody means with an address. No server was asked, and nothing in it is secret. */
+export interface Address {
+  /** The saved connections that have the place. If there are several, ask which one is meant. */
+  matches: Match[]
+  /** The ids of connections to the same server with the same user, if the place is in the root of none of them. */
+  other_root: string[]
+  /**
+   * The providers that a new connection could have, the most likely first. The rest is for that connection too. Without a type, the
+   * address is only the name of a saved connection, or a place on this computer.
+   */
+  types: string[]
+  label: string
+  root: string
+  start: string
+  options: Record<string, string>
+  /** Secrets that the address has: `password` or `access_key_id`. The form asks for them. */
+  left_out: string[]
+  notes: ImportNote[]
+}
+
+export interface Match {
+  connection: string
+  path: string
 }
 
 /** A stored option. A secret has only `set`; an address without its password has both. */
@@ -878,6 +914,7 @@ export interface NewDraft {
   label?: string
   type?: string
   root?: string
+  start?: string
   /** Of a connection that signs in again, only those that are new. They are saved together with the sign-in. */
   options?: Record<string, string>
   connection?: string

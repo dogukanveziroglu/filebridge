@@ -41,7 +41,7 @@ export async function signedIn(options: Partial<StoreOptions> = {}): Promise<{ f
  * The engine takes its time for the next call of this method. The result lets it answer. With `isLost`, it does what it was asked, and
  * the answer does not arrive.
  */
-export function hold(client: EngineClient, name: 'changeConnection' | 'copyConnection', isLost = false): () => Promise<void> {
+export function hold(client: EngineClient, name: 'address' | 'changeConnection' | 'copyConnection', isLost = false): () => Promise<void> {
   const real = EngineClient.prototype[name] as (...what: unknown[]) => Promise<never>
   let begin = () => {}
   const gate = new Promise<void>((resolve) => (begin = resolve))
@@ -52,7 +52,7 @@ export function hold(client: EngineClient, name: 'changeConnection' | 'copyConne
     const lost = new EngineError({ code: 'engine_unreachable', message: 'the engine does not answer', retryable: true })
     return isLost ? result.then(() => Promise.reject(lost)) : result
   }
-  vi.spyOn(client, name as 'copyConnection').mockImplementationOnce(answer)
+  vi.spyOn(client, name as 'address').mockImplementationOnce(answer)
   return () =>
     act(async () => {
       begin()

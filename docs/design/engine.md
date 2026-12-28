@@ -364,10 +364,11 @@ HTTP/1.1 with JSON on `127.0.0.1`, at a port chosen by the system. There is no o
 | `GET /v1/providers` | type and title of every visible backend |
 | `GET /v1/providers/{type}` | the form schema |
 | `GET /v1/connections` | list, never with secrets; `used_at` is when somebody has used each one for the last time |
-| `POST /v1/connections` `{label, type, root, options}` | 201 with the new connection |
+| `POST /v1/connections` `{label, type, root, start, options}` | 201 with the new connection |
 | `GET`, `DELETE /v1/connections/{id}` | one connection |
 | `PATCH /v1/connections/{id}` `{label, note, groups, start, download_to, root, options, where, same_files, make_public}` | 200 with the connection; what is missing stays, and `null` is refused. The rules are in [connections.md](connections.md) |
 | `POST /v1/connections/{id}/copies`, with the same fields | 201 `{connection, notes}`; a second connection with the same secrets, see [connections.md](connections.md) |
+| `POST /v1/addresses` `{address, highest}` | 200 with what somebody means with an address: the saved connections that have the place, and what a new one would need. No server is asked, and no answer repeats a password; see [connections.md](connections.md) |
 | `POST /v1/connections/{id}/check` | opens it and lists its root, and at a server of the type `ssh` only signs in; 200 with `{complete, warnings, trash, days, conditions}`, or an error such as `trust_required`. The last three say how deleted things are kept there; the check changes nothing at the server, and if that question has no answer within 15 seconds, the connection still counts as working |
 | `GET /v1/connections/{id}/size?path=&kind=&for=` | what a deletion or a move of this would mean (`for` is `delete` or `move`): how it happens, how many files and requests it is about, and why it certainly cannot be done; see [objects.md](objects.md) |
 | `POST /v1/trust/{challenge}` `{"decision": "accept" or "replace"}` | 204; `accept` for a changed key answers 409 `trust_required` again |
@@ -975,6 +976,7 @@ filebridge ui [PATH]                     open the web screens, at this folder, a
 filebridge providers [TYPE]
 filebridge connections [list] | check ID | rm ID [--force]     list: [--group NAME] [--sort name|server|type|used]
 filebridge connections add TYPE --label NAME [--root PATH] [-o name=value]... [--secret NAME]...
+filebridge connections add ADDRESS [--label NAME] [-o name=value]... [--secret NAME]...
 filebridge connections add ssh|sftp ... -o jump=ID     a server that is reached through another connection
 filebridge connections change ID [--label NAME] [--note TEXT|-] [--group NAME]... [--no-groups] [--start PATH] [--download-to FOLDER]
                                  [--root PATH] [-o name=value]... [--secret NAME]... [--same-files] [--make-public]
@@ -1004,6 +1006,8 @@ filebridge transfers [ID]                also: pause ID | resume ID | cancel ID 
 ```
 
 The commands below `connections` take the whole name of a connection too. If several have it, they do nothing and list the IDs.
+
+Wherever `ID:PATH` is possible, so are `NAME:PATH` and an address such as `sftp://nas.example/PATH` ([connections.md](connections.md)). A command never adds a connection for an address, and does nothing if several connections could be meant.
 
 A place in `cp`, `mv`, `rename`, `rm`, `mkdir`, `touch`, `find`, `size` and `ui` is `ID:PATH` or a path on this computer. With a `/` after the name of a symbolic link, what it leads to is copied. `mv`, `rename` and `rm` refuse that form, and `.` and `..`, so that they never touch something that nobody has named. `cp` follows the transfer to its end by asking for its state, and prints what was not copied and why. It exits with 0 if everything was copied or is unchanged, with 4 if nothing has failed but something was skipped, and with 1 otherwise. Ctrl+C pauses the transfer and says how to go on. A question about a server key is asked at the terminal, and the transfer goes on after the answer.
 

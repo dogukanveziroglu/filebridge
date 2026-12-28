@@ -30,6 +30,8 @@ type Backend interface {
 	Update(ctx context.Context, id string, c wire.ConnectionChange) (wire.Connection, error)
 	// Copy makes a second connection like this one, with its secrets.
 	Copy(ctx context.Context, id string, n wire.NewCopy) (wire.ConnectionCopy, error)
+	// Address says what somebody means with an address, and asks no server.
+	Address(typed wire.TypedAddress) (wire.Address, error)
 	// Delete refuses while a transfer needs the connection. With force it does not care about
 	// an unfinished copy that would stay there.
 	Delete(id string, force bool) error

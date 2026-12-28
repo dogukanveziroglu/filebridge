@@ -31,7 +31,7 @@ To put a version from there back beside the new file, use "filebridge trash rest
   filebridge versions save c_abcdefghijkl:docs/report.txt VERSION`,
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			at, err := parsePlace(args[0])
+			at, err := a.parsePlace(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
@@ -56,7 +56,7 @@ The command prints where the file is.`,
   filebridge versions save c_abcdefghijkl:docs/report.txt VERSION old.txt`,
 		Args: usage(cobra.RangeArgs(2, 3)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			at, err := parsePlace(args[0])
+			at, err := a.parsePlace(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/dogukanveziroglu/filebridge/internal/address"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -66,11 +67,11 @@ that of "filebridge transfers ID --json".`,
 				n.OnConflict = wire.Skip
 			}
 			last := len(args) - 1
-			sources, err := parseThings(args[:last])
+			sources, err := a.parseThings(cmd.Context(), args[:last])
 			if err != nil {
 				return err
 			}
-			target, err := parseTarget(args[last])
+			target, err := a.parseTarget(cmd.Context(), args[last])
 			if err != nil {
 				return err
 			}
@@ -98,11 +99,11 @@ copies the command asks first, as "filebridge mv" does.`,
 		Example: `  filebridge rename c_abcdefghijkl:docs/a.txt b.txt`,
 		Args:    usage(cobra.ExactArgs(2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			at, err := parseThing(args[0])
+			at, err := a.parseThing(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
-			name, err := parseName(at.Connection, args[1])
+			name, err := parseName(args[0], at.Connection, args[1])
 			if err != nil {
 				return err
 			}
@@ -141,7 +142,7 @@ output at the end is that of "filebridge transfers ID --json".`,
 		Example: `  filebridge rm c_abcdefghijkl:docs/a.txt c_abcdefghijkl:old`,
 		Args:    usage(cobra.MinimumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			things, err := parseThings(args)
+			things, err := a.parseThings(cmd.Context(), args)
 			if err != nil {
 				return err
 			}
@@ -154,11 +155,11 @@ output at the end is that of "filebridge transfers ID --json".`,
 	return c
 }
 
-func parseThings(args []string) ([]wire.Location, error) {
+func (a *app) parseThings(ctx context.Context, args []string) ([]wire.Location, error) {
 	things := make([]wire.Location, len(args))
 	for i, arg := range args {
 		var err error
-		if things[i], err = parseThing(arg); err != nil {
+		if things[i], err = a.parseThing(ctx, arg); err != nil {
 			return nil, err
 		}
 	}
@@ -168,7 +169,7 @@ func parseThings(args []string) ([]wire.Location, error) {
 // parseThing is parsePlace for something that is to be moved or deleted. The shell adds a slash when it
 // completes a name, and with that the name of a link would mean what the link leads to. So would "."
 // and ".." mean a folder that nobody has named.
-func parseThing(arg string) (wire.Location, error) {
+func (a *app) parseThing(ctx context.Context, arg string) (wire.Location, error) {
 	path, id := filepath.ToSlash(arg), ""
 	if connection, rest, found := cutConnection(arg); found {
 		path, id = rest, connection+":"
@@ -176,13 +177,17 @@ func parseThing(arg string) (wire.Location, error) {
 	bare := strings.TrimRight(path, "/")
 	switch bare[strings.LastIndex(bare, "/")+1:] {
 	case ".", "..":
-		return wire.Location{}, usageError{fmt.Errorf("%q does not name what it means; write the name of the folder", arg)}
+		return wire.Location{}, usageError{fmt.Errorf("%s does not name what it means; write the name of the folder", shown(arg))}
 	}
-	if bare == path || bare == "" {
-		return parsePlace(arg)
+	if bare == path || bare == "" || address.HasScheme(arg) && strings.LastIndex(bare, "/") < len("//") { // the root
+		return a.parsePlace(ctx, arg)
 	}
 	if id != "" { // only the server knows whether it is a link
-		return wire.Location{}, usageError{fmt.Errorf("%q ends with a slash, which can mean what a link leads to; write %s", arg, id+bare)}
+		without := id + bare
+		if address.HasScheme(arg) {
+			without = "it without the slash"
+		}
+		return wire.Location{}, usageError{fmt.Errorf("%s ends with a slash, which can mean what a link leads to; write %s", shown(arg), without)}
 	}
 	link, err := absolute(bare)
 	if err != nil {
@@ -195,19 +200,22 @@ func parseThing(arg string) (wire.Location, error) {
 		}
 		return wire.Location{}, usageError{fmt.Errorf("%q is a link with a slash; write %s for the link itself, or %s for what it leads to", arg, bare, real)}
 	}
-	return parsePlace(bare)
+	return a.parsePlace(ctx, bare)
 }
 
-// parseName reads the new name for something in a connection.
-func parseName(connection, name string) (string, error) {
+// parseName reads the new name for something in a connection. place is how somebody has written that.
+func parseName(place, connection, name string) (string, error) {
+	written, _, isWritten := cutConnection(place)
 	switch {
 	case name == "":
 		return "", usageError{errors.New("the new name is empty")}
 	case name == "." || name == "..":
 		return "", usageError{fmt.Errorf("%q cannot be a name", name)}
+	case address.HasScheme(name): // perhaps with a password in it
+		return "", usageError{errors.New("the new name is an address; write only the new name")}
 	case strings.ContainsAny(name, `/\`): // a server on Windows takes both for a slash
 		return "", usageError{fmt.Errorf("the new name %q has a slash or a backslash in it; to put something into another folder, use: filebridge mv", name)}
-	case strings.HasPrefix(name, connection+":"):
+	case strings.HasPrefix(name, connection+":"), isWritten && strings.HasPrefix(name, written+":"):
 		return "", usageError{fmt.Errorf("%q is a place; write only the new name", name)}
 	}
 	if err := checkUTF8(name); err != nil {

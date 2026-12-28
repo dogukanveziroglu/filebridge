@@ -73,12 +73,14 @@ type fakeEngine struct {
 	copied      wire.NewCopy          // that Copy was asked for
 	copyOf      string
 	copyNotes   []wire.ImportNote
-	noChange    error            // the answer of Update, if set
-	noDetails   error            // the same for a change without options
-	noDelete    error            // the answer of Delete, if set
-	noList      error            // the answer of Files, if set
-	noLists     map[string]error // the same for single folders
-	asksAt      string           // the only folder of which the list needs an answer to challenge; empty for all
+	addresses   map[string]wire.Address // the answers of Address; it is an error for all others
+	looked      int                     // how many calls of List there were
+	noChange    error                   // the answer of Update, if set
+	noDetails   error                   // the same for a change without options
+	noDelete    error                   // the answer of Delete, if set
+	noList      error                   // the answer of Files, if set
+	noLists     map[string]error        // the same for single folders
+	asksAt      string                  // the only folder of which the list needs an answer to challenge; empty for all
 	server      *httptest.Server
 	options     map[string]wire.OptionValue // of the saved connections
 	listed      []wire.Connection           // in place of all of that
@@ -118,7 +120,15 @@ func (f *fakeEngine) Provider(typ string) (wire.Provider, error) {
 	}, f.fields...)}, nil
 }
 
+func (f *fakeEngine) Address(typed wire.TypedAddress) (wire.Address, error) {
+	if found, ok := f.addresses[typed.Address]; ok && typed.Highest {
+		return found, nil
+	}
+	return wire.Address{}, wire.Errorf(wire.CodeOptionInvalid, "the name of the server is not right").WithField("address")
+}
+
 func (f *fakeEngine) List() ([]wire.Connection, error) {
+	f.looked++
 	if f.listed != nil {
 		return f.listed, nil
 	}

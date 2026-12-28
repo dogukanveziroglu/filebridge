@@ -4,6 +4,7 @@ import { Button, IconButton } from '../../components/Button'
 import { ErrorPanel } from '../../components/ErrorPanel'
 import { MenuButton } from '../../components/Menu'
 import { Name } from '../../components/Name'
+import { toast } from '../../components/Toast'
 import { type EngineError, fromPayload } from '../../engine/errors'
 import { askedServer, isOnlyAWay, type Ways } from '../../engine/jump'
 import { canSignInAgain, hasKey, hasOnlyPassword, hasPassword, lacksSignIn, needsOtherClient, repairOf } from '../../engine/signin'
@@ -163,6 +164,7 @@ export function ConnectionRow({
             items={[
               { label: 'Change…', icon: 'edit', onSelect: onDetails },
               { label: 'Duplicate…', icon: 'copy', onSelect: onDuplicate },
+              ...(connection.address === '' ? [] : [{ label: 'Copy address', icon: 'link', onSelect: () => void copyAddress(connection.address) } as const]),
               'separator',
               { label: 'Delete…', icon: 'trash', danger: true, onSelect: onDelete },
             ]}
@@ -250,6 +252,16 @@ function leading(reached: readonly string[], open: readonly string[]): string {
   ]
     .filter(Boolean)
     .join(' ')
+}
+
+/** For somebody else, or for another program. */
+async function copyAddress(address: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(address)
+    toast({ text: 'The address was copied. It has no password in it.', tone: 'ok' })
+  } catch {
+    toast({ text: `The browser does not let filebridge copy it. The address is ${address}`, tone: 'danger' })
+  }
 }
 
 /** Nobody can answer a question of the server that filebridge does not know, so a new password does not help then. */

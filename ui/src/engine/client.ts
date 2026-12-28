@@ -1,5 +1,6 @@
 import { EngineError, isAbort } from './errors'
 import type {
+  Address,
   Change,
   Check,
   ClearedTransfers,
@@ -56,6 +57,7 @@ import type {
   TransferItems,
   Trash,
   TrustDecision,
+  TypedAddress,
   Volume,
   VolumeChange,
   Walk,
@@ -124,6 +126,11 @@ export class EngineClient {
   /** Makes a second one with the same sign-in. A repeated request makes a third one. */
   copyConnection(id: string, body: NewCopy): Promise<ConnectionCopy> {
     return this.json('POST', path`/v1/connections/${id}/copies`, { body })
+  }
+
+  /** What somebody means with an address. No server is asked. */
+  address(body: TypedAddress, signal?: AbortSignal): Promise<Address> {
+    return this.json('POST', '/v1/addresses', { body, signal })
   }
 
   /** With `force`, it goes also if things are left there that only filebridge knows of. */

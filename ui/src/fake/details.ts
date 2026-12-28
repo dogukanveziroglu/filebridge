@@ -27,7 +27,7 @@ export function cleanLabel(label: string): string {
 }
 
 /** The change as it is saved. All of it is checked before anything is saved. */
-export function tidy(connection: Connection, change: ConnectionChange, all: readonly Connection[]): Partial<Connection> {
+export function tidy(connection: Pick<Connection, 'id' | 'type'>, change: ConnectionChange, all: readonly Connection[]): Partial<Connection> {
   const { label, note, groups, start, download_to: downloadTo } = change
   const refuse = (field: string, why: string) => new Failure('bad_request', why, { field })
   for (const [field, folder] of Object.entries({ start, download_to: downloadTo })) {
@@ -51,7 +51,7 @@ export function tidy(connection: Connection, change: ConnectionChange, all: read
 }
 
 /** Each group once, and in the way in which the other connections write it. */
-function spelled({ id }: Connection, groups: readonly string[], all: readonly Connection[]): string[] {
+function spelled({ id }: Pick<Connection, 'id'>, groups: readonly string[], all: readonly Connection[]): string[] {
   const own = new Map<string, string>()
   for (const group of groups) {
     const name = cleanName('the name of a group', 'groups', group, 50)

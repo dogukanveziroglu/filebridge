@@ -1,6 +1,6 @@
 import type { EngineError } from '../../engine/errors'
 import { asks, canSignInAgain, hasKey, isGiven, isOn, takesClient, usesBrowser } from '../../engine/signin'
-import type { Choice, Connection, Field, Provider } from '../../engine/types'
+import type { Address, Choice, Connection, Field, Provider } from '../../engine/types'
 import { helpOf, labelOf, refusedBecause } from './texts'
 
 /**
@@ -207,7 +207,7 @@ export function without(problems: Problems, key: string): Problems {
 export function placeOf(error: EngineError, form: Provider, values: Draft['values']): string | null {
   const name = error.details?.field
   if (name === undefined) return null
-  if (name === 'label' || name === 'root') return name
+  if (name === 'label' || name === 'root' || name === 'start') return name
   const { main, advanced } = sectionsOf(form, values)
   const field = [...ownClientFields(form), ...main, ...advanced].find((each) => each.name === name)
   return field ? keyOf(field) : null
@@ -315,7 +315,7 @@ export function changeableOf(form: Provider, values: Draft['values']): Pick<Sect
  * The form of a connection that is made again with changes. `secrets` are the fields that have
  * to be entered again, because the engine never gives a password back. What the sign-in gives is not among them.
  */
-export function draftOf(form: Provider, connection: Connection): { draft: Draft; secrets: Field[] } {
+export function draftOf(form: Provider, connection: Pick<Connection, 'type' | 'label' | 'root' | 'options'>): { draft: Draft; secrets: Field[] } {
   const values = valuesOf(form, connection)
   // Google asks for the shared drive after the sign-in, but not if there is one already.
   if (form.type === 'drive') delete values['team_drive']
@@ -324,4 +324,9 @@ export function draftOf(form: Provider, connection: Connection): { draft: Draft;
     ({ name, provider }) => connection.options[name]?.set && matches(provider, variant) && !isGiven(form.type, name),
   )
   return { draft: { label: connection.label, root: connection.root, values }, secrets }
+}
+
+/** The form that an address has filled in. */
+export function draftFrom(form: Provider, { label, root, options }: Address): ReturnType<typeof draftOf> {
+  return draftOf(form, { type: form.type, label, root, options: Object.fromEntries(Object.entries(options).map(([name, value]) => [name, { value }])) })
 }

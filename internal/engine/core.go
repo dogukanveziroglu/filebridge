@@ -107,7 +107,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 		return nil, errors.Join(err, c.Close())
 	}
 	c.Service = connection.New(cfg.Store, runtimeOf{c.runtime}, catalog.Catalog{}, news{c.queue, c})
-	c.Service.MayOpen, c.Service.LastUsed, c.Service.Alone = shown.mayOpen, c.uses.at, c.alone
+	c.Service.MayOpen, c.Service.LastUsed, c.Service.Alone, c.Service.Names = shown.mayOpen, c.uses.at, c.alone, rcl.Names{}
 	c.volumes, err = shown.open(func() (*volume.Service, error) { return c.openVolumes(cfg.Logger, mounts, unsent) })
 	if err != nil {
 		return nil, errors.Join(err, c.Close())
@@ -187,6 +187,22 @@ func withoutSecrets(c store.Connection) map[string]string {
 		}
 	}
 	return options
+}
+
+// Create refuses a folder that no connection can have, as Update does.
+func (c *realCore) Create(ctx context.Context, n wire.NewConnection) (wire.Connection, error) {
+	if err := checkFolder("start", n.Start); err != nil {
+		return wire.Connection{}, err
+	}
+	return c.Service.Create(ctx, n)
+}
+
+// CreateDraft refuses the same.
+func (c *realCore) CreateDraft(ctx context.Context, n wire.NewDraft) (wire.Draft, error) {
+	if err := checkFolder("start", n.Start); err != nil {
+		return wire.Draft{}, err
+	}
+	return c.Service.CreateDraft(ctx, n)
 }
 
 // Update refuses folders that no connection can have. The rules for them are those of rclone.

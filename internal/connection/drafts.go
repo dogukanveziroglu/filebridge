@@ -118,10 +118,10 @@ func (s *Service) CreateDraft(ctx context.Context, n wire.NewDraft) (wire.Draft,
 // Update.
 func (s *Service) draftOf(ctx context.Context, n wire.NewDraft) (c store.Connection, change ready, err error) {
 	if n.Connection == "" {
-		c, err = s.checked(wire.NewConnection{Label: n.Label, Type: n.Type, Root: n.Root, Options: n.Options, MakePublic: n.MakePublic})
+		c, err = s.checked(wire.NewConnection{Label: n.Label, Type: n.Type, Root: n.Root, Start: n.Start, Options: n.Options, MakePublic: n.MakePublic})
 		return c, change, err
 	}
-	if n.Label != "" || n.Type != "" || n.Root != "" {
+	if n.Label != "" || n.Type != "" || n.Root != "" || n.Start != "" {
 		return c, change, wire.Errorf(wire.CodeBadRequest, "a connection that signs in again keeps its name, its type and its folder").WithField("connection")
 	}
 	if s.isLocal(n.Connection) {

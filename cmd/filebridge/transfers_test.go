@@ -169,6 +169,7 @@ func TestParsePlace(t *testing.T) {
 			t.Fatal(make)
 		}
 	}
+	a := &app{connections: []wire.Connection{{ID: "c_1"}}}
 	for _, test := range []struct{ arg, connection, path string }{
 		{"c_1:", "c_1", ""},
 		{"c_1:a b/ş:x", "c_1", "a b/ş:x"},
@@ -204,14 +205,14 @@ func TestParsePlace(t *testing.T) {
 		{"．/．．/．a", wire.LocalID, folder + "/‛．/‛．‛．/．a"},
 		{"c_1:a␊b‛", "c_1", "a␊b‛"},
 	} {
-		got, err := parsePlace(test.arg)
+		got, err := a.parsePlace(t.Context(), test.arg)
 		want := wire.Location{Connection: test.connection, Path: strings.TrimPrefix(test.path, "/")}
 		if err != nil || got != want {
 			t.Errorf("%q: got %+v, %v; want %+v", test.arg, got, err, want)
 		}
 	}
 	for _, place := range []string{"/a\nb/␊/\x01␁\x7f␡/‛/‛‛/‛␀␀／/．", "c_1:a␊b"} {
-		if at, err := parsePlace(place); err != nil || printPlace(at) != place {
+		if at, err := a.parsePlace(t.Context(), place); err != nil || printPlace(at) != place {
 			t.Errorf("%q: printed as %q, %v", place, printPlace(at), err)
 		}
 	}
@@ -222,21 +223,21 @@ func TestParsePlace(t *testing.T) {
 		"c_1:docs":   "./c_1:docs for the file on this computer",
 		"missing/..": "missing",
 	} {
-		if got, err := parsePlace(arg); err == nil || !strings.Contains(err.Error(), text) {
+		if got, err := a.parsePlace(t.Context(), arg); err == nil || !strings.Contains(err.Error(), text) {
 			t.Errorf("%q: got %+v, %v; want an error with %q", arg, got, err, text)
 		}
 	}
 	if err := errors.Join(os.Symlink("nowhere", "dead"), os.Mkdir("bad\xff", 0o700)); err != nil {
 		t.Skipf("not every system can have such names: %v", err)
 	}
-	if got, err := parsePlace("dead/"); err == nil {
+	if got, err := a.parsePlace(t.Context(), "dead/"); err == nil {
 		t.Errorf("a link that leads nowhere: %+v", got)
 	}
 	t.Chdir("bad\xff")
-	if got, err := parsePlace("a.txt"); err == nil || !strings.Contains(err.Error(), `bad\xff/a.txt" is not valid UTF-8`) {
+	if got, err := a.parsePlace(t.Context(), "a.txt"); err == nil || !strings.Contains(err.Error(), `bad\xff/a.txt" is not valid UTF-8`) {
 		t.Errorf("below a folder that is not UTF-8: %+v, %v", got, err)
 	}
-	if got, err := parsePlace("../x"); err != nil || got.Path != strings.TrimPrefix(real, "/")+"/x" {
+	if got, err := a.parsePlace(t.Context(), "../x"); err != nil || got.Path != strings.TrimPrefix(real, "/")+"/x" {
 		t.Errorf("next to a folder that is not UTF-8: %+v, %v", got, err)
 	}
 }
