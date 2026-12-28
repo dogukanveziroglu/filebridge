@@ -33,6 +33,19 @@ import (
 // FILEBRIDGE_MODEL_RUNS sets the number of runs, and FILEBRIDGE_MODEL_FIRST the first one.
 func TestOriginalsModel(t *testing.T) {
 	t.Parallel()
+	runOriginalsModel(t, func(t *testing.T) *bench { return newBench(t, here, there, other) })
+}
+
+// The same, but each of the two servers has a second connection, and the user takes the one or the other for each request.
+func TestOriginalsModelThroughLenses(t *testing.T) {
+	t.Parallel()
+	runOriginalsModel(t, func(t *testing.T) *bench {
+		b, _ := withLenses(t, []string{here, there, other}, "twin alias c_1:", "away alias c_2:")
+		return b
+	})
+}
+
+func runOriginalsModel(t *testing.T, bench func(t *testing.T) *bench) {
 	runs, err := strconv.Atoi(cmp.Or(os.Getenv("FILEBRIDGE_MODEL_RUNS"), "24"))
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +58,7 @@ func TestOriginalsModel(t *testing.T) {
 		seed += first
 		t.Run(fmt.Sprint("seed=", seed), func(t *testing.T) {
 			t.Parallel()
-			synctest.Test(t, func(t *testing.T) { newOriginalsModel(t, seed).run() })
+			synctest.Test(t, func(t *testing.T) { newOriginalsModel(t, bench(t), seed).run() })
 		})
 	}
 }
@@ -95,8 +108,8 @@ type stray struct {
 	isFile    bool
 }
 
-func newOriginalsModel(t *testing.T, seed uint64) *originalsModel {
-	b, source, target := newBetween(t)
+func newOriginalsModel(t *testing.T, b *bench, seed uint64) *originalsModel {
+	source, target := b.fillBetween()
 	m := &originalsModel{
 		bench: b, source: source, target: target, random: rand.New(rand.NewPCG(seed, 5)), luck: rand.New(rand.NewPCG(seed, 6)),
 		crashed: make(chan bool, 1), trouble: 15 + int(seed%4)*20,
@@ -717,6 +730,22 @@ func sourcesOf(tr wire.Transfer) (paths []string) {
 	return paths
 }
 
+// disguised is a request with other connections to the same servers, if there are any.
+func (m *originalsModel) disguised(n wire.NewTransfer) wire.NewTransfer {
+	if m.layer == nil {
+		return n
+	}
+	if m.random.IntN(2) == 0 {
+		for i := range n.Sources {
+			n.Sources[i].Connection = "twin"
+		}
+	}
+	if n.Target != nil && m.random.IntN(2) == 0 {
+		n.Target.Connection = "away"
+	}
+	return n
+}
+
 // step is something that the user does.
 func (m *originalsModel) step(ids *[]string) {
 	note := func(what string, err error) { m.files.set(func() { m.note("%s: %v", what, err) }) }
@@ -727,7 +756,7 @@ func (m *originalsModel) step(ids *[]string) {
 	kind := m.random.IntN(14)
 	switch {
 	case kind == 12:
-		tr, err := m.Create(m.t.Context(), wire.NewTransfer{Operation: wire.OperationDelete, Sources: wire.Sources(at(there, []string{"docs", "docs/sub", "docs/a"}[m.random.IntN(3)]))})
+		tr, err := m.Create(m.t.Context(), m.disguised(wire.NewTransfer{Operation: wire.OperationDelete, Sources: wire.Sources(at(there, []string{"docs", "docs/sub", "docs/a"}[m.random.IntN(3)]))}))
 		if note("delete", err); err == nil {
 			*ids = append(*ids, tr.ID)
 			m.asked(sourcesOf(tr)...)
@@ -739,7 +768,7 @@ func (m *originalsModel) step(ids *[]string) {
 		} else if m.source.links != nil && m.random.IntN(3) == 0 {
 			n = newTake([][]string{{"docs/link"}, {"docs/link/s"}, {"docs/link/deep", "docs/a"}, {"shared", "docs"}}[m.random.IntN(4)]...)
 		}
-		tr, err := m.Create(m.t.Context(), n)
+		tr, err := m.Create(m.t.Context(), m.disguised(n))
 		if note("move", err); err == nil {
 			*ids = append(*ids, tr.ID)
 			m.asked(sourcesOf(tr)...)

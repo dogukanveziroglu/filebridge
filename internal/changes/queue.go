@@ -452,23 +452,29 @@ func NameBefore(name string) string {
 // ConflictName is the name of a file whose own name has the version of somebody else. The first one has the number 1. The file of a conflict
 // gets another time or number, and no second note.
 func ConflictName(name string, at time.Time, number int) string {
+	return ConflictNameUpTo(longestName, name, at, number)
+}
+
+const longestName = 255 // bytes, on most disks and servers
+
+// ConflictNameUpTo is ConflictName for a place where a name can have only so many bytes, as in an encrypted folder.
+func ConflictNameUpTo(longest int, name string, at time.Time, number int) string {
 	note := " (conflict " + at.Format("2006-01-02 15.04")
 	if number > 1 {
 		note += fmt.Sprintf(" %d", number)
 	}
-	return withNote(name, note+")")
+	return withNote(longest, name, note+")")
 }
 
-// IsConflict reports whether ConflictName has made a name of another one. That can be the name of a conflict too.
-func IsConflict(name, of string) bool {
+// IsConflict reports whether ConflictNameUpTo has made a name of another one. That can be the name of a conflict too.
+func IsConflict(longest int, name, of string) bool {
 	stem, ext := cutName(name)
 	note := strings.TrimSuffix(strings.TrimPrefix(name, stem), ext)
-	return note != "" && withNote(of, note) == name
+	return note != "" && withNote(longest, of, note) == name
 }
 
-func withNote(name, note string) string {
+func withNote(longest int, name, note string) string {
 	stem, ext := cutName(name)
-	const longest = 255 // bytes, on most disks and servers
 	for len(stem)+len(note)+len(ext) > longest && stem != "" {
 		letters := []rune(stem)
 		stem = string(letters[:len(letters)-1])

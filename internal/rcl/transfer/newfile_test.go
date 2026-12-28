@@ -37,28 +37,38 @@ func TestNewFile(t *testing.T) {
 				to.write(at(path), content)
 			}
 			for _, path := range []string{"papers/yeni dosya – ığüşöç İ.txt", "papers/no ending", "first"} {
-				entry, err := files.NewFile(t.Context(), to.at(at(path)))
+				entry, err := files.NewFile(t.Context(), to.at(at(path)), nil)
 				if err != nil || entry.Path != at(path) || entry.Name != nameOf(path) || entry.Kind != wire.File || entry.Size == nil || *entry.Size != 0 {
 					t.Errorf("%s: got %+v, %v", path, entry, err)
 				}
 				to.wantFile(t, at(path), "")
 			}
-			if err := second(files.NewFile(t.Context(), to.at(at("papers/taken.txt")))); err != queue.ErrExists {
+			head := []byte("what an encrypted file begins with")
+			if entry, err := files.NewFile(t.Context(), to.at(at("papers/head")), head); err != nil || entry.Path != at("papers/head") || entry.Size == nil || *entry.Size != int64(len(head)) {
+				t.Errorf("with content: got %+v, %v", entry, err)
+			}
+			to.wantFile(t, at("papers/head"), string(head))
+			if err := second(files.NewFile(t.Context(), to.at(at("papers/head")), head)); err != queue.ErrExists {
+				t.Errorf("with content, and a file with the name: got error %v, want ErrExists", err)
+			}
+			if err := second(files.NewFile(t.Context(), to.at(at("papers/taken.txt")), nil)); err != queue.ErrExists {
 				t.Errorf("a file with the name: got error %v, want ErrExists", err)
 			}
-			if err := second(files.NewFile(t.Context(), to.at(at("papers/no ending")))); err != queue.ErrExists {
+			if err := second(files.NewFile(t.Context(), to.at(at("papers/no ending")), nil)); err != queue.ErrExists {
 				t.Errorf("an empty file with the name: got error %v, want ErrExists", err)
 			}
 			if name != "memory" && name != "crypt over s3" && name != "compress over sftp" { // see queue.Files
-				if err := second(files.NewFile(t.Context(), to.at(at("papers/folder")))); err == nil {
-					t.Error("a folder has the name, and nobody has said so")
+				for _, content := range [][]byte{nil, head} {
+					if err := second(files.NewFile(t.Context(), to.at(at("papers/folder")), content)); err == nil {
+						t.Errorf("a folder has the name of a new file with %d bytes, and nobody has said so", len(content))
+					}
 				}
 			}
 			for path, content := range kept {
 				to.wantFile(t, at(path), content)
 			}
 			isStore := withBackend(t, to.id, hasVirtualFolders)
-			if err := second(files.NewFile(t.Context(), to.at(at("gone/new")))); !isStore && err == nil {
+			if err := second(files.NewFile(t.Context(), to.at(at("gone/new")), nil)); !isStore && err == nil {
 				t.Error("there is a file in a folder that is not there")
 			}
 			listing, err := files.List(t.Context(), to.at(at("papers")))
@@ -70,7 +80,7 @@ func TestNewFile(t *testing.T) {
 				got = append(got, e.Name)
 			}
 			slices.Sort(got)
-			if want := []string{"folder", "no ending", "taken.txt", "yeni dosya – ığüşöç İ.txt"}; !slices.Equal(got, want) {
+			if want := []string{"folder", "head", "no ending", "taken.txt", "yeni dosya – ığüşöç İ.txt"}; !slices.Equal(got, want) {
 				t.Errorf("the folder has %q, want %q", got, want)
 			}
 		})
@@ -89,7 +99,7 @@ func TestNewFileTwiceAtOnce(t *testing.T) {
 			for i := range 5 {
 				at, answers := to.at(fmt.Sprint(folder, "new ", i)), make(chan error, 4)
 				for range cap(answers) {
-					go func() { answers <- second(files.NewFile(t.Context(), at)) }()
+					go func() { answers <- second(files.NewFile(t.Context(), at, nil)) }()
 				}
 				made := 0
 				for range cap(answers) {
@@ -115,7 +125,9 @@ func TestNewFileTwiceAtOnce(t *testing.T) {
 // a store, and not every server keeps the condition for a new one.
 func TestNewFileWhileAnotherIsMade(t *testing.T) {
 	t.Parallel()
-	file := func(ctx context.Context, files *Files, at wire.Location) error { return second(files.NewFile(ctx, at)) }
+	file := func(ctx context.Context, files *Files, at wire.Location) error {
+		return second(files.NewFile(ctx, at, nil))
+	}
 	folder := func(ctx context.Context, files *Files, at wire.Location) error { return files.NewFolder(ctx, at) }
 	for name, test := range map[string]struct {
 		one, other  func(ctx context.Context, files *Files, at wire.Location) error
@@ -170,7 +182,7 @@ func TestNewFileOverADeadLink(t *testing.T) {
 			t.Parallel()
 			to, files := place(t), New(runtime)
 			link(t, to.root, "dead link", "nothing here")
-			if _, err := files.NewFile(t.Context(), to.at("dead link")); err != queue.ErrExists {
+			if _, err := files.NewFile(t.Context(), to.at("dead link"), nil); err != queue.ErrExists {
 				t.Errorf("got error %v, want ErrExists", err)
 			}
 			if at, err := os.Readlink(filepath.Join(to.root, "dead link")); err != nil || at != "nothing here" {
@@ -221,7 +233,7 @@ func TestNewFileThatSomebodyMakesInBetween(t *testing.T) {
 			var to *target
 			to = place(t, func() { to.write("late", theirs) })
 			files := New(runtime)
-			if _, err := files.NewFile(t.Context(), to.at("late")); err != queue.ErrExists {
+			if _, err := files.NewFile(t.Context(), to.at("late"), nil); err != queue.ErrExists {
 				t.Errorf("got error %v, want ErrExists", err)
 			}
 			to.wantFile(t, "late", theirs)
@@ -249,7 +261,7 @@ func TestNewFileThatSomebodyFillsAtOnce(t *testing.T) {
 		w.WriteHeader(http.StatusBadGateway)
 		return true
 	})
-	if _, err := New(runtime).NewFile(t.Context(), to.at("new")); err != queue.ErrExists {
+	if _, err := New(runtime).NewFile(t.Context(), to.at("new"), nil); err != queue.ErrExists {
 		t.Errorf("got error %v, want ErrExists", err)
 	}
 	to.wantFile(t, "new", theirs)
@@ -265,7 +277,7 @@ func TestNewFileBesideAnotherEmptyOne(t *testing.T) {
 		}
 		return false
 	})
-	if err := second(New(runtime).NewFile(t.Context(), to.at("late"))); err != queue.ErrExists {
+	if err := second(New(runtime).NewFile(t.Context(), to.at("late"), nil)); err != queue.ErrExists {
 		t.Errorf("got error %v, want ErrExists", err)
 	}
 	wantTree(t, to.root, map[string]string{"late": ""})
@@ -290,13 +302,13 @@ func TestNewFileAtSimpleServers(t *testing.T) {
 	to.write("taken", "precious")
 	link(t, to.root, "dead link", "nothing here")
 	for _, name := range []string{"taken", "dead link"} {
-		if _, err := files.NewFile(t.Context(), to.at(name)); err != queue.ErrExists {
+		if _, err := files.NewFile(t.Context(), to.at(name), nil); err != queue.ErrExists {
 			t.Errorf("without the word, %s: got error %v, want ErrExists", name, err)
 		}
 	}
 	to.wantNone(t, "nothing here")
 	to.wantFile(t, "taken", "precious")
-	if _, err := files.NewFile(t.Context(), to.at("new")); err != nil {
+	if _, err := files.NewFile(t.Context(), to.at("new"), nil); err != nil {
 		t.Errorf("without the word: %v", err)
 	}
 	to.wantFile(t, "new", "")
@@ -310,10 +322,10 @@ func TestNewFileAtSimpleServers(t *testing.T) {
 		}
 		return false
 	})
-	if _, err := files.NewFile(t.Context(), store.at("new.txt")); err != nil {
+	if _, err := files.NewFile(t.Context(), store.at("new.txt"), nil); err != nil {
 		t.Errorf("without the condition: %v", err)
 	}
-	wantExists(t, second(files.NewFile(t.Context(), store.at("taken"))))
+	wantExists(t, second(files.NewFile(t.Context(), store.at("taken"), nil)))
 	f.answering(func(w http.ResponseWriter, r *http.Request) bool {
 		if r.Header.Get("If-None-Match") != "" {
 			f.server.Put("late", "of somebody else")
@@ -322,7 +334,7 @@ func TestNewFileAtSimpleServers(t *testing.T) {
 		}
 		return false
 	})
-	wantExists(t, second(files.NewFile(t.Context(), store.at("late"))))
+	wantExists(t, second(files.NewFile(t.Context(), store.at("late"), nil)))
 	if made := f.server.Versions()["new.txt"]; len(made) != 1 || !strings.HasPrefix(made[0].Header.Get("Content-Type"), "text/plain") {
 		t.Errorf("got %+v", made)
 	}
@@ -336,7 +348,7 @@ func TestNewFileHasTheClassOfTheConnection(t *testing.T) {
 	files, from := New(runtime), localDisk(t)
 	from.write("empty", "")
 	copyTo(t, files, from.at("empty"), to.at("copied"))
-	if err := errors.Join(second(files.NewFile(t.Context(), to.at("new"))), files.NewFolder(t.Context(), to.at("folder"))); err != nil {
+	if err := errors.Join(second(files.NewFile(t.Context(), to.at("new"), nil)), files.NewFolder(t.Context(), to.at("folder"))); err != nil {
 		t.Fatal(err)
 	}
 	for key, want := range map[string]string{"copied": "STANDARD_IA", "new": "STANDARD_IA", "folder/": ""} {
@@ -366,7 +378,7 @@ func TestNewFileWithoutAnAnswer(t *testing.T) {
 		for request := int64(0); ; request++ {
 			left.Store(request)
 			name := "new " + string(rune('a'+request))
-			_, err := files.NewFile(t.Context(), to.at(name))
+			_, err := files.NewFile(t.Context(), to.at(name), nil)
 			isBroken := left.Swap(-1) < 0
 			if err == nil || errors.Is(err, queue.ErrExists) {
 				to.wantFile(t, name, "") // ErrExists: what the first of two requests has made
@@ -395,12 +407,12 @@ func TestNewFileWithoutAnAnswer(t *testing.T) {
 		}
 		return noMishap
 	})
-	if err := second(files.NewFile(t.Context(), store.at("new"))); err == nil || err == queue.ErrExists || errors.As(err, new(*queue.Refused)) {
+	if err := second(files.NewFile(t.Context(), store.at("new"), nil)); err == nil || err == queue.ErrExists || errors.As(err, new(*queue.Refused)) {
 		t.Errorf("a store whose answer is lost: got %v", err)
 	}
 	wantObjects(t, f.server, map[string]string{"new": ""})
 	f.set(func(r *http.Request) mishap { return answerLost })
-	if err := second(files.NewFile(t.Context(), store.at("other"))); !errors.As(err, new(*queue.Refused)) {
+	if err := second(files.NewFile(t.Context(), store.at("other"), nil)); !errors.As(err, new(*queue.Refused)) {
 		t.Errorf("a store that says nothing before the file was sent: got %v", err)
 	}
 
@@ -419,7 +431,7 @@ func TestNewFileWithoutAnAnswer(t *testing.T) {
 			}
 			return noMishap
 		})
-		err := second(files.NewFile(ctx, store.at("late")))
+		err := second(files.NewFile(ctx, store.at("late"), nil))
 		isEarly := left.Load() <= 0 && sent.Load() == 0
 		close(goOn)
 		time.Sleep(20 * time.Millisecond)
@@ -458,7 +470,7 @@ func TestNewFileThatNobodyCanSee(t *testing.T) {
 			}
 			return false
 		})
-		if err := second(files.NewFile(t.Context(), to.at(name))); err == queue.ErrExists {
+		if err := second(files.NewFile(t.Context(), to.at(name), nil)); err == queue.ErrExists {
 			t.Errorf("look %d: the new file itself is in the way", refused)
 		} else if err != nil {
 			failed++
@@ -487,7 +499,7 @@ func TestNewFileLeavesNothing(t *testing.T) {
 		}
 		return false
 	})
-	if err := second(files.NewFile(t.Context(), to.at("new"))); wire.CodeOf(err) != wire.CodeRemoteDenied || requests.Load() == 0 {
+	if err := second(files.NewFile(t.Context(), to.at("new"), nil)); wire.CodeOf(err) != wire.CodeRemoteDenied || requests.Load() == 0 {
 		t.Errorf("got %v after %d renames", err, requests.Load())
 	}
 	wantTree(t, to.root, map[string]string{})
@@ -501,7 +513,7 @@ func TestNewFileLeavesNothing(t *testing.T) {
 			}
 			return false
 		})
-		if err := second(files.NewFile(ctx, to.at("new"))); err == nil || ctx.Err() == nil {
+		if err := second(files.NewFile(ctx, to.at("new"), nil)); err == nil || ctx.Err() == nil {
 			t.Errorf("given up at %s: got %v", method, err)
 		}
 		// Nobody asks for it again, so the engine does not keep it in mind either.
@@ -517,7 +529,15 @@ func TestNewFileLeavesNothing(t *testing.T) {
 		}
 	}
 	server, _ := objectStore(t, map[string]string{"versions": "true"})
-	if err := second(files.NewFile(t.Context(), server.at("new"))); wire.CodeOf(err) != wire.CodeCannotMove || !strings.Contains(err.Error(), "or empty files") {
+	if err := second(files.NewFile(t.Context(), server.at("new"), nil)); wire.CodeOf(err) != wire.CodeCannotMove || !strings.Contains(err.Error(), "or empty files") {
 		t.Errorf("with an option in the way: got %v", err)
+	}
+	// One with content is an upload like all others, and only a folder with the name keeps it from being made.
+	server, _ = objectStore(t, map[string]string{"directory_bucket": "true"})
+	server.write("folder/x", "in it")
+	for name, want := range map[string]error{"new": nil, "folder": queue.ErrExists} {
+		if err := second(files.NewFile(t.Context(), server.at(name), []byte("head"))); err != want {
+			t.Errorf("%q with an option in the way, and with content: got %v, want %v", name, err, want)
+		}
 	}
 }

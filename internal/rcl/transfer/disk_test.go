@@ -22,7 +22,7 @@ func TestHas(t *testing.T) {
 	})
 	dav.write("dir/file", "content")
 	dav.wantFile(t, "dir/file", "content")
-	if _, err := files.Names(t.Context(), dav.id); err != nil { // opens it
+	if _, err := files.Names(t.Context(), dav.at("")); err != nil { // opens it
 		t.Fatal(err)
 	}
 	for path, want := range map[string]bool{"": true, "dir": true, "dir/file": true, "gone": false, "gone/file": false} {
@@ -127,7 +127,7 @@ func TestNamesSayHowASlashIsWritten(t *testing.T) {
 	}{
 		"sftp": {server, "‛／"}, "s3": {s3Bucket(t, nil, nil), "／"}, "webdav": {webDAV(t, nil), "／"}, "ftp": {ftpServer(t, ftpConfig{}), "／"},
 	} {
-		names, err := files.Names(t.Context(), test.to.id)
+		names, err := files.Names(t.Context(), test.to.at(""))
 		if err != nil || names.Slash != test.slash {
 			t.Errorf("%s: %+v, %v", name, names, err)
 		}

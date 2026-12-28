@@ -54,6 +54,7 @@ type servers struct {
 
 	now, highest map[string]int // lists by connection
 	asked        map[string]int // by folder
+	rooms        atomic.Int64   // calls of Room
 }
 
 func newBench(t *testing.T) *bench {
@@ -66,7 +67,7 @@ func newBench(t *testing.T) *bench {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.queue, err = queue.Open(db, b.servers, slog.New(slog.DiscardHandler)); err != nil {
+	if b.queue, err = queue.Open(db, b.servers, joined{servers: b.servers}, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
 	b.Service = New(b.servers, b.queue)
@@ -133,6 +134,16 @@ func (s *servers) behind(where wire.Location) string {
 	return cmp.Or(s.via[where.Connection+":"+first], s.via[where.Connection], where.Connection)
 }
 
+// joined tells the queue behind which connections the servers are.
+type joined struct {
+	queue.OnePlace
+	servers *servers
+}
+
+func (j joined) Depends(where wire.Location) []string {
+	return slices.Compact([]string{where.Connection, j.servers.behind(where)})
+}
+
 func (s *servers) List(ctx context.Context, where wire.Location) (wire.Listing, error) {
 	key, over := where.Connection+":"+where.Path, s.behind(where)
 	s.set(func() {
@@ -146,7 +157,7 @@ func (s *servers) List(ctx context.Context, where wire.Location) (wire.Listing, 
 	}
 	time.Sleep(cmp.Or(s.slow[key], s.takes))
 	s.mu.Lock()
-	err, isSilent := cmp.Or(s.down[where.Connection], s.fails[key]), s.silent[key] || s.silent[where.Connection]
+	err, isSilent := cmp.Or(s.down[where.Connection], s.down[over], s.fails[key]), s.silent[key] || s.silent[where.Connection]
 	l, found := s.folders[key]
 	s.mu.Unlock()
 	switch {
@@ -201,7 +212,7 @@ func (s *servers) Folder(_ context.Context, where wire.Location) (string, error)
 	}
 	time.Sleep(s.takes)
 	s.mu.Lock()
-	err, isSilent := s.down[where.Connection], s.silentRoot
+	err, isSilent := cmp.Or(s.down[where.Connection], s.fails[where.Connection+":"+where.Path]), s.silentRoot
 	s.mu.Unlock()
 	if isSilent {
 		time.Sleep(30 * time.Second)
@@ -211,7 +222,14 @@ func (s *servers) Folder(_ context.Context, where wire.Location) (string, error)
 }
 
 func (s *servers) Room(where wire.Location) volume.Room {
-	return volume.Room{Connection: s.behind(where), Streams: 8, Lists: cmp.Or(s.most[s.behind(where)], 4)}
+	s.rooms.Add(1)
+	way := strings.Join(joined{servers: s}.Depends(where), "\n")
+	for place := range s.via {
+		if where.Path == "" && strings.HasPrefix(place, where.Connection+":") {
+			way = "" // as for the root of a combine
+		}
+	}
+	return volume.Room{Connection: s.behind(where), Way: way, Streams: 8, Lists: cmp.Or(s.most[s.behind(where)], 4)}
 }
 
 func (s *servers) IsStore(where wire.Location) bool { return s.stores[s.behind(where)] }
@@ -336,6 +354,13 @@ func TestCount(t *testing.T) {
 		b.wantNumbers(w, wire.WalkDone, 4, 5, 11111, 0)
 		if !w.IsProven || w.Next != nil || w.Reason != nil {
 			t.Errorf("got %+v", w)
+		}
+		// Nobody can do anything with what is not encrypted in an encrypted folder.
+		b.servers.makes("c_vault:", wire.Listing{Complete: true, Entries: []wire.Entry{{Name: "a.txt", Path: "a.txt", Kind: wire.File, Size: new(int64(7))}, {Name: "a.txt", Path: "a.txt", Kind: wire.Foreign, Size: new(int64(500))}}})
+		w, _ = b.finish(b.start(count("c_vault:")))
+		b.wantNumbers(w, wire.WalkDone, 0, 1, 7, 0)
+		if _, hits := b.finish(b.start(find(wire.Find{Name: "a"}, "c_vault:"))); len(hits) != 1 {
+			t.Errorf("found %+v", hits)
 		}
 		// What is named twice, or is in a folder that is named too, counts once.
 		for _, places := range [][]string{{"c_1:docs/deep", "c_1:docs", "c_1:docs", "c_1:docs/deep/d"}, {"c_1:docs", "c_1:docs/deep/d", "c_1:docs/deep", "c_1:docs"}} {
@@ -760,6 +785,23 @@ func TestFolderWithoutTime(t *testing.T) {
 	}
 }
 
+// A connection is built on such a folder. Then its root is not that of the server, and says nothing about whether the server works.
+func TestLensOnAFolderWithoutTime(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		b.via["c_lens"] = "c_1"
+		b.put("c_lens:a", 1)
+		b.put("c_1:good/a", 1)
+		b.fails["c_lens:"] = busy
+		began := time.Now()
+		w, _ := b.finish(b.start(count("c_lens:", "c_1:good")))
+		if took := time.Since(began); w.State != wire.WalkDone || w.Files != 1 || w.Unread != 1 || took > time.Minute {
+			t.Errorf("after %v: %+v", took, w)
+		}
+	})
+}
+
 // There can be many of them, and something can keep the other lists meanwhile. The healthy folders do not wait for any of that.
 func TestManyRefusedFolders(t *testing.T) {
 	t.Parallel()
@@ -849,12 +891,14 @@ func TestRefusedInAJoinedConnection(t *testing.T) {
 		at                     string
 		room                   int           // how many lists the first server takes
 		copies                 time.Duration // how long something else has all its connections then
+		state                  wire.WalkState
 		folders, files, unread int64
 	}{
-		{"c_1:", 1, 0, 122, 120, 0},
-		{"c_1:", 0, 0, 61, 60, 1}, // it is away, and the other one is not
-		{"c_1:docs", 1, 0, 60, 60, 0},
-		{"c_1:docs", 1, time.Minute, 60, 60, 0},
+		{"c_1:", 1, 0, wire.WalkDone, 122, 120, 0},
+		{"c_1:", 1, time.Minute, wire.WalkDone, 122, 120, 0},
+		{"c_1:", 0, 0, wire.WalkStopped, 61, 60, 1}, // it is away, and the other one is not
+		{"c_1:docs", 1, 0, wire.WalkDone, 60, 60, 0},
+		{"c_1:docs", 1, time.Minute, wire.WalkDone, 60, 60, 0},
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			b := newBench(t)
@@ -871,8 +915,14 @@ func TestRefusedInAJoinedConnection(t *testing.T) {
 				b.set(func() { b.room["c_2"] = 0 })
 				time.AfterFunc(test.copies, func() { b.set(func() { b.room["c_2"] = test.room }) })
 			}
+			if test.state == wire.WalkStopped {
+				time.Sleep(20 * time.Second)
+				if w = b.get(w.ID, ""); w.State != wire.WalkWaiting || w.Files != test.files {
+					t.Errorf("the other server waits too: %+v", w)
+				}
+			}
 			w, _ = b.finish(w)
-			b.wantNumbers(w, wire.WalkDone, test.folders, test.files, test.files, test.unread)
+			b.wantNumbers(w, test.state, test.folders, test.files, test.files, test.unread)
 		})
 	}
 }
@@ -1021,15 +1071,21 @@ func TestSilentRoot(t *testing.T) {
 // Some servers lock an account after a few wrong passwords. The walk waits, and goes on as soon as somebody has typed the right one.
 func TestWrongPassword(t *testing.T) {
 	t.Parallel()
+	for _, code := range []wire.Code{wire.CodeRemoteAuthFailed, wire.CodeWrongPassword} { // the second one is that of an encrypted folder
+		walkWithAWrongPassword(t, code)
+	}
+}
+
+func walkWithAWrongPassword(t *testing.T, code wire.Code) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBench(t)
 		for i := range 50 {
 			b.put(fmt.Sprintf("c_1:d%d/a", i), 1)
 		}
-		b.down["c_1"] = wire.Errorf(wire.CodeRemoteAuthFailed, "wrong password")
+		b.down["c_1"] = wire.Errorf(code, "wrong password")
 		w := b.start(count("c_1:"))
 		time.Sleep(3 * time.Minute)
-		if w = b.get(w.ID, ""); w.State != wire.WalkWaiting || w.Reason.Code != wire.CodeRemoteAuthFailed || b.askedFor("c_1:") > 0 {
+		if w = b.get(w.ID, ""); w.State != wire.WalkWaiting || w.Reason.Code != code || b.askedFor("c_1:") > 0 {
 			t.Errorf("got %+v, and %d lists with the wrong password", w, b.askedFor("c_1:"))
 		}
 		b.set(func() { delete(b.down, "c_1") })
@@ -1041,7 +1097,7 @@ func TestWrongPassword(t *testing.T) {
 		b.stores["c_1"], b.takes = true, 100*time.Millisecond
 		w = b.start(count("c_1:"))
 		time.Sleep(500 * time.Millisecond)
-		b.set(func() { b.down["c_1"] = wire.Errorf(wire.CodeRemoteAuthFailed, "wrong password") })
+		b.set(func() { b.down["c_1"] = wire.Errorf(code, "wrong password") })
 		time.Sleep(time.Second)
 		half := b.get(w.ID, "")
 		for range 100 {
@@ -1095,44 +1151,47 @@ func (c *changing) Folder(ctx context.Context, where wire.Location) (string, err
 // questions about its root after that do not send the new password beside the one that the gate has let through.
 func TestWrongPasswordAtAFullServer(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		b := newBench(t)
-		files := &changing{servers: b.servers}
-		for i := range 8 {
-			b.put(fmt.Sprintf("c_1:d%d/a", i), 1)
-			b.slow[fmt.Sprintf("c_1:d%d", i)] = time.Duration(i+1) * 3 * time.Second
-		}
-		db, err := state.Open(t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		gates, err := queue.Open(db, files, slog.New(slog.DiscardHandler))
-		if err != nil {
-			t.Fatal(err)
-		}
-		b.Service = New(files, gates)
-		defer func() {
-			b.Service.Close()
-			if err := errors.Join(gates.Close(context.Background()), db.Close()); err != nil {
-				t.Error(err)
+	for _, over := range []string{"c_1", "c_vault"} { // the second one is built on the first one
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t)
+			files := &changing{servers: b.servers}
+			b.via["c_vault"] = "c_1"
+			for i := range 8 {
+				b.put(fmt.Sprintf("%s:d%d/a", over, i), 1)
+				b.slow[fmt.Sprintf("%s:d%d", over, i)] = time.Duration(i+1) * 3 * time.Second
 			}
-		}()
-		w := b.start(count("c_1:"))
-		time.Sleep(time.Second)
-		files.isNew.Store(true)
-		gates.Changed("c_1")
-		defer gates.Keep(at("c_1:"))() // a volume, which asks at once
-		for range 60 {
+			db, err := state.Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			gates, err := queue.Open(db, files, joined{servers: b.servers}, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.Service = New(files, gates)
+			defer func() {
+				b.Service.Close()
+				if err := errors.Join(gates.Close(context.Background()), db.Close()); err != nil {
+					t.Error(err)
+				}
+			}()
+			w := b.start(count(over + ":"))
 			time.Sleep(time.Second)
-			w = b.get(w.ID, "")
-		}
-		if n := files.passwords.Load(); n != 1 {
-			t.Errorf("the wrong password was sent %d times", n)
-		}
-		if w.State != wire.WalkWaiting || w.Reason.Code != wire.CodeRemoteAuthFailed || w.Unread != 0 {
-			t.Errorf("got %+v", w)
-		}
-	})
+			files.isNew.Store(true)
+			gates.Changed("c_1")
+			defer gates.Keep(at("c_1:"))() // a volume, which asks at once
+			for range 60 {
+				time.Sleep(time.Second)
+				w = b.get(w.ID, "")
+			}
+			if n := files.passwords.Load(); n != 1 {
+				t.Errorf("%s: the wrong password was sent %d times", over, n)
+			}
+			if w.State != wire.WalkWaiting || w.Reason.Code != wire.CodeRemoteAuthFailed || w.Unread != 0 {
+				t.Errorf("%s: got %+v", over, w)
+			}
+		})
+	}
 }
 
 // The computer has slept, and all connections from before are dead. A program in a volume gets an answer over a new one at once, so no gate
@@ -1244,7 +1303,55 @@ func TestWalkInAJoinedConnection(t *testing.T) {
 		if w.Requests != 301 || b.highest["c_ftp"] != 2 || b.highest["c_s3"] != 4 {
 			t.Errorf("%d requests, and at the same time %v lists", w.Requests, b.highest)
 		}
+		if n := b.rooms.Load(); n > 10 { // in an encrypted folder each one takes time, and every other walk waits meanwhile
+			t.Errorf("somebody has asked %d times where folders are", n)
+		}
 	})
+}
+
+// tiredGates keep a question after very many of them, or a walk that asks without a pause would hold up the test.
+type tiredGates struct {
+	*queue.Service
+	asked atomic.Int64
+}
+
+func (g *tiredGates) Ask(ctx context.Context, where wire.Location, call func(ctx context.Context) error) error {
+	if g.asked.Add(1) > 5_000 {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return g.Service.Ask(ctx, where, call)
+}
+
+// One part of a joined connection is off. The others are read, and the walk waits for that one as for every other server.
+func TestPartThatIsOff(t *testing.T) {
+	t.Parallel()
+	for name, down := range map[string]error{"unreachable": wire.Errorf(wire.CodeRemoteUnreachable, "away"), "wrong password": wire.Errorf(wire.CodeRemoteAuthFailed, "wrong password")} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t)
+				gates := &tiredGates{Service: b.queue}
+				b.Service = New(b.servers, gates)
+				b.via["c_all:cloud"], b.via["c_all:disk"], b.stores["c_s3"], b.down["c_ftp"] = "c_s3", "c_ftp", true, down
+				for i := range 300 {
+					b.put(fmt.Sprintf("c_all:cloud/d%d/a", i), 1)
+					b.put(fmt.Sprintf("c_all:disk/d%d/a", i), 1)
+				}
+				w := b.start(count("c_all:"))
+				for range 180 {
+					time.Sleep(time.Second)
+					w = b.get(w.ID, "")
+				}
+				if n := gates.asked.Load(); w.State != wire.WalkWaiting || w.Reason.Code != wire.CodeOf(down) || w.Files != 300 || w.Requests != 301 || n > 400 {
+					t.Fatalf("after %d questions: %+v, %+v", n, w, w.Reason)
+				}
+				b.set(func() { delete(b.down, "c_ftp") })
+				b.queue.Changed("c_ftp")
+				w, _ = b.finish(w)
+				b.wantNumbers(w, wire.WalkDone, 602, 600, 600, 0)
+			})
+		})
+	}
 }
 
 func TestManyWalks(t *testing.T) {

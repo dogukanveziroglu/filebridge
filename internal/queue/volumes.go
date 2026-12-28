@@ -84,15 +84,13 @@ func (v *VolumeSteps) IsLink(ctx context.Context, at wire.Location, child string
 
 // namesAt is rules for a program.
 func (s *Service) namesAt(ctx context.Context, at wire.Location) (Names, error) {
-	s.mu.Lock()
-	names, known := s.names[at.Connection]
-	s.mu.Unlock()
+	names, known := s.knownNames(at)
 	if known {
 		return names, nil
 	}
 	answer := make(chan Names, 1) // the call can go on when nobody waits for it any more
 	err := s.Ask(ctx, at, func(ctx context.Context) error {
-		names, err := s.learnNames(ctx, at.Connection)
+		names, err := s.learnNames(ctx, at)
 		if err == nil {
 			answer <- names
 		}
@@ -109,8 +107,8 @@ func (v *VolumeSteps) Busy(tx *sql.Tx, at wire.Location, isWrite bool) error {
 	if isWrite {
 		return v.service.mayWrite(tx, at)
 	}
-	q := request{transfer: transfer{operation: wire.OperationVolume}}
-	q.add(at, true)
+	q := request{transfer: transfer{operation: wire.OperationVolume}, of: v.service.covering()}
+	q.add(at, "", true)
 	return q.refuseOthers(tx)
 }
 
@@ -132,18 +130,17 @@ func (s *Service) inTheWay(tx *sql.Tx, at wire.Location) (inside, err error) {
 		return nil, err
 	}
 	q := s.toSave(transfer{operation: wire.OperationVolume}, at)
+	q.add(at, "", false)
 	err = q.others(tx, func(w work) error {
-		if w.sends(at) {
+		if q.isSending(w, at) {
 			return nil
 		}
-		var busy places
 		for _, place := range slices.Concat(w.goals, w.goes()) {
-			busy.add(place)
-		}
-		if _, isAbout := busy.holder(at); isAbout {
-			return w.errInTheWay(at, false)
-		} else if _, isBusy := busy.meet(at); isBusy {
-			inside = w.errInTheWay(at, false)
+			if q.isWithin(place) {
+				return w.errInTheWay(at, false)
+			} else if _, isBusy := q.meet(&q.touches, place); isBusy {
+				inside = w.errInTheWay(at, false)
+			}
 		}
 		return nil
 	})
@@ -166,9 +163,12 @@ func eachBelow(tx *sql.Tx, at wire.Location, each func(c changes.Change)) error 
 	return nil
 }
 
-// sends reports whether it is the sending of what a program has saved at exactly this place.
-func (w work) sends(at wire.Location) bool {
-	return w.how == byCopy && w.source.Connection == wire.SpoolID && placeOf(w.goals[0]) == placeOf(at)
+// isSending reports whether some work is the sending of what a program has saved at exactly this place, also through another connection:
+// of two such files, the second one gets a name of its own, as beside every other program.
+func (q *request) isSending(w work, at wire.Location) bool {
+	return w.how == byCopy && w.source.Connection == wire.SpoolID && slices.ContainsFunc(q.of.of(w.goals[0], wire.File), func(one wire.Location) bool {
+		return slices.ContainsFunc(q.of.of(at, wire.File), func(other wire.Location) bool { return placeOf(one) == placeOf(other) })
+	})
 }
 
 // Wake implements volume.Steps.
@@ -215,6 +215,9 @@ func (v *VolumeSteps) SetMode(ctx context.Context, at wire.Location, kind wire.E
 			}
 			waits := inside != nil
 			err = eachBelow(tx, at, func(c changes.Change) { waits = waits || c.State.IsUnsent() })
+			if err == nil && !waits {
+				waits, err = s.waitsBelow(tx, at)
+			}
 			if waits {
 				is.Bits |= 0o300
 			}
@@ -237,6 +240,17 @@ func (v *VolumeSteps) SetMode(ctx context.Context, at wire.Location, kind wire.E
 		return err
 	})
 	return fs.FileMode(bits.Load()), err
+}
+
+// waitsBelow reports whether something that a program has saved still has to go below a place, also through another connection.
+func (s *Service) waitsBelow(tx *sql.Tx, at wire.Location) (bool, error) {
+	unsent, err := changes.Unsent(tx, "")
+	q := request{of: s.covering()}
+	q.add(at, "", false)
+	return slices.ContainsFunc(unsent, func(c changes.Change) bool {
+		_, isMet := q.meet(&q.touches, c.At)
+		return isMet && !q.isWithin(c.At)
+	}), err
 }
 
 func missingFolder(at wire.Location) error {
@@ -272,32 +286,54 @@ func (v *VolumeSteps) Tell(told func(changes.News)) {
 
 // report tells the volumes what a step has changed. The first steps after a start can be faster than the volumes. Whoever comes later reads the
 // tables, but no table has the files that nobody needs any more.
-func (s *Service) report(news changes.News) {
+func (s *Service) report(all ...changes.News) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.volumes.told == nil {
-		if news = (changes.News{Files: news.Files}); len(news.Files) == 0 {
-			return
+	for _, news := range all {
+		if s.volumes.told == nil {
+			if news = (changes.News{Files: news.Files}); len(news.Files) == 0 {
+				continue
+			}
 		}
+		s.volumes.news = append(s.volumes.news, news)
+		poke(s.volumes.hasNews)
 	}
-	s.volumes.news = append(s.volumes.news, news)
-	poke(s.volumes.hasNews)
 }
 
-// byPeople is for the end of a step that people wanted. It belongs into the transaction that writes that down, and the volumes hear of it after that.
-func byPeople(tx *sql.Tx, isBack bool, places ...wire.Location) (news changes.News, err error) {
-	news.IsBack, news.When = isBack, time.Now()
-	for _, at := range places {
-		if isInTrash(at.Path) { // which programs do not see
+// seenAt returns some places at which a step brings something or takes it away, with all others at which somebody can see the same. It can take a moment
+// to work out the first key of an encrypted folder, so it comes before the transaction.
+func (s *Service) seenAt(kind string, places ...wire.Location) (all []wire.Location) {
+	for _, place := range places {
+		if isInTrash(place.Path) { // which programs do not see
 			continue
 		}
+		for _, at := range s.places.SeenAt(place, kindOf(kind)) {
+			if !slices.Contains(all, at) {
+				all = append(all, at)
+			}
+		}
+	}
+	return all
+}
+
+// byPeople is for the end of a step that people wanted, with the places of seenAt. It belongs into the transaction that writes that down, and the
+// volumes hear of it after that.
+func byPeople(tx *sql.Tx, isBack bool, seen []wire.Location) (news changes.News, err error) {
+	news.IsBack, news.Touched, news.When = isBack, seen, time.Now()
+	for _, at := range seen {
 		touched, err := changes.Touched(tx, at, isBack)
 		if err != nil {
 			return news, err
 		}
-		news.Touched, news.Changes = append(news.Touched, at), append(news.Changes, touched...)
+		news.Changes = append(news.Changes, touched...)
 	}
 	return news, nil
+}
+
+// elsewhere is byPeople for a step of a program, for which the volumes know what happens at its own places: whoever looks at the same through another
+// connection has to hear of it as of any other step. These are news of their own, because what is in doubt there is not so for the program itself.
+func elsewhere(tx *sql.Tx, seen []wire.Location, own ...wire.Location) (changes.News, error) {
+	return byPeople(tx, false, slices.DeleteFunc(slices.Clone(seen), func(at wire.Location) bool { return slices.Contains(own, at) }))
 }
 
 // longestUnseen is after how long the queue looks at the changes also if nobody has called Wake.
@@ -367,7 +403,7 @@ func (s *Service) takeChanges(r *run) {
 			if err != nil {
 				return err
 			}
-			it := item{transfer: t.n, how: byCopy, state: queued, kind: file, source: inSpool(c.Whole), targetPath: c.At.Path, size: &v.Size, mtime: &v.MTime, change: c.N}
+			it := item{transfer: t.n, how: byCopy, state: queued, kind: file, source: inSpool(c.Whole), targetPath: c.At.Path, size: &v.Size, mtime: &v.MTime, change: c.N, server: s.serverOf(c.At)}
 			if err := exec(tx, sqlf("DELETE FROM items WHERE change = ? AND how = 'copy' AND state = 'queued'", c.N), sqlf(insertItem, it.values()...),
 				sqlf("UPDATE items SET renames = ? WHERE change = ? AND state = 'queued'", c.IsUntold, c.N)); err != nil { // see sent
 				return err
@@ -475,9 +511,12 @@ func folderNamed(name string) string {
 
 // refuseChanges returns in_use if the request works at a place where a program has saved something that is not at the server yet, above it
 // or below it.
-func (q *request) refuseChanges(tx *sql.Tx) error {
-	return refuseUnsent(tx, func(at wire.Location) bool {
-		_, isMet := q.touches.meet(at)
+func (q *request) refuseChanges(tx *sql.Tx) error { return q.refuseSaved(tx, "") }
+
+// refuseSaved is refuseChanges without what was saved through a connection, or for all if that is empty.
+func (q *request) refuseSaved(tx *sql.Tx, but string) error {
+	return refuseUnsent(tx, but, func(at wire.Location) bool {
+		_, isMet := q.meet(&q.touches, at)
 		return isMet
 	})
 }
@@ -487,19 +526,27 @@ func (q *request) refuseChanges(tx *sql.Tx) error {
 // everybody may make that.
 func (s *Service) IsFree(ctx context.Context, at wire.Location, kind wire.EntryKind) error {
 	var it places
-	it.add(at)
+	of := s.covering()
+	for _, place := range of.of(at, kind) {
+		it.addAs(place, at)
+	}
+	meets := it.within
+	if kind == wire.File {
+		meets = it.meet
+	}
 	return s.db.Read(ctx, func(tx *sql.Tx) error {
-		return refuseUnsent(tx, func(other wire.Location) bool {
-			_, isMet := it.meet(other)
-			_, isAbove := it.around[placeOf(other)]
-			return isMet && (kind == wire.File || isAbove || placeOf(other) == placeOf(at))
+		return refuseUnsent(tx, "", func(other wire.Location) bool {
+			return slices.ContainsFunc(of.of(other, ""), func(place wire.Location) bool {
+				_, isMet := meets(place)
+				return isMet
+			})
 		})
 	})
 }
 
-// refuseUnsent returns in_use if isMet is true for the place of something that was not sent.
-func refuseUnsent(tx *sql.Tx, isMet func(at wire.Location) bool) error {
-	all, err := changes.Unsent(tx)
+// refuseUnsent returns in_use if isMet is true for the place of something that was not sent. but is that of changes.Unsent.
+func refuseUnsent(tx *sql.Tx, but string, isMet func(at wire.Location) bool) error {
+	all, err := changes.Unsent(tx, but)
 	if err != nil {
 		return err
 	}

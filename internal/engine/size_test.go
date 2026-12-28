@@ -86,7 +86,7 @@ func (s *bucketStore) Size(_ context.Context, at wire.Location, kind wire.EntryK
 	return s.size, s.sizeErr
 }
 
-func (s *bucketStore) Names(context.Context, string) (queue.Names, error) {
+func (s *bucketStore) Names(context.Context, wire.Location) (queue.Names, error) {
 	return queue.Names{VirtualFolders: true}, nil
 }
 
@@ -279,7 +279,7 @@ func (d *disk) idleQueue(t *testing.T) *queue.Service {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(db, d.files, slog.New(slog.DiscardHandler))
+	q, err := queue.Open(db, d.files, queue.OnePlace{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

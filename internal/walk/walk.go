@@ -118,19 +118,22 @@ type walk struct {
 	giveUp    *time.Timer
 }
 
-// place has the folders of one connection that are still to be read. A connection that joins others has one for each of them that is named.
+// place has the folders of one connection that are still to be read and go through the same gates. A connection that joins others has one for
+// each of them.
 type place struct {
-	connection, room string
-	isSame           func() (bool, error) // see Files.Follow
-	lists            int                  // how many can be read at the same time over the connection room
-	isStore          bool
-	queue            []*folder
-	refused          []*folder          // these come after the others, each at its time. The first one is the next one
-	full             *wire.ErrorPayload // what the server has said if it had no room for a single call, or nil
-	shut             *wire.ErrorPayload // why its gate is shut, or full, or nil
-	wasShut          time.Time          // when it was last seen like that, or the computer has slept
-	knock            *folder            // the one that is asked for although it was, or nil
-	knocked          time.Time          // when the last one was
+	connection, room, way string // see volume.Room
+
+	at      wire.Location        // the first of its folders, for the question about the gates
+	isSame  func() (bool, error) // see Files.Follow
+	lists   int                  // how many can be read at the same time over the connection room
+	isStore bool
+	queue   []*folder
+	refused []*folder          // these come after the others, each at its time. The first one is the next one
+	full    *wire.ErrorPayload // what the server has said if it had no room for a single call, or nil
+	shut    *wire.ErrorPayload // why its gate is shut, or full, or nil
+	wasShut time.Time          // when it was last seen like that, or the computer has slept
+	knock   *folder            // the one that is asked for although it was, or nil
+	knocked time.Time          // when the last one was
 }
 
 func (p *place) isLeft() bool { return len(p.queue)+len(p.refused) > 0 }
@@ -175,8 +178,9 @@ func keyOfPlace(at wire.Location) wire.Location {
 // Gates are those of the queue.
 type Gates interface {
 	volume.Gates
-	// Renewed returns another number after each change of how a connection signs in. Then one call finds out whether that is right.
-	Renewed(connection string) uint64
+	// Renewed returns another number after each change of how somebody signs in on the way to a place. Then one call finds out whether that
+	// is right.
+	Renewed(at wire.Location) uint64
 }
 
 // New returns a service without any walk. That a gate has opened, a walk hears when its client asks for it, which is all the time.
@@ -194,23 +198,22 @@ func (s *Service) Start(n wire.NewWalk, show func(*wire.Walk)) (wire.Walk, error
 	if n.Find != nil {
 		w.find = newFinder(*n.Find)
 	}
+	leads := map[string]func() (bool, error){} // by connection
 	for _, at := range n.At {
 		key := keyOfPlace(at)
 		if slices.Contains(w.named[key], at) {
 			continue
 		}
 		w.named[key] = append(w.named[key], at)
-		room := s.files.Room(at)
-		i := slices.IndexFunc(w.places, func(p *place) bool { return p.connection == at.Connection && p.room == room.Connection })
-		if i < 0 {
-			isSame, err := s.files.Follow(at.Connection)
-			if err != nil {
+		isSame, isKnown := leads[at.Connection]
+		if !isKnown {
+			var err error
+			if isSame, err = s.files.Follow(at.Connection); err != nil {
 				return wire.Walk{}, err
 			}
-			i = len(w.places)
-			w.places = append(w.places, &place{connection: at.Connection, room: room.Connection, isSame: isSame, lists: max(1, room.Lists), isStore: s.files.IsStore(at)})
+			leads[at.Connection] = isSame
 		}
-		w.starts = append(w.starts, start{&folder{at: at}, w.places[i]})
+		w.starts = append(w.starts, start{&folder{at: at}, s.placeOf(w, at, isSame)})
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -234,6 +237,19 @@ func (s *Service) Start(n wire.NewWalk, show func(*wire.Walk)) (wire.Walk, error
 	s.walks = append(s.walks, w)
 	s.pass()
 	return w.view(), nil
+}
+
+// placeOf returns the place of a walk to which a folder belongs. isSame is for a new one.
+func (s *Service) placeOf(w *walk, at wire.Location, isSame func() (bool, error)) *place {
+	room := s.files.Room(at)
+	i := slices.IndexFunc(w.places, func(p *place) bool {
+		return p.connection == at.Connection && p.room == room.Connection && p.way == room.Way
+	})
+	if i < 0 {
+		i = len(w.places)
+		w.places = append(w.places, &place{connection: at.Connection, room: room.Connection, way: room.Way, at: at, isSame: isSame, lists: max(1, room.Lists), isStore: s.files.IsStore(at)})
+	}
+	return w.places[i]
 }
 
 func check(n wire.NewWalk) error {
@@ -421,7 +437,7 @@ func (s *Service) pass() {
 		for _, p := range w.places {
 			if p.shut = nil; p.isLeft() || p.knock != nil {
 				isLeft = true
-				if p.shut = cmp.Or(s.gates.Shut(wire.Location{Connection: p.connection}), p.full); p.shut != nil {
+				if p.shut = cmp.Or(s.gates.Shut(p.at), p.full); p.shut != nil {
 					p.wasShut = time.Now()
 				}
 			}
@@ -560,7 +576,6 @@ type call struct {
 	isReturned bool // the gate does not wait for it any more
 	isOver     bool
 	isFull     bool // the server has refused a question about its root too, so it is not about the folder
-	isApart    bool // this is another server than that of the place, as in one of several that are joined
 	isMoved    bool // the connection leads to other files than at the beginning of the walk
 	found      *found
 	err        error
@@ -626,7 +641,7 @@ func (s *Service) read(ctx context.Context, c *call) error {
 	c.wasSent, c.isBusy, c.isBlind = true, true, s.gates.Shut(c.folder.at) != nil
 	isFull := c.place.full != nil
 	s.mu.Unlock()
-	renewed := s.gates.Renewed(c.folder.at.Connection)
+	renewed := s.gates.Renewed(c.folder.at)
 	var found *found
 	var err error
 	if isFull {
@@ -634,7 +649,7 @@ func (s *Service) read(ctx context.Context, c *call) error {
 	}
 	if err == nil {
 		if found, err = c.walk.find.read(ctx, s.files, c.folder, c.place.isStore, c.walk.named); errors.As(err, new(wire.AboutServer)) {
-			if s.gates.Renewed(c.folder.at.Connection) != renewed {
+			if s.gates.Renewed(c.folder.at) != renewed {
 				err = errNobody // the root would get the new password past the gate, and so would that of each other call
 			} else if noRoot := s.asksRoot(ctx, c); noRoot != nil {
 				err = noRoot
@@ -664,6 +679,9 @@ func (s *Service) asksRoot(ctx context.Context, c *call) error {
 		}
 		root = at
 	}
+	if room != root.Connection { // whose root is only a folder at the server, and that can be the one that has refused
+		root = wire.Location{Connection: room}
+	}
 	ctx, cancel := context.WithTimeout(ctx, rootPatience)
 	defer cancel()
 	_, err := s.files.Folder(ctx, root)
@@ -673,7 +691,6 @@ func (s *Service) asksRoot(ctx context.Context, c *call) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c.isApart = room != c.place.room
 	if isRefused {
 		c.isFull = true // and stays so if the gate makes the call again
 	} else {
@@ -714,6 +731,13 @@ func (s *Service) ends(c *call) {
 		p.queue = slices.Insert(p.queue, 0, c.folder)
 	case c.err == nil:
 		w.takes(p, c.found)
+		for _, f := range c.found.folders {
+			in := p
+			if p.way == "" { // the parts of a combine can be at several servers. All else is where its folder is, and there can be very many.
+				in = s.placeOf(w, f.at, p.isSame)
+			}
+			in.queue = append(in.queue, f)
+		}
 	case errors.As(c.err, new(LeftOut)) && c.folder.above != nil:
 	default:
 		w.misses(c.folder.at, payload(c.err))
@@ -730,15 +754,13 @@ func (s *Service) refuses(c *call) {
 		f.tries++
 	case others > 0:
 		s.fewer[p.room] = limit{others, time.Now()}
-	case c.isApart: // the rest of the place can work
-		f.tries++
 	default: // something else can have all the connections, such as a copy
 		p.full = new(payload(c.err))
 	}
 	switch {
 	case f.tries >= mostTries:
 		w.misses(f.at, payload(c.err))
-	case c.isFull && !c.isApart:
+	case c.isFull:
 		p.queue = slices.Insert(p.queue, 0, f)
 	default: // it must not hold up the others
 		f.until = time.Now().Add(refusedPause)
@@ -761,8 +783,8 @@ func (s *Service) triesAgain(c *call) bool {
 		// that, so it gets only one more chance.
 		f.tries++
 		return isShut && f.tries < mostTries || f.tries == 1 && c.place.wasShut.After(c.began)
-	case wire.CodeTrustRequired, wire.CodeRemoteAuthFailed, wire.CodeStoreUninitialised, wire.CodeStoreLocked, wire.CodeStoreWrongKey,
-		wire.CodeStoreDamaged, wire.CodeStoreSaveFailed: // the user has to do something
+	case wire.CodeTrustRequired, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeStoreUninitialised, wire.CodeStoreLocked,
+		wire.CodeStoreWrongKey, wire.CodeStoreDamaged, wire.CodeStoreSaveFailed: // the user has to do something
 		return isShut
 	}
 	return false
@@ -783,7 +805,6 @@ func (w *walk) takes(p *place, is *found) {
 		w.misses(is.folder.at, *is.lost)
 	}
 	w.hits = append(w.hits, is.hits...)
-	p.queue = append(p.queue, is.folders...)
 	if len(is.starts) > 0 {
 		w.starts = slices.DeleteFunc(w.starts, func(one start) bool { return is.starts[one.at] })
 	}

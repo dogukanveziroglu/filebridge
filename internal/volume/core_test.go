@@ -260,57 +260,64 @@ func TestCoreSpace(t *testing.T) {
 			t.Errorf("it still has %d bytes, which the server has said before", *got.Free)
 		}
 	})
-	// The user leads the connection to another server, and the last answer of the old one is still on its way then.
-	synctest.Test(t, func(t *testing.T) {
-		b := newCoreBench(t, "")
-		free := int64(1000)
-		b.space = wire.Space{Free: &free}
-		is := func(what string, want int64, wantCalls int) {
-			t.Helper()
-			got := b.View.Space(t.Context())
-			if got.Free == nil && want >= 0 || got.Free != nil && *got.Free != want {
-				t.Errorf("%s: got %+v", what, got)
+	// The user leads the connection to another server, and the last answer of the old one is still on its way then. It can also be the one
+	// below an encrypted folder.
+	for _, changed := range []string{"c_1", "c_below"} {
+		synctest.Test(t, func(t *testing.T) {
+			b := newCoreBench(t, "")
+			if changed != "c_1" {
+				b.room.Connection, b.room.Way = changed, "c_1\nc_between\n"+changed
 			}
-			if n := b.count("space "); n != wantCalls {
-				t.Errorf("%s: %d calls", what, n)
+			free := int64(1000)
+			b.space = wire.Space{Free: &free}
+			is := func(what string, want int64, wantCalls int) {
+				t.Helper()
+				got := b.View.Space(t.Context())
+				if got.Free == nil && want >= 0 || got.Free != nil && *got.Free != want {
+					t.Errorf("%s: got %+v", what, got)
+				}
+				if n := b.count("space "); n != wantCalls {
+					t.Errorf("%s: %d calls", what, n)
+				}
 			}
-		}
-		leads := func(free int64) {
-			b.set(func() { b.space.Free = &free })
+			leads := func(free int64) {
+				b.set(func() { b.space.Free = &free })
+				time.Sleep(time.Second)
+				b.common.Forget(changed)
+				time.Sleep(time.Second)
+			}
+			is("the first server", 1000, 1)
 			time.Sleep(time.Second)
-			b.common.Forget("c_1")
+			b.common.Forget("c_2")
 			time.Sleep(time.Second)
-		}
-		is("the first server", 1000, 1)
-		b.common.Forget("c_2")
-		time.Sleep(time.Second)
-		is("after a change of another connection", 1000, 1)
-		leads(1)
-		is("another server", 1, 2)
-		leads(2)
-		b.freeze("")
-		is("one that does not answer", -1, 3)
-		leads(3)
-		is("one more, while nobody knows anything", -1, 3)
-		b.thaw("")
-		synctest.Wait()
-		is("after the late answer", 3, 4)
-		// But after a sleep, an outage or an answer about a server key, it is still the same server, and a program that asks before it copies
-		// something would take "unknown" for a lot of room.
-		b.freeze("")
-		b.common.Sleep(true)
-		time.Sleep(time.Hour)
-		b.common.Sleep(false)
-		is("after a sleep", 3, 5)
-		time.Sleep(time.Minute)
-		b.gates.shut(&wire.ErrorPayload{Code: wire.CodeRemoteTimeout, Message: "the server did not answer in time"})
-		time.Sleep(time.Minute)
-		b.common.Forget("")
-		is("while the server is away", 3, 5)
-		b.gates.shut(nil)
-		time.Sleep(3 * time.Second)
-		is("when it is back, and slow", 3, 6)
-	})
+			is("after a change of another connection", 1000, 1)
+			leads(1)
+			is("another server", 1, 2)
+			leads(2)
+			b.freeze("")
+			is("one that does not answer", -1, 3)
+			leads(3)
+			is("one more, while nobody knows anything", -1, 3)
+			b.thaw("")
+			synctest.Wait()
+			is("after the late answer", 3, 4)
+			// But after a sleep, an outage or an answer about a server key, it is still the same server, and a program that asks before it copies
+			// something would take "unknown" for a lot of room.
+			b.freeze("")
+			b.common.Sleep(true)
+			time.Sleep(time.Hour)
+			b.common.Sleep(false)
+			is("after a sleep", 3, 5)
+			time.Sleep(time.Minute)
+			b.gates.shut(&wire.ErrorPayload{Code: wire.CodeRemoteTimeout, Message: "the server did not answer in time"})
+			time.Sleep(time.Minute)
+			b.common.Forget("")
+			is("while the server is away", 3, 5)
+			b.gates.shut(nil)
+			time.Sleep(3 * time.Second)
+			is("when it is back, and slow", 3, 6)
+		})
+	}
 }
 
 // A shell that looks for a name such as .git makes a list. Whoever wants a name that is known does not wait for that.
@@ -544,6 +551,183 @@ func TestCoreAnswerBeforeTheGateOpens(t *testing.T) {
 			b.gates.shut(nil)
 			time.Sleep(10 * time.Minute)
 		}
+	})
+}
+
+// joinedGates and joinedServer are for a connection in which each folder of the root is at a server of its own. Only that of "off" goes away.
+type joinedGates struct{ *coreGates }
+
+func (g joinedGates) Shut(at wire.Location) *wire.ErrorPayload {
+	if !strings.HasPrefix(at.Path, "off") {
+		return nil
+	}
+	return g.coreGates.Shut(at)
+}
+
+func (g joinedGates) Ask(ctx context.Context, at wire.Location, call func(ctx context.Context) error) error {
+	if g.Shut(at) == nil {
+		return (&coreGates{}).Ask(ctx, at, call)
+	}
+	return g.coreGates.Ask(ctx, at, call)
+}
+
+type joinedServer struct{ *coreServer }
+
+func (s joinedServer) Room(at wire.Location) Room {
+	room := s.coreServer.Room(at)
+	if part, _, _ := strings.Cut(at.Path, "/"); part != "" {
+		room.Connection = "c_" + part
+		room.Way = at.Connection + "\n" + room.Connection
+	}
+	return room
+}
+
+func newJoinedBench(t *testing.T) *coreBench {
+	b := newCoreBench(t, "")
+	b.common.gates, b.common.files = joinedGates{b.gates}, joinedServer{b.coreServer}
+	return b
+}
+
+// One part of a joined connection was away, or the user has changed it. Nobody waits there for the call of another program from before that, as
+// with every other server. What the root and the other parts have answered meanwhile says nothing about it, whoever was asked first.
+func TestCoreOutageOfAPart(t *testing.T) {
+	type test struct {
+		opened    string // before it, with spaces
+		isChanged bool
+	}
+	for _, test := range []test{{"on off", false}, {"on", false}, {"off", false}, {"", false}, {"on off", true}, {"off", true}} {
+		t.Run(fmt.Sprintf("%+v", test), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newJoinedBench(t)
+				b.put("off/docs/a", "a")
+				b.put("on/a", "a")
+				list := func(path string) ([]Named, error) {
+					return b.View.List(t.Context(), Node{Kind: wire.Folder, Path: path})
+				}
+				lists := func(paths ...string) {
+					for _, path := range paths {
+						if _, err := list(path); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				lists(strings.Fields(test.opened)...)
+				time.Sleep(time.Minute) // so that these lists are too old
+				b.freeze("off")
+				old := make(chan struct{})
+				go func() {
+					defer close(old)
+					_, _ = list("off/docs")
+				}()
+				time.Sleep(time.Second)
+				if !test.isChanged {
+					b.gates.shut(&wire.ErrorPayload{Code: wire.CodeRemoteTimeout, Message: "no answer"})
+				}
+				time.Sleep(time.Second)
+				lists("", "on")
+				time.Sleep(4 * time.Second)
+				b.set(func() { delete(b.hangs, "off") })
+				if test.isChanged {
+					b.common.Forget("c_off")
+					<-old // that it has no answer says nothing
+				} else {
+					b.gates.shut(nil)
+				}
+				begun := time.Now()
+				if got, err := list("off/docs"); err != nil || len(got) != 1 || time.Since(begun) != 0 {
+					t.Errorf("got %v, %v after %v", got, err, time.Since(begun))
+				}
+				<-old
+			})
+		})
+	}
+}
+
+// The user changes one part of a joined connection. The engine names that one, and then those that need it, with the joined one among them.
+// Nothing has happened to the other part: a folder there that is silent stays so, and what its server has said about its room still counts.
+func TestCoreChangeOfAnotherPart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newJoinedBench(t)
+		b.put("on/dead/a", "a")
+		b.put("off/a", "a")
+		looks := func(when string, wait time.Duration) {
+			t.Helper()
+			begun := time.Now()
+			if _, err := b.names("on/dead"); !isCode(err, wire.CodeRemoteTimeout) || time.Since(begun) != wait {
+				t.Errorf("%s: got %v after %v", when, err, time.Since(begun))
+			}
+		}
+		on, total := b.view("on"), int64(1000)
+		b.set(func() { b.space = wire.Space{Total: &total} })
+		if got := on.Space(t.Context()); got.Total == nil {
+			t.Fatal("the server says nothing about its room")
+		}
+		if _, err := b.names("on"); err != nil {
+			t.Fatal(err)
+		}
+		b.freeze("on/dead")
+		looks("a dead folder", answerLimit)
+		b.common.Forget("c_off", "c_1")
+		looks("after a change of the other part", 0)
+		b.freeze("on")
+		if got := on.Space(t.Context()); got.Total == nil {
+			t.Error("the room of a server is unknown because another one was changed")
+		}
+		b.common.Forget("c_on", "c_1")
+		if got := on.Space(t.Context()); got.Total != nil {
+			t.Error("the room of the server from before the change is still there")
+		}
+		b.set(func() { delete(b.hangs, "on") })
+		looks("after a change of this part", answerLimit)
+	})
+}
+
+// One part comes and goes. At the servers of the others, nobody waits again for a dead folder, and a slow list goes on for all who want it.
+func TestCorePartsBesideAnOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newJoinedBench(t)
+		for _, path := range []string{"on/dead/a", "on/new/dead/", "on/slow/a", "off/a"} {
+			b.put(path, "a")
+		}
+		if _, err := b.names("off"); err != nil {
+			t.Fatal(err)
+		}
+		b.freeze("on/dead")
+		b.freeze("on/slow")
+		at := wire.Location{Connection: "c_1", Path: "on/new"}
+		step := func() error {
+			return b.common.waitsForStep(t.Context(), func(context.Context) error { time.Sleep(answerLimit); return errNoAnswer }, at)
+		}
+		var all sync.WaitGroup
+		all.Go(func() { _ = step() })
+		dead := func() error { _, err := b.names("on/dead"); return err }
+		if err := dead(); !isCode(err, wire.CodeRemoteTimeout) {
+			t.Fatal(err)
+		}
+		all.Wait()
+		for range 3 {
+			all.Go(func() {
+				if got, err := b.names("on/slow"); err != nil || len(got) != 1 {
+					t.Errorf("the slow one: %q, %v", got, err)
+				}
+			})
+			time.Sleep(time.Second)
+			b.gates.shut(&wire.ErrorPayload{Code: wire.CodeRemoteTimeout, Message: "no answer"})
+			time.Sleep(4 * time.Second)
+			b.gates.shut(nil)
+			begun := time.Now()
+			for what, err := range map[string]error{"the list of a dead folder": dead(), "a step in another one": step()} {
+				if !isCode(err, wire.CodeRemoteTimeout) || time.Since(begun) != 0 {
+					t.Errorf("%s: %v after %v", what, err, time.Since(begun))
+				}
+			}
+		}
+		b.thaw("on/slow")
+		all.Wait()
+		if n := b.count("list on/slow"); n != 1 {
+			t.Errorf("%d lists of the slow one", n)
+		}
+		b.thaw("on/dead")
 	})
 }
 
@@ -1153,6 +1337,26 @@ func TestCoreNameMissingInAListThatIsNotComplete(t *testing.T) {
 		back()
 		time.Sleep(3 * time.Second)
 		b.reads("docs/b/deep", "deep")
+	})
+}
+
+// In an encrypted folder, the name of something that does not open is that at the server. If one of our files had the same one, that is not what
+// has become of it.
+func TestCoreNamesThatDoNotOpen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newCoreBench(t, "")
+		b.put("docs/a", "a")
+		b.put("docs/b", "b")
+		b.names("docs")
+		b.goes("docs/a", false)
+		b.put("docs/a", "of somebody without the password").kind = wire.Foreign
+		time.Sleep(time.Minute)
+		if got, err := b.names("docs"); err != nil || !slices.Equal(got, []string{"b"}) {
+			t.Errorf("the folder has %q, %v", got, err)
+		}
+		if _, err := b.find("docs/a"); !isCode(err, wire.CodePathNotFound) {
+			t.Errorf("a look at our file is %v", err)
+		}
 	})
 }
 

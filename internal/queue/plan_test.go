@@ -607,7 +607,7 @@ func TestRefusedTransfers(t *testing.T) {
 				t.Errorf("got the details %+v, want the field %s", e.Details, name)
 			}
 		}
-		for _, bad := range []wire.Location{at("", "a"), at(here, "/a"), at(here, "a/")} {
+		for _, bad := range []wire.Location{at("", "a"), at(here, "/a"), at(here, "a/"), at(here, "a//b")} {
 			_, err := b.Create(t.Context(), wire.NewTransfer{Sources: wire.Sources(bad), Target: new(at(there, ""))})
 			wantCode(t, err, wire.CodeBadRequest)
 			_, err = b.Create(t.Context(), wire.NewTransfer{Sources: wire.Sources(good...), Target: &bad})

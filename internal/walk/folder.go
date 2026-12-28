@@ -94,6 +94,9 @@ func (f *finder) read(ctx context.Context, files Files, dir *folder, isStore boo
 		is.lost = &wire.ErrorPayload{Code: wire.CodeRemoteError, Message: cmp.Or(listing.Lost, strings.Join(listing.Warnings, "; "), "the list is not complete")}
 	}
 	for _, e := range listing.Entries {
+		if e.Kind == wire.Foreign { // no path leads to it, so nobody could do anything with it
+			continue
+		}
 		if e.Kind == wire.Folder && names.IsTrash(e.Name) || names.IsTemporary(e.Name) || f != nil && !f.Hidden && strings.HasPrefix(e.Name, ".") {
 			continue
 		}

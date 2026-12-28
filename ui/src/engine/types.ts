@@ -347,6 +347,8 @@ export interface NewTransfer {
   target_has?: string
   name?: string
   on_conflict?: OnConflict
+  /** Things go into an encrypted folder as they are, past the connection that would encrypt them. */
+  unencrypted?: boolean
 }
 
 /** Files that a page hands over, because it gets only their content and never their place. */

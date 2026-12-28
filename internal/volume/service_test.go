@@ -505,16 +505,16 @@ func TestServicePlaces(t *testing.T) {
 		}
 		return nil
 	}
-	c.cfg.Shows = func(at wire.Location) (string, error) {
+	c.cfg.Shows = func(at wire.Location) ([]string, error) {
 		switch at.Connection {
 		case "c_gone":
-			return "", wire.Errorf(wire.CodeNotFound, "no such connection")
+			return nil, wire.Errorf(wire.CodeNotFound, "no such connection")
 		case "c_here":
-			return "", wire.Errorf(wire.CodeBadRequest, "these files are on this computer already").WithField("connection")
+			return nil, wire.Errorf(wire.CodeBadRequest, "these files are on this computer already").WithField("connection")
 		case "c_lens":
-			return filepath.Join(c.home, "link"), nil
+			return []string{filepath.Join(c.home, "elsewhere"), filepath.Join(c.home, "link")}, nil
 		}
-		return "", nil
+		return nil, nil
 	}
 	in := func(name string) string { return filepath.Join(c.home, name) }
 	if err := errors.Join(

@@ -77,21 +77,21 @@ func volumesFolder() string {
 }
 
 // shows implements volume.Config.Shows. No connection can be built on a folder of this computer yet.
-func (c *realCore) shows(at wire.Location) (onDisk string, err error) {
+func (c *realCore) shows(at wire.Location) (onDisk []string, err error) {
 	if err := checkFolder("path", at.Path); err != nil {
-		return "", err
+		return nil, err
 	}
 	if at.Connection != wire.LocalID && c.files.store.State() != store.Ready {
-		return "", nil // to ask once more could be one more question for the user. Whoever looks into the folder hears of it.
+		return nil, nil // to ask once more could be one more question for the user. Whoever looks into the folder hears of it.
 	}
 	connection, err := c.Get(at.Connection)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if connection.Type == "local" {
-		return "", wire.Errorf(wire.CodeBadRequest, "These files are on this computer already.").WithField("connection")
+		return nil, wire.Errorf(wire.CodeBadRequest, "These files are on this computer already.").WithField("connection")
 	}
-	return "", checkFiles("connection", connection)
+	return nil, checkFiles("connection", connection)
 }
 
 // volumes are those of the engine for the API.

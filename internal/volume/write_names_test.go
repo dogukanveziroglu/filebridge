@@ -63,6 +63,14 @@ func TestWriteNamesWithASlash(t *testing.T) {
 		b.removes(p, "docs/1／2.txt~", "")
 		b.saves(p, "docs/3／4.txt", "new")
 		b.is("a new file", b.readsAs(p, "docs/3／4.txt"), "new")
+		for name, want := range map[string]string{"1／2.txt": "1" + slash + "2.txt", "3／4.txt": "3" + slash + "4.txt", "none": "none"} {
+			if written, ok := b.Written(b.folder("docs"), name); !ok || written != want {
+				t.Errorf("the server writes %s as %q, %v", name, written, ok)
+			}
+		}
+		if _, ok := b.Written(b.folder("docs"), "nobody／knows"); ok {
+			t.Error("somebody knows how the server writes a name that is not there")
+		}
 		if _, err := b.Writable.MakeFolder(t.Context(), b.folder("docs"), "5／6", 0o755, p); err != nil {
 			t.Error(err)
 		}

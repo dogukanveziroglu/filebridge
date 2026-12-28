@@ -3,9 +3,11 @@ package transfer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +17,10 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
+	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/config/obscure"
 	"github.com/rclone/rclone/fs/hash"
+	"github.com/rclone/rclone/fs/object"
 )
 
 func withBackend[T any](t testing.TB, id string, fn func(*rcl.Backend) T) (result T) {
@@ -55,13 +60,13 @@ func TestMakeFolder(t *testing.T) {
 			for _, path := range []string{"../out", "/one", "one//two", "one/"} {
 				wantCode(t, files.MakeFolder(t.Context(), to.at(path)), wire.CodeBadRequest)
 			}
-			if names, err := files.Names(t.Context(), to.id); err != nil || names.VirtualFolders || names.ListsLinks != withBackend(t, to.id, (*rcl.Backend).ListsLinks) {
+			if names, err := files.Names(t.Context(), to.at("")); err != nil || names.VirtualFolders || names.ListsLinks != withBackend(t, to.id, (*rcl.Backend).ListsLinks) {
 				t.Errorf("%+v, %v", names, err)
 			}
 		})
 	}
 	for option, listsLinks := range map[string]bool{"false": true, "true": false} {
-		if names, err := files.Names(t.Context(), connect(t, "local", t.TempDir(), map[string]string{"copy_links": option})); err != nil || names.ListsLinks != listsLinks {
+		if names, err := files.Names(t.Context(), wire.Location{Connection: connect(t, "local", t.TempDir(), map[string]string{"copy_links": option})}); err != nil || names.ListsLinks != listsLinks {
 			t.Errorf("copy_links=%s: %+v, %v", option, names, err)
 		}
 	}
@@ -71,7 +76,7 @@ func TestMakeFolder(t *testing.T) {
 				t.Errorf("%s: %q: %v", name, path, err)
 			}
 		}
-		if names, err := files.Names(t.Context(), to.id); err != nil || !names.VirtualFolders {
+		if names, err := files.Names(t.Context(), to.at("")); err != nil || !names.VirtualFolders {
 			t.Errorf("%s: %+v, %v", name, names, err)
 		}
 	}
@@ -139,6 +144,29 @@ func TestNames(t *testing.T) {
 		u = queue.Upload{Item: "i1", Source: disk.at(path), Target: disk.at("b")}
 		_, err = files.Upload(t.Context(), u, ignore)
 		wantCode(t, err, wire.CodeBadRequest)
+	}
+}
+
+// rclone writes into its log what it cannot copy. The plain names of an encrypted folder stay out of there.
+func TestNameOfASourceInTheLog(t *testing.T) {
+	disk, other := localDisk(t), localDisk(t)
+	disk.write("letter.txt", "Dear")
+	vault := throughRclone(t, connect(t, "crypt", "", map[string]string{"remote": disk.id + ":" + disk.root + "/vault", "password": obscure.MustObscure("crypt-pass-1")}))
+	vault.write("letter.txt", "Dear")
+	for id, want := range map[string]string{
+		disk.id: "letter.txt",
+		connect(t, "union", "", map[string]string{"upstreams": vault.id + ": " + other.id + ":" + other.root}): "",
+		connect(t, "chunker", "", map[string]string{"remote": vault.id + ":"}):                                 "",
+	} {
+		if got := withBackend(t, id, func(b *rcl.Backend) string {
+			o, _, err := b.Find(t.Context(), "letter.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return fmt.Sprint(newSource(t.Context(), o, b, "i1"))
+		}); got != want {
+			t.Errorf("%s: got %q, want %q", id, got, want)
+		}
 	}
 }
 
@@ -229,6 +257,85 @@ func TestSourceThatGrowsAfterItsEnd(t *testing.T) {
 		}
 		if r.size != 5 {
 			t.Errorf("%d bytes count", r.size)
+		}
+	}
+}
+
+// bursting is a file that ends the program of whoever reads it, as rclone does with some damaged files of a compress.
+type bursting struct{ *object.MemoryObject }
+
+func (b bursting) Open(context.Context, ...fs.OpenOption) (io.ReadCloser, error) {
+	return io.NopCloser(b), nil
+}
+
+func (bursting) Read([]byte) (int, error) { panic("slice bounds out of range") }
+
+func TestSourceThatPanics(t *testing.T) {
+	s := &source{Object: bursting{object.NewMemoryObject("a", time.Now(), []byte("content"))}, retries: 1, sums: hash.NewHashSet(proof)}
+	for _, options := range [][]fs.OpenOption{nil, {&fs.RangeOption{Start: 1, End: 3}}} {
+		in, err := s.Open(t.Context(), options...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			n, err := in.Read(make([]byte, 5))
+			if wantCode(t, err, wire.CodeRemoteError); n != 0 {
+				t.Errorf("got %d bytes", n)
+			}
+		}
+	}
+}
+
+// A chunker and a compress note the hash of a file beside it, and do not compare it when somebody reads the file.
+func TestDamagedSourceWithANote(t *testing.T) {
+	t.Parallel()
+	files, disk, s3 := New(runtime), localDisk(t), memory(t)
+	sftp, _ := sftpServer(t, testssh.Config{}) // which knows no hash
+	content := text(100_000)
+	sealed := string(password(1).seal([]byte(content), make([]byte, 24)))
+	number := regexp.MustCompile(`[0-9a-f]{32}`)
+	for _, base := range []*target{disk, sftp} {
+		remote := base.id + ":" + base.root + "/"
+		chunks := connect(t, "chunker", "", map[string]string{"remote": remote + "chunks", "chunk_size": "30k"})
+		small := connect(t, "compress", "", map[string]string{"remote": remote + "small"})
+		for _, id := range []string{chunks, small} {
+			throughRclone(t, id).write("a", content)
+			throughRclone(t, id).write("sealed", sealed)
+		}
+		both := connect(t, "union", "", map[string]string{"upstreams": chunks + ": " + remote + "small"})
+		between := connect(t, "union", "", map[string]string{"upstreams": small + ": " + remote + "none"})
+		over := connect(t, "chunker", "", map[string]string{"remote": between + ":"}) // which leaves a small file as it is
+		for id, note := range map[string]string{chunks: "chunks/a", small: "small/a.json", both: "chunks/a", over: "small/a.json"} {
+			from := throughRclone(t, id)
+			copyTo(t, files, from.at("a"), disk.at("good "+id))
+			disk.wantFile(t, "good "+id, content)
+			u := newUpload(t, files, from.at("sealed"), disk.at("opened "+id))
+			u.Turn = turn(1, 0) // as for an encrypted folder on it
+			if _, err := files.Upload(t.Context(), u, ignore); err != nil {
+				t.Errorf("%s: %v", note, err)
+			}
+			disk.wantFile(t, partial(u), content)
+			before, _ := base.read(note)
+			base.write(note, number.ReplaceAllString(before, strings.Repeat("0", 32)))
+			runtime.Invalidate(id)
+			for _, to := range []*target{disk, s3} {
+				for _, seals := range []password{0, 2} {
+					u := newUpload(t, files, from.at("a"), to.at("copy"))
+					u.Turn = turn(0, seals)
+					if seals == 0 {
+						u.Turn = nil
+					}
+					_, err := files.Upload(t.Context(), u, ignore)
+					if err == nil || !strings.Contains(err.Error(), "damaged at the source") {
+						t.Errorf("%s: got %v", note, err)
+					}
+					if err := files.Discard(t.Context(), u); err != nil {
+						t.Error(err)
+					}
+					to.wantNone(t, "copy", partial(u))
+				}
+			}
+			base.write(note, before)
 		}
 	}
 }

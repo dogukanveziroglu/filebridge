@@ -1048,7 +1048,7 @@ func (e *edit) divert(ctx context.Context, through *writable, empties bool) erro
 		w.mu.Unlock()
 		above, name := split(was.At.Path)
 		at := was.At
-		at.Path = join(above, changes.ConflictName(name, began, number))
+		at.Path = join(above, changes.ConflictNameUpTo(w.Common.files.Room(at).longest(), name, began, number))
 		_, isInside := through.inside(at)
 		if isInside {
 			w.mu.Lock()

@@ -176,18 +176,20 @@ func (v *view) Space(ctx context.Context) wire.Space {
 // a sleep it is the same server, and what it has said last is better than nothing: many programs take "unknown" for a lot of room.
 func (v *view) dropsOldSpace() {
 	c := v.common
+	_, way := c.roomOf(v.at)
 	v.space.Lock()
 	defer v.space.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if is := c.outages[v.at.Connection]; is != nil && v.space.asked.Before(is.changed) {
+	if v.space.asked.Before(way.changed) {
 		v.space.known, v.space.asked, v.space.until = wire.Space{}, time.Time{}, time.Time{}
 	}
 }
 
 func (v *view) askForSpace(j *job) {
 	c, began := v.common, time.Now()
-	p, err := c.enter(&c.roomOf(v.at).lists, v.at, j)
+	r, _ := c.roomOf(v.at)
+	p, err := c.enter(&r.lists, v.at, j)
 	if err == nil {
 		c.holds(j, p)
 		err = c.asks(context.Background(), v.at, p, func(ctx context.Context) error {

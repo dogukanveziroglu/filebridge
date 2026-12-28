@@ -70,9 +70,9 @@ type Writable interface {
 	// the folder is a link itself, only that goes.
 	RemoveFolder(ctx context.Context, folder Node, name string, by Program) error
 	// Rename gives something another name in this volume. exists: with isNew, or if the server had to replace something; ErrElsewhere:
-	// the new name stays on this computer; changed: as for Remove, but each time. A file that a program has written keeps its Node.File,
-	// and so does a folder. The front has to change the paths of its nodes. ErrLink: it would take something away from behind a link, or
-	// replace one.
+	// the new name stays on this computer, or is at another server; changed: as for Remove, but each time. A file that a program has written
+	// keeps its Node.File, and so does a folder. The front has to change the paths of its nodes. ErrLink: it would take something away from
+	// behind a link, or replace one.
 	Rename(ctx context.Context, folder Node, name string, to Node, newName string, isNew bool, by Program) error
 	// SetTime is for a file that this program has not open. errors.ErrUnsupported: it is at the server already.
 	SetTime(ctx context.Context, file Node, at time.Time) error
@@ -89,6 +89,11 @@ type Writable interface {
 	IsShared() bool
 	// Room is how much programs can still save here before something was sent. Space says only what the server has.
 	Room() int64
+	// Longest is how many bytes a name can have in a folder on most servers. It asks nobody, and only the server refuses a name.
+	Longest(folder Node) int
+	// Written is how the server writes a name that programs see in a folder. It asks nobody. false: nobody has seen that yet, but what a step has
+	// just brought there or taken away is known.
+	Written(folder Node, name string) (written string, ok bool)
 }
 
 // File is an open file of a Writable. All with the same Node.File have the same content at every moment, through each volume.
@@ -129,7 +134,7 @@ var (
 	ErrName      = errors.New("filebridge keeps names like this for itself")              // EPERM
 	ErrLink      = errors.New("this is a link at the server, or behind one")              // EPERM
 	ErrNotEmpty  = errors.New("the folder is not empty")                                  // ENOTEMPTY
-	ErrElsewhere = errors.New("this name stays on this computer, so it has to be copied") // EXDEV
+	ErrElsewhere = errors.New("one rename cannot bring it there, so it has to be copied") // EXDEV
 )
 
 // Writing is what the volumes of an engine need so that programs can write. Without it, all of them are read-only.

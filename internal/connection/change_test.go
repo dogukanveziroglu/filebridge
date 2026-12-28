@@ -303,7 +303,7 @@ func TestWhatDependsOnAConnection(t *testing.T) {
 				if err != nil {
 					t.Errorf("%d: %v", i, err)
 				}
-				if last := f.calls[len(f.calls)-1]; last != "changed c_1" { // what waits goes on
+				if last := f.calls[len(f.calls)-1]; !strings.HasPrefix(last+" ", "changed c_1 ") { // what waits goes on
 					t.Errorf("%d: the last call was %q", i, last)
 				}
 			}

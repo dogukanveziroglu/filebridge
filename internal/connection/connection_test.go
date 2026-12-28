@@ -216,7 +216,9 @@ func (q fakeQueue) Uses(_ context.Context, id string) (wire.Uses, error) {
 	return q.uses[id], q.queueErr
 }
 
-func (q fakeQueue) Changed(id string) { q.record("changed " + id) }
+func (q fakeQueue) Changed(id string, behind ...string) {
+	q.record(strings.Join(append([]string{"changed", id}, behind...), " "))
+}
 
 func (q fakeQueue) ForgetTrash(_ context.Context, id string) error {
 	q.record("forget the trash of " + id)

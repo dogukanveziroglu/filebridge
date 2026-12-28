@@ -2,7 +2,7 @@ package state
 
 // migrations bring the database from version i to version i+1. A released one is never
 // changed; a change of the tables is a new one at the end.
-var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables, volumeTable, changeTables, usesTable, originColumn, linkTable}
+var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables, volumeTable, changeTables, usesTable, originColumn, linkTable, lensTables}
 
 // Times are milliseconds since 1970. Paths are stored as they are, also when they are not
 // valid UTF-8.
@@ -416,4 +416,24 @@ CREATE TABLE links (
 	problem           TEXT -- JSON; why the last try to take it back has not ended
 ) STRICT;
 CREATE INDEX links_by_place ON links (connection, path);
+`
+
+// lensTables is for connections that are built on another one, see docs/design/lenses.md. Several of them can lead to one server, so the
+// ids of the connections alone do not say any more what a move is and which server a step needs.
+const lensTables = `
+-- 1 for a move whose things go to another server, or are written with another key there: they are copied, and then the originals go to
+-- the trash.
+ALTER TABLE transfers ADD COLUMN apart INTEGER NOT NULL DEFAULT 0;
+UPDATE transfers SET apart = 1 WHERE operation = 'move' AND NOT EXISTS (SELECT 1 FROM json_each(connections) WHERE value = target_connection);
+-- JSON; the target as the user has named it, if the steps have another one, because the sources and the target meet in another connection.
+-- The sources of the request are in the table sources.
+ALTER TABLE transfers ADD COLUMN asked TEXT;
+-- 1 if the user has said that files may go into an encrypted folder as they are, where everybody can read them who can read that folder.
+ALTER TABLE transfers ADD COLUMN unencrypted INTEGER NOT NULL DEFAULT 0;
+-- The connections on the way from source_connection to the server of the source, one in each line. Empty if it is that of source_connection.
+-- For what a program has saved, those behind the connection of its volume, on the way to the server that gets it.
+ALTER TABLE items ADD COLUMN server TEXT NOT NULL DEFAULT '';
+DROP INDEX items_to_do;
+CREATE INDEX items_to_do ON items (transfer, state, source_connection, server, not_before)
+	WHERE state = 'scan' OR state = 'make' OR state = 'queued'; -- as before, SQLite would not use it with IN
 `

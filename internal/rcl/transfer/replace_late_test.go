@@ -35,12 +35,14 @@ func onEachServer(t *testing.T, test func(t *testing.T, kind string, f *faults, 
 }
 
 // newFaultyScene is a scene whose server can refuse a rename.
-func newFaultyScene(t testing.TB, to *target, f *faults) *scene {
+func newFaultyScene(t testing.TB, to *target, f *faults) *scene { return newFaultySceneIn(t, to, f, 0) }
+
+func newFaultySceneIn(t testing.TB, to *target, f *faults, seals password) *scene {
 	t.Helper()
 	if os.Getuid() == 0 {
 		t.Skip("root may write into every folder")
 	}
-	s := newScene(t, to)
+	s := newSceneIn(t, to, seals)
 	f.closed = s.onDisk("")
 	t.Cleanup(func() { _ = os.Chmod(f.closed, 0o700) }) // or nobody could delete it
 	return s
@@ -905,10 +907,11 @@ func TestReplaceAFileThatCouldBeALink(t *testing.T) {
 	}
 }
 
-// A server that copies a file to rename it can give it another time. It is the old file all the same.
+// A server that copies a file to rename it can give it another time. It is the old file all the same, also if nobody knows its size, as that of a
+// damaged file in an encrypted folder.
 func TestReplaceWithAnotherTime(t *testing.T) {
 	t.Parallel()
-	s := newScene(t, webDAV(t, func(root string, w http.ResponseWriter, r *http.Request) bool {
+	server := webDAV(t, func(root string, w http.ResponseWriter, r *http.Request) bool {
 		if r.Method != "MOVE" || strings.HasSuffix(r.URL.Path, ".partial") {
 			return false
 		}
@@ -920,9 +923,15 @@ func TestReplaceWithAnotherTime(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusCreated)
 		return true
-	}))
-	kept, err := s.files.Replace(t.Context(), s.u, s.r, s.old)
-	s.wantReplaced(t, kept, err)
+	})
+	for _, isKnown := range []bool{true, false} {
+		s := newScene(t, server)
+		if !isKnown {
+			s.old.Seen.Size = nil
+		}
+		kept, err := s.files.Replace(t.Context(), s.u, s.r, s.old)
+		s.wantReplaced(t, kept, err)
+	}
 }
 
 // What the queue would take for an answer must not be in an error after which nobody knows.

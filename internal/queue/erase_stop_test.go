@@ -456,6 +456,42 @@ func TestServerAtWorkHoldsUpNobody(t *testing.T) {
 	}
 }
 
+// The same, looked at from the gate: it stays open while a server is at work with a move that nobody wants any more, also if its transfer is
+// not in the list any more. Whether others notice a gate that is shut for a moment is a matter of luck.
+func TestServerAtWorkKeepsItsGateOpen(t *testing.T) {
+	for _, isRemoved := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t)
+			b.files.servers[there].put("big/a", "x")
+			b.files.set(func() { b.files.late = func(Move) time.Duration { return time.Hour } })
+			tr := b.remove(at(there, "big"))
+			time.Sleep(time.Second)
+			b.files.set(func() { b.files.late = nil })
+			if _, err := b.Cancel(t.Context(), tr.ID); err != nil {
+				t.Fatal(err)
+			}
+			if isRemoved {
+				if err := b.Remove(t.Context(), tr.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			time.Sleep(time.Minute)        // the first question can shut it
+			asked := b.files.count("look") // which comes before each question
+			for range 6000 {
+				if shut := b.Shut(at(there, "")); shut != nil {
+					t.Fatalf("removed %v: %+v", isRemoved, shut)
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			if b.files.count("look") < asked+5 {
+				t.Errorf("removed %v: nobody asks any more", isRemoved)
+			}
+			time.Sleep(3 * time.Hour)
+			b.clean(t)
+		})
+	}
+}
+
 // Without the connection, nobody can ask any more.
 func TestEraseAtARemovedConnection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

@@ -172,7 +172,7 @@ func contentOf(ctx context.Context, in io.Reader) (content, error) {
 	if err := drain(ctx, in, hasher); err != nil {
 		return content{}, err
 	}
-	return content{hasher.Size(), hasher.Sums()}, nil
+	return content{size: hasher.Size(), sums: hasher.Sums()}, nil
 }
 
 // looker describes a file that is open, see rcl.Backend.OpenedBack.

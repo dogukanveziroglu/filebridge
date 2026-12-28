@@ -479,6 +479,13 @@ func (w *writable) nameIn(folder wire.Location, l *lines, shown string) (name st
 	return quoted, false
 }
 
+// Written implements Writable.
+func (w *writable) Written(folder Node, name string) (string, bool) {
+	w.writes.mu.Lock()
+	defer w.writes.mu.Unlock()
+	return w.nameIn(w.place(folder.Path), nil, name)
+}
+
 // nameOf is nameIn for something that a program does with a name. A new one is written as the server does it.
 func (w *writable) nameOf(ctx context.Context, folder Node, shown string) (string, error) {
 	c, dir := w.writes, w.place(folder.Path)
@@ -623,6 +630,11 @@ func (w *writable) modeAt(at wire.Location, was Node) fs.FileMode {
 // Room implements Writable.
 func (w *writable) Room() int64 { return w.with.Spool.Room() }
 
+// Longest implements Writable.
+func (w *writable) Longest(folder Node) int {
+	return w.common.files.Room(w.place(folder.Path)).longest()
+}
+
 // Open implements View, for a program that nobody can name.
 func (w *writable) Open(ctx context.Context, file Node) (Reader, error) {
 	return w.OpenFor(ctx, file, Access{}, Program{})
@@ -737,7 +749,7 @@ func (w *writes) baseOf(folder wire.Location, is known) changes.Base {
 	if f, isOurs := w.sent[folder][is.Name]; isOurs && f.isIt(is.Entry) {
 		return f.Base
 	}
-	b := changes.Base{MTime: cmp.Or(is.MTime, is.Listed), IsWeak: is.MTime == nil || nodeOf("", is.Entry, is.said, false).IsWeak}
+	b := changes.Base{Size: changes.NoSize, MTime: cmp.Or(is.MTime, is.Listed), IsWeak: is.MTime == nil || nodeOf("", is.Entry, is.said, false).IsWeak}
 	if is.Size != nil {
 		b.Size = *is.Size
 	}

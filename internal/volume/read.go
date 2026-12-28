@@ -224,7 +224,7 @@ func (c *Common) drop(s *stream) {
 
 // begin opens the file of a reader at a position. Ask has a limit of its own, and until is only for what is left of that after a stream that
 // has failed.
-func (c *Common) begin(j *job, r *reader, off int64, p *place, until time.Time) (*stream, error) {
+func (c *Common) begin(j *job, r *reader, o *outage, off int64, p *place, until time.Time) (*stream, error) {
 	from, at := r.from, r.from.at
 	is := &begun{place: at, when: time.Now()}
 	c.mu.Lock()
@@ -259,7 +259,7 @@ func (c *Common) begin(j *job, r *reader, off int64, p *place, until time.Time) 
 		defer cancel()
 	}
 	err = c.asks(ctx, at, p, func(ctx context.Context) error {
-		began := c.sends(at)
+		began := c.sends(at, o)
 		c.mu.Lock()
 		sent = began
 		c.mu.Unlock()
@@ -297,11 +297,11 @@ func (c *Common) begin(j *job, r *reader, off int64, p *place, until time.Time) 
 		}
 		p.ends()
 		if !sent.IsZero() && isSilence(err) {
-			c.goesSilent(at, err, sent, forAnswer)
+			c.goesSilent(at, o, err, sent, forAnswer)
 		}
 		return nil, &unopened{err, now, said}
 	}
-	c.works(at.Connection)
+	c.works(o)
 	if is.turn != 0 { // nobody knows which of the two files this is
 		c.discards(p, opened)
 		p.ends()
@@ -451,7 +451,8 @@ func (v *view) open(ctx context.Context, file Node, isAlone bool) (opened Reader
 	if hasNoSize(file.Version) {
 		return v.openWhole(ctx, file)
 	}
-	streams := &c.roomOf(at).streams
+	allows, o := c.roomOf(at)
+	streams := &allows.streams
 	c.mu.Lock()
 	r := &reader{view: v, file: file, from: source{at: at, version: file.Version, epoch: c.epoch}, begun: begun{place: at, when: time.Now()}}
 	if file.IsWeak || isAlone {
@@ -502,7 +503,7 @@ func (v *view) open(ctx context.Context, file Node, isAlone bool) (opened Reader
 			p, err = c.enter(streams, at, &j)
 		}
 		if err == nil {
-			s, err = c.begin(&j, r, 0, p, time.Time{})
+			s, err = c.begin(&j, r, o, 0, p, time.Time{})
 		}
 		if err != nil {
 			err = r.learns(err)
@@ -643,7 +644,7 @@ func (g *pull) run() {
 // fill reads what is wanted, from one stream after the other. The last one stays in g.stream, and n is what has come from it.
 func (g *pull) fill() (n int, err error) {
 	c, at := g.view.common, g.from.at
-	r := c.roomOf(at)
+	r, o := c.roomOf(at)
 	quiet := time.Now() // since when nothing has come
 	var until time.Time // the end of the second try
 	isNew, done := false, 0
@@ -658,7 +659,7 @@ func (g *pull) fill() (n int, err error) {
 			if !until.IsZero() {
 				until = quiet.Add(answerLimit)
 			}
-			if g.stream, err = c.begin(&g.job, g.reader, g.off+int64(done), p, until); errors.Is(err, errOther) {
+			if g.stream, err = c.begin(&g.job, g.reader, o, g.off+int64(done), p, until); errors.Is(err, errOther) {
 				continue // it asks for the version of the other one
 			} else if err != nil {
 				return 0, g.learns(err)
@@ -688,7 +689,7 @@ func (g *pull) fill() (n int, err error) {
 			}
 			if isSilence(err) {
 				c.mu.Lock()
-				c.goesSilent(at, err, quiet, forContent)
+				c.goesSilent(at, o, err, quiet, forContent)
 				c.mu.Unlock()
 			}
 			c.gates.Heard(at, err)
@@ -787,6 +788,7 @@ type whole struct {
 	now      wire.Entry
 	isInLine bool
 	sent     time.Time // zero as long as nobody was asked
+	outage   *outage   // nil until then
 	calls    int       // that are on their way; one can go on for longer than programs wait
 }
 
@@ -806,7 +808,7 @@ func (v *view) openWhole(ctx context.Context, file Node) (Reader, error) {
 		return opened(is)
 	}
 	w := c.wholes[at]
-	if w != nil && c.isLost(at, w.sent) {
+	if w != nil && c.isLost(w.outage, w.sent) {
 		w = nil
 	}
 	err := c.isSilent(at, false)
@@ -843,10 +845,11 @@ func (v *view) openWhole(ctx context.Context, file Node) (Reader, error) {
 
 func (v *view) fetchWhole(w *whole, file Node) {
 	c := v.common
-	p, err := c.enter(&c.roomOf(w.at).streams, w.at, &w.job)
+	r, o := c.roomOf(w.at)
+	p, err := c.enter(&r.streams, w.at, &w.job)
 	if err == nil {
 		c.mu.Lock()
-		w.isInLine = false
+		w.isInLine, w.outage = false, o
 		c.mu.Unlock()
 		c.holds(&w.job, p)
 		err = c.asks(context.Background(), w.at, p, func(ctx context.Context) error { return v.askWhole(ctx, w, file) })
@@ -862,7 +865,7 @@ func (v *view) fetchWhole(w *whole, file Node) {
 		delete(c.wholes, w.at)
 	}
 	if !w.sent.IsZero() && isSilence(err) {
-		c.goesSilent(w.at, err, w.sent, forAnswer)
+		c.goesSilent(w.at, o, err, w.sent, forAnswer)
 	}
 	w.ends()
 }
@@ -870,7 +873,7 @@ func (v *view) fetchWhole(w *whole, file Node) {
 // askWhole is the call to the server. As for a list, its result counts also if it comes late.
 func (v *view) askWhole(ctx context.Context, w *whole, file Node) error {
 	c := v.common
-	began := c.sends(w.at)
+	began := c.sends(w.at, w.outage)
 	c.mu.Lock()
 	w.sent = began
 	w.calls++
@@ -899,7 +902,7 @@ func (v *view) askWhole(ctx context.Context, w *whole, file Node) error {
 		c.comes(news{w.at, false})
 	}
 	if err == nil || is.err != nil {
-		c.works(w.at.Connection)
+		c.works(w.outage)
 		if c.epoch == w.epoch {
 			c.keepContent(contentKey{w.at, version}, &is, keptFor)
 		}

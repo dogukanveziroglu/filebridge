@@ -490,7 +490,7 @@ func TestForgottenOriginalKeepsNothingElse(t *testing.T) {
 // out that it is none, so it comes last then.
 func TestOriginalsAreFoundFirst(t *testing.T) {
 	const ofCopies, ofOriginals = queued + " AND place >= 0", queued + " AND place < 0"
-	move := transfer{operation: wire.OperationMove, connections: []string{there}, target: at(other, "in")}
+	move := transfer{operation: wire.OperationMove, connections: []string{there}, target: at(other, "in"), apart: true}
 	for _, test := range []struct {
 		files wire.FileCounts
 		want  []string

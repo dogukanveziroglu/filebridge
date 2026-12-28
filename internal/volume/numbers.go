@@ -55,16 +55,16 @@ type takenNumber struct {
 
 // home is what the number at a place is made of: the connection, the folders and the name. The caller holds the lock.
 func (w *writes) home(at wire.Location) string {
+	if at.Path == "" { // a step can have put another folder where a connection begins that is built on it
+		return at.Connection + ":"
+	}
 	folder, name := folderAndName(at)
 	return w.idOf(folder) + "/" + name
 }
 
 // idOf is what the number of a folder is made of, and everything that is in it: the first place at which it was. The caller holds the lock.
 func (w *writes) idOf(folder wire.Location) string {
-	switch {
-	case folder.Path == "":
-		return folder.Connection + ":"
-	case len(w.touches) == 0:
+	if len(w.touches) == 0 && folder.Path != "" {
 		return folder.Connection + ":/" + folder.Path
 	}
 	home := w.home(folder)

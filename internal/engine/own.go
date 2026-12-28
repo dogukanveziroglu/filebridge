@@ -90,11 +90,11 @@ func (o *ownFiles) MakeFolder(ctx context.Context, at wire.Location) error {
 }
 
 // NewFile implements queue.Files.
-func (o *ownFiles) NewFile(ctx context.Context, at wire.Location) (wire.Entry, error) {
+func (o *ownFiles) NewFile(ctx context.Context, at wire.Location, content []byte) (wire.Entry, error) {
 	if err := o.check(ctx, at); err != nil {
 		return wire.Entry{}, err
 	}
-	return o.files.NewFile(ctx, at)
+	return o.files.NewFile(ctx, at, content)
 }
 
 // SetMode implements queue.Files.
@@ -252,8 +252,7 @@ func (o *ownFiles) Erase(ctx context.Context, e queue.Erase, on queue.Erasing) e
 // interrupted returns the error that has ended an Erase before it has touched any of these things. If that was only an
 // interruption, it says so for each of them, see queue.Erasing.
 func interrupted(ctx context.Context, things []queue.Erased, on queue.Erasing, err error) error {
-	switch code := wire.CodeOf(err); {
-	case ctx.Err() != nil, code == wire.CodeRemoteUnreachable, code == wire.CodeRemoteTimeout, errors.Is(err, queue.ErrAtWork):
+	if queue.WasInterrupted(ctx, err) {
 		for _, thing := range things {
 			on.Ended(thing.Name, false, err)
 		}
@@ -312,11 +311,11 @@ func (o *ownFiles) Has(ctx context.Context, at wire.Location) (bool, error) {
 }
 
 // IsLocal implements queue.Files.
-func (o *ownFiles) IsLocal(connection string) bool { return o.files.IsLocal(connection) }
+func (o *ownFiles) IsLocal(at wire.Location) bool { return o.files.IsLocal(at) }
 
 // Names implements queue.Files.
-func (o *ownFiles) Names(ctx context.Context, connection string) (queue.Names, error) {
-	return o.files.Names(ctx, connection)
+func (o *ownFiles) Names(ctx context.Context, at wire.Location) (queue.Names, error) {
+	return o.files.Names(ctx, at)
 }
 
 // Commit implements queue.Files.

@@ -2,6 +2,7 @@ package queue
 
 import (
 	"database/sql"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +21,9 @@ import (
 //
 // A move to another connection takes its sources away from the beginning, like a delete, and is a copy for its target.
 // In the database, the items of its copies stand for the originals too.
+//
+// Two connections can lead to one place. So all of this is about where things are at the servers, see covering, and only the texts have
+// the places that the user knows.
 
 // place is a path as it is compared here: without case, because nobody has asked the server for its
 // rules yet. That can refuse too much, but never too little.
@@ -43,17 +47,20 @@ type places struct {
 	around map[place]wire.Location // every folder above one of them, with that one
 }
 
-func (all *places) add(at wire.Location) {
+func (all *places) add(at wire.Location) { all.addAs(at, at) }
+
+// addAs adds a place that people know as another one.
+func (all *places) addAs(at, known wire.Location) {
 	if all.at == nil {
 		all.at, all.around = map[place]wire.Location{}, map[place]wire.Location{}
 	}
 	p := placeOf(at)
-	all.at[p] = at
+	all.at[p] = known
 	for p, ok := p.above(); ok; p, ok = p.above() {
 		if _, known := all.around[p]; known {
 			return // and so are those above it
 		}
-		all.around[p] = at
+		all.around[p] = known
 	}
 }
 
@@ -66,6 +73,16 @@ func (all *places) holder(other wire.Location) (wire.Location, bool) {
 		}
 	}
 	return wire.Location{}, false
+}
+
+// within returns one of the places that is the same as another one or below it.
+func (all *places) within(other wire.Location) (wire.Location, bool) {
+	p := placeOf(other)
+	if at, found := all.at[p]; found {
+		return at, true
+	}
+	at, found := all.around[p]
+	return at, found
 }
 
 // meet returns the one of the places that is the same as another one, above it or below it.
@@ -88,6 +105,7 @@ type request struct {
 	// isBesideTrash says that the request takes nothing away that is in a trash or above one, so no erase is in its way.
 	isBesideTrash bool
 	awaited       string // the items for which programs wait, as JSON
+	of            *covering
 
 	// also belongs to the transaction that writes the transfer down. It comes last, and can be nil.
 	also func(tx *sql.Tx) error
@@ -100,7 +118,7 @@ type request struct {
 // of its transfer count too, but not what others have saved.
 func (s *Service) toSave(t transfer, at wire.Location) request {
 	t.n = 0
-	return request{transfer: t, isSaving: true, isBesideTrash: !isInTrash(at.Path), awaited: s.awaitedItems()}
+	return request{transfer: t, isSaving: true, isBesideTrash: !isInTrash(at.Path), awaited: s.awaitedItems(), of: s.covering()}
 }
 
 // use notes the places that the request works with.
@@ -110,12 +128,12 @@ func (q *request) use() {
 		operation = q.operationName()
 	}
 	for _, it := range q.items {
-		q.add(it.source, it.how != byCopy || q.takesAway())
+		q.add(it.source, kindOf(it.kind), it.how != byCopy || q.takesAway())
 		leaves := it.source // for the trash beside it
 		if it.how != toTrash {
 			goal := it.goal(q.transfer)
 			replaces := it.how == byCopy && q.replaces()
-			q.add(goal, replaces || it.how == toErase)
+			q.add(goal, kindOf(it.kind), replaces || it.how == toErase)
 			switch {
 			case replaces:
 				leaves = goal
@@ -124,19 +142,50 @@ func (q *request) use() {
 			}
 		}
 		for _, at := range trashOf(leaves, operation) {
-			q.add(at, false)
+			q.add(at, wire.Folder, false)
 		}
 	}
 }
 
-func (q *request) add(at wire.Location, goes bool) {
-	q.touches.add(at)
-	if goes {
-		q.takes.add(at)
+func (q *request) add(at wire.Location, kind wire.EntryKind, goes bool) {
+	for _, place := range q.of.of(at, kind) {
+		q.touches.addAs(place, at)
+		if goes {
+			q.takes.addAs(place, at)
+		}
+		if q.copies() && isInTrash(at.Path) {
+			q.inTrash.addAs(place, at)
+		}
 	}
-	if q.copies() && isInTrash(at.Path) {
-		q.inTrash.add(at)
+}
+
+// kindOf is the kind of an item for covering, or "" if that does not tell the form of a name.
+func kindOf(stored string) wire.EntryKind {
+	switch stored {
+	case file:
+		return wire.File
+	case dir, tree:
+		return wire.Folder
 	}
+	return ""
+}
+
+// meet returns the one of the places of the request that is the same as another one at a server, above it or below it.
+func (q *request) meet(all *places, other wire.Location) (wire.Location, bool) {
+	for _, place := range q.of.of(other, "") {
+		if mine, found := all.meet(place); found {
+			return mine, true
+		}
+	}
+	return wire.Location{}, false
+}
+
+// isWithin reports whether one of the places of the request is at another one at a server, or below it.
+func (q *request) isWithin(other wire.Location) bool {
+	return slices.ContainsFunc(q.of.of(other, ""), func(place wire.Location) bool {
+		_, isIt := q.touches.within(place)
+		return isIt
+	})
 }
 
 // trashOf returns the folders in the trash into which something can go that is deleted or replaced. Which one
@@ -259,6 +308,9 @@ func (q *request) refuseOthers(tx *sql.Tx) error {
 	if err := q.others(tx, q.compare); err != nil {
 		return err
 	}
+	if err := q.refuseHeld(tx); err != nil {
+		return err
+	}
 	for _, at := range q.takes.at {
 		// It is not at the name of its upload, so the paths do not tell.
 		id, isPartial := partialID(at.Path)
@@ -340,7 +392,7 @@ func (q *request) compare(w work) error {
 		touches, takes = &q.inTrash, &places{}
 	}
 	for _, at := range w.places() {
-		if mine, found := takes.meet(at); found && !(q.erases() && w.isBesideErase(at)) {
+		if mine, found := q.meet(takes, at); found && !(q.erases() && w.isBesideErase(at)) {
 			return w.errInTheWay(q.asShown(mine), true)
 		}
 	}
@@ -353,7 +405,7 @@ func (q *request) compare(w work) error {
 		}
 	}
 	for _, at := range w.goes() {
-		if mine, found := touches.meet(at); found && !(q.erases() && w.isBesideErase(at)) {
+		if mine, found := q.meet(touches, at); found && !(q.erases() && w.isBesideErase(at)) {
 			return w.errInTheWay(q.asShown(mine), false)
 		}
 	}

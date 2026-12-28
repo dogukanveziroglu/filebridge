@@ -495,7 +495,7 @@ type vagueServer struct {
 	made    []string
 }
 
-func (s *vagueServer) Names(context.Context, string) (queue.Names, error) { return s.names, nil }
+func (s *vagueServer) Names(context.Context, wire.Location) (queue.Names, error) { return s.names, nil }
 func (s *vagueServer) List(context.Context, wire.Location) (wire.Listing, error) {
 	return s.listing, s.listErr
 }

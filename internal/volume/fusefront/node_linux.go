@@ -388,7 +388,7 @@ func (i *inode) Statfs(ctx context.Context, out *fuse.StatfsOut) syscall.Errno {
 	out.Blocks, out.Bfree = uint64(total/block), uint64(min(free, total)/block)
 	out.Bavail = out.Bfree
 	if w := i.tree.writing; w != nil {
-		out.NameLen = volume.LongestName
+		out.NameLen = uint32(w.view.Longest(i.now()))
 		out.Bavail = min(out.Bfree, uint64(max(w.view.Room(), 0)/block)) // programs that ask before they copy believe this one
 	}
 	return 0

@@ -426,7 +426,7 @@ func (m *volumeModel) getsName(t *modelThing) {
 		time.Sleep(10 * time.Second)
 	}
 	for _, one := range all {
-		if path := join(folder, one.Name); m.disk[path] == nil && changes.IsConflict(one.Name, name) && one.Size == int64(len(t.text)) && one.MTime != nil && one.MTime.Equal(t.time) {
+		if path := join(folder, one.Name); m.disk[path] == nil && changes.IsConflict(longestName, one.Name, name) && one.Size == int64(len(t.text)) && one.MTime != nil && one.MTime.Equal(t.time) {
 			m.met.meets("a file that was replaced has got another name")
 			t.isItsOwn()
 			m.isAnother(t)

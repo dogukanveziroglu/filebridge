@@ -212,6 +212,7 @@ func (u *Unsent) Retry(ctx context.Context, id string, how wire.RetryChange) (wi
 	if err := u.isAllThere(ctx, id); err != nil {
 		return wire.Change{}, err
 	}
+	ignoresCase := u.rulesAt(ctx, id, how.Path)
 	err := u.step(ctx, id, func(tx *sql.Tx, c changes.Change) ([]int64, error) {
 		switch {
 		case c.State == wire.ChangeKept:
@@ -223,8 +224,7 @@ func (u *Unsent) Retry(ctx context.Context, id string, how wire.RetryChange) (wi
 		if how.Path != "" && how.Path != c.At.Path {
 			to = &wire.Location{Connection: c.At.Connection, Path: how.Path}
 		}
-		// It stays the same server, so what is known about its names is still true.
-		err := changes.Retry(tx, c.N, to, c.IgnoreCase, how.Force, time.Now())
+		err := changes.Retry(tx, c.N, to, ignoresCase(c), how.Force, time.Now())
 		if !errors.Is(err, changes.ErrSending) || to != nil {
 			return nil, err
 		}
@@ -237,6 +237,23 @@ func (u *Unsent) Retry(ctx context.Context, id string, how wire.RetryChange) (wi
 		return wire.Change{}, err
 	}
 	return u.Get(ctx, id)
+}
+
+// rulesAt says whether names that differ only in case are one at another path for a change. A connection can show folders of several servers side by
+// side, and nobody sees such names in an encrypted one. If nobody can say it soon, it is as at the first place, which mostly is at the same server.
+func (u *Unsent) rulesAt(ctx context.Context, id, path string) func(c changes.Change) bool {
+	asWas := func(c changes.Change) bool { return c.IgnoreCase }
+	was, err := u.Get(ctx, id)
+	if err != nil || path == "" || path == was.Path || u.service.cfg.Writing == nil {
+		return asWas
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	is, err := u.service.cfg.Writing.Steps.IgnoresCase(ctx, wire.Location{Connection: was.Connection, Path: path})
+	if err != nil {
+		return asWas
+	}
+	return func(changes.Change) bool { return is }
 }
 
 // isAllThere waits until all of a version is on the disk that was cut off, because the queue reads it from there. The rest of a large file

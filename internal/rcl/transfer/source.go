@@ -2,14 +2,24 @@ package transfer
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	stdhash "hash"
 	"io"
+	"maps"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
+	"github.com/rclone/rclone/backend/chunker"
+	"github.com/rclone/rclone/backend/compress"
+	"github.com/rclone/rclone/backend/crypt"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/hash"
 	"github.com/rclone/rclone/fs/operations"
@@ -27,12 +37,20 @@ type source struct {
 	sums    hash.Set // which hashes to take
 	hidden  bool     // do not tell the target the hash that the server of the source knows
 	item    string
+	kind    string // the type that the target hears, or "" for that of the file
 	// last runs before the target gets the end of the file. Its error ends the upload.
 	last func() error
 
+	turn *queue.Turn // how the bytes are changed on their way, or nil
+	size int64       // with turn: of what the target gets, or -1
+
 	mu    sync.Mutex
 	first *reading
+	seal  func(plain io.Reader) io.Reader // that of turn.NewSeal, see again
 }
+
+// String is for the log of rclone, which says for example that this cannot be copied.
+func (s *source) String() string { return rcl.NameInLog(s.Object) }
 
 // reading is one way through a file. Its reader can be in another goroutine than those who
 // want the result.
@@ -41,17 +59,54 @@ type reading struct {
 	want   int64        // the size of the file, or -1
 	last   func() error // see source; nil after it has run
 	failed error        // what has ended the reading
+	plain  *plainHash   // nil if nothing is sealed
 
 	mu     sync.Mutex
 	hasher *hash.MultiHasher
 	size   int64
 	ended  bool
+	sealed string // the hash of all that was sealed, once the target has all of it
 }
 
 // content is what somebody has read from a file, from its start to its end.
 type content struct {
-	size int64
-	sums map[hash.Type]string
+	size  int64
+	sums  map[hash.Type]string
+	plain string // see queue.Receipt
+}
+
+// turned makes the source one whose bytes are changed on their way. target is the path of the copy.
+//
+// From a source that is sealed, the target hears nothing about the plain file: no hash, no type and no range of it. Some services even look
+// for a file with such a hash, and store that one instead (backend/pikpak/helper.go:286). From one that is opened, a hash would be that of
+// other bytes than the target gets.
+func (s *source) turned(turn *queue.Turn, target string) error {
+	if turn == nil {
+		return nil
+	}
+	s.turn, s.size, s.hidden, s.kind = turn, s.Object.Size(), true, unknownKind
+	if turn.NewSeal == nil { // the source has a name that says nothing
+		s.kind = fs.MimeTypeFromName(target)
+	}
+	if s.size < 0 {
+		return nil
+	}
+	var err error
+	s.size, err = turn.Size(s.size)
+	return err
+}
+
+// unknownKind is the type of a file of which the target hears nothing else.
+const unknownKind = "application/octet-stream"
+
+var errNoRange = wire.Errorf(wire.CodeInternal, "an encrypted file can only be read from its start to its end")
+
+// Size implements fs.ObjectInfo. It is that of the file at the target.
+func (s *source) Size() int64 {
+	if s.turn != nil {
+		return s.size
+	}
+	return s.Object.Size()
 }
 
 // Open reads the file. The first time is rclone's Copy, which hands the data to the target.
@@ -60,7 +115,14 @@ func (s *source) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadClo
 	for _, option := range options {
 		switch option.(type) {
 		case *fs.RangeOption, *fs.SeekOption:
-			return s.Object.Open(ctx, options...)
+			if s.turn != nil {
+				return nil, errNoRange
+			}
+			in, err := s.Object.Open(ctx, options...)
+			if err != nil {
+				return nil, err
+			}
+			return &noted{ReadCloser: in}, nil
 		}
 	}
 	ctx, ci := fs.AddConfig(ctx)
@@ -70,8 +132,13 @@ func (s *source) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadClo
 		// may not fit.
 		ci.LowLevelRetries = 1
 	}
-	in, err := operations.Open(ctx, s.Object, options...)
+	opened, err := operations.Open(ctx, s.Object, options...)
 	if err != nil {
+		return nil, err
+	}
+	in := &noted{ReadCloser: opened}
+	if err := in.compareWith(ctx, s.Object); err != nil {
+		_ = in.Close()
 		return nil, err
 	}
 	hasher, err := hash.NewMultiHasherTypes(s.sums)
@@ -80,6 +147,12 @@ func (s *source) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadClo
 		return nil, err
 	}
 	r := &reading{ReadCloser: in, want: s.Size(), hasher: hasher}
+	if s.turn != nil {
+		if err := s.change(r); err != nil {
+			_ = in.Close()
+			return nil, err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.first != nil {
@@ -94,6 +167,136 @@ func (s *source) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadClo
 		}
 	}
 	return r, nil
+}
+
+var errDamaged = wire.Errorf(wire.CodeRemoteError, "the file is damaged at the source: its content is not what was stored there")
+
+// noted is the content of a source as rclone reads it.
+type noted struct {
+	io.ReadCloser
+	sums   map[hash.Type]string // that the content should have
+	hasher *hash.MultiHasher
+	failed error
+}
+
+// compareWith makes the reading fail at its end if the content does not have the hash that a chunker or a compress has noted when it stored
+// the file. Neither compares it by itself.
+func (c *noted) compareWith(ctx context.Context, o fs.Object) error {
+	c.sums = map[hash.Type]string{}
+	for {
+		switch part := o.(type) {
+		case *crypt.Object:
+			return nil // what is below has other content
+		case *chunker.Object:
+			note, parts := rcl.PartsOf(part)
+			if len(parts) == 0 || note == nil && len(parts) == 1 { // it is not in parts, and only a compress below can have noted something
+				o = part.UnWrap()
+				continue
+			}
+			c.sums[hash.MD5], c.sums[hash.SHA1] = "", "" // not the types of the backend: it names none if the server below knows none
+		case *compress.Object:
+			c.sums[hash.MD5] = ""
+		default:
+			if wrapped, ok := o.(fs.ObjectUnWrapper); ok {
+				o = wrapped.UnWrap()
+				continue
+			}
+		}
+		break
+	}
+	for t := range c.sums {
+		if sum, err := askForHash(ctx, o, t); err == nil && sum != "" {
+			c.sums[t] = sum
+		} else {
+			delete(c.sums, t)
+		}
+	}
+	if len(c.sums) == 0 {
+		return nil
+	}
+	var err error
+	c.hasher, err = hash.NewMultiHasherTypes(hash.NewHashSet(slices.Collect(maps.Keys(c.sums))...))
+	return err
+}
+
+func (c *noted) Read(p []byte) (n int, err error) {
+	if c.failed != nil {
+		return 0, c.failed
+	}
+	defer func() {
+		// What unpacks a file of a compress can panic over one wrong byte (gunzip.go:623 in sgzip). rclone reads ahead in a goroutine of its
+		// own, where this would end the engine.
+		if cause := recover(); cause != nil {
+			fs.Errorf(nil, "Reading a source has panicked: %v", cause)
+			c.failed = errDamaged
+			n, err = 0, errDamaged
+		}
+	}()
+	n, err = c.ReadCloser.Read(p)
+	if c.hasher == nil {
+		return n, err
+	}
+	_, _ = c.hasher.Write(p[:n]) // cannot fail
+	if errors.Is(err, io.EOF) {
+		for t, is := range c.hasher.Sums() {
+			if !strings.EqualFold(is, c.sums[t]) {
+				c.failed = errDamaged
+				return n, errDamaged
+			}
+		}
+	}
+	return n, err
+}
+
+// change puts turn between the file and whoever reads it.
+func (s *source) change(r *reading) (err error) {
+	from := r.ReadCloser
+	out := io.Reader(from)
+	if s.turn.Open != nil {
+		if out, err = s.turn.Open(out); err != nil {
+			return err
+		}
+	}
+	if s.turn.NewSeal != nil {
+		seal, err := s.sealing(nil)
+		if err != nil {
+			return err
+		}
+		r.plain = &plainHash{out, sha256.New()}
+		out = seal(r.plain)
+	}
+	r.ReadCloser = struct {
+		io.Reader
+		io.Closer
+	}{out, from}
+	return nil
+}
+
+// sealing returns what seals for the target. All that is read for one attempt goes through one, because some backends read a file twice, and
+// both times it has to be the same. begin is that of queue.Turn: then nothing that is read may be sent, see takeUp.
+func (s *source) sealing(begin []byte) (func(plain io.Reader) io.Reader, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seal != nil {
+		return s.seal, nil
+	}
+	seal, err := s.turn.NewSeal(begin)
+	if err == nil {
+		s.seal = seal
+	}
+	return seal, err
+}
+
+// plainHash takes the hash of what it reads.
+type plainHash struct {
+	io.Reader
+	stdhash.Hash
+}
+
+func (p *plainHash) Read(b []byte) (int, error) {
+	n, err := p.Reader.Read(b)
+	_, _ = p.Write(b[:n]) // cannot fail
+	return n, err
 }
 
 // Read ends with an error if the file does not have the size that it should have. After a
@@ -115,7 +318,9 @@ func (r *reading) Read(p []byte) (int, error) {
 		more, err = r.ReadCloser.Read(make([]byte, 1))
 	}
 	ended := errors.Is(err, io.EOF)
-	if r.want >= 0 && (size > r.want || ended && size < r.want) {
+	if errors.Is(err, errDamaged) {
+		r.failed = err // and the target does not get the last bytes
+	} else if r.want >= 0 && (size > r.want || ended && size < r.want) {
 		r.failed = errChanged
 	} else if r.last != nil && (ended || size == r.want) {
 		r.failed, r.last = r.last(), nil // the target does not have these bytes yet
@@ -127,6 +332,9 @@ func (r *reading) Read(p []byte) (int, error) {
 	defer r.mu.Unlock()
 	_, _ = r.hasher.Write(p[:n]) // cannot fail
 	r.size, r.ended = size, r.ended || ended
+	if r.plain != nil && (ended || size == r.want) {
+		r.sealed = hex.EncodeToString(r.plain.Sum(nil))
+	}
 	return n, err
 }
 
@@ -136,11 +344,11 @@ func (r *reading) hasEnded() bool {
 	return r.ended
 }
 
-// again forgets what was read, for another try.
+// again forgets what was read, for another try. That one seals with a new random number.
 func (s *source) again() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.first = nil
+	s.first, s.seal = nil, nil
 }
 
 // content returns what the target was given.
@@ -159,7 +367,7 @@ func (s *source) content() (content, error) {
 	} else if want < 0 && !r.ended {
 		return content{}, wire.Errorf(wire.CodeRemoteError, "the source was not read to its end")
 	}
-	return content{r.size, r.hasher.Sums()}, nil
+	return content{r.size, r.hasher.Sums(), r.sealed}, nil
 }
 
 // Hash is for backends that want to know a hash before the upload.
@@ -180,12 +388,34 @@ func (s *source) ModTime(ctx context.Context) time.Time {
 }
 
 // MimeType comes from the real name, because a temporary one says nothing.
-func (s *source) MimeType(ctx context.Context) string { return fs.MimeType(ctx, s.Object) }
+func (s *source) MimeType(ctx context.Context) string {
+	if s.kind != "" {
+		return s.kind
+	}
+	return fs.MimeType(ctx, s.Object)
+}
 
 // Metadata is only asked for if the target can keep the marker of the upload.
 func (s *source) Metadata(context.Context) (fs.Metadata, error) {
-	return fs.Metadata{marker: s.item}, nil
+	metadata := fs.Metadata{marker: s.item}
+	if s.turn == nil || s.turn.NewSeal == nil || s.turn.Head == 0 || s.turn.Head > mostHead {
+		return metadata, nil
+	}
+	seal, err := s.sealing(nil)
+	if err != nil {
+		return nil, err
+	}
+	head, err := io.ReadAll(io.LimitReader(seal(strings.NewReader("")), s.turn.Head))
+	metadata[headMarker] = hex.EncodeToString(head)
+	return metadata, err
 }
+
+// headMarker is the metadata with the first bytes of an encrypted file, for takeUp. It says nothing that the file does not say to everybody who
+// can read it. mostHead is how long it can be: enough for a file with one key, and a store keeps little more than a thousand of such letters.
+const (
+	headMarker = "filebridgehead"
+	mostHead   = 64
+)
 
 // slowestDisk is how many bytes per second a server reads at least to compute a hash.
 const slowestDisk = 10 << 20

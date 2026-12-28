@@ -100,6 +100,8 @@ func (r *reports) all() queue.Relocating {
 		Seal:  func() error { return r.report(r.on.Seal) },
 		Moved: func(p wire.ObjectProgress) { _ = r.report(func() error { r.on.Moved(p); return nil }) },
 		Warn:  func(text string) { _ = r.report(func() error { r.on.Warn(r.clean(text)); return nil }) },
+		// They write nothing down.
+		Beside: r.on.Beside, FolderOf: r.on.FolderOf,
 	}
 }
 

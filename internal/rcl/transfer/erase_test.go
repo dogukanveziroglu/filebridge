@@ -434,6 +434,7 @@ func takeUntouched(t testing.TB, root string, before map[string]string, ended ma
 
 func TestNothingBeginsAfterTheEndOfTheCall(t *testing.T) {
 	t.Parallel()
+	errSignIn, errHostKey := wire.Errorf(wire.CodeRemoteAuthFailed, "x"), wire.Errorf(wire.CodeTrustRequired, "x")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	for name, test := range map[string]struct {
@@ -443,6 +444,7 @@ func TestNothingBeginsAfterTheEndOfTheCall(t *testing.T) {
 		end error // of what has not begun
 	}{
 		"cancelled": {ctx, context.Canceled, false, context.Canceled}, "at work": {t.Context(), errAtWork, false, errAtWork},
+		"another sign-in": {t.Context(), errSignIn, false, errSignIn}, "a new host key": {t.Context(), errHostKey, false, errHostKey},
 		"another reason": {t.Context(), errOther("x"), false, nil}, "no error": {t.Context(), nil, false, nil}, "a question": {ctx, context.Canceled, true, nil},
 	} {
 		n := &news{}

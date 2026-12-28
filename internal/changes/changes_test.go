@@ -492,7 +492,7 @@ func TestKept(test *testing.T) {
 		t.Errorf("it is %s, and %v are sent", is.State, items)
 	}
 	t.do(func(tx *sql.Tx) error {
-		if some, err := Unsent(tx); len(some) > 0 || err != nil {
+		if some, err := Unsent(tx, ""); len(some) > 0 || err != nil {
 			t.Errorf("it is in the way of others: %+v, %v", some, err)
 		}
 		_, err := Rename(tx, c.N, New{At: place("a.docx"), Base: &Base{Size: 3}}, t.now)
@@ -502,6 +502,14 @@ func TestKept(test *testing.T) {
 	if is, items := t.get(c), t.takes(); is.Base == nil || is.Base.Size != 3 || items[c.N] == 0 {
 		t.Errorf("with a real name it is %+v, and %v are sent", is, items)
 	}
+	t.do(func(tx *sql.Tx) error {
+		all, err := Unsent(tx, "")
+		others, othersErr := Unsent(tx, c.At.Connection)
+		if len(all) != 1 || len(others) != 0 {
+			t.Errorf("with a real name, %d are in the way of others, and %d that were not saved through this connection", len(all), len(others))
+		}
+		return errors.Join(err, othersErr)
+	})
 }
 
 // Somebody else has saved the file. Ours goes beside it, and whoever saves again finds it there.
@@ -996,8 +1004,11 @@ func TestConflictName(t *testing.T) {
 		t.Errorf("a long name becomes %q", got)
 	}
 	for _, name := range []string{"letter.odt", ".bashrc", "Dr. Smith", "a (conflict of interest).odt", ConflictName("letter.odt", at, 7), long} {
-		if got := ConflictName(name, at, 12); !IsConflict(got, name) || IsConflict(got, "x"+name) || IsConflict("old "+name, name) {
-			t.Errorf("nobody can tell which name has become %q", got)
+		for _, longest := range []int{longestName, 143, 40} { // it is shorter in an encrypted folder
+			got := ConflictNameUpTo(longest, name, at, 12)
+			if !IsConflict(longest, got, name) || IsConflict(longest, got, "x"+name) || IsConflict(longest, "old "+name, name) {
+				t.Errorf("with %d bytes, nobody can tell which name has become %q", longest, got)
+			}
 		}
 	}
 }

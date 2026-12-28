@@ -33,6 +33,7 @@ type memory struct {
 	open     int
 	space    wire.Space
 	room     int64            // of a writable one; 0 is no limit
+	longest  int              // of its names, or 0
 	isShared bool             // see volume.Writable
 	openers  []volume.Program // those that have opened a file, see volume.Noter
 }

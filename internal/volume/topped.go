@@ -53,6 +53,11 @@ func (t topped) isSure(ctx context.Context, at wire.Location, err error) error {
 	if len(tops) == 0 {
 		return err
 	}
+	for place := at; !slices.Contains(tops, place); place = folderOf(place) {
+		if t.isPart(place) { // it is always there, unless its disk is missing
+			tops = append(tops, place)
+		}
+	}
 	for place := at; !slices.Contains(tops, place); {
 		place = folderOf(place)
 		if isThere, problem := t.isThere(ctx, at, place); problem != nil {
@@ -79,8 +84,9 @@ const noTop = "the server does not have the folder that this volume shows: %w"
 // isThere looks for a place, to find out whether something at it or below it is gone.
 func (t topped) isThere(ctx context.Context, at, place wire.Location) (bool, error) {
 	is, err := t.Files.Look(ctx, place)
-	if code := wire.CodeOf(err); place != at && (code == wire.CodeRemoteDenied || code == wire.CodeRemoteError) {
-		// Many servers can only be asked for a list of the folder above, and that can be one that this user may not read.
+	if code := wire.CodeOf(err); place != at && (code == wire.CodeRemoteDenied || code == wire.CodeRemoteError) || err == nil && t.isPart(place) {
+		// Many servers can only be asked for a list of the folder above, and that can be one that this user may not read. And about a part,
+		// only a list asks its server.
 		is.Kind = wire.Folder
 		_, err = t.Files.List(ctx, place)
 	}
@@ -93,6 +99,12 @@ func (t topped) isThere(ctx context.Context, at, place wire.Location) (bool, err
 		return false, wire.Errorf(wire.CodeRemoteError, "nobody can say whether %q is gone, because %q is a link that can lead nowhere", at.Path, place.Path)
 	}
 	return true, nil
+}
+
+// isPart reports whether a folder is one of those that a connection shows side by side. A look at such a one asks no server.
+func (t topped) isPart(at wire.Location) bool {
+	way := t.Files.Room(at).Way
+	return way != "" && at.Path != "" && way != t.Files.Room(folderOf(at)).Way
 }
 
 // topsOf returns the folders with a place in them that a front shows. Its volume can be off or removed since: a container can still use its

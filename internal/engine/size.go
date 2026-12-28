@@ -155,10 +155,11 @@ func (c *realCore) Check(ctx context.Context, id string) (wire.Check, error) {
 		err := c.runtime.UseSoon(ctx, id, func(context.Context, *rcl.Backend) error { return nil })
 		return wire.Check{Complete: err == nil}, err
 	}
-	renewed, failed := c.queue.Renewed(id), c.queue.Past(id)
+	root := wire.Location{Connection: id}
+	renewed, failed := c.queue.Renewed(root), c.queue.Past(id)
 	check, err := c.Service.Check(ctx, id)
 	at := wire.Location{Connection: id, Path: anyName}
-	if c.queue.Renewed(id) != renewed {
+	if c.queue.Renewed(root) != renewed {
 		return check, err // it can be about the password from before, and each more question would send the new one
 	}
 	isShut := c.queue.Shut(at) != nil

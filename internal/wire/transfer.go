@@ -66,6 +66,8 @@ type NewTransfer struct {
 	OnConflict string `json:"on_conflict,omitempty"` // not for a delete
 	// Origin is that of the transfer. No client can say it.
 	Origin string `json:"-"`
+	// Unencrypted says that things go into an encrypted folder as they are, past the connection that would encrypt them.
+	Unencrypted bool `json:"unencrypted,omitzero"`
 }
 
 // TransferState is what a transfer as a whole is doing.

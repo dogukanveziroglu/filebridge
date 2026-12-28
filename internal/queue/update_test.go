@@ -88,8 +88,48 @@ func TestJudge(t *testing.T) {
 		{"back from there", file(1, time.Date(1715, 6, 13, 0, 25, 26, 290448384, time.UTC)), file(1, time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC)), 1, isUnchanged},
 		{"a second more", file(1, time.Date(2110, 1, 2, 0, 0, 1, 0, time.UTC)), file(1, time.Date(1973, 11, 25, 17, 31, 44, 0, time.UTC)), time.Second, isChanged},
 	} {
-		if got := judge(test.source, test.target, test.step); got != test.want {
+		if got := judge(test.source, test.target, test.step, 0); got != test.want {
 			t.Errorf("%s: %d, want %d", test.name, got, test.want)
+		}
+	}
+}
+
+// In an encrypted folder, a file without a size is damaged, whatever is known of the source. It does not count as unchanged, and if it stays, the
+// text says what it is.
+func TestJudgeADamagedFile(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	size, old, late := new(int64(1)), new(now.Add(-time.Hour)), new(now.Add(time.Hour))
+	const damage = ", but is damaged: no encrypted file has its size"
+	for name, test := range map[string]struct {
+		source  *int64
+		target  wire.Entry
+		step    time.Duration
+		longest int
+		want    verdict
+		text    string // if the file stays
+	}{
+		"the same time":                       {size, wire.Entry{MTime: &now}, 1, 143, isChanged, ""},
+		"the same time, no size here":         {nil, wire.Entry{MTime: &now}, 1, 143, isChanged, ""},
+		"no size here, and it is whole":       {nil, wire.Entry{Size: size, MTime: &now}, 1, 143, isUnchanged, ""},
+		"no size here, and not encrypted":     {nil, wire.Entry{MTime: &now}, 1, 0, isUnchanged, ""},
+		"an online document":                  {size, wire.Entry{MTime: &now}, 1, 0, isUnchanged, ""},
+		"an older one":                        {nil, wire.Entry{MTime: old}, 1, 143, isChanged, ""},
+		"a newer one":                         {size, wire.Entry{MTime: late}, 1, 143, isOlder, `"x" at the target is newer (2023-11-14 23:13:20 there, 2023-11-14 22:13:20 here, in UTC)` + damage},
+		"a newer online document":             {size, wire.Entry{MTime: late}, 1, 0, isOlder, `"x" at the target is newer (2023-11-14 23:13:20 there, 2023-11-14 22:13:20 here, in UTC)`},
+		"a target that keeps no times":        {size, wire.Entry{MTime: &now}, 0, 143, isUnknown, `"x" exists already at the target` + damage + `, and nobody can tell which of the two is newer`},
+		"a whole one, and no times are there": {size, wire.Entry{Size: size, MTime: &now}, 0, 143, isUnknown, `"x" exists already at the target, and nobody can tell which of the two is newer`},
+	} {
+		source := wire.Entry{Size: test.source, MTime: &now}
+		got := judge(source, test.target, test.step, test.longest)
+		if got != test.want {
+			t.Errorf("%s: %d, want %d", name, got, test.want)
+			continue
+		}
+		if test.text == "" {
+			continue
+		}
+		if text := got.reason(source, test.target, "x", test.longest); text != test.text {
+			t.Errorf("%s: %s", name, text)
 		}
 	}
 }
@@ -98,12 +138,12 @@ func TestJudge(t *testing.T) {
 func TestReasonWithFractions(t *testing.T) {
 	source, target := time.Unix(5000, 0), time.Unix(5000, 120000000)
 	want := `"x" at the target is newer (1970-01-01 01:23:20.12 there, 1970-01-01 01:23:20 here, in UTC)`
-	if got := isOlder.reason(wire.Entry{MTime: &source}, wire.Entry{MTime: &target}, "x"); got != want {
+	if got := isOlder.reason(wire.Entry{MTime: &source}, wire.Entry{MTime: &target}, "x", 0); got != want {
 		t.Errorf("got %s", got)
 	}
 	target = time.Unix(5001, 120000000)
 	want = `"x" at the target is newer (1970-01-01 01:23:21 there, 1970-01-01 01:23:20 here, in UTC)`
-	if got := isOlder.reason(wire.Entry{MTime: &source}, wire.Entry{MTime: &target}, "x"); got != want {
+	if got := isOlder.reason(wire.Entry{MTime: &source}, wire.Entry{MTime: &target}, "x", 0); got != want {
 		t.Errorf("got %s", got)
 	}
 }

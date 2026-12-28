@@ -27,7 +27,7 @@ type shelf struct {
 	s       versioned
 	at      string // the connection
 	key     string
-	path    string // if that is not the same
+	path    string // that of the thing in the connection, if it is not the key
 	kind    wire.EntryKind
 	size    *int64
 	parts   [][]queue.Object
@@ -36,6 +36,8 @@ type shelf struct {
 	counted queue.Counted
 	warned  []string
 	stop    chan struct{}
+	beside  func(name string, number int, fits func(string) bool) (file, folder string, err error)
+	twin    func(name string) string // FolderOf
 	last    wire.ObjectProgress
 	isLess  bool    // the last number was less than the one before; only the end of a call can say that
 	steps   []int64 // how many were done, each time that the call has said so
@@ -62,7 +64,7 @@ func (h *shelf) call(ctx context.Context) error {
 	}
 	h.last, h.isLess, h.steps = wire.ObjectProgress{}, false, nil
 	err := h.files.hideIn(ctx, h.s, h.key, cmp.Or(h.path, h.key), r, queue.Relocating{
-		Stop: h.stop,
+		Stop: h.stop, Beside: h.beside, FolderOf: h.twin,
 		Counted: func(c queue.Counted) error {
 			if h.begun {
 				h.t.Error("it has begun twice")
@@ -503,6 +505,114 @@ func TestBackBesideSomethingNewer(t *testing.T) {
 	wantVisible(t, server, want...)
 }
 
+// In an encrypted folder the layer makes the new name. The server writes a folder of that name in another way, and it is taken all the same.
+// Here the names can be read, and those of files have an ending.
+func TestBackBesideInAnEncryptedFolder(t *testing.T) {
+	server := keeping(t)
+	server.Put("d/a.txt.bin", "old")
+	server.Put("d/theirs.txt", "old")
+	h := shelfFor(t, server, "d", wire.Folder)
+	h.beside = func(name string, number int, fits func(string) bool) (file, folder string, err error) {
+		if !fits(strings.Repeat("x", longestKey-len("d/"))) || fits(strings.Repeat("x", longestKey-1)) {
+			t.Error("a name fits if the whole key has at most 1,024 bytes")
+		}
+		plain, isOurs := strings.CutSuffix(name, ".bin")
+		if !isOurs {
+			return "", "", nil
+		}
+		folder = queue.Numbered(plain, true, number)
+		return folder + ".bin", folder, nil
+	}
+	h.mustDelete()
+	server.Put("d/a.txt.bin", "new")
+	server.Put("d/theirs.txt", "new")
+	server.Put("d/a (2).txt/b.bin", "in a folder")
+	server.Put("d/a (3).txt", "of somebody else") // which does not hide the folder with the same name
+	server.Put("d/a (3).txt/b.bin", "in a folder")
+	server.Put("d/a (4).txt", "of somebody else") // whose name takes none of ours
+	h.mustComeBack()
+	wantVisible(t, server, "d/a.txt.bin", "new", "d/a (2).txt/b.bin", "in a folder", "d/a (3).txt", "of somebody else", "d/a (3).txt/b.bin", "in a folder",
+		"d/a (4).txt", "of somebody else", "d/a (4).txt.bin", "old", "d/theirs.txt", "new", "d/theirs (2).txt", "old")
+}
+
+// Names that are too long can all become the same one with a number. No file is gone then, and none comes back twice, although the server
+// replaces what has the name of a copy, as MinIO does. Nobody asks for all numbers once more for each file.
+func TestBackBesideWithOneNameForAll(t *testing.T) {
+	server := keeping(t, func(w *s3test.Switches) { w.IgnoresNew = true })
+	const n = 4 * atOnce
+	want := []string{}
+	write := func(content string) {
+		for i := range n {
+			server.Put(fmt.Sprintf("d/%02d", i), fmt.Sprintf("%s %02d", content, i))
+			want = append(want, fmt.Sprintf("%s %02d", content, i))
+		}
+	}
+	write("old")
+	h := shelfFor(t, server, "d", wire.Folder)
+	h.beside = func(_ string, number int, _ func(string) bool) (file, folder string, err error) {
+		return fmt.Sprintf("cut (%d)", number), "", nil
+	}
+	h.mustDelete()
+	write("new")
+	// All copies of the first turn arrive before one of them is made. The last one is made too, but its answer says something else.
+	var copies atomic.Int32
+	all := make(chan struct{})
+	server.Fail(func(r s3test.Request) s3test.Fault {
+		if r.Operation != "CopyObject" {
+			return s3test.None
+		}
+		number := copies.Add(1)
+		if number == atOnce {
+			close(all)
+		}
+		awaits(t, "the other copies", all)
+		if number == atOnce {
+			from, _, _ := strings.Cut(r.HTTP.Header.Get("X-Amz-Copy-Source"), "?")
+			server.Put(r.Key, "old "+from[len(from)-2:])
+			return s3test.Conflict
+		}
+		return s3test.None
+	})
+	lists, parts := server.Requests()["ListObjectsV2"], h.parts
+	h.mustComeBack()
+	if lists = server.Requests()["ListObjectsV2"] - lists; lists > 5*n {
+		t.Errorf("%d lists for %d files", lists, n)
+	}
+	h.begun, h.parts = true, parts // a call that does not know how the last one has ended
+	if err := h.call(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := slices.Sorted(maps.Values(server.Objects())); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
+		t.Errorf("there are %d files with %d contents, want %d", len(got), len(slices.Compact(got)), len(want))
+	}
+}
+
+// An upload is about to get the new name, and the server replaces what has it.
+func TestBackBesideAnUpload(t *testing.T) {
+	server := keeping(t, func(w *s3test.Switches) { w.IgnoresNew = true })
+	server.Put("root/d/a.txt", "old")
+	h := shelfFor(t, server, "root/d", wire.Folder)
+	h.path = "d"
+	h.mustDelete()
+	server.Put("root/d/a.txt", "new")
+	leave, err := h.files.reserve(t.Context(), h.at, "d/a (2).txt") // as Commit does it
+	if err != nil {
+		t.Fatal(err)
+	}
+	isBack := make(chan error, 1)
+	h.isBack, h.begun = true, false
+	go func() { isBack <- h.call(t.Context()) }()
+	eventually(t, "the way back", func() bool {
+		return len(isBack) > 0 || h.files.calls(&target{id: h.at}, "d/a (2).txt") > 1
+	})
+	server.Put("root/d/a (2).txt", "of the upload")
+	leave()
+	if err := <-isBack; err != nil {
+		t.Fatal(err)
+	}
+	wantVisible(t, server, "root/d/a.txt", "new", "root/d/a (2).txt", "of the upload", "root/d/a (3).txt", "old")
+}
+
 // Somebody writes the name of a file right before the request that takes its marker away. So nobody has seen the old one, and
 // it comes back beside the new one.
 func TestBackBelowWhatCameFirst(t *testing.T) {
@@ -559,6 +669,66 @@ func TestBackBesideANewFolder(t *testing.T) {
 		"d/e", "old d/e", "d/e/x", "old d/e/x", "d/f/", "", "d/f/x", "old d/f/x", "d/f//y", "new", "d/g/h", "old d/g/h", "d/g/x", "new")
 }
 
+// In an encrypted folder whose names can be read, the folder has another name at the server than the file, and the user sees one. The name of a
+// file can come before that of its folder or after it, with whatever is behind it there.
+func TestBackBesideANewFolderInAnEncryptedFolder(t *testing.T) {
+	const byNow, atServer = `A folder has the name "d/a%s", so the file came back as "d/a (2)%[1]s".`, `At the server, a folder has the name of "d/a%s", so the file came back as "d/a (2)%[1]s".`
+	for _, ending := range []string{".bin", "~"} {
+		named := func(name string, number int, _ func(string) bool) (file, folder string, err error) {
+			folder = queue.Numbered(strings.TrimSuffix(name, ending), true, number)
+			return folder + ending, folder, nil
+		}
+		for name, c := range map[string]struct {
+			before, after []string // what there is besides the file when it is deleted, and when it comes back
+			warning       string
+		}{
+			"a new folder":                     {nil, []string{"d/a/x"}, byNow},
+			"a new one with nothing in it":     {nil, []string{"d/a/"}, byNow},
+			"the folder was there":             {[]string{"d/a/x"}, []string{"d/a/y"}, ""},
+			"another one at the server":        {nil, []string{"d/a" + ending + "/x"}, atServer},
+			"that one was there":               {[]string{"d/a" + ending + "/x"}, []string{"d/a" + ending + "/y"}, ""},
+			"both are new":                     {nil, []string{"d/a/x", "d/a" + ending + "/x"}, byNow},
+			"a file of somebody else":          {nil, []string{"d/a"}, ""},
+			"a folder that has gone meanwhile": {nil, nil, ""},
+		} {
+			for _, kind := range []wire.EntryKind{wire.File, wire.Folder} {
+				t.Run(fmt.Sprintf("%s, %s, %s", name, ending, kind), func(t *testing.T) {
+					server := keeping(t)
+					file := "d/a" + ending
+					server.Put(file, "old")
+					for _, key := range c.before {
+						server.Put(key, "before")
+					}
+					h := shelfFor(t, server, map[wire.EntryKind]string{wire.File: file, wire.Folder: "d"}[kind], kind)
+					h.beside, h.twin = named, func(name string) string { return strings.TrimSuffix(name, ending) }
+					h.mustDelete()
+					want := []string{}
+					for _, key := range c.after {
+						server.Put(key, "new")
+						want = append(want, key, "new")
+					}
+					for _, key := range c.before {
+						want = append(want, key, "before")
+					}
+					h.isBack, h.begun = true, false
+					for range 2 { // the second call does not know how the first one has ended
+						if err := h.call(t.Context()); err != nil {
+							t.Fatal(err)
+						}
+						if c.warning == "" {
+							h.wantWarnings()
+							wantVisible(t, server, append(want, file, "old")...)
+							continue
+						}
+						h.wantWarnings(fmt.Sprintf(c.warning, ending))
+						wantVisible(t, server, append(want, "d/a (2)"+ending, "old")...)
+					}
+				})
+			}
+		}
+	}
+}
+
 // The file needs a copy only because of the folder. So if there can be none, the user reads what stands in the way.
 func TestBackBesideANewFolderWithoutACopy(t *testing.T) {
 	const advice = `; a folder has this name by now, so it needs a copy; give that folder another name, and it comes back without one`
@@ -587,6 +757,9 @@ func TestBackBesideANewFolderWithoutACopy(t *testing.T) {
 				wantsNothing(t, err, c.code, c.text+advice)
 				wantsNothing(t, err, c.code, `"d/report"`)
 				wantVisible(t, server, "d/report/notes", "new")
+				h.twin, h.begun = func(string) string { return "another" }, false // which is not there, and somebody tries it once more
+				wantsNothing(t, h.call(t.Context()), c.code, strings.Replace(c.text+advice, "a folder has this name", "at the server, a folder has the name of this file", 1))
+				h.twin = nil
 
 				server.Put("d/other/notes", "new")
 				server.Delete("d/report/notes")

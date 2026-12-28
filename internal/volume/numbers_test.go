@@ -107,7 +107,7 @@ func TestNumbersAfterAConflict(t *testing.T) {
 		b.send()
 		conflict := ""
 		for _, path := range b.paths() {
-			if changes.IsConflict(path, "a") {
+			if changes.IsConflict(255, path, "a") {
 				conflict = path
 			}
 		}
@@ -640,6 +640,27 @@ func TestNumbersInAFolderThatWasMovedOut(t *testing.T) {
 	})
 }
 
+// A connection is built on a folder, and people have put another one in its place. Nothing in the volume is what it was, although it looks the same.
+func TestNumbersAfterAStepAroundAll(t *testing.T) {
+	writeTest(t, func(t *testing.T, b *writeBench) {
+		b.putsOld(map[string]string{"a": "in a", "docs/a": "in d"})
+		was := map[string]string{}
+		for _, path := range []string{"a", "docs", "docs/a"} {
+			was[path] = b.number(path)
+		}
+		b.is("content", b.readsAs(program(1), "a")+b.readsAs(program(1), "docs/a"), "in ain d")
+		b.set(func() { b.files["a"], b.files["docs/a"] = b.files["docs/a"], b.files["a"] })
+		b.told(changes.News{Touched: []wire.Location{{Connection: "c_1"}}, When: time.Now()})
+		b.is("content after that", b.readsAs(program(1), "a")+b.readsAs(program(1), "docs/a"), "in din a")
+		for path, number := range was {
+			if b.number(path) == number {
+				t.Errorf("%s still has the number %q", path, number)
+			}
+		}
+		b.areOthers()
+	})
+}
+
 // In another volume programs can only read. A file that was saved here is one more file at its place there, also if it has the time that all have. When
 // it has another content by now, and somebody puts one there that looks like the first one, that is no file of before.
 func TestNumbersWhereProgramsCanOnlyRead(t *testing.T) {
@@ -791,6 +812,7 @@ func TestMadeOf(t *testing.T) {
 	}{
 		"file\x00c:/a\x0012 5.0":                      {0, true},
 		"file\x00c:/a//7\x0012 5.0":                   {7, true},
+		"file\x00c://7/a//8\x0012 5.0":                {8, true},
 		"file\x00c:/d//12/e/f//7\x0012 5.0":           {12, true},
 		"file\x00c:/d//2/e//30/12\x0012 5.0":          {30, true},
 		"file\x00c:/a//7\x0012 5.0\x00again":          {7, true},

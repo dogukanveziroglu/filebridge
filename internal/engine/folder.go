@@ -102,7 +102,7 @@ func (c *realCore) NewFolder(ctx context.Context, id string, n wire.NewFolder) (
 			return wire.Entry{}, err
 		}
 	}
-	names, err := c.files.Names(ctx, id)
+	names, err := c.files.Names(ctx, it.above)
 	if err != nil {
 		return wire.Entry{}, err
 	}
@@ -150,7 +150,7 @@ func (c *realCore) NewFile(caller context.Context, id string, n wire.NewFile) (w
 	} else {
 		var names queue.Names
 		var listing wire.Listing
-		names, err = c.files.Names(ctx, id)
+		names, err = c.files.Names(ctx, it.above)
 		if err == nil && names.VirtualFolders {
 			// The list of a folder that is further below a file is only empty.
 			err = c.foldersInStore(ctx, it.above, listsBuckets(it.connection), false)
@@ -165,7 +165,7 @@ func (c *realCore) NewFile(caller context.Context, id string, n wire.NewFile) (w
 	if err != nil {
 		return wire.Entry{}, err
 	}
-	made, err := c.files.NewFile(ctx, it.at)
+	made, err := c.files.NewFile(ctx, it.at, nil)
 	switch {
 	case err == nil:
 		return made, nil

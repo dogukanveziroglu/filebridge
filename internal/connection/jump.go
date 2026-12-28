@@ -168,7 +168,5 @@ func HasFiles(label, typ string) error {
 // lead through it.
 func (s *Service) signsInAnew(id string) {
 	behind, _ := s.Dependents(id) // cannot fail, because the store has just saved the new sign-in
-	for _, id := range append(behind, id) {
-		s.queue.Changed(id)
-	}
+	s.queue.Changed(id, behind...)
 }

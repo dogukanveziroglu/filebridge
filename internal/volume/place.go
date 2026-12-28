@@ -379,11 +379,11 @@ func (s *Service) checkPlace(ctx context.Context, place string, at wire.Location
 		if err != nil {
 			return "", false, err
 		}
-		if shown != "" {
-			if without, err := filepath.EvalSymlinks(shown); err == nil {
-				shown = without
+		for _, folder := range shown {
+			if without, err := filepath.EvalSymlinks(folder); err == nil {
+				folder = without
 			}
-			if isWithin(real, shown) {
+			if isWithin(real, folder) {
 				return "", false, badPlace("%s is in the folder that it would show, so it would contain itself. Choose another place.", real)
 			}
 		}

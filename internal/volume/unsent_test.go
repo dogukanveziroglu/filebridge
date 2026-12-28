@@ -41,6 +41,14 @@ type unsentQueue struct {
 	mu             sync.Mutex
 	woken, stopped int
 	refuses        error // why it cannot stop
+	ignoresCase    func(path string) (bool, error)
+}
+
+func (q *unsentQueue) IgnoresCase(_ context.Context, at wire.Location) (bool, error) {
+	if q.ignoresCase == nil {
+		return false, nil
+	}
+	return q.ignoresCase(at.Path)
 }
 
 func (q *unsentQueue) Tell(func(changes.News)) {}
@@ -347,6 +355,34 @@ func TestUnsentRetry(t *testing.T) {
 	c.want(err, wire.CodeBadRequest, "stays on this computer")
 	_, err = retry(other, wire.RetryChange{})
 	c.want(err, wire.CodeNotFound, "")
+}
+
+// A connection can show folders of several servers side by side. If somebody gives a file another place there, the rules for names are those of that
+// place: at one server, two names that differ only in case are one, and in an encrypted folder they are two.
+func TestUnsentRetryInAnotherPart(t *testing.T) {
+	c := newUnsentTest(t)
+	c.queue.ignoresCase = func(path string) (bool, error) {
+		if strings.HasPrefix(path, "away/") {
+			return true, wire.Errorf(wire.CodeRemoteUnreachable, "no connection")
+		}
+		return strings.HasPrefix(path, "share/"), nil
+	}
+	saves := func(path string, ignoresCase bool) changes.Change {
+		change := c.saves("new", path)
+		at := wire.Location{Connection: "c_1", Path: path}
+		c.do(func(tx *sql.Tx) error { return changes.Retry(tx, change.N, &at, ignoresCase, false, time.Now()) })
+		return c.row(change)
+	}
+	saves("share/a", true)
+	saves("vault/b", false)
+	sealed, shared := saves("vault/x", false), saves("share/x", true)
+	_, err := c.Retry(t.Context(), sealed.ID, wire.RetryChange{Path: "share/A"})
+	c.want(err, wire.CodeExists, "")
+	for _, path := range []string{"away/x", "vault/B"} {
+		if one, err := c.Retry(t.Context(), shared.ID, wire.RetryChange{Path: path}); err != nil || one.Path != path || c.row(shared).IgnoreCase != (path == "away/x") {
+			t.Errorf("%s: %+v, %v", path, one, err)
+		}
+	}
 }
 
 // A copy of what is being written is sent, and the program goes on.

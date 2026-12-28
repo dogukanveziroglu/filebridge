@@ -103,7 +103,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	if c.links, err = links.Open(c.db, share.New(c.runtime), c.using.RLocker()); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
-	if c.queue, err = queue.Open(c.db, c.files, cfg.Logger); err != nil {
+	if c.queue, err = queue.Open(c.db, c.files, queue.OnePlace{}, cfg.Logger); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
 	c.Service = connection.New(cfg.Store, runtimeOf{c.runtime}, catalog.Catalog{}, news{c.queue, c})
@@ -130,10 +130,12 @@ type news struct {
 }
 
 // Changed implements connection.Queue.
-func (n news) Changed(connection string) {
-	n.core.closedRoots.Delete(connection) // a list that began before the change proves nothing about the new password
-	n.Service.Changed(connection)
-	n.core.volumes.Changed(connection)
+func (n news) Changed(connection string, behind ...string) {
+	for _, c := range append([]string{connection}, behind...) {
+		n.core.closedRoots.Delete(c) // a list that began before the change proves nothing about the new password
+	}
+	n.Service.Changed(connection, behind...)
+	n.core.volumes.Changed(connection, behind...)
 }
 
 // Uses implements connection.Queue. What programs have saved, the links and the files that a page is still handing over are not in the queue.

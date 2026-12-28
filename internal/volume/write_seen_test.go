@@ -722,9 +722,17 @@ func TestWriteSharedPlaces(t *testing.T) {
 // The user changes a connection while a list is on its way. What our own steps have done since it was asked for is still newer than that list,
 // or a program that mirrors the folder would delete its copy of a file that is at the server.
 func TestWriteWhileAConnectionChanges(t *testing.T) {
-	for _, changed := range []string{"c_1", "c_2"} {
+	// The volume can also show an encrypted folder, and the user changes the connection below it.
+	bench := func(t *testing.T, changed string) *writeBench {
+		b := newWriteBench(t)
+		if changed == "c_below" {
+			b.room.Connection, b.room.Way = changed, "c_1\n"+changed
+		}
+		return b
+	}
+	for _, changed := range []string{"c_1", "c_2", "c_below"} {
 		t.Run("a list on its way "+changed, inBubble(func(t *testing.T) {
-			b, p := newWriteBench(t), program(1)
+			b, p := bench(t, changed), program(1)
 			b.put("docs/a", "a")
 			b.names("docs")
 			time.Sleep(10 * time.Minute)
@@ -756,7 +764,7 @@ func TestWriteWhileAConnectionChanges(t *testing.T) {
 		}))
 		// A program has deleted it, so it is gone, and that needs no list in which nothing is missing.
 		t.Run("a list that is not complete "+changed, inBubble(func(t *testing.T) {
-			b := newWriteBench(t)
+			b := bench(t, changed)
 			b.put("docs/a", "a")
 			b.put("docs/old", "old")
 			b.names("docs")
@@ -769,24 +777,26 @@ func TestWriteWhileAConnectionChanges(t *testing.T) {
 		}))
 	}
 	// The connection leads to another server. What we have sent to the one before is not in its lists, and takes no name there.
-	t.Run("another server", inBubble(func(t *testing.T) {
-		b, p := newWriteBench(t), program(1)
-		b.writeSteps.set(func() { b.ignoresCase = true })
-		b.put("docs/a", "a")
-		b.saves(p, "docs/Letter", "mine")
-		time.Sleep(changes.Longest)
-		b.is("sent", b.send(), []string{"docs/Letter"})
-		b.set(func() { delete(b.coreServer.files, "docs/Letter") })
-		b.common.Forget("c_1")
-		time.Sleep(3 * time.Second)
-		names, err := b.names("docs")
-		if want := []string{"a"}; err != nil || !slices.Equal(names, want) {
-			t.Errorf("got %q, %v and not %q", names, err, want)
-		}
-		b.saves(p, "docs/letter", "mine")
-		time.Sleep(changes.Longest)
-		b.is("sent there", b.send(), []string{"docs/letter"})
-	}))
+	for _, changed := range []string{"c_1", "c_below"} {
+		t.Run("another server "+changed, inBubble(func(t *testing.T) {
+			b, p := bench(t, changed), program(1)
+			b.writeSteps.set(func() { b.ignoresCase = true })
+			b.put("docs/a", "a")
+			b.saves(p, "docs/Letter", "mine")
+			time.Sleep(changes.Longest)
+			b.is("sent", b.send(), []string{"docs/Letter"})
+			b.set(func() { delete(b.coreServer.files, "docs/Letter") })
+			b.common.Forget(changed)
+			time.Sleep(3 * time.Second)
+			names, err := b.names("docs")
+			if want := []string{"a"}; err != nil || !slices.Equal(names, want) {
+				t.Errorf("got %q, %v and not %q", names, err, want)
+			}
+			b.saves(p, "docs/letter", "mine")
+			time.Sleep(changes.Longest)
+			b.is("sent there", b.send(), []string{"docs/letter"})
+		}))
+	}
 }
 
 // A program has a file open and reads it twice: first the version of the server, and then that of another program, before it was sent. What it writes

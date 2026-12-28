@@ -33,8 +33,9 @@ type renaming struct {
 	lists string
 	// asLink are links of which Look says what they are, although their target cannot be seen.
 	asLink map[string]bool
-	// noTime are files without a time, and secret is a folder that no list shows, wherever it goes.
+	// noTime are files without a time, noSize are those without a size, and secret is a folder that no list shows, wherever it goes.
 	noTime map[string]bool
+	noSize map[string]bool
 	secret string
 	// asksForTime is a server whose lists have no time, as those of vsftpd. Only Look asks for it.
 	asksForTime bool

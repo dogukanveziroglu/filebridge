@@ -43,7 +43,7 @@ func (v *modelVisit) replaces(t *modelThing) bool {
 func isBeside(path, place string) bool {
 	folder, name := split(path)
 	above, of := split(place)
-	return path != place && folder == above && changes.IsConflict(name, of)
+	return path != place && folder == above && changes.IsConflict(longestName, name, of)
 }
 
 // canVisit reports whether somebody else can save something at a path while programs are at work there. It cannot be if nobody could say which of

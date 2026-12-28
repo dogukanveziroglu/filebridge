@@ -68,9 +68,10 @@ func (p *patient) IsLink(ctx context.Context, at wire.Location, child string) (i
 	// If the time of the whole call is over, the server can have had only a moment for this question.
 	isLate := ctx.Err() != nil && time.Since(sent) < answerLimit/2
 	if wire.CodeOf(err) == wire.CodeRemoteTimeout && err != nil && !isLate {
+		_, o := c.roomOf(at)
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		c.goesSilent(at, err, sent, forAnswer)
+		c.goesSilent(at, o, err, sent, forAnswer)
 	}
 	return err == nil && is, err
 }
@@ -149,12 +150,18 @@ func (c *Common) waitsForStep(ctx context.Context, step func(ctx context.Context
 		err = context.Cause(ctx)
 	}
 	isSilent := err != nil && (wire.CodeOf(err) == wire.CodeRemoteTimeout || time.Since(sent) >= answerLimit)
+	outages := make([]*outage, len(folders))
+	for i, at := range folders {
+		if isSilent {
+			_, outages[i] = c.roomOf(at)
+		}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.hasGone()
-	for _, at := range folders {
+	for i, at := range folders {
 		if isSilent {
-			c.goesSilent(at, err, sent, forStep)
+			c.goesSilent(at, outages[i], err, sent, forStep)
 		} else if is := c.silent[at]; err == nil && is != nil && is.isForSteps {
 			delete(c.silent, at)
 		}

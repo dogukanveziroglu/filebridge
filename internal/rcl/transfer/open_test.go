@@ -420,6 +420,43 @@ func TestServerThatIgnoresSomeRanges(t *testing.T) {
 	}
 }
 
+// A server ends its answer too early, and nothing in it says so. The function gets only a part, and what it says about that is no answer: an
+// encrypted file would look like a damaged one.
+func TestReadingOfAPart(t *testing.T) {
+	t.Parallel()
+	const content = "some text"
+	left := len(content)
+	server := webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet {
+			return false
+		}
+		_ = http.NewResponseController(w).Flush() // so the answer has no length
+		_, _ = io.WriteString(w, content[:left])
+		return true
+	})
+	server.write("file", content)
+	files, at := patient(), server.at("file")
+	seen := look(t, files, at)
+	broken := errors.New("it does not open")
+	read := func(all bool) error {
+		return files.Read(t.Context(), at, seen, func(in io.Reader) error {
+			if all {
+				_, _ = io.Copy(io.Discard, in)
+			} else {
+				_, _ = io.ReadFull(in, make([]byte, 1))
+			}
+			return broken
+		})
+	}
+	for _, all := range []bool{true, false} {
+		if err := read(all); !errors.Is(err, broken) {
+			t.Errorf("with the whole file, read to its end: %v: got %v", all, err)
+		}
+	}
+	left = 4
+	wantCode(t, read(true), wire.CodeChanged)
+}
+
 func TestStoreThatSendsAnotherPart(t *testing.T) {
 	t.Parallel()
 	content := numbered(3 * volume.FirstPart)

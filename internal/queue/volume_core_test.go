@@ -248,7 +248,7 @@ func TestVolumeOpenFiles(t *testing.T) {
 			must(f.Flush())
 			all, err := v.List(t.Context(), at("f"))
 			must(err)
-			all = slices.DeleteFunc(all, func(one volume.Named) bool { return !changes.IsConflict(one.Name, "a") })
+			all = slices.DeleteFunc(all, func(one volume.Named) bool { return !changes.IsConflict(longestName, one.Name, "a") })
 			if len(all) != i+1 {
 				t.Errorf("after %d files that have lost their name, programs see %+v", i+1, all)
 			}

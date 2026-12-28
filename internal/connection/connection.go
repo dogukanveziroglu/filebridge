@@ -69,8 +69,9 @@ type Queue interface {
 	ForgetTrash(ctx context.Context, connection string) error
 	// Uses says what names a place in the connection.
 	Uses(ctx context.Context, connection string) (wire.Uses, error)
-	// Changed lets transfers go on that wait for the user to sign in again.
-	Changed(connection string)
+	// Changed lets transfers go on that wait for the user to sign in again. behind are the servers that are reached through this connection. They
+	// come together with it, so that nobody sends a wrong password for each of them.
+	Changed(connection string, behind ...string)
 }
 
 // Service implements the connection routes of the API.

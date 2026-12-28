@@ -34,16 +34,23 @@ type scene struct {
 	u      queue.Upload
 	r      queue.Receipt
 	old    queue.Old
+	// seals is the password of the folder, if it is an encrypted one. What its tests see is as it was before.
+	seals password
 }
 
-func newScene(t testing.TB, to *target) *scene {
+func newScene(t testing.TB, to *target) *scene { return newSceneIn(t, to, 0) }
+
+func newSceneIn(t testing.TB, to *target, seals password) *scene {
 	t.Helper()
 	source := localDisk(t)
 	source.write("a.txt", theNew)
-	s := &scene{to: to, folder: fmt.Sprintf("docs%d", number.Add(1)), files: New(runtime)}
+	s := &scene{to: to, folder: fmt.Sprintf("docs%d", number.Add(1)), files: New(runtime), seals: seals}
 	s.putOld(t, "a.txt")
 	s.u = newUpload(t, s.files, source.at("a.txt"), to.at(s.folder+"/a.txt"))
 	s.u.Replaces = true
+	if seals != 0 {
+		s.u.Turn = turn(0, seals)
+	}
 	seen, err := s.files.Look(t.Context(), s.u.Target)
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +67,15 @@ func newScene(t testing.TB, to *target) *scene {
 }
 
 // write writes a file in the folder.
-func (s *scene) write(name, content string) { s.to.write(s.folder+"/"+name, content) }
+func (s *scene) write(name, content string) { s.to.write(s.folder+"/"+name, s.stored(content)) }
+
+// stored returns what the server has of a file with this content.
+func (s *scene) stored(content string) string {
+	if s.seals == 0 {
+		return content
+	}
+	return string(s.seals.seal([]byte(content), []byte(text(24))))
+}
 
 func (s *scene) onDisk(name string) string {
 	return filepath.Join(s.to.root, s.folder, filepath.FromSlash(name))
@@ -143,6 +158,16 @@ func (s *scene) inFolder(t testing.TB) map[string]string {
 	t.Helper()
 	all := tree(t, s.onDisk(""))
 	maps.DeleteFunc(all, func(name, _ string) bool { return strings.HasSuffix(name, "/") })
+	for name, stored := range all {
+		if s.seals == 0 {
+			break
+		}
+		plain, ok := s.seals.opened(stored)
+		if !ok {
+			t.Errorf("%q does not open: %q", name, stored)
+		}
+		all[name] = plain
+	}
 	return all
 }
 
@@ -159,7 +184,7 @@ func (s *scene) contents(t testing.TB) map[string]int {
 // wantReplaced fails unless the new file has the name, the old one is in the trash, and nothing else is there.
 func (s *scene) wantReplaced(t testing.TB, kept queue.Kept, err error) {
 	t.Helper()
-	if err != nil || kept.Old == nil || kept.Old.Path != s.old.Place || *kept.Old.Size != int64(len(theOld)) || kept.Warning != "" {
+	if err != nil || kept.Old == nil || kept.Old.Path != s.old.Place || *kept.Old.Size != int64(len(s.stored(theOld))) || kept.Warning != "" {
 		t.Errorf("%+v, %v", kept, err)
 	}
 	s.wantFiles(t, map[string]string{"a.txt": theNew, s.place(): theOld})

@@ -560,9 +560,10 @@ func TestEraseOnFTPWithoutMLSD(t *testing.T) {
 	options := maps.Clone(c.Options)
 	options["disable_mlsd"] = "true"
 	to := onDisk(t, connect(t, "ftp", "", options), server.root)
+	hasLabel(t, to.id, "The office") // through an encrypted folder there, nobody finds the option
 	to.write(ftpTrash+"/file", "x")
 	_, err = eraseOnFTP(t.Context(), t, New(runtime), to, false, "file")
-	if wantCode(t, err, wire.CodeCannotErase); !strings.Contains(err.Error(), "disable_mlsd") || !errors.As(err, new(queue.AfterAChange)) {
+	if wantCode(t, err, wire.CodeCannotErase); !strings.Contains(err.Error(), "“The office” has the option disable_mlsd on") || !errors.As(err, new(queue.AfterAChange)) {
 		t.Errorf("the user cannot know why, or that it can change: %v", err)
 	}
 	to.wantFile(t, ftpTrash+"/file", "x")

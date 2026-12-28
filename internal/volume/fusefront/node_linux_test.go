@@ -41,6 +41,7 @@ func TestErrorsThatProgramsSee(t *testing.T) {
 		{wire.Errorf(wire.CodeRemoteDenied, "x"), syscall.EACCES, "Permission denied"},
 		{wire.Errorf(wire.CodeBadRequest, "x"), syscall.EACCES, "Permission denied"},
 		{wire.Errorf(wire.CodeRemoteAuthFailed, "x"), syscall.EACCES, "Permission denied"},
+		{wire.Errorf(wire.CodeWrongPassword, "x"), syscall.EACCES, "Permission denied"},
 		{wire.Errorf(wire.CodeTrustRequired, "x"), syscall.EACCES, "Permission denied"},
 		{wire.Errorf(wire.CodeStoreUninitialised, "x"), syscall.EACCES, "Permission denied"},
 		{wire.Errorf(wire.CodeStoreLocked, "x"), syscall.EACCES, "Permission denied"},

@@ -92,6 +92,10 @@ func (s *Service) forProgram(ctx context.Context, volume string, it item, to wir
 		return err
 	}
 	ignoreCase := rules.IgnoreCase || rules.CaseUnknown
+	it.server = s.serverOf(it.source)
+	if err := s.refuseBuiltOn(request{items: []item{it}}); err != nil {
+		return err
+	}
 	var stopped []int64
 	own := int64(0) // the version of exactly this file that was on its way
 	defer func() { s.holdBack(0, stopped...) }()
@@ -131,6 +135,9 @@ func (s *Service) forProgram(ctx context.Context, volume string, it item, to wir
 			q.isBesideTrash = q.isBesideTrash && it.kind == file // a folder goes with the trash in it
 			q.items = []item{it}
 			q.use()
+			if err := q.refuseSaved(tx, it.source.Connection); err != nil {
+				return err
+			}
 			if err := q.refuseOthers(tx); err != nil {
 				return err
 			}
@@ -182,11 +189,13 @@ func (s *Service) nudgeSoon() {
 // passes waits until the gate of a connection is open, as long as that is worth it, and returns its rules for names.
 func (s *Service) passes(ctx context.Context, at wire.Location) (Names, error) {
 	s.mu.Lock()
-	isOpen := s.shutFor(at.Connection) == nil && s.answered[at.Connection]
+	n := s.needsOf(at)
+	isOpen := s.shutFor(n.connections) == nil && s.answered[n.servers[0]]
 	s.mu.Unlock()
 	if !isOpen {
+		root := wire.Location{Connection: n.servers[0]}
 		err := s.Ask(ctx, at, func(ctx context.Context) error {
-			_, err := s.files.Folder(ctx, wire.Location{Connection: at.Connection})
+			_, err := s.files.Folder(ctx, root)
 			return err
 		})
 		if err != nil {
@@ -454,7 +463,7 @@ func (s *Service) removeChange(tx *sql.Tx, volume string, c changes.Change, now 
 		return nil, "", false, err
 	}
 	_, name := split(c.At.Path)
-	it := item{transfer: t.n, how: toTrash, state: done, source: c.At, kind: file, targetPath: name, change: c.N}
+	it := item{transfer: t.n, how: toTrash, state: done, source: c.At, kind: file, targetPath: name, change: c.N, server: s.serverOf(c.At)}
 	if v, err := changes.VersionOf(tx, c.Whole); err == nil {
 		it.size, it.mtime = &v.Size, &v.MTime
 	}

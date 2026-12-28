@@ -496,7 +496,7 @@ func (b *writeBench) afterwards(one, other *momentProgram, all ...*momentProgram
 	}
 	seen = append(seen, closesAll(append(all, one, other)...)...)
 	err := b.db.Read(b.Context(), func(tx *sql.Tx) error {
-		waiting, err := changes.Unsent(tx)
+		waiting, err := changes.Unsent(tx, "")
 		for _, c := range waiting {
 			folder, _ := split(c.At.Path)
 			for _, name := range c.Neighbours { // without them, the queue takes the folder for another one, and sends nothing there

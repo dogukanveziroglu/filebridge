@@ -31,13 +31,15 @@ func errno(err error) syscall.Errno {
 		return syscall.EXDEV
 	case errors.Is(err, errors.ErrUnsupported):
 		return syscall.EOPNOTSUPP
+	case errors.Is(err, syscall.ENAMETOOLONG): // see lens.Place.Error
+		return syscall.ENAMETOOLONG
 	}
 	switch wire.CodeOf(err) {
 	case wire.CodePathNotFound:
 		return syscall.ENOENT
 	case wire.CodeNotAFolder:
 		return syscall.ENOTDIR
-	case wire.CodeRemoteDenied, wire.CodeBadRequest, wire.CodeRemoteAuthFailed, wire.CodeTrustRequired,
+	case wire.CodeRemoteDenied, wire.CodeBadRequest, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeTrustRequired,
 		wire.CodeStoreUninitialised, wire.CodeStoreLocked, wire.CodeStoreWrongKey, wire.CodeStoreDamaged, wire.CodeStoreSaveFailed:
 		return syscall.EACCES
 	case wire.CodeRemoteUnreachable:

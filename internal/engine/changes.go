@@ -63,7 +63,7 @@ func (u unsent) Retry(ctx context.Context, id string, how wire.RetryChange) (wir
 
 // Save implements api.Changes.
 func (u unsent) Save(ctx context.Context, id string, folder wire.Location) (wire.Entry, error) {
-	if !u.core.files.IsLocal(folder.Connection) {
+	if !u.core.files.IsLocal(folder) {
 		return wire.Entry{}, wire.Errorf(wire.CodeBadRequest, "choose a folder of this computer for the copy").WithField("connection")
 	}
 	if err := checkPath("path", folder.Path); err != nil {

@@ -77,7 +77,7 @@ func (c Change) Newest() int64 { return max(c.Whole, c.Next) }
 // Base is the only version of a file that a change may replace. If it is one of ours, what counts is what SentAs says of it, as long as
 // that is known.
 type Base struct {
-	Size    int64
+	Size    int64 // or NoSize
 	MTime   *time.Time
 	SHA256  string // "" if nobody has read it
 	IsWeak  bool   // MTime was so new then that a later version can have the same one, see volume.Node; not for ours
@@ -103,6 +103,9 @@ func (b *Base) InDoubt() *Base {
 }
 
 func (b *Base) isInDoubt() bool { return b != nil && (b.IsWeak || b.Unknown) }
+
+// NoSize is the size of a Base if the server has not said any.
+const NoSize = -1
 
 // Version is a file in the spool.
 type Version struct {
@@ -282,9 +285,9 @@ func Below(tx *sql.Tx, at wire.Location, ignoreCase bool) (all []Change, err err
 }
 
 // Unsent returns the changes that nobody else may work around, for in_use: those that have their place, and something in it that was not
-// sent. Names that stay on this computer do not count.
-func Unsent(tx *sql.Tx) ([]Change, error) {
-	return find(tx, placed+" AND state <> 'kept' AND (whole <> 0 OR next <> 0) ORDER BY n")
+// sent. Names that stay on this computer do not count, and neither does what was saved through the connection but, unless that is empty.
+func Unsent(tx *sql.Tx, but string) ([]Change, error) {
+	return find(tx, placed+" AND connection <> ? AND state <> 'kept' AND (whole <> 0 OR next <> 0) ORDER BY n", but)
 }
 
 // Begin writes down that a program wants to write at a place. The error is exists if a change has it already, also in another spelling.

@@ -19,13 +19,18 @@ const other = "c_2"
 // newBetween is a bench with two servers. The first one has things of every kind that can go.
 func newBetween(t *testing.T) (b *bench, source, target *server) {
 	b = newBench(t, here, there, other)
+	source, target = b.fillBetween()
+	return b, source, target
+}
+
+func (b *bench) fillBetween() (source, target *server) {
 	source, target = b.files.servers[there], b.files.servers[other]
 	for _, path := range []string{"docs/a", "docs/sub/b", "docs/sub/c", "x"} {
 		source.put(path, "content of "+path)
 	}
 	source.put("docs/empty/", "")
 	target.put("in/", "")
-	return b, source, target
+	return source, target
 }
 
 // take moves things from one server to the folder "in" of the other one.

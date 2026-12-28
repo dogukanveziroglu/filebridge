@@ -308,9 +308,9 @@ func (t *Files) List(ctx context.Context, at wire.Location) (wire.Listing, error
 }
 
 // Names implements queue.Files.
-func (t *Files) Names(ctx context.Context, connection string) (queue.Names, error) {
+func (t *Files) Names(ctx context.Context, at wire.Location) (queue.Names, error) {
 	var names queue.Names
-	err := t.runtime.Use(ctx, []string{connection}, func(_ context.Context, b []*rcl.Backend) error {
+	err := t.runtime.Use(ctx, []string{at.Connection}, func(_ context.Context, b []*rcl.Backend) error {
 		// See holder for FTP.
 		names = queue.Names{
 			IgnoreCase:     b[0].Fs.Features().CaseInsensitive || isFTP(b[0]),

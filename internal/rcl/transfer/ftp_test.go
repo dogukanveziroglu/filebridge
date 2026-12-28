@@ -819,7 +819,7 @@ func TestFTPIgnoresCase(t *testing.T) {
 	}
 	to.wantFile(t, "late (2).txt", "new")
 	// So the queue gives two files that differ only in case different names.
-	if names, err := files.Names(t.Context(), to.id); err != nil || !names.IgnoreCase {
+	if names, err := files.Names(t.Context(), to.at("")); err != nil || !names.IgnoreCase {
 		t.Errorf("%+v, %v", names, err)
 	}
 }

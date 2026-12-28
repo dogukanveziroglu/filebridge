@@ -3,6 +3,7 @@ package volume
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -77,6 +78,69 @@ func TestToppedCallsAreSure(t *testing.T) {
 			t.Errorf("a file that is there again is %v", err)
 		}
 	})
+}
+
+// Of several folders side by side, one is at a disk that is missing. Nobody asks a server whether the folder itself is there, so a look at it
+// says nothing about the disk.
+func TestToppedPartWithoutItsDisk(t *testing.T) {
+	for _, top := range []string{"", "off"} {
+		synctest.Test(t, func(t *testing.T) {
+			b := newCoreBench(t, top)
+			files := topped{toppedParts{joinedServer{b.coreServer}}, &Service{tops: map[wire.Location]int{{Connection: "c_1", Path: top}: 1}}}
+			b.put("off/docs/deep/a", "a")
+			b.put("on/a", "a")
+			list := func(path string) error {
+				_, err := files.List(t.Context(), wire.Location{Connection: "c_1", Path: path})
+				return err
+			}
+			look := func(path string) error {
+				_, err := files.Look(t.Context(), wire.Location{Connection: "c_1", Path: path})
+				return err
+			}
+			back := b.goes("off", false)
+			for _, path := range []string{"off/docs/deep/a", "off/docs/deep", "off/docs"} {
+				if listErr, lookErr := list(path), look(path); !isCode(listErr, wire.CodeRemoteError) || !isCode(lookErr, wire.CodeRemoteError) {
+					t.Errorf("in %q, %s: a list is %v, a look is %v", top, path, listErr, lookErr)
+				}
+			}
+			if err := list("off"); !isCode(err, wire.CodeRemoteError) {
+				t.Errorf("in %q, a list of the part is %v", top, err)
+			}
+			back()
+			b.goes("off/docs/deep", false)
+			for _, path := range []string{"off/docs/deep/a", "off/docs/deep", "off/new"} {
+				if listErr, lookErr := list(path), look(path); !isCode(listErr, wire.CodePathNotFound) || !isCode(lookErr, wire.CodePathNotFound) {
+					t.Errorf("in %q, %s was deleted: a list is %v, a look is %v", top, path, listErr, lookErr)
+				}
+			}
+			if top != "" {
+				return
+			}
+			if err := look("on/b"); !isCode(err, wire.CodePathNotFound) {
+				t.Errorf("a file that is not in the other part is %v", err)
+			}
+			if err := look("other/b"); !isCode(err, wire.CodePathNotFound) {
+				t.Errorf("a file in a part that nobody has made is %v", err)
+			}
+		})
+	}
+}
+
+// toppedParts has two folders side by side that are there without a question.
+type toppedParts struct{ joinedServer }
+
+func (p toppedParts) Look(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	if at.Path == "off" || at.Path == "on" {
+		return wire.Entry{Name: at.Path, Path: at.Path, Kind: wire.Folder}, nil
+	}
+	return p.joinedServer.Look(ctx, at)
+}
+
+func (p toppedParts) Room(at wire.Location) Room {
+	if first, _, _ := strings.Cut(at.Path, "/"); first != "off" && first != "on" {
+		return p.coreServer.Room(at)
+	}
+	return p.joinedServer.Room(at)
 }
 
 // coreNoLook may list a folder, and not look for it.

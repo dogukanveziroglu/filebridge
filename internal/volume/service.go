@@ -37,8 +37,8 @@ type Config struct {
 	Label  func(connection string) (string, error)       // of a connection, for the name of a volume
 	MayUse func(ctx context.Context, place string) error // refuses a place of the engine
 	// Shows returns not_found if there is certainly no such connection, bad_request if its files are on this computer already, and the
-	// folder of this computer on which it is built, if it is a lens on one.
-	Shows func(at wire.Location) (onDisk string, err error)
+	// folders of this computer on which it is built, if it is a lens on some.
+	Shows func(at wire.Location) (onDisk []string, err error)
 	// Locked returns why nobody can use a connection, or nil. It asks nobody for the key of the store.
 	Locked func() error
 	// Writing is nil as long as every volume is read-only.
@@ -234,9 +234,9 @@ func (s *Service) Close(ctx context.Context) error {
 	}
 }
 
-// Changed forgets what is known of a connection and of all that are built on it, because the user has changed it.
-func (s *Service) Changed(connection string) {
-	s.common.Forget(connection)
+// Changed forgets what is known of a connection and of all that are built on it, because the user has changed it. behind are those that need it.
+func (s *Service) Changed(connection string, behind ...string) {
+	s.common.Forget(append([]string{connection}, behind...)...)
 	s.askAll()
 }
 

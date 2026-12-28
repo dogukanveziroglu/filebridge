@@ -415,7 +415,7 @@ func (s *Service) aboutOld(r *run, d doubt, err error) error {
 	case errors.Is(err, ErrPartly), errors.Is(err, ErrExists):
 		return nil
 	case errors.Is(err, ErrNotMoved):
-		rules, rulesErr := s.rules(s.ctx, r, d.source.Connection)
+		rules, rulesErr := s.rules(s.ctx, r, d.source)
 		if rulesErr != nil {
 			return rulesErr
 		}

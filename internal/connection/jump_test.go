@@ -328,7 +328,7 @@ func TestDeleteAServerInBetween(t *testing.T) {
 func TestNewSignInOfAServerInBetween(t *testing.T) {
 	draftTest(t, func(t *testing.T, s *Service, f *fake, p *fakeSetup) {
 		addWays(t, f)
-		goOn := []string{"replace c_gate", "changed c_inner", "changed c_second", "changed c_gate"}
+		goOn := []string{"replace c_gate", "changed c_gate c_inner c_second"}
 		if _, err := s.Update(t.Context(), "c_gate", wire.ConnectionChange{Options: map[string]string{"pass": secret}, Where: whereIs(s, "c_gate")}); err != nil {
 			t.Fatal(err)
 		}

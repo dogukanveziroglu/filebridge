@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"io"
 	iofs "io/fs"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -41,10 +43,11 @@ func partial(u queue.Upload) string {
 
 func partsOfPartial(u queue.Upload) (folder, dot, name string) {
 	i := strings.LastIndex(u.Target.Path, "/") + 1
-	if strings.HasPrefix(u.Target.Path[i:], ".") {
+	name, isHidden := strings.CutPrefix(names.Temporary(u.Item, u.Target.Path[i:]), ".")
+	if isHidden {
 		dot = "."
 	}
-	return u.Target.Path[:i], dot, "fb-" + u.Item + ".partial"
+	return u.Target.Path[:i], dot, name
 }
 
 // Upload implements queue.Files. If ctx ends, progress can still be called a last time
@@ -161,6 +164,9 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 	// The source has answered, even if the copy is already at the target. Comparing it there can take a long time.
 	say(queue.Progress{State: wire.ItemCopying})
 	src := newSource(ctx, o, to, u.Item)
+	if err := src.turned(u.Turn, u.Target.Path); err != nil {
+		return receipt, err
+	}
 
 	var uploaded fs.Object
 	replaces := false
@@ -218,6 +224,18 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 	if found && (errors.Is(err, errDiffers) || isNoCopy(err)) {
 		return receipt, queue.ErrExists
 	}
+	if direct && errors.Is(err, errDiffers) {
+		last, lookErr := earlierTry(ctx, to, name, src)
+		if lookErr != nil {
+			return receipt, lookErr // so only the proof is missing
+		}
+		if last != nil {
+			i.forget() // what this try has written is not there
+			if copied, err = src.content(); err == nil {
+				verified, err = verify(ctx, to, last, copied)
+			}
+		}
+	}
 	if err != nil {
 		return receipt, err
 	}
@@ -240,16 +258,30 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 	if !direct {
 		i.proven = proven
 	}
-	return queue.Receipt{Verified: verified, Committed: direct, Size: copied.size, SHA256: copied.sums[proof]}, nil
+	return queue.Receipt{Verified: verified, Committed: direct, Size: copied.size, SHA256: copied.sums[proof], Plain: copied.plain}, nil
 }
 
 // takeUp decides what to do about a file that already has the final name. The engine may have
 // been stopped after the upload and before it could say so. If the content is the same, the
 // copy is done, whoever has made it. Without an error, the source has been read, and the
 // caller has to compare the two.
+//
+// Two encryptions of one file are never alike. So the source is sealed with the random number of the file that is there, and all bytes are
+// the same if the content is. That is only for comparing: these bytes are never sent.
 func takeUp(ctx context.Context, o fs.Object, src *source, direct bool) error {
 	if !direct || o.Size() < 0 || o.Size() != src.Size() {
 		return queue.ErrExists
+	}
+	if src.turn != nil && src.turn.NewSeal != nil {
+		begin, err := beginOf(ctx, o, src.turn.Head)
+		if err != nil {
+			if begin = markedHead(ctx, o); begin == nil {
+				return err
+			}
+		}
+		if _, err := src.sealing(begin); err != nil {
+			return err
+		}
 	}
 	in, err := src.Open(ctx)
 	if err != nil {
@@ -279,9 +311,68 @@ func arrived(ctx context.Context, to *rcl.Backend, name string, src *source) (fs
 	return o, takeUp(ctx, o, src, true)
 }
 
+// earlierTry returns what a store has under the final name if it is the copy of an earlier try, and nil otherwise. If the answer to that was lost,
+// it can come at any moment, also during the next one. Both have the content of the source, but another random number each, so the bytes of this
+// try prove nothing about it. Each try has an id of its own, so no marker says that it is one: as for a file that was there before, the copy is done
+// if the content is the same. As after takeUp, the source has been read then with the number of that file. After an error nobody can say what it is.
+func earlierTry(ctx context.Context, to *rcl.Backend, name string, src *source) (fs.Object, error) {
+	if src.turn == nil || src.turn.NewSeal == nil {
+		return nil, nil
+	}
+	o, err := lookAt(ctx, to, name)
+	if errors.Is(err, queue.ErrExists) || err == nil && o == nil {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	if isOfThisOne, err := isMarked(ctx, to, o, src.item); err != nil || isOfThisOne { // and then it is damaged
+		return nil, err
+	}
+	src.again()
+	src.last = nil // nothing is sent, so it does not matter that the name is taken
+	if err := takeUp(ctx, o, src, true); errors.Is(err, queue.ErrExists) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return o, nil
+}
+
+// markedHead returns what source.Metadata has said about the first bytes of a file, or nil. Nobody can read a file in an archive, but its hash
+// is there. If somebody has written the file anew since, that is another one than these bytes give.
+func markedHead(ctx context.Context, o fs.Object) []byte {
+	metadata, err := fs.GetMetadata(ctx, o)
+	if err != nil {
+		return nil
+	}
+	head, err := hex.DecodeString(metadata[headMarker])
+	if err != nil || len(head) == 0 {
+		return nil
+	}
+	return head
+}
+
+// beginOf returns the first bytes of a file, or all of a smaller one.
+func beginOf(ctx context.Context, o fs.Object, most int64) ([]byte, error) {
+	if most == 0 { // a range cannot say that
+		return []byte{}, nil
+	}
+	in, err := operations.Open(ctx, o, &fs.RangeOption{Start: 0, End: most - 1})
+	if err != nil {
+		return nil, err
+	}
+	begin, err := io.ReadAll(io.LimitReader(in, most))
+	if err := errors.Join(err, in.Close()); err != nil {
+		return nil, err
+	}
+	rcl.Progress(ctx)
+	return begin, nil
+}
+
 // put copies the source to a name at the target and returns the new file as the server
 // describes it. old is the file that it will replace, or "", and shuts are the bits of others that it must not have, see rcl.NewFile.
 func put(ctx context.Context, to *rcl.Backend, src *source, name, old string, shuts iofs.FileMode, direct bool, i *item, say func(queue.Progress)) (fs.Object, error) {
+	src.again() // nothing is sent with a random number that something else has
 	stop := follow(ctx, src.Size(), say)
 	defer stop()
 	ctx, ci := fs.AddConfig(ctx)
@@ -510,7 +601,7 @@ func wallClock() time.Time { return time.Now().Round(0) }
 // it, because the answer of the server can have been lost.
 func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r queue.Receipt, i *item) error {
 	from, to := partial(u), u.Target.Path
-	want := content{r.Size, map[hash.Type]string{proof: r.SHA256}}
+	want := content{size: r.Size, sums: map[hash.Type]string{proof: r.SHA256}}
 	o, err := lookAt(ctx, b, from)
 	if err != nil {
 		return i.unproven(b, err)
@@ -731,15 +822,10 @@ func canBePart(ctx context.Context, file, whole fs.Object) (bool, error) {
 	const enough = 1 << 20
 	var parts [2][]byte
 	for i, o := range []fs.Object{file, whole} {
-		in, err := operations.Open(ctx, o, &fs.RangeOption{Start: 0, End: enough - 1})
-		if err != nil {
+		var err error
+		if parts[i], err = beginOf(ctx, o, enough); err != nil {
 			return false, err
 		}
-		parts[i], err = io.ReadAll(io.LimitReader(in, enough))
-		if err := errors.Join(err, in.Close()); err != nil {
-			return false, err
-		}
-		rcl.Progress(ctx)
 	}
 	for i, is := range parts[0] {
 		if is != 0 && (i >= len(parts[1]) || is != parts[1][i]) {

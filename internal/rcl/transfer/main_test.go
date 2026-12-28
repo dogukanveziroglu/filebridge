@@ -126,6 +126,14 @@ func connect(t testing.TB, typ, root string, options map[string]string) string {
 	return id
 }
 
+// hasLabel gives a connection the name that a user sees.
+func hasLabel(t testing.TB, id, label string) {
+	t.Helper()
+	if err := connections.Edit(id, nil, func(c *store.Connection) error { c.Label = label; return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func onDisk(t testing.TB, id, root string) *target {
 	return &target{id: id, root: root,
 		read: func(path string) (string, bool) {

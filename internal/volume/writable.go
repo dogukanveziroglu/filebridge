@@ -392,7 +392,11 @@ func (h *handle) isTooLate(err error) bool {
 
 // entryOf is what a server says about a version.
 func entryOf(b changes.Base) wire.Entry {
-	return wire.Entry{Kind: wire.File, Size: new(b.Size), MTime: b.MTime}
+	e := wire.Entry{Kind: wire.File, MTime: b.MTime}
+	if b.Size != changes.NoSize {
+		e.Size = &b.Size
+	}
+	return e
 }
 
 // OpenFor implements Writable.
@@ -608,8 +612,10 @@ func (w *writable) opensToWrite(ctx context.Context, h *handle, file Node) error
 			return missing(file.Path)
 		case n.File != file.File, n.Version != file.Version:
 			return errOtherFile
-		case is.Size == nil:
+		case is.Size == nil && !w.common.files.Room(folderOf(at)).isEncrypted():
 			return wire.Errorf(wire.CodeCannotWrite, "nobody knows the size of %q, so no program can change it here", file.Path)
+		case is.Size == nil && !h.how.Empty:
+			return wire.Errorf(wire.CodeRemoteError, "%q is damaged: no encrypted file has its size, so a program can only write all of it anew", file.Path)
 		}
 		if err := w.mayReplace(ctx, file.Path); err != nil {
 			return err
@@ -1461,6 +1467,9 @@ func (w *writable) Rename(ctx context.Context, folder Node, name string, to Node
 			return nil
 		}
 		at := w.place(n.Path)
+		if err := w.isRefused(at); err != nil { // to take something away is a change too
+			return err
+		}
 		isKept := w.with.IsKept(newName) && n.Kind == wire.File
 		if isKept && !w.with.IsKept(name) {
 			return ErrElsewhere
@@ -1837,7 +1846,7 @@ func (w *writable) moves(ctx context.Context, folder Node, name string, from, to
 
 // follow gives a change another place whose file at the server is gone. began is when the program has named that place.
 func (w *writable) follow(ctx context.Context, is thing, to wire.Location, began time.Time) error {
-	ignoreCase, err := w.with.Steps.IgnoresCase(ctx, is.At)
+	ignoreCase, err := w.with.Steps.IgnoresCase(ctx, to) // which can be at another server than the first place
 	if err != nil {
 		return err
 	}

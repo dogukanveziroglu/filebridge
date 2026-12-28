@@ -738,11 +738,12 @@ func TestEraseWithAHoleInTheList(t *testing.T) {
 // With such an option, nothing in the bucket is changed, and the user reads which one it is.
 func TestEraseWithAnOptionInTheWay(t *testing.T) {
 	to, server := objectStore(t, map[string]string{"versions": "true"})
+	hasLabel(t, to.id, "The bucket") // which the user perhaps sees through an encrypted folder in it
 	server.Put(inTrash+"/a", "x")
 	n := &news{}
 	e := queue.Erase{Folder: to.at(inTrash), Operation: operation, Things: []queue.Erased{{ID: "1", Name: "a"}}}
 	err := New(runtime).Erase(t.Context(), e, n.erasing(t))
-	if wire.CodeOf(err) != wire.CodeCannotErase || !errors.As(err, new(queue.AfterAChange)) || !strings.Contains(err.Error(), "this connection has the option versions on") || len(server.Objects()) != 1 {
+	if wire.CodeOf(err) != wire.CodeCannotErase || !errors.As(err, new(queue.AfterAChange)) || !strings.Contains(err.Error(), "“The bucket” has the option versions on") || len(server.Objects()) != 1 {
 		t.Errorf("got %v, and %d objects are left", err, len(server.Objects()))
 	}
 
@@ -1189,7 +1190,7 @@ func TestEraseHidesSomethingInTrouble(t *testing.T) {
 						wantVersions(t, f.server, before)
 					default:
 						wantCode(t, err, c.code)
-						if _, isOver := n.ended["b"]; isOver != (c.code == wire.CodeRemoteUnreachable) { // see queue.Erasing
+						if _, isOver := n.ended["b"]; isOver != queue.WasInterrupted(t.Context(), err) { // see queue.Erasing
 							t.Errorf("got the ends %v", n.ended)
 						}
 					}

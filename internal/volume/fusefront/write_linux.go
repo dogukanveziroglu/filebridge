@@ -133,11 +133,20 @@ func (i *inode) loses(name string) {
 	if !ok {
 		return
 	}
+	written := i.written(name)
 	i.tree.mu.Lock()
 	defer i.tree.mu.Unlock()
-	if child.folder == i && child.name == name { // or it has another name by now
+	if child.folder == i && (child.name == name || child.name == written) { // or it has another name by now
 		child.isGone.Store(true)
 	}
+}
+
+// written is Writable.Written for a name in this folder, or the name itself.
+func (i *inode) written(name string) string {
+	if written, ok := i.tree.writing.view.Written(i.now(), name); ok {
+		return written
+	}
+	return name
 }
 
 // path is where it is. The caller holds the lock of the tree.
@@ -414,7 +423,7 @@ func (i *inode) Create(ctx context.Context, name string, flags uint32, mode uint
 	how.Mode = cmp.Or(os.FileMode(mode).Perm(), 0o600) // 0 would say that nobody knows it
 	f, err := w.view.Create(q, i.now(), name, how, by)
 	if err != nil {
-		return nil, nil, 0, forName(name, answer(q, err)) // after ESTALE the kernel looks again, and opens what is there by now
+		return nil, nil, 0, w.forName(i, name, answer(q, err)) // after ESTALE the kernel looks again, and opens what is there by now
 	}
 	i.changes.Add(1)
 	child, number := i.entry(f.Node(), out)
@@ -435,7 +444,7 @@ func (i *inode) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.E
 	n, err := w.view.MakeFolder(q, i.now(), name, cmp.Or(os.FileMode(mode).Perm(), 0o700), who(ctx))
 	i.changes.Add(1)
 	if err != nil {
-		return nil, forName(name, answer(q, err))
+		return nil, w.forName(i, name, answer(q, err))
 	}
 	child, number := i.entry(n, out)
 	return i.NewInode(ctx, child, number), 0
@@ -496,18 +505,20 @@ func (i *inode) Rename(ctx context.Context, name string, to fs.InodeEmbedder, ne
 		folder.loses(newName)
 	}
 	if child := i.GetChild(name); e == 0 && child != nil {
-		// If the server writes the name in another way, the next look of the kernel says so, within a second.
+		// As the server writes it, or nothing in a folder would be found before the next look of the kernel: in an encrypted folder, each way to write
+		// a name is another name.
+		written := folder.written(newName)
 		i.tree.mu.Lock()
 		defer i.tree.mu.Unlock()
-		child.Operations().(*inode).put(folder, newName, path.Join(folder.path(), newName))
+		child.Operations().(*inode).put(folder, written, path.Join(folder.path(), written))
 	}
-	return forName(newName, e)
+	return i.tree.writing.forName(folder, newName, e)
 }
 
 // forName is for the error about a new name. Servers say in many ways that it is too long for their disk, and some programs know what to do
-// about that.
-func forName(name string, e syscall.Errno) syscall.Errno {
-	if e == syscall.EIO && len(name) > volume.LongestName {
+// about that. In an encrypted folder it is EACCES, and what the queue has done comes without its cause.
+func (w *writing) forName(folder *inode, name string, e syscall.Errno) syscall.Errno {
+	if (e == syscall.EIO || e == syscall.EACCES) && len(name) > w.view.Longest(folder.now()) {
 		return syscall.ENAMETOOLONG
 	}
 	return e

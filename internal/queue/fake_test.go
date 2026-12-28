@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"regexp"
 	"slices"
@@ -178,7 +179,7 @@ func (v *server) entry(path string) (wire.Entry, bool) {
 		if e.Kind, e.Size, e.Mode = wire.File, &size, v.mode; !v.noTime[path] {
 			e.MTime = &mtime
 		}
-		if v.hidesSizes && d.upload == "" {
+		if v.hidesSizes && d.upload == "" || v.noSize[path] {
 			e.Size = nil
 		}
 		if v.hasModes {
@@ -307,9 +308,7 @@ func (f *fakeFiles) real(at wire.Location) wire.Location {
 	return at
 }
 
-func (f *fakeFiles) IsLocal(connection string) bool {
-	return f.real(wire.Location{Connection: connection}).Connection == here
-}
+func (f *fakeFiles) IsLocal(at wire.Location) bool { return f.real(at).Connection == here }
 
 func (v *server) missing(path string) error {
 	if v.vague {
@@ -511,7 +510,7 @@ func (f *fakeFiles) Mark(ctx context.Context, u Upload) error {
 	return cmp.Or(err, f.pass(ctx, "after mark"))
 }
 
-func (f *fakeFiles) NewFile(context.Context, wire.Location) (wire.Entry, error) {
+func (f *fakeFiles) NewFile(context.Context, wire.Location, []byte) (wire.Entry, error) {
 	panic("an empty new file does not go through the queue")
 }
 
@@ -554,8 +553,8 @@ func (f *fakeFiles) SetMode(ctx context.Context, at wire.Location, mode changes.
 	return mode.Bits, nil
 }
 
-func (f *fakeFiles) Names(ctx context.Context, connection string) (Names, error) {
-	v, err := f.begin(ctx, "names", f.real(wire.Location{Connection: connection}))
+func (f *fakeFiles) Names(ctx context.Context, at wire.Location) (Names, error) {
+	v, err := f.begin(ctx, "names", f.real(at))
 	if err != nil {
 		return Names{}, err
 	}
@@ -600,7 +599,7 @@ func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress
 	}
 	path := from.follow(u.Source.Path)
 	e, found := from.entry(path)
-	changed := !found || e.Kind != wire.File || *e.Size != *u.Seen.Size || !e.MTime.Equal(*u.Seen.MTime)
+	changed := !found || e.Kind != wire.File || u.Seen.Size != nil && *e.Size != *u.Seen.Size || !e.MTime.Equal(*u.Seen.MTime)
 	var text string
 	if !changed {
 		text = from.files[path].text
@@ -613,6 +612,23 @@ func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress
 		return Receipt{}, wire.Errorf(wire.CodeRemoteError, "the source file has changed")
 	}
 	progress(Progress{State: wire.ItemCopying})
+	plain := ""
+	if turn := u.Turn; turn != nil {
+		if turn.Open != nil {
+			in, err := turn.Open(strings.NewReader(text))
+			if err != nil {
+				return Receipt{}, err
+			}
+			opened, _ := io.ReadAll(in)
+			text = string(opened)
+		}
+		if turn.NewSeal != nil {
+			plain = f.hash(text)
+			sealed, _ := turn.NewSeal(nil)
+			stored, _ := io.ReadAll(sealed(strings.NewReader(text)))
+			text = string(stored)
+		}
+	}
 
 	to, err := f.goOn(ctx, call, u.Target)
 	if err != nil {
@@ -622,7 +638,7 @@ func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress
 	dir, _ := split(final)
 	noFolder, holder := !to.folders[dir] && !to.names.VirtualFolders, to.holder(final)
 	isFile, mtime := to.files[holder] != nil, to.timeFor(final, *e.MTime)
-	receipt := Receipt{Verified: "readback", Committed: to.direct, Size: int64(len(text)), SHA256: f.hash(text)}
+	receipt := Receipt{Verified: "readback", Committed: to.direct, Size: int64(len(text)), SHA256: f.hash(text), Plain: plain}
 	if f.unverified {
 		receipt.Verified = ""
 	}

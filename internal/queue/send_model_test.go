@@ -27,6 +27,19 @@ import (
 // After a change, more runs without the race detector are quick: FILEBRIDGE_MODEL_RUNS=2000.
 func TestSendModel(t *testing.T) {
 	t.Parallel()
+	runSendModel(t, func(t *testing.T) *programs { return withPrograms(t) })
+}
+
+// The same in a volume of a connection that is built on the one to the server.
+func TestSendModelThroughLenses(t *testing.T) {
+	t.Parallel()
+	runSendModel(t, func(t *testing.T) *programs {
+		b, _ := withLenses(t, []string{here, there, wire.SpoolID}, "deep alias c_1:", "twin alias deep:")
+		return programsOn(b, "twin")
+	})
+}
+
+func runSendModel(t *testing.T, programs func(t *testing.T) *programs) {
 	runs, err := strconv.Atoi(cmp.Or(os.Getenv("FILEBRIDGE_MODEL_RUNS"), "24"))
 	if err != nil {
 		t.Fatal(err)
@@ -34,7 +47,7 @@ func TestSendModel(t *testing.T) {
 	for seed := range uint64(runs) {
 		t.Run(fmt.Sprint("seed=", seed), func(t *testing.T) {
 			t.Parallel()
-			synctest.Test(t, func(t *testing.T) { newSendModel(t, seed).run() })
+			synctest.Test(t, func(t *testing.T) { newSendModel(t, programs(t), seed).run() })
 		})
 	}
 }
@@ -63,8 +76,8 @@ type sendModel struct {
 
 var modelPaths = []string{"docs/a", "docs/b", "docs/c", "sub/a", "sub/b"}
 
-func newSendModel(t *testing.T, seed uint64) *sendModel {
-	m := &sendModel{programs: withPrograms(t), random: rand.New(rand.NewPCG(seed, 1)), luck: rand.New(rand.NewPCG(seed, 2)),
+func newSendModel(t *testing.T, p *programs, seed uint64) *sendModel {
+	m := &sendModel{programs: p, random: rand.New(rand.NewPCG(seed, 1)), luck: rand.New(rand.NewPCG(seed, 2)),
 		theirs: map[string]bool{}, ours: map[string]bool{}, seen: map[string]bool{}, goesAlong: map[string]bool{}, bases: map[string]*changes.Base{}, things: map[string]changes.Thing{}, texts: map[string]string{}, lateAt: map[string]time.Time{}}
 	m.put(there, "docs/", "")
 	m.put(there, "sub/", "")
@@ -233,7 +246,7 @@ func (m *sendModel) now(path string) *changes.Base {
 func (m *sendModel) at(path string) (c changes.Change, isThere bool) {
 	m.t.Helper()
 	m.do(func(tx *sql.Tx) (err error) {
-		c, isThere, err = changes.At(tx, at(there, path))
+		c, isThere, err = changes.At(tx, at(m.in, path))
 		return err
 	})
 	return c, isThere
@@ -267,7 +280,7 @@ func (m *sendModel) programSaves(path string) {
 	c, isThere := m.at(path)
 	if !isThere {
 		var err error
-		m.do(func(tx *sql.Tx) error { err = m.steps.Busy(tx, at(there, path), true); return nil })
+		m.do(func(tx *sql.Tx) error { err = m.steps.Busy(tx, at(m.in, path), true); return nil })
 		if err != nil {
 			m.say("a program cannot write to %s: %v", path, err)
 			return
@@ -356,8 +369,8 @@ func (m *sendModel) programRenames(from, to string) {
 		for range 2 {
 			var gone []int64
 			err = m.db.Write(ctx, func(tx *sql.Tx) (err error) {
-				if err = m.steps.Busy(tx, at(there, to), true); err == nil {
-					gone, err = changes.Rename(tx, c.N, changes.New{Volume: theVolume, At: at(there, to), IgnoreCase: m.ignoresCase, Base: base, Neighbours: []string{"z"}}, time.Now())
+				if err = m.steps.Busy(tx, at(m.in, to), true); err == nil {
+					gone, err = changes.Rename(tx, c.N, changes.New{Volume: theVolume, At: at(m.in, to), IgnoreCase: m.ignoresCase, Base: base, Neighbours: []string{"z"}}, time.Now())
 				}
 				return err
 			})
@@ -375,7 +388,7 @@ func (m *sendModel) programRenames(from, to string) {
 		}
 	} else if w.Seen != nil {
 		m.meanwhile([]string{from, to}[m.random.IntN(2)])
-		err = m.steps.Move(ctx, theVolume, w, at(there, to))
+		err = m.steps.Move(ctx, theVolume, w, at(m.in, to))
 		if now := m.contentAt(from); err == nil && now != "" && now == seen {
 			m.t.Errorf("%s is still there after its rename", from)
 		}
