@@ -585,3 +585,10 @@
 - **Not taken:** to read standard input also if nothing is missing. A script whose input stays open, such as one over ssh, would wait for ever. The manual says now when the lines are not read.
 - **Result:** each correction has a test that fails without it; 1,224 tests of the screens pass, and all of the import with the race detector.
 - **Files:** `internal/imports/{keys,takeover}.go`, `internal/imports/sshconfig/sshconfig.go`, `ui/src/engine/store.ts`
+
+## 2026-12-29 01:52 — Servers behind others, on top of the import as it was merged
+- **Done:** the passwords of a script go by the names after `--only` here too. A server on the way that lacks one has to be named, because the file could lead over another server the next time, and that one would get the password.
+- **Found by the tests on macOS:** a link on this computer was sometimes refused when the file that it leads to moved at the same moment. The engine looks twice where a path leads, and the file went in between. It says that both looks differ only if they do so each time.
+- **Also:** a marker of a copy that goes while it is looked at counts as gone, and not as an error.
+- **Result:** 1,264 tests of the screens pass, also 53 in a real browser, and those of the engine, the commands and the import. The test for the link fails without the correction.
+- **Files:** `cmd/filebridge/import.go`, `internal/engine/own.go`, `internal/rcl/transfer/mark.go`
