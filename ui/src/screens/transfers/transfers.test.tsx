@@ -142,7 +142,7 @@ test('the question about cancelling goes away when there is nothing left to canc
   await step()
   show()
   await user.click(screen.getByRole('button', { name: 'Cancel' }))
-  expect(screen.getByRole('dialog').textContent).toContain('No file has been copied yet')
+  expect(screen.getByRole('dialog').textContent).toContain('Nothing else will be copied.')
   await step(5)
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(screen.getByText('Copied')).toBeTruthy()

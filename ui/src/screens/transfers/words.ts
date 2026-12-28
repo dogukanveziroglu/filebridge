@@ -280,9 +280,7 @@ export function cancelText(transfer: Transfer): string {
     case 'copy': {
       // Of a file that is being replaced, both steps are done, or nothing would have its name.
       if (!isReplacing(transfer)) {
-        return some
-          ? `${count} copied so far ${stay} at the target. The rest will not be copied.`
-          : 'No file has been copied yet, and none will be.'
+        return cancelled(some && `${count} copied so far ${stay} at the target.`, 'Nothing else will be copied.')
       }
       const old = files.replaced === 1 ? 'the old version of 1 stays' : `the old versions of ${formatCount(files.replaced)} stay`
       return cancelled(

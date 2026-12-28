@@ -294,7 +294,9 @@ describe('a copy that replaces files', () => {
     expect(text(12, 1)).toBe(`12 files copied so far stay at the target, and the old version of 1 stays in the trash. ${step}`)
     expect(text(1, 0)).toBe(`1 file copied so far stays at the target. ${step}`)
     expect(text(0, 0)).toBe(step)
-    expect(cancelText(aTransfer({ files: files(2, 0) }))).toBe('No file has been copied yet, and none will be.')
+    const copy = 'What the server is doing now may still be finished. Nothing else will be copied.'
+    expect(cancelText(aTransfer({ files: files(2, 0) }))).toBe(copy)
+    expect(cancelText(aTransfer({ files: files(2, 1) }))).toBe(`1 file copied so far stays at the target. ${copy}`)
   })
 
   test('the list of files does not call an update empty that had nothing to do', () => {
