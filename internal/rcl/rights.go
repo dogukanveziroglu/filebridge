@@ -2,6 +2,7 @@ package rcl
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"os"
 	"path"
 	"strings"
+
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	pkgsftp "github.com/pkg/sftp"
 	"github.com/rclone/rclone/backend/local"
@@ -68,14 +71,26 @@ type opened interface {
 	close()
 }
 
-// ErrTooOpen means that a new file would be open to more people than the old one.
+// ErrTooOpen means that a new file would be open to more people than the old one, or than a program wants.
 var ErrTooOpen = errors.New("more people could read or change the new file than the old one")
+
+// ErrKeepsNone is ErrTooOpen for a server that says yes and changes nothing, such as "rclone serve sftp", or for a disk
+// without permissions. What such a server says of them means nothing.
+var ErrKeepsNone = fmt.Errorf("%w, because the server keeps no permissions", ErrTooOpen)
+
+// With returns the same permissions with other bits.
+func (r *Rights) With(bits func(now fs.FileMode) fs.FileMode) *Rights {
+	is := *r
+	is.mode = bits(r.mode)
+	return &is
+}
 
 // makeApart makes an empty file in a folder that only its owner can enter, for a server that opens new files for others whatever mode
 // comes with the request. It leaves that folder when it is complete: some servers give an open file no other name, or change
 // its permissions only at the end. RemoveApart deletes what a lost connection leaves there. isTaken says that another file has the place,
-// because the server lets nobody delete anything. That goes to the folder and stays there.
-func makeApart(client *pkgsftp.Client, name string, isTaken bool, was *Rights, mode fs.FileMode) (o *openedOnSFTP, err error) {
+// because the server lets nobody delete anything. That goes to the folder and stays there. The error is ErrKeepsNone if the server says yes to
+// a folder that is closed for others, and leaves it open.
+func makeApart(client *pkgsftp.Client, name string, isTaken bool, may allowed, mode fs.FileMode) (o *openedOnSFTP, err error) {
 	folder, newFile, openFile := apart(name)
 	if err := client.Mkdir(folder); err != nil {
 		return nil, err
@@ -86,16 +101,21 @@ func makeApart(client *pkgsftp.Client, name string, isTaken bool, was *Rights, m
 	}
 	// If somebody has put a link there meanwhile, that would lead to another folder. A folder can have a bit that gives its group to
 	// all new files in it, and that stays.
-	if info.IsDir() {
-		if err := client.Chmod(folder, info.Mode()&^forOthers); err != nil && !IsAnswerOfSFTP(err) {
-			return nil, err
+	why := ErrTooOpen
+	if before := info.Mode(); info.IsDir() {
+		refused := client.Chmod(folder, before&^forOthers)
+		if refused != nil && !IsAnswerOfSFTP(refused) {
+			return nil, refused
 		}
 		if info, err = client.Lstat(folder); err != nil {
 			return nil, err
 		}
+		if refused == nil && info.Mode() == before {
+			why = ErrKeepsNone
+		}
 	}
 	if !info.IsDir() || info.Mode()&forOthers != 0 {
-		return nil, errors.Join(ErrTooOpen, client.RemoveDirectory(folder))
+		return nil, errors.Join(why, client.RemoveDirectory(folder))
 	}
 	if isTaken {
 		if err := client.Rename(name, openFile); err != nil {
@@ -111,7 +131,7 @@ func makeApart(client *pkgsftp.Client, name string, isTaken bool, was *Rights, m
 		func() error { return o.file.Chmod(private) },
 		func() error { return client.Chmod(newFile, private) },
 	} {
-		if err == nil && !was.mayHave(has) {
+		if err == nil && !may.mayHave(has) {
 			if err = chmod(); err == nil || IsAnswerOfSFTP(err) {
 				has, err = o.rights()
 			}
@@ -171,16 +191,97 @@ func (b *Backend) IsPrivate(ctx context.Context, name string) (bool, error) {
 	return r != nil && r.mode&forOthers == 0, err
 }
 
-// SetMode gives a file the bits that PutNew has returned. If it is not the one that made describes, something else has its name, and
-// stays as it is; the error is ErrOther. If made is nil, nobody knows. A disk can show the same file with another number, and a program
-// can have set its time. So on the local disk, prove reads the open file then, and returns an error if it is not the right one.
-func (b *Backend) SetMode(ctx context.Context, name string, made os.FileInfo, prove func(*os.File) error, mode fs.FileMode) error {
+// SetMode gives a file other bits, which can depend on those that it has. As for TakeRights, its owner can read it in any case, and the
+// error is ErrTooOpen if it has to stay open to more people. If somebody can do less with it, that is no error.
+//
+// If it is not the one that made describes, something else has its name, and stays as it is; the error is ErrOther. If made is nil, nobody
+// knows. A disk can show the same file with another number, and a program can have set its time. So on the local disk, prove reads the open
+// file then, and returns an error if it is not the right one.
+func (b *Backend) SetMode(ctx context.Context, name string, made os.FileInfo, prove func(*os.File) error, to func(now fs.FileMode) fs.FileMode) error {
 	file, err := b.open(ctx, name, made, prove)
 	if err != nil {
 		return err
 	}
 	defer file.close()
-	return file.chmod(mode)
+	now, err := file.rights()
+	if err != nil {
+		return err
+	}
+	_, err = takeRights(*now.With(to), file)
+	return err
+}
+
+// Chmod gives a file or a folder other bits, because somebody has asked for that, and returns those that it has then. The
+// error is errors.ErrUnsupported if the server knows or keeps no permissions. If it refuses, that is only an error if somebody
+// can read the thing who should not: tar and others change permissions all the time, and nobody has lost anything by it. A
+// folder keeps the bit that gives its group to everything in it.
+func (b *Backend) Chmod(ctx context.Context, name string, to func(now fs.FileMode) fs.FileMode) (now fs.FileMode, err error) {
+	if name, err = b.Path(name); err != nil {
+		return 0, err
+	}
+	switch b.Fs.(type) {
+	case *local.Fs, *sftp.Fs:
+	default:
+		return 0, errors.ErrUnsupported
+	}
+	info, err := b.lstat(ctx, name)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return 0, errMissing(b.Fs, name)
+	case err != nil:
+		return 0, err
+	case info.Mode()&os.ModeSymlink != 0:
+		return 0, wire.Errorf(wire.CodeRemoteDenied, "%q is a link, and the permissions of what it leads to stay as they are", b.Shown(name))
+	}
+	before := info.Mode().Perm()
+	mode := to(before)
+	if mode == before {
+		return before, nil
+	}
+	var said error
+	if f, isSFTP := b.Fs.(*sftp.Fs); isSFTP && info.IsDir() {
+		defer keepOpen(f)()
+		client, _, err := askSFTP(ctx, f, name)
+		if err != nil {
+			return 0, err
+		}
+		if said = client.Chmod(pathOnSFTP(f, name), info.Mode()&^os.ModePerm|mode); said != nil && !IsAnswerOfSFTP(said) {
+			return 0, said
+		}
+	} else {
+		var file opened
+		if f, isLocal := b.Fs.(*local.Fs); isLocal {
+			file, err = openThing(ctx, pathOnDisk(f, name))
+		} else {
+			file, err = b.open(ctx, name, nil, nil)
+		}
+		if err != nil {
+			return 0, err
+		}
+		defer file.close()
+		special := fs.FileMode(0)
+		if info.IsDir() {
+			special = info.Mode() & (os.ModeSetgid | os.ModeSticky)
+		}
+		if said = file.chmod(mode | special); said != nil && !errors.As(said, new(*fs.PathError)) && !IsAnswerOfSFTP(said) {
+			return 0, said
+		}
+	}
+	if info, err = b.lstat(ctx, name); err != nil {
+		return 0, err
+	}
+	now = info.Mode().Perm()
+	reads := fs.FileMode(0o044)
+	if info.IsDir() {
+		reads = 0o055
+	}
+	switch {
+	case now == before && said == nil:
+		return 0, errors.ErrUnsupported // see ErrKeepsNone
+	case now&^mode&reads != 0:
+		return now, wire.Errorf(wire.CodeRemoteDenied, "the server does not close %q for others: %w", b.Shown(name), cmp.Or(said, errors.New("it has changed only a part")))
+	}
+	return now, nil
 }
 
 // TakeRights gives a file the owner, the group, the access list and the bits that another one has, and never
@@ -264,7 +365,7 @@ func takeRights(was Rights, file opened) (warning string, err error) {
 // tooOpen returns ErrTooOpen with the reason, if err comes from the server and not from a lost connection.
 func tooOpen(err error) error {
 	if err == nil {
-		return ErrTooOpen // the server says yes and does nothing
+		return ErrKeepsNone
 	}
 	if !errors.As(err, new(*fs.PathError)) && !IsAnswerOfSFTP(err) {
 		return err

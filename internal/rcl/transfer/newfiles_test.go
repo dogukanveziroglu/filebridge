@@ -686,7 +686,11 @@ func putVersion(t testing.TB, to *target, name, content string, size int64, old 
 	if err := os.Chmod(filepath.Join(to.root, "old"), old); err != nil {
 		t.Fatal(err)
 	}
-	n := rcl.NewFile{Name: name, Content: strings.NewReader(content), Size: size, Time: time.Now(), Replaces: "old"}
+	return putFile(t, to, rcl.NewFile{Name: name, Content: strings.NewReader(content), Size: size, Time: time.Now(), Replaces: "old"})
+}
+
+func putFile(t testing.TB, to *target, n rcl.NewFile) (mode os.FileMode, err error) {
+	t.Helper()
 	err = withBackend(t, to.id, func(b *rcl.Backend) (err error) {
 		_, mode, err = b.PutNew(t.Context(), n)
 		return err
@@ -694,8 +698,9 @@ func putVersion(t testing.TB, to *target, name, content string, size int64, old 
 	return mode, err
 }
 
-// Nobody who cannot read the old version can read the new one while it arrives. OpenSSH gives a file the mode that comes with the request.
-// Other servers ignore that, give a file its permissions only when it is complete, do not show it before, or change nothing about it.
+// Nobody who cannot read the old version can read the new one while it arrives, and neither can anybody whom a program has shut out of a new
+// file. OpenSSH gives a file the mode that comes with the request. Other servers ignore that, give a file its permissions only when it is
+// complete, do not show it before, or change nothing about it.
 func TestNewVersionIsNotOpenForOthers(t *testing.T) {
 	const open, closing, lstat, fstat, fsetstat, mkdir, rename, extended = 3, 4, 7, 8, 10, 14, 18, 200
 	content := text(3000)
@@ -749,15 +754,21 @@ func TestNewVersionIsNotOpenForOthers(t *testing.T) {
 				return testssh.Fate{}
 			}})
 			to.write("old", theOld)
-			for i := range 12 {
-				size, isKnown, old := []int{0, 5, 3000}[i%3], i%2 == 0, []os.FileMode{0o640, 0o600}[i/6]
+			for i := range 24 {
+				size, isKnown, old, isOfProgram := []int{0, 5, 3000}[i%3], i%2 == 0, []os.FileMode{0o640, 0o600}[i/6%2], i >= 12
 				// The group can read the old version with 0640, and the others cannot read any.
 				strangers.Store(&[2]*stranger{{root: root}, {root: root, isMember: old == 0o600}})
 				name, said := fmt.Sprintf("new %d %v beside %v", size, isKnown, old), int64(-1)
 				if isKnown {
 					said = int64(size)
 				}
-				mode, err := putVersion(t, to, name, content[:size], said, old)
+				var mode os.FileMode
+				var err error
+				if isOfProgram {
+					mode, err = putFile(t, to, rcl.NewFile{Name: name, Content: strings.NewReader(content[:size]), Size: said, Time: time.Now(), Shuts: 0o077 &^ old})
+				} else {
+					mode, err = putVersion(t, to, name, content[:size], said, old)
+				}
 				if err != nil {
 					t.Errorf("%s: %v", name, err)
 				}

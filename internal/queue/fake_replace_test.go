@@ -64,6 +64,7 @@ func (f *fakeFiles) TimeStep(ctx context.Context, marker Upload) (time.Duration,
 // Replace implements Files. Each of the two renames, and the way back, is a point of its own for the hook.
 // What the hook returns before a rename is an answer that says nothing, unless it is a Refused error.
 func (f *fakeFiles) Replace(ctx context.Context, u Upload, r Receipt, old Old) (Kept, error) {
+	f.hasMode("replacement", u)
 	leave, err := f.alone(ctx, u.Item)
 	if err != nil {
 		return Kept{}, err
@@ -143,8 +144,8 @@ func (f *fakeFiles) Replace(ctx context.Context, u Upload, r Receipt, old Old) (
 	damaged := wire.Errorf(wire.CodeRemoteError, "the temporary file is not right: %w", ErrDamaged)
 	for {
 		holder, temporary, isKept := v.holder(final), v.files[partial], kept().Old != nil
-		isGood := temporary != nil && temporary.text == r.SHA256
-		isNew := holder != "" && v.files[holder] != nil && v.files[holder].text == r.SHA256
+		isGood := temporary != nil && f.hash(temporary.text) == r.SHA256
+		isNew := holder != "" && v.files[holder] != nil && f.hash(v.files[holder].text) == r.SHA256
 		_, isThere := v.entry(place)
 		isUnseen := isThere && !isKept && v.names.HidesLinks // so nobody can take it back
 		switch {
@@ -174,7 +175,7 @@ func (f *fakeFiles) Replace(ctx context.Context, u Upload, r Receipt, old Old) (
 			return Kept{}, ErrNotMoved
 		case !isKept && holder != "":
 			d := v.files[holder]
-			if d == nil || old.Seen != nil && (*old.Seen.Size != int64(len(d.text)) || !old.Seen.MTime.Equal(d.mtime)) {
+			if d == nil || old.Seen != nil && (*old.Seen.Size != int64(len(d.text)) || old.Seen.MTime != nil && !old.Seen.MTime.Equal(d.mtime)) {
 				return Kept{}, wire.Errorf(wire.CodeChanged, "it is not what was seen")
 			}
 			if !v.folders[folder] {
@@ -184,6 +185,9 @@ func (f *fakeFiles) Replace(ctx context.Context, u Upload, r Receipt, old Old) (
 				return Kept{}, unclearly(err)
 			}
 		default: // the name is free
+			if old := v.files[place]; old != nil {
+				temporary.mode = u.allows(cmp.Or(old.mode, newMode))
+			}
 			err := rename("second", partial, final)
 			if refused := (*Refused)(nil); errors.As(err, &refused) && kept().Old != nil {
 				return back(err)

@@ -303,6 +303,9 @@ func (s *Service) settle(ctx context.Context, r *run) {
 	case it.isOriginal():
 		s.settleOriginal(ctx, r, t, it, u)
 		return
+	case u.Source.Connection == wire.SpoolID:
+		s.settleSending(r, t, it, u)
+		return
 	case u.step != byCopy:
 		s.settleMove(r, t, it, u)
 		return
@@ -477,7 +480,7 @@ func (s *Service) discarded(r *run, u upload, err error) {
 	_ = s.write(r, func(tx *sql.Tx) error {
 		if err != nil {
 			warning := fmt.Sprintf("An unfinished copy of %q could not be deleted and may still be at the target. It is called %q or has %q in its name: %s",
-				shown(u.Source), shown(u.Target), u.Item, s.payload(err).Message)
+				shown(u.from()), shown(u.Target), u.Item, s.payload(err).Message)
 			if u.item == 0 {
 				warning = fmt.Sprintf("The small file %q, by which the transfer knew its target folder, could not be deleted and may still be there: %s", shown(u.Target), s.payload(err).Message)
 			}

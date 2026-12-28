@@ -100,12 +100,13 @@ type transfer struct {
 	bytes        wire.ByteCounts
 
 	timeStep sql.NullInt64 // of an update, in nanoseconds; see internal/state
+	volume   string        // whose programs have asked for all of it, or ""; see volumes.go
 }
 
 const transferColumns = `n, id, operation, connections, target_connection, target_path, name, target_has, target_mount, emptied, on_conflict, state,
 	warnings, more_warnings, outdated, created_at, finished_at, total, done, skipped, failed, bytes_total, bytes_done,
 	coalesce((SELECT target_path FROM uploads WHERE transfer = transfers.n AND item = 0 AND receipt IS NOT NULL), ''),
-	time_step, replaced, unchanged`
+	time_step, replaced, unchanged, volume`
 
 // scanner is a sql.Row or sql.Rows.
 type scanner interface{ Scan(dest ...any) error }
@@ -118,7 +119,7 @@ func scanTransfer(row scanner) (transfer, error) {
 	err := row.Scan(&t.n, &t.id, &t.operation, &connections, &t.target.Connection, &t.target.Path, &t.name, &t.targetHas, &t.mount, &t.emptied, &t.onConflict, &t.state,
 		&warnings, &t.moreWarnings, &t.outdated, &createdAt, &finishedAt,
 		&t.files.Total, &t.files.Done, &t.files.Skipped, &t.files.Failed, &t.bytes.Total, &t.bytes.Done, &t.marker,
-		&t.timeStep, &t.files.Replaced, &t.files.Unchanged)
+		&t.timeStep, &t.files.Replaced, &t.files.Unchanged, &t.volume)
 	if err != nil {
 		return transfer{}, err
 	}
@@ -142,10 +143,14 @@ func (t transfer) takesAway() bool {
 
 func (t transfer) erases() bool { return t.operation == wire.OperationErase }
 
+// isVolume reports whether the transfer is what programs do in a volume. It sends files, gives things another name and deletes some,
+// all at the same time, and each of its items is by itself.
+func (t transfer) isVolume() bool { return t.operation == wire.OperationVolume }
+
 // needs returns the connections of a step that works with a source. No step may have the empty name of
 // a target that does not exist, because that is the gate of the database.
 func (t transfer) needs(source string) []string {
-	if t.copies() {
+	if t.copies() || source == wire.SpoolID {
 		return []string{source, t.target.Connection}
 	}
 	return []string{source}
@@ -193,6 +198,7 @@ type item struct {
 	how           string
 	seen          seen
 	trash         int64 // the number of what the item brings back from the trash or deletes for good, or 0
+	change        int64 // the one that it sends or deletes for a program in a volume, or 0
 }
 
 // isOriginal reports whether an item stands for the original of something that goes to another connection. Its
@@ -237,14 +243,14 @@ func inTrashAt(e trashRow) (known seen) {
 }
 
 const itemColumns = `n, transfer, parent, place, kind, source_connection, source_path, target_path,
-	state, size, mtime, verified, attempts, renames, error, inside, existed, problem, how, seen, trash`
+	state, size, mtime, verified, attempts, renames, error, inside, existed, problem, how, seen, trash, change`
 
 func scanItem(row scanner) (item, error) {
 	var it item
 	var size sql.NullInt64
 	var mtime, reason, problem, shown sql.NullString
 	err := row.Scan(&it.n, &it.transfer, &it.parent, &it.place, &it.kind, &it.source.Connection, &it.source.Path, &it.targetPath,
-		&it.state, &size, &mtime, &it.verified, &it.attempts, &it.renames, &reason, &it.inside, &it.existed, &problem, &it.how, &shown, &it.trash)
+		&it.state, &size, &mtime, &it.verified, &it.attempts, &it.renames, &reason, &it.inside, &it.existed, &problem, &it.how, &shown, &it.trash, &it.change)
 	if err != nil {
 		return item{}, err
 	}
@@ -263,12 +269,12 @@ func scanItem(row scanner) (item, error) {
 
 // insertItem adds an item with its values and returns its number.
 const insertItem = `INSERT INTO items (transfer, parent, place, kind, source_connection, source_path, target_path, state, size, mtime, error, inside, existed,
-	verified, how, seen, trash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`
+	verified, how, seen, trash, change) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`
 
 func (it item) values() []any {
 	return []any{it.transfer, it.parent, it.place, it.kind, it.source.Connection, it.source.Path, it.targetPath,
 		it.state, packSize(it.size), packTime(it.mtime), packReason(it.reason), it.inside, it.existed,
-		it.verified, cmp.Or(it.how, byCopy), packSeen(it.seen), it.trash}
+		it.verified, cmp.Or(it.how, byCopy), packSeen(it.seen), it.trash, it.change}
 }
 
 func packSeen(s seen) any {
@@ -315,17 +321,20 @@ type upload struct {
 	// what is at the old place now need not have gone along, see namesakes. doubt is the number of the doubt about it.
 	last, doubt int64
 	names       Names // of the source, as soon as lookBack has asked for them
+	// version is the file in the spool that the upload sends. For a rename and a deletion in a volume, it is the last one that there
+	// was when it began. Otherwise it is 0.
+	version int64
 }
 
 const uploadColumns = `n, transfer, item, id, source_connection, source_path, size, mtime,
-	target_connection, target_path, receipt, tries, step, way, phase, kind, objects`
+	target_connection, target_path, receipt, tries, step, way, phase, kind, objects, version`
 
 func scanUpload(row scanner) (upload, error) {
 	var u upload
 	var size sql.NullInt64
 	var mtime, receipt sql.NullString
 	err := row.Scan(&u.n, &u.transfer, &u.item, &u.Item, &u.Source.Connection, &u.Source.Path, &size, &mtime,
-		&u.Target.Connection, &u.Target.Path, &receipt, &u.tries, &u.step, &u.way, &u.phase, &u.kind, &u.objects)
+		&u.Target.Connection, &u.Target.Path, &receipt, &u.tries, &u.step, &u.way, &u.phase, &u.kind, &u.objects, &u.version)
 	if err != nil {
 		return upload{}, err
 	}
@@ -343,6 +352,14 @@ func scanUpload(row scanner) (upload, error) {
 		err = damaged(json.Unmarshal([]byte(receipt.String), u.receipt))
 	}
 	return u, err
+}
+
+// from is the place of an upload that people know. What a program has saved is in the spool, under a number.
+func (u upload) from() wire.Location {
+	if u.Source.Connection == wire.SpoolID {
+		return u.Target
+	}
+	return u.Source
 }
 
 // damaged marks an error about a value that the queue cannot have written.

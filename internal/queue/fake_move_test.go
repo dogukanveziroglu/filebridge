@@ -131,6 +131,26 @@ func (f *fakeFiles) Look(ctx context.Context, at wire.Location) (wire.Entry, err
 	return e, nil
 }
 
+// IsLink implements Files.
+func (f *fakeFiles) IsLink(ctx context.Context, at wire.Location, child string) (bool, error) {
+	at = f.real(at)
+	v, err := f.begin(ctx, "is link", at)
+	if err != nil {
+		return false, err
+	}
+	is := v.links[at.Path] != ""
+	for _, path := range []string{at.Path, strings.TrimSuffix(join(at.Path, child), "/")} { // without a child, it is about the thing alone
+		if _, found := v.entry(v.actual(path)); !found && err == nil {
+			err = v.missing(path)
+		}
+	}
+	f.mu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	return is, f.pass(ctx, fmt.Sprintf("after is link %s:%s", at.Connection, plainPath(at.Path)))
+}
+
 // alone waits until no other call for the same item is at work, also if nobody waits for that one any more.
 func (f *fakeFiles) alone(ctx context.Context, item string) (leave func(), err error) {
 	f.mu.Lock()

@@ -990,3 +990,9 @@
 - **Result:** a model with programs, the queue and crashes at random loses no version that was closed. Eight changes that break a rule on purpose each made a test fail.
 - **Next:** the five parts side by side; then the option for writing.
 - **Files:** `docs/design/volumes.md`, `internal/changes/`, `internal/spool/`, `internal/testspool/`, `internal/volume/writing.go`, `internal/state/changes.go`, `internal/api/changes.go`, `internal/wire/change.go`
+
+## 2026-12-28 18:51 — Saving in mounted folders, on top of the last corrections below
+- **Done:** the layer for saving stands on the moves between connections, the marks of the trash and the later checks of a copy. The tables for it are the ninth version of the database now.
+- **Joined:** if one of several tries says that a new version can have its name although nobody could read it there, the next answer does not take that back. Copies had that rule already, and what programs save has it too. The content is still on this computer then, whatever the server says.
+- **Result:** the new rule has a test that fails without it (`TestSendOneOfTwoTriesCannotReadIt`). What an update of an old database has to take back in the tests is one more list there.
+- **Files:** `internal/queue/send.go`, `internal/state/schema.go`, `internal/queue/doubts_test.go`

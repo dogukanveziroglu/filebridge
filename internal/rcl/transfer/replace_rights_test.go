@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/changes"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -578,11 +579,11 @@ func TestUploadWasNeverOpen(t *testing.T) {
 	files, source, group := New(runtime), localDisk(t), otherGroup(t)
 	source.write("a", theNew)
 	for _, test := range []struct {
-		mode    uint32
+		mode    uint32 // of the old file, or 0 if there is none and a program has made the new one private
 		inGroup bool
 		temp    fs.FileMode
 		isOpen  bool
-	}{{0o600, false, 0o600, false}, {0o604, false, 0o604, true}, {0o640, true, 0o600, false}, {0o666, false, 0o600, true}} {
+	}{{0o600, false, 0o600, false}, {0o604, false, 0o604, true}, {0o640, true, 0o600, false}, {0o666, false, 0o600, true}, {0, false, 0o600, false}} {
 		if test.inGroup && group < 0 {
 			continue
 		}
@@ -599,6 +600,14 @@ func TestUploadWasNeverOpen(t *testing.T) {
 		}
 		u := newUpload(t, files, source.at("a"), to.at(name))
 		u.Replaces = true
+		want := map[string]string{"a": theOld}
+		if test.mode == 0 {
+			u.Mode = changes.NewMode(0o600, changes.ModeMade)
+			delete(want, "a")
+			if err := os.Remove(old); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if _, err := files.Upload(t.Context(), u, ignore); err != nil {
 			t.Fatal(err)
 		}
@@ -616,11 +625,13 @@ func TestUploadWasNeverOpen(t *testing.T) {
 		if mode := files.items[u.Item].newMode; uint32(mode) != newMode(t) {
 			t.Errorf("%o: a new file gets %o, not %o", test.mode, newMode(t), mode)
 		}
-		wantTree(t, filepath.Dir(old), map[string]string{"a": theOld, path.Base(partial(u)): theNew})
+		want[path.Base(partial(u))] = theNew
+		wantTree(t, filepath.Dir(old), want)
 		if err := files.Discard(t.Context(), u); err != nil {
 			t.Error(err)
 		}
-		wantTree(t, filepath.Dir(old), map[string]string{"a": theOld})
+		delete(want, path.Base(partial(u)))
+		wantTree(t, filepath.Dir(old), want)
 	}
 }
 

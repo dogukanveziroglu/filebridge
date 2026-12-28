@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	iofs "io/fs"
 	"net/http"
 	"os"
 	"regexp"
@@ -182,7 +183,7 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 		if replaces {
 			old = u.Target.Path
 		}
-		uploaded, err = put(ctx, to, src, name, old, direct, i, say)
+		uploaded, err = put(ctx, to, src, name, old, forOthers&^u.Mode.Most(), direct, i, say)
 		if errors.Is(err, rcl.ErrTooOpen) {
 			return receipt, errOpenMeanwhile(to, u)
 		} else if err != nil {
@@ -252,8 +253,8 @@ func takeUp(ctx context.Context, o fs.Object, src *source, direct bool) error {
 }
 
 // put copies the source to a name at the target and returns the new file as the server
-// describes it. old is the file that it will replace, or "".
-func put(ctx context.Context, to *rcl.Backend, src *source, name, old string, direct bool, i *item, say func(queue.Progress)) (fs.Object, error) {
+// describes it. old is the file that it will replace, or "", and shuts are the bits of others that it must not have, see rcl.NewFile.
+func put(ctx context.Context, to *rcl.Backend, src *source, name, old string, shuts iofs.FileMode, direct bool, i *item, say func(queue.Progress)) (fs.Object, error) {
 	stop := follow(ctx, src.Size(), say)
 	defer stop()
 	ctx, ci := fs.AddConfig(ctx)
@@ -286,7 +287,7 @@ func put(ctx context.Context, to *rcl.Backend, src *source, name, old string, di
 		// gets the name.
 		ci.UploadHeaders = []*fs.HTTPOption{{Key: "If-None-Match", Value: "*"}}
 	}
-	target := newFiles(to, old, i)
+	target := newFiles(to, old, shuts, i)
 	o, err := operations.Copy(ctx, target, nil, name, src)
 	if status(err) == http.StatusNotImplemented && ci.UploadHeaders != nil {
 		ci.UploadHeaders = nil // some servers do not know such conditions, and with some the last look gets no answer then

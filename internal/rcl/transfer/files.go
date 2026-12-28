@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/changes"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -365,6 +366,20 @@ func (t *Files) MakeFolder(ctx context.Context, at wire.Location) error {
 		t.hasAnswered(at.Connection)
 	}
 	return err
+}
+
+// SetMode implements queue.Files.
+func (t *Files) SetMode(ctx context.Context, at wire.Location, mode changes.Mode) (now iofs.FileMode, err error) {
+	has := make(chan iofs.FileMode, 1) // the work can go on without this call
+	err = t.useSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) error {
+		now, err := b.Chmod(ctx, at.Path, func(now iofs.FileMode) iofs.FileMode { return mode.Of(now, true) })
+		has <- now
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return <-has, nil
 }
 
 // hasVirtualFolders is true for object stores, where a folder is only a part of the names of

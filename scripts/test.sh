@@ -190,7 +190,7 @@ rcl_rest() {
 rcl_files() { # NUMBER OF
 	start "rcl-files-$1-of-$2" tests_of internal/rcl/transfer "$1" "$2"
 	if linux; then
-		need rcl-files TestUploadToFTPWithTLS TestMoveOnSMB TestMoveRefusedByOpenSSH TestLookAtLinksOnSMB TestMoveWithDisks \
+		need rcl-files TestUploadToFTPWithTLS TestMoveOnSMB TestIsLinkOnSMB TestMoveRefusedByOpenSSH TestLookAtLinksOnSMB TestMoveWithDisks \
 			TestMoveWithADiskThatHasAnotherPath TestEraseWithDisks TestEraseWithADiskThatHasAnotherPath TestEraseWhileDisksAreMounted \
 			TestEraseWhenADiskComesAlong TestEraseOnAFullDisk TestEraseOnSMB TestEraseWithADiskOnSMB \
 			TestEraseOnAFullDiskOverSMB TestEraseWithDisksOnWebDAV TestEraseOnRealApache \

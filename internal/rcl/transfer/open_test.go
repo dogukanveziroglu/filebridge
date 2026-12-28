@@ -76,7 +76,7 @@ func openAt(t testing.TB, files *Files, at wire.Location, seen wire.Entry, from 
 	if err != nil {
 		t.Fatalf("Open %s at %d: %v", at.Path, from, err)
 	}
-	if now.Kind != wire.File || now.Size == nil || *now.Size != *seen.Size || now.Name != seen.Name || now.Path != seen.Path {
+	if now.Kind != wire.File || now.Size == nil || *now.Size != *seen.Size || now.Name != seen.Name || now.Path != seen.Path || now.Mode != seen.Mode {
 		t.Errorf("Open says %+v, and the list %+v", now, seen)
 	}
 	t.Cleanup(func() { _ = s.Close() })

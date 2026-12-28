@@ -152,8 +152,19 @@ func newSFTPObject(f *sftp.Fs, remote string, info os.FileInfo) *sftp.Object {
 	value := reflect.ValueOf(o).Elem()
 	*(**sftp.Fs)(value.FieldByName("fs").Addr().UnsafePointer()) = f
 	*(*string)(value.FieldByName("remote").Addr().UnsafePointer()) = remote
+	if saysMode(info) {
+		info = usable{info}
+	}
 	describeSFTPObject(o, info)
 	return o
+}
+
+// usable describes a file whose mode the server has said. Later nobody could tell a mode of 0 from none.
+type usable struct{ os.FileInfo }
+
+func (i usable) Mode() os.FileMode {
+	mode := i.FileInfo.Mode()
+	return mode.Type() | os.FileMode(shownMode(mode))
 }
 
 // SFTPFile is a file on an SFTP server that is open to read it. It stays the same file, also if another one gets its name.
@@ -305,7 +316,7 @@ func (f *SFTPFile) Describe() (wire.Entry, error) {
 	case mode.IsRegular():
 		f.size = info.Size()
 		size := f.size
-		entry.Kind, entry.Size = wire.File, &size
+		entry.Kind, entry.Size, entry.Mode = wire.File, &size, shownMode(mode)
 	}
 	t := info.ModTime().UTC() // also the beginning of 1970, see EntryOf
 	entry.MTime = &t

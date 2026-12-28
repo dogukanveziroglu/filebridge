@@ -50,6 +50,15 @@ func openOnDisk(ctx context.Context, name string, made os.FileInfo, prove func(*
 	return openedOnDisk{f}, nil
 }
 
+// openThing opens a file or a folder, so that its permissions can change. A link is an error.
+func openThing(ctx context.Context, name string) (opened, error) {
+	f, err := openNow(ctx, name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK)
+	if err != nil {
+		return nil, err
+	}
+	return openedOnDisk{f}, nil
+}
+
 // openToRead opens a file, but nothing else. A link is an error, unless it is followed.
 func openToRead(ctx context.Context, name string, follows bool) (*os.File, os.FileInfo, error) {
 	return openRegular(ctx, name, os.O_RDONLY, follows)

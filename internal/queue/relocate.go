@@ -477,6 +477,9 @@ func (c *relocating) counted(n Counted) error {
 		}
 		return exec(tx, changes...)
 	})
+	if err == nil && c.nobodyWaits(*c.it) {
+		return errStale // the server was only asked what is there
+	}
 	if err == nil {
 		u.objects, u.kind = &n.Objects, kind
 		c.it.kind, c.it.size = kind, &n.Bytes

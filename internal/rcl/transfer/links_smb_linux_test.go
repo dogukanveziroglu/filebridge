@@ -277,14 +277,38 @@ func TestMoveLinksThroughAWrapper(t *testing.T) {
 func TestMoveBehindALinkOnSMB(t *testing.T) {
 	t.Parallel()
 	s := startEraseSMB(t, map[string]string{"data": ""})
+	address, changed := s.likeDebian(t, "linked")
+	to, files := s.connection(t, "data", address), New(runtime)
+	to.write("docs/sub/a", "A")
+	to.write("docs/sub/b", "B")
+	link(t, to.root, "linked", "docs/sub")
+	folder(t, to.root, "new")
+	for _, name := range []string{"a", "b"} {
+		if err := files.Move(t.Context(), newMove(to, "linked/"+name, "new/"+name, wire.File)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if changed() == 0 {
+		t.Error("nobody has asked for the path of the folder")
+	}
+}
+
+// likeDebian returns the address of something that makes Samba say the own path of a folder, although it is a link, and how often it
+// has done so. It also follows a link if somebody asks for the link itself. The versions of Debian 12 and Ubuntu 24.04 do that.
+func (s *eraseSMB) likeDebian(t testing.TB, folder string) (address string, changed func() int) {
+	t.Helper()
 	var mu sync.Mutex
 	opens, asks, folders := map[uint64]bool{}, map[uint64]bool{}, map[string]bool{}
-	changed := 0
-	address := (&smbProxy{
+	count := 0
+	address = (&smbProxy{
 		request: func(p smbPacket) bool {
 			mu.Lock()
 			defer mu.Unlock()
-			opens[p.message()] = p.opens() == "linked" && !p.asksForLink()
+			opens[p.message()] = p.opens() == folder
+			if p.asksForLink() {
+				options := p[4+64+40:]
+				binary.LittleEndian.PutUint32(options, binary.LittleEndian.Uint32(options)&^smbOpenLink)
+			}
 			asks[p.message()] = p.command() == smbQueryInfo && folders[string(p[4+64+24:][:16])]
 			return true
 		},
@@ -297,30 +321,59 @@ func TestMoveBehindALinkOnSMB(t *testing.T) {
 				folders[string(p[4+64+64:][:16])] = true
 			case p.command() == smbQueryInfo && asks[p.message()]:
 				const nameAt = 4 + 64 + 8 + 96
-				name := utf16.Encode([]rune(`\linked`))
+				name := utf16.Encode([]rune(`\` + folder))
 				binary.LittleEndian.PutUint32(p[nameAt:], uint32(2*len(name)))
 				for i, char := range name {
 					binary.LittleEndian.PutUint16(p[nameAt+4+2*i:], char)
 				}
-				changed++
+				count++
 			}
 			return nil
 		},
 	}).listen(t, s.address)
+	return address, func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return count
+	}
+}
+
+// Whoever wants to delete what is in a folder has to know whether that is a link. Samba 4.17 to 4.21 do not show it as one, but the path of
+// what is in there tells. With "wide links", nobody can see it.
+func TestIsLinkOnSMB(t *testing.T) {
+	t.Parallel()
+	for kind, isOld := range map[string]bool{"Samba": false, "old Samba": true} {
+		to, files := linkedSMB(t, "usual", isOld), New(runtime)
+		link(t, to.root, "docs/a file", "real.txt")
+		for path, one := range map[string]struct {
+			child  string
+			isLink bool
+		}{
+			"docs": {"real.txt", false}, "docs/sub": {"deep.txt", false}, "docs/folder": {"deep.txt", true}, "docs/folder far": {"far.txt", true},
+			"linked": {"deep.txt", true}, "docs/real.txt": {"", false}, "docs/file": {"", true}, "docs/far": {"", true},
+		} {
+			if got, err := files.IsLink(t.Context(), to.at(path), one.child); got != one.isLink || err != nil {
+				t.Errorf("%s, %s: %v, %v, want %v", kind, path, got, err, one.isLink)
+			}
+		}
+		_, err := files.IsLink(t.Context(), to.at("docs"), "gone")
+		wantCode(t, err, wire.CodePathNotFound)
+	}
+	s := startEraseSMB(t, map[string]string{"data": ""})
+	address, _ := s.likeDebian(t, "linked")
 	to, files := s.connection(t, "data", address), New(runtime)
 	to.write("docs/sub/a", "A")
-	to.write("docs/sub/b", "B")
+	to.write("docs/sub/below/b", "B")
 	link(t, to.root, "linked", "docs/sub")
-	folder(t, to.root, "new")
-	for _, name := range []string{"a", "b"} {
-		if err := files.Move(t.Context(), newMove(to, "linked/"+name, "new/"+name, wire.File)); err != nil {
-			t.Errorf("%s: %v", name, err)
+	link(t, to.root, "docs/sub/file", "../../top")
+	to.write("top", "top")
+	for path, one := range map[string]struct {
+		child  string
+		isLink bool
+	}{"linked": {"a", true}, "docs/sub": {"a", false}, "docs": {"sub", false}, "linked/below": {"b", false}} {
+		if got, err := files.IsLink(t.Context(), to.at(path), one.child); got != one.isLink || err != nil {
+			t.Errorf("Samba 4.17, %s: %v, %v, want %v", path, got, err, one.isLink)
 		}
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if changed == 0 {
-		t.Error("nobody has asked for the path of the folder")
 	}
 }
 

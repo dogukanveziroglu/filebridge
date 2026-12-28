@@ -54,3 +54,12 @@ func foldCase(r rune) rune {
 	}
 	return smallest
 }
+
+// WriteSlash returns a name of rclone with every ／ written as slash, unless that is empty: as it is, or with a quote sign in front. One
+// backend writes it in the first way, and the next one in the second.
+func WriteSlash(name, slash string) string {
+	if slash == "" || !strings.Contains(name, "／") {
+		return name
+	}
+	return strings.NewReplacer("‛‛", "‛‛", "‛／", slash, "／", slash).Replace(name)
+}

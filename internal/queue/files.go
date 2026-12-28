@@ -6,8 +6,10 @@ package queue
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/changes"
 	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -108,10 +110,23 @@ type Files interface {
 	// be proven; the next Upload recognises it by its content.
 	Discard(ctx context.Context, u Upload) error
 
+	// SHA256 reads a file and returns the hash of its content. The error is changed if it is another one than seen, or if it changes
+	// meanwhile.
+	SHA256(ctx context.Context, at wire.Location, seen wire.Entry) (string, error)
+
 	// Look describes one thing without reading the folder that it is in, where the server can say
 	// it in another way. A symbolic link of the local disk is a link. Most servers show what a
 	// link leads to instead. The error is path_not_found only if there is certainly nothing.
 	Look(ctx context.Context, at wire.Location) (wire.Entry, error)
+	// IsLink reports whether something is a symbolic link, also if the server shows it as what it leads to. child is the
+	// name of something in it, or empty: some servers tell only by that. It is false where a server does not say what is
+	// a link, as over WebDAV. If one says only that it cannot tell, that is an error, and so is path_not_found if one of
+	// the two is not there.
+	IsLink(ctx context.Context, at wire.Location, child string) (bool, error)
+	// SetMode changes who can use a file or a folder, and returns the bits that it has then. If the server refuses, that is only
+	// an error if somebody can read it who should not: remote_denied. The other ones are path_not_found, and
+	// errors.ErrUnsupported if the server knows no permissions, or says yes and changes nothing.
+	SetMode(ctx context.Context, at wire.Location, mode changes.Mode) (now fs.FileMode, err error)
 	// Move gives one thing another place in its connection, with one request, and never through the
 	// engine. It replaces nothing, makes no folder, and does not follow a symbolic link. nil means
 	// that the thing is at its new place and not at the old one any more. The other answers:
@@ -367,6 +382,10 @@ type Upload struct {
 	// their final names, or cannot rename them, or if an SMB server does not say which file it would rename, the error is
 	// ErrCannotMove, and nothing was sent. Only Upload needs it: Replace is always about such a file.
 	Replaces bool
+	// Mode is who may use the file, as far as a program in a volume has said that, or nil. Whom it shuts out never gets to read
+	// anything of it, also not under its temporary name. If that cannot be, nothing is sent, and the error is remote_denied. It
+	// means nothing where the target knows no permissions, or says yes to a change and does nothing. The queue has it from the change, so every call needs it anew.
+	Mode *changes.Mode
 }
 
 // Old is the file whose name an upload gets.
@@ -407,6 +426,9 @@ type Receipt struct {
 	// SHA256 is the hash of the content. Commit needs it after an interruption, to tell
 	// whether the file with the final name is the one that was uploaded.
 	SHA256 string `json:"sha256"`
+	// MTime is the time that the server has shown for the copy under its temporary name, as in packTime. Only the queue sets it, for
+	// what a program has written in a volume.
+	MTime string `json:"mtime,omitempty"`
 }
 
 // Names are the rules for names at a target.

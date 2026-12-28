@@ -34,7 +34,7 @@ import (
 	"github.com/rclone/rclone/lib/atexit"
 )
 
-// Config is what the runtime needs. All fields but MayOpen are required.
+// Config is what the runtime needs. All fields but MayOpen and Spool are required.
 type Config struct {
 	// ConfigDir is only used to build a file name that is never created.
 	ConfigDir string
@@ -46,6 +46,8 @@ type Config struct {
 	// MayOpen refuses a path of this computer that a connection would open: the folder of a backend here, or a file that an option
 	// names. It is asked before anything looks there. Without it, all are allowed.
 	MayOpen func(path string) error
+	// Spool is the folder behind wire.SpoolID, an absolute path. Without it, there is no such connection.
+	Spool string
 }
 
 // Runtime is rclone inside this process. rclone keeps global state, so there can be
@@ -56,6 +58,7 @@ type Runtime struct {
 	log      slog.Handler
 	cacheDir string
 	mayOpen  func(path string) error // see Config
+	spool    string                  // see Config
 	limits   limits
 	config   *storage
 	keys     *hostKeys
@@ -128,6 +131,7 @@ func start(cfg Config, limits limits) (*Runtime, error) {
 		log:         cfg.Redactor.Handler(cfg.Logger.Handler()),
 		cacheDir:    cfg.CacheDir,
 		mayOpen:     cfg.MayOpen,
+		spool:       cfg.Spool,
 		limits:      limits,
 		callback:    signin.NewCallback(),
 		generations: make(map[string]*generation),
