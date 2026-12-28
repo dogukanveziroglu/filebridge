@@ -484,18 +484,22 @@ func countOutdated(tx *sql.Tx, transfer int64, files int) error {
 // tellName warns the user if something that he has chosen gets another name at the target. For
 // what is inside of a folder, the list of items has to be enough.
 func tellName(tx *sql.Tx, it item) error {
+	if text := newNameText(it); text != "" {
+		return warn(tx, it.transfer, mostNewNames, text)
+	}
+	return nil
+}
+
+// newNameText is what tellName says, or empty.
+func newNameText(it item) string {
 	_, name := split(it.source.Path)
 	_, given := split(it.targetPath)
 	if it.parent != 0 || name == "" || writeSlash(name, "／") == writeSlash(given, "／") || it.state == skipped || it.existed {
-		return nil
+		return ""
 	}
 	if it.overOld() || it.state == unchanged {
-		return nil // it has the name of the file at the target, which is only written in another way
+		return "" // it has the name of the file at the target, which is only written in another way
 	}
-	return warn(tx, it.transfer, mostNewNames, newNameText(name, given))
-}
-
-func newNameText(name, given string) string {
 	return fmt.Sprintf("%q exists already at the target, so the copy is called %q.", name, given)
 }
 
@@ -954,4 +958,17 @@ func warn(tx *sql.Tx, transfer int64, most int, warning string) error {
 		return exec(tx, sqlf("UPDATE transfers SET more_warnings = more_warnings + 1 WHERE n = ?", transfer))
 	}
 	return exec(tx, sqlf("UPDATE transfers SET warnings = ? WHERE n = ?", packJSON(append(t.warnings, warning)), transfer))
+}
+
+// unwarn takes back a warning that is not true any more. One that is not in the list was only counted.
+func unwarn(tx *sql.Tx, transfer int64, warning string) error {
+	t, err := transferByNumber(tx, transfer)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(t.warnings, warning) {
+		return exec(tx, sqlf("UPDATE transfers SET more_warnings = max(more_warnings - 1, 0) WHERE n = ?", transfer))
+	}
+	return exec(tx, sqlf("UPDATE transfers SET warnings = ? WHERE n = ?",
+		packJSON(slices.DeleteFunc(t.warnings, func(text string) bool { return text == warning })), transfer))
 }

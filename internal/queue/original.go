@@ -227,20 +227,12 @@ func (s *Service) refuse(ctx context.Context, r *run, t transfer, it item, err e
 		case it.n != chosen.n:
 			err = wire.Errorf(wire.CodeOf(err), notAllSeen, shown(chosen.source), message(err))
 		}
-		_, name := split(chosen.source.Path)
-		_, given := split(chosen.targetPath)
-		warnings := slices.DeleteFunc(slices.Clone(t.warnings), func(text string) bool { return text == newNameText(name, given) })
-		if len(warnings) < len(t.warnings) {
-			// Another step can have warned meanwhile.
-			now, err := transferByNumber(tx, t.n)
-			if err != nil {
-				return err
-			}
-			warnings = slices.DeleteFunc(now.warnings, func(text string) bool { return text == newNameText(name, given) })
-			if err := exec(tx, sqlf("UPDATE transfers SET warnings = ? WHERE n = ?", packJSON(warnings), t.n)); err != nil {
+		if text := newNameText(chosen); text != "" {
+			if err := unwarn(tx, t.n, text); err != nil {
 				return err
 			}
 		}
+		_, name := split(chosen.source.Path)
 		// First the thing itself, which fails if nobody wants it any more. Then what is below it goes out of the numbers.
 		err := expectOne(tx.Exec(`UPDATE items SET kind = '', state = 'failed', error = ?, target_path = ?, size = NULL, mtime = NULL, inside = 0, existed = 0, problem = NULL,
 			attempts = attempts + 1, not_before = 0, starts = 0 WHERE n = ? AND (SELECT state FROM items AS other WHERE other.n = ?) = 'scan' AND `+transferIsActive,
@@ -714,6 +706,10 @@ func (s *Service) holdsThings(r *run, trashes []wire.Location) bool {
 	return false
 }
 
+// mostLooks is how many more missing names of an original are looked for after one has certainly gone. Only something that a list has
+// left out can still be found so, and many servers read the whole folder to say that a name is not there.
+const mostLooks = 10
+
 // errDiffers ends a walk that has found a difference.
 var errDiffers = errors.New("it is not what was copied")
 
@@ -752,6 +748,7 @@ func (s *Service) isAsCopied(ctx context.Context, r *run, t transfer, it *item, 
 			gone = &difference{path: path, gone: true}
 		}
 	}
+	looks := 0 // since the first one that has gone
 	c := contents{copied: copied, folders: map[string]item{"": copied}}
 	_, c.marker = split(t.marker)
 	_, err = s.walk(ctx, r, it.source, func(inside string, l wire.Listing, err error) error {
@@ -780,6 +777,11 @@ func (s *Service) isAsCopied(ctx context.Context, r *run, t transfer, it *item, 
 			return c.goOn(first)
 		}
 		for _, one := range missing {
+			if gone != nil { // so it stays anyway
+				if looks++; looks > mostLooks {
+					break
+				}
+			}
 			_, name := split(one.source.Path)
 			// Most servers do not list a link that leads nowhere.
 			switch found, err := s.lookAt(ctx, r, wire.Location{Connection: it.source.Connection, Path: folder.Path + "/" + name}); {

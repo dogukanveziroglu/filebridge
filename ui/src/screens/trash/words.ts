@@ -1,7 +1,7 @@
 import type { Tone } from '../../components/Badge'
 import { errorTitle } from '../../engine/errors'
 import { canErase } from '../../engine/trash'
-import type { Connection, Transfer, TrashEntry, TrashTotals } from '../../engine/types'
+import type { Connection, Location, Transfer, TrashEntry, TrashTotals } from '../../engine/types'
 import type { IconName } from '../../icons/Icon'
 import { formatBytes, formatCount, formatTime, plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
@@ -147,6 +147,9 @@ export function limitsText(limits: Limits): string | undefined {
 /** What is said of a copy whose name was taken. Nothing is missing then. */
 const namesCopy = /^".*" exists already at the target, so the copy is called ".*"\.$/
 
+/** A path as the engine writes it in a text: those of this computer have a slash in front. */
+const written = ({ connection, path }: Location) => (connection === 'local' ? `/${path}` : path)
+
 /**
  * What moves to another connection have warned about, for whoever deletes their originals. Something can be in those
  * that was never copied. With `chosen`, what is said about others of their things is left out.
@@ -155,7 +158,7 @@ export function warningsOf(moves: readonly Transfer[], chosen?: readonly TrashEn
   const own = chosen && new Set(chosen.map(({ path }) => path))
   const all = moves.flatMap(({ sources, warnings }) => {
     const others = own ? sources.filter(({ path }) => !own.has(path)) : []
-    return warnings.filter((warning) => !namesCopy.test(warning) && !others.some(({ path }) => warning.startsWith(`"${path}" `)))
+    return warnings.filter((warning) => !namesCopy.test(warning) && !others.some((other) => warning.startsWith(`"${written(other)}" `)))
   })
   return [...new Set(all)].map(sentence)
 }

@@ -853,7 +853,7 @@ test('whoever puts the originals back hears of one that is still on its way', as
   show()
   act(() => navigate('transfers', { id }))
   await user.click(await screen.findByRole('button', { name: 'Put the originals back' }))
-  expect(await screen.findByText(/^Not everything can be put back yet\. It is not known yet whether "srv\/m4" got to the trash/)).toBeTruthy()
+  expect(await screen.findByText(/^Not everything can be put back yet\. It is not known yet whether "\/srv\/m4" got to the trash/)).toBeTruthy()
   await step(3)
   expect(window.location.search).toBe(`?id=${fake.transfers.list()[0]?.id}`)
   expect(there()).toEqual(['m0', 'm1', 'm2', 'm3'])

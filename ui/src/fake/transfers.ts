@@ -632,9 +632,9 @@ export class FakeTransfers {
     Object.assign(original, { state: 'leaving', entry: id })
     if (along > 0) {
       const things = along === 1 ? '1 thing in it that was there already. It was not copied.' : `${along} things in it that were there already. They were not copied.`
-      warn(job, `"${asked.path}" went to the trash with ${things}`)
+      warn(job, `"${written(asked)}" went to the trash with ${things}`)
     } else if (holdsTrash(node)) {
-      warn(job, `"${asked.path}" went to the trash with a trash in it that was there already. What is in that was not copied.`)
+      warn(job, `"${written(asked)}" went to the trash with a trash in it that was there already. What is in that was not copied.`)
     }
   }
 
@@ -899,7 +899,7 @@ export class FakeTransfers {
       .filter(({ state }) => state === 'leaving')
       .map(
         ({ asked, entry }) =>
-          `It is not known yet whether "${asked.path}" got to the trash as it was copied. That is found out as soon as possible. Until then, look for it at its old place and at "${this.trash.placeOf(entry)?.path}".`,
+          `It is not known yet whether "${written(asked)}" got to the trash as it was copied. That is found out as soon as possible. Until then, look for it at its old place and at "${this.trash.placeOf(entry)?.path}".`,
       )
   }
 
@@ -946,6 +946,9 @@ function isInTheWay({ transfer, takes, places }: Job, entry: Kept): boolean {
   // Everything that an erase needs is in the folder of its operation.
   return clash(placesOf({ operation: 'erase', sources: [], target: null, name: '', on_conflict: '' }, [entry]), places) !== undefined
 }
+
+/** A path as the engine writes it in a text: those of this computer have a slash in front. */
+const written = ({ connection, path }: Location) => (connection === 'local' ? `/${path}` : path)
 
 /** Adds a warning to a transfer, once. If it has the `most` of them already, it is only counted. */
 function warn(job: Job, warning: string, most = mostWarnings): void {

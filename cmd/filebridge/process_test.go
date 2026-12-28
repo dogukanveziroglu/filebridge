@@ -481,7 +481,7 @@ func TestOriginalOffTheListIsNotDeletedOnTheServer(t *testing.T) {
 	f.wants(t, exitOK, "trash", "forget", entries["docs"].ID)
 
 	r = f.wants(t, exitOK, "transfers", move)
-	contains(t, "after that", r.out, "on the server itself, and nothing beside it:\n  "+connection+":"+entries["papers"].Place+"\nOnce that is done", "!/docs\n", "!folder")
+	contains(t, "after that", r.out, "on the server itself, and nothing beside it:\n  "+connection+":"+entries["papers"].Place+"\nOnce that is done", "!/docs\n", "!the folder")
 	if err := os.RemoveAll(filepath.Join(remote, filepath.FromSlash(entries["papers"].Place))); err != nil {
 		t.Fatal(err)
 	}

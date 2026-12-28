@@ -184,6 +184,9 @@ test('the warnings of a move are known in the words of the engine: where an orig
   const warnings = [renamed.replaceAll('%q', '"a"'), along('photos/a'), along('photos/b')]
   expect(warningsOf([aMoveAway({ warnings })])).toEqual([along('photos/a'), along('photos/b')])
   expect(warningsOf([aMoveAway({ warnings })], [entry('photos/b')])).toEqual([along('photos/b')])
+
+  const here = aMoveAway({ sources: ['home/a', 'home/b'].map((path) => ({ connection: 'local', path })), warnings: [along('/home/a'), along('/home/b')] })
+  expect(warningsOf([here], [entry('home/b', { connection: 'local' })])).toEqual([along('/home/b')])
 })
 
 test('a button at the top says what it leaves', () => {

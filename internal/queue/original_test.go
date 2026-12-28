@@ -310,6 +310,42 @@ func TestNothingIsCopiedOfWhatCannotGo(t *testing.T) {
 	}
 }
 
+// Ten files have got other names at the target, so the warning about the folder is only counted. It is refused, and then nothing has
+// another name any more, however often somebody tries it.
+func TestRefusedBesideManyNames(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, v, target := newBetween(t)
+		var paths []string
+		for i := range mostNewNames {
+			path := fmt.Sprint("f", i)
+			v.put(path, path)
+			target.put("in/"+path, "of somebody else")
+			paths = append(paths, path)
+		}
+		target.put("in/docs/old", "old")
+		v.others["docs/sub/l"] = "link"
+		tr := b.finish(b.take(append(paths, "docs")...).ID)
+		for try := range 3 {
+			if tr.Files.Failed != 1 || len(tr.Warnings) != mostNewNames || strings.Contains(tr.Warnings[mostNewNames-1], "not shown") {
+				t.Errorf("try %d: got %+v", try, tr)
+			}
+			if _, err := b.Retry(t.Context(), tr.ID); err != nil {
+				t.Fatal(err)
+			}
+			tr = b.finish(tr.ID)
+		}
+		b.files.set(func() { delete(v.others, "docs/sub/l") })
+		if _, err := b.Retry(t.Context(), tr.ID); err != nil {
+			t.Fatal(err)
+		}
+		tr = b.finish(tr.ID)
+		if last := tr.Warnings[len(tr.Warnings)-1]; tr.Files.Failed != 0 || len(tr.Warnings) != mostNewNames+1 || !strings.Contains(last, "not shown here: 1.") {
+			t.Errorf("at the end: got %+v", tr)
+		}
+		b.clean(t)
+	})
+}
+
 // Another transfer works in the folder, by a way that nobody can see. What it has half-copied is not copied, so nothing is.
 func TestUnfinishedCopyInTheSource(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -1040,4 +1076,34 @@ func TestOriginalOfADamagedCopyStays(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Somebody deletes many files of one folder while the copies are made. Many servers read the whole folder for each name that is
+// asked for, so only a few of them are.
+func TestManyFilesAreGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, v, _ := newBetween(t)
+		for i := range 60 {
+			v.put(fmt.Sprintf("docs/many/%02d", i), "x")
+		}
+		b.once("trash c_1:", func() {}) // the first one is only a trial
+		trials := 0
+		b.files.before("trash c_1:", func() error {
+			b.files.set(func() {
+				if trials++; trials == 2 {
+					for i := range 60 {
+						delete(v.files, fmt.Sprintf("docs/many/%02d", i))
+					}
+				}
+			})
+			return nil
+		})
+		tr := b.finish(b.take("docs").ID)
+		wantOriginals(t, "docs", tr, 1, 0, 1)
+		wantReason(t, "docs", b.failedOriginal(tr.ID), wire.CodeChanged, `"docs/many/00" is not there any more since "docs" was copied`)
+		if n := b.files.count("look c_1:docs/many/"); n > 2*(mostLooks+1) {
+			t.Errorf("%d names were looked for", n)
+		}
+		b.clean(t)
+	})
 }

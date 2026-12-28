@@ -362,7 +362,7 @@ test('whoever deletes things that he has chosen reads first which of them have t
 
 test('the warnings of a move come before its originals go for good', async () => {
   const id = moveAway([`${documents}/Contracts`, `${documents}/empty.txt`])
-  const about = (name: string) => `"${documents}/${name}" went to the trash with 1 thing in it that was there already. It was not copied.`
+  const about = (name: string) => `"/${documents}/${name}" went to the trash with 1 thing in it that was there already. It was not copied.`
   const renamed = '"empty.txt" exists already at the target, so the copy is called "empty (2).txt".'
   act(() => fake.transfers.editTransfer(id, { warnings: [renamed, about('Contracts')] }))
   show()

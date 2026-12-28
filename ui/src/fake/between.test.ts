@@ -597,7 +597,7 @@ test('if nobody could look at it in the trash, another try does only that', asyn
 test('a trash in a chosen folder goes along and is named, and a name like one is skipped by a copy', async () => {
   await end(await client.createTransfer({ operation: 'delete', sources: [local(`${documents}/Contracts/Contract 2020-001.pdf`)] }))
   const moved = await end(await move([`${documents}/Contracts`]))
-  expect(moved.warnings).toEqual([`"${documents}/Contracts" went to the trash with 1 thing in it that was there already. It was not copied.`])
+  expect(moved.warnings).toEqual([`"/${documents}/Contracts" went to the trash with 1 thing in it that was there already. It was not copied.`])
   expect(moved).toMatchObject({ files: { total: 37 }, originals: { done: 1 } })
   expect(node(backup, 'Contracts/.filebridge-trash')).toBeNull()
   expect((await entries()).map(({ holds }) => holds)).toEqual([1, 0])
@@ -606,7 +606,7 @@ test('a trash in a chosen folder goes along and is named, and a name like one is
   put('srv/old', folder({ deep: folder({ '.filebridge-trash': folder({ '2026-01-01_000000_abcdefghijkl': folder({ thesis: file(9) }) }) }) }))
   put('srv/none', folder({ '.filebridge-trash': folder({}) }))
   expect((await end(await move(['srv/old', 'srv/none']))).warnings).toEqual([
-    '"srv/old" went to the trash with a trash in it that was there already. What is in that was not copied.',
+    '"/srv/old" went to the trash with a trash in it that was there already. What is in that was not copied.',
   ])
 
   put('srv/x', folder({ 'filebridge-trash-notes': folder({ a: file(1) }), a: file(1) }))

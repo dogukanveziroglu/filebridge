@@ -441,7 +441,7 @@ test('while a move waits for its target, an original on its way is not shown whe
   await untilGone()
   node(backup, '').children.delete('there')
   await step(1)
-  await says('All files are copied. The move needs you: There is no "there". It is not known yet whether "srv/site" got to the trash as it was copied.')
+  await says('All files are copied. The move needs you: There is no "there". It is not known yet whether "/srv/site" got to the trash as it was copied.')
   await noRow('Left', 'site')
   expect(await row('Left', 'notes')).toBeTruthy()
 })
@@ -527,7 +527,7 @@ test('what went along without a copy is said before somebody deletes the origina
   await step(8)
   await user.click(await screen.findByRole('button', { name: 'Delete the originals…' }))
   const dialog = await screen.findByRole('dialog', { name: 'Delete 1 thing for good?' })
-  expect(within(dialog).getByRole('listitem').textContent).toBe(`"srv/site" ${text}`)
+  expect(within(dialog).getByRole('listitem').textContent).toBe(`"/srv/site" ${text}`)
 })
 
 test('Ctrl+Z does not give up an original that is still on its way, and brings nothing older back', async () => {
@@ -540,11 +540,11 @@ test('Ctrl+Z does not give up an original that is still on its way, and brings n
   await untilGone()
   const id = latest()?.id ?? ''
   await act(() => store.cancelTransfer(id))
-  await says('Cancelled: 2 of 2 files are copied. It is not known yet whether "srv/site" got to the trash as it was copied.')
+  await says('Cancelled: 2 of 2 files are copied. It is not known yet whether "/srv/site" got to the trash as it was copied.')
   for (let n = 0; n < 2; n++) {
     await user.click(await row('Left', 'notes'))
     await undo()
-    await screen.findByText(/^Nothing was put back\. It is not known yet whether "srv\/site" got to the trash/)
+    await screen.findByText(/^Nothing was put back\. It is not known yet whether "\/srv\/site" got to the trash/)
     await user.click(screen.getByRole('button', { name: 'Close this message' }))
   }
   expect(list()).toHaveLength(2)
@@ -561,9 +561,9 @@ test('Ctrl+Z puts back what is in the trash, and the rest with another press', a
   await move('m0', 'm1', 'm2', 'm3', 'm4')
   for (let n = 0; n < 20 && latest()?.originals?.done !== 4; n++) await step(1)
   await act(() => store.cancelTransfer(latest()?.id ?? ''))
-  await says('4 of 5 originals are in the trash. It is not known yet whether "srv/m4"')
+  await says('4 of 5 originals are in the trash. It is not known yet whether "/srv/m4"')
   await undo()
-  await screen.findByText(/^Not everything can be put back yet\. It is not known yet whether "srv\/m4"/)
+  await screen.findByText(/^Not everything can be put back yet\. It is not known yet whether "\/srv\/m4"/)
   await waitFor(() => expect(latest()).toMatchObject({ operation: 'restore', files: { total: 4 } }))
   await step(3)
   await undo()

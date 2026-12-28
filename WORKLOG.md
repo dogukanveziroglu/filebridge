@@ -463,3 +463,11 @@
 - **Done:** the moves and the corrections of #22 answer the same question in two ways: what does somebody have to read before a thing goes for good? Now one place says it (`toRead` in `internal/queue/trash.go`): what an erase has found, an original that nobody has compared with its copy, and one that was taken off the list. Each of them has a mark, and the clients send the marks back. If something writes into an original once more, that is another mark, also if the words are the same.
 - **Result:** all tests of the screens (999) and of the commands pass, and those of the queue about originals, marks and other tries.
 - **Files:** `internal/queue/{erase,original,service,trash}.go`, `internal/state/schema.go`, `cmd/filebridge/{erase,trash}.go`, `ui/src/screens/trash/{index.tsx,words.ts}`, `ui/src/fake/trash.ts`
+
+## 2026-12-28 18:35 — What the review of the moves between connections found
+- **Found:** three small points of Kody on #23. A thing that was refused stayed in the number of the warnings that are not shown. If many files of an original were deleted meanwhile, each of them was looked for, and WebDAV reads the whole folder for one answer. The question about one original from this computer showed the warnings about the others too.
+- **Why nobody saw the last one:** the fake engine of the screens wrote the paths of this computer without the slash in front. It writes them as the real one now.
+- **Found by the tests on macOS:** when somebody pauses a transfer or stops the engine, each copy that was cut off stood in the log as an error. A second test only failed because temporary files are in `/var/folders` there.
+- **Result:** each correction has a test that fails without it. All tests of the queue, the commands and the screens pass.
+- **Also:** the free reviewer reads at most 100 files of a pull request, so it leaves out the tests from now on.
+- **Files:** `internal/queue/{original,plan}.go`, `internal/engine/log.go`, `ui/src/screens/trash/words.ts`, `ui/src/fake/transfers.ts`, `.coderabbit.yaml`

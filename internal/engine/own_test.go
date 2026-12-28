@@ -680,6 +680,7 @@ func TestLogOfRclone(t *testing.T) {
 		log.Debug("details")
 		log.Info("Copied (new)")
 		log.Log(t.Context(), rcloneNotice, link)
+		log.Error("Failed to copy: " + context.Canceled.Error()) // after a pause, or when the engine ends
 		log.Log(t.Context(), rcloneNotice, "a notice")
 		log.Error("an error")
 		return out.String()
@@ -688,7 +689,7 @@ func TestLogOfRclone(t *testing.T) {
 	if strings.Count(normal, "\n") != 2 || !strings.Contains(normal, "a notice") || !strings.Contains(normal, "an error") {
 		t.Errorf("the log has %s", normal)
 	}
-	if all := say(slog.LevelDebug); strings.Count(all, "\n") != 5 {
+	if all := say(slog.LevelDebug); strings.Count(all, "\n") != 6 {
 		t.Errorf("the log for debugging has %s", all)
 	}
 }
