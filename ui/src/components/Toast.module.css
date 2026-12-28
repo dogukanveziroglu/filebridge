@@ -28,7 +28,21 @@
 .toast p {
   flex: 1;
   min-width: 0;
+  /* A reason ends with what the user can do, so more of it is in sight than of other texts of a server. */
+  max-height: 40dvh;
   overflow-wrap: anywhere;
+}
+
+/* Beside the button, a narrow window has no room for a sentence. */
+@media (max-width: 719px) {
+  .offers {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .offers p {
+    flex-basis: calc(100% - 16px - var(--s2));
+  }
 }
 
 .toast span {

@@ -15,6 +15,7 @@ import type {
 import { canErase, isInTrash } from '../engine/trash'
 import { Failure, payload } from './fail'
 import { freeName, isWithin, join, makeFolder, nameOf, parentOf } from './moves'
+import { sealOf } from './originals'
 import { type FakeFolder, type FakeNode, find, remove } from './tree'
 import type { FakeConnection } from './world'
 
@@ -27,13 +28,26 @@ interface Server {
 }
 
 /** What the fake engine keeps of an entry. The rest comes from the transfers and from the other entries. */
-export type Kept = Omit<TrashEntry, 'holds' | 'restoring' | 'erasing' | 'mark'>
+export interface Kept extends Omit<TrashEntry, 'holds' | 'restoring' | 'erasing' | 'mark' | 'unproven'> {
+  /** The size of all files in the original of a move to another connection. Of other folders, nobody has counted it. */
+  held: number | null
+  /**
+   * For such an original: "" as long as nobody has found it here as it was copied, and then all that is in it. An
+   * erase compares that before it begins.
+   */
+  seal: string | null
+  /** How often an erase has left it because something was written into it. */
+  refusals: number
+  /** The original of a move that nobody has looked at here yet. No list and no number has it before that. */
+  arriving: boolean
+  /** Where something in it was that is not in the list any more, although it can have what is nowhere else. */
+  forgotten: string | null
+}
 
 type User = Pick<Transfer, 'id' | 'operation'>
 
 const numberOf = ({ id }: { id: string }) => Number(id.slice(2))
 const keyOf = (connection: string, path: string) => `${connection}:${path}`
-const markOf = ({ kind, size, problem }: Kept) => (problem?.code === 'changed' ? [kind, size, problem.message].join(' ') : '')
 
 /** Everything that is in the trash, and the steps that put things there, take them out and delete them. */
 export class FakeTrash {
@@ -62,7 +76,7 @@ export class FakeTrash {
       entries: page.map((entry) => {
         const operation = this.users.takes(entry)?.operation
         const holds = inside.get(entry.id)?.length ?? 0
-        return { ...entry, holds, restoring: operation === 'restore', erasing: operation === 'erase', mark: markOf(entry) }
+        return { ...show(entry), holds, restoring: operation === 'restore', erasing: operation === 'erase' }
       }),
       next: last && page.length < rest.length ? String(numberOf(last)) : null,
       totals: cursor === null ? this.totals(all, inside) : null,
@@ -78,8 +92,8 @@ export class FakeTrash {
     return {
       things: things.length,
       replaced: things.filter(({ replaced }) => replaced).length,
-      bytes: things.reduce((sum, { size }) => sum + (size ?? 0), 0),
-      unsized: things.filter(({ size }) => size === null).length,
+      bytes: things.reduce((sum, entry) => sum + (sizeOf(entry) ?? 0), 0),
+      unsized: things.filter((entry) => sizeOf(entry) === null).length,
       left: all.length - things.length,
       holds: others.size,
       // The newest of these things, how many they are, and which ones before it are not among them.
@@ -88,17 +102,20 @@ export class FakeTrash {
   }
 
   /** The newest first. */
-  private matching({ connection, before, replaced }: TrashFilter): Kept[] {
+  private matching({ connection, before, replaced, transfer }: TrashFilter): Kept[] {
     const matches = (entry: Kept) =>
+      !entry.arriving &&
       (connection === undefined || entry.connection === connection) &&
+      (transfer === undefined || entry.transfer === transfer) &&
       (replaced === undefined || entry.replaced === replaced) &&
       (before === undefined || Date.parse(entry.deleted_at) < Date.parse(before))
     return [...this.entries.values()].filter(matches).toReversed()
   }
 
-  /** Those of some entries that an erase of all of them takes. */
+  /** Those of some entries that an erase of all of them takes. What is not proven keeps everything around it. */
   private erasable(all: readonly Kept[], inside: ReadonlyMap<string, readonly Kept[]>): Kept[] {
-    return all.filter((entry) => !entry.unclear && !this.worker(entry, inside))
+    const isOpen = (entry: Kept) => [entry, ...(inside.get(entry.id) ?? [])].some((each) => each.unclear || isUnproven(each))
+    return all.filter((entry) => !isOpen(entry) && !this.worker(entry, inside))
   }
 
   /** The entries inside of each other one, by the id of that. */
@@ -126,7 +143,18 @@ export class FakeTrash {
 
   /** What a transfer has deleted and can put back. Old versions come back only one by one. */
   of(transfer: string): Kept[] {
-    return [...this.entries.values()].filter((entry) => entry.transfer === transfer && !entry.incomplete && !entry.replaced).toReversed()
+    return [...this.entries.values()].filter((entry) => entry.transfer === transfer && !entry.arriving && !entry.incomplete && !entry.replaced).toReversed()
+  }
+
+  /** The places of everything that a transfer has put here, also of what is still arriving. For tests. */
+  placesOf(transfer: string): string[] {
+    return [...this.entries.values()].filter((entry) => entry.transfer === transfer).map(({ place }) => place)
+  }
+
+  /** Where an entry is. Null if it is not in the trash any more. */
+  placeOf(id: string | null): Location | null {
+    const entry = id === null ? undefined : this.entries.get(id)
+    return entry ? { connection: entry.connection, path: entry.place } : null
   }
 
   withIds(ids: readonly string[]): Kept[] {
@@ -147,10 +175,9 @@ export class FakeTrash {
       if (!other && seen && now > (seen[entry.id] ?? 0)) {
         throw new Failure('changed', `by now, ${now} other things that were deleted would go with "${nameOf(entry.path)}"; look at the trash again`)
       }
-      const isNew = (each: Kept) => markOf(each) !== (marks?.[each.id] ?? '')
-      const news = [entry, ...(inside.get(entry.id) ?? [])].find(isNew)
-      if (!other && marks && news) {
-        throw new Failure('changed', `something was found out about "${news.path}" since you have looked at the trash, so nothing was deleted: ${news.problem?.message}`)
+      const unread = [entry, ...(inside.get(entry.id) ?? [])].map(show).find(({ id, mark }) => mark !== (marks?.[id] ?? ''))
+      if (!other && marks && unread) {
+        throw new Failure('changed', `something was found out about "${unread.path}" since you have looked at the trash, so nothing was deleted: ${unread.problem?.message}`)
       }
       if (!other) continue
       const what = { restore: 'is on its way back already', erase: 'is being deleted for good' }[other.operation as string]
@@ -178,16 +205,21 @@ export class FakeTrash {
   /** The entries that were not found at their places. What can also be somewhere else is not missing. */
   missing(connection: string | undefined): string[] {
     const all = this.matching(connection === undefined ? {} : { connection })
-    return this.erasable(all, this.inside()).filter(({ problem, unclear }) => problem?.code === 'path_not_found' && !unclear).map(({ id }) => id)
+    const inside = this.inside()
+    // Also an original that was not proven, because there is nothing left to look at.
+    return all.filter((entry) => entry.problem?.code === 'path_not_found' && !entry.unclear && !this.worker(entry, inside)).map(({ id }) => id)
   }
 
   /** Takes entries off the list, and leaves everything where it is. One that is not there any more is no error. */
   drop(ids: readonly string[]): TrashEntry[] {
     const entries = this.free(ids.filter((id) => this.entries.has(id)))
-    const fine = entries.find(({ problem }) => problem === null)
+    const fine = entries.find((entry) => show(entry).problem === null)
     if (fine) throw new Failure('bad_request', `"${nameOf(fine.path)}" has no problem, so it stays in the list`, { field: 'ids' })
+    for (const { id, connection, place, path } of entries.filter(isUnproven)) {
+      this.edit((other) => (other.id !== id && other.connection === connection && isWithin(other.place, place) ? { forgotten: other.forgotten ?? path } : {}))
+    }
     for (const { id } of entries) this.entries.delete(id)
-    return entries.map((entry) => ({ ...entry, holds: 0, restoring: false, erasing: false, mark: markOf(entry) }))
+    return entries.map(show)
   }
 
   countIn(connection: string): number {
@@ -203,7 +235,16 @@ export class FakeTrash {
     for (const entry of this.entries.values()) this.entries.set(entry.id, { ...entry, ...change(entry) })
   }
 
-  /** Why something could not be put back or deleted for good, or null when somebody tries again. */
+  /**
+   * Somebody tries again. That an original has to be looked at stays true until it has gone, also if the try does not
+   * come to its end.
+   */
+  tryAgain(id: string): void {
+    const entry = this.entries.get(id)
+    if (entry && !lasts(entry)) this.setProblem(id, null)
+  }
+
+  /** Why something could not be put back or deleted for good, or null when nobody has to know anything more. */
   setProblem(id: string, problem: ErrorPayload | null): void {
     const entry = this.entries.get(id)
     if (entry) this.entries.set(id, { ...entry, problem })
@@ -244,9 +285,63 @@ export class FakeTrash {
     const id = `x_${++this.count}`
     const { kind } = node
     const size = node.kind === 'file' ? node.size : null
-    const fine = { incomplete: false, unclear: false, unproven: false, problem: null, moved_to: null }
+    const fine = { moved_to: null, incomplete: false, unclear: false, problem: null, held: null, seal: null, refusals: 0, arriving: false, forgotten: null }
     this.entries.set(id, { id, connection, path, place, kind, size, deleted_at: at, transfer, replaced, ...fine })
     return id
+  }
+
+  /**
+   * The rename of an original whose copy has arrived. Returns its id, and how many things of the trash went along in
+   * it. It counts as not proven until `prove` or `doubt` says what the last look has found.
+   */
+  takeOriginal({ id: transfer, created_at: at }: Transfer, source: Location, movedTo: Location): { id: string; along: number } {
+    const { connection, path } = source
+    const node = this.server.open(source)
+    const { tree } = this.server.connection(connection)
+    const place = this.placeFor(source, at, transfer.slice(2))
+    const along = [...this.entries.values()].filter((entry) => entry.connection === connection && isWithin(path, entry.place)).length
+    this.rename(connection, path, place, makeFolder(tree, parentOf(place)))
+    const id = this.add(source, place, node, at, transfer)
+    this.change(id, { moved_to: movedTo, held: bytesIn(node), seal: '', arriving: true })
+    return { id, along }
+  }
+
+  /** The last look has found nothing new in an original. */
+  prove(id: string): void {
+    const entry = this.entries.get(id)
+    const node = entry && find(this.server.connection(entry.connection).tree, entry.place)
+    if (node) this.change(id, { seal: sealOf(node) })
+  }
+
+  /** Somebody has looked at an original here, whatever has come of it. */
+  arrived(id: string): void {
+    this.change(id, { arriving: false })
+  }
+
+  private change(id: string, change: Partial<Kept>): void {
+    const entry = this.entries.get(id)
+    if (entry) this.entries.set(id, { ...entry, ...change })
+  }
+
+  /**
+   * What an erase says if something was written into the original of a move, or into one that is inside of a thing, or
+   * null. The original gets a new seal then. Whoever chooses it for the third time takes what is in it by then: a program
+   * that never ends would keep it for ever otherwise. Once a part of it is gone, there is nothing to compare any more.
+   */
+  private whatIsWritten(entry: Kept): string | null {
+    const { id, connection, place } = entry
+    const texts: string[] = []
+    for (const each of [entry, ...[...this.entries.values()].filter((other) => other !== entry)]) {
+      if (each.seal === null || each.refusals > 1 || each.incomplete || each.connection !== connection || !isWithin(place, each.place)) continue
+      const node = find(this.server.connection(connection).tree, each.place)
+      if (!node || sealOf(node) === each.seal) continue
+      const text = each.refusals === 0 ? maybeWritten(each.path) : writtenAgain(each.path)
+      const size = node.kind === 'file' ? node.size : null
+      this.change(each.id, { seal: sealOf(node), kind: node.kind, size, held: bytesIn(node), refusals: each.refusals + 1 })
+      if (each.id !== id) this.setProblem(each.id, payload('changed', text))
+      texts.push(text)
+    }
+    return texts[0] ?? null
   }
 
   /**
@@ -256,12 +351,22 @@ export class FakeTrash {
   erase(id: string, { connection, path }: Location, most: number): { gone: number; end?: Partial<TransferItem> } {
     const fail = (error: ErrorPayload, change: Partial<Kept> = {}) => {
       const entry = this.entries.get(id)
-      if (entry) this.entries.set(id, { ...entry, ...change, problem: error })
+      const stays = entry !== undefined && lasts(entry)
+      // If only the server cannot delete it, somebody has looked at it by then, and needs to know what to do.
+      const isNews = ['path_not_found', 'changed', 'cannot_erase'].includes(error.code)
+      if (entry) this.entries.set(id, { ...entry, ...change, problem: stays && !isNews ? entry.problem : error })
+      // Of what is not there, that is all there is to say. If it comes back, it is as unproven as before.
+      if (stays && error.code === 'path_not_found') this.change(id, { seal: '' })
       return { state: 'failed' as const, error, attempts: 1 }
     }
     const { type, tree } = this.server.connection(connection)
+    const kept = this.entries.get(id)
+    // This comes first on every server. Where filebridge cannot delete, the user does it himself after that.
+    const written = kept && !kept.unclear && find(tree, path) ? this.whatIsWritten(kept) : null
+    if (written !== null) return { gone: 0, end: fail(payload('changed', written)) }
     if (!canErase(type)) {
-      return { gone: 0, end: fail(payload('cannot_erase', 'filebridge cannot delete things for good on this kind of server yet')) }
+      const isThere = find(tree, path) !== null
+      return { gone: 0, end: fail(isThere ? payload('cannot_erase', 'filebridge cannot delete things for good on this kind of server yet') : payload('path_not_found', `there is no "${path}"`)) }
     }
     if (type === 'webdav' && find(tree, path)?.kind === 'folder') {
       return { gone: 0, end: fail(payload('cannot_erase', `over WebDAV, filebridge deletes only files for good, because nobody can see from here what is in "${nameOf(path)}"; delete it on the server itself, and take it off the list`)) }
@@ -279,7 +384,7 @@ export class FakeTrash {
       return { gone: 0, end: { state: 'skipped', error: payload('changed', `"${name}" is at its old place and not in the trash`) } }
     }
     const size = node?.kind === 'file' ? node.size : null
-    if (node && entry && (node.kind !== entry.kind || size !== entry.size)) {
+    if (node && entry && entry.moved_to === null && (node.kind !== entry.kind || size !== entry.size)) {
       const error = payload('changed', `"${name}" is not what was put into the trash; look at it and choose it again`)
       return { gone: 0, end: fail(error, { kind: node.kind, size }) }
     }
@@ -371,6 +476,45 @@ export class FakeTrash {
       return { place: along(entry.place), ...(!isInTrash(from) && !isInTrash(to) && { path: along(entry.path) }) }
     })
   }
+}
+
+/** What a client sees of an entry with which no transfer works. */
+function show(entry: Kept): TrashEntry {
+  const { held: _held, seal: _seal, refusals: _refusals, arriving: _arriving, forgotten, ...shown } = entry
+  const unproven = isUnproven(entry)
+  const text =
+    forgotten === null
+      ? `nobody has compared "${entry.path}" with its copy since it is in the trash; look at both before you delete it for good`
+      : `"${forgotten}" is inside of it, and may have something that is nowhere else. The list does not have that any more, so look for it before you delete "${entry.path}" for good`
+  const problem = entry.problem ?? (unproven && !entry.unclear ? payload('changed', text) : null)
+  const size = sizeOf(entry)
+  const mark = problem?.code === 'changed' ? [entry.kind, size, entry.refusals, problem.message].join(' ') : ''
+  return { ...shown, problem, mark, size, unproven, holds: 0, restoring: false, erasing: false }
+}
+
+/**
+ * Whether the problem of an entry stays until it has gone: something in the original of a move can be nowhere else. As
+ * soon as a part of it can be gone, somebody has chosen it, and it is like everything else.
+ */
+const lasts = ({ moved_to: movedTo, incomplete, problem }: Kept) => movedTo !== null && !incomplete && problem?.code === 'changed'
+
+/**
+ * Whether an erase of everything leaves an entry: the original of a move that nobody has found here as it was copied, or
+ * something around one that was taken off the list.
+ */
+const isUnproven = (entry: Kept) =>
+  lasts(entry) || (!entry.incomplete && (entry.forgotten !== null || (entry.moved_to !== null && entry.seal === '')))
+
+const sizeOf = ({ size, held, incomplete }: Kept) => (incomplete ? size : (held ?? size))
+
+const maybeWritten = (path: string) =>
+  `something in "${path}" may have been written after it was copied, so nothing was deleted; look at it, and choose it again if you do not need that`
+
+const writtenAgain = (path: string) =>
+  `something writes into "${path}" again and again, so nothing was deleted. End that program, or choose "${path}" once more: then it goes with whatever is in it by then`
+
+function bytesIn(node: FakeNode): number {
+  return node.kind === 'folder' ? [...node.children.values()].reduce((sum, child) => sum + bytesIn(child), 0) : (node.size ?? 0)
 }
 
 /** Removes the folder of an operation when nothing is in it any more, and with `both` an empty trash too. */

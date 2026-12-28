@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -450,4 +451,41 @@ func TestReplaceInBrowser(t *testing.T) {
 		}
 	}
 	compareTrees(t, "the server", got, want)
+}
+
+// A folder goes to a server, comes back with one key, goes again, and then its original goes for good;
+// ui/e2e/between.spec.ts.
+func TestBetweenInBrowser(t *testing.T) {
+	home := t.TempDir()
+	s := startScreens(t, "HOME="+home)
+	film := large("film")
+	put(t, home, map[string]string{"Trip/film.mov": film, "Trip/2025/a.jpg": "a", "Trip/2025/b.jpg": "b", "Linked/a.txt": "a", "Linked/b": "-> a.txt", "keep.txt": "keep"})
+	server, h := hookedServer(t)
+	server.Mkdir("/Archive")
+	var line slowLine
+	h.set(func() { h.write = line.write })
+	id := s.addTrusted(server)
+	label := (&place{engine: s.engine, connection: id}).label()
+	s.browse("between", map[string]func() any{
+		"places": func() any {
+			return map[string]string{"home": home[1:], "server": id, "label": label, "size": "25.2 MB"}
+		},
+		"slow": line.set(true),
+		"fast": line.set(false),
+	})
+	want := map[string]string{"Archive/": ""}
+	for _, name := range []string{"Archive/Trip/", "Archive/Trip (2)/"} {
+		want[name], want[name+"2025/"], want[name+"film.mov"], want[name+"2025/a.jpg"], want[name+"2025/b.jpg"] = "", "", film, "a", "b"
+	}
+	compareTrees(t, "the server", server.Tree("/"), want)
+	// Only the other thing is left here, in the trash.
+	var files []string
+	for name := range readTree(t, home) {
+		if !strings.HasSuffix(name, "/") && !strings.HasPrefix(name, "Linked/") {
+			files = append(files, name)
+		}
+	}
+	if len(files) != 1 || !strings.HasSuffix(files[0], "/keep.txt") || !strings.HasPrefix(files[0], ".filebridge-trash/") {
+		t.Errorf("at home are %q", slices.Sorted(slices.Values(files)))
+	}
 }

@@ -302,6 +302,12 @@
 - **Next / open issue:** over SFTP, a link in an original is looked at as what it leads to, so work in that place makes the original count as changed.
 - **Files:** `internal/queue/original.go`, `erase.go`, `order.go`, `internal/state/schema.go`, `internal/api/`, `cmd/filebridge/mv.go`, `erase.go`, `internal/acceptance/between*_test.go`
 
+## 2026-12-25 23:47 — Moving to another connection from the web screens
+- **Done:** the button "Move to ..." works between two connections. The line below the panes says where the originals are, puts them back with one key, and deletes them for good after a question. If somebody has to look at one first, it leads to the trash instead. No text says that an original is where it was as long as nobody knows that.
+- **Result:** 927 tests of the screens pass, 21 with the fake engine in a real browser, and one that goes through a whole move with the program itself.
+- **Next:** signing in to online services, and importing connections from rclone and SSH.
+- **Files:** `ui/src/screens/files/`, `transfers/`, `trash/`, `ui/src/fake/originals.ts`, `ui/e2e/between.spec.ts`
+
 ## 2026-12-26 19:55 — A disk that goes in the first moment of a move
 - **Found (a test that failed once in about twenty runs on a busy computer; also in `main`):** if the disk of the target went away while the first files of a move were at work, up to eight of them failed with "does not exist", and only the others waited for the disk.
 - **Reason:** the place of the disk is written down when a move is made, but only for the built-in connection. For a connection that the user has made for a folder of this computer, which is the only kind on Windows, the first file wrote it down, and seven others had begun before.

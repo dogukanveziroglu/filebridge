@@ -111,12 +111,110 @@ export function wordsFor(transfer: Pick<Transfer, 'operation' | 'sources' | 'tar
   return (words as Partial<Record<string, Words>>)[doingOf(transfer)] ?? otherWords
 }
 
+/** The words for what the numbers and the list of a transfer are about. Those of a move to another connection are its copies. */
+export function fileWordsFor(transfer: Transfer): Words {
+  return copiesFiles(transfer) ? words.copy : wordsFor(transfer)
+}
+
 /**
- * "3 files" for a copy. Everything else counts what the user has chosen, and a folder with all
+ * Whether the engine copies files for a transfer, so that it has numbers of files and bytes, and proofs. A move to
+ * another connection does. Everything else is done by the server itself.
+ */
+export function copiesFiles({ operation, originals }: Pick<Transfer, 'operation' | 'originals'>): boolean {
+  return operation === 'copy' || originals !== null
+}
+
+/**
+ * "3 files" where files are copied. Everything else counts what the user has chosen, and a folder with all
  * that is in it is one of them. To call that a file would be wrong.
  */
-export function countOf({ operation }: Pick<Transfer, 'operation'>, n: number): string {
-  return operation === 'copy' ? plural(n, 'file') : plural(n, 'entry', 'entries')
+export function countOf(transfer: Pick<Transfer, 'operation' | 'originals'>, n: number): string {
+  return copiesFiles(transfer) ? plural(n, 'file') : entryCount(n)
+}
+
+/** "3 entries", for what the user has chosen. */
+export const entryCount = (n: number): string => plural(n, 'entry', 'entries')
+
+/** Everything that the list of a transfer shows as failed: files, and originals that have stayed or have to be looked at. */
+export function failedOf({ files, originals }: Pick<Transfer, 'files' | 'originals'>): number {
+  return files.failed + (originals?.failed ?? 0)
+}
+
+/** Whether a move to another connection has nothing left to copy, and goes on with the originals. It does not mean that all was copied. */
+export function isAtOriginals({ originals, scanned, files }: Transfer): boolean {
+  return originals !== null && scanned && files.done + files.skipped + files.failed === files.total
+}
+
+/** Whether no original of a move to another connection has left its place, or all are back again. */
+export function nothingLeft({ originals, in_trash: inTrash }: Transfer): boolean {
+  return originals !== null && originals.done === 0 && inTrash === 0
+}
+
+/** How many originals of a move to another connection are certainly in the trash. */
+export function certainOf({ originals, in_trash: inTrash }: Transfer): number {
+  return Math.max(0, inTrash - (originals?.unclear ?? 0))
+}
+
+/**
+ * Whether originals can have been in the trash and have left it, back to their places or for good. The numbers do not tell
+ * these from those that have always stayed, so nobody may say then that all of them are where they were.
+ */
+export function canHaveLeft({ originals, in_trash: inTrash }: Transfer): boolean {
+  return originals !== null && originals.done + originals.failed > inTrash
+}
+
+/**
+ * Where the originals are, as far as they have gone, or null. `known` is about those that are in the trash, and
+ * `perhaps` about those of which nobody knows it. Nobody may look for these in the trash alone.
+ */
+function whereTheyAre(transfer: Transfer): { known: string | null; perhaps: string | null } | null {
+  const { originals, in_trash: inTrash } = transfer
+  if (originals === null || inTrash === 0) return null
+  const certain = certainOf(transfer)
+  const unclear = inTrash - certain
+  const of = (n: number) => (originals.total === 1 ? 'the original is' : `${formatCount(n)} of ${formatCount(originals.total)} originals ${n === 1 ? 'is' : 'are'}`)
+  const which = certain > 0 ? `${formatCount(unclear)} more ${unclear === 1 ? 'is' : 'are'}` : `${of(unclear)} in the trash`
+  return {
+    known: certain > 0 ? asStart(`${of(certain)} in the trash`) : null,
+    perhaps: unclear > 0 ? `nobody knows whether ${which}. Look for ${unclear === 1 ? 'it at its' : 'them at their'} old place too` : null,
+  }
+}
+
+const asStart = (text: string) => text.slice(0, 1).toUpperCase() + text.slice(1)
+
+/** "1 of 3 originals is in the trash", or null if none has gone. A `size` is that of those that are certainly there. */
+export function originalsText(transfer: Transfer, size = ''): string | null {
+  const where = whereTheyAre(transfer)
+  if (where === null) return null
+  const { known, perhaps } = where
+  if (known === null) return perhaps && asStart(perhaps)
+  return [`${known}${size}`, perhaps].filter((part) => part !== null).join(', and ')
+}
+
+/**
+ * What the engine says about originals of which nobody knows yet whether they are in the trash, or null. As long as it
+ * says that, nothing here may say that the originals are where they were. A warning has no code, so this goes by its words.
+ */
+export function unsettledOf({ originals, warnings }: Transfer): string | null {
+  const [first, ...others] = originals === null ? [] : warnings.filter((warning) => warning.startsWith('It is not known yet whether '))
+  if (first === undefined) return null
+  return others.length === 0 ? sentence(first) : `${sentence(first)} The same is true of ${formatCount(others.length)} more.`
+}
+
+/**
+ * Whether all that has failed are originals in the trash that somebody has to look at first, as far as the numbers
+ * say it. Another try does nothing with them then.
+ */
+export function isOnlyLate({ files, originals, in_trash: inTrash }: Transfer): boolean {
+  return originals !== null && originals.failed > 0 && files.failed === 0 && inTrash - originals.done === originals.failed
+}
+
+/** What is at the target when nothing is left to copy, in a sentence. */
+export function copiedText({ files }: Transfer): string {
+  if (files.total === 0) return 'There were no files to copy.'
+  if (files.done === files.total) return files.total === 1 ? 'The file is copied.' : 'All files are copied.'
+  const rest = files.total - files.done
+  return `${formatCount(files.done)} of ${plural(files.total, 'file')} ${files.done === 1 ? 'is' : 'are'} copied, ${formatCount(rest)} ${rest === 1 ? 'was' : 'were'} not.`
 }
 
 /** What stands in the place of all numbers if an update had nothing to do, or null. Nobody knows that before all folders are read. */
@@ -139,8 +237,11 @@ export function hasEnded(transfer: Transfer): boolean {
 }
 
 /** True if a transfer is finished without having looked at everything. That should not happen. */
-function leftOver({ state, scanned, files }: Transfer): boolean {
-  return state === 'finished' && (!scanned || files.done + files.skipped + files.failed < files.total)
+function leftOver({ state, scanned, files, originals }: Transfer): boolean {
+  if (state !== 'finished') return false
+  if (!scanned || files.done + files.skipped + files.failed < files.total) return true
+  // For every original that has stayed, something stands in the list.
+  return originals !== null && originals.done + originals.failed < originals.total && files.skipped + files.failed === 0
 }
 
 /** True if the user should know something about a transfer that no failed file stands for. */
@@ -167,10 +268,13 @@ function failedText(transfer: Transfer): string {
 
 /** The state of a transfer in two or three words. */
 export function statusOf(transfer: Transfer): Status {
-  const { state, scanned, files, warnings, reason, operation } = transfer
+  const { state, scanned, files, warnings, reason, operation, originals } = transfer
   const { running, done, nothingToDo } = wordsFor(transfer)
   switch (state) {
     case 'active':
+      // Of such a move, nothing is copied before all folders are read.
+      if (originals !== null && !scanned) return { tone: 'accent', icon: 'transfers', text: 'Reading folders' }
+      if (isAtOriginals(transfer)) return { tone: 'accent', icon: 'trash', text: 'Moving the originals to the trash' }
       return { tone: 'accent', icon: 'transfers', text: scanned || files.total > 0 || operation !== 'copy' ? running : 'Reading folders' }
     case 'waiting':
       if (!needsUser(transfer)) return { tone: 'warn', icon: 'waiting', text: 'Waiting' }
@@ -180,6 +284,7 @@ export function statusOf(transfer: Transfer): Status {
     case 'cancelled':
       return { tone: 'neutral', icon: 'stop', text: 'Cancelled' }
     case 'finished':
+      if (originals !== null) return movedStatus(transfer)
       if (files.failed > 0) {
         return { tone: 'danger', icon: 'error', text: files.done > 0 ? 'Not complete' : failedText(transfer) }
       }
@@ -200,6 +305,18 @@ export function statusOf(transfer: Transfer): Status {
   }
 }
 
+/** How a move to another connection has ended. It goes by the originals: that all was copied is not enough. */
+function movedStatus(transfer: Transfer): Status {
+  const { files, warnings } = transfer
+  const { done, nothingDone } = words.move
+  const isBad = failedOf(transfer) > 0 || leftOver(transfer)
+  if (nothingLeft(transfer)) return { tone: isBad ? 'danger' : 'neutral', icon: isBad ? 'error' : 'info', text: nothingDone }
+  if (isBad) return { tone: 'danger', icon: 'error', text: 'Not complete' }
+  if (warnings.length > 0) return { tone: 'warn', icon: 'warning', text: `${done}, with warnings` }
+  if (files.skipped > 0) return { tone: 'neutral', icon: 'info', text: `${done}, some skipped` }
+  return { tone: 'ok', icon: 'ok', text: done }
+}
+
 function unknownState(state: string): string {
   return `Unknown state "${visibleText(state)}"`
 }
@@ -210,7 +327,10 @@ function unknownState(state: string): string {
  * verified, and because a size can be unknown. Of an erase nobody knows it: a folder counts as one, and
  * can take longer than all the rest.
  */
-export function progressOf({ operation, scanned, files, bytes }: Transfer): number | null {
+export function progressOf(transfer: Transfer): number | null {
+  const { operation, scanned, files, bytes, originals } = transfer
+  // A full bar would look like the end as long as an original is where it was.
+  if (isAtOriginals(transfer)) return originals?.done === originals?.total ? 1 : 0.99
   if (!scanned || files.total === 0 || operation === 'erase') return null
   if (files.done === files.total) return 1
   const part = bytes.total > 0 ? bytes.done / bytes.total : files.done / files.total
@@ -218,9 +338,11 @@ export function progressOf({ operation, scanned, files, bytes }: Transfer): numb
 }
 
 /** What did not go well so far, the worst first. */
-export function problemsOf({ files, warnings }: Transfer): { tone: Tone; text: string }[] {
+export function problemsOf(transfer: Transfer): { tone: Tone; text: string }[] {
+  const { files, warnings } = transfer
+  const failed = failedOf(transfer)
   const problems: { tone: Tone; text: string }[] = []
-  if (files.failed > 0) problems.push({ tone: 'danger', text: `${formatCount(files.failed)} failed` })
+  if (failed > 0) problems.push({ tone: 'danger', text: `${formatCount(failed)} failed` })
   if (warnings.length > 0) problems.push({ tone: 'warn', text: plural(warnings.length, 'warning') })
   if (files.skipped > 0) problems.push({ tone: 'neutral', text: `${formatCount(files.skipped)} skipped` })
   return problems
@@ -228,7 +350,7 @@ export function problemsOf({ files, warnings }: Transfer): { tone: Tone; text: s
 
 /** The numbers of a transfer: files, bytes and, while it runs, percent, speed and time left. */
 export function numbersOf(transfer: Transfer): string[] {
-  const { state, scanned, files, bytes, speed, eta, operation, erased, in_trash: inTrash } = transfer
+  const { state, scanned, files, bytes, speed, eta, operation, erased, in_trash: inTrash, originals } = transfer
   const progress = progressOf(transfer)
   const active = state === 'active'
   const all = state === 'finished' && files.done === files.total
@@ -236,7 +358,7 @@ export function numbersOf(transfer: Transfer): string[] {
   const [arrived, size] = [formatBytes(bytes.done), formatBytes(bytes.total)]
   const unclear = hasEnded(transfer) ? unclearOf(transfer) : 0
   return [
-    !hasEnded(transfer) && progress !== null && formatPercent(progress),
+    !hasEnded(transfer) && progress !== null && !isAtOriginals(transfer) && formatPercent(progress),
     files.total > 0 && (scanned ? count : `${count} found${hasEnded(transfer) ? '' : ' so far'}`),
     files.replaced > 0 && `${formatCount(files.replaced)} replaced`,
     files.unchanged > 0 && `${files.total > 0 ? formatCount(files.unchanged) : countOf(transfer, files.unchanged)} unchanged`,
@@ -246,6 +368,8 @@ export function numbersOf(transfer: Transfer): string[] {
     unclear > 0 && `${formatCount(unclear)} may be in the trash`,
     // "11.6 GB of 11.6 GB" would hide that a small file is missing.
     bytes.total > 0 && (all || !hasEnded(transfer) || arrived !== size) && (all ? size : `${arrived} of ${size}`),
+    originals !== null && certainOf(transfer) > 0 && `${plural(certainOf(transfer), 'original')} in the trash`,
+    originals !== null && originals.unclear > 0 && `${plural(originals.unclear, 'original')} may be in the trash`,
     active && speed > 0 && formatSpeed(speed),
     // While folders are still being read, the rest is not known yet.
     active && scanned && eta !== null && timeLeft(eta),
@@ -260,8 +384,9 @@ function timeLeft(seconds: number): string {
 }
 
 /** What a pause costs. For a large file, that can be hours. */
-export function pauseNote({ operation }: Transfer): string | undefined {
-  if (operation === 'copy') return 'Files that are only half copied begin again from the start.'
+export function pauseNote(transfer: Transfer): string | undefined {
+  const { operation } = transfer
+  if (copiesFiles(transfer) && !isAtOriginals(transfer)) return 'Files that are only half copied begin again from the start.'
   if (operation === 'erase') return 'What is left cannot be put back before this is cancelled.'
   return undefined
 }
@@ -276,6 +401,7 @@ export function cancelText(transfer: Transfer): string {
   const some = files.done > 0
   const [stay, are] = files.done === 1 ? ['stays', 'is'] : ['stay', 'are']
   const count = countOf(transfer, files.done)
+  if (transfer.originals !== null) return cancelledMove(transfer)
   switch (operation) {
     case 'copy': {
       // Of a file that is being replaced, both steps are done, or nothing would have its name.
@@ -306,6 +432,35 @@ export function cancelText(transfer: Transfer): string {
   }
 }
 
+/** What a move to another connection leaves behind: the copies, and the originals, most of them where they were. */
+function cancelledMove(transfer: Transfer): string {
+  const { files, on_conflict: rule, in_trash: inTrash, originals } = transfer
+  const isOver = isAtOriginals(transfer)
+  // Which name that is depends on whether it is a folder, and a transfer does not say that.
+  const again =
+    rule === 'skip'
+      ? 'If you move them again later, what has a name that is taken by then is skipped.'
+      : 'If you move them again later, everything is copied again and gets another name, such as one with "(2)" in it.'
+  const copies = isOver
+    ? files.done === files.total && files.total > 0
+      ? 'All files are copied, and the copies stay.'
+      : `${formatCount(files.done)} of ${plural(files.total, 'file')} ${files.done === 1 ? 'is' : 'are'} copied, and the copies stay.`
+    : files.done > 0
+      ? cancelled(`${plural(files.done, 'file')} copied so far ${files.done === 1 ? 'stays' : 'stay'} at the target.`, again)
+      : cancelled(false, 'Nothing else will be copied.')
+  const { known, perhaps } = whereTheyAre(transfer) ?? { known: null, perhaps: null }
+  const rest = inTrash === 0 ? 'All originals stay where they are.' : originals !== null && inTrash < originals.total && 'The others stay where they are.'
+  const others = unsettledOf(transfer) ?? (canHaveLeft(transfer) ? 'What has not gone yet stays where it is.' : rest)
+  const them = [
+    known !== null && `${known} already, and you can put ${certainOf(transfer) === 1 ? 'it' : 'them'} back.`,
+    perhaps !== null && `${asStart(perhaps)}.`,
+    others,
+  ]
+    .filter(Boolean)
+    .join(' ')
+  return [copies, them, isOver && 'What the server is doing now may still be finished.'].filter(Boolean).join(' ')
+}
+
 export interface Reason {
   title: string
   /** The message of the engine about this case. */
@@ -328,12 +483,13 @@ export function reasonOf(transfer: Transfer): Reason | null {
   if (state !== 'waiting') return null
   if (reason === null) return { title: 'The engine gave no reason', message: '', next: '' }
   const message = sentence(reason.message)
+  const title = 'Something is missing at the target'
   if (waitsForTarget(transfer)) {
-    return {
-      title: 'Something is missing at the target',
-      message,
-      next: 'It goes on by itself when that is back. If you have taken it away yourself, pause the transfer and resume it.',
-    }
+    const back = 'It goes on by itself when that is back.'
+    if (transfer.originals === null) return { title, message, next: `${back} If you have taken it away yourself, pause the transfer and resume it.` }
+    // An original that is on its way is not where it was. The warning beside this names both of its places.
+    const stay = unsettledOf(transfer) === null ? ': originals that have not gone yet stay where they are.' : '. The warning says where to look for an original that is on its way.'
+    return { title, message, next: `${back} If it does not come back, do what the reason says, or cancel the move${stay}` }
   }
   return { title: errorTitle(reason), message, next: nextStep(reason) }
 }
@@ -451,9 +607,22 @@ export function folderOf({ source, target }: TransferItem, { sources, operation 
 
 // Files.
 
+/**
+ * Whether an original that has failed was in the trash and has left it, back to its place or for good. It has no place
+ * there any more, so only the words of the engine tell it from one that has always stayed.
+ */
+export function hasLeftTrash({ trashed, error }: TransferItem): boolean {
+  return trashed === null && error !== null && error.message.endsWith('(it is not in the trash any more)')
+}
+
+/** Whether an item is the original of something that was moved to another connection, and not a file of its copy. */
+export function isOriginal({ target }: TransferItem, { originals }: Transfer): boolean {
+  return originals !== null && target === null
+}
+
 /** The state of one file, or of something that is moved as a whole. */
 export function itemStatus(item: TransferItem, transfer: Transfer): Status {
-  const { running, done, left } = wordsFor(transfer)
+  const { running, done, left } = fileWordsFor(transfer)
   switch (item.state) {
     case 'queued':
       return { tone: 'neutral', icon: 'waiting', text: 'Queued' }
@@ -504,9 +673,9 @@ export function itemReason({ state, error }: TransferItem, { on_conflict, operat
   return state === 'skipped' || state === 'failed' ? 'The engine gave no reason.' : null
 }
 
-function isVerified({ verified }: TransferItem, { operation }: Transfer): boolean {
+function isVerified({ verified }: TransferItem, transfer: Transfer): boolean {
   // The server has given it another place, and nobody has made a second one that could differ.
-  if (operation !== 'copy') return true
+  if (!copiesFiles(transfer)) return true
   return verified === 'readback' || /^hash:./.test(verified)
 }
 

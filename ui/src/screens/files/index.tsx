@@ -162,7 +162,11 @@ export function FilesScreen() {
         onActive={() => setActive(side)}
         name={names[side]}
         targetName={names[other(side)]}
-        canMove={pane.place?.connection === across.place?.connection}
+        moveNote={
+          pane.place && across.place && pane.place.connection !== across.place.connection
+            ? `The originals go to the trash of "${visibleText(pane.server)}". They take up space there until you delete them for good.`
+            : undefined
+        }
         isBusy={(operation) => picked !== null && tasks.isAsked(picked, { operation, target: operation === 'delete' ? null : across.place })}
         copyNote={copyNote}
         onCopy={() => bring('copy')}
@@ -238,6 +242,7 @@ export function FilesScreen() {
           lines={tasks.lines}
           isPuttingBack={tasks.isPuttingBack}
           onPutBack={(ids) => void tasks.putBack(ids)}
+          onAsk={tasks.hold}
           onHide={tasks.hide}
         />
         <span className={cx(styles['rule'], note !== undefined && styles['replaces'])}>

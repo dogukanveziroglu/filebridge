@@ -1,4 +1,4 @@
-import type { FileCounts, Transfer, TransferItem } from '../../engine/types'
+import type { FileCounts, Originals, Transfer, TransferItem } from '../../engine/types'
 
 /** The numbers of the files of a transfer. */
 export const counts = (total: number, done: number, skipped = 0, failed = 0, more: Partial<FileCounts> = {}): FileCounts => ({
@@ -67,6 +67,38 @@ export function aMove(change: Partial<Transfer> = {}): Transfer {
     target,
     folders: [target, { connection: 'c_1', path: 'photos' }],
     bytes: { total: 0, done: 0 },
+    ...change,
+  })
+}
+
+/** Three things that have gone to another connection, with 40 files in them. */
+export function aMoveAway(change: Partial<Transfer> = {}, originals: Partial<Originals> = {}): Transfer {
+  const target = { connection: 'c_2', path: 'archive' }
+  return aTransfer({
+    operation: 'move',
+    sources: ['a', 'b', 'c'].map(inPhotos),
+    target,
+    folders: [target, { connection: 'c_1', path: 'photos' }],
+    in_trash: 3,
+    files: counts(40, 40),
+    bytes: { total: 48_200_000_000, done: 48_200_000_000 },
+    originals: { total: 3, done: 3, failed: 0, unclear: 0, bytes: 48_200_000_000, ...originals },
+    ...change,
+  })
+}
+
+/** The original of one of them that has stayed. */
+export function anOriginal(change: Partial<TransferItem> = {}): TransferItem {
+  return anItem({
+    id: 'i_4',
+    kind: 'folder',
+    source: inPhotos('b'),
+    target: null,
+    state: 'failed',
+    size: null,
+    bytes: 0,
+    verified: '',
+    error: { code: 'not_copied', message: '1 of the 40 files in "photos/b" was not copied', retryable: false },
     ...change,
   })
 }

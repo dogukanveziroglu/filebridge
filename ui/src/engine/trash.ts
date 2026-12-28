@@ -34,6 +34,18 @@ export function folderBefore(place: string): string {
     .join('/')
 }
 
+/**
+ * The outermost thing in a trash that has something in it, by the place of that, or null if nothing is around it. Whoever
+ * deletes the outer one for good deletes both.
+ */
+export function thingAround(place: string): string | null {
+  const parts = place.split('/')
+  const trash = parts.findIndex(isTrash)
+  // The name of the operation is between them, or a part of the name of the trash.
+  const thing = trash + (names.includes(parts[trash]?.toLowerCase() ?? '') ? 2 : 1)
+  return trash < 0 || thing >= parts.length - 1 ? null : parts.slice(0, thing + 1).join('/')
+}
+
 /** Whether filebridge gives such a name to a file that it has not finished. */
 export function isTemporary(name: string): boolean {
   return /^\.?fb-.+\.partial$/i.test(name)

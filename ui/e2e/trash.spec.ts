@@ -9,12 +9,11 @@ const list = (page: Page) => page.getByRole('grid', { name: 'Trash' })
 const row = (page: Page, name: string) => list(page).getByRole('row', { name: new RegExp(`^${name}`) })
 const empty = (page: Page) => page.getByRole('button', { name: 'Empty the trash' })
 
-/** Answers the question with yes. It takes no click that comes before anybody can have read it. */
+/** Answers the question with yes. It takes no click that comes before anybody can have read it, but a key. */
 async function confirm(page: Page, title: string): Promise<void> {
   const question = page.getByRole('dialog', { name: title })
   await expect(question).toBeVisible()
-  await page.waitForTimeout(600)
-  await question.getByRole('button', { name: 'Delete for good' }).click()
+  await question.getByRole('button', { name: 'Delete for good' }).press('Enter')
   await expect(question).toHaveCount(0)
 }
 

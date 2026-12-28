@@ -102,8 +102,8 @@ export interface PaneProps {
   name: string
   /** Where the buttons copy and move to: the name of the other pane. */
   targetName: string
-  /** Both panes show the same connection. */
-  canMove: boolean
+  /** What the user has to know before a move, if it goes to another connection. */
+  moveNote: string | undefined
   /** Whether the engine has not answered yet to exactly this, with the rows that are selected now. */
   isBusy: (operation: Operation) => boolean
   /** What the user has to know before a copy, if it can replace files. */
@@ -121,15 +121,13 @@ export interface PaneProps {
   onDrop: (picked: Picked, target: Location) => void
 }
 
-const noMove = 'Moving between two connections comes later. Copy it, look at the copy, and then delete the original.'
-
 export function Pane({
   pane,
   active,
   onActive,
   name,
   targetName,
-  canMove,
+  moveNote,
   isBusy,
   copyNote,
   onCopy,
@@ -371,11 +369,11 @@ export function Pane({
             />
           </span>
           <Button
-            disabled={canMove && chosen.length === 0}
+            disabled={chosen.length === 0}
             busy={isBusy('move')}
-            off={canMove ? undefined : noMove}
             aria-label={`Move to ${visibleText(targetName)}`}
-            data-tip={`Move to ${visibleText(targetName)}`}
+            data-tip={[`Move to ${visibleText(targetName)}`, moveNote].filter(Boolean).join('. ')}
+            aria-description={moveNote}
             onClick={move}
           >
             Move
@@ -400,7 +398,6 @@ export function Pane({
           {...menu}
           pane={pane}
           targetName={targetName}
-          canMove={canMove}
           canRename={named !== null}
           canAdd={canAdd}
           onOpen={open}
@@ -463,7 +460,6 @@ function RowMenu({
   at,
   pane: { place, list, chosen, selectAll, view },
   targetName,
-  canMove,
   canRename,
   canAdd,
   onOpen,
@@ -478,7 +474,6 @@ function RowMenu({
   at: Point
   pane: PaneState
   targetName: string
-  canMove: boolean
   canRename: boolean
   canAdd: boolean
   onOpen: (row: Row) => void
@@ -493,7 +488,7 @@ function RowMenu({
   const target = visibleText(targetName)
   const items: MenuItem[] = [
     { label: `Copy to ${target}`, icon: 'copy', shortcut: 'Ctrl+Enter', disabled: nothing, onSelect: onCopy },
-    { label: `Move to ${target}`, icon: 'moveTo', disabled: nothing || !canMove, onSelect: onMove },
+    { label: `Move to ${target}`, icon: 'moveTo', disabled: nothing, onSelect: onMove },
     'separator',
     { label: 'Rename', icon: 'edit', shortcut: 'F2', disabled: nothing || !canRename, onSelect: onRename },
     { label: 'Delete', icon: 'trash', shortcut: 'Del', disabled: nothing, onSelect: onDelete },

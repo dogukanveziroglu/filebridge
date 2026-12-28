@@ -84,9 +84,7 @@ test('update and replace files at a server, and find the old versions in the tra
     const question = page.getByRole('dialog', { name: 'Delete 1 old version for good?' })
     await expect(question).toContainText(`These are all old versions from "${server}". What was deleted stays in the trash.`)
     await expect(question.getByRole('button', { name: 'Keep it' })).toBeFocused()
-    // The question takes no click that comes before anybody can have read it.
-    await page.waitForTimeout(600)
-    await question.getByRole('button', { name: 'Delete for good' }).click()
+    await question.getByRole('button', { name: 'Delete for good' }).press('Enter')
     await expect(page.getByText('1 entry deleted for good')).toBeVisible()
     await expect(tab(page, 'Replaced')).toContainText('0')
     await tab(page, 'Deleted').click()

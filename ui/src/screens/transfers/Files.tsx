@@ -15,7 +15,7 @@ import styles from './Files.module.css'
 import { emptyText, type FilterName, filters } from './filters'
 import { ItemList } from './items'
 import { OldNote } from './Parts'
-import { baseName, folderOf, itemReason, itemStatus, placeName, verifiedText } from './words'
+import { baseName, copiesFiles, folderOf, isOriginal, itemReason, itemStatus, placeName, verifiedText } from './words'
 
 /**
  * The last row while more files follow. The list makes it only when it comes into sight, and
@@ -47,7 +47,7 @@ function useShared(): Shared {
 }
 
 const columns: readonly Column<Row>[] = [
-  { id: 'name', title: 'Name', width: 'minmax(110px, 2fr)', render: (row) => (isMore(row) ? <More /> : <Name>{textOf(row)}</Name>) },
+  { id: 'name', title: 'Name', width: 'minmax(110px, 2fr)', render: (row) => (isMore(row) ? <More /> : <FileName item={row} />) },
   { id: 'folder', title: 'Folder', width: 'minmax(100px, 1.2fr)', from: 860, render: (row) => !isMore(row) && <Folder item={row} /> },
   { id: 'size', title: 'Size', width: '80px', align: 'end', from: 480, render: (row) => !isMore(row) && formatBytes(row.size) },
   { id: 'state', title: 'State', width: 'minmax(150px, 2.4fr)', render: (row) => !isMore(row) && <State item={row} /> },
@@ -80,7 +80,7 @@ export function Files({ transfer, filter }: { transfer: Transfer; filter: Filter
     if (error) return <ErrorPanel title="The files of this transfer could not be read" error={error} onRetry={list.retry} />
     return <Loading>Reading the files…</Loading>
   }
-  const isCopy = transfer.operation === 'copy'
+  const isCopy = copiesFiles(transfer)
   const expected = filters[filter].count?.(transfer) ?? 0
   return (
     <SharedContext value={shared}>
@@ -110,6 +110,22 @@ function More() {
   const { list } = useShared()
   useEffect(() => list.loadMore(), [list])
   return <span className={styles['more']}>Reading more files…</span>
+}
+
+/** With a word behind the name of an original, because its copy can have the same one in this list. */
+function FileName({ item }: { item: TransferItem }) {
+  const isMoved = isOriginal(item, useShared().transfer)
+  return (
+    <>
+      <Name>{textOf(item)}</Name>
+      {isMoved && (
+        <span className={styles['original']}>
+          <span className="visually-hidden">, </span>
+          Original
+        </span>
+      )}
+    </>
+  )
 }
 
 function Folder({ item }: { item: TransferItem }) {
@@ -154,6 +170,12 @@ function FileDialog({ item, transfer, onClose }: { item: TransferItem; transfer:
       }
     >
       <dl className={styles['about']}>
+        {isOriginal(item, transfer) && (
+          <>
+            <dt>What</dt>
+            <dd>The original, and not its copy</dd>
+          </>
+        )}
         <dt>State</dt>
         <dd className={cx(styles['state'], styles[tone])}>
           <Icon name={icon} />
@@ -175,14 +197,14 @@ function FileDialog({ item, transfer, onClose }: { item: TransferItem; transfer:
         )}
         {item.trashed && (
           <>
-            {/* The server has not said whether something that has failed got there. */}
-            <dt>{item.state === 'failed' ? 'Perhaps in the trash' : 'In the trash'}</dt>
+            {/* The server has not said whether something that has failed got there. Of an original, a difference was found there. */}
+            <dt>{item.state === 'failed' && !(isOriginal(item, transfer) && item.error?.code === 'changed') ? 'Perhaps in the trash' : 'In the trash'}</dt>
             <dd>{visibleText(placeName(item.trashed, connections))}</dd>
           </>
         )}
         <dt>Size</dt>
         <dd>{formatBytes(item.size)}</dd>
-        {item.state === 'done' && (transfer.operation === 'copy' || item.verified !== '') && (
+        {item.state === 'done' && (copiesFiles(transfer) || item.verified !== '') && (
           <>
             <dt>Verified</dt>
             <dd>{verifiedText(item)}</dd>

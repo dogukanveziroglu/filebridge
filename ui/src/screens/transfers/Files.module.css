@@ -29,6 +29,11 @@
   color: var(--text-muted);
 }
 
+.original {
+  flex: none;
+  color: var(--text-muted);
+}
+
 .details {
   min-height: 0;
   height: calc(var(--row) - 4px);

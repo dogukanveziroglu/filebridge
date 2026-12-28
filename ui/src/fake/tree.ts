@@ -7,6 +7,10 @@ export interface Trouble {
   fails?: [code: Code, message: string]
   /** Makes the listing incomplete. */
   warnings?: string[]
+  /** Why nothing can be taken out of this folder, and it cannot go away itself. A disk can be mounted there, for example. */
+  stays?: [code: Code, message: string]
+  /** Why the server does not let it go. Nobody can see that before the rename. */
+  refuses?: string
 }
 
 export interface FakeFile {

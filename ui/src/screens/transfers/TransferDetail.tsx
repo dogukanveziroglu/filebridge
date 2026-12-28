@@ -12,7 +12,7 @@ import { Files } from './Files'
 import { type FilterName, filters, filtersFor } from './filters'
 import { Dotted, problemTexts, StatusText, TransferBar } from './Parts'
 import styles from './TransferDetail.module.css'
-import { conflictText, hasEnded, numbersOf, pauseNote, reasonOf, routeOf, statusOf, theTrash, titleOf } from './words'
+import { conflictText, copiesFiles, hasEnded, numbersOf, pauseNote, reasonOf, routeOf, statusOf, theTrash, titleOf } from './words'
 
 /** One transfer with its files. */
 export function TransferDetail({
@@ -85,7 +85,7 @@ export function TransferDetail({
 
       <div className={styles['files']}>
         <Tabs
-          label={transfer.operation === 'copy' ? 'Files by state' : 'Entries by state'}
+          label={copiesFiles(transfer) ? 'Files by state' : 'Entries by state'}
           tabs={filtersFor(transfer, filter).map((name) => {
             const { label, count } = filters[name]
             return { id: name, label: label(transfer), ...(count && { extra: formatCount(count(transfer)) }) }

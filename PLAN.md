@@ -1,10 +1,10 @@
 # Plan: her şeyi kapsayan, açık kaynak depolama istemcisi
 
 Çalışma adı `filebridge` (değiştirilebilir).
-Durum (2026-12-25): Aşama 1 sürüyor. Motor, komut satırı ve web ekranları Linux ile macOS'ta kopyalıyor, taşıyor,
-çöpe atıyor, çöpü kalıcı boşaltıyor ve dosya değiştiriyor (eskisi çöpe gider). Sırada: iki bağlantı arasında taşıma,
-S3 gibi nesne depoları, tarayıcıyla oturum açma ve yer imi içe aktarma. Aşama 0'dan File Provider denemesi duruyor,
-çünkü Xcode ister.
+Durum (2026-12-28): Aşama 1 sürüyor. Motor, komut satırı ve web ekranları Linux ile macOS'ta kopyalıyor, taşıyor
+(iki bağlantı arasında da), çöpe atıyor, çöpü kalıcı boşaltıyor ve dosya değiştiriyor (eskisi çöpe gider). Sırada:
+tarayıcıyla oturum açma, rclone ve SSH ayarlarını içe aktarma, S3 gibi nesne depolarında taşıma ve silme, disk
+olarak bağlama. Aşama 0'dan File Provider denemesi duruyor, çünkü Xcode ister.
 
 ## Verilen kararlar
 

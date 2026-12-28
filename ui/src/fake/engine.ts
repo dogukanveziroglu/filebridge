@@ -34,7 +34,7 @@ const queries: Record<string, readonly string[]> = {
   'GET /connections/*/files': ['path', 'cursor'],
   'DELETE /connections/*': ['force'],
   'GET /transfers/*/items': ['state', 'cursor'],
-  'GET /trash': ['connection', 'before', 'replaced', 'cursor'],
+  'GET /trash': ['connection', 'before', 'replaced', 'transfer', 'cursor'],
 }
 
 interface Request {
@@ -332,7 +332,7 @@ export class FakeEngine {
   private erase({ ids, holds, marks, all }: EraseTrash): object {
     const chosen = { ...(ids && { ids }), ...(holds && { holds }), ...(marks && { marks }) }
     if (all === undefined) return this.transfers.eraseTrash(chosen)
-    const { seen } = fields(all, 'connection', 'before', 'replaced', 'seen') as AllTrash
+    const { seen } = fields(all, 'connection', 'before', 'replaced', 'transfer', 'seen') as AllTrash
     return this.transfers.eraseTrash({ ...chosen, all: { ...this.filter(all), seen } })
   }
 
@@ -342,8 +342,10 @@ export class FakeEngine {
   }
 
   /** What chooses entries of the trash. A script with an empty variable must not mean all connections. */
-  private filter({ connection, before, replaced }: TrashFilter): TrashFilter {
+  private filter({ connection, before, replaced, transfer }: TrashFilter): TrashFilter {
     if (connection === '') throw new Failure('bad_request', 'connection must not be empty', { field: 'connection' })
+    // It can be off the list of transfers by now.
+    if (transfer === '') throw new Failure('bad_request', 'transfer must not be empty', { field: 'transfer' })
     if (connection !== undefined) this.connection(connection)
     if (before !== undefined && Number.isNaN(Date.parse(before))) {
       throw new Failure('bad_request', `"${before}" is not a time`, { field: 'before' })
@@ -355,6 +357,7 @@ export class FakeEngine {
       ...(connection !== undefined && { connection }),
       ...(before !== undefined && { before }),
       ...(replaced !== undefined && { replaced }),
+      ...(transfer !== undefined && { transfer }),
     }
   }
 

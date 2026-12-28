@@ -335,6 +335,13 @@
   display: block;
 }
 
+.what {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+
 .lastText {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -342,6 +349,7 @@
 }
 
 /* On a line of its own, below the copy. */
+.below,
 .leftOut {
   display: flex;
   flex: none;
@@ -350,9 +358,17 @@
   overflow-wrap: anywhere;
 }
 
+.below svg,
 .leftOut svg {
   flex: none;
   margin-top: 1px;
+}
+
+.below svg {
+  color: var(--text-muted);
+}
+
+.leftOut svg {
   color: var(--warn);
 }
 
@@ -379,6 +395,18 @@
   .progress {
     width: 40px;
   }
+}
+
+/* The end of a move has a reason or two buttons more, and one that waits can say where to look for an original.
+   Everything has room, the text above the buttons if need be. */
+.roomy {
+  flex-wrap: wrap;
+}
+
+.roomy .lastText {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .ok {

@@ -105,7 +105,7 @@ test('what is new once more is another question, also if the reason is the same'
   await answer('Delete for good')
   await waitFor(() => expect(first.isConnected).toBe(false))
   const question = screen.getByRole('dialog', { name: 'Delete "a.txt" for good?' })
-  expect(question.textContent).toContain('"srv/a.txt": Something else is in its place.The trash has changed meanwhile.')
+  expect(question.textContent).toContain('The trash has changed meanwhile. This is what would go now.Look at this before you delete it:"a.txt": Something else is in its place.')
   expect(document.activeElement).toBe(within(question).getByRole('button', { name: 'Keep it' }))
   expect(erases()).toEqual([])
   await answer('Delete for good')
@@ -122,17 +122,40 @@ test('the question says what is new in the chosen things themselves', async () =
   await press('Delete for good')
   const question = screen.getByRole('dialog', { name: 'Delete 2 things for good?' })
   const sent = vi.spyOn(store.client, 'eraseTrash')
-  expect(question.textContent).toContain('Look at this before you delete it:"srv/a.txt": Something else is in its place.')
+  expect(question.textContent).toContain('Look at this before you delete it:"a.txt": Something else is in its place.')
   expect(question.textContent).not.toContain('owns it')
   // One more was found since.
   fake.trash.setProblem(b, payload('changed', 'it has grown'))
   const marks = [await markOf(a), await markOf(b)]
   await answer('Delete for good')
   await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Look at these before you delete them:'))
-  expect(screen.getByRole('dialog').textContent).toContain('"srv/b.txt": It has grown.')
+  expect(screen.getByRole('dialog').textContent).toContain('"b.txt": It has grown.')
   await answer('Delete for good')
   await waitFor(() => expect(erases()).toHaveLength(1))
   expect(sent.mock.calls.map(([request]) => request.marks)).toEqual([{ [a]: marks[0] }, { [a]: marks[0], [b]: marks[1] }])
+})
+
+test('the page can be older than the question, and does not take back what that says', async () => {
+  const id = put('srv/photos', folder({ bin: folder({ 'a.jpg': file(5), 'b.jpg': file(6) }) }))
+  const [photos] = fake.trash.withIds([id])
+  const [a, b] = [put(`${photos?.place}/bin/a.jpg`), put(`${photos?.place}/bin/b.jpg`)]
+  show()
+  await user.click(await row('photos'))
+  await press('Delete for good')
+  // The original of a move of which a part can be gone is like everything else, and the engine wants to hear of it all the same.
+  fake.trash.edit((entry) => (entry.id === b ? { moved_to: { connection: 'nas', path: 'b.jpg' }, incomplete: true } : {}))
+  for (const each of [id, a, b]) fake.trash.setProblem(each, isNew)
+  const read = store.client.trash.bind(store.client)
+  const list = vi.spyOn(store.client, 'trash').mockImplementation((which, signal) =>
+    which?.replaced === undefined ? read(which, signal) : new Promise(() => {}),
+  )
+  await answer('Delete for good')
+  await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Look at these before you delete them:'))
+  const names = within(screen.getByRole('dialog')).getAllByRole('listitem').map(({ textContent }) => textContent)
+  expect(names).toEqual(['"photos"', `"${photos?.place}/bin/b.jpg"`, `"${photos?.place}/bin/a.jpg"`].map((name) => `${name}: Something else is in its place.`))
+  await answer('Delete for good')
+  await waitFor(() => expect(erases()).toHaveLength(1))
+  list.mockRestore()
 })
 
 test('if nobody can read what is new, the refusal says it', async () => {

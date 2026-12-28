@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { TransfersScreen } from '.'
 import { navigate } from '../../app/router'
 import { Toasts } from '../../components/Toast'
+import { EngineError } from '../../engine/errors'
 import { EngineProvider } from '../../engine/hooks'
 import { EngineStore } from '../../engine/store'
 import { FakeEngine } from '../../fake/engine'
@@ -710,4 +711,192 @@ test('a rename shows the old and the new name', async () => {
   await user.click(screen.getByRole('link', { name: 'driver-package.zip' }))
   expect(await screen.findByText('Renamed to "driver.zip"')).toBeTruthy()
   expect(detail()).toContain('If a name exists alreadyDo nothing')
+})
+
+test('a move to another connection says what has become of the originals, and tells them apart from their copies', async () => {
+  const backup = { connection: 'c_k3v7m2q9ab4x', path: '' }
+  const srv = find(fake.connections[0]?.tree ?? folder(), 'srv')
+  if (srv?.kind !== 'folder') throw new Error('no folder')
+  srv.children.set('site', folder({ 'a.html': file(1), 'b.html': file(2) }))
+  srv.children.set('notes.txt', file(3))
+  const { id } = fake.transfers.create({ operation: 'move', sources: [local('srv/site'), local('srv/notes.txt')], target: backup })
+  await step(1)
+  fake.transfers.edit(id, ({ source }) => (source.path.endsWith('b.html') ? { state: 'failed', error: payload('remote_denied', 'no') } : null))
+  await step(2)
+  show()
+  const row = rowOf('site and notes.txt')
+  expect(row.getByText('Moving the originals to the trash')).toBeTruthy()
+  await user.click(row.getByRole('button', { name: 'Cancel' }))
+  const question = screen.getByRole('dialog', { name: 'Cancel this transfer?' })
+  expect(question.textContent).toContain('2 of 3 files are copied, and the copies stay. All originals stay where they are. What the server is doing now may still be finished.')
+  await user.click(within(question).getByRole('button', { name: 'Keep the transfer' }))
+  await step(5)
+  expect(row.getByText('Not complete')).toBeTruthy()
+  expect(row.getByText('2 failed')).toBeTruthy()
+  expect(row.getByRole('link').textContent).toContain('1 original in the trash')
+  expect(row.getByRole('button', { name: 'Put the originals back' })).toBeTruthy()
+
+  // The file and the original of its folder are both in the list of what has failed.
+  await user.click(row.getByRole('link'))
+  const tab = screen.getByRole('tab', { name: /^Failed/ })
+  expect(tab.textContent).toBe('Failed2')
+  const original = await screen.findByRole('row', { name: /^site ?, ?Original/ })
+  expect(original.textContent).toContain('1 of the 2 files in "srv/site" was not copied, "srv/site/b.html", so all of "srv/site" stays where it is.')
+  expect((await screen.findByRole('row', { name: /^b\.html/ })).textContent).not.toContain('Original')
+  await user.click(screen.getByRole('button', { name: 'Remove from the list' }))
+  expect(screen.getByRole('dialog').textContent).toContain('1 of 3 files and 1 of 2 originals failed.')
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: 'Retry the 2 that failed' }))
+  await step(6)
+  await waitFor(() => expect(detail()).toMatch(/Moved.*3 files.*2 originals in the trash/))
+  // Only now nobody needs to look at it.
+  await act(() => store.clearTransfers())
+  expect(fake.transfers.list()).toEqual([])
+})
+
+test('an original in the trash that somebody has to look at leads there, and to no other try that does nothing', async () => {
+  const srv = find(fake.connections[0]?.tree ?? folder(), 'srv')
+  if (srv?.kind !== 'folder') throw new Error('no folder')
+  srv.children.set('site', folder({ 'a.html': file(1) }))
+  const target = { connection: 'c_k3v7m2q9ab4x', path: '' }
+  const { id } = fake.transfers.create({ operation: 'move', sources: [local('srv/site')], target })
+  while (fake.trash.placesOf(id).length === 0) fake.transfers.step(1)
+  const there = find(fake.connections[0]?.tree ?? folder(), fake.trash.placesOf(id)[0] ?? '')
+  if (there?.kind === 'folder') there.children.set('late.html', file(1))
+  await step(5)
+  show()
+  expect(rowOf('site').getByRole('button', { name: 'Open the trash' })).toBeTruthy()
+  act(() => navigate('transfers', { id }))
+  expect(await screen.findByRole('row', { name: /^site ?, ?Original/ })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /^Retry/ })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Open the trash' }))
+  await waitFor(() => expect(window.location.pathname + window.location.search).toBe('/trash?connection=local'))
+})
+
+test('if the numbers do not say that another try can do nothing, the engine does', async () => {
+  const srv = find(fake.connections[0]?.tree ?? folder(), 'srv')
+  if (srv?.kind !== 'folder') throw new Error('no folder')
+  srv.children.set('site', folder({ 'a.html': file(1) })).set('notes.txt', file(3))
+  const { id } = fake.transfers.create({ operation: 'move', sources: [local('srv/notes.txt'), local('srv/site')], target: { connection: 'c_k3v7m2q9ab4x', path: '' } })
+  while (fake.trash.placesOf(id).length < 2) fake.transfers.step(1)
+  const there = find(fake.connections[0]?.tree ?? folder(), fake.trash.placesOf(id).find((place) => place.endsWith('/site')) ?? '')
+  if (there?.kind === 'folder') there.children.set('late.html', file(1))
+  await step(5)
+  const notes = fake.trash.page({ transfer: id }, null).entries.find(({ kind }) => kind === 'file')
+  fake.transfers.restoreTrash([notes?.id ?? ''])
+  await step(3)
+  show()
+  await user.click(rowOf('notes.txt and site').getByRole('button', { name: 'Retry the one that failed' }))
+  expect(await screen.findByText(/somebody has to look at what has failed first: "srv\/site" went to the trash, but/i)).toBeTruthy()
+})
+
+test.each(['at once', 'after a request without an answer'])('an original in the trash that nobody could look at can be tried again, %s', async (when) => {
+  const backup = fake.connections.find(({ id }) => id === 'c_k3v7m2q9ab4x')
+  if (!backup) throw new Error('no connection')
+  const { id } = fake.transfers.create({ operation: 'move', sources: [contracts], target: { connection: backup.id, path: '' } })
+  while (fake.trash.placesOf(id).length === 0) fake.transfers.step(1)
+  fake.transfers.control(id, 'pause')
+  backup.fails = ['remote_denied', 'permission denied']
+  fake.transfers.step(1)
+  delete backup.fails
+  fake.transfers.control(id, 'resume')
+  await step(1)
+  const noAnswer = new EngineError({ code: 'engine_unreachable', message: 'the engine does not answer', retryable: true })
+  if (when !== 'at once') vi.spyOn(store.client, 'transferItems').mockRejectedValueOnce(noAnswer)
+  show()
+  await user.click(await screen.findByRole('button', { name: 'Retry the one that failed' }))
+  await step(3)
+  await waitFor(() => expect(rowOf('Contracts').getByText('Moved')).toBeTruthy())
+})
+
+test('a move stays in the list as long as nobody knows where one of its originals is', async () => {
+  const { id } = moveFolders(2)
+  await step(8)
+  show()
+  expect(await screen.findByRole('button', { name: 'Remove finished ones' })).toBeTruthy()
+  // Putting it back has had no answer.
+  fake.trash.edit(({ path }) => ({ unclear: path === 'srv/m0' }))
+  act(() => store.refresh())
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove finished ones' })).toBeNull())
+  await act(() => store.clearTransfers())
+  expect(fake.transfers.list().map((each) => each.id)).toEqual([id])
+})
+
+/** Holds the answer to the next request for the way back, or for taking something off the list, until the result is called. */
+function slowly(method: 'restoreTransfer' | 'removeTransfer') {
+  let answer = () => {}
+  const held = new Promise<void>((resolve) => (answer = resolve))
+  const ask = store[method].bind(store) as (id: string) => Promise<unknown>
+  vi.spyOn(store, method as 'removeTransfer').mockImplementationOnce((async (id: string) => {
+    const result = await ask(id)
+    await held
+    return result
+  }) as never)
+  return () => act(async () => answer())
+}
+
+/** A move of folders to another connection, with one file in each of them. */
+function moveFolders(count: number) {
+  const srv = find(fake.connections[0]?.tree ?? folder(), 'srv')
+  if (srv?.kind !== 'folder') throw new Error('no folder')
+  const names = Array.from({ length: count }, (_, n) => `m${n}`)
+  for (const name of names) srv.children.set(name, folder({ a: file(1) }))
+  const { id } = fake.transfers.create({ operation: 'move', sources: names.map((name) => local(`srv/${name}`)), target: { connection: 'c_k3v7m2q9ab4x', path: '' } })
+  return { id, there: () => names.filter((name) => srv.children.has(name)) }
+}
+
+test('whoever puts the originals back hears of one that is still on its way', async () => {
+  const { id, there } = moveFolders(5)
+  for (let n = 0; n < 20 && fake.transfers.get(id).originals?.done !== 4; n++) fake.transfers.step(1)
+  fake.transfers.control(id, 'cancel')
+  show()
+  act(() => navigate('transfers', { id }))
+  await user.click(await screen.findByRole('button', { name: 'Put the originals back' }))
+  expect(await screen.findByText(/^Not everything can be put back yet\. It is not known yet whether "srv\/m4" got to the trash/)).toBeTruthy()
+  await step(3)
+  expect(window.location.search).toBe(`?id=${fake.transfers.list()[0]?.id}`)
+  expect(there()).toEqual(['m0', 'm1', 'm2', 'm3'])
+  // It stays until somebody closes it, also in the next test.
+  for (const button of screen.queryAllByRole('button', { name: 'Close this message' })) await user.click(button)
+})
+
+test.each<[string, 'restoreTransfer' | 'removeTransfer']>([
+  ['Put the originals back', 'restoreTransfer'],
+  ['Remove from the list', 'removeTransfer'],
+])('the answer to "%s" does not pull anybody back who has gone on meanwhile', async (name, method) => {
+  const { id } = moveFolders(1)
+  await step(8)
+  show()
+  act(() => navigate('transfers', { id }))
+  const answer = slowly(method)
+  await user.click(await screen.findByRole('button', { name }))
+  act(() => navigate('files', {}))
+  await answer()
+  expect(window.location.pathname).toBe('/files')
+  // Whoever has waited is taken along.
+  act(() => navigate('transfers', { id: fake.transfers.create({ sources: [small], target: usb }).id }))
+  await step(9)
+  await user.click(await screen.findByRole('button', { name: 'Remove from the list' }))
+  await waitFor(() => expect(window.location.pathname + window.location.search).toBe('/transfers'))
+})
+
+test('if somebody has to look at an original after another try, there is no third one that does nothing', async () => {
+  const backup = fake.connections.find(({ id }) => id === 'c_k3v7m2q9ab4x')
+  const { id } = moveFolders(1)
+  while (fake.trash.placesOf(id).length === 0) fake.transfers.step(1)
+  fake.transfers.control(id, 'pause')
+  if (backup) backup.fails = ['remote_denied', 'permission denied']
+  fake.transfers.step(1)
+  if (backup) delete backup.fails
+  fake.transfers.control(id, 'resume')
+  await step(1)
+  show()
+  const retry = await screen.findByRole('button', { name: 'Retry the one that failed' })
+  const there = find(fake.connections[0]?.tree ?? folder(), fake.trash.placesOf(id)[0] ?? '')
+  if (there?.kind === 'folder') there.children.set('late.html', file(1))
+  await user.click(retry)
+  await step(4)
+  expect(fake.transfers.items(id, 'failed', null).items.map(({ error }) => error?.code)).toEqual(['changed'])
+  expect(await screen.findByRole('button', { name: 'Open the trash' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /^Retry/ })).toBeNull()
 })
