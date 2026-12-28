@@ -267,6 +267,9 @@ func (a *app) readTyped() line {
 	}
 	var typed []rune
 	for {
+		if a.lines.Buffered() == 0 {
+			waitForInput(int(a.in.Fd()))
+		}
 		key, _, err := a.lines.ReadRune()
 		isLate := false
 		if now := a.raw.Load(); now != question { // what was typed there without Enter is no part of this answer

@@ -512,3 +512,9 @@
 - **Found:** four points of Kody on #24. `connections change --secret client_secret` began a whole sign-in although the connection has no client ID that the secret could belong to. What somebody had begun to type at the prompt for the address became the beginning of the next answer when the browser came back by itself, and an Enter for it agreed to what the next question suggested. On Windows, each typed character of that address was shown twice.
 - **Result:** the first three have tests that fail without the correction. The last one is for a system on which no test runs yet.
 - **Files:** `cmd/filebridge/{signin,connections,trust,longlines_other}.go`
+
+## 2026-12-28 20:14 — A server that is still at work, and Ctrl+D after a sign-in
+- **Found:** a test that failed in 3 of 138 runs was right. If a transfer was taken off the list while the server still moves a folder, the engine asks every 30 seconds how that has ended. The answer "still at it" was taken for an outage, so nothing new began at that connection for a moment, or for up to five seconds if nothing else was going on.
+- **Done:** such an answer to a question says nothing about the connection, for every move and not only for those that were given up. The test looks at the gate of the connection itself now, so it does not depend on luck any more.
+- **Also:** Ctrl+D was not heard at "Press Enter to go on." after a sign-in in the browser (last note of Kody on #24).
+- **Files:** `internal/queue/move.go`, `cmd/filebridge/{longlines_unix,trust}.go`
