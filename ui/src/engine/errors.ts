@@ -83,7 +83,7 @@ const titles: Record<Code | LocalCode, string> = {
   remote_error: 'The connection reported an error',
   remote_unreachable: 'The server cannot be reached',
   engine_stopping: 'The engine is stopping',
-  remote_timeout: 'The server did not answer in time',
+  remote_timeout: 'There was no answer in time', // of a server, a disk of this computer, or the user
   password_required: 'The file needs a password',
   file_invalid: 'The file cannot be read',
   cannot_write: 'Nothing can be written there',

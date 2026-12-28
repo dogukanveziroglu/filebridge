@@ -3,7 +3,7 @@ import { Breadcrumb } from '../../components/Breadcrumb'
 import { IconButton } from '../../components/Button'
 import type { Location } from '../../engine/types'
 import styles from './Files.module.css'
-import { fieldText, nameOf, readField, stepsTo } from './place'
+import { fieldText, nameOf, outsideText, readField, stepsTo } from './place'
 
 /** Where the pane is, as steps to click on or as a path to type. */
 export function PathBar({
@@ -95,9 +95,7 @@ function PathField({
       />
       {outside && (
         <p id="files-path-note" role="alert" className={styles['pathNote']}>
-          {root.startsWith('/')
-            ? `This connection only reaches what is in ${root}.`
-            : 'Leave out the slash at the start: paths begin in the folder that the connection opens.'}
+          {outsideText(root)}
         </p>
       )}
     </form>

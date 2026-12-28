@@ -753,7 +753,7 @@ test('nobody has to wait in front of a dialog for a server that hangs', async ()
   await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Do not wait' }))
   expect(screen.queryByRole('dialog')).toBeNull()
   await act(async () => answer.bad())
-  expect(await screen.findByText('New folder in "srv": The server did not answer in time. No answer.')).toBeTruthy()
+  expect(await screen.findByText('New folder in "srv": There was no answer in time. No answer.')).toBeTruthy()
 
   await user.keyboard('{F7}second{Enter}')
   await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }))

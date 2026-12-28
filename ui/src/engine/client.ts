@@ -27,6 +27,7 @@ import type {
   NewImport,
   NewSession,
   NewTransfer,
+  NewVolume,
   Provider,
   ProviderSummary,
   RestoreTrash,
@@ -36,6 +37,8 @@ import type {
   TransferItems,
   Trash,
   TrustDecision,
+  Volume,
+  VolumeChange,
 } from './types'
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>
@@ -56,7 +59,7 @@ export interface ClientOptions {
 type Query = Record<string, string | null | undefined>
 
 /**
- * One method for each route of the engine. It keeps nothing: connections and transfers are
+ * One method for each route of the engine. It keeps nothing: connections, transfers and volumes are
  * read from the store (store.ts), which also has the methods that change them.
  */
 export class EngineClient {
@@ -237,6 +240,35 @@ export class EngineClient {
 
   clearTransfers(): Promise<ClearedTransfers> {
     return this.json('POST', '/v1/transfers/clear')
+  }
+
+  /** The folders of connections that this computer shows, by name. */
+  volumes(signal?: AbortSignal): Promise<Volume[]> {
+    return this.list('/v1/volumes', signal)
+  }
+
+  /** The new one is off. */
+  createVolume(body: NewVolume): Promise<Volume> {
+    return this.json('POST', '/v1/volumes', { body })
+  }
+
+  changeVolume(id: string, body: VolumeChange): Promise<Volume> {
+    return this.json('PATCH', path`/v1/volumes/${id}`, { body })
+  }
+
+  /** Only one that is off can go. */
+  async deleteVolume(id: string): Promise<void> {
+    await this.send('DELETE', path`/v1/volumes/${id}`)
+  }
+
+  /** The answer comes when programs can use the folder. */
+  mountVolume(id: string): Promise<Volume> {
+    return this.json('POST', path`/v1/volumes/${id}/mount`)
+  }
+
+  /** The answer comes when nothing is mounted there any more. Without `force`, it stays while programs use it, and the error names them. */
+  unmountVolume(id: string, force: boolean): Promise<Volume> {
+    return this.json('POST', path`/v1/volumes/${id}/unmount`, { body: { force } })
   }
 
   /** The open event stream. Read it with readEvents (events.ts). */

@@ -16,8 +16,12 @@ import type {
   ImportChoice,
   NewConnection,
   NewTransfer,
+  NewVolume,
   RemovedTransfer,
+  RemovedVolume,
   Transfer,
+  Volume,
+  VolumeChange,
 } from './types'
 
 /** Whether this page can work with the engine at the moment. */
@@ -43,6 +47,10 @@ export interface State {
   connections: Loaded<Connection[]>
   /** Newest first. */
   transfers: Loaded<Transfer[]>
+  /** The folders of connections that this computer shows, in no order. */
+  volumes: Loaded<Volume[]>
+  /** The connections of volumes that are not there any more. One that the list does not have can also be newer than the list. */
+  gone: ReadonlySet<string>
 }
 
 export interface StoreOptions {
@@ -69,15 +77,17 @@ const signedOut: State = {
   engine: nothing,
   connections: nothing,
   transfers: nothing,
+  volumes: nothing,
+  gone: new Set(),
 }
 
 /**
- * The one copy of what the engine says about itself, the connections and the transfers.
+ * The one copy of what the engine says about itself, the connections, the transfers and the volumes.
  *
- * It keeps an event stream open and reads all three again whenever the stream opens. Events
+ * It keeps an event stream open and reads all of them again whenever the stream opens. Events
  * are only hints and the GET routes are the truth, so nothing depends on events that were
  * missed while there was no stream. A tab that nobody looks at gives its stream up, and one that
- * gets none reads all three again and again (places.ts). Folders are not kept here: each view
+ * gets none reads all of them again and again (places.ts). Folders are not kept here: each view
  * reads its own.
  */
 export class EngineStore {
@@ -202,6 +212,12 @@ export class EngineStore {
     this.wake() // a tab that is looked at again can have an event stream again
   }
 
+  /** Asks the engine about itself once more, for example after the user has installed something. Returns when that is done. */
+  readEngine = async (): Promise<void> => {
+    const signal = this.running?.signal
+    if (signal) await this.loadEngine(signal)
+  }
+
   // Changes. Each one throws an EngineError when it fails and then changes nothing here.
 
   async createConnection(connection: NewConnection): Promise<Connection> {
@@ -223,9 +239,29 @@ export class EngineStore {
     return this.merging(() => this.client.changeConnection(id, change), (changed) => [changed])
   }
 
+  /** Its volumes go with it. The engine refuses it as long as one of them is not off. */
   async deleteConnection(id: string, force = false): Promise<void> {
     await this.client.deleteConnection(id, force)
     this.changeConnections((all) => all.filter((c) => c.id !== id))
+    this.changeVolumes((all) => all.filter((volume) => volume.connection !== id))
+  }
+
+  /** Makes a volume, which is off at first. */
+  createVolume = (volume: NewVolume): Promise<Volume> => this.replaying(() => this.client.createVolume(volume), this.putVolume)
+
+  changeVolume = (id: string, change: Partial<VolumeChange>): Promise<Volume> =>
+    this.replaying(() => this.client.changeVolume(id, { name: null, place: null, at_start: null, ...change }), this.putVolume)
+
+  mountVolume = (id: string): Promise<Volume> => this.replaying(() => this.client.mountVolume(id), this.putVolume)
+
+  /** With `force`, the folder goes also while programs use it. */
+  unmountVolume = (id: string, force = false): Promise<Volume> =>
+    this.replaying(() => this.client.unmountVolume(id, force), this.putVolume)
+
+  /** Forgets a volume that is off. It touches no file. */
+  async removeVolume(id: string): Promise<void> {
+    await this.client.deleteVolume(id)
+    this.dropVolume(id)
   }
 
   startTransfer(transfer: NewTransfer): Promise<Transfer> {
@@ -324,8 +360,9 @@ export class EngineStore {
     this.set({ link: { state: 'online' }, engine: { data, error: null } })
     // Every request for the connections makes the engine ask for the key of a locked store, which
     // can be a window that asks the user for a password.
-    if (data.store !== 'ready' && this.state.connections.error !== null) await this.loadTransfers(signal)
-    else await this.sync()
+    if (data.store !== 'ready' && this.state.connections.error !== null) {
+      await Promise.all([this.loadTransfers(signal), this.loadVolumes(signal)])
+    } else await this.sync()
   }
 
   private attemptOver(): void {
@@ -399,6 +436,8 @@ export class EngineStore {
     try {
       const body = await this.client.events(attempt.signal)
       this.stream = attempt
+      // Everything is read again now. An answer that takes long, such as that of a mount, must not bring back what was before.
+      for (const recording of this.recordings) recording.length = 0
       onOpen()
       this.set({ link: { state: 'online' } })
       // Only now, so that a change is either in the lists or comes as an event.
@@ -444,6 +483,12 @@ export class EngineStore {
       } else if (event.name === 'transfer_removed') {
         const removed: RemovedTransfer = JSON.parse(event.data)
         this.dropTransfer(removed.id)
+      } else if (event.name === 'volume') {
+        const volume: Volume = JSON.parse(event.data)
+        this.putVolume(volume)
+      } else if (event.name === 'volume_removed') {
+        const removed: RemovedVolume = JSON.parse(event.data)
+        this.dropVolume(removed.id)
       } else if (event.name === 'resync') {
         void this.sync()
       }
@@ -474,6 +519,7 @@ export class EngineStore {
         this.loadEngine(signal),
         this.loadConnections(signal),
         this.loadTransfers(signal),
+        this.loadVolumes(signal),
       ])
     } while (this.syncAgain)
   }
@@ -483,6 +529,13 @@ export class EngineStore {
       () => this.client.transfers(signal),
       (data) => this.set({ transfers: { data, error: null } }),
     ).catch((err: unknown) => this.failed('transfers', err))
+  }
+
+  private async loadVolumes(signal: AbortSignal): Promise<void> {
+    await this.replaying(
+      () => this.client.volumes(signal),
+      (data) => this.setVolumes({ data, error: null }),
+    ).catch((err: unknown) => this.failed('volumes', err))
   }
 
   private async loadEngine(signal: AbortSignal): Promise<void> {
@@ -510,28 +563,36 @@ export class EngineStore {
   private async readConnections(signal: AbortSignal): Promise<void> {
     for (;;) {
       const changes = this.connectionChanges
+      const volumes = this.state.volumes.data ?? []
       try {
         const data = await this.client.connections(signal)
         if (signal.aborted) return
         if (changes === this.connectionChanges) {
           this.connectionChanges++
-          return this.set({ connections: { data, error: null } })
+          this.listing = null // whoever asks from here on needs another one
+          const known = new Set(data.map(({ id }) => id))
+          this.set({ connections: { data, error: null }, gone: new Set(volumes.map((each) => each.connection).filter((id) => !known.has(id))) })
+          return this.hasNewConnection() ? this.loadConnections(signal) : undefined
         }
       } catch (err) {
-        if (signal.aborted || changes === this.connectionChanges) return this.failed('connections', err)
+        if (signal.aborted) return
+        if (changes === this.connectionChanges) {
+          this.listing = null
+          return this.failed('connections', err)
+        }
       }
       // A change while the answer was on its way can be missing in it, so only the next one counts.
     }
   }
 
-  private failed(what: 'engine' | 'connections' | 'transfers', err: unknown): void {
+  private failed(what: 'engine' | 'connections' | 'transfers' | 'volumes', err: unknown): void {
     if (isAbort(err) || this.state.link.state === 'signed_out') return
     this.set({ [what]: { data: this.state[what].data, error: toEngineError(err) } })
   }
 
   /**
-   * Applies an answer about transfers, and then again the events that came while it was on its
-   * way. Without that, an old answer could hide the last event of a transfer that has finished
+   * Applies an answer about transfers or volumes, and then again the events that came while it was on
+   * its way. Without that, an old answer could hide the last event of a transfer that has finished
    * in between, and no other event would correct it.
    */
   private async replaying<T>(ask: () => Promise<T>, apply: (answer: T) => void): Promise<T> {
@@ -586,6 +647,32 @@ export class EngineStore {
       })
     } else if (this.running) await this.loadConnections(this.running.signal)
     return answer
+  }
+
+  private putVolume = (volume: Volume): void =>
+    this.changeVolumes((all) =>
+      all.some(({ id }) => id === volume.id) ? all.map((each) => (each.id === volume.id ? volume : each)) : [...all, volume],
+    )
+
+  private dropVolume = (id: string): void => this.changeVolumes((all) => all.filter((each) => each.id !== id))
+
+  private changeVolumes(change: (all: Volume[]) => Volume[]): void {
+    const { data, error } = this.state.volumes
+    if (data !== null) this.setVolumes({ data: change(data), error }) // otherwise the list is on its way
+  }
+
+  private setVolumes(volumes: Loaded<Volume[]>): void {
+    this.set({ volumes })
+    const signal = this.running?.signal
+    if (signal && this.hasNewConnection()) void this.loadConnections(signal)
+  }
+
+  /** Whether a volume shows a connection that another program has made since the list was read. No event tells that. */
+  private hasNewConnection(): boolean {
+    const { connections, volumes, gone } = this.state
+    if (connections.data === null || connections.error) return false
+    const known = new Set(connections.data.map(({ id }) => id))
+    return volumes.data?.some(({ connection }) => !known.has(connection) && !gone.has(connection)) ?? false
   }
 
   private changeConnections(change: (all: Connection[]) => Connection[]): void {

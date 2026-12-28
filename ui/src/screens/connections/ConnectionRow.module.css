@@ -149,3 +149,14 @@
     justify-items: start;
   }
 }
+
+@media (max-width: 559px) {
+  .row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .actions {
+    flex-wrap: wrap;
+    grid-column: 2;
+  }
+}

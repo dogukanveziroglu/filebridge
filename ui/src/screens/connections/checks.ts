@@ -16,9 +16,11 @@ export interface Checks {
   last: Readonly<Record<string, Checked>>
   /**
    * Asks the engine to open the connection and to list its root. It never throws. With `anew`, something about the connection
-   * has changed, so a check that is on its way says nothing any more.
+   * has changed, so a check that is on its way says nothing any more. With the paths of folders that programs use, it is
+   * enough if one of them can be read: many servers let nobody list their root, but everybody their own folder in it. Otherwise the row
+   * of the connection would say that it does not work, right above a folder that does.
    */
-  run: (id: string, anew?: boolean) => Promise<Checked>
+  run: (id: string, anew?: boolean, folders?: readonly string[]) => Promise<Checked>
   /** How the check ends that is on its way, or how the last one has ended, also if the page does not show it yet. */
   outcome: (id: string) => Promise<Checked | undefined>
 }
@@ -30,11 +32,25 @@ export function useChecks(): Checks {
   const ended = useRef(new Map<string, Checked>())
 
   const run = useCallback(
-    (id: string, anew = false) => {
+    (id: string, anew = false, folders: readonly string[] = []) => {
       const known = running.current.get(id)
       if (known && !anew) return known
       const check = async (): Promise<Checked> => {
-        const result = await engine.client.check(id).then(
+        const asked = engine.client.check(id).catch(async (err: unknown) => {
+          let reason = err
+          for (const folder of new Set(folders)) {
+            // After any other error the next folder would have the same one, and a second wrong password can lock an account.
+            if (!onlyThere.includes(toEngineError(reason).code)) break
+            try {
+              await engine.client.files(id, folder, null)
+              return noMore
+            } catch (other) {
+              reason = other
+            }
+          }
+          throw reason
+        })
+        const result = await asked.then(
           (found): Checked => ({ ...found, state: 'works', at: now() }),
           (err: unknown): Checked => ({ state: 'failed', at: now(), error: toEngineError(err) }),
         )
@@ -56,6 +72,12 @@ export function useChecks(): Checks {
   const outcome = useCallback(async (id: string) => running.current.get(id) ?? ended.current.get(id), [])
   return { last, run, outcome }
 }
+
+/** The errors that a server can have for its root alone, or for one folder in it. For the root, the command "mount" goes by the same ones. */
+const onlyThere: EngineError['code'][] = ['remote_denied', 'path_not_found', 'not_a_folder', 'remote_error']
+
+/** What a check says without the root. What is missing in the folder stands in its own line. */
+const noMore: Check = { complete: true, warnings: [], trash: '', days: null, conditions: null }
 
 /**
  * Lets only so many work at the same time, whoever has sent them, and the others wait for their turn. One that is `urgent`,

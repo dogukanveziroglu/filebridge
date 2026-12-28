@@ -27,9 +27,12 @@ export function quoted(name: string): string {
   return `"${name.replace(/["\\]|(?! )[\p{C}\p{Z}]/gu, (char) => short[char] ?? codeOf(char))}"`
 }
 
+/** Texts with a command at their end. Whoever copies it takes everything up to the end of the line. The command line has the same rule. */
+const endsWithCommand = /\b(with|use|see): \S.*$/i
+
 /** A message of the engine as a sentence. Go writes errors in lower case and without a full stop. */
 export function sentence(message: string): string {
   const text = visibleText(message.trim())
   const [first = ''] = text
-  return first.toUpperCase() + text.slice(first.length) + (/[.!?]$/.test(text) ? '' : '.')
+  return first.toUpperCase() + text.slice(first.length) + (/[.!?]$/.test(text) || endsWithCommand.test(text) ? '' : '.')
 }

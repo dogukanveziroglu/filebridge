@@ -16,6 +16,11 @@ test('messages of the engine become sentences', () => {
   expect(sentence('the server refused access to "a"')).toBe('The server refused access to "a".')
   expect(sentence('Done.')).toBe('Done.')
   expect(sentence('no\u202e')).toBe('No\\u202e.')
+  // A full stop would get into the command that somebody copies.
+  expect(sentence('install fuse3, for example with: sudo apt install fuse3')).toBe('Install fuse3, for example with: sudo apt install fuse3')
+  expect(sentence('nothing has this name. See: filebridge mounts')).toBe('Nothing has this name. See: filebridge mounts')
+  expect(sentence('it is on a disk with: nothing')).toBe('It is on a disk with: nothing')
+  expect(sentence('the server says: no')).toBe('The server says: no.')
 })
 
 // What fmt.Sprintf writes for %q.

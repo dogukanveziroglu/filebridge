@@ -4,10 +4,9 @@
 Durum (2026-12-28): Aşama 1 sürüyor. Motor, komut satırı ve web ekranları Linux ile macOS'ta kopyalıyor, taşıyor
 (iki bağlantı arasında ve S3 depolarının içinde de), çöpe atıyor, çöpü kalıcı boşaltıyor ve dosya değiştiriyor
 (eskisi çöpe gider). Bulut servislerine tarayıcıda oturum açılıyor, rclone ve SSH ayarları içe aktarılıyor, başka
-bir SSH sunucusunun arkasındaki sunuculara ulaşılıyor. Linux'ta bir bağlantı komut satırından bu bilgisayarın bir
-klasörü olarak bağlanıyor; programlar orada şimdilik yalnız okuyor. Sırada: bunun web ekranları, bağlanan
-klasörlere yazma, macOS ve Windows'ta bağlama, şifreli klasörler, eşitleme. Aşama 0'dan File Provider denemesi
-duruyor, çünkü Xcode ister.
+bir SSH sunucusunun arkasındaki sunuculara ulaşılıyor. Linux'ta bir bağlantı bu bilgisayarın bir klasörü olarak
+bağlanıyor; programlar orada şimdilik yalnız okuyor. Sırada: bağlanan klasörlere yazma, macOS ve Windows'ta
+bağlama, şifreli klasörler, eşitleme. Aşama 0'dan File Provider denemesi duruyor, çünkü Xcode ister.
 
 ## Verilen kararlar
 

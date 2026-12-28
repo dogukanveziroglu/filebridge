@@ -3,9 +3,10 @@ import { Badge } from '../../components/Badge'
 import { Button, IconButton } from '../../components/Button'
 import { ErrorPanel } from '../../components/ErrorPanel'
 import { Name } from '../../components/Name'
+import { type EngineError, fromPayload } from '../../engine/errors'
 import { askedServer, isOnlyAWay, type Ways } from '../../engine/jump'
 import { canSignInAgain, hasKey, hasOnlyPassword, hasPassword, lacksSignIn, needsOtherClient, repairOf } from '../../engine/signin'
-import type { Connection } from '../../engine/types'
+import type { Challenge, Connection, Volume } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { formatTime } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
@@ -13,11 +14,14 @@ import { challengeIn, type Checked, isStillAWay } from './checks'
 import styles from './ConnectionRow.module.css'
 import { someOf } from './importWords'
 import { ignoresConditions, keepsText, labelOf, serverOf, shownValue } from './texts'
+import { Volumes } from './Volumes'
+import { blockedOf, canBeFolder } from './volumeWords'
 
 /** One connection: what it is, whether it works, and what can be done with it. */
 export function ConnectionRow({
   connection,
   ways,
+  volumes,
   provider,
   checked,
   reached,
@@ -27,6 +31,8 @@ export function ConnectionRow({
   onOpen,
   onCheck,
   onAsk,
+  onReview,
+  onFolder,
   onDelete,
   onSignIn,
   onPassword,
@@ -35,6 +41,8 @@ export function ConnectionRow({
   connection: Connection
   /** Those on the way to it, and those that are reached through it. */
   ways: Ways
+  /** Its folders on this computer. */
+  volumes: readonly Volume[]
   /** The name of its provider. */
   provider: string
   checked: Checked | undefined
@@ -49,6 +57,10 @@ export function ConnectionRow({
   onCheck: () => void
   /** Shows the question about the server key. */
   onAsk: () => void
+  /** Checks it, and shows the question about the server key if there is one. */
+  onReview: () => void
+  /** Makes a folder of this computer from it. */
+  onFolder: () => void
   onDelete: () => void
   /** Signs in again, for a service that has asked for that before. With `client`, it needs another client id for that. */
   onSignIn: (client: boolean) => void
@@ -77,13 +89,20 @@ export function ConnectionRow({
   const { way } = ways
   const dependents = ways.dependents.map(quoted)
   const onlyAWay = isOnlyAWay(connection)
+  // The last check knows what is wrong, or a folder that waits for the user.
+  const failure = checked?.state === 'failed' ? checked.error : null
+  const blocked = blockedOf(volumes)
+  const refusal = [failure, blocked && fromPayload(blocked)].find(isRefusal) ?? null
   // Who has refused the sign-in: this one, or a server on the way.
-  const { code, details } = (checked?.state === 'failed' && checked.error) || {}
-  const refusing = code === 'remote_auth_failed' && details?.asked === undefined ? (details?.connection ?? connection.id) : null
+  const refusing = refusal ? (refusal.details?.connection ?? connection.id) : null
   const refused = !builtIn && refusing === connection.id
   const between = way.find(({ id }) => id === refusing)
   const stillAWay = isStillAWay(checked, ways)
-  const client = refused && checked?.state === 'failed' && needsOtherClient(checked.error, connection)
+  const client = refused && refusal !== null && needsOtherClient(refusal, connection)
+  // Not twice: the check has the same question.
+  const question = challengeIn(checked) === null ? blocked?.details?.challenge : undefined
+  // For example the store of the connections is locked, and a check asks for its key again. Or the server has asked for a code.
+  const isStuck = blocked !== null && !blocked.details?.challenge && !isRefusal(fromPayload(blocked)) && failure === null
   return (
     <li ref={row} tabIndex={-1} aria-label={name} className={styles['row']}>
       <Icon name={builtIn ? 'computer' : 'server'} />
@@ -109,6 +128,11 @@ export function ConnectionRow({
             Open
           </Button>
         )}
+        {canBeFolder(connection) && (
+          <Button onClick={onFolder} aria-label={`Use as a folder: ${name}`}>
+            Use as a folder…
+          </Button>
+        )}
         <IconButton icon="refresh" label={`Check ${name}`} busy={checked?.state === 'checking'} onClick={onCheck} />
         {again && <IconButton icon="key" label={`${lacking ? 'Sign in' : 'Sign in again'} to ${name}`} onClick={() => onSignIn(false)} />}
         {!builtIn && password && <IconButton icon="edit" label={`Change the sign-in of ${name}`} onClick={() => onPassword(connection)} />}
@@ -116,11 +140,20 @@ export function ConnectionRow({
       </div>
       <div className={styles['more']}>
         <Outcome checked={checked} way={way} stillAWay={stillAWay} onCheck={onCheck} onAsk={onAsk} />
+        <Volumes label={label} volumes={volumes} connections={way} />
+        {question && <KeyNotice challenge={question} way={way} busy={checked?.state === 'checking'} onAsk={onReview} />}
         {checked?.state === 'works' && keepsText(checked) !== null && <p className={styles['muted']}>{keepsText(checked)}</p>}
         {checked?.state === 'works' && checked.conditions === false && (
           <Notice tone="warn" title="This server does not protect files that somebody writes meanwhile">
             <p>{ignoresConditions}</p>
           </Notice>
+        )}
+        {isStuck && (
+          <div className={styles['again']}>
+            <Button icon="refresh" busy={checked?.state === 'checking'} onClick={onCheck}>
+              Try again
+            </Button>
+          </div>
         )}
         {(unsigned || refused || between || onChange) && (
           <div className={styles['again']}>
@@ -187,6 +220,9 @@ function leading(reached: readonly string[], open: readonly string[]): string {
     .filter(Boolean)
     .join(' ')
 }
+
+/** Nobody can answer a question of the server that filebridge does not know, so a new password does not help then. */
+const isRefusal = (error: EngineError | null) => error?.code === 'remote_auth_failed' && error.details?.asked === undefined
 
 function LastCheck({ checked, stillAWay }: { checked: Checked | undefined; stillAWay: boolean }) {
   if (!checked) return <span className={styles['muted']}>Not checked yet</span>
@@ -260,6 +296,21 @@ function Outcome({
   }
   // ErrorPanel would ask about the key as well, but with the same question for both cases.
   if (!challenge) return <ErrorPanel error={checked.error} onRetry={onCheck} />
+  return <KeyNotice challenge={challenge} way={way} onAsk={onAsk} />
+}
+
+/** The server has a key that the user has to look at. */
+function KeyNotice({
+  challenge,
+  way,
+  busy = false,
+  onAsk,
+}: {
+  challenge: Challenge
+  way: readonly Connection[]
+  busy?: boolean
+  onAsk: () => void
+}) {
   const address = visibleText(askedServer(challenge))
   // The servers are asked one after the other, and this one is still on the way.
   const isBetween = (challenge.via?.length ?? 0) < way.length
@@ -268,7 +319,7 @@ function Outcome({
       <p>
         {isBetween && 'This server is on the way to the connection. '}Compare the key of the server before you sign in for the first time.
       </p>
-      <Button icon="key" onClick={onAsk}>
+      <Button icon="key" busy={busy} onClick={onAsk}>
         Review the key
       </Button>
     </Notice>
@@ -278,7 +329,7 @@ function Outcome({
         {isBetween && 'This server is on the way to the connection. '}Somebody may be between you and the server. filebridge does not
         connect until you have decided.
       </p>
-      <Button icon="warning" onClick={onAsk}>
+      <Button icon="warning" busy={busy} onClick={onAsk}>
         Review the change
       </Button>
     </Notice>

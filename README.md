@@ -128,7 +128,8 @@ folder that they are in, nor your home folder.
 ### A server as a folder of this computer
 
 On Linux, every program can read the files of a server as if they were here. That needs the package
-`fuse3`, for example with `sudo apt install fuse3`:
+`fuse3`, for example with `sudo apt install fuse3`. Press *Use as a folder…* next to the connection and
+choose everything or one folder, or use the command line:
 
 ```
 ./filebridge mount c_abcdefghijkl:                         # all of it, in ~/filebridge and the name
@@ -166,8 +167,8 @@ itself.
   server there are no files.
 - **If the server does not answer,** a program gets an error after about 30 seconds, and the next ones get
   theirs at once. The folder stays, and works again by itself as soon as the server does. If the server
-  wants something, such as a new password or an answer about its key, `./filebridge mounts`
-  says so.
+  wants something, such as a new password or an answer about its key, *Connections* and
+  `./filebridge mounts` say so.
 - **What somebody changes at the server** is there a few seconds later, and in a very large or slow folder
   after two minutes at most. Nobody tells the programs of it, so load a window of your file manager again. If
   a file is replaced while a program reads it, the program gets an error in place of a mixture of both. A file
@@ -180,8 +181,12 @@ itself.
   programs see the rest and then an error. So a program that mirrors the folder does not delete its copies
   of what is missing. FTP servers and web pages do not say when something is missing, so do not let a program
   delete copies because of a folder from there.
+- **If a disk is missing at the server,** and it was mounted somewhere inside of the folder, there is only an
+  empty folder in its place, as on this computer, and nobody can tell. A mirror would delete its copies of
+  what was on it. Only if the folder itself has gone with the disk, programs get an error.
 - **A symbolic link at the server** is shown as what it leads to. A link that leads nowhere is left out. If
   filebridge has seen it lead somewhere before, programs get the error about something that is missing too.
+  Over FTP only links to files work. All others can be shown as small files that cannot be opened.
 - **If a program uses the folder,** `unmount` says which one, and does nothing. A terminal counts too, as long
   as it is in the folder. With `--force` the folder is unmounted at once, and the program keeps the files
   that it has open.
@@ -600,7 +605,7 @@ folders.
 Nobody can open the connections without their key. If the key is lost, stop the engine and
 move `connections.sealed` and `connections.sealed.bak` to another folder. Then begin again
 as above. Folders of this computer that have shown a server are still in the list, and keep their
-names. Remove them with `./filebridge mounts rm NAME`.
+names. Remove them under *Connections*, or with `./filebridge mounts rm NAME`.
 
 ## Tests
 
