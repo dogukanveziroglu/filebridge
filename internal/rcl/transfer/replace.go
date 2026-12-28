@@ -604,6 +604,13 @@ func (x *replacing) read(ctx context.Context) error {
 	return err
 }
 
+// proveOpened proves an open file, see item.proveOpened. It can be large, and its disk slow.
+func (x *replacing) proveOpened(ctx context.Context) func(*os.File) error {
+	return func(f *os.File) error {
+		return x.item.proveOpened(x.files.runtime.Reading(ctx), x.b, x.temp, x.want(), f)
+	}
+}
+
 func (x *replacing) want() content {
 	return content{x.r.Size, map[hash.Type]string{proof: x.r.SHA256}}
 }
@@ -732,9 +739,7 @@ func (x *replacing) takeRights(ctx context.Context, from *rcl.Rights, next actio
 		return nil
 	}
 	x.item.rights = nil // a call that fails can have changed a part of them
-	before, warning, err := x.b.TakeRights(ctx, from, x.temp, x.item.file, func(f *os.File) error {
-		return x.item.proveOpened(x.files.runtime.Reading(ctx), x.b, x.temp, x.want(), f)
-	})
+	before, warning, err := x.b.TakeRights(ctx, from, x.temp, x.item.file, x.proveOpened(ctx))
 	if x.item.before == nil {
 		x.item.before = before
 	}
@@ -803,7 +808,7 @@ func (x *replacing) putAway(ctx, long context.Context) (*queue.Kept, bool, error
 
 // putNew gives the new file the name.
 func (x *replacing) putNew(ctx context.Context) (*queue.Kept, bool, error) {
-	if err := openForAll(ctx, x.b, x.u, x.item, x.want()); errors.Is(err, queue.ErrDamaged) {
+	if err := openForAll(ctx, x.b, x.u, x.item, x.proveOpened(ctx)); errors.Is(err, queue.ErrDamaged) {
 		return &queue.Kept{}, true, err
 	} else if err != nil {
 		return nil, false, err
@@ -959,7 +964,7 @@ func errOpenMeanwhile(b *rcl.Backend, u queue.Upload) error {
 
 // openForAll gives a temporary file that was made for a replacement the permissions of a new file, because no
 // file has the name any more.
-func openForAll(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item, want content) (err error) {
+func openForAll(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item, prove func(*os.File) error) (err error) {
 	if !u.Replaces || i.hasOld {
 		return nil
 	}
@@ -968,7 +973,6 @@ func openForAll(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item, wa
 			i.doubt()
 		}
 	}()
-	prove := func(f *os.File) error { return i.proveOpened(ctx, b, partial(u), want, f) }
 	if i.isKnown {
 		i.rights = nil // it can still turn out to replace a file, also after a call that has changed only a part of them
 		if i.before != nil {

@@ -3,6 +3,7 @@
 package transfer
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -609,6 +610,53 @@ func TestPutNewWithoutASize(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A server gives a new file its permissions only when it is complete. They are those of the old version, but until then everybody can read
+// the file. So nothing of the new version may be in it before, and nothing of what was in it before may stay.
+func TestNewVersionWaitsForItsPermissions(t *testing.T) {
+	t.Parallel()
+	const closing, write = 4, 6
+	content, root := text(3000), t.TempDir()
+	var wasSeen atomic.Bool
+	to := trusted(t, testssh.Config{Dir: root, Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
+		files, _ := filepath.Glob(filepath.Join(root, "new*"))
+		for _, name := range files {
+			info, err := os.Lstat(name)
+			switch isOpen := err == nil && info.Mode().Perm() == 0o644; {
+			case isOpen && packet[4] == closing:
+				_ = os.Chmod(name, 0o640)
+			case isOpen && packet[4] == write && bytes.Contains(packet, []byte(content[:5])):
+				wasSeen.Store(true)
+			}
+		}
+		return testssh.Fate{}
+	}})
+	to.write("old", theOld)
+	if err := os.Chmod(filepath.Join(root, "old"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int{0, 5, 3000} {
+		for _, isKnown := range []bool{true, false} {
+			n := rcl.NewFile{Name: fmt.Sprintf("new %d %v", size, isKnown), Content: strings.NewReader(content[:size]), Size: -1, Time: time.Now(), Replaces: "old"}
+			if isKnown {
+				n.Size = int64(size)
+			}
+			if err := withBackend(t, to.id, func(b *rcl.Backend) error {
+				_, _, err := b.PutNew(t.Context(), n)
+				return err
+			}); err != nil {
+				t.Errorf("%s: %v", n.Name, err)
+			}
+			to.wantFile(t, n.Name, content[:size])
+			if info, err := os.Lstat(filepath.Join(root, n.Name)); err != nil || info.Mode().Perm() != 0o640 {
+				t.Errorf("%s: %v, %v", n.Name, info, err)
+			}
+		}
+	}
+	if wasSeen.Load() {
+		t.Error("the new version was in a file that everybody could read")
+	}
 }
 
 // A copy within a server that allows one connection needs that for both files.

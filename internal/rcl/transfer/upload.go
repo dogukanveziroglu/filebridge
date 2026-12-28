@@ -511,7 +511,8 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 		if final != nil {
 			return t.errTaken(ctx, b, u.Target.Connection, i, final, o)
 		}
-		if err := openForAll(ctx, b, u, i, want); err != nil {
+		prove := func(f *os.File) error { return i.proveOpened(ctx, b, from, want, f) }
+		if err := openForAll(ctx, b, u, i, prove); err != nil {
 			return i.unproven(b, err)
 		}
 		begin := time.Now()

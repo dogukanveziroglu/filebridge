@@ -127,14 +127,31 @@ func isAt(a, b time.Time) bool { return uint32(a.Unix()) == uint32(b.Unix()) }
 // OpenBack opens a file at the target to read it back. If somebody has put a pipe there on the local disk, or a link and the connection
 // does not follow links, that is an error; rclone would wait until somebody writes into the pipe.
 func OpenBack(ctx context.Context, o rclone.Object, options ...rclone.OpenOption) (io.ReadCloser, error) {
-	if f, ok := o.Fs().(*local.Fs); ok && len(options) == 0 {
-		file, _, err := openToRead(ctx, pathOnDisk(f, o.Remote()), isOn(f, "FollowSymlinks"))
-		if err != nil {
-			return nil, err
-		}
-		return file, nil
+	f, isOnDisk := o.Fs().(*local.Fs)
+	from, isRest := restOf(options)
+	if !isOnDisk || !isRest {
+		return o.Open(ctx, options...)
 	}
-	return o.Open(ctx, options...)
+	file, _, err := openToRead(ctx, pathOnDisk(f, o.Remote()), isOn(f, "FollowSymlinks"))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := file.Seek(from, io.SeekStart); err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	return file, nil
+}
+
+// restOf returns where a reading begins that goes to the end of the file, as it does after a read error. It is false for any other part.
+func restOf(options []rclone.OpenOption) (from int64, ok bool) {
+	for _, option := range options {
+		part, isPart := option.(*rclone.RangeOption)
+		if !isPart || part.Start < 0 || part.End >= 0 {
+			return 0, false
+		}
+		from = part.Start
+	}
+	return from, true
 }
 
 // leaseFor is a little longer than Linux waits until it takes a lease away.
@@ -370,11 +387,8 @@ func makeForUpload(client *pkgsftp.Client, name, replaces string, size int64) (o
 	isTaken := err != nil
 	switch {
 	case isTaken || !info.Mode().IsRegular():
-	case complete.mode&forOthers == 0:
+	case was.mayHave(complete):
 		o, err = makeComplete(client, name, size)
-		return o, complete.mode, complete.mode, err
-	case complete.mode != open.mode && was.mayHave(complete):
-		o, _, err = makeOnSFTP(client, name, os.O_EXCL)
 		return o, complete.mode, complete.mode, err
 	}
 	o, first, err = makeApart(client, name, isTaken)
@@ -437,6 +451,11 @@ func makeComplete(client *pkgsftp.Client, name string, size int64) (o *openedOnS
 	found := make([]byte, len(proof))
 	if _, err = o.file.ReadAt(found, 0); err == nil && string(found) != string(proof) || errors.Is(err, io.EOF) {
 		err = errOther(name)
+	}
+	if err == nil && size < 0 { // the content can be shorter than that
+		if err = o.file.Truncate(0); IsAnswerOfSFTP(err) {
+			err = nil // if something of the proof is left, the size will show it
+		}
 	}
 	if err != nil {
 		o.close()
