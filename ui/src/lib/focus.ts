@@ -1,5 +1,11 @@
 import { type RefObject, useEffect, useEffectEvent } from 'react'
 
+/** Gives the focus to the title that can be seen. The list of transfers stays below an open one, hidden with its title. */
+export function focusTitle(box: HTMLElement | null): void {
+  const titles = [...(box?.querySelectorAll('h1') ?? [])]
+  titles.find((title) => title.checkVisibility())?.focus()
+}
+
 /**
  * Finds a new place for the focus when the element that has it goes away. It would fall to the
  * page as a whole otherwise, and whoever works with the keys would have to start from the top.

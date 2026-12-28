@@ -261,7 +261,7 @@ test('while something is being deleted, one can stop that', async () => {
   await waitFor(() => expect(line.textContent).toContain('Deleting for good: 1 of 2 entries · 2,000 files and folders gone since it last started · a.txt and cache'))
   await waitFor(() => expect(button('Empty the trash').getAttribute('aria-description')).toContain('Other transfers work with what is in the trash'))
   await press('Stop')
-  expect(await screen.findByText(/^Stopped\. 1 entry is gone for good\. Everything else stays in the trash; of a folder/)).toBeTruthy()
+  expect(await screen.findByText(/^Stopped\. 1 entry is gone for good\. What the server is doing now may still be finished\. Everything else stays in the trash; of a folder/)).toBeTruthy()
   expect(fake.transfers.list()[0]).toMatchObject({ state: 'cancelled' })
   await waitFor(() => expect(screen.queryByRole('group', { name: 'Deleting for good' })).toBeNull())
   // The focus goes on from the list and not from the top of the page.

@@ -7,6 +7,7 @@ import { EmptyState, Loading } from '../../components/States'
 import { toastError } from '../../components/Toast'
 import { isAbort, toEngineError } from '../../engine/errors'
 import { useConnections, useEngine, useTransfers } from '../../engine/hooks'
+import { focusTitle } from '../../lib/focus'
 import { filterNamed } from './filters'
 import styles from './index.module.css'
 import { OldNote } from './Parts'
@@ -23,14 +24,16 @@ export function TransfersScreen() {
   const box = useRef<HTMLDivElement>(null)
   useNewConnections()
 
-  // Back in the list, the keyboard goes on at the transfer that was open, if it is still there.
+  // Back in the list, the keyboard goes on at the transfer that was open, if it is still there. The other way, the
+  // list is hidden with what had the focus, and the title gets it, also if there is no such transfer any more.
   const last = useRef(id)
   useEffect(() => {
     const before = last.current
     last.current = id
-    if (id !== null || before === null) return
-    const row = box.current?.querySelector<HTMLElement>(`[data-transfer="${CSS.escape(before)}"]`)
-    ;(row ?? box.current?.querySelector('h1'))?.focus()
+    if (id === before) return
+    const row = id === null && box.current?.querySelector<HTMLElement>(`[data-transfer="${CSS.escape(before ?? '')}"]`)
+    if (row) row.focus()
+    else focusTitle(box.current)
   }, [id])
 
   const transfer = transfers?.find((each) => each.id === id)

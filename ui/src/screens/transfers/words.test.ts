@@ -395,10 +395,10 @@ describe('what is not a copy', () => {
     expect(cancelText(aMove({ files: files(20, 12) }))).toBe(`12 entries moved so far stay at the target. ${step} Everything else stays where it is.`)
     expect(cancelText(aRename({ files: files(1, 0) }))).toBe(`${step} Everything else stays where it is.`)
     expect(cancelText(aRestore({ files: files(20, 0) }))).toBe(`${step} Everything else stays in the trash.`)
-    const part = 'stays in the trash; of a folder that is just being deleted, a part can be gone.'
-    expect(cancelText(anErase({ files: files(20, 3) }))).toBe(`3 entries are gone for good. Everything else ${part}`)
-    expect(cancelText(anErase({ files: files(20, 1) }))).toBe(`1 entry is gone for good. Everything else ${part}`)
-    expect(cancelText(anErase({ files: files(20, 0) }))).toBe(`What is not deleted yet ${part}`)
+    const rest = `${step} Everything else stays in the trash; of a folder that is just being deleted, a part can be gone.`
+    expect(cancelText(anErase({ files: files(20, 3) }))).toBe(`3 entries are gone for good. ${rest}`)
+    expect(cancelText(anErase({ files: files(20, 1) }))).toBe(`1 entry is gone for good. ${rest}`)
+    expect(cancelText(anErase({ files: files(20, 0) }))).toBe(rest)
   })
 
   test('what a pause costs', () => {

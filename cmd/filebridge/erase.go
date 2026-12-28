@@ -40,10 +40,10 @@ What another transfer works with stays, and so does everything of which nobody k
 it has got into the trash. This works on this computer and over SFTP and SMB, and in part over FTP and
 WebDAV. What filebridge cannot delete safely stays, with the reason.
 
-Ctrl+C ends the work, and what is not deleted yet stays in the trash. The exit code is 1 if something
-could not be deleted, or if another transfer still works with everything. It is 0 if there was nothing
-to delete. With --json, the output at the end is that of "filebridge transfers ID --json", or of
-"filebridge trash --json" if there was nothing to delete.`,
+Ctrl+C ends the work. What the server is doing then may still be finished, and what is not gone by then
+stays in the trash. The exit code is 1 if something could not be deleted, or if another transfer still
+works with everything. It is 0 if there was nothing to delete. With --json, the output at the end is that of
+"filebridge transfers ID --json", or of "filebridge trash --json" if there was nothing to delete.`,
 		Example: `  filebridge trash empty c_abcdefghijkl
   filebridge trash empty --deleted
   filebridge trash empty --replaced --older-than 30d --yes`,
@@ -78,8 +78,8 @@ func (a *app) trashDeleteCommand() *cobra.Command {
 them back. A folder goes with everything in it, also with what was deleted in it earlier and has an ID
 of its own. The command shows what goes and asks first.
 
-Ctrl+C ends the work, and what is not deleted yet stays in the trash. The exit code is 1 if something
-could not be deleted.`,
+Ctrl+C ends the work. What the server is doing then may still be finished, and what is not gone by then
+stays in the trash. The exit code is 1 if something could not be deleted.`,
 		Args: usage(cobra.MinimumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return a.deleteFromTrash(cmd.Context(), args, yes, detach)

@@ -503,7 +503,7 @@ func TestInterruptedErase(t *testing.T) {
 		if r.code != exitError || !f.queue.called("cancel t_1") || f.queue.called("pause t_1") {
 			t.Errorf("%q: got %+v after the calls %q", args, r, f.queue.calls)
 		}
-		contains(t, "errors", r.errOut, "Stopped. The rest is still in the trash", "a part can be gone", "interrupted", "!paused", "!resume")
+		contains(t, "errors", r.errOut, "Stopped. What the server is doing now may still be finished. What is not gone by then stays in the trash", "a part can be gone", "interrupted", "!paused", "!resume")
 		contains(t, "output", r.out, "t_1: cancelled, 1 of 3 entries deleted for good\nDeleted for good: 1\n")
 
 		// It has ended before the engine could stop it.

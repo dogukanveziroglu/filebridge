@@ -202,10 +202,10 @@ again from the start.
 
 `mv`, `rename`, `rm` and `restore` follow the work to its end like `cp`. `mv` has the same exit
 codes; the others end with 1 if anything was not done. So do `trash empty` and `trash delete`, but
-Ctrl+C ends them for good, and the rest stays in the trash. To have nothing to delete is no error,
-but it is one if another transfer still works with all of it. Without a `/` at its end, the name of
-a symbolic link means the link itself. `rm` and `mv` take no other form, so that they never touch
-what it leads to.
+Ctrl+C ends them for good. What the server is doing then may still be finished, and the rest stays in
+the trash. To have nothing to delete is no error, but it is one if another transfer still works with
+all of it. Without a `/` at its end, the name of a symbolic link means the link itself. `rm` and `mv`
+take no other form, so that they never touch what it leads to.
 
 `--secret NAME` asks for the value without showing it. When standard input is not a
 terminal, it reads one line for each secret instead. `--json` prints the engine's answers

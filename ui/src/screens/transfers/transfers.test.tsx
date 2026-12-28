@@ -488,7 +488,7 @@ test('an erase says how much is gone, and offers no way back', async () => {
   expect(screen.getByRole('progressbar', { name: 'Progress' }).getAttribute('aria-valuenow')).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Cancel' }))
   const question = screen.getByRole('dialog', { name: 'Cancel this transfer?' })
-  expect(question.textContent).toContain('1 entry is gone for good. Everything else stays in the trash')
+  expect(question.textContent).toContain('1 entry is gone for good. What the server is doing now may still be finished. Everything else stays in the trash')
   // The rest must not go later without a question.
   expect(question.textContent).not.toContain('pause')
   await user.click(within(question).getByRole('button', { name: 'Cancel the transfer' }))

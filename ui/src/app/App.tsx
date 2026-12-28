@@ -3,6 +3,7 @@ import { Toasts } from '../components/Toast'
 import { Tooltips } from '../components/Tooltip'
 import { useEngineState } from '../engine/hooks'
 import { cx } from '../lib/cx'
+import { focusTitle } from '../lib/focus'
 import { ConnectionsScreen } from '../screens/connections'
 import { FilesScreen } from '../screens/files'
 import { TransfersScreen } from '../screens/transfers'
@@ -103,7 +104,7 @@ function Pane({ name, children }: { name: ScreenName; children: ReactNode }) {
     wasVisible.current = isVisible
     const held = document.activeElement
     const isLost = held === document.body || (held?.closest('main') && !box.current?.contains(held))
-    if (appears && isLost) box.current?.querySelector('h1')?.focus()
+    if (appears && isLost) focusTitle(box.current)
   }, [isVisible])
   return (
     <Activity mode={isVisible ? 'visible' : 'hidden'}>
