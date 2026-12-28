@@ -218,17 +218,21 @@ func (k *hostKeys) answer(id string, replace bool) (address string, err error) {
 		if s.challenge.OldFingerprint != "" && !replace {
 			return "", trustRequired(*s.challenge)
 		}
-		err = k.store.Trust(store.TrustedKey{
-			Address:    address,
-			Type:       s.asked.Type(),
-			Key:        encodeKey(s.asked),
-			ApprovedAt: time.Now().UTC(),
-		})
+		approved := store.TrustedKey{Address: address, Type: s.asked.Type(), Key: encodeKey(s.asked), ApprovedAt: time.Now().UTC()}
+		if found {
+			err = k.store.Trust(approved)
+		} else {
+			// The import can also come right now. This does not replace its key.
+			err = k.store.AddAll(nil, []store.TrustedKey{approved})
+		}
 		if err != nil {
 			return "", err
 		}
 		// The next problem with this server is a new one, which may need a new probe.
 		delete(k.servers, address)
+		if now, _, err := k.store.TrustedKey(address); err != nil || now.Key != approved.Key {
+			break
+		}
 		return address, nil
 	}
 	return "", wire.Errorf(wire.CodeNotFound, "this question about a server key is unknown, answered or expired")

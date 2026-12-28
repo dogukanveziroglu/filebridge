@@ -384,22 +384,18 @@ func (r *Runtime) retireUnused(g *generation, b *backend) {
 	}
 }
 
-// isFull reports whether the opening has opened as many backends as it may.
-func (o *opening) isFull() bool {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return len(o.connections) >= maxNested
-}
-
 // saw records the name of a backend that is being opened, and reports whether it is the first
 // one: the connection itself, and not one that it is built on. rclone adds a suffix in braces to
-// the name of a remote with changed options.
-func (o *opening) saw(name, provider string) (first bool) {
+// the name of a remote with changed options. ok is false if the opening has as many backends as it may.
+func (o *opening) saw(name, provider string) (first, ok bool) {
 	name, _, _ = strings.Cut(name, "{")
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if len(o.connections) >= maxNested {
+		return false, false
+	}
 	o.connections, o.providers = append(o.connections, name), append(o.providers, provider)
-	return len(o.connections) == 1
+	return len(o.connections) == 1, true
 }
 
 func (o *opening) refersTo(id string) bool {

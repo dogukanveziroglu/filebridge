@@ -116,6 +116,24 @@ func TestCircleOfReferencesEnds(t *testing.T) {
 	}
 }
 
+// A union opens all its folders at once.
+func TestLimitOfBackendsThatOpenAtOnce(t *testing.T) {
+	var o opening
+	var opened atomic.Int32
+	var all sync.WaitGroup
+	for range 2 * maxNested {
+		all.Go(func() {
+			if _, ok := o.saw("c_one", "local"); ok {
+				opened.Add(1)
+			}
+		})
+	}
+	all.Wait()
+	if opened.Load() != maxNested || len(o.connections) != maxNested {
+		t.Errorf("%d may open, %d are noted", opened.Load(), len(o.connections))
+	}
+}
+
 func TestLeftoverBackendsAreClosed(t *testing.T) {
 	r, s := testRuntime(t, nil)
 	server := trustedServer(t, s, "c_ssh", testssh.Config{})

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -149,6 +150,45 @@ func TestLateQuestionSeesTheApprovedKey(t *testing.T) {
 	}
 	_, err := k.answer(c.ID, false)
 	wantChallenge(t, err)
+}
+
+// importingStore is a store into which an import brings a key right after somebody has looked for one.
+type importingStore struct {
+	*fakeStore
+	brings []store.TrustedKey
+}
+
+func (s *importingStore) TrustedKey(address string) (store.TrustedKey, bool, error) {
+	key, found, err := s.fakeStore.TrustedKey(address)
+	brings := s.brings
+	s.brings = nil
+	return key, found, errors.Join(err, s.AddAll(nil, brings))
+}
+
+// The user has said yes to the key that a server has shown, and not to replacing one of an import.
+func TestAnswerDuringAnImport(t *testing.T) {
+	const address = "server:22"
+	shown, imported := testssh.NewKey(t, ssh.KeyAlgoED25519).PublicKey(), testssh.NewKey(t, ssh.KeyAlgoED25519).PublicKey()
+	for _, isSame := range []bool{false, true} {
+		brings := imported
+		if isSame {
+			brings = shown
+		}
+		s := &importingStore{fakeStore: newFakeStore()}
+		k := newHostKeys(t.Context(), s, defaultLimits)
+		c := wantChallenge(t, k.ask(address, shown))
+		s.brings = []store.TrustedKey{{Address: address, Type: brings.Type(), Key: encodeKey(brings)}}
+		_, err := k.answer(c.ID, false)
+		if isSame != (err == nil) || !isSame && wire.CodeOf(err) != wire.CodeNotFound {
+			t.Errorf("the answer to a question that is over: %v; the import has brought the same key: %v", err, isSame)
+		}
+		if now, _, _ := s.TrustedKey(address); now.Key != encodeKey(brings) {
+			t.Error("the key of the import was replaced")
+		}
+		if err := k.openChallenge(address); err != nil {
+			t.Errorf("the question is still open: %v", err)
+		}
+	}
 }
 
 func TestWrongPasswordIsNotAKeyProblem(t *testing.T) {

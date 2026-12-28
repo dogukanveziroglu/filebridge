@@ -67,6 +67,10 @@ func (s *fakeStore) DeleteOption(id, name string) error {
 	return s.save(func() error { return s.Memory.DeleteOption(id, name) })
 }
 
+func (s *fakeStore) AddAll(connections []store.Connection, keys []store.TrustedKey) error {
+	return s.save(func() error { return s.Memory.AddAll(connections, keys) })
+}
+
 func (s *fakeStore) Trust(key store.TrustedKey) error {
 	return s.save(func() error { return s.Memory.Trust(key) })
 }
