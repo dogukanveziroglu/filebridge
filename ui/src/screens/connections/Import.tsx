@@ -242,6 +242,7 @@ function PasswordStep({
         autoFocus
         label={`Password of the ${program} configuration`}
         value={password}
+        readOnly={busy} // or the answer would be about something else than what stands there
         error={empty ? 'Fill this in.' : wrong > seen ? 'This password does not open the file.' : undefined}
         onChange={(value) => {
           setPassword(value)

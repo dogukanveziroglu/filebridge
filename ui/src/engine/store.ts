@@ -102,8 +102,8 @@ export class EngineStore {
 
   // Events that have arrived while an answer was on its way, one list for each such request.
   private readonly recordings = new Set<ServerEvent[]>()
-  // Goes up with every change of the connections, so that an answer that was asked for before
-  // the change is not taken for the truth.
+  // Goes up with every change of the connections and with every list of them that arrives, so that
+  // an answer that was asked for before is not taken for the truth.
   private connectionChanges = 0
   private syncing: Promise<void> | null = null
   private syncAgain = false
@@ -203,33 +203,22 @@ export class EngineStore {
   // Changes. Each one throws an EngineError when it fails and then changes nothing here.
 
   async createConnection(connection: NewConnection): Promise<Connection> {
-    const created = await this.client.createConnection(connection)
-    this.changeConnections((all) => [...all.filter((c) => c.id !== created.id), created])
-    return created
+    return this.merging(() => this.client.createConnection(connection), (created) => [created])
   }
 
   /** Takes a connection into the list that a draft has saved. */
   async draftSaved(id: string): Promise<Connection> {
-    const changes = this.connectionChanges
-    const saved = await this.client.connection(id)
-    // Somebody can have changed or deleted it while the answer was on its way.
-    if (changes === this.connectionChanges) this.changeConnections((all) => [...all.filter((c) => c.id !== id), saved])
-    else await this.sync()
-    return saved
+    return this.merging(() => this.client.connection(id), (saved) => [saved])
   }
 
   /** Saves what the user has chosen from the settings of another program. */
   async takeOver(importID: string, choice: ImportChoice): Promise<Connection[]> {
-    const { connections } = await this.client.takeOver(importID, choice)
-    const ids = new Set(connections.map((c) => c.id))
-    this.changeConnections((all) => [...all.filter((c) => !ids.has(c.id)), ...connections])
+    const { connections } = await this.merging(() => this.client.takeOver(importID, choice), (answer) => answer.connections)
     return connections
   }
 
   async changeConnection(id: string, change: ConnectionChange): Promise<Connection> {
-    const changed = await this.client.changeConnection(id, change)
-    this.changeConnections((all) => all.map((c) => (c.id === id ? changed : c)))
-    return changed
+    return this.merging(() => this.client.changeConnection(id, change), (changed) => [changed])
   }
 
   async deleteConnection(id: string, force = false): Promise<void> {
@@ -504,12 +493,17 @@ export class EngineStore {
   }
 
   private async loadConnections(signal: AbortSignal): Promise<void> {
-    const changes = this.connectionChanges
     try {
-      const data = await this.client.connections(signal)
-      if (signal.aborted) return
-      if (changes === this.connectionChanges) this.set({ connections: { data, error: null } })
-      else this.syncAgain = true
+      let changes: number
+      let data: Connection[]
+      // A change while the answer was on its way can be missing in it, so only the next one is right.
+      do {
+        changes = this.connectionChanges
+        data = await this.client.connections(signal)
+        if (signal.aborted) return
+      } while (changes !== this.connectionChanges)
+      this.connectionChanges++
+      this.set({ connections: { data, error: null } })
     } catch (err) {
       this.failed('connections', err)
     }
@@ -559,6 +553,24 @@ export class EngineStore {
   private dropTransfer(id: string): void {
     const { data, error } = this.state.transfers
     if (data?.some((t) => t.id === id)) this.set({ transfers: { data: data.filter((t) => t.id !== id), error } })
+  }
+
+  /**
+   * Takes connections from an answer into the list. Another request can have shown them already while the answer was on
+   * its way, and then somebody can have changed or deleted them, so only a new list is right. Nothing else is waited for:
+   * the connections are saved, and slow news about the transfers must not hold up the page.
+   */
+  private async merging<T>(ask: () => Promise<T>, connectionsOf: (answer: T) => Connection[]): Promise<T> {
+    const changes = this.connectionChanges
+    const answer = await ask()
+    if (changes === this.connectionChanges) {
+      const news = new Map(connectionsOf(answer).map((c) => [c.id, c]))
+      this.changeConnections((all) => {
+        const known = new Set(all.map(({ id }) => id))
+        return [...all.map((c) => news.get(c.id) ?? c), ...[...news.values()].filter(({ id }) => !known.has(id))]
+      })
+    } else if (this.running) await this.loadConnections(this.running.signal)
+    return answer
   }
 
   private changeConnections(change: (all: Connection[]) => Connection[]): void {

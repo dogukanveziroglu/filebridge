@@ -1,4 +1,4 @@
-import { memo, useState } from 'react'
+import { memo, useId, useState } from 'react'
 import { IconButton } from '../../components/Button'
 import { Checkbox, PasswordField, TextField } from '../../components/Field'
 import { Name } from '../../components/Name'
@@ -8,7 +8,7 @@ import { keyTypeName } from '../../lib/fingerprint'
 import { plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
 import styles from './Import.module.css'
-import { canChoose, canUseAgent, type Choices, lockedKeyOf, ownNeedsOf, serverKeyOf, withEntry, withMember, worthSeeing } from './imports'
+import { canChoose, canUseAgent, type Choices, hasCertificate, lockedKeyOf, ownNeedsOf, serverKeyOf, withEntry, withMember, worthSeeing } from './imports'
 import { fileName, hintOf, notesOf, plain, sameText, someOf } from './importWords'
 import { labelOf, serverOf, shownValue } from './texts'
 
@@ -58,6 +58,7 @@ export const ImportRow = memo(function ImportRow({
   const where = [type && provider, server, root].filter(Boolean).map(visibleText).concat(leads || [])
   const file = lockedKeyOf(entry)
   const wrong = problems?.['']
+  const message = useId()
   const { addresses, notes, more } = notesOf(entry, chosen)
   const agent = canUseAgent(preview, entry)
   return (
@@ -78,6 +79,7 @@ export const ImportRow = memo(function ImportRow({
           }
           checked={chosen}
           aria-invalid={wrong ? true : undefined}
+          aria-errormessage={wrong ? message : undefined}
           onChange={(on) => change((all) => ({ ...all, chosen: withEntry(all.chosen, key, on) }))}
         />
       ) : (
@@ -101,7 +103,7 @@ export const ImportRow = memo(function ImportRow({
       )}
       <div className={styles['more']}>
         {wrong && (
-          <p role="alert" className={styles['wrong']}>
+          <p id={message} role="alert" className={styles['wrong']}>
             <Icon name="error" />
             <span>{plain(wrong)}</span>
           </p>
@@ -152,7 +154,13 @@ export const ImportRow = memo(function ImportRow({
           />
         )}
         {asked && file !== null && (
-          <p>{opened ? `It uses your answer for the key ${fileName(file)}.` : `The passphrase of the key ${fileName(file)} is missing. Enter it above.`}</p>
+          <p>
+            {opened
+              ? `It uses your answer for the key ${fileName(file)}.`
+              : preview.agent && hasCertificate(entry)
+                ? `It has a certificate, so it needs the passphrase of the key ${fileName(file)}. The SSH agent is not enough.`
+                : `The passphrase of the key ${fileName(file)} is missing. Enter it above.`}
+          </p>
         )}
         {notes.map((note) => (
           <p key={note}>{note}</p>

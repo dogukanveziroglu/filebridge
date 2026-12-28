@@ -2,6 +2,7 @@ import { expect, test } from 'vitest'
 import written from '../../../../internal/policy/written.go?raw'
 import type { Import, ImportEntry } from '../../engine/types'
 import {
+  canComeFromAgent,
   carryOver,
   choiceOf,
   type Choices,
@@ -150,21 +151,55 @@ test('the agent stands in for the passphrase, and the password that is missing t
   expect(choiceOf(preview([nas], { source: 'rclone' }), typed)).toEqual({ entries: [{ key: 'nas', secrets: { pass: 'hunter2' }, use_agent: true }] })
 })
 
-test('the SSH agent is no answer for a key if one of those that come has a certificate for it', () => {
+test('the SSH agent is no answer for a key if somebody wants an entry with a certificate for it', () => {
   const certificate = { host: { value: 'web' }, key_file: { value: '/k/all' }, pubkey_file: { value: '/k/all-cert.pub' } }
   const chosenBefore = { keysInAgent: new Set(['/k/all']) }
   const all = preview([locked('web', '/k/all', { options: certificate }), locked('mail', '/k/all')])
-  expect(choiceOf(all, choices(chosenBefore))).toEqual({ entries: [] })
-  expect(choiceOf(all, choices({ ...chosenBefore, passphrases: new Map([['/k/all', 'phrase']]) })).entries).toEqual([
+  // Without a word of the user, only the other one comes, also if the passphrase was typed before.
+  const typed = { passphrases: new Map([['/k/all', 'phrase']]) }
+  expect(choiceOf(all, choices(chosenBefore))).toEqual({ entries: [{ key: 'mail', use_agent: true }] })
+  expect(choiceOf(all, choices({ ...chosenBefore, ...typed }))).toEqual({ entries: [{ key: 'mail', use_agent: true }] })
+  expect(choiceOf(all, choices(typed)).entries).toEqual([
     { key: 'web', secrets: { key_file_pass: 'phrase' } },
     { key: 'mail', secrets: { key_file_pass: 'phrase' } },
   ])
-  const wanted = choices({ ...chosenBefore, chosen: new Map([['mail', true]]) })
+  const wanted = choices({ ...chosenBefore, chosen: new Map([['web', true]]) })
   expect([...problemsOf(all, wanted).keys]).toEqual([['/k/all', 'Enter the passphrase.']])
+  // There is nobody else whom it could help.
+  const alone = choices({ ...chosenBefore, chosen: new Map([['mail', false]]) })
+  expect(canComeFromAgent(all, '/k/all', alone)).toBe(false)
+  expect(canComeFromAgent(all, '/k/all', noChoices)).toBe(true)
   // One that is there already asks for nothing until somebody wants it.
   const known = preview([locked('web', '/k/all', { options: certificate, state: 'known' }), locked('mail', '/k/all')])
   expect(choiceOf(known, choices(chosenBefore))).toEqual({ entries: [{ key: 'mail', use_agent: true }] })
   expect(choiceOf(known, choices({ ...chosenBefore, chosen: new Map([['web', true]]) })).entries).toEqual([{ key: 'web' }])
+})
+
+test('a certificate does not keep the SSH agent from the others if its entry was taken off', () => {
+  const certificate = { key_file: { value: '/k/all' }, pubkey_file: { value: '/k/all-cert.pub' } }
+  const all = preview([locked('web', '/k/all', { options: certificate }), locked('mail', '/k/all')])
+  const inAgent = { keysInAgent: new Set(['/k/all']) }
+  const off = choices({ ...inAgent, chosen: new Map([['web', false]]) })
+  expect(choiceOf(all, off)).toEqual({ entries: [{ key: 'mail', use_agent: true }] })
+  // It is wanted after all, and then the passphrase is too.
+  const on = choices({ ...inAgent, chosen: new Map([['web', true], ['mail', true]]) })
+  expect([...problemsOf(all, on).keys]).toEqual([['/k/all', 'Enter the passphrase.']])
+  // The same choices say something else about another file.
+  expect(choiceOf(preview([locked('mail', '/k/all')]), on)).toEqual({ entries: [{ key: 'mail', use_agent: true }] })
+})
+
+test('a long list is not gone through once more for each of its entries', () => {
+  let looks = 0
+  const many = Array.from({ length: 1000 }, (_, n) => {
+    const each = locked(`host${n}`, '/k/all')
+    const { options } = each
+    return Object.defineProperty(each, 'options', { get: () => (looks++, options) })
+  })
+  const all = preview(many)
+  expect(chosenOf(all, noChoices)).toEqual([])
+  expect(lockedKeysOf(all, noChoices)).toHaveLength(1)
+  expect(problemsOf(all, choices({ chosen: new Map(many.map(({ key }) => [key, true])) })).keys.size).toBe(1)
+  expect(looks).toBeLessThan(20 * many.length)
 })
 
 test('a key that is in no file is a question of its entry', () => {

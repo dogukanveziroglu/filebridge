@@ -12,6 +12,10 @@ import { memorySession } from '../../test/engine'
 import { ConnectionsScreen } from '.'
 import { type Checked, inTurn } from './checks'
 import { Imported } from './Imported'
+import { fileName } from './importWords'
+
+// They work as always, and their calls are counted.
+vi.mock('./importWords', { spy: true })
 
 let fake: FakeEngine
 let store: EngineStore
@@ -100,15 +104,21 @@ const loseTheAnswer = () => {
   lost = `POST /v1/imports/${new URLSearchParams(window.location.search).get('import')}/connections`
 }
 
+const messageOf = (control: Element) => document.getElementById(control.getAttribute('aria-errormessage') ?? '')?.textContent
+
 const choiceSent = () => sent.findLast(({ route }) => /^POST .*\/imports\/i_\d+\/connections$/.test(route))?.body as ImportChoice
 
 test('a file with a password is opened, and what works comes over without a check', async () => {
   await show()
   await user.click(button('Import'))
   await user.click(await screen.findByRole('button', { name: /^rclone/ }))
-  const password = await screen.findByLabelText('Password of the rclone configuration')
-  await user.type(password, 'nope{Enter}')
+  const password = await screen.findByLabelText<HTMLInputElement>('Password of the rclone configuration')
+  fake.delay = 40
+  // What is typed before the answer would get an answer that is not about it.
+  await user.type(password, 'nope{Enter}open')
   await screen.findByText('This password does not open the file.')
+  expect(password.value).toBe('nope')
+  fake.delay = 0
   await user.clear(password)
   expect(screen.queryByText('This password does not open the file.')).toBeNull()
   await user.type(password, 'open{Enter}')
@@ -253,6 +263,48 @@ test('the SSH agent is not offered for a key with a certificate, which would not
   expect(screen.getByText('Enter the passphrase.')).toBeDefined()
 })
 
+test('an entry with a certificate does not keep the SSH agent from another one with the same key', async () => {
+  const certificate = { pubkey_file: { value: '~/.ssh/lab-cert.pub' } }
+  changeEntries((all) =>
+    all.flatMap((each) => (each.key === 'lab' ? [each, { ...each, key: 'desk', label: 'desk', options: { ...each.options, ...certificate } }] : [each])),
+  )
+  await openSSH()
+  expect(box('desk').checked).toBe(false)
+  await user.type(field('Passphrase of lab'), 'open sesame')
+  expect(box('desk').checked).toBe(true)
+  await user.click(box('Use the SSH agent for lab'))
+  expect([box('lab').checked, box('desk').checked]).toEqual([true, false])
+  expect(within(entry('desk')).getByText(/^It has a certificate, so it needs the passphrase/)).toBeDefined()
+  // Whoever wants it all the same has to enter the passphrase.
+  await user.click(box('desk'))
+  expect(screen.queryByRole('checkbox', { name: 'Use the SSH agent for lab' })).toBeNull()
+  expect(field('Passphrase of lab').disabled).toBe(false)
+  await user.click(box('desk'))
+  await user.click(importButton())
+  await screen.findByRole('group', { name: 'Imported connections' })
+  expect(choiceSent().entries.filter(({ key }) => ['lab', 'desk'].includes(key))).toEqual([{ key: 'lab', use_agent: true }])
+})
+
+test('many keys are named without comparing each one with all others, and two with one name have their folders', async () => {
+  changeEntries((all) =>
+    all
+      .filter(({ key }) => key === 'lab')
+      .flatMap((each) =>
+        Array.from({ length: 60 }, (_, n) => {
+          const file = n < 2 ? `/keys/${n}/same` : `/keys/id_${n}`
+          return { ...each, key: `host${n}`, label: `host${n}`, options: { ...each.options, key_file: { value: file } } }
+        }),
+      ),
+  )
+  await openSSH()
+  expect(field('Passphrase of /keys/0/same')).toBeDefined()
+  expect(field('Passphrase of /keys/1/same')).toBeDefined()
+  vi.mocked(fileName).mockClear()
+  await user.type(field('Passphrase of id_7'), 'x')
+  expect(field('Passphrase of id_7').value).toBe('x')
+  expect(vi.mocked(fileName).mock.calls.length).toBeLessThan(20 * 60)
+})
+
 test('a key that the SSH agent does not have is said beside the box, and once more if it is chosen all the same', async () => {
   const lacks = { code: 'agent', field: 'key_file_pass', message: 'The SSH agent does not have the key lab. ssh-add gives it the key.' }
   changeEntries((all) => all.map((each) => (each.key === 'lab' ? { ...each, notes: [...each.notes, lacks] } : each)))
@@ -264,6 +316,7 @@ test('a key that the SSH agent does not have is said beside the box, and once mo
   await screen.findByText('The SSH agent does not have the key of this entry.')
   // The field is off as long as the agent is chosen, so the way out is the box.
   await waitFor(() => expect(document.activeElement).toBe(agent))
+  expect(messageOf(agent)).toBe('The SSH agent does not have the key of this entry.')
   await user.click(agent)
   expect(screen.queryByText('The SSH agent does not have the key of this entry.')).toBeNull()
   await user.type(field('Passphrase of lab'), 'phrase')
@@ -294,6 +347,17 @@ test('an error about one entry stands there', async () => {
   await user.click(importButton())
   await within(entry(`build${'x'.repeat(100)}`)).findByText('The label must have 1 to 100 characters.')
   expect(document.activeElement).toBe(screen.getByLabelText('Name in filebridge'))
+})
+
+test('an error about an entry without a field for it is joined with its box', async () => {
+  const lacks = { code: 'agent', field: 'key_file_pass', message: 'The SSH agent does not have the key.' }
+  changeEntries((all) => all.map((each) => (each.key === 'printer' ? { ...each, notes: [...each.notes, lacks] } : each)))
+  await openSSH()
+  await user.click(box('Use the SSH agent for printer'))
+  expect(box('printer').getAttribute('aria-errormessage')).toBeNull()
+  await user.click(importButton())
+  await within(entry('printer')).findByText('The SSH agent does not have the key of this entry.')
+  expect(messageOf(box('printer'))).toBe('The SSH agent does not have the key of this entry.')
 })
 
 test('an error is gone with the entry or the key that it is about', async () => {
@@ -612,6 +676,33 @@ test('a look at another page does not start the checks a second time', async () 
   const checked = sent.map(({ route }) => route).filter((route) => route.endsWith('/check'))
   expect(checked).toHaveLength(new Set(checked).size)
   expect(checked).toHaveLength(9 + 2)
+})
+
+test('one that the user checks before its turn is not checked a second time', async () => {
+  let answer = () => {}
+  const later = new Promise<void>((resolve) => (answer = resolve))
+  const { fetch } = fake
+  let held = true
+  fake.fetch = async (url, init) => {
+    if (held && url.endsWith('/check')) await later
+    return fetch(url, init)
+  }
+  await openRclone()
+  await user.type(field('Password of old web host'), 'hunter2')
+  await user.click(importButton())
+  const message = await screen.findByRole('group', { name: 'Imported connections' })
+  await user.click(button('Check all'))
+  await waitFor(() => expect(checks.now).toBe(4))
+  const route = `POST /v1/connections/${fake.connections.find(({ label }) => label === 'old web host')?.id}/check`
+  expect(requests(route)).toHaveLength(0) // it waits for its turn
+  held = false
+  await user.click(button('Check old web host'))
+  await waitFor(() => expect(checks.now).toBe(4))
+  await waitFor(() => expect(button('Check old web host').getAttribute('aria-busy')).not.toBe('true'))
+  answer()
+  await waitFor(() => expect(within(message).queryByRole('button', { name: 'Checking…' })).toBeNull())
+  expect(requests(route)).toHaveLength(1)
+  expect(sent.filter((each) => each.route.endsWith('/check'))).toHaveLength(9)
 })
 
 test('an address that gets something too, and all other doubts, are in sight before the import', async () => {

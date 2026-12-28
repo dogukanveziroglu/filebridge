@@ -67,14 +67,35 @@ export function canUseAgent({ source, agent }: Import, entry: ImportEntry): bool
   return agent && source === 'ssh' && entry.needs.includes('pass')
 }
 
+/** Whether the key of an entry has a certificate. With the SSH agent, no server would get to see that one. */
+export function hasCertificate({ options }: ImportEntry): boolean {
+  return Boolean(options['pubkey_file']?.value)
+}
+
 /**
- * Whether the SSH agent can stand in for the passphrase of a key. It cannot if one of those that use the key has a certificate:
- * no server would get to see that one, so the engine wants the passphrase. Whether an entry comes can depend on this answer, so
- * it only looks at what the user has said.
+ * Whether the SSH agent can stand in for the passphrase of a key. It cannot if the user wants an entry with a certificate for
+ * it, or if there is no other one that it could help: the engine wants the passphrase then.
  */
-export function canComeFromAgent({ agent, entries }: Import, file: string, { chosen }: Choices): boolean {
-  const canCount = (entry: ImportEntry) => canChoose(entry) && (!isAside(entry) || chosen.get(entry.key))
-  return agent && !entries.some((entry) => entry.options['pubkey_file']?.value && lockedKeyOf(entry) === file && canCount(entry))
+export function canComeFromAgent(preview: Import, file: string, { chosen }: Choices): boolean {
+  return preview.agent && !certifiedKeysOf(preview, chosen).has(file)
+}
+
+// The last answer for each preview. Every entry asks for it, and it takes a look at all of them.
+const certifiedKeys = new WeakMap<Import, { chosen: Choices['chosen']; files: ReadonlySet<string | null> }>()
+
+/**
+ * The key files that need their passphrase because of a certificate. Whether an entry comes can depend on this answer, so it
+ * only looks at what the user has said.
+ */
+function certifiedKeysOf(preview: Import, chosen: Choices['chosen']): ReadonlySet<string | null> {
+  const last = certifiedKeys.get(preview)
+  if (last?.chosen === chosen) return last.files
+  const canCome = preview.entries.filter((entry) => canChoose(entry) && (chosen.get(entry.key) ?? !isAside(entry)))
+  const helped = new Set(canCome.filter((entry) => !hasCertificate(entry)).map(lockedKeyOf))
+  const certified = canCome.filter(hasCertificate)
+  const files = new Set(certified.filter((entry) => chosen.get(entry.key) || !helped.has(lockedKeyOf(entry))).map(lockedKeyOf))
+  certifiedKeys.set(preview, { chosen, files })
+  return files
 }
 
 /** Whether a key comes from the SSH agent. The user can have said so when that was still possible. */
@@ -82,11 +103,16 @@ export function isFromAgent(preview: Import, file: string, choices: Choices): bo
   return choices.keysInAgent.has(file) && canComeFromAgent(preview, file, choices)
 }
 
+/** Whether the answer for a key file is one for this entry too. The SSH agent is none for an entry with a certificate. */
+export function isOpened(preview: Import, entry: ImportEntry, file: string, choices: Choices): boolean {
+  return isFromAgent(preview, file, choices) ? !hasCertificate(entry) : Boolean(choices.passphrases.get(file))
+}
+
 /** What is missing in an entry, by the name of the option. */
 function missingOf(preview: Import, entry: ImportEntry, choices: Choices): Record<string, string> {
   const missing: Record<string, string> = {}
   const file = lockedKeyOf(entry)
-  if (file !== null && !choices.passphrases.get(file) && !isFromAgent(preview, file, choices)) {
+  if (file !== null && !isOpened(preview, entry, file, choices)) {
     missing[passphrase] = canComeFromAgent(preview, file, choices) ? 'Enter the passphrase, or use the SSH agent.' : 'Enter the passphrase.'
   }
   const agent = canUseAgent(preview, entry) && choices.withAgent.has(entry.key)

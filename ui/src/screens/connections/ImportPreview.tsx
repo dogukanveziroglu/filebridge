@@ -21,6 +21,7 @@ import {
   isAsked,
   isChosen,
   isFromAgent,
+  isOpened,
   isProblem,
   type LockedKey,
   lockedKeyOf,
@@ -124,6 +125,8 @@ export function ImportPreview({
   const { entries, source, path, warnings, agent } = preview
   const labels = useMemo(() => new Map(connections?.map(({ id, label }) => [id, label])), [connections])
   const keys = lockedKeysOf(preview, choices)
+  const named = new Map<string, number>()
+  for (const { file } of keys) named.set(fileName(file), (named.get(fileName(file)) ?? 0) + 1)
   const chosen = chosenOf(preview, choices)
   const found = useMemo(() => new Set(searchEntries(entries, search, nameOf)), [entries, search, nameOf])
   const searching = search.trim() !== ''
@@ -189,7 +192,7 @@ export function ImportPreview({
                 key={key.file}
                 locked={key}
                 // Two keys can have the same name in different folders.
-                name={keys.filter(({ file }) => fileName(file) === fileName(key.file)).length > 1 ? visibleText(key.file) : fileName(key.file)}
+                name={named.get(fileName(key.file)) === 1 ? fileName(key.file) : visibleText(key.file)}
                 agent={canComeFromAgent(preview, key.file, choices)}
                 inAgent={isFromAgent(preview, key.file, choices)}
                 value={choices.passphrases.get(key.file) ?? ''}
@@ -256,7 +259,7 @@ export function ImportPreview({
                     secrets={choices.secrets.get(key)}
                     withAgent={choices.withAgent.has(key)}
                     trusted={!choices.distrusted.has(serverKeyOf(entry) ?? '')}
-                    opened={file !== null && (isFromAgent(preview, file, choices) || Boolean(choices.passphrases.get(file)))}
+                    opened={file !== null && isOpened(preview, entry, file, choices)}
                     sameAs={labels.get(entry.same_as)}
                     // Something can be taken off in many ways, and then its problems are over.
                     problems={comes ? problems.entries.get(key) : undefined}
@@ -328,6 +331,7 @@ function KeyQuestion({
   problem: string | undefined
   onChange: (update: (all: Choices) => Choices) => void
 }) {
+  const wrong = useId()
   return (
     <div className={styles['key']}>
       <PasswordField
@@ -347,12 +351,13 @@ function KeyQuestion({
           aria-label={`Use the SSH agent for ${name}`}
           hint={agentHintOf(entries)}
           aria-invalid={problem && inAgent ? true : undefined}
+          aria-errormessage={problem && inAgent ? wrong : undefined}
           checked={inAgent}
           onChange={(on) => onChange((all) => ({ ...all, keysInAgent: withMember(all.keysInAgent, file, on) }))}
         />
       )}
       {problem && inAgent && (
-        <p role="alert" className={styles['wrong']}>
+        <p id={wrong} role="alert" className={styles['wrong']}>
           <Icon name="error" />
           <span>{plain(problem)}</span>
         </p>

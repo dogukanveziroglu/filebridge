@@ -50,6 +50,8 @@ export function ConnectionsScreen() {
   const [few] = useState(() => inTurn(atOnce))
   // Those that are checked in turn. That goes on while the user looks at another page of the connections.
   const [inLine, setInLine] = useState<ReadonlySet<string>>(new Set())
+  // Those whose turn has not come. Any other check takes its place, so that a wrong password is not sent a second time.
+  const due = useRef(new Set<string>())
   const drafts = useDraftKeeper(query)
   // What was entered for a draft before the page of the sign-in has opened.
   const [typed, setTyped] = useState<{ draft: string; options: Record<string, string> } | null>(null)
@@ -66,6 +68,7 @@ export function ConnectionsScreen() {
   const previewIsOver = useEndOfPreview(importing)
 
   const check = async (id: string, anew = false) => {
+    due.current.delete(id)
     const result = await checks.run(id, anew)
     if (result.state === 'works') setUnproven((all) => new Set([...all].filter((each) => each !== id)))
     return result
@@ -73,7 +76,8 @@ export function ConnectionsScreen() {
   const checkInTurn = (ids: readonly string[]) => {
     setInLine((all) => new Set([...all, ...ids]))
     for (const id of ids) {
-      void few(() => check(id)).then(() => setInLine((all) => new Set([...all].filter((each) => each !== id))))
+      due.current.add(id)
+      void few(async () => due.current.has(id) && check(id)).then(() => setInLine((all) => new Set([...all].filter((each) => each !== id))))
     }
   }
   /** After something has changed: a new connection, another password, or an answer about the server. */

@@ -550,3 +550,12 @@
 - **New files:** the last review of #25 is in too. A copy that has failed goes only if its name still belongs to it, and a version that gets another group than new files have there is open to nobody in that group.
 - **A test that looked too early:** the empty folder of a refused deletion goes right after the end of the transfer. The test waits for it now; on a slow computer it had seen the folder.
 - **Files:** `internal/rcl/transfer/newfiles.go`, `internal/queue/move_test.go`
+
+## 2026-12-29 00:53 — What the reviews of the import found
+- **Found:** Kody had 29 notes on #26 and CodeRabbit 14, five of them the same. The heaviest: if a script gave two passwords and one of the two connections was there already, the other one was saved with the wrong password, and its server would have got it at the next sign-in. A server key was offered although ssh refuses it, for example because a list revokes it or because ssh is told to look in other lists.
+- **Done:** the lines of a script go by the order of `--only`, what is there already keeps its line, and one line too many or too few saves nothing. A key is offered only if the usual lists of ssh, also the old `known_hosts2`, say nothing against it, and that is asked once more right before the save. `Match canonical` counts as for ssh. A late answer does not bring a deleted connection back into the list, and nobody is checked twice with a wrong password.
+- **After that,** one reader for each of the four corrections tried to break it, and found 16 more points. The first form of the correction for scripts still had two holes.
+- **Left on purpose:** a sign-in that is given up while another request waits for it stays in memory for up to one more hour, closed; and an import without server keys lets waiting transfers try once more.
+- **Result:** each correction has a test that fails without it. 1,223 tests of the screens pass, and those of the commands, the import and the server keys.
+- **macOS:** the tests of the programs did not fit into the time of one computer there, so two share them.
+- **Files:** `cmd/filebridge/import.go`, `internal/imports`, `internal/rcl/{hostkeys,guard,open}.go`, `ui/src/engine/store.ts`, `ui/src/screens/connections/{imports.ts,ImportPreview.tsx,ImportRow.tsx,Import.tsx,index.tsx}`
