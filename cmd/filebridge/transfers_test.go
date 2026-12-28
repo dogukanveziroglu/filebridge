@@ -437,6 +437,32 @@ func TestCopyThatReplaces(t *testing.T) {
 	}
 }
 
+// Somebody has to look at a copy that the server has damaged. With some rules, another try would leave it as it is, so the command does
+// not name one.
+func TestRetryIsNotOfferedForADamagedCopy(t *testing.T) {
+	f := startFake(t)
+	fails := func(codes ...wire.Code) {
+		page := wire.TransferItems{}
+		for _, code := range codes {
+			page.Items = append(page.Items, wire.TransferItem{Source: wire.Location{Connection: "c_1", Path: "docs/a"}, Error: &wire.ErrorPayload{Code: code, Message: "it has failed"}})
+		}
+		f.queue.pages = map[string]wire.TransferItems{"failed": page}
+	}
+	for rule, isOffered := range map[string]bool{wire.Skip: false, wire.Update: false, wire.Replace: true, wire.KeepBoth: true} {
+		end := transferIn(wire.TransferFinished, 9)
+		end.OnConflict, end.Files.Failed = rule, 1
+		f.queue.set(end)
+		fails(wire.CodeChanged)
+		if r := f.run(t, "", "transfers", "t_1"); strings.Contains(r.out, "transfers retry t_1") != isOffered {
+			t.Errorf("%s: %+v", rule, r)
+		}
+		fails(wire.CodeChanged, wire.CodeRemoteDenied)
+		if r := f.run(t, "", "transfers", "t_1"); !strings.Contains(r.out, "transfers retry t_1") {
+			t.Errorf("%s, with a file that another try can help: %+v", rule, r)
+		}
+	}
+}
+
 func TestEverythingIsUpToDate(t *testing.T) {
 	f := startFake(t)
 	end := transferIn(wire.TransferFinished, 0)

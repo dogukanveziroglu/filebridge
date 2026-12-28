@@ -235,10 +235,16 @@ export class FakeTransfers {
       this.stop(job, 'cancelled', { state: 'cancelled', reason: null, finished_at: new Date().toISOString() })
     }
     if (action === 'retry' && state !== 'cancelled') {
-      // What is not what somebody has chosen to delete for good has to be chosen again.
-      const stays = ({ error }: TransferItem) => job.transfer.operation === 'erase' && error?.code === 'changed'
+      // What is not what somebody has chosen to delete for good has to be chosen again. And a copy that was damaged under its
+      // name would count as a file that exists, or as an unchanged one.
+      const { operation, on_conflict: rule } = job.transfer
+      const isErase = operation === 'erase'
+      const stays = ({ error }: TransferItem) =>
+        error?.code === 'changed' && (isErase || (operation === 'copy' && (rule === 'skip' || rule === 'update')))
       const failed = job.items.filter((item) => item.state === 'failed')
-      if (failed.length > 0 && failed.every(stays)) throw new Failure('changed', 'look at the trash, and choose there again what is to be deleted')
+      if (failed.length > 0 && failed.every(stays)) {
+        throw new Failure('changed', isErase ? 'look at the trash, and choose there again what is to be deleted' : 'look at the file at the target, and delete it if it is no good')
+      }
       for (const [n, item] of job.items.entries()) {
         if (item.state !== 'failed' || stays(item)) continue
         Object.assign(item, { state: 'queued', error: null, bytes: 0 })

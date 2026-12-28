@@ -333,14 +333,19 @@ func (s *Service) commit(r *run, t transfer, it item, u upload) {
 			}
 			err = gone // the next try finds out what has happened on the right disk
 		}
-		if errors.Is(err, ErrExists) || errors.Is(err, ErrDamaged) {
-			// Both can also mean that this is not the disk to which the file was copied.
+		isChanged := func() bool { return wire.CodeOf(err) == wire.CodeChanged && !errors.As(err, new(held)) }
+		if errors.Is(err, ErrExists) || errors.Is(err, ErrDamaged) || isChanged() {
+			// All of them can also mean that this is not the disk to which the file was copied.
 			if gone := s.sameDisk(s.ctx, r, t); gone != nil {
 				err = gone
 			}
 		}
 		if errors.Is(err, ErrDamaged) {
 			s.copyAgain(r, t, it, u, err)
+			return
+		}
+		if isChanged() { // under another name, in the trash or as a file that exists, nobody would look at it
+			s.abandon(r, u, failed, err)
 			return
 		}
 		if errors.Is(err, ErrExists) {
@@ -375,7 +380,12 @@ func (s *Service) commit(r *run, t transfer, it item, u upload) {
 		if s.postpone(r, u, err) {
 			return
 		}
-		s.abandon(r, u, failed, wire.Errorf(wire.CodeOf(err), "the copy is complete, but did not get its final name: %s", message(err)))
+		if errors.As(err, new(Unproven)) {
+			err = wire.Errorf(wire.CodeChanged, "%q could not be read again under its name, so nobody knows whether the copy there is still good; look at it, and delete it if you want to copy the file again: %s", shown(u.Target), message(err))
+		} else {
+			err = wire.Errorf(wire.CodeOf(err), "the copy is complete, but did not get its final name: %s", message(err))
+		}
+		s.abandon(r, u, failed, err)
 		return
 	}
 }

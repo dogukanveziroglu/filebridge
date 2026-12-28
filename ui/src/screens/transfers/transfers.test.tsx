@@ -180,6 +180,17 @@ test('failed files go back into the queue', async () => {
   expect(screen.getByText('Copied')).toBeTruthy()
 })
 
+test('another try leaves a copy alone that the server has damaged, and says why', async () => {
+  const { id } = fake.transfers.create({ sources: [small], target: usb, on_conflict: 'skip' })
+  await step(5)
+  fake.transfers.edit(id, () => ({ state: 'failed', error: payload('changed', 'it is not the copy that was verified') }))
+  show()
+  await user.click(await screen.findByRole('button', { name: 'Retry the one that failed' }))
+  expect(await screen.findByText(/Look at the file at the target, and delete it/i)).toBeTruthy()
+  expect(fake.transfers.get(id)).toMatchObject({ state: 'finished', files: { failed: 1 } })
+  await user.click(screen.getByRole('button', { name: 'Close this message' }))
+})
+
 test('an action that fails is reported, and the transfer shows what is true', async () => {
   const { id } = fake.transfers.create({ sources: [photos], target: usb })
   await step()

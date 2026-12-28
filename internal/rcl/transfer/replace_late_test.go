@@ -478,7 +478,8 @@ func TestReplaceCancelledWhileItReads(t *testing.T) {
 	}
 }
 
-// A server can need longer for one look than a proof counts. That must not mean to read the file again for ever.
+// A server can need longer for one look than a proof counts. That must not mean to read the file again for ever: it is read before
+// the renames, and once more under its name.
 func TestReplaceOnASlowServer(t *testing.T) {
 	t.Parallel()
 	source := localDisk(t)
@@ -510,7 +511,7 @@ func TestReplaceOnASlowServer(t *testing.T) {
 	files.items[u.Item].proven = time.Time{} // it was a while ago
 	isSlow.Store(true)
 	kept, err := files.Replace(t.Context(), u, r, queue.Old{Place: folder + "/a"})
-	if n := reads.Load(); err != nil || kept.Old == nil || n != 1 || isSlow.Load() {
+	if n := reads.Load(); err != nil || kept.Old == nil || n != 2 || isSlow.Load() {
 		t.Errorf("%+v, %v, after the file was read %d times", kept, err, n)
 	}
 	to.wantFile(t, folder+"/a", theOld)

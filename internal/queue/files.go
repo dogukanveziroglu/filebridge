@@ -54,12 +54,16 @@ type Files interface {
 	// again for the same upload with another name in the same folder. ErrDamaged means that the
 	// temporary file is not what Upload has proven any more, or gone. ErrAtWork means that the server
 	// may still be at work on an earlier call, and that what has the name can be the first part of the copy.
+	// The code changed means that the copy perhaps had its name, and that what has the name is not what Upload
+	// has proven: the server has damaged it, or somebody has changed it. Nothing was done with that. An Unproven
+	// error means that the copy perhaps has its name, but that nobody could look at it or read it there.
 	Commit(ctx context.Context, u Upload, r Receipt) error
 	// Replace is Commit for a name that a file has. That file goes to its place in the trash first,
 	// with one rename, and right after that the upload gets the name. Nothing is ever overwritten or
-	// deleted. Before the first rename, the temporary file is still what Upload has proven, the folder
-	// of the place is there, and the new file has the permissions of the old one, where the target
-	// has any and they can be set.
+	// deleted, except for a file that another program makes between the two renames on a server that cannot be
+	// asked to keep it, see section 11 of docs/design/engine.md. Before the first rename, the temporary file is
+	// still what Upload has proven, the folder of the place is there, and the new file has the permissions of the
+	// old one, where the target has any and they can be set.
 	//
 	// It can be called again after it was interrupted at any point, and finds out by looking how far it
 	// has come. If the second rename is certainly refused, or the temporary file is no good, it takes the
@@ -70,7 +74,8 @@ type Files interface {
 	//   - ErrExists: something has the name again although the old file is at its place already. The
 	//     next call needs another place.
 	//   - changed: what has the name is not Seen, or no file. With Kept.Old it means that the upload has
-	//     had its name and somebody has changed it since; nothing was done with that.
+	//     had its name, and that somebody has changed it or the server has damaged it since; nothing was done
+	//     with that.
 	//   - ErrDamaged: the temporary file is gone, or not what was proven. The old file has its name.
 	//   - path_not_found: the folder of the place is missing, and the old file was not touched.
 	//   - ErrNotMoved, only with Ask: the old file is still at its name.
@@ -289,6 +294,12 @@ func (e *ConnectionError) Unwrap() error { return e.Err }
 // ErrDamaged means that the file has to be copied again, because a verified copy was damaged or
 // deleted before it got its final name.
 var ErrDamaged = errors.New("the copy was damaged after it was verified")
+
+// Unproven is the cause of an error of Commit if the copy can have its final name, but nobody could look at it or read it there.
+type Unproven struct{ Err error }
+
+func (u Unproven) Error() string { return u.Err.Error() }
+func (u Unproven) Unwrap() error { return u.Err }
 
 // Upload is one attempt to copy one file.
 type Upload struct {

@@ -81,6 +81,7 @@ func (t *Files) Commit(ctx context.Context, u queue.Upload, r queue.Receipt) err
 				return err
 			}
 			i.settle()
+			i.isNamed = true // if nobody has heard of this, the next call has to know it
 			return b[0].Flush(folderOf(u.Target.Path))
 		})
 	}))
@@ -212,6 +213,7 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 	if err := to.Flush(name); err != nil {
 		return receipt, err
 	}
+	proven := wallClock() // the look at the source can take long
 	o, after, err := from.Find(ctx, u.Source.Path)
 	if err != nil {
 		if direct && !found && wire.CodeOf(err) == wire.CodePathNotFound {
@@ -225,7 +227,7 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 	i.forget()
 	i.isKnown = true
 	if !direct {
-		i.proven = wallClock()
+		i.proven = proven
 	}
 	return queue.Receipt{Verified: verified, Committed: direct, Size: copied.size, SHA256: copied.sums[proof]}, nil
 }
@@ -437,7 +439,16 @@ func ownerOf(ctx context.Context, b *rcl.Backend, o fs.Object, id string, i *ite
 // commitSoon is how long the proof of a temporary file counts. A server that has restarted
 // meanwhile can have lost what it had not yet written to its disk, and show a file of the
 // right size without its content. No server restarts that fast.
+//
+// Nobody can ask whether that has happened: rclone sends a lost question again by itself, so a server that was away only seems to
+// be slow.
 const commitSoon = 10 * time.Second
+
+// isOld reports whether a proof from then does not count any more. The clock can have been set back.
+func isOld(proven time.Time) bool {
+	age := wallClock().Sub(proven)
+	return age < 0 || age > commitSoon
+}
 
 // commitPause is how long commit waits before it sends a rename again, and mostRenames is how many it
 // sends. Some WebDAV servers lock a new file for a moment, or are busy.
@@ -462,7 +473,7 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 	if o != nil {
 		size := o.Size()
 		damaged := size >= 0 && size != r.Size
-		if age := wallClock().Sub(i.proven); !damaged && (age < 0 || age > commitSoon) {
+		if !damaged && isOld(i.proven) {
 			_, err := verify(ctx, b, o, want)
 			if damaged = errors.Is(err, errDiffers); err != nil && !damaged {
 				return err
@@ -474,6 +485,9 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 			return wire.Errorf(wire.CodeRemoteError, "%w and before it got its name", queue.ErrDamaged)
 		}
 	}
+	// The next call finds out whether the server only shows the copy late, or has lost the rename.
+	errNotShown := wire.Errorf(wire.CodeRemoteError, "the target has renamed the copy, but does not have it")
+	hasTried := false
 	for try := 1; o != nil; try++ {
 		final, err := holder(ctx, b, to)
 		if err != nil {
@@ -486,14 +500,20 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 			return err
 		}
 		begin := time.Now()
+		i.isNamed, hasTried = true, true
 		ctx, watched := rcl.WatchMove(ctx)
 		renameErr := rename(ctx, b, o, from, to)
 		if renameErr == nil {
 			final, err := lookAt(ctx, b, to)
-			if err == nil && (final == nil || final.Size() >= 0 && final.Size() != r.Size) {
-				err = wire.Errorf(wire.CodeRemoteError, "the target has renamed the copy, but does not have it")
+			switch {
+			case err != nil:
+				return unproven(b, err)
+			case final == nil || final.Size() >= 0 && final.Size() != r.Size:
+				return errNotShown
+			case !isOld(i.proven):
+				return nil
 			}
-			return err
+			break // the server can have started again since the proof, at any moment until now
 		}
 		if errors.Is(renameErr, queue.ErrExists) {
 			return renameErr
@@ -524,10 +544,10 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 			return renameErr
 		}
 	}
-	// The temporary file is gone. It has its name now, or somebody has deleted it.
+	// The temporary file is gone, or its proof is old. It has its name now, or somebody has deleted it.
 	final, err := lookAt(ctx, b, to)
 	if err != nil {
-		return err
+		return unproven(b, err)
 	}
 	if final == nil {
 		if !hasVirtualFolders(b) {
@@ -535,13 +555,30 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 				return err
 			}
 		}
+		if hasTried {
+			return errNotShown
+		}
 		return wire.Errorf(wire.CodeRemoteError, "the temporary file is gone: %w", queue.ErrDamaged)
 	}
 	_, err = verify(ctx, b, final, want)
-	if errors.Is(err, errDiffers) {
+	switch {
+	case err == nil:
+		return nil
+	case !errors.Is(err, errDiffers):
+		return unproven(b, err)
+	case i.isKnown && !i.isNamed:
 		return queue.ErrExists
 	}
-	return err
+	// It is not deleted, because nobody can tell a damaged copy from one that somebody has changed.
+	return wire.Errorf(wire.CodeChanged, "%q is not the copy that was verified: the server has damaged it since, or somebody has changed it or put another file there; look at it, and delete it if you want to copy the file again", b.Shown(to))
+}
+
+// unproven is the error if nobody can look at what has the final name after the rename, or read it.
+func unproven(b *rcl.Backend, err error) error {
+	if errors.Is(err, queue.ErrExists) {
+		return err
+	}
+	return wire.Errorf(b.CodeOf(err), "%w", queue.Unproven{Err: err})
 }
 
 // errTaken is the error for a file with the final name while the temporary one is there too. Some servers

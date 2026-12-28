@@ -358,6 +358,159 @@ func TestCopyThatIsDamagedBeforeItsName(t *testing.T) {
 	}
 }
 
+// The server loses a part of the copy after it has got its name, and nobody hears how the rename has ended. What has the name then is
+// not the copy, and can also be what somebody has made of it. So the user has to look at it, whatever the rule is and also if the
+// transfer was cancelled. Another try must not take the damaged file for a good one: it is only there for the rules that make a
+// second copy or replace the first one.
+func TestCopyThatIsDamagedUnderItsName(t *testing.T) {
+	for _, rule := range []string{wire.KeepBoth, wire.Skip, wire.Update, wire.Replace} {
+		for _, then := range []string{"it goes on", "a restart", "a cancellation"} {
+			t.Run(rule+", "+then, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					b := newBench(t)
+					v := b.files.servers[there]
+					v.timeStep = time.Second
+					b.files.servers[here].put("d/bad", "content")
+					b.files.servers[here].put("d/good", "good")
+					wasDamaged, hasFailed := false, make(chan bool, 1)
+					b.files.before("after commit c_1:d/bad", func() error {
+						b.files.mu.Lock()
+						defer b.files.mu.Unlock()
+						if wasDamaged {
+							return nil
+						}
+						wasDamaged, v.files["d/bad"].text = true, "damaged"
+						hasFailed <- true
+						return errUnreachable
+					})
+					tr := b.create(rule, at(there, ""), at(here, "d"))
+					<-hasFailed
+					switch then {
+					case "a restart":
+						b.crash()
+					case "a cancellation":
+						b.until(tr.ID, "there but for one file", func(tr wire.Transfer) bool { return tr.Files.Done == 1 })
+						if _, err := b.Cancel(t.Context(), tr.ID); err != nil {
+							t.Fatal(err)
+						}
+					}
+					time.Sleep(time.Hour)
+					if tr = b.get(tr.ID); tr.Files != (wire.FileCounts{Total: 2, Done: 1, Failed: 1}) {
+						t.Fatalf("got %+v", tr.Files)
+					}
+					if it := one(t, b.items(tr.ID, wire.ItemFailed)); it.Error.Code != wire.CodeChanged || !strings.HasPrefix(it.Error.Message, `"d/bad" is not the copy`) {
+						t.Errorf("got %+v", it.Error)
+					}
+					b.wantTree(there, map[string]string{"d/": "", "d/good": "good", "d/bad": "damaged"})
+					if tr.State == wire.TransferCancelled {
+						return
+					}
+					want := wire.FileCounts{Total: 2, Done: 2}
+					switch rule {
+					case wire.Skip, wire.Update:
+						_, err := b.Retry(t.Context(), tr.ID)
+						if wantCode(t, err, wire.CodeChanged); b.get(tr.ID).Files != tr.Files {
+							t.Errorf("another try has made %+v of %+v", b.get(tr.ID).Files, tr.Files)
+						}
+						b.wantTree(there, map[string]string{"d/": "", "d/good": "good", "d/bad": "damaged"})
+						return
+					case wire.Replace:
+						want.Replaced = 1
+					}
+					if tr = b.again(tr.ID); tr.Files != want {
+						t.Errorf("another try has made %+v", tr.Files)
+					}
+					if b.accounts("damaged", "content"); rule == wire.KeepBoth {
+						b.wantTree(there, map[string]string{"d/": "", "d/good": "good", "d/bad": "damaged", "d/bad (2)": "content"})
+					}
+				})
+			})
+		}
+	}
+}
+
+// Another file of the same transfer has failed for another reason. So another try is only for that one, and whoever has deleted the
+// damaged copy gets a good one with a new transfer, as the message says. For an update, also if the old version of the file has gone
+// to the trash for the copy.
+func TestRetryLeavesADamagedCopy(t *testing.T) {
+	for _, rule := range []string{wire.Skip, wire.Update} {
+		t.Run(rule, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t)
+				v, call, isDenied := b.files.servers[there], "after commit c_1:d/bad", true
+				v.timeStep = time.Second
+				b.files.servers[here].putAt("d/bad", "content", time.Unix(9000, 0))
+				b.files.servers[here].put("d/denied", "denied")
+				if rule == wire.Update {
+					v.putAt("d/bad", "old", time.Unix(5000, 0))
+					call = "after replace c_1:d/bad"
+				}
+				b.files.before("put c_1:d/denied", func() error {
+					if isDenied {
+						return wire.Errorf(wire.CodeRemoteDenied, "nobody may write that")
+					}
+					return nil
+				})
+				b.files.failing(call, 1, errUnreachable)
+				b.once(call, func() { v.files["d/bad"].text = "damaged" })
+				tr := b.finish(b.create(rule, at(there, ""), at(here, "d")).ID)
+				if tr.Files.Failed != 2 {
+					t.Fatalf("got %+v", tr.Files)
+				}
+				isDenied = false
+				tr = b.again(tr.ID)
+				if it := one(t, b.items(tr.ID, wire.ItemFailed)); tr.Files.Done != 1 || it.Source.Path != "d/bad" || it.Error.Code != wire.CodeChanged {
+					t.Errorf("got %+v, and %+v", tr.Files, it)
+				}
+				_, err := b.Retry(t.Context(), tr.ID)
+				wantCode(t, err, wire.CodeChanged)
+				b.files.set(func() { delete(v.files, "d/bad") })
+				b.finish(b.create(rule, at(there, ""), at(here, "d")).ID)
+				if got := b.outside(there); !maps.Equal(got, map[string]string{"d/bad": "content", "d/denied": "denied"}) {
+					t.Errorf("after a new copy: %q", got)
+				}
+			})
+		})
+	}
+}
+
+// Nobody can read the copy under its name, so nobody knows whether it is good.
+func TestCopyThatNobodyCanReadUnderItsName(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		b.files.servers[here].put("a", "content")
+		b.files.failing("after commit c_1:a", 1000, Unproven{wire.Errorf(wire.CodeRemoteDenied, "cannot read the copy back")})
+		tr := b.finish(b.create("", at(there, ""), at(here, "a")).ID)
+		it := one(t, b.items(tr.ID, wire.ItemFailed))
+		if it.Error.Code != wire.CodeChanged || !strings.Contains(it.Error.Message, "delete it") || !strings.Contains(it.Error.Message, "cannot read the copy back") {
+			t.Errorf("got %+v", it.Error)
+		}
+		b.wantTree(there, map[string]string{"a": "content"})
+	})
+}
+
+// The disk of the target is away while a copy gets its name. The disk below has another file of that name, which says nothing about
+// the copy.
+func TestOtherFileOnTheDiskBelow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		b.files.servers[here].put("a", "content")
+		disk := b.mountDisk()
+		disk.below.put("usb/a", "of somebody else")
+		b.once("commit c_1:usb/a", disk.swapDisk)
+		tr := b.create("", at(there, "usb"), at(here, "a"))
+		time.Sleep(10 * time.Minute)
+		if tr = b.get(tr.ID); tr.State != wire.TransferWaiting || tr.Files.Failed != 0 {
+			t.Errorf("without its disk: %s, %+v, %+v", tr.State, tr.Files, tr.Reason)
+		}
+		b.files.set(disk.swapDisk)
+		if tr = b.finish(tr.ID); tr.Files.Done != 1 {
+			t.Errorf("got %+v", tr.Files)
+		}
+		b.wantTree(there, map[string]string{"usb/": "", "usb/a": "content"})
+	})
+}
+
 // Between two tries nothing happens in a transfer, and the user has to see why.
 func TestReasonBetweenTwoTries(t *testing.T) {
 	t.Parallel()

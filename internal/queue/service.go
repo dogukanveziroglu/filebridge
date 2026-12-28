@@ -693,6 +693,11 @@ func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 		if t.state == cancelled || t.files.Failed == 0 {
 			return nil
 		}
+		if canHelp, err := has(tx, "SELECT 1 FROM items WHERE transfer = ? AND "+failedAgain, t.n); err != nil {
+			return err
+		} else if !canHelp && t.operation != wire.OperationErase {
+			return wire.Errorf(wire.CodeChanged, "another try would leave what has failed as it is, because something has its name at the target; look at that, delete it if it is no good, and copy the file again")
+		}
 		// Another transfer can have been made for the same things meanwhile. What has failed inside of
 		// a folder counts with the folder.
 		again, err := list(tx, scanItem, "SELECT "+itemColumns+" FROM items WHERE transfer = ? AND place = 0 AND parent = 0 AND ("+failedAgain+" OR how = 'copy' AND kind = 'folder')", t.n)
@@ -730,8 +735,11 @@ func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 }
 
 // failedAgain are the items that another try is for. If something in the trash is not what the user has chosen to delete
-// for good, he has to look at it and choose it again: another try of the transfer does not say that he has.
-const failedAgain = "(state = 'failed' AND NOT (how = 'erase' AND coalesce(error ->> '$.code', '') = 'changed'))"
+// for good, he has to look at it and choose it again: another try of the transfer does not say that he has. If the server
+// has damaged a copy under its name, a try that replaces nothing would leave that there as a file that exists already, and an
+// update could take it for unchanged. Then nothing would have failed any more.
+const failedAgain = `(state = 'failed' AND NOT (coalesce(error ->> '$.code', '') = 'changed' AND (how = 'erase' OR how = 'copy' AND
+	(SELECT on_conflict FROM transfers WHERE transfers.n = transfer) IN ('skip', 'update'))))`
 
 // asked writes a transfer down as the last one that was asked to bring back what is in the trash, or to
 // delete it for good. Its items can be limited to some of them.

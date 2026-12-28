@@ -76,7 +76,7 @@ func verify(ctx context.Context, b *rcl.Backend, o fs.Object, want content) (str
 		// Another hash is not the last word. The ETag of an S3 object, for example, can look
 		// like an MD5 when the server encrypts the object and it is none.
 	}
-	got, err := readBack(ctx, o)
+	got, err := readBack(ctx, b, o)
 	if err != nil {
 		return "", fmt.Errorf("cannot read the copy back: %w", err)
 	}
@@ -86,21 +86,65 @@ func verify(ctx context.Context, b *rcl.Backend, o fs.Object, want content) (str
 	return "readback", nil
 }
 
-// readBack reads a whole file at the target.
-func readBack(ctx context.Context, o fs.Object) (content, error) {
-	in, err := operations.Open(ctx, o)
+// readBack reads a whole file at the target. When the connection is lost, rclone opens the file again and goes on where it was. If
+// that has taken long enough for a restart of the server, see commitSoon, the first part proves nothing, and all is read again.
+func readBack(ctx context.Context, b *rcl.Backend, o fs.Object) (content, error) {
+	hasParts := b.Any(isComposed)
+	for range mostReadings {
+		file := &watched{Object: o, hasParts: hasParts}
+		got, err := readOnce(ctx, file)
+		if err != nil || !file.wasAway {
+			return got, err
+		}
+	}
+	return content{}, wire.Errorf(wire.CodeRemoteUnreachable, "the server was away each time while the copy was read")
+}
+
+// mostReadings is how often a file is read back if its server is away again and again.
+const mostReadings = 3
+
+func readOnce(ctx context.Context, file *watched) (content, error) {
+	in, err := operations.Open(ctx, file)
 	if err != nil {
 		return content{}, err
 	}
 	defer func() { _ = in.Close() }()
+	file.Reader = in
 	hasher, err := hash.NewMultiHasherTypes(hash.NewHashSet(proof))
 	if err != nil {
 		return content{}, err
 	}
-	if err := drain(ctx, in, hasher); err != nil {
+	if err := drain(ctx, file, hasher); err != nil {
 		return content{}, err
 	}
 	return content{hasher.Size(), hasher.Sums()}, nil
+}
+
+// watched is a file that notices whether its server was away while it was read.
+type watched struct {
+	fs.Object
+	io.Reader // which opens the Object again
+	// hasParts says that a wrapper opens the parts of the file by itself, and nobody hears of a second try.
+	hasParts bool
+	opened   int
+	wasAway  bool
+}
+
+func (w *watched) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadCloser, error) {
+	w.opened++
+	return w.Object.Open(ctx, options...)
+}
+
+func (w *watched) Read(p []byte) (int, error) {
+	if w.hasParts {
+		p = p[:min(len(p), 64<<10)] // which also a slow line brings in time, so that the time alone tells enough
+	}
+	opened, begin := w.opened, wallClock()
+	n, err := w.Reader.Read(p)
+	if (w.hasParts || w.opened > opened) && isOld(begin) {
+		w.wasAway = true
+	}
+	return n, err
 }
 
 // drain reads in to its end. Every part is a sign of life.

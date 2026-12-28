@@ -455,7 +455,7 @@ func (x *replacing) say(what action) (*queue.Kept, bool, error) {
 	case sayExists:
 		return kept, true, queue.ErrExists
 	case sayEdited:
-		return kept, true, wire.Errorf(wire.CodeChanged, "something else has the name of %q, and the new version is gone; perhaps it had the name before, and somebody has changed it since; the old version is at %q", name, x.b.Shown(x.place))
+		return kept, true, wire.Errorf(wire.CodeChanged, "something else has the name of %q, and the new version is gone; perhaps it had the name before, and somebody has changed it or the server has damaged it since; the old version is at %q", name, x.b.Shown(x.place))
 	case sayChanged:
 		return kept, true, wire.Errorf(wire.CodeChanged, "%q is not the file any more that would be replaced", name)
 	case sayDamaged:
@@ -777,9 +777,8 @@ func (x *replacing) putAway(ctx, long context.Context) (*queue.Kept, bool, error
 		return nil, false, err
 	}
 	// If the first rename has taken that long, the next look reads a small file once more. A large one goes on, because the old
-	// file would go back first, and a server that is always that slow would never get the new one. It has answered all the
-	// time, so it has not started again.
-	if age := wallClock().Sub(x.item.proven); (age < 0 || age > commitSoon) && x.r.Size <= readsSoon {
+	// file would go back first, and a server that is always that slow would never get the new one. It is read when it has its name.
+	if isOld(x.item.proven) && x.r.Size <= readsSoon {
 		return nil, false, nil
 	}
 	return x.putNew(long)
@@ -806,7 +805,8 @@ func (x *replacing) putNew(ctx context.Context) (*queue.Kept, bool, error) {
 		if err == nil && (o == nil || o.Size() >= 0 && o.Size() != x.r.Size) {
 			err = wire.Errorf(wire.CodeRemoteError, "the target has renamed the copy, but does not have it")
 		}
-		if err != nil || x.item.late.stops(finish, places{}, habitsOf(x.b)) {
+		// With an old proof, the next look reads the file under its name.
+		if err != nil || isOld(x.item.proven) || x.item.late.stops(finish, places{}, habitsOf(x.b)) {
 			return nil, false, err
 		}
 		return x.finish()
