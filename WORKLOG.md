@@ -738,3 +738,8 @@
 - **Rule for all of it:** a question that was refused, or that nobody has asked, proves nothing.
 - **Result:** each correction has a test that fails without it. Never tried again with the real servers since.
 - **Files:** `internal/rcl/transfer/store_s3.go`, `relocate.go`, `hide.go`, `erase_store.go`, `internal/queue/relocate.go`, `ui/src/screens/{files,transfers,trash}/`, `docs/design/objects.md`
+
+## 2026-12-29 02:49 — Object stores: another password for the real servers, and a stand-in that was wrong about a crash
+- **Done:** the servers that the acceptance tests start get another password each time, because some of them show everything that the user of the tests can see to whoever knows it. vsftpd asks for one now too, so the test of a wrong password covers it.
+- **Found** at GitHub on macOS: `TestStoreCrashAtEveryPoint` failed once. The stand-in for the servers asked the queue something right after the crash of the engine, and took the error for a broken promise. With a pause at that point it failed six times, and with the correction never. The queue was right.
+- **Files:** `internal/acceptance/{realservers,guardedservers_linux}_test.go`, `internal/queue/fake_store_test.go`
