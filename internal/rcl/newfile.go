@@ -373,7 +373,8 @@ func makeForUpload(client *pkgsftp.Client, name, replaces string, size int64) (o
 		has, err := o.rights()
 		return o, open.mode, has.mode, err
 	}
-	// Some servers give a file its permissions only when it is complete.
+	// Some servers give a file its permissions only when it is complete, and others do not even show it before.
+	isHidden := o.born == nil
 	o.close()
 	info, err := client.Lstat(name)
 	if err != nil {
@@ -387,9 +388,19 @@ func makeForUpload(client *pkgsftp.Client, name, replaces string, size int64) (o
 	isTaken := err != nil
 	switch {
 	case isTaken || !info.Mode().IsRegular():
+	case isHidden && was.mayHave(complete): // so nobody can read what is written into it
+		o, _, err = makeOnSFTP(client, name, os.O_EXCL)
+		return o, complete.mode, complete.mode, err
 	case was.mayHave(complete):
 		o, err = makeComplete(client, name, size)
-		return o, complete.mode, complete.mode, err
+		if err == nil || !IsAnswerOfSFTP(err) || errors.Is(err, os.ErrExist) {
+			return o, complete.mode, complete.mode, err
+		}
+		// The server opens a file only once, for example because nobody may write into a complete one.
+		if err = RemoveOnSFTP(client, name); err != nil && !IsAnswerOfSFTP(err) {
+			return o, 0, 0, err
+		}
+		isTaken = err != nil
 	}
 	o, first, err = makeApart(client, name, isTaken)
 	if err != nil {
