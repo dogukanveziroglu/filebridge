@@ -1,6 +1,7 @@
 package rcl
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"maps"
@@ -8,10 +9,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
@@ -21,6 +24,7 @@ import (
 	"github.com/rclone/rclone/fs/config/configmap"
 	"github.com/rclone/rclone/fs/config/obscure"
 	"github.com/rclone/rclone/fs/fshttp"
+	"github.com/rclone/rclone/fs/object"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -230,19 +234,130 @@ func TestSharedTransportIsStrict(t *testing.T) {
 // asked here, because the refusal comes before the first request.
 func TestOnlyOneProtonAccount(t *testing.T) {
 	r, s := testRuntime(t, nil)
-	set := func(name string) {
-		protonAccount.mu.Lock()
-		defer protonAccount.mu.Unlock()
-		protonAccount.name = name
-	}
-	set("first@example.com")
-	defer set("")
+	setProtonAccount("first@example.com")
+	defer setProtonAccount("")
 	s.add("c_proton", "protondrive", map[string]string{"username": "second@example.com", "password": obscure.MustObscure("secret-4711")})
 	err := openOnly(r, "c_proton")
 	wantCode(t, err, wire.CodeOptionDenied)
 	if !strings.Contains(err.Error(), "only one Proton Drive account") {
 		t.Errorf("got %v", err)
 	}
+}
+
+// What the guard notes or decides has to be about the options that the backend gets, whenever somebody changes them.
+func TestGuardSeesWhatTheBackendGets(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	defer setProtonAccount("")
+	for _, test := range []struct {
+		typ, option, old, new string
+		// sees returns the value from which the guard has gone out. tries is the number of tries that it has set for the backend.
+		sees func(tries int) string
+	}{
+		{"protondrive", "username", "anna@example.com", "bert@example.com", func(int) string {
+			protonAccount.mu.Lock()
+			defer protonAccount.mu.Unlock()
+			return protonAccount.name
+		}},
+		{"ftp", "explicit_tls", "true", "false", func(tries int) string { return strconv.FormatBool(tries == 1) }},
+	} {
+		ri, err := fs.Find(test.typ)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for n, opened := 1, 0; ; n++ {
+			setProtonAccount("")
+			s.add("c_1", test.typ, map[string]string{test.option: test.old})
+			hasHappened := s.beforeRead(n, func() { _ = r.Edit("c_1", nil, withOptions(map[string]string{test.option: test.new})) })
+			got, tries := "", 0
+			backend := func(ctx context.Context, _, _ string, m configmap.Mapper) (fs.Fs, error) {
+				got, _ = m.Get(test.option)
+				tries = fs.GetConfig(ctx).LowLevelRetries
+				return object.MemoryFs, nil
+			}
+			_, err := r.guard(t.Context(), test.typ, ri.Options, backend, "c_1", "", fs.ConfigMap(ri.Prefix, ri.Options, "c_1", nil))
+			if hasChanged := hasHappened(); err == nil {
+				opened++
+				if seen := test.sees(tries); seen != got {
+					t.Errorf("%s with a change before read %d: the guard has seen %q, and the backend %q", test.typ, n, seen, got)
+				}
+				if !hasChanged {
+					if opened == 1 {
+						t.Errorf("%s was never opened during a change", test.typ)
+					}
+					break
+				}
+			} else if !hasChanged {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// The guard looks up the server, and the backend its password. Somebody enters both anew meanwhile, and what is in the store by then counts
+// only a moment later.
+func TestServerAndPasswordAreOfOneTime(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	for _, host := range []string{"first.example", "second.example"} {
+		key := testssh.NewKey(t, ssh.KeyAlgoED25519).PublicKey()
+		_ = s.Trust(store.TrustedKey{Address: host + ":22", Type: key.Type(), Key: base64.StdEncoding.EncodeToString(key.Marshal())})
+	}
+	ri, err := fs.Find("sftp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := func(host, password string) map[string]string {
+		return map[string]string{"host": host, "user": "me", "pass": password}
+	}
+	change := func(host, password string) {
+		if err := r.Edit("c_1", nil, withOptions(options(host, password))); err != nil {
+			t.Error(err)
+		}
+	}
+	check := func(what string, n int, m configmap.Getter) {
+		host, _ := m.Get("host")
+		password, _ := m.Get("pass")
+		if pair := host + " " + password; pair != "first.example one" && pair != "second.example two" {
+			t.Errorf("%s with a change before read %d: %s", what, n, pair)
+		}
+	}
+	s.editing = func(edit func() error) error {
+		err := edit()
+		time.Sleep(5 * time.Millisecond) // longer than beforeRead waits
+		return err
+	}
+	for n, opened := 1, 0; ; n++ {
+		s.add("c_1", "sftp", options("first.example", "one"))
+		hasHappened := s.beforeRead(n, func() { change("second.example", "two") })
+		backend := func(_ context.Context, _, _ string, m configmap.Mapper) (fs.Fs, error) {
+			opened++
+			check("opened", n, m)
+			return nil, fs.ErrorPermissionDenied
+		}
+		_, _ = r.guard(t.Context(), "sftp", ri.Options, backend, "c_1", "", fs.ConfigMap(ri.Prefix, ri.Options, "c_1", nil))
+		if !hasHappened() {
+			if opened < 2 {
+				t.Error("it was never opened during a change")
+			}
+			break
+		}
+	}
+	// What a backend remembers for the time after a change.
+	for n := 1; ; n++ {
+		s.add("c_1", "sftp", options("first.example", "one"))
+		hasHappened := s.beforeRead(n, func() { change("second.example", "two") })
+		m := optionsOf(t, r, "sftp", "c_1")
+		if !hasHappened() {
+			break
+		}
+		change("third.example", "three")
+		check("remembered", n, m)
+	}
+}
+
+func setProtonAccount(name string) {
+	protonAccount.mu.Lock()
+	defer protonAccount.mu.Unlock()
+	protonAccount.name = name
 }
 
 // Some libraries of providers use http.DefaultTransport, and rclone copies it for every client.

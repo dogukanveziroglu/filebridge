@@ -280,7 +280,7 @@ func TestRefusedSignInOnTheWay(t *testing.T) {
 	if n := first.WrongPasswords(); n != 2 {
 		t.Errorf("%d wrong passwords after a new start, want 2", n)
 	}
-	if err := r.Edit("c_first", withOptions(map[string]string{"pass": obscure.MustObscure(testssh.Password)})); err != nil {
+	if err := r.Edit("c_first", nil, withOptions(map[string]string{"pass": obscure.MustObscure(testssh.Password)})); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range ids {
@@ -314,7 +314,7 @@ func TestNewNameOnTheWay(t *testing.T) {
 		t.Errorf("%d wrong passwords, want 1", n)
 	}
 
-	if err := r.Edit("c_first", withOptions(map[string]string{"pass": obscure.MustObscure(testssh.Password)})); err != nil {
+	if err := r.Edit("c_first", nil, withOptions(map[string]string{"pass": obscure.MustObscure(testssh.Password)})); err != nil {
 		t.Fatal(err)
 	}
 	wantFile(t, r, "c_target")
@@ -631,7 +631,7 @@ func TestCheckOfAWay(t *testing.T) {
 	wantCode(t, err, wire.CodeBadRequest)
 	wantFile(t, r, "c_target")
 
-	if err := r.Edit("c_first", withOptions(map[string]string{"pass": obscure.MustObscure("wrong")})); err != nil {
+	if err := r.Edit("c_first", nil, withOptions(map[string]string{"pass": obscure.MustObscure("wrong")})); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -642,7 +642,7 @@ func TestCheckOfAWay(t *testing.T) {
 	if n := first.WrongPasswords(); n != 2 {
 		t.Errorf("%d attempts for two checks", n)
 	}
-	if err := r.Edit("c_first", withOptions(map[string]string{"pass": obscure.MustObscure(testssh.Password)})); err != nil {
+	if err := r.Edit("c_first", nil, withOptions(map[string]string{"pass": obscure.MustObscure(testssh.Password)})); err != nil {
 		t.Fatal(err)
 	}
 	if err := openOnly(r, "c_first"); err != nil {
@@ -749,7 +749,7 @@ func TestChangeOnTheWay(t *testing.T) {
 	first := gate(t, s, "c_first", testssh.Config{})
 	target := behind(t, s, "c_target", "c_first", first)
 	err := r.use(t.Context(), "c_target", func(ctx context.Context, f fs.Fs) error {
-		if err := r.Edit("c_first", withOptions(map[string]string{"pass": obscure.MustObscure("wrong")})); err != nil {
+		if err := r.Edit("c_first", nil, withOptions(map[string]string{"pass": obscure.MustObscure("wrong")})); err != nil {
 			return err
 		}
 		target.DropConnections()

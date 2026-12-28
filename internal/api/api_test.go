@@ -77,7 +77,7 @@ func (f *fake) Update(_ context.Context, id string, c wire.ConnectionChange) (wi
 	f.changed = c
 	return wire.Connection{ID: id}, f.err
 }
-func (f *fake) Copy(id string, n wire.NewCopy) (wire.ConnectionCopy, error) {
+func (f *fake) Copy(_ context.Context, id string, n wire.NewCopy) (wire.ConnectionCopy, error) {
 	f.copied = n
 	return wire.ConnectionCopy{Connection: wire.Connection{ID: "copy of " + id, Label: n.Label}, Notes: []wire.ImportNote{}}, f.err
 }
@@ -406,7 +406,7 @@ func TestCopyConnection(t *testing.T) {
 		t.Errorf("got %d %s, copied %+v", w.Code, w.Body, f.copied)
 	}
 	// Without a root the copy has the one of the first connection, and that is not what an empty variable means.
-	for _, body := range []string{`{"label":"b","root":null}`, `{"label":"b","options":{"host":"x"}}`, `[]`} {
+	for _, body := range []string{`{"label":"b","root":null}`, `{"label":"b","host":"x"}`, `[]`} {
 		wantError(t, f.do(http.MethodPost, "/v1/connections/c_1/copies", body, nil), wire.CodeBadRequest)
 	}
 }

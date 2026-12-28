@@ -65,9 +65,11 @@ export interface NewConnection {
   type: string
   root: string
   options: Record<string, string>
+  /** Everybody may read what is uploaded, if the options say so. */
+  make_public?: boolean
 }
 
-/** What is missing stays as it is. If two windows change the same field, the last one wins. */
+/** What is missing stays as it is. If two windows change the same field, the last one wins, but see `where`. */
 export interface ConnectionChange {
   label?: string
   note?: string
@@ -75,14 +77,19 @@ export interface ConnectionChange {
   groups?: string[]
   start?: string
   download_to?: string
-  /** New values for the user name and for secrets. All others stay as they are. */
+  root?: string
+  /** Only those that are new. An empty value takes one away. */
   options?: Record<string, string>
+  /** `Connection.where` as it was when somebody began to type. A secret needs it, or it could get to another server. */
+  where?: string
+  /** The same files are at the new place. Without it, the answer is `in_use` as long as something depends on the connection. */
+  same_files?: boolean
+  make_public?: boolean
 }
 
-/** A second connection like one that is there. Without a root it has the same one. */
-export interface NewCopy {
+/** A second connection like one that is there, and how it differs. Nothing depends on it, so `same_files` says nothing. */
+export interface NewCopy extends ConnectionChange {
   label: string
-  root?: string
 }
 
 export interface ConnectionCopy {
@@ -105,6 +112,8 @@ export interface Connection {
   start: string
   /** A folder of this computer for downloads: a slash, and its path in the built-in connection. It can be gone. */
   download_to: string
+  /** Another one whenever the connection leads to another server or another user. See `ConnectionChange`. */
+  where: string
   built_in: boolean
   /** For an object store: before something there is moved or deleted, ask for its Size. */
   counts: boolean
@@ -502,6 +511,7 @@ export type Code =
   | 'option_invalid'
   | 'option_denied'
   | 'setup_required'
+  | 'secrets_required'
   | 'store_locked'
   | 'store_wrong_key'
   | 'store_damaged'
@@ -550,6 +560,28 @@ export interface Details {
   volumes?: string[]
   /** The ids of the files that were not sent yet and are in the way, for `in_use`. */
   changes?: string[]
+  /** The names of the secrets that somebody has to enter again, for `secrets_required`. */
+  fields?: string[]
+  /**
+   * What depends on a connection that is to lead somewhere else, with `volumes` and `connections`, for `in_use`. Of one that is to be deleted,
+   * only the files that a page is still handing over, as `transfers`.
+   */
+  uses?: Uses
+  /** The change works once it says that the same files are at the new place. */
+  same_files?: boolean
+  /** The option is denied only because the change does not say that everybody may read what is uploaded. */
+  make_public?: boolean
+}
+
+/** How many things name places in a connection. */
+export interface Uses {
+  /** Those that have not ended or can be tried again. */
+  transfers: number
+  /** Copies and moves that no transfer in the list goes on with. */
+  unfinished: number
+  in_trash: number
+  /** Files that programs have saved in volumes, and that the server does not have yet. */
+  unsent: number
 }
 
 /** Whether this computer can show volumes. */
@@ -648,8 +680,13 @@ export interface NewDraft {
   label?: string
   type?: string
   root?: string
+  /** Of a connection that signs in again, only those that are new. They are saved together with the sign-in. */
   options?: Record<string, string>
   connection?: string
+  /** These are as in `ConnectionChange`. The first two are only for a connection that signs in again. */
+  where?: string
+  same_files?: boolean
+  make_public?: boolean
 }
 
 /**

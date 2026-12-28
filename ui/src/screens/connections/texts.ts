@@ -1,5 +1,7 @@
+import { type EngineError, errorTitle, isUnsure } from '../../engine/errors'
 import type { Check, Connection, Field, OptionValue, ProviderSummary } from '../../engine/types'
 import { plural } from '../../lib/format'
+import { sentence, visibleText } from '../../lib/text'
 import { withEnd } from './volumeWords'
 
 /** The providers that most people look for, in the order in which they are offered first. */
@@ -174,6 +176,26 @@ export function serverOf({ options }: Pick<Connection, 'options'>): string {
   const host = place.includes(':') && port ? `[${place}]` : place
   return [person, host && host + (port ? `:${port}` : '')].filter(Boolean).join('@')
 }
+
+/** Where a connection leads by now, for somebody who has typed a secret for the place of before. */
+export function movedText(connection: Pick<Connection, 'options'>): string {
+  const place = serverOf(connection)
+  const now = place && `It is ${visibleText(place)} now. `
+  return `${now}What you have typed was for the server or the user of before, so it is gone. Enter it again if this one is right.`
+}
+
+/** Why something was not saved, for somebody who has left its page. Of a change, the name can be saved before a sign-in begins. */
+export function leftText({ label }: Pick<Connection, 'label'>, failure: EngineError, what: 'new' | 'copy' | 'change'): string {
+  const [name, refused] = {
+    new: [`“${label}”`, `“${label}” was not saved`],
+    copy: [`a second connection like “${label}”`, `There is no second connection like “${label}”`],
+    change: [`the change of “${label}”`, `Not everything that is new for “${label}” was saved`],
+  }[what]
+  return `${isUnsure(failure) ? `It is not certain whether ${name} was saved` : refused}: ${errorTitle(failure)}. ${sentence(failure.message)}`
+}
+
+/** What the field for the secret of a client id says as soon as that is another one: the engine drops the old secret with the old id. */
+export const oldSecret = 'The saved one belongs to the old client id and is not used with this one.'
 
 /** What a list shows of a note: its first line, and no more than fits on a wide screen. */
 export function firstLine(note: string): string {

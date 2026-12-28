@@ -40,7 +40,7 @@ func TestUpdateDetails(t *testing.T) {
 	wantCalls(t, f)
 	want := wire.Connection{ID: "c_1", Label: "Kamera", Type: "test", Root: "/srv", Note: "one\n\ttwo", Groups: []string{"Home", "Yeni", "IŞIK"},
 		Start: "photos/2026", DownloadTo: "/home/anna/In", CreatedAt: got.CreatedAt,
-		Options: map[string]wire.OptionValue{"host": {Value: "a.example"}, "pass": {Set: true}}}
+		Options: map[string]wire.OptionValue{"host": {Value: "a.example"}, "pass": {Set: true}}, Where: got.Where}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
@@ -55,7 +55,7 @@ func TestUpdateDetails(t *testing.T) {
 	}
 
 	// With a new password, all of it is one save, and what waits goes on.
-	if got, err = s.Update(t.Context(), "c_1", wire.ConnectionChange{Label: new("NAS"), Options: map[string]string{"pass": secret}}); err != nil || got.Label != "NAS" {
+	if got, err = s.Update(t.Context(), "c_1", wire.ConnectionChange{Label: new("NAS"), Options: map[string]string{"pass": secret}, Where: got.Where}); err != nil || got.Label != "NAS" {
 		t.Errorf("got %+v, %v", got, err)
 	}
 	wantCalls(t, f, "validate", "prepare", "replace c_1", "changed c_1")
@@ -229,6 +229,10 @@ func TestGroupsHaveOneSpelling(t *testing.T) {
 	}
 }
 
+func newCopy(label string, root *string) wire.NewCopy {
+	return wire.NewCopy{Label: label, ConnectionChange: wire.ConnectionChange{Root: root}}
+}
+
 func TestCopyOfAConnection(t *testing.T) {
 	s, f := newService()
 	addTwo(t, f)
@@ -241,7 +245,7 @@ func TestCopyOfAConnection(t *testing.T) {
 	copyOf := func(n wire.NewCopy) store.Connection {
 		t.Helper()
 		f.calls = nil
-		got, err := s.Copy("c_first", n)
+		got, err := s.Copy(t.Context(), "c_first", n)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -265,7 +269,7 @@ func TestCopyOfAConnection(t *testing.T) {
 		t.Errorf("the copy is %+v", c)
 	}
 	for _, root := range []string{"/srv/music", ""} {
-		c := copyOf(wire.NewCopy{Label: "NAS", Root: &root})
+		c := copyOf(newCopy("NAS", &root))
 		if c.Root != root || c.Start != "" || c.Note != "x" { // the start folder is below the other root
 			t.Errorf("the copy with the root %q is %+v", root, c)
 		}
@@ -278,20 +282,20 @@ func TestCopyOfAConnection(t *testing.T) {
 		field string
 	}{
 		"without a label":      {"c_first", wire.NewCopy{}, wire.CodeBadRequest, "label"},
-		"with a broken root":   {"c_first", wire.NewCopy{Label: "x", Root: new("a\x00")}, wire.CodeBadRequest, "root"},
-		"a way with a root":    {"c_way", wire.NewCopy{Label: "x", Root: new("/a")}, wire.CodeBadRequest, "root"},
+		"with a broken root":   {"c_first", newCopy("x", new("a\x00")), wire.CodeBadRequest, "root"},
+		"a way with a root":    {"c_way", newCopy("x", new("/a")), wire.CodeBadRequest, "root"},
 		"this computer":        {"local", wire.NewCopy{Label: "x"}, wire.CodeBadRequest, ""},
 		"one that is not here": {"c_none", wire.NewCopy{Label: "x"}, wire.CodeNotFound, ""},
 	} {
 		f.calls = nil
-		_, err := s.Copy(test.id, test.n)
+		_, err := s.Copy(t.Context(), test.id, test.n)
 		if e := wantCode(t, err, test.code); test.field != "" && (e.Details == nil || e.Details.Field != test.field) {
 			t.Errorf("%s: %+v", what, e.Details)
 		}
 		wantCalls(t, f)
 	}
 	f.addErr = wire.Errorf(wire.CodeStoreSaveFailed, "disk full")
-	_, err := s.Copy("c_first", wire.NewCopy{Label: "x"})
+	_, err := s.Copy(t.Context(), "c_first", wire.NewCopy{Label: "x"})
 	wantCode(t, err, wire.CodeStoreSaveFailed)
 }
 
@@ -313,7 +317,7 @@ func TestCopyWithoutTheSignIn(t *testing.T) {
 		if err := f.Store.Add(store.Connection{ID: "c_1", Label: "a", Type: test.typ, Options: test.options}); err != nil {
 			t.Fatal(err)
 		}
-		got, err := s.Copy("c_1", wire.NewCopy{Label: "b"})
+		got, err := s.Copy(t.Context(), "c_1", wire.NewCopy{Label: "b"})
 		if err != nil {
 			t.Fatal(err)
 		}

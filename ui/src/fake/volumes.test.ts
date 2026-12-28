@@ -86,6 +86,17 @@ test('a volume waits for the question about a key, and works as soon as it is an
   expect((await client.volumes())[0]).toMatchObject({ state: 'on', reason: null })
 })
 
+test('files that were not sent yet hold up a change of the place, also deleted ones, which people can put back', async () => {
+  const { fake, client } = await open()
+  const { root } = await client.connection(backup)
+  fake.changes.add(backup, 'names.txt', { state: 'kept' })
+  await client.changeConnection(backup, { root: '/elsewhere' })
+  fake.changes.add(backup, 'draft.md', { state: 'deleted' })
+  const details = { uses: { unsent: 1 }, same_files: true }
+  await expect(client.changeConnection(backup, { root })).rejects.toMatchObject({ code: 'in_use', details })
+  await client.changeConnection(backup, { root, same_files: true })
+})
+
 test('a connection keeps its volumes until they are off, and then takes them along', async () => {
   const { client } = await open()
   const { id } = await client.createVolume(wanted())

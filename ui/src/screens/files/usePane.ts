@@ -7,6 +7,7 @@ import { isOnlyAWay } from '../../engine/jump'
 import type { Connection, Location, Transfer } from '../../engine/types'
 import { isWithin } from '../../lib/paths'
 import { cancelledInStore, copiesFiles, isLeaving, unsettledOf } from '../transfers/words'
+import { useMoved } from './moved'
 import { cameFrom, follow, placeAt, placeText, readPlace, samePlace, type Side, startOf, step, visit, without } from './place'
 import { keyFor, type Leaving, leavingFrom, markLeaving, nameOrder, type Row, sortRows, toRows, type Visible, visibleRows } from './rows'
 import type { SavedPane } from './saved'
@@ -83,7 +84,13 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
     if (placeAt(trail) !== placeAt(next)) setTrail(next)
   }
 
-  const view = useFolder(place?.connection ?? null, place?.path ?? '')
+  const [moves, setMoves] = useState(0)
+  useMoved([place?.connection, readPlace(selection.place)?.connection], () => {
+    setMoves(moves + 1)
+    setSelection({ place: '', keys: nothing, all: false })
+  })
+
+  const view = useFolder(place?.connection ?? null, place?.path ?? '', moves)
   const entries = view.folder?.entries
   const rows = useMemo(() => toRows(entries ?? []), [entries])
   const sorted = useMemo(() => sortRows(rows, sort, compareNames), [rows, sort])

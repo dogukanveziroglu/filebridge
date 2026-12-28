@@ -670,6 +670,7 @@ func (s *Service) Changed(connection string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.answered, connection)
+	delete(s.names, connection) // it can compare them in another way, or be another server
 	s.recheck(connection)
 	s.renewed[connection] = s.rechecks
 	g := s.gates[connection]

@@ -1,38 +1,55 @@
 package connection
 
 import (
+	"context"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
+	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
 // signInLater is the code of the note that an import has too: a connection has come without its sign-in.
 const signInLater = "sign_in_later"
 
-// Copy makes a second connection like one that is there. Its secrets go along inside of the engine, and no server is asked. Transfers, the
-// trash and volumes belong to the first one only.
-func (s *Service) Copy(id string, n wire.NewCopy) (wire.ConnectionCopy, error) {
+// Copy makes a second connection like one that is there, with the same rules for what is new as in Update. Its secrets go along inside of
+// the engine. Transfers, the trash and volumes belong to the first one only.
+func (s *Service) Copy(ctx context.Context, id string, n wire.NewCopy) (wire.ConnectionCopy, error) {
 	none := wire.ConnectionCopy{}
 	if s.isLocal(id) {
 		return none, wire.Errorf(wire.CodeBadRequest, "the built-in connection cannot be duplicated")
 	}
-	label, err := cleanLabel(n.Label)
+	change := n.ConnectionChange
+	change.Label = &n.Label
+	c, err := s.store.Connection(id)
+	if err != nil {
+		return none, err
+	}
+	if err := s.tidy(c.Type, &change); err != nil {
+		return none, err
+	}
+	r, whole, err := s.check(ctx, c, change)
+	if err == nil {
+		err = s.prepare(ctx, &r, whole)
+	}
 	if err != nil {
 		return none, err
 	}
 	s.saving.Lock()
 	defer s.saving.Unlock()
-	c, err := s.store.Connection(id)
+	if c, err = s.store.Connection(id); err == nil {
+		err = s.stillFits(c, r)
+	}
+	if err == nil {
+		err = s.spell("", &change)
+	}
 	if err != nil {
 		return none, err
 	}
-	if n.Root != nil && *n.Root != c.Root {
-		if err := checkRoot(c.Type, *n.Root); err != nil {
-			return none, err
-		}
-		c.Root, c.Start = *n.Root, "" // the start folder is one below the old root
+	if r.root != nil {
+		c.Start = "" // it is one below the old root
 	}
+	apply(&c, change, r)
 	copied := wire.ConnectionCopy{Notes: []wire.ImportNote{}}
 	if signIn, _ := policy.SignInOf(c.Type); policy.OneHolder(c.Type) && c.Options[signIn.Option] != "" {
 		delete(c.Options, signIn.Option)
@@ -41,11 +58,16 @@ func (s *Service) Copy(id string, n wire.NewCopy) (wire.ConnectionCopy, error) {
 				Message: "The sign-in stays with the first connection, because only one can use it. Sign in to the new one."})
 		}
 	}
-	c.ID, c.Label, c.CreatedAt = newID(), label, time.Now().UTC()
+	c.ID, c.CreatedAt = newID(), time.Now().UTC()
 	if err := s.checkWay(c); err != nil {
 		return none, err
 	}
-	if err := s.store.Add(c); err != nil {
+	if len(r.keys) == 0 {
+		err = s.store.Add(c)
+	} else if err = s.store.AddAll([]store.Connection{c}, r.keys[:1]); err == nil { // no server is behind the copy
+		s.runtime.KeysAdded([]string{r.keys[0].Address})
+	}
+	if err != nil {
 		return none, err
 	}
 	copied.Connection = s.view(c)

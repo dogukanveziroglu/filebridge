@@ -329,6 +329,15 @@ func timeOnFTP(conn *ftplib.ServerConn, path string) (*time.Time, error) {
 // hasExactTimes reports whether an FTP server describes one file alone, and the same in its lists.
 func hasExactTimes(f *ftp.Fs) bool { return reflect.ValueOf(f).Elem().FieldByName("fLstTime").Bool() }
 
+// HasRoughTimes reports whether the times of files come from an FTP server that has only lists for people. After half a year, the hour is
+// missing in these.
+func (b *Backend) HasRoughTimes() bool {
+	return b.Any(func(f fs.Fs) bool {
+		server, ok := f.(*ftp.Fs)
+		return ok && !f.Features().SlowModTime && !hasExactTimes(server)
+	})
+}
+
 // KindOnFTP returns what has a name on an FTP server, or "" if it shows nothing with this name. rclone takes a link for a file
 // or for what it leads to. Here it is a link if the list of its folder says so, as those of vsftpd and ProFTPD do.
 func (b *Backend) KindOnFTP(ctx context.Context, name string) (wire.EntryKind, error) {

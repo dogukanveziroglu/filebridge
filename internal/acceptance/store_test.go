@@ -59,6 +59,15 @@ func (e *engine) info() wire.Engine {
 	return info
 }
 
+// savedConnections are those of connections without what is another one after each start of the engine.
+func (e *engine) savedConnections() []wire.Connection {
+	all := e.connections()
+	for i := range all {
+		all[i].Where = ""
+	}
+	return all
+}
+
 func (e *engine) connections() []wire.Connection {
 	e.t.Helper()
 	var all []wire.Connection
@@ -142,7 +151,7 @@ func TestCriterion4ConnectionsSurviveARestart(t *testing.T) {
 	if _, err := e.list(ssh, ""); err != nil {
 		t.Fatal(err)
 	}
-	before := e.connections()
+	before := e.savedConnections()
 	if len(before) != 3 {
 		t.Fatalf("%d connections", len(before))
 	}
@@ -170,7 +179,7 @@ func TestCriterion4ConnectionsSurviveARestart(t *testing.T) {
 		e.stop(end)
 		check("after " + end.String())
 		e.launch()
-		if after := e.connections(); !reflect.DeepEqual(before, after) {
+		if after := e.savedConnections(); !reflect.DeepEqual(before, after) {
 			t.Errorf("after %v: %+v, want %+v", end, after, before)
 		}
 		// The password and the approved key are there too.
@@ -325,11 +334,11 @@ func (e *engine) checkFailedSave(damage, repair func()) {
 	ssh := e.add("sftp", "", server.Options())
 	_, err := e.list(ssh, "")
 	challenge := wantChallenge(e.t, err)
-	before, file := e.connections(), read(e.t, e.sealed())
+	before, file := e.savedConnections(), read(e.t, e.sealed())
 	damage()
 	unchanged := func(when string) {
 		e.t.Helper()
-		if after := e.connections(); !reflect.DeepEqual(before, after) {
+		if after := e.savedConnections(); !reflect.DeepEqual(before, after) {
 			e.t.Errorf("%s: %+v, want %+v", when, after, before)
 		}
 	}

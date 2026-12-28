@@ -479,14 +479,14 @@ func TestDraftOfAConnectionThatExists(t *testing.T) {
 		}
 		wantCalls(t, f, "replace c_1", "changed c_1") // the transfers that wait go on
 
-		// Somebody has entered something new, such as a password. It must not lead anywhere else.
-		for name, code := range map[string]wire.Code{"url": wire.CodeOptionDenied, "jump": wire.CodeOptionDenied, "none": wire.CodeOptionInvalid} {
+		// Somebody has entered something new, such as a password.
+		for name, code := range map[string]wire.Code{"pass": wire.CodeBadRequest, "jump": wire.CodeOptionDenied, "none": wire.CodeOptionInvalid} {
 			_, err := s.CreateDraft(t.Context(), wire.NewDraft{Connection: "c_1", Options: map[string]string{name: "x"}})
 			wantCode(t, err, code)
 		}
 		f.setup = func(store.Connection, bool) (Setup, error) { return p, nil }
 		p.next <- theEnd
-		_, err = s.CreateDraft(t.Context(), wire.NewDraft{Connection: "c_1", Options: map[string]string{"pass": "typed"}})
+		_, err = s.CreateDraft(t.Context(), wire.NewDraft{Connection: "c_1", Options: map[string]string{"pass": "typed"}, Where: whereIs(s, "c_1")})
 		if err != nil || !reflect.DeepEqual(f.typed, map[string]string{"pass": "typed"}) {
 			t.Errorf("the provider got %q, %v", f.typed, err)
 		}
@@ -515,14 +515,18 @@ func TestTwoWindowsSignIn(t *testing.T) {
 		"with the first client id": {"dropbox",
 			options{"token": "0"},
 			options{"token": "first"}, options{"client_id": "new", "client_secret": "new secret", "token": "second"},
-			options{"client_id": "", "client_secret": "", "token": "first"}},
+			options{"token": "first"}},
 		"with another client id in both": {"dropbox",
 			options{"client_id": "old", "client_secret": "old secret", "token": "0"},
 			options{"client_id": "mine", "client_secret": "", "token": "first"}, options{"client_id": "new", "client_secret": "new secret", "token": "second"},
-			options{"client_id": "mine", "client_secret": "", "token": "first"}},
-		"as another user": {"test",
+			options{"client_id": "mine", "token": "first"}},
+		"with an account in another region": {"pcloud",
+			options{"hostname": "api.pcloud.com", "token": "0"},
+			options{"token": "first"}, options{"hostname": "eapi.pcloud.com", "token": "second"},
+			options{"hostname": "api.pcloud.com", "token": "first"}},
+		"with another password": {"test",
 			options{"host": "example.org", "user": "me", "pass": "my password", "token": "0"},
-			options{"token": "first"}, options{"user": "you", "pass": "your password", "token": "second"},
+			options{"token": "first"}, options{"pass": "new password", "token": "second"},
 			options{"host": "example.org", "user": "me", "pass": "my password", "token": "first"}},
 	} {
 		t.Run(name, func(t *testing.T) {

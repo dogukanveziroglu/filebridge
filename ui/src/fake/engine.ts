@@ -10,6 +10,7 @@ import type {
   Connection,
   ConnectionChange,
   ConnectionCopy,
+  Details,
   DraftAddress,
   DraftAnswer,
   Engine,
@@ -51,6 +52,7 @@ import { FakeTransfers } from './transfers'
 import { FakeTrash } from './trash'
 import { type FakeNode, file, find, folder } from './tree'
 import { FakeVolumes } from './volumes'
+import { mayBePublic, type Plan, planOf } from './where'
 import { connections, type FakeConnection, noDetails } from './world'
 
 const pageSize = 5_000
@@ -115,14 +117,14 @@ export class FakeEngine {
       const fails = id === undefined ? undefined : this.connection(id).fails
       return fails && refusesClient({ code: fails[0], details: fails[2] }) && !hasClient(options) ? payload(...fails) : undefined
     },
-    renew: ({ connection: id = '', options = {} }) => {
-      const connection = this.connection(id)
-      this.takeNew(connection, options)
+    renew: (body) => {
+      const connection = this.connection(body.connection ?? '')
+      this.takeNew(connection, this.plan(connection, body))
       if (usesBrowser(connection.type) && canSignInAgain(connection)) connection.options['token'] = { set: true }
     },
-    saved: ({ connection: id = '', options = {} }) => {
-      const connection = this.connection(id)
-      this.checkNewValues(connection, options, ['client_id'])
+    saved: (body) => {
+      const connection = this.connection(body.connection ?? '')
+      const { options } = this.plan(connection, body)
       const old = Object.entries(connection.options).map(([name, { value, set }]) => [name, value ?? (set ? 'secret' : '')] as const)
       return { type: connection.type, label: connection.label, options: { ...Object.fromEntries(old), ...options } }
     },
@@ -147,6 +149,7 @@ export class FakeEngine {
   private readonly challenges = new Map<string, { challenge: Challenge; connection: FakeConnection }>()
   private readonly streams = new Set<ReadableStreamDefaultController<Uint8Array>>()
   private count = 0
+  private places = 1
 
   get offline(): boolean {
     return this.#offline
@@ -170,6 +173,7 @@ export class FakeEngine {
     this.sessions.clear()
     this.drafts.forget()
     this.imports.expire()
+    for (const each of this.connections) each.where = `w_${++this.places}`
     this.breakStreams()
   }
 
@@ -234,9 +238,9 @@ export class FakeEngine {
       case 'GET /connections/*':
         return { status: 200, body: shown(this.connection(id)) }
       case 'PATCH /connections/*':
-        return { status: 200, body: this.change(id, notNull(fields(body, 'label', 'note', 'groups', 'start', 'download_to', 'options'))) }
+        return { status: 200, body: this.change(id, notNull(fields(body, 'label', 'note', 'groups', 'start', 'download_to', ...leading))) }
       case 'POST /connections/*/copies':
-        return { status: 201, body: this.copy(id, notNull(fields(body, 'label', 'root'))) }
+        return { status: 201, body: this.copy(id, notNull(fields(body, 'label', 'note', 'groups', 'start', 'download_to', ...leading))) }
       case 'DELETE /connections/*':
         this.remove(id, query.get('force') === 'true')
         return { status: 204 }
@@ -259,7 +263,7 @@ export class FakeEngine {
       case 'POST /connections/*/folders':
         return { status: 201, body: this.addFolder(id, fields(body, 'path', 'parents') as unknown as NewFolder) }
       case 'POST /drafts':
-        return { status: 201, body: this.drafts.create(fields(body, 'label', 'type', 'root', 'options', 'connection') as NewDraft) }
+        return { status: 201, body: this.drafts.create(fields(body, 'label', 'type', 'connection', ...leading) as NewDraft) }
       case 'GET /drafts/*':
         return { status: 200, body: this.drafts.get(id) }
       case 'POST /drafts/*/answer':
@@ -397,7 +401,7 @@ export class FakeEngine {
   }
 
   /** Refuses what is wrong before anybody is asked anything. */
-  private checkNew({ label = '', type = '', options = {} }: NewDraft): void {
+  private checkNew({ label = '', type = '', options = {}, make_public: agreed }: NewDraft): void {
     if (label.trim() === '' || label.length > 100) {
       throw new Failure('option_invalid', 'the label must have 1 to 100 characters', { field: 'label' })
     }
@@ -415,6 +419,7 @@ export class FakeEngine {
     const missing = all.find((each) => each.required && each.default === '' && applies(each.provider) && !options[each.name])
     if (missing) throw new Failure('option_invalid', `the option "${missing.name}" is required`, { field: missing.name })
     this.checkJump(options)
+    mayBePublic(options, agreed)
   }
 
   /** A new connection cannot be on its own way, so there is no circle to look for. */
@@ -442,7 +447,6 @@ export class FakeEngine {
 
   /** A new connection. An SSH server has a key that nobody has approved, unless it is trusted already. */
   private save(from: Pick<Connection, 'label' | 'type' | 'root' | 'options'> & { note?: string }, trusted: boolean): Connection {
-    const { host, port } = from.options
     const connection: FakeConnection = {
       id: `c_new${(++this.count).toString(36).padStart(9, 'a')}`,
       ...noDetails,
@@ -451,60 +455,68 @@ export class FakeEngine {
       counts: from.type === 's3',
       created_at: new Date().toISOString(),
       tree: folder({ Documents: folder({ 'welcome.txt': file(400, 1) }), 'read me.txt': file(1_300, 1) }),
-      ...(['sftp', 'ssh'].includes(from.type) &&
-        !trusted && {
-          key: {
-            address: `${host?.value}:${port?.value || '22'}`,
-            key_type: 'ssh-ed25519',
-            fingerprint: 'SHA256:Zk4XwR8sNfUe1LdTq6BvYp3HjC0mGaO7iS5rKxEt2Wn',
-          },
-        }),
+      ...(['sftp', 'ssh'].includes(from.type) && !trusted && { key: newKey(from) }),
     }
     this.connections.push(connection)
     return shown(connection)
   }
 
-  /**
-   * Takes what a person has chosen for a connection, and new values for the user name and for secrets, all or nothing.
-   * PikPak only asks when somebody signs in again.
-   */
+  /** Takes what a person has chosen for a connection, and where it leads, all or nothing. */
   private change(id: string, change: ConnectionChange): Connection {
     const connection = this.connection(id)
     if (connection.built_in) throw new Failure('bad_request', 'the built-in connection cannot be changed')
-    if (Object.keys(change).length === 0) throw new Failure('bad_request', 'there is nothing to change', { field: 'options' })
+    const { where: _, same_files: __, make_public: ___, ...named } = change
+    if (Object.keys(named).length === 0) throw new Failure('bad_request', 'there is nothing to change', { field: 'options' })
     const chosen = tidy(connection, change, this.connections)
-    const { options } = change
-    if (options) {
-      this.checkNewValues(connection, options)
-      if (askingTypes.includes(connection.type) && connection.type !== 'pikpak') {
-        throw new Failure('setup_required', 'this provider needs a sign-in or asks questions; use a draft')
-      }
-      this.takeNew(connection, options)
-    }
-    Object.assign(connection, chosen)
+    const plan = this.plan(connection, change)
+    if (plan.asks) throw new Failure('setup_required', 'this provider needs a sign-in or asks questions; use a draft')
+    if (change.options || change.root !== undefined) this.takeNew(connection, plan)
+    Object.assign(connection, chosen, change.root !== undefined && { root: change.root })
     return shown(connection)
   }
 
+  private plan(connection: FakeConnection, change: ConnectionChange | NewDraft, isCopy = false): Plan {
+    return planOf(connection, form(connection.type), change, () => (isCopy ? undefined : this.dependsOn(connection.id)))
+  }
+
+  /** What names places in a connection, or nothing. */
+  private dependsOn(id: string): Details | undefined {
+    const uses = {
+      transfers: this.transfers.using(id).length,
+      unfinished: 0,
+      in_trash: this.trash.countIn(id),
+      unsent: this.changes.list().filter(({ connection, state }) => connection === id && state !== 'kept').length,
+    }
+    // Also those that are off: their files and those that wait for them are there.
+    const volumes = this.volumes.list().filter((each) => each.connection === id).map((each) => each.id)
+    const behind = dependentsOf(id, this.connections).map((each) => each.id)
+    return Object.values(uses).some((n) => n > 0) || volumes.length + behind.length > 0 ? { uses, volumes, connections: behind } : undefined
+  }
+
   /** A second connection like one that is there. At Box and Jottacloud, only one can hold the sign-in. */
-  private copy(id: string, { label = '', root }: Partial<NewCopy>): ConnectionCopy {
+  private copy(id: string, { label = '', ...change }: Partial<NewCopy>): ConnectionCopy {
     const from = this.connection(id)
     if (from.built_in) throw new Failure('bad_request', 'the built-in connection cannot be duplicated')
-    const name = cleanLabel(label)
+    const { root } = change
+    const chosen = { ...tidy(from, change, this.connections), label: cleanLabel(label) }
     const isMoved = root !== undefined && root !== from.root
     if (isMoved && root !== '' && isOnlyAWay(from)) {
       throw new Failure('bad_request', 'this connection has no folders, because it only leads to other servers; leave the root out', { field: 'root' })
     }
+    const plan = this.plan(from, change, true)
+    if (plan.asks) throw new Failure('setup_required', 'this provider needs a sign-in or asks questions; use a draft')
     const { token, ...others } = from.options
     const isAlone = ['box', 'jottacloud'].includes(from.type) && token !== undefined
     const made: FakeConnection = {
       ...from,
       id: `c_new${(++this.count).toString(36).padStart(9, 'a')}`,
-      label: name,
       options: { ...(isAlone ? others : from.options) },
       ...(isMoved && { root, start: '' }),
+      ...chosen,
       created_at: new Date().toISOString(),
       used_at: null,
     }
+    if (change.options) this.takeNew(made, plan)
     this.connections.push(made)
     const message = 'The sign-in stays with the first connection, because only one can use it. Sign in to the new one.'
     return { connection: shown(made), notes: isAlone ? [{ code: 'sign_in_later', field: 'token', message }] : [] }
@@ -519,20 +531,16 @@ export class FakeEngine {
     return answer
   }
 
-  private checkNewValues({ type }: Connection, options: Record<string, string>, also: readonly string[] = []): void {
+  /** Any password is the right one. The secret of the last client id does not belong to another one, and another server has another key. */
+  private takeNew(connection: FakeConnection, { options, elsewhere, moves }: Plan): void {
+    if (options['client_id'] !== undefined && options['client_id'] !== connection.options['client_id']?.value) delete connection.options['client_secret']
     for (const [name, value] of Object.entries(options)) {
-      if (!isSecret(type, name) && name !== 'user' && !also.includes(name)) {
-        throw new Failure('option_denied', `the option "${name}" cannot be changed`, { field: name })
-      }
-      if (value === '') throw new Failure('option_invalid', `the new value of "${name}" is empty`, { field: name })
+      if (value === '') delete connection.options[name]
+      else connection.options[name] = isSecret(connection.type, name) ? { set: true } : { value }
     }
-  }
-
-  /** Any password is the right one. The secret of the last client id does not belong to another one. */
-  private takeNew(connection: FakeConnection, options: Record<string, string>): void {
-    if (options['client_id'] && options['client_id'] !== connection.options['client_id']?.value) delete connection.options['client_secret']
-    for (const [name, value] of Object.entries(options)) connection.options[name] = isSecret(connection.type, name) ? { set: true } : { value }
-    if (connection.fails?.[0] === 'remote_auth_failed') delete connection.fails
+    if (elsewhere) connection.where = `w_${++this.places}`
+    if (moves || connection.fails?.[0] === 'remote_auth_failed') delete connection.fails
+    if (moves && ['sftp', 'ssh'].includes(connection.type)) connection.key = newKey(connection)
     this.volumes.tell() // the engine tries at once after a new password
     this.changes.tell()
   }
@@ -547,7 +555,7 @@ export class FakeEngine {
     const volumes = this.volumes.using(id)
     if (volumes.length > 0) throw new Failure('in_use', 'this connection is used as a folder; unmount that first', { volumes })
     this.changes.mustBeNone(this.connection(id).label, ({ connection }) => connection === id)
-    const transfer = this.transfers.using(id)
+    const [transfer] = this.transfers.using(id)
     if (transfer) throw new Failure('in_use', `the transfer ${transfer} uses this connection; cancel it or wait for its end`)
     const count = this.trash.countIn(id)
     if (count > 0 && !force) throw new Failure('in_use', `things that were deleted there are still in the trash: ${count}`)
@@ -761,9 +769,18 @@ export class FakeEngine {
 
 /** A connection without what only the fake engine may know. */
 function shown(connection: FakeConnection): Connection {
-  const { id, label, type, root, options, note, groups, start, download_to, built_in, counts, home, created_at, used_at } = connection
-  return { id, label, type, root, options, note, groups, start, download_to, built_in, counts, ...(home !== undefined && { home }), created_at, used_at }
+  const { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts, home, created_at, used_at } = connection
+  return { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts, ...(home !== undefined && { home }), created_at, used_at }
 }
+
+/** What says where a connection leads, see `ConnectionChange`. */
+const leading = ['root', 'options', 'where', 'same_files', 'make_public'] as const
+
+const newKey = ({ options: { host, port } }: Pick<Connection, 'options'>) => ({
+  address: `${host?.value}:${port?.value || '22'}`,
+  key_type: 'ssh-ed25519',
+  fingerprint: 'SHA256:Zk4XwR8sNfUe1LdTq6BvYp3HjC0mGaO7iS5rKxEt2Wn',
+})
 
 const isSecret = (type: string, name: string) => form(type).fields.some((each) => each.name === name && each.class === 'secret')
 

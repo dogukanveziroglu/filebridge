@@ -131,30 +131,43 @@ func asSpelled(groups []string, id string, all []store.Connection) []string {
 	return spelled
 }
 
-// edit saves a change after tidy, with new values for options, in one save. Without a new option, nothing that is open is closed, and
-// transfers go on.
-func (s *Service) edit(id string, change wire.ConnectionChange, options map[string]string) error {
-	s.saving.Lock() // or two connections could get one group in two spellings
-	defer s.saving.Unlock()
-	if change.Groups != nil {
-		all, err := s.store.Connections()
-		if err != nil {
-			return err
-		}
-		change.Groups = new(asSpelled(*change.Groups, id, all))
+// edit saves a change after tidy and prepare in one save. If it is only about this file, nothing that is open is closed, and transfers go on.
+// The caller holds saving.
+func (s *Service) edit(id string, change wire.ConnectionChange, r ready) error {
+	if err := s.spell(id, &change); err != nil {
+		return err
 	}
 	into := func(c *store.Connection) error {
-		set(&c.Label, change.Label)
-		set(&c.Note, change.Note)
-		set(&c.Groups, change.Groups)
-		set(&c.Start, change.Start)
-		set(&c.DownloadTo, change.DownloadTo)
-		return setOptions(options)(c)
+		apply(c, change, r)
+		return nil
 	}
-	if len(change.Options) == 0 {
+	if !r.named {
 		return s.store.Edit(id, nil, into)
 	}
-	return s.runtime.Edit(id, into)
+	return s.runtime.Edit(id, r.keys, into)
+}
+
+// spell writes the groups of a change as others have them.
+func (s *Service) spell(id string, change *wire.ConnectionChange) error {
+	if change.Groups == nil {
+		return nil
+	}
+	all, err := s.store.Connections()
+	if err == nil {
+		change.Groups = new(asSpelled(*change.Groups, id, all))
+	}
+	return err
+}
+
+func apply(c *store.Connection, change wire.ConnectionChange, r ready) {
+	set(&c.Label, change.Label)
+	set(&c.Note, change.Note)
+	set(&c.Groups, change.Groups)
+	set(&c.Start, change.Start)
+	set(&c.DownloadTo, change.DownloadTo)
+	set(&c.Root, r.root)
+	r.endSession(c.Type, c.Options) // rclone can have signed in as before while the change was on its way
+	put(c.Options, r.values)
 }
 
 func set[T any](into, value *T) {

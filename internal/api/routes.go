@@ -138,7 +138,7 @@ func (s *server) copyConnection(r *http.Request) (any, error) {
 	if err := decodeWithoutNull(r, &n); err != nil {
 		return nil, err
 	}
-	return s.Backend.Copy(r.PathValue("id"), n)
+	return s.Backend.Copy(r.Context(), r.PathValue("id"), n)
 }
 
 func (s *server) delete(r *http.Request) (any, error) {

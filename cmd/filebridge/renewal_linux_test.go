@@ -310,16 +310,16 @@ func TestSecretWithoutItsClientID(t *testing.T) {
 	contains(t, "sign-in", r.errOut, "no client ID of its own", "-o client_id=ID")
 }
 
-// Azure has a client ID too, but no page to sign in.
+// Azure has a client ID too, but no page to sign in. So another one counts at once.
 func TestClientIDOfAzure(t *testing.T) {
 	_, f := startCloudEngine(t)
 	f.run(t, "old-secret\n", "connections", "add", "azureblob", "--label", "Azure", "-o", "account=acme", "-o", "tenant=t", "-o", "client_id=old", "--secret", "client_secret")
 	id := f.connections(t)[0]
 	r := f.run(t, "new-secret\n", "connections", "change", id, "-o", "client_id=new", "--secret", "client_secret")
-	if r.code != exitError {
+	if r.code != exitOK || f.connections(t)[0] != id {
 		t.Errorf("%+v", r)
 	}
-	contains(t, "errors", r.errOut, "(option_denied)", "!sign-in")
+	contains(t, "errors", r.errOut, "!sign-in")
 }
 
 func TestCheckNamesTheCommandForAClientID(t *testing.T) {

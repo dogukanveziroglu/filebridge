@@ -39,7 +39,7 @@ type realCore struct {
 	front   volume.Front
 	sleeper *sleeper
 	uses    *uses
-	// using makes sure that no connection is deleted while a new transfer or a volume begins to use it.
+	// using makes sure that no connection is deleted or led somewhere else while a new transfer or a volume begins to use it.
 	using sync.RWMutex
 	// left is what the last engine has left behind, see volume.CleanUp.
 	left map[string]volume.Leftover
@@ -94,7 +94,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, stateDir, mounts string,
 		return nil, errors.Join(err, c.Close())
 	}
 	c.Service = connection.New(cfg.Store, runtimeOf{c.runtime}, catalog.Catalog{}, news{c.queue, c})
-	c.Service.MayOpen, c.Service.LastUsed = shown.mayOpen, c.uses.at
+	c.Service.MayOpen, c.Service.LastUsed, c.Service.Alone = shown.mayOpen, c.uses.at, c.alone
 	c.volumes, err = shown.open(func() (*volume.Service, error) { return c.openVolumes(cfg.Logger, mounts, unsent) })
 	if err != nil {
 		return nil, errors.Join(err, c.Close())
@@ -117,6 +117,19 @@ func (n news) Changed(connection string) {
 	n.core.closedRoots.Delete(connection) // a list that began before the change proves nothing about the new password
 	n.Service.Changed(connection)
 	n.core.volumes.Changed(connection)
+}
+
+// Uses implements connection.Queue. What programs have saved is not in the queue.
+func (n news) Uses(ctx context.Context, connection string) (wire.Uses, error) {
+	uses, err := n.Service.Uses(ctx, connection)
+	if err != nil {
+		return uses, err
+	}
+	err = n.core.volumes.Unsent().ConnectionMayGo(ctx, connection, connection)
+	if e, ok := errors.AsType[*wire.Error](err); ok && e.Code == wire.CodeInUse && e.Details != nil {
+		uses.Unsent, err = len(e.Details.Changes), nil
+	}
+	return uses, err
 }
 
 // runtimeOf is rclone as the connections see it.
@@ -160,17 +173,30 @@ func withoutSecrets(c store.Connection) map[string]string {
 
 // Update refuses folders that no connection can have. The rules for them are those of rclone.
 func (c *realCore) Update(ctx context.Context, id string, change wire.ConnectionChange) (wire.Connection, error) {
+	if err := checkFolders(change); err != nil {
+		return wire.Connection{}, err
+	}
+	return c.Service.Update(ctx, id, change)
+}
+
+// Copy is like Update.
+func (c *realCore) Copy(ctx context.Context, id string, n wire.NewCopy) (wire.ConnectionCopy, error) {
+	if err := checkFolders(n.ConnectionChange); err != nil {
+		return wire.ConnectionCopy{}, err
+	}
+	return c.Service.Copy(ctx, id, n)
+}
+
+func checkFolders(change wire.ConnectionChange) error {
 	if change.Start != nil {
 		if err := checkFolder("start", *change.Start); err != nil {
-			return wire.Connection{}, err
+			return err
 		}
 	}
 	if change.DownloadTo != nil {
-		if err := checkPath("download_to", strings.TrimPrefix(*change.DownloadTo, "/")); err != nil {
-			return wire.Connection{}, err
-		}
+		return checkPath("download_to", strings.TrimPrefix(*change.DownloadTo, "/"))
 	}
-	return c.Service.Update(ctx, id, change)
+	return nil
 }
 
 // Trust also lets transfers go on that wait for the answer.

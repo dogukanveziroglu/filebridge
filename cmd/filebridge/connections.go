@@ -197,120 +197,15 @@ Adding a connection does not test it; "filebridge connections check" does.`,
 	}
 	c.Flags().StringVar(&n.Label, "label", "", "the `name` shown to people (required)")
 	c.Flags().StringVar(&n.Root, "root", "", "the `path` to start from (default: the provider's own)")
+	c.Flags().BoolVar(&n.MakePublic, "make-public", false, makePublicHelp)
 	// Not a StringSlice, which would split values at commas.
 	c.Flags().StringArrayVarP(&options, "option", "o", nil, "set an option, as `name=value`; can be repeated")
 	flags.add(c)
 	return c
 }
 
-func (a *app) connectionsChangeCommand() *cobra.Command {
-	var options []string
-	var flags setupFlags
-	var details detailFlags
-	c := &cobra.Command{
-		Use:   "change ID",
-		Short: "Change the name, the note, the groups or the folders of a connection, or enter a new password",
-		Long: `Change what you have chosen for a connection: its name, a note, its groups, the folder that is
-shown first, and the folder for downloads. No server is asked for that, and transfers go on. An
-empty value takes something away. A group exists as long as a connection is in it. Other users of
-this computer can read arguments, so give a note with a secret in it as --note - and write it to
-standard input.
-
-Or give it a new password, another secret or a new user name, for example after the password was
-changed at the server. Transfers that wait for it go on by themselves, also those at servers that are
-reached through it.
-
-All other options stay as they are: another server is another connection, and so is the same server
-through another one. As in "filebridge connections add", the program asks for the value of each
---secret. If somebody has taken the passphrase off an SSH key, give an empty key_file_pass.
-
-Some services want a new sign-in or ask a question then, such as iCloud for a code. It works as in
-"filebridge connections sign-in", and nothing is changed before the end.`,
-		Example: `  filebridge connections change NAS --label "NAS in the cellar" --group Home --group Backup
-  filebridge connections change NAS --start photos/2026 --download-to ~/Pictures
-  filebridge connections change c_abcdefghijkl --secret pass
-  filebridge connections change c_abcdefghijkl -o user=me --secret pass`,
-		Args: usage(cobra.ExactArgs(1)),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			change, err := a.detailsOf(cmd, details, len(flags.secrets) > 0)
-			if err != nil {
-				return err
-			}
-			id, err := a.idOf(cmd.Context(), args[0])
-			if err != nil {
-				return err
-			}
-			return a.changeConnection(cmd.Context(), id, change, options, flags)
-		},
-	}
-	details.add(c)
-	c.Flags().StringArrayVarP(&options, "option", "o", nil, "set the user name, or the client ID of a service, as `name=value`")
-	flags.add(c)
-	return c
-}
-
-// changeConnection changes a connection. details has everything but the options, which are still to be read.
-func (a *app) changeConnection(ctx context.Context, id string, details wire.ConnectionChange, options []string, flags setupFlags) error {
-	a.about = id
-	var changed wire.Connection
-	if len(options)+len(flags.secrets) == 0 && !isEmpty(details) {
-		err := a.show(ctx, http.MethodPatch, connectionPath(id, ""), details, &changed)
-		if err == nil && !a.json {
-			say(a.out, "Changed %s (%s).\n", changed.ID, changed.Label)
-		}
-		return err
-	}
-	c, form, err := a.connection(ctx, id)
-	if err != nil {
-		return err
-	}
-	signIn := a.command("connections", "sign-in", id)
-	switch given, canSignIn := signInOf(c); {
-	case len(options)+len(flags.secrets) == 0 && canSignIn:
-		return usageError{fmt.Errorf("nothing to change; use one of the options in the help, or to sign in again: %s", signIn)}
-	case len(options)+len(flags.secrets) == 0:
-		return usageError{errors.New("nothing to change; use one of the options in the help, such as --label or --secret")}
-	case canSignIn && slices.Contains(flags.secrets, given.Option):
-		return usageError{fmt.Errorf("nobody can enter the %s, because it comes from the sign-in; use: %s", given.Option, signIn)}
-	}
-	if err := secretWithoutID(c, options, flags); err != nil {
-		return err
-	}
-	answers, err := parseAnswers(flags.answers)
-	if err != nil {
-		return err
-	}
-	values, err := a.readOptions(ctx, form, options, &flags)
-	if err != nil {
-		return err
-	}
-	whole := details
-	whole.Options = values
-	err = a.show(ctx, http.MethodPatch, connectionPath(id, ""), whole, &changed)
-	if needsSignIn(err, c.Type) {
-		say(a.errOut, "This needs a new sign-in. Nothing is changed before that.\n")
-		changed, err = a.setUp(ctx, wire.NewDraft{Connection: id, Options: values}, flags)
-		if err == nil && !isEmpty(details) { // a sign-in takes only options
-			err = a.show(context.WithoutCancel(ctx), http.MethodPatch, connectionPath(id, ""), details, &changed)
-		}
-	} else if err == nil {
-		a.sayUnused(answers, flags.secrets)
-	}
-	if err != nil || a.json {
-		return err
-	}
-	say(a.out, "Changed %s (%s). Test it with: %s\n", changed.ID, changed.Label, a.command("connections", "check", changed.ID))
-	return nil
-}
-
 // keyPassphrase is the option for the passphrase of a key file. The SSH agent can take its place.
 const keyPassphrase = "key_file_pass"
-
-// needsSignIn reports whether a connection can be changed in the way that was refused, but only by a new sign-in.
-func needsSignIn(err error, typ string) bool {
-	code := wire.CodeOf(err)
-	return code == wire.CodeSetupRequired || code == wire.CodeOptionDenied && isAboutClientID(err) && usesBrowser(typ)
-}
 
 func isAboutClientID(err error) bool {
 	e, ok := errors.AsType[*wire.Error](err)

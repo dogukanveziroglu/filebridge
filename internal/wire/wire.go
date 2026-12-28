@@ -108,10 +108,12 @@ type NewConnection struct {
 	Type    string            `json:"type"`
 	Root    string            `json:"root"`
 	Options map[string]string `json:"options"`
+	// MakePublic says that everybody may read what is uploaded, if the options say so.
+	MakePublic bool `json:"make_public,omitzero"`
 }
 
 // ConnectionChange is the body of PATCH /v1/connections/{id}. What is missing stays as it is. If two windows change the same field, the
-// last one wins.
+// last one wins, but see Where.
 type ConnectionChange struct {
 	Label *string `json:"label,omitzero"`
 	Note  *string `json:"note,omitzero"`
@@ -119,14 +121,24 @@ type ConnectionChange struct {
 	Groups     *[]string `json:"groups,omitzero"`
 	Start      *string   `json:"start,omitzero"`
 	DownloadTo *string   `json:"download_to,omitzero"`
-	// Options has new values for the user name and for secrets. All others stay as they are.
+	Root       *string   `json:"root,omitzero"`
+	// Options are only those that are new. An empty value takes one away.
 	Options map[string]string `json:"options,omitzero"`
+	// Where is Connection.Where as the client has shown it. A secret needs it, so that a password which was typed for one server never
+	// goes to another one.
+	Where string `json:"where,omitzero"`
+	// SameFiles says that the same files are at the new place. Without it, nobody can lead a connection somewhere else as long as
+	// something depends on it, such as a transfer.
+	SameFiles bool `json:"same_files,omitzero"`
+	// MakePublic is as in NewConnection.
+	MakePublic bool `json:"make_public,omitzero"`
 }
 
-// NewCopy is the body of POST /v1/connections/{id}/copies.
+// NewCopy is the body of POST /v1/connections/{id}/copies: how the copy differs from the connection. Nothing depends on a copy, so
+// SameFiles says nothing there.
 type NewCopy struct {
-	Label string  `json:"label"`
-	Root  *string `json:"root,omitzero"` // without it, the copy has the same one
+	ConnectionChange
+	Label string `json:"label"`
 }
 
 // ConnectionCopy is the answer to NewCopy.
@@ -151,7 +163,10 @@ type Connection struct {
 	Start string `json:"start"`
 	// DownloadTo is a folder of this computer into which downloads go: a slash, and its path in the built-in connection. It can be gone.
 	DownloadTo string `json:"download_to"`
-	BuiltIn    bool   `json:"built_in"`
+	// Where changes whenever the connection leads to another server or another user, see ConnectionChange. It is another one after each
+	// start of the engine.
+	Where   string `json:"where"`
+	BuiltIn bool   `json:"built_in"`
 	// Counts is true for an object store: before a client moves or deletes something there, it asks for the Size.
 	Counts bool `json:"counts"`
 	// Home is the folder that a client shows first, as a path relative to the root. Only the

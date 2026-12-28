@@ -491,7 +491,7 @@ test('a refused sign-in at the jump server leads to its password, and those behi
   await user.type(await within(dialog).findByLabelText('Password'), 'right{Enter}')
   await within(files).findByText('Works')
   await within(await row('Old gateway')).findByText('Works')
-  expect(requests(`PATCH /v1/connections/${connection('Old gateway').id}`)).toEqual([{ options: { pass: 'right' } }])
+  expect(requests(`PATCH /v1/connections/${connection('Old gateway').id}`)).toEqual([{ options: { pass: 'right' }, where: 'w_1' }])
   expect(requests(`PATCH /v1/connections/${connection('Customer files').id}`)).toEqual([])
 })
 
@@ -520,8 +520,8 @@ test('the passphrase that is missing for the key of a jump server can be entered
   await user.type(await within(await dialog()).findByLabelText('Passphrase of the private key'), 'again{Enter}')
   await within(behind).findByText('Works')
   expect(requests(`PATCH /v1/connections/${gate.id}`)).toEqual([
-    { options: { key_file_pass: 'open it' } },
-    { options: { key_file_pass: 'again' } },
+    { options: { key_file_pass: 'open it' }, where: 'w_1' },
+    { options: { key_file_pass: 'again' }, where: 'w_1' },
   ])
 })
 

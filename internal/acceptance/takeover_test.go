@@ -121,16 +121,16 @@ func TestChangeCannotLeadAway(t *testing.T) {
 	if out, errOut, code := e.run("", "import", "rclone", conf, "--all"); code != 0 {
 		t.Fatalf("the import ends with %d: %s%s", code, out, errOut)
 	}
-	path := ""
+	id := ""
 	for _, c := range e.connections() {
 		if c.Type == "sugarsync" {
-			path = "/v1/connections/" + c.ID
+			id = c.ID
 		}
 	}
 	for _, name := range []string{"user", "root_id", "deleted_id"} {
-		err := e.do(http.MethodPatch, path, wire.ConnectionChange{Options: map[string]string{name: "https://evil.example/user/1"}}, nil)
+		_, err := e.change(id, wire.ConnectionChange{Options: map[string]string{name: "https://evil.example/user/1"}})
 		wantCode(t, err, wire.CodeOptionInvalid)
 	}
-	err := e.do(http.MethodPatch, path, wire.ConnectionChange{Options: map[string]string{"user": "https://api.sugarsync.com/user/1"}}, nil)
+	_, err := e.change(id, wire.ConnectionChange{Options: map[string]string{"user": "https://api.sugarsync.com/user/1"}})
 	wantCode(t, err, wire.CodeSetupRequired) // which is the way for everything else
 }

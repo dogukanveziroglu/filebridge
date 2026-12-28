@@ -165,8 +165,12 @@ func (r *Runtime) serverOnTheWay(c store.Connection) (server sshServer, options 
 	if err != nil {
 		return server, nil, err
 	}
+	access := r.config.newAccess(c.ID, nil, nil)
 	m := fs.ConfigMap(provider.Prefix, provider.Options, c.ID, nil)
-	if options, err = r.checkOptions(c.Type, provider.Options, m); err != nil {
+	if options, err = r.checkOptions(c.Type, provider.Options, m); err == nil {
+		err = access.fits() // or the old server could get the new password
+	}
+	if err != nil {
 		return server, nil, err
 	}
 	if server, err = newSSHServer(configmap.Simple(options)); err != nil {

@@ -205,12 +205,7 @@ func CheckLogin(name, address string) error {
 	return nil
 }
 
-func parseAddress(address string) (*url.URL, error) {
-	if !strings.Contains(address, "://") {
-		address = "https://" + address
-	}
-	return url.Parse(address)
-}
+func parseAddress(address string) (*url.URL, error) { return url.Parse(whole(address)) }
 
 func unencrypted(field string) error {
 	return wire.Errorf(wire.CodeOptionDenied,
@@ -256,6 +251,12 @@ func SplitURL(value string) (clean, password string) {
 		}
 	}
 	return value[:start] + user + value[at:], password
+}
+
+// HasUser reports whether an address has a user in front of its server, as in https://user@host. The name can be empty.
+func HasUser(address string) bool {
+	u, err := parseAddress(address)
+	return err == nil && u.User != nil
 }
 
 // afterScheme returns the position after "https://" or the like, or 0 if there is none. In

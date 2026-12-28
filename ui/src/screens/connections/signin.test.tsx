@@ -538,7 +538,7 @@ test('a sign-in that has ended is made again, and the connection stays the same'
   await heading('Sign in to Microsoft OneDrive')
   expect(screen.queryByRole('button', { name: 'Back to the settings' })).toBeNull()
   browser(false)
-  await screen.findByText('The connection is as it was before.')
+  await screen.findByText('The sign-in is as it was before.')
   await user.click(button('Try again'))
   await screen.findByRole('link', { name: 'Open the sign-in page' })
   browser(true)
@@ -772,6 +772,37 @@ test('after a reload in the middle, the connection that did not work stays, and 
   expect(fake.connections.filter(({ label }) => label === 'My files')).toHaveLength(2)
 })
 
+test('a sign-in that was seen elsewhere and is forgotten still puts the new connection in the place of the old one', async () => {
+  const check = vi.spyOn(store.client, 'check')
+  check.mockRejectedValueOnce(new EngineError({ code: 'remote_error', message: 'no such folder', retryable: false }))
+  await begin('dropbox')
+  await user.click(button('Continue'))
+  await signInPage()
+  browser(true)
+  await user.click(await screen.findByRole('button', { name: 'Change the settings' }))
+  await heading('Saving replaces “My files”')
+  const old = fake.connections.find(({ label }) => label === 'My files')
+  if (!old) throw new Error('there is no connection to replace')
+  Object.assign(old, { note: 'The door code', groups: ['Attic'] })
+  await user.click(button('Continue'))
+  await signInPage()
+  act(() => navigate('transfers'))
+  await endElsewhere()
+  fake.drafts.forget()
+  act(() => navigate('connections'))
+  await heading('This sign-in is over')
+  await screen.findByText('“My files” is saved. You find it in the list of your connections.')
+  const now = () => fake.connections.filter(({ label }) => label === 'My files')
+  await waitFor(() => expect(now()).toHaveLength(1))
+  expect(now()[0]).toMatchObject({ note: 'The door code', groups: ['Attic'] })
+  expect(now()[0]?.id).not.toBe(old.id)
+  // The page stays, and the new one is checked.
+  expect(screen.getByRole('heading', { name: 'This sign-in is over' })).toBeDefined()
+  expect(check.mock.calls.map(([id]) => id)).toEqual([old.id, now()[0]?.id])
+  await user.click(button('All connections'))
+  await saved('My files')
+})
+
 test('a sign-in that is over when the page is loaded: only the settings can be entered again', async () => {
   act(() => navigate('connections', { add: 'dropbox', draft: 'd_old' }))
   open()
@@ -920,7 +951,7 @@ test('a new sign-in can bring another client id, and never the old secret with i
   expect(aboutSecret()).toContain('The saved one belongs to the old client id and is not used with this one.')
   await user.type(secret, 'hush{Enter}')
   await signInPage()
-  const first = { route: 'POST /v1/drafts', body: { connection: work.id, options: { client_id: 'new-id', client_secret: 'hush' } } }
+  const first = { route: 'POST /v1/drafts', body: { connection: work.id, options: { client_id: 'new-id', client_secret: 'hush' }, where: 'w_1' } }
   expect(sent).toEqual([first])
   // If it is over, it begins again with the same.
   fake.drafts.forget()
@@ -942,7 +973,7 @@ test('a new client id can come without a secret, and then the old one is gone', 
   await user.clear(id)
   await user.type(id, 'public-id{Enter}')
   await signInPage()
-  expect(sent).toEqual([{ route: 'POST /v1/drafts', body: { connection: work.id, options: { client_id: 'public-id' } } }])
+  expect(sent).toEqual([{ route: 'POST /v1/drafts', body: { connection: work.id, options: { client_id: 'public-id' }, where: 'w_1' } }])
   browser(true)
   const { options } = (await saved(work.label)) ?? {}
   expect(options).toMatchObject({ client_id: { value: 'public-id' }, token: { set: true } })
@@ -1003,7 +1034,7 @@ test('if the service refuses the client id at the end of a new sign-in, the way 
   await signInPage()
   browser(true)
   await heading('The service does not accept the client id')
-  expect(screen.getByText('The connection is as it was before.')).toBeDefined()
+  expect(screen.getByText('The sign-in is as it was before.')).toBeDefined()
   expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
   await user.click(button('Enter another client id'))
   await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Client ID')))
@@ -1025,7 +1056,7 @@ test('Google: a new client id without a secret is only a warning', async () => {
   expect(sent).toEqual([])
   await user.click(button('Continue'))
   await signInPage()
-  expect(sent[0]?.body).toEqual({ connection: drive.id, options: { client_id: 'mine' } })
+  expect(sent[0]?.body).toEqual({ connection: drive.id, options: { client_id: 'mine' }, where: 'w_1' })
 })
 
 /** A connection that has a password and wants a code after a new one. */
@@ -1048,7 +1079,7 @@ test('a new password that needs a code: the questions come, and the connection s
   await enterPassword(nas.label, ' new one ')
   await heading('What is the code of your second factor?')
   expect(screen.getByRole('heading', { name: `Sign in again: ${nas.label}` })).toBeDefined()
-  expect(sent).toEqual([{ route: 'POST /v1/drafts', body: { connection: nas.id, options: { pass: ' new one ' } } }])
+  expect(sent).toEqual([{ route: 'POST /v1/drafts', body: { connection: nas.id, options: { pass: ' new one ' }, where: 'w_1' } }])
   expect(document.body.innerHTML).not.toContain('new one')
 
   // If it is over, it begins again with the new password and not with the old one.
@@ -1057,7 +1088,7 @@ test('a new password that needs a code: the questions come, and the connection s
   await heading('This sign-in is over')
   await user.click(button('Start again'))
   await user.type(await screen.findByLabelText('Code (required)'), '1{Enter}')
-  expect(sent.filter(({ route }) => route === 'POST /v1/drafts').at(-1)?.body).toEqual({ connection: nas.id, options: { pass: ' new one ' } })
+  expect(sent.filter(({ route }) => route === 'POST /v1/drafts').at(-1)?.body).toEqual({ connection: nas.id, options: { pass: ' new one ' }, where: 'w_1' })
   await heading('The sign-in did not work. Do you want to try again?')
   await user.click(button('Continue'))
   await user.type(await screen.findByLabelText('Code (required)'), '2{Enter}')
@@ -1088,7 +1119,7 @@ test('the new key of a service account needs no sign-in', async () => {
   const dialog = await screen.findByRole('dialog')
   await user.type(await within(dialog).findByLabelText('Service account credentials'), 'new key{Enter}')
   expect((await saved(drive.label))?.id).toBe(drive.id)
-  expect(sent).toEqual([{ route: 'POST /v1/drafts', body: { connection: drive.id, options: { service_account_credentials: 'new key' } } }])
+  expect(sent).toEqual([{ route: 'POST /v1/drafts', body: { connection: drive.id, options: { service_account_credentials: 'new key' }, where: 'w_1' } }])
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(window.location.search).toBe('')
 })

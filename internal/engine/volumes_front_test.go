@@ -275,7 +275,7 @@ func TestCheckShutsTheGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := n.runtime.Edit("c_nas", func(c *store.Connection) error { c.Options["pass"] = hidden["pass"]; return nil }); err != nil { // not as the user, who tells the volumes too
+	if err := n.runtime.Edit("c_nas", nil, func(c *store.Connection) error { c.Options["pass"] = hidden["pass"]; return nil }); err != nil { // not as the user, who tells the volumes too
 		t.Fatal(err)
 	}
 	if now, err := n.Volumes().Get(t.Context(), n.volume.ID); err != nil || now.State != wire.VolumeOn {
@@ -420,11 +420,11 @@ func TestCheckSendsNoPasswordTwice(t *testing.T) {
 		t.Fatalf("mounted: %+v, %v", v, err)
 	}
 	check("after the mount", 1)
-	if _, err := n.Update(t.Context(), "c_nas", wire.ConnectionChange{Options: map[string]string{"pass": "wrong-password-4711"}}); err != nil {
+	if _, err := n.Update(t.Context(), "c_nas", newSecret(n, "c_nas", map[string]string{"pass": "wrong-password-4711"})); err != nil {
 		t.Fatal(err)
 	}
 	check("with another password", 2)
-	if _, err := n.Update(t.Context(), "c_nas", wire.ConnectionChange{Options: map[string]string{"pass": "another-password-4711"}}); err != nil {
+	if _, err := n.Update(t.Context(), "c_nas", newSecret(n, "c_nas", map[string]string{"pass": "another-password-4711"})); err != nil {
 		t.Fatal(err)
 	}
 	if check, err := n.Check(t.Context(), "c_nas"); err != nil || !check.Complete {
@@ -539,7 +539,7 @@ func TestCheckOfAServerOnTheWay(t *testing.T) {
 			jump, behind, v := n.mountsBehind(t, door, test.typ)
 			door.SetPassword("another-password-4711")
 			isSlow.Store(test.isSlow)
-			if _, err := n.Update(t.Context(), jump, wire.ConnectionChange{Options: map[string]string{"pass": "wrong-password-4711"}}); err != nil {
+			if _, err := n.Update(t.Context(), jump, newSecret(n, jump, map[string]string{"pass": "wrong-password-4711"})); err != nil {
 				t.Fatal(err)
 			}
 			isRefused := func() {
@@ -563,7 +563,7 @@ func TestCheckOfAServerOnTheWay(t *testing.T) {
 			if sent := door.WrongPasswords(); sent != 1 {
 				t.Errorf("%d wrong passwords were sent", sent)
 			}
-			if _, err := n.Update(t.Context(), jump, wire.ConnectionChange{Options: map[string]string{"pass": "another-password-4711"}}); err != nil {
+			if _, err := n.Update(t.Context(), jump, newSecret(n, jump, map[string]string{"pass": "another-password-4711"})); err != nil {
 				t.Fatal(err)
 			}
 			if check, err := n.Check(t.Context(), jump); err != nil || !check.Complete {
@@ -591,7 +591,7 @@ func TestCheckOfAServerAndOfOneBehindIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			door.SetPassword("another-password-4711")
-			if _, err := n.Update(t.Context(), jump, wire.ConnectionChange{Options: map[string]string{"pass": "wrong-password-4711"}}); err != nil {
+			if _, err := n.Update(t.Context(), jump, newSecret(n, jump, map[string]string{"pass": "wrong-password-4711"})); err != nil {
 				t.Fatal(err)
 			}
 			ids := []string{jump, behind}
@@ -716,7 +716,7 @@ func TestCheckFromBeforeAChange(t *testing.T) {
 // mistypes gives a connection a wrong password, and returns when the server has refused it.
 func (n *shownNAS) mistypes(t *testing.T, id string, server *testssh.Server) {
 	t.Helper()
-	if _, err := n.Update(t.Context(), id, wire.ConnectionChange{Options: map[string]string{"pass": "wrong-password-4711"}}); err != nil {
+	if _, err := n.Update(t.Context(), id, newSecret(n, id, map[string]string{"pass": "wrong-password-4711"})); err != nil {
 		t.Fatal(err)
 	}
 	for end := time.Now().Add(20 * time.Second); server.WrongPasswords() == 0 || n.queue.Shut(wire.Location{Connection: id}) == nil; time.Sleep(time.Millisecond) {
@@ -1097,7 +1097,7 @@ func TestConnectionsDoNotOpenVolumes(t *testing.T) {
 		_, err := n.Files(t.Context(), id, "")
 		wantField(t, id, err, wire.CodeBadRequest, option, "“NAS”")
 	}
-	_, err := n.Update(t.Context(), "c_key", wire.ConnectionChange{Options: map[string]string{"key_file_pass": "x"}})
+	_, err := n.Update(t.Context(), "c_key", newSecret(n, "c_key", map[string]string{"key_file_pass": "x"}))
 	if err == nil || !strings.Contains(err.Error(), "“NAS”") {
 		t.Errorf("a new passphrase: %v", err)
 	}

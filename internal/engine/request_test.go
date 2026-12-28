@@ -543,3 +543,11 @@ func TestNewFolderAtAVagueServer(t *testing.T) {
 		t.Errorf("a folder that exists: %+v, %v", entry, err)
 	}
 }
+
+// newSecret is a change of options with a secret, from somebody who has just looked at the connection.
+func newSecret(of interface {
+	Get(id string) (wire.Connection, error)
+}, id string, options map[string]string) wire.ConnectionChange {
+	c, _ := of.Get(id)
+	return wire.ConnectionChange{Options: options, Where: c.Where}
+}

@@ -19,10 +19,14 @@ type NewDraft struct {
 	Label string `json:"label,omitzero"`
 	Type  string `json:"type,omitzero"`
 	Root  string `json:"root,omitzero"`
-	// Options of a connection that signs in again are only what can be new without leading somewhere else: secrets, the user
-	// name, and the client id.
+	// Options of a connection that signs in again are only those that are new, as in ConnectionChange. They are saved together with the
+	// sign-in.
 	Options    map[string]string `json:"options,omitzero"`
 	Connection string            `json:"connection,omitzero"`
+	// Where, SameFiles and MakePublic are as in ConnectionChange. The first two are only for a connection that signs in again.
+	Where      string `json:"where,omitzero"`
+	SameFiles  bool   `json:"same_files,omitzero"`
+	MakePublic bool   `json:"make_public,omitzero"`
 }
 
 // Draft is a connection on its way: many providers need a sign-in in the browser or ask questions, one after the other.

@@ -3,7 +3,6 @@
 package engine
 
 import (
-	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -38,12 +38,19 @@ func newGate(t *testing.T) *gate {
 	if err != nil {
 		t.Fatal(err)
 	}
-	running, stop := context.WithCancel(t.Context())
-	context.AfterFunc(running, func() { listener.Close() })
-	g := &gate{address: listener.Addr().String(), key: host.PublicKey(), stop: func() {
-		stop()
-		testssh.CloseForGood(listener) // at once, and not at some time after this call
-	}}
+	var mu sync.Mutex
+	var isOff bool
+	var conns []net.Conn
+	g := &gate{address: listener.Addr().String(), key: host.PublicKey(), stop: sync.OnceFunc(func() {
+		testssh.CloseForGood(listener)
+		mu.Lock()
+		defer mu.Unlock()
+		isOff = true
+		for _, conn := range conns { // before this call returns, or one of them could still answer the next question
+			conn.Close()
+		}
+	})}
+	t.Cleanup(g.stop)
 	config := &ssh.ServerConfig{PasswordCallback: func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 		if string(password) != testssh.Password {
 			g.wrong.Add(1)
@@ -58,7 +65,11 @@ func newGate(t *testing.T) *gate {
 			if err != nil {
 				return
 			}
-			context.AfterFunc(running, func() { conn.Close() })
+			mu.Lock()
+			if conns = append(conns, conn); isOff {
+				conn.Close()
+			}
+			mu.Unlock()
 			go lead(conn, config)
 		}
 	}()
@@ -137,7 +148,7 @@ func TestTransfersWaitForTheServerInBetween(t *testing.T) {
 		first.trusted(""), second.trusted(" via "+first.address), behindOne, behindTwo)
 	enter := func(password string) {
 		t.Helper()
-		if _, err := c.Update(t.Context(), "c_gate", wire.ConnectionChange{Options: map[string]string{"pass": password}}); err != nil {
+		if _, err := c.Update(t.Context(), "c_gate", newSecret(c, "c_gate", map[string]string{"pass": password})); err != nil {
 			t.Fatal(err)
 		}
 	}

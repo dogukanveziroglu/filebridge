@@ -404,13 +404,33 @@ func (c *realCore) notInVolume(ctx context.Context, id, path string) error {
 	return err
 }
 
-// Delete refuses while a transfer uses the connection. Also with force, it refuses while a volume of it is not off, because programs can have
-// files open there, and while something that they have written was not sent yet.
-func (c *realCore) Delete(id string, force bool) error {
-	// To wait for the lock would keep every new transfer waiting too, until the last mount is done. That can take long.
+// lockUsing takes using alone. To wait in its line would keep every new transfer waiting too, until the last mount is done. That can take
+// long.
+func (c *realCore) lockUsing() {
 	for !c.using.TryLock() {
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// alone implements connection.Service.Alone.
+func (c *realCore) alone(id string, save func(volumes []string) error) error {
+	c.lockUsing()
+	defer c.using.Unlock()
+	all, err := c.volumes.Of(id)
+	if err != nil {
+		return err
+	}
+	ids := make([]string, len(all))
+	for i, v := range all {
+		ids[i] = v.ID
+	}
+	return save(ids)
+}
+
+// Delete refuses while a transfer uses the connection. Also with force, it refuses while a volume of it is not off, because programs can have
+// files open there, and while something that they have written was not sent yet.
+func (c *realCore) Delete(id string, force bool) error {
+	c.lockUsing()
 	defer c.using.Unlock()
 	if c.volumes == nil {
 		return c.Service.Delete(id, force)

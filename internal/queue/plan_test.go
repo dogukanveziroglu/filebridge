@@ -709,3 +709,38 @@ func TestOutdatedFiles(t *testing.T) {
 		}
 	})
 }
+
+// Somebody changes how a connection compares names, for example after a look at the server. With the old rule, "Replace" would take
+// another file away, and "Skip" would leave a file out.
+func TestConflictsAfterAChange(t *testing.T) {
+	for _, onConflict := range []string{wire.Replace, wire.Skip, wire.KeepBoth} {
+		for _, isLate := range []bool{false, true} { // the server says how it was before the change, and that comes after it
+			t.Run(fmt.Sprint(onConflict, isLate), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					b := newBench(t)
+					source, target := b.files.servers[here], b.files.servers[there]
+					source.put("a.txt", "mine")
+					source.put("first", "x")
+					target.names.IgnoreCase = true
+					change := func() {
+						b.files.set(func() { target.names.IgnoreCase = false; target.put("A.txt", "his") })
+						b.Changed(there)
+					}
+					if isLate {
+						b.files.lateNames = func() { b.files.lateNames = nil; change() }
+					}
+					if b.finish(b.create(wire.KeepBoth, at(there, ""), at(here, "first")).ID); !isLate {
+						change()
+					}
+					tr := b.finish(b.create(onConflict, at(there, ""), at(here, "a.txt")).ID)
+					if got := b.targets(tr.ID)["a.txt"]; got != "done a.txt" {
+						t.Errorf("got %q", got)
+					}
+					if tree := target.tree(); tree["A.txt"] != "his" || tree["a.txt"] != "mine" {
+						t.Errorf("the server has %q", tree)
+					}
+				})
+			})
+		}
+	}
+}

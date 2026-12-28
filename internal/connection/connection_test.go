@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
@@ -55,6 +56,10 @@ type fake struct {
 	setup         func(c store.Connection, again bool) (Setup, error)
 	typed         map[string]string // for the last new sign-in
 	replaceErr    error
+	keysAt        []store.TrustedKey
+	asked         func() // called while the key of a server is read, if set
+	uses          map[string]wire.Uses
+	forms         atomic.Int32 // how often somebody has asked for the options of a provider
 }
 
 func (f *fake) record(call string) { f.calls = append(f.calls, call) }
@@ -65,15 +70,19 @@ func (f *fake) Validate(string, map[string]string) error {
 }
 
 func (f *fake) Provider(typ string) (wire.Provider, error) {
-	if typ == "dropbox" { // where people sign in on a page
+	f.forms.Add(1)
+	if typ == "dropbox" || typ == "pcloud" || typ == "jottacloud" { // where people sign in on a page
 		return wire.Provider{Type: typ, Fields: []wire.Field{
+			{Name: "hostname", Class: string(policy.Plain)},
+			{Name: "username", Class: string(policy.Plain)},
+			{Name: "client_credentials", Class: string(policy.Plain)},
 			{Name: "client_id", Class: string(policy.Plain)},
 			{Name: "client_secret", Class: string(policy.Secret)},
 			{Name: "token", Class: string(policy.Secret)},
 			{Name: "password", Class: string(policy.Secret)},
 		}}, nil
 	}
-	if typ != "test" && typ != onlyAWay {
+	if typ != "test" && typ != onlyAWay && typ != "mega" { // rclone saves a session there
 		return wire.Provider{}, wire.Errorf(wire.CodeNotFound, "no provider %q", typ)
 	}
 	return wire.Provider{Type: typ, Fields: []wire.Field{
@@ -112,13 +121,23 @@ func (f *fake) Invalidate(id string) { f.record("invalidate " + id) }
 // fakeRuntime is the Runtime of a fake. Its Edit is not the one of the store.
 type fakeRuntime struct{ *fake }
 
-func (f fakeRuntime) Edit(id string, change func(*store.Connection) error) error {
+func (f fakeRuntime) Edit(id string, keys []store.TrustedKey, change func(*store.Connection) error) error {
 	f.record("replace " + id)
 	if f.replaceErr != nil {
 		return f.replaceErr
 	}
-	return f.Store.Edit(id, nil, change)
+	return f.Store.Edit(id, keys, change)
 }
+
+func (f *fake) KeysAt(_ context.Context, _ store.Connection, options map[string]string) []store.TrustedKey {
+	f.record("read the key of " + options["host"])
+	if f.asked != nil {
+		f.asked()
+	}
+	return f.keysAt
+}
+
+func (f *fake) KeysAdded(addresses []string) { f.record("keys of " + strings.Join(addresses, ", ")) }
 
 func (f *fake) NewSetup(_ context.Context, c store.Connection) (Setup, error) {
 	return f.setup(c, false)
@@ -184,6 +203,10 @@ func (q fakeQueue) InTrash(_ context.Context, id string) (int, error) {
 	return q.inTrash[id], q.trashErr
 }
 
+func (q fakeQueue) Uses(_ context.Context, id string) (wire.Uses, error) {
+	return q.uses[id], q.queueErr
+}
+
 func (q fakeQueue) Changed(id string) { q.record("changed " + id) }
 
 func (q fakeQueue) ForgetTrash(_ context.Context, id string) error {
@@ -205,6 +228,12 @@ func newService() (*Service, *fake) {
 	s := New(f, fakeRuntime{f}, f, fakeQueue{f})
 	s.hasLocal = true
 	return s, f
+}
+
+// whereIs returns what a client has seen of a connection, and needs to change a secret.
+func whereIs(s *Service, id string) string {
+	c, _ := s.Get(id)
+	return c.Where
 }
 
 func wantCode(t *testing.T, err error, want wire.Code) *wire.Error {
@@ -517,7 +546,7 @@ func TestUpdate(t *testing.T) {
 		}
 		return prepare(c)
 	}
-	got, err := s.Update(t.Context(), "c_1", wire.ConnectionChange{Options: map[string]string{"user": "you", "pass": secret}})
+	got, err := s.Update(t.Context(), "c_1", wire.ConnectionChange{Options: map[string]string{"user": "you", "pass": secret}, Where: whereIs(s, "c_1")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -541,10 +570,9 @@ func TestUpdate(t *testing.T) {
 		code    wire.Code
 		field   string
 	}{
-		"another server":     {"c_1", map[string]string{"host": "example.com", "pass": secret}, wire.CodeOptionDenied, "host"},
-		"another address":    {"c_1", map[string]string{"url": "https://example.com"}, wire.CodeOptionDenied, "url"},
+		"another server":     {"c_1", map[string]string{"host": "example.com", "pass": secret}, wire.CodeSecretsRequired, ""}, // mixed is a secret too
+		"another address":    {"c_1", map[string]string{"url": "https://example.com"}, wire.CodeSecretsRequired, ""},
 		"another way":        {"c_1", map[string]string{"jump": "c_2"}, wire.CodeOptionDenied, "jump"},
-		"a program":          {"c_1", map[string]string{"command": "id"}, wire.CodeOptionDenied, "command"},
 		"an unknown option":  {"c_1", map[string]string{"not_listed": "x"}, wire.CodeOptionInvalid, "not_listed"},
 		"an empty password":  {"c_1", map[string]string{"pass": ""}, wire.CodeOptionInvalid, "pass"},
 		"nothing":            {"c_1", nil, wire.CodeBadRequest, "options"},
@@ -555,7 +583,7 @@ func TestUpdate(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, f := add()
 			f.prepare = func(store.Connection) (map[string]string, error) { return nil, broken }
-			_, err := s.Update(t.Context(), test.id, wire.ConnectionChange{Options: test.options})
+			_, err := s.Update(t.Context(), test.id, wire.ConnectionChange{Options: test.options, Where: whereIs(s, "c_1")})
 			e := wantCode(t, err, test.code)
 			if name == "a sign-in question" && !strings.Contains(e.Message, "POST /v1/drafts") {
 				t.Errorf("the text does not say how the new value gets there: %s", e.Message)
@@ -573,7 +601,7 @@ func TestUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = s.Update(t.Context(), "c_2", wire.ConnectionChange{Options: map[string]string{"client_id": "new"}})
-	if e := wantCode(t, err, wire.CodeOptionDenied); !strings.Contains(e.Message, "POST /v1/drafts") || e.Details == nil || e.Details.Field != "client_id" {
+	if e := wantCode(t, err, wire.CodeSetupRequired); !strings.Contains(e.Message, "POST /v1/drafts") || e.Details == nil || e.Details.Field != "client_id" {
 		t.Errorf("the text does not say how another client id gets there: %s, %+v", e.Message, e.Details)
 	}
 
@@ -650,8 +678,8 @@ func TestPassphraseEndsTheUseOfTheAgent(t *testing.T) {
 			f.setup = func(store.Connection, bool) (Setup, error) {
 				return nil, wire.Errorf(wire.CodeBadRequest, "it is asked")
 			}
-			_, draftErr := s.CreateDraft(t.Context(), wire.NewDraft{Connection: "c_1", Options: test.change})
-			_, err := s.Update(t.Context(), "c_1", wire.ConnectionChange{Options: test.change})
+			_, draftErr := s.CreateDraft(t.Context(), wire.NewDraft{Connection: "c_1", Options: test.change, Where: whereIs(s, "c_1")})
+			_, err := s.Update(t.Context(), "c_1", wire.ConnectionChange{Options: test.change, Where: whereIs(s, "c_1")})
 			if test.refused == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -695,7 +723,7 @@ func TestPassphraseEndsTheUseOfTheAgent(t *testing.T) {
 			var draft store.Connection
 			prepare := f.prepare
 			f.prepare = func(c store.Connection) (map[string]string, error) { draft = c; return prepare(c) }
-			if _, err := s.Update(t.Context(), "c_1", wire.ConnectionChange{Options: test.change}); err != nil {
+			if _, err := s.Update(t.Context(), "c_1", wire.ConnectionChange{Options: test.change, Where: whereIs(s, "c_1")}); err != nil {
 				t.Fatal(err)
 			}
 			c, _ := f.Store.Connection("c_1")
@@ -762,8 +790,8 @@ func TestKeyFileThatDoesNotAnswer(t *testing.T) {
 			t.Fatal(err)
 		}
 		typed := map[string]string{"key_file_pass": secret}
-		_, err := s.Update(t.Context(), "c_1", wire.ConnectionChange{Options: typed})
-		_, draftErr := s.CreateDraft(t.Context(), wire.NewDraft{Connection: "c_1", Options: typed})
+		_, err := s.Update(t.Context(), "c_1", wire.ConnectionChange{Options: typed, Where: whereIs(s, "c_1")})
+		_, draftErr := s.CreateDraft(t.Context(), wire.NewDraft{Connection: "c_1", Options: typed, Where: whereIs(s, "c_1")})
 		for _, err := range []error{err, draftErr} {
 			if e := wantCode(t, err, wire.CodeRemoteTimeout); !strings.Contains(e.Message, "/net/id") {
 				t.Errorf("%v does not name the file", err)
@@ -990,7 +1018,7 @@ func TestLockedStore(t *testing.T) {
 	wantCode(t, err, wire.CodeStoreLocked)
 	_, err = s.Update(t.Context(), "c_1", wire.ConnectionChange{Label: new("x")})
 	wantCode(t, err, wire.CodeStoreLocked)
-	_, err = s.Copy("c_1", wire.NewCopy{Label: "x"})
+	_, err = s.Copy(t.Context(), "c_1", wire.NewCopy{Label: "x"})
 	wantCode(t, err, wire.CodeStoreLocked)
 	wantCalls(t, f)
 }

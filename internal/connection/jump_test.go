@@ -166,7 +166,7 @@ func TestSignInWithoutItsWay(t *testing.T) {
 	if err := f.Store.Add(through("c_1", "1", "jump", "c_gone")); err != nil {
 		t.Fatal(err)
 	}
-	_, err := s.Update(t.Context(), "c_1", wire.ConnectionChange{Options: map[string]string{"pass": secret}})
+	_, err := s.Update(t.Context(), "c_1", wire.ConnectionChange{Options: map[string]string{"pass": secret}, Where: whereIs(s, "c_1")})
 	wantJump(t, "a new password", err, "c_gone")
 	_, err = s.CreateDraft(t.Context(), wire.NewDraft{Connection: "c_1"})
 	wantJump(t, "a new sign-in", err, "c_gone")
@@ -329,7 +329,7 @@ func TestNewSignInOfAServerInBetween(t *testing.T) {
 	draftTest(t, func(t *testing.T, s *Service, f *fake, p *fakeSetup) {
 		addWays(t, f)
 		goOn := []string{"replace c_gate", "changed c_inner", "changed c_second", "changed c_gate"}
-		if _, err := s.Update(t.Context(), "c_gate", wire.ConnectionChange{Options: map[string]string{"pass": secret}}); err != nil {
+		if _, err := s.Update(t.Context(), "c_gate", wire.ConnectionChange{Options: map[string]string{"pass": secret}, Where: whereIs(s, "c_gate")}); err != nil {
 			t.Fatal(err)
 		}
 		wantCalls(t, f, append([]string{"validate", "prepare"}, goOn...)...)
@@ -341,7 +341,7 @@ func TestNewSignInOfAServerInBetween(t *testing.T) {
 		wantCalls(t, f, goOn...)
 
 		f.calls, f.replaceErr = nil, wire.Errorf(wire.CodeStoreSaveFailed, "disk full")
-		_, err = s.Update(t.Context(), "c_gate", wire.ConnectionChange{Options: map[string]string{"pass": secret}})
+		_, err = s.Update(t.Context(), "c_gate", wire.ConnectionChange{Options: map[string]string{"pass": secret}, Where: whereIs(s, "c_gate")})
 		wantCode(t, err, wire.CodeStoreSaveFailed)
 		wantCalls(t, f, "validate", "prepare", "replace c_gate")
 	})

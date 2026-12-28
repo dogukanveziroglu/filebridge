@@ -1237,6 +1237,29 @@ test('a file in the tree of the fake disk is no place for a folder', async () =>
   expect(await said('/note is a file. Choose an empty folder.')).toBeDefined()
 })
 
+test('a folder that was chosen before the connection leads to another server is looked for there', async () => {
+  await show()
+  await use('Backup server')
+  await user.click(screen.getByRole('radio', { name: 'One folder' }))
+  await user.click(await screen.findByRole('button', { name: 'daily' }))
+  await screen.findByRole('group', { name: 'Folders in daily' })
+  await waitFor(() => expect(screen.queryByText(/Reading the folder/)).toBeNull())
+  const server = connection('Backup server')
+  server.tree = folder({ other: folder({}) })
+  await act(() => store.changeConnection(server.id, { options: { user: 'anna' }, same_files: true }))
+  await finish()
+  await waitFor(() => expect(field('Folder').getAttribute('aria-invalid')).toBe('true'))
+  expect(fake.volumes.list()).toEqual([])
+  // A whole path is read from the folder in which the connection begins now.
+  await act(() => store.changeConnection(server.id, { root: '/volume1', same_files: true }))
+  await fillIn('Folder', '/volume1/other')
+  await user.tab()
+  await screen.findByRole('group', { name: 'Folders in other' })
+  await finish()
+  await line('/home/user/filebridge/other')
+  expect(fake.volumes.list()).toMatchObject([{ path: 'other' }])
+})
+
 test.each(['Change the sign-in of Backup server', 'Use as a folder: Backup server'])('a late question about a server takes no keys from “%s”', async (name) => {
   const mount = holdMounts()
   await show()

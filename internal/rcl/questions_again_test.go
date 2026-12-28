@@ -260,6 +260,21 @@ func TestSignInAgainWithNewValues(t *testing.T) {
 	}
 }
 
+// Whoever takes their own client id away signs in with the one of rclone. With the old secret, the service would refuse that at the end.
+func TestSignInAgainWithoutAClientID(t *testing.T) {
+	testcloud.HoldPort(t)
+	cloud := useCloud(t)
+	r, _ := testRuntime(t, nil)
+	saved := map[string]string{"client_id": "old-id", "client_secret": "old-secret", "token": cloud.Token(false, true)}
+	s := beginWith(t, r, cloud, "dropbox", saved, map[string]string{"client_id": ""})
+	s.signIn()
+	got := s.result()
+	secret, isGone := got["client_secret"]
+	if id, isThere := got["client_id"]; id != "" || !isThere || secret != "" || !isGone || got["token"] == "" {
+		t.Errorf("it changes %q", got)
+	}
+}
+
 // Some services have one token for each user and give the same one again, such as Seafile. The new sign-in has worked then.
 func TestSameTokenAgain(t *testing.T) {
 	testcloud.HoldPort(t)
@@ -289,7 +304,7 @@ func TestSameTokenAgain(t *testing.T) {
 	if got := s.result(); !maps.Equal(got, map[string]string{"auth_token": "sea-token"}) {
 		t.Errorf("seafile: %q", got)
 	}
-	if err := r.Edit("c_1", withOptions(s.result())); err != nil {
+	if err := r.Edit("c_1", nil, withOptions(s.result())); err != nil {
 		t.Error(err)
 	}
 	if c, _ := stored.Connection("c_1"); !maps.Equal(c.Options, saved) {
@@ -385,7 +400,7 @@ func TestSugarSyncForgetsTheOldSignIn(t *testing.T) {
 		s.answer("right")
 		return s.result()
 	}
-	if err := r.Edit("c_1", withOptions(signIn(saved))); err != nil {
+	if err := r.Edit("c_1", nil, withOptions(signIn(saved))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.List(t.Context(), "c_1", ""); err != nil {
@@ -570,5 +585,31 @@ func TestPutBackKeepsTheToken(t *testing.T) {
 	got := r.config.section(s.section)
 	if got["token"] != "two" || got["user"] != "me" || got["code"] != "" {
 		t.Errorf("%q", got)
+	}
+}
+
+// New options come with the new sign-in. An empty one takes an option away, and a session of another account does not go on.
+func TestSignInAgainWithOtherOptions(t *testing.T) {
+	testcloud.HoldPort(t)
+	cloud := useCloud(t)
+	r, _ := testRuntime(t, nil)
+	s := beginWith(t, r, cloud, "drive", map[string]string{"client_id": "a", "scope": "drive.readonly", "team_drive": "team9", "token": cloud.Token(false, true)},
+		map[string]string{"scope": "drive", "team_drive": "", "root_folder_id": "folder9"})
+	s.signIn()
+	got := s.result()
+	if delete(got, "token"); !maps.Equal(got, map[string]string{"scope": "drive", "team_drive": "", "root_folder_id": "folder9"}) {
+		t.Errorf("the new sign-in changes %q", got)
+	}
+
+	saved := map[string]string{"apple_id": "me@example.com", "password": obscure.MustObscure("x"), "trust_token": "trusted", "cookies": "old", "_auth_session": "old"}
+	for typed, keeps := range map[string]bool{"password": true, "apple_id": false} {
+		again, err := r.SetupAgain(t.Context(), store.Connection{ID: "c_2", Type: "iclouddrive", Options: saved}, map[string]string{typed: "you@example.com"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if now := r.config.section(again.section); (now["cookies"] != "") != keeps || (now["_auth_session"] != "") != keeps || now["trust_token"] != "" {
+			t.Errorf("with another %s, the sign-in begins with %q", typed, now)
+		}
+		again.Close()
 	}
 }

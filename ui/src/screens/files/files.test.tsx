@@ -150,6 +150,37 @@ test('the path field stays while the user is in another window, and goes at a cl
   expect(address()['left']).toBe('local:home')
 })
 
+test('once a connection leads somewhere else, nothing of the old one can be used under its name', async () => {
+  show(documents, `${backup}:`)
+  await user.click(await row('Right', 'daily'))
+  const isUsable = () => !pane('Right').getByRole<HTMLButtonElement>('button', { name: /^Delete/ }).disabled
+  expect(isUsable()).toBe(true)
+  const nas = fake.connections.find(({ id }) => id === backup)
+  if (!nas) throw new Error('there is no such connection')
+
+  // After a new start of the engine, the mark is another one, and nothing has changed.
+  nas.where = 'w_5'
+  act(() => store.refresh())
+  await waitFor(() => expect(store.getState().connections.data?.find(({ id }) => id === backup)?.where).toBe('w_5'))
+  expect((await row('Right', 'daily')).getAttribute('aria-selected')).toBe('true')
+
+  let answer = () => {}
+  const isSlow = new Promise<void>((resolve) => (answer = resolve))
+  const read = store.client.files.bind(store.client)
+  vi.spyOn(store.client, 'files').mockImplementation(async (...what) => {
+    await isSlow
+    return read(...what)
+  })
+  nas.tree = folder({ daily: folder({}), 'other.txt': file(1) })
+  await act(() => store.changeConnection(backup, { options: { user: 'anna' }, same_files: true }))
+  await waitFor(() => expect(pane('Right').queryByRole('row', { name: /^daily/ })).toBeNull())
+  expect(isUsable()).toBe(false)
+  answer()
+  expect((await row('Right', 'daily')).getAttribute('aria-selected')).toBe('false')
+  await row('Right', 'other.txt')
+  expect(isUsable()).toBe(false)
+})
+
 test('the button copies exactly the selected rows, and shows the transfer', async () => {
   show(documents, `${backup}:photos`)
   await user.click(await row('Left', 'Contracts'))

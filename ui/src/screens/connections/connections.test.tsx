@@ -663,7 +663,7 @@ test('a password that was changed at the server is entered again, and the connec
   await user.click(button('Save and check', dialog))
   await within(broken).findByText('Works')
   expect(screen.queryByRole('dialog')).toBeNull()
-  expect(requests('PATCH /v1/connections/')).toEqual([{ options: { pass: 'new one' } }])
+  expect(requests('PATCH /v1/connections/')).toEqual([{ options: { pass: 'new one' }, where: 'w_1' }])
   expect(requests('DELETE')).toEqual([])
   expect(document.body.innerHTML).not.toContain('new one')
 })

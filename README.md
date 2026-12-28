@@ -52,7 +52,7 @@ What it cannot do yet:
   leads to another one,
 - open or preview a file on the screens,
 - show a server as a folder on macOS and Windows, and let programs save in the folder of an object store,
-- change the server of a connection or most of its other options: remove it and add it again, after its
+- change the server through which a connection is reached: remove it and add it again, after its
   transfers have ended or were cancelled,
 - copy permissions, or symbolic links of this computer, which are skipped and named,
 - connect without encryption (plain FTP, `http://`), except to this computer,
@@ -534,12 +534,39 @@ what it leads to.
 terminal, it reads one line for each secret instead. `--json` prints the engine's answers
 as they are, one in each line. `--help` explains every command.
 
+### Another server, user or folder
+
+A connection can lead somewhere else and keep its ID, for example after a server got a new address:
+
+```
+./filebridge connections change NAS -o host=nas2.example                 # or port=2222, or user=anna
+./filebridge connections change NAS --root /volume1/photos --same-files
+./filebridge connections change NAS -o concurrency=4                     # every option of "providers sftp"
+./filebridge connections copy NAS --label "NAS 2" -o host=other.example --secret pass
+```
+
+- **A saved password goes only to the server for which you have entered it.** For another one, enter it again.
+  filebridge knows an SSH server by its key: if only the address is new, the password stays, and nobody asks
+  about the key again, also not for the servers behind it.
+- **What depends on a connection stays with its files.** As long as transfers, things in the trash or folders of
+  this computer belong to it, filebridge asks whether the same files are at the new place. `--same-files` says
+  yes, and everything goes on there. If other files are there, make a second connection with `copy`.
+- **Nothing becomes public by accident.** An option such as `acl=public-read` lets everybody on the internet read
+  what you upload. It needs `--make-public`, also in a new connection, and an import leaves it out.
+
+On the screens, *More* (the three dots next to a connection) has *Change…*. Below the name and the notes are the
+server, the folder and all other settings. If something belongs to the connection, such as a transfer, *Save* asks
+whether the same files are at the new place. *Save as a new connection* in that question makes a second one with
+everything that you have typed, and the first stays as it is. If nothing belongs to it, *Save* changes the connection
+itself, so begin with *Duplicate…* if you want to keep both. A service where you sign in in the browser may ask you to
+sign in again.
+
 ### Names, notes and groups
 
-On the screens, *More* (the three dots next to a connection) has *Change…* for its name, a note, its groups and
-two folders: the one that is shown first, and the one for downloads. *Open* shows both, side by side.
-*Duplicate…* makes a second connection to the same server. Above the list are a search, which looks at the notes
-too, the groups, the order, such as *Last used*, and *Short rows*.
+On the screens, *Change…* also has the name of a connection, a note, its groups and two folders: the one that is
+shown first, and the one for downloads. *Open* shows both, side by side. *Duplicate…* makes a second connection to
+the same server. Above the list are a search, which looks at the notes too, the groups, the order, such as *Last
+used*, and *Short rows*.
 
 The commands below `connections` take the whole name of a connection in place of its ID, as long as only one
 has it:

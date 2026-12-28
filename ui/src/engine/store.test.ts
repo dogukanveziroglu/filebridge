@@ -640,7 +640,7 @@ test('connections that are added, changed and deleted here show up at once', asy
   expect(store.getState().connections.data?.at(-1)?.id).toBe(added.id)
   await store.deleteConnection(added.id)
   expect(store.getState().connections.data?.some((c) => c.id === added.id)).toBe(false)
-  const changed = await store.changeConnection('c_k3v7m2q9ab4x', { options: { user: 'other', pass: 'new' } })
+  const changed = await store.changeConnection('c_k3v7m2q9ab4x', { options: { user: 'other', pass: 'new' }, where: 'w_1', same_files: true })
   expect(changed.options['user']).toEqual({ value: 'other' })
   expect(store.getState().connections.data?.find((c) => c.id === changed.id)).toEqual(changed)
   await expect(store.deleteConnection('local')).rejects.toMatchObject({ code: 'bad_request' })

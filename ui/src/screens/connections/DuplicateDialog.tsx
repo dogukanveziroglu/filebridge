@@ -1,18 +1,30 @@
 import { useLayoutEffect, useRef, useState } from 'react'
+import { stay } from '../../app/router'
 import { Button } from '../../components/Button'
 import { Dialog } from '../../components/Dialog'
 import { ErrorPanel } from '../../components/ErrorPanel'
 import { TextField } from '../../components/Field'
+import { toast } from '../../components/Toast'
 import { type EngineError, isUnsure, toEngineError } from '../../engine/errors'
 import { useConnections, useEngine } from '../../engine/hooks'
 import { isOnlyAWay } from '../../engine/jump'
 import { hasOneHolder } from '../../engine/signin'
 import type { Connection, ConnectionCopy } from '../../engine/types'
+import { isElsewhere } from '../../lib/focus'
 import { sentence, visibleText } from '../../lib/text'
-import { copyName, rootHint } from './texts'
+import { copyName, leftText, rootHint } from './texts'
 
 /** Makes a second connection to the same server, with the same sign-in if two can use it. The passwords stay inside of the engine. */
-export function DuplicateDialog({ connection, onMade, onClose }: { connection: Connection; onMade: (made: ConnectionCopy) => void; onClose: () => void }) {
+export function DuplicateDialog({
+  connection,
+  onMade,
+  onClose,
+}: {
+  connection: Connection
+  /** `isHere` tells whether the user has stayed since the engine was asked. */
+  onMade: (made: ConnectionCopy, isHere: () => boolean) => void
+  onClose: () => void
+}) {
   const engine = useEngine()
   const { data } = useConnections()
   const [label, setLabel] = useState(() => copyName(connection.label, (data ?? []).map((each) => each.label)))
@@ -27,19 +39,24 @@ export function DuplicateDialog({ connection, onMade, onClose }: { connection: C
   const problemOf = (field: string) => (problem?.field === field ? problem.text : undefined)
   const make = async () => {
     if (busy) return
+    const from = document.activeElement
+    const page = name.current
+    const isHere = stay()
     setBusy(true)
     setProblem(null)
     setError(null)
     try {
-      onMade(await engine.copyConnection(connection.id, { label, ...(root !== connection.root && { root }) }))
+      // With the folder also if it is the one of the first connection: another program can have changed that since the list was read.
+      onMade(await engine.copyConnection(connection.id, { label, root }), isHere)
     } catch (err) {
       setBusy(false)
       const failure = toEngineError(err)
       const { field } = failure.details ?? {}
-      if (field === 'label' || field === 'root') {
+      if (!page?.isConnected) toast({ text: leftText(connection, failure, 'copy'), tone: 'danger' })
+      else if (field === 'label' || field === 'root') {
         setProblem({ field, text: sentence(failure.message) })
         const at = field === 'label' ? name : folder
-        at.current?.focus()
+        if (!isElsewhere(from)) at.current?.focus()
       } else setError(failure)
       if (failure.code === 'not_found' || isUnsure(failure)) engine.refresh()
     }

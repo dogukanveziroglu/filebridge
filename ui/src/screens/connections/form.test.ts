@@ -4,6 +4,7 @@ import type { Connection, Field, Provider } from '../../engine/types'
 import { forms } from '../../fake/providers'
 import { noDetails } from '../../fake/world'
 import {
+  changeableOf,
   changesOf,
   choicesOf,
   draftOf,
@@ -14,6 +15,7 @@ import {
   needsConnection,
   newClientFields,
   newClientProblems,
+  newOptions,
   optionsOf,
   ownClientFields,
   placeOf,
@@ -22,6 +24,7 @@ import {
   secretIsMissing,
   sectionsOf,
   signInFields,
+  valuesOf,
   variantOf,
   willAsk,
   withValue,
@@ -398,4 +401,31 @@ test('only who signs in and the secrets of a saved connection can be entered aga
   const options = { account: { value: '1' }, key: { set: true } }
   expect(names(signInFields({ type: 'b2', title: '', fields }, { options }))).toEqual(['account', 'key'])
   expect(names(signInFields({ type: 'azureblob', title: '', fields }, { options }))).toEqual(['key'])
+  // The password belongs to the Apple ID.
+  const iCloud = { type: 'iclouddrive', title: '', fields: [made('apple_id'), made('password', { class: 'secret' }), made('trust_token', { class: 'secret' })] }
+  const saved = { apple_id: { value: 'me@example.com' }, password: { set: true }, trust_token: { set: true } }
+  expect(names(signInFields(iCloud, { options: saved }))).toEqual(['apple_id', 'password'])
+})
+
+test('of a saved connection, only what is new is sent, and what the new service does not have goes', () => {
+  const s3 = form('s3')
+  // A program that wrote the options before can have a default among them, and "True".
+  const saved = { options: { provider: { value: 'AWS' }, region: { value: 'eu-central-1' }, env_auth: { value: 'False' }, secret_access_key: { set: true } } }
+  const before = valuesOf(s3, saved)
+  expect(newOptions(s3, before, before)).toEqual({})
+  const minio = withValue(s3, before, field(s3, 'provider'), 'Minio')
+  const endpoint = s3.fields.find((each) => each.name === 'endpoint' && matches(each.provider, 'Minio'))
+  if (!endpoint) throw new Error('Minio has no address')
+  expect(newOptions(s3, before, { ...minio, [keyOf(endpoint)]: 'https://s3.example.com', secret_access_key: 'typed' })).toEqual({
+    provider: 'Minio',
+    region: '',
+    endpoint: 'https://s3.example.com',
+    secret_access_key: 'typed',
+  })
+  // Neither a secret that was typed and taken back, nor a value that is there already.
+  expect(newOptions(s3, before, { ...before, secret_access_key: '' })).toEqual({})
+
+  const fields = [made('client_id'), made('token', { class: 'secret' }), made('jump', { class: 'through' }), made('description', { advanced: true })]
+  const { main, advanced } = changeableOf({ type: 'drive', title: 'Google Drive', fields }, {})
+  expect(names([...main, ...advanced])).toEqual(['client_id'])
 })

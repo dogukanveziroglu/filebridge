@@ -114,7 +114,8 @@ func (s *screens) browse(name string, answers map[string]func() any) {
 	browser := exec.CommandContext(s.t.Context(), "node", "node_modules/@playwright/test/cli.js", "test", name+".spec.ts",
 		"--output", "node_modules/e2e-results/"+name)
 	browser.Dir = filepath.Join(root, "ui")
-	browser.Env = append(os.Environ(), "FILEBRIDGE_E2E="+control.URL)
+	// Playwright writes what it has compiled into one folder for all, and another run can read a file there that is only half written.
+	browser.Env = append(os.Environ(), "FILEBRIDGE_E2E="+control.URL, "PWTEST_CACHE_DIR="+s.t.TempDir())
 	var out bytes.Buffer
 	browser.Stdout, browser.Stderr = &out, &out
 	testssh.EndWithTests(browser)
@@ -559,7 +560,7 @@ func TestVolumeInBrowser(t *testing.T) {
 		},
 		"answer": func() any { server.Unfreeze(); return nil },
 		"refuse": func() any {
-			if err := s.do(http.MethodPatch, "/v1/connections/"+id, wire.ConnectionChange{Options: map[string]string{"pass": wrong}}, nil); err != nil {
+			if _, err := s.change(id, wire.ConnectionChange{Options: map[string]string{"pass": wrong}}); err != nil {
 				t.Error(err)
 			}
 			if out, err := exec.Command("ls", place).CombinedOutput(); err == nil {
@@ -570,5 +571,32 @@ func TestVolumeInBrowser(t *testing.T) {
 	})
 	if left := readTree(t, home); len(left) != 1 || len(s.volumes()) != 0 {
 		t.Errorf("left are %v and %+v", left, s.volumes())
+	}
+}
+
+// A server gets another address, and later somebody wants another server; ui/e2e/change.spec.ts.
+func TestChangeInBrowser(t *testing.T) {
+	s := startScreens(t)
+	old := testssh.Start(t, testssh.Config{})
+	other := testssh.Start(t, testssh.Config{HostKeys: []ssh.Signer{testssh.NewKey(t, ssh.KeyAlgoED25519)}})
+	old.WriteFile("/gone.txt", "x")
+	options := old.Options()
+	first, second, third := startRelay(t, old.Addr()), startRelay(t, old.Addr()), startRelay(t, old.Addr())
+	options["port"] = first.port()
+	p := &place{engine: s.engine, connection: s.addTrustedWith(options), remote: true}
+	s.whole(p.remove(p.sources("gone.txt")...), 1)
+	first.stop()
+	_, port, _ := net.SplitHostPort(other.Addr())
+	s.browse("change", map[string]func() any{
+		"places": func() any {
+			return map[string]string{"label": p.label(), "moved": second.port(), "again": third.port(), "other": port, "password": testssh.Password}
+		},
+		"logins": func() any { return other.LoginAttempts() },
+	})
+	if n := old.WrongPasswords() + other.WrongPasswords(); n != 0 {
+		t.Errorf("%d wrong passwords", n)
+	}
+	if c := s.connection(p.connection); c.Options["port"].Value != third.port() {
+		t.Errorf("the connection is %+v", c)
 	}
 }

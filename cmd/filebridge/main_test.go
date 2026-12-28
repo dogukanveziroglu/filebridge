@@ -132,13 +132,16 @@ func (f *fakeEngine) Get(id string) (wire.Connection, error) {
 
 func (f *fakeEngine) Update(_ context.Context, id string, c wire.ConnectionChange) (wire.Connection, error) {
 	f.changed, f.change = c.Options, c
+	if e, ok := errors.AsType[*wire.Error](f.noChange); ok && e.Code == wire.CodeSecretsRequired && c.Options[e.Details.Fields[0]] != "" {
+		return f.Get(id)
+	}
 	if f.noChange != nil {
 		return wire.Connection{}, f.noChange
 	}
 	return f.Get(id)
 }
 
-func (f *fakeEngine) Copy(id string, n wire.NewCopy) (wire.ConnectionCopy, error) {
+func (f *fakeEngine) Copy(_ context.Context, id string, n wire.NewCopy) (wire.ConnectionCopy, error) {
 	f.copied, f.copyOf = n, id
 	return wire.ConnectionCopy{Connection: wire.Connection{ID: "c_copy", Label: n.Label}, Notes: f.copyNotes}, nil
 }

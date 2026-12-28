@@ -2,7 +2,7 @@ import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRe
 import { Button } from '../../components/Button'
 import { Checkbox, TextField } from '../../components/Field'
 import { toast } from '../../components/Toast'
-import { type EngineError, errorTitle, fromPayload, toEngineError } from '../../engine/errors'
+import { type EngineError, errorTitle, fromPayload, isUnsure, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
 import { isOnlyAWay } from '../../engine/jump'
 import { takesClient, usesBrowser } from '../../engine/signin'
@@ -11,6 +11,8 @@ import { Icon } from '../../icons/Icon'
 import { isElsewhere } from '../../lib/focus'
 import { plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
+import { type Agreed, type Filled, questionIn } from './change'
+import { ChangeQuestion } from './ChangeQuestion'
 import styles from './ConnectionForm.module.css'
 import { FieldControl } from './FieldControl'
 import {
@@ -34,11 +36,12 @@ import {
   variantField,
   variantOf,
   willAsk,
+  without,
   withValue,
 } from './form'
 import { SaveError } from './SaveError'
 import { SignInSteps } from './SignInSteps'
-import { labelOf, refusedBecause, rootHint, shortName } from './texts'
+import { labelOf, leftText, refusedBecause, rootHint, shortName } from './texts'
 import { Through } from './Through'
 import { type DraftKeeper, unseen } from './useDraftKeeper'
 
@@ -51,6 +54,7 @@ export function ConnectionForm({
   name,
   replaces,
   replaced,
+  filled,
   drafts,
   onCreated,
   onAdded,
@@ -63,18 +67,20 @@ export function ConnectionForm({
   replaces: Connection | undefined
   /** The id of the connection that the address wants to replace. It says nothing about whether that one has worked. */
   replaced: string | null
+  /** What was typed for another connection, which stays as it is. */
+  filled: Filled | null
   drafts: DraftKeeper
   /** At once, also when the user has left the page meanwhile. */
   onCreated: (id: string) => void
   /** A server on the way to this one was saved. The page stays. */
   onAdded: (id: string) => void
-  /** Leaves the page. */
-  onDone: () => void
+  /** Leaves the page, for the new connection in the list. */
+  onDone: (id: string) => void
   onCancel: () => void
 }) {
   const engine = useEngine()
   const [{ draft: start, secrets }] = useState(() =>
-    replaces ? draftOf(form, replaces) : { draft: emptyDraft(form), secrets: [] },
+    replaces ? draftOf(form, replaces) : (filled ?? { draft: emptyDraft(form), secrets: [] }),
   )
   const [label, setLabel] = useState(start.label)
   const [root, setRoot] = useState(start.root)
@@ -82,11 +88,14 @@ export function ConnectionForm({
   const [problems, setProblems] = useState<Problems>({})
   const [error, setError] = useState<EngineError | null>(null)
   const [busy, setBusy] = useState(false)
-  const [saved, setSaved] = useState(false)
+  const [saved, setSaved] = useState<string | null>(null)
   /** The provider has questions. While the address has this draft, or one from before, the steps take the place of the form. */
   const [asked, setAsked] = useState<Draft | null>(null)
+  /** To what the user has said yes for it. */
+  const [agreed, setAgreed] = useState<Agreed>({})
+  const [question, setQuestion] = useState<EngineError | null>(null)
   const ownClient = needsOwnClient(form)
-  const [shared, setShared] = useState(replaces !== undefined && ownClient && !start.values['client_id'])
+  const [shared, setShared] = useState((replaces !== undefined || filled !== null) && ownClient && !start.values['client_id'])
   const element = useRef<HTMLFormElement>(null)
 
   const variant = variantOf(form, values)
@@ -104,7 +113,7 @@ export function ConnectionForm({
   // the user back from the screen that they have gone to while the engine was busy.
   const done = useEffectEvent(onDone)
   useEffect(() => {
-    if (saved) done()
+    if (saved !== null) done(saved)
   }, [saved])
 
   // Not after every change of a field, so only when there are new problems from a try to save.
@@ -114,21 +123,40 @@ export function ConnectionForm({
     if (tries > 0 && mayMove.current) element.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
   }, [tries])
 
-  /** Leads to the first problem. After an answer, `from` is what had the focus when the engine was asked. */
+  /** What had the focus when the engine was asked. */
+  const asker = useRef<Element | null>(null)
+  /** Leads to the first problem. After an answer, `from` is that. */
   const refuse = (found: Problems, from = document.activeElement) => {
     mayMove.current = !isElsewhere(from)
     setProblems(found)
     setTries((n) => n + 1)
   }
 
-  const begin = (): Promise<Draft> => {
+  const begin = (yes: Agreed): Promise<Draft> => {
     const options = optionsOf(form, values)
     if (shared) for (const field of ownClientFields(form)) delete options[field.name]
-    return engine.client.createDraft({ label, type: form.type, root, options } satisfies NewDraft)
+    return engine.client.createDraft({ label, type: form.type, root, options, ...yes } satisfies NewDraft)
   }
 
-  const finish = async (id: string, note: string) => {
-    // It is saved, so nothing may lead back to the form. The list says itself if it cannot be read.
+  /** The form has a field for a note too, and what is in there stays. If nobody can read it, nothing may take its place. */
+  const withNote = async (id: string, created: Connection | void, before: string) =>
+    [(created ?? (await engine.client.connection(id))).note, before].filter(Boolean).join('\n')
+  /** Gives the new connection what a person has chosen for the one from which its form was filled in. */
+  const addWords = async (id: string, created: Connection | void) => {
+    if (!filled) return
+    const { note, start: folder, ...kept } = filled.kept
+    try {
+      // The first folder is one below the root of before.
+      const whole = note === '' ? {} : { note: await withNote(id, created, note) }
+      await engine.changeConnection(id, { ...kept, ...whole, start: root === start.root ? folder : '' })
+    } catch {
+      toast({ text: 'The new connection was saved, but without its note, its groups and the two folders for Files.', tone: 'danger' })
+    }
+  }
+
+  /** Does what is left to do for the new connection, and for the one in whose place it comes. */
+  const complete = async (id: string, note: string) => {
+    // The list says itself if it cannot be read.
     const created = await engine.draftSaved(id).catch(() => engine.refresh())
     onCreated(id)
     // For example that there is no shared drive, so that the connection leads to another place than the user wanted.
@@ -136,12 +164,13 @@ export function ConnectionForm({
       const what = created ? `“${created.label}”` : 'The connection'
       toast({ text: `${what} was saved, but ${shortName(name)} says: ${sentence(note)}`, tone: 'danger' })
     }
+    await addWords(id, created)
     if (replaces) {
       try {
         // What a person has written about the old one goes along, or it would be gone for good. The list can be older than that.
         const old = await engine.client.connection(replaces.id)
         const kept = {
-          ...(old.note !== '' && { note: [created?.note, old.note].filter(Boolean).join('\n') }),
+          ...(old.note !== '' && { note: await withNote(id, created, old.note) }),
           ...(old.groups.length > 0 && { groups: old.groups }),
           ...(old.start !== '' && old.root === root && { start: old.start }), // it is one below the root
           ...(old.download_to !== '' && { download_to: old.download_to }),
@@ -163,13 +192,17 @@ export function ConnectionForm({
         toast({ text, tone: 'danger' })
       }
     }
-    setSaved(true)
+  }
+  const finish = async (id: string, note: string) => {
+    await complete(id, note)
+    setSaved(id) // nothing may lead back to the form
   }
 
-  const save = async () => {
+  const save = async (yes: Agreed = {}) => {
     if (busy) return
-    const from = document.activeElement
+    if (question === null) asker.current = document.activeElement // which gets the focus back after a question
     setError(null)
+    setQuestion(null)
     const found = problemsOf(form, { label, root, values }, shared)
     const told = problems['client_secret'] === secretIsMissing
     if (willAsk(form, values) && !shared && lacksClientSecret(form, values) && !(told && Object.keys(found).length === 0)) {
@@ -180,9 +213,10 @@ export function ConnectionForm({
       return
     }
     setBusy(true)
+    const page = element.current
     let draft: Draft
     try {
-      draft = await begin()
+      draft = await begin(yes)
       // Before the first question, so it is about what stands in the form.
       if (draft.state === 'failed' && draft.error) {
         engine.client.deleteDraft(draft.id).catch(() => {})
@@ -191,9 +225,15 @@ export function ConnectionForm({
     } catch (err) {
       setBusy(false)
       const failure = toEngineError(err)
+      if (!page?.isConnected) {
+        toast({ text: leftText({ label }, failure, 'new'), tone: 'danger' })
+        if (isUnsure(failure)) engine.refresh() // it may be there
+        return
+      }
       const place = placeOf(failure, form, values)
-      if (place === null) setError(failure)
-      else refuse({ [place]: problemText(failure) }, from)
+      if (questionIn(failure)) setQuestion(failure)
+      else if (place === null) setError(failure)
+      else refuse({ [place]: problemText(failure) }, asker.current)
       return
     }
     if (draft.state === 'done' && draft.connection !== null) {
@@ -201,6 +241,7 @@ export function ConnectionForm({
       return
     }
     setBusy(false)
+    setAgreed(yes)
     setAsked(draft)
     drafts.opened(draft.id)
   }
@@ -216,7 +257,7 @@ export function ConnectionForm({
 
   if (drafts.id !== null) {
     const again = async () => {
-      const draft = await begin()
+      const draft = await begin(agreed)
       setAsked(draft)
       drafts.opened(draft.id, true)
     }
@@ -239,6 +280,7 @@ export function ConnectionForm({
             : undefined
         }
         onCancel={onCancel}
+        onFound={(id) => void complete(id, '')}
         onSaved={(id, note) => {
           drafts.closed()
           void finish(id, note)
@@ -247,6 +289,7 @@ export function ConnectionForm({
     )
   }
 
+  const toEnter = new Set(secrets.map(keyOf)) // a form that was read twice has other objects
   const control = (field: Field) => {
     const common = { field, value: values[keyOf(field)], problem: problems[keyOf(field)], onChange: change }
     if (isWay(field)) {
@@ -259,7 +302,7 @@ export function ConnectionForm({
         variant={variant}
         onlyChoices={field === variantField(form)}
         required={isRequired(form, field)}
-        note={secrets.includes(field) && !values[keyOf(field)] ? 'Enter it again.' : undefined}
+        note={toEnter.has(keyOf(field)) && !values[keyOf(field)] ? 'Enter it again.' : undefined}
       />
     )
   }
@@ -332,6 +375,7 @@ export function ConnectionForm({
         control={control}
       />
       {error && <SaveError error={error} />}
+      {question && <ChangeQuestion error={question} onYes={() => void save(questionIn(question) ?? {})} onClose={() => setQuestion(null)} />}
       {asks && <p className={styles['muted']}>{next(form.type, shortName(name))}</p>}
       <div className={styles['buttons']}>
         <Button variant="primary" submit busy={busy}>
@@ -400,7 +444,8 @@ const ownClientHelp: Record<string, string> = {
 }
 
 /** The rarely used settings, folded, with a filter because some providers have more than 60. */
-function Advanced({
+export function Advanced({
+  title = 'Advanced settings',
   fields,
   refused,
   changed,
@@ -408,6 +453,7 @@ function Advanced({
   tries,
   control,
 }: {
+  title?: string
   fields: Field[]
   refused: Field[]
   changed: number
@@ -434,7 +480,7 @@ function Advanced({
       <h2>
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
           <Icon name={open ? 'chevronDown' : 'chevronRight'} />
-          Advanced settings
+          {title}
           <span className={styles['count']}>{changed > 0 ? `${changed} of ${fields.length} changed` : fields.length}</span>
         </button>
       </h2>
@@ -475,10 +521,6 @@ function Advanced({
       )}
     </section>
   )
-}
-
-function without(problems: Problems, key: string): Problems {
-  return Object.fromEntries(Object.entries(problems).filter(([each]) => each !== key))
 }
 
 function problemText(error: EngineError): string {

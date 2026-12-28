@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -25,17 +24,19 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-// This file has the commands for what people choose for a connection beside its options: its name, a note, groups and two folders.
+// This file has the commands for what people choose for a connection beside its options: its name, a note, groups and folders.
 
-// detailFlags are the flags of "connections change" for that.
+// detailFlags are the flags of "connections change" and "connections copy" for that.
 type detailFlags struct {
-	label, note, start, downloadTo string
-	groups                         []string
-	noGroups                       bool
+	label, note, start, downloadTo, root string
+	groups                               []string
+	noGroups, makePublic                 bool
 }
 
 func (f *detailFlags) add(c *cobra.Command) {
 	c.Flags().StringVar(&f.label, "label", "", "the new `name`")
+	c.Flags().StringVar(&f.root, "root", "", "the `path` to start from; no folder above it can be reached")
+	c.Flags().BoolVar(&f.makePublic, "make-public", false, makePublicHelp)
 	c.Flags().StringVar(&f.note, "note", "", "a `text` for people; - reads it from standard input, and \"\" takes it away")
 	c.Flags().StringArrayVar(&f.groups, "group", nil, "put the connection into the group with this `name`; can be repeated, and it leaves all others")
 	c.Flags().BoolVar(&f.noGroups, "no-groups", false, "take the connection out of all groups")
@@ -53,8 +54,15 @@ func (a *app) detailsOf(cmd *cobra.Command, f detailFlags, fromInput bool) (chan
 	case f.note == "-" && fromInput:
 		return change, usageError{errors.New("a note and a secret cannot both come from standard input; use two commands")}
 	}
+	change.MakePublic = f.makePublic
 	if given("label") {
 		change.Label = &f.label
+	}
+	if given("root") {
+		if err := checkUTF8(f.root); err != nil {
+			return change, err
+		}
+		change.Root = &f.root
 	}
 	if given("group") || f.noGroups {
 		change.Groups = new(append([]string{}, f.groups...))
@@ -100,57 +108,6 @@ func (a *app) detailsOf(cmd *cobra.Command, f detailFlags, fromInput bool) (chan
 		}
 	}
 	return change, nil
-}
-
-func isEmpty(change wire.ConnectionChange) bool { return reflect.ValueOf(change).IsZero() }
-
-func (a *app) connectionsCopyCommand() *cobra.Command {
-	var n wire.NewCopy
-	var root string
-	c := &cobra.Command{
-		Use:   "copy ID --label NAME",
-		Short: "Make a second connection like one that is there",
-		Long: `Make a second connection to the same server, with the same sign-in and the same settings. The
-passwords go along inside of the engine. Transfers, the trash and folders of this computer belong
-to the first one only.
-
-With --root, the second one begins at another folder. That is a way to come to a folder above the
-one where the first one begins. The folder that is shown first does not go along then, because it is
-one below the root of the first one.
-
-Box and Jottacloud let only one connection use a sign-in, so sign in to the second one there.`,
-		Example: `  filebridge connections copy NAS --label "NAS, music" --root /srv/music`,
-		Args:    usage(cobra.ExactArgs(1)),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if n.Label == "" {
-				return usageError{errors.New("--label is missing")}
-			}
-			if cmd.Flags().Changed("root") {
-				n.Root = &root
-			}
-			id, err := a.idOf(cmd.Context(), args[0])
-			if err != nil {
-				return err
-			}
-			var made wire.ConnectionCopy
-			if err := a.show(cmd.Context(), http.MethodPost, connectionPath(id, "/copies"), n, &made); err != nil || a.json {
-				return err
-			}
-			c := made.Connection
-			for _, note := range made.Notes {
-				say(a.out, "%s\n", note.Message)
-			}
-			if slices.ContainsFunc(made.Notes, func(n wire.ImportNote) bool { return n.Code == signInLater }) {
-				say(a.out, "Added %s (%s). Sign in with: %s\n", c.ID, c.Label, a.command("connections", "sign-in", c.ID))
-				return nil
-			}
-			say(a.out, "Added %s (%s). Test it with: %s\n", c.ID, c.Label, a.command("connections", "check", c.ID))
-			return nil
-		},
-	}
-	c.Flags().StringVar(&n.Label, "label", "", "the `name` of the new one (required)")
-	c.Flags().StringVar(&root, "root", "", "the `path` to start from (default: that of the first one)")
-	return c
 }
 
 // The orders of the list. The screens have the same.

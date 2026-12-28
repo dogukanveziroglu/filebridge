@@ -155,7 +155,7 @@ func TestPassphraseInPlaceOfTheAgent(t *testing.T) {
 	if _, err := c.Check(t.Context(), "c_nas"); err == nil {
 		t.Fatal("it works without the agent")
 	}
-	if _, err := c.Update(t.Context(), "c_nas", wire.ConnectionChange{Options: map[string]string{"key_file_pass": "open sesame"}}); err != nil {
+	if _, err := c.Update(t.Context(), "c_nas", newSecret(c, "c_nas", map[string]string{"key_file_pass": "open sesame"})); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.Check(t.Context(), "c_nas"); err != nil {
@@ -211,7 +211,7 @@ func TestTransferWaitsForThePassphrase(t *testing.T) {
 	c := n.start(t)
 	enter := func(passphrase string) {
 		t.Helper()
-		if _, err := c.Update(t.Context(), "c_nas", wire.ConnectionChange{Options: map[string]string{"key_file_pass": passphrase}}); err != nil {
+		if _, err := c.Update(t.Context(), "c_nas", newSecret(c, "c_nas", map[string]string{"key_file_pass": passphrase})); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -246,7 +246,7 @@ func TestNewKeyOfAConnection(t *testing.T) {
 	for _, step := range []map[string]string{
 		{"key_pem": locked, "key_file_pass": "open sesame"}, {"key_pem": locked}, {"key_pem": open}, {"key_pem": locked, "key_file_pass": "open sesame"}, {"key_pem": open, "key_file_pass": "x"},
 	} {
-		if _, err := c.Update(t.Context(), "c_nas", wire.ConnectionChange{Options: step}); err != nil {
+		if _, err := c.Update(t.Context(), "c_nas", newSecret(c, "c_nas", step)); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := c.Check(t.Context(), "c_nas"); err != nil {
@@ -264,7 +264,7 @@ func TestPassphraseIsTakenOff(t *testing.T) {
 	c := n.start(t)
 	enter := func(passphrase string) {
 		t.Helper()
-		if _, err := c.Update(t.Context(), "c_nas", wire.ConnectionChange{Options: map[string]string{"key_file_pass": passphrase}}); err != nil {
+		if _, err := c.Update(t.Context(), "c_nas", newSecret(c, "c_nas", map[string]string{"key_file_pass": passphrase})); err != nil {
 			t.Fatal(err)
 		}
 	}

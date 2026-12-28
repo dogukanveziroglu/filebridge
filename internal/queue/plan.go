@@ -27,16 +27,32 @@ func (s *Service) rules(ctx context.Context, r *run, connection string) (Names, 
 		return names, nil
 	}
 	err := s.ask(ctx, r, func() (err error) {
-		names, err = s.files.Names(ctx, connection)
+		names, err = s.learnNames(ctx, connection)
 		return err
 	}, connection)
-	if err != nil {
-		return Names{}, err
+	return names, err
+}
+
+// learnNames asks how a connection compares names, and remembers it. If the user changes the connection meanwhile, it asks again.
+func (s *Service) learnNames(ctx context.Context, connection string) (Names, error) {
+	for {
+		s.mu.Lock()
+		began := s.renewed[connection]
+		s.mu.Unlock()
+		names, err := s.files.Names(ctx, connection)
+		if err != nil {
+			return Names{}, err
+		}
+		s.mu.Lock()
+		isNew := s.renewed[connection] == began
+		if isNew {
+			s.names[connection] = names
+		}
+		s.mu.Unlock()
+		if isNew {
+			return names, nil
+		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.names[connection] = names
-	return names, nil
 }
 
 // list reads a folder.

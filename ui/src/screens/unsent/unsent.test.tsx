@@ -880,6 +880,35 @@ test('names of files cannot pretend to be others', async () => {
   await dialog('Give up “invoice\\u202efdp.exe”?')
 })
 
+/** Leads the server to another one with other files. */
+async function lead(tree: FakeFolder) {
+  const server = fake.connections.find(({ id }) => id === backup)
+  if (!server) throw new Error('no server')
+  server.tree = tree
+  await act(() => store.changeConnection(backup, { options: { user: 'anna' }, same_files: true }))
+}
+
+test('a question about a folder is about the one of the server to which the connection leads now', async () => {
+  saved('daily/a.odt', { state: 'queued', reason: payload('path_not_found', 'nothing is there of what was in this folder before') })
+  await show()
+  await user.click(button('Send it all the same…', await row('a.odt')))
+  await said(/in this folder now: backup-/)
+  await lead(folder({ daily: folder({}) }))
+  await said('There is nothing in this folder now.')
+  expect(screen.queryByText(/backup-/)).toBeNull()
+})
+
+test('another place is chosen at the server to which the connection leads now', async () => {
+  saved('daily/a.odt', { state: 'failed', reason: refused })
+  await show()
+  await user.click(button('Another place…', await row('a.odt')))
+  await user.click(await screen.findByRole('button', { name: 'Go to the folder above' }))
+  await screen.findByRole('button', { name: /^photos/ })
+  await lead(folder({ other: folder({}) }))
+  await screen.findByRole('button', { name: /^other/ })
+  expect(screen.queryByRole('button', { name: /^photos/ })).toBeNull()
+})
+
 test('the way to the connection of a file shows that one, whatever was searched there before', async () => {
   saved('daily/a.odt', { state: 'queued', reason: payload('remote_auth_failed', 'the server refused the sign-in') })
   await show(true)

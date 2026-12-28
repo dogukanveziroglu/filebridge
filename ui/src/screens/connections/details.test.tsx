@@ -8,7 +8,7 @@ import { EngineProvider } from '../../engine/hooks'
 import type { EngineStore } from '../../engine/store'
 import type { FakeEngine } from '../../fake/engine'
 import { daysAgo } from '../../fake/tree'
-import { signedIn } from '../../test/engine'
+import { hold, signedIn } from '../../test/engine'
 import { ConnectionsScreen } from '.'
 
 // Names, notes, groups, folders and duplicates of saved connections, and the list with its search and its orders.
@@ -266,7 +266,7 @@ test('a duplicate works at once, and the user is taken to it', async () => {
   expect(field('Name (required)').selectionEnd).toBe('Backup server 2'.length)
   await user.click(button('Duplicate', dialog))
   const made = await row('Backup server 2')
-  expect(copy.mock.calls).toEqual([[server, { label: 'Backup server 2' }]])
+  expect(copy.mock.calls).toEqual([[server, { label: 'Backup server 2', root: '/srv/backup' }]])
   await atRow('Backup server 2')
   await within(made).findByText('Works')
   // It has the note too, so the search still finds it.
@@ -325,6 +325,26 @@ test('a duplicate that is refused, or whose answer is lost', async () => {
   expect(fake.connections).toHaveLength(before + 1)
   await user.click(button('Cancel'))
   await row('Twice')
+})
+
+test('a duplicate begins where its dialog says, and a late refusal takes the focus from no other field', async () => {
+  show()
+  await row('Backup server')
+  named('Backup server').root = '/volume1' // no event says that
+  await choose('Duplicate…', 'Backup server')
+  const dialog = screen.getByRole('dialog')
+  await user.clear(field('Name (required)'))
+  const go = hold(store.client, 'copyConnection')
+  await user.click(button('Duplicate', dialog))
+  await user.click(field('Folder'))
+  await go()
+  await screen.findByText('A connection needs a label.')
+  expect(document.activeElement).toBe(field('Folder'))
+  expect(field('Folder').value).toBe('/srv/backup')
+  await user.type(field('Name (required)'), 'Second')
+  await user.click(button('Duplicate', dialog))
+  await row('Second')
+  expect(named('Second').root).toBe('/srv/backup')
 })
 
 test('the search, a group and the orders', async () => {

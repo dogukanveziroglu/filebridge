@@ -242,7 +242,7 @@ mounts() {
 		TestVolumeWithProgramsThatSave TestVolumeIsLikeADisk TestVolumeOfAnEngineKilledWhileProgramsSave \
 		TestVolumeWithSomebodyElseAndAnOutage TestVolumeWithAProgramThatGoesOn TestVolumeWithAKilledProgram TestVolumeStopsAtLinks TestVolumeWithLinks \
 		TestEndedSaverIsGone TestLockedWhileTheDiskIsBusy TestCreateOfWhatIsThere TestNamesThatAreTooLong TestRoomToSave TestVolumeWithALargeFile \
-		TestVolumeKeepsRights TestVolumeWithoutRights TestVolumeWithASlashInAName TestVolumeOnAnFTPServer"
+		TestVolumeKeepsRights TestVolumeWithoutRights TestVolumeWithASlashInAName TestVolumeOnAnFTPServer TestVolumeOfAServerThatMoves"
 	need mounts $tests TestSomethingElseOnTop TestFolderOfAVolumeElsewhere TestAbortLeavesOthersAlone TestCleanUpLeavesOthersAlone \
 		TestContainerHasACopyOfTheMount TestSomethingElseAtThePlace TestCleanUpBelowAnotherMount TestProgramUsesTheVolumeAtItsSecondPlace TestFullDiskOfTheSystem
 	if [ -n "${GITHUB_ACTIONS:-}" ]; then

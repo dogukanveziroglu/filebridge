@@ -19,6 +19,7 @@ import { formatCount, plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
 import { placeText, startOf } from '../files/place'
 import { isUnsent } from '../unsent/words'
+import type { Filled, Given } from './change'
 import { challengeIn, type Checked, inTurn, reachedOf, useChecks } from './checks'
 import { ConnectionForm } from './ConnectionForm'
 import { ConnectionRow } from './ConnectionRow'
@@ -73,7 +74,9 @@ export function ConnectionsScreen() {
   const due = useRef(new Set<string>())
   const drafts = useDraftKeeper(query)
   // What was entered for a draft before the page of the sign-in has opened.
-  const [typed, setTyped] = useState<{ draft: string; options: Record<string, string> } | null>(null)
+  const [typed, setTyped] = useState<{ draft: string; given: Given } | null>(null)
+  // What was typed for a connection that stays as it is, for the form of a new one beside it.
+  const [filled, setFilled] = useState<{ type: string; form: Filled } | null>(null)
   // The connections that were added on this page and have not worked since.
   const [unproven, setUnproven] = useState<ReadonlySet<string>>(new Set())
   const [left, setArrived] = useState<string | null>(null)
@@ -120,11 +123,36 @@ export function ConnectionsScreen() {
   // From the list to another page. Where the focus goes afterwards is up to that way, and not to the one before.
   const leaveList = (to: Query) => {
     setReturned(null)
+    setFilled(null)
     navigate('connections', to)
   }
   const backToAdd = () => {
     setReturned('add')
     toList()
+  }
+
+  /** The connection has another password, user or server. */
+  const changed = (id: string) => {
+    // Those behind it have failed only because of it.
+    const isBehind = (result: Checked) => result.state === 'failed' && result.error.details?.connection === id
+    checkOthers(id, isBehind, few(() => checkAndAsk(id), true))
+  }
+  const asked = (id: string, draft: string, given: Given) => {
+    if (drafts.isHere()) {
+      setTyped({ draft, given })
+      setReturned(null)
+    } else tellLeft(`Not everything that is new for “${given.seen.label}” was saved`)
+    drafts.opened(draft, false, { sign_in: id })
+  }
+  const copied = ({ connection, notes }: ConnectionCopy) => {
+    for (const { message } of notes) toast({ text: `“${connection.label}”: ${sentence(message)}` })
+    if (!lacksSignIn(connection)) void checkAndAsk(connection.id)
+  }
+  const fill = (of: string, form: Filled) => {
+    if (!drafts.isHere()) return tellLeft(`“${form.draft.label}” was not saved`)
+    setReturned(null)
+    setFilled({ type: of, form })
+    reset('connections', { add: of }, { replace: false })
   }
 
   if (signingIn !== null) {
@@ -145,7 +173,7 @@ export function ConnectionsScreen() {
         id={signingIn}
         nameOf={(connection) => shortName(providerName(connection.type, providers.data))}
         drafts={drafts}
-        typed={typed?.draft === drafts.id ? typed?.options : undefined}
+        typed={typed?.draft === drafts.id ? typed?.given : undefined}
         refused={query.get('client') === 'new'}
         onSaved={(label) => {
           void checkAndAsk(signingIn)
@@ -164,13 +192,23 @@ export function ConnectionsScreen() {
   }
 
   if (changing !== null) {
-    const leave = () => {
-      setArrived(changing)
+    const leave = (to = changing) => {
+      setArrived(to)
       toList()
     }
     return (
       <OneConnection id={changing} title={() => 'Change'}>
-        {(connection) => <DetailsPage key={changing} connection={connection} onDone={leave} />}
+        {(connection) => (
+          <DetailsPage
+            key={changing}
+            connection={connection}
+            onDone={leave}
+            onChanged={() => changed(changing)}
+            onAsked={(draft, given) => asked(changing, draft, given)}
+            onCopied={copied}
+            onFilled={(form) => fill(connection.type, form)}
+          />
+        )}
       </OneConnection>
     )
   }
@@ -229,29 +267,24 @@ export function ConnectionsScreen() {
         asking={asking}
         onAsk={setAsking}
         onCheck={(id) => void check(id)}
-        onCopied={({ connection, notes }) => {
-          setArrived(connection.id)
-          for (const { message } of notes) toast({ text: `“${connection.label}”: ${sentence(message)}` })
-          if (!lacksSignIn(connection)) void checkAndAsk(connection.id)
+        onCopied={(made) => {
+          // Whoever has gone on keeps the focus, and what is typed in the search.
+          if (drafts.isHere()) {
+            setArrived(made.connection.id)
+            toList()
+          }
+          copied(made)
         }}
+        onFilled={fill}
         onReview={(id) => void checkAndAsk(id)}
         entering={entering}
         onEntered={() => {
+          if (!drafts.isHere()) return
           setArrived(entering)
           toList()
         }}
-        onChanged={(id) => {
-          // Those behind it have failed only because of it.
-          const isBehind = (result: Checked) => result.state === 'failed' && result.error.details?.connection === id
-          checkOthers(id, isBehind, few(() => checkAndAsk(id), true))
-        }}
-        onAsked={(id, draft, options) => {
-          if (drafts.isHere()) {
-            setTyped({ draft, options })
-            setReturned(null)
-          }
-          drafts.opened(draft, false, { sign_in: id })
-        }}
+        onChanged={changed}
+        onAsked={asked}
         onAnswered={(id) => {
           setAsking(null)
           // The answer counts for the server. An import can bring many connections to one, and one can lead to many.
@@ -287,15 +320,20 @@ export function ConnectionsScreen() {
       // An address alone must not be enough to have a working connection deleted.
       replaces={data?.find((each) => each.id === replaced && unproven.has(each.id))}
       replaced={replaced}
+      filled={filled?.type === type ? filled.form : null}
       drafts={drafts}
       onCreated={(id) => {
         setUnproven((all) => new Set([...all, id]))
-        setArrived(id)
         void checkAndAsk(id)
       }}
       onAdded={(id) => setUnproven((all) => new Set([...all, id]))}
-      onDone={toList}
+      onDone={(id) => {
+        setFilled(null)
+        setArrived(id)
+        toList()
+      }}
       onCancel={() => {
+        setFilled(null)
         if (data?.some(({ id }) => id === replaced)) setArrived(replaced)
         else setReturned('add')
         toList()
@@ -317,6 +355,9 @@ function openInFiles(connection: Connection, local: Connection | undefined) {
 
 const toList = () => reset('connections')
 
+/** Nobody has seen the question of the service, and without an answer it takes nothing. */
+const tellLeft = (what: string) => toast({ text: `${what}: the service asks something first, and you have left the page.`, tone: 'danger' })
+
 /** A new sign-in for a connection that has one already. */
 function SignInPage({
   id,
@@ -332,7 +373,7 @@ function SignInPage({
   id: string
   nameOf: (connection: Connection) => string
   drafts: DraftKeeper
-  typed: Record<string, string> | undefined
+  typed: Given | undefined
   /** The service does not take its client id any more. */
   refused: boolean
   onSaved: (label: string) => void
@@ -410,6 +451,7 @@ function FormPage({
   name,
   replaces,
   replaced,
+  filled,
   drafts,
   onCreated,
   onAdded,
@@ -420,10 +462,11 @@ function FormPage({
   name: string
   replaces: Connection | undefined
   replaced: string | null
+  filled: Filled | null
   drafts: DraftKeeper
   onCreated: (id: string) => void
   onAdded: (id: string) => void
-  onDone: () => void
+  onDone: (id: string) => void
   onCancel: () => void
 }) {
   const [{ data: form, error }, retry] = useRead((client, signal) => client.provider(type, signal))
@@ -438,6 +481,7 @@ function FormPage({
           name={visibleText(name)}
           replaces={replaces}
           replaced={replaced}
+          filled={filled}
           drafts={drafts}
           onCreated={onCreated}
           onAdded={onAdded}
@@ -469,6 +513,7 @@ function ConnectionList({
   onAsk,
   onCheck,
   onCopied,
+  onFilled,
   onReview,
   entering,
   onEntered,
@@ -494,8 +539,10 @@ function ConnectionList({
   asking: string | null
   onAsk: (id: string | null) => void
   onCheck: (id: string) => void
-  /** There is a second one like one of these. */
+  /** There is a second one like one of these. It closes the dialog that the address has opened. */
   onCopied: (made: ConnectionCopy) => void
+  /** The second one needs the form of its kind, which has what was typed. */
+  onFilled: (type: string, form: Filled) => void
   /** Checks a connection, and asks about the key of its server if that is new. */
   onReview: (id: string) => void
   /** The connection that gets a new password, because the user has come here for that. */
@@ -505,7 +552,7 @@ function ConnectionList({
   /** It has a new password. */
   onChanged: (id: string) => void
   /** The provider has a question about the new password. */
-  onAsked: (id: string, draft: string, options: Record<string, string>) => void
+  onAsked: (id: string, draft: string, given: Given) => void
   onAnswered: (id: string) => void
 }) {
   const engine = useEngine()
@@ -660,7 +707,12 @@ function ConnectionList({
             endChange()
             onChanged(changing.id)
           }}
-          onAsked={(draft, options) => onAsked(changing.id, draft, options)}
+          onAsked={(draft, given) => onAsked(changing.id, draft, given)}
+          onCopied={(made) => {
+            setChanging(null)
+            onCopied(made)
+          }}
+          onFilled={(form) => onFilled(changing.type, form)}
         />
       )}
       {copying && (
@@ -749,9 +801,10 @@ function DeleteDialog({ connection: { id, label, type, note }, onClose }: { conn
         } catch (err) {
           const error = toEngineError(err)
           const { code, details } = error
-          // Nothing gets past a transfer that has not ended, a connection that is reached through this one, a folder that shows it, or a file that was not sent.
+          // Nothing gets past a transfer that has not ended, a connection that is reached through this one, a folder that shows it, a file that
+          // was not sent, or files that a page is still handing over.
           if (code === 'in_use' && (details?.connections || details?.volumes || details?.changes)) engine.refresh()
-          else if (code === 'in_use' && details?.transfer === undefined && usedBy(id, engine.getState().transfers.data) === 0) setAnyway(true)
+          else if (code === 'in_use' && details?.transfer === undefined && !details?.uses && usedBy(id, engine.getState().transfers.data) === 0) setAnyway(true)
           // Another program was faster, so the list is old, or nobody knows whether it is. After an error of its own, the engine can have
           // deleted the connection all the same, but not its folders.
           if (code === 'not_found' || code === 'internal' || isUnsure(error)) engine.refresh()

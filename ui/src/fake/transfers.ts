@@ -374,12 +374,11 @@ export class FakeTransfers {
     return fine.length
   }
 
-  /** The id of a transfer that has not ended and needs a connection. */
-  using(connection: string): string | undefined {
-    return this.list().find(
-      ({ state, sources, target }) =>
-        state !== 'finished' && state !== 'cancelled' && [target, ...sources].some((place) => place?.connection === connection),
-    )?.id
+  /** The ids of the transfers that have not ended and need a connection. */
+  using(connection: string): string[] {
+    const uses = ({ state, sources, target }: Transfer) =>
+      state !== 'finished' && state !== 'cancelled' && [target, ...sources].some((place) => place?.connection === connection)
+    return this.list().filter(uses).map(({ id }) => id)
   }
 
   /** Lets time pass. */

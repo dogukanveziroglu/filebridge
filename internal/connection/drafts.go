@@ -45,8 +45,6 @@ var defaultDraftLimits = draftLimits{answer: 15 * time.Minute, life: time.Hour, 
 type drafts struct {
 	limits draftLimits
 	work   sync.WaitGroup // goroutines of the drafts
-	// replacing lets one new sign-in after the other into the store.
-	replacing sync.Mutex
 
 	mu     sync.Mutex // guards the rest and every draft; never held while somebody waits
 	closed bool
@@ -60,6 +58,8 @@ type draft struct {
 	// connection is what will be saved, without its options, or the connection that signs in again.
 	connection store.Connection
 	again      bool
+	change     ready     // of the connection that signs in again
+	sameFiles  bool      // see wire.ConnectionChange
 	complete   bool      // no more questions; what is left is to save it
 	saving     bool      // it is too late to give it up
 	looked     time.Time // when a client has looked at it for the last time
@@ -84,13 +84,14 @@ var errDraftOver = wire.Errorf(wire.CodeNotFound, "this sign-in is over; begin a
 // CreateDraft begins to set up a connection whose provider asks questions, or begins a new sign-in of one that exists.
 // A provider without questions is done at once.
 func (s *Service) CreateDraft(ctx context.Context, n wire.NewDraft) (wire.Draft, error) {
-	c, again, err := s.draftOf(ctx, n)
+	c, change, err := s.draftOf(ctx, n)
 	if err != nil {
 		return wire.Draft{}, err
 	}
 	var setup Setup
+	again := n.Connection != ""
 	if again {
-		setup, err = s.runtime.SetupAgain(ctx, c, n.Options)
+		setup, err = s.runtime.SetupAgain(ctx, c, change.set)
 	} else {
 		setup, err = s.runtime.NewSetup(ctx, c)
 	}
@@ -99,7 +100,7 @@ func (s *Service) CreateDraft(ctx context.Context, n wire.NewDraft) (wire.Draft,
 	}
 	d := &draft{
 		view:  wire.Draft{ID: "d_" + strings.ToLower(rand.Text()), Type: c.Type, Label: c.Label},
-		setup: setup, connection: c, again: again, changed: make(chan struct{}),
+		setup: setup, connection: c, again: again, change: change, sameFiles: n.SameFiles, changed: make(chan struct{}),
 	}
 	if again {
 		d.view.Connection = &d.connection.ID
@@ -113,25 +114,30 @@ func (s *Service) CreateDraft(ctx context.Context, n wire.NewDraft) (wire.Draft,
 	return s.settled(ctx, d), nil
 }
 
-// draftOf returns the connection of a new draft, checked as in Create.
-func (s *Service) draftOf(ctx context.Context, n wire.NewDraft) (c store.Connection, again bool, err error) {
-	if n.Connection != "" {
-		if n.Label != "" || n.Type != "" || n.Root != "" {
-			return c, true, wire.Errorf(wire.CodeBadRequest, "a connection that signs in again keeps its name, its type and its folder").WithField("connection")
-		}
-		if s.isLocal(n.Connection) {
-			return c, true, wire.Errorf(wire.CodeBadRequest, "the built-in connection has no sign-in").WithField("connection")
-		}
-		if c, err = s.store.Connection(n.Connection); err == nil && len(n.Options) > 0 {
-			_, err = s.changed(ctx, c, n.Options, true)
-		}
-		if err == nil {
-			err = s.checkWay(c)
-		}
-		return c, true, err
+// draftOf returns the connection of a new draft, checked as in Create, or one that signs in again, with what is new and checked as in
+// Update.
+func (s *Service) draftOf(ctx context.Context, n wire.NewDraft) (c store.Connection, change ready, err error) {
+	if n.Connection == "" {
+		c, err = s.checked(wire.NewConnection{Label: n.Label, Type: n.Type, Root: n.Root, Options: n.Options, MakePublic: n.MakePublic})
+		return c, change, err
 	}
-	c, err = s.checked(wire.NewConnection{Label: n.Label, Type: n.Type, Root: n.Root, Options: n.Options})
-	return c, false, err
+	if n.Label != "" || n.Type != "" || n.Root != "" {
+		return c, change, wire.Errorf(wire.CodeBadRequest, "a connection that signs in again keeps its name, its type and its folder").WithField("connection")
+	}
+	if s.isLocal(n.Connection) {
+		return c, change, wire.Errorf(wire.CodeBadRequest, "the built-in connection has no sign-in").WithField("connection")
+	}
+	if c, err = s.store.Connection(n.Connection); err != nil {
+		return c, change, err
+	}
+	change, _, err = s.check(ctx, c, wire.ConnectionChange{Options: n.Options, Where: n.Where, MakePublic: n.MakePublic})
+	if err == nil { // also if nothing is new
+		err = s.checkWay(c)
+	}
+	if err == nil && change.leads && !n.SameFiles {
+		err = s.alone(c.ID, func(volumes []string) error { return s.free(c.ID, change.plan, n.SameFiles, volumes) })
+	}
+	return c, change, err
 }
 
 // addDraft makes room for a draft and asks the provider for its first question.
@@ -411,7 +417,7 @@ func (s *Service) save(d *draft) error {
 	// Without the lock: the store can wait for the vault of the system.
 	c := d.connection
 	if d.again {
-		if err = s.replaceSignIn(c, options); err == nil {
+		if err = s.replaceSignIn(d, options); err == nil {
 			s.signsInAnew(c.ID)
 		}
 	} else {
@@ -451,28 +457,45 @@ func (s *Service) comesBack(d *draft) error {
 	}
 }
 
-// replaceSignIn gives a connection a new sign-in. c is the connection as it was at the beginning, and result what has changed
-// since. A token works only with the client id, or the user and the password, with which it was made, and another window can have
+// replaceSignIn gives the connection of a draft its new sign-in. result is what has changed since the beginning. The sign-in belongs to the
+// server and the user of then. A token works only with the client id, or the password, with which it was made, and another window can have
 // saved other ones meanwhile. So the sign-in that ends last counts as a whole.
-func (s *Service) replaceSignIn(c store.Connection, result map[string]string) error {
-	s.drafts.replacing.Lock()
-	defer s.drafts.replacing.Unlock()
-	now, err := s.store.Connection(c.ID)
-	if err != nil {
-		return err
-	}
-	whole := maps.Clone(result)
-	signIn, _ := policy.SignInOf(c.Type)
-	for name, class := range s.classes(c.Type) {
-		belongs := name == "client_id" || name == "client_secret"
-		if !signIn.Browser && (class == policy.Secret || saysWho(c.Type, name)) {
-			belongs = policy.WrittenBack(c.Type, name) == policy.ByUser
+func (s *Service) replaceSignIn(d *draft, result map[string]string) error {
+	c := d.connection
+	return s.alone(c.ID, func(volumes []string) error {
+		s.saving.Lock()
+		defer s.saving.Unlock()
+		now, err := s.store.Connection(c.ID)
+		if err == nil && s.where(now) != s.where(c) {
+			err = errLeadsElsewhere
 		}
-		if _, isNew := result[name]; belongs && !isNew && now.Options[name] != c.Options[name] {
-			whole[name] = c.Options[name]
+		if err == nil {
+			err = s.stillFits(now, d.change)
 		}
-	}
-	return s.runtime.Edit(c.ID, setOptions(whole))
+		if err == nil {
+			err = s.free(c.ID, d.change.plan, d.sameFiles, volumes)
+		}
+		if err != nil {
+			return err
+		}
+		whole := maps.Clone(result)
+		signIn, _ := policy.SignInOf(c.Type)
+		for name, class := range s.classes(c.Type) {
+			// Some services name the server for a token with it, and rclone saves that.
+			belongs := name == "client_id" || name == "client_secret" || policy.NamesServer(class, c.Type, name)
+			if !signIn.Browser && class == policy.Secret {
+				belongs = policy.WrittenBack(c.Type, name) == policy.ByUser
+			}
+			if _, isNew := result[name]; belongs && !isNew && now.Options[name] != c.Options[name] {
+				whole[name] = c.Options[name]
+			}
+		}
+		return s.runtime.Edit(c.ID, nil, func(c *store.Connection) error {
+			d.change.endSession(c.Type, c.Options)
+			put(c.Options, whole)
+			return nil
+		})
+	})
 }
 
 // fail lets a draft wait for another try. The caller holds the lock.

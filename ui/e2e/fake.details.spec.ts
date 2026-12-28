@@ -1,6 +1,6 @@
 import { expect, type Page, test } from '@playwright/test'
 
-// Names, notes, groups and duplicates of saved connections, and the list above them, with the fake engine: that a real
+// Names, notes, groups, servers and duplicates of saved connections, and the list above them, with the fake engine: that a real
 // browser gets there with the keys alone, that the focus stays where the work is, and that all of it has room.
 
 declare const fake: {
@@ -75,6 +75,31 @@ test('with the keys alone: find a connection, change its note and groups, and ma
   await expect(page.getByRole('dialog')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(more).toBeFocused()
+})
+
+test('with the keys alone: another server, its password, and the question about the files', async ({ page }) => {
+  await page.goto('/connections?change=c_k3v7m2q9ab4x')
+  await page.getByRole('textbox', { name: 'Server (required)' }).press('Control+A')
+  await page.keyboard.type('nas.example.com')
+  await page.keyboard.press('Enter')
+  const password = page.getByLabel('Password', { exact: true })
+  await expect(password).toBeFocused()
+  await expect(page.getByText('This is another server, or another way to it. Enter the password again, so that it does not go to a stranger.')).toBeInViewport()
+  await page.keyboard.type('secret one')
+  await page.keyboard.press('Enter')
+  const question = page.getByRole('dialog', { name: 'Are the same files there?' })
+  await expect(question).toContainText('belong to this connection.')
+  // Another Enter says nothing yet, and nothing that was typed is lost.
+  await expect(question.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(question).toHaveCount(0)
+  await expect(password).toBeFocused()
+  await expect(password).toHaveValue('secret one')
+  await page.keyboard.press('Enter')
+  await question.getByRole('button', { name: 'Yes, the same files' }).press('Enter')
+  await expect(page.getByRole('dialog', { name: 'Is this nas.example.com:22?' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(server(page, 'Backup server')).toContainText('backup@nas.example.com:22')
 })
 
 test('what was typed is still there after a look at another screen', async ({ page }) => {
@@ -155,6 +180,11 @@ for (const width of [360, 600, 900, 1280]) {
     await row.getByRole('button', { name: /^More for/ }).click()
     await page.getByRole('menuitem', { name: 'Change…' }).click()
     await expect(page.getByRole('checkbox', { name: 'W'.repeat(50) })).toBeChecked()
+    await page.getByRole('button', { name: /^More settings/ }).click()
+    expect(await tooWide(page)).toEqual([])
+    await page.getByRole('textbox', { name: 'Folder', exact: true }).fill('/')
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(page.getByRole('dialog', { name: 'Are the same files there?' })).toBeVisible()
     expect(await tooWide(page)).toEqual([])
   })
 }

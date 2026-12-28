@@ -73,6 +73,7 @@ const titles: Record<Code | LocalCode, string> = {
   option_invalid: 'A setting is not valid',
   option_denied: 'A setting is not allowed',
   setup_required: 'This provider needs a sign-in first',
+  secrets_required: 'A password or another secret is needed again',
   store_locked: 'The connections are locked',
   store_wrong_key: 'The key does not open the connections',
   store_damaged: 'The file with the connections is damaged',

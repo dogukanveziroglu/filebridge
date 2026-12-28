@@ -99,6 +99,45 @@ func TestSecretFromTerminal(t *testing.T) {
 	}
 }
 
+// Whoever enters another server does not have to begin again for the password.
+func TestSecretForAnotherServerAtTheTerminal(t *testing.T) {
+	f := startFake(t)
+	f.noChange = &wire.Error{Code: wire.CodeSecretsRequired, Message: "this is another server", Details: &wire.Details{Fields: []string{"pass"}}}
+	user, program := openTerminal(t)
+	done := make(chan result, 1)
+	go func() {
+		done <- runWith(t, program, "--home", f.home, "connections", "change", "c_1", "-o", "host=b")
+	}()
+	waitForNoEcho(t, program)
+	if _, err := user.WriteString("hunter2\n"); err != nil {
+		t.Fatal(err)
+	}
+	r := <-done
+	if r.code != exitOK || !maps.Equal(f.changed, map[string]string{"host": "b", "pass": "hunter2"}) {
+		t.Errorf("got %+v, sent %+v", r, f.changed)
+	}
+	contains(t, "output", r.out+r.errOut, "this is another server\npass: ", "Changed c_1", "!hunter2")
+}
+
+// The first secret was given in the right way, and only the engine knows that another one is needed again.
+func TestSecondSecretForAnotherServerAtTheTerminal(t *testing.T) {
+	f := startFake(t)
+	f.noChange = &wire.Error{Code: wire.CodeSecretsRequired, Message: "this is another server", Details: &wire.Details{Fields: []string{"key_pem"}}}
+	user, program := openTerminal(t)
+	done := make(chan result, 1)
+	go func() {
+		done <- runWith(t, program, "--home", f.home, "connections", "change", "c_1", "-o", "host=b", "--secret", "pass")
+	}()
+	waitForNoEcho(t, program)
+	if _, err := user.WriteString("hunter2\nthe-key\n"); err != nil {
+		t.Fatal(err)
+	}
+	r := <-done
+	if r.code != exitOK || !maps.Equal(f.changed, map[string]string{"host": "b", "pass": "hunter2", "key_pem": "the-key"}) {
+		t.Errorf("got %+v, sent %+v", r, f.changed)
+	}
+}
+
 func TestInterruptedSecretRestoresTheTerminal(t *testing.T) {
 	f := startFake(t)
 	user, program := openTerminal(t)

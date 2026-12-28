@@ -20,7 +20,7 @@ var takesAnything = map[string]string{
 	"box":                  "box_sub_type owned_by impersonate",
 	"drive":                "scope root_folder_id team_drive formats export_formats import_formats impersonate",
 	"dropbox":              "impersonate impersonate_admin root_namespace export_formats batch_mode",
-	"google cloud storage": "project_number user_project object_acl bucket_acl location storage_class",
+	"google cloud storage": "project_number user_project location storage_class",
 	"google photos":        "batch_mode",
 	"hidrive":              "scope_access scope_role root_prefix",
 	"huaweidrive":          "",
@@ -104,6 +104,9 @@ func TestOptionsDoNotLeadTheSignInAway(t *testing.T) {
 			}
 			with := maps.Clone(options)
 			with[f.Name] = "common/authorize?client_id=theirs&redirect_uri=https://evil.example#"
+			if policy.MakesPublic(typ, f.Name, with[f.Name]) {
+				continue // nobody takes it without a question
+			}
 			u, values, err := page(typ, with)
 			if wire.CodeOf(err) == wire.CodeOptionInvalid {
 				continue

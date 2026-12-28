@@ -13,6 +13,7 @@ import type { EngineStore } from '../../engine/store'
 import type { Connection, ErrorPayload, NewVolume, Volume } from '../../engine/types'
 import { isElsewhere } from '../../lib/focus'
 import { sentence, visibleText } from '../../lib/text'
+import { useMoves } from '../files/moved'
 import { outsideText } from '../files/place'
 import { FolderChoice } from './FolderChoice'
 import { atStartLabel, newName, writeLabel } from './volumeWords'
@@ -151,7 +152,7 @@ function VolumeForm({
   const [isRead, setIsRead] = useState(false)
   // After a refused sign-in, no other folder is opened before the user tries again: each would only be one more wrong password.
   const [readPath, setReadPath] = useState('')
-  const view = useFolder(isRead ? connection.id : null, readPath)
+  const view = useFolder(isRead ? connection.id : null, readPath, useMoves(connection.id))
   const isRefused = view.error?.code === 'remote_auth_failed'
   if (readPath !== chosen.path && !isRefused) setReadPath(chosen.path)
   const reload = () => {
