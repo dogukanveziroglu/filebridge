@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -150,64 +149,57 @@ func TestLastLookWithoutAUsableList(t *testing.T) {
 		"too many questions":         {http.StatusTooManyRequests, "", true},
 		"cut off":                    {http.StatusOK, listOf("url", false, "b")[:90], true},
 		"no connection":              {0, "", true},
+		"too slow":                   {http.StatusRequestTimeout, "", true},
+		"too slow, as S3 says it":    {http.StatusBadRequest, "<Error><Code>RequestTimeout</Code></Error>", true},
+		"wrong question":             {http.StatusBadRequest, "<Error><Code>InvalidArgument</Code></Error>", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			// The S3 library tries some of them three times. Its last error must not count either.
-			var tries atomic.Int32
-			listed := make(chan struct{})
-			answered := sync.OnceFunc(func() { close(listed) })
 			server := func(req *http.Request) (*http.Response, error) {
-				switch req.Method {
-				case http.MethodPut:
+				switch {
+				case req.Method == http.MethodPut:
 					return say(req, http.StatusOK, ""), nil
-				case http.MethodGet:
-					if n := tries.Add(1); n == 3 || test.status != 0 && test.status != http.StatusBadGateway {
-						answered()
-					}
-					if test.status == 0 {
-						return nil, io.ErrUnexpectedEOF
-					}
+				case req.Method == http.MethodGet && test.status == 0:
+					return nil, io.ErrUnexpectedEOF
+				case req.Method == http.MethodGet:
 					return say(req, test.status, test.list), nil
-				}
-				if test.waits {
-					select {
-					case <-listed:
-						time.Sleep(100 * time.Millisecond)
-						return say(req, http.StatusOK, ""), nil
-					case <-req.Context().Done():
-					}
+				case test.waits:
+					time.Sleep(time.Minute) // The S3 library asks for some lists three times. Its last error must not count either.
+					return say(req, http.StatusOK, ""), nil
 				}
 				<-req.Context().Done()
 				return nil, req.Context().Err()
 			}
-			atLockedName(t, r, s, map[string]string{"endpoint": "https://store.example"}, "bucket", "a%", server, func(ctx context.Context, f fs.Fs) {
-				want, kept := 0, httpClient(f.(*s3.Fs), "srv").Transport
-				if !test.waits {
-					want = http.StatusNotImplemented
-				}
-				if _, err := f.NewObject(LastLook(ctx), "a%"); test.waits != (err == nil) || httpStatus(err) != want {
-					t.Errorf("got %v", err)
-				}
-				upload := func(header string) int {
-					req, err := http.NewRequestWithContext(ctx, http.MethodPut, "https://store.example/bucket/b", strings.NewReader("b"))
-					if err != nil {
-						t.Fatal(err)
+			atLockedName(t, r, s, map[string]string{"endpoint": "https://store.example"}, "bucket", "a%", server, func(_ context.Context, f fs.Fs) {
+				kept := httpClient(f.(*s3.Fs), "srv").Transport
+				synctest.Test(t, func(t *testing.T) { // with a clock that goes on only when everybody waits
+					send := func(ctx context.Context, method, name, header string) int {
+						req, err := http.NewRequestWithContext(ctx, method, "https://store.example/bucket/"+name, http.NoBody)
+						if err != nil {
+							t.Fatal(err)
+						}
+						req.Header.Set(header, "*")
+						resp, err := kept.RoundTrip(req)
+						if err != nil {
+							t.Fatal(err)
+						}
+						_ = resp.Body.Close()
+						return resp.StatusCode
 					}
-					req.Header.Set(header, "*")
-					resp, err := kept.RoundTrip(req)
-					if err != nil {
-						t.Fatal(err)
+					want := http.StatusNotImplemented
+					if test.waits {
+						want = http.StatusOK
 					}
-					_ = resp.Body.Close()
-					return resp.StatusCode
-				}
-				if got := upload("If-None-Match"); (got == http.StatusOK) != test.waits {
-					t.Errorf("the next upload with the condition gets %d", got)
-				}
-				if got := upload("X-Other"); got != http.StatusOK {
-					t.Errorf("the next upload without it gets %d", got)
-				}
+					if got := send(LastLook(t.Context()), http.MethodHead, "a%25", "X-Other"); got != want {
+						t.Errorf("the look gets %d, want %d", got, want)
+					}
+					if got := send(t.Context(), http.MethodPut, "b", "If-None-Match"); got != want {
+						t.Errorf("the next upload with the condition gets %d, want %d", got, want)
+					}
+					if got := send(t.Context(), http.MethodPut, "b", "X-Other"); got != http.StatusOK {
+						t.Errorf("the next upload without it gets %d", got)
+					}
+				})
 			})
 		})
 	}

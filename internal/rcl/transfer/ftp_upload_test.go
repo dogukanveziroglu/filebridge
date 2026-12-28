@@ -110,8 +110,9 @@ func TestSlowServerEndsAnUpload(t *testing.T) {
 	for limit, isEnough := range map[time.Duration]bool{time.Minute: false, 5 * time.Minute: true, endless: true} {
 		synctest.Test(t, func(t *testing.T) {
 			ours, theirs := net.Pipe()
-			// The limit for a copy that does not get on is longer than what a server is silent for, but not longer than all of it.
-			ctx, cancel := rcl.WithLimit(t.Context(), 90*time.Second)
+			// The limit for a copy that does not get on is shorter than the time that the server needs.
+			const usual = 90 * time.Second
+			ctx, cancel := rcl.WithLimit(t.Context(), usual)
 			defer cancel()
 			read := make(chan error, 1)
 			go func() {
@@ -135,6 +136,11 @@ func TestSlowServerEndsAnUpload(t *testing.T) {
 				t.Errorf("%v: the server says %v", limit, err)
 			}
 			_ = ours.Close()
+			// The server has not said anything, so nothing has started the limit of the copy again. Others who wait for it would hear that
+			// it answers.
+			if <-ctx.Done(); time.Since(begin) != limit+usual {
+				t.Errorf("%v: the limit of the copy has ended after %v", limit, time.Since(begin))
+			}
 		})
 	}
 }

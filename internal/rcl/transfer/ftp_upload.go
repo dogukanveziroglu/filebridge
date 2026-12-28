@@ -79,17 +79,14 @@ func (u untilClosed) WriteTo(to io.Writer) (int64, error) {
 			}
 		}
 	}
+	// The time limit for a copy that does not get on is longer for this. Nothing here is an answer of the server.
+	rcl.Patience(ctx, u.limit)
 	for {
-		// By itself, rclone's connection gives up after some minutes in which nothing arrives, and so does the time limit for a copy that
-		// does not get on. Here only the limit from above counts.
-		_ = conn.SetReadDeadline(time.Now().Add(signOfLife))
+		// By itself, rclone's connection gives up some minutes after the last thing that has arrived. Here only the limit from above counts.
+		_ = conn.SetReadDeadline(time.Now().Add(u.limit))
 		_, err := io.Copy(io.Discard, conn) // whether the file has arrived is in the answer to the command
 		if slow, ok := errors.AsType[net.Error](err); !ok || !slow.Timeout() || ctx.Err() != nil {
 			return n, nil
 		}
-		rcl.Progress(ctx)
 	}
 }
-
-// signOfLife is how often the end of an upload says that it is still waiting.
-const signOfLife = time.Minute

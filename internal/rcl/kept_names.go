@@ -2,6 +2,7 @@ package rcl
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -232,8 +233,8 @@ func (k *keptNames) list(ctx context.Context, req *http.Request) *http.Response 
 				resp = answerFor(req, o)
 			}
 		case status == http.StatusNotImplemented:
-		case status < 400 || status >= 500 || status == http.StatusTooManyRequests: // it got lost, or can be another one next time
-			return
+		case status < 400 || status >= 500 || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || isTimeoutOfS3(err):
+			return // it got lost, or can be another one next time
 		}
 		select {
 		case answers <- resp:
@@ -250,6 +251,12 @@ func (k *keptNames) list(ctx context.Context, req *http.Request) *http.Response 
 			return nil
 		}
 	}
+}
+
+// isTimeoutOfS3 reports whether a server has waited too long for a request. S3 says that with the status of a request that is wrong.
+func isTimeoutOfS3(err error) bool {
+	var said awsError
+	return errors.As(err, &said) && said.ErrorCode() == "RequestTimeout"
 }
 
 // isTaken asks the server whether somebody has the name for which a request is. With a server of Amazon nobody can tell it, see objectAt.
