@@ -32,8 +32,8 @@ const (
 	VolumeStopping VolumeState = "stopping" // until the system does not have the mount any more
 )
 
-// NewVolume is the body of POST /v1/volumes. Without a name or a place, the engine chooses one. ReadOnly has to be true, so that no
-// client believes that it can write.
+// NewVolume is the body of POST /v1/volumes. Without a name or a place, the engine chooses one. If ReadOnly is false, programs can save
+// there; cannot_write if the connection cannot do that.
 type NewVolume struct {
 	Connection string `json:"connection"`
 	Path       string `json:"path"`

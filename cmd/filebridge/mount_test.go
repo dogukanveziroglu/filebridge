@@ -51,7 +51,7 @@ func (f *fakeVolumes) Create(_ context.Context, n wire.NewVolume) (wire.Volume, 
 	f.asked = append(f.asked, "create "+string(text))
 	name := cmp.Or(n.Name, "NAS")
 	f.all = append(f.all, wire.Volume{ID: "v_new", Connection: n.Connection, Path: n.Path, Name: name, Place: cmp.Or(n.Place, "/home/ada/filebridge/"+name),
-		ReadOnly: true, AtStart: n.AtStart, State: wire.VolumeOff, Warnings: []string{}})
+		ReadOnly: n.ReadOnly, AtStart: n.AtStart, State: wire.VolumeOff, Warnings: []string{}})
 	return f.all[len(f.all)-1], nil
 }
 
@@ -64,6 +64,9 @@ func (f *fakeVolumes) Change(_ context.Context, id string, c wire.VolumeChange) 
 	}
 	if c.Name != nil {
 		v.Name = *c.Name
+	}
+	if c.ReadOnly != nil {
+		v.ReadOnly = *c.ReadOnly
 	}
 	v.AtStart = c.AtStart != nil && *c.AtStart
 	return *v, err
@@ -112,7 +115,7 @@ func (f *fakeVolumes) took() string {
 func TestMount(t *testing.T) {
 	f := startFake(t)
 	r := f.run(t, "", "mount", "c_1:")
-	if want := "“NAS” is in /home/ada/filebridge/NAS. Programs can read there, but not write yet.\n"; r != (result{exitOK, want, ""}) {
+	if want := "“NAS” is in /home/ada/filebridge/NAS. Programs can only read there.\n"; r != (result{exitOK, want, ""}) {
 		t.Errorf("got %+v", r)
 	}
 	if got, want := f.volumes.took(), `create {"connection":"c_1","path":"","name":"","place":"","read_only":true,"at_start":false}`+"\nmount v_new"; got != want {
@@ -138,6 +141,20 @@ func TestMount(t *testing.T) {
 		f.volumes.all[0].AtStart = true
 		if r := f.run(t, "", strings.Fields(args)...); r.code != exitOK || f.volumes.took() != want {
 			t.Errorf("%s: %+v", args, r)
+		}
+	}
+	for args, want := range map[string]string{
+		"mount c_1: --write":       "Programs can read and save there.\n",
+		"mount c_1: --write=false": "Programs can only read there.\n",
+	} {
+		isOnlyRead := strings.Contains(want, "only")
+		f.volumes.all[0].ReadOnly = !isOnlyRead
+		asked := fmt.Sprintf("change v_new {\"name\":null,\"place\":null,\"read_only\":%t,\"at_start\":null}\nmount v_new", isOnlyRead)
+		if r := f.run(t, "", strings.Fields(args)...); r.code != exitOK || !strings.HasSuffix(r.out, want) || f.volumes.took() != asked {
+			t.Errorf("%s: %+v", args, r)
+		}
+		if r := f.run(t, "", "mount", "c_1:"); !strings.HasSuffix(r.out, want) || f.volumes.took() != "mount v_new" {
+			t.Errorf("%s, and then without the option: %+v", args, r)
 		}
 	}
 	if r := f.run(t, "", "mount", "c_1:", "--name", "nas"); r.code != exitError || !strings.HasSuffix(r.errOut, "in_use: the volume is mounted. Use: filebridge --home "+f.home+" unmount NAS\n") {
@@ -166,6 +183,7 @@ func TestMount(t *testing.T) {
 		{"c_1: --name work", `"path":"","name":"work","place":""`},
 		{"c_1: " + link + "/new", `"path":"","name":"","place":"` + real + `/new"`},
 		{"c_1:docs " + link + " --at-start", `"path":"docs","name":"","place":"` + real + `","read_only":true,"at_start":true`},
+		{"c_1:letters --write", `"path":"letters","name":"","place":"","read_only":false`},
 	} {
 		r := f.run(t, "", append([]string{"mount"}, strings.Fields(test.args)...)...)
 		if got := f.volumes.took(); r.code != exitOK || !strings.Contains(got, test.want) {
@@ -179,6 +197,19 @@ func TestMount(t *testing.T) {
 }
 
 // The engine asks no server for a mount, so what is wrong there is said here, where somebody can do something about it.
+// Programs hear only that no space is left, so whoever makes the folder hears why.
+func TestMountWithoutRoom(t *testing.T) {
+	f := startFake(t)
+	f.volumes.all = []wire.Volume{{ID: "v_1", Connection: "c_1", Name: "NAS", Place: "/home/ada/NAS", State: wire.VolumeOff, Warnings: []string{"Programs cannot save anything there"}}}
+	want := result{exitOK, "“NAS” is in /home/ada/NAS. Programs can read and save there.\n", "Warning: Programs cannot save anything there\n"}
+	if r := f.run(t, "", "mount", "c_1:"); r != want {
+		t.Errorf("got %+v", r)
+	}
+	if r := f.run(t, "", "mount", "c_1:", "--json"); r.errOut != "" || !strings.Contains(r.out, "Programs cannot save anything there") {
+		t.Errorf("as JSON: %+v", r)
+	}
+}
+
 func TestMountWithAServerThatRefuses(t *testing.T) {
 	f := startFake(t)
 	f.noList = wire.Errorf(wire.CodeRemoteAuthFailed, "the server refused the password")
@@ -344,26 +375,26 @@ func TestListOfMounts(t *testing.T) {
 	}
 	contains(t, "without any", r.out, "mount --help")
 	f.volumes.all = []wire.Volume{
-		{ID: "v_1", Connection: "c_1", Name: "NAS", Place: "/home/ada/filebridge/NAS", State: wire.VolumeOn, AtStart: true, Warnings: []string{"a list was not \x1bcomplete"}},
+		{ID: "v_1", ReadOnly: true, Connection: "c_1", Name: "NAS", Place: "/home/ada/filebridge/NAS", State: wire.VolumeOn, AtStart: true, Warnings: []string{"a list was not \x1bcomplete"}},
 		{ID: "v_2", Connection: "c_1", Path: "docs", Name: "work", Place: "/home/ada/filebridge/work", State: wire.VolumeWaiting,
 			Reason: &wire.ErrorPayload{Code: wire.CodeRemoteTimeout, Message: "timeout of 30s"}, Warnings: []string{}},
-		{ID: "v_3", Connection: "c_2", Name: "a\x1bb", Place: "/mnt/x", State: wire.VolumeOff, AtStart: true,
+		{ID: "v_3", ReadOnly: true, Connection: "c_2", Name: "a\x1bb", Place: "/mnt/x", State: wire.VolumeOff, AtStart: true,
 			Reason: &wire.ErrorPayload{Code: wire.CodeBadRequest, Message: "There are files in /mnt/x already"}, Warnings: []string{}},
-		{ID: "v_4", Connection: "c_2", Name: "off", Place: "/mnt/off", State: wire.VolumeOff, Warnings: []string{}},
-		{ID: "v_5", Connection: "c_3", Name: "old", Place: "/mnt/old", State: wire.VolumeWaiting,
+		{ID: "v_4", ReadOnly: true, Connection: "c_2", Name: "off", Place: "/mnt/off", State: wire.VolumeOff, Warnings: []string{}},
+		{ID: "v_5", ReadOnly: true, Connection: "c_3", Name: "old", Place: "/mnt/old", State: wire.VolumeWaiting,
 			Reason: &wire.ErrorPayload{Code: wire.CodeRemoteAuthFailed, Message: "ssh: handshake failed"}, Warnings: []string{}},
-		{ID: "v_6", Connection: "c_3", Path: "a", Name: "older", Place: "/mnt/older", State: wire.VolumeWaiting,
+		{ID: "v_6", ReadOnly: true, Connection: "c_3", Path: "a", Name: "older", Place: "/mnt/older", State: wire.VolumeWaiting,
 			Reason: &wire.ErrorPayload{Code: wire.CodeRemoteAuthFailed, Message: "ssh: handshake failed"}, Warnings: []string{}},
-		{ID: "v_7", Connection: "c_2", Name: "usb", Place: "/mnt/usb", State: wire.VolumeOff, // nobody asks a server for a folder that is off
+		{ID: "v_7", ReadOnly: true, Connection: "c_2", Name: "usb", Place: "/mnt/usb", State: wire.VolumeOff, // nobody asks a server for a folder that is off
 			Reason: &wire.ErrorPayload{Code: wire.CodeRemoteTimeout, Message: "The disk with /mnt/usb does not answer."}, Warnings: []string{}},
 	}
 	for i, id := range []string{"c_4", "c_5"} { // behind one server that is away
-		f.volumes.all = append(f.volumes.all, wire.Volume{ID: "v_" + id, Connection: id, Name: fmt.Sprint("far", i), Place: "/mnt/far", State: wire.VolumeWaiting,
+		f.volumes.all = append(f.volumes.all, wire.Volume{ID: "v_" + id, Connection: id, ReadOnly: true, Name: fmt.Sprint("far", i), Place: "/mnt/far", State: wire.VolumeWaiting,
 			Reason: &wire.ErrorPayload{Code: wire.CodeRemoteUnreachable, Details: &wire.Details{Connection: "c_gate"}}, Warnings: []string{}})
 	}
 	want := `NAME    FROM      FOLDER                     STATE
 NAS     c_1:      /home/ada/filebridge/NAS   on, at each start
-work    c_1:docs  /home/ada/filebridge/work  waiting: the server does not answer
+work    c_1:docs  /home/ada/filebridge/work  waiting, programs can save: the server does not answer
 a\x1bb  c_2:      /mnt/x                     off, at each start: There are files in /mnt/x already
 off     c_2:      /mnt/off                   off
 old     c_3:      /mnt/old                   waiting: the server refused the sign-in

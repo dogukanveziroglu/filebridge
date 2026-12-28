@@ -17,7 +17,7 @@ import (
 
 // stopWait is longer than the engine needs even if every step of its stop runs into
 // its time limit.
-const stopWait = 55 * time.Second
+const stopWait = 70 * time.Second
 
 func (a *app) engineCommand() *cobra.Command {
 	return a.group(&cobra.Command{Use: "engine", Short: "Run or stop the engine"},
@@ -76,6 +76,7 @@ func (a *app) engineStopCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			here := a.onlyHere(cmd.Context(), nil) // afterwards, nobody can say it any more
 			if err := a.show(cmd.Context(), http.MethodPost, "/v1/engine/stop", nil, nil); err != nil {
 				return err
 			}
@@ -83,6 +84,9 @@ func (a *app) engineStopCommand() *cobra.Command {
 				return err
 			}
 			a.done("The engine has stopped.")
+			if here != "" && !a.json {
+				say(a.errOut, "NOTICE: %s\nWhat waits is sent after the next start of the engine.\n", here)
+			}
 			return nil
 		},
 	}

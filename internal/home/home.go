@@ -111,16 +111,35 @@ func (d Dirs) Create() error {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
-		// A folder that exists may be open to others. Closing it also fails when it
-		// belongs to somebody else, who could otherwise replace our files.
-		if err := os.Chmod(dir, 0o700); err != nil {
-			return err
-		}
-		if err := checkPlace(dir); err != nil {
+		if err := closeFolder(dir); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// closeFolder closes a folder for others, who can have got in if it exists already. That also fails when it
+// belongs to somebody else, who could otherwise replace our files.
+func closeFolder(dir string) error {
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return err
+	}
+	return checkPlace(dir)
+}
+
+// Close closes a folder of the engine that can be a link to somewhere else, and returns an error if anybody but this user can
+// change what is in it all the same: such as on a disk that knows no permissions.
+func Close(dir string) error {
+	if err := closeFolder(dir); err != nil {
+		return err
+	}
+	return checkOwner(dir)
+}
+
+// IsClosed reports whether others cannot even read what is in a folder.
+func IsClosed(dir string) bool {
+	info, err := os.Stat(dir)
+	return err == nil && (runtime.GOOS == "windows" || info.Mode().Perm()&0o077 == 0)
 }
 
 // Temp is the folder for files that are needed only for a moment. Some backends keep a whole file there during an

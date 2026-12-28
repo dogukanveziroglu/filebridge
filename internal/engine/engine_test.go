@@ -30,6 +30,7 @@ type fakeCore struct {
 	core
 	store    store.Store // that of the engine
 	files    func(ctx context.Context) (wire.Listing, error)
+	changes  api.Changes // none if it is not set
 	close    func()
 	opened   chan struct{} // closed by StoreOpened, if a test sets it
 	warnings []string
@@ -42,6 +43,19 @@ func (f *fakeCore) Warnings() []string { return f.warnings }
 func (f *fakeCore) Transfers() api.Transfers { return fakeTransfers{} }
 
 func (f *fakeCore) Volumes() api.Volumes { return fakeVolumes{} }
+
+type fakeChanges struct{ api.Changes }
+
+func (fakeChanges) Subscribe(func(wire.Change), func(string)) {}
+
+func (fakeChanges) List(context.Context) ([]wire.Change, error) { return nil, nil }
+
+func (f *fakeCore) Changes() api.Changes {
+	if f.changes != nil {
+		return f.changes
+	}
+	return fakeChanges{}
+}
 
 func (f *fakeCore) VolumeSupport() wire.VolumeSupport { return wire.VolumeSupport{} }
 
@@ -79,6 +93,78 @@ func withKeyFile(t *testing.T) (dirs home.Dirs, keyFile string) {
 		t.Fatal(err)
 	}
 	return dirs, keyFile
+}
+
+// theseChanges is a list that somebody has when the engine ends.
+type theseChanges struct {
+	fakeChanges
+	states []wire.ChangeState
+}
+
+func (c theseChanges) List(ctx context.Context) (all []wire.Change, err error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	for _, state := range c.states {
+		all = append(all, wire.Change{State: state})
+	}
+	return all, nil
+}
+
+// The last lines of the log say how many files are only on this computer. What was deleted and what stays here anyway does not count.
+func TestUnsentFilesAtTheEnd(t *testing.T) {
+	if n, err := unsentFiles(t.Context(), fakeChanges{}); n != 0 || err != nil {
+		t.Errorf("%d of none, %v", n, err)
+	}
+	all := theseChanges{states: []wire.ChangeState{wire.ChangeQueued, wire.ChangeInterrupted, wire.ChangeDeleted, wire.ChangeKept}}
+	if n, err := unsentFiles(t.Context(), all); n != 2 || err != nil {
+		t.Errorf("%d files are only here, and not 2: %v", n, err)
+	}
+	late, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := unsentFiles(late, all); err == nil {
+		t.Error("without an answer, there are none")
+	}
+}
+
+// A request that hangs, as on a disk that stands still, takes all the time that requests have at the end. The log says it all the same.
+func TestLastLineAfterARequestThatHangs(t *testing.T) {
+	limit, stderr := stopLimit, os.Stderr
+	log, err := os.Create(filepath.Join(t.TempDir(), "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	called, goesOn := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { // after the end of the engine
+		stopLimit, os.Stderr = limit, stderr
+		log.Close()
+	})
+	stopLimit, os.Stderr = 20*time.Millisecond, log
+	dirs := tempDirs(t)
+	ctx, stop := context.WithCancel(t.Context())
+	_, done := start(t, ctx, Options{Dirs: dirs}, &fakeCore{
+		changes: theseChanges{states: []wire.ChangeState{wire.ChangeQueued}},
+		files: func(context.Context) (wire.Listing, error) {
+			close(called)
+			<-goesOn
+			return wire.Listing{}, nil
+		},
+	})
+	c := connect(t, dirs)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_, _ = c.Raw(t.Context(), http.MethodGet, "/v1/connections/x/files", nil)
+	}()
+	<-called
+	stop()
+	wait(t, done)
+	close(goesOn)
+	<-ended
+	text, err := os.ReadFile(log.Name())
+	if err != nil || !strings.Contains(string(text), "requests did not end in time") || !strings.Contains(string(text), "only on this computer") || !strings.Contains(string(text), "files=1") {
+		t.Errorf("the log has %s, %v", text, err)
+	}
 }
 
 // start runs an engine until the test ends. The returned channel gets the result of Run.

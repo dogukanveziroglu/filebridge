@@ -38,8 +38,11 @@ var Version = "0.0.0-dev"
 var ErrAlreadyRunning = errors.New("another engine is already running for this home folder")
 
 // stopLimit is the time each step of a stop may take. A frozen server must not keep
-// the process alive.
-const stopLimit = 10 * time.Second
+// the process alive. Tests have less time.
+var stopLimit = 10 * time.Second
+
+// countLimit is the time to count at the end what is only on this computer.
+const countLimit = 10 * time.Second
 
 // Options configure Run.
 type Options struct {
@@ -229,6 +232,7 @@ func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, 
 			Backend:     b,
 			Transfers:   b.Transfers(),
 			Volumes:     b.Volumes(),
+			Changes:     b.Changes(),
 			Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: rawKey}},
 			Address:     address,
 			Logger:      logger,
@@ -279,7 +283,26 @@ func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, 
 		logger.Error("requests did not end in time", "error", shutdownErr)
 		server.Close()
 	}
+	limit, cancel = context.WithTimeout(context.Background(), countLimit) // the requests can have needed all of the other one
+	defer cancel()
+	switch n, countErr := unsentFiles(limit, b.Changes()); { // whoever turns the computer off now has to know it
+	case countErr != nil:
+		logger.Warn("nobody can say whether files that programs have saved are only on this computer", "error", countErr)
+	case n > 0:
+		logger.Warn("files that programs have saved are only on this computer, and what waits is sent after the next start", "files", n)
+	}
 	return err
+}
+
+// unsentFiles returns how many files that programs have saved are not at their server.
+func unsentFiles(ctx context.Context, all api.Changes) (n int, err error) {
+	some, err := all.List(ctx)
+	for _, c := range some {
+		if c.State.IsUnsent() {
+			n++
+		}
+	}
+	return n, err
 }
 
 func randomHex() string {
@@ -306,6 +329,7 @@ type core interface {
 	api.Imports
 	Transfers() api.Transfers
 	Volumes() api.Volumes
+	Changes() api.Changes
 	VolumeSupport() wire.VolumeSupport
 	// StoreOpened is called once the store can be used, at the start or later.
 	StoreOpened()

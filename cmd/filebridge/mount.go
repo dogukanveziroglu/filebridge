@@ -21,12 +21,12 @@ import (
 
 func (a *app) mountCommand() *cobra.Command {
 	var name string
-	var atStart bool
+	var atStart, write bool
 	c := &cobra.Command{
 		Use:   "mount ID[:PATH] [FOLDER]",
 		Short: "Show a connection as a folder of this computer",
 		Long: `Show a connection, or a folder of it, as a folder of this computer. Every program can then open and
-search the files as if they were here. They can read there, but not write yet.
+search the files as if they were here. With --write, they can also save, rename and delete them.
 
 FOLDER must be empty. If it does not exist, it is made. Without it, the folder is ~/filebridge/NAME, and
 NAME is that of the folder at the server or of the connection.
@@ -41,6 +41,19 @@ folder while it is mounted, and one of your own cannot look into it while it is 
 If the server does not answer, programs get an error after about 30 seconds, and the folder works again
 as soon as the server does.
 
+What a program saves is safe on this computer as soon as the program has closed the file, and it is sent a
+moment later. If the server is away, it waits: "filebridge unsent" lists what is not there yet. The files for
+an encrypted connection wait there without encryption. The version before it goes to the trash of the
+connection, and so does what programs delete. If somebody else has changed the file meanwhile, both are kept,
+and yours gets another name. A program that is killed while it saves leaves its file in that list, and not at
+the server. At most 10 GiB can wait, and 1 GiB of the disk of this computer stays free: after that, programs
+hear that no space is left on the device. Where filebridge cannot keep the old version of a file, such as in
+object stores, programs can only read. --write=false ends that programs can save.
+
+Programs see a symbolic link at the server as what it leads to, but they cannot delete what is behind a link to
+a folder. WebDAV and a few other servers do not say what is a link. Look for links there before you let a
+program delete a large folder.
+
 While nothing is mounted, your programs cannot look into a folder that filebridge has made, so one that mirrors
 it does not delete its copies. A folder that was there before is only empty then. Before a program mirrors
 such a one, let it check: mountpoint -q FOLDER
@@ -51,6 +64,7 @@ command also mounts it now.
 The command asks the server once whether it lets you in and has the folder. If it does not let you in, the
 exit code is 1, but the folder is there all the same. If it does not have the folder, nothing is made.`,
 		Example: `  filebridge mount c_abcdefghijkl:
+  filebridge mount c_abcdefghijkl:documents --write
   filebridge mount c_abcdefghijkl:photos/2026 ~/pictures-of-the-nas --at-start`,
 		Args: usage(cobra.RangeArgs(1, 2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -61,17 +75,18 @@ exit code is 1, but the folder is there all the same. If it does not have the fo
 			if err := checkUTF8(args[0]); err != nil {
 				return err
 			}
-			n := wire.NewVolume{Connection: id, Path: strings.TrimRight(path, "/"), Name: name, ReadOnly: true, AtStart: atStart}
+			n := wire.NewVolume{Connection: id, Path: strings.TrimRight(path, "/"), Name: name, ReadOnly: !write, AtStart: atStart}
 			if len(args) == 2 {
 				var err error
 				if n.Place, err = placeHere(args[1]); err != nil {
 					return err
 				}
 			}
-			return a.mount(cmd.Context(), n, cmd.Flags().Changed("at-start"))
+			return a.mount(cmd.Context(), n, cmd.Flags().Changed("write"), cmd.Flags().Changed("at-start"))
 		},
 	}
 	c.Flags().StringVar(&name, "name", "", "the `name` of the folder in lists, and in ~/filebridge if you give no other place")
+	c.Flags().BoolVar(&write, "write", false, "let programs also save, rename and delete files there")
 	c.Flags().BoolVar(&atStart, "at-start", false, "mount it whenever the engine starts")
 	return c
 }
@@ -97,6 +112,11 @@ are not touched. If the engine has made the folder on this computer, it is delet
 				v, err := a.volume(ctx, args[0])
 				if err != nil {
 					return err
+				}
+				if v.State == wire.VolumeOff {
+					if err = a.sayKept(ctx, v, "folder"); err != nil {
+						return err
+					}
 				}
 				err = a.show(ctx, http.MethodDelete, volumePath(v.ID, ""), nil, nil)
 				if err == nil {
@@ -133,6 +153,9 @@ before is empty.`,
 			err = a.show(ctx, http.MethodPost, volumePath(v.ID, "/unmount"), wire.Unmount{Force: force}, nil)
 			if err == nil {
 				a.done("Unmounted.")
+				if here := a.onlyHere(ctx, &v); here != "" && !a.json {
+					say(a.errOut, "NOTICE: %s\nWhat waits is sent as long as the engine runs.\n", here)
+				}
 			}
 			if e, ok := errors.AsType[*wire.Error](err); ok && !force {
 				return a.hinted(err, orForce(e.Details))
@@ -179,6 +202,9 @@ func (a *app) hinted(err error, hint string) error {
 
 // unmountFirst adds the command to an error that says that a volume has to be unmounted.
 func (a *app) unmountFirst(err error, v wire.Volume) error {
+	if e, ok := errors.AsType[*wire.Error](err); ok && e.Details != nil && len(e.Details.Changes) > 0 {
+		return err // it is off already, and something for it was not sent
+	}
 	return a.hinted(err, "Use: "+a.command("unmount", named(v.Name)))
 }
 
@@ -210,9 +236,9 @@ func placeHere(arg string) (string, error) {
 	return full, checkUTF8(full)
 }
 
-// mount makes a volume, or takes the one that shows the same already, and mounts it. saysAtStart is whether somebody has said if it shall
-// be there at each start.
-func (a *app) mount(ctx context.Context, n wire.NewVolume, saysAtStart bool) error {
+// mount makes a volume, or takes the one that shows the same already, and mounts it. saysWrite and saysAtStart are whether somebody has said
+// if programs can save there, and if it shall be there at each start.
+func (a *app) mount(ctx context.Context, n wire.NewVolume, saysWrite, saysAtStart bool) error {
 	a.about = n.Connection
 	var all []wire.Volume
 	if _, err := a.call(ctx, http.MethodGet, "/v1/volumes", nil, &all); err != nil {
@@ -225,6 +251,9 @@ func (a *app) mount(ctx context.Context, n wire.NewVolume, saysAtStart bool) err
 		var change wire.VolumeChange
 		if n.Name != "" && n.Name != v.Name {
 			change.Name = &n.Name
+		}
+		if saysWrite && n.ReadOnly != v.ReadOnly {
+			change.ReadOnly = &n.ReadOnly
 		}
 		if saysAtStart && n.AtStart != v.AtStart {
 			change.AtStart = &n.AtStart
@@ -272,7 +301,12 @@ func (a *app) mount(ctx context.Context, n wire.NewVolume, saysAtStart bool) err
 		return endedError{what, exitError}
 	}
 	if !a.json {
-		say(a.out, "“%s” is in %s. Programs can read there, but not write yet.\n", v.Name, v.Place)
+		can := "only read"
+		if !v.ReadOnly {
+			can = "read and save"
+		}
+		say(a.out, "“%s” is in %s. Programs can %s there.\n", v.Name, v.Place, can)
+		a.warn(v.Warnings) // such as that there is no room for what they save
 	}
 	return nil
 }
@@ -371,36 +405,52 @@ func (a *app) listVolumes(ctx context.Context) error {
 	}
 	helped := map[string]bool{}
 	for _, v := range all {
-		if v.State != wire.VolumeWaiting || v.Reason == nil {
-			continue
-		}
-		why := &wire.Error{Code: v.Reason.Code, Message: v.Reason.Message, Details: v.Reason.Details}
-		if server := cmp.Or(onTheWay(why), v.Connection); !helped[server] {
-			helped[server] = true
-			a.about = v.Connection
-			a.explain(ctx, why)
+		if v.State == wire.VolumeWaiting {
+			a.helpWith(ctx, helped, v.Connection, v.Reason)
 		}
 	}
 	return nil
 }
 
+// helpWith says what somebody can do about a server that lets nobody in or does not answer, but only once for each server.
+func (a *app) helpWith(ctx context.Context, helped map[string]bool, connection string, reason *wire.ErrorPayload) {
+	if reason == nil {
+		return
+	}
+	why := &wire.Error{Code: reason.Code, Message: reason.Message, Details: reason.Details}
+	if server := cmp.Or(onTheWay(why), connection); !helped[server] {
+		helped[server] = true
+		a.about = connection
+		a.explain(ctx, why)
+	}
+}
+
 func stateOf(v wire.Volume) string {
 	state := string(v.State)
+	if !v.ReadOnly {
+		state += ", programs can save"
+	}
 	if v.AtStart {
 		state += ", at each start"
 	}
 	if v.Reason == nil {
 		return state
 	}
-	if v.State == wire.VolumeWaiting { // only then it is about the server: a disk of this computer that does not answer has the same code
-		switch v.Reason.Code {
-		case wire.CodeRemoteTimeout, wire.CodeRemoteUnreachable:
-			return state + ": the server does not answer"
-		case wire.CodeRemoteAuthFailed:
-			return state + ": the server refused the sign-in"
-		}
+	if v.State != wire.VolumeWaiting { // only then it is about the server: a disk of this computer that does not answer has the same code
+		return state + ": " + cmp.Or(v.Reason.Message, string(v.Reason.Code))
 	}
-	return state + ": " + cmp.Or(v.Reason.Message, string(v.Reason.Code))
+	return state + ": " + shortReason(v.Reason)
+}
+
+// shortReason is a reason that is about the server and has room in a table.
+func shortReason(reason *wire.ErrorPayload) string {
+	switch reason.Code {
+	case wire.CodeRemoteTimeout, wire.CodeRemoteUnreachable:
+		return "the server does not answer"
+	case wire.CodeRemoteAuthFailed:
+		return "the server refused the sign-in"
+	}
+	return cmp.Or(reason.Message, string(reason.Code))
 }
 
 // sayShownAs names the folders that show a connection which cannot be removed for that.

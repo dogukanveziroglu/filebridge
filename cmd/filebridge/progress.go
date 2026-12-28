@@ -231,6 +231,9 @@ func moved(o *wire.Originals) string {
 
 // describeTransfer says in one line what a transfer does and how far it is.
 func describeTransfer(t wire.Transfer) string {
+	if t.Volume != nil {
+		return describeVolumeWork(t)
+	}
 	if t.State == wire.TransferFinished && t.Files.Total == 0 && t.Files.Unchanged > 0 {
 		// "0 of 0 files" would look as if nothing had been found.
 		return "finished. Everything was up to date: " + count(t.Files.Unchanged, "file", "files")
@@ -286,14 +289,17 @@ func describeTransfer(t wire.Transfer) string {
 // otherNumbers says what "3 of 10 files" does not, as far as there is something to say. An original that has not
 // gone as it was copied has a line in the list of files, so it counts as failed with them.
 func otherNumbers(t wire.Transfer) (parts []string) {
-	failed := t.Files.Failed
+	failed, conflicts := t.Files.Failed, int64(0)
 	if t.Originals != nil {
 		failed += t.Originals.Failed
+	}
+	if t.Volume != nil {
+		conflicts = t.Volume.Conflicts
 	}
 	for _, number := range []struct {
 		n    int64
 		what string
-	}{{t.Files.Replaced, "replaced"}, {t.Files.Unchanged, "unchanged"}, {t.Files.Skipped, "skipped"}, {failed, "failed"}} {
+	}{{t.Files.Replaced, "replaced"}, {t.Files.Unchanged, "unchanged"}, {t.Files.Skipped, "skipped"}, {conflicts, "under a new name"}, {failed, "failed"}} {
 		if number.n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", number.n, number.what))
 		}

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/api"
 	"github.com/dogukanveziroglu/filebridge/internal/connection"
@@ -42,6 +43,8 @@ type realCore struct {
 	left map[string]volume.Leftover
 	// closedRoots has the ids of connections whose last check could not list the root, while something waits for them, see hasRead.
 	closedRoots sync.Map
+	// warnings are about what programs have saved in volumes, see openSpool.
+	warnings []string
 }
 
 // imports is a name for the embedded field, because connection.Service has the same one.
@@ -59,7 +62,7 @@ func startCore(cfg rcl.Config, stateDir, mounts string, own func() []string) (co
 
 func startWithFront(front volume.Front, cfg rcl.Config, stateDir, mounts string, own func() []string) (*realCore, error) {
 	c, shown := &realCore{front: front}, &shown{}
-	cfg.MayOpen = shown.mayOpen
+	cfg.MayOpen, cfg.Spool = shown.mayOpen, spoolFolder(stateDir)
 	forRclone := cfg
 	forRclone.Logger = slog.New(calmer{cfg.Logger.Handler()})
 	var err error
@@ -71,18 +74,23 @@ func startWithFront(front volume.Front, cfg rcl.Config, stateDir, mounts string,
 	}
 	files := transfer.New(c.runtime)
 	c.objects = files
-	c.files = newOwnFiles(files, cfg.Store, c.runtime, own)
+	c.files = newOwnFiles(files, cfg.Store, c.runtime, func() []string { return append(own(), cfg.Spool) }) // that can be a link to another disk
 	c.files.shown = shown
 	// Before the first step of the queue: whoever looks at the folder of a dead mount gets an error, or waits for another engine.
 	if c.left, err = volume.CleanUp(context.Background(), c.db, mounts, c.front); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
+	unsent, warnings, err := openSpool(context.Background(), c.db, stateDir)
+	if err != nil {
+		return nil, errors.Join(err, c.Close())
+	}
+	c.warnings = warnings
 	if c.queue, err = queue.Open(c.db, c.files, cfg.Logger); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
 	c.Service = connection.New(cfg.Store, runtimeOf{c.runtime}, catalog.Catalog{}, news{c.queue, c})
 	c.Service.MayOpen = shown.mayOpen
-	c.volumes, err = shown.open(func() (*volume.Service, error) { return c.openVolumes(cfg.Logger, mounts) })
+	c.volumes, err = shown.open(func() (*volume.Service, error) { return c.openVolumes(cfg.Logger, mounts, unsent) })
 	if err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
@@ -332,17 +340,18 @@ func isWithoutProblem(t wire.Transfer) bool {
 }
 
 func (c *realCore) Warnings() []string {
-	return slices.Concat(c.runtime.Warnings(), c.db.Warnings(), c.volumes.Warnings())
+	return slices.Concat(c.runtime.Warnings(), c.db.Warnings(), c.warnings, c.volumes.Warnings())
 }
 
 // Close stops the sign-ins, the volumes and the transfers first, so that they end in good order, and closes the database
 // last. It also works if the start has failed half-way.
 func (c *realCore) Close() error {
-	limited := func(end func(context.Context) error) error {
-		ctx, cancel := context.WithTimeout(context.Background(), stopLimit)
+	within := func(limit time.Duration, end func(context.Context) error) error {
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		defer cancel()
 		return end(ctx)
 	}
+	limited := func(end func(context.Context) error) error { return within(stopLimit, end) }
 	var errs []error
 	if c.Service != nil {
 		errs = append(errs, limited(c.CloseDrafts))
@@ -351,7 +360,7 @@ func (c *realCore) Close() error {
 		c.sleeper.close()
 	}
 	if c.volumes != nil {
-		errs = append(errs, limited(c.volumes.Close))
+		errs = append(errs, within(stopLimit+5*time.Second, c.volumes.Close)) // programs have 5 seconds to close what they write
 	}
 	if c.queue != nil {
 		errs = append(errs, limited(c.queue.Close))

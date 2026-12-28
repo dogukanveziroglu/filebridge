@@ -103,10 +103,15 @@ func (o *ownFiles) Mark(ctx context.Context, u queue.Upload) error {
 
 // Upload implements queue.Files.
 func (o *ownFiles) Upload(ctx context.Context, u queue.Upload, progress func(queue.Progress)) (queue.Receipt, error) {
-	for _, at := range []wire.Location{u.Source, u.Target} {
-		if err := o.check(ctx, at); err != nil {
-			return queue.Receipt{}, err
-		}
+	if isInSpool(u.Source) {
+		// Nobody writes to a version that is whole. Its time can be another one than the program has set, because not every disk takes
+		// every time.
+		u.Seen.MTime = nil
+	} else if err := o.check(ctx, u.Source); err != nil {
+		return queue.Receipt{}, err
+	}
+	if err := o.check(ctx, u.Target); err != nil {
+		return queue.Receipt{}, err
 	}
 	return o.files.Upload(ctx, u, progress)
 }

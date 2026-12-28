@@ -45,7 +45,8 @@ the unfinished copy and the trash stay on the server, and filebridge can neither
 nor delete it for good.
 
 It is always refused while other connections lead through this one, and while a folder of this computer shows
-it. Such folders that are unmounted are taken off the list too.`,
+it. Such folders that are unmounted are taken off the list too, and the lock files of office programs in them,
+which are only on this computer, are deleted.`,
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			rest := ""
@@ -54,6 +55,11 @@ it. Such folders that are unmounted are taken off the list too.`,
 			}
 			var volumes []wire.Volume
 			_, _ = a.call(cmd.Context(), http.MethodGet, "/v1/volumes", nil, &volumes) // nobody can ask for them afterwards
+			if !slices.ContainsFunc(volumes, func(v wire.Volume) bool { return v.Connection == args[0] && v.State != wire.VolumeOff }) {
+				if err := a.sayKept(cmd.Context(), wire.Volume{Connection: args[0]}, "connection"); err != nil {
+					return err
+				}
+			}
 			err := a.show(cmd.Context(), http.MethodDelete, connectionPath(args[0], rest), nil, nil)
 			if err == nil {
 				a.done("Removed.")

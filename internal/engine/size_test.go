@@ -114,6 +114,9 @@ func (s *bucketStore) Folder(_ context.Context, at wire.Location) (string, error
 
 func (s *bucketStore) CanBeFolder(context.Context, wire.Location) error { return nil }
 
+func (s *bucketStore) MayWrite(wire.Location) error  { return errors.ErrUnsupported }
+func (s *bucketStore) KnowsModes(wire.Location) bool { return false }
+
 func (s *bucketStore) NewFolder(_ context.Context, at wire.Location) error {
 	switch {
 	case s.folderErr != nil:

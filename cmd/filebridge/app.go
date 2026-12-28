@@ -92,7 +92,7 @@ func (a *app) rootCommand() *cobra.Command {
 		a.connectionsCommand(), a.importCommand(), a.lsCommand(), a.trustCommand(),
 		a.cpCommand(), a.mvCommand(), a.renameCommand(), a.rmCommand(), a.mkdirCommand(),
 		a.trashCommand(), a.transfersCommand(),
-		a.mountCommand(), a.mountsCommand(), a.unmountCommand())
+		a.mountCommand(), a.mountsCommand(), a.unmountCommand(), a.unsentCommand())
 	root.PersistentFlags().StringVar(&a.home, "home", "", "keep all files of the engine below this `folder` (default $FILEBRIDGE_HOME, or the standard folders of the system)")
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "print the engine's answer as JSON")
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
@@ -245,6 +245,7 @@ func (a *app) report(ctx context.Context, err error) int {
 		var other wire.Transfer
 		_, err := a.call(ctx, http.MethodGet, transferPath(e.Details.Transfer, ""), nil, &other)
 		switch {
+		case err == nil && other.Volume != nil: // what programs do, nobody can give up
 		case err != nil || !hasEnded(other) && !isBeingFinished(other):
 			say(a.errOut, "Give it up with: %s\n", a.command("transfers", "cancel", e.Details.Transfer))
 		case other.State == wire.TransferPaused:
@@ -256,6 +257,9 @@ func (a *app) report(ctx context.Context, err error) int {
 	}
 	if e.Details != nil && len(e.Details.Volumes) > 0 {
 		a.sayShownAs(ctx, e.Details.Volumes)
+	}
+	if e.Details != nil && len(e.Details.Changes) > 0 {
+		a.sayUnsent(ctx, e.Details.Changes)
 	}
 	return exitError
 }
@@ -273,6 +277,9 @@ func (a *app) statusCommand() *cobra.Command {
 			say(a.out, "Engine:  %s with rclone %s, process %d\n", e.EngineVersion, e.RcloneVersion, e.PID)
 			say(a.out, "Started: %s\n", e.StartedAt.Local().Format(timeFormat))
 			say(a.out, "Store:   %s\n", e.Store)
+			if here := a.onlyHere(cmd.Context(), nil); here != "" {
+				say(a.out, "Unsent:  %s\n", here)
+			}
 			for _, w := range e.Warnings {
 				say(a.out, "Warning: %s\n", w)
 			}

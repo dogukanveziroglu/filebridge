@@ -62,6 +62,7 @@ type fakeEngine struct {
 	forms       map[string]wire.Provider // more than sftp
 	queue       fakeQueue
 	volumes     fakeVolumes
+	changes     fakeChanges
 	fields      []wire.Field // more options of the provider
 	types       []string     // of more providers
 	summaries   []wire.ProviderSummary
@@ -217,6 +218,7 @@ func startFake(t *testing.T) *fakeEngine {
 		Backend:     f,
 		Transfers:   &f.queue,
 		Volumes:     &f.volumes,
+		Changes:     &f.changes,
 		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: key}},
 		Address:     server.Listener.Addr().String(),
 		Logger:      slog.New(slog.DiscardHandler),
@@ -352,6 +354,7 @@ func TestExitCodes(t *testing.T) {
 		{"mounts rm", 2},
 		{"unmount", 2},
 		{"unmount a b", 2},
+		{"unsent retry", 2},
 	} {
 		r := f.run(t, "", strings.Fields(test.args)...)
 		if r.code != test.want {
@@ -383,7 +386,10 @@ func TestStatusAndStop(t *testing.T) {
 	f := startFake(t)
 	r := f.run(t, "", "status")
 	contains(t, "status", r.out, "1.2.3", "process 42", "ready", "Warning: not encrypted")
-	if r := f.run(t, "", "engine", "stop"); r.code != exitOK {
+	f.changes.all = []wire.Change{unsentFile("w_1", wire.ChangeQueued, nil), unsentFile("w_2", wire.ChangeInterrupted, nil), unsentFile("w_3", wire.ChangeDeleted, nil)}
+	want := "NOTICE: 2 files that programs have saved are only on this computer, and 1 of them needs you. See: filebridge --home " + f.home + " unsent\n" +
+		"What waits is sent after the next start of the engine.\n"
+	if r := f.run(t, "", "engine", "stop"); r != (result{exitOK, "The engine has stopped.\n", want}) {
 		t.Errorf("stop: %+v", r)
 	}
 	if r := f.run(t, "", "status"); r.code != exitError {

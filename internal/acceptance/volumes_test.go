@@ -112,6 +112,25 @@ func sh(t *testing.T, v wire.Volume, script string, args ...string) string {
 	return out.String()
 }
 
+// standsIn starts the program sleep in a folder. It goes there by itself: while Go starts a program in a folder, this process can stand still
+// until the folder has answered, and the server of the folder is in this process.
+func standsIn(t *testing.T, folder string) *exec.Cmd {
+	t.Helper()
+	c := exec.Command("sh", "-c", `cd "$1" && exec sleep 1000`, "sh", folder)
+	testssh.EndWithTests(c)
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for begin := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+		if name, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", c.Process.Pid)); string(name) == "sleep\n" {
+			return c
+		}
+		if time.Since(begin) > time.Minute {
+			t.Fatalf("no program stands in %s", folder)
+		}
+	}
+}
+
 // wantEnd waits for the end of a program. kill -9 has to end each one, so a program that is still there after that is the worst
 // that can happen.
 func wantEnd(t *testing.T, c *exec.Cmd, what string, limit time.Duration) {
@@ -190,7 +209,7 @@ func TestVolume(t *testing.T) {
 	}
 	e.until(v, wire.VolumeOn)
 	out, errOut, code := e.run("", "mount", id+":")
-	if code != 0 || out != "“NAS” is in "+place+". Programs can read there, but not write yet.\n" || len(e.volumes()) != 1 {
+	if code != 0 || out != "“NAS” is in "+place+". Programs can only read there.\n" || len(e.volumes()) != 1 {
 		t.Fatalf("the same once more: code %d, %s%s, %+v", code, out, errOut, e.volumes())
 	}
 
@@ -239,12 +258,7 @@ func TestVolume(t *testing.T) {
 	}
 
 	// Somebody stands in the folder.
-	stands := exec.Command("sleep", "1000")
-	stands.Dir = filepath.Join(place, "many")
-	testssh.EndWithTests(stands)
-	if err := stands.Start(); err != nil {
-		t.Fatal(err)
-	}
+	stands := standsIn(t, filepath.Join(place, "many"))
 	out, _, _ = e.run("", "mounts")
 	wantTexts(t, "the list", out, "NAS", id+":", place, "on")
 	_, errOut, code = e.run("", "unmount", "NAS")
