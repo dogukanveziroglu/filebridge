@@ -440,11 +440,13 @@ func replacedOnSFTP(client *pkgsftp.Client, name string) (*Rights, error) {
 	return &was, nil
 }
 
-// lookAtNew returns the permissions of a file that has just been completed, without its content. If something else has its name, that
-// has none.
+// lookAtNew returns the permissions of a file that has just been completed, without its content.
 func lookAtNew(client *pkgsftp.Client, name string) (Rights, error) {
 	info, err := client.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() {
+	if err == nil && !info.Mode().IsRegular() {
+		err = errOther(name)
+	}
+	if err != nil {
 		return Rights{}, err
 	}
 	return rightsOnSFTP(info), nil
@@ -473,13 +475,13 @@ func (o *openedOnSFTP) shut(replaces string, every *Rights) (*Rights, error) {
 	if every == nil {
 		every = &has
 	}
-	// Some servers say yes to a change of an open file, and do nothing.
+	// Some servers say yes to a change of an open file, and do nothing. After a refusal the name counts for nothing, see change.
 	for _, chmod := range []func() error{
 		func() error { return o.chmod(private) },
 		func() error { return o.byName(func() error { return o.client.Chmod(o.path, private) }) },
 	} {
-		if err := chmod(); err != nil && !IsAnswerOfSFTP(err) {
-			return nil, err
+		if err := chmod(); err != nil {
+			return nil, tooOpen(err)
 		}
 		info, err := o.client.Lstat(o.path)
 		if err := o.compare(info, err); err != nil {

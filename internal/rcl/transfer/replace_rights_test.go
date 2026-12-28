@@ -733,13 +733,10 @@ func TestReplaceOnAServerThatChangesByName(t *testing.T) {
 // A server that gives every new file to its owner alone is asked for no more, also if it refuses to change permissions.
 func TestUploadToAServerWithPrivateFiles(t *testing.T) {
 	t.Parallel()
-	root, program := t.TempDir(), filepath.Join(t.TempDir(), "server")
-	if err := os.WriteFile(program, []byte("#!/bin/sh\numask 077\nexec '"+testssh.OpenSSH(t)+"'\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	root := t.TempDir()
 	var isArmed atomic.Bool
 	var folders atomic.Int32
-	to := trusted(t, testssh.Config{Dir: root, Program: program, OnRequest: func(packet []byte) testssh.Fate {
+	to := trusted(t, testssh.Config{Dir: root, Program: openSSHWith(t, "umask 077"), OnRequest: func(packet []byte) testssh.Fate {
 		const mkdir = 14
 		if isArmed.Load() && packet[4] == mkdir {
 			folders.Add(1)

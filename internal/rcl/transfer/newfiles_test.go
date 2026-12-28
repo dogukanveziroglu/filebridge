@@ -614,6 +614,16 @@ func TestPutNewWithoutASize(t *testing.T) {
 	})
 }
 
+// openSSHWith returns the server of OpenSSH as a program that does something else first, such as "umask 022".
+func openSSHWith(t testing.TB, command string) string {
+	t.Helper()
+	program := filepath.Join(t.TempDir(), "server")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\n"+command+"\nexec '"+testssh.OpenSSH(t)+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return program
+}
+
 // stranger is another account on the computer of a server. It looks at everything there all the time, opens what the permissions allow it to
 // open, and can read that for ever.
 type stranger struct {
@@ -703,7 +713,7 @@ func TestNewVersionIsNotOpenForOthers(t *testing.T) {
 			root := t.TempDir()
 			var isComplete, hasFolder atomic.Bool
 			var strangers atomic.Pointer[[2]*stranger]
-			to := trusted(t, testssh.Config{Dir: root, Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
+			to := trusted(t, testssh.Config{Dir: root, Program: openSSHWith(t, "umask 022"), OnRequest: func(packet []byte) testssh.Fate {
 				if now := strangers.Load(); now != nil && (isComplete.Load() || !habits.isHidden) { // nobody can open what the server does not show
 					now[0].look(t)
 					now[1].look(t)
@@ -796,7 +806,7 @@ func TestStrangerReadsNoNewVersion(t *testing.T) {
 					root := t.TempDir()
 					one, name := &stranger{root: root, isMember: true}, filepath.Join(root, theirs.name)
 					var n atomic.Int32
-					to := trusted(t, testssh.Config{Dir: root, Program: testssh.OpenSSH(t), OnRequest: func([]byte) testssh.Fate {
+					to := trusted(t, testssh.Config{Dir: root, Program: openSSHWith(t, "umask 022"), OnRequest: func([]byte) testssh.Fate {
 						one.look(t)
 						switch now := n.Add(1); {
 						case now == at:
