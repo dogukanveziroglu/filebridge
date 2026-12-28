@@ -92,7 +92,9 @@ func (r *Runtime) signInOver(ctx context.Context, o *opening, id string) (over *
 	defer context.AfterFunc(r.running, cancel)()
 	for _, c := range chain {
 		if !o.refersTo(c.ID) { // the guard has seen the connection itself
-			o.saw(c.ID, c.Type)
+			if _, ok := o.saw(c.ID, c.Type); !ok { // a change of this one would not reach the opening
+				return nil, last, errNested
+			}
 		}
 		server, options, err := r.serverOnTheWay(c)
 		if err != nil {

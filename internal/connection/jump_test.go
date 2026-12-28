@@ -2,6 +2,7 @@ package connection
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -123,6 +124,39 @@ func TestImportWithItsWay(t *testing.T) {
 	wantJump(t, "a circle", err, "leads back to itself")
 	if _, err := s.Get("c_3"); wire.CodeOf(err) != wire.CodeNotFound {
 		t.Errorf("a part of the circle was saved (%v)", err)
+	}
+}
+
+// The limit is the one of an import: ten servers on the way to one, however they come.
+func TestLongWay(t *testing.T) {
+	chain := func(count int) (all []store.Connection) { // the last one has all others on its way
+		for n := range count {
+			c := through(fmt.Sprintf("c_%d", n), fmt.Sprintf("server %d", n))
+			if n > 0 {
+				c.Options["jump"] = all[n-1].ID
+			}
+			all = append(all, c)
+		}
+		return all
+	}
+	s, f := newService()
+	if err := f.Store.AddAll(chain(maxOnTheWay+1), nil); err != nil { // no new one could be behind the last
+		t.Fatal(err)
+	}
+	create := func(jump int) error {
+		_, err := s.Create(t.Context(), wire.NewConnection{Label: "new", Type: "test", Options: map[string]string{"jump": fmt.Sprintf("c_%d", jump)}})
+		return err
+	}
+	if err := create(maxOnTheWay - 1); err != nil {
+		t.Errorf("%d servers on the way: %v", maxOnTheWay, err)
+	}
+	wantJump(t, "one more", create(maxOnTheWay), "there are more than 10 servers on the way")
+
+	s, _ = newService()
+	_, err := s.AddAll(chain(maxOnTheWay+2), nil)
+	wantJump(t, "an import with one more", err, "there are more than 10 servers on the way")
+	if _, err := s.AddAll(chain(maxOnTheWay+1), nil); err != nil {
+		t.Errorf("an import with %d servers on the way: %v", maxOnTheWay, err)
 	}
 }
 

@@ -75,9 +75,8 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 	}
 	isFirst, ok := o.saw(remote, provider)
 	if !ok {
-		refused := wire.Errorf(wire.CodeOptionInvalid, "the connection is built on more than %d others, or they lead to each other in a circle", maxNested)
-		o.refuse(refused)
-		return nil, refused
+		o.refuse(errNested)
+		return nil, errNested
 	}
 	isTop := isFirst && isOurs
 	access := r.config.newAccess(remote)

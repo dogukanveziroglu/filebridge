@@ -340,9 +340,9 @@ func TestForget(t *testing.T) {
 // The failure for one server is not that of another one, and an old one does not count.
 func TestFailure(t *testing.T) {
 	ws := newWays(t, nil)
-	forbidden := "[::1]:9"
+	forbidden, ofIPv4 := "[::1]:9", "192.0.2.1:9"
 	_, over := start(t, "gate", nil, testssh.Config{Forward: func(address string) (string, error) {
-		if address == forbidden {
+		if address == forbidden || address == ofIPv4 {
 			return "", testssh.ErrForbidden
 		}
 		return address, nil
@@ -359,6 +359,10 @@ func TestFailure(t *testing.T) {
 	}
 	if w.Failure("[0:0:0::1]:9", before) == nil {
 		t.Error("the same address in other words has no failure")
+	}
+	// The SOCKS client makes an address of IPv4 of this one.
+	if err := talk(socks, "[::ffff:192.0.2.1]:9"); err == nil || w.Failure("[::ffff:192.0.2.1]:9", before) == nil {
+		t.Errorf("an address of IPv4 in the form of IPv6 has no failure (%v)", err)
 	}
 	if err := w.Failure(forbidden, time.Now()); err != nil {
 		t.Errorf("an old failure: %v", err)

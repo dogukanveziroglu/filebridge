@@ -177,7 +177,7 @@ func TestOpenSSHWithoutFiles(t *testing.T) {
 			first := startSSHD(t, s, "c_first", "sftp", "", nil, lines...)
 			startSSHD(t, s, "c_target", "sftp", "c_first", []*sshd{first}, "ForceCommand internal-sftp -d "+t.TempDir())
 			_, err := listNames(t, r, "c_first")
-			if e := wantCode(t, err, wire.CodeRemoteError); !strings.HasPrefix(e.Message, "the sign-in has worked, but this server gives no files over SFTP; if it only leads to other servers, that still works") {
+			if e := wantCode(t, err, wire.CodeRemoteError); !strings.HasPrefix(e.Message, "the sign-in has worked, but this server gives no files over SFTP; it can still lead to other servers") {
 				t.Errorf("the message is %q", e.Message)
 			}
 			if _, err := listNames(t, r, "c_target"); err != nil {

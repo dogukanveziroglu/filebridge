@@ -31,6 +31,8 @@ const maxStuck = 2
 // circle would go on for ever and fill the memory: rclone sees only an alias of itself.
 const maxNested = 100
 
+var errNested = wire.Errorf(wire.CodeOptionInvalid, "the connection is built on more than %d others, or they lead to each other in a circle", maxNested)
+
 // maxUsers is how many calls may use one backend at a time. Calls that wait for a frozen
 // server or a dead network mount cannot be cancelled, and each keeps a goroutine or even
 // a thread of the system.

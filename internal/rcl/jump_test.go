@@ -349,6 +349,22 @@ func TestErrorsOnTheWay(t *testing.T) {
 	}
 }
 
+// An opening notes each server on the way, or a change of one would not reach it. If it has no place for that, it asks nobody.
+func TestWayWithoutAPlaceInTheOpening(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	first := gate(t, s, "c_first", testssh.Config{})
+	behind(t, s, "c_second", "c_first", first)
+	for places := range 2 {
+		o := &opening{connections: make([]string, maxNested-places)}
+		defer o.releaseWays()
+		_, _, err := r.signInOver(t.Context(), o, "c_second")
+		wantCode(t, err, wire.CodeOptionInvalid)
+		if first.Connections() != places || o.refersTo("c_first") != (places == 1) {
+			t.Errorf("with %d places, the first server had %d connections", places, first.Connections())
+		}
+	}
+}
+
 // Many servers with files lead nowhere. Some of them do not even know what they are asked for, and no try later changes that.
 func TestServerThatLeadsNowhere(t *testing.T) {
 	r, s := testRuntime(t, nil)
@@ -786,7 +802,10 @@ func TestLateChangedKeyOnTheWay(t *testing.T) {
 
 // A server that only leads to others can end a session before it has read anything. Once, that looks like a lost connection.
 func TestServerThatEndsSessions(t *testing.T) {
-	for _, reason := range []error{io.EOF, fmt.Errorf("failed to send packet: %w", io.EOF), errors.New("ssh: subsystem request failed")} { // OpenSSH has all three
+	for _, reason := range []error{ // OpenSSH has all of them
+		io.EOF, fmt.Errorf("failed to send packet: %w", io.EOF), errors.New("ssh: subsystem request failed"),
+		fmt.Errorf("error receiving version packet from server: server unexpectedly closed connection: %w", io.ErrUnexpectedEOF),
+	} {
 		err := mapError(fmt.Errorf("NewFs: %w", fmt.Errorf("couldn't initialise SFTP: %w", reason)))
 		if e := wantCode(t, err, wire.CodeRemoteError); !strings.Contains(e.Message, "gives no files over SFTP") {
 			t.Errorf("%v: the message is %q", reason, e.Message)

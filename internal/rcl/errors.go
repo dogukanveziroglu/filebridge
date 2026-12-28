@@ -66,8 +66,9 @@ func mapError(err error, openings ...*opening) error {
 	}
 	switch {
 	case said(err, "couldn't initialise SFTP") != "" && (code == wire.CodeRemoteError || errors.Is(err, io.EOF)):
-		// The second is what a lost connection looks like too. But rclone has tried it three times by then.
-		return wire.Errorf(wire.CodeRemoteError, "the sign-in has worked, but this server gives no files over SFTP; if it only leads to other servers, that still works: %w", err)
+		// Some servers just end the session, for example with "ForceCommand /bin/false". A connection that is lost there looks like
+		// that too, but rclone tries three times, and only the last error comes here. So the two tries before have failed as well.
+		return wire.Errorf(wire.CodeRemoteError, "the sign-in has worked, but this server gives no files over SFTP; it can still lead to other servers: %w", err)
 	case code == wire.CodeRemoteAuthFailed && isAWS:
 		return wire.Errorf(code, "the server refused the sign-in; check the access key and the secret key: %w", err)
 	case code == wire.CodeRemoteAuthFailed:

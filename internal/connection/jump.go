@@ -21,6 +21,9 @@ const jumpOption = "jump"
 // proxyOptions are the other ways to a server. Whoever needs one to get to a server in between sets it there.
 var proxyOptions = []string{"socks_proxy", "http_proxy"}
 
+// maxOnTheWay is how many servers can be on the way to one, as many as internal/imports/sshconfig takes over.
+const maxOnTheWay = 10
+
 // maxNamed is how many connections a text names.
 const maxNamed = 3
 
@@ -47,6 +50,8 @@ func (s *Service) checkWay(c store.Connection, together ...store.Connection) err
 			return refused("nothing can be reached through %q, because it is no SSH server; choose a connection of the type %s", next.Label, strings.Join(s.leading(at.Type), " or "))
 		case passed[next.ID]:
 			return refused("the way through %q leads back to itself", next.Label)
+		case len(passed) > maxOnTheWay:
+			return refused("there are more than %d servers on the way, which is more than filebridge follows; choose a connection with a shorter way", maxOnTheWay)
 		}
 		passed[next.ID] = true
 		at = next

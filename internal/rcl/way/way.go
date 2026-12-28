@@ -696,10 +696,11 @@ func (w *Way) note(target string, err error) {
 	}
 }
 
-// tidied returns an address as the SOCKS server gets it: an IP address can be written in several ways.
+// tidied returns an address as the SOCKS server gets it: an IP address can be written in several ways, and one of IPv4 also as one of
+// IPv6.
 func tidied(target string) string {
 	if at, err := netip.ParseAddrPort(target); err == nil {
-		return at.String()
+		return netip.AddrPortFrom(at.Addr().Unmap(), at.Port()).String()
 	}
 	return target
 }
