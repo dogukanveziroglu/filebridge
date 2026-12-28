@@ -30,6 +30,15 @@ interface Position {
 
 const start: Position = { part: 0, cursor: null }
 
+/**
+ * How many pages more than before are read at once to find a row again that has moved down. The trash has 200 rows in each, and so
+ * many new ones do not come between two readings, also in a tab that the browser lets work only once a minute.
+ */
+const furtherAtOnce = 50
+
+/** More rows than any screen has. */
+const aScreen = 200
+
 export interface Waits {
   every: number
   retry: number
@@ -52,6 +61,20 @@ export function inPlace<T extends { id: string }>(shown: readonly T[], fresh: re
 }
 
 /**
+ * Whether a list that was read again has not come as far as a row that was held, or as what the screen had below it. Without
+ * that, the end of the list would come up to the row and move it. If the row has gone, the next one below it that is still
+ * there has its place.
+ */
+function lacks<T extends { id: string }>(fresh: readonly T[], shown: readonly T[], held: string | null): boolean {
+  const from = shown.findIndex(({ id }) => id === held)
+  if (from < 0) return false
+  const places = new Map(fresh.map(({ id }, n) => [id, n]))
+  const before = shown.findIndex(({ id }, n) => n >= from && places.has(id))
+  const now = places.get(shown[before]?.id ?? '')
+  return now === undefined || fresh.length - now < Math.min(shown.length - before, aScreen)
+}
+
+/**
  * Reads a long list page by page as it is needed, and again after `touch`. That is for a sign
  * that something in it has changed, because there are no events for single rows. A reading that
  * begins after the last sign is the final one.
@@ -65,6 +88,7 @@ export class PagedList<T extends { id: string }, Head = never> {
 
   private next: Position | null = start
   private wanted = 1
+  private held: string | null = null
   /** Something has changed since the last reading began. */
   private old = true
   /** The time before which nothing is read again. */
@@ -105,6 +129,26 @@ export class PagedList<T extends { id: string }, Head = never> {
     this.wake()
   }
 
+  /** Somebody looks at the rows. All that are there are read again from now on. */
+  use = (): void => {
+    const { pages, more } = this.view
+    this.wanted = more ? pages : pages + 1
+  }
+
+  /** Nobody looks at the rows any more. From now on, only the first page is read again. */
+  rest = (): void => {
+    this.wanted = 1
+    this.held = null
+  }
+
+  /**
+   * Reads as far as this row from now on, also if new ones above it have pushed it out of the pages. This is for a
+   * list that is shown in the order of the engine.
+   */
+  hold = (id: string | null): void => {
+    this.held = id
+  }
+
   retry = (): void => {
     this.earliest = 0
     this.touch()
@@ -140,7 +184,9 @@ export class PagedList<T extends { id: string }, Head = never> {
     let next = again ? start : this.next
     let head = this.view.head
     const since = again ? performance.now() : this.view.since
-    while (next !== null && pages < this.wanted) {
+    // The row can have gone, so this does not go on to the end of a very long list. Somebody can hold it in the middle of this.
+    const isShort = () => again && pages < this.view.pages + furtherAtOnce && lacks(fresh, shown, this.held)
+    while (next !== null && (pages < this.wanted || isShort())) {
       const page = await this.parts[next.part]?.(next.cursor, signal)
       for (const item of page?.items ?? []) fresh.push(item)
       if (page?.head) head = page.head

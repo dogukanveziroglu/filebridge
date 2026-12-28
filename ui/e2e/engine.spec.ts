@@ -72,8 +72,11 @@ test('sign in, add a server, approve its key, look at its files and copy them', 
   await expect(right(page).getByRole('row', { name: /^data\.csv/ })).toBeVisible()
 
   const { fingerprint, logins } = await ask<Server>('new-key')
-  await right(page).getByRole('button', { name: 'Reload' }).click()
-  await expect(right(page).getByRole('alert')).toContainText('The key of this server has changed')
+  // The connection from before has just ended, and the first try can hear nothing but that.
+  await expect(async () => {
+    await right(page).getByRole('button', { name: 'Reload' }).click()
+    await expect(right(page).getByRole('alert')).toContainText('The key of this server has changed', { timeout: 2000 })
+  }).toPass({ timeout: 20_000 })
   // A copy waits for the answer, and then goes on by itself.
   await right(page).getByRole('row', { name: /^data\.csv/ }).click()
   await right(page).getByRole('button', { name: /^Copy to/ }).click()

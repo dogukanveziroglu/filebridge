@@ -1,8 +1,9 @@
 import { isTemporary, isTrash } from '../../engine/trash'
-import type { Entry, Location, NewTransfer, OnConflict, Source } from '../../engine/types'
+import type { Entry, Location, NewTransfer, Source } from '../../engine/types'
 import { visibleText } from '../../lib/text'
 import { isWithin, samePlace } from './place'
 import type { Row } from './rows'
+import type { Rule, SafeRule } from './saved'
 
 /** The rows of one folder that somebody wants to copy, move or delete. */
 export interface Picked {
@@ -14,9 +15,9 @@ export interface Picked {
 
 /** What to do with them. */
 export type Task =
-  | { operation: 'copy'; target: Location; onConflict: OnConflict }
-  /** `seen` are the entries of the target folder that are known, without those that are on their way out. */
-  | { operation: 'move'; target: Location; onConflict: OnConflict; seen: readonly Entry[] }
+  | { operation: 'copy'; target: Location; onConflict: Rule }
+  /** Nothing is ever replaced by a move. `seen` are the entries of the target folder that are known, without those that are on their way out. */
+  | { operation: 'move'; target: Location; onConflict: SafeRule; seen: readonly Entry[] }
   | { operation: 'delete' }
 
 export const verbs: Record<Task['operation'], { plain: string; past: string; subject: string }> = {

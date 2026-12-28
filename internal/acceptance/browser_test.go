@@ -368,6 +368,16 @@ func TestMovesInBrowser(t *testing.T) {
 	compareTrees(t, "the server", got, want)
 }
 
+// label is what the screens call the connection of the place.
+func (p *place) label() string {
+	p.t.Helper()
+	var c wire.Connection
+	if err := p.do(http.MethodGet, "/v1/connections/"+p.connection, nil, &c); err != nil {
+		p.t.Fatal(err)
+	}
+	return c.Label
+}
+
 // Things go for good from the page of the trash: one entry, all of a server, and then all; ui/e2e/trash.spec.ts.
 func TestTrashInBrowser(t *testing.T) {
 	s := startScreens(t)
@@ -382,13 +392,7 @@ func TestTrashInBrowser(t *testing.T) {
 	here.onlyOurs()
 	there.onlyOurs()
 	s.browse("trash", map[string]func() any{
-		"places": func() any {
-			var server wire.Connection
-			if err := s.do(http.MethodGet, "/v1/connections/"+there.connection, nil, &server); err != nil {
-				t.Fatal(err)
-			}
-			return map[string]string{"server": server.Label}
-		},
+		"places": func() any { return map[string]string{"server": there.label()} },
 		"delete-another": func() any {
 			there.deletedNow("another.txt")
 			return nil
@@ -399,4 +403,45 @@ func TestTrashInBrowser(t *testing.T) {
 	}
 	wantInventory(t, here.root, atHome.without(t, "letter.txt", "cache"))
 	wantInventory(t, there.root, atServer.without(t, "report.txt", "old", "another.txt"))
+}
+
+// Copies replace files at a server, by an update and by choice, and the old versions come back or go for good;
+// ui/e2e/replace.spec.ts.
+func TestReplaceInBrowser(t *testing.T) {
+	home := t.TempDir()
+	s := startScreens(t, "HOME="+home)
+	// The pages have the same size, so an update can only tell by their times which one is newer.
+	put(t, home, map[string]string{
+		"site/index.html": "the new page", "site/about.html": "about", "site/style.css": "style", "letter.txt": "the new letter", "notes.txt": "notes",
+	})
+	now := time.Now()
+	if err := os.Chtimes(filepath.Join(home, "site", "index.html"), now, now); err != nil {
+		t.Fatal(err)
+	}
+	server := overSFTP(s.engine, t.TempDir(), "")
+	put(t, server.root, map[string]string{
+		"site/index.html": "the old page", "site/style.css": "style", "site/photo.jpg": "only here", "letter.txt": "the old letter", "report.txt": "report",
+	})
+	here, there := readTree(t, home), readTree(t, server.root)
+	_, trash := server.deletedNow("report.txt")
+	server.onlyOurs()
+	s.browse("replace", map[string]func() any{
+		"places": func() any { return map[string]string{"server": server.label()} },
+	})
+
+	wantTree(t, home, here)
+	want := there.without(t, "report.txt")
+	want[trash+"/report.txt"] = there["report.txt"] // the only thing that is still in the trash
+	want["site/index.html"], want["site/index (2).html"] = here["site/index.html"], there["site/index.html"]
+	want["site/about.html"] = here["site/about.html"]
+	want["letter.txt"], want["letter (2).txt"] = here["letter.txt"], here["letter.txt"]
+	want["notes.txt"] = here["notes.txt"]
+	server.awaitGone("site/.filebridge-trash")
+	got := readTree(t, server.root)
+	for name := range got {
+		if strings.HasPrefix(name, ".filebridge-trash/") && strings.HasSuffix(name, "/") {
+			delete(got, name)
+		}
+	}
+	compareTrees(t, "the server", got, want)
 }

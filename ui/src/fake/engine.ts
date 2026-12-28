@@ -34,7 +34,7 @@ const queries: Record<string, readonly string[]> = {
   'GET /connections/*/files': ['path', 'cursor'],
   'DELETE /connections/*': ['force'],
   'GET /transfers/*/items': ['state', 'cursor'],
-  'GET /trash': ['connection', 'before', 'cursor'],
+  'GET /trash': ['connection', 'before', 'replaced', 'cursor'],
 }
 
 interface Request {
@@ -187,7 +187,7 @@ export class FakeEngine {
       case 'POST /transfers/*/restore':
         return { status: 201, body: this.transfers.restore(id) }
       case 'GET /trash':
-        return { status: 200, body: this.trash.page(this.filter(Object.fromEntries(query)), query.get('cursor')) }
+        return { status: 200, body: this.trash.page(this.filter(filterIn(query)), query.get('cursor')) }
       case 'POST /trash/*':
         if (id === 'restore') return { status: 201, body: this.transfers.restoreTrash(fields(body, 'ids').ids as string[]) }
         if (id === 'erase') return { status: 201, body: this.erase(fields(body, 'ids', 'holds', 'all') as EraseTrash) }
@@ -332,7 +332,7 @@ export class FakeEngine {
   private erase({ ids, holds, all }: EraseTrash): object {
     const chosen = { ...(ids && { ids }), ...(holds && { holds }) }
     if (all === undefined) return this.transfers.eraseTrash(chosen)
-    const { seen } = fields(all, 'connection', 'before', 'seen') as AllTrash
+    const { seen } = fields(all, 'connection', 'before', 'replaced', 'seen') as AllTrash
     return this.transfers.eraseTrash({ ...chosen, all: { ...this.filter(all), seen } })
   }
 
@@ -342,13 +342,20 @@ export class FakeEngine {
   }
 
   /** What chooses entries of the trash. A script with an empty variable must not mean all connections. */
-  private filter({ connection, before }: TrashFilter): TrashFilter {
+  private filter({ connection, before, replaced }: TrashFilter): TrashFilter {
     if (connection === '') throw new Failure('bad_request', 'connection must not be empty', { field: 'connection' })
     if (connection !== undefined) this.connection(connection)
     if (before !== undefined && Number.isNaN(Date.parse(before))) {
       throw new Failure('bad_request', `"${before}" is not a time`, { field: 'before' })
     }
-    return { ...(connection !== undefined && { connection }), ...(before !== undefined && { before }) }
+    if (replaced !== undefined && typeof replaced !== 'boolean') {
+      throw new Failure('bad_request', 'replaced must be true or false', { field: 'replaced' })
+    }
+    return {
+      ...(connection !== undefined && { connection }),
+      ...(before !== undefined && { before }),
+      ...(replaced !== undefined && { replaced }),
+    }
   }
 
   private addFolder(connection: string, { path, parents = false }: NewFolder): Entry {
@@ -474,6 +481,13 @@ function form(type: string) {
       { ...field, name: 'pass', kind: 'password' as const, class: 'secret' },
     ],
   }
+}
+
+/** The filter in an address, where everything is a text. What is neither true nor false stays one, and is refused. */
+function filterIn(query: URLSearchParams): TrashFilter {
+  const { replaced, ...rest } = Object.fromEntries(query)
+  const known: Record<string, boolean> = { true: true, false: false }
+  return { ...rest, ...(replaced !== undefined && { replaced: known[replaced] ?? (replaced as never) }) }
 }
 
 /** The body as an object. A field that the route does not know is refused, as in the engine. */

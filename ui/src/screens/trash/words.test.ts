@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
 import type { Code, TrashEntry } from '../../engine/types'
-import { noteOf, numbersOf, whatGoes } from './words'
+import { formatTime } from '../../lib/format'
+import { emptyTitle, isAboutName, noteOf, numbersOf, questionFor, whatGoes, whatIsEmptied, whereTheyWere } from './words'
 
 const entry = (place: string, change: Partial<TrashEntry> = {}): TrashEntry => ({
   id: place,
@@ -12,9 +13,9 @@ const entry = (place: string, change: Partial<TrashEntry> = {}): TrashEntry => (
   deleted_at: '2026-01-02T03:04:05Z',
   transfer: '',
   holds: 0,
+  replaced: false,
   restoring: false,
   erasing: false,
-  replaced: false,
   incomplete: false,
   unclear: false,
   problem: null,
@@ -53,20 +54,88 @@ test('the numbers of some entries count what goes with them once, and only if it
 })
 
 test('the question says what goes, what stays, and what nobody knows', () => {
-  const numbers = { things: 50_003, bytes: 48_200_000_000, unsized: 0, left: 0, holds: 0, replaced: 0 }
+  const numbers = { things: 50_003, replaced: 0, bytes: 48_200_000_000, unsized: 0, left: 0, holds: 0 }
   expect(whatGoes(numbers)).toEqual(['The files have 48.2 GB.', 'Nobody can bring them back.'])
   expect(whatGoes({ ...numbers, unsized: 2, left: 5, holds: 12 })).toEqual([
     'The files have 48.2 GB. Nobody has counted the other 2, such as folders.',
-    '12 more things of this list are inside of them and go too. Put them back first if you want to keep them.',
+    '12 more things of the trash, such as old versions of files, are inside of them and go too. Put them back first if you want to keep them.',
     'This does not touch 5 other things, because another transfer works with them or nobody knows whether all of it is there.',
     'Nobody can bring them back.',
   ])
-  expect(whatGoes({ things: 1, bytes: 0, unsized: 1, left: 1, holds: 1, replaced: 0 })).toEqual([
+  expect(whatGoes({ things: 1, replaced: 0, bytes: 0, unsized: 1, left: 1, holds: 1 })).toEqual([
     'Nobody has counted how large it is.',
-    '1 more thing of this list is inside of it and goes too. Put it back first if you want to keep it.',
+    '1 more thing of the trash, such as an old version of a file, is inside of it and goes too. Put it back first if you want to keep it.',
     'This does not touch 1 other thing, because another transfer works with it or nobody knows whether all of it is there.',
     'Nobody can bring it back.',
   ])
   expect(whatGoes({ ...numbers, things: 2, bytes: 0, unsized: 2 })[0]).toBe('Nobody has counted how large they are.')
   expect(whatGoes({ ...numbers, things: 1, bytes: 0 })[0]).toBe('It has 0 B.')
+})
+
+test('the question about old versions does not sound as if the new files would go', () => {
+  const old = (path: string) => entry(path, { replaced: true })
+  const [one, two] = [numbersOf([old('a')]), numbersOf([old('a'), old('b')])]
+  expect(questionFor(two)).toBe('Delete 2 old versions for good?')
+  // Nobody has looked whether the new files are still there.
+  expect(whatGoes(one).at(-1)).toBe('Only this old version goes, and nothing else. Nobody can bring it back.')
+  expect(whatGoes(two).at(-1)).toBe('Only old versions go, and nothing else. Nobody can bring them back.')
+  const deleted = numbersOf([entry('a'), entry('b')])
+  expect(questionFor(numbersOf([entry('a')]), entry('a\u202eb'))).toBe(String.raw`Delete "a\u202eb" for good?`)
+  expect(questionFor(deleted)).toBe('Delete 2 things for good?')
+  // Both kinds together are things.
+  expect(questionFor({ ...two, things: 3 })).toBe('Delete 3 things for good?')
+  expect(whatGoes({ ...two, things: 3 }).join()).not.toContain('old version')
+})
+
+test('the question says which one of many things with the same name it is about', () => {
+  const [may, july] = ['2026-05-15T03:00:00Z', '2026-07-23T11:42:10Z']
+  const version = (time: string, path = 'srv/Budget.xlsx') => entry(path, { id: time, connection: 'local', replaced: true, deleted_at: time })
+  const connections = [{ id: 'local', label: 'This computer', type: 'local', root: '/', options: {}, built_in: true, created_at: null }]
+  const question = questionFor(numbersOf([version(july)]), version(july))
+  expect(question).toBe(`Delete the old version of "Budget.xlsx" from ${formatTime(july)} for good?`)
+  expect(questionFor(numbersOf([version(may)]), version(may))).not.toBe(question)
+
+  const where = (...entries: TrashEntry[]) => whereTheyWere(entries, connections)
+  expect(where(version(july))).toBe(`It was in "This computer: srv" until ${formatTime(july)}.`)
+  // The list has the newest first.
+  expect(where(version(july), version(may))).toBe(
+    `They were in "This computer: srv", the first one until ${formatTime(may)} and the last one until ${formatTime(july)}.`,
+  )
+  expect(where(version(may), version(may, 'srv/b'))).toBe(`They were in "This computer: srv" until ${formatTime(may)}.`)
+  expect(where(version(may), version(may, 'media/b'), version(may, 'media/c'))).toBe(`They were in 2 folders until ${formatTime(may)}.`)
+})
+
+// The other half of this is in internal/queue. A warning has no code, so only these words tell them apart.
+const queue = import.meta.glob<string>('../../../../internal/queue/*.go', { query: '?raw', import: 'default', eager: true })
+
+test('the warnings about new names are known in the words of the engine, and no others', () => {
+  const formats = Object.values(queue).flatMap((source) => [...source.matchAll(/"((?:%q|Warnings|An unfinished|Files that)[^"]*)"/g)].map(([, text = '']) => text))
+  const known = formats.filter((text) => isAboutName(text.replaceAll('%q', '"a.txt"').replaceAll('%d', '3')))
+  expect([...new Set(known)]).toEqual([
+    '%q exists already there, so it is called %q now.',
+    expect.stringMatching(/^Warnings that are not shown here: %d\. /),
+  ])
+  expect(formats.length).toBeGreaterThan(20)
+})
+
+test('a button at the top says what it leaves', () => {
+  expect(whatIsEmptied('deleted', '"NAS"', 0, 0)).toBe('This empties the trash of "NAS".')
+  expect(whatIsEmptied('deleted', '"NAS"', 7, 0)).toBe('This empties the trash of "NAS". Old versions of files that were replaced stay there.')
+  expect(whatIsEmptied('deleted', '"NAS"', 7, 2)).toBe(
+    'This empties the trash of "NAS". Old versions of files that were replaced stay there, except for those inside of a folder that goes.',
+  )
+  expect(whatIsEmptied('replaced', 'all connections', 7, 0)).toBe('These are all old versions from all connections. What was deleted stays in the trash.')
+  // As long as nobody knows whether there is something.
+  expect(whatIsEmptied('replaced', 'all connections', null, 0)).toContain('What was deleted stays')
+  expect(whatIsEmptied('replaced', 'all connections', 0, 0)).toBe('These are all old versions from all connections.')
+})
+
+test('the trash is only called empty if neither list has anything', () => {
+  expect(emptyTitle('deleted', null, 0)).toBe('The trash is empty')
+  expect(emptyTitle('deleted', null, 3)).toBe('Nothing that was deleted is in the trash')
+  expect(emptyTitle('deleted', null, null)).toBe('Nothing that was deleted is in the trash')
+  expect(emptyTitle('deleted', 'NAS', 0)).toBe('Nothing from "NAS" is in the trash')
+  expect(emptyTitle('deleted', 'NAS', 3)).toBe('Nothing that was deleted from "NAS" is in the trash')
+  expect(emptyTitle('replaced', null, 3)).toBe('No old versions are in the trash')
+  expect(emptyTitle('replaced', 'NAS', 0)).toBe('No old versions from "NAS" are in the trash')
 })

@@ -26,10 +26,15 @@ export function addTransfers({ transfers, trash, connections }: FakeEngine): voi
   const started = (id: string, age: number, ended: number | null = null) =>
     transfers.editTransfer(id, { created_at: daysAgo(age), finished_at: ended === null ? null : daysAgo(ended) })
 
-  // What the page "Trash" has to say about single entries, the oldest first. Below them are very many others.
+  // What copies have replaced: very many files at once, and one file every night.
   for (const [name, node] of Object.entries(files(10_000, (n) => `preview_${String(n).padStart(5, '0')}.webp`, 21_000))) {
-    trash.put(backup, `photos/previews/${name}`, node, daysAgo(40))
+    trash.put(backup, `photos/previews/${name}`, node, daysAgo(400), true)
   }
+  for (let night = 310; night > 10; night--) {
+    trash.put('local', 'srv/backup/Budget 2026.xlsx', file(47_000 - 30 * night, night), daysAgo(night), true)
+  }
+
+  // What the page "Trash" has to say about single entries, the oldest first.
   const locked = folder({}, { fails: ['remote_denied', 'permission denied'] })
   const phone = folder({ ...files(420, (n) => `PXL_${n}.jpg`, 3_900_000), 'app data': locked })
   const inPart = trash.put('local', `${pictures}/Old phone`, phone, daysAgo(9))
@@ -62,6 +67,21 @@ export function addTransfers({ transfers, trash, connections }: FakeEngine): voi
     finish(id)
     started(id, age, age)
   }
+
+  // An update of very many files, of which hardly any has changed.
+  const scan = (n: number) => `scan_${String(n).padStart(5, '0')}.tif`
+  const scans = files(9_997, scan, 900_000)
+  put(backup, 'photos/Scans', folder({ ...scans }))
+  for (let n = 1; n <= 9; n++) scans[scan(n * 1000)] = file(870_000 + n, 1)
+  put('local', `${pictures}/Scans`, folder({ ...scans, [scan(9_998)]: file(910_000, 1), [scan(9_999)]: file(880_000, 1), 'index.txt': file(64_000, 1) }))
+  const updated = transfers.create({
+    sources: [local(`${pictures}/Scans`)],
+    target: { connection: backup, path: 'photos' },
+    on_conflict: 'update',
+  })
+  finish(updated.id)
+  started(updated.id, 1.9, 1.89)
+
   // What a transfer has put into the trash was put there when it ran.
   trash.edit(({ transfer, deleted_at: at }) => ({ deleted_at: transfer === '' ? at : transfers.get(transfer).created_at }))
   const erased = transfers.eraseTrash({ ids: [inPart, away, draft] })

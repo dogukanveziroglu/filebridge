@@ -119,6 +119,21 @@ export function countOf({ operation }: Pick<Transfer, 'operation'>, n: number): 
   return operation === 'copy' ? plural(n, 'file') : plural(n, 'entry', 'entries')
 }
 
+/** What stands in the place of all numbers if an update had nothing to do, or null. Nobody knows that before all folders are read. */
+export function upToDate({ scanned, files: { total, unchanged } }: Transfer): string | null {
+  return scanned && total === 0 && unchanged > 0 ? `Everything was up to date: ${plural(unchanged, 'file')}` : null
+}
+
+/** Whether a copy may give new files the names of old ones. The old ones go to the trash. */
+export function isReplacing({ operation, on_conflict: rule }: Pick<Transfer, 'operation' | 'on_conflict'>): boolean {
+  return operation === 'copy' && (rule === 'replace' || rule === 'update')
+}
+
+/** The address of the old versions that a copy has put into the trash. Those of other copies are there too. */
+export function oldVersionsOf({ target }: Pick<Transfer, 'target'>) {
+  return { connection: target?.connection, show: 'replaced' }
+}
+
 export function hasEnded(transfer: Transfer): boolean {
   return transfer.state === 'finished' || transfer.state === 'cancelled'
 }
@@ -173,8 +188,9 @@ export function statusOf(transfer: Transfer): Status {
       if (warnings.length > 0) {
         return { tone: 'warn', icon: 'warning', text: files.done > 0 ? `${done}, with warnings` : 'Ended with warnings' }
       }
+      if (upToDate(transfer) !== null) return { tone: 'ok', icon: 'ok', text: 'Everything was up to date' }
       if (files.total === 0) return { tone: 'neutral', icon: 'info', text: nothingToDo }
-      if (files.done === 0) return { tone: 'neutral', icon: 'info', text: 'All skipped' }
+      if (files.done === 0) return { tone: 'neutral', icon: 'info', text: files.unchanged > 0 ? 'Up to date, some skipped' : 'All skipped' }
       // It was put back, or somebody has moved it or deleted it for good, perhaps only a part of it.
       if (operation === 'delete' && transfer.in_trash === 0) return { tone: 'neutral', icon: 'info', text: 'Nothing left to put back' }
       if (files.skipped > 0) return { tone: 'neutral', icon: 'info', text: `${done}, some skipped` }
@@ -222,6 +238,8 @@ export function numbersOf(transfer: Transfer): string[] {
   return [
     !hasEnded(transfer) && progress !== null && formatPercent(progress),
     files.total > 0 && (scanned ? count : `${count} found${hasEnded(transfer) ? '' : ' so far'}`),
+    files.replaced > 0 && `${formatCount(files.replaced)} replaced`,
+    files.unchanged > 0 && `${files.total > 0 ? formatCount(files.unchanged) : countOf(transfer, files.unchanged)} unchanged`,
     // With all that was inside of the folders. After a pause or a break it begins at 0 again.
     erased > 0 && goneText(erased),
     operation === 'delete' && hasEnded(transfer) && inTrash > 0 && inTrash < files.done && `${formatCount(inTrash)} still in the trash`,
@@ -259,10 +277,18 @@ export function cancelText(transfer: Transfer): string {
   const [stay, are] = files.done === 1 ? ['stays', 'is'] : ['stay', 'are']
   const count = countOf(transfer, files.done)
   switch (operation) {
-    case 'copy':
-      return some
-        ? `${count} copied so far ${stay} at the target. The rest will not be copied.`
-        : 'No file has been copied yet, and none will be.'
+    case 'copy': {
+      // Of a file that is being replaced, both steps are done, or nothing would have its name.
+      if (!isReplacing(transfer)) {
+        return cancelled(some && `${count} copied so far ${stay} at the target.`, 'Nothing else will be copied.')
+      }
+      // They can be back by now, or gone for good.
+      const old = `the old ${files.replaced === 1 ? 'version' : 'versions'} of ${formatCount(files.replaced)} went to the trash`
+      return cancelled(
+        some && `${count} copied so far ${stay} at the target${files.replaced > 0 ? `, and ${old}` : ''}.`,
+        'Nothing else will be copied or replaced.',
+      )
+    }
     case 'delete':
       return cancelled(
         some && `${count} ${are} in the trash already and ${stay} there. You can put ${files.done === 1 ? 'it' : 'them'} back.`,
@@ -332,6 +358,8 @@ export function conflictText(onConflict: string): string {
   if (onConflict === 'keep_both') return 'Keep both: the new one gets a number'
   if (onConflict === 'skip') return 'Skip it'
   if (onConflict === 'fail') return 'Do nothing'
+  if (onConflict === 'replace') return 'Replace it; the old one goes to the trash'
+  if (onConflict === 'update') return 'Replace it if the new one is newer, or has another size at the same time; the old one goes to the trash'
   return `Unknown rule "${visibleText(onConflict)}"`
 }
 

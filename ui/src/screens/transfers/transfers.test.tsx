@@ -8,7 +8,7 @@ import { EngineProvider } from '../../engine/hooks'
 import { EngineStore } from '../../engine/store'
 import { FakeEngine } from '../../fake/engine'
 import { payload } from '../../fake/fail'
-import { daysAgo, file, files, folder } from '../../fake/tree'
+import { daysAgo, file, files, find, folder } from '../../fake/tree'
 import { memorySession, signedIn } from '../../test/engine'
 
 const downloads = 'home/user/Downloads'
@@ -142,7 +142,7 @@ test('the question about cancelling goes away when there is nothing left to canc
   await step()
   show()
   await user.click(screen.getByRole('button', { name: 'Cancel' }))
-  expect(screen.getByRole('dialog').textContent).toContain('No file has been copied yet')
+  expect(screen.getByRole('dialog').textContent).toContain('Nothing else will be copied.')
   await step(5)
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(screen.getByText('Copied')).toBeTruthy()
@@ -495,7 +495,7 @@ test('what an erase could not delete is chosen again in the trash, and not tried
   show()
   expect(rowOf('flyers').queryByRole('button', { name: /^Retry/ })).toBeNull()
   await user.click(rowOf('flyers').getByRole('button', { name: 'Open the trash' }))
-  expect(window.location.pathname + window.location.search).toBe('/trash?connection=c_7yq4d2xj5mce')
+  await waitFor(() => expect(window.location.pathname + window.location.search).toBe('/trash?connection=c_7yq4d2xj5mce'))
 
   // One that has things of more connections leads to all of them.
   fake.trash.setProblem(flyer, null)
@@ -504,8 +504,139 @@ test('what an erase could not delete is chosen again in the trash, and not tried
   await step(2)
   expect(screen.queryByRole('button', { name: /^Retry/ })).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Open the trash' }))
-  expect(window.location.pathname + window.location.search).toBe('/trash')
+  await waitFor(() => expect(window.location.pathname + window.location.search).toBe('/trash'))
   expect(fake.transfers.get(id).files.failed).toBe(1)
+})
+
+test('the way from an erase that has failed leads to the list that has the thing', async () => {
+  const shop = 'c_w5t2hn6p3rzd' // where nothing can be deleted for good
+  fake.trash.put(shop, 'flyer.pdf', file(5), daysAgo(3))
+  const old = fake.trash.put(shop, 'poster.pdf', file(5), daysAgo(3), true)
+  const erase = async (name: string) => {
+    fake.transfers.eraseTrash({ ids: [old] })
+    await step(2)
+    act(() => navigate('transfers', {}))
+    await user.click(rowOf(name).getByRole('button', { name: 'Open the trash' }))
+    await waitFor(() => expect(window.location.pathname).toBe('/trash'))
+    return window.location.search
+  }
+  show()
+  expect(await erase('poster.pdf')).toBe(`?connection=${shop}&show=replaced`)
+  fake.transfers.remove(fake.transfers.list()[0]?.id ?? '')
+
+  // It stands behind the first page, and the other list can be short or long.
+  for (const isOld of [true, false]) {
+    for (let n = 0; n < 450; n++) fake.trash.put(shop, `${n}.pdf`, file(5), daysAgo(2), isOld)
+    expect(await erase('poster.pdf')).toBe(`?connection=${shop}&show=replaced`)
+    fake.transfers.remove(fake.transfers.list()[0]?.id ?? '')
+  }
+
+  // Somebody has taken it off the list, so it is in neither of them.
+  for (const isOldFirst of [true, false]) {
+    const trash = store.client.trash.bind(store.client)
+    const slow = vi.spyOn(store.client, 'trash').mockImplementation(async (query, signal) => {
+      if (query?.replaced !== isOldFirst) await new Promise((resolve) => setTimeout(resolve, 20))
+      const page = await trash(query, signal)
+      return { ...page, entries: page.entries.filter(({ id }) => id !== old) }
+    })
+    expect(await erase('poster.pdf')).toBe(`?connection=${shop}`)
+    slow.mockRestore()
+    fake.transfers.remove(fake.transfers.list()[0]?.id ?? '')
+  }
+
+  // Whatever is wrong with the engine, the trash says it.
+  vi.spyOn(store.client, 'trash').mockRejectedValue(new Error('broken'))
+  expect(await erase('poster.pdf')).toBe(`?connection=${shop}`)
+})
+
+test('of a list with the thing itself and one with the folder around it, the first one is meant, however late it answers', async () => {
+  const shop = 'c_w5t2hn6p3rzd'
+  const old = fake.trash.put(shop, 'poster.pdf', file(5), daysAgo(3), true)
+  const [entry] = fake.trash.page({ replaced: true }, null).entries
+  if (!entry) throw new Error('there is no old version')
+  const page = (place: string, next: string | null = null) => ({ entries: [{ ...entry, place }], next, totals: null })
+  const folderAround = entry.place.slice(0, entry.place.lastIndexOf('/'))
+  const patience = new AbortController()
+  vi.spyOn(AbortSignal, 'timeout').mockReturnValue(patience.signal)
+  const answers = vi.spyOn(store.client, 'trash')
+  const open = async () => {
+    fake.transfers.eraseTrash({ ids: [old] })
+    await step(2)
+    act(() => navigate('transfers', {}))
+    await user.click(rowOf('poster.pdf').getByRole('button', { name: 'Open the trash' }))
+  }
+  const leadsTo = async (address: string) => {
+    await waitFor(() => expect(window.location.pathname + window.location.search).toBe(address))
+    fake.transfers.remove(fake.transfers.list()[0]?.id ?? '')
+  }
+  show()
+
+  answers.mockImplementation(async (query) => {
+    if (!query?.replaced) return page(folderAround)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    return page(entry.place)
+  })
+  await open()
+  await leadsTo(`/trash?connection=${shop}&show=replaced`)
+
+  // The list of the old versions has no end in time. What is not in the first one can only be there.
+  for (const [place, address] of [
+    ['somewhere else', `/trash?connection=${shop}&show=replaced`],
+    [folderAround, `/trash?connection=${shop}`],
+  ] as const) {
+    answers.mockImplementation(async (query, signal) => {
+      if (!query?.replaced) return page(place)
+      if (query.cursor === null) return page('another one', '1')
+      return new Promise<never>((_, reject) => signal?.addEventListener('abort', () => reject(new DOMException('', 'TimeoutError'))))
+    })
+    const patient = new AbortController()
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(patient.signal)
+    await open()
+    await waitFor(() => expect(answers.mock.lastCall?.[0]?.cursor).toBe('1'))
+    act(() => patient.abort())
+    await leadsTo(address)
+  }
+})
+
+test.each([false, true])('the way to the trash does not pull anybody away who has gone on meanwhile (and has come back: %s)', async (comesBack) => {
+  const flyer = fake.trash.put('c_7yq4d2xj5mce', 'flyers', folder({}), daysAgo(3))
+  fake.transfers.eraseTrash({ ids: [flyer] })
+  await step(2)
+  let release = () => {}
+  const slow = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const trash = store.client.trash.bind(store.client)
+  vi.spyOn(store.client, 'trash').mockImplementation(async (...args) => {
+    await slow
+    return trash(...args)
+  })
+  show()
+  const button = () => rowOf('flyers').getByRole('button', { name: 'Open the trash' })
+  await user.click(button())
+  act(() => navigate('files', { left: 'local:srv' }))
+  if (comesBack) act(() => navigate('transfers'))
+  const { pathname } = window.location
+  release()
+  await waitFor(() => expect(button().getAttribute('aria-busy')).not.toBe('true'))
+  expect(window.location.pathname).toBe(pathname)
+})
+
+test('an engine that never answers does not close the way to the trash', async () => {
+  const flyer = fake.trash.put('c_7yq4d2xj5mce', 'flyers', folder({}), daysAgo(3))
+  fake.transfers.eraseTrash({ ids: [flyer] })
+  await step(2)
+  const patience = new AbortController()
+  vi.spyOn(AbortSignal, 'timeout').mockReturnValue(patience.signal)
+  const never = (signal: AbortSignal | undefined) =>
+    new Promise<never>((_, reject) => signal?.addEventListener('abort', () => reject(new DOMException('', 'TimeoutError'))))
+  vi.spyOn(store.client, 'trash').mockImplementation((_, signal) => never(signal))
+  vi.spyOn(store.client, 'transferItems').mockImplementation((_id, _query, signal) => never(signal))
+  show()
+  await user.click(rowOf('flyers').getByRole('button', { name: 'Open the trash' }))
+  expect(window.location.pathname).toBe('/transfers')
+  act(() => patience.abort())
+  await waitFor(() => expect(window.location.pathname + window.location.search).toBe('/trash?connection=c_7yq4d2xj5mce'))
 })
 
 test('removing an erase from the list says that the trash knows the reasons too', async () => {
@@ -517,6 +648,47 @@ test('removing an erase from the list says that the trash knows the reasons too'
   const dialog = screen.getByRole('dialog', { name: 'Remove this transfer from the list?' })
   expect(dialog.textContent).toContain('1 of 1 entry failed. The page “Trash” has the reasons too.')
   expect(dialog.textContent).toContain('What is in the trash stays there')
+})
+
+test('a copy that has replaced files leads to the old versions, and offers no way back', async () => {
+  fake.trash.put('local', 'media/usb/other.txt', file(1), daysAgo(3))
+  const media = fake.connections[0]?.tree.children.get('media')
+  const target = media?.kind === 'folder' ? media.children.get('usb') : undefined
+  if (target?.kind !== 'folder') throw new Error('there is no target')
+  target.children.set('Contracts', folder(files(5, (n) => `Contract ${2019 + n}-${String(n).padStart(3, '0')}.pdf`, 10)))
+  const { id } = fake.transfers.create({ sources: [contracts], target: usb, on_conflict: 'replace' })
+  await step(5)
+  show()
+  expect(rowOf('Contracts').getByRole('link').textContent).toContain('Copied · 38 files · 5 replaced')
+  expect(screen.queryByRole('button', { name: 'Put back' })).toBeNull()
+  await user.click(rowOf('Contracts').getByRole('button', { name: 'Old versions' }))
+  expect(window.location.pathname + window.location.search).toBe('/trash?connection=local&show=replaced')
+
+  act(() => navigate('transfers', { id }))
+  expect(detail()).toContain('If a name exists alreadyReplace it; the old one goes to the trash')
+  // Somebody can have put them back or deleted them since.
+  expect(screen.getByRole('button', { name: 'Old versions' }).getAttribute('aria-description')).toBe(
+    'The files that were replaced went to the trash. What is still there can be put back one by one, or deleted for good.',
+  )
+  // Removing it from the list deletes none of them.
+  act(() => fake.transfers.editTransfer(id, { warnings: ['w'] }))
+  await user.click(await screen.findByRole('button', { name: 'Remove from the list' }))
+  expect(screen.getByRole('dialog').textContent).toContain('What is in the trash stays there')
+})
+
+test('as long as a copy runs, nobody can do anything with the old versions, and nothing offers it', async () => {
+  const srv = find(fake.connections[0]?.tree ?? folder(), 'srv')
+  const target = find(fake.connections[0]?.tree ?? folder(), 'media/usb')
+  if (srv?.kind !== 'folder' || target?.kind !== 'folder') throw new Error('there are no folders')
+  srv.children.set('a.txt', file(5)).set('film.iso', file(90_000_000_000))
+  target.children.set('a.txt', file(4))
+  const { id } = fake.transfers.create({ sources: ['srv/a.txt', 'srv/film.iso'].map(local), target: usb, on_conflict: 'replace' })
+  await step(4)
+  show()
+  expect(rowOf('a.txt and film.iso').getByRole('link').textContent).toContain('1 replaced')
+  expect(screen.queryByRole('button', { name: 'Old versions' })).toBeNull()
+  await act(async () => void fake.transfers.control(id, 'cancel'))
+  expect(await screen.findByRole('button', { name: 'Old versions' })).toBeTruthy()
 })
 
 test('a rename shows the old and the new name', async () => {

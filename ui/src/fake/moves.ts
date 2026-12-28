@@ -1,6 +1,7 @@
 import type { Location, NewTransfer, Operation, Transfer, TrashEntry } from '../engine/types'
 import { isInTrash, isTemporary, isTrash } from '../engine/trash'
 import { Failure } from './fail'
+import { isReplacing } from './replace'
 import { type FakeFolder, folder } from './tree'
 import type { FakeConnection } from './world'
 
@@ -31,14 +32,17 @@ export function checkRequest(request: NewTransfer, connection: (id: string) => F
   if (operation === 'delete') {
     if (target || name !== undefined || rule !== undefined) refuse('target', 'a delete has no target, no name and no rule')
   } else if (!target) refuse('target', 'a target is required')
-  if (rule !== undefined && !['keep_both', 'skip', ...(operation === 'move' ? ['fail'] : [])].includes(rule)) {
+  if (rule !== undefined && !['keep_both', 'skip', ...(operation === 'move' ? ['fail'] : ['replace', 'update'])].includes(rule)) {
     refuse('on_conflict', `unknown rule "${rule}"`)
   }
   if (name !== undefined) {
     if (sources.length !== 1) refuse('name', 'only a single source can get a new name')
     checkName(name)
   }
-  if (operation === 'copy') return
+  if (operation === 'copy') {
+    if (target && isReplacing({ operation, on_conflict: rule ?? '' })) checkSources(sources, target, refuse)
+    return
+  }
   for (const { connection: id, path } of sources) {
     const { home = null } = connection(id)
     if (path === '') refuse('sources', 'the root of a connection cannot be moved or deleted')
@@ -46,6 +50,28 @@ export function checkRequest(request: NewTransfer, connection: (id: string) => F
     if (operation === 'delete' && isInTrash(path)) refuse('sources', `"${path}" is in the trash already`)
     if (target && target.connection !== id) refuse('target', 'things can only be moved within one connection')
     if (target && isWithin(path, target.path)) refuse('target', 'a folder cannot be moved into itself')
+  }
+}
+
+/** A copy that replaces must not take away what it still has to read. The target can ignore case. */
+function checkSources(sources: readonly Location[], target: Location, refuse: (field: string, message: string) => never): void {
+  /** What goes to each place. The root of a connection has no name, so what is in it goes to the target itself. */
+  const places = new Map<string, Location[]>()
+  for (const one of sources) {
+    const place = (one.path === '' ? target.path : join(target.path, nameOf(one.path))).toLowerCase()
+    const others = places.get(place)
+    if (others) others.push(one)
+    else places.set(place, [one])
+  }
+  for (const other of sources) {
+    if (other.connection !== target.connection) continue
+    const from = other.path.toLowerCase()
+    for (let place: string | null = from; place !== null; place = place === '' ? null : parentOf(place)) {
+      const one = places.get(place)?.find((each) => each !== other || place !== from)
+      if (!one) continue
+      const why = other === one ? 'is inside of the folder in which its copy would replace files' : `is at the place that "${one.path}" gets`
+      refuse('sources', `"${other.path}" ${why}, so it could be replaced before it was copied`)
+    }
   }
 }
 
@@ -68,7 +94,7 @@ export interface Places {
 }
 
 export function placesOf(
-  { operation, sources, target, name }: Pick<Transfer, 'operation' | 'sources' | 'target' | 'name'>,
+  { operation, sources, target, name, on_conflict }: Pick<Transfer, 'operation' | 'sources' | 'target' | 'name' | 'on_conflict'>,
   entries: readonly Pick<TrashEntry, 'connection' | 'place'>[],
 ): Places {
   if (operation === 'erase') {
@@ -79,7 +105,9 @@ export function placesOf(
   const things = entries.map(({ connection, place }) => ({ connection, path: place }))
   const made = target ? sources.map(({ path }) => ({ ...target, path: join(target.path, name || nameOf(path)) })) : []
   const all = [...sources, ...things, ...made]
-  return { operation, taken: operation === 'copy' ? [] : operation === 'restore' ? all : sources, all }
+  // A copy that replaces takes away what has the names of its files.
+  const copied = isReplacing({ operation, on_conflict }) ? made : []
+  return { operation, taken: operation === 'copy' ? copied : operation === 'restore' ? all : sources, all }
 }
 
 const meet = (a: Location, b: Location) => {
@@ -89,16 +117,17 @@ const meet = (a: Location, b: Location) => {
 
 /** Where a transfer takes something away from another one, or needs what that one takes away. */
 export function clash(one: Places, other: Places): Location | undefined {
-  const its = needs(other, one)
+  const [own, its] = [besides(one, other), besides(other, one)]
   return (
-    one.taken.find((place) => its.some((each) => meet(place, each))) ??
-    needs(one, other).find((place) => other.taken.some((each) => meet(place, each)))
+    own.taken.find((place) => its.all.some((each) => meet(place, each))) ??
+    own.all.find((place) => its.taken.some((each) => meet(place, each)))
   )
 }
 
 /** A copy leaves out every trash that it finds. So an erase only meets what the copy was told to use. */
-function needs({ operation, all }: Places, other: Places): readonly Location[] {
-  return operation === 'copy' && other.operation === 'erase' ? all.filter(({ path }) => isInTrash(path)) : all
+function besides(one: Places, other: Places): Places {
+  if (one.operation !== 'copy' || other.operation !== 'erase') return one
+  return { ...one, taken: [], all: one.all.filter(({ path }) => isInTrash(path)) }
 }
 
 /** The folder at a path, made where it is missing. */

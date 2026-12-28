@@ -10,6 +10,7 @@ import type { NewTransfer, Transfer } from '../../engine/types'
 import type { FakeEngine } from '../../fake/engine'
 import { type FakeFolder, file, find } from '../../fake/tree'
 import { signedIn } from '../../test/engine'
+import { counts } from '../transfers/samples'
 import styles from './Files.module.css'
 import { describeTransfer, together } from './Lines'
 
@@ -42,7 +43,8 @@ function show(left?: string, right?: string) {
 }
 
 const pane = (side: 'Left' | 'Right') => within(screen.getByRole('region', { name: `${side} pane` }))
-const row = (side: 'Left' | 'Right', name: string) => pane(side).findByRole('row', { name: new RegExp(`^${name}`) })
+/** The row with this name, and not one like "name (2)", which can come up at any moment. */
+const row = (side: 'Left' | 'Right', name: string) => pane(side).findByRole('row', { name: new RegExp(`^${name}(?! \\()`) })
 const names = (side: 'Left' | 'Right') =>
   pane(side)
     .getAllByRole('row')
@@ -259,6 +261,16 @@ test('nothing is copied to a pane whose folder could not be read', async () => {
   await pane('Right').findByText('Access was refused')
   await user.click(copyButton('Left'))
   expect(await screen.findByText(/^The other pane has no folder/)).toBeTruthy()
+  expect(fake.transfers.list()).toEqual([])
+})
+
+test('nothing is copied to a pane that is still being read, and nobody says that it cannot be read', async () => {
+  const read = store.client.files.bind(store.client)
+  vi.spyOn(store.client, 'files').mockImplementation((id, ...more) => (id === backup ? new Promise(() => {}) : read(id, ...more)))
+  show(documents, `${backup}:`)
+  await user.click(await row('Left', 'empty.txt'))
+  await user.click(copyButton('Left'))
+  expect(await screen.findByText('The folder in the other pane is still being read. Try again in a moment.')).toBeTruthy()
   expect(fake.transfers.list()).toEqual([])
 })
 
@@ -696,12 +708,12 @@ test('connections that cannot be read are an error and not a lack of connections
 
 test('a finished transfer with failed files is not called a success', () => {
   const transfer = fake.transfers.create({ sources: [{ connection: 'local', path: 'srv' }], target: { connection: backup, path: '' } })
-  const files = { total: 5, done: 3, skipped: 1, failed: 1, replaced: 0, unchanged: 0 }
+  const files = counts(5, 3, 1, 1)
   expect(describeTransfer({ ...transfer, state: 'finished', files })).toEqual({
     text: '3 files copied, 1 skipped, 1 failed',
     tone: 'danger',
   })
-  const none = { total: 0, done: 0, skipped: 0, failed: 0, replaced: 0, unchanged: 0 }
+  const none = counts(0, 0)
   expect(describeTransfer({ ...transfer, state: 'finished', scanned: true, files: none }).tone).toBe('warn')
   const reason = { code: 'trust_required' as const, message: '', retryable: false }
   expect(describeTransfer({ ...transfer, state: 'waiting', reason })).toEqual({
@@ -712,7 +724,7 @@ test('a finished transfer with failed files is not called a success', () => {
 
 test('a finished transfer that did not look at everything is not called a success', () => {
   const transfer = fake.transfers.create({ sources: [{ connection: 'local', path: 'srv' }], target: { connection: backup, path: '' } })
-  const files = { total: 5, done: 5, skipped: 0, failed: 0, replaced: 0, unchanged: 0 }
+  const files = counts(5, 5)
   expect(describeTransfer({ ...transfer, state: 'finished', scanned: true, files })).toEqual({ text: '5 files copied', tone: 'ok' })
   expect(describeTransfer({ ...transfer, state: 'finished', scanned: false, files })).toEqual({
     text: 'Not complete: 5 files copied',
@@ -730,7 +742,7 @@ test('a copy of several transfers is as good as the worst of them', () => {
     ...fake.transfers.create(request),
     state: 'finished',
     scanned: true,
-    files: { total: done + failed, done, skipped: 0, failed, replaced: 0, unchanged: 0 },
+    files: counts(done + failed, done, 0, failed),
   })
   const [bad, good] = [finished(13_785, 500), finished(5_715, 0)]
   const described = (...parts: Transfer[]) => {
@@ -757,7 +769,7 @@ test('the line follows all transfers of a very large copy', async () => {
   await waitFor(() => expect(fake.transfers.list()).toHaveLength(2))
   const [second, first] = fake.transfers.list()
   if (!first || !second) throw new Error('there are two')
-  const files = { total: 10, done: 10, skipped: 0, failed: 0, replaced: 0, unchanged: 0 }
+  const files = counts(10, 10)
   act(() => {
     fake.transfers.editTransfer(first.id, { state: 'finished', scanned: true, files: { ...files, done: 7, failed: 3 } })
     fake.transfers.editTransfer(second.id, { state: 'finished', scanned: true, files })

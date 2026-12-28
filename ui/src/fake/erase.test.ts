@@ -76,7 +76,7 @@ test('the first page has the numbers of everything that matches, and an erase of
   await remove({ connection: backup, path: 'photos' })
   expect(await totals()).toMatchObject({ things: 3, bytes: 48_220, unsized: 2, left: 0, holds: 0 })
   const { seen, ...numbers } = await totals('local')
-  expect(numbers).toEqual({ things: 2, bytes: 48_220, unsized: 1, left: 0, holds: 0, replaced: 0 })
+  expect(numbers).toEqual({ things: 2, replaced: 0, bytes: 48_220, unsized: 1, left: 0, holds: 0 })
   await run(client.eraseTrash({ all: { connection: 'local', seen } }))
   expect(await names()).toEqual(['photos'])
 })
@@ -327,6 +327,18 @@ test('entries with a problem can be taken off the list, one by one or all that a
   expect(await client.forgetTrash({ missing: true, connection: 'local' })).toMatchObject({ removed: 1, entries: [{ id: srv, path: 'srv/backup', place }] })
   expect((await entries()).map((entry) => entry.id)).not.toContain(srv)
   expect(node('srv/.filebridge-trash')).not.toBeNull()
+  // Somebody else was faster, and that is no error.
+  expect(await client.forgetTrash({ ids: [srv] })).toEqual({ removed: 0, entries: [] })
+})
+
+test('a page goes on where the one before has ended, also if entries have gone meanwhile', async () => {
+  for (let n = 0; n < 250; n++) fake.trash.put('local', `srv/${n}`, file(1), daysAgo(9))
+  const first = await client.trash()
+  expect(first.entries).toHaveLength(200)
+  await run(client.eraseTrash({ ids: first.entries.slice(0, 100).map(({ id }) => id) }))
+  const { entries: rest, next } = await client.trash({ cursor: first.next })
+  expect(rest.map(({ path }) => path)).toEqual(Array.from({ length: 50 }, (_, n) => `srv/${49 - n}`))
+  expect(next).toBeNull()
 })
 
 test('nothing goes along with a chosen entry that the user has not seen', async () => {
@@ -356,6 +368,7 @@ test('what the engine refuses at once', async () => {
   await refused({ all: { connection: backup, seen } })
   await refused({ ids: ['x_99'] }, 'not_found')
   await refused({ all: { seen, replaced: 'true' } as never })
+  await refused({ all: { seen, kind: 'file' } as never })
   await expect(client.trash({ connection: 'c_nothing' })).rejects.toMatchObject({ code: 'not_found' })
   await expect(client.trash({ connection: '' })).rejects.toMatchObject({ code: 'bad_request' })
   await expect(client.forgetTrash({})).rejects.toMatchObject({ code: 'bad_request' })

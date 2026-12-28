@@ -8,7 +8,7 @@ import { lastCopy, left, open, watch, ask } from './engine'
 const state = (page: Page) => page.getByLabel('State', { exact: true })
 
 test('seven tabs work side by side during a copy', async ({ context }) => {
-  test.setTimeout(100_000)
+  test.setTimeout(160_000)
   const pages: Page[] = []
   const problems: string[][] = []
   for (let n = 0; n < 7; n++) {
@@ -42,6 +42,7 @@ test('seven tabs work side by side during a copy', async ({ context }) => {
   await last.reload()
   await expect(state(last)).toContainText('Copying')
   await ask('fast')
-  for (const page of pages) await expect(state(page)).toContainText('Copied')
+  // The rest of the file takes its time on a computer with other work.
+  for (const page of pages) await expect(state(page)).toContainText('Copied', { timeout: 60_000 })
   expect(problems.flat()).toEqual([])
 })

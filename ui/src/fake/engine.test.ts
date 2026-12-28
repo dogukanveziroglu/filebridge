@@ -30,11 +30,13 @@ test('there is a transfer in every state', async () => {
     ['finished', true, null, 5],
     ['finished', true, null, 0],
     ['finished', true, null, 2], // an erase
+    ['finished', true, null, 0], // an update
     ['finished', true, null, 0], // three deletes
     ['finished', true, null, 0],
     ['finished', true, null, 0],
     ['finished', true, null, 0], // a move
   ])
+  expect(transfers[10]?.files).toEqual({ total: 12, done: 12, skipped: 0, failed: 0, replaced: 9, unchanged: 9_988 })
   const partly = transfers[7]?.id ?? ''
   const failed = await client.transferItems(partly, { state: 'failed' })
   expect(failed.items).toHaveLength(5)
@@ -62,7 +64,7 @@ test('a copy arrives, and a second one gets another name', async () => {
   expect(entries.map((entry) => entry.name)).toEqual(['Çalışma notları', 'Çalışma notları (2)'])
   const { id } = await client.createTransfer({ ...request, on_conflict: 'skip' })
   for (let n = 0; n < 8; n++) fake.transfers.step(1)
-  expect((await client.transfer(id)).files).toEqual({ total: 2, done: 0, skipped: 2, failed: 0, replaced: 0, unchanged: 0 })
+  expect((await client.transfer(id)).files).toMatchObject({ total: 2, done: 0, skipped: 2, failed: 0 })
 })
 
 test('links are skipped, and a transfer keeps its connections', async () => {

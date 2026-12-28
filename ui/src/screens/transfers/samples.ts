@@ -1,4 +1,15 @@
-import type { Transfer, TransferItem } from '../../engine/types'
+import type { FileCounts, Transfer, TransferItem } from '../../engine/types'
+
+/** The numbers of the files of a transfer. */
+export const counts = (total: number, done: number, skipped = 0, failed = 0, more: Partial<FileCounts> = {}): FileCounts => ({
+  total,
+  done,
+  skipped,
+  failed,
+  replaced: 0,
+  unchanged: 0,
+  ...more,
+})
 
 /** A finished transfer of two verified files, for tests. */
 export function aTransfer(change: Partial<Transfer> = {}): Transfer {
@@ -15,7 +26,7 @@ export function aTransfer(change: Partial<Transfer> = {}): Transfer {
     state: 'finished',
     reason: null,
     scanned: true,
-    files: { total: 2, done: 2, skipped: 0, failed: 0, replaced: 0, unchanged: 0 },
+    files: counts(2, 2),
     bytes: { total: 3_000_000, done: 3_000_000 },
     speed: 0,
     eta: null,
@@ -68,7 +79,7 @@ export function aRename(change: Partial<Transfer> = {}): Transfer {
     name: 'b.jpg',
     on_conflict: 'fail',
     folders: [folder],
-    files: { total: 1, done: 1, skipped: 0, failed: 0, replaced: 0, unchanged: 0 },
+    files: counts(1, 1),
     ...change,
   })
 }
@@ -76,6 +87,11 @@ export function aRename(change: Partial<Transfer> = {}): Transfer {
 /** Two things that are in the trash. */
 export function aDelete(change: Partial<Transfer> = {}): Transfer {
   return aMove({ operation: 'delete', target: null, on_conflict: '', folders: [{ connection: 'c_1', path: 'photos' }], in_trash: 2, ...change })
+}
+
+/** A copy that has given nine of twelve files the names of older ones. */
+export function aReplacing(change: Partial<Transfer> = {}): Transfer {
+  return aTransfer({ on_conflict: 'replace', files: counts(12, 12, 0, 0, { replaced: 9 }), ...change })
 }
 
 /** The way back of the same two. */

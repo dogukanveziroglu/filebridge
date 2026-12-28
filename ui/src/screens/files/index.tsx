@@ -6,6 +6,7 @@ import { SplitPane } from '../../components/SplitPane'
 import { panelProps, TabList } from '../../components/Tabs'
 import { toast } from '../../components/Toast'
 import type { Entry, Location } from '../../engine/types'
+import { cx } from '../../lib/cx'
 import { useKeptFocus } from '../../lib/focus'
 import { formatCount } from '../../lib/format'
 import { useMediaQuery } from '../../lib/media'
@@ -17,12 +18,45 @@ import { focusList, listOf, Pane } from './Pane'
 import { paneNames, pathIn, placeText, readPlace, samePlace, type Side, sides } from './place'
 import type { Picked, Task } from './requests'
 import { keyFor, toRows, visibleRows } from './rows'
-import { load, type Rule, save } from './saved'
+import { load, type Rule, safeRule, save } from './saved'
 import { type PaneState, usePane } from './usePane'
 import { useTasks } from './useTasks'
 
 const other = (side: Side): Side => (side === 'left' ? 'right' : 'left')
-const rules: Record<Rule, string> = { keep_both: 'keep both', skip: 'skip it' }
+
+interface RuleText {
+  /** On the button: "If a name exists: keep both". */
+  short: string
+  /** In the menu. */
+  long: string
+  /** What the buttons for copying have to say, because nobody can take it back with one key. */
+  note?: string
+}
+const rules: Record<Rule, RuleText> = {
+  keep_both: { short: 'keep both', long: 'Keep both: the new one becomes "name (2)"' },
+  skip: { short: 'skip it', long: 'Skip it: what is there stays, and the new one is left out' },
+  replace: {
+    short: 'replace it (only with Copy)',
+    long: 'Replace it: the old one goes to the trash',
+    note: 'Replaces files that have the same name. The old ones go to the trash.',
+  },
+  update: {
+    short: 'replace it if newer (only with Copy)',
+    long: 'Replace it only if the new one is newer, or has another size at the same time: the old one goes to the trash',
+    note: 'Replaces files of the same name that are older, or have the same time and another size. They go to the trash.',
+  },
+}
+const ruleNames: readonly Rule[] = ['keep_both', 'skip', 'replace', 'update']
+
+/**
+ * The choice to replace files holds only in the folders that were open when somebody made it. If something was selected
+ * then, that is only the one on the other side. Otherwise nobody can tell yet which one is meant, so it holds in both until the first copy.
+ */
+interface Replacing {
+  rule: Rule
+  /** By the panes that show them. */
+  into: Partial<Record<Side, Location | null>>
+}
 
 /**
  * Two folders side by side, and everything that one can do with what is in them. The address has
@@ -37,7 +71,23 @@ export function FilesScreen() {
   const panes = { left, right }
   const names = paneNames(panes)
   const [active, setActive] = useState(begin.active)
+  /** For everything that `replacing` is not about. */
   const [onConflict, setOnConflict] = useState(begin.onConflict)
+  // It ends with the page, and is only for the buttons and keys that say "Copy".
+  const [replacing, setReplacing] = useState<Replacing | null>(null)
+  const { into = {} } = replacing ?? {}
+  const isInto = (side: Side) => side in into && samePlace(into[side] ?? null, panes[side].place)
+  const ruleFrom = (side: Side): Rule => (replacing && isInto(other(side)) ? replacing.rule : onConflict)
+  // Whoever looks at the target makes that pane the active one, and the next copy still comes from the other one.
+  const source = [active, other(active)].find((side) => panes[side].chosen.length > 0)
+  const present = ruleFrom(source ?? active)
+  const choose = (rule: Rule) => {
+    setOnConflict(safeRule(rule))
+    const targets = sides.filter((side) => side !== source)
+    const places = Object.fromEntries(targets.map((side) => [side, panes[side].place]))
+    setReplacing(rule === safeRule(rule) ? null : { rule, into: places })
+  }
+  const { short, note } = rules[present]
   const narrow = useMediaQuery('(max-width: 719px)')
   const tabs = useId()
   const drag = useRef<Drag | null>(null)
@@ -54,6 +104,22 @@ export function FilesScreen() {
   useKeptFocus(bottom, () => listOf(active))
 
   useEffect(() => save({ left: left.saved, right: right.saved, active, onConflict }))
+  // A pane has gone on to another folder. By the next copy, nobody may think of the choice any more.
+  const isLeft = sides.some((side) => side in into && !isInto(side))
+  const endChoice = useEffectEvent(() => {
+    const [rest] = sides.filter(isInto)
+    setReplacing(replacing && rest ? { ...replacing, into: { [rest]: into[rest] } } : null)
+    toast({
+      text: rest
+        ? `From here on, files are replaced only in "${visibleText(names[rest])}".`
+        : 'The choice to replace files was for another folder. From here on, both are kept.',
+    })
+  })
+  useEffect(() => {
+    // Nothing is replaced from the first moment on. This only makes it stay so, also when the pane comes back.
+    // oxlint-disable-next-line react/set-state-in-effect
+    if (isLeft) endChoice()
+  }, [isLeft])
   // A link to one pane is meant to be seen, also where only one of them has room.
   useCompleteAddress(left.place, right.place, setActive)
   // The keys work from the start, and also when the browser went back to another folder, whose
@@ -70,16 +136,23 @@ export function FilesScreen() {
     const pane = panes[side]
     const across = panes[other(side)]
     const picked = pane.place && { from: pane.place, rows: pane.chosen, partial: pane.growing }
+    const rule = ruleFrom(side)
+    const { note: copyNote } = rules[rule]
     /** Copies or moves what is selected into the folder of the other pane. */
     const bring = (operation: 'copy' | 'move') => {
       if (!picked || picked.rows.length === 0) return
       const target = across.view.folder && across.place
       if (!target || !across.view.folder) {
-        toast({ text: 'The other pane has no folder that could be read. Open one there first.', tone: 'danger' })
+        const text = across.view.loading
+          ? 'The folder in the other pane is still being read. Try again in a moment.'
+          : 'The other pane has no folder that could be read. Open one there first.'
+        toast({ text, tone: 'danger' })
         return
       }
       const seen = across.view.folder.entries.filter(({ path }) => !across.leaving.has(path))
-      const task: Task = operation === 'copy' ? { operation, target, onConflict } : { operation, target, onConflict, seen }
+      if (operation === 'copy' && rule !== onConflict) setReplacing({ rule, into: { [other(side)]: target } })
+      const task: Task =
+        operation === 'copy' ? { operation, target, onConflict: rule } : { operation, target, onConflict, seen }
       void start(picked, task)
     }
     return (
@@ -91,6 +164,7 @@ export function FilesScreen() {
         targetName={names[other(side)]}
         canMove={pane.place?.connection === across.place?.connection}
         isBusy={(operation) => picked !== null && tasks.isAsked(picked, { operation, target: operation === 'delete' ? null : across.place })}
+        copyNote={copyNote}
         onCopy={() => bring('copy')}
         onMove={() => bring('move')}
         onDelete={() => {
@@ -118,6 +192,7 @@ export function FilesScreen() {
           focusList(other(side))
         }}
         drag={{ get: () => drag.current, set: (next) => void (drag.current = next) }}
+        dropNote={copyNote === undefined ? undefined : 'A drop keeps both'}
         onDrop={(held, target) => void start(held, { operation: 'copy', target, onConflict })}
       />
     )
@@ -134,7 +209,9 @@ export function FilesScreen() {
 
   return (
     <div role="presentation" className={styles['screen']} onDragOver={refuseFiles} onKeyDown={onKeyDown}>
-      <h1 className="visually-hidden">Files</h1>
+      <h1 tabIndex={-1} className="visually-hidden">
+        Files
+      </h1>
       <div className={styles['panes']}>
         {narrow && (
           <TabList
@@ -163,22 +240,16 @@ export function FilesScreen() {
           onPutBack={(ids) => void tasks.putBack(ids)}
           onHide={tasks.hide}
         />
-        <span className={styles['rule']}>
+        <span className={cx(styles['rule'], note !== undefined && styles['replaces'])}>
           <MenuButton
-            label={`If a name exists: ${rules[onConflict]}`}
+            label={`If a name exists: ${short}`}
             variant="quiet"
-            items={[
-              {
-                label: 'Keep both: the new one becomes "name (2)"',
-                checked: onConflict === 'keep_both',
-                onSelect: () => setOnConflict('keep_both'),
-              },
-              {
-                label: 'Skip it: what is there stays, and the new one is left out',
-                checked: onConflict === 'skip',
-                onSelect: () => setOnConflict('skip'),
-              },
-            ]}
+            {...(note !== undefined && { icon: 'warning' as const })}
+            items={ruleNames.map((name) => ({
+              label: rules[name].long,
+              checked: present === name,
+              onSelect: () => choose(name),
+            }))}
           />
         </span>
       </div>

@@ -2,26 +2,27 @@ import { useState } from 'react'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Checkbox } from '../../components/Field'
 import { toast } from '../../components/Toast'
+import { errorTitle, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
-import type { TrashEntry } from '../../engine/types'
+import type { Connection, TrashEntry } from '../../engine/types'
 import { plural } from '../../lib/format'
-import { visibleText } from '../../lib/text'
+import { sentence, visibleText } from '../../lib/text'
 import { baseName, parentOf } from '../transfers/words'
-import { isMissing, type Numbers, whatGoes } from './words'
+import { isMissing, type Numbers, questionFor, whatGoes, whereTheyWere } from './words'
 
 /** Asks before something is deleted for good. It is the only question, so it says everything that goes. */
 export function EraseQuestion({
-  name,
-  place,
+  only,
+  about,
   numbers,
   hasChanged = false,
   onConfirm,
   onClose,
 }: {
-  /** That of the only entry that was chosen. */
-  name?: string | undefined
-  /** Whose trash is emptied, in words. */
-  place?: string
+  /** The only entry that was chosen. */
+  only?: TrashEntry | undefined
+  /** Which list is emptied, or which entries were chosen, in a sentence. */
+  about: string
   numbers: Numbers
   /** The user has said yes to other numbers a moment ago. */
   hasChanged?: boolean
@@ -31,7 +32,7 @@ export function EraseQuestion({
   return (
     <ConfirmDialog
       danger
-      title={`Delete ${name === undefined ? plural(numbers.things, 'thing') : `"${visibleText(name)}"`} for good?`}
+      title={questionFor(numbers, only)}
       confirm="Delete for good"
       dismiss={numbers.things === 1 ? 'Keep it' : 'Keep them'}
       onConfirm={onConfirm}
@@ -42,7 +43,7 @@ export function EraseQuestion({
           <strong>The trash has changed meanwhile. This is what would go now.</strong>
         </p>
       )}
-      {place !== undefined && <p>This empties the trash of {visibleText(place)}.</p>}
+      <p>{visibleText(about)}</p>
       {whatGoes(numbers).map((text) => (
         <p key={text}>{text}</p>
       ))}
@@ -53,12 +54,14 @@ export function EraseQuestion({
 /** Asks before entries go off the list although they may still be there. No file is touched. */
 export function ForgetQuestion({
   entries,
-  others,
+  connections,
+  others: connection,
   onAnswered,
   onClose,
 }: {
   /** All of them have a problem. */
   entries: readonly TrashEntry[]
+  connections: readonly Connection[] | null
   /** The connection whose other missing entries can go too, with null for all of them. Undefined if there are none. */
   others: string | null | undefined
   onAnswered: () => void
@@ -70,10 +73,22 @@ export function ForgetQuestion({
   const one = entries.length === 1
   const missing = entries.filter(isMissing).length
   const forget = async () => {
-    const which = all ? { missing: true, ...(others && { connection: others }) } : { ids: entries.map(({ id }) => id) }
-    // Whatever comes out of it, the list can be old by now.
-    const { removed } = await engine.forgetTrash(which).finally(onAnswered)
-    toast({ text: `${plural(removed, 'entry', 'entries')} taken off the list` })
+    try {
+      // Of all that are missing, the engine keeps those that can also be somewhere else. The chosen ones go by their ids.
+      let { removed } = await engine.forgetTrash({ ids: entries.map(({ id }) => id) })
+      const taken = () => `${plural(removed, 'entry', 'entries')} taken off the list`
+      try {
+        if (all) removed += (await engine.forgetTrash({ missing: true, ...(connection && { connection }) })).removed
+        toast({ text: taken() })
+      } catch (err) {
+        // The question is over, because the chosen ones are off the list already.
+        const error = toEngineError(err)
+        const why = `${errorTitle(error)}. ${sentence(error.message)}`
+        toast({ text: `${taken()}. The others may still be there: ${why}`, tone: 'danger' })
+      }
+    } finally {
+      onAnswered() // whatever comes out of it, the list can be old by now
+    }
   }
   return (
     <ConfirmDialog
@@ -84,6 +99,7 @@ export function ForgetQuestion({
       onConfirm={forget}
       onClose={onClose}
     >
+      <p>{visibleText(whereTheyWere(entries, connections))}</p>
       {missing > 0 && (
         <p>
           {missing < entries.length && `${plural(missing, 'entry', 'entries')} of them ${missing === 1 ? 'was' : 'were'} not found. `}
@@ -97,8 +113,8 @@ export function ForgetQuestion({
         </p>
       )}
       <p>No file is touched.</p>
-      {missing === entries.length && others !== undefined && (
-        <Checkbox label="Also all others that were not found at their places" checked={all} onChange={setAll} />
+      {missing === entries.length && connection !== undefined && (
+        <Checkbox label="Also all others that were not found at their places, deleted or replaced" checked={all} onChange={setAll} />
       )}
     </ConfirmDialog>
   )

@@ -12,10 +12,19 @@ export interface SavedPane {
   filter: { place: string; text: string }
 }
 
-/** What to do with a name that exists, as the user can choose it for copies and moves. */
-export type Rule = Exclude<OnConflict, 'fail' | 'replace' | 'update'>
+/** What to do with a name that exists, as the user can choose it. */
+export type Rule = Exclude<OnConflict, 'fail'>
 
-export type Saved = Record<Side, SavedPane> & { active: Side; onConflict: Rule }
+/** The rules that replace nothing. */
+export type SafeRule = Exclude<Rule, 'replace' | 'update'>
+
+/**
+ * The rule for everything that must not replace a file while somebody has chosen that: a move, a drop, which can
+ * be a slip of the hand, and a copy to another folder. A page that is loaded again begins with it too.
+ */
+export const safeRule = (rule: Rule): SafeRule => (rule === 'skip' ? 'skip' : 'keep_both')
+
+export type Saved = Record<Side, SavedPane> & { active: Side; onConflict: SafeRule }
 
 // The whole state is in the session, like the token, so that names of folders end with the
 // tab. How the lists look has no names in it and is kept for the next tab too.

@@ -292,10 +292,15 @@ function InTrash({ id, type, onLeave }: { id: string; type: string; onLeave: () 
   if (!data && !error) return null
   const count = data?.totals ? data.totals.things + data.totals.left : undefined
   if (count === 0) return null
+  // The engine counts the old versions only among what can go now. What it leaves out can be of both kinds, and so
+  // can everything as long as there is no answer.
+  const { things = 0, replaced = 0, left = 1 } = data?.totals ?? {}
+  const [hasDeleted, hasOld] = [things > replaced || left > 0, replaced > 0 || left > 0]
+  const source = `you have ${[hasDeleted && 'deleted', hasOld && 'replaced'].filter(Boolean).join(' or ')} there`
   const what =
     count === undefined
-      ? 'If something that you have deleted there is still in the trash, it stays'
-      : `${plural(count, 'entry', 'entries')} that you have deleted there ${count === 1 ? 'is still in the trash. It stays' : 'are still in the trash. They stay'}`
+      ? `If something that ${source} is still in the trash, it stays`
+      : `${plural(count, 'entry', 'entries')} that ${source} ${count === 1 ? 'is still in the trash. It stays' : 'are still in the trash. They stay'}`
   const it = count === undefined || count === 1 ? 'it' : 'them'
   return (
     <>
@@ -306,7 +311,10 @@ function InTrash({ id, type, onLeave }: { id: string; type: string; onLeave: () 
       {canErase(type) ? (
         <p>
           {/* Whoever comes back would see old numbers in this dialog. */}
-          If you do not need {it}, <a {...linkTo('trash', { connection: id }, onLeave)}>empty the trash of this connection</a> first.
+          If you do not need {it},{' '}
+          {hasDeleted && <a {...linkTo('trash', { connection: id }, onLeave)}>empty the trash of this connection</a>}
+          {hasDeleted && hasOld && ' and '}
+          {hasOld && <a {...linkTo('trash', { connection: id, show: 'replaced' }, onLeave)}>delete its old versions</a>} first.
         </p>
       ) : (
         <p>

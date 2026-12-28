@@ -106,6 +106,8 @@ export interface PaneProps {
   canMove: boolean
   /** Whether the engine has not answered yet to exactly this, with the rows that are selected now. */
   isBusy: (operation: Operation) => boolean
+  /** What the user has to know before a copy, if it can replace files. */
+  copyNote: string | undefined
   onCopy: () => void
   onMove: () => void
   onDelete: () => void
@@ -114,6 +116,8 @@ export interface PaneProps {
   onNewFolder: (name: string) => Promise<void>
   onOther: () => void
   drag: { get: () => Drag | null; set: (drag: Drag | null) => void }
+  /** What a drop does otherwise than a copy with the button. The pointer carries it along. */
+  dropNote: string | undefined
   onDrop: (picked: Picked, target: Location) => void
 }
 
@@ -127,6 +131,7 @@ export function Pane({
   targetName,
   canMove,
   isBusy,
+  copyNote,
   onCopy,
   onMove,
   onDelete,
@@ -134,6 +139,7 @@ export function Pane({
   onNewFolder,
   onOther,
   drag,
+  dropNote,
   onDrop,
 }: PaneProps) {
   const { side, place, view, list, chosen, selected, growing } = pane
@@ -248,7 +254,9 @@ export function Pane({
     const picked = selected.has(row.key) ? { rows: chosen, partial: growing } : { rows: [row] }
     const { rows } = picked
     if (dragImage.current) {
-      dragImage.current.textContent = rows.length === 1 ? visibleText(row.entry.name) : plural(rows.length, 'entry', 'entries')
+      const what = rows.length === 1 ? visibleText(row.entry.name) : plural(rows.length, 'entry', 'entries')
+      // The note comes first, because the end of a long name is cut off.
+      dragImage.current.textContent = dropNote === undefined ? what : `${dropNote}: ${what}`
     }
     drag.set(beginDrag(event, { from: place, ...picked }, dragImage.current))
   }
@@ -377,7 +385,8 @@ export function Pane({
             {...(active && chosen.length > 0 && { variant: 'primary' as const })}
             disabled={chosen.length === 0}
             busy={isBusy('copy')}
-            data-tip="Ctrl+Enter"
+            data-tip={['Ctrl+Enter', copyNote].filter(Boolean).join('. ')}
+            aria-description={copyNote}
             className={styles['copy']}
             onClick={copy}
           >

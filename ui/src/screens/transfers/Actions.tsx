@@ -1,21 +1,28 @@
 import { useState } from 'react'
 import { showBlocking } from '../../app/blocked'
-import { navigate } from '../../app/router'
+import { navigate, stay } from '../../app/router'
 import { Button, IconButton } from '../../components/Button'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { toastError } from '../../components/Toast'
 import { TrustDialog } from '../../components/TrustDialog'
+import type { EngineClient } from '../../engine/client'
 import { isAbort, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
 import { needsUser } from '../../engine/store'
-import type { Challenge, Transfer } from '../../engine/types'
+import type { Challenge, Transfer, Trash } from '../../engine/types'
 import type { IconName } from '../../icons/Icon'
 import { formatCount } from '../../lib/format'
 import { useMediaQuery } from '../../lib/media'
+import { stepsTo } from '../files/place'
 import { openQuestion } from './question'
-import { cancelText, connectionsOf, countOf, hasEnded, needsALook, pauseNote } from './words'
+import { cancelText, connectionsOf, countOf, hasEnded, needsALook, oldVersionsOf, pauseNote } from './words'
 
 type ActionName = 'pause' | 'resume' | 'cancel' | 'retry' | 'open' | 'remove' | 'solve' | 'restore'
+
+/** How long the way to the trash waits for the engine to say which list it leads to. */
+const patience = 3_000
+
+const oldVersionsTip = 'The files that were replaced went to the trash. What is still there can be put back one by one, or deleted for good.'
 
 /**
  * What the user can do with a transfer in its present state. In the list, `compact` leaves only
@@ -66,9 +73,13 @@ export function Actions({
   }
   // What has failed can be something else by now than what the user has agreed to, and nobody can undo it.
   // So it is chosen again there, and the question has the present numbers.
-  const openTrash = () => {
+  const openTrash = async () => {
     const [connection, ...others] = connectionsOf(transfer)
-    navigate('trash', { connection: others.length === 0 ? connection : null })
+    const only = others.length === 0 ? connection : undefined
+    const isHere = stay()
+    // If there is no answer, the trash says why.
+    const show = await listWithFailed(store.client, id, only).catch(() => undefined)
+    if (isHere()) navigate('trash', { connection: only, show })
   }
   const review = async () => {
     const found = await openQuestion(store.client, transfer, seen)
@@ -99,10 +110,12 @@ export function Actions({
         state !== 'cancelled' &&
         (!compact || ended) &&
         (operation === 'erase'
-          ? button('open', 'right', 'Open the trash', openTrash)
+          ? button('open', 'right', 'Open the trash', () => run('open', openTrash))
           : button('retry', 'refresh', `Retry the ${files.failed === 1 ? 'one' : formatCount(files.failed)} that failed`, () =>
               run('retry', () => store.retryTransfer(id)),
             ))}
+      {/* A copy cannot be undone as a whole: the old files would come back beside the new ones. */}
+      {ended && files.replaced > 0 && button('open', 'right', 'Old versions', () => navigate('trash', oldVersionsOf(transfer)), oldVersionsTip)}
       {ended && inTrash > 0 && button('restore', 'putBack', 'Put back', () => run('restore', putBack))}
       {!ended &&
         (state === 'paused'
@@ -145,7 +158,7 @@ export function Actions({
                   : 'Only this list says which ones, and that goes away with it.')
               : 'There is something that you should know about this transfer. Only this list says what, and that goes away with it.'}
           </p>
-          <p>{inTrash > 0 || operation === 'erase' ? 'What is in the trash stays there, and you find it under “Trash”.' : 'No file is deleted.'}</p>
+          <p>{inTrash > 0 || files.replaced > 0 || operation === 'erase' ? 'What is in the trash stays there, and you find it under “Trash”.' : 'No file is deleted.'}</p>
         </ConfirmDialog>
       )}
       {question && (
@@ -166,4 +179,39 @@ export function Actions({
       )}
     </>
   )
+}
+
+/**
+ * Which list of the trash has what an erase could not delete, as the address says it: that of the old versions, or
+ * undefined for the first one, which has all folders. Both are read at once until one of them has the thing itself.
+ */
+async function listWithFailed(client: EngineClient, transfer: string, connection: string | undefined): Promise<'replaced' | undefined> {
+  const end = new AbortController()
+  const signal = AbortSignal.any([AbortSignal.timeout(patience), end.signal])
+  const { items } = await client.transferItems(transfer, { state: 'failed' }, signal)
+  const failed = new Set(items.map(({ source }) => `${source.connection}:${source.path}`))
+  const around = new Set(items.flatMap(({ source }) => stepsTo(source.path).map((path) => `${source.connection}:${path}`)))
+  /** The first list was read to its end, and has neither the thing nor a folder around it. */
+  let isElsewhere = false
+  const find = async (show: 'replaced' | undefined) => {
+    let hasFolder = false
+    let cursor: string | null = null
+    do {
+      const page: Trash = await client.trash({ connection: connection ?? null, replaced: show !== undefined, cursor }, signal)
+      const places = page.entries.map((entry) => `${entry.connection}:${entry.place}`)
+      if (places.some((place) => failed.has(place))) return show
+      hasFolder ||= places.some((place) => around.has(place))
+      cursor = page.next
+    } while (cursor !== null)
+    if (show === undefined) isElsewhere = !hasFolder
+    throw new Error('it is not in this list')
+  }
+  try {
+    return await Promise.any([find('replaced'), find(undefined)])
+  } catch (err) {
+    if (isElsewhere && signal.aborted) return 'replaced' // there was no time for the end of that one
+    throw err
+  } finally {
+    end.abort()
+  }
 }

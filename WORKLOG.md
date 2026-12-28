@@ -264,6 +264,12 @@
 - **Update:** the database gets a new version by itself. An older filebridge cannot open it any more.
 - **Files:** `internal/queue/replace.go`, `update.go`, `order.go`, `internal/state/schema.go`, `internal/api/`, `cmd/filebridge/`, `internal/acceptance/replace*_test.go`
 
+## 2026-12-25 20:07 — Replacing files from the web screens
+- **Done:** the choice beside the copy buttons has "replace it" and "replace it only if the new one is newer". It holds for the folder that is open on the other side, and not for the next one. The page "Trash" shows old versions apart from what was deleted, and empties one of the two lists.
+- **Result:** 754 tests of the screens pass, and those in a real browser with the fake engine and with the program itself.
+- **Next:** moving between two connections. The design is ready.
+- **Files:** `ui/src/screens/files/`, `ui/src/screens/trash/`, `ui/src/fake/replace.ts`, `ui/e2e/replace.spec.ts`
+
 ## 2026-12-25 21:12 — What two reviews and the CI have found in deleting for good (#12)
 - **A link on the way:** if the connection broke while a folder with a symbolic link was being deleted, an entry of the trash behind that link could fall out of the list, although its file was still there. The table `trash` keeps the place of the link now (`behind`), and what is behind it goes first if both are to go.
 - **Half gone, although nothing was sent:** if another transfer found out just then that the password is wrong, a folder that nobody had touched could not be put back any more.

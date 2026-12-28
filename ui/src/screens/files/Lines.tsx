@@ -10,7 +10,19 @@ import type { Code, ErrorPayload, Transfer } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { formatCount, formatPercent, formatSpeed, plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
-import { countOf, doingOf, hasEnded, needsALook, placeName, statusOf, unclearOf, waitsForTarget, wordsFor } from '../transfers/words'
+import {
+  countOf,
+  doingOf,
+  hasEnded,
+  needsALook,
+  oldVersionsOf,
+  placeName,
+  statusOf,
+  unclearOf,
+  upToDate,
+  waitsForTarget,
+  wordsFor,
+} from '../transfers/words'
 import styles from './Files.module.css'
 import type { Started } from './useTasks'
 
@@ -137,6 +149,7 @@ function Line({
             Put back
           </Button>
         )}
+        {ended && files.replaced > 0 && <a {...linkTo('trash', oldVersionsOf(transfer))}>Old versions</a>}
         {parts.length === 1 ? (
           <a {...linkTo('transfers', { id: transfer.id })}>Show details</a>
         ) : (
@@ -221,6 +234,7 @@ export function describeTransfer(transfer: Transfer, failure?: ErrorPayload): { 
   const isRename = doingOf(transfer) === 'rename'
   const failed = files.failed > 0 && `${formatCount(files.failed)} failed`
   const skipped = files.skipped > 0 && `${formatCount(files.skipped)} skipped`
+  const beside = besidesOf(transfer)
   const tone = files.failed > 0 ? 'danger' : null
   switch (state) {
     case 'active':
@@ -228,8 +242,8 @@ export function describeTransfer(transfer: Transfer, failure?: ErrorPayload): { 
       return {
         text:
           scanned || operation !== 'copy'
-            ? join(`${formatCount(files.done)} of ${countOf(transfer, files.total)} ${counted}`, skipped, failed)
-            : join(`Reading the folders: ${countOf(transfer, files.total)} so far`, failed),
+            ? join(`${formatCount(files.done)} of ${countOf(transfer, files.total)} ${counted}`, ...beside, skipped, failed)
+            : join(`Reading the folders: ${countOf(transfer, files.total)} so far`, ...beside, failed),
         tone,
       }
     case 'waiting': {
@@ -242,13 +256,18 @@ export function describeTransfer(transfer: Transfer, failure?: ErrorPayload): { 
     case 'paused':
       return { text: join(`${subject} is paused`, failed), tone }
     case 'cancelled':
-      return { text: join(`Cancelled: ${countOf(transfer, files.done)} ${counted}`, failed), tone: tone ?? 'warn' }
+      return { text: join(`Cancelled: ${countOf(transfer, files.done)} ${counted}`, ...beside, failed), tone: tone ?? 'warn' }
     case 'finished':
       return describeFinished(transfer, failure)
     default:
       // A newer engine can have states that this page does not know.
       return { text: `${subject} is in the list of transfers`, tone }
   }
+}
+
+/** What a copy that replaces says beside the number of its files. */
+function besidesOf({ files: { replaced, unchanged } }: Transfer): (string | false)[] {
+  return [replaced > 0 && `${formatCount(replaced)} replaced`, unchanged > 0 && `${formatCount(unchanged)} unchanged`]
 }
 
 // After one of these, nothing has happened. Other errors can also mean that the answer of the server was lost.
@@ -273,12 +292,16 @@ function describeFinished(transfer: Transfer, failure: ErrorPayload | undefined)
   const perhaps = `, but ${unclear < files.failed ? `${formatCount(unclear)} of them ` : ''}may be in the trash`
   const failed = files.failed > 0 && `${formatCount(files.failed)} failed${unclear > 0 ? perhaps : why}`
   const skipped = files.skipped > 0 && `${formatCount(files.skipped)} skipped`
-  const text = isRename && files.done > 0 ? `Renamed to "${visibleText(name)}"` : join(`${countOf(transfer, files.done)} ${counted}`, skipped, failed)
+  const text =
+    isRename && files.done > 0
+      ? `Renamed to "${visibleText(name)}"`
+      : (upToDate(transfer) ?? join(`${countOf(transfer, files.done)} ${counted}`, ...besidesOf(transfer), skipped, failed))
   if (files.failed > 0) return { text, tone: 'danger' }
   if (needsALook(transfer)) {
     if (status.tone === 'danger') return { text: `${status.text}: ${text}`, tone: 'danger' }
     return { text: `${text}, with warnings`, tone: 'warn' }
   }
+  if (upToDate(transfer) !== null) return { text, tone: 'ok' }
   if (files.total === 0) return { text: isCopy ? 'There were no files to copy' : nothingToDo, tone: 'warn' }
   // Somebody has put it back already, or has moved it or deleted it for good.
   if (operation === 'delete' && inTrash === 0) return { text: `${countOf(transfer, files.done)} deleted, and nothing is left to put back`, tone: null }
