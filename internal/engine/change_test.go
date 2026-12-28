@@ -4,7 +4,9 @@ package engine
 
 import (
 	"database/sql"
+	"errors"
 	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -167,5 +169,49 @@ func TestChangesOfRealProviders(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A program has saved a file in a mounted folder, and the server does not have it yet. The page shows the list of the server, so somebody can
+// make something of that name there. What the program has saved would get another name then.
+func TestNewThingAtAnUnsentFile(t *testing.T) {
+	n := newShownNAS(t)
+	c := changes.Change{}
+	err := n.db.Write(t.Context(), func(tx *sql.Tx) (err error) {
+		c, err = changes.Begin(tx, changes.New{Volume: n.volume.ID, At: wire.Location{Connection: "c_nas", Path: "docs/reports/may.txt"}, File: "may", Empty: true})
+		if err == nil {
+			_, err = changes.Whole(tx, c.N, changes.Version{N: c.Next, MTime: time.Now()}, time.Now().Add(time.Hour)) // which is not due soon
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := func(what string, err error) {
+		t.Helper()
+		if e, ok := errors.AsType[*wire.Error](err); !ok || e.Code != wire.CodeInUse || e.Details == nil || !slices.Equal(e.Details.Changes, []string{c.ID}) {
+			t.Errorf("%s: got %v", what, err)
+		}
+	}
+	file := func(path string) error {
+		_, err := n.NewFile(t.Context(), "c_nas", wire.NewFile{Path: path})
+		return err
+	}
+	folder := func(path string, parents bool) error {
+		_, err := n.NewFolder(t.Context(), "c_nas", wire.NewFolder{Path: path, Parents: parents})
+		return err
+	}
+	refused("a file above it", file("docs/reports"))
+	if err := folder("docs/reports", false); err != nil { // somebody else has deleted it, and the file has to go somewhere
+		t.Errorf("the folder of the file: %v", err)
+	}
+	refused("a file", file("docs/reports/may.txt"))
+	refused("a file in another spelling", file("docs/reports/May.txt"))
+	refused("a folder", folder("docs/reports/may.txt", false))
+	refused("a folder below it", folder("docs/reports/may.txt/new", true))
+	for what, err := range map[string]error{"a file beside it": file("docs/reports/june.txt"), "a folder beside it": folder("docs/reports/june", false)} {
+		if err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
 	}
 }

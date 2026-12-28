@@ -1,9 +1,15 @@
-import type { DragEvent } from 'react'
-import type { Picked } from './requests'
+import { type DragEvent, useEffect, useRef } from 'react'
+import type { Location } from '../../engine/types'
+import { samePlace, type Side, type Trail } from './place'
+import { type Picked, refusal } from './requests'
 
 /** What is being dragged. Only this page knows it: the browser gets a type and no names. */
 export interface Drag extends Picked {
   type: string
+  /** The panes that have opened a folder below the pointer, and where they were before. A pane that got the drop is not in it. */
+  opened: Map<Side, Trail>
+  /** Where the pointer is, and whether it is still where it was when the last folder has opened. */
+  pointer: { at: string; isStill: boolean }
 }
 
 let count = 0
@@ -12,12 +18,64 @@ let count = 0
  * Begins to drag rows. Every drag has a type of its own, so that rows from another tab, or
  * something that another page calls by our type, are never taken for the ones of this drag.
  */
-export function beginDrag({ dataTransfer }: DragEvent, picked: Picked, image: HTMLElement | null): Drag {
+export function beginDrag({ dataTransfer, currentTarget: row }: DragEvent, picked: Picked, image: HTMLElement | null, onEnd: () => void): Drag {
   const type = `application/x-filebridge.${++count}.${crypto.randomUUID()}`
   dataTransfer.setData(type, type)
-  dataTransfer.effectAllowed = 'copy'
+  dataTransfer.effectAllowed = 'copyMove'
   if (image) dataTransfer.setDragImage(image, -12, -4)
-  return { ...picked, type }
+  whenOver(row, onEnd)
+  return { ...picked, type, opened: new Map(), pointer: { at: '', isStill: false } }
+}
+
+/**
+ * Calls `onEnd` when the drag that has begun with a row is over. The browser tells it only to the row, which is
+ * not in the page any more if its pane has opened another folder. But there are no moves of the pointer before.
+ */
+function whenOver(row: Element, onEnd: () => void): void {
+  const listening = new AbortController()
+  const end = () => {
+    listening.abort()
+    onEnd()
+  }
+  const { signal } = listening
+  row.addEventListener('dragend', end, { signal })
+  document.addEventListener('pointermove', () => !row.isConnected && end(), { signal, capture: true })
+}
+
+/** With Shift, a drop moves. */
+export const dropFor = ({ shiftKey }: DragEvent): 'copy' | 'move' => (shiftKey ? 'move' : 'copy')
+
+/** Whether a drop can go to a folder. In its own folder it is a slip of the hand, and not a wish for a second copy. */
+export function canDrop(drag: Drag, operation: 'copy' | 'move', target: Location): boolean {
+  return !samePlace(drag.from, target) && refusal(drag, { operation, target }) === null
+}
+
+/** Whether something can be meant for a place below a folder: not if that folder is dragged itself. */
+export const canLead = (drag: Drag, target: Location) => samePlace(drag.from, target) || canDrop(drag, 'copy', target)
+
+/** So long something is held over a folder until that opens. */
+const patience = 800
+
+/**
+ * Opens a folder when something is held over it. Call the result for every event of a drag: with the folder below
+ * the pointer, or with null. In a folder that has just opened, the pointer has to move before the next one opens.
+ */
+export function useSpring() {
+  const held = useRef<{ key: string; timer: ReturnType<typeof setTimeout> } | null>(null)
+  useEffect(() => () => clearTimeout(held.current?.timer), [])
+  return (pointer: Drag['pointer'], { clientX, clientY }: Pick<DragEvent, 'clientX' | 'clientY'>, folder: { key: string; open: () => void } | null) => {
+    const at = `${clientX} ${clientY}`
+    if (pointer.isStill && pointer.at === at) return
+    Object.assign(pointer, { at, isStill: false })
+    if (folder?.key === held.current?.key) return
+    clearTimeout(held.current?.timer)
+    const open = () => {
+      held.current = null
+      pointer.isStill = true
+      folder?.open()
+    }
+    held.current = folder && { key: folder.key, timer: setTimeout(open, patience) }
+  }
 }
 
 /** True if the event belongs to this drag. */

@@ -147,7 +147,7 @@ So `cancel` after the seal finishes the move, as for a rename that was sent. Not
 
 | What | How it is found out | What the user reads |
 |---|---|---|
-| Directory buckets, `versions`, `version_at`, `version_deleted`, `sse_customer_*` in the connection | the options | `cannot_move`: `this connection has the option … on, and with that filebridge cannot move or delete anything or make folders; make a connection without it` |
+| Directory buckets, `versions`, `version_at`, `version_deleted`, `sse_customer_*` in the connection | the options | `cannot_move`: `this connection has the option … on, and with that filebridge cannot move or delete anything, or make folders or empty files; make a connection without it` |
 | No copy on the server | the first copy of the try-out, 501 or 400 | `cannot_move`: `this server cannot copy files by itself, so nothing can be moved or deleted here` |
 | No deletion under the condition of an ETag, for another reason than a right | the try-out | `cannot_move`: `this server does not delete files in the way that filebridge needs (InvalidArgument), so nothing can be moved or deleted here` |
 | A move into another bucket | the two places | `cannot_move`: `"photos" can only be moved within its bucket; copy it to the other one, and then delete the original` |

@@ -69,10 +69,12 @@ test('what the engine cannot be asked for exactly is left out and named', () => 
   expect(requestsFor({ from, rows: leftOut }, copy).requests).toEqual([])
 })
 
-test('a copy into the same folder, or of a folder into itself, is refused', () => {
+test('a move into the same folder, or of a folder into itself, is refused', () => {
   const rows = toRows([entry('home/a.txt'), entry('home/a', { kind: 'folder' })])
   const to = (path: string, connection = 'local') => refusal({ from, rows }, { operation: 'copy', target: { connection, path } })
-  expect(to('home')).toBe('The files are in this folder already.')
+  expect(refusal({ from, rows }, { operation: 'move', target: from })).toBe('The files are in this folder already.')
+  // Beside the originals, the copies get other names.
+  expect(to('home')).toBeNull()
   expect(to('home/a')).toBe('The folder "a" cannot be copied into itself.')
   expect(to('home/a/deep/er')).toContain('into itself')
   expect(to('home/ab')).toBeNull()

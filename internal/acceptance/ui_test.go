@@ -91,9 +91,9 @@ func (o *output) String() string {
 
 // startUI runs "filebridge ui" and waits for the code that it prints. The variable makes the
 // command believe that it runs over SSH, so that it never opens the browser of the user.
-func (e *engine) startUI() (c *exec.Cmd, printed *output, code string) {
+func (e *engine) startUI(args ...string) (c *exec.Cmd, printed *output, code string) {
 	e.t.Helper()
-	c, printed = e.command("ui"), &output{}
+	c, printed = e.command(append([]string{"ui"}, args...)...), &output{}
 	c.Env = append(c.Env, "SSH_CONNECTION=192.0.2.1 50000 192.0.2.2 22")
 	c.Stdout, c.Stderr = printed, printed
 	if err := c.Start(); err != nil {

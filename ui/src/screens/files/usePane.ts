@@ -8,7 +8,7 @@ import type { Connection, Location, Transfer } from '../../engine/types'
 import { isWithin } from '../../lib/paths'
 import { cancelledInStore, copiesFiles, isLeaving, unsettledOf } from '../transfers/words'
 import { useMoved } from './moved'
-import { cameFrom, follow, placeAt, placeText, readPlace, samePlace, type Side, startOf, step, visit, without } from './place'
+import { cameFrom, follow, placeAt, placeText, readPlace, samePlace, type Side, startOf, step, type Trail, visit, without } from './place'
 import { keyFor, type Leaving, leavingFrom, markLeaving, nameOrder, type Row, sortRows, toRows, type Visible, visibleRows } from './rows'
 import type { SavedPane } from './saved'
 
@@ -30,8 +30,11 @@ export interface PaneState {
   selectAll: () => void
   /** True while everything is selected and more of it is still being read. */
   growing: boolean
-  /** Takes these rows out of the selection. What the user has selected since stays, and so does another folder. */
-  deselect: (rows: readonly Row[]) => void
+  /**
+   * Takes these rows of a folder out of its selection, also if the pane has another one open by then. What the user has
+   * selected since stays.
+   */
+  deselect: (from: Location, rows: readonly Row[]) => void
   /**
    * The selected rows that are visible and stay. Only these are copied, moved or deleted, never
    * something out of sight, and nothing that is on its way already.
@@ -55,8 +58,14 @@ export interface PaneState {
   /** The row that the list begins at: the folder that the user comes back from. */
   initialKey: string | undefined
   go: (place: Location) => void
+  /** Opens a folder only while something is dragged. The back button of the browser does not lead through it. */
+  peek: (place: Location) => void
+  /** Goes back to where the pane was with this trail. The caller changes the address too. */
+  setTrail: (trail: Trail) => void
   back: (() => void) | null
   forward: (() => void) | null
+  /** Goes to the folder that the pane has shown before this one. After "Back", that is the one ahead. */
+  leave: (() => void) | null
   saved: SavedPane
 }
 
@@ -141,12 +150,12 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
 
   useReloads(here, place, connection?.counts ?? false, view)
 
-  const go = (to: Location) => {
+  const go = (to: Location, options?: { replace: boolean }) => {
     setTrail((now) => visit(now, to))
-    show(to)
+    show(to, options)
   }
-  const show = (to: Location) =>
-    navigate('files', { left: query.get('left'), right: query.get('right'), [side]: placeText(to) })
+  const show = (to: Location, options?: { replace: boolean }) =>
+    navigate('files', { left: query.get('left'), right: query.get('right'), [side]: placeText(to) }, options)
   const along = (by: -1 | 1) => {
     const next = step(trail, by)
     const to = placeAt(next)
@@ -168,6 +177,7 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
 
   const server = connection?.label ?? (connections ? 'Unknown connection' : 'Connection')
   const child = cameFrom(trail)
+  const before = ([-1, 1] as const).find((by) => samePlace(placeAt(step(trail, by)), trail.from))
   return {
     side,
     place,
@@ -181,9 +191,9 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
     select: (keys) => select(keys),
     selectAll: () => select(nothing, true),
     growing: all && view.partial,
-    deselect: (taken) => {
+    deselect: (from, taken) => {
       const gone = new Set(taken.map(({ key }) => key))
-      setSelection((now) => (now.place === here ? { ...now, keys: new Set([...now.keys].filter((key) => !gone.has(key))) } : now))
+      setSelection((now) => (now.place === placeText(from) ? { ...now, keys: new Set([...now.keys].filter((key) => !gone.has(key))) } : now))
     },
     chosen,
     leaving,
@@ -206,9 +216,12 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
       setFilter({ place: here ?? '', text: next })
     },
     initialKey: child === null ? undefined : keyFor({ kind: 'folder', path: child }),
-    go,
+    go: (to) => go(to),
+    peek: (to) => go(to, { replace: true }),
+    setTrail,
     back: along(-1),
     forward: along(1),
+    leave: along(before ?? -1),
     saved: { trail, sort, showHidden, filter: { place: here ?? '', text } },
   }
 }

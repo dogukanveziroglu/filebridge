@@ -6,7 +6,7 @@ import type { IconName } from '../../icons/Icon'
 import { formatBytes, formatCount, formatDay, formatTime, plural } from '../../lib/format'
 import { isWithin } from '../../lib/paths'
 import { quoted, sentence, visibleText } from '../../lib/text'
-import { baseName, parentOf, placeName } from '../transfers/words'
+import { baseName, namesCopy, parentOf, placeName } from '../transfers/words'
 import { hasNews } from './news'
 import type { Tab } from './useTrash'
 
@@ -174,9 +174,6 @@ export function whatCanStay(entries: readonly TrashEntry[], more = false): strin
   if (!more && !entries.some(({ way }) => way === 'copy')) return undefined
   return 'If the bucket keeps versions, or has kept some before, older ones can stay in it under the old names.'
 }
-
-/** What is said of a copy whose name was taken. Nothing is missing then. */
-const namesCopy = /^".*" exists already at the target, so the copy is called ".*"\.$/
 
 /** A path as the engine writes it in a text: those of this computer have a slash in front. */
 const written = ({ connection, path }: Location) => (connection === 'local' ? `/${path}` : path)

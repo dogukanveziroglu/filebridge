@@ -325,6 +325,7 @@ type core interface {
 	Files(ctx context.Context, id, path string) (wire.Listing, error)
 	Size(ctx context.Context, id, path string, kind wire.EntryKind, operation wire.Operation) (wire.Size, error)
 	NewFolder(ctx context.Context, id string, n wire.NewFolder) (wire.Entry, error)
+	NewFile(ctx context.Context, id string, n wire.NewFile) (wire.Entry, error)
 	Trust(ctx context.Context, challengeID, decision string) error
 	api.Drafts
 	api.Imports

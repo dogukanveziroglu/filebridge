@@ -58,7 +58,8 @@ type fakeEngine struct {
 	typ         string                   // of every connection; empty is sftp
 	lost        error                    // the answer of Get, if set
 	folders     []wire.NewFolder         // that NewFolder was asked for, with the connection in front of the path
-	refused     map[string]error         // the answers of NewFolder, in the same way
+	files       []string                 // the same for NewFile
+	refused     map[string]error         // the answers of both, in the same way
 	forms       map[string]wire.Provider // more than sftp
 	queue       fakeQueue
 	volumes     fakeVolumes
@@ -203,6 +204,11 @@ func (f *fakeEngine) NewFolder(_ context.Context, id string, n wire.NewFolder) (
 	n.Path = id + ":" + n.Path
 	f.folders = append(f.folders, n)
 	return entry, f.refused[n.Path]
+}
+
+func (f *fakeEngine) NewFile(_ context.Context, id string, n wire.NewFile) (wire.Entry, error) {
+	f.files = append(f.files, id+":"+n.Path)
+	return wire.Entry{Path: n.Path, Kind: wire.File, Size: new(int64)}, f.refused[id+":"+n.Path]
 }
 
 func (f *fakeEngine) Trust(_ context.Context, id, decision string) error {

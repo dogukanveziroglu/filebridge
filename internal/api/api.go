@@ -40,6 +40,8 @@ type Backend interface {
 	Size(ctx context.Context, id, path string, kind wire.EntryKind, operation wire.Operation) (wire.Size, error)
 	// NewFolder makes a folder and returns it as a listing shows it.
 	NewFolder(ctx context.Context, id string, n wire.NewFolder) (wire.Entry, error)
+	// NewFile is NewFolder for an empty file.
+	NewFile(ctx context.Context, id string, n wire.NewFile) (wire.Entry, error)
 	Trust(ctx context.Context, challengeID, decision string) error
 
 	Drafts

@@ -158,7 +158,7 @@
   color: var(--warn);
 }
 
-/* On its way out of the folder. The icon says it too. */
+/* On its way out of the folder, or cut. The icon says it too. */
 .leaving .folder,
 .leaving .file,
 .leaving .time,
@@ -240,6 +240,11 @@
   color: var(--text-muted);
 }
 
+.choice {
+  display: flex;
+  gap: var(--s2);
+}
+
 .clock {
   white-space: nowrap;
 }
@@ -311,7 +316,7 @@
 .actions .copy {
   flex: 0 1 auto;
   min-width: 80px;
-  max-width: 260px;
+  max-width: 234px;
 }
 
 .lines {

@@ -752,6 +752,21 @@ func TestNewFolderRoute(t *testing.T) {
 	}
 }
 
+func TestNewFileRoute(t *testing.T) {
+	f := newFixture()
+	entry := answer[wire.Entry](t, f.do(http.MethodPost, "/v1/connections/c_1/files", `{"path":"docs/new"}`, nil), http.StatusCreated)
+	if entry.Name != "of c_1" || entry.Path != "docs/new" || f.file.Path != "docs/new" {
+		t.Errorf("got %+v for %+v", entry, f.file)
+	}
+	f.err = wire.Errorf(wire.CodeExists, "it exists")
+	wantError(t, f.do(http.MethodPost, "/v1/connections/c_1/files", `{"path":"docs"}`, nil), wire.CodeExists)
+	f = newFixture()
+	wantError(t, f.do(http.MethodPost, "/v1/connections/c_1/files", `{"path":"docs","content":"x"}`, nil), wire.CodeBadRequest)
+	if f.file.Path != "" {
+		t.Errorf("the backend was called with %+v", f.file)
+	}
+}
+
 // Everything that a move or a delete needs gets through.
 func TestDecodeMove(t *testing.T) {
 	f := newFixture()

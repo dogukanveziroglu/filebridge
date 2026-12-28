@@ -22,8 +22,8 @@ What it can do now:
   the reason,
 - replace files that exist already at the target, or only those that were changed since; the old
   versions go to the trash,
-- rename things, make folders, and delete things into a trash, from which they can be put back at
-  any time, also in object stores that speak S3,
+- rename and duplicate things, make folders and empty files, and delete things into a trash, from which
+  they can be put back at any time, also in object stores that speak S3,
 - move things to another folder, also of another connection: then everything is copied and verified,
   and the originals go to the trash,
 - delete for good what is in the trash, on this computer, over SFTP and SMB and in S3, and in part over
@@ -108,6 +108,8 @@ instead:
 3. **Copy a folder.** Press *Open* next to the connection. On the left is this computer,
    beginning in your home folder, on the right the server. Open the folder at the target,
    click a folder on the other side and press *Copy to ...*, or drag it over.
+   Cut, copy and paste work too, with the usual keys or a right click. That menu also has *Duplicate*,
+   *New file*, and the list as text for other programs. Files are pasted in the tab that has copied them.
 4. **See how it goes.** The line below the panes shows the copy, *Show details* every file.
    You can close the page: the engine does the work. After a restart of the engine, open the
    screens again with `./filebridge ui`.
@@ -279,7 +281,8 @@ like one on your disk. To change that later, unmount the folder first.
 Open a folder of another connection on the other side, choose something, and press *Move to ...*.
 filebridge copies everything, verifies each copy, and then puts the originals into its trash, beside
 their old place. A folder goes only when all of it has arrived. If something in it was changed
-meanwhile, it stays where it is, and the line below the panes says why. Dragging only copies.
+meanwhile, it stays where it is, and the line below the panes says why. Dragging copies. If you hold
+Shift when you let go, it moves, after a question.
 
 - This frees no space by itself. Look at the copies, and then press *Delete the originals...*, or use
   `./filebridge trash empty --transfer ID`. Do that also where filebridge cannot delete for good, such as
@@ -491,6 +494,9 @@ filebridge cannot open your connections any more: it says so and changes nothing
 ./filebridge cp --update ~/Pictures c_abcdefghijkl:backup      # again, but only what was changed since
 ./filebridge cp --replace ~/report.pdf c_abcdefghijkl:backup   # also if it looks unchanged
 ./filebridge mkdir c_abcdefghijkl:archive   # with -p also the folders above it
+./filebridge touch c_abcdefghijkl:web/robots.txt     # an empty file; one that is there stays as it is
+./filebridge cp c_abcdefghijkl:web/index.html c_abcdefghijkl:web   # a duplicate: index (2).html
+./filebridge ui c_abcdefghijkl:web          # the web screens, with this folder on the left
 ./filebridge mv c_abcdefghijkl:backup/2025 c_abcdefghijkl:archive      # into a folder that exists
 ./filebridge mv ~/Videos/2025 c_abcdefghijkl:videos      # to another connection: the originals go to the trash
 ./filebridge rename c_abcdefghijkl:archive/2025 "year 2025"

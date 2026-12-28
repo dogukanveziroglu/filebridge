@@ -14,6 +14,8 @@ export interface Row {
   problem: 'bytes' | 'twice' | null
   /** What a transfer is doing with it, such as "being deleted". Soon it will not be here any more. */
   leaving?: string
+  /** It was cut, and moves as soon as somebody pastes it. */
+  isCut?: boolean
 }
 
 /** Gives every entry a key of its own, also if two of them have the same name. */

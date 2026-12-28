@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -350,11 +351,24 @@ func (t *Files) folderAt(ctx context.Context, b *rcl.Backend, path string) (*buc
 
 // NewFolder makes the marker of a folder in an object store. queue.ErrExists: something has the name.
 func (t *Files) NewFolder(ctx context.Context, at wire.Location) error {
+	return t.inStore(ctx, at, func(ctx context.Context, s *bucket, key string) error { return s.putFolder(ctx, key+"/") })
+}
+
+// inStore makes something new in an object store, if nothing has the name: otherwise the error is queue.ErrExists. What fails before
+// put is a queue.Refused. The error is errors.ErrUnsupported if the connection is no object store that filebridge can change.
+func (t *Files) inStore(ctx context.Context, at wire.Location, put func(ctx context.Context, s *bucket, key string) error) error {
+	var isSent atomic.Bool
 	err := t.useSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) error {
 		s, key, err := t.folderAt(ctx, b, at.Path)
 		if err != nil {
 			return err
 		}
+		// A file and a folder have two keys, so no condition keeps them apart, and not every server keeps one.
+		leave, err := t.reserve(ctx, at.Connection, at.Path)
+		if err != nil {
+			return err
+		}
+		defer leave()
 		isTaken, err := s.isTaken(ctx, key)
 		if err != nil {
 			return err
@@ -362,12 +376,16 @@ func (t *Files) NewFolder(ctx context.Context, at wire.Location) error {
 		if isTaken {
 			return queue.ErrExists
 		}
-		return s.putFolder(ctx, key+"/")
+		isSent.Store(true)
+		return put(ctx, s, key)
 	})
 	if errors.Is(err, queue.ErrExists) {
 		return queue.ErrExists
 	}
-	return asRefused(err)
+	if err = asRefused(err); err != nil && !isSent.Load() && !errors.As(err, new(*queue.Refused)) {
+		return &queue.Refused{Err: err}
+	}
+	return err
 }
 
 // Conditions says what the try-out in the bucket of a path has found, and nil if there was none yet.

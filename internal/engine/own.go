@@ -87,6 +87,14 @@ func (o *ownFiles) MakeFolder(ctx context.Context, at wire.Location) error {
 	return o.files.MakeFolder(ctx, at)
 }
 
+// NewFile implements queue.Files.
+func (o *ownFiles) NewFile(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	if err := o.check(ctx, at); err != nil {
+		return wire.Entry{}, err
+	}
+	return o.files.NewFile(ctx, at)
+}
+
 // SetMode implements queue.Files.
 func (o *ownFiles) SetMode(ctx context.Context, at wire.Location, mode changes.Mode) (fs.FileMode, error) {
 	if err := o.check(ctx, at); err != nil {

@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -189,6 +191,56 @@ func TestUIOpensTheBrowser(t *testing.T) {
 	}
 	contains(t, "output", j.out.String()+j.errOut.String(), "!"+ticket, "!"+token, "!fbk_", "!Code")
 	f.noPages(t)
+}
+
+// The page begins with a folder, whose name is no secret but can have every character.
+func TestUIWithAFolder(t *testing.T) {
+	f := startFake(t)
+	here := t.TempDir()
+	t.Chdir(here)
+	for arg, want := range map[string]string{
+		"c_1:Fotoğraflar/a&b+c #1?\"/": "c_1:Fotoğraflar/a&b+c #1?\"",
+		"c_1:":                         "c_1:",
+		".":                            "local:" + here[1:],
+	} {
+		browser := fakeBrowser(t, "")
+		j := f.background(t, noInput(t), "ui", arg)
+		page := waitForFile(t, filepath.Join(browser, "page"))
+		m := regexp.MustCompile(`content="0;url=([^"]+)">`).FindStringSubmatch(page)
+		if m == nil {
+			t.Fatalf("%s: the page leads nowhere:\n%s", arg, page)
+		}
+		address, err := url.Parse(html.UnescapeString(m[1]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticket, found := strings.CutPrefix(address.Fragment, "ticket=")
+		if !found || !strings.HasPrefix(m[1], f.address(t)+"files?") || len(address.Query()) != 1 || address.Query().Get("left") != want {
+			t.Errorf("%s: the page leads to %s", arg, address)
+		}
+		signIn(t, f.address(t), ticket)
+		if code := j.wait(t); code != exitOK {
+			t.Errorf("%s: code %d, %s", arg, code, j.errOut.String())
+		}
+	}
+	// The address for another computer has the folder too.
+	t.Setenv("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22")
+	j := f.background(t, noInput(t), "ui", "c_1:docs")
+	code := j.find(t, codePattern)
+	contains(t, "errors", j.errOut.String(), "\n  "+f.address(t)+"files?left=c_1%3Adocs\n")
+	signIn(t, f.address(t), code)
+	j.wait(t)
+
+	browser := fakeBrowser(t, "")
+	f.lost = wire.Errorf(wire.CodeNotFound, "no such connection")
+	r := f.run(t, "", "ui", "c_gone:docs")
+	if _, err := os.Stat(filepath.Join(browser, "args")); r.code != exitError || err == nil {
+		t.Errorf("a connection that is not there: %+v, %v", r, err)
+	}
+	contains(t, "errors", r.errOut, "no such connection")
+	if r := f.run(t, "", "ui", "c_1:", "c_2:"); r.code != exitUsage {
+		t.Errorf("two folders: %+v", r)
+	}
 }
 
 // The opener ends before the browser has read the file, and it can also be the browser

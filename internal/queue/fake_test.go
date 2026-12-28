@@ -511,6 +511,10 @@ func (f *fakeFiles) Mark(ctx context.Context, u Upload) error {
 	return cmp.Or(err, f.pass(ctx, "after mark"))
 }
 
+func (f *fakeFiles) NewFile(context.Context, wire.Location) (wire.Entry, error) {
+	panic("an empty new file does not go through the queue")
+}
+
 func (f *fakeFiles) MakeFolder(ctx context.Context, at wire.Location) error {
 	at = f.real(at)
 	v, err := f.begin(ctx, "mkdir", at)

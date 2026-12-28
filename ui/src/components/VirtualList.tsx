@@ -77,6 +77,9 @@ export interface VirtualListProps<T> {
 const spare = 8 // rows above and below what is visible
 const none: ReadonlySet<string> = new Set()
 
+/** What a click does with the selection. */
+const howFor = ({ shiftKey, ctrlKey, metaKey }: MouseEvent) => (shiftKey ? 'extend' : ctrlKey || metaKey ? 'toggle' : 'only')
+
 /**
  * A table that stays fast with tens of thousands of rows, because only the visible ones exist.
  * It works like a file manager: arrow keys, Page Up and Down, Home and End, Shift to extend
@@ -327,14 +330,14 @@ export function VirtualList<T>({
 
   const press = (event: MouseEvent, index: number, key: string) => {
     if (event.button !== 0) return
+    const how = howFor(event)
     wasSelected.current = selected.has(key)
-    if (event.shiftKey) go(index, 'extend')
-    else if (event.ctrlKey || event.metaKey) go(index, 'toggle')
-    // A row that is selected already may be the beginning of dragging all of them.
-    else go(index, wasSelected.current ? 'move' : 'only')
+    // A row that is selected already may be the beginning of dragging all of them, also with a key held.
+    if (!wasSelected.current) go(index, how)
+    else if (how === 'only') go(index, 'move')
   }
   const release = (event: MouseEvent, index: number) => {
-    if (wasSelected.current && !event.shiftKey && !event.ctrlKey && !event.metaKey) go(index, 'only')
+    if (wasSelected.current) go(index, howFor(event))
   }
 
   return (

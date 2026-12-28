@@ -488,6 +488,11 @@ export interface NewFolder {
   parents?: boolean
 }
 
+/** The file is empty. */
+export interface NewFile {
+  path: string
+}
+
 export interface RemovedTransfer {
   id: string
 }

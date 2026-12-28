@@ -40,6 +40,7 @@ type fake struct {
 	copied  wire.NewCopy
 	forced  bool // by the last Delete
 	folder  wire.NewFolder
+	file    wire.NewFile
 	delay   time.Duration // the time that Create, Files and Trust need
 	files   func(ctx context.Context, id, path string) (wire.Listing, error)
 	check   wire.Check
@@ -95,6 +96,10 @@ func (f *fake) Size(_ context.Context, id, path string, kind wire.EntryKind, ope
 func (f *fake) NewFolder(_ context.Context, id string, n wire.NewFolder) (wire.Entry, error) {
 	f.folder = n
 	return wire.Entry{Name: "of " + id, Path: n.Path, Kind: wire.Folder}, f.err
+}
+func (f *fake) NewFile(_ context.Context, id string, n wire.NewFile) (wire.Entry, error) {
+	f.file = n
+	return wire.Entry{Name: "of " + id, Path: n.Path, Kind: wire.File}, f.err
 }
 func (f *fake) Trust(ctx context.Context, challenge, decision string) error {
 	if challenge != "ch" || decision != wire.DecisionReplace {
@@ -423,7 +428,7 @@ func TestSurplusInput(t *testing.T) {
 		"GET /v1/transfers/t_1/items?limit=1", "POST /v1/transfers/t_1/pause?x=1", "POST /v1/transfers/t_1/resume?x=1",
 		"POST /v1/transfers/clear?x=1", "POST /v1/transfers/t_1/cancel?x=1", "POST /v1/transfers/t_1/retry?x=1", "GET /v1/events?Last-Event-ID=1",
 		"POST /v1/transfers/t_1/restore?x=1", "GET /v1/trash?state=x", "GET /v1/trash?connection=a&connection=b", "POST /v1/trash/restore?x=1",
-		"POST /v1/connections/c_1/folders?path=a",
+		"POST /v1/connections/c_1/folders?path=a", "POST /v1/connections/c_1/files?path=a",
 	} {
 		// The fake backend panics on most calls that get through.
 		method, path, _ := strings.Cut(target, " ")

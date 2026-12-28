@@ -194,9 +194,27 @@ const comesBack = /^".*" is on its way back from the trash\b/s
 const waitsForRoom = / go as soon as other large folders are done\. The originals are all there\.$/
 const isCounted = /^".*" is being counted, and nothing has happened to it yet\.$/s
 
-/** What the user has to know about a transfer. Of one that is active, its state says already what it works on. */
-export function shownWarnings({ state, warnings, volume }: Transfer): readonly string[] {
+/** Whether somebody has only made second copies, beside the originals. */
+function isDuplicate({ operation, sources, target }: Transfer): boolean {
+  return operation === 'copy' && sources.every(({ connection, path }) => connection === target?.connection && parentOf(path) === target.path)
+}
+
+/** What is said of a copy whose name was taken. Nothing is missing then. */
+export const namesCopy = /^".*" exists already at the target, so the copy is called ".*"\.$/
+
+/** The engine keeps so many warnings of a transfer, and fewer of those about new names. The last line counts the others. */
+const mostWarnings = 50
+const isAboutNames = (warning: string, all: readonly string[]) =>
+  namesCopy.test(warning) || (warning.startsWith('Warnings that are not shown here: ') && all.length <= mostWarnings)
+
+/**
+ * What the user has to know about a transfer. Of one that is active, its state says already what it works on. That a
+ * second copy has a new name is no news.
+ */
+export function shownWarnings(transfer: Transfer): readonly string[] {
+  const { state, warnings, volume } = transfer
   if (volume && volume.conflicts > 0) return [conflictsText(volume.conflicts), ...warnings]
+  if (isDuplicate(transfer)) return warnings.filter((warning) => !isAboutNames(warning, warnings))
   return state === 'active' ? warnings.filter((warning) => ![goesBack, goesOn, isCounted].some((what) => what.test(warning))) : warnings
 }
 

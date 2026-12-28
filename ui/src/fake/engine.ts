@@ -27,6 +27,7 @@ import type {
   NewConnection,
   NewCopy,
   NewDraft,
+  NewFile,
   NewFolder,
   NewImport,
   NewTransfer,
@@ -262,6 +263,8 @@ export class FakeEngine {
         return { status: 200, body: this.used(await this.list(id, query.get('path') ?? '', query.get('cursor'), signal), id) }
       case 'POST /connections/*/folders':
         return { status: 201, body: this.addFolder(id, fields(body, 'path', 'parents') as unknown as NewFolder) }
+      case 'POST /connections/*/files':
+        return { status: 201, body: this.addFile(id, fields(body, 'path') as unknown as NewFile) }
       case 'POST /drafts':
         return { status: 201, body: this.drafts.create(fields(body, 'label', 'type', 'connection', ...leading) as NewDraft) }
       case 'GET /drafts/*':
@@ -645,6 +648,19 @@ export class FakeEngine {
     made.marker = true
     const { mtime } = made
     return { name, path, kind: 'folder', size: null, mtime }
+  }
+
+  private addFile(connection: string, { path }: NewFile): Entry {
+    checkPath(path)
+    checkName(nameOf(path))
+    this.changes.mustNotMeet([{ connection, path }])
+    const above = this.open({ connection, path: parentOf(path) })
+    if (above.kind !== 'folder') throw new Failure('not_a_folder', `"${parentOf(path)}" is not a folder`)
+    const name = nameOf(path)
+    if (above.children.has(name)) throw new Failure('exists', `there is already something called "${name}" in this folder`, { field: 'path' })
+    const made = file(0, 0)
+    above.children.set(name, made)
+    return { name, path, kind: 'file', size: 0, mtime: made.mtime }
   }
 
   private size(id: string, query: URLSearchParams): Size {

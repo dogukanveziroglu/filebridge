@@ -115,10 +115,18 @@ test('nothing else is done at the place of a file that was not sent, above it or
   await expect(client.createTransfer({ operation: 'delete', sources: [at('photos')] })).rejects.toMatchObject(inTheWay)
   await expect(client.createTransfer({ operation: 'copy', sources: [at('photos')], target: at('', bucket) })).rejects.toMatchObject(inTheWay)
   await expect(client.createTransfer({ operation: 'copy', sources: [at('home/user/Documents', 'local')], target: at(''), name: 'photos' })).rejects.toMatchObject(inTheWay)
+  await expect(client.createFile(backup, { path: 'photos/may' })).rejects.toMatchObject(inTheWay)
   await expect(client.createFolder(backup, { path: 'photos/may/new.jpg' })).rejects.toMatchObject(inTheWay)
   // The folder of the file can be missing at the server, so everybody may make that.
   expect(await client.createFolder(backup, { path: 'photos/may' })).toMatchObject({ kind: 'folder' })
   expect(await client.createTransfer({ operation: 'delete', sources: [at('daily')] })).toMatchObject({ operation: 'delete' })
   fake.changes.edit(id, { state: 'deleted' })
   expect(await client.createTransfer({ operation: 'delete', sources: [at('photos')] })).toMatchObject({ operation: 'delete' })
+})
+
+test('a connection with a folder that is off leads elsewhere only if the same files are there', async () => {
+  const { client } = await open()
+  const { id } = await client.createVolume(wanted({ connection: webServer }))
+  await expect(client.changeConnection(webServer, { root: '/srv' })).rejects.toMatchObject({ code: 'in_use', details: { same_files: true, volumes: [id] } })
+  expect(await client.changeConnection(webServer, { root: '/srv', same_files: true })).toMatchObject({ root: '/srv' })
 })

@@ -11,11 +11,13 @@ import { useKeptFocus } from '../../lib/focus'
 import { formatCount } from '../../lib/format'
 import { useMediaQuery } from '../../lib/media'
 import { visibleText } from '../../lib/text'
+import { useClipboard } from './clipboard'
 import { type Drag, refuseFiles } from './drag'
 import styles from './Files.module.css'
 import { Lines } from './Lines'
+import { MoveQuestion } from './MoveQuestion'
 import { focusList, listOf, Pane } from './Pane'
-import { paneNames, pathIn, placeText, readPlace, samePlace, type Side, sides } from './place'
+import { nameOf, paneNames, pathIn, placeAt, placeText, readPlace, samePlace, type Side, sides } from './place'
 import type { Picked, Task } from './requests'
 import { keyFor, toRows, visibleRows } from './rows'
 import { load, type Rule, safeRule, save } from './saved'
@@ -26,6 +28,8 @@ import { useTasks } from './useTasks'
 const noTarget = 'The other pane has no folder that could be read. Open one there first'
 
 const other = (side: Side): Side => (side === 'left' ? 'right' : 'left')
+/** The pane whose list the keys go to. */
+const focused = () => sides.find((side) => listOf(side) === document.activeElement)
 
 interface RuleText {
   /** On the button: "If a name exists: keep both". */
@@ -39,12 +43,12 @@ const rules: Record<Rule, RuleText> = {
   keep_both: { short: 'keep both', long: 'Keep both: the new one becomes "name (2)"' },
   skip: { short: 'skip it', long: 'Skip it: what is there stays, and the new one is left out' },
   replace: {
-    short: 'replace it (only with Copy)',
+    short: 'replace it (only with "Copy to")',
     long: 'Replace it: the old one goes to the trash',
     note: 'Replaces files that have the same name. The old ones go to the trash.',
   },
   update: {
-    short: 'replace it if newer (only with Copy)',
+    short: 'replace it if newer (only with "Copy to")',
     long: 'Replace it only if the new one is newer, or has another size at the same time: the old one goes to the trash',
     note: 'Replaces files of the same name that are older, or have the same time and another size. They go to the trash.',
   },
@@ -76,7 +80,7 @@ export function FilesScreen() {
   const [active, setActive] = useState(begin.active)
   /** For everything that `replacing` is not about. */
   const [onConflict, setOnConflict] = useState(begin.onConflict)
-  // It ends with the page, and is only for the buttons and keys that say "Copy".
+  // It ends with the page, and is only for the buttons and keys that say "Copy to".
   const [replacing, setReplacing] = useState<Replacing | null>(null)
   const { into = {} } = replacing ?? {}
   const isInto = (side: Side) => side in into && samePlace(into[side] ?? null, panes[side].place)
@@ -95,12 +99,53 @@ export function FilesScreen() {
   const tabs = useId()
   const drag = useRef<Drag | null>(null)
   const tasks = useTasks()
+  /** A drop with Shift, as long as nobody has said what to do with it. */
+  const [dropped, setDropped] = useState<{ picked: Picked; target: Location; to: string; note: string | undefined; seen: readonly Entry[] } | null>(null)
+
+  const pickedIn = (side: Side): Picked | null => {
+    const { place, chosen, growing } = panes[side]
+    return place && { from: place, rows: chosen, partial: growing }
+  }
+  /** The entries of the folder in a pane that prove to the engine that its disk is there. */
+  const seenIn = (side: Side): readonly Entry[] => {
+    const { connection, view, leaving } = panes[side]
+    // In an object store no disk can be missing, and the engine sees by itself whether the folder is still there.
+    return connection?.counts ? [] : (view.folder?.entries.filter(({ path }) => !leaving.has(path)) ?? [])
+  }
 
   const start = async (picked: Picked, task: Task) => {
     if (!(await tasks.run(picked, task))) return
     // What is on its way is not selected any more, so that the same key does not take it twice.
-    for (const pane of [left, right]) if (samePlace(pane.place, picked.from)) pane.deselect(picked.rows)
+    for (const pane of [left, right]) pane.deselect(picked.from, picked.rows)
   }
+
+  const clipboard = useClipboard(focused, pickedIn, async ({ operation, picked }, side) => {
+    const { place: target, view } = panes[side]
+    if (!target || !view.folder) {
+      toast({ text: 'Nothing was pasted, because this folder has not been read.', tone: 'danger' })
+      return false
+    }
+    return tasks.run(picked, operation === 'copy' ? { operation, target, onConflict } : { operation, target, onConflict, seen: seenIn(side) })
+  })
+
+  // A drag that has ended somewhere else has only looked into the folders that it has opened.
+  const [ended, setEnded] = useState<Drag | null>(null)
+  const goBack = useEffectEvent(({ opened }: Drag) => {
+    if (opened.size === 0) return
+    const [toLeft, toRight] = sides.map((side) => {
+      const trail = opened.get(side)
+      // The list begins at the folder that was opened, and not at its top.
+      if (trail) panes[side].setTrail({ ...trail, from: panes[side].place })
+      const place = trail ? placeAt(trail) : panes[side].place
+      return place && placeText(place)
+    })
+    // Another screen can hide this one, and then this runs once more when it is back.
+    opened.clear()
+    navigate('files', { left: toLeft, right: toRight }, { replace: true })
+  })
+  useEffect(() => {
+    if (ended) goBack(ended)
+  }, [ended])
 
   // A line goes away with its buttons, for example when one of them has put something back.
   const bottom = useRef<HTMLDivElement>(null)
@@ -135,12 +180,21 @@ export function FilesScreen() {
   // oxlint-disable-next-line react/exhaustive-effect-dependencies
   useEffect(() => takeFocus(), [left.place, right.place])
 
+  const serverOf = ({ connection }: Location) => sides.map((side) => panes[side]).find(({ place }) => place?.connection === connection)?.server ?? connection
+  /** What the user has to know before a move, if it goes to another connection. */
+  const moveNote = (from: Location, target: Location) =>
+    from.connection === target.connection
+      ? undefined
+      : `The originals go to the trash of "${visibleText(serverOf(from))}". They take up space there until you delete them for good.`
+
   const paneOf = (side: Side) => {
     const pane = panes[side]
     const across = panes[other(side)]
-    const picked = pane.place && { from: pane.place, rows: pane.chosen, partial: pane.growing }
+    const picked = pickedIn(side)
     const rule = ruleFrom(side)
-    const { note: copyNote } = rules[rule]
+    const isSame = samePlace(pane.place, across.place)
+    const copyNote = isSame ? undefined : rules[rule].note
+    const { clip } = clipboard
     /** Copies or moves what is selected into the folder of the other pane. */
     const bring = (operation: 'copy' | 'move') => {
       if (!picked || picked.rows.length === 0) return
@@ -150,12 +204,27 @@ export function FilesScreen() {
         toast({ text, tone: 'danger' })
         return
       }
-      // In an object store no disk can be missing, and the engine sees by itself whether the folder is still there.
-      const seen = across.connection?.counts ? [] : across.view.folder.entries.filter(({ path }) => !across.leaving.has(path))
-      if (operation === 'copy' && rule !== onConflict) setReplacing({ rule, into: { [other(side)]: target } })
+      if (operation === 'copy' && rule !== onConflict && !isSame) setReplacing({ rule, into: { [other(side)]: target } })
       const task: Task =
-        operation === 'copy' ? { operation, target, onConflict: rule } : { operation, target, onConflict, seen }
+        operation === 'copy' ? { operation, target, onConflict: rule } : { operation, target, onConflict, seen: seenIn(other(side)) }
       void start(picked, task)
+    }
+    /** Makes something new that no transfer is needed for. */
+    const add = async (kind: 'folder' | 'file', name: string) => {
+      if (!pane.place) return
+      const select = pane.expect()
+      const path = pathIn(pane.place, name)
+      try {
+        const made = await tasks.make(kind, pane.place, name)
+        const why = whyUnseen(made, pane)
+        if (why === null) select(keyFor(made))
+        else toast({ text: `The ${kind} "${visibleText(made.name)}" was made, but ${why}.`, tone: 'ok' })
+      } finally {
+        // Nobody else tells the panes about it, because there is no transfer. One can show that it did not exist. After
+        // an error, the list can be older than what has the name.
+        const places = [pane.place, { ...pane.place, path }]
+        for (const each of [left, right]) if (places.some((place) => samePlace(each.place, place))) each.view.reload()
+      }
     }
     return (
       <Pane
@@ -164,11 +233,7 @@ export function FilesScreen() {
         onActive={() => setActive(side)}
         name={names[side]}
         targetName={names[other(side)]}
-        moveNote={
-          pane.place && across.place && pane.place.connection !== across.place.connection
-            ? `The originals go to the trash of "${visibleText(pane.server)}". They take up space there until you delete them for good.`
-            : undefined
-        }
+        moveNote={pane.place && across.place ? moveNote(pane.place, across.place) : undefined}
         isBusy={(operation) => picked !== null && tasks.isAsked(picked, { operation, target: operation === 'delete' ? null : across.place })}
         copyNote={copyNote}
         off={across.view.folder === null && across.view.error !== null ? noTarget : undefined}
@@ -183,25 +248,39 @@ export function FilesScreen() {
           const select = pane.expect()
           await tasks.rename(place, row, name, () => select(keyFor({ kind: row.entry.kind, path: pathIn(place, name) })))
         }}
-        onNewFolder={async (name) => {
-          if (!pane.place) return
-          const select = pane.expect()
-          const made = await tasks.makeFolder(pane.place, name)
-          const why = whyUnseen(made, pane)
-          if (why === null) select(keyFor(made))
-          else toast({ text: `The folder "${visibleText(made.name)}" was made, but ${why}.`, tone: 'ok' })
-          // Nobody else tells the panes about it, because there is no transfer. One can show that it did not exist.
-          const places = [pane.place, { ...pane.place, path: made.path }]
-          for (const each of [left, right]) if (places.some((place) => samePlace(each.place, place))) each.view.reload()
+        onNew={add}
+        onDuplicate={() => {
+          if (picked && picked.rows.length > 0) void start(picked, { operation: 'copy', target: picked.from, onConflict })
         }}
+        clip={clip}
+        onTake={(operation) => picked && clipboard.take(operation, picked)}
+        onPaste={() => clip && clipboard.paste(clip, side)}
+        onForget={clipboard.forget}
         onOther={() => {
           // In a narrow window, the other list has to appear first.
           flushSync(() => setActive(other(side)))
           focusList(other(side))
         }}
-        drag={{ get: () => drag.current, set: (next) => void (drag.current = next) }}
+        drag={{
+          get: () => drag.current,
+          set: (next) => {
+            // With null, it is over. The panes are drawn once more before one of them goes back.
+            if (!next && drag.current) setEnded(drag.current)
+            drag.current = next
+          },
+        }}
         dropNote={copyNote === undefined ? undefined : 'A drop keeps both'}
-        onDrop={(held, target) => void start(held, { operation: 'copy', target, onConflict })}
+        onDrop={(held, target, operation) => {
+          held.opened.delete(side)
+          if (operation === 'copy') {
+            void start(held, { operation, target, onConflict })
+            return
+          }
+          const to = target.path === '' ? pane.server : nameOf(target.path)
+          // Of a folder below the pointer, nobody has seen what is in it.
+          const seen = samePlace(target, pane.place) ? seenIn(side) : []
+          setDropped({ picked: held, target, to, note: moveNote(held.from, target), seen })
+        }}
       />
     )
   }
@@ -263,6 +342,18 @@ export function FilesScreen() {
         </span>
       </div>
       {tasks.question}
+      {dropped && (
+        <MoveQuestion
+          picked={dropped.picked}
+          to={dropped.to}
+          note={dropped.note}
+          onAnswer={(operation) => {
+            setDropped(null)
+            const { picked, target, seen } = dropped
+            if (operation) void start(picked, operation === 'copy' ? { operation, target, onConflict } : { operation, target, onConflict, seen })
+          }}
+        />
+      )}
     </div>
   )
 }

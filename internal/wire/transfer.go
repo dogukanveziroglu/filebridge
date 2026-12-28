@@ -361,6 +361,11 @@ type NewFolder struct {
 	Parents bool   `json:"parents,omitempty"`
 }
 
+// NewFile is the body of POST /v1/connections/{id}/files. The file is empty.
+type NewFile struct {
+	Path string `json:"path"`
+}
+
 // RemovedTransfer is the data of EventRemoved.
 type RemovedTransfer struct {
 	ID string `json:"id"`

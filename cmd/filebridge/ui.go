@@ -28,19 +28,31 @@ const signInPort = "53682"
 
 func (a *app) uiCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:   "ui",
+		Use:   "ui [PATH]",
 		Short: "Open the web screens of the running engine in the browser",
-		Long: `Open the web screens of the running engine in the browser, and sign it in.
+		Long: `Open the web screens of the running engine in the browser, and sign it in. With a folder, written as
+for "filebridge cp", the left side shows that one.
 
 Where no browser can be opened, for example over SSH, the command prints an address and a
 code to type in there. It ends when the browser is signed in.`,
-		Args: usage(cobra.NoArgs),
-		RunE: func(cmd *cobra.Command, _ []string) error { return a.openScreens(cmd.Context()) },
+		Example: `  filebridge ui
+  filebridge ui c_abcdefghijkl:photos/2026`,
+		Args: usage(cobra.MaximumNArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				return a.openScreens(cmd.Context(), nil)
+			}
+			at, err := parseTarget(args[0])
+			if err != nil {
+				return err
+			}
+			return a.openScreens(cmd.Context(), &at)
+		},
 	}
 }
 
-// openScreens reports success only after the engine has seen the browser.
-func (a *app) openScreens(ctx context.Context) error {
+// openScreens reports success only after the engine has seen the browser. at is the folder to begin with, or nil.
+func (a *app) openScreens(ctx context.Context, at *wire.Location) error {
 	// Also finds out whether an engine runs.
 	if _, err := a.call(ctx, http.MethodGet, "/v1/engine", nil, nil); err != nil {
 		return err
@@ -48,6 +60,13 @@ func (a *app) openScreens(ctx context.Context) error {
 	address, err := a.client.Screens(ctx)
 	if err != nil {
 		return err
+	}
+	if at != nil {
+		// The page says everything else about the folder, and can also ask what is missing.
+		if _, err := a.call(ctx, http.MethodGet, connectionPath(at.Connection, ""), nil, nil); wire.CodeOf(err) == wire.CodeNotFound {
+			return err
+		}
+		address += "files?" + url.Values{"left": {at.Connection + ":" + at.Path}}.Encode() // see ui/src/app/router.ts
 	}
 	enter, signedIn := a.enterKey(), false
 	if hasBrowser(os.Getenv) {

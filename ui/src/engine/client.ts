@@ -27,6 +27,7 @@ import type {
   NewConnection,
   NewCopy,
   NewDraft,
+  NewFile,
   NewFolder,
   NewImport,
   NewSession,
@@ -189,6 +190,11 @@ export class EngineClient {
   /** Makes a folder and returns it as a listing shows it. */
   createFolder(id: string, body: NewFolder): Promise<Entry> {
     return this.json('POST', path`/v1/connections/${id}/folders`, { body })
+  }
+
+  /** Makes an empty file. Whatever has the name already stays as it is, and the error is `exists`. */
+  createFile(id: string, body: NewFile): Promise<Entry> {
+    return this.json('POST', path`/v1/connections/${id}/files`, { body })
   }
 
   transfers(signal?: AbortSignal): Promise<Transfer[]> {

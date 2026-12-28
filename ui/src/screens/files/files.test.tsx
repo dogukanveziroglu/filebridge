@@ -306,7 +306,7 @@ test('nothing is copied to a pane whose folder could not be read', async () => {
   expect(await screen.findByText(/^The other pane has no folder/)).toBeTruthy()
   await user.pointer({ keys: '[MouseRight]', target: await row('Left', 'empty.txt') })
   const items = (await screen.findAllByRole('menuitem')).filter((each) => each.getAttribute('aria-disabled') === 'true').map((each) => each.textContent)
-  expect(items).toEqual([expect.stringMatching(/^Copy to/), expect.stringMatching(/^Move to/)])
+  expect(items).toEqual([expect.stringMatching(/^Copy to/), expect.stringMatching(/^Move to/), expect.stringMatching(/^Paste/)])
   expect(fake.transfers.list()).toEqual([])
 })
 

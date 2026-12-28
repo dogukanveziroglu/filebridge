@@ -14,7 +14,7 @@ import styles from './index.module.css'
 import { OldNote } from './Parts'
 import { TransferDetail } from './TransferDetail'
 import { TransferList } from './TransferList'
-import { connectionsOf, failedOf } from './words'
+import { connectionsOf, failedOf, shownWarnings } from './words'
 
 /** The list of all transfers, or with "id" in the address one of them with its files. */
 export function TransfersScreen() {
@@ -73,9 +73,9 @@ export function TransfersScreen() {
   )
 }
 
-/** Whether a transfer can leave the list without a question. It is the rule of the engine. */
+/** Whether a transfer can leave the list without a question. */
 const isFine = (transfer: Transfer) =>
-  transfer.state === 'finished' && failedOf(transfer) === 0 && transfer.warnings.length === 0 && !transfer.originals?.unclear
+  transfer.state === 'finished' && failedOf(transfer) === 0 && shownWarnings(transfer).length === 0 && !transfer.originals?.unclear
 
 /** Takes everything off the list that needs nobody to look at it. */
 function ClearButton() {
@@ -83,10 +83,19 @@ function ClearButton() {
   const { data: transfers } = useTransfers()
   const [busy, setBusy] = useState(false)
   if (!transfers?.some(isFine)) return null
+  const removeAll = async () => {
+    // The engine leaves everything with a warning in the list, also a second copy, of which this page shows none.
+    const others = transfers.filter((each) => isFine(each) && each.warnings.length > 0)
+    await store.clearTransfers()
+    for (const { id } of others) {
+      await store.removeTransfer(id).catch((err: unknown) => {
+        if (toEngineError(err).code !== 'not_found') throw err // another window can have been faster
+      })
+    }
+  }
   const clear = () => {
     setBusy(true)
-    store
-      .clearTransfers()
+    removeAll()
       .catch((err: unknown) => {
         if (!isAbort(err)) toastError(toEngineError(err))
       })

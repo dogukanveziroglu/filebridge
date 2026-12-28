@@ -78,9 +78,18 @@ test('the mouse selects one, several or a range', async () => {
   await user.click(screen.getByText('apple'))
   expect(selection).toEqual(['apple', 'banana', 'blueberry', 'cherry'])
   await user.keyboard('{/Shift}')
-  // Pressing a selected row keeps all of them, so that they can be dragged.
-  fireEvent.mouseDown(screen.getByText('banana'))
-  expect(selection).toHaveLength(4)
+  // Pressing a selected row keeps all of them, so that they can be dragged. Only a click changes something.
+  for (const key of [{}, { shiftKey: true }, { ctrlKey: true }]) {
+    fireEvent.mouseDown(screen.getByText('blueberry'), key)
+    expect(selection).toHaveLength(4)
+  }
+  await user.keyboard('{Control>}')
+  await user.click(screen.getByText('blueberry'))
+  expect(selection).toEqual(['apple', 'banana', 'cherry'])
+  await user.keyboard('{/Control}{Shift>}')
+  await user.click(screen.getByText('banana'))
+  expect(selection).toEqual(['banana', 'blueberry'])
+  await user.keyboard('{/Shift}')
   await user.click(screen.getByText('banana'))
   expect(selection).toEqual(['banana'])
 })

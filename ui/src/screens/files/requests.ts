@@ -31,7 +31,8 @@ export const verbs: Record<Task['operation'], { plain: string; past: string; sub
 export function refusal({ from, rows, partial }: Picked, task: Pick<Task, 'operation'> & { target?: Location }): string | null {
   const { plain, past } = verbs[task.operation]
   const { target } = task
-  if (target && samePlace(from, target)) return 'The files are in this folder already.'
+  // A copy beside the original gets another name.
+  if (task.operation === 'move' && target && samePlace(from, target)) return 'The files are in this folder already.'
   if (partial) {
     const verb = plain.slice(0, 1).toUpperCase() + plain.slice(1)
     return `You have selected everything, but this folder is still being read. ${verb} it when the list is complete.`

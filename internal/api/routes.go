@@ -29,6 +29,7 @@ func (s *server) routes() []route {
 		{pattern: "GET /v1/connections/{id}/files", status: ok, handle: s.files, query: []string{"path", "cursor"}},
 		{pattern: "GET /v1/connections/{id}/size", status: ok, handle: s.size, query: []string{"path", "kind", "for"}},
 		{pattern: "POST /v1/connections/{id}/folders", status: http.StatusCreated, handle: s.newFolder, body: true},
+		{pattern: "POST /v1/connections/{id}/files", status: http.StatusCreated, handle: s.newFile, body: true},
 		{pattern: "POST /v1/trust/{challenge}", status: http.StatusNoContent, handle: s.trust, body: true},
 		{pattern: "POST /v1/drafts", status: http.StatusCreated, handle: s.newDraft, body: true},
 		{pattern: "GET /v1/drafts/{id}", status: ok, handle: s.draft},
@@ -187,6 +188,14 @@ func (s *server) newFolder(r *http.Request) (any, error) {
 		return nil, err
 	}
 	return s.Backend.NewFolder(r.Context(), r.PathValue("id"), n)
+}
+
+func (s *server) newFile(r *http.Request) (any, error) {
+	var n wire.NewFile
+	if err := decode(r, &n); err != nil {
+		return nil, err
+	}
+	return s.Backend.NewFile(r.Context(), r.PathValue("id"), n)
 }
 
 func (s *server) trust(r *http.Request) (any, error) {

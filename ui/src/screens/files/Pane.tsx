@@ -1,8 +1,9 @@
-import { type DragEvent, type KeyboardEvent, useLayoutEffect, useRef, useState } from 'react'
+import { type DragEvent, type KeyboardEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { navigate } from '../../app/router'
 import { Button, IconButton, Spinner } from '../../components/Button'
 import { Menu, type MenuItem, type Point } from '../../components/Menu'
 import { Name } from '../../components/Name'
+import { toast } from '../../components/Toast'
 import { type Column, VirtualList } from '../../components/VirtualList'
 import { useConnections } from '../../engine/hooks'
 import { isOnlyAWay } from '../../engine/jump'
@@ -12,14 +13,15 @@ import { cx } from '../../lib/cx'
 import { useKeptFocus } from '../../lib/focus'
 import { formatBytes, formatCount, formatTime, plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
+import { type Clip, writeClipboard } from './clipboard'
 import { ListNotes, LostStart, NoRows } from './Contents'
-import { beginDrag, type Drag, isDrag } from './drag'
+import { beginDrag, canDrop, canLead, type Drag, dropFor, isDrag, useSpring } from './drag'
 import styles from './Files.module.css'
+import { type ListForm, listText, whatText } from './listText'
 import { useMoved } from './moved'
 import { NameDialog } from './NameDialog'
 import { PathBar } from './PathBar'
 import { nameOf, parentOf, placeText, samePlace, type Side, startOf } from './place'
-import { type Picked, refusal } from './requests'
 import { isTrashFolder, type Row } from './rows'
 import type { PaneState } from './usePane'
 
@@ -41,7 +43,7 @@ const columns: readonly Column<Row>[] = [
     title: 'Name',
     width: 'minmax(120px, 1fr)',
     sortable: true,
-    render: ({ entry, problem, leaving }) => (
+    render: ({ entry, problem, leaving, isCut }) => (
       <>
         <Icon
           name={isTrashFolder(entry) ? 'trash' : entry.kind}
@@ -53,6 +55,12 @@ const columns: readonly Column<Row>[] = [
           <span className={styles['note']} data-tip={`This is ${leaving}`}>
             <Icon name="waiting" />
             <span className="visually-hidden">, {leaving}</span>
+          </span>
+        )}
+        {isCut && !leaving && (
+          <span className={styles['note']} data-tip="This was cut. It moves when you paste it">
+            <Icon name="cut" />
+            <span className="visually-hidden">, cut</span>
           </span>
         )}
         {problem && (
@@ -82,6 +90,11 @@ const columns: readonly Column<Row>[] = [
     render: ({ entry }) => <span className={styles['time']}>{formatTime(entry.mtime)}</span>,
   },
 ]
+const forms: readonly [ListForm, string][] = [
+  ['names', 'Names'],
+  ['paths', 'Paths'],
+  ['table', 'Table'],
+]
 const keyOf = (row: Row) => row.key
 const textOf = (row: Row) => row.entry.name
 
@@ -94,6 +107,9 @@ export const listOf = (side: Side) => document.getElementById(paneId(side))?.que
 export function focusList(side: Side): void {
   listOf(side)?.focus()
 }
+
+/** For whoever selects rows: otherwise a text that was marked before would be copied, and not these rows. */
+const unmark = () => getSelection()?.removeAllRanges()
 
 export interface PaneProps {
   pane: PaneState
@@ -117,12 +133,20 @@ export interface PaneProps {
   onDelete: () => void
   /** Both throw if the name cannot be used. */
   onRename: (row: Row, name: string) => Promise<void>
-  onNewFolder: (name: string) => Promise<void>
+  onNew: (kind: 'folder' | 'file', name: string) => Promise<void>
+  onDuplicate: () => void
+  /** What can be pasted, from whichever pane it is. */
+  clip: Clip | null
+  /** Copies or cuts what is selected. */
+  onTake: (operation: Clip['operation']) => void
+  onPaste: () => void
+  onForget: (clip: Clip) => void
   onOther: () => void
+  /** What is being dragged. `set` with null ends it, and takes the panes back that have only looked into folders. */
   drag: { get: () => Drag | null; set: (drag: Drag | null) => void }
   /** What a drop does otherwise than a copy with the button. The pointer carries it along. */
   dropNote: string | undefined
-  onDrop: (picked: Picked, target: Location) => void
+  onDrop: (drag: Drag, target: Location, operation: 'copy' | 'move') => void
 }
 
 export function Pane({
@@ -139,7 +163,12 @@ export function Pane({
   onMove,
   onDelete,
   onRename,
-  onNewFolder,
+  onNew,
+  onDuplicate,
+  clip,
+  onTake,
+  onPaste,
+  onForget,
   onOther,
   drag,
   dropNote,
@@ -152,10 +181,19 @@ export function Pane({
   const [typing, setTyping] = useState(false)
   // The key of the folder that a drop would go into, or "" for the folder of the pane.
   const [over, setOver] = useState<string | null>(null)
-  const [menu, setMenu] = useState<{ row: Row | null; at: Point } | null>(null)
-  // The dialog for another name, or without a row for that of a new folder.
-  const [asking, setAsking] = useState<{ row: Row | null; place: Location | null } | null>(null)
+  const [menu, setMenu] = useState<{ row: Row | null; at: Point; forms?: boolean } | null>(null)
+  // The dialog for another name of a row, or for that of something new.
+  const [asking, setAsking] = useState<{ what: Row | 'folder' | 'file'; place: Location | null } | null>(null)
   useMoved([asking?.place?.connection], () => setAsking(null))
+  const spring = useSpring()
+  /** The last event of a drag that was about a row. The pane gets it too. */
+  const overRow = useRef<Event | null>(null)
+
+  const cut = clip?.operation === 'move' && samePlace(clip.picked.from, place) ? clip : null
+  const rows = useMemo(() => {
+    const keys = new Set(cut?.picked.rows.map(({ key }) => key))
+    return keys.size === 0 ? list.rows : list.rows.map((row) => (keys.has(row.key) ? { ...row, isCut: true } : row))
+  }, [cut, list.rows])
 
   // Every folder has a new list, and the focus has to go along to it.
   const follow = useRef(false)
@@ -193,17 +231,32 @@ export function Pane({
   const named = chosen.length === 1 && !growing && first?.problem === null ? first : null
   const canAdd = place !== null && view.folder !== null
   const rename = () => {
-    if (named) setAsking({ row: named, place })
+    if (named) setAsking({ what: named, place })
   }
-  const addFolder = () => {
-    if (canAdd) setAsking({ row: null, place })
+  const add = (what: 'folder' | 'file') => {
+    if (canAdd) setAsking({ what, place })
+  }
+  const selectAll = () => {
+    unmark()
+    pane.selectAll()
+  }
+  /** Copies the names of some rows, or more of them, for other programs. */
+  const copyList = (some: readonly Row[], form: ListForm) => {
+    const what = { names: 'The names of', paths: 'The paths of', table: 'A table with' }[form]
+    if (!writeClipboard(listText(some, form, pane.connection?.root))) {
+      toast({ text: 'The browser does not let filebridge use the clipboard.', tone: 'danger' })
+      return
+    }
+    const isPart = (some.length === list.rows.length || growing) && (view.partial || !view.folder?.complete)
+    const text = `${what} ${some.length === 1 ? whatText(some) : plural(some.length, 'entry', 'entries')} can be pasted into another program.`
+    toast({ text: isPart ? `${text} The list is not complete.` : text, tone: isPart ? 'danger' : 'ok' })
   }
   /** The buttons for this cannot be used without a selection, and would lose the focus with it. */
   const withSelection = (action: () => void) => () => {
     focusList(side)
     action()
   }
-  const [copy, move, remove] = [withSelection(onCopy), withSelection(onMove), withSelection(onDelete)]
+  const [copy, move, remove, duplicate] = [withSelection(onCopy), withSelection(onMove), withSelection(onDelete), withSelection(onDuplicate)]
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.target !== event.currentTarget) return
@@ -212,10 +265,14 @@ export function Pane({
     // A Mac has no key for Delete, and its file manager uses this one.
     else if (event.key === 'Delete' || (event.metaKey && event.key === 'Backspace')) remove()
     else if (event.key === 'F2') rename()
-    else if (event.key === 'F7') addFolder()
+    else if (event.key === 'F7') add(event.shiftKey ? 'file' : 'folder')
     else if (command && event.key.toLowerCase() === 'f') filterField.current?.focus()
+    else if (command && event.key.toLowerCase() === 'd') duplicate()
     else if (command) return
-    else if (event.altKey && event.key === 'ArrowLeft') along(pane.back)
+    else if (event.key === 'Escape') {
+      if (clip?.operation === 'move') onForget(clip)
+      return // the list has a use for it too
+    } else if (event.altKey && event.key === 'ArrowLeft') along(pane.back)
     else if (event.altKey && event.key === 'ArrowRight') along(pane.forward)
     else if (event.key === 'Backspace' || (event.altKey && event.key === 'ArrowUp')) {
       if (above) goTo(above.path)
@@ -234,35 +291,53 @@ export function Pane({
   }
   // First the row gets the event, and then the pane, if the row has not taken it.
   const hover = (event: DragEvent, row: Row | null) => {
-    if (event.defaultPrevented) return
     const held = drag.get()
     const target = targetOf(row)
-    if (isDrag(event, held) && target && refusal(held, { operation: 'copy', target }) === null) {
+    if (row) overRow.current = event.nativeEvent
+    if (held && (row || overRow.current !== event.nativeEvent)) {
+      spring(held.pointer, event, isDrag(event, held) && row && target && canLead(held, target) ? opener(held, row) : null)
+    }
+    if (event.defaultPrevented) return
+    const operation = dropFor(event)
+    if (isDrag(event, held) && target && canDrop(held, operation, target)) {
       event.preventDefault()
-      event.dataTransfer.dropEffect = 'copy'
+      event.dataTransfer.dropEffect = operation
       setOver(row?.key ?? '')
     } else if (!row) setOver(null)
   }
+  const opener = (held: Drag, { key, entry }: Row) => ({
+    key,
+    open: () => {
+      if (drag.get() !== held || !place) return
+      if (!held.opened.has(side)) held.opened.set(side, pane.saved.trail)
+      pane.peek({ ...place, path: entry.path })
+    },
+  })
   const drop = (event: DragEvent, row: Row | null) => {
     if (event.defaultPrevented) return
     const held = drag.get()
     const target = targetOf(row)
-    if (!isDrag(event, held) || !target || refusal(held, { operation: 'copy', target }) !== null) return
+    const operation = dropFor(event)
+    if (!isDrag(event, held) || !target || !canDrop(held, operation, target)) return
     event.preventDefault()
     setOver(null)
+    onDrop(held, target, operation)
     drag.set(null)
-    onDrop(held, target)
   }
   const pull = (event: DragEvent, row: Row) => {
     if (!place) return
     const picked = selected.has(row.key) ? { rows: chosen, partial: growing } : { rows: [row] }
-    const { rows } = picked
+    const { rows: dragged } = picked
     if (dragImage.current) {
-      const what = rows.length === 1 ? visibleText(row.entry.name) : plural(rows.length, 'entry', 'entries')
+      const what = dragged.length === 1 ? visibleText(row.entry.name) : plural(dragged.length, 'entry', 'entries')
       // The note comes first, because the end of a long name is cut off.
       dragImage.current.textContent = dropNote === undefined ? what : `${dropNote}: ${what}`
     }
-    drag.set(beginDrag(event, { from: place, ...picked }, dragImage.current))
+    const begun = beginDrag(event, { from: place, ...picked }, dragImage.current, () => {
+      setOver(null)
+      if (drag.get() === begun) drag.set(null)
+    })
+    drag.set(begun)
   }
 
   return (
@@ -277,7 +352,10 @@ export function Pane({
       onPointerDown={onActive}
       onDragOver={(event) => hover(event, null)}
       onDragLeave={(event) => {
-        if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setOver(null)
+        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+        setOver(null)
+        const held = drag.get()
+        if (held) spring(held.pointer, event, null)
       }}
       onDrop={(event) => drop(event, null)}
     >
@@ -333,13 +411,16 @@ export function Pane({
       <VirtualList
         key={here}
         label={place ? `Files in ${visibleText(name)}` : 'Files'}
-        items={list.rows}
+        items={rows}
         columns={columns}
         keyOf={keyOf}
         textOf={textOf}
         selected={selected}
-        onSelect={pane.select}
-        onSelectAll={pane.selectAll}
+        onSelect={(keys) => {
+          unmark()
+          pane.select(keys)
+        }}
+        onSelectAll={selectAll}
         onOpen={open}
         onMenu={(clicked, at) => setMenu({ row: clicked, at })}
         onKeyDown={onKeyDown}
@@ -349,22 +430,19 @@ export function Pane({
         goTo={pane.arrived}
         rowProps={(row) => ({
           draggable: row.leaving === undefined,
-          className: cx(over === row.key && styles['overRow'], row.leaving !== undefined && styles['leaving']),
+          className: cx(over === row.key && styles['overRow'], (row.leaving !== undefined || row.isCut) && styles['leaving']),
           onDragStart: (event) => pull(event, row),
-          onDragEnd: () => {
-            drag.set(null)
-            setOver(null)
-          },
           onDragOver: (event) => hover(event, row),
           onDrop: (event) => drop(event, row),
         })}
-        empty={<NoRows pane={pane} onGo={goTo} />}
+        empty={<NoRows pane={pane} onGo={goTo} onStop={pane.leave && (() => along(pane.leave))} />}
       />
       <div className={styles['foot']}>
         <Summary pane={pane} />
         <div role="group" aria-label="Actions" className={styles['actions']}>
           <span className={styles['buttons']}>
-            <IconButton icon="newFolder" label="New folder" tip="New folder (F7)" disabled={!canAdd} onClick={addFolder} />
+            <IconButton icon="newFolder" label="New folder" tip="New folder (F7)" disabled={!canAdd} onClick={() => add('folder')} />
+            <IconButton icon="newFile" label="New file" tip="New file (Shift+F7)" disabled={!canAdd} onClick={() => add('file')} />
             <IconButton icon="edit" label="Rename" tip="Rename (F2)" disabled={!named} onClick={rename} />
             <IconButton
               icon="trash"
@@ -402,7 +480,16 @@ export function Pane({
         </div>
       </div>
       <div ref={dragImage} aria-hidden="true" className={styles['dragImage']} />
-      {menu && (
+      {menu?.forms && (
+        <Menu
+          key="forms"
+          label="Copy the list as"
+          items={forms.map(([form, label]) => ({ label, onSelect: () => copyList(menu.row && selected.size > 0 ? list.rows.filter(({ key }) => selected.has(key)) : list.rows, form) }))}
+          at={menu.at}
+          onClose={() => setMenu(null)}
+        />
+      )}
+      {menu && !menu.forms && (
         <RowMenu
           {...menu}
           pane={pane}
@@ -415,16 +502,22 @@ export function Pane({
           onMove={move}
           onRename={rename}
           onDelete={remove}
-          onNewFolder={addFolder}
+          onDuplicate={duplicate}
+          onNew={add}
+          onSelectAll={selectAll}
+          clip={clip}
+          onTake={onTake}
+          onPaste={onPaste}
+          onForms={() => setMenu({ ...menu, at: { ...menu.at }, forms: true })}
           onClose={() => setMenu(null)}
         />
       )}
       {/* The back button of the browser can change the folder below the dialog. Its question was about the old one. */}
       {asking && samePlace(asking.place, place) && (
         <AskName
-          row={asking.row}
+          what={asking.what}
           pane={pane}
-          onSubmit={(typed) => (asking.row ? onRename(asking.row, typed) : onNewFolder(typed))}
+          onSubmit={(typed) => (typeof asking.what === 'string' ? onNew(asking.what, typed) : onRename(asking.what, typed))}
           onClose={(isDone) => {
             if (isDone) follow.current = true // to the row with the new name
             // The one that has closed itself late must not take the next one with it.
@@ -436,29 +529,29 @@ export function Pane({
   )
 }
 
-/** Asks for the new name of a row, or without one for that of a new folder. */
+/** Asks for the new name of a row, or for that of a new folder or file. */
 function AskName({
-  row,
+  what,
   pane: { place, server, view },
   onSubmit,
   onClose,
 }: {
-  row: Row | null
+  what: Row | 'folder' | 'file'
   pane: PaneState
   onSubmit: (name: string) => Promise<void>
   onClose: (isDone: boolean) => void
 }) {
   const others = new Set(view.folder?.entries.map(({ name }) => name))
-  if (row) others.delete(row.entry.name)
   const common = { others, onSubmit, onClose }
-  if (row) {
-    const { name, kind } = row.entry
+  if (typeof what !== 'string') {
+    const { name, kind } = what.entry
+    others.delete(name)
     return (
       <NameDialog {...common} title={`Rename "${visibleText(name)}"`} label="New name" confirm="Rename" name={name} isFile={kind !== 'folder'} />
     )
   }
   const folder = place?.path ? nameOf(place.path) : server
-  return <NameDialog {...common} title={`New folder in "${visibleText(folder)}"`} label="Name" confirm="Create" />
+  return <NameDialog {...common} title={`New ${what} in "${visibleText(folder)}"`} label="Name" confirm="Create" />
 }
 
 /**
@@ -468,7 +561,7 @@ function AskName({
 function RowMenu({
   row,
   at,
-  pane: { place, list, chosen, selectAll, view },
+  pane: { place, list, chosen, view },
   targetName,
   canBring,
   canRename,
@@ -478,7 +571,13 @@ function RowMenu({
   onMove,
   onRename,
   onDelete,
-  onNewFolder,
+  onDuplicate,
+  onNew,
+  onSelectAll,
+  clip,
+  onTake,
+  onPaste,
+  onForms,
   onClose,
 }: {
   row: Row | null
@@ -494,7 +593,14 @@ function RowMenu({
   onMove: () => void
   onRename: () => void
   onDelete: () => void
-  onNewFolder: () => void
+  onDuplicate: () => void
+  onNew: (what: 'folder' | 'file') => void
+  onSelectAll: () => void
+  clip: Clip | null
+  onTake: (operation: Clip['operation']) => void
+  onPaste: () => void
+  /** Asks in which form the list is copied. */
+  onForms: () => void
   onClose: () => void
 }) {
   const nothing = !row || chosen.length === 0
@@ -503,11 +609,19 @@ function RowMenu({
     { label: `Copy to ${target}`, icon: 'copy', shortcut: 'Ctrl+Enter', disabled: nothing || !canBring, onSelect: onCopy },
     { label: `Move to ${target}`, icon: 'moveTo', disabled: nothing || !canBring, onSelect: onMove },
     'separator',
+    { label: 'Cut', icon: 'cut', shortcut: 'Ctrl+X', disabled: nothing, onSelect: () => onTake('move') },
+    { label: 'Copy', shortcut: 'Ctrl+C', disabled: nothing, onSelect: () => onTake('copy') },
+    { label: clip ? `Paste ${whatText(clip.picked.rows)}` : 'Paste', shortcut: 'Ctrl+V', disabled: !clip || !canAdd, onSelect: onPaste },
+    'separator',
     { label: 'Rename', icon: 'edit', shortcut: 'F2', disabled: nothing || !canRename, onSelect: onRename },
+    { label: 'Duplicate', shortcut: 'Ctrl+D', disabled: nothing, onSelect: onDuplicate },
     { label: 'Delete', icon: 'trash', shortcut: 'Del', disabled: nothing, onSelect: onDelete },
     'separator',
-    { label: 'New folder', icon: 'newFolder', shortcut: 'F7', disabled: !canAdd, onSelect: onNewFolder },
-    { label: 'Select all', shortcut: 'Ctrl+A', disabled: list.rows.length === 0, onSelect: selectAll },
+    { label: 'New folder', icon: 'newFolder', shortcut: 'F7', disabled: !canAdd, onSelect: () => onNew('folder') },
+    { label: 'New file', icon: 'newFile', shortcut: 'Shift+F7', disabled: !canAdd, onSelect: () => onNew('file') },
+    'separator',
+    { label: 'Copy the list as…', disabled: list.rows.length === 0, onSelect: onForms },
+    { label: 'Select all', shortcut: 'Ctrl+A', disabled: list.rows.length === 0, onSelect: onSelectAll },
     { label: 'Reload', icon: 'refresh', disabled: !place, onSelect: view.reload },
   ]
   if (row?.entry.kind === 'folder' && row.problem !== 'bytes') {

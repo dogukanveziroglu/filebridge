@@ -512,3 +512,35 @@ func TestMakeFolders(t *testing.T) {
 	}
 	contains(t, "errors", r.errOut, newKey, "trust ch1\n")
 }
+
+func TestTouch(t *testing.T) {
+	f := startFake(t)
+	t.Chdir(t.TempDir())
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := f.run(t, "", "touch", "c_1:new", "c_1:docs/İki satır.txt", "sub\n")
+	want := []string{"c_1:new", "c_1:docs/İki satır.txt", "local:" + here[1:] + "/sub␊"}
+	if r.code != exitOK || r.out != "" || r.errOut != "" || !slices.Equal(f.files, want) || f.folders != nil {
+		t.Errorf("got %+v, asked for %q", r, f.files)
+	}
+	r = f.run(t, "", "touch", "--json", "c_1:x")
+	var entry wire.Entry
+	if err := json.Unmarshal([]byte(r.out), &entry); err != nil || entry.Path != "x" || entry.Kind != wire.File {
+		t.Errorf("got %q, %v", r.out, err)
+	}
+
+	f.files, f.refused = nil, map[string]error{"c_1:a": wire.Errorf(wire.CodeExists, "it exists")}
+	r = f.run(t, "", "touch", "c_1:a", "c_1:b")
+	if r.code != exitError || !slices.Equal(f.files, []string{"c_1:a", "c_1:b"}) {
+		t.Errorf("after a name that is taken: %+v, asked for %q", r, f.files)
+	}
+	contains(t, "errors", r.errOut, "c_1:a: it exists (exists)\n", "not every file was made")
+	f.files = nil
+	for _, args := range [][]string{{"c_1:a", ""}, {"c_1:new", "c_1:docs/"}, {"sub/"}, {}} {
+		if r := f.run(t, "", append([]string{"touch"}, args...)...); r.code != exitUsage || f.files != nil {
+			t.Errorf("%q: %+v, asked for %q", args, r, f.files)
+		}
+	}
+}

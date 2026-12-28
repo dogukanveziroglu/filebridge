@@ -45,6 +45,7 @@ type S3 struct {
 	Encryption types.ServerSideEncryption
 	KMSKey     string
 	Payer      types.RequestPayer
+	Class      types.StorageClass // only of files
 
 	root  string
 	names encoder.MultiEncoder
@@ -77,6 +78,7 @@ func optionsOfS3(o *opening, of fs.Fs) *S3 {
 	s := &S3{
 		Connection: o.id, ID: fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%s %#v", f.Root(), *opt))),
 		ACL: types.ObjectCannedACL(opt.ACL), Encryption: types.ServerSideEncryption(opt.ServerSideEncryption), KMSKey: opt.SSEKMSKeyID,
+		Class:     types.StorageClass(opt.StorageClass),
 		MostParts: int64(opt.MaxUploadParts), FirstLists: opt.ListVersion == 1, OldSignature: opt.V2Auth,
 		root: f.Root(), names: opt.Enc, canMove: f.Root() != "" && opt.Endpoint == "",
 	}

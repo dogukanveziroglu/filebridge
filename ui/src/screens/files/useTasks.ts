@@ -11,7 +11,7 @@ import { formatCount } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
 import { hasEnded, isAtOriginals, isBeingFinished, isReplacing, isTooEarly, oldVersionsOf, unsettledOf } from '../transfers/words'
 import { mustBeSame } from './moved'
-import { pathIn, placeText } from './place'
+import { pathIn, placeText, samePlace } from './place'
 import { leftOutText, type Picked, refusal, requestsFor, sourceOf, type Task, verbs } from './requests'
 import type { Row } from './rows'
 import { useSizeQuestion } from './SizeQuestion'
@@ -105,7 +105,10 @@ export function useTasks() {
   }
 
   /** Starts a copy, a move or a delete. The result is true if all of it has started. */
-  const run = async (picked: Picked, task: Task): Promise<boolean> => {
+  const run = async (picked: Picked, wanted: Task): Promise<boolean> => {
+    // In its own folder, a copy can only be a second one, whatever is chosen for names that exist.
+    const isSecond = wanted.operation === 'copy' && samePlace(picked.from, wanted.target)
+    const task: Task = isSecond ? { ...wanted, onConflict: 'keep_both' } : wanted
     const refused = refusal(picked, task)
     if (refused !== null) {
       toast({ text: refused, tone: 'danger' })
@@ -192,9 +195,11 @@ export function useTasks() {
     addLine({ started: [started], leftOut: '' })
   }
 
-  /** Makes a folder. It throws if that did not work. */
-  const makeFolder = (place: Location, name: string): Promise<Entry> =>
-    engine.client.createFolder(place.connection, { path: pathIn(place, name) })
+  /** Makes a folder or an empty file. It throws if that did not work. */
+  const make = (kind: 'folder' | 'file', place: Location, name: string): Promise<Entry> => {
+    const what = { path: pathIn(place, name) }
+    return kind === 'folder' ? engine.client.createFolder(place.connection, what) : engine.client.createFile(place.connection, what)
+  }
 
   /** Brings back what some transfers have put into the trash. */
   const putBack = async (ids: readonly string[]): Promise<void> => {
@@ -340,7 +345,7 @@ export function useTasks() {
     hold: (line: Started | null) => void (held.current = line),
     run,
     rename,
-    makeFolder,
+    make,
     putBack,
     undo,
     /** Whether the engine has not answered to this yet. */
