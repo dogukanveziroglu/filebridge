@@ -219,6 +219,21 @@ type seen struct {
 	Taken string `json:"taken,omitempty"`
 	// Trashed says that the original of a move has failed after it had got to the trash.
 	Trashed bool `json:"trashed,omitempty"`
+	// Rest is only set together with Tried, for a relocation that has failed after its originals could go.
+	Rest *rest `json:"rest,omitempty"`
+	// Hidden is where something is that comes back from the trash or goes for good, if a bucket only hides it. Nothing is at
+	// the place that the item has then.
+	Hidden string `json:"hidden,omitempty"`
+	// Sent is how many times the new name of something in an object store was taken after a copy was sent there.
+	Sent int `json:"sent,omitempty"`
+}
+
+// inTrashAt is what the item of something in the trash knows about it.
+func inTrashAt(e trashRow) (known seen) {
+	if e.way == wire.WayVersions {
+		known.Hidden = e.path
+	}
+	return known
 }
 
 const itemColumns = `n, transfer, parent, place, kind, source_connection, source_path, target_path,
@@ -289,6 +304,13 @@ type upload struct {
 	step    string
 	receipt *Receipt
 	tries   int
+	// Only for something in an object store, see relocate.go. The phase is empty for everything else. kind is as in items, and
+	// objects is nil until they were counted.
+	way     wire.Way
+	phase   Phase
+	kind    string
+	objects *int64
+	days    *int // as in Store, for a deletion; not in the database
 	// last is the highest number in the table trash when the move was given up, or 0 if that has never happened. If it has,
 	// what is at the old place now need not have gone along, see namesakes. doubt is the number of the doubt about it.
 	last, doubt int64
@@ -296,14 +318,14 @@ type upload struct {
 }
 
 const uploadColumns = `n, transfer, item, id, source_connection, source_path, size, mtime,
-	target_connection, target_path, receipt, tries, step`
+	target_connection, target_path, receipt, tries, step, way, phase, kind, objects`
 
 func scanUpload(row scanner) (upload, error) {
 	var u upload
 	var size sql.NullInt64
 	var mtime, receipt sql.NullString
 	err := row.Scan(&u.n, &u.transfer, &u.item, &u.Item, &u.Source.Connection, &u.Source.Path, &size, &mtime,
-		&u.Target.Connection, &u.Target.Path, &receipt, &u.tries, &u.step)
+		&u.Target.Connection, &u.Target.Path, &receipt, &u.tries, &u.step, &u.way, &u.phase, &u.kind, &u.objects)
 	if err != nil {
 		return upload{}, err
 	}

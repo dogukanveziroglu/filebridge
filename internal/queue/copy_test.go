@@ -1000,6 +1000,51 @@ func TestTwoTransfersToOneName(t *testing.T) {
 	})
 }
 
+// If the first one needs long, whoever waits for its name says so, and does not ask all the time.
+func TestLongWaitForAName(t *testing.T) {
+	for name, make := range map[string]func(b *bench) wire.Transfer{
+		"copy":   func(b *bench) wire.Transfer { return b.create("", at(there, ""), at(here, "y/a")) },
+		"rename": func(b *bench) wire.Transfer { return b.renameTo("old", "a", wire.KeepBoth) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t)
+				b.files.servers[here].put("x/a", "x")
+				b.files.servers[here].put("y/a", "y")
+				b.files.servers[there].put("old", "y")
+				release := b.hold("upload c_1:a")
+				first := b.create("", at(there, ""), at(here, "x/a"))
+				time.Sleep(time.Second)
+				second := make(b)
+				time.Sleep(time.Hour)
+				tr := b.get(second.ID)
+				if tr.State != wire.TransferWaiting || tr.Reason.Code != wire.CodeInUse || !strings.Contains(tr.Reason.Message, `waits, because something else is on its way to the name "a"`) {
+					t.Errorf("got %+v, %+v", tr, tr.Reason)
+				}
+				b.mu.Lock()
+				served := b.served
+				b.mu.Unlock()
+				if served > 4*60 {
+					t.Errorf("there were %d steps in an hour", served)
+				}
+				call := map[string]string{"copy": "upload c_1:a (2)", "rename": "move c_1:old"}[name]
+				works := b.hold(call)
+				release()
+				b.finish(first.ID)
+				time.Sleep(2 * time.Minute)
+				if it := one(t, b.items(second.ID, "")); it.State != wire.ItemCopying && it.State != wire.ItemMoving || it.Error != nil {
+					t.Errorf("at work: got %+v, %+v", it, it.Error)
+				}
+				works()
+				b.finish(second.ID)
+				if it := one(t, b.items(second.ID, "")); it.State != wire.ItemDone || it.Target.Path != "a (2)" || it.Error != nil || it.Attempts != 0 {
+					t.Errorf("got %+v, %+v", it, it.Error)
+				}
+			})
+		})
+	}
+}
+
 // A copy that was started twice. The second one finds every name taken, and must not list the
 // folder for each of them.
 func TestSameCopyTwice(t *testing.T) {

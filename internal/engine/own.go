@@ -61,6 +61,11 @@ func (o *ownFiles) List(ctx context.Context, at wire.Location) (wire.Listing, er
 	return o.files.List(ctx, at)
 }
 
+// HasFolder implements queue.Files.
+func (o *ownFiles) HasFolder(ctx context.Context, at wire.Location) (bool, error) {
+	return o.files.HasFolder(ctx, at)
+}
+
 // MakeFolder implements queue.Files.
 func (o *ownFiles) MakeFolder(ctx context.Context, at wire.Location) error {
 	if err := o.check(ctx, at); err != nil {
@@ -201,6 +206,17 @@ func interrupted(ctx context.Context, things []queue.Erased, on queue.Erasing, e
 		}
 	}
 	return err
+}
+
+// Store implements queue.Files. The queue gets no object store to see before the commands can say how much a move there is
+// about, so for now everything is as if there was none.
+func (o *ownFiles) Store(context.Context, wire.Location) (queue.Store, error) {
+	return queue.Store{}, errors.ErrUnsupported
+}
+
+// Relocate implements queue.Files. It is only for object stores, and the engine has no place there.
+func (o *ownFiles) Relocate(ctx context.Context, r queue.Relocation, on queue.Relocating) error {
+	return o.files.Relocate(ctx, r, on)
 }
 
 // Stat implements queue.Files.

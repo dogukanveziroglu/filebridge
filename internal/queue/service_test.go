@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -29,6 +30,7 @@ type bench struct {
 	files *fakeFiles
 	// prepare is called before the queue opens the database again.
 	prepare func()
+	room    int64    // see Service.room; it counts from the next crash on
 	told    []string // what the user has read about the copies that stay, see accounts
 }
 
@@ -53,7 +55,7 @@ func (b *bench) open() {
 	if b.prepare != nil {
 		b.prepare()
 	}
-	b.Service, err = Open(b.db, b.files, slog.New(slog.DiscardHandler))
+	b.Service, err = open(b.db, b.files, slog.New(slog.DiscardHandler), cmp.Or(b.room, MostObjects))
 	if err != nil {
 		b.t.Fatal(err)
 	}

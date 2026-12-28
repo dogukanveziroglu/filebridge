@@ -71,8 +71,8 @@ func withStore(connections []string) []string {
 	return connections
 }
 
-// held marks an error that has closed a gate. It is not the fault of the item, so it costs
-// no attempt.
+// held marks an error that has closed a gate, or that says that a relocation has to wait for room. It is not the fault of
+// the item, so it costs no attempt.
 type held struct{ error }
 
 func (h held) Unwrap() error { return h.error }

@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -41,6 +42,14 @@ type Service struct {
 	stale   map[int64]int     // how often in a row a step for an item could not begin
 	readers []*reader
 	served  uint64 // counts the files that were started
+	// toRemove is the smallest number of objects that a relocation still had to remove, and handled the largest number of each
+	// part that had a copy or a marker, both by its id, see relocating.
+	toRemove map[string]int64
+	handled  map[string]map[int]int
+	// room is how many objects all relocations may have in memory together, and tooLarge how many of them one needs that
+	// has to wait, by its item, see room.go.
+	room     int64
+	tooLarge map[int64]int64
 	// answered has the connections that have worked since the engine was started.
 	answered map[string]bool
 	// rechecks counts how often the user has done something that can open a gate. rechecked has its
@@ -64,9 +73,11 @@ type memory struct {
 	served    uint64  // when its last file was started
 	meter     meter
 	// Only for moves: the folders that were made for them, and which thing in the trash is inside of
-	// which other one, both by their items. See folderFor and waitsForOuter.
+	// which other one, both by their items. See folderFor and outerItems.
 	made  map[wire.Location]*madeFolder
 	outer map[int64]int64
+	// isStore has the connections that lead to an object store. That is all that a move has to know from Files.Store.
+	isStore map[string]bool
 	// gone is how many files and folders an erase has deleted since it has begun or gone on.
 	gone int64
 	// Only for copies that replace files: whether two folders are the same one, see proveApart; how exactly the
@@ -82,12 +93,18 @@ type memory struct {
 // Open goes on with everything that the database holds. An interrupted step is not special:
 // the state of its item says what comes next.
 func Open(db *state.DB, files Files, logger *slog.Logger) (*Service, error) {
+	return open(db, files, logger, MostObjects)
+}
+
+// open is Open with another room, for the tests.
+func open(db *state.DB, files Files, logger *slog.Logger, room int64) (*Service, error) {
 	ctx, stop := context.WithCancel(context.Background())
 	s := &Service{
 		db: db, files: files, log: logger, ctx: ctx, stop: stop,
 		wake: make(chan struct{}, 1),
 		runs: map[*run]bool{}, gates: map[string]*gate{}, names: map[string]Names{}, memory: map[int64]*memory{},
-		stale: map[int64]int{}, answered: map[string]bool{}, rechecked: map[string]uint64{},
+		stale: map[int64]int{}, answered: map[string]bool{}, rechecked: map[string]uint64{}, toRemove: map[string]int64{}, handled: map[string]map[int]int{},
+		room: room, tooLarge: map[int64]int64{},
 	}
 	// After two crashes in the same step it may be the step that ends the engine. Then it has
 	// to wait, for longer each time, so that the engine can be used and the rest goes on.
@@ -296,7 +313,7 @@ func check(n *wire.NewTransfer) error {
 		return refuse("sources", "everything that goes to another connection has to come from one connection; use one transfer for each")
 	}
 	var sources []wire.Source
-	seen := map[wire.Location]bool{}
+	seen, kinds := map[wire.Location]bool{}, map[wire.Location]wire.EntryKind{}
 	for _, source := range n.Sources {
 		if !usable(source.Location) {
 			return refuse("sources", "a source needs a connection, and a path that neither begins nor ends with /")
@@ -305,6 +322,11 @@ func check(n *wire.NewTransfer) error {
 			if err := checkMove(n, source); err != nil {
 				return err
 			}
+			// An object store can have both.
+			if kind := kinds[source.Location]; kind != "" && source.Kind != "" && kind != source.Kind {
+				return refuse("sources", "%q was chosen twice, as a %s and as a %s, and only one of them would go; choose one after the other", shown(source.Location), kind, source.Kind)
+			}
+			kinds[source.Location] = cmp.Or(source.Kind, kinds[source.Location])
 		}
 		// The planner asks again with the rules of the target for names.
 		if n.Target != nil && source.Connection == n.Target.Connection && within(n.Target.Path, source.Path, false) {
@@ -316,10 +338,10 @@ func check(n *wire.NewTransfer) error {
 		}
 	}
 	if n.Operation != wire.OperationCopy {
-		// What is inside of another source goes with it.
+		// What is inside of another source goes with it. But in an object store, a file and a folder can have one name.
 		sources = slices.DeleteFunc(sources, func(source wire.Source) bool {
 			for at := source.Location; at.Path != ""; {
-				if at = above(at); seen[at] {
+				if at = above(at); seen[at] && kinds[at] != wire.File {
 					return true
 				}
 			}
@@ -372,15 +394,22 @@ func (s *Service) views(ctx context.Context, where string, args ...any) ([]wire.
 	// First the memory, then the database: a file that is done in the meantime is counted by
 	// the database, and must not count twice.
 	type part struct{ item, bytes int64 }
-	copying, working := map[string][]part{}, map[string]bool{}
+	copying, working, objects := map[string][]part{}, map[string]bool{}, map[string]*wire.ObjectProgress{}
+	waitsForRoom := map[int64]bool{} // by the item
 	s.mu.Lock()
 	for r := range s.runs {
+		if r.objects != nil {
+			objects[r.id] = together(objects[r.id], *r.objects)
+		}
 		if r.bytes > 0 {
 			copying[r.id] = append(copying[r.id], part{r.item, r.bytes})
 		}
 		if r.stopped == nil && s.probed(r) == nil && time.Since(r.moved) < quietLimit {
 			working[r.id] = true
 		}
+	}
+	for item := range s.tooLarge {
+		waitsForRoom[item] = true
 	}
 	s.mu.Unlock()
 
@@ -405,6 +434,9 @@ func (s *Service) views(ctx context.Context, where string, args ...any) ([]wire.
 				}
 			}
 			v := s.view(t, !unread)
+			if t.state != finished { // the last step can have ended since
+				v.Objects = objects[t.id]
+			}
 			var sources string
 			if err := tx.QueryRow("SELECT list FROM sources WHERE transfer = ?", t.n).Scan(&sources); err != nil {
 				return err
@@ -419,7 +451,7 @@ func (s *Service) views(ctx context.Context, where string, args ...any) ([]wire.
 				}
 			}
 			if t.operation == wire.OperationDelete || t.takesAway() {
-				err := tx.QueryRow("SELECT count(*) FROM trash WHERE transfer = ? AND upload = 0 AND erased = 0", t.n).Scan(&v.InTrash)
+				err := tx.QueryRow("SELECT count(*) FROM trash WHERE transfer = ? AND upload = 0 AND "+canComeBack, t.n).Scan(&v.InTrash)
 				if err != nil {
 					return err
 				}
@@ -431,20 +463,31 @@ func (s *Service) views(ctx context.Context, where string, args ...any) ([]wire.
 				v.Warnings = append(v.Warnings, fmt.Sprintf("Warnings that are not shown here: %d. All new names are listed by \"filebridge transfers %s\", and the log of the engine has all copies that could not be deleted.", t.moreWarnings, t.id))
 			}
 			// A pause does not end a rename that the server was asked for, and an unfinished copy goes on later. What a
-			// step still works with is known in a moment. But an original that was asked for is not where it was.
-			which := map[string]string{cancelled: "", paused: onlyOriginals}
-			if t.takesAway() && v.State == wire.TransferWaiting { // it can wait for its target for days
+			// step still works with is known in a moment. But an original that was asked for is not where it was. In an object
+			// store a step can take hours, and only this says what can still be given up.
+			const inStore = " AND way <> ''"
+			which := map[string]string{cancelled: "", paused: " AND (step = 'trash' OR way <> '')", active: inStore}
+			switch {
+			case working[t.id] && t.takesAway():
+				which[cancelled] = onlyOriginals
+			case working[t.id]:
+				which[cancelled], which[paused] = inStore, inStore
+			}
+			if t.takesAway() && v.State == wire.TransferWaiting { // that can last for days
 				which[active] = onlyOriginals
 			}
-			if t.takesAway() && working[t.id] {
-				which[cancelled] = onlyOriginals
-			}
-			if which, isOpen := which[t.state]; isOpen && (which != "" && t.takesAway() || !working[t.id]) {
+			if which, isOpen := which[t.state]; isOpen {
 				rests, err := list(tx, scanUpload, "SELECT "+uploadColumns+" FROM uploads WHERE transfer = ?"+which+" ORDER BY item = 0, n", t.n)
 				if err != nil {
 					return err
 				}
 				for i, u := range rests {
+					if u.way != "" {
+						if u.objects != nil { // otherwise nothing has happened
+							v.Warnings = append(v.Warnings, u.relocating(t.state != cancelled, waitsForRoom[u.item]))
+						}
+						continue
+					}
 					if u.item != 0 || i == 0 { // the marker is only worth a word if nothing else is left
 						pending, err := u.pendingIn(tx)
 						if err != nil {
@@ -467,6 +510,9 @@ const onlyOriginals = " AND step = 'trash'"
 // pending says what is left to do for an upload of a transfer that was cancelled. isOriginal is true for something whose
 // copy went to another connection.
 func (u upload) pending(isOriginal bool) string {
+	if u.way != "" {
+		return u.relocating(false, false)
+	}
 	if u.step == toErase {
 		return fmt.Sprintf("The server may still be deleting for good what was chosen in %q. What is left of it is known as soon as that has ended.", shown(u.Source))
 	}
@@ -598,7 +644,7 @@ func (s *Service) page(ctx context.Context, id, which string, state wire.ItemSta
 			err = row.Scan(&n, &place)
 			trashed[n] = place
 			return n, err
-		}, "SELECT item, place FROM trash WHERE transfer = ? AND upload = 0 AND item BETWEEN ? AND ?", t.n, rows[0].n, rows[len(rows)-1].n)
+		}, "SELECT item, iif(way = 'versions', path, place) FROM trash WHERE transfer = ? AND upload = 0 AND item BETWEEN ? AND ?", t.n, rows[0].n, rows[len(rows)-1].n)
 		return err
 	})
 	if err != nil {
@@ -635,7 +681,10 @@ func (s *Service) viewItem(t transfer, it item) wire.TransferItem {
 	if it.how != toTrash && it.how != toErase {
 		v.Target = new(it.goal(t))
 	}
-	if it.kind == tree {
+	if it.seen.Hidden != "" {
+		v.Source.Path = it.seen.Hidden
+	}
+	if it.kind == tree && it.verified != onServer {
 		v.Size = nil // that of the original of a move is known, but no other folder has one
 	}
 	switch it.state {
@@ -645,7 +694,7 @@ func (s *Service) viewItem(t transfer, it item) wire.TransferItem {
 		}
 	case queued:
 		if t.state == cancelled {
-			v.State = wire.ItemCancelled
+			v.State, v.Error = wire.ItemCancelled, it.lastError() // it waits for nothing any more
 		}
 	case copying:
 		if it.how == toErase {
@@ -800,6 +849,11 @@ func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 		rows, err := findAgain(tx, again)
 		if err != nil {
 			return err
+		}
+		if t.operation == wire.OperationRestore {
+			if err := refuseTooEarly(tx, rows); err != nil {
+				return err
+			}
 		}
 		q := request{transfer: t, items: again}
 		q.use()

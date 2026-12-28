@@ -96,7 +96,7 @@ func (f *fakeFiles) Erase(ctx context.Context, e Erase, on Erasing) error {
 	switch {
 	case v.busy[folder]: // since the last start of the engine, or before
 		err = wire.Errorf(wire.CodeRemoteTimeout, "%w", ErrAtWork)
-	case !v.folders[folder] && !v.hides: // which has names and no folders
+	case !v.folders[folder] && v.storing.way == "" && !v.hides: // object stores have names and no folders
 		err = missing(folder)
 	case v.cannotErase:
 		err = wire.Errorf(wire.CodeCannotErase, "not over this connection")
@@ -110,6 +110,12 @@ func (f *fakeFiles) Erase(ctx context.Context, e Erase, on Erasing) error {
 	var gone int64
 	for i, thing := range e.Things {
 		path := folder + "/" + thing.Name
+		if thing.Hidden != nil {
+			if err := f.eraseHidden(ctx, at.Connection, e, thing, on, &gone); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := f.eraseThing(ctx, v, wire.Location{Connection: at.Connection, Path: folder}, path, e, thing, on, &gone); err != nil {
 			if v.tells {
 				for _, other := range e.Things[i+1:] {
@@ -237,7 +243,7 @@ func (f *fakeFiles) eraseThing(ctx context.Context, v *server, at wire.Location,
 		return err
 	}
 	_, isStillThere := v.entry(path)
-	hasFolder := v.folders[at.Path]
+	hasFolder := v.folders[at.Path] || v.storing.way != ""
 	f.mu.Unlock()
 	switch {
 	case !hasFolder && !v.hides:

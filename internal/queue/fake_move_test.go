@@ -185,6 +185,9 @@ func (f *fakeFiles) Move(ctx context.Context, m Move) error {
 	if err != nil {
 		return err
 	}
+	if v.storing.way != "" {
+		f.broken = append(f.broken, "a rename in an object store: "+m.From)
+	}
 	if m.Kind == "" && !m.Ask {
 		f.broken = append(f.broken, "a move without a kind: "+m.From)
 	}
@@ -301,7 +304,7 @@ func (f *fakeFiles) TrashFolder(ctx context.Context, folder wire.Location, opera
 	dir := cmp.Or(v.links[given], given)
 	path := join(dir, name)
 	switch {
-	case v.noMove:
+	case v.noMove || v.storing.way != "":
 		err = ErrCannotMove
 	case !v.folders[dir]:
 		err = missing(folder.Path)

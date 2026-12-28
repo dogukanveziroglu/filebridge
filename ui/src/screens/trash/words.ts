@@ -204,7 +204,7 @@ export function isAboutName(warning: string): boolean {
 }
 
 /** What an erase takes. It is a part of the totals of the engine. */
-export type Numbers = Omit<TrashTotals, 'seen'>
+export type Numbers = Omit<TrashTotals, 'seen' | 'earlier'>
 
 const placeOf = ({ connection }: TrashEntry, path: string) => `${connection}:${path}`
 

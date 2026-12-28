@@ -6,7 +6,8 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-// MostObjects is how many objects one move or deletion in an object store can have, because their lists are in memory.
+// MostObjects is how many objects a relocation can have, because their lists are in memory. All of them together have no more
+// room than that, see room.go.
 const MostObjects = 500_000
 
 // Store is how an object store keeps what is deleted. See docs/design/objects.md for everything about them.

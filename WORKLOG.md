@@ -683,3 +683,19 @@
 - **Found** by the review of the entry above: whoever takes everything off the list that is missing goes by the last problem alone. If a file that is perhaps only hidden ever got that problem, it would leave the list although the bucket still has it. No step writes that today.
 - **Done:** such an entry stays, whatever its last problem says. `TestHiddenFileIsNotMissing` fails without that.
 - **Files:** `internal/queue/erase.go`
+
+## 2026-12-26 20:20 — Object stores: the contract and a server for the tests
+- **Done:** everything that the five parts need that are built at the same time: the types for the queue, the API and the screens, the route `GET /v1/connections/{id}/size`, the database version 6, and the functions of the two ways in the files of those who fill them. What is not built yet returns `errors.ErrUnsupported`, and an object store is refused as before.
+- **For the tests:** `internal/s3test` is an S3 server in memory, with versions, markers, all conditions, copies in parts, tags and pages of any length. It can ignore conditions, be busy, or lose an answer. The S3 client of the Go library and rclone both work with it.
+- **Decision:** `size` answers for connections with folders too: the server renames, so nothing is counted, and if that certainly cannot work, the answer has the reason.
+- **Update:** the database gets a new version by itself. An older filebridge cannot open it any more.
+- **Result:** all tests of the packages that were touched pass, 933 of the screens, 22 in a browser with the fake engine, and a selection with the built program.
+- **Next / open issue:** the queue, the requests to S3, the commands and the screens. Nobody has asked a real service or MinIO yet. `TestMoveToADiskThatGoesAway` can fail on a very busy computer, also without this change: the fake server answers "too late" in the moment of a crash, and that counts as an attempt.
+- **Files:** `internal/queue/files.go`, `internal/wire/objects.go`, `internal/state/schema.go`, `internal/rcl/transfer/store*.go`, `relocate.go`, `hide.go`, `internal/s3test/`, `ui/src/engine/types.ts`
+
+## 2026-12-26 23:22 — Object stores: the queue
+- **Done:** rename, move, delete, put back and erase go through the queue for object stores too (`relocate.go`). One item stands for the chosen thing, and its row says how far it is. Before the seal everything can be taken back, afterwards it only goes on, also after a crash, a cancellation or with another try. Clients see how far the objects are.
+- **Decisions:** a request that is still at work closes no gate, so nobody else waits for it. After the seal only the thing itself changes in the list of the trash, because something else can have been deleted at the old place meanwhile. An entry has only what was certainly hidden.
+- **Result:** the tests of the queue pass. A random model with failures, crashes, pauses and cancellations lost nothing in 90 runs. A trial together with the unfinished requests for S3 renamed, deleted, brought back and erased in buckets with and without versions.
+- **Next / open issue:** joining the parts. Two deletions of one folder, of which the service has refused a part of the first one, can both have the same versions in the list.
+- **Files:** `internal/queue/relocate*.go`, `move.go`, `trash.go`, `erase.go`, `schedule.go`, `service.go`, `rows.go`, `copy.go`

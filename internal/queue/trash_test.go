@@ -629,3 +629,24 @@ func TestPutBackTheRest(t *testing.T) {
 		b.wantAll(there, before)
 	})
 }
+
+// Two steps that end at the same moment have used one folder in the trash. The last one takes it away, also if the first one is still on the list.
+func TestTwoStepsLeaveAFolder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		folder := at(there, "d/.filebridge-trash/2026-12-23_140322_k3v9qx2m7abc")
+		b.files.servers[there].put(folder.Path+"/", "")
+		first, last := &run{folder: folder}, &run{folder: folder}
+		b.mu.Lock()
+		b.runs[first], b.runs[last] = true, true
+		b.mu.Unlock()
+		b.tidyFolder(first, folder)
+		b.wantTree(there, map[string]string{"d/": "", "d/.filebridge-trash/": "", folder.Path + "/": ""})
+		b.tidyFolder(last, folder)
+		b.wantTree(there, map[string]string{"d/": "", "d/.filebridge-trash/": ""})
+		b.mu.Lock()
+		delete(b.runs, first)
+		delete(b.runs, last)
+		b.mu.Unlock()
+	})
+}

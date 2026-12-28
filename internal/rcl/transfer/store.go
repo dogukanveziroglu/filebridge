@@ -15,7 +15,7 @@ import (
 
 // This file is what the engine asks an object store. See docs/design/objects.md.
 
-// Store says how an object store keeps what is deleted at a path.
+// Store implements queue.Files.
 func (t *Files) Store(ctx context.Context, at wire.Location) (queue.Store, error) {
 	var store queue.Store
 	err := t.useSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) error {

@@ -437,13 +437,20 @@ func TestDoubtsThatEnd(t *testing.T) {
 	})
 }
 
-// beforeNews and beforeMoves take the tables back to the version before each of these updates, the last one first.
+// beforeNews, beforeMoves and beforeObjects take the tables back to the version before each of these updates, the last one first.
 var (
 	beforeNews  = []string{"ALTER TABLE trash DROP COLUMN news", "ALTER TABLE trash DROP COLUMN news_at", "ALTER TABLE trash DROP COLUMN news_after"}
 	beforeMoves = []string{
 		"DROP INDEX trash_by_item", "DROP INDEX trash_behind",
 		"ALTER TABLE trash DROP COLUMN moved_to", "ALTER TABLE trash DROP COLUMN seal", "ALTER TABLE trash DROP COLUMN refused",
 		"ALTER TABLE trash DROP COLUMN forgotten", "ALTER TABLE trash DROP COLUMN more",
+	}
+	beforeObjects = []string{
+		"DROP TRIGGER uploads_gone", "DROP TRIGGER trash_gone", "DROP TABLE objects",
+		"ALTER TABLE uploads DROP COLUMN way", "ALTER TABLE uploads DROP COLUMN phase", "ALTER TABLE uploads DROP COLUMN kind",
+		"ALTER TABLE uploads DROP COLUMN objects",
+		"ALTER TABLE trash DROP COLUMN way", "ALTER TABLE trash DROP COLUMN until", "ALTER TABLE trash DROP COLUMN objects",
+		"ALTER TABLE trash DROP COLUMN earlier", "ALTER TABLE trash DROP COLUMN earlier_bytes",
 	}
 )
 
@@ -463,13 +470,13 @@ func TestDoubtsAfterAnUpdate(t *testing.T) {
 		b.finish(b.restoreOne("k").ID)
 		b.prepare = func() {
 			b.prepare = nil
-			for _, statement := range slices.Concat(beforeMoves, beforeNews, []string{
+			for _, statement := range slices.Concat(beforeObjects, beforeMoves, beforeNews, []string{
 				// The one before that. The update replaces these triggers.
 				"DROP TRIGGER items_added", "CREATE TRIGGER items_added AFTER INSERT ON items BEGIN SELECT 1; END",
 				"DROP TRIGGER items_changed", "CREATE TRIGGER items_changed AFTER INSERT ON items BEGIN SELECT 1; END",
 				"DROP INDEX trash_by_upload", "ALTER TABLE trash DROP COLUMN replaced", "ALTER TABLE items DROP COLUMN replaced",
 				"ALTER TABLE transfers DROP COLUMN time_step", "ALTER TABLE transfers DROP COLUMN unchanged", "ALTER TABLE transfers DROP COLUMN replaced",
-				// The one before.
+				// The first one that could delete something for good.
 				"DROP TABLE doubts", "ALTER TABLE trash DROP COLUMN mtime", "ALTER TABLE trash DROP COLUMN erased", "ALTER TABLE trash DROP COLUMN problem",
 				"ALTER TABLE trash DROP COLUMN behind",
 				"PRAGMA user_version = 2",

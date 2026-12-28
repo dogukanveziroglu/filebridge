@@ -45,7 +45,7 @@ type Relocating struct {
 	// For a deletion with WayVersions it is also the Seal: an error if somebody has paused or cancelled the transfer.
 	Counted func(c Counted) error
 	// Known returns a part of what Save has written, from 0 on, and nil after the last one. For the way back with WayVersions,
-	// that is what the deletion has written. In PhaseRemove it can be nothing: then every twin is proven anew.
+	// that is what the deletion has written, and as long as nothing has Begun, the error can say the same as that of Counted. In PhaseRemove it can be nothing: then every twin is proven anew.
 	Known func(part int) ([]Object, error)
 	// Save writes down up to 1,000 objects as one part, or writes it once more. A deletion with WayVersions has saved all of
 	// them before Counted. A copy is saved before it is sent, and again with Copy within a second after its answer; what was

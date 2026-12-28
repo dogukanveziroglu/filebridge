@@ -71,6 +71,7 @@ type server struct {
 	renaming
 	deleting
 	replacing
+	storing
 }
 
 // swapDisk unmounts the disk, or mounts it again. The connection stays as it is.
@@ -160,7 +161,7 @@ func (v *server) entry(path string) (wire.Entry, bool) {
 		return e, true
 	}
 	e.Kind, e.MTime = wire.Folder, v.timeOf(path)
-	return e, v.folders[path] || v.links[path] != ""
+	return e, v.folders[path] || v.links[path] != "" || v.storing.way != "" && len(v.objects(path, wire.Folder)) > 0
 }
 
 // follow returns the path of a file or folder without the links on the way to it.
@@ -319,10 +320,11 @@ func (f *fakeFiles) List(ctx context.Context, at wire.Location) (wire.Listing, e
 	asked := at.Path
 	at.Path = v.actual(v.follow(at.Path))
 	l := wire.Listing{Complete: true}
-	if v.files[at.Path] != nil && !v.folders[at.Path] {
+	if v.files[at.Path] != nil && !v.folders[at.Path] && (v.storing.way == "" || len(v.objects(at.Path, wire.Folder)) == 0) {
 		return l, wire.Errorf(wire.CodeNotAFolder, "%q is a file", at.Path)
 	}
-	if (!v.folders[at.Path] || v.isUnseen(at.Path)) && !v.names.VirtualFolders {
+	isEmpty := v.storing.way != "" && at.Path != "" && len(v.objects(at.Path, wire.Folder)) == 0 // so it is not there
+	if (!v.folders[at.Path] || v.isUnseen(at.Path)) && !v.names.VirtualFolders || isEmpty {
 		return l, v.missing(at.Path)
 	}
 	for i, paths := range []func(func(string) bool){keys(v.files), keys(v.folders), keys(v.links), keys(v.others)} {
@@ -353,6 +355,15 @@ func (f *fakeFiles) List(ctx context.Context, at wire.Location) (wire.Listing, e
 			}
 		}
 	}
+	if v.storing.way != "" {
+		folders := map[string]bool{}
+		for _, name := range v.objects(at.Path, wire.Folder) {
+			if first, _, isFolder := strings.Cut(name[1:], "/"); isFolder && !folders[first] {
+				folders[first] = true
+				l.Entries = append(l.Entries, wire.Entry{Name: first, Path: join(at.Path, first), Kind: wire.Folder})
+			}
+		}
+	}
 	slices.SortFunc(l.Entries, func(a, b wire.Entry) int { return cmp.Compare(a.Name, b.Name) })
 	if reason := v.hidden[at.Path]; reason != "" {
 		l.Complete, l.Warnings, l.Dead = false, []string{reason}, nil
@@ -375,13 +386,27 @@ func (f *fakeFiles) Folder(ctx context.Context, at wire.Location) (string, error
 	if v.stick != "" && within(path, v.stick, false) && mount != "" {
 		mount = "/" + v.stick
 	}
-	if v.files[path] != nil {
+	if v.files[path] != nil && (v.storing.way == "" || len(v.objects(path, wire.Folder)) == 0) { // which can have both
 		return mount, wire.Errorf(wire.CodeNotAFolder, "%q is a file", at.Path)
 	}
 	if (!v.folders[path] || v.isUnseen(path)) && !v.names.VirtualFolders {
 		return mount, v.missing(at.Path)
 	}
 	return mount, nil
+}
+
+// HasFolder implements Files.
+func (f *fakeFiles) HasFolder(ctx context.Context, at wire.Location) (bool, error) {
+	at = f.real(at)
+	v, err := f.begin(ctx, "has folder", at)
+	if err != nil {
+		return false, err
+	}
+	defer f.mu.Unlock()
+	if v.storing.way == "" {
+		return false, errors.ErrUnsupported
+	}
+	return len(v.objects(at.Path, wire.Folder)) > 0, nil
 }
 
 // Has implements Files.

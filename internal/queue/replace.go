@@ -775,6 +775,12 @@ func (u upload) pendingIn(tx *sql.Tx) (string, error) {
 				shown(u.Source)), err
 		}
 	}
+	if err == nil && u.step == toErase {
+		// What a bucket only hides is not in that folder.
+		if isHidden, err := has(tx, "SELECT 1 FROM trash WHERE way = 'versions' AND "+isInside, inside(u.Source)...); err != nil || isHidden {
+			return "The service may still be deleting for good what was chosen. What is left of it is known as soon as that has ended.", err
+		}
+	}
 	isOriginal := false
 	if err == nil && u.step == toTrash {
 		isOriginal, err = has(tx, "SELECT 1 FROM trash WHERE id = ? AND moved_to IS NOT NULL", u.Item)

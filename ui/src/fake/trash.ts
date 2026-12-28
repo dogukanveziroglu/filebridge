@@ -96,6 +96,7 @@ export class FakeTrash {
       unsized: things.filter((entry) => sizeOf(entry) === null).length,
       left: all.length - things.length,
       holds: others.size,
+      earlier: { count: 0, bytes: 0 },
       // The newest of these things, how many they are, and which ones before it are not among them.
       seen: [newest, things.length, ...stay.map(numberOf)].join('-'),
     }
@@ -286,7 +287,8 @@ export class FakeTrash {
     const { kind } = node
     const size = node.kind === 'file' ? node.size : null
     const fine = { moved_to: null, incomplete: false, unclear: false, problem: null, held: null, seal: null, refusals: 0, arriving: false, forgotten: null }
-    this.entries.set(id, { id, connection, path, place, kind, size, deleted_at: at, transfer, replaced, ...fine })
+    const everywhere = { way: 'folder', until: null, until_unknown: false, objects: null, earlier: { count: 0, bytes: 0 } } as const
+    this.entries.set(id, { id, connection, path, place, kind, size, deleted_at: at, transfer, replaced, ...everywhere, ...fine })
     return id
   }
 
