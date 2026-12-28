@@ -359,7 +359,7 @@ func (l *lostOriginal) write(at string) {
 		return
 	}
 	content := "written at the last moment, " + string(l.edit)
-	if err := os.WriteFile(l.from.disk(at+below), []byte(content), 0o600); err != nil {
+	if err := plain.WriteFile(l.from.disk(at+below), []byte(content), 0o600); err != nil {
 		l.t.Error(err)
 	}
 	l.latest[l.thing+below] = hashed(content)
@@ -476,7 +476,7 @@ func (l *lostOriginal) staysNamed() {
 		return
 	}
 	item, entries := failed[0], l.from.trash()
-	_, err := os.Lstat(l.from.disk(l.thing))
+	_, err := plain.Lstat(l.from.disk(l.thing))
 	isInTrash := errors.Is(err, os.ErrNotExist)
 	switch {
 	case isInTrash && (item.Trashed == nil || len(entries) != 1 || item.Trashed.Path != entries[0].Place):
@@ -493,7 +493,7 @@ func (l *lostOriginal) staysNamed() {
 func (l *lostOriginal) triedAgain() {
 	l.t.Helper()
 	err := l.from.do(http.MethodPost, "/v1/transfers/"+l.id+"/retry", nil, nil)
-	if _, gone := os.Lstat(l.from.disk(l.thing)); err != nil && (gone == nil || wire.CodeOf(err) != wire.CodeChanged) {
+	if _, gone := plain.Lstat(l.from.disk(l.thing)); err != nil && (gone == nil || wire.CodeOf(err) != wire.CodeChanged) {
 		l.t.Errorf("%s: another try: %v", l.edit, err)
 	}
 	l.from.finished(l.id)
@@ -501,14 +501,14 @@ func (l *lostOriginal) triedAgain() {
 	if got := l.proven(l.id); got.Done != 0 || got.Failed != 1 {
 		l.t.Errorf("%s: after another try: %s, %s", l.edit, inJSON(got), inJSON(l.from.items(l.id, wire.ItemFailed)))
 	}
-	if _, err := os.Lstat(l.from.disk(l.thing)); err != nil {
+	if _, err := plain.Lstat(l.from.disk(l.thing)); err != nil {
 		return
 	}
 	if entries := l.from.trash(); len(entries) != 0 {
 		l.t.Errorf("%s: the server has said that it is at its old place, but the list has %s", l.edit, inJSON(entries))
 	}
 	l.to.Path += " again"
-	if err := os.Mkdir(l.target.disk(l.to.Path), 0o700); err != nil {
+	if err := plain.Mkdir(l.target.disk(l.to.Path), 0o700); err != nil {
 		l.t.Fatal(err)
 	}
 	l.allMoved(l.begin())
@@ -592,7 +592,7 @@ func TestTargetGoesAwayWithTheOriginal(t *testing.T) {
 			if got.State != wire.TransferWaiting || got.Originals.Done+got.Originals.Failed != 0 {
 				t.Fatalf("without the target: %s, %s", summary(got), inJSON(got.Originals))
 			}
-			if _, err := os.Lstat(from.disk("things/docs")); !errors.Is(err, os.ErrNotExist) {
+			if _, err := plain.Lstat(from.disk("things/docs")); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("the original has not gone, so this test proves nothing: %v", err)
 			}
 			if !cancelled {
@@ -671,7 +671,7 @@ func TestFrozenTargetWhileTheOriginalsGo(t *testing.T) {
 					if len(from.server.renames("things/"+name)) > 0 {
 						sent++
 					}
-					if _, err := os.Lstat(from.disk("things/" + name)); err != nil {
+					if _, err := plain.Lstat(from.disk("things/" + name)); err != nil {
 						gone++
 					}
 				}
@@ -940,7 +940,7 @@ func TestNoSpaceAtTheTargetOfAMove(t *testing.T) {
 		arrived[strings.Split(item.Source.Path, "/")[1]] = false
 	}
 	for name, all := range arrived {
-		if _, err := os.Lstat(c.from.disk("things/" + name)); (err == nil) == all {
+		if _, err := plain.Lstat(c.from.disk("things/" + name)); (err == nil) == all {
 			t.Errorf("%q: all of it has arrived %t, at its old place: %v", name, all, err)
 		}
 	}
@@ -957,9 +957,9 @@ func TestNoSpaceAtTheTargetOfAMove(t *testing.T) {
 // versions, delete some, and have a file open for all that time, wherever it is meanwhile.
 type editor struct {
 	*crossing
-	busy          int                 // the originals "busy 0" and so on are edited, "quiet 0" and so on are not
-	logs          map[string]*os.File // the files that are open
-	texts         map[string]string   // what is in them
+	busy          int                   // the originals "busy 0" and so on are edited, "quiet 0" and so on are not
+	logs          map[string]*fileInUse // the files that are open
+	texts         map[string]string     // what is in them
 	edits         atomic.Int64
 	stop, stopped chan struct{}
 	// With editBeforeRenames, late is 1: "busy 0" is edited only at the last moment, and atLast gets what to do then.
@@ -974,7 +974,7 @@ func crossEdited(from, to *place, busy int, seed uint64, begin <-chan struct{}) 
 	t := from.t
 	t.Helper()
 	ed := &editor{
-		busy: busy, logs: map[string]*os.File{}, texts: map[string]string{}, stop: make(chan struct{}), stopped: make(chan struct{}), atLast: make(chan func()),
+		busy: busy, logs: map[string]*fileInUse{}, texts: map[string]string{}, stop: make(chan struct{}), stopped: make(chan struct{}), atLast: make(chan func()),
 	}
 	things := map[string]string{}
 	for i := range busy + quiet {
@@ -991,7 +991,7 @@ func crossEdited(from, to *place, busy int, seed uint64, begin <-chan struct{}) 
 	ed.crossing = crossTo(from, to, "there", things)
 	ed.open = "open.log"
 	for name := range ed.texts {
-		f, err := os.OpenFile(from.disk("things/"+name+"/sub/open.log"), os.O_APPEND|os.O_WRONLY, 0)
+		f, err := plain.OpenToWrite(from.disk("things/" + name + "/sub/open.log"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1057,20 +1057,20 @@ func (ed *editor) edit(random *rand.Rand) {
 	case 0:
 		ed.appendTo(fmt.Sprintf("busy %d", ed.late+random.IntN(ed.busy-ed.late)))
 	case 1:
-		if os.Remove(ed.from.disk(at)) == nil {
+		if plain.Remove(ed.from.disk(at)) == nil {
 			delete(ed.latest, at)
 		}
 	case 2: // many programs save a file in this way
-		if os.WriteFile(ed.from.disk(at+".new"), content, 0o600) != nil {
+		if plain.WriteFile(ed.from.disk(at+".new"), content, 0o600) != nil {
 			return // the folder has gone
 		}
-		if os.Rename(ed.from.disk(at+".new"), ed.from.disk(at)) == nil {
+		if plain.Rename(ed.from.disk(at+".new"), ed.from.disk(at)) == nil {
 			ed.latest[at] = hashed(string(content))
 		} else {
 			ed.latest[at+".new"] = hashed(string(content))
 		}
 	default:
-		if os.WriteFile(ed.from.disk(at), content, 0o600) == nil {
+		if plain.WriteFile(ed.from.disk(at), content, 0o600) == nil {
 			ed.latest[at] = hashed(string(content))
 		}
 	}
@@ -1102,7 +1102,7 @@ func (ed *editor) checkedEdited(id string) (inTrash int) {
 	ed.emptied()
 	entries := ed.from.trash()
 	for _, name := range ed.names {
-		_, err := os.Lstat(ed.from.disk("things/" + name))
+		_, err := plain.Lstat(ed.from.disk("things/" + name))
 		isInTrash := slices.ContainsFunc(entries, func(entry wire.TrashEntry) bool { return entry.Path == "things/"+name })
 		if hasGone := err != nil && !isInTrash; hasGone != (strings.HasPrefix(name, "quiet") && name != "quiet 0") {
 			ed.t.Errorf("%q was deleted for good %t", name, hasGone)

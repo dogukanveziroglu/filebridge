@@ -4,6 +4,7 @@ package acceptance
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -23,37 +24,36 @@ import (
 // before, and start, stays like that too, because the folder shows who can do what at the server.
 func TestVolumeKeepsRights(t *testing.T) {
 	t.Parallel()
-	for name, serves := range map[string]func(t *testing.T, dir string) map[string]string{
-		"SFTP": func(t *testing.T, dir string) map[string]string {
-			return testssh.Start(t, testssh.Config{Dir: dir}).Options()
-		},
-		"SFTP with OpenSSH": func(t *testing.T, dir string) map[string]string {
+	for name, connect := range map[string]func(e *engine, dir string) string{
+		"SFTP": onServer, "an encrypted folder": inEncryptedFolder, "with readable names": inReadableFolder,
+		"SFTP with OpenSSH": func(e *engine, dir string) string {
 			program := openSSH()
 			if program == "" {
-				t.Skip("the program of OpenSSH for files is not installed")
+				e.t.Skip("the program of OpenSSH for files is not installed")
 			}
-			return startDiskServer(t, dir, program).options()
+			return e.addTrustedWith(startDiskServer(e.t, dir, program).options())
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			keepsRights(t, serves)
+			keepsRights(t, connect)
 		})
 	}
 }
 
-func keepsRights(t *testing.T, serves func(t *testing.T, dir string) map[string]string) {
+func keepsRights(t *testing.T, connect func(e *engine, dir string) string) {
 	e, home := startAtHome(t)
 	dir, source := t.TempDir(), t.TempDir()
+	connection := connect(e, dir)
 	write := func(path string, mode fs.FileMode, text string) {
 		t.Helper()
-		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(text), 0o600), os.Chmod(path, mode)); err != nil {
+		if err := errors.Join(plain.MkdirAll(filepath.Dir(path), 0o755), plain.WriteFile(path, []byte(text), 0o600), plain.Chmod(path, mode)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	conflicts := []string{"key.conflict"}
 	write(filepath.Join(dir, "key.shut"), 0, "a secret\n")
-	if _, err := os.ReadFile(filepath.Join(dir, "key.shut")); err == nil { // only for root, and then its server can do that too
+	if _, err := plain.ReadFile(filepath.Join(dir, "key.shut")); err == nil { // only for root, and then its server can do that too
 		conflicts = append(conflicts, "key.shut")
 	}
 	for path, mode := range map[string]fs.FileMode{"key.vim": 0o600, "key.sed": 0o600, "key.append": 0o600, "key.conflict": 0o600, "key.over": 0o644,
@@ -94,7 +94,7 @@ func keepsRights(t *testing.T, serves func(t *testing.T, dir string) map[string]
 				// The content first, and then the mode of the same file. The name can have another one by then: an empty file that everybody can
 				// open comes and goes before the one for the content.
 				info, err := f.Stat()
-				if err == nil && info.Mode().Perm()&0o077 != 0 && strings.Contains(string(text), "secret") && !said[path] {
+				if err == nil && info.Mode().Perm()&0o077 != 0 && hasSecret(path, text) && !said[path] {
 					said[path] = true
 					t.Errorf("everybody can read %s, which has %v", path, info.Mode())
 				}
@@ -103,7 +103,7 @@ func keepsRights(t *testing.T, serves func(t *testing.T, dir string) map[string]
 		}
 	}()
 
-	v := e.mounted(e.addTrustedWith(serves(t, dir)), "--name", "NAS", "--write")
+	v := e.mounted(connection, "--name", "NAS", "--write")
 	const conflict = `cd "$M" && python3 -c '
 import sys
 files = [open(name, "r+") for name in sys.argv[1:]]
@@ -165,15 +165,24 @@ for name, text in ("key.over", "a secret\n"), ("page.over", "a page\n"):
 
 	modes := map[string]fs.FileMode{"key.vim": 0o600, "key.sed": 0o600, "key.append": 0o600, "key.conflict": 0o600, "key.new": 0o600, "key.over": 0o600,
 		"page.vim": 0o644, "page.new": 0o664, "page.over": 0o644, "run.sh": 0o755, "hidden": 0o755, "closed": 0o700, "closed/inside": 0o644, "later": 0o600, "hidden/key": 0o600, "key.none": 0o600, "none": 0o700}
-	copies, _ := filepath.Glob(filepath.Join(dir, "key (conflict*"))
+	var copies []string
+	if all, err := plain.ReadDir(dir); err != nil {
+		t.Error(err)
+	} else {
+		for _, one := range all {
+			if strings.HasPrefix(one.Name(), "key (conflict") {
+				copies = append(copies, one.Name())
+			}
+		}
+	}
 	if len(copies) != len(conflicts) {
 		t.Errorf("the copies of the conflicts are %v", copies)
 	}
 	for _, name := range copies {
-		modes[filepath.Base(name)] = 0o600
+		modes[name] = 0o600
 	}
 	for name, want := range modes {
-		info, err := os.Lstat(filepath.Join(dir, name))
+		info, err := plain.Lstat(filepath.Join(dir, name))
 		if err != nil {
 			t.Error(err)
 		} else if info.Mode().Perm() != want {
@@ -184,6 +193,16 @@ for name, text in ("key.over", "a secret\n"), ("page.over", "a page\n"):
 	if changes = e.unsent(); len(changes) != 0 {
 		t.Errorf("this is left: %+v", changes)
 	}
+}
+
+// hasSecret reports whether the content of a file on the disk of a server has one, also under a key.
+func hasSecret(path string, text []byte) bool {
+	if v, _, ok := vaultOf(path); ok {
+		if in, err := v.key.Open(io.NopCloser(bytes.NewReader(text))); err == nil {
+			text, _ = io.ReadAll(in)
+		}
+	}
+	return bytes.Contains(text, []byte("secret"))
 }
 
 // Over WebDAV nobody can say who may read a file, and some SFTP servers keep no permissions. So all is saved as ever, tar and cp -p end

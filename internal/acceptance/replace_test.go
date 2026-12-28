@@ -192,7 +192,7 @@ func TestReplaceAFolder(t *testing.T) {
 		makeTree(t, docs, 40, 1<<20)
 		if nfc := "caf\u00e9"; keepsApart(t, nfc, "cafe\u0301") {
 			// Two files with one name in two forms are a question of their own.
-			if err := errors.Join(os.Remove(filepath.Join(docs, nfc+".txt")), os.RemoveAll(filepath.Join(docs, nfc))); err != nil {
+			if err := errors.Join(plain.Remove(filepath.Join(docs, nfc+".txt")), plain.RemoveAll(filepath.Join(docs, nfc))); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -210,10 +210,10 @@ func TestReplaceAFolder(t *testing.T) {
 			}
 			full, changed := p.disk("docs/"+name), past.Add(time.Duration(i)*time.Hour)
 			err := errors.Join(
-				os.MkdirAll(filepath.Dir(full), 0o700),
-				os.WriteFile(full, fmt.Appendf(nil, "the old version of %q", name), 0o600),
-				os.Chmod(full, modes[i%len(modes)]),
-				os.Chtimes(full, changed, changed),
+				plain.MkdirAll(filepath.Dir(full), 0o700),
+				plain.WriteFile(full, fmt.Appendf(nil, "the old version of %q", name), 0o600),
+				plain.Chmod(full, modes[i%len(modes)]),
+				plain.Chtimes(full, changed, changed),
 			)
 			if err != nil {
 				t.Fatal(err)
@@ -306,7 +306,7 @@ func TestEmptyOneOfTheTwoLists(t *testing.T) {
 					t.Errorf("%s: code %d, %s%s", list, code, out, errOut)
 				}
 				for place := range lists[list] {
-					if _, err := os.Lstat(p.disk(place)); !os.IsNotExist(err) {
+					if _, err := plain.Lstat(p.disk(place)); !os.IsNotExist(err) {
 						t.Errorf("%s: %s is still there: %v", list, place, err)
 					}
 				}
@@ -332,7 +332,7 @@ func TestPermissionsOfReplacedFiles(t *testing.T) {
 	atEveryPlace(t, func(t *testing.T, p *place) {
 		source := onThisComputer(p.engine, t.TempDir())
 		owner := func(name string) (group uint32, mode fs.FileMode) {
-			info, err := os.Lstat(p.disk(name))
+			info, err := plain.Lstat(p.disk(name))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -350,18 +350,18 @@ func TestPermissionsOfReplacedFiles(t *testing.T) {
 		for name, mode := range modes {
 			put(t, p.root, map[string]string{name: "old"})
 			put(t, source.root, map[string]string{name: "a new version"})
-			if err := os.Chmod(source.disk(name), 0o604); err != nil { // those of the source do not matter
+			if err := plain.Chmod(source.disk(name), 0o604); err != nil { // those of the source do not matter
 				t.Fatal(err)
 			}
 			mine, _ := owner(name)
 			for _, group := range groups {
-				if uint32(group) != mine && os.Chown(p.disk(name), -1, group) == nil {
+				if uint32(group) != mine && os.Chown(plain.at(p.disk(name)), -1, group) == nil {
 					others++
 					break
 				}
 			}
 			// After the group, because a change of that takes the special bits away.
-			if err := os.Chmod(p.disk(name), mode); err != nil {
+			if err := plain.Chmod(p.disk(name), mode); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -471,15 +471,15 @@ func TestUpdateCopiesWhatWasChanged(t *testing.T) {
 			set := func(p *place, name string, now *side) {
 				t.Helper()
 				full := p.disk("docs/" + name)
-				err := os.MkdirAll(filepath.Dir(full), 0o700)
+				err := plain.MkdirAll(filepath.Dir(full), 0o700)
 				switch now {
 				case nil:
 				case gone:
-					if err = os.Remove(full); os.IsNotExist(err) {
+					if err = plain.Remove(full); os.IsNotExist(err) {
 						err = nil // it was never there
 					}
 				default:
-					err = errors.Join(err, os.WriteFile(full, []byte(now.text), 0o600), os.Chtimes(full, now.time, now.time))
+					err = errors.Join(err, plain.WriteFile(full, []byte(now.text), 0o600), plain.Chtimes(full, now.time, now.time))
 				}
 				if err != nil {
 					t.Fatal(err)
@@ -511,7 +511,7 @@ func TestUpdateCopiesWhatWasChanged(t *testing.T) {
 				set(from, c.name, c.source)
 				set(to, c.name, c.target)
 			}
-			if err := os.Chmod(from.disk("docs/other rights"), 0o755); err != nil {
+			if err := plain.Chmod(from.disk("docs/other rights"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			atSource := inventory(t, from.root)
@@ -589,7 +589,7 @@ func TestUpdateWhereNoTimesAreKept(t *testing.T) {
 		put(t, p.root, map[string]string{"docs/a.txt": "old", "docs/sub/b.txt": "old", "docs/same.txt": "the same"})
 		put(t, source.root, map[string]string{"docs/a.txt": "a new version", "docs/sub/b.txt": "new", "docs/same.txt": "the same", "docs/free.txt": "free"})
 		later := past.Add(time.Hour)
-		if err := errors.Join(os.Chtimes(source.disk("docs/a.txt"), later, later), os.Chtimes(source.disk("docs/sub/b.txt"), later, later)); err != nil {
+		if err := errors.Join(plain.Chtimes(source.disk("docs/a.txt"), later, later), plain.Chtimes(source.disk("docs/sub/b.txt"), later, later)); err != nil {
 			t.Fatal(err)
 		}
 		before := inventory(t, p.root)
@@ -605,7 +605,7 @@ func TestUpdateWhereNoTimesAreKept(t *testing.T) {
 			}
 		}
 		now := inventory(t, p.root)
-		if info, err := os.Stat(p.disk("docs/free.txt")); err != nil || info.ModTime().Year() == past.Year() {
+		if info, err := plain.Stat(p.disk("docs/free.txt")); err != nil || info.ModTime().Year() == past.Year() {
 			t.Fatalf("this server keeps times, so this test proves nothing: %v, %v", info, err)
 		}
 		if text := readFile(t, p.disk("docs/free.txt")); text != "free" {
@@ -639,7 +639,7 @@ func TestUpdateWhereTimesAreNotExact(t *testing.T) {
 			t.Helper()
 			name := fmt.Sprintf("docs/%d.txt", i)
 			put(t, source.root, map[string]string{name: text})
-			if err := os.Chtimes(source.disk(name), changed, changed); err != nil {
+			if err := plain.Chtimes(source.disk(name), changed, changed); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -647,7 +647,7 @@ func TestUpdateWhereTimesAreNotExact(t *testing.T) {
 			set(i, "as it was", past.Add(time.Duration(i)*700*time.Millisecond))
 		}
 		p.ended(p.copy(wire.Update, p.at(""), source.at("docs")), wire.FileCounts{Total: files, Done: files})
-		if info, err := os.Stat(p.disk("docs/0.txt")); err != nil || info.ModTime().Unix() != past.Unix()&^1 || past.Unix()%2 == 0 {
+		if info, err := plain.Stat(p.disk("docs/0.txt")); err != nil || info.ModTime().Unix() != past.Unix()&^1 || past.Unix()%2 == 0 {
 			t.Fatalf("this server keeps exact times, so this test proves nothing: %v, %v", info, err)
 		}
 		before := inventory(t, p.root)
@@ -671,7 +671,7 @@ func TestUpdateComesBack(t *testing.T) {
 		set := func(name, text string, changed time.Time) {
 			t.Helper()
 			put(t, source.root, map[string]string{"docs/" + name: text})
-			if err := os.Chtimes(source.disk("docs/"+name), changed, changed); err != nil {
+			if err := plain.Chtimes(source.disk("docs/"+name), changed, changed); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -679,7 +679,7 @@ func TestUpdateComesBack(t *testing.T) {
 			set(name, "as it was", past.Add(time.Duration(i)*333*time.Millisecond))
 		}
 		p.ended(p.copy(wire.Update, p.at(""), source.at("docs")), wire.FileCounts{Total: 4, Done: 4})
-		if info, err := os.Stat(p.disk("docs/b")); err != nil || info.ModTime().Nanosecond() != 0 {
+		if info, err := plain.Stat(p.disk("docs/b")); err != nil || info.ModTime().Nanosecond() != 0 {
 			t.Fatalf("this server keeps exact times, so this test proves nothing: %v, %v", info, err)
 		}
 		before := inventory(t, source.root)
@@ -706,14 +706,14 @@ func TestOnlyFilesAreReplaced(t *testing.T) {
 				docs + "a link to a file": "-> ../../precious.txt", docs + "a link to a folder": "-> ../../other",
 				docs + "a link with its whole path": "-> " + p.disk("precious.txt"), docs + "a dead link": "-> nowhere",
 			})
-			if err := syscall.Mkfifo(p.disk(docs+"a pipe"), 0o600); err != nil {
+			if err := plain.Mkfifo(p.disk(docs+"a pipe"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
 		for _, name := range names {
 			put(t, source.root, map[string]string{"docs/" + name: "a new version of " + name})
 			later := past.Add(time.Hour)
-			if err := os.Chtimes(source.disk("docs/"+name), later, later); err != nil {
+			if err := plain.Chtimes(source.disk("docs/"+name), later, later); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -816,7 +816,7 @@ func TestTwoSourcesWithOneName(t *testing.T) {
 		for i, folder := range []string{"one", "two"} {
 			for name := range readTree(t, p.disk(folder)) {
 				changed := later.Add(time.Duration(i) * time.Hour)
-				if err := os.Chtimes(p.disk(folder+"/"+name), changed, changed); err != nil {
+				if err := plain.Chtimes(p.disk(folder+"/"+name), changed, changed); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -1016,14 +1016,14 @@ func TestPlacesOfTheEngineAreNotReplaced(t *testing.T) {
 		t.Helper()
 		all := tree{}
 		for _, name := range []string{"keys/key", "real/engine/state/state.db", "real/engine/config/connections.sealed", "real/engine/run/engine.json"} {
-			info, err := os.Lstat(p.disk(name))
+			info, err := plain.Lstat(p.disk(name))
 			if err != nil {
 				t.Fatalf("something of the engine is gone: %v", err)
 			}
 			all[name] = fmt.Sprint(info.Sys().(*syscall.Stat_t).Ino)
 		}
 		for _, folder := range []string{"keys", "real"} {
-			err := filepath.WalkDir(p.disk(folder), func(full string, _ fs.DirEntry, _ error) error { // the engine is at work there
+			err := plain.WalkDir(p.disk(folder), func(full string, _ fs.DirEntry, _ error) error { // the engine is at work there
 				if name := filepath.Base(full); strings.Contains(name, "filebridge-trash") || strings.HasSuffix(name, ".partial") {
 					all[full] = "should not be there"
 				}

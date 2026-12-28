@@ -142,7 +142,7 @@ func TestMoveToADiskThatIsNotMounted(t *testing.T) {
 		t.Helper()
 		put(t, base, map[string]string{question: ""})
 		for deadline := time.Now().Add(time.Minute); ; time.Sleep(5 * time.Millisecond) {
-			if _, err := os.Stat(filepath.Join(base, answer)); err == nil {
+			if _, err := plain.Stat(filepath.Join(base, answer)); err == nil {
 				return
 			}
 			if time.Now().After(deadline) {
@@ -169,7 +169,7 @@ func TestMoveToADiskThatIsNotMounted(t *testing.T) {
 	// see that it has begun. If it is done with all of them all the same, they go back in the same way.
 	arrived := func(folder string) int {
 		t.Helper()
-		names, err := os.ReadDir(p.disk("keep/" + folder))
+		names, err := plain.ReadDir(p.disk("keep/" + folder))
 		if err != nil {
 			t.Fatal(err)
 		}

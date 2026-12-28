@@ -140,7 +140,7 @@ func (p *place) askAgainOrLeave(seen wire.TrashTotals, precious string) {
 	} else {
 		p.finished(t.ID)
 	}
-	if _, err := os.Lstat(p.disk(precious)); err != nil {
+	if _, err := plain.Lstat(p.disk(precious)); err != nil {
 		p.t.Errorf("something is gone that nobody has seen counted: %v", err)
 	}
 	if !slices.ContainsFunc(p.trash(), func(entry wire.TrashEntry) bool { return entry.Place == precious }) {
@@ -607,7 +607,7 @@ func TestCommandsDeleteForGood(t *testing.T) {
 	other.want(elsewhere)
 
 	// Somebody has deleted the rest himself, so something could not be done.
-	if err := os.RemoveAll(other.disk(path.Dir(inOther))); err != nil {
+	if err := plain.RemoveAll(other.disk(path.Dir(inOther))); err != nil {
 		t.Fatal(err)
 	}
 	elsewhere = inventory(t, other.root)

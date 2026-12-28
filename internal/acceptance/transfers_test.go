@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -113,8 +112,11 @@ func readTree(t *testing.T, root string) tree {
 	t.Helper()
 	all := tree{}
 	var files []string
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err := plain.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		switch {
+		case path != root && errors.Is(err, fs.ErrNotExist) && isInTrash(path[len(root)+1:]):
+			delete(all, path[len(root)+1:]+"/") // the engine takes an empty trash away right after a transfer has ended
+			return nil
 		case err != nil || path == root:
 			return err
 		case d.IsDir():
@@ -161,7 +163,7 @@ func readFiles(t *testing.T, root string) map[string]string {
 }
 
 func describe(path string) (string, error) {
-	f, err := os.Open(path)
+	f, err := plain.Open(path)
 	if err != nil {
 		return "", err
 	}
@@ -208,6 +210,9 @@ func compareTrees[T ~map[string]string](t *testing.T, where string, got, want T)
 	}
 }
 
+// longName is as long as the disk of a place allows, or nearly.
+var longName = "a name that is as long as most disks allow, " + strings.Repeat("ş", min(200, longestName()-len("a name that is as long as most disks allow, "))/len("ş"))
+
 // makeTree writes about n small files, one large one and everything that is easily lost or
 // mixed up. It returns what a copy of the tree looks like at a target that can hold it all.
 func makeTree(t *testing.T, root string, n int, large int64) tree {
@@ -217,16 +222,16 @@ func makeTree(t *testing.T, root string, n int, large int64) tree {
 	write := func(path string, size int64) {
 		t.Helper()
 		full := filepath.Join(root, path)
-		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+		if err := plain.MkdirAll(filepath.Dir(full), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		f, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		f, err := plain.Create(full, 0o600)
 		if err != nil {
 			t.Fatal(err)
 		}
 		_, err = io.CopyN(f, random, size)
 		changed := time.Unix(1_000_000_000+numbers.Int64N(700_000_000), 0)
-		if err := errors.Join(err, f.Close(), os.Chtimes(full, changed, changed)); err != nil {
+		if err := errors.Join(err, f.Close(), plain.Chtimes(full, changed, changed)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -238,15 +243,15 @@ func makeTree(t *testing.T, root string, n int, large int64) tree {
 		"empty.txt", "many/empty", "İstanbul gezisi/ığüşöçİĞÜŞÖÇ.txt", "Çalışma, İğdır: ş/şarkı.mp3",
 		".hidden", ".config/.hidden too", "-rf", "a, b: c.txt", " space at both ends ", "100%25 #?&+.txt",
 		"two\nlines", "dot at the end.", "archive.tar.gz", "fb-abc.partial", "quote ' and \" and $(x)",
-		"a name that is as long as most disks allow, " + strings.Repeat("ş", 100),
+		longName,
 	} {
 		write(name, numbers.Int64N(100))
 	}
-	if err := os.Truncate(filepath.Join(root, "empty.txt"), 0); err != nil {
+	if err := plain.WriteFile(filepath.Join(root, "empty.txt"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, folder := range []string{"empty folder", "deep/empty/folders", "boş klasör"} {
-		if err := os.MkdirAll(filepath.Join(root, folder), 0o700); err != nil {
+		if err := plain.MkdirAll(filepath.Join(root, folder), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -282,11 +287,11 @@ func keepsApart(t *testing.T, one, other string) bool {
 	t.Helper()
 	dir := t.TempDir()
 	for _, name := range []string{one, other} {
-		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+		if err := plain.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	entries, err := os.ReadDir(dir)
+	entries, err := plain.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,12 +385,12 @@ func TestLinksThatLeadBack(t *testing.T) {
 	e := start(t)
 	source, target := t.TempDir(), t.TempDir()
 	err := errors.Join(
-		os.MkdirAll(filepath.Join(source, "docs", "sub"), 0o700),
-		os.WriteFile(filepath.Join(source, "docs", "a.txt"), []byte("a"), 0o600),
-		os.WriteFile(filepath.Join(source, "docs", "sub", "b.txt"), []byte("b"), 0o600),
-		os.Symlink(".", filepath.Join(source, "docs", "self")),
-		os.Symlink("..", filepath.Join(source, "docs", "sub", "up")),
-		os.Symlink("sub", filepath.Join(source, "docs", "other")), // leads to a sibling, so it is copied
+		plain.MkdirAll(filepath.Join(source, "docs", "sub"), 0o700),
+		plain.WriteFile(filepath.Join(source, "docs", "a.txt"), []byte("a"), 0o600),
+		plain.WriteFile(filepath.Join(source, "docs", "sub", "b.txt"), []byte("b"), 0o600),
+		plain.Symlink(".", filepath.Join(source, "docs", "self")),
+		plain.Symlink("..", filepath.Join(source, "docs", "sub", "up")),
+		plain.Symlink("sub", filepath.Join(source, "docs", "other")), // leads to a sibling, so it is copied
 	)
 	if err != nil {
 		t.Fatal(err)

@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -52,10 +51,10 @@ func TestFindAndSize(t *testing.T) {
 	})
 	old := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, err := range []error{
-		os.Chtimes(filepath.Join(folder, "docs/2025/notes.txt"), old, old),
-		os.Chtimes(filepath.Join(folder, "readme"), old, old),
-		os.Symlink("..", filepath.Join(folder, "docs/2025/up")),     // the server shows a folder, and its lists have no end
-		os.Symlink("../..", filepath.Join(folder, "docs/2025/top")), // and two of them have very many
+		plain.Chtimes(filepath.Join(folder, "docs/2025/notes.txt"), old, old),
+		plain.Chtimes(filepath.Join(folder, "readme"), old, old),
+		plain.Symlink("..", filepath.Join(folder, "docs/2025/up")),     // the server shows a folder, and its lists have no end
+		plain.Symlink("../..", filepath.Join(folder, "docs/2025/top")), // and two of them have very many
 	} {
 		if err != nil {
 			t.Fatal(err)
@@ -104,7 +103,7 @@ func TestFindAndSize(t *testing.T) {
 
 	// A link on this computer that somebody names leads to its folder. One to a file is no folder, and nothing to add up either.
 	links := t.TempDir()
-	if err := errors.Join(os.Symlink(filepath.Join(folder, "photos"), filepath.Join(links, "photos")), os.Symlink(filepath.Join(folder, "readme"), filepath.Join(links, "readme"))); err != nil {
+	if err := errors.Join(plain.Symlink(filepath.Join(folder, "photos"), filepath.Join(links, "photos")), plain.Symlink(filepath.Join(folder, "readme"), filepath.Join(links, "readme"))); err != nil {
 		t.Fatal(err)
 	}
 	if out, _ = run(0, "size", filepath.Join(links, "photos")); out != "2.9 KiB in 2 files and 1 folder\n" {
@@ -116,7 +115,7 @@ func TestFindAndSize(t *testing.T) {
 		}
 	}
 	// What the walk through a folder leaves out counts if it is named too, and nothing else does.
-	if err := errors.Join(os.Symlink(filepath.Join(folder, "photos"), filepath.Join(folder, "bin/link")), syscall.Mkfifo(filepath.Join(folder, "bin/pipe"), 0o600)); err != nil {
+	if err := errors.Join(plain.Symlink(filepath.Join(folder, "photos"), filepath.Join(folder, "bin/link")), plain.Mkfifo(filepath.Join(folder, "bin/pipe"), 0o600)); err != nil {
 		t.Fatal(err)
 	}
 	if out, _ = run(0, "size", folder+"/bin/link", folder+"/bin"); out != "2.9 KiB in 2 files and 1 folder\n" {
@@ -127,7 +126,7 @@ func TestFindAndSize(t *testing.T) {
 			t.Errorf("the size of a folder and of %s in it: %s%s", name, out, errOut)
 		}
 	}
-	if err := errors.Join(os.Remove(filepath.Join(folder, "bin/link")), os.Remove(filepath.Join(folder, "bin/pipe"))); err != nil {
+	if err := errors.Join(plain.Remove(filepath.Join(folder, "bin/link")), plain.Remove(filepath.Join(folder, "bin/pipe"))); err != nil {
 		t.Fatal(err)
 	}
 	// The outer folder first, and then what is in it.
@@ -148,10 +147,10 @@ func TestFindAndSize(t *testing.T) {
 		return // who may read everything
 	}
 	private := filepath.Join(folder, "private")
-	if err := os.Chmod(private, 0); err != nil {
+	if err := plain.Chmod(private, 0); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Chmod(private, 0o700)
+	defer plain.Chmod(private, 0o700)
 	for _, place := range []string{id + ":", folder} {
 		out, errOut := run(1, "find", place, "secret")
 		if out != "" || !strings.Contains(errOut, "private: ") || !strings.Contains(errOut, "Warning: 1 folder was not read, or not wholly\n") {
@@ -197,7 +196,7 @@ func TestFindAndSizeOnRealServers(t *testing.T) {
 		out, _, _ := p.run("", "find", p.connection+":docs", "*.txt", "--files")
 		wantInAnyOrder(t, "files with odd names", out, p.connection+":docs/2025/İstanbul ışık.txt", p.connection+":docs/a b/c#d%20.txt")
 		if s.program == "vsftpd" {
-			if text, err := os.ReadFile(log); err != nil || !strings.Contains(string(text), "CONNECT") || strings.Contains(string(text), "refused") {
+			if text, err := plain.ReadFile(log); err != nil || !strings.Contains(string(text), "CONNECT") || strings.Contains(string(text), "refused") {
 				t.Errorf("the server had to refuse connections, %v: %.2000s", err, text)
 			}
 		}
@@ -254,12 +253,12 @@ func TestFindVeryMany(t *testing.T) {
 	e, folder, want := start(t), t.TempDir(), map[string]bool{}
 	for i := range 25_000 {
 		if i%1000 == 0 {
-			if err := os.Mkdir(filepath.Join(folder, fmt.Sprintf("d%02d", i/1000)), 0o700); err != nil {
+			if err := plain.Mkdir(filepath.Join(folder, fmt.Sprintf("d%02d", i/1000)), 0o700); err != nil {
 				t.Fatal(err)
 			}
 		}
 		path := filepath.Join(folder, fmt.Sprintf("d%02d/f%05d", i/1000, i))
-		if err := os.WriteFile(path, nil, 0o600); err != nil {
+		if err := plain.WriteFile(path, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		want[path] = true

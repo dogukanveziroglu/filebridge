@@ -70,6 +70,8 @@ TestUnmountBeforeTheRename 10 TestDamagedList 10 TestStopAtEveryPointOfTheSecond
 TestStoreCrashAtEveryPoint 470 TestStoreCancelAtEveryPoint 165 TestStoreModel 75 TestVisitModel 23
 TestEraseBesideAFileThatIsGoneAtEveryPoint 177 TestSendModel 163 TestVolumeModel 84 TestManyDoubts 34 TestManySaves 21
 TestEraseVeryMany 18 TestSendCrash 15 TestProgramCrash 13
+TestSendModelThroughLenses 160 TestDoubtModelThroughLenses 140 TestVolumeModelEncrypted 124 TestVaultModel 113 TestMoveModelThroughLenses 108
+TestVolumeModelCombined 95 TestOriginalsModelThroughLenses 45 TestNoConnectionLeftBesideALens 16
 
 internal/acceptance:
 TestUploadsBreakOffOnGuardedServers 40 TestRoundTripOnGuardedServers 21 TestServersWithFewConnections 16
@@ -87,6 +89,7 @@ TestAllTroubleAtOnceDuringAMove 105 TestConnectionBreaksAtTheSameRequest 83 Test
 TestNoSpaceAtTheTargetOfAMove 38 TestCutConnectionsDuringAMoveBetweenServers 30
 TestTroubleInAnObjectStore 1200 TestSilentObjectStore 500 TestKilledInAnObjectStore 350 TestCancelledInAnObjectStore 110
 TestKilledOnRealServers 250 TestObjectStoreOnRealServers 60 TestLockedFilesOnRealServers 5 TestRealObjectStoresAndAnotherConnection 10
+TestKilledInAnEncryptedFolder 120 TestEncryptedFolder 25 TestSettingsOfRcloneWithEverythingInThem 10
 TestFindThroughAnOutage 45 TestFindWithManyRequests 20 TestFindVeryMany 10
 TestDropWithAFailure 40 TestKilledDuringADrop 20
 TestManyFilesInAnObjectStore 90 TestObjectStoreIsAway 60 TestPauseAndCancelInAnObjectStore 50 TestCancelledDuringTheTryOut 20
@@ -172,12 +175,27 @@ programs() { # NUMBER OF
 			TestEmptyTheTrashOfOneMove TestWrittenIntoAnOriginalInTheTrash TestMovesBetweenConnectionsInTheWay \
 			TestOriginalsThatChangeMeanwhileStay TestMoveBetweenTwoWaysToOneFolder TestLinksOnAServerGoWithoutWhatTheyLeadTo \
 			TestMoveBetweenConnectionsWithAMountedDisk TestQuestionBeforeManyCopiesInAnObjectStore TestQuestionWithoutASizeInAnObjectStore \
-			TestMoveFromRealServers TestMoveToRealServers TestFindAndSizeOnRealServers TestDropsOnAFullDisk
+			TestMoveFromRealServers TestMoveToRealServers TestFindAndSizeOnRealServers TestDropsOnAFullDisk \
+			TestEncryptedFolder TestEncryptedFolderOnRealServers TestEncryptedFolderInAnObjectStore TestKilledInAnEncryptedFolder TestEncryptedFolderWithAWrongPassword TestPasswordOfAnEncryptedFolderStays \
+			TestFolderThatOthersNeedStays TestMoveIntoAnEncryptedFolder TestMoveBetweenFoldersSideBySide TestSettingsOfRcloneWithEverythingInThem
 		local server
 		for server in MinIO Versity; do
 			need programs TestObjectStoreOnRealServers/$server TestKilledOnRealServers/$server TestRealObjectStoresAndAnotherConnection/$server \
 				TestLockedFilesOnRealServers/$server
 		done
+	fi
+}
+
+# lens runs the tests about files once more, through a connection that is built on another one: an alias, or an encrypted folder with
+# hidden or with readable names. See lensVariable in internal/acceptance/places_test.go. The race detector knows only the tests and not the program, so it says nothing new here.
+lens() { # KIND
+	local files tests
+	files=$(cd internal/acceptance && grep -lE 'onThisComputer|overSFTP|atEveryPlace|overEverySFTP|onEveryRoad' *_test.go) &&
+		tests=$(cd internal/acceptance && grep -hoE '^func Test([^a-z(][^(]*)?[(]' $files | cut -c6- | tr -d '(' | grep -vE '^TestMain$|^TestVolume|InBrowser$') || exit 1
+	RACE='' FILEBRIDGE_LENS=$1 start "lens-$1" packages -run "^($(echo $tests | tr ' ' '|'))\$" ./internal/acceptance
+	if linux; then
+		need "lens-$1" TestMoveRenameDeleteAndPutBack TestDeleteForGood TestReplaceAFolder TestMoveBetweenConnections TestKilledDuringAMove \
+			TestKilledWhileFilesAreReplaced TestKilledDuringAMoveToAnotherConnection TestAnswerToARenameIsLost
 	fi
 }
 
@@ -247,7 +265,7 @@ mounts() {
 		TestVolumeWithProgramsThatSave TestVolumeIsLikeADisk TestVolumeOfAnEngineKilledWhileProgramsSave \
 		TestVolumeWithSomebodyElseAndAnOutage TestVolumeWithAProgramThatGoesOn TestVolumeWithAKilledProgram TestVolumeStopsAtLinks TestVolumeWithLinks \
 		TestEndedSaverIsGone TestLockedWhileTheDiskIsBusy TestCreateOfWhatIsThere TestNamesThatAreTooLong TestRoomToSave TestVolumeWithALargeFile \
-		TestVolumeKeepsRights TestVolumeWithoutRights TestVolumeWithASlashInAName TestVolumeOnAnFTPServer TestVolumeOfAServerThatMoves TestVolumeWhereFilesChangePlaces"
+		TestVolumeKeepsRights TestVolumeWithoutRights TestVolumeWithASlashInAName TestVolumeOnAnFTPServer TestVolumeOfAServerThatMoves TestVolumeWithDamagedFiles TestVolumeWhereFilesChangePlaces TestVolumesOverOnePlace TestVolumesWhereFilesChangePlaces"
 	need mounts $tests TestSomethingElseOnTop TestFolderOfAVolumeElsewhere TestAbortLeavesOthersAlone TestCleanUpLeavesOthersAlone \
 		TestContainerHasACopyOfTheMount TestSomethingElseAtThePlace TestCleanUpBelowAnotherMount TestProgramUsesTheVolumeAtItsSecondPlace TestFullDiskOfTheSystem
 	if [ -n "${GITHUB_ACTIONS:-}" ]; then
@@ -277,7 +295,7 @@ others() {
 	fi
 }
 
-[ $# -gt 0 ] || set -- queue state programs rcl others
+[ $# -gt 0 ] || set -- queue state programs lens-alias lens-crypt lens-readable rcl others
 for part; do
 	case $part in
 	queue | programs | rcl-files) "${part/-/_}" 1 1 ;;
@@ -287,6 +305,7 @@ for part; do
 		all_shares "$name" "$number" "$of"
 		"${name/-/_}" "$number" "$of"
 		;;
+	lens-alias | lens-crypt | lens-readable) lens "${part#lens-}" ;;
 	rcl) rcl_rest && rcl_files 1 1 ;;
 	state | rcl-rest | mounts | others) "${part/-/_}" ;;
 	*) echo "there is no part $part" >&2 && exit 2 ;;

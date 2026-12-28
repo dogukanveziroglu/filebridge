@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -124,7 +125,15 @@ func TestVolumeWithProgramsThatSave(t *testing.T) {
 	t.Parallel()
 	t.Run("SFTP", func(t *testing.T) {
 		t.Parallel()
-		programsSave(t, func(dir string) map[string]string { return testssh.Start(t, testssh.Config{Dir: dir}).Options() })
+		programsSave(t, onServer)
+	})
+	t.Run("an encrypted folder", func(t *testing.T) {
+		t.Parallel()
+		programsSave(t, inEncryptedFolder)
+	})
+	t.Run("an encrypted folder with readable names", func(t *testing.T) {
+		t.Parallel()
+		programsSave(t, inReadableFolder)
 	})
 	t.Run("SFTP with OpenSSH", func(t *testing.T) {
 		t.Parallel()
@@ -132,12 +141,46 @@ func TestVolumeWithProgramsThatSave(t *testing.T) {
 		if program == "" {
 			t.Skip("the program of OpenSSH for files is not installed")
 		}
-		programsSave(t, func(dir string) map[string]string { return startDiskServer(t, dir, program).options() })
+		programsSave(t, func(e *engine, dir string) string {
+			return e.addTrustedWith(startDiskServer(t, dir, program).options())
+		})
 	})
 }
 
-// programsSave runs all of them. serves starts a server for a folder.
-func programsSave(t *testing.T, serves func(dir string) map[string]string) {
+// onServer starts a server for a folder of the disk, and returns the connection to it.
+func onServer(e *engine, dir string) string {
+	e.t.Helper()
+	return e.addTrusted(testssh.Start(e.t, testssh.Config{Dir: dir}))
+}
+
+// inEncryptedFolder does the same for an encrypted folder there, and lets the test read it.
+func inEncryptedFolder(e *engine, dir string) string {
+	e.t.Helper()
+	p := &place{engine: e, root: dir, connection: onServer(e, dir), remote: true}
+	return p.newVault("").connection
+}
+
+// inReadableFolder does the same for one in which the server sees the names. A file and a folder of one name are two things there.
+func inReadableFolder(e *engine, dir string) string {
+	e.t.Helper()
+	p := &place{engine: e, root: dir, connection: onServer(e, dir), remote: true}
+	return p.newVaultWith("", readableNames).connection
+}
+
+// withEach runs a test with a server and with encrypted folders there.
+func withEach(t *testing.T, test func(t *testing.T, connect func(e *engine, dir string) string)) {
+	t.Helper()
+	t.Parallel()
+	for name, connect := range map[string]func(e *engine, dir string) string{"SFTP": onServer, "an encrypted folder": inEncryptedFolder, "with readable names": inReadableFolder} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			test(t, connect)
+		})
+	}
+}
+
+// programsSave runs all of them. connect returns the connection for a folder of the disk.
+func programsSave(t *testing.T, connect func(e *engine, dir string) string) {
 	e, home := startAtHome(t)
 	dir, disk, source := t.TempDir(), t.TempDir(), t.TempDir()
 	made := time.Date(2021, 2, 3, 4, 5, 6, 0, time.UTC)
@@ -153,7 +196,7 @@ func programsSave(t *testing.T, serves func(dir string) map[string]string) {
 			t.Fatal(err)
 		}
 	}
-	v := e.mounted(e.addTrustedWith(serves(dir)), "--name", "NAS", "--write")
+	v := e.mounted(connect(e, dir), "--name", "NAS", "--write")
 	if v.ReadOnly {
 		t.Fatalf("mounted as %+v", v)
 	}
@@ -190,7 +233,7 @@ func programsSave(t *testing.T, serves func(dir string) map[string]string) {
 	}
 	compareTrees(t, "the server at the end", texts(t, dir), texts(t, disk))
 	compareTrees(t, "the folder at the end", texts(t, v.Place), texts(t, disk))
-	if info, err := os.Stat(filepath.Join(dir, "tar", "tree", "one")); err != nil || !info.ModTime().Equal(made) {
+	if info, err := plain.Stat(filepath.Join(dir, "tar", "tree", "one")); err != nil || !info.ModTime().Equal(made) {
 		t.Errorf("the server has not the time of a file: %v, %v", info, err)
 	}
 	out, errOut, code := e.run("", "unsent")
@@ -273,13 +316,15 @@ while True:
 // The engine is killed again and again while programs save, or ends in good order, as at a logout. Whatever a program has seen succeed is at
 // the server, whole, or it is in the list with all of its content.
 func TestVolumeOfAnEngineKilledWhileProgramsSave(t *testing.T) {
-	t.Parallel()
+	withEach(t, killedWhileProgramsSave)
+}
+
+func killedWhileProgramsSave(t *testing.T, connect func(e *engine, dir string) string) {
 	e, home := startAtHome(t)
 	dir := t.TempDir()
-	server := testssh.Start(t, testssh.Config{Dir: dir})
-	v := e.mounted(e.addTrusted(server), "--name", "NAS", "--write", "--at-start") // or it only comes back after a crash
-	saved, perhaps := map[string]string{}, map[string]string{}                     // perhaps has the last step of a program, which has ended with an error
-	var added []string                                                             // the lines of the log
+	v := e.mounted(connect(e, dir), "--name", "NAS", "--write", "--at-start") // or it only comes back after a crash
+	saved, perhaps := map[string]string{}, map[string]string{}                // perhaps has the last step of a program, which has ended with an error
+	var added []string                                                        // the lines of the log
 	for round := range 8 {
 		var programs []*exec.Cmd
 		var logs []string
@@ -502,11 +547,13 @@ both("everything at the end", look)
 // A program does random things in a folder of a server and in one on a disk, and sees the same each time. The server has the same at the
 // end. Meanwhile the queue sends what it can, so each thing also meets files that are at the server, or on their way.
 func TestVolumeIsLikeADisk(t *testing.T) {
-	t.Parallel()
+	withEach(t, isLikeADisk)
+}
+
+func isLikeADisk(t *testing.T, connect func(e *engine, dir string) string) {
 	e, _ := startAtHome(t)
 	dir, disk := t.TempDir(), t.TempDir()
-	server := testssh.Start(t, testssh.Config{Dir: dir})
-	v := e.mounted(e.addTrusted(server), "--name", "NAS", "--write")
+	v := e.mounted(connect(e, dir), "--name", "NAS", "--write")
 	first, programs := 1, 6
 	if text := os.Getenv("FILEBRIDGE_MODEL_FIRST"); text != "" {
 		fmt.Sscan(text, &first)
@@ -565,6 +612,63 @@ os.kill(os.getpid(), signal.SIGKILL)' "$M/text"; :`)
 	if got := texts(t, dir)["text"]; len(got) != 5000 {
 		t.Errorf("the server has %d bytes", len(got))
 	}
+}
+
+// After a power failure, the server has the names and the times of some files, and only a part of what was in them. Programs save there again as if
+// the files were whole, also in an encrypted folder, where nobody can say any more how long they were. Nobody else has changed them, so nothing is a
+// conflict.
+func TestVolumeWithDamagedFiles(t *testing.T) {
+	withEach(t, func(t *testing.T, connect func(e *engine, dir string) string) {
+		e, _ := startAtHome(t)
+		dir := t.TempDir()
+		v := e.mounted(connect(e, dir), "--name", "NAS", "--write")
+		sh(t, v, `cd "$M" && for name in a b c d; do seq 100 >$name; done`)
+		if left := e.sent(); len(left) > 0 {
+			t.Fatalf("not sent: %+v", left)
+		}
+		for name, content := range stored(t, dir) {
+			if file := filepath.Join(dir, name); len(content) > 40 {
+				old := time.Now().Add(-time.Hour)
+				if err := errors.Join(os.Truncate(file, 40), os.Chtimes(file, old, old)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		var shown int64
+		for _, name := range []string{"a", "b", "c", "d"} {
+			for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
+				info, err := os.Stat(filepath.Join(v.Place, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if shown = info.Size(); shown <= 40 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("%s still has %d bytes in the folder", name, shown)
+				}
+			}
+		}
+		if shown == 0 { // it is encrypted, so nobody can read what is left
+			if got := sh(t, v, `cd "$M" && (echo more >>d) 2>&1; cat d 2>&1`); strings.Count(got, "Input/output error") != 2 {
+				t.Errorf("a program that adds something to a damaged file hears %s", got)
+			}
+		}
+		if got := sh(t, v, `cd "$M" && echo one >a && echo two >b.new && cp b.new b && rm b.new && for i in 1 2; do echo $i >c.new && mv c.new c || exit; done && rm d && ls`); got != "a\nb\nc\n" {
+			t.Errorf("the programs say %s", got)
+		}
+		if left := e.sent(); len(left) > 0 {
+			t.Errorf("not sent: %+v", left)
+		}
+		if got := sh(t, v, `cd "$M" && ls && cat *`); got != "a\nb\nc\none\ntwo\n2\n" {
+			t.Errorf("in the folder are %s", got)
+		}
+		for name, want := range map[string]string{"a": "one\n", "b": "two\n", "c": "2\n"} { // the old ones in the trash do not open
+			if got := readFile(t, filepath.Join(dir, name)); got != want {
+				t.Errorf("at the server, %s has %q", name, got)
+			}
+		}
+	})
 }
 
 // What a program saves while somebody else changes the same file, what it deletes, and what it saves while the server is away: all of it is
@@ -711,8 +815,8 @@ open(path, "w").write(text + "from here\n")' "$M/letter.txt"`
 
 // Files with one size and one time, as from an archive, take each other's places, also with their folders, and programs change them and read them on.
 // In between, people do the same in the window, the engine starts anew, or somebody else puts an old file back. Whatever the order is, and however long
-// the system remembers a name, everybody gets what a disk would have. All of it is random. FILEBRIDGE_MODEL_RUNS sets the number of runs, and
-// FILEBRIDGE_MODEL_FIRST the first one.
+// the system remembers a name, everybody gets what a disk would have. All of it is random. Two of three runs go through an encrypted folder, and there
+// people also work past it, with the names that the server has. FILEBRIDGE_MODEL_RUNS sets the number of runs, and FILEBRIDGE_MODEL_FIRST the first one.
 func TestVolumeWhereFilesChangePlaces(t *testing.T) {
 	t.Parallel()
 	first, _ := strconv.Atoi(os.Getenv("FILEBRIDGE_MODEL_FIRST"))
@@ -726,10 +830,10 @@ func TestVolumeWhereFilesChangePlaces(t *testing.T) {
 			e, _ := startAtHome(t)
 			p := &changingPlaces{engine: e, random: rand.New(rand.NewPCG(uint64(seed), 11)), folders: []string{t.TempDir(), t.TempDir()},
 				names: []string{"d1/a", "d1/b", "d1/c", "d2/a", "d2/b", "d2/c"}}
+			p.connects(seed)
 			for i := range p.names {
 				p.puts(i)
 			}
-			p.connection = e.addTrustedWith(testssh.Start(t, testssh.Config{Dir: p.folders[0]}).Options())
 			v := e.mounted(p.connection, "--name", "NAS", "--write")
 			for round := range 3 {
 				if round > 0 {
@@ -760,7 +864,23 @@ type changingPlaces struct {
 	folders    []string // that of the server, and the other one
 	names      []string
 	connection string
+	server     string // the connection on which an encrypted folder is built
+	second     string // another connection to the same place, or "", with the folder there and its volume
+	part       string
+	other      wire.Volume
 	said       []string // what was done in between
+}
+
+// connects makes the connection: two of three are encrypted folders.
+func (p *changingPlaces) connects(seed int) {
+	p.t.Helper()
+	p.connection = []func(e *engine, dir string) string{onServer, inEncryptedFolder, inReadableFolder}[seed%3](p.engine, p.folders[0])
+	var is wire.Connection
+	if err := p.do(http.MethodGet, "/v1/connections/"+p.connection, nil, &is); err != nil {
+		p.t.Fatal(err)
+	} else if len(is.BuildsOn) > 0 {
+		p.server = is.BuildsOn[0].Connection
+	}
 }
 
 // puts gives a file its first content and its first time.
@@ -769,7 +889,7 @@ func (p *changingPlaces) puts(i int) {
 	packed := time.Date(2021, 2, 3, 4, 5, 6, 0, time.UTC)
 	for _, folder := range p.folders {
 		full := filepath.Join(folder, p.names[i])
-		if err := errors.Join(os.MkdirAll(filepath.Dir(full), 0o700), os.WriteFile(full, fmt.Appendf(nil, "%02d\n", 90+i), 0o600), os.Chtimes(full, packed, packed)); err != nil {
+		if err := errors.Join(plain.MkdirAll(filepath.Dir(full), 0o700), plain.WriteFile(full, fmt.Appendf(nil, "%02d\n", 90+i), 0o600), plain.Chtimes(full, packed, packed)); err != nil {
 			p.t.Fatal(err)
 		}
 	}
@@ -778,23 +898,33 @@ func (p *changingPlaces) puts(i int) {
 // meanwhile does what no program in the folder does, and returns the volume by then.
 func (p *changingPlaces) meanwhile(v wire.Volume) wire.Volume {
 	p.t.Helper()
+	key, _, isSealed := vaultOf(filepath.Join(p.folders[0], "x"))
 	swaps := func(folder, one, two string) {
+		isPast := isSealed && folder != "" && p.random.IntN(2) == 0 // the folders can have a trash of the other connection in them, and stay then
 		for _, step := range [][2]string{{one, "t"}, {two, one}, {"t", two}} {
-			if _, errOut, code := p.run("", "rename", p.connection+":"+folder+step[0], step[1]); code != 0 {
+			if isPast {
+				in := wire.Location{Connection: p.server, Path: key.name("", strings.TrimSuffix(folder, "/"), true)}
+				from := wire.Location{Connection: p.server, Path: path.Join(in.Path, key.name(folder, step[0], false))}
+				p.complete(p.begin(wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(from), Target: &in, Name: key.name(folder, step[1], false), Unencrypted: true}))
+			} else if _, errOut, code := p.run("", "rename", p.connection+":"+folder+step[0], step[1]); code != 0 {
 				p.t.Fatal(errOut)
 			}
 			if err := os.Rename(filepath.Join(p.folders[1], folder, step[0]), filepath.Join(p.folders[1], folder, step[1])); err != nil {
 				p.t.Fatal(err)
 			}
 		}
-		p.said = append(p.said, "people swap "+folder+one+" and "+two)
+		p.said = append(p.said, fmt.Sprintf("people swap %s%s and %s, past the encrypted folder: %t", folder, one, two, isPast))
 		time.Sleep(1100 * time.Millisecond) // so long, the system shows what was there
 	}
 	isThere := func(name string) bool {
 		_, err := os.Lstat(filepath.Join(p.folders[1], name))
 		return err == nil
 	}
-	switch p.random.IntN(4) {
+	what := p.random.IntN(4)
+	if what == 0 && p.second != "" {
+		what = 1 // the folders can have a trash of the other connection in them, too
+	}
+	switch what {
 	case 0:
 		swaps("", "d1", "d2")
 	case 1:
@@ -808,21 +938,25 @@ func (p *changingPlaces) meanwhile(v wire.Volume) wire.Volume {
 			p.t.Fatalf("the engine ended with code %d", code)
 		}
 		p.launch()
-		v = p.mounted(p.connection, "--name", "NAS", "--write")
+		v = p.mountedBoth()
 		fallthrough // because then nobody remembers which numbers were given
 	case 3:
 		if i := p.random.IntN(len(p.names)); !isThere(p.names[i]) {
 			p.puts(i)
 			p.said = append(p.said, "somebody puts "+p.names[i]+" back")
-			sh(p.t, v, `for i in $(seq 600); do [ -e "$M/$1" ] && exit; sleep 0.1; done`, p.names[i]) // a volume does not hear of that at once
+			for _, v := range p.volumes(v) { // which do not hear of that at once
+				sh(p.t, v, `for i in $(seq 600); do [ -e "$M/$1" ] && exit; sleep 0.1; done`, p.names[i])
+			}
 		}
 	}
 	return v
 }
 
+// filesFromAnArchive is the time that all of them have.
+const filesFromAnArchive = "2021-02-03 04:05:06 UTC"
+
 // script is what programs do in one round. Most often another one does what changes a file, as if somebody typed it.
 func (p *changingPlaces) script(round int) string {
-	const packed = "2021-02-03 04:05:06 UTC"
 	var script strings.Builder
 	say := func(format string, args ...any) { fmt.Fprintf(&script, format+"\n", args...) }
 	say(`cd "$M"; exec 2>&1`)
@@ -836,26 +970,7 @@ func (p *changingPlaces) script(round int) string {
 			say("sleep 1.1") // the system has forgotten all names by then
 		}
 		one, two := p.names[p.random.IntN(len(p.names))], p.names[p.random.IntN(len(p.names))]
-		both := fmt.Sprintf("[ ! -e %s ] || [ %s = %s ]", one, one, two)
-		switch p.random.IntN(13) {
-		case 0, 1, 2:
-			say("%s || [ ! -e %s ] || { mv %s t; mv %s %s; mv t %s; }", both, two, one, two, one, two)
-		case 3:
-			say("mv d1 t; mv d2 d1; mv t d2")
-		case 4:
-			say("%s || { rm -f %s; mv %s %s; }", both, two, one, two)
-		case 5:
-			say("%s || cp -p %s %s", both, one, two)
-		case 6:
-			say("rm -f %s", one)
-		case 7:
-			say("[ ! -e %s ] || sh -c 'echo %d >>%s'", one, number, one)
-		case 8:
-			save := fmt.Sprintf("echo %d%d >%s", round, number, one)
-			if number%2 == 0 {
-				save = "sh -c '" + save + "'"
-			} // or the shell does it itself, which has seen other files at this place before
-			say("%s; touch -d '%s' %s", save, packed, one)
+		switch what := p.random.IntN(13); what {
 		case 9:
 			if isOpen = !isOpen; isOpen {
 				say("[ -e %s ] || sh -c 'echo new >%s'; exec 3<%s", one, one, one)
@@ -869,11 +984,37 @@ func (p *changingPlaces) script(round int) string {
 				say("echo late %d >&4; exec 4>&-", number)
 			}
 		default:
-			say("cat %s %s", one, two)
+			say("%s", p.step(what, round, number, one, two))
 		}
 	}
 	say("for f in %s; do echo $f; cat $f; done", all)
 	return script.String()
+}
+
+// step is one step of such a script. what is a random number below 9, or anything else for a look.
+func (p *changingPlaces) step(what, round, number int, one, two string) string {
+	both := fmt.Sprintf("[ ! -e %s ] || [ %s = %s ]", one, one, two)
+	switch what {
+	case 0, 1, 2:
+		return fmt.Sprintf("%s || [ ! -e %s ] || { mv %s t; mv %s %s; mv t %s; }", both, two, one, two, one, two)
+	case 3:
+		return "mv d1 t; mv d2 d1; mv t d2"
+	case 4:
+		return fmt.Sprintf("%s || { rm -f %s; mv %s %s; }", both, two, one, two)
+	case 5:
+		return fmt.Sprintf("%s || cp -p %s %s", both, one, two)
+	case 6:
+		return "rm -f " + one
+	case 7:
+		return fmt.Sprintf("[ ! -e %s ] || sh -c 'echo %d >>%s'", one, number, one)
+	case 8:
+		save := fmt.Sprintf("echo %d%d >%s", round, number, one)
+		if number%2 == 0 {
+			save = "sh -c '" + save + "'"
+		} // or the shell does it itself, which has seen other files at this place before
+		return fmt.Sprintf("%s; touch -d '%s' %s", save, filesFromAnArchive, one)
+	}
+	return fmt.Sprintf("cat %s %s", one, two)
 }
 
 // Programs of one computer change the same files one after the other, and each of them has seen another version of it. The last one wins, as on a disk, and
@@ -939,7 +1080,7 @@ f.seek(0); f.truncate(); f.write("all of it"); f.close(); print(open("c").read()
 }
 
 // Programs work with files that have the character ／ in their names. SFTP servers have a quote sign in front of it in a path, and the others do
-// not. Whoever looks at the server finds the names that a disk would have.
+// not. In an encrypted folder, the two are two names. Whoever looks at the server finds the names that a disk would have.
 func TestVolumeWithASlashInAName(t *testing.T) {
 	t.Parallel()
 	servers := map[string]func(t *testing.T, e *engine) (connection, root string){
@@ -951,6 +1092,12 @@ func TestVolumeWithASlashInAName(t *testing.T) {
 			root := t.TempDir()
 			return e.add("webdav", "", map[string]string{"url": startDavServer(t, root).URL, "user": "me", "pass": "dav-pass-1"}), root
 		},
+	}
+	for name, connect := range map[string]func(e *engine, dir string) string{"an encrypted folder": inEncryptedFolder, "with readable names": inReadableFolder} {
+		servers[name] = func(t *testing.T, e *engine) (string, string) {
+			root := t.TempDir()
+			return connect(e, root), root
+		}
 	}
 	for _, name := range []string{"Samba", "vsftpd", "ProFTPD"} {
 		servers[name] = func(_ *testing.T, e *engine) (string, string) {
@@ -974,6 +1121,9 @@ func TestVolumeWithASlashInAName(t *testing.T) {
 				`cat 1／2.txt; echo "something longer" >1／2.txt; sleep 1.2; stat -c %s 1／2.txt; cat 1／2.txt`,
 				`echo "as editors save" >tmp && mv tmp 1／2.txt; cat 1／2.txt; echo a >3／4.txt; mkdir 5／6 && echo b >5／6/7／8; cat 5／6/7／8`,
 				`mv 1／2.txt 1／2.txt~ && echo "as vim does it" >1／2.txt && rm 1／2.txt~; mv 5／6 9／10; rm 3／4.txt; ls; cat 1／2.txt 9／10/7／8`,
+				// What a program does right after a rename, before the kernel has looked at the new name once more.
+				`mkdir a b && echo in >a/in && echo x >b/x && mv a 1／a && echo new >1／a/new && mkdir 1／a/sub && mv b 1／b && rm -r 1／b; ls; ls 1／a`,
+				`mv 1／a 5／a && rm 5／a/in && echo more >>5／a/new; mv 1／2.txt 7.txt && mv 7.txt 6／7.txt && echo more >>6／7.txt; ls; ls 5／a; cat 5／a/new 6／7.txt`,
 				// Two files with one size and one time swap their names, and no program gets the content of the wrong one.
 				`cat one／ two／; mv one／ t && mv two／ one／ && mv t two／; cat one／ two／; sleep 1.2; cat one／ two／`,
 				`mv one／ t && mv two／ one／ && mv t two／; echo more >>one／; echo "even more" >>two／; cat one／ two／`,

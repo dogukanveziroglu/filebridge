@@ -52,14 +52,14 @@ func (p *place) onlyOurs() {
 	isOurs := func(full string) bool {
 		return slices.ContainsFunc(ours, func(folder string) bool { return strings.HasPrefix(full, folder+"/") })
 	}
-	err = filepath.WalkDir(p.root, func(full string, d fs.DirEntry, err error) error {
+	err = plain.WalkDir(p.root, func(full string, d fs.DirEntry, err error) error {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil // another transfer has taken it away
 		}
 		if err != nil || d.Type()&fs.ModeSymlink == 0 {
 			return err
 		}
-		target, err := os.Readlink(full)
+		target, err := plain.Readlink(full)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
@@ -235,12 +235,12 @@ func placesOf(entries []wire.TrashEntry) (places []string) {
 func (p *place) awaitGone(folder string) {
 	p.t.Helper()
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(5 * time.Millisecond) {
-		_, err := os.Lstat(p.disk(folder))
+		_, err := plain.Lstat(p.disk(folder))
 		if errors.Is(err, fs.ErrNotExist) {
 			return
 		}
 		if err != nil || time.Now().After(deadline) {
-			left, _ := os.ReadDir(p.disk(folder))
+			left, _ := plain.ReadDir(p.disk(folder))
 			p.t.Fatalf("%q is still there, with %v, %v", folder, left, err)
 		}
 	}
@@ -252,8 +252,12 @@ func (p *place) awaitGone(folder string) {
 func TestDeleteForGood(t *testing.T) {
 	atEveryPlace(t, func(t *testing.T, p *place) {
 		p.makeThings()
+		deep := 200
+		if hidesNames() {
+			deep = 100 // the system takes paths of 4,096 bytes, and an encrypted name has at least 26
+		}
 		put(t, p.root, map[string]string{
-			"things/deep" + strings.Repeat("/d", 200) + "/the last one.txt": "deep",
+			"things/deep" + strings.Repeat("/d", deep) + "/the last one.txt": "deep",
 			"other/kept.txt": "kept", "other/kept/sub/a.txt": "kept too",
 		})
 		_, inOther := p.deletedNow("other/kept.txt", "other/kept")
@@ -263,7 +267,7 @@ func TestDeleteForGood(t *testing.T) {
 		for i, thing := range p.everything("things", "") {
 			changed := past.Add(time.Duration(i) * time.Hour)
 			names[changed.Unix()] = path.Base(thing.from)
-			if err := os.Chtimes(p.disk(thing.from), changed, changed); err != nil {
+			if err := plain.Chtimes(p.disk(thing.from), changed, changed); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -347,14 +351,14 @@ func TestDeleteForGoodFoldersThatAreOnlyToRead(t *testing.T) {
 	})
 	readOnly := []string{"docs/mod/a@v1/sub", "docs/mod/a@v1/empty", "docs/mod/a@v1", "precious"}
 	for _, folder := range readOnly {
-		if err := os.Chmod(p.disk(folder), 0o555); err != nil {
+		if err := plain.Chmod(p.disk(folder), 0o555); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Cleanup(func() { // or nobody could delete what is left after a failure
-		filepath.WalkDir(p.root, func(full string, d fs.DirEntry, err error) error {
+		plain.WalkDir(p.root, func(full string, d fs.DirEntry, err error) error {
 			if d.IsDir() {
-				os.Chmod(full, 0o700)
+				plain.Chmod(full, 0o700)
 			}
 			return nil
 		})
@@ -455,7 +459,7 @@ func TestDeleteForGoodThroughALink(t *testing.T) {
 		entries := p.inTrash("current/f.txt", "current/docs")
 		lead := func(target string) {
 			t.Helper()
-			if err := errors.Join(os.Remove(p.disk("current")), os.Symlink(target, p.disk("current"))); err != nil {
+			if err := errors.Join(plain.Remove(p.disk("current")), plain.Symlink(target, p.disk("current"))); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -495,10 +499,10 @@ func TestTrashThatWasExchangedForALink(t *testing.T) {
 			if test.whole {
 				exchanged = path.Dir(trash)
 			}
-			if err := errors.Join(os.Rename(p.disk(exchanged), p.disk(precious)), os.Symlink(test.link(precious), p.disk(exchanged))); err != nil {
+			if err := errors.Join(plain.Rename(p.disk(exchanged), p.disk(precious)), plain.Symlink(test.link(precious), p.disk(exchanged))); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := os.Stat(p.disk(trash + "/thesis.txt")); err != nil {
+			if _, err := plain.Stat(p.disk(trash + "/thesis.txt")); err != nil {
 				t.Fatalf("the link leads nowhere, so this test proves nothing: %v", err)
 			}
 			now := inventory(t, p.root)
@@ -515,7 +519,7 @@ func TestTrashThatWasExchangedForALink(t *testing.T) {
 				}
 			}
 
-			if err := errors.Join(os.Remove(p.disk(exchanged)), os.Rename(p.disk(precious), p.disk(exchanged))); err != nil {
+			if err := errors.Join(plain.Remove(p.disk(exchanged)), plain.Rename(p.disk(precious), p.disk(exchanged))); err != nil {
 				t.Fatal(err)
 			}
 			p.gone(p.erase(entries...), entries...)
@@ -553,12 +557,12 @@ func TestSomethingElseIsAtThePlace(t *testing.T) {
 			if c.after == nil {
 				continue
 			}
-			if err := os.RemoveAll(p.disk(places[name])); err != nil {
+			if err := plain.RemoveAll(p.disk(places[name])); err != nil {
 				t.Fatal(err)
 			}
 			put(t, p.disk(trash), c.after)
 			if !strings.HasPrefix(c.after["thing"], "->") {
-				if err := os.Chtimes(p.disk(places[name]), c.time, c.time); err != nil {
+				if err := plain.Chtimes(p.disk(places[name]), c.time, c.time); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -577,7 +581,7 @@ func TestSomethingElseIsAtThePlace(t *testing.T) {
 				if entry.Problem == nil || entry.Problem.Code != wire.CodeChanged || entry.Incomplete {
 					t.Errorf("%s: the list says %+v, %+v", name, entry, entry.Problem)
 				}
-				if info, err := os.Lstat(p.disk(places[name])); err != nil || info.Mode().IsRegular() && (entry.Size == nil || *entry.Size != info.Size()) ||
+				if info, err := plain.Lstat(p.disk(places[name])); err != nil || info.Mode().IsRegular() && (entry.Size == nil || *entry.Size != info.Size()) ||
 					entry.Kind == nil || info.IsDir() != (*entry.Kind == wire.Folder) {
 					t.Errorf("%s: the list does not show what is there: %+v, %v", name, entry, err)
 				}
@@ -626,9 +630,9 @@ func TestMissingThingsStayInTheList(t *testing.T) {
 		// Somebody has emptied one trash without the engine. Another one has a new name, as if its disk
 		// were not mounted. In the third one, only a single thing is gone, and that is what was wanted.
 		err := errors.Join(
-			os.RemoveAll(p.disk("emptied/.filebridge-trash")),
-			os.Rename(p.disk("renamed/.filebridge-trash"), p.disk("renamed/away")),
-			os.Remove(p.disk(trash["one"]+"/a.txt")),
+			plain.RemoveAll(p.disk("emptied/.filebridge-trash")),
+			plain.Rename(p.disk("renamed/.filebridge-trash"), p.disk("renamed/away")),
+			plain.Remove(p.disk(trash["one"]+"/a.txt")),
 		)
 		if err != nil {
 			t.Fatal(err)
@@ -665,7 +669,7 @@ func TestMissingThingsStayInTheList(t *testing.T) {
 		inList("emptied", "renamed", "one", "fine")
 
 		// The disk is back.
-		if err := os.Rename(p.disk("renamed/away"), p.disk("renamed/.filebridge-trash")); err != nil {
+		if err := plain.Rename(p.disk("renamed/away"), p.disk("renamed/.filebridge-trash")); err != nil {
 			t.Fatal(err)
 		}
 		p.gone(p.erase(entries["renamed"]...), entries["renamed"]...)
@@ -769,7 +773,7 @@ func TestFolderWithSomethingNewInItStays(t *testing.T) {
 		if tr, err := p.askErase(request); wire.CodeOf(err) != wire.CodeChanged || !strings.Contains(err.Error(), file.Problem.Message) {
 			t.Fatalf("got %s, %v", summary(tr), err)
 		}
-		if got, err := os.ReadFile(p.disk(file.Place)); err != nil || string(got) != content {
+		if got, err := plain.ReadFile(p.disk(file.Place)); err != nil || string(got) != content {
 			t.Errorf("the new file has %q, %v", got, err)
 		}
 		request.Marks[file.ID] = file.Mark
@@ -856,13 +860,13 @@ func TestPlacesOfTheEngineAreNotDeletedForGood(t *testing.T) {
 	for _, m := range [][3]string{
 		{"real/engine", engineAt, "settings/engine"}, {"people/me", trash + "/two/me", "people/me"}, {"keys", trash + "/three/keys", "keys"},
 	} {
-		if err := os.Rename(p.disk(m[0]), p.disk(m[1])); err != nil {
+		if err := plain.Rename(p.disk(m[0]), p.disk(m[1])); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Remove(p.disk(m[2])); err != nil && !os.IsNotExist(err) {
+		if err := plain.Remove(p.disk(m[2])); err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(p.disk(m[1]), p.disk(m[2])); err != nil {
+		if err := plain.Symlink(p.disk(m[1]), p.disk(m[2])); err != nil {
 			t.Fatal(err)
 		}
 	}

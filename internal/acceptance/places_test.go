@@ -3,6 +3,8 @@
 package acceptance
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -36,14 +38,84 @@ type place struct {
 
 func onThisComputer(e *engine, root string) *place {
 	e.t.Helper()
-	return &place{engine: e, root: root, connection: e.add("local", root, nil)}
+	return &place{engine: e, root: root, connection: throughLens(e, root, e.add("local", plain.at(root), nil))}
 }
 
 // overSFTP starts a server for the place, with the files in the hands of the given program.
 func overSFTP(e *engine, root, program string) *place {
 	e.t.Helper()
-	server := startDiskServer(e.t, root, program)
-	return &place{engine: e, root: root, connection: e.addTrustedWith(server.options()), remote: true, server: server}
+	server := startDiskServer(e.t, plain.at(root), program)
+	return &place{engine: e, root: root, connection: throughLens(e, root, e.addTrustedWith(server.options())), remote: true, server: server}
+}
+
+// lensVariable puts a connection that is built on another one in front of every place, so that all tests about files go through it:
+//
+//	alias     a folder of another connection
+//	chain     five of them, one behind the other
+//	combine   a part of a connection that shows several folders side by side
+//	crypt     an encrypted folder; what is in it already is encrypted before
+//	readable  the same, with names that everybody can read
+//
+// Tests look at the disk through plain, which knows the key of the last two. What cannot pass with them is in notEncrypted.
+const lensVariable = "FILEBRIDGE_LENS"
+
+// throughLens returns the id of the connection through which a test uses another one, which shows the folder root.
+func throughLens(e *engine, root, id string) string {
+	e.t.Helper()
+	builtOn := func(typ string, on ...wire.Reference) string {
+		made, err := e.create(wire.NewConnection{Label: "through " + typ, Type: typ, BuildsOn: on})
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		return made.ID
+	}
+	switch kind := os.Getenv(lensVariable); kind {
+	case "":
+		return id
+	case "alias":
+		return builtOn("alias", wire.Reference{Connection: id})
+	case "chain":
+		for range 5 {
+			id = builtOn("alias", wire.Reference{Connection: id})
+		}
+		return id
+	case "combine":
+		all := builtOn("combine", wire.Reference{Connection: id, Name: "files"}, wire.Reference{Connection: wire.LocalID, Path: "nothing", Name: "other"})
+		return builtOn("alias", wire.Reference{Connection: all, Path: "files"})
+	case "crypt", "readable":
+		skipIfNotEncrypted(e.t)
+		settings := map[string]string{}
+		if kind == "readable" {
+			settings["filename_encryption"] = "off"
+		}
+		encryptFolder(e.t, root, vaultPassword, settings)
+		options := maps.Clone(settings)
+		options["password"] = vaultPassword
+		n := wire.NewConnection{Label: "through crypt", Type: "crypt", Options: options, BuildsOn: []wire.Reference{{Connection: id}}}
+		add := func() ([]byte, error) { // the only answer that may have the password
+			return e.Raw(e.t.Context(), http.MethodPost, "/v1/connections", n)
+		}
+		answer, err := add()
+		if wire.CodeOf(err) == wire.CodeExists { // another way to such a folder, or to one in it, is no new one if something there opens
+			const name = "for a moment"
+			put(e.t, root, map[string]string{name: "x"})
+			answer, err = add()
+			err = errors.Join(err, plain.Remove(filepath.Join(root, name)))
+		}
+		var made wire.Created
+		if err := errors.Join(err, json.Unmarshal(answer, &made)); err != nil {
+			e.t.Fatal(err)
+		}
+		e.secrets = append(e.secrets, vaultPassword)
+		if kind == "crypt" {
+			root := plain.at(root)
+			e.t.Cleanup(func() { nothingPlain(e.t, root) })
+		}
+		return made.ID
+	default:
+		e.t.Fatalf("%s=%s is not known", lensVariable, kind)
+		return ""
+	}
 }
 
 // atEveryPlace runs a test on this computer and over SFTP, each time with an engine of its own.
@@ -89,18 +161,26 @@ func (p *place) disk(path string) string { return filepath.Join(p.root, path) }
 // value that begins with -> makes a link. Every file gets a time in the past.
 func put(t *testing.T, root string, things map[string]string) {
 	t.Helper()
+	var all, links []string // the links come last, because their names can depend on what they lead to
 	for _, name := range slices.Sorted(maps.Keys(things)) {
+		if strings.HasPrefix(things[name], "-> ") {
+			links = append(links, name)
+		} else {
+			all = append(all, name)
+		}
+	}
+	for _, name := range append(all, links...) {
 		full, content := filepath.Join(root, name), things[name]
-		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+		if err := plain.MkdirAll(filepath.Dir(full), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		var err error
 		if target, ok := strings.CutPrefix(content, "-> "); ok {
-			err = os.Symlink(target, full)
+			err = plain.Symlink(target, full)
 		} else if strings.HasSuffix(name, "/") {
-			err = os.MkdirAll(full, 0o700)
-		} else if err = os.WriteFile(full, []byte(content), 0o600); err == nil {
-			err = os.Chtimes(full, past, past)
+			err = plain.MkdirAll(full, 0o700)
+		} else if err = plain.WriteFile(full, []byte(content), 0o600); err == nil {
+			err = plain.Chtimes(full, past, past)
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -119,7 +199,7 @@ const changedAt = " changed "
 func inventory(t *testing.T, root string, busy ...string) tree {
 	t.Helper()
 	all := tree{}
-	err := filepath.WalkDir(root, func(full string, d fs.DirEntry, err error) error {
+	err := plain.WalkDir(root, func(full string, d fs.DirEntry, err error) error {
 		if err != nil || full == root {
 			return err
 		}
@@ -140,7 +220,7 @@ func inventory(t *testing.T, root string, busy ...string) tree {
 			}
 			text += " " + content
 		case info.Mode()&fs.ModeSymlink != 0:
-			target, err := os.Readlink(full)
+			target, err := plain.Readlink(full)
 			if err != nil {
 				return err
 			}
@@ -392,7 +472,7 @@ var operationFolder = regexp.MustCompile(`^(\d{4}-\d\d-\d\d_\d{6})_([a-z0-9]{8,}
 func (p *place) trashOf(folder, id string) string {
 	p.t.Helper()
 	t, trash := p.transfer(http.MethodGet, id, ""), path.Join(folder, ".filebridge-trash")
-	entries, err := os.ReadDir(p.disk(trash))
+	entries, err := plain.ReadDir(p.disk(trash))
 	if err != nil {
 		p.t.Fatalf("there is no trash: %v", err)
 	}
@@ -416,11 +496,11 @@ func (p *place) trashOf(folder, id string) string {
 func (p *place) tidyTrash(folder string) {
 	p.t.Helper()
 	trash := p.disk(path.Join(folder, ".filebridge-trash"))
-	left, err := os.ReadDir(trash)
+	left, err := plain.ReadDir(trash)
 	// The engine removes them right after the transfer has ended.
 	for deadline := time.Now().Add(20 * time.Second); err == nil && !p.untidy && (len(left) != 0 || !p.remote) && time.Now().Before(deadline); {
 		time.Sleep(5 * time.Millisecond)
-		left, err = os.ReadDir(trash)
+		left, err = plain.ReadDir(trash)
 	}
 	if os.IsNotExist(err) {
 		return
@@ -428,11 +508,11 @@ func (p *place) tidyTrash(folder string) {
 	if p.untidy {
 		left = slices.DeleteFunc(left, func(operation fs.DirEntry) bool {
 			at := filepath.Join(trash, operation.Name())
-			err := os.Remove(at)
+			err := plain.Remove(at)
 			if err == nil || os.IsNotExist(err) { // the engine can be just at it
 				return true
 			}
-			in, listErr := os.ReadDir(at)
+			in, listErr := plain.ReadDir(at)
 			p.t.Logf("%v; in it are %v, %v", err, in, listErr)
 			return false
 		})
@@ -441,7 +521,7 @@ func (p *place) tidyTrash(folder string) {
 		p.t.Errorf("the trash of %q is still there, with %v, %v", folder, left, err)
 		return
 	}
-	if err := os.Remove(trash); err != nil && !os.IsNotExist(err) {
+	if err := plain.Remove(trash); err != nil && !os.IsNotExist(err) {
 		p.t.Error(err)
 	}
 }

@@ -77,7 +77,7 @@ func TestPlacesThatStay(t *testing.T) {
 	wayUp, atHome, atState := connect("way up"), connect("up/home"), connect(engineAt+"/state")
 	places := func() (all []uint64) {
 		for _, dir := range []string{"", "config", "state", "cache", "run"} {
-			info, err := os.Lstat(p.disk(engineAt + "/" + dir))
+			info, err := plain.Lstat(p.disk(engineAt + "/" + dir))
 			if err != nil {
 				t.Fatalf("a folder of the engine is gone: %v", err)
 			}
@@ -150,7 +150,7 @@ func TestPlacesThatStay(t *testing.T) {
 		if err == nil {
 			t.Errorf("a new folder in %s", into)
 		}
-		if _, err := os.Lstat(p.disk(into + "/new")); !os.IsNotExist(err) {
+		if _, err := plain.Lstat(p.disk(into + "/new")); !os.IsNotExist(err) {
 			t.Errorf("there is a new folder in %s: %v", into, err)
 		}
 		unchanged("a new folder in " + into)
@@ -162,7 +162,7 @@ func TestPlacesThatStay(t *testing.T) {
 	e.whole(p.move("free/folder", p.sources("up/home/docs", "way up", "way to real")...), 3)
 	for _, at := range []string{"up/home/notes.txt", "up/home 2", "real/engine.old", "free"} {
 		e.whole(p.remove(p.sources(at)...), 1)
-		if _, err := os.Lstat(p.disk(at)); !os.IsNotExist(err) {
+		if _, err := plain.Lstat(p.disk(at)); !os.IsNotExist(err) {
 			t.Errorf("%s is still there: %v", at, err)
 		}
 	}

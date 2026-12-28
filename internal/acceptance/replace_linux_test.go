@@ -44,22 +44,22 @@ func TestAccessListOfAReplacedFile(t *testing.T) {
 		put(t, source.root, map[string]string{"docs/" + name: "new"})
 	}
 	somebody := uint32(os.Getuid()) // where the tests have a world of their own, there is nobody else, see scripts/alone.sh
-	err := syscall.Setxattr(p.disk("docs/"+names[0]), accessList, accessFor(somebody, 6, 4), 0)
+	err := syscall.Setxattr(plain.at(p.disk("docs/"+names[0])), accessList, accessFor(somebody, 6, 4), 0)
 	if errors.Is(err, syscall.ENOTSUP) {
 		t.Skip("this disk has no access lists")
 	}
-	if err := errors.Join(err, syscall.Setxattr(p.disk("docs"), defaultList, accessFor(somebody, 7, 5), 0)); err != nil {
+	if err := errors.Join(err, syscall.Setxattr(plain.atFolder(p.disk("docs")), defaultList, accessFor(somebody, 7, 5), 0)); err != nil {
 		t.Fatal(err)
 	}
 	lists := func() (all []string) {
 		t.Helper()
 		for _, name := range names {
 			list := make([]byte, 1000)
-			n, err := syscall.Getxattr(p.disk("docs/"+name), accessList, list)
+			n, err := syscall.Getxattr(plain.at(p.disk("docs/"+name)), accessList, list)
 			if err != nil && !errors.Is(err, syscall.ENODATA) {
 				t.Fatal(err)
 			}
-			info, err := os.Stat(p.disk("docs/" + name))
+			info, err := plain.Stat(p.disk("docs/" + name))
 			if err != nil {
 				t.Fatal(err)
 			}

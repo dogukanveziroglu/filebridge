@@ -125,6 +125,7 @@ var whereItIsSafe = map[string]string{
 	"erase_unix.go leave":                    "a folder that the walk has emptied, after a look that its name still leads to it",
 	"erase_unix.go unlinkAt":                 "one name in an open folder; the system never follows a link for it",
 	"erase_unix.go visit":                    "a name in an open folder that the walk has come to from the trash, on the same disk",
+	"lens/crypt.go LooksWritten":             "takes a version off the end of a name, and asks nobody",
 	"newfile.go leave":                       "moves the complete file of an upload out of the folder that was made for it, and removes that one",
 	"newfile.go putOnDisk":                   "the file of an upload that has failed, which it has made itself",
 	"newfile.go putOnSFTP":                   "the file of an upload that has failed, which it has made itself",
