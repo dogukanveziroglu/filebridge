@@ -3,7 +3,7 @@ import { expect, type Page, test } from '@playwright/test'
 // Servers behind another SSH server, with the fake engine: that a real browser gets there with the keys alone, and that
 // everything has room in a narrow window.
 
-type Fake = { connections: { label: string }[] }
+type Fake = { connections: { label: string; fails?: unknown }[] }
 declare const fake: Fake
 
 const through = (page: Page) => page.getByRole('combobox', { name: 'Reach it through' })
@@ -125,6 +125,22 @@ for (const width of [360, 320]) {
       await page.getByRole('link', { name: 'Transfers', exact: true }).click()
       await page.getByRole('link', { name: 'Budget 2026.xlsx', exact: true }).click()
       await expect(page.getByRole('link', { name: repair })).toBeVisible()
+      expect(await tooWide(page)).toEqual([])
+
+      // Above a list that is there, the same button has a place of its own. The pane reads the folder by itself when it is shown.
+      const refuse = (fails: unknown) =>
+        page.evaluate(([label, reason]) => {
+          for (const each of fake.connections) if (each.label === label) each.fails = reason
+        }, [name, fails] as const)
+      await refuse(undefined)
+      await page.getByRole('link', { name: 'Files', exact: true }).click()
+      const pane = page.getByRole('region', { name: 'Right pane' })
+      await expect(pane.getByRole('row', { name: /^Orders/ })).toBeVisible()
+      await expect(page.getByRole('button', { name: repair })).toHaveCount(0)
+      await refuse(['remote_auth_failed', 'unable to authenticate'])
+      await pane.getByRole('button', { name: 'Reload' }).click()
+      await expect(pane.getByRole('heading', { name: 'This list is old or not complete' })).toBeVisible()
+      await expect(page.getByRole('button', { name: repair })).toBeVisible()
       expect(await tooWide(page)).toEqual([])
     })
   }

@@ -22,8 +22,12 @@ interface TrustDialogProps {
   onClose: () => void
 }
 
-/** The servers on the way to the one that is asked about: “gate” and then “lab”. Empty if it is reached directly. */
-const wayOf = ({ via = [] }: Challenge) => via.map(({ label }) => `“${visibleText(label)}”`).join(' and then ')
+/**
+ * The servers on the way to the one that is asked about: “gate” (gate.example.com:22) and then “lab” (lab:22). Two of them can
+ * have the same name, so their addresses belong to it. Empty if it is reached directly.
+ */
+const wayOf = ({ via = [] }: Challenge) =>
+  via.map(({ label, address }) => `“${visibleText(label)}” (${visibleText(address)})`).join(' and then ')
 
 /**
  * Asks about the key of an SSH server. A key that has changed gets another dialog than a new

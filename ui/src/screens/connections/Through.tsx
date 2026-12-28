@@ -8,6 +8,7 @@ import { type EngineError, isUnsure, toEngineError } from '../../engine/errors'
 import { useConnections, useEngine } from '../../engine/hooks'
 import { wayTo } from '../../engine/jump'
 import type { Connection, Field, NewConnection } from '../../engine/types'
+import { isElsewhere } from '../../lib/focus'
 import { sentence, visibleText } from '../../lib/text'
 import { FieldControl } from './FieldControl'
 import { anotherServer, isRequired, isWay, keyOf, optionsOf, placeOf, type Problems, problemsOf, sectionsOf, withValue } from './form'
@@ -32,7 +33,7 @@ interface ThroughProps {
 /** The choice of the connection through which a server is reached, and a short form for one that is not there yet. */
 export function Through({ field, value = '', problem, host, except, onChange, onAdded }: ThroughProps) {
   const engine = useEngine()
-  const { data } = useConnections()
+  const { data, error: unread } = useConnections()
   const all = data ?? []
   const box = useRef<HTMLDivElement>(null)
   const select = useRef<HTMLSelectElement>(null)
@@ -47,9 +48,7 @@ export function Through({ field, value = '', problem, host, except, onChange, on
   }
   const choose = (next: string) => {
     change(next)
-    // An answer can take a while, and what somebody types elsewhere meanwhile must not end up here.
-    const focused = document.activeElement
-    if (focused === null || focused === document.body || box.current?.contains(focused)) select.current?.focus()
+    if (!isElsewhere(box.current)) select.current?.focus()
   }
   const add = async (connection: NewConnection) => {
     const before = choices.current
@@ -79,6 +78,12 @@ export function Through({ field, value = '', problem, host, except, onChange, on
           ...(isLost ? [{ value, label: 'A connection that is not in the list' }] : []),
         ]}
       />
+      {data === null &&
+        (unread ? (
+          <ErrorPanel error={unread} title="The connections could not be read" onRetry={engine.refresh} />
+        ) : (
+          <Loading>Reading the connections…</Loading>
+        ))}
       {value === anotherServer && (
         <ServerBetween
           except={except}
@@ -132,11 +137,12 @@ function ServerBetween({
 
   const isThere = form !== null
   useLayoutEffect(() => {
-    if (isThere) box.current?.querySelector('input')?.focus()
+    // The list in which this form was chosen has the focus, and is next to it.
+    if (isThere && !isElsewhere(box.current?.parentElement)) box.current?.querySelector('input')?.focus()
   }, [isThere])
   const [tries, setTries] = useState(0)
   useLayoutEffect(() => {
-    if (tries > 0) box.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
+    if (tries > 0 && !isElsewhere(box.current?.parentElement)) box.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
   }, [tries])
 
   const change = useCallback(

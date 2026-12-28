@@ -278,6 +278,26 @@ test('a server on the way that was deleted meanwhile leads to reading the file a
   expect(entry('behind').textContent).toContain('through bastion')
 })
 
+test('an entry that is refused late does not take the focus from where somebody types', async () => {
+  changeEntries((all) => all.filter(({ key }) => ['bastion', 'behind'].includes(key)))
+  await openSSH()
+  await user.click(box('behind'))
+  const password = field('Password of bastion')
+  await user.type(password, 'hunter2')
+  let refuse: (reason: EngineError) => void = () => {}
+  vi.spyOn(store.client, 'takeOver').mockImplementation(() => new Promise((_, no) => (refuse = no)))
+  const wrong = new EngineError({ code: 'option_invalid', message: 'the password is not valid', retryable: false, details: { entry: 'bastion', field: 'pass' } })
+  await user.click(button('Import 2 connections'))
+  const elsewhere = box('behind')
+  elsewhere.focus()
+  await act(async () => refuse(wrong))
+  await waitFor(() => expect(password.getAttribute('aria-invalid')).toBe('true'))
+  expect(document.activeElement).toBe(elsewhere)
+  await user.click(button('Import 2 connections'))
+  await act(async () => refuse(wrong))
+  await waitFor(() => expect(document.activeElement).toBe(password))
+})
+
 test('a server without files that leads to the others is not counted as broken', async () => {
   changeEntries((all) => all.filter(({ key }) => ['bastion', 'behind'].includes(key)).map((each) => ({ ...each, type: 'sftp' })))
   await openSSH()
@@ -289,8 +309,21 @@ test('a server without files that leads to the others is not counted as broken',
   for (const each of fake.connections) {
     delete each.key
     if (each.label === 'bastion') each.fails = ['remote_error', without]
+    const bastion = fake.connections.find(({ label }) => label === 'bastion')?.id ?? ''
+    if (each.label === 'behind') each.fails = ['remote_denied', 'the jump server "bastion" does not allow it', { connection: bastion }]
   }
   await user.click(button('Check all'))
+  // Its sign-in alone does not show that it leads there.
+  await within(message).findByText('None of 2 works. The list says what is wrong.')
+  const last = fake.connections.find(({ label }) => label === 'behind')
+  if (!last) throw new Error('the import has not saved it')
+  delete last.fails
+  // Its question for the approval shows that the way is open.
+  last.key = { address: 'behind.example.com:22', key_type: 'ssh-ed25519', fingerprint: 'SHA256:behind' }
+  await user.click(button('Check behind'))
+  await within(message).findByText('1 of 2 works. 1 waits for your approval of the server. The list has a button for that.')
+  delete last.key
+  await user.click(button('Check behind'))
   await within(entry('bastion')).findByText('“behind” can still be reached through it.')
   await within(message).findByText('All of them work.')
 

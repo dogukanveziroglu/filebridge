@@ -5,7 +5,7 @@ import type { Ways } from '../../engine/jump'
 import { lacksSignIn } from '../../engine/signin'
 import type { Connection } from '../../engine/types'
 import { formatCount, plural } from '../../lib/format'
-import { challengeIn, type Checked, type Checks, isStillAWay } from './checks'
+import { challengeIn, type Checked, type Checks, isStillAWay, reachedOf } from './checks'
 import styles from './Imported.module.css'
 import { programName } from './importWords'
 import { useRead } from './read'
@@ -50,7 +50,9 @@ export function Imported({
   const needsSignIn = (each: Connection) => lacksSignIn(each) && checks[each.id]?.state !== 'works'
   const unsigned = connections.filter(needsSignIn).length
   const ready = connections.filter((each) => !needsSignIn(each))
-  const states = ready.map(({ id }) => (isStillAWay(checks[id], ways.get(id)) ? 'works' : stateOf(checks[id])))
+  // A server without files is all right if it leads to at least one of the others.
+  const isFine = (id: string) => isStillAWay(checks[id], ways.get(id)) && reachedOf(ways.get(id), checks).length > 0
+  const states = ready.map(({ id }) => (isFine(id) ? 'works' : stateOf(checks[id])))
   const count = (state: ReturnType<typeof stateOf>) => states.filter((each) => each === state).length
   const [works, waits, failed] = [count('works'), count('waits'), count('failed')]
   const done = works + waits + failed

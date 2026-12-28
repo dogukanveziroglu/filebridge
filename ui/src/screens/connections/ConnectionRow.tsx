@@ -20,6 +20,7 @@ export function ConnectionRow({
   ways,
   provider,
   checked,
+  reached,
   arrived,
   fresh = false,
   onSeen,
@@ -37,6 +38,8 @@ export function ConnectionRow({
   /** The name of its provider. */
   provider: string
   checked: Checked | undefined
+  /** Those whose last check has shown that this one leads to them. */
+  reached: readonly Connection[]
   /** It was added just now, so the user is taken to it. `onSeen` ends that. */
   arrived: boolean
   /** It has just come from another program. */
@@ -72,7 +75,7 @@ export function ConnectionRow({
   // Google Cloud Storage can work with the sign-in of this computer.
   const unsigned = lacking && checked?.state !== 'works'
   const { way } = ways
-  const dependents = ways.dependents.map((each) => `“${each.label}”`)
+  const dependents = ways.dependents.map(quoted)
   const onlyAWay = isOnlyAWay(connection)
   // Who has refused the sign-in: this one, or a server on the way.
   const { code, details } = (checked?.state === 'failed' && checked.error) || {}
@@ -154,15 +157,29 @@ export function ConnectionRow({
         )}
         {(onlyAWay || dependents.length > 0) && (
           <p className={styles['muted']}>
-            {dependents.length > 0
-              ? `${someOf(dependents)} ${stillAWay ? 'can still be' : dependents.length === 1 ? 'is' : 'are'} reached through it.`
-              : 'No other connection goes through it yet. Choose it in the form of a new SFTP connection.'}
+            {stillAWay
+              ? leading(reached.map(quoted), ways.dependents.filter((each) => !reached.includes(each)).map(quoted))
+              : dependents.length > 0
+                ? `${someOf(dependents)} ${dependents.length === 1 ? 'is' : 'are'} reached through it.`
+                : 'No other connection goes through it yet. Choose it in the form of a new SFTP connection.'}
           </p>
         )}
         {!builtIn && <Settings connection={connection} way={way} provider={provider} />}
       </div>
     </li>
   )
+}
+
+const quoted = ({ label }: Connection) => `“${label}”`
+
+/** What a server without files is still good for: one can lead to some servers and not to others. */
+function leading(reached: readonly string[], open: readonly string[]): string {
+  return [
+    reached.length > 0 && `${someOf(reached)} can still be reached through it.`,
+    open.length > 0 && `${someOf(open)} ${open.length === 1 ? 'goes' : 'go'} through it${reached.length > 0 ? ' too' : ''}, but no check shows yet that this still works.`,
+  ]
+    .filter(Boolean)
+    .join(' ')
 }
 
 function LastCheck({ checked, stillAWay }: { checked: Checked | undefined; stillAWay: boolean }) {

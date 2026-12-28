@@ -8,6 +8,7 @@ import { isOnlyAWay } from '../../engine/jump'
 import { takesClient, usesBrowser } from '../../engine/signin'
 import type { Connection, Draft, Field, NewDraft, Provider } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
+import { isElsewhere } from '../../lib/focus'
 import { plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
 import styles from './ConnectionForm.module.css'
@@ -116,11 +117,14 @@ export function ConnectionForm({
 
   // Not after every change of a field, so only when there are new problems from a try to save.
   const [tries, setTries] = useState(0)
+  const mayMove = useRef(true)
   useLayoutEffect(() => {
-    if (tries > 0) element.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
+    if (tries > 0 && mayMove.current) element.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
   }, [tries])
 
-  const refuse = (found: Problems) => {
+  /** Leads to the first problem. After an answer, `from` is what had the focus when the engine was asked. */
+  const refuse = (found: Problems, from = document.activeElement) => {
+    mayMove.current = !isElsewhere(from)
     setProblems(found)
     setTries((n) => n + 1)
   }
@@ -163,6 +167,7 @@ export function ConnectionForm({
 
   const save = async () => {
     if (busy) return
+    const from = document.activeElement
     setError(null)
     const found = problemsOf(form, { label, root, values }, shared)
     const told = problems['client_secret'] === secretIsMissing
@@ -187,7 +192,7 @@ export function ConnectionForm({
       const failure = toEngineError(err)
       const place = placeOf(failure, form, values)
       if (place === null) setError(failure)
-      else refuse({ [place]: problemText(failure) })
+      else refuse({ [place]: problemText(failure) }, from)
       return
     }
     if (draft.state === 'done' && draft.connection !== null) {

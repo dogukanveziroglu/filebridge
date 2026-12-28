@@ -17,7 +17,7 @@ import { canErase } from '../../engine/trash'
 import type { Connection, Transfer } from '../../engine/types'
 import { plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
-import { challengeIn, inTurn, useChecks } from './checks'
+import { challengeIn, type Checked, inTurn, reachedOf, useChecks } from './checks'
 import { ConnectionForm } from './ConnectionForm'
 import { ConnectionRow } from './ConnectionRow'
 import { Imported, NoServers } from './Imported'
@@ -87,6 +87,17 @@ export function ConnectionsScreen() {
   /** After something has changed: a new connection, another password, or an answer about the server. */
   const checkAndAsk = async (id: string) => {
     if (challengeIn(await check(id, true))) setAsking(id)
+  }
+  /**
+   * Checks the others again that have failed for a reason that is settled now, but not before `first` has ended. A check that
+   * is on its way can have met what was there before, so its end counts too.
+   */
+  const checkOthers = (id: string, isSettled: (result: Checked) => boolean, first?: Promise<unknown>) => {
+    const again = async (other: string) => {
+      const [result] = await Promise.all([checks.outcome(other), first])
+      if (result && isSettled(result)) checkInTurn([other])
+    }
+    for (const other of data ?? []) if (other.id !== id) void again(other.id)
   }
 
   // From the list to another page. Where the focus goes afterwards is up to that way, and not to the one before.
@@ -189,14 +200,10 @@ export function ConnectionsScreen() {
           setArrived(entering)
           toList()
         }}
-        onChanged={async (id) => {
+        onChanged={(id) => {
           // Those behind it have failed only because of it.
-          const behind = data?.filter((each) => {
-            const last = checks.last[each.id]
-            return last?.state === 'failed' && last.error.details?.connection === id
-          })
-          await few(() => checkAndAsk(id), true)
-          checkInTurn((behind ?? []).map((each) => each.id))
+          const isBehind = (result: Checked) => result.state === 'failed' && result.error.details?.connection === id
+          checkOthers(id, isBehind, few(() => checkAndAsk(id), true))
         }}
         onAsked={(id, draft, options) => {
           if (drafts.isHere()) {
@@ -209,12 +216,12 @@ export function ConnectionsScreen() {
           setAsking(null)
           // The answer counts for the server. An import can bring many connections to one, and one can lead to many.
           const answered = challengeIn(checks.last[id])
-          const waiting = data?.filter((each) => {
-            const open = challengeIn(checks.last[each.id])
-            return each.id !== id && answered && open && asksTheSame(open, answered)
-          })
           void few(() => checkAndAsk(id), true)
-          checkInTurn((waiting ?? []).map((each) => each.id))
+          if (!answered) return
+          checkOthers(id, (result) => {
+            const open = challengeIn(result)
+            return open !== null && asksTheSame(open, answered)
+          })
         }}
       />
     )
@@ -428,7 +435,7 @@ function ConnectionList({
   /** The dialog for it is closed. */
   onEntered: () => void
   /** It has a new password. */
-  onChanged: (id: string) => Promise<void>
+  onChanged: (id: string) => void
   /** The provider has a question about the new password. */
   onAsked: (id: string, draft: string, options: Record<string, string>) => void
   onAnswered: (id: string) => void
@@ -486,6 +493,7 @@ function ConnectionList({
                 ways={own}
                 provider={visibleText(nameOf(connection))}
                 checked={checks[id]}
+                reached={reachedOf(own, checks)}
                 arrived={id === arrived}
                 fresh={fresh?.has(id) ?? false}
                 onSeen={onSeen}
@@ -524,7 +532,7 @@ function ConnectionList({
           onClose={endChange}
           onChanged={() => {
             endChange()
-            void onChanged(changing.id)
+            onChanged(changing.id)
           }}
           onAsked={(draft, options) => onAsked(changing.id, draft, options)}
         />
