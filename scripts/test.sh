@@ -232,13 +232,20 @@ mounts() {
 		TestWeakFileWhileAnotherProgramReadsIt TestGitStartsNothing TestFolderWhileTheServerIsAway \
 		TestVolume TestVolumeFollowsTheServer TestVolumeOfAServerInTrouble TestVolumeOfAKilledEngine TestVolumeOfAnEngineKilledWhileItMounts \
 		TestVolumeWithANewPassword TestVolumeOfADeletedConnection TestVolumeAtStart TestVolumeInAMirror \
-		TestVolumeInABackup TestVolumeWithAMistakeInItsPath TestVolumeUnmountedFromInside"
+		TestVolumeInABackup TestVolumeWithAMistakeInItsPath TestVolumeUnmountedFromInside \
+		TestWhichCallComesWhen TestWritingIsAsOnADisk TestTwoVolumesAppend TestReadAfterAWrite TestReadAfterAWriteElsewhere \
+		TestMappedFilesAreWritten \
+		TestHalfAFileIsNotWhole TestErrorsOfWriting TestChangedReachesTheProgram TestEndedWriterIsGone TestFilesOfAMountThatHasGone \
+		TestUnmountRightAfterASave TestWriterOfADeadEngine TestFileKeepsItsNumber TestFilesBelowARenamedFolder \
+		TestFoldersThatChangePlaces TestOpenWhileAnotherProgramReads TestReadWhileAFileIsCut TestWriteWhileAnotherProgramReads \
+		TestProgramsThatSave TestManyProgramsAtOnce TestRightsThatProgramsSee \
+		TestEndedSaverIsGone TestLockedWhileTheDiskIsBusy TestCreateOfWhatIsThere TestNamesThatAreTooLong TestRoomToSave"
 	need mounts $tests TestSomethingElseOnTop TestFolderOfAVolumeElsewhere TestAbortLeavesOthersAlone TestCleanUpLeavesOthersAlone \
 		TestContainerHasACopyOfTheMount TestSomethingElseAtThePlace TestCleanUpBelowAnotherMount TestProgramUsesTheVolumeAtItsSecondPlace TestFullDiskOfTheSystem
 	if [ -n "${GITHUB_ACTIONS:-}" ]; then
 		world='' wrapper='' FILEBRIDGE_TEST_MOUNTS=1 start people packages $folder
 		world='' wrapper='' FILEBRIDGE_TEST_MOUNTS=1 start people-programs packages -run '^TestVolume' ./internal/acceptance
-		need people $tests
+		need people $tests TestGitStartsNothingWherePeopleWrite # not in a namespace with one user
 	fi
 }
 

@@ -23,21 +23,26 @@ import (
 
 // memory is a view of files in memory.
 type memory struct {
-	mu      sync.Mutex
-	files   map[string]*thing // by path
-	silent  map[string]chan struct{}
-	fails   map[string]error
-	asked   []string // each question: "look", "list", "open" or "read", and the path
-	broken  []string // those that a program has not waited for
-	waiting chan string
-	open    int
-	space   wire.Space
+	mu       sync.Mutex
+	files    map[string]*thing // by path
+	silent   map[string]chan struct{}
+	fails    map[string]error
+	asked    []string // each question: "look", "list", "open" or "read", and the path
+	broken   []string // those that a program has not waited for
+	waiting  chan string
+	open     int
+	space    wire.Space
+	room     int64            // of a writable one; 0 is no limit
+	isShared bool             // see volume.Writable
+	openers  []volume.Program // those that have opened a file, see volume.Noter
 }
 
 type thing struct {
 	node volume.Node
 	text string
 	lost error // for a folder of which something is missing
+
+	isHere bool // the content is on this computer, see writable
 }
 
 func newMemory(files ...string) *memory {
@@ -146,6 +151,9 @@ func (m *memory) List(ctx context.Context, folder volume.Node) (all []volume.Nam
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.files[folder.Path] == nil {
+		return nil, wire.Errorf(wire.CodePathNotFound, "there is no %s", folder.Path)
+	}
 	for at, t := range m.files {
 		if at != "" && strings.TrimPrefix(path.Dir(at), ".") == folder.Path {
 			all = append(all, volume.Named{Name: path.Base(at), Node: t.node})
@@ -167,6 +175,14 @@ func (m *memory) Open(ctx context.Context, file volume.Node) (volume.Reader, err
 	}
 	m.open++
 	return &memoryReader{m, file.Path, t}, nil
+}
+
+func (m *memory) Opened(_ context.Context, file volume.Node, r volume.Reader, by volume.Program) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.files[file.Path] != nil && r != nil {
+		m.openers = append(m.openers, by)
+	}
 }
 
 func (m *memory) Space(ctx context.Context) wire.Space {

@@ -309,7 +309,7 @@ export class FakeEngine {
       case 'GET /volumes/*':
         return { status: 200, body: this.volumes.get(id) }
       case 'PATCH /volumes/*':
-        return { status: 200, body: this.volumes.change(id, fields(body, 'name', 'place', 'at_start') as Partial<VolumeChange>) }
+        return { status: 200, body: this.volumes.change(id, fields(body, 'name', 'place', 'read_only', 'at_start') as Partial<VolumeChange>) }
       case 'DELETE /volumes/*':
         this.volumes.remove(id)
         return { status: 204 }

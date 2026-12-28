@@ -43,12 +43,12 @@ type NewVolume struct {
 	AtStart    bool   `json:"at_start"`
 }
 
-// VolumeChange is the body of PATCH /v1/volumes/{id}. What is null stays. The name and the place can only change while the volume
-// is off.
+// VolumeChange is the body of PATCH /v1/volumes/{id}. What is null stays. Only AtStart can change while the volume is not off.
 type VolumeChange struct {
-	Name    *string `json:"name"`
-	Place   *string `json:"place"`
-	AtStart *bool   `json:"at_start"`
+	Name     *string `json:"name"`
+	Place    *string `json:"place"`
+	ReadOnly *bool   `json:"read_only"`
+	AtStart  *bool   `json:"at_start"`
 }
 
 // Unmount is the body of POST /v1/volumes/{id}/unmount. With Force, the folder goes also while programs use it.

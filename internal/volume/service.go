@@ -3,6 +3,7 @@ package volume
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -15,6 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/spool"
 	"github.com/dogukanveziroglu/filebridge/internal/state"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -38,6 +41,8 @@ type Config struct {
 	Shows func(at wire.Location) (onDisk string, err error)
 	// Locked returns why nobody can use a connection, or nil. It asks nobody for the key of the store.
 	Locked func() error
+	// Writing is nil as long as every volume is read-only.
+	Writing *Writing
 
 	placeLimit, firstAnswer, closedFor time.Duration // tests change them, and also the next ones
 	pauses                             []time.Duration
@@ -66,6 +71,7 @@ var errClosing = wire.Errorf(wire.CodeEngineStopping, "the engine is stopping")
 type Service struct {
 	cfg    Config
 	common *Common
+	unsent *Unsent
 	fronts fronts
 	// placing is held while a volume gets a name and a place, so that no two get the same.
 	placing chan struct{}
@@ -79,6 +85,7 @@ type Service struct {
 	tops      map[wire.Location]int // how many fronts show a folder of a server, see topsOf
 	listeners []*listener
 	isClosed  bool
+	isFull    bool // the spool could take nothing when somebody last looked, for the events
 }
 
 // volume is one of them, as the engine knows it. The lock of the service guards it, but the id, the connection, the path and turn never
@@ -127,6 +134,30 @@ func Open(ctx context.Context, cfg Config) (*Service, error) {
 	cfg.placeLimit, cfg.firstAnswer, cfg.closedFor = cmp.Or(cfg.placeLimit, placeLimit), cmp.Or(cfg.firstAnswer, firstAnswer), cmp.Or(cfg.closedFor, closedFor)
 	s := &Service{cfg: cfg, fronts: fronts{path: cfg.Mounts}, placing: make(chan struct{}, 1), volumes: map[string]*volume{}, tops: map[wire.Location]int{}}
 	s.common = NewCommon(topped{cfg.Files, s}, cfg.Gates)
+	s.unsent = &Unsent{service: s}
+	if cfg.Writing != nil {
+		with := *cfg.Writing
+		with.DB, with.Listed = cfg.DB, cfg.Listed
+		s.cfg.Writing = &with
+		w := s.common.writing(&with) // also without a volume, because the queue sends what is left
+		w.hears(func(numbers ...int64) {
+			s.unsent.Heard(numbers...)
+			s.roomChanged()
+		})
+		s.unsent.told = w.told
+		var left []wire.Location // by a crash, and what programs have seen there went with it
+		for _, r := range rows {
+			if r.mounted {
+				left = append(left, r.at())
+			}
+		}
+		if isFromAnotherBoot(cfg.Mounts) {
+			left = nil // these programs have ended too
+		}
+		if err := w.hasNotSeen(left...); err != nil {
+			cfg.Logger.Warn("cannot write down in which folders nobody knows what programs have opened", "error", err)
+		}
+	}
 	s.running, s.stop = context.WithCancel(context.Background())
 	if err := s.fronts.begin(cfg.Left); err != nil {
 		cfg.Logger.Warn("cannot write down which volumes are mounted", "error", err)
@@ -179,6 +210,7 @@ func (s *Service) Close(ctx context.Context) error {
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
+		s.common.ending(ctx) // while programs can still reach their files
 		var together sync.WaitGroup
 		for _, v := range all {
 			together.Go(func() {
@@ -209,7 +241,10 @@ func (s *Service) Changed(connection string) {
 }
 
 // StoreOpened asks the servers that nobody could ask before.
-func (s *Service) StoreOpened() { s.askAll() }
+func (s *Service) StoreOpened() {
+	s.askAll()
+	s.unsent.Heard() // what was not sent has waited for the store too
+}
 
 func (s *Service) askAll() {
 	s.mu.Lock()
@@ -277,7 +312,7 @@ func (s *Service) find(id string) (*volume, error) {
 	if v := s.volumes[id]; v != nil {
 		return v, nil
 	}
-	return nil, wire.Errorf(wire.CodeNotFound, "there is no volume %q", id)
+	return nil, wire.Errorf(wire.CodeNotFound, "there is no folder with the id %q", id)
 }
 
 func (s *Service) nameOf(v *volume) string {
@@ -300,6 +335,9 @@ func (s *Service) view(v *volume) wire.Volume {
 	if live == nil || one.State != wire.VolumeOn {
 		return one
 	}
+	if !one.ReadOnly && s.hasNoRoom() {
+		one.Warnings = append(one.Warnings, noRoomText)
+	}
 	if shut := s.cfg.Gates.Shut(v.at()); shut != nil {
 		one.State, one.Reason = wire.VolumeWaiting, shut
 	} else if isAnswered, locked := asked.result(); locked != nil {
@@ -312,6 +350,41 @@ func (s *Service) view(v *volume) wire.Volume {
 		one.Warnings = append(one.Warnings, fmt.Sprintf("The folder is at %s for now, because a folder above it was moved or has another name.", places[0]))
 	}
 	return one
+}
+
+// noRoomText is the warning for a volume in which programs could save. All that a program hears is that no space is left, and the disk can have
+// some that the spool must not take.
+var noRoomText = "Programs cannot save anything there at the moment, because filebridge has no room for it: " + spool.Limits + "."
+
+// hasNoRoom reports whether the spool can take nothing at all, also if it lets go what programs have deleted.
+func (s *Service) hasNoRoom() bool {
+	if s.cfg.Writing == nil || !s.roomChanged() {
+		return false
+	}
+	canGo := false
+	err := s.cfg.DB.Read(s.running, func(tx *sql.Tx) (err error) {
+		canGo, err = changes.HasDeleted(tx, s.cfg.Writing.Spool.Frees)
+		return err
+	})
+	return err == nil && !canGo
+}
+
+// roomChanged reports whether the spool can take nothing, and tells the listeners if that was different before. It is called after each step
+// of a change and whenever somebody looks at a volume.
+func (s *Service) roomChanged() (isFull bool) {
+	isFull = s.cfg.Writing.Spool.Room() == 0
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if isFull == s.isFull {
+		return isFull
+	}
+	s.isFull = isFull
+	for _, v := range s.volumes {
+		if !v.isReadOnly && v.state == wire.VolumeOn {
+			s.announce(v.id)
+		}
+	}
+	return isFull
 }
 
 // gatesChanged tells the listeners of the volumes that can wait for a server now, or go on.
@@ -366,19 +439,29 @@ func (s *Service) place(ctx context.Context) (free func(), err error) {
 	return func() { <-s.placing }, nil
 }
 
+// mayWrite returns why no program can save anything at a place, or nil.
+func (s *Service) mayWrite(at wire.Location) error {
+	if s.cfg.Writing == nil {
+		return wire.Errorf(wire.CodeCannotWrite, "programs can only read there").WithField("read_only")
+	}
+	return s.cfg.Writing.MayWrite(at)
+}
+
 // Create makes a volume that is off.
 func (s *Service) Create(ctx context.Context, n wire.NewVolume) (wire.Volume, error) {
-	if !n.ReadOnly {
-		return wire.Volume{}, wire.Errorf(wire.CodeCannotWrite, "filebridge can only read there so far. Set read_only to true.").WithField("read_only")
-	}
 	free, err := s.place(ctx)
 	if err != nil {
 		return wire.Volume{}, err
 	}
 	defer free()
-	r := row{id: newID(), connection: n.Connection, path: n.Path, isReadOnly: true, atStart: n.AtStart, createdAt: time.Now().UTC().Truncate(time.Millisecond)}
+	r := row{id: newID(), connection: n.Connection, path: n.Path, isReadOnly: n.ReadOnly, atStart: n.AtStart, createdAt: time.Now().UTC().Truncate(time.Millisecond)}
 	if s.cfg.Shows != nil {
 		if _, err := s.cfg.Shows(r.at()); err != nil {
+			return wire.Volume{}, err
+		}
+	}
+	if !r.isReadOnly {
+		if err := s.mayWrite(r.at()); err != nil {
 			return wire.Volume{}, err
 		}
 	}
@@ -537,8 +620,18 @@ func (s *Service) Change(ctx context.Context, id string, c wire.VolumeChange) (w
 		}
 	}
 	isMoved := c.Place != nil && *c.Place != old.place
-	if (r.name != old.name || isMoved) && state != wire.VolumeOff {
+	if c.ReadOnly != nil {
+		r.isReadOnly = *c.ReadOnly
+	}
+	switch isOn := state != wire.VolumeOff; {
+	case isOn && (r.name != old.name || isMoved):
 		return wire.Volume{}, wire.Errorf(wire.CodeInUse, "“%s” has to be unmounted before it gets another name or place", old.name)
+	case isOn && r.isReadOnly != old.isReadOnly:
+		return wire.Volume{}, wire.Errorf(wire.CodeInUse, "“%s” has to be unmounted before programs can save there, or can only read", old.name)
+	case old.isReadOnly && !r.isReadOnly:
+		if err := s.mayWrite(old.at()); err != nil {
+			return wire.Volume{}, err
+		}
 	}
 	if isMoved {
 		if r.place, r.isOurs, err = s.newPlace(*c.Place, old.at(), v); err != nil {
@@ -570,21 +663,22 @@ func (s *Service) Change(ctx context.Context, id string, c wire.VolumeChange) (w
 		return wire.Volume{}, err
 	}
 	s.mu.Lock()
-	v.name, v.place, v.isOurs, v.atStart = r.name, r.place, r.isOurs, r.atStart
+	v.name, v.place, v.isOurs, v.isReadOnly, v.atStart = r.name, r.place, r.isOurs, r.isReadOnly, r.atStart
 	if givenUp {
 		v.mounted = false
 	}
 	if isMoved {
 		v.reason, v.isMissed = nil, false // they are about the old place
-	} else if old.atStart && !r.atStart {
-		v.isMissed = false // see triesAgain
+	}
+	if old.atStart && !r.atStart {
+		v.isMissed = false // nobody waits for it any more, see triesAgain
 	}
 	s.announce(id)
 	s.mu.Unlock()
 	return s.view(v), nil
 }
 
-// Remove forgets a volume that is off.
+// Remove forgets a volume that is off. in_use with details.changes: something that programs have written there was not sent yet.
 func (s *Service) Remove(ctx context.Context, id string) error {
 	v, err := s.take(ctx, id)
 	if err != nil {
@@ -596,6 +690,9 @@ func (s *Service) Remove(ctx context.Context, id string) error {
 	s.mu.Unlock()
 	if state != wire.VolumeOff {
 		return wire.Errorf(wire.CodeInUse, "“%s” has to be unmounted first", r.name)
+	}
+	if err := s.unsent.mayGo(ctx, r.name, func(c changes.Change) bool { return c.Volume == r.id }); err != nil {
+		return err
 	}
 	if _, err := s.cleanUp(v); err != nil { // afterwards, nobody would know of it any more
 		return err
@@ -610,9 +707,10 @@ func (s *Service) remove(r row) error {
 		return err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	delete(s.volumes, r.id)
 	s.announce(r.id)
+	s.mu.Unlock()
+	s.unsent.forgetKept(r.at())
 	return nil
 }
 
@@ -648,5 +746,6 @@ func (s *Service) Forget(ctx context.Context, connection string) error {
 			errs = append(errs, err)
 		}
 	}
+	s.unsent.forgetKept(wire.Location{Connection: connection}) // also what no volume shows, because a program still had it open when that went
 	return errors.Join(errs...)
 }

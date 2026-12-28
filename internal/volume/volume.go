@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -102,6 +103,11 @@ type View interface {
 	Space(ctx context.Context) wire.Space
 }
 
+// Noter is a View that wants to hear which program has opened a file with Open.
+type Noter interface {
+	Opened(ctx context.Context, file Node, r Reader, by Program)
+}
+
 // Node is a file or a folder. No other kinds are shown.
 type Node struct {
 	Path string // as listings write it, relative to the folder of the volume; "" for that itself
@@ -115,6 +121,9 @@ type Node struct {
 	// then nobody can tell, and nothing of the content may be kept. That of a folder never changes.
 	Version string
 	IsWeak  bool
+	// Mode has the nine bits that say who can use it at the server, or will be able to. 0: nobody knows, because many servers say nothing of
+	// that.
+	Mode fs.FileMode
 }
 
 // Named is a node in the list of its folder.

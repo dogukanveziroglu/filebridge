@@ -58,7 +58,7 @@ func (s *Service) save(r row, alsoMounted bool) error {
 	return s.write(`INSERT INTO volumes (id, connection, path, name, name_key, place, ours, read_only, at_start, mounted, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET name = excluded.name, name_key = excluded.name_key, place = excluded.place, ours = excluded.ours,
-			at_start = excluded.at_start, mounted = iif(?, excluded.mounted, mounted)`,
+			read_only = excluded.read_only, at_start = excluded.at_start, mounted = iif(?, excluded.mounted, mounted)`,
 		r.id, r.connection, r.path, r.name, nameKey(r.name), r.place, r.isOurs, r.isReadOnly, r.atStart, r.mounted, r.createdAt.UnixMilli(), alsoMounted)
 }
 

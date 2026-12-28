@@ -51,10 +51,14 @@ func TestMain(m *testing.M) {
 func actAsEngine(place string) {
 	m := newMemory("a", "silent")
 	m.hold("look silent")
+	var v volume.View = m
+	if os.Getenv("FRONT_TEST_WRITES") != "" {
+		v = writable{m}
+	}
 	f := newFront(slog.New(slog.DiscardHandler))
 	f.found = os.Getenv("FRONT_TEST_HELPER")
 	fmt.Println("begins")
-	mounted, err := f.Mount(m, volume.Mount{Volume: "v_test", Name: "NAS", Place: place, IsOurs: true})
+	mounted, err := f.Mount(v, volume.Mount{Volume: "v_test", Name: "NAS", Place: place, IsOurs: true})
 	if err != nil {
 		fmt.Println(err)
 		os.Exit(1)
@@ -98,6 +102,12 @@ func actAsEngine(place string) {
 			return
 		}
 	}
+}
+
+// readsAndWrites runs a test with an engine whose files can only be read, and with one in which programs can write.
+func readsAndWrites(t *testing.T, test func(t *testing.T, env ...string)) {
+	t.Run("only to read", func(t *testing.T) { test(t) })
+	t.Run("to write", func(t *testing.T) { test(t, "FRONT_TEST_WRITES=1") })
 }
 
 // engine is a process with a mount.
@@ -334,13 +344,15 @@ func TestEngineThatAsksApart(t *testing.T) {
 
 // A program in Go registers each file that it opens, and the kernel asks the front about it. With one processor nobody could answer.
 func TestEngineWithOneProcessorOpensItsOwnFile(t *testing.T) {
-	testFront(t)
-	for range 5 {
-		e := startEngine(t, newPlace(t), "GOMAXPROCS=1")
-		e.told("read", "content of a <nil>")
-		e.told("leave", "left: <nil>")
-		soon(t, "the engine is gone", func() bool { return isClosed(e.gone) })
-	}
+	readsAndWrites(t, func(t *testing.T, env ...string) {
+		testFront(t)
+		for range 5 {
+			e := startEngine(t, newPlace(t), append(env, "GOMAXPROCS=1")...)
+			e.told("read", "content of a <nil>")
+			e.told("leave", "left: <nil>")
+			soon(t, "the engine is gone", func() bool { return isClosed(e.gone) })
+		}
+	})
 }
 
 // Abort must not hit a mount of another program that has got the number. The table also has the mounts of whoever runs this test, and they
@@ -578,35 +590,39 @@ func TestCoveredMounts(t *testing.T) {
 
 // Every program closes its files at its end, and nothing ends it while it waits there. So nobody may ask the engine about that.
 func TestProgramEndsWhileTheEngineIsStopped(t *testing.T) {
-	f := testFront(t)
-	place := newPlace(t)
-	e := startEngine(t, place)
-	s := &server{t: t, front: f, place: place}
-	c := s.command("sh", "-c", `exec 3<"$M/a" && cat <&3 && exec sleep 1000`)
-	out, err := c.StdoutPipe()
-	if err == nil {
-		err = c.Start()
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.ReadFull(out, make([]byte, len("content of a"))); err != nil {
-		t.Fatal(err)
-	}
-	e.c.Process.Signal(syscall.SIGSTOP)
-	defer e.c.Process.Signal(syscall.SIGCONT)
-	soon(t, "the engine is stopped", func() bool {
-		status, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", e.c.Process.Pid))
-		return strings.Contains(string(status), "State:\tT")
+	readsAndWrites(t, func(t *testing.T, env ...string) {
+		f := testFront(t)
+		place := newPlace(t)
+		e := startEngine(t, place, env...)
+		s := &server{t: t, front: f, place: place}
+		c := s.command("sh", "-c", `exec 3<"$M/a" && cat <&3 && exec sleep 1000`)
+		out, err := c.StdoutPipe()
+		if err == nil {
+			err = c.Start()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(out, make([]byte, len("content of a"))); err != nil {
+			t.Fatal(err)
+		}
+		e.c.Process.Signal(syscall.SIGSTOP)
+		defer e.c.Process.Signal(syscall.SIGCONT)
+		soon(t, "the engine is stopped", func() bool {
+			status, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", e.c.Process.Pid))
+			return strings.Contains(string(status), "State:\tT")
+		})
+		c.Process.Kill()
+		ends(t, c)
 	})
-	c.Process.Kill()
-	ends(t, c)
 }
 
 // While it starts another program, a program in Go cannot collect its memory, and while it wants to, it cannot answer. The copies of its
 // open files are closed just then.
 func TestEngineStartsProgramsWithItsOwnFileOpen(t *testing.T) {
-	testFront(t)
-	e := startEngine(t, newPlace(t))
-	e.told("start programs", "started: <nil>")
+	readsAndWrites(t, func(t *testing.T, env ...string) {
+		testFront(t)
+		e := startEngine(t, newPlace(t), env...)
+		e.told("start programs", "started: <nil>")
+	})
 }

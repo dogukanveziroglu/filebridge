@@ -996,3 +996,29 @@
 - **Joined:** if one of several tries says that a new version can have its name although nobody could read it there, the next answer does not take that back. Copies had that rule already, and what programs save has it too. The content is still on this computer then, whatever the server says.
 - **Result:** the new rule has a test that fails without it (`TestSendOneOfTwoTriesCannotReadIt`). What an update of an old database has to take back in the tests is one more list there.
 - **Files:** `internal/queue/send.go`, `internal/state/schema.go`, `internal/queue/doubts_test.go`
+
+## 2026-12-29 10:55 — Saving in mounted folders, read line by line once more: the spool, the queue, the core and the front
+- **Found:** six readers went through both parts line by line, and hostile ones through the corrections. The heaviest here:
+  - If a disk could not say its free room, or said it late, every deleted file that could still be put back went, and the save failed all the same.
+  - A deletion or a rename was done later although the program had got an error for it.
+  - What a program had made private could be open to others at the server: with the mode 0, after a `chmod` beside a list that was on its way, or in the copy of a conflict.
+  - On SMB, FTP and WebDAV, a file with `／` in its name was cut off after a save. With a list that was not complete, `rsync --delete` deleted the copies.
+  - While a program was killed as it saved, others read half a file, and what they saved afterwards was never sent.
+  - A file that is saved every second was never sent if each version was a new file with the same name, or if the program set its permissions each time.
+  - When these corrections came together with those of reading: while a server was away, a folder in which programs can write said "No such file" where one that can only be read gave the error. The kernel does not ask for the folders on the way there, so the front does it now.
+- **Also:** the user hears of a conflict if its first version never came to the server. A change remembers that in the new column `untold`, as long as these tables are not released.
+- **Result:** each correction has a test that fails without it. A new random test has two folders, several writers at one file, renames and late news.
+- **Files:** `internal/spool`, `internal/changes`, `internal/queue/{away,send,volumes}.go`, `internal/volume/{writable,writer,overlay}.go`, `internal/volume/fusefront/write_linux.go`
+
+## 2026-12-29 15:08 — A renamed file with the size of its version before
+- **Found** at GitHub by the test that lets programs do random things in a mounted folder: a file had 0 bytes for a moment, and 10 on the disk beside it. The program had renamed it while its new version was just getting its name at the server. The queue took the new version along, and the volume went on with what the program had seen before. The content was always right.
+- **Done:** a rename waits for such a version and looks again. Late news of the queue no longer reach another folder that has got the old name, a file that was just deleted does not come back, and a renamed file can be opened also where the server does not say its size.
+- **Why no test had seen it:** the tests of a volume have a queue that only says what the real one does, and here the two differed. It does the same now, and `TestVolumeRenamesWhatGetsItsName` has the real queue below the real volume.
+- **Tests:** 36 random runs in a real mount, also on two slow processors. The model of the queue was wrong in one case, and `TestWhatWaitsHoldsUpNobody` no longer depends on how often the queue looks for work.
+- **Files:** `internal/volume/{writable,writer,overlay,list}.go`, `internal/queue/{volume_core,send_model,many}_test.go`
+
+## 2026-12-29 16:17 — Saving in mounted folders: a change of a connection hides nothing
+- **Found** by the readers who looked at the parts together: a change of any connection, also of one that has nothing to do with it, made every mounted folder forget what programs had just saved, renamed or deleted there. If a list from before that was still on its way, a saved file was missing in it for a moment, and a program that mirrors the folder would have deleted its copy.
+- **Done:** what our own steps have done stays known until a newer list has it. The random model of the writing programs changes connections at any moment now.
+- **In the screens:** Files no longer says that a transfer is still at work with something that a program has saved and nobody has sent. It shows the file and what helps. The fake engine refuses what the real one refuses.
+- **Files:** `internal/volume/{common,overlay}.go`, `ui/src/screens/files/useTasks.ts`, `ui/src/fake/changes.ts`

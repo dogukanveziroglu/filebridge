@@ -231,9 +231,7 @@ func (s *Service) show(v *volume) (Mounted, error) {
 		return nil, err
 	}
 	s.countsTop(r.at(), 1)
-	mounted, err := s.cfg.Front.Mount(
-		&watched{NewView(s.common, r.at(), s.cfg.Shown, func(text string) { s.warn(v, text) }), s, v},
-		Mount{Volume: r.id, Name: r.name, Place: place, IsOurs: isOurs})
+	mounted, err := s.cfg.Front.Mount(s.viewOf(v, r), Mount{Volume: r.id, Name: r.name, Place: place, IsOurs: isOurs})
 	if err != nil {
 		s.countsTop(r.at(), -1)
 		s.noteMounted(v, r.mounted) // after a crash, the next start tries it once more
@@ -287,6 +285,16 @@ func (s *Service) noteMounted(v *volume, mounted bool) {
 	}
 }
 
+// noteSeen writes down what programs have seen when a folder has gone, because they can go on for longer than the engine.
+func (s *Service) noteSeen(v *volume) {
+	if s.cfg.Writing == nil {
+		return
+	}
+	if err := s.common.writing(s.cfg.Writing).savesSeen(); err != nil {
+		s.cfg.Logger.Error("cannot write down which files programs have seen", "volume", v.id, "error", err)
+	}
+}
+
 // follow waits until a mount has gone, whoever has done that, and then until its front has ended.
 func (s *Service) follow(v *volume, l *live) {
 	<-l.mounted.Gone()
@@ -308,6 +316,7 @@ func (s *Service) finish(v *volume, l *live) {
 	l.once.Do(func() {
 		defer close(l.gone)
 		l.keep()
+		s.noteSeen(v) // before the row says that all ended well
 		s.noteMounted(v, false)
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -386,7 +395,16 @@ func (s *Service) warn(v *volume, text string) {
 	s.announce(v.id)
 }
 
-// watched is a view that remembers how much room there was when a program last asked.
+// viewOf is what a front gets of a volume: a Writable only if programs can write there.
+func (s *Service) viewOf(v *volume, r row) View {
+	warn := func(text string) { s.warn(v, text) }
+	if r.isReadOnly || s.cfg.Writing == nil {
+		return &watched{NewView(s.common, r.at(), s.cfg.Shown, warn), s, v}
+	}
+	return &watchedWritable{NewWritable(s.common, s.cfg.Writing, r.id, r.at(), s.cfg.Shown, warn), s, v}
+}
+
+// watched is a view that remembers how much room there was when a program last asked, and watchedWritable the same for programs that write.
 type watched struct {
 	View
 	service *Service
@@ -394,15 +412,35 @@ type watched struct {
 }
 
 func (w *watched) Space(ctx context.Context) wire.Space {
-	space := w.View.Space(ctx)
-	w.service.mu.Lock()
-	defer w.service.mu.Unlock()
-	if w.v.live == nil && w.v.coming == "" { // programs can use the folder before Mount has returned
+	return w.service.hasSpace(w.v, w.View.Space(ctx))
+}
+
+// Opened implements Noter.
+func (w *watched) Opened(ctx context.Context, file Node, r Reader, by Program) {
+	if v, ok := w.View.(Noter); ok {
+		v.Opened(ctx, file, r, by)
+	}
+}
+
+type watchedWritable struct {
+	Writable
+	service *Service
+	v       *volume
+}
+
+func (w *watchedWritable) Space(ctx context.Context) wire.Space {
+	return w.service.hasSpace(w.v, w.Writable.Space(ctx))
+}
+
+func (s *Service) hasSpace(v *volume, space wire.Space) wire.Space {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v.live == nil && v.coming == "" { // programs can use the folder before Mount has returned
 		return space // the front goes on for a container that has a copy of the mount
 	}
-	if last := w.v.space; last == nil || !isSame(last.Total, space.Total) || !isSame(last.Free, space.Free) {
-		w.v.space = &space
-		w.service.announce(w.v.id)
+	if last := v.space; last == nil || !isSame(last.Total, space.Total) || !isSame(last.Free, space.Free) {
+		v.space = &space
+		s.announce(v.id)
 	}
 	return space
 }

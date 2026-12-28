@@ -29,6 +29,7 @@ const (
 type question struct {
 	context.Context // that of the request, which ends with the first signal
 	begun           time.Time
+	again           <-chan struct{} // if it is closed, the question ends too, because somebody else can answer it now; see read
 	once            sync.Once
 	ends, answered  chan struct{}
 	isOver          atomic.Bool
@@ -51,6 +52,8 @@ func (q *question) watch() {
 	select {
 	case <-q.answered:
 		return
+	case <-q.again:
+		return
 	case <-q.Context.Done():
 	}
 	program, _ := fuse.FromContext(q.Context)
@@ -59,6 +62,8 @@ func (q *question) watch() {
 	for !isEnding(program.Pid, time.Since(q.begun)) {
 		select {
 		case <-q.answered:
+			return
+		case <-q.again:
 			return
 		case <-again.C:
 		}

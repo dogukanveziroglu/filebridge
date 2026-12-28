@@ -57,8 +57,8 @@ test('a volume goes from off to on and back, and only one that is off can change
   const { id } = await client.createVolume(wanted())
   expect(await client.mountVolume(id)).toMatchObject({ state: 'on', reason: null })
   await expect(client.deleteVolume(id)).rejects.toMatchObject({ code: 'in_use' })
-  await expect(client.changeVolume(id, { name: 'NAS', place: null, at_start: null })).rejects.toMatchObject({ code: 'in_use' })
-  expect(await client.changeVolume(id, { name: null, place: null, at_start: true })).toMatchObject({ at_start: true, name: 'Backup server' })
+  await expect(client.changeVolume(id, { name: 'NAS', place: null, read_only: null, at_start: null })).rejects.toMatchObject({ code: 'in_use' })
+  expect(await client.changeVolume(id, { name: null, place: null, read_only: null, at_start: true })).toMatchObject({ at_start: true, name: 'Backup server' })
 
   fake.volumes.users.set('Backup server', [{ pid: 4711, name: 'LibreOffice' }])
   await expect(client.unmountVolume(id, false)).rejects.toMatchObject({ code: 'in_use', details: { programs: [{ pid: 4711, name: 'LibreOffice' }] } })

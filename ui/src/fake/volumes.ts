@@ -73,9 +73,10 @@ export class FakeVolumes {
     return this.shown(volume)
   }
 
-  change(id: string, { name = null, place = null, at_start: atStart = null }: Partial<VolumeChange>): Volume {
+  change(id: string, { name = null, place = null, read_only: readOnly = null, at_start: atStart = null }: Partial<VolumeChange>): Volume {
     const volume = this.find(id)
     if (name !== null || place !== null) this.mustBeOff(volume)
+    if (readOnly === false) throw new Failure('cannot_write', 'programs can only read there', { field: 'read_only' })
     if (name !== null) this.checkName(name, volume)
     if (place !== null) this.checkPlace(place, volume)
     Object.assign(volume, { ...(name !== null && { name }), ...(place !== null && { place }), ...(atStart !== null && { at_start: atStart }) })

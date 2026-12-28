@@ -36,8 +36,8 @@ type Common struct {
 
 	mu    sync.Mutex
 	rooms map[string]*room
-	// refused is closed while nobody may wait for a server, and refusal says why. programs counts those that wait, and left rings
-	// when one of them has gone.
+	// refused is closed while nobody may wait for a server, and refusal says why. programs counts those that wait, also for a step of the
+	// queue or for the disk of this computer, and left rings when one of them has gone.
 	refused  chan struct{}
 	refusal  error
 	programs int
@@ -65,6 +65,8 @@ type Common struct {
 	contents map[contentKey]*content
 	kept     int64
 	wholes   map[wire.Location]*whole
+
+	writes *writes // nil as long as every volume is read-only, see writer.go
 }
 
 // NewCommon returns what the volumes over these files share.
@@ -90,11 +92,15 @@ func (c *Common) clear() {
 	c.prints, c.oldest = map[printKey]*print{}, list.New()
 	c.contents, c.kept = map[contentKey]*content{}, 0
 	c.wholes = map[wire.Location]*whole{}
+	if c.writes != nil {
+		c.writes.links = map[wire.Location]linkAnswer{}
+	}
 }
 
 // Forget forgets all lists of all volumes, because some connections have changed, or if it gets none, any of them. Files that are open are
-// read to their end. What is silent at another connection stays so, and so does a call to it that is on its way: otherwise each change
-// would let the programs wait there once more. "" stands for all whose gate is shut.
+// read to their end. What our own steps have done stays: programs still get a list that is on its way, and it can be older than that. What is
+// silent at another connection stays so, and so does a call to it that is on its way: otherwise each change would let the programs wait there
+// once more. "" stands for all whose gate is shut.
 func (c *Common) Forget(changed ...string) {
 	c.mu.Lock()
 	connections := slices.Collect(maps.Keys(c.outages))
@@ -137,6 +143,9 @@ func (c *Common) Sleep(isAsleep bool) {
 	c.refusal, c.refused, c.awoke = nil, make(chan struct{}), time.Now()
 	clear(c.silent)
 	c.clear() // the clock that says how old a list is has stood still, and a night can have gone by
+	if c.writes != nil {
+		clear(c.writes.own)
+	}
 }
 
 // Close ends all reading. Every call that needs a server is an error from then on.
@@ -151,7 +160,7 @@ func (c *Common) Close() {
 	}
 }
 
-// refuse returns when nobody waits for a server any more.
+// refuse returns when nobody waits any more.
 func (c *Common) refuse(reason error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -267,7 +276,7 @@ func (c *Common) wait(ctx context.Context, j *job, refused <-chan struct{}) (err
 	select {
 	case <-j.done:
 	case <-ctx.Done():
-		err = ctx.Err()
+		err = context.Cause(ctx)
 	case <-refused:
 	}
 	c.mu.Lock()
@@ -281,15 +290,20 @@ func (c *Common) wait(ctx context.Context, j *job, refused <-chan struct{}) (err
 		err = nil
 	}
 	j.waiting--
-	c.programs--
-	close(c.left)
-	c.left = make(chan struct{})
+	c.hasGone()
 	if j.waiting == 0 && !j.isDone && !j.isAlone {
 		j.isAlone = true
 		close(j.nobody)
 		j.place.leave()
 	}
 	return err
+}
+
+// hasGone says that a program does not wait any more. The caller holds the lock.
+func (c *Common) hasGone() {
+	c.programs--
+	close(c.left)
+	c.left = make(chan struct{})
 }
 
 // holds says that a call for a job has a place. Without a program, it does not count.
@@ -301,8 +315,21 @@ func (c *Common) holds(j *job, p *place) {
 	}
 }
 
-// silence is a file or a folder that has not answered.
-type silence struct{ err error }
+// silence is a file or a folder that has not answered. If it isForSteps, a deletion, a rename or a new folder has had no answer there: that
+// says nothing about lists and files, and others can go on to read them.
+type silence struct {
+	err        error
+	isForSteps bool
+}
+
+// asking is what a call was for. Whoever gets the one can wait for the other in vain.
+type asking int
+
+const (
+	forAnswer  asking = iota // a list, a look or an open
+	forContent               // something of the content of a file: that others can open it says nothing about that
+	forStep                  // a deletion, a rename or a new folder: that says nothing about lists and files, and others go on to read them
+)
 
 // news is an answer about a file or a folder, or something of the content of a file.
 type news struct {
@@ -317,7 +344,9 @@ func (c *Common) comes(is news) {
 		c.cameBefore, c.came, c.cameSince = c.came, map[news]time.Time{}, now
 	}
 	c.came[is] = now
-	delete(c.silent, is.at)
+	if old := c.silent[is.at]; old != nil && !old.isForSteps {
+		delete(c.silent, is.at)
+	}
 }
 
 // hasCome reports whether there was news after a moment. The caller holds the lock.
@@ -325,13 +354,15 @@ func (c *Common) hasCome(is news, sent time.Time) bool {
 	return c.came[is].After(sent) || c.cameBefore[is].After(sent)
 }
 
-// goesSilent remembers that nobody has got an answer about a place since a call was sent. isContent says that somebody has waited for the
-// content of a file: that others can open it says nothing about that. The caller holds the lock.
-func (c *Common) goesSilent(at wire.Location, err error, sent time.Time, isContent bool) {
-	if c.isLost(at, sent) || c.hasCome(news{at, true}, sent) || !isContent && c.hasCome(news{at, false}, sent) {
+// goesSilent remembers that nobody has got an answer about a place since a call was sent. The caller holds the lock.
+func (c *Common) goesSilent(at wire.Location, err error, sent time.Time, what asking) {
+	switch old := c.silent[at]; {
+	case c.isLost(at, sent), c.writes != nil && c.writes.isFrom(at, sent),
+		what != forStep && c.hasCome(news{at, true}, sent), what == forAnswer && c.hasCome(news{at, false}, sent),
+		what == forStep && old != nil && !old.isForSteps: // which holds for the steps too
 		return
 	}
-	is := &silence{err}
+	is := &silence{err, what == forStep}
 	c.silent[at] = is
 	forget := func() {
 		c.mu.Lock()
@@ -349,13 +380,14 @@ func (c *Common) goesSilent(at wire.Location, err error, sent time.Time, isConte
 	})
 }
 
-// isSilent returns the error of a place, or of a folder above it, that was silent a moment ago. The caller holds the lock.
-func (c *Common) isSilent(at wire.Location) error {
+// isSilent returns the error of a place, or of a folder above it, that was silent a moment ago. If only a step had no answer, that counts for
+// the steps in just this folder, because only that one is locked while they wait. The caller holds the lock.
+func (c *Common) isSilent(at wire.Location, isForStep bool) error {
 	if len(c.silent) == 0 {
 		return nil
 	}
-	for {
-		if is := c.silent[at]; is != nil {
+	for isHere := true; ; isHere = false {
+		if is := c.silent[at]; is != nil && (!is.isForSteps || isForStep && isHere) {
 			return is.err
 		}
 		if at.Path == "" {

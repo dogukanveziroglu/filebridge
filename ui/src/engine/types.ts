@@ -562,10 +562,11 @@ export interface NewVolume {
   at_start: boolean
 }
 
-/** What is null stays. The name and the place can only change while the volume is off. */
+/** What is null stays. Only `at_start` can change while the volume is not off. */
 export interface VolumeChange {
   name: string | null
   place: string | null
+  read_only: boolean | null
   at_start: boolean | null
 }
 

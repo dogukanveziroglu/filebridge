@@ -103,6 +103,14 @@ func readRecord(path string) record {
 	return r
 }
 
+// isFromAnotherBoot reports whether the computer was started again since the last engine has written its file. Then every program that had
+// files open there has ended.
+func isFromAnotherBoot(path string) bool {
+	var r record
+	data, err := os.ReadFile(path)
+	return err == nil && json.Unmarshal(data, &r) == nil && r.Boot != "" && thisBoot() != "" && r.Boot != thisBoot()
+}
+
 // writeRecord replaces the file at once, so that nobody reads half of it. Without mounts there is none.
 func writeRecord(path string, r record) error {
 	if len(r.Mounts) == 0 {
