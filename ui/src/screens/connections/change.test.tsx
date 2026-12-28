@@ -442,7 +442,7 @@ test('a server that only leads to others is asked about these', async () => {
   await fillIn('Server', 'gate2.example.com')
   await user.click(button('Save'))
   const question = await dialog('Does it lead to the same servers?')
-  expect(question.textContent).toContain('3 connections that lead through it belong to this connection.')
+  expect(question.textContent).toContain('3 connections that need it belong to this connection.')
   await answer('Does it lead to the same servers?', 'Yes, the same servers')
   await dialog('Is this gate2.example.com:22?')
   expect(sent.mock.lastCall?.[1]).toEqual({ options: { host: 'gate2.example.com' }, same_files: true, where: 'w_1' })

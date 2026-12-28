@@ -1,5 +1,15 @@
 import { expect, test } from 'vitest'
-import { folderBefore, isInTrash, isTemporary, isTrash, thingAround } from './trash'
+import cases from '../lib/names.cases.json'
+import { canErase, folderBefore, isInTrash, isTemporary, isTrash, thingAround } from './trash'
+
+// The engine has rules of its own for these names, and a test there reads the same table.
+test.each(cases)('“$name” is ours or not, as in the engine', ({ name, trash, temporary }) => {
+  expect([isTrash(name), isTemporary(name)]).toEqual([trash, temporary])
+})
+
+test('whether something can go for good depends on the servers, and one of them is enough', () => {
+  expect([canErase(['sftp']), canErase(['drive']), canErase(['drive', 'local']), canErase([]), canErase(['crypt'])]).toEqual([true, false, true, false, false])
+})
 
 test('the names of the trash are known in every form that the engine gives them', () => {
   const trash = ['.filebridge-trash', 'filebridge-trash', '.Filebridge-Trash', '.filebridge-trash-2026-12-23_140322_k3v9']

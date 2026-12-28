@@ -141,6 +141,7 @@ export const notAllOf = (chosen: string, { code, message, details }: ErrorPayloa
 function whyLeftOut(name: string, path: string, node: FakeNode): { reason: string; help: string } | null {
   const takeOut = 'Take it out of the folder'
   if (node.kind === 'link') return { reason: `${quote(path)} is a symbolic link`, help: takeOut }
+  if (node.kind === 'foreign') return { reason: `${quote(path)} is not encrypted with the password of this folder`, help: takeOut }
   if (node.kind === 'special') return { reason: `${quote(path)} is neither a file nor a folder`, help: takeOut }
   if (node.kind === 'folder' && isTrash(name) && !isRealTrash(name)) {
     return { reason: `${quote(path)} has a name that filebridge uses for its trash`, help: 'Give it another name' }

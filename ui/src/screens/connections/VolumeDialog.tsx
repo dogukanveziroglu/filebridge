@@ -8,7 +8,8 @@ import { toast, toastError } from '../../components/Toast'
 import type { EngineClient } from '../../engine/client'
 import { type EngineError, isUnsure, toEngineError } from '../../engine/errors'
 import { useFolder } from '../../engine/folder'
-import { useEngine, useEngineState, useVolumes } from '../../engine/hooks'
+import { useConnections, useEngine, useEngineState, useVolumes } from '../../engine/hooks'
+import { hasSealed } from '../../engine/lens'
 import type { EngineStore } from '../../engine/store'
 import type { Connection, ErrorPayload, NewVolume, Volume } from '../../engine/types'
 import { isElsewhere } from '../../lib/focus'
@@ -115,6 +116,7 @@ function VolumeForm({
 }) {
   const engine = useEngine()
   const { data: volumes } = useVolumes()
+  const { data: connections } = useConnections()
   const question = useId()
   const [part, setPart] = useState<(typeof parts)[number]['value']>('all')
   const [chosen, setChosen] = useState({ path: '', text: '' })
@@ -287,7 +289,7 @@ function VolumeForm({
       {canWrite ? (
         <p>
           Programs can use these files as if they were on this computer. What they save is sent a moment after they have closed the
-          file. As long as the server does not answer, it waits on this computer{connection.type === 'crypt' && ', without encryption'}.
+          file. As long as the server does not answer, it waits on this computer{hasSealed({ connection: connection.id, path }, connections ?? []) && ', without encryption'}.
           Old versions and deleted files go to the trash.
         </p>
       ) : (

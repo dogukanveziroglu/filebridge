@@ -84,6 +84,7 @@ export function Dialog({
           className={styles['content']}
           onSubmit={(event: FormEvent) => {
             event.preventDefault()
+            event.stopPropagation() // to the form that this dialog can be in
             onSubmit()
           }}
         >

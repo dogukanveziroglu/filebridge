@@ -62,3 +62,9 @@
   padding: var(--s3) var(--s4);
   border-top: 1px solid var(--line);
 }
+
+/* The name of a connection can be in it. */
+.content > footer button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from 'react'
 import { type EngineError, givesNoFiles, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
 import type { Ways } from '../../engine/jump'
+import { isBuilt } from '../../engine/lens'
 import { hasKey } from '../../engine/signin'
 import type { Check, Connection } from '../../engine/types'
 
@@ -109,7 +110,7 @@ export function challengeIn(checked: Checked | undefined) {
 
 /** Whether a server that others are reached through only has no files to give. That can be as it should, so it must not look broken. */
 export function isStillAWay(checked: Checked | undefined, ways: Ways | undefined): boolean {
-  return checked?.state === 'failed' && Boolean(ways?.dependents.length) && givesNoFiles(checked.error)
+  return checked?.state === 'failed' && (ways?.dependents.some((each) => !isBuilt(each)) ?? false) && givesNoFiles(checked.error)
 }
 
 /**
@@ -119,6 +120,7 @@ export function isStillAWay(checked: Checked | undefined, ways: Ways | undefined
  */
 export function reachedOf(ways: Ways | undefined, last: Checks['last']): Connection[] {
   return (ways?.dependents ?? []).filter((each) => {
+    if (isBuilt(each)) return false // it needs the files of this one
     const checked = last[each.id]
     if (checked?.state !== 'failed') return checked?.state === 'works'
     const { code, details } = checked.error

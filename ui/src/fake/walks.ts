@@ -183,6 +183,7 @@ export class FakeWalks {
     if (type === 'ftp') numbers.is_proven = false
     else if (warnings.length > 0) misses(walk, { ...next, error: payload('remote_error', warnings.join('; ')) })
     for (const [name, child] of node.children) {
+      if (child.kind === 'foreign') continue // no path leads to it
       if ((child.kind === 'folder' && isTrash(name)) || isTemporary(name) || (walk.find && !walk.find.hidden && name.startsWith('.'))) continue
       const entry: Entry = { name, path: join(next.path, name), kind: child.kind, size: child.kind === 'folder' ? null : child.size, mtime: child.mtime }
       if (child.kind === 'file') adds(walk, entry)

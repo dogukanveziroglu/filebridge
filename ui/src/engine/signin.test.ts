@@ -1,7 +1,8 @@
 import { expect, test } from 'vitest'
 import imports from '../../../internal/policy/imports.go?raw'
 import policy from '../../../internal/policy/signin.go?raw'
-import { askingTypes, canSignInAgain, hasOneHolder, hasPassword, isGiven, needsOtherClient, repairOf, usesBrowser } from './signin'
+import { askingTypes, canSignInAgain, hasOneHolder, hasPassword, isGiven, needsOtherClient, repairAt, repairOf, usesBrowser } from './signin'
+import type { Connection } from './types'
 
 const set = { set: true }
 
@@ -66,5 +67,19 @@ test('only what signs in with a password alone asks for a password', () => {
   expect(repairOf({ label: 'A', options: pass })).toBe('Enter the password of “A”')
   for (const options of [file, { ...pass, ...file }, { ...pass, key_pem: { set: true } }, {}]) {
     expect(repairOf({ label: 'A', options })).toBe('Change the sign-in of “A”')
+  }
+})
+
+test('a service that has ended the sign-in is repaired on its page, and everything with a password in a dialog', () => {
+  const [token, password] = [{ token: { set: true } }, { password: { set: true } }]
+  const error = { code: 'remote_auth_failed' }
+  const refused = { ...error, details: { field: 'client_id' } }
+  const at = (type: string, options: Connection['options'], why = error) => repairAt({ id: 'c_1', type, options }, why)
+  expect([at('drive', token), at('drive', token, refused), at('drive', {})]).toEqual([{ sign_in: 'c_1' }, { sign_in: 'c_1', client: 'new' }, { sign_in: 'c_1' }])
+  expect(repairOf({ label: 'A', type: 'drive', options: token })).toBe('Sign in again to “A”')
+  // A new password begins the questions of the service again. A service account has no sign-in.
+  for (const [type, options] of [['sftp', password], ['iclouddrive', password], ['drive', { service_account_file: { value: '/key' } }]] as const) {
+    expect([type, at(type, options)]).toEqual([type, { password: 'c_1' }])
+    expect(repairOf({ label: 'A', type, options })).not.toContain('again')
   }
 })

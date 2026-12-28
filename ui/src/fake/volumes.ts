@@ -12,14 +12,16 @@ interface Held extends Omit<Volume, 'state' | 'space'> {
 interface Around {
   connections: readonly FakeConnection[]
   support: VolumeSupport
+  /** Those that have the files of a connection. */
+  serversOf: (connection: FakeConnection) => FakeConnection[]
   /** Goes to a server, and fails as it does. */
   reach: (connection: FakeConnection) => void
   emit: (event: string, data: object) => void
 }
 
 /** Refuses a connection that cannot keep the old version of a file, see internal/rcl/transfer/writable.go. */
-function mayWrite({ type }: FakeConnection) {
-  if (type === 's3') {
+function mayWrite(servers: readonly FakeConnection[]) {
+  if (servers.length > 0 && servers.every(({ type }) => type === 's3')) {
     const why = 'programs can only read there: this storage cannot rename files, so it cannot put the old version into the trash'
     throw new Failure('cannot_write', why, { field: 'read_only' })
   }
@@ -58,7 +60,7 @@ export class FakeVolumes {
     if (connection.type === 'ssh') {
       throw new Failure('bad_request', `"${connection.label}" only leads to other servers, and filebridge can use no files there`, { field: 'connection' })
     }
-    if (readOnly !== true) mayWrite(connection)
+    if (readOnly !== true) mayWrite(this.around.serversOf(connection))
     const own = name || this.freeName(nameOf(path) || connection.label)
     this.checkName(own)
     const at = place || `${this.around.support.folder}/${own}`
@@ -85,7 +87,7 @@ export class FakeVolumes {
     const volume = this.find(id)
     if (name !== null || place !== null || (readOnly !== null && readOnly !== volume.read_only)) this.mustBeOff(volume)
     const connection = this.around.connections.find((each) => each.id === volume.connection)
-    if (readOnly === false && connection) mayWrite(connection)
+    if (readOnly === false && connection) mayWrite(this.around.serversOf(connection))
     if (name !== null) this.checkName(name, volume)
     if (place !== null) this.checkPlace(place, volume)
     Object.assign(volume, { ...(name !== null && { name }), ...(place !== null && { place }), ...(readOnly !== null && { read_only: readOnly }), ...(atStart !== null && { at_start: atStart }) })

@@ -40,7 +40,7 @@ export function Tooltips() {
       box.style.top = `${fits ? below : at.top - box.offsetHeight - 6}px`
     }
     const enter = (event: Event, delay: number) => {
-      const element = event.target instanceof Element ? event.target.closest('[data-tip]') : null
+      const element = event.target instanceof Element ? ownerOf(event.target) : null
       if (element === owner && owner !== null) return
       hide()
       if (element) timer = setTimeout(() => show(element), delay)
@@ -72,4 +72,11 @@ export function Tooltips() {
   }, [])
 
   return <div ref={tip} popover="manual" aria-hidden="true" className={styles['tip']} />
+}
+
+/** The element whose tip is meant. A name that fits has nothing to say, and what is around it may have. */
+function ownerOf(target: Element): Element | null {
+  const element = target.closest('[data-tip]')
+  const fits = element?.getAttribute('data-tip-when') === 'cut' && element.scrollWidth <= element.clientWidth
+  return fits && element?.parentElement ? ownerOf(element.parentElement) : element
 }

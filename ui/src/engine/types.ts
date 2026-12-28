@@ -1140,13 +1140,24 @@ export interface ImportEntry {
   /** Names of options. */
   needs: string[]
   same_as: string
-  /** The other entries on which this one is built. */
+  /** The other entries that come along: a server on the way, and those on whose folders this one is built. */
   leads_to: string[]
   /** Stands for the servers over which it is reached and the user at each, also if saved connections lead there. Or "". */
   way: string
   /** The key by which SSH knows the server already. */
   server_key: ImportKey | null
+  /** The folders on which it is built. */
+  builds_on: ImportFolder[]
   notes: ImportNote[]
+}
+
+/** A folder on which an entry is built. */
+export interface ImportFolder {
+  /** The key of the entry that has it, or "" for this computer. */
+  entry: string
+  path: string
+  /** Under which a `combine` shows it. */
+  name: string
 }
 
 /** A server key from a list of known servers. */

@@ -21,6 +21,8 @@ export interface FakeFile {
   earlier?: number
   /** Until when the bucket lets nobody delete it for good. */
   locked?: string
+  /** With which password it was encrypted, see sealed.ts. */
+  sealed?: string
 }
 
 export interface FakeFolder {
@@ -32,11 +34,11 @@ export interface FakeFolder {
   marker: boolean
 }
 
-/** Something that the local disk shows, but that nobody can open or copy. */
+/** Something that a list shows, but that nobody can open or copy. */
 export interface FakeOther {
-  kind: 'link' | 'special'
-  size: null
-  mtime: null
+  kind: 'link' | 'special' | 'foreign'
+  size: number | null
+  mtime: string | null
 }
 
 export type FakeNode = FakeFile | FakeFolder | FakeOther

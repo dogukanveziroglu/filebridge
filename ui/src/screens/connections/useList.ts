@@ -1,7 +1,7 @@
 import { type Dispatch, type SetStateAction, useDeferredValue, useMemo, useState } from 'react'
 import type { Connection } from '../../engine/types'
 import { readSetting, writeSetting } from '../../lib/storage'
-import { arrange, type Filter, groupKey, groupsOf, noFilter, type Order, orders } from './order'
+import { arrange, type Filter, groupKey, groupsOf, noFilter, type Order, orders, withBuilt } from './order'
 
 /** So many rows are drawn at first, and with each click on the button below them. A thousand rows would make every key slow. */
 export const step = 200
@@ -9,6 +9,8 @@ export const step = 200
 export interface List {
   /** The rows to show, in their order. */
   rows: readonly Connection[]
+  /** The ids of those that stand below the one that has their files. */
+  below: ReadonlySet<string>
   /** How many the filter leaves, also those that are not drawn yet. */
   found: number
   showMore: () => void
@@ -39,7 +41,7 @@ export function useList(
   // A group is gone with the last connection that leaves it, and then it hides nothing. Its name can also be written in another way.
   const group = groups.find((name) => groupKey(name) === groupKey(chosen.group)) ?? ''
   const text = useDeferredValue(chosen.text)
-  const found = useMemo(() => arrange(all ?? [], { order, filter: { text, group }, fresh, nameOf }), [all, order, text, group, fresh, nameOf])
+  const { rows: found, below } = useMemo(() => withBuilt(arrange(all ?? [], { order, filter: { text, group }, fresh, nameOf })), [all, order, text, group, fresh, nameOf])
 
   if (arrived !== null) {
     const at = found.findIndex(({ id }) => id === arrived)
@@ -49,6 +51,7 @@ export function useList(
   }
   return {
     rows: found.slice(0, most),
+    below,
     found: found.length,
     showMore: () => setMost(most + step),
     filter: { text: chosen.text, group },

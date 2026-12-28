@@ -6,6 +6,7 @@ import { toast } from '../../components/Toast'
 import { EngineError, isUnsure, toEngineError } from '../../engine/errors'
 import { useConnections, useEngine } from '../../engine/hooks'
 import { isOnlyAWay } from '../../engine/jump'
+import { baseText, isBuilt } from '../../engine/lens'
 import type { Connection, ConnectionChange, ConnectionCopy, Field as ProviderField, Provider } from '../../engine/types'
 import { isElsewhere } from '../../lib/focus'
 import { sentence, visibleText } from '../../lib/text'
@@ -30,6 +31,7 @@ import {
   without,
   withValue,
 } from './form'
+import { joined } from './importWords'
 import { groupKey, groupsOf } from './order'
 import { useRead } from './read'
 import { ServerFields } from './ServerFields'
@@ -321,18 +323,26 @@ export function DetailsPage({ connection, onDone, onChanged, onAsked, onCopied, 
           )}
         </>
       )}
-      <ServerFields
-        form={form}
-        unread={unread}
-        onRetry={readForm}
-        connection={connection}
-        values={values}
-        root={valueOf('root')}
-        problems={problems}
-        tries={tries}
-        onRoot={enter('root')}
-        onChange={enterServer}
-      />
+      {isBuilt(connection) && (
+        <p>
+          It is built on {joined(connection.builds_on.map((base) => visibleText(baseText(base, data))))}, and that stays so. For another folder, add
+          a new connection.
+        </p>
+      )}
+      {!isBuilt(connection) && (
+        <ServerFields
+          form={form}
+          unread={unread}
+          onRetry={readForm}
+          connection={connection}
+          values={values}
+          root={valueOf('root')}
+          problems={problems}
+          tries={tries}
+          onRoot={enter('root')}
+          onChange={enterServer}
+        />
+      )}
       {error && <ErrorPanel error={error} />}
       {error && isUnsure(error) && (
         <p role="alert">

@@ -1,5 +1,6 @@
 import type { Tone } from '../../components/Badge'
 import { errorTitle } from '../../engine/errors'
+import { serverTypes } from '../../engine/lens'
 import { canErase } from '../../engine/trash'
 import type { Connection, Location, Transfer, TrashEntry, TrashTotals } from '../../engine/types'
 import type { IconName } from '../../icons/Icon'
@@ -146,17 +147,18 @@ export function whatIsSaid(entry: TrashEntry): string {
 /** What filebridge cannot delete for good on a server, as far as that is known before it tries. */
 export type Limits = 'none' | 'folders' | 'everything'
 
-export function limitsOf(type: string, hasFolder: boolean): Limits {
-  if (!canErase(type)) return 'everything'
-  return type === 'webdav' && hasFolder ? 'folders' : 'none'
+/** `types` are those of the servers that have the files. With several of them, nobody knows here which one it is. */
+export function limitsOf(types: readonly string[], hasFolder: boolean): Limits {
+  if (!canErase(types)) return 'everything'
+  return hasFolder && types.every((type) => type === 'webdav') ? 'folders' : 'none'
 }
 
 /** The same for some entries that were chosen together. The text is about the originals of moves, all on one server. */
 export function limitsFor(entries: readonly TrashEntry[], connections: readonly Connection[] | null): Limits {
   const [first] = entries
-  const type = connections?.find(({ id }) => id === first?.connection)?.type
-  if (type === undefined || entries.some(({ connection, moved_to: movedTo }) => connection !== first?.connection || movedTo === null)) return 'none'
-  return limitsOf(type, entries.some(({ kind }) => kind !== 'file'))
+  const types = serverTypes(first?.connection, connections)
+  if (types.length === 0 || entries.some(({ connection, moved_to: movedTo }) => connection !== first?.connection || movedTo === null)) return 'none'
+  return limitsOf(types, entries.some(({ kind }) => kind !== 'file'))
 }
 
 /** Says before a try that filebridge cannot do it, and what the try is good for all the same. */

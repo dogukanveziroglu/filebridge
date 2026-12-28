@@ -36,6 +36,7 @@ function entry(key: string, rest: Partial<ImportEntry> = {}): ImportEntry {
     same_as: '',
     leads_to: [],
     way: '',
+    builds_on: [],
     server_key: null,
     notes: [],
     ...rest,
@@ -255,6 +256,23 @@ test('what is missing in a chosen one has a place', () => {
   ])
 })
 
+test('each password of an encrypted folder is typed twice, because it can be a new one', () => {
+  const wanted = (secrets: Record<string, string>) => choices({ chosen: new Map([['vault', true]]), secrets: new Map([['vault', secrets]]) })
+  for (const needs of [['password'], ['password2'], ['password', 'password2']]) {
+    const all = preview([entry('vault', { type: 'crypt', state: 'needs', needs })])
+    const problems = (secrets: Record<string, string>) => problemsOf(all, wanted(secrets)).entries.get('vault')
+    const each = (text: (name: string) => string, end = '') => Object.fromEntries(needs.map((name) => [name + end, text(name)]))
+    const typed = each((name) => `my ${name}`)
+    const different = each(() => 'The two are not the same.', ' again')
+    expect(problems({})).toEqual(each(() => 'Fill this in.'))
+    expect(problems(typed)).toEqual(different)
+    expect(problems({ ...typed, ...each(() => 'a typo', ' again') })).toEqual(different)
+    const twice = { ...typed, ...each((name) => `my ${name}`, ' again') }
+    expect(problems(twice)).toBeUndefined()
+    expect(choiceOf(all, wanted(twice))).toEqual({ entries: [{ key: 'vault', secrets: typed }] })
+  }
+})
+
 test('an error of the engine is shown where it belongs', () => {
   const all = preview([locked('web', '/k/all'), entry('ftp', { state: 'needs', needs: ['pass'] })])
   const place = (details: { entry?: string; field?: string }) => placeOfError(all, { message: 'no', details })
@@ -376,18 +394,40 @@ test('a server on the way comes along with those that are reached through it', (
     // The way is there already, so nothing comes along.
     entry('known', { state: 'known', same_as: 'c_1' }),
     behind('files', 'known'),
-    // That is what a wrapper is built on, and not a way.
+    // One that cannot come needs nothing.
     entry('nas', { suggested: false }),
-    entry('crypt', { type: 'crypt', leads_to: ['nas'] }),
+    entry('crypt', { type: 'crypt', leads_to: ['nas'], state: 'blocked', suggested: false }),
   ])
-  expect(keysOf(chosenOf(all, noChoices))).toEqual(['files', 'crypt'])
+  expect(keysOf(chosenOf(all, noChoices))).toEqual(['files'])
   const [gate, , results] = all.entries
   if (!gate || !results) throw new Error('there are entries')
   const wanted = choose(all, noChoices, [results], true)
-  expect(keysOf(chosenOf(all, wanted))).toEqual(['gate', 'lab', 'results', 'files', 'crypt'])
+  expect(keysOf(chosenOf(all, wanted))).toEqual(['gate', 'lab', 'results', 'files'])
   // Without the first one, nobody comes to the others.
-  expect(keysOf(chosenOf(all, choose(all, wanted, [gate], false)))).toEqual(['files', 'crypt'])
-  expect(keysOf(chosenOf(all, choose(all, wanted, [results], false)))).toEqual(['files', 'crypt'])
+  expect(keysOf(chosenOf(all, choose(all, wanted, [gate], false)))).toEqual(['files'])
+  expect(keysOf(chosenOf(all, choose(all, wanted, [results], false)))).toEqual(['files'])
+})
+
+test('everything on which something is built comes along with it', () => {
+  const all = preview([
+    entry('nas', { suggested: false }),
+    entry('store', { type: 's3', state: 'needs', needs: ['secret_access_key'], suggested: false }),
+    entry('vault', { type: 'crypt', leads_to: ['nas'], suggested: false }),
+    entry('both', { type: 'combine', leads_to: ['vault', 'store'], suggested: false }),
+  ])
+  const [nas, , vault, both] = all.entries
+  if (!nas || !vault || !both) throw new Error('there are entries')
+  expect(keysOf(chosenOf(all, choose(all, noChoices, [vault], true)))).toEqual(['nas', 'vault'])
+  const wanted = choose(all, noChoices, [both], true)
+  expect(keysOf(chosenOf(all, wanted))).toEqual(['nas', 'store', 'vault', 'both'])
+  // What one of them lacks is asked for.
+  expect([...problemsOf(all, wanted).entries.keys()]).toEqual(['store'])
+  expect(keysOf(chosenOf(all, choose(all, wanted, [nas], false)))).toEqual([])
+  // The same name in another folder is another place.
+  const typed = choices({ labels: new Map([['vault', 'mine']]) })
+  const at = (path: string) => preview([entry('nas', {}), entry('vault', { type: 'crypt', leads_to: ['nas'], builds_on: [{ entry: 'nas', path, name: '' }] })])
+  expect([...carryOver(typed, at('a'), at('a')).labels.keys()]).toEqual(['vault'])
+  expect([...carryOver(typed, at('a'), at('b')).labels.keys()]).toEqual([])
 })
 
 test('what is missing on the way keeps those behind it back, and then all of them come', () => {

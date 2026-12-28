@@ -166,6 +166,13 @@
   color: var(--text-disabled);
 }
 
+/* It is only there to be seen, and nothing can be done with it. */
+.foreign .file,
+.foreign .time,
+.foreign {
+  color: var(--text-disabled);
+}
+
 .note {
   display: flex;
   flex: none;
@@ -331,6 +338,7 @@
 }
 
 /* The name of a connection can be in it. */
+.found > button,
 .notice button,
 .notes button {
   white-space: normal;

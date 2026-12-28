@@ -115,7 +115,20 @@ export function hasOnlyPassword(connection: Pick<Connection, 'options'>): boolea
   return hasPassword(connection) && !hasKey(connection)
 }
 
-/** The button that repairs a connection whose sign-in was refused, where the user is looking at another one. */
-export function repairOf(connection: Pick<Connection, 'label' | 'options'>): string {
+/** Whether only a sign-in at the service repairs a connection that it has refused. One with a password too can get a new one, and that asks the rest. */
+export const needsPage = ({ type, options }: Repaired) => type !== undefined && canSignInAgain({ type, options }) && !hasPassword({ options })
+
+type Repaired = Pick<Connection, 'options'> & Partial<Pick<Connection, 'type'>>
+
+/** The page of the connections that repairs one after this error, where the user is looking at another one. */
+export function repairAt(connection: Pick<Connection, 'id' | 'type' | 'options'>, error: Parameters<typeof refusesClient>[0]): Record<string, string> {
+  if (!needsPage(connection)) return { password: connection.id }
+  return { sign_in: connection.id, ...(needsOtherClient(error, connection) && { client: 'new' }) }
+}
+
+/** The button that leads there. */
+export function repairOf(connection: Repaired & Pick<Connection, 'label'>): string {
+  if (connection.type === 'crypt') return `Enter another password for “${visibleText(connection.label)}”`
+  if (needsPage(connection)) return `Sign in again to “${visibleText(connection.label)}”`
   return `${hasOnlyPassword(connection) ? 'Enter the password' : 'Change the sign-in'} of “${visibleText(connection.label)}”`
 }

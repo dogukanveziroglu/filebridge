@@ -1,6 +1,7 @@
 import type { Sort } from '../../components/VirtualList'
+import { pathsIn } from '../../engine/lens'
 import { isTrash } from '../../engine/trash'
-import type { Entry, Location, Transfer } from '../../engine/types'
+import type { Connection, Entry, Location, Transfer } from '../../engine/types'
 import type { Followed } from '../../engine/walks'
 import { fitting } from '../../lib/match'
 import { doingOf } from '../transfers/words'
@@ -10,10 +11,12 @@ export interface Row {
   key: string
   entry: Entry
   /**
-   * Why the engine cannot be asked for exactly this entry: its name is not valid text, or
-   * another entry has the same name, which Google Drive and object stores allow.
+   * Why the engine cannot be asked for exactly this entry: its name is not valid text, or another entry has the same name,
+   * which Google Drive and object stores allow. What is `foreign` in an encrypted folder can only be looked at.
    */
-  problem: 'bytes' | 'twice' | null
+  problem: 'bytes' | 'twice' | 'foreign' | null
+  /** The encrypted folder that is at this place, by the name of its connection. */
+  lock?: string
   /** What a transfer is doing with it, such as "being deleted". Soon it will not be here any more. */
   leaving?: string
   /** It was cut, and moves as soon as somebody pastes it. */
@@ -25,19 +28,22 @@ export interface Row {
 /** Gives every entry a key of its own, also if two of them have the same name. */
 export function toRows(entries: readonly Entry[]): Row[] {
   const names = new Map<string, number>()
-  for (const { path } of entries) names.set(path, (names.get(path) ?? 0) + 1)
+  for (const entry of entries) names.set(nameOf(entry), (names.get(nameOf(entry)) ?? 0) + 1)
   const seen = new Map<string, number>()
   return entries.map((entry) => {
-    const twice = (names.get(entry.path) ?? 0) > 1
+    const twice = (names.get(nameOf(entry)) ?? 0) > 1
     let key = keyFor(entry)
     if (twice) {
       const count = (seen.get(key) ?? 0) + 1
       seen.set(key, count)
       if (count > 1) key += `#${count}`
     }
-    return { key, entry, problem: entry.path_b64 !== undefined ? 'bytes' : twice ? 'twice' : null }
+    return { key, entry, problem: entry.kind === 'foreign' ? 'foreign' : entry.path_b64 !== undefined ? 'bytes' : twice ? 'twice' : null }
   })
 }
+
+/** One of our own can have the name that something foreign has at the server, and is still the only one that can be asked for. */
+const nameOf = ({ kind, path }: Entry) => (kind === 'foreign' ? `\0${path}` : path)
 
 export function keyFor({ kind, path, path_b64 }: Pick<Entry, 'kind' | 'path' | 'path_b64'>): string {
   // NUL cannot be in a path, so this key never meets one of the others.
@@ -64,7 +70,7 @@ export function sortRows(
 ): Row[] {
   const sign = sort.descending ? -1 : 1
   const valueOf = ({ entry }: Row): number | null => {
-    if (sort.column === 'size') return entry.kind === 'file' ? entry.size : (counted?.get(entry.path) ?? null)
+    if (sort.column === 'size') return entry.kind === 'folder' ? (counted?.get(entry.path) ?? null) : entry.size
     const time = sort.column === 'mtime' && entry.mtime !== null ? Date.parse(entry.mtime) : Number.NaN
     return Number.isNaN(time) ? null : time
   }
@@ -124,17 +130,17 @@ const doing: Partial<Record<string, string>> = {
 
 /**
  * The paths in a folder that a transfer takes away, and what it does with them. A restore and an erase take
- * nothing away: their sources are old places, and what is there now has only the same name.
+ * nothing away: their sources are old places, and what is there now has only the same name. Somebody can also do that through another one of
+ * the `connections` that shows the folder.
  */
-export function leavingFrom(place: Location | null, transfers: readonly Transfer[] | null): Leaving {
+export function leavingFrom(place: Location | null, transfers: readonly Transfer[] | null, connections: readonly Connection[] | null): Leaving {
   const paths = new Map<string, string>()
   if (!place) return paths
+  const pathsHere = pathsIn(place, connections ?? [])
   for (const transfer of transfers ?? []) {
     const word = doing[doingOf(transfer)]
     if (word === undefined || transfer.finished_at !== null) continue
-    for (const { connection, path } of transfer.sources) {
-      if (connection === place.connection && parentOf(path) === place.path) paths.set(path, word)
-    }
+    for (const path of transfer.sources.flatMap(pathsHere)) if (path !== '' && parentOf(path) === place.path) paths.set(path, word)
   }
   return paths
 }
@@ -143,8 +149,17 @@ export function leavingFrom(place: Location | null, transfers: readonly Transfer
 export function markLeaving(rows: readonly Row[], leaving: Leaving): readonly Row[] {
   if (leaving.size === 0) return rows
   return rows.map((row) => {
-    const word = leaving.get(row.entry.path)
+    const word = row.problem === 'foreign' ? undefined : leaving.get(row.entry.path)
     return word === undefined ? row : { ...row, leaving: word }
+  })
+}
+
+/** The same rows, with a lock at the folders in which an encrypted one is, see `encryptedIn`. */
+export function markLocks(rows: readonly Row[], locks: ReadonlyMap<string, Connection>): readonly Row[] {
+  if (locks.size === 0) return rows
+  return rows.map((row) => {
+    const lock = row.entry.kind === 'folder' && row.problem === null ? locks.get(row.entry.path) : undefined
+    return lock === undefined ? row : { ...row, lock: lock.label }
   })
 }
 

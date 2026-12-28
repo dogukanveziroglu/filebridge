@@ -98,10 +98,10 @@ export function sourceOf({ connection }: Location, { path, kind, size, mtime }: 
 /**
  * The name of something in the target folder. The engine looks for it before it moves anything,
  * because without it the folder can be the empty one below a disk that is not mounted. Folders come
- * first: they stay longer than files.
+ * first: they stay longer than files. The engine knows no name of what is foreign, and would wait for it for ever.
  */
 export function targetHas(seen: readonly Entry[]): string | undefined {
-  const good = seen.filter(({ name, path_b64: raw }) => raw === undefined && !isTrash(name) && !isTemporary(name))
+  const good = seen.filter(({ name, kind, path_b64: raw }) => kind !== 'foreign' && raw === undefined && !isTrash(name) && !isTemporary(name))
   return (good.find(({ kind }) => kind === 'folder') ?? good[0])?.name
 }
 

@@ -1,0 +1,65 @@
+.part {
+  display: grid;
+  gap: var(--s3);
+}
+
+.part h3 {
+  font-size: var(--body);
+}
+
+.muted {
+  color: var(--text-muted);
+}
+
+/* Large, because people copy it by hand too. A group is never cut in two. */
+.password {
+  padding: var(--s3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--sunken);
+  font-family: var(--mono);
+  font-size: 18px;
+  user-select: all;
+}
+
+/* Parts of a flex box would get a line break after each when somebody marks and copies them. */
+.password > span {
+  display: inline-block;
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.names {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--s1) var(--s3);
+  margin: 0;
+  padding: var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.names > div {
+  display: contents;
+}
+
+.names dt {
+  color: var(--text-muted);
+}
+
+.names dt,
+.names dd {
+  min-width: 0;
+  margin: 0;
+}
+
+.part details > :not(summary) {
+  margin-top: var(--s3);
+}

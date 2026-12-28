@@ -24,7 +24,7 @@ test('with the keys alone, from the button to the new connections', async ({ pag
 
   await page.getByRole('checkbox', { name: 'photos' }).press('Space')
   await page.getByRole('textbox', { name: 'Password of old web host' }).pressSequentially('hunter2')
-  await page.getByRole('button', { name: 'Import 9 connections' }).press('Enter')
+  await page.getByRole('button', { name: 'Import 10 connections' }).press('Enter')
   await expect(page.getByRole('group', { name: 'Imported connections' })).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(page.getByRole('button', { name: 'Check all' })).toBeFocused()
@@ -68,6 +68,10 @@ for (const size of [
     await page.goto('/connections?import=')
     await page.getByRole('button', { name: /^SSH/ }).click()
     await expect(title(page, 'Import connections from SSH')).toBeFocused()
+    // The line at the bottom has its height once the numbers in it are known. The page does not scroll again for that.
+    const line = page.getByRole('contentinfo')
+    await expect(line.getByRole('link')).toHaveCount(2)
+    await expect(line).not.toContainText('Reading')
     const covered = async (key: 'Tab' | 'Shift+Tab') => {
       const names: string[] = []
       const wrong: string[] = []

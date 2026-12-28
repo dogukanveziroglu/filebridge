@@ -240,6 +240,35 @@ test('a second copy of a hit is beside it, in its own folder', async () => {
   expect(isSelected(await row('Left', 'reports.txt'))).toBe(false)
 })
 
+test('second copies in an encrypted folder are asked about once, and nobody has agreed to anything else', async () => {
+  for (const name of ['private', 'secret']) {
+    node('local', 'srv').children.set(name, folder({}))
+    await store.createConnection({ label: `Vault ${name}`, type: 'crypt', root: '', options: {}, builds_on: [{ connection: 'local', path: `srv/${name}` }], make_password: true })
+    // Somebody has put them there as they are.
+    node('local', `srv/${name}`).children.set('report.pdf', file(5)).set('sub', folder({ 'report.pdf': file(6) }))
+  }
+  show('local:srv', `${backup}:daily`)
+  await search('report.pdf')
+  await hasEnded()
+  await user.click(grid('Left'))
+  await user.keyboard('{Control>}a{/Control}')
+  const create = vi.spyOn(store.client, 'createTransfer')
+  await user.keyboard('{Control>}d{/Control}')
+  const asked = async (label: string) => {
+    const question = await screen.findByRole('dialog', { name: 'This folder is encrypted' })
+    await within(question).findByRole('button', { name: `Open “${label}”` })
+    return within(question)
+  }
+  // The rows are in the order of their folders, and so are the questions.
+  await user.click((await asked('Vault private')).getByRole('button', { name: 'Copy without encryption' }))
+  await user.click((await asked('Vault secret')).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  const plain = create.mock.calls.flatMap(([{ unencrypted, target }]) => (unencrypted ? [target?.path] : []))
+  expect(plain).toHaveLength(2)
+  expect(new Set(plain)).toEqual(new Set(['srv/private', 'srv/private/sub']))
+  expect(wishes().filter(([, , , target]) => String(target).startsWith('srv/secret'))).toEqual([])
+})
+
 test('of second copies in several folders, only those that have not started stay selected', async () => {
   show('local:srv', `${backup}:daily`)
   await search('report')

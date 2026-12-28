@@ -6,7 +6,7 @@ import { navigate } from '../../app/router'
 import { EngineError } from '../../engine/errors'
 import { EngineProvider } from '../../engine/hooks'
 import { EngineStore } from '../../engine/store'
-import type { Code, Details, ImportChoice, ImportEntry } from '../../engine/types'
+import type { Code, Details, ImportChoice, ImportEntry, LookState } from '../../engine/types'
 import { FakeEngine } from '../../fake/engine'
 import { noDetails } from '../../fake/world'
 import { memorySession } from '../../test/engine'
@@ -136,18 +136,18 @@ test('a file with a password is opened, and what works comes over without a chec
   await user.type(field('Password of old web host'), 'hunter2')
   expect(box('old web host').checked).toBe(true)
   const before = fake.connections.length
-  await user.click(button('Import 10 connections'))
+  await user.click(button('Import 11 connections'))
   const message = await screen.findByRole('group', { name: 'Imported connections' })
-  expect(message.textContent).toContain('10 connections were imported')
+  expect(message.textContent).toContain('11 connections were imported')
   await waitFor(() => expect(document.activeElement).toBe(message))
-  expect(fake.connections).toHaveLength(before + 10)
+  expect(fake.connections).toHaveLength(before + 11)
   expect(choiceSent().entries.find(({ key }) => key === 'old web host')).toEqual({ key: 'old web host', secrets: { pass: 'hunter2' } })
   // The preview has ended with that, so nobody has to end it.
   expect(sent.filter(({ route }) => route.startsWith('DELETE'))).toEqual([])
   // They stand first, and nobody has tried them.
   const rows = screen.getAllByRole('listitem').filter((each) => each.hasAttribute('aria-label'))
-  expect(rows.slice(0, 11).map((each) => each.textContent.includes('New'))).toEqual([...Array<boolean>(10).fill(true), false])
-  expect(rows[10]?.getAttribute('aria-label')).toBe('This computer')
+  expect(rows.slice(0, 12).map((each) => each.textContent.includes('New'))).toEqual([...Array<boolean>(11).fill(true), false])
+  expect(rows[11]?.getAttribute('aria-label')).toBe('This computer')
   expect(sent.filter(({ route }) => route.endsWith('/check'))).toEqual([])
   expect(window.location.search).toBe('')
 })
@@ -166,8 +166,8 @@ test('the description of a connection in rclone is shown before the import, and 
 test('a service whose sign-in stays with the other program gets one of its own', async () => {
   await openRclone()
   expect(entry('company box').textContent).toContain('Sign in after the import.')
-  await user.click(box('All 11: Ready')) // the one that is there twice comes along
-  await user.click(box('All 11: Ready'))
+  await user.click(box('All 12: Ready')) // the one that is there twice comes along
+  await user.click(box('All 12: Ready'))
   await user.click(box('company box'))
   await user.click(button('Import 1 connection'))
   const message = await screen.findByRole('group', { name: 'Imported connections' })
@@ -186,12 +186,28 @@ test('a service whose sign-in stays with the other program gets one of its own',
 
 test('what cannot be imported is folded away and has no box', async () => {
   await openRclone()
-  expect(screen.queryByRole('listitem', { name: 'secret' })).toBeNull()
+  expect(screen.queryByRole('listitem', { name: 'elsewhere' })).toBeNull()
   await user.click(button(/^Cannot be imported/))
-  expect(entry('secret').textContent).toContain('leads to nas')
-  expect(entry('secret').textContent).toContain('It is built on another connection')
+  expect(entry('elsewhere').textContent).toContain('leads to nas')
+  expect(entry('elsewhere').textContent).toContain('Import “nas” first')
   expect(entry('minio').textContent).toContain('It is not encrypted')
-  expect(within(entry('secret')).queryByRole('checkbox')).toBeNull()
+  expect(within(entry('elsewhere')).queryByRole('checkbox')).toBeNull()
+})
+
+test('an encrypted folder comes together with its server, and stands below it', async () => {
+  await openRclone()
+  expect(entry('secret').textContent).toContain('in nas: backup/vault')
+  await user.click(box('All 12: Ready')) // the one that is there twice comes along
+  await user.click(box('All 12: Ready'))
+  await user.click(box('secret'))
+  expect(box('nas').checked).toBe(true)
+  await user.click(box('nas'))
+  expect(box('secret').checked).toBe(false)
+  await user.click(box('secret'))
+  await user.click(button('Import 2 connections'))
+  await screen.findByRole('group', { name: 'Imported connections' })
+  const [vault, nas] = ['secret', 'nas'].map((name) => fake.connections.find(({ label }) => label === name))
+  expect(vault?.builds_on).toEqual([{ connection: nas?.id, path: 'backup/vault' }])
 })
 
 test('one passphrase opens a key for all that use it, and Enter does not import yet', async () => {
@@ -477,6 +493,23 @@ test('what is missing in a chosen one is asked for, and nothing is sent', async 
   await screen.findByText('The passphrase does not open the key.')
   await waitFor(() => expect(document.activeElement).toBe(field('Passphrase of id_ed25519')))
   expect(window.location.search).toMatch(/import=i_/)
+})
+
+test('an encrypted folder without its passwords in the file asks for each of them twice', async () => {
+  changeEntries((all) => all.map((each) => (each.key === 'secret' ? { ...each, state: 'needs', suggested: false, needs: ['password', 'password2'] } : each)))
+  await openRclone()
+  await user.click(box('secret'))
+  await user.type(field('Password of secret'), 'my own pasword')
+  await user.type(field('The same password again, of secret'), 'my own password')
+  await user.type(field('Password2 of secret'), 'a second one')
+  await user.click(importButton())
+  expect(within(entry('secret')).getAllByText('The two are not the same.')).toHaveLength(2)
+  expect(document.activeElement).toBe(field('The same password again, of secret'))
+  await user.clear(field('Password of secret'))
+  await user.type(field('Password of secret'), 'my own password')
+  await user.click(importButton())
+  expect(document.activeElement).toBe(field('The same password2 again, of secret'))
+  expect(choiceSent()).toBeUndefined()
 })
 
 test('an error about one entry stands there', async () => {
@@ -816,7 +849,7 @@ test('a look at another page does not start the checks a second time', async () 
   expect(checks).toEqual({ now: 0, most: 4 })
   const checked = sent.map(({ route }) => route).filter((route) => route.endsWith('/check'))
   expect(checked).toHaveLength(new Set(checked).size)
-  expect(checked).toHaveLength(9 + 2)
+  expect(checked).toHaveLength(10 + 2)
 })
 
 test('one that the user checks before its turn is not checked a second time', async () => {
@@ -842,8 +875,9 @@ test('one that the user checks before its turn is not checked a second time', as
   await waitFor(() => expect(button('Check old web host').getAttribute('aria-busy')).not.toBe('true'))
   answer()
   await waitFor(() => expect(within(message).queryByRole('button', { name: 'Checking…' })).toBeNull())
-  expect(requests(route)).toHaveLength(1)
-  expect(sent.filter((each) => each.route.endsWith('/check'))).toHaveLength(9)
+  const all = sent.filter((each) => each.route.endsWith('/check')).map((each) => each.route)
+  expect(all).toContain(route)
+  expect(new Set(all).size).toBe(all.length)
 })
 
 test('an address that gets something too, and all other doubts, are in sight before the import', async () => {
@@ -1117,6 +1151,8 @@ test('a server that waits for an approval is not counted with what does not work
         onClose={() => {}}
       />,
     )
+    const isOpen = which.some((each) => each.state === 'works' && each.encryption === 'unknown')
+    expect(within(container).queryAllByRole('button', { name: /^Check (it|all|the others)$/ })).toHaveLength(isOpen ? 1 : 0)
     const text = within(container).getByRole('status').textContent.trim()
     unmount()
     return text
@@ -1127,6 +1163,15 @@ test('a server that waits for an approval is not counted with what does not work
   expect(textOf(all.slice(1, 2))).toBe(`It waits ${wait}`)
   expect(textOf(all.slice(2))).toBe('None of 2 works. The list says what is wrong.')
   expect(textOf(all.slice(0, 1))).toBe('It works.')
+  // Such a check has an answer, and nothing is written there.
+  const looked = (encryption: LookState): Checked => ({ state: 'works', at, complete: true, warnings: [], trash: '', days: 0, conditions: null, encryption })
+  expect(textOf([looked('wrong_password')])).toBe('None of 1 works. The list says what is wrong.')
+  expect(textOf([looked('fits'), looked('plain'), looked('empty')])).toBe('2 of 3 work. The list says what is wrong.')
+  // Nothing is wrong there as far as anybody knows, and the next check looks further.
+  const further = 'no file was found yet on which the password could be tried. Check'
+  expect(textOf([looked('unknown')])).toBe(`So far, ${further} it once more.`)
+  expect(textOf([looked('unknown'), looked('unknown'), looked('fits')])).toBe(`1 of 3 works. For 2, ${further} them once more.`)
+  expect(textOf([looked('unknown'), looked('plain')])).toBe(`For 1, ${further} it once more. 1 does not work: the list says why.`)
 })
 
 test('what works without a sign-in needs none', () => {

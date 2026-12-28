@@ -8,6 +8,7 @@ import { toast } from '../../components/Toast'
 import { type EngineError, isUnsure, toEngineError } from '../../engine/errors'
 import { useConnections, useEngine } from '../../engine/hooks'
 import { isOnlyAWay } from '../../engine/jump'
+import { isBuilt, isEncrypted } from '../../engine/lens'
 import { hasOneHolder } from '../../engine/signin'
 import type { Connection, ConnectionCopy } from '../../engine/types'
 import { isElsewhere } from '../../lib/focus'
@@ -83,9 +84,11 @@ export function DuplicateDialog({
       }
     >
       <p>
-        {hasOneHolder(connection)
-          ? 'The second connection has the same settings, but not the sign-in, because only one can use it. Sign in to it afterwards.'
-          : 'The second connection has the same server, the same sign-in and the same settings.'}{' '}
+        {isBuilt(connection)
+          ? `The second connection shows the same ${connection.builds_on.length === 1 ? 'folder' : 'folders'}${isEncrypted(connection) ? ', with the same password' : ''}.`
+          : hasOneHolder(connection)
+            ? 'The second connection has the same settings, but not the sign-in, because only one can use it. Sign in to it afterwards.'
+            : 'The second connection has the same server, the same sign-in and the same settings.'}{' '}
         Transfers, the trash and folders of this computer stay with the first one.
       </p>
       <TextField
@@ -100,7 +103,7 @@ export function DuplicateDialog({
           setProblem(null)
         }}
       />
-      {!isOnlyAWay(connection) && (
+      {!isOnlyAWay(connection) && !isBuilt(connection) && (
         <TextField
           ref={folder}
           label="Folder"

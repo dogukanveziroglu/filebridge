@@ -2,7 +2,8 @@ import { type ReactNode, useEffect, useRef } from 'react'
 import { linkTo, navigate } from '../../app/router'
 import { Name } from '../../components/Name'
 import { Tabs } from '../../components/Tabs'
-import { canSignInAgain, hasPassword, needsOtherClient, repairOf } from '../../engine/signin'
+import { wrongPasswordOf } from '../../engine/lens'
+import { canSignInAgain, hasPassword, needsOtherClient, repairAt, repairOf } from '../../engine/signin'
 import type { Connection, Transfer } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { useKeptFocus } from '../../lib/focus'
@@ -49,6 +50,7 @@ export function TransferDetail({
 
   const { id, scanned, created_at, finished_at, on_conflict, volume } = transfer
   const reason = reasonOf(transfer, connections)
+  const encrypted = transfer.reason ? wrongPasswordOf(transfer.reason, connectionsOf(transfer), connections) : []
   const tooLate = tooLateText(transfer)
   const facts = [
     <StatusText key="status" status={statusOf(transfer)} />,
@@ -90,6 +92,11 @@ export function TransferDetail({
                 <a {...linkTo('unsent', {})}>Show what was not sent</a>
               </p>
             )}
+            {encrypted.map((each) => (
+              <p key={each.id} className={styles['links']}>
+                <a {...linkTo('connections', { password: each.id })}>{repairOf(each)}</a>
+              </p>
+            ))}
             {transfer.reason?.code === 'remote_auth_failed' && transfer.reason.details?.asked === undefined && <SignInLinks transfer={transfer} connections={connections} />}
           </div>
         )}
@@ -137,10 +144,10 @@ export function TransferDetail({
  */
 function SignInLinks({ transfer, connections }: { transfer: Transfer; connections: readonly Connection[] | null }) {
   const between = connections?.find(({ id }) => id === transfer.reason?.details?.connection)
-  if (between) {
+  if (between && transfer.reason) {
     return (
       <p className={styles['links']}>
-        <a {...linkTo('connections', { password: between.id })}>{repairOf(between)}</a>
+        <a {...linkTo('connections', repairAt(between, transfer.reason))}>{repairOf(between)}</a>
       </p>
     )
   }

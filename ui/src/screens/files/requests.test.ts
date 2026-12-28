@@ -187,3 +187,10 @@ test('a name that cannot work is refused before the engine is asked', () => {
   expect(nameProblem('b.txt', others)).toBe('There is already something with this name here.')
   for (const name of ['.', '..', '.filebridge-trash', 'fb-x.partial']) expect(nameProblem(name, others)).not.toBeNull()
 })
+
+test('nothing foreign goes anywhere, and no move names it to prove that the disk is there', () => {
+  const foreign = entry('home/notes.txt', { kind: 'foreign' })
+  expect(requestsFor({ from, rows: toRows([foreign, entry('home/a.txt')]) }, copy).requests).toMatchObject([{ sources: [{ path: 'home/a.txt' }] }])
+  expect(targetHas([foreign])).toBeUndefined()
+  expect(targetHas([foreign, entry('home/a.txt')])).toBe('a.txt')
+})

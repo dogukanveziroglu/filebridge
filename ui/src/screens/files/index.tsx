@@ -1,16 +1,18 @@
-import { type KeyboardEvent, useEffect, useEffectEvent, useId, useRef, useState } from 'react'
+import { type KeyboardEvent, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { navigate, useQuery } from '../../app/router'
 import { MenuButton } from '../../components/Menu'
 import { SplitPane } from '../../components/SplitPane'
 import { panelProps, TabList } from '../../components/Tabs'
 import { toast } from '../../components/Toast'
-import { useEngine } from '../../engine/hooks'
+import { useConnections, useEngine } from '../../engine/hooks'
+import { canBeRenamed } from '../../engine/lens'
 import type { Entry, Location } from '../../engine/types'
 import { cx } from '../../lib/cx'
 import { useKeptFocus } from '../../lib/focus'
 import { formatCount } from '../../lib/format'
 import { useMediaQuery } from '../../lib/media'
+import { isWithin } from '../../lib/paths'
 import { visibleText } from '../../lib/text'
 import { useClipboard } from './clipboard'
 import { type Drag, fromOutside, useOutside } from './drag'
@@ -19,7 +21,7 @@ import { Lines } from './Lines'
 import { hasMoved, useMoved } from './moved'
 import { MoveQuestion } from './MoveQuestion'
 import { focusList, listOf, Pane } from './Pane'
-import { nameOf, paneNames, parentOf, pathIn, placeAt, placeText, readPlace, samePlace, type Side, sides } from './place'
+import { nameOf, paneNames, parentOf, pathIn, placeAt, placeText, readPlace, samePlace, type Side, sides, startOf } from './place'
 import type { Picked, Task } from './requests'
 import { keyFor, toRows, visibleRows } from './rows'
 import { load, type Rule, safeRule, save } from './saved'
@@ -109,8 +111,20 @@ export function FilesScreen() {
   const drag = useRef<Drag | null>(null)
   /** The connections as they were when it has begun. */
   const before = useRef(engine.getState().connections.data)
-  const tasks = useTasks()
+  // A question can come late, and the panes have gone on by then.
+  const latest = useRef({ left, right, active })
+  useLayoutEffect(() => {
+    latest.current = { left, right, active }
+  })
+  const tasks = useTasks((encrypted, target) => {
+    const now = latest.current
+    // Something can also have been dropped on a folder in the list of a pane.
+    const shows = ({ place }: PaneState) => place?.connection === target.connection && isWithin(place.path, target.path)
+    const [pane = now[now.active]] = [now.left, now.right].filter(shows).toSorted((a, b) => (b.place?.path.length ?? 0) - (a.place?.path.length ?? 0))
+    pane.go(startOf(encrypted))
+  })
   const uploads = useUploads(tasks.adopt)
+  const { data: connections } = useConnections()
   /** A drop with Shift, as long as nobody has said what to do with it. */
   const [dropped, setDropped] = useState<{ picked: Picked; target: Location; to: string; note: string | undefined; seen: readonly Entry[] } | null>(null)
   useMoved([dropped?.picked.from.connection, dropped?.target.connection], () => setDropped(null))
@@ -234,11 +248,15 @@ export function FilesScreen() {
   useEffect(() => takeFocus(), [left.place, right.place])
 
   const serverOf = ({ connection }: Location) => sides.map((side) => panes[side]).find(({ place }) => place?.connection === connection)?.server ?? connection
-  /** What the user has to know before a move, if it goes to another connection. */
-  const moveNote = (from: Location, target: Location) =>
-    from.connection === target.connection
-      ? undefined
-      : `The originals go to the trash of "${visibleText(serverOf(from))}". They take up space there until you delete them for good.`
+  /** What the user has to know before a move, if it copies. */
+  const moveNote = ({ from, rows: [first] }: Picked, target: Location) => {
+    // The hits of a search are all below its folder, and that can show several servers side by side.
+    const canRename = canBeRenamed({ ...from, path: first?.entry.path ?? from.path }, target, connections ?? [])
+    if (canRename && from.connection === target.connection) return undefined
+    const [trash, until] = [`the trash of "${visibleText(serverOf(from))}"`, 'They take up space there until you delete them for good.']
+    // Two connections can lead to the same files. Then the server can do it itself, and only the engine knows whether it does.
+    return canRename ? `If the files have to be copied, the originals go to ${trash}. ${until}` : `The originals go to ${trash}. ${until}`
+  }
 
   const paneOf = (side: Side) => {
     const pane = panes[side]
@@ -286,7 +304,7 @@ export function FilesScreen() {
         onActive={() => setActive(side)}
         name={names[side]}
         targetName={names[other(side)]}
-        moveNote={pane.place && across.place ? moveNote(pane.place, across.place) : undefined}
+        moveNote={picked && across.place ? moveNote(picked, across.place) : undefined}
         isBusy={(operation) => picked !== null && tasks.isAsked(picked, { operation, target: operation === 'delete' ? null : across.place })}
         copyNote={copyNote}
         off={across.view.folder === null && across.view.error !== null ? noTarget : undefined}
@@ -302,6 +320,9 @@ export function FilesScreen() {
           await tasks.rename(place, row, name, () => select(keyFor({ kind: row.entry.kind, path: pathIn(place, name) })))
         }}
         onNew={add}
+        onFolder={(at) => {
+          for (const each of [left, right]) if (samePlace(each.place, at)) each.view.reload()
+        }}
         onDuplicate={() => {
           if (picked && picked.rows.length > 0) void start(picked, { operation: 'copy', target: null })
         }}
@@ -335,7 +356,7 @@ export function FilesScreen() {
           const to = target.path === '' ? pane.server : nameOf(target.path)
           // Of a folder below the pointer, nobody has seen what is in it.
           const seen = samePlace(target, pane.place) ? seenIn(side) : []
-          setDropped({ picked: held, target, to, note: moveNote(held.from, target), seen })
+          setDropped({ picked: held, target, to, note: moveNote(held, target), seen })
         }}
       />
     )

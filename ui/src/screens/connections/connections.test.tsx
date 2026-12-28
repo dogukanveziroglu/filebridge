@@ -528,7 +528,7 @@ test('a provider on top of another connection says so before anything is typed',
   await show()
   await user.click(button('Add connection'))
   await screen.findByRole('heading', { name: 'Common' })
-  await user.keyboard('crypt{Enter}')
+  await user.keyboard('archive{Enter}')
   await screen.findByRole('heading', { name: /needs another connection/ })
   expect(screen.queryByRole('button', { name: 'Save and check' })).toBeNull()
 })

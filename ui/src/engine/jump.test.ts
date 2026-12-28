@@ -56,7 +56,7 @@ test('an error about a server on the way names it, if its name is known', () => 
   const details = { connection: 'gate' }
   const all = [made('gate')]
   expect(errorTitle({ code: 'remote_auth_failed', details }, all)).toBe('The jump server “the gate” refused the sign-in')
-  expect(errorTitle({ code: 'remote_auth_failed', details })).toBe('The jump server refused the sign-in')
+  expect(errorTitle({ code: 'remote_auth_failed', details })).toBe('The server on the way refused the sign-in')
   // The message says whether it is away, forbids it, or does not reach the next one.
   for (const code of ['remote_unreachable', 'remote_denied', 'remote_timeout']) {
     expect(errorTitle({ code, details }, all)).toBe('The way through the jump server “the gate” does not work')

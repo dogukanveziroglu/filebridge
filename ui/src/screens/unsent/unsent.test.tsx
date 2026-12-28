@@ -736,6 +736,22 @@ test('a list with something missing does not say that a folder is empty, and nob
     await within(box).findByText(text)
     await user.click(button('Cancel', box))
   }
+
+  // What does not open in an encrypted folder is no sign that it is the right one, and nobody can read its name.
+  const foreign = (name: string) => ({ ...entry(name), kind: 'foreign' })
+  for (const [all, text] of [
+    [[foreign('0a1b2c3d4e'), foreign('5f6g7h8i9j')], 'Nothing that is in this folder now opens with its password.2 entries in it are not encrypted with the password of this folder.'],
+    [[foreign('0a1b2c3d4e'), entry('films')], '1 entry is in this folder now: films.1 entry in it is not encrypted with the password of this folder.'],
+  ] as const) {
+    entries = [...all]
+    gate = aGate()
+    box = await look()
+    await gate.goOn()
+    await within(box).findByText(/not encrypted with the password/)
+    expect(box.textContent).toContain(text)
+    expect(box.textContent).not.toContain('0a1b2c3d4e')
+    await user.click(button('Cancel', box))
+  }
 })
 
 test('a folder that looks like another one gets a file only after somebody has seen it', async () => {

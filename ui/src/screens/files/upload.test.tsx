@@ -647,6 +647,20 @@ test('the question says when the list of the folder can lack something', async (
   await user.click(screen.getByRole('button', { name: 'Cancel' }))
 })
 
+test('what goes away through another connection to the same folder does not prove that the disk is there', async () => {
+  const tree = fake.connections.find(({ id }) => id === backup)?.tree
+  if (tree?.kind !== 'folder') throw new Error('no folder')
+  tree.children.set('desk', folder({ 'old.txt': file(5_000_000) }))
+  const { id: desk } = await store.createConnection({ label: 'Desk', type: 'alias', root: '', options: {}, builds_on: [{ connection: backup, path: 'desk' }] })
+  const begin = vi.spyOn(store.client, 'createDrop')
+  show(documents, `${backup}:desk`)
+  await row('Right', 'old.txt')
+  await act(() => store.startTransfer({ operation: 'move', sources: [{ connection: desk, path: 'old.txt' }], target: { connection: 'local', path: 'srv' } }))
+  dropOn(pane('Right').getByRole('grid'), aFile('new.txt'))
+  await waitFor(() => expect(begin).toHaveBeenCalledTimes(1))
+  expect(begin.mock.lastCall?.[0]).not.toHaveProperty('target_has')
+})
+
 test('what this copy leaves alone proves that the disk is there', async () => {
   const photos = find(fake.connections.find(({ id }) => id === backup)?.tree ?? file(0) as never, 'photos')
   if (photos?.kind !== 'folder') throw new Error('no folder photos')

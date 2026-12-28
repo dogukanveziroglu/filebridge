@@ -4,6 +4,7 @@ import { Button } from '../../components/Button'
 import { toast, toastError } from '../../components/Toast'
 import { isAbort, toEngineError } from '../../engine/errors'
 import { useConnections, useEngine, useEngineState } from '../../engine/hooks'
+import { serverTypes } from '../../engine/lens'
 import { readUntilAnswered } from '../../engine/reading'
 import type { Transfer, Trash, TrashTotals } from '../../engine/types'
 import { formatCount } from '../../lib/format'
@@ -43,7 +44,7 @@ export function useOriginals(transfer: Transfer | null): Originals | null {
   const [found, setFound] = useState<Originals | null>(null)
   const { id = null, in_trash: inTrash = 0, sources = [], originals = null } = transfer ?? {}
   const unclear = originals?.unclear ?? 0
-  const type = connections?.find((each) => each.id === sources[0]?.connection)?.type
+  const servers = serverTypes(sources[0]?.connection, connections).join()
   // How a try to delete them or to put them back has ended can change no number of the move. What it does until then says
   // nothing about them, and there can be news of that several times in a second.
   const signs = useEngineState((state) =>
@@ -53,7 +54,8 @@ export function useOriginals(transfer: Transfer | null): Originals | null {
       .join(),
   )
   useEffect(() => {
-    if (id === null || type === undefined) return
+    if (id === null || servers === '') return
+    const types = servers.split(',')
     return readUntilAnswered(async (signal) => {
       const places: string[] = []
       let hasFolder = false
@@ -71,14 +73,14 @@ export function useOriginals(transfer: Transfer | null): Originals | null {
           canTry ||= !hasToBeLookedAt && (entry.problem?.code !== 'cannot_erase' || entry.problem.retryable)
         }
         // One that nobody has tried yet is enough to know what to offer.
-        cursor = !canTry || (type === 'webdav' && !hasFolder) ? page.next : null
+        cursor = !canTry || (servers === 'webdav' && !hasFolder) ? page.next : null
       }
-      const limits = limitsOf(type, hasFolder)
+      const limits = limitsOf(types, hasFolder)
       if (!signal.aborted) setFound(places.length === 0 ? null : { canTry, limits, state, places })
     })
     // Others can take them out of the trash.
     // oxlint-disable-next-line react/exhaustive-effect-dependencies
-  }, [client, id, type, inTrash, unclear, signs])
+  }, [client, id, servers, inTrash, unclear, signs])
   return id === null ? null : found
 }
 

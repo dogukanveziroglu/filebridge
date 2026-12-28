@@ -2,6 +2,7 @@ import type { Transfer } from '../engine/types'
 import type { FakeEngine } from './engine'
 import { payload } from './fail'
 import { nameOf, parentOf } from './moves'
+import { sealed } from './sealed'
 import { daysAgo, type FakeNode, file, files, find, folder } from './tree'
 
 const documents = 'home/user/Documents'
@@ -188,6 +189,14 @@ export function addLinks({ links }: FakeEngine): void {
     links.make(connection, { path, kind: 'file', opens: 'anyone', ends: new Date(Date.now() + works).toISOString() })
   add(website, 'press kit.zip', 7 * day)
   add(media, 'catalogue.sqlite', 5 * hour)
+}
+
+/** Puts a folder there that somebody has encrypted with rclone, with the password "open sesame", and beside that something that is not. */
+export function addEncrypted({ connections }: FakeEngine): void {
+  const letters = folder({ 'To the bank.odt': file(18_400, 40), 'Çalışma belgesi.pdf': file(212_000, 12), Drafts: folder({ 'a poem.txt': file(900, 3) }) })
+  const made = sealed(letters, { password: 'open sesame', password2: '', options: {} })
+  if (made.kind === 'folder') made.children.set('holiday plans.docx', file(61_480, 2))
+  connections.find(({ id }) => id === team)?.tree.children.set('Letters', made)
 }
 
 /** Gives it some folders of this computer that show a connection. */

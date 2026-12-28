@@ -71,7 +71,7 @@ export function usesText({ uses, volumes = [], connections = [] }: Details): { b
     [unsent, 'file that programs have saved and the server does not have', 'files that programs have saved and the server does not have', 'what the server does not have goes to the new place, also if somebody puts it back later'],
     [links, 'link to a file', 'links to files', 'the list “Shared” does not fit them'],
     [volumes.length, 'folder of this computer', 'folders of this computer', 'programs find those other files in the folders of this computer'],
-    [connections.length, 'connection that leads through it', 'connections that lead through it', 'connections that lead through it may not work any more'],
+    [connections.length, 'connection that needs it', 'connections that need it', 'connections that need it may not work any more or show those other files'],
   ]
   const there = all.filter(([n]) => n > 0)
   const isOne = there.length === 1 && there[0]?.[0] === 1

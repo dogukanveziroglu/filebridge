@@ -1,0 +1,37 @@
+.form {
+  display: grid;
+  gap: var(--s4);
+  align-content: start;
+  max-width: 560px;
+}
+
+.form h2 {
+  font-size: var(--body);
+}
+
+.part {
+  display: grid;
+  gap: var(--s3);
+  min-width: 0;
+  padding: var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+/* The name of a folder can be in it. */
+.buttons button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.muted {
+  color: var(--text-muted);
+  font-size: var(--small);
+}

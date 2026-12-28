@@ -83,7 +83,7 @@ export function sectionsOf(form: Provider, values: Draft['values']): Sections {
   }
 }
 
-/** True for providers that build on another connection: the engine refuses every one of them. */
+/** True for providers that build on another connection without a list of its folders, such as `archive`: the engine refuses every one of them. */
 export function needsConnection(form: Provider): boolean {
   return form.fields.some((field) => field.required && field.class === 'reference')
 }

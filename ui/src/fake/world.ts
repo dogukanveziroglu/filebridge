@@ -1,4 +1,5 @@
 import type { Challenge, Code, Connection, Details } from '../engine/types'
+import type { Secret } from './sealed'
 import { daysAgo, type FakeFolder, type FakeNode, file, files, folder, other } from './tree'
 
 export interface FakeConnection extends Connection {
@@ -15,6 +16,8 @@ export interface FakeConnection extends Connection {
   versions?: { days: number | null }
   /** Only for an object store: false if it replaces files although it was asked not to. */
   conditions?: boolean
+  /** Only for an encrypted folder. A settled password was used, and never becomes another one. */
+  secret?: Secret & { isSettled: boolean }
 }
 
 const photo = (n: number) => `IMG_${String(n).padStart(5, '0')}.jpg`

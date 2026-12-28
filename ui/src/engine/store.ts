@@ -12,6 +12,7 @@ import type {
   Connection,
   ConnectionChange,
   ConnectionCopy,
+  Created,
   Engine,
   EraseTrash,
   ForgetTrash,
@@ -238,8 +239,17 @@ export class EngineStore {
 
   // Changes. Each one throws an EngineError when it fails and then changes nothing here.
 
-  async createConnection(connection: NewConnection): Promise<Connection> {
-    return this.merging(() => this.client.createConnection(connection), (created) => [created])
+  /** The recovery of an encrypted folder is only for the caller, so that no password stays here. */
+  async createConnection(connection: NewConnection): Promise<Created> {
+    const created = await this.merging(
+      () => this.client.createConnection(connection),
+      (answer) => {
+        const { recovery: _, ...saved } = answer
+        return [saved]
+      },
+    )
+    if (connection.builds_on) void this.sync() // those below it have to say that something needs them now
+    return created
   }
 
   /** Takes a connection into the list that a draft has saved. */
@@ -264,7 +274,7 @@ export class EngineStore {
   /** Its volumes go with it. The engine refuses it as long as one of them is not off. */
   async deleteConnection(id: string, force = false): Promise<void> {
     await this.client.deleteConnection(id, force)
-    this.changeConnections((all) => all.filter((c) => c.id !== id))
+    this.changeConnections((all) => all.filter((c) => c.id !== id).map((c) => (c.used_by.includes(id) ? { ...c, used_by: c.used_by.filter((each) => each !== id) } : c)))
     this.changeVolumes((all) => all.filter((volume) => volume.connection !== id))
   }
 

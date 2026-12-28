@@ -386,6 +386,9 @@ test('the menu has everything that the keys can do', async () => {
     'Copy the list as…',
     'Select allCtrl+A',
     'Reload',
+    'New encrypted folder…',
+    'Open as encrypted folder…',
+    'Add as a connection…',
   ])
   await user.click(screen.getByRole('menuitem', { name: /^Delete/ }))
   await work(1)

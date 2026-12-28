@@ -1,4 +1,5 @@
 import { EngineError, fromPayload, toEngineError } from '../../engine/errors'
+import { isBuilt } from '../../engine/lens'
 import type { EngineStore } from '../../engine/store'
 import type { Connection, ConnectionChange, ConnectionCopy, Draft as SignInDraft, Field, Provider } from '../../engine/types'
 import { type Draft, draftOf } from './form'
@@ -99,7 +100,8 @@ export function filledFrom(form: Provider, seen: Connection, typed: Draft, { not
 /**
  * Sends new options with the place for which they were typed, so that no password gets to another server. After a new start of
  * the engine the same place has another mark, and after an answer that was lost, the connection leads to the new one already.
- * So before anybody is alarmed, it looks whether the result is still the one that the user has seen.
+ * So before anybody is alarmed, it looks whether the result is still the one that the user has seen. For one that is built on
+ * others, nobody here can tell: they can lead somewhere else, and look like that already in the list that this page has.
  */
 async function withWhere<T>(
   engine: EngineStore,
@@ -111,7 +113,7 @@ async function withWhere<T>(
   try {
     return await send({ where: seen.where })
   } catch (err) {
-    if (toEngineError(err).code !== 'changed') throw err
+    if (toEngineError(err).code !== 'changed' || isBuilt(seen)) throw err
     const now = await engine.client.connection(seen.id)
     if (now.where === seen.where || !isSamePlace(seen, now, options)) throw err
     return send({ where: now.where })

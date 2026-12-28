@@ -1,6 +1,7 @@
 import type { Fetch } from '../engine/client'
 import { givesNoFiles } from '../engine/errors'
 import { dependentsOf, isOnlyAWay, wayTo } from '../engine/jump'
+import { isBuilt } from '../engine/lens'
 import { askingTypes, canSignInAgain, refusesClient, usesBrowser } from '../engine/signin'
 import type {
   AllTrash,
@@ -10,6 +11,7 @@ import type {
   Connection,
   ConnectionChange,
   ConnectionCopy,
+  Created,
   Details,
   DraftAddress,
   DraftAnswer,
@@ -33,10 +35,12 @@ import type {
   NewFolder,
   NewImport,
   NewLink,
+  NewLook,
   NewTransfer,
   NewVolume,
   NewWalk,
   Provider,
+  Reference,
   RetryChange,
   SaveVersion,
   SendDrop,
@@ -56,6 +60,7 @@ import { FakeDrops } from './drops'
 import { Failure, payload } from './fail'
 import { FakeImports } from './imports'
 import { forms, providers } from './providers'
+import { FakeLenses } from './lenses'
 import { FakeLinks } from './links'
 import { checkName, join, makeFolder, nameOf, parentOf } from './moves'
 import { noFolder, sizeOf, wayOf } from './objects'
@@ -122,6 +127,7 @@ export class FakeEngine {
     volumes: { problem: null, folder: '/home/user/filebridge' },
   }
   readonly connections: FakeConnection[] = connections()
+  readonly lenses = new FakeLenses({ connections: this.connections, reach: (connection) => this.reach(connection) })
   private readonly disk = {
     open: (place: Location) => this.open(place),
     connection: (id: string) => this.connection(id),
@@ -130,7 +136,10 @@ export class FakeEngine {
   readonly trash = new FakeTrash(this.disk)
   readonly transfers = new FakeTransfers(this.disk, this.trash)
   readonly drafts = new FakeDrafts({
-    check: (body) => this.checkNew(body),
+    check: (body) => {
+      if (form(body.type ?? '').builds_on) throw new Failure('bad_request', 'a connection that is built on others needs no draft', { field: 'type' })
+      this.checkNew(body)
+    },
     save: (body, extra) => this.saveTyped({ ...body, options: { ...body.options, ...extra } }).id,
     refuses: ({ connection: id, options = {} }) => {
       if (options['client_id'] === 'wrong') return payload('remote_auth_failed', 'there is no such client', { field: 'client_id' })
@@ -151,11 +160,12 @@ export class FakeEngine {
   })
   readonly imports = new FakeImports({
     connections: () => this.connections,
-    add: (entry, label, trusted) => this.addImported(entry, label, trusted),
+    add: (entry, label, trusted, buildsOn) => this.addImported(entry, label, trusted, buildsOn),
   })
   readonly volumes = new FakeVolumes({
     connections: this.connections,
     support: this.info.volumes,
+    serversOf: (connection) => this.lenses.serversOf(connection),
     reach: (connection) => this.reach(connection),
     emit: (event, data) => this.emit(event, data),
   })
@@ -266,11 +276,16 @@ export class FakeEngine {
       case 'GET /providers/*':
         return { status: 200, body: form(id) }
       case 'GET /connections':
-        return { status: 200, body: this.connections.map(shown) }
+        return { status: 200, body: this.connections.map((each) => this.shown(each)) }
       case 'POST /connections':
-        return { status: 201, body: this.add(fields(body, 'label', 'type', 'root', 'start', 'options') as Partial<NewConnection>) }
+        return { status: 201, body: this.add(fields(body, 'label', 'type', 'root', 'start', 'options', 'builds_on', 'make_password') as Partial<NewConnection>) }
       case 'GET /connections/*':
-        return { status: 200, body: shown(this.connection(id)) }
+        return { status: 200, body: this.shown(this.connection(id)) }
+      case 'POST /connections/*/recovery':
+        throw new Failure('bad_request', 'a web page gets no password; the command line on this computer shows it')
+      case 'POST /encryption/*':
+        if (id !== 'look') break
+        return { status: 200, body: this.look(fields(body, 'connection', 'path', 'password', 'password2', 'options') as unknown as NewLook) }
       case 'PATCH /connections/*':
         return { status: 200, body: this.change(id, notNull(fields(body, 'label', 'note', 'groups', 'start', 'download_to', ...leading))) }
       case 'POST /connections/*/copies':
@@ -290,7 +305,8 @@ export class FakeEngine {
         const way = wayOf(connection, 'delete')
         const days = way === 'versions' ? (connection.versions?.days ?? null) : null
         const conditions = way === 'folder' ? null : (connection.conditions ?? null)
-        return { status: 200, body: { complete, warnings, trash: way, days, conditions, encryption: '' } satisfies Check }
+        const encryption = this.lenses.stateOf(connection)
+        return { status: 200, body: { complete, warnings, trash: way, days, conditions, encryption } satisfies Check }
       }
       case 'GET /connections/*/size':
         return { status: 200, body: this.size(id, query) }
@@ -352,7 +368,7 @@ export class FakeEngine {
       case 'POST /transfers':
         return {
           status: 201,
-          body: this.transfer(fields(body, 'operation', 'sources', 'target', 'target_has', 'name', 'on_conflict') as unknown as NewTransfer),
+          body: this.transfer(fields(body, 'operation', 'sources', 'target', 'target_has', 'name', 'on_conflict', 'unencrypted') as unknown as NewTransfer),
         }
       case 'POST /transfers/*/restore':
         return { status: 201, body: this.transfers.restore(id) }
@@ -482,21 +498,42 @@ export class FakeEngine {
     return connection
   }
 
-  private add(request: Partial<NewConnection>): Connection {
+  private look(asked: NewLook): object {
+    checkPath(asked.path)
+    return this.lenses.look(asked)
+  }
+
+  private add(request: Partial<NewConnection>): Created {
     this.checkNew(request)
+    if (request.builds_on || form(request.type ?? '').builds_on) return this.build(request)
     if (askingTypes.includes(request.type ?? '')) {
       throw new Failure('setup_required', 'this provider needs a sign-in or asks questions; use a draft')
     }
     return this.saveTyped(request)
   }
 
+  /** A connection on folders of others. Only the answer to this has the password of an encrypted one. */
+  private build(request: Partial<NewConnection>): Created {
+    for (const { path } of request.builds_on ?? []) checkPath(path)
+    const { recovery, ...made } = this.lenses.make(request, form(request.type ?? ''))
+    const { label = '', type = '' } = request
+    return { ...this.saveBuilt({ label, type, ...made }), ...(recovery && { recovery }) }
+  }
+
+  private saveBuilt(made: Pick<FakeConnection, 'label' | 'type' | 'options' | 'builds_on' | 'secret'> & { note?: string }): Connection {
+    const more = { id: this.newID(), ...noDetails, root: '', built_in: false, counts: false, can: [], created_at: new Date().toISOString() }
+    const connection = this.lenses.withFiles({ ...more, ...made })
+    this.connections.push(connection)
+    return this.shown(connection)
+  }
+
+  private newID = () => `c_new${(++this.count).toString(36).padStart(9, 'a')}`
+
   /** Refuses what is wrong before anybody is asked anything. */
   private checkNew({ label = '', type = '', start = '', options = {}, make_public: agreed }: NewDraft): void {
-    if (label.trim() === '' || label.length > 100) {
-      throw new Failure('option_invalid', 'the label must have 1 to 100 characters', { field: 'label' })
-    }
+    cleanLabel(label)
     tidy({ id: '', type }, { start }, [])
-    const { fields: all } = form(type)
+    const { fields: all, builds_on: bases } = form(type)
     for (const [name, value] of Object.entries(options)) {
       const field = all.find((each) => each.name === name)
       if (!field) throw new Failure('option_invalid', `there is no option "${name}"`, { field: name })
@@ -508,7 +545,7 @@ export class FakeEngine {
     const applies = (filter = '') =>
       filter === '' || filter.replace('!', '').split(',').includes(options['provider'] ?? '') !== filter.startsWith('!')
     const missing = all.find((each) => each.required && each.default === '' && applies(each.provider) && !options[each.name])
-    if (missing) throw new Failure('option_invalid', `the option "${missing.name}" is required`, { field: missing.name })
+    if (missing && !bases) throw new Failure('option_invalid', `the option "${missing.name}" is required`, { field: missing.name })
     this.checkJump(options)
     mayBePublic(options, agreed)
   }
@@ -531,15 +568,19 @@ export class FakeEngine {
     return this.save({ label, type, root, start, options: Object.fromEntries(hidden), note: description.trimEnd() }, false)
   }
 
-  private addImported({ type, root, options, note, needs }: ImportEntry, label: string, trusted: boolean): Connection {
+  private addImported({ type, root, options, note, needs }: ImportEntry, label: string, trusted: boolean, buildsOn: Reference[]): Connection {
     const filled = Object.fromEntries(needs.map((name) => [name, { set: true }]))
-    return this.save({ label, type, root, options: { ...options, ...filled }, note }, trusted)
+    const made = { label, type, options: { ...options, ...filled }, note }
+    if (buildsOn.length === 0) return this.save({ ...made, root }, trusted)
+    // Nobody has tried its password yet.
+    const secret = type === 'crypt' && { secret: { password: 'open sesame', password2: '', options: {}, isSettled: false } }
+    return this.saveBuilt({ ...made, builds_on: buildsOn, ...secret })
   }
 
   /** A new connection. An SSH server has a key that nobody has approved, unless it is trusted already. */
   private save(from: Pick<Connection, 'label' | 'type' | 'root' | 'options'> & { note?: string; start?: string }, trusted: boolean): Connection {
     const connection: FakeConnection = {
-      id: `c_new${(++this.count).toString(36).padStart(9, 'a')}`,
+      id: this.newID(),
       ...noDetails,
       ...from,
       built_in: false,
@@ -550,7 +591,7 @@ export class FakeEngine {
       ...(['sftp', 'ssh'].includes(from.type) && !trusted && { key: newKey(from) }),
     }
     this.connections.push(connection)
-    return shown(connection)
+    return this.shown(connection)
   }
 
   /** Takes what a person has chosen for a connection, and where it leads, all or nothing. */
@@ -559,12 +600,31 @@ export class FakeEngine {
     if (connection.built_in) throw new Failure('bad_request', 'the built-in connection cannot be changed')
     const { where: _, same_files: __, make_public: ___, ...named } = change
     if (Object.keys(named).length === 0) throw new Failure('bad_request', 'there is nothing to change', { field: 'options' })
+    if (isBuilt(connection)) return this.changeBuilt(connection, change)
     const chosen = tidy(connection, change, this.connections)
     const plan = this.plan(connection, change)
     if (plan.asks) throw new Failure('setup_required', 'this provider needs a sign-in or asks questions; use a draft')
     if (change.options || change.root !== undefined) this.takeNew(connection, plan)
     Object.assign(connection, chosen, change.root !== undefined && { root: change.root })
-    return shown(connection)
+    return this.shown(connection)
+  }
+
+  /** Where one leads that is built on others never changes, and of its options only the password of an encrypted folder. */
+  private changeBuilt(connection: FakeConnection, change: ConnectionChange): Connection {
+    const { root, options, where } = change
+    if (root) throw new Failure('option_invalid', 'this connection begins at the folder on which it is built; leave the root out', { field: 'root' })
+    const chosen = tidy(connection, change, this.connections)
+    const other = Object.keys(options ?? {}).find((name) => connection.type !== 'crypt' || !['password', 'password2'].includes(name))
+    if (other !== undefined) throw new Failure('option_denied', `the option "${other}" cannot change, because files were written with it`, { field: other })
+    if (options) {
+      if (where === undefined) throw new Failure('bad_request', 'a new secret needs the field where, as it is in the connection that somebody has looked at', { field: 'where' })
+      if (where !== connection.where) throw new Failure('changed', 'This connection leads to another server or user now. Look at it again.')
+      this.lenses.correct(connection, options)
+      this.volumes.tell()
+      this.changes.tell()
+    }
+    Object.assign(connection, chosen)
+    return this.shown(connection)
   }
 
   private plan(connection: FakeConnection, change: ConnectionChange | NewDraft, isCopy = false): Plan {
@@ -592,6 +652,12 @@ export class FakeEngine {
     if (from.built_in) throw new Failure('bad_request', 'the built-in connection cannot be duplicated')
     const { root } = change
     const chosen = { ...tidy(from, change, this.connections), label: cleanLabel(label) }
+    if (isBuilt(from)) {
+      if (root) throw new Failure('option_invalid', 'this connection begins at the folder on which it is built; leave the root out', { field: 'root' })
+      const second = this.lenses.withFiles({ ...from, id: this.newID(), ...chosen, created_at: new Date().toISOString(), used_at: null })
+      this.connections.push(second)
+      return { connection: this.shown(second), notes: [] }
+    }
     const isMoved = root !== undefined && root !== from.root
     if (isMoved && root !== '' && isOnlyAWay(from)) {
       throw new Failure('bad_request', 'this connection has no folders, because it only leads to other servers; leave the root out', { field: 'root' })
@@ -602,7 +668,7 @@ export class FakeEngine {
     const isAlone = ['box', 'jottacloud'].includes(from.type) && token !== undefined
     const made: FakeConnection = {
       ...from,
-      id: `c_new${(++this.count).toString(36).padStart(9, 'a')}`,
+      id: this.newID(),
       options: { ...(isAlone ? others : from.options) },
       ...(isMoved && { root, start: '' }),
       ...chosen,
@@ -612,7 +678,7 @@ export class FakeEngine {
     if (change.options) this.takeNew(made, plan)
     this.connections.push(made)
     const message = 'The sign-in stays with the first connection, because only one can use it. Sign in to the new one.'
-    return { connection: shown(made), notes: isAlone ? [{ code: 'sign_in_later', field: 'token', message }] : [] }
+    return { connection: this.shown(made), notes: isAlone ? [{ code: 'sign_in_later', field: 'token', message }] : [] }
   }
 
   /** Notes that somebody uses these connections, at most once a minute, and passes on what they got for it. */
@@ -631,19 +697,25 @@ export class FakeEngine {
       if (value === '') delete connection.options[name]
       else connection.options[name] = isSecret(connection.type, name) ? { set: true } : { value }
     }
-    if (elsewhere) connection.where = `w_${++this.places}`
+    if (elsewhere) this.leadsElsewhere(connection)
     if (moves || connection.fails?.[0] === 'remote_auth_failed') delete connection.fails
     if (moves && ['sftp', 'ssh'].includes(connection.type)) connection.key = newKey(connection)
     this.volumes.tell() // the engine tries at once after a new password
     this.changes.tell()
   }
 
+  /** Gives a connection another mark, and with it those that are built on it. */
+  private leadsElsewhere(connection: FakeConnection): void {
+    connection.where = `w_${++this.places}`
+    for (const each of this.connections) if (each.builds_on.some((base) => base.connection === connection.id)) this.leadsElsewhere(each)
+  }
+
   private remove(id: string, force: boolean): void {
     if (this.connection(id).built_in) throw new Failure('bad_request', 'the built-in connection cannot be deleted')
     const dependents = dependentsOf(id, this.connections)
     if (dependents.length > 0) {
-      const names = dependents.map(({ label }) => `"${label}"`).join(', ')
-      throw new Failure('in_use', `other connections are reached through this one: ${names}; delete them first`, { connections: dependents.map((each) => each.id) })
+      const names = dependents.map(({ label }) => `“${label}”`).join(', ')
+      throw new Failure('in_use', `other connections need this one: ${names}; delete them first`, { connections: dependents.map((each) => each.id) })
     }
     const volumes = this.volumes.using(id)
     if (volumes.length > 0) throw new Failure('in_use', 'this connection is used as a folder; unmount that first', { volumes })
@@ -698,6 +770,7 @@ export class FakeEngine {
       this.connection(place.connection)
       checkPath(place.path)
     }
+    this.lenses.mayGoTo(transfer)
     const { sources, target, name } = transfer
     const into = target ? sources.map(({ path }) => ({ connection: target.connection, path: join(target.path, name || nameOf(path)) })) : []
     this.changes.mustNotMeet([...sources, ...into])
@@ -741,6 +814,7 @@ export class FakeEngine {
     checkPath(path)
     checkName(nameOf(path))
     this.changes.mustNotMeet([{ connection, path }], true)
+    this.lenses.mustNotBePast('path', { connection, path })
     const above = parents ? makeFolder(tree, parentOf(path)) : this.open({ connection, path: parentOf(path) })
     if (above.kind !== 'folder') throw new Failure('not_a_folder', `"${parentOf(path)}" is not a folder`)
     const name = nameOf(path)
@@ -756,6 +830,7 @@ export class FakeEngine {
     checkPath(path)
     checkName(nameOf(path))
     this.changes.mustNotMeet([{ connection, path }])
+    this.lenses.mustNotBePast('path', { connection, path })
     const above = this.open({ connection, path: parentOf(path) })
     if (above.kind !== 'folder') throw new Failure('not_a_folder', `"${parentOf(path)}" is not a folder`)
     const name = nameOf(path)
@@ -783,7 +858,9 @@ export class FakeEngine {
     if (isOnlyAWay(connection)) {
       throw new Failure('bad_request', `"${connection.label}" only leads to other servers, and filebridge can use no files there`)
     }
-    this.reach(connection)
+    if (isBuilt(connection)) this.lenses.reachAt({ connection: id, path })
+    else this.reach(connection)
+    this.lenses.mustOpen({ connection: id, path })
     const node = find(connection.tree, path)
     if (!node) throw new Failure('path_not_found', `there is no "${path}"`)
     if (node.kind === 'folder' && node.trouble.fails) throw new Failure(...node.trouble.fails)
@@ -792,6 +869,11 @@ export class FakeEngine {
 
   /** Goes to a server, from the outside in. Each one is asked for its key first, and then for the sign-in. */
   private reach(target: FakeConnection): void {
+    if (isBuilt(target)) {
+      for (const server of this.lenses.serversOf(target)) this.lenses.reach(server)
+      this.lenses.mustOpen({ connection: target.id, path: '' })
+      return
+    }
     const via: Hop[] = []
     for (const { id } of [...wayTo(target, this.connections), target]) {
       const { key, fails, label, options } = this.connection(id)
@@ -810,6 +892,16 @@ export class FakeEngine {
       if (fails) throw new Failure(fails[0], `the jump server "${label}" cannot be reached: ${fails[1]}`, { connection: id })
       via.push({ connection: id, label, address: `${options['host']?.value}:${options['port']?.value || '22'}` })
     }
+  }
+
+  /** A connection without what only the fake engine may know. */
+  private shown(connection: FakeConnection): Connection {
+    const { id, label, type, root, options, note, groups, start, download_to, where, built_in, can, home, created_at, builds_on, used_at } = connection
+    const servers = this.lenses.serversOf(connection)
+    const address = addressOf(connection)
+    const seen = { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts: servers.some((each) => each.counts), can, address }
+    const users = dependentsOf(id, this.connections).map((each) => each.id)
+    return { ...seen, ...(home !== undefined && { home }), created_at, builds_on, used_by: built_in ? [] : users, servers: servers.map((each) => each.id), used_at }
   }
 
   private async list(id: string, path: string, cursor: string | null, signal: AbortSignal | null): Promise<Listing> {
@@ -884,13 +976,6 @@ export class FakeEngine {
     for (const stream of this.streams) stream.error(new TypeError('network error'))
     this.streams.clear()
   }
-}
-
-/** A connection without what only the fake engine may know. */
-function shown(connection: FakeConnection): Connection {
-  const { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts, can, home, created_at, builds_on, used_by, servers, used_at } = connection
-  const address = addressOf(connection)
-  return { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts, can, address, ...(home !== undefined && { home }), created_at, builds_on, used_by, servers, used_at }
 }
 
 /** What says where a connection leads, see `ConnectionChange`. */

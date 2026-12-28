@@ -1,3 +1,4 @@
+import { isBuilt } from '../../engine/lens'
 import type { Connection } from '../../engine/types'
 import { fold } from '../../lib/match'
 import { nameOrder } from '../files/rows'
@@ -49,8 +50,8 @@ const texts = new WeakMap<Connection, string>()
 function textOf(connection: Connection): string {
   let text = texts.get(connection)
   if (text === undefined) {
-    const { label, type, options, groups, note } = connection
-    text = fold([label, type, serverOf(connection), ...people.map((name) => options[name]?.value ?? ''), ...groups, note].join('\n'))
+    const { label, type, options, groups, note, builds_on: bases } = connection
+    text = fold([label, type, serverOf(connection), ...bases.map(({ path }) => path), ...people.map((name) => options[name]?.value ?? ''), ...groups, note].join('\n'))
     texts.set(connection, text)
   }
   return text
@@ -92,4 +93,19 @@ export function arrange(
         (a.connection.id < b.connection.id ? -1 : 1),
     )
     .map(({ connection }) => connection)
+}
+
+/**
+ * The same connections, with those that are built on others right below the first one that has their files. `below` has the ids of these. One whose
+ * server the filter hides stays where it was.
+ */
+export function withBuilt(all: readonly Connection[]): { rows: Connection[]; below: ReadonlySet<string> } {
+  const shown = new Set(all.map(({ id }) => id))
+  const built = new Map<string, Connection[]>()
+  for (const each of all) {
+    const [server = ''] = each.servers
+    if (isBuilt(each) && server !== each.id && shown.has(server)) built.set(server, [...(built.get(server) ?? []), each])
+  }
+  const below = new Set([...built.values()].flat().map(({ id }) => id))
+  return { rows: all.filter(({ id }) => !below.has(id)).flatMap((each) => [each, ...(built.get(each.id) ?? [])]), below }
 }

@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { EngineError } from '../../engine/errors'
-import { useConnections } from '../../engine/hooks'
-import { wayTo } from '../../engine/jump'
+import { useConnections, useEngine } from '../../engine/hooks'
+import { neededBy } from '../../engine/jump'
+import { isBuilt } from '../../engine/lens'
 import type { Connection } from '../../engine/types'
 
 /**
@@ -24,11 +25,14 @@ export function useMoves(id: string): number {
   return moves
 }
 
-/** Whether a connection has other files than before. Behind another jump server, the same address can be another server. */
+/**
+ * Whether a connection has other files than before, perhaps because one has them on which it is built. Behind another jump server, the same
+ * address can be another server.
+ */
 export function hasMoved(id: string | undefined, before: readonly Connection[] | null, now: readonly Connection[]): boolean {
   const old = before?.find((each) => each.id === id)
   if (!old || !before) return false
-  return [old, ...wayTo(old, before)].some((each) => leadsElsewhere(each, now.find((one) => one.id === each.id)))
+  return [old, ...neededBy(old, before)].some((each) => leadsElsewhere(each, now.find((one) => one.id === each.id)))
 }
 
 /** For what somebody has begun and can end only at the old place, such as the answer to a question. */
@@ -43,11 +47,21 @@ export function mustBeSame(id: string, before: readonly Connection[] | null, now
   if (hasMoved(id, before, now ?? [])) throw movedError
 }
 
+/** The same for a dialog about a place in a connection. What it returns throws if that leads somewhere else than when the dialog was opened. */
+export function useSame(id: string): () => void {
+  const engine = useEngine()
+  const [before] = useState(() => engine.getState().connections.data)
+  return () => mustBeSame(id, before, engine.getState().connections.data)
+}
+
 /**
  * Whether it leads somewhere else itself. The address can be in a secret, of which nobody sees that it has changed, so `where` counts. After a
- * new start of the engine that is another one too, but then the session is over, and nothing of before is on the screen.
+ * new start of the engine that is another one too, but then the session is over, and nothing of before is on the screen. That of a connection
+ * which is built on others only follows theirs, and later: the answer to a change has only the one that was changed. So it would tell the same
+ * once more, about what somebody has begun since.
  */
 function leadsElsewhere(before: Connection, now: Connection | undefined): boolean {
   if (!now) return false
-  return before.root !== now.root || before.where !== now.where || before.options['encoding']?.value !== now.options['encoding']?.value
+  const isOther = before.where !== now.where && !isBuilt(before)
+  return before.root !== now.root || isOther || before.options['encoding']?.value !== now.options['encoding']?.value
 }

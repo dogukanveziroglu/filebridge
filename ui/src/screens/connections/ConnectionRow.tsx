@@ -7,15 +7,17 @@ import { Name } from '../../components/Name'
 import { toast } from '../../components/Toast'
 import { type EngineError, fromPayload } from '../../engine/errors'
 import { askedServer, isOnlyAWay, type Ways } from '../../engine/jump'
+import { baseText, encrypts, isBuilt, isEncrypted, leavesFiles } from '../../engine/lens'
 import { canSignInAgain, hasKey, hasOnlyPassword, hasPassword, lacksSignIn, needsOtherClient, repairOf } from '../../engine/signin'
 import type { Challenge, Connection, Volume } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { formatTime } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
+import { checkText } from '../encrypted/words'
 import { challengeIn, type Checked, isStillAWay } from './checks'
 import styles from './ConnectionRow.module.css'
 import { someOf } from './importWords'
-import { firstLine, ignoresConditions, keepsText, labelOf, serverOf, shownValue } from './texts'
+import { firstLine, ignoresConditions, keepsText, labelOf, serverOf, shownValue, usersOf } from './texts'
 import { Volumes } from './Volumes'
 import { blockedOf, canBeFolder } from './volumeWords'
 
@@ -24,6 +26,7 @@ export function ConnectionRow({
   connection,
   ways,
   volumes,
+  isBelow = false,
   provider,
   checked,
   reached,
@@ -41,6 +44,7 @@ export function ConnectionRow({
   onDelete,
   onSignIn,
   onPassword,
+  onRepair,
   onChange,
 }: {
   connection: Connection
@@ -48,6 +52,8 @@ export function ConnectionRow({
   ways: Ways
   /** Its folders on this computer. */
   volumes: readonly Volume[]
+  /** It stands right below the connection that has its files. */
+  isBelow?: boolean
   /** The name of its provider. */
   provider: string
   checked: Checked | undefined
@@ -75,8 +81,10 @@ export function ConnectionRow({
   onDelete: () => void
   /** Signs in again, for a service that has asked for that before. With `client`, it needs another client id for that. */
   onSignIn: (client: boolean) => void
-  /** Enters a new password, also for a connection on the way to this one. */
-  onPassword: (of: Connection) => void
+  /** Enters a new password. */
+  onPassword: () => void
+  /** Repairs a connection on the way to this one, which has refused the sign-in. */
+  onRepair: (between: Connection, refusal: EngineError) => void
   /** Enters the settings again. Only for a connection that has never worked. */
   onChange: (() => void) | undefined
 }) {
@@ -92,22 +100,27 @@ export function ConnectionRow({
   const { label, root, groups, note, built_in: builtIn } = connection
   const server = serverOf(connection)
   const name = visibleText(label)
+  const isOnOthers = isBuilt(connection)
+  const isVault = isEncrypted(connection)
+  const isSealed = encrypts(connection)
   const again = canSignInAgain(connection)
-  const password = !again || hasPassword(connection)
+  const password = !isOnOthers && (!again || hasPassword(connection))
   const lacking = lacksSignIn(connection)
   // Google Cloud Storage can work with the sign-in of this computer.
   const unsigned = lacking && checked?.state !== 'works'
   const { way } = ways
-  const dependents = ways.dependents.map(quoted)
+  const { built, reached: through } = usersOf(ways.dependents)
   const onlyAWay = isOnlyAWay(connection)
   // The last check knows what is wrong, or a folder that waits for the user.
   const failure = checked?.state === 'failed' ? checked.error : null
   const blocked = blockedOf(volumes)
-  const refusal = [failure, blocked && fromPayload(blocked)].find(isRefusal) ?? null
+  const refusal = [failure, blocked && fromPayload(blocked)].find((error) => isRefusal(error)) ?? null
+  const lookedAt = checked?.state === 'works' ? checkText(checked.encryption, connection) : null
   // Who has refused the sign-in: this one, or a server on the way.
   const refusing = refusal ? (refusal.details?.connection ?? connection.id) : null
-  const refused = !builtIn && refusing === connection.id
-  const between = way.find(({ id }) => id === refusing)
+  const refused = !builtIn && refusing === connection.id && !isOnOthers
+  const between = [...way, ...ways.below].find(({ id }) => id === refusing)
+  const isWrong = isVault && (refusing === connection.id || (checked?.state === 'works' && checked.encryption === 'wrong_password'))
   const stillAWay = isStillAWay(checked, ways)
   const client = refused && refusal !== null && needsOtherClient(refusal, connection)
   // Not twice: the check has the same question.
@@ -115,8 +128,8 @@ export function ConnectionRow({
   // For example the store of the connections is locked, and a check asks for its key again. Or the server has asked for a code.
   const isStuck = blocked !== null && !blocked.details?.challenge && !isRefusal(fromPayload(blocked)) && failure === null
   return (
-    <li ref={row} tabIndex={-1} aria-label={name} className={styles['row']} data-short={short || undefined}>
-      <Icon name={builtIn ? 'computer' : 'server'} />
+    <li ref={row} tabIndex={-1} aria-label={name} className={styles['row']} data-short={short || undefined} data-below={isBelow || undefined}>
+      <Icon name={builtIn ? 'computer' : isSealed ? 'lock' : isOnOthers ? 'folder' : 'server'} />
       <div className={styles['what']}>
         <h2>
           <Name>{label}</Name>
@@ -124,7 +137,8 @@ export function ConnectionRow({
           {onlyAWay && <Badge>Only a way</Badge>}
         </h2>
         <div className={styles['where']}>
-          {!builtIn && <span>{provider}</span>}
+          {!builtIn && <span>{isSealed ? (leavesFiles(connection) ? 'only the names are encrypted' : 'encrypted') : isVault ? 'not encrypted' : provider}</span>}
+          {isOnOthers && <Name>{placeOf(connection, ways.below, isBelow)}</Name>}
           {server && <Name>{server}</Name>}
           {root && <Name>{root}</Name>}
           {way.length > 0 && <Name>{`through ${way.map((hop) => hop.label).join(', then ')}`}</Name>}
@@ -141,7 +155,7 @@ export function ConnectionRow({
         )}
       </div>
       <div className={styles['state']} aria-live="polite">
-        <LastCheck checked={checked} stillAWay={stillAWay} />
+        <LastCheck checked={checked} stillAWay={stillAWay} lookedAt={lookedAt} />
       </div>
       <div className={styles['actions']}>
         {!onlyAWay && (
@@ -156,17 +170,18 @@ export function ConnectionRow({
         )}
         <IconButton icon="refresh" label={`Check ${name}`} busy={checked?.state === 'checking'} onClick={onCheck} />
         {again && <IconButton icon="key" label={`${lacking ? 'Sign in' : 'Sign in again'} to ${name}`} onClick={() => onSignIn(false)} />}
-        {!builtIn && password && <IconButton icon="edit" label={`Change the sign-in of ${name}`} onClick={() => onPassword(connection)} />}
+        {!builtIn && password && <IconButton icon="edit" label={`Change the sign-in of ${name}`} onClick={onPassword} />}
         {!builtIn && (
           <MenuButton
             iconOnly
             label={`More for ${name}`}
             items={[
               { label: 'Change…', icon: 'edit', onSelect: onDetails },
+              ...(isVault ? [{ label: 'Enter another password…', icon: 'key' as const, onSelect: onPassword }] : []),
               { label: 'Duplicate…', icon: 'copy', onSelect: onDuplicate },
               ...(connection.address === '' ? [] : [{ label: 'Copy address', icon: 'link', onSelect: () => void copyAddress(connection.address) } as const]),
               'separator',
-              { label: 'Delete…', icon: 'trash', danger: true, onSelect: onDelete },
+              { label: isOnOthers ? 'Remove…' : 'Delete…', icon: 'trash', danger: true, onSelect: onDelete },
             ]}
           />
         )}
@@ -181,6 +196,11 @@ export function ConnectionRow({
             <p>{ignoresConditions}</p>
           </Notice>
         )}
+        {lookedAt && (
+          <Notice tone={lookedAt.tone} title={lookedAt.title}>
+            <p>{lookedAt.text}</p>
+          </Notice>
+        )}
         {isStuck && (
           <div className={styles['again']}>
             <Button icon="refresh" busy={checked?.state === 'checking'} onClick={onCheck}>
@@ -188,20 +208,25 @@ export function ConnectionRow({
             </Button>
           </div>
         )}
-        {(unsigned || refused || between || onChange) && (
+        {(unsigned || refused || isWrong || between || onChange) && (
           <div className={styles['again']}>
             {(unsigned || (refused && again)) && (
               <Button icon="key" onClick={() => onSignIn(client)}>
                 {client ? 'Sign in with another client id' : lacking ? 'Sign in' : 'Sign in again'}
               </Button>
             )}
+            {isWrong && (
+              <Button icon="key" onClick={onPassword}>
+                Enter another password
+              </Button>
+            )}
             {refused && password && (
-              <Button icon="edit" onClick={() => onPassword(connection)}>
+              <Button icon="edit" onClick={onPassword}>
                 {hasOnlyPassword(connection) ? 'Enter a new password' : 'Change the sign-in'}
               </Button>
             )}
-            {between && (
-              <Button icon="edit" onClick={() => onPassword(between)}>
+            {between && refusal && (
+              <Button icon="edit" onClick={() => onRepair(between, refusal)}>
                 {repairOf(between)}
               </Button>
             )}
@@ -213,30 +238,37 @@ export function ConnectionRow({
             <span>
               {client
                 ? 'The connection stays the same, and transfers that wait for it go on afterwards.'
-                : unsigned
-                  ? 'Nobody has signed in to this connection yet.'
-                  : between
-                    ? 'Afterwards, everything that goes through it goes on.'
-                    : onChange
-                      ? 'This connection has not worked yet.'
-                      : again
-                        ? 'The service has ended the sign-in, or somebody has withdrawn it.'
-                        : hasKey(connection)
-                          ? 'The passphrase of its key can be entered there too.'
-                          : 'For example if it was changed at the server.'}
+                : isWrong
+                  ? 'Transfers that wait for it go on afterwards.'
+                  : unsigned
+                    ? 'Nobody has signed in to this connection yet.'
+                    : between
+                      ? 'Afterwards, everything that goes through it goes on.'
+                      : onChange
+                        ? 'This connection has not worked yet.'
+                        : again
+                          ? 'The service has ended the sign-in, or somebody has withdrawn it.'
+                          : hasKey(connection)
+                            ? 'The passphrase of its key can be entered there too.'
+                            : 'For example if it was changed at the server.'}
             </span>
           </div>
         )}
-        {!short && (onlyAWay || dependents.length > 0) && (
+        {!short && (onlyAWay || through.length > 0) && (
           <p className={styles['muted']}>
             {stillAWay
-              ? leading(reached.map(quoted), ways.dependents.filter((each) => !reached.includes(each)).map(quoted))
-              : dependents.length > 0
-                ? `${someOf(dependents)} ${dependents.length === 1 ? 'is' : 'are'} reached through it.`
+              ? leading(reached.map(quoted), ways.dependents.filter((each) => !isBuilt(each) && !reached.includes(each)).map(quoted))
+              : through.length > 0
+                ? `${someOf(through)} ${through.length === 1 ? 'is' : 'are'} reached through it.`
                 : 'No other connection goes through it yet. Choose it in the form of a new SFTP connection.'}
           </p>
         )}
-        {!builtIn && !short && <Settings connection={connection} way={way} provider={provider} />}
+        {!short && built.length > 0 && (
+          <p className={styles['muted']}>
+            {someOf(built)} {built.length === 1 ? 'needs' : 'need'} it.
+          </p>
+        )}
+        {!builtIn && !short && <Settings connection={connection} way={way} below={ways.below} provider={provider} />}
       </div>
     </li>
   )
@@ -265,15 +297,27 @@ async function copyAddress(address: string): Promise<void> {
 }
 
 /** Nobody can answer a question of the server that filebridge does not know, so a new password does not help then. */
-const isRefusal = (error: EngineError | null) => error?.code === 'remote_auth_failed' && error.details?.asked === undefined
+const isRefusal = (error: EngineError | null) => error?.code === 'wrong_password' || (error?.code === 'remote_auth_failed' && error.details?.asked === undefined)
 
-function LastCheck({ checked, stillAWay }: { checked: Checked | undefined; stillAWay: boolean }) {
+/** Where the folders are on which a connection is built. Right below its server, the path is enough. */
+function placeOf({ builds_on: bases, servers }: Connection, below: readonly Connection[], isBelow: boolean): string {
+  const [first] = bases
+  if (first?.name !== undefined) return bases.map(({ name = '' }) => name).join(', ')
+  if (!first) return ''
+  return isBelow && first.connection === servers[0] && first.path !== '' ? first.path : baseText(first, below)
+}
+
+function LastCheck({ checked, stillAWay, lookedAt }: { checked: Checked | undefined; stillAWay: boolean; lookedAt: ReturnType<typeof checkText> }) {
   if (!checked) return <span className={styles['muted']}>Not checked yet</span>
   if (checked.state === 'checking') return <Badge tone="accent">Checking…</Badge>
   const challenge = challengeIn(checked)
   return (
     <>
-      {checked.state === 'works' ? (
+      {lookedAt ? (
+        <Badge tone={lookedAt.tone} icon={lookedAt.tone === 'danger' ? 'error' : 'warning'}>
+          {lookedAt.short}
+        </Badge>
+      ) : checked.state === 'works' ? (
         checked.complete ? (
           <Badge tone="ok" icon="ok">
             Works
@@ -388,7 +432,7 @@ function Notice({ tone, title, children }: { tone: 'warn' | 'danger'; title: str
   )
 }
 
-function Settings({ connection, way, provider }: { connection: Connection; way: readonly Connection[]; provider: string }) {
+function Settings({ connection, way, below, provider }: { connection: Connection; way: readonly Connection[]; below: readonly Connection[]; provider: string }) {
   const options = Object.entries(connection.options).toSorted(([a], [b]) => a.localeCompare(b, 'en'))
   return (
     <details className={styles['settings']}>
@@ -396,7 +440,13 @@ function Settings({ connection, way, provider }: { connection: Connection; way: 
       <dl>
         <dt>Type</dt>
         <dd>{provider}</dd>
-        {!isOnlyAWay(connection) && (
+        {connection.builds_on.map((base) => (
+          <div key={base.name ?? ''}>
+            <dt>{base.name === undefined ? 'Folder' : visibleText(base.name)}</dt>
+            <dd>{visibleText(baseText(base, below))}</dd>
+          </div>
+        ))}
+        {!isOnlyAWay(connection) && !isBuilt(connection) && (
           <>
             <dt>Folder</dt>
             <dd>{visibleText(connection.root) || 'The start that the provider sets'}</dd>

@@ -1104,7 +1104,8 @@ function newItem(index: number, source: Location, target: Location | null, more:
 }
 
 /** What becomes of something that cannot be copied. */
-function refused(name: string, kind: 'link' | 'special'): Partial<TransferItem> {
+function refused(name: string, kind: 'link' | 'special' | 'foreign'): Partial<TransferItem> {
+  if (kind === 'foreign') return { kind, state: 'skipped', error: payload('bad_request', `"${name}" is not encrypted with the password of this folder, so it was left out.`) }
   const what = kind === 'link' ? 'a symbolic link' : 'neither a file nor a folder'
   return { kind, state: 'skipped', error: payload('bad_request', `"${name}" is ${what}, and only files and folders can be copied`) }
 }

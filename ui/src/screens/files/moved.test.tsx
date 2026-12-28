@@ -324,3 +324,13 @@ test('a connection leads somewhere else also if the address is in a secret, whic
   expect(hasMoved('c_bucket', null, all)).toBe(false)
   expect(() => mustBeSame('c_bucket', all, now('c_bucket', { where: 'two' }))).toThrow(movedError)
 })
+
+test('a connection that is built on another one has moved once with that, and not again when its own mark follows', () => {
+  const [first] = connections()
+  if (!first) throw new Error('the world has no connection')
+  const nas: Connection = { ...first, id: 'c_nas', where: 'nas' }
+  const vault: Connection = { ...first, id: 'c_vault', type: 'crypt', where: 'vault', builds_on: [{ connection: 'c_nas', path: 'v' }] }
+  const answered = [{ ...nas, where: 'elsewhere' }, vault]
+  const read = [{ ...nas, where: 'elsewhere' }, { ...vault, where: 'vault elsewhere' }]
+  expect([hasMoved('c_vault', [nas, vault], answered), hasMoved('c_vault', answered, read), hasMoved('c_vault', [nas, vault], read)]).toEqual([true, false, true])
+})

@@ -10,25 +10,51 @@ export function wayTo(connection: Pick<Connection, 'options'>, all: readonly Con
   return follow(connection, (id) => all.find((each) => each.id === id))
 }
 
-/** The connections that are reached through this one, also through others in between. */
+/** All that a connection needs for its files: the way to it, and if it is built on others those below with their ways. */
+export function neededBy(connection: Connection, all: readonly Connection[]): Connection[] {
+  const find = (id: string) => all.find((each) => each.id === id)
+  return [...new Set([...follow(connection, find), ...under(connection, find)])]
+}
+
+/** The connections that need this one, also through others in between: they are reached through it, or built on it. */
 export function dependentsOf(id: string, all: readonly Connection[]): readonly Connection[] {
   return waysOf(all).get(id)?.dependents ?? []
 }
 
-/** Where a connection stands: those on the way to it, as in `wayTo`, and those that are reached through it. */
+/**
+ * Where a connection stands: those on the way to it, as in `wayTo`, those that need it, and if it is built on others all that it
+ * needs itself.
+ */
 export interface Ways {
   way: readonly Connection[]
   dependents: readonly Connection[]
+  below: readonly Connection[]
 }
 
 /** The ways of all connections at once, by the id. A list that looks for each of them on its own is slow with a thousand servers. */
 export function waysOf(all: readonly Connection[]): ReadonlyMap<string, Ways> {
   const known = new Map(all.map((each) => [each.id, each]))
-  const ways = new Map(all.map((each) => [each.id, { way: follow(each, (id) => known.get(id)), dependents: [] as Connection[] }]))
+  const find = (id: string) => known.get(id)
+  const ways = new Map(all.map((each) => [each.id, { way: follow(each, find), below: under(each, find), dependents: [] as Connection[] }]))
   for (const each of all) {
-    for (const { id } of ways.get(each.id)?.way ?? []) if (id !== each.id) ways.get(id)?.dependents.push(each)
+    const { way = [], below = [] } = ways.get(each.id) ?? {}
+    for (const { id } of new Set([...way, ...below])) if (id !== each.id) ways.get(id)?.dependents.push(each)
   }
   return ways
+}
+
+/** All that a connection needs which is built on others: those below, and the ways to them. */
+function under({ builds_on: bases }: Connection, find: (id: string) => Connection | undefined): Connection[] {
+  const found = new Set<Connection>()
+  const look = (id: string) => {
+    const next = find(id)
+    if (!next || found.has(next)) return
+    found.add(next)
+    for (const each of follow(next, find)) found.add(each)
+    for (const { connection } of next.builds_on) look(connection)
+  }
+  for (const { connection } of bases) look(connection)
+  return [...found]
 }
 
 function follow({ options }: Pick<Connection, 'options'>, find: (id: string) => Connection | undefined): Connection[] {

@@ -1,3 +1,4 @@
+import { stepsBelow } from '../engine/lens'
 import type { Change, ChangeState, Entry, ErrorPayload, Location, RetryChange } from '../engine/types'
 import { Failure, payload } from './fail'
 import { freeName, isWithin, join, nameOf, parentOf } from './moves'
@@ -117,12 +118,15 @@ export class FakeChanges {
 
   /**
    * Refuses work at places where a file that was not sent has its own, above it or below it, as refuseUnsent in internal/queue/volumes.go.
-   * Whoever makes a folder may do that above it.
+   * Whoever makes a folder may do that above it. A place can have several names, through connections that are built on others.
    */
   mustNotMeet(places: readonly Location[], isNewFolder = false): void {
-    const meets = (at: Location, { connection, path }: Change) =>
-      at.connection === connection && (isWithin(path, at.path) || (!isNewFolder && isWithin(at.path, path)))
-    const met = this.held.find((change) => !hasLeft(change) && change.state !== 'kept' && places.some((at) => meets(at, change)))
+    const all = this.around.connections
+    const isIn = (folder: Location, thing: Location) =>
+      stepsBelow(folder, all).some((one) => !one.isInside && stepsBelow(thing, all).some((other) => other.connection === one.connection && isWithin(one.path, other.path)))
+    const met = this.held.find(
+      (change) => !hasLeft(change) && change.state !== 'kept' && places.some((at) => isIn(change, at) || (!isNewFolder && isIn(at, change))),
+    )
     if (!met) return
     const text = `a program has saved "${met.path}" in a mounted folder, and that is not at the server yet; wait until it was sent, or look at what was not sent and decide there`
     throw new Failure('in_use', text, { changes: [met.id] })

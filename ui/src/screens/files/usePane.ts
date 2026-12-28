@@ -4,8 +4,8 @@ import type { Sort } from '../../components/VirtualList'
 import { type Folder, type FolderView, hasGone, useFolder } from '../../engine/folder'
 import { useConnections, useEngineState, useTransfers } from '../../engine/hooks'
 import { isOnlyAWay } from '../../engine/jump'
+import { canChange, isBuilt } from '../../engine/lens'
 import type { Connection, Location, Transfer } from '../../engine/types'
-import { isWithin } from '../../lib/paths'
 import { cancelledInStore, copiesFiles, isLeaving, unsettledOf } from '../transfers/words'
 import { useFolderSizes } from './folderSizes'
 import { useMoved } from './moved'
@@ -91,6 +91,8 @@ export interface PaneState {
 const compareNames = nameOrder(navigator.languages)
 const nothing: ReadonlySet<string> = new Set()
 const nobody = { place: '', key: '' }
+/** What is foreign in an encrypted folder can be looked at, and nothing else. */
+const isOurs = ({ problem }: Row) => problem !== 'foreign'
 
 export function usePane(side: Side, begin: SavedPane): PaneState {
   const query = useQuery('files')
@@ -148,7 +150,7 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
   const list = useMemo(() => ({ ...visible, rows: markSizes(marked, sizes.all) }), [visible, marked, sizes.all])
   // "Select all" in a folder that is still being read means the rest of it too.
   const all = selection.place === listKey && selection.all
-  const everything = useMemo(() => (all ? new Set(list.rows.map((row) => row.key)) : nothing), [all, list])
+  const everything = useMemo(() => (all ? new Set(list.rows.filter(isOurs).map((row) => row.key)) : nothing), [all, list])
   const selected = all ? everything : selection.place === listKey ? selection.keys : nothing
   const isGrowing = all && (search ? search.end === null && 'search' : view.partial)
   if (all && !isGrowing) setSelection({ place: selection.place, keys: everything, all: false })
@@ -185,7 +187,7 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
   const isBack = lost !== null && (samePlace(place, lost) ? own !== undefined && view.error === null : isListed && lost.unlisted)
   if (lost !== null && (isBack || (!isAtBeginning && !samePlace(place, lost)))) setLost(null)
 
-  useReloads(here, place, connection?.counts ?? false, view)
+  useReloads(here, place, connection?.counts ?? false, view, connections)
 
   const go = (to: Location, from?: Row, options?: { replace: boolean }) => {
     searching.leave(to, from?.key, options?.replace)
@@ -207,7 +209,8 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
 
   const select = (keys: ReadonlySet<string>, everyRow = false) => {
     setExpected(nobody)
-    setSelection({ place: listKey ?? '', keys, all: everyRow })
+    const foreign = new Set(list.rows.filter((row) => !isOurs(row)).map((row) => row.key))
+    setSelection({ place: listKey ?? '', keys: foreign.size === 0 ? keys : new Set([...keys].filter((key) => !foreign.has(key))), all: everyRow })
   }
   // What another filter shows was not there when everything was selected.
   const keepSelection = () => {
@@ -305,7 +308,8 @@ const none: Leaving = new Map()
  */
 function useLeaving(place: Location | null, folder: Folder | null, isOld: boolean): Leaving {
   const { data } = useTransfers()
-  const now = useMemo(() => leavingFrom(place, data), [place, data])
+  const { data: connections } = useConnections()
+  const now = useMemo(() => leavingFrom(place, data, connections), [place, data, connections])
   const [last, setLast] = useState({ folder, leaving: none })
   const same = last.folder === folder
   const missing = same && [...now].some(([path, word]) => last.leaving.get(path) !== word)
@@ -315,9 +319,9 @@ function useLeaving(place: Location | null, folder: Folder | null, isOld: boolea
 }
 
 /** Reads the folder again when a transfer has ended that changes it, and when the engine is back. */
-function useReloads(here: string | null, place: Location | null, isInStore: boolean, { error, reload }: FolderView & { reload: () => void }) {
-  const ended = useEngineState((state) => endedIn(place, isInStore, state.transfers.data))
-  const open = useEngineState((state) => openIn(place, isInStore, state.transfers.data))
+function useReloads(here: string | null, place: Location | null, isInStore: boolean, { error, reload }: FolderView & { reload: () => void }, connections: readonly Connection[] | null) {
+  const ended = useEngineState((state) => endedIn(place, isInStore, state.transfers.data, connections))
+  const open = useEngineState((state) => openIn(place, isInStore, state.transfers.data, connections))
   const seen = useRef({ here, isInStore, ended, open })
   useEffect(() => {
     const before = seen.current
@@ -340,19 +344,19 @@ function useReloads(here: string | null, place: Location | null, isInStore: bool
 }
 
 /**
- * The transfers that change a place or a folder above it. A restore can also make a folder below it again, and in an
- * object store a folder below it goes with the last thing in it. That can also be in the trash, and an erase names no folders.
+ * The transfers that change a place or a folder above it, also through another connection that is built on the same server. A
+ * restore can also make a folder below it again, and in an object store a folder below it goes with the last thing in it. That can
+ * also be in the trash, and an erase names no folders.
  */
-function changing(place: Location | null, isInStore: boolean, transfers: readonly Transfer[] | null): readonly Transfer[] {
+function changing(place: Location | null, isInStore: boolean, transfers: readonly Transfer[] | null, connections: readonly Connection[] | null): readonly Transfer[] {
   if (!place) return []
+  // Only these can show the folder of another one, and there is news of a transfer several times in a second.
+  const all = connections?.some(isBuilt) ? connections : []
+  const isAnywhere = (changed: Location) => canChange(changed, place, all) || canChange(place, changed, all)
   return (transfers ?? []).filter(
     ({ folders, operation, sources }) =>
-      (isInStore && operation === 'erase' && sources.some(({ connection }) => connection === place.connection)) ||
-      folders.some(
-        ({ connection, path }) =>
-          connection === place.connection &&
-          (isWithin(path, place.path) || ((operation === 'restore' || isInStore) && isWithin(place.path, path))),
-      ),
+      (isInStore && operation === 'erase' && sources.some(({ connection }) => isAnywhere({ connection, path: '' }))) ||
+      folders.some((folder) => (operation === 'restore' || isInStore ? isAnywhere(folder) : canChange(folder, place, all))),
   )
 }
 
@@ -365,9 +369,9 @@ const hasTaken = (transfer: Transfer) =>
  * waits, perhaps for days, is like that too if it has taken something away. In an object store, the copies of a cancelled
  * one go again, and no number says so.
  */
-function endedIn(place: Location | null, isInStore: boolean, transfers: readonly Transfer[] | null): string | null {
+function endedIn(place: Location | null, isInStore: boolean, transfers: readonly Transfer[] | null, connections: readonly Connection[] | null): string | null {
   if (!place || !transfers) return null
-  return changing(place, isInStore, transfers)
+  return changing(place, isInStore, transfers, connections)
     .filter((transfer) => transfer.finished_at !== null || (transfer.state !== 'active' && hasTaken(transfer)))
     .map((transfer) => {
       const { id, finished_at, files, originals } = transfer
@@ -377,8 +381,8 @@ function endedIn(place: Location | null, isInStore: boolean, transfers: readonly
 }
 
 /** The ids of those that have not ended. */
-function openIn(place: Location | null, isInStore: boolean, transfers: readonly Transfer[] | null): string {
-  return changing(place, isInStore, transfers)
+function openIn(place: Location | null, isInStore: boolean, transfers: readonly Transfer[] | null, connections: readonly Connection[] | null): string {
+  return changing(place, isInStore, transfers, connections)
     .filter(({ finished_at }) => finished_at === null)
     .map(({ id }) => id)
     .join()

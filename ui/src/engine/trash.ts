@@ -11,10 +11,14 @@ export function isTrash(name: string): boolean {
 }
 
 /**
- * Whether things can be deleted for good from the trash of a connection of this type. Some of them can stay all the
- * same, such as folders over WebDAV; then the reason says so.
+ * Whether things can be deleted for good from the trash of a connection whose files are on servers of these types, see
+ * `serverTypes`. Some of them can stay all the same, such as folders over WebDAV; then the reason says so.
  */
-export function canErase(type: string): boolean {
+export function canErase(types: readonly string[]): boolean {
+  return types.some(canEraseAt)
+}
+
+function canEraseAt(type: string): boolean {
   return ['local', 'sftp', 'smb', 'ftp', 'webdav', 's3'].includes(type)
 }
 

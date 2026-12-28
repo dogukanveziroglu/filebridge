@@ -126,6 +126,9 @@ test('before a try, only what is known of the server says that filebridge cannot
   const [one, all] = [entry('a', { moved_to }), { ...folder('b'), moved_to }]
   expect([of('sftp', one, all), of('webdav', one), of('webdav', one, all), of('drive', one)]).toEqual(['none', 'none', 'folders', 'everything'])
   // Nobody looks at what was only deleted, and "this server" has to be one.
+  // An encrypted folder can do what the server below it can.
+  const vault = (below: string) => [{ ...aConnection, label: 'NAS', type: below, id: 'c_2', servers: ['c_2'] }, { ...aConnection, label: 'Vault', type: 'crypt', id: 'c_1', servers: ['c_2'] }]
+  expect([limitsFor([one], vault('drive')), limitsFor([one], vault('sftp'))]).toEqual(['everything', 'none'])
   expect([of('drive', one, entry('c')), of('drive', one, { ...one, connection: 'c_3' }), limitsFor([one], null)]).toEqual(['none', 'none', 'none'])
   expect(limitsText('none')).toBeUndefined()
   expect(limitsText('everything')).toBe(

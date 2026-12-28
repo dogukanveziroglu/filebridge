@@ -205,7 +205,7 @@ test('Ctrl+Z after a move within one connection brings no older deletion back, h
   for (let n = 0; n < 2; n++) {
     await user.click(await row('Left', 'site'))
     await undo()
-    await screen.findByText('This key does not take back a move within one connection. Move it back yourself.')
+    await screen.findByText('This key does not take back a move on one server. Move it back yourself.')
     await user.click(screen.getByRole('button', { name: 'Close this message' }))
   }
   expect(list().map(({ operation }) => operation)).toEqual(['move', 'delete'])

@@ -81,7 +81,7 @@ const titles: Record<Code | LocalCode, string> = {
   internal: 'Something went wrong inside filebridge',
   remote_auth_failed: 'The server refused the sign-in',
   remote_denied: 'Access was refused',
-  wrong_password: 'This is not the password of the encrypted folder',
+  wrong_password: 'The encrypted folder cannot be used with this password', // also if nothing there shows that it is right
   remote_error: 'The connection reported an error',
   remote_unreachable: 'The server cannot be reached',
   engine_stopping: 'The engine is stopping',
@@ -102,17 +102,31 @@ export const waitsText = 'filebridge waits for about '
 /** What it says of a folder in an object store that waits until others give their place in the memory back, see internal/queue/room.go. */
 export const roomText = ' waits until other large folders are done, because '
 
+/** Whether other connections are built on this one. Then an error about it is not always one of a server on the way. */
+function isBase(id: string | undefined, connections: readonly Connection[] | null | undefined): boolean {
+  return connections?.some(({ builds_on: bases }) => bases.some(({ connection }) => connection === id)) ?? false
+}
+
 /**
  * A short headline for an error. The engine adds codes over time, so an unknown one is normal. With the connections, it has
- * the name of a server on the way that the error is about.
+ * the name of a server on the way that the error is about, or of the one below a connection that is built on it.
  */
 export function errorTitle(error: { code: string; message?: string; details?: Details | undefined }, connections?: readonly Connection[] | null): string {
   // A server that is new to filebridge is normal. One with another key than before is not.
   const isChanged = error.details?.challenge?.old_fingerprint !== undefined
   const between = error.details?.connection
-  if (between !== undefined) {
-    const label = connections?.find(({ id }) => id === between)?.label
-    const server = `jump server${label === undefined ? '' : ` “${visibleText(label)}”`}`
+  const label = connections?.find(({ id }) => id === between)?.label
+  if (error.code === 'wrong_password' && label !== undefined) return `“${visibleText(label)}” cannot be used with its password`
+  if (label !== undefined && isBase(between, connections)) {
+    const name = `“${visibleText(label)}”`
+    if (isChanged) return `The key of ${name} has changed`
+    if (error.code === 'trust_required') return `The key of ${name} needs your approval`
+    if (error.code === 'remote_auth_failed') return refusesClient(error) ? `${name} does not accept the client id` : `${name} refused the sign-in`
+    if (error.code === 'remote_unreachable') return `${name} cannot be reached`
+    if (error.code === 'remote_timeout') return `${name} did not answer in time`
+  } else if (between !== undefined) {
+    // Without the list, it can also be the one below a connection that is built on it.
+    const server = label === undefined ? 'server on the way' : `jump server “${visibleText(label)}”`
     if (isChanged) return `The key of the ${server} has changed`
     if (error.code === 'trust_required') return `The key of the ${server} needs your approval`
     if (error.code === 'remote_auth_failed') return `The ${server} refused the sign-in`
