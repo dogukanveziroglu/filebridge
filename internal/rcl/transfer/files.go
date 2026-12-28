@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	iofs "io/fs"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -56,8 +57,11 @@ type item struct {
 	// suspect says that the file under the final name can be broken, an old version or the last
 	// copy. If it is not deleted, somebody has to know.
 	suspect bool
-	// proven is when the file under the temporary name was last read back.
+	// proven is when the file under the temporary name was last read back. file describes that one, on the local disk and on SFTP
+	// servers. It comes from the open file and not from a look at the name, because somebody else can give that to another file, except
+	// on servers that say nothing about an open file.
 	proven time.Time
+	file   os.FileInfo
 	// unused says that the upload has failed before it wrote anything, so that Discard has nothing
 	// to look for. A server cannot always say so.
 	unused bool

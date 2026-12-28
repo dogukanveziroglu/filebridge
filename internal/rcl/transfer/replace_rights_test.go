@@ -304,11 +304,19 @@ func TestReplaceWarnsAboutRights(t *testing.T) {
 // kind of the request there are an id, a path or the number of an open file with its length, and what shall change.
 func changeNothing(packet []byte) bool {
 	const setstat, fsetstat = 9, 10
-	if packet[4] != setstat && packet[4] != fsetstat {
+	if ignoreMode(packet); packet[4] != setstat && packet[4] != fsetstat {
 		return false
 	}
 	clear(packet[13+binary.BigEndian.Uint32(packet[9:]):][:4])
 	return true
+}
+
+// ignoreMode lets a request for a new file ask for what every other one gets, if it brings a mode along.
+func ignoreMode(packet []byte) {
+	const open, hasMode = 3, 4 // SSH_FXP_OPEN, SSH_FILEXFER_ATTR_PERMISSIONS
+	if at := len(packet) - 8; packet[4] == open && binary.BigEndian.Uint32(packet[at:]) == hasMode {
+		binary.BigEndian.PutUint32(packet[at+4:], 0o666)
+	}
 }
 
 // If no file has the name after all, the new one gets what every new file gets.
@@ -572,8 +580,9 @@ func TestUploadWasNeverOpen(t *testing.T) {
 	for _, test := range []struct {
 		mode    uint32
 		inGroup bool
+		temp    fs.FileMode
 		isOpen  bool
-	}{{0o600, false, false}, {0o604, false, false}, {0o640, true, false}, {0o666, false, true}} {
+	}{{0o600, false, 0o600, false}, {0o604, false, 0o604, true}, {0o640, true, 0o600, false}, {0o666, false, 0o600, true}} {
 		if test.inGroup && group < 0 {
 			continue
 		}
@@ -601,7 +610,7 @@ func TestUploadWasNeverOpen(t *testing.T) {
 		mu.Lock()
 		_, wasOpen := seen[info.Sys().(*syscall.Stat_t).Ino]
 		mu.Unlock()
-		if info.Mode() != 0o600 || wasOpen != test.isOpen {
+		if info.Mode() != test.temp || wasOpen != test.isOpen {
 			t.Errorf("%o: the temporary file has the mode %v, and was open: %v", test.mode, info.Mode(), wasOpen)
 		}
 		if mode := files.items[u.Item].newMode; uint32(mode) != newMode(t) {
@@ -727,13 +736,10 @@ func TestUploadToAServerWithPrivateFiles(t *testing.T) {
 	root := t.TempDir()
 	var isArmed atomic.Bool
 	var folders atomic.Int32
-	to := trusted(t, testssh.Config{Dir: root, Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
-		const closing, mkdir = 4, 14
+	to := trusted(t, testssh.Config{Dir: root, Program: openSSHWith(t, "umask 077"), OnRequest: func(packet []byte) testssh.Fate {
+		const mkdir = 14
 		if isArmed.Load() && packet[4] == mkdir {
 			folders.Add(1)
-		}
-		if entries, _ := filepath.Glob(filepath.Join(root, "fb-*")); packet[4] == closing && len(entries) == 1 {
-			_ = os.Chmod(entries[0], 0o600)
 		}
 		changeNothing(packet)
 		return testssh.Fate{}
@@ -760,10 +766,13 @@ func TestUploadIntoAFolderForAGroup(t *testing.T) {
 	if group < 0 {
 		t.Skip("the user has only one group")
 	}
-	for name, losesBit := range map[string]bool{"keeps the bit": false, "loses it": true} {
+	for name, losesBit := range map[string]bool{"needs no other folder": false, "keeps the bit": false, "loses it": true} {
 		root := t.TempDir()
 		to := trusted(t, testssh.Config{Dir: root, Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
 			const setstat, bit = 9, 0o2000
+			if name != "needs no other folder" {
+				ignoreMode(packet)
+			}
 			if packet[4] == setstat && losesBit { // the mode is the last thing in it
 				mode := packet[len(packet)-4:]
 				binary.BigEndian.PutUint32(mode, binary.BigEndian.Uint32(mode)&^bit)

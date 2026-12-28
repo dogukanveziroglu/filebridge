@@ -3,10 +3,16 @@
 package rcl
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"runtime"
 	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // rightsOnDisk returns the permissions of a file that info describes.
@@ -28,10 +34,43 @@ func bitsOf(info fs.FileInfo) Rights {
 // openedOnDisk changes the open file, whatever has its name meanwhile.
 type openedOnDisk struct{ *os.File }
 
-func openOnDisk(name string) (opened, error) {
-	// A pipe would wait for somebody who writes.
-	f, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	return openedOnDisk{f}, err
+func openOnDisk(ctx context.Context, name string, made os.FileInfo, prove func(*os.File) error) (opened, error) {
+	f, info, err := openToRead(ctx, name, false)
+	if err != nil {
+		return nil, err
+	}
+	if !isStill(made, info) {
+		if err = errOther(name); info.Size() == made.Size() && prove != nil {
+			err = prove(f)
+		}
+		if err != nil {
+			return nil, errors.Join(err, f.Close())
+		}
+	}
+	return openedOnDisk{f}, nil
+}
+
+// openToRead opens a file, but nothing else. A link is an error, unless it is followed.
+func openToRead(ctx context.Context, name string, follows bool) (*os.File, os.FileInfo, error) {
+	return openRegular(ctx, name, os.O_RDONLY, follows)
+}
+
+func openRegular(ctx context.Context, name string, mode int, follows bool) (*os.File, os.FileInfo, error) {
+	if !follows {
+		mode |= syscall.O_NOFOLLOW
+	}
+	f, err := openNow(ctx, name, mode|syscall.O_NONBLOCK)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := statOnDisk(f)
+	if err == nil && !info.Mode().IsRegular() {
+		err = errOther(name)
+	}
+	if err != nil {
+		return nil, nil, errors.Join(err, f.Close())
+	}
+	return f, info, nil
 }
 
 func (o openedOnDisk) rights() (Rights, error) {
@@ -44,31 +83,58 @@ func (o openedOnDisk) rights() (Rights, error) {
 	return r, err
 }
 
+func rightsOfOpened(file *os.File) (*Rights, error) {
+	r, err := openedOnDisk{file}.rights()
+	return &r, err
+}
+
 func (o openedOnDisk) chmod(mode fs.FileMode) error { return o.Chmod(mode) }
 func (o openedOnDisk) chown(uid, gid int) error     { return o.Chown(uid, gid) }
 func (o openedOnDisk) setList(list []byte) error    { return setAccessList(o.File, list) }
 func (o openedOnDisk) close()                       { _ = o.Close() }
 
-// makePrivateOnDisk returns the mode that every new file gets there, and the one that the file has.
-func makePrivateOnDisk(name string) (first, now fs.FileMode, err error) {
-	make := func(mode fs.FileMode) (fs.FileMode, error) {
-		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-		if err != nil {
-			return 0, err
-		}
-		info, err := f.Stat()
-		if err := errors.Join(err, f.Close()); err != nil {
-			return 0, err
-		}
-		return info.Mode().Perm(), nil
+// makeOnDisk makes an empty file and leaves it open. With isPrivate, nobody else could ever open it. first is the mode that every
+// new file gets there.
+func makeOnDisk(name string, isPrivate bool) (file *os.File, first fs.FileMode, err error) {
+	make := func(mode fs.FileMode) (*os.File, error) {
+		return os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	}
-	if first, err = make(0o666); err != nil || first&forOthers == 0 {
-		return first, first, err
+	if file, err = make(0o666); err != nil {
+		return nil, 0, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return nil, 0, errors.Join(err, file.Close())
+	}
+	first = info.Mode().Perm()
+	if !isPrivate || first&forOthers == 0 {
+		return file, first, nil
 	}
 	// Somebody can have opened this one already, and would see what is written into it.
-	if err := os.Remove(name); err != nil {
-		return 0, 0, err
+	if err := errors.Join(file.Close(), os.Remove(name)); err != nil {
+		return nil, 0, err
 	}
-	now, err = make(private)
-	return first, now, err
+	file, err = make(private)
+	return file, first, err
+}
+
+// setTimeOnDisk sets the time of an open file. Only Linux has a name for it that nobody else can give to something else. Elsewhere, a
+// link that has its name gets the time itself.
+func setTimeOnDisk(file *os.File, t time.Time) error {
+	time := unix.NsecToTimespec(t.UnixNano())
+	if runtime.GOOS == "linux" {
+		err := unix.UtimesNanoAt(unix.AT_FDCWD, fmt.Sprintf("/proc/self/fd/%d", file.Fd()), []unix.Timespec{time, time}, 0)
+		if !errors.Is(err, os.ErrNotExist) { // without /proc
+			return os.NewSyscallError("set the time of a file", err)
+		}
+	}
+	name := file.Name()
+	err := unix.UtimesNanoAt(unix.AT_FDCWD, name, []unix.Timespec{time, time}, unix.AT_SYMLINK_NOFOLLOW)
+	if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, unix.EINVAL) { // such as some disks on macOS
+		return os.Chtimes(name, t, t)
+	}
+	if err != nil {
+		return &os.PathError{Op: "set the time of", Path: name, Err: err}
+	}
+	return nil
 }

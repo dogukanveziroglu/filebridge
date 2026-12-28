@@ -88,6 +88,21 @@ func TestConnectionWithAnUnfinishedCopy(t *testing.T) {
 			from, to := e.add("local", source, nil), e.addTrusted(server)
 			id := e.copy("", wire.Location{Connection: to}, wire.Location{Connection: from})
 			e.halfWay(id, 5)
+			// Between two files, only the marker is there.
+			for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(time.Millisecond) {
+				unfinished := 0
+				for name := range server.Tree("/") {
+					if strings.Contains(name, "fb-") {
+						unfinished++
+					}
+				}
+				if unfinished > 1 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("no copy is on its way")
+				}
+			}
 			if returns {
 				server.Freeze()
 			} else {

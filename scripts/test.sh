@@ -165,7 +165,7 @@ rcl() { # [HALF]
 			TestEraseWhenADiskComesAlong TestEraseOnAFullDisk TestEraseOnSMB TestEraseWithADiskOnSMB \
 			TestEraseOnAFullDiskOverSMB TestEraseWithDisksOnWebDAV TestEraseOnRealApache \
 			TestEraseOnFTP/real_vsftpd TestEraseOnFTP/real_proftpd \
-			TestReplaceWithAFault TestReplaceAnOpenFile TestReplaceKeepsTheAccessList \
+			TestReplaceWithAFault TestReplaceAnOpenFile TestReplaceKeepsTheAccessList TestReplaceOnProFTPDOverSFTP \
 			TestDeadNames
 		local server
 		for server in openssh samba apache vsftpd proftpd; do

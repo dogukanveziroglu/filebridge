@@ -686,7 +686,7 @@ func TestReadBackWhileTheServerIsAway(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				file := &tornFile{MemoryObject: object.NewMemoryObject("a", time.Now(), []byte(whole)), pause: test.pause, isDamaged: test.isDamaged}
-				got, err := readBack(t.Context(), b, file)
+				got, err := readBack(t.Context(), b, file, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

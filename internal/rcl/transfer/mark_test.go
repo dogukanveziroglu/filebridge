@@ -3,6 +3,7 @@ package transfer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
+
+	"github.com/rclone/rclone/fs/config/obscure"
 )
 
 // The queue looks for the marker under the name that it has chosen, and Discard deletes it.
@@ -62,6 +65,64 @@ func TestMark(t *testing.T) {
 	}
 	if len(files.items) != 0 {
 		t.Errorf("%d uploads are remembered", len(files.items))
+	}
+}
+
+// The connection ends at a request of the first try. The marker of the second one says as much about the target as one that was
+// written at once.
+func TestMarkAgain(t *testing.T) {
+	t.Parallel()
+	makers := maps.Clone(faultyServers)
+	makers["crypt"] = func(t testing.TB, f *faults) *target {
+		return throughRclone(t, connect(t, "crypt", "", map[string]string{"remote": faultySFTP(t, f, false).id + ":", "password": obscure.MustObscure("crypt-pass-1")}))
+	}
+	for server, make := range makers {
+		t.Run(server, func(t *testing.T) {
+			t.Parallel()
+			f := &faults{}
+			to, files := make(t, f), New(runtime)
+			mark := func(fates map[int]fate) (step time.Duration, requests []string, err error) {
+				u := queue.Upload{Item: fmt.Sprintf("m%d", number.Add(1)), Target: to.at("")}
+				u.Target.Path = partial(u)
+				f.arm(t, fates)
+				first := files.Mark(t.Context(), u)
+				requests = f.requests()
+				f.disarm()
+				if err = files.Mark(t.Context(), u); err == nil {
+					step, err = files.TimeStep(t.Context(), u)
+				}
+				return step, requests, errors.Join(err, files.Discard(t.Context(), u), first)
+			}
+			want, requests, err := mark(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for at := range requests {
+				for _, is := range []fate{lost, mute} {
+					if step, _, err := mark(map[int]fate{at + 1: is}); step != want {
+						t.Errorf("request %d %s, fate %d: the step is %v, want %v; %v", at+1, requests[at], is, step, want, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Such a file cannot even be read.
+func TestMarkOverAnUnfinishedOne(t *testing.T) {
+	t.Parallel()
+	below := localDisk(t)
+	to := throughRclone(t, connect(t, "crypt", "", map[string]string{"remote": below.root, "password": obscure.MustObscure("crypt-pass-1"), "filename_encryption": "off", "suffix": "none"}))
+	for i, content := range []string{"", "RCLONE\x00\x00123"} {
+		files, u := New(runtime), queue.Upload{Item: fmt.Sprint("m", i), Target: to.at("")}
+		u.Target.Path = partial(u)
+		below.write(partial(u), content)
+		if err := files.Mark(t.Context(), u); err != nil {
+			t.Errorf("%q: %v", content, err)
+		}
+		if step, err := files.TimeStep(t.Context(), u); err != nil || step != time.Nanosecond {
+			t.Errorf("%q: the step is %v, %v", content, step, err)
+		}
 	}
 }
 

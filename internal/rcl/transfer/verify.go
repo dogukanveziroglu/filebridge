@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -76,22 +78,66 @@ func verify(ctx context.Context, b *rcl.Backend, o fs.Object, want content) (str
 		// Another hash is not the last word. The ETag of an S3 object, for example, can look
 		// like an MD5 when the server encrypts the object and it is none.
 	}
-	got, err := readBack(ctx, b, o)
-	if err != nil {
-		return "", fmt.Errorf("cannot read the copy back: %w", err)
-	}
-	if got.size != want.size || got.sums[proof] != want.sums[proof] {
-		return "", fmt.Errorf("%w: other bytes were read back", errDiffers)
-	}
-	return "readback", nil
+	return "readback", proveBack(ctx, b, o, want, nil)
 }
 
+func proveBack(ctx context.Context, b *rcl.Backend, o fs.Object, want content, look looker) error {
+	got, err := readBack(ctx, b, o, look)
+	if err != nil {
+		return fmt.Errorf("cannot read the copy back: %w", err)
+	}
+	if got.size != want.size || got.sums[proof] != want.sums[proof] {
+		return fmt.Errorf("%w: other bytes were read back", errDiffers)
+	}
+	return nil
+}
+
+// prove reads the temporary file once more, see commitSoon, and remembers which file that was. o comes from a look right before.
+func (i *item) prove(ctx context.Context, b *rcl.Backend, o fs.Object, want content) error {
+	var file os.FileInfo
+	err := proveBack(ctx, b, o, want, func(in io.Reader) (_ os.FileInfo, err error) {
+		file, err = b.OpenedBack(ctx, o.Remote(), in)
+		// Some servers say only by the name what is open. So the look at the name before that counts too.
+		if _, isOnSFTP := b.Fs.(*sftp.Fs); err == nil && isOnSFTP && !b.IsStill(ctx, o, file) {
+			err = errNotSame(o.Remote())
+		}
+		return file, err
+	})
+	if err == nil {
+		i.proven, i.file = wallClock(), file
+	}
+	return err
+}
+
+// proveOpened proves the temporary file once more through a file of the local disk that is open, see rcl.Backend.SetMode.
+func (i *item) proveOpened(ctx context.Context, b *rcl.Backend, name string, want content, f *os.File) error {
+	got, err := contentOf(ctx, f)
+	if err == nil && (got.size != want.size || got.sums[proof] != want.sums[proof]) {
+		err = errNotSame(name)
+	}
+	if err != nil {
+		return err
+	}
+	file, err := b.OpenedBack(ctx, name, f)
+	if err == nil {
+		i.proven, i.file = wallClock(), file
+	}
+	return err
+}
+
+// doubt is called when something else can have the temporary name. The next call reads it again, and this process still knows that it has
+// made the upload.
+func (i *item) doubt() { i.proven = time.Unix(0, 0) }
+
+func errNotSame(name string) error { return fmt.Errorf("%q %w", name, rcl.ErrOther) }
+
 // readBack reads a whole file at the target. When the connection is lost, rclone opens the file again and goes on where it was. If
-// that has taken long enough for a restart of the server, see commitSoon, the first part proves nothing, and all is read again.
-func readBack(ctx context.Context, b *rcl.Backend, o fs.Object) (content, error) {
+// that has taken long enough for a restart of the server, see commitSoon, the first part proves nothing, and all is read again. With
+// look, which can be nil, it is an error if not all of it comes from one file.
+func readBack(ctx context.Context, b *rcl.Backend, o fs.Object, look looker) (content, error) {
 	hasParts := b.Any(isComposed)
 	for range mostReadings {
-		file := &watched{Object: o, hasParts: hasParts}
+		file := &watched{Object: o, look: look, hasParts: hasParts}
 		got, err := readOnce(ctx, file)
 		if err != nil || !file.wasAway {
 			return got, err
@@ -110,29 +156,70 @@ func readOnce(ctx context.Context, file *watched) (content, error) {
 	}
 	defer func() { _ = in.Close() }()
 	file.Reader = in
+	got, err := contentOf(ctx, file)
+	if err == nil {
+		err = file.check(true)
+	}
+	return got, err
+}
+
+// contentOf reads all that is left of a file.
+func contentOf(ctx context.Context, in io.Reader) (content, error) {
 	hasher, err := hash.NewMultiHasherTypes(hash.NewHashSet(proof))
 	if err != nil {
 		return content{}, err
 	}
-	if err := drain(ctx, file, hasher); err != nil {
+	if err := drain(ctx, in, hasher); err != nil {
 		return content{}, err
 	}
 	return content{hasher.Size(), hasher.Sums()}, nil
 }
 
-// watched is a file that notices whether its server was away while it was read.
+// looker describes a file that is open, see rcl.Backend.OpenedBack.
+type looker func(io.Reader) (os.FileInfo, error)
+
+// watched is a file that notices whether its server was away while it was read, and with look whether its name leads to another one when
+// it is opened again.
 type watched struct {
 	fs.Object
 	io.Reader // which opens the Object again
+	look      looker
+	file      os.FileInfo // what look has said last
 	// hasParts says that a wrapper opens the parts of the file by itself, and nobody hears of a second try.
 	hasParts bool
 	opened   int
+	last     io.Reader // what was opened last
+	isKnown  bool      // look has said something
 	wasAway  bool
 }
 
 func (w *watched) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadCloser, error) {
 	w.opened++
-	return w.Object.Open(ctx, options...)
+	in, err := rcl.OpenBack(ctx, w.Object, options...)
+	if err != nil {
+		return nil, err
+	}
+	w.last = in
+	if err := w.check(false); err != nil {
+		_ = in.Close()
+		return nil, err
+	}
+	return in, nil
+}
+
+// check looks at what is open. isStillOpen says that the last look was at the same one, before it was read.
+func (w *watched) check(isStillOpen bool) error {
+	if w.look == nil {
+		return nil
+	}
+	now, err := w.look(w.last)
+	if err == nil && w.isKnown && !rcl.IsSame(w.file, now, isStillOpen) {
+		err = errNotSame(w.Remote())
+	}
+	if err == nil {
+		w.file, w.isKnown = now, true
+	}
+	return err
 }
 
 func (w *watched) Read(p []byte) (int, error) {

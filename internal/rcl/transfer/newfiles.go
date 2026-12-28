@@ -1,0 +1,56 @@
+package transfer
+
+import (
+	"context"
+	"errors"
+	"io"
+	iofs "io/fs"
+	"os"
+
+	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+
+	"github.com/rclone/rclone/backend/local"
+	"github.com/rclone/rclone/backend/sftp"
+	"github.com/rclone/rclone/fs"
+)
+
+// newFiles returns the target for uploads under a new name. On the local disk and on an SFTP server, nobody can lead such an upload to
+// another file, see PutNew. old is the file that the new one will replace, or "".
+func newFiles(to *rcl.Backend, old string, i *item) fs.Fs {
+	switch to.Fs.(type) {
+	case *local.Fs, *sftp.Fs:
+		return newTarget{to.Fs, to, old, i}
+	}
+	return toFTP(to.Fs)
+}
+
+type newTarget struct {
+	fs.Fs
+	to   *rcl.Backend
+	old  string
+	item *item
+}
+
+func (t newTarget) Put(ctx context.Context, in io.Reader, src fs.ObjectInfo, _ ...fs.OpenOption) (fs.Object, error) {
+	put := func() (os.FileInfo, iofs.FileMode, error) {
+		return t.to.PutNew(ctx, rcl.NewFile{Name: src.Remote(), Content: in, Size: src.Size(), Time: src.ModTime(ctx), Replaces: t.old})
+	}
+	made, mode, err := put()
+	if errors.Is(err, os.ErrExist) { // an earlier try with the same name has left it, and nothing was read yet
+		if last, lookErr := lookAt(ctx, t.to, src.Remote()); lookErr == nil && last != nil && remove(ctx, t.to, last) == nil {
+			made, mode, err = put()
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	t.item.file, t.item.newMode = made, mode
+	return t.Fs.NewObject(ctx, src.Remote())
+}
+
+// Features has PutStream, which rclone takes if nobody knows the size.
+func (t newTarget) Features() *fs.Features {
+	features := *t.Fs.Features()
+	features.PutStream = t.Put
+	return &features
+}

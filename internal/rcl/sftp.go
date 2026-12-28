@@ -152,7 +152,12 @@ func openClient(f *sftp.Fs) *pkgsftp.Client {
 	if pool.Len() == 0 {
 		return nil
 	}
-	return (*pkgsftp.Client)(pool.Index(pool.Len() - 1).Elem().FieldByName("sftpClient").UnsafePointer())
+	return clientIn(pool.Index(pool.Len() - 1))
+}
+
+// clientIn returns the client in a connection of rclone.
+func clientIn(connection reflect.Value) *pkgsftp.Client {
+	return (*pkgsftp.Client)(connection.Elem().FieldByName("sftpClient").UnsafePointer())
 }
 
 // keepOpen keeps rclone from closing its connections until done is called, although nobody has borrowed the
