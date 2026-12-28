@@ -196,8 +196,9 @@ func (s *ftpSession) tryRMD(listed []ftpEntry) error {
 		}
 	}
 	expect(made, 2, 2)
+	areMade := len(wrong) == 0
 	var tried []rcl.FTPAnswer
-	if len(wrong) == 0 {
+	if areMade {
 		var err error
 		if tried, err = s.Send("RMD "+outer, "CWD "+inner, "CWD "+s.base); err != nil {
 			return err
@@ -222,7 +223,11 @@ func (s *ftpSession) tryRMD(listed []ftpEntry) error {
 		expect(last, 2, 5, 2)
 	}
 	if len(wrong) > 0 {
-		return wire.Errorf(code, "filebridge cannot make sure that this FTP server deletes only empty folders, so everything stays; it has tried that with folders of its own, which also fails if the disk is full, or if this account may not make and delete folders: %s", strings.Join(wrong, "; "))
+		const text = "filebridge cannot make sure that this FTP server deletes only empty folders, so everything stays; it has tried that with folders of its own, which also fails if the disk is full, or if this account may not make and delete folders: %s"
+		if areMade && !isProven { // it deletes folders with everything in them
+			return wire.Errorf(code, text, strings.Join(wrong, "; "))
+		}
+		return afterAChange(code, text, strings.Join(wrong, "; "))
 	}
 	s.notEmpty, s.missing = withoutPath(tried[0], outer), withoutPath(last[1], inner)
 	if s.missing == s.notEmpty && !s.isVsftpd { // which always says the same
@@ -290,7 +295,7 @@ func (s *ftpSession) clearTry(outer, inner string, isLink bool) error {
 		}
 		code, why = answers[2].CodeOr(code), answers[2].String()
 	}
-	return wire.Errorf(code, "filebridge has to make a folder with the name %q first, and cannot delete what has this name; delete it on the server: %s", s.name(outer), why)
+	return afterAChange(code, "filebridge has to make a folder with the name %q first, and cannot delete what has this name; delete it on the server: %s", s.name(outer), why)
 }
 
 // isNoFolder reports whether a server has refused RMD because there is no folder, but a link to one, for example.

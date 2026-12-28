@@ -64,6 +64,12 @@ type item struct {
 	// isKnown says that this process has made the upload, so it has sent every request for it. For the folder of an Erase, it
 	// says the same about every request to delete something there that can still be at work.
 	isKnown bool
+	// isNamed says that Commit or Replace has sent the rename to the final name, and that no look has shown since that it has come to
+	// nothing. So what has that name can be the copy.
+	isNamed bool
+	// isClear says that no rename of an engine before this one can give the copy its final name any more: a look has shown that none
+	// has, the server does one at once or never, and none can be on its way any more.
+	isClear bool
 	// isUnheard says that nobody has heard how the last call has ended, because its caller had given up. The next one has to
 	// know that this process has made the upload, or it would wait for what the engine before this one can have sent.
 	isUnheard bool
@@ -96,7 +102,7 @@ type item struct {
 func (i *item) forget() { i.wrote, i.sure, i.suspect = "", false, false }
 
 // settle is called when nothing is left to find out about the temporary file.
-func (i *item) settle() { i.proven, i.late, i.isGuessed = time.Time{}, late{}, false }
+func (i *item) settle() { i.proven, i.isNamed, i.late, i.isGuessed = time.Time{}, false, late{}, false }
 
 // isThere reports whether the server has said that an old file is at a place.
 func (i *item) isThere(place string) bool { return i.isSaid && i.sentTo == place }

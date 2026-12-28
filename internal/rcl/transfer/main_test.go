@@ -183,6 +183,12 @@ func webDAV(t testing.TB, before func(root string, w http.ResponseWriter, r *htt
 
 func webDAVOn(t testing.TB, root string, before func(root string, w http.ResponseWriter, r *http.Request) bool) *target {
 	t.Helper()
+	return webDAVIn(t, root, "", before)
+}
+
+// webDAVIn is a connection to a folder of the server. rclone looks at that when it opens the connection.
+func webDAVIn(t testing.TB, root, folder string, before func(root string, w http.ResponseWriter, r *http.Request) bool) *target {
+	t.Helper()
 	handler := &webdav.Handler{FileSystem: webdav.Dir(root), LockSystem: webdav.NewMemLS()}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if before == nil || !before(root, w, r) {
@@ -190,7 +196,7 @@ func webDAVOn(t testing.TB, root string, before func(root string, w http.Respons
 		}
 	}))
 	t.Cleanup(server.Close)
-	return onDisk(t, connect(t, "webdav", "", map[string]string{"url": server.URL, "vendor": "other"}), root)
+	return onDisk(t, connect(t, "webdav", folder, map[string]string{"url": server.URL, "vendor": "other"}), filepath.Join(root, folder))
 }
 
 // memory is rclone's object store without a marker for uploads.

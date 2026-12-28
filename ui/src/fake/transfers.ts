@@ -162,10 +162,10 @@ export class FakeTransfers {
   }
 
   /** Deletes entries of the trash for good, or everything that the user has seen counted. */
-  eraseTrash({ ids, holds, all }: EraseTrash): Transfer {
-    if ((ids === undefined) === (all === undefined) || (all && holds)) throw new Failure('bad_request', 'either ids or all is needed')
+  eraseTrash({ ids, holds, marks, all }: EraseTrash): Transfer {
+    if ((ids === undefined) === (all === undefined) || (all && (holds || marks))) throw new Failure('bad_request', 'either ids or all is needed')
     if (ids?.length === 0) throw new Failure('bad_request', 'ids must not be empty', { field: 'ids' })
-    const entries = all ? this.trash.seen(all) : this.trash.free(ids ?? [], holds)
+    const entries = all ? this.trash.seen(all) : this.trash.free(ids ?? [], holds, marks)
     // What is in the place of another one goes with that.
     const isInside = ({ connection, place }: Kept) =>
       entries.some((other) => other.connection === connection && place.startsWith(`${other.place}/`))
@@ -261,10 +261,16 @@ export class FakeTransfers {
       this.stop(job, 'cancelled', { state: 'cancelled', reason: null, finished_at: new Date().toISOString() })
     }
     if (action === 'retry' && state !== 'cancelled') {
-      // What is not what somebody has chosen to delete for good has to be chosen again.
-      const stays = ({ error }: TransferItem) => job.transfer.operation === 'erase' && error?.code === 'changed'
+      // What is not what somebody has chosen to delete for good has to be chosen again. And a copy that was damaged under its
+      // name would count as a file that exists, or as an unchanged one.
+      const { operation, on_conflict: rule } = job.transfer
+      const isErase = operation === 'erase'
+      const stays = ({ error }: TransferItem) =>
+        error?.code === 'changed' && (isErase || (operation === 'copy' && (rule === 'skip' || rule === 'update')))
       const failed = job.items.filter((item) => item.state === 'failed')
-      if (failed.length > 0 && failed.every(stays)) throw new Failure('changed', 'look at the trash, and choose there again what is to be deleted')
+      if (failed.length > 0 && failed.every(stays)) {
+        throw new Failure('changed', isErase ? 'look at the trash, and choose there again what is to be deleted' : 'look at the file at the target, and delete it if it is no good')
+      }
       for (const [n, item] of job.items.entries()) {
         if (item.state !== 'failed' || stays(item)) continue
         Object.assign(item, { state: 'queued', error: null, bytes: 0 })

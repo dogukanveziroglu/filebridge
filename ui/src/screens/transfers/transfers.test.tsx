@@ -180,6 +180,17 @@ test('failed files go back into the queue', async () => {
   expect(screen.getByText('Copied')).toBeTruthy()
 })
 
+test('another try leaves a copy alone that the server has damaged, and says why', async () => {
+  const { id } = fake.transfers.create({ sources: [small], target: usb, on_conflict: 'skip' })
+  await step(5)
+  fake.transfers.edit(id, () => ({ state: 'failed', error: payload('changed', 'it is not the copy that was verified') }))
+  show()
+  await user.click(await screen.findByRole('button', { name: 'Retry the one that failed' }))
+  expect(await screen.findByText(/Look at the file at the target, and delete it/i)).toBeTruthy()
+  expect(fake.transfers.get(id)).toMatchObject({ state: 'finished', files: { failed: 1 } })
+  await user.click(screen.getByRole('button', { name: 'Close this message' }))
+})
+
 test('an action that fails is reported, and the transfer shows what is true', async () => {
   const { id } = fake.transfers.create({ sources: [photos], target: usb })
   await step()
@@ -477,7 +488,7 @@ test('an erase says how much is gone, and offers no way back', async () => {
   expect(screen.getByRole('progressbar', { name: 'Progress' }).getAttribute('aria-valuenow')).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Cancel' }))
   const question = screen.getByRole('dialog', { name: 'Cancel this transfer?' })
-  expect(question.textContent).toContain('1 entry is gone for good. Everything else stays in the trash')
+  expect(question.textContent).toContain('1 entry is gone for good. What the server is doing now may still be finished. Everything else stays in the trash')
   // The rest must not go later without a question.
   expect(question.textContent).not.toContain('pause')
   await user.click(within(question).getByRole('button', { name: 'Cancel the transfer' }))

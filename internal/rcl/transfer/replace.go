@@ -255,6 +255,9 @@ func (t *Files) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, ol
 			defer leave()
 			close(waits)
 			kept, err := x.run(ctx)
+			if kept == nil {
+				err = i.unproven(b, err)
+			}
 			ended <- kept
 			return err
 		})
@@ -274,7 +277,7 @@ func (t *Files) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, ol
 	var mark refusal
 	switch {
 	case kept == nil:
-		return queue.Kept{}, openEnd(err)
+		return queue.Kept{}, openEnd(t.unopened(u, err))
 	case errors.Is(err, queue.ErrExists):
 		return *kept, queue.ErrExists
 	case errors.Is(err, queue.ErrNotMoved):
@@ -302,6 +305,9 @@ func openEnd(err error) error {
 		code = wire.CodeRemoteError
 	}
 	plain := wire.Errorf(code, "%s", textOf(err))
+	if errors.As(err, new(queue.Unproven)) { // which is no answer either
+		plain = wire.Errorf(code, "%w", queue.Unproven{Err: errors.New(textOf(err))})
+	}
 	if known := (*wire.Error)(nil); errors.As(err, &known) {
 		plain.Details = known.Details
 	}
@@ -393,6 +399,9 @@ func (x *replacing) step(ctx, long context.Context) (kept *queue.Kept, isOver bo
 		}
 		last, x.item.late = late{}, late{}
 	}
+	if p.temp != tempGone && p.name == nameFree && !x.item.late.isOpen() {
+		x.item.isNamed, x.item.isClear = false, server.isAtOnce
+	}
 	if p.isAway() && p.temp != tempGone {
 		if err := x.keepRights(long); err != nil {
 			return nil, false, err
@@ -455,7 +464,7 @@ func (x *replacing) say(what action) (*queue.Kept, bool, error) {
 	case sayExists:
 		return kept, true, queue.ErrExists
 	case sayEdited:
-		return kept, true, wire.Errorf(wire.CodeChanged, "something else has the name of %q, and the new version is gone; perhaps it had the name before, and somebody has changed it since; the old version is at %q", name, x.b.Shown(x.place))
+		return kept, true, wire.Errorf(wire.CodeChanged, "something else has the name of %q, and the new version is gone; perhaps it had the name before, and somebody has changed it or the server has damaged it since; the old version is at %q", name, x.b.Shown(x.place))
 	case sayChanged:
 		return kept, true, wire.Errorf(wire.CodeChanged, "%q is not the file any more that would be replaced", name)
 	case sayDamaged:
@@ -777,9 +786,8 @@ func (x *replacing) putAway(ctx, long context.Context) (*queue.Kept, bool, error
 		return nil, false, err
 	}
 	// If the first rename has taken that long, the next look reads a small file once more. A large one goes on, because the old
-	// file would go back first, and a server that is always that slow would never get the new one. It has answered all the
-	// time, so it has not started again.
-	if age := wallClock().Sub(x.item.proven); (age < 0 || age > commitSoon) && x.r.Size <= readsSoon {
+	// file would go back first, and a server that is always that slow would never get the new one. It is read when it has its name.
+	if isOld(x.item.proven) && x.r.Size <= readsSoon {
 		return nil, false, nil
 	}
 	return x.putNew(long)
@@ -806,7 +814,8 @@ func (x *replacing) putNew(ctx context.Context) (*queue.Kept, bool, error) {
 		if err == nil && (o == nil || o.Size() >= 0 && o.Size() != x.r.Size) {
 			err = wire.Errorf(wire.CodeRemoteError, "the target has renamed the copy, but does not have it")
 		}
-		if err != nil || x.item.late.stops(finish, places{}, habitsOf(x.b)) {
+		// With an old proof, the next look reads the file under its name.
+		if err != nil || isOld(x.item.proven) || x.item.late.stops(finish, places{}, habitsOf(x.b)) {
 			return nil, false, err
 		}
 		return x.finish()
@@ -858,6 +867,9 @@ func (x *replacing) send(ctx context.Context, what action, from, to string) (ver
 	}
 	if what == takeBack { // the refusal before it counts
 		return v, err
+	}
+	if what == putNew && v != unsent {
+		x.item.isNamed = true // also if it was refused: only a look tells whether that is true, see step
 	}
 	switch v {
 	case unclear: // which can have worked, also if one before it was refused

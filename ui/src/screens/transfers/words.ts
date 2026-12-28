@@ -266,7 +266,7 @@ export function pauseNote({ operation }: Transfer): string | undefined {
   return undefined
 }
 
-// Of a rename that has begun, nobody can say how it ends.
+// Of a rename or a deletion that has begun, nobody can say how it ends.
 const cancelled = (soFar: string | false, rest: string) =>
   [soFar, 'What the server is doing now may still be finished.', rest].filter(Boolean).join(' ')
 
@@ -297,9 +297,9 @@ export function cancelText(transfer: Transfer): string {
     case 'restore':
       return cancelled(some && `${count} ${are} back already.`, 'Everything else stays in the trash.')
     case 'erase':
-      return (
-        (some ? `${count} ${are} gone for good. Everything else` : 'What is not deleted yet') +
-        ' stays in the trash; of a folder that is just being deleted, a part can be gone.'
+      return cancelled(
+        some && `${count} ${are} gone for good.`,
+        'Everything else stays in the trash; of a folder that is just being deleted, a part can be gone.',
       )
     default:
       return cancelled(some && `${count} moved so far ${stay} at the target.`, 'Everything else stays where it is.')

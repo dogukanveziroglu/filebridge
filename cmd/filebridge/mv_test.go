@@ -258,10 +258,15 @@ func TestInterruptedMoves(t *testing.T) {
 	}{
 		{wire.OperationMove, []string{"mv", "c_1:docs", "c_1:archive"}, "stays at its new place"},
 		{wire.OperationDelete, []string{"rm", "c_1:docs"}, "is in the trash"},
-		{wire.OperationRestore, []string{"transfers", "restore", "t_0"}, "stays in the trash"},
+		{wire.OperationRestore, []string{"transfers", "restore", "t_0"}, "is doing now may still be finished. What is not back by then stays in the trash"},
+		{wire.OperationMove, []string{"rename", "c_1:docs", "archive"}, "is doing now may still be finished. Otherwise it has its old name"},
 	} {
 		f := startFake(t)
-		f.queue.set(taking(test.operation, wire.TransferActive, 1), taking(test.operation, wire.TransferPaused, 1))
+		running, paused := taking(test.operation, wire.TransferActive, 1), taking(test.operation, wire.TransferPaused, 1)
+		if test.args[0] == "rename" {
+			running.Name, paused.Name = "archive", "archive"
+		}
+		f.queue.set(running, paused)
 		r := f.interrupt(t, test.args...)
 		if r.code != exitError || !f.queue.called("pause t_1") {
 			t.Errorf("%q: got %+v after the calls %q", test.args, r, f.queue.calls)

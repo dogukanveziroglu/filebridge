@@ -333,7 +333,7 @@ func (a *app) cancel(ctx context.Context, id string) error {
 		return err
 	}
 	if t.State == wire.TransferCancelled {
-		say(a.errOut, "Stopped. The rest is still in the trash, but of a folder that was just being deleted, a part can be gone.\n")
+		say(a.errOut, "Stopped. %s\n", wordsFor(t).paused)
 	}
 	return nil
 }

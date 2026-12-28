@@ -18,6 +18,7 @@ import { visibleText } from '../../lib/text'
 import { baseName, connectionName, parentOf, placeName } from '../transfers/words'
 import { EntryDialog } from './EntryDialog'
 import { Erasures } from './Erasures'
+import { hasNews, readIn, withNews } from './news'
 import { EraseQuestion, ForgetQuestion } from './questions'
 import styles from './Trash.module.css'
 import { otherTab, type Tab, tabNamed, tabs, type TrashView, useTrash } from './useTrash'
@@ -108,6 +109,11 @@ type Question =
   | { about: 'all'; connection: string | null; tab: Tab; totals: TrashTotals; others: number | null; round: number }
   /** `others` is the connection that has more entries that are missing, with null for all of them. */
   | { about: 'list'; entries: readonly TrashEntry[]; others: string | null | undefined }
+  /**
+   * `inside` is what was found to be new inside of the chosen entries. The user has to read of it, but has not chosen it.
+   * `isNewer` says that he has read of something there a moment ago, and that something else is there by now.
+   */
+  | { about: 'news'; entries: readonly TrashEntry[]; inside: readonly TrashEntry[]; isNewer: boolean }
 
 /**
  * Everything that was deleted with filebridge and is still there, the newest first, and in a tab of its own the
@@ -156,6 +162,23 @@ export function TrashScreen() {
       return false
     }
   }
+  const eraseChosen = async (entries: readonly TrashEntry[], inside: readonly TrashEntry[]) => {
+    const marks = readIn([...entries, ...inside])
+    try {
+      await erase({ ids: entries.map(({ id }) => id), holds: Object.fromEntries(entries.map(({ id, holds }) => [id, holds])), marks })
+      return true
+    } catch (err) {
+      if (toEngineError(err).code !== 'changed') throw err
+      // Nothing has happened. If the reason is something new in these things, the user has to read of it first.
+      const now = await withNews(client, entries).catch(() => null)
+      const isUnread = (entry: TrashEntry) => hasNews(entry) && entry.mark !== marks[entry.id]
+      const unread = now === null ? [] : [...now.entries, ...now.inside].filter(isUnread)
+      if (now === null || unread.length === 0) throw err
+      setQuestion({ about: 'news', ...now, isNewer: unread.some(({ id }) => id in marks) })
+      return false
+    }
+  }
+  const inside = question?.about === 'news' ? question.inside : []
   const askToForget = (entries: readonly TrashEntry[]) => {
     const own = new Set(entries.map(({ id }) => id))
     const isAnother = (entry: TrashEntry) => isMissing(entry) && !own.has(entry.id)
@@ -260,13 +283,18 @@ export function TrashScreen() {
           onClose={() => setQuestion(null)}
         />
       )}
-      {question?.about === 'chosen' && (
+      {(question?.about === 'chosen' || question?.about === 'news') && (
         <EraseQuestion
           only={question.entries.length === 1 ? question.entries[0] : undefined}
           about={whereTheyWere(question.entries, connections)}
           numbers={numbersOf(question.entries)}
           // Nothing goes that these numbers do not have.
-          onConfirm={() => erase({ ids: question.entries.map(({ id }) => id), holds: Object.fromEntries(question.entries.map(({ id, holds }) => [id, holds])) })}
+          onConfirm={() => eraseChosen(question.entries, inside)}
+          news={[...question.entries, ...inside].filter(hasNews)}
+          // The reason can be the same as before, and only the file another one.
+          hasChanged={question.about === 'news' && question.isNewer}
+          // With other news it is another question, which begins at the button that deletes nothing.
+          key={JSON.stringify(readIn([...question.entries, ...inside]))}
           onClose={() => setQuestion(null)}
         />
       )}

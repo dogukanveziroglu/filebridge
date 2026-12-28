@@ -2,7 +2,9 @@ package queue
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"math"
 	"regexp"
@@ -34,29 +36,33 @@ type trashRow struct {
 	restore    int64      // the last transfer that was asked to bring it back or to delete it for good, perhaps with a folder around it
 	erased     int64      // if a part of it can be gone for good, the number of the entry that was to be deleted then
 	problem    *wire.ErrorPayload
-	behind     string // the last symbolic link on the way to it that the server has shown as a folder, or empty
-	replaced   bool   // it is the old version of a file whose name a copy has got
+	news       *wire.ErrorPayload // what the last erase that has found something else at the place has said, whatever problem says since
+	newsAt     time.Time          // when that was, but later than everything that was there; the zero time in 1970 without news
+	newsAfter  int64              // the highest number of a transfer then
+	behind     string             // the last symbolic link on the way to it that the server has shown as a folder, or empty
+	replaced   bool               // it is the old version of a file whose name a copy has got
 }
 
-const trashColumns = "n, id, transfer, transfer_id, connection, path, place, kind, size, mtime, created_at, upload, restore, erased, problem, behind, replaced"
+const trashColumns = "n, id, transfer, transfer_id, connection, path, place, kind, size, mtime, created_at, upload, restore, erased, problem, news, news_at, news_after, behind, replaced"
 
 func scanTrash(row scanner) (trashRow, error) {
 	var e trashRow
 	var size sql.NullInt64
-	var mtime, problem sql.NullString
-	var createdAt int64
+	var mtime, problem, news sql.NullString
+	var createdAt, newsAt int64
 	err := row.Scan(&e.n, &e.id, &e.transfer, &e.transferID, &e.connection, &e.path, &e.place, &e.kind, &size, &mtime, &createdAt, &e.upload, &e.restore,
-		&e.erased, &problem, &e.behind, &e.replaced)
+		&e.erased, &problem, &news, &newsAt, &e.newsAfter, &e.behind, &e.replaced)
 	if err != nil {
 		return trashRow{}, err
 	}
 	if size.Valid {
 		e.size = &size.Int64
 	}
-	e.createdAt = time.UnixMilli(createdAt).UTC()
-	var errs [2]error
+	e.createdAt, e.newsAt = time.UnixMilli(createdAt).UTC(), time.UnixMilli(newsAt).UTC()
+	var errs [3]error
 	e.mtime, errs[0] = unpackTime(mtime)
 	e.problem, errs[1] = unpackReason(problem)
+	e.news, errs[2] = unpackReason(news)
 	return e, damaged(errors.Join(errs[:]...))
 }
 
@@ -826,12 +832,45 @@ func (s *Service) Trash(ctx context.Context, which wire.TrashFilter, cursor stri
 func (e trashRow) show() wire.TrashEntry {
 	one := wire.TrashEntry{
 		ID: e.id, Connection: e.connection, Path: e.path, Place: e.place, Kind: shownKind(e.kind), DeletedAt: e.createdAt,
-		Incomplete: e.erased != 0, Problem: e.problem, Replaced: e.replaced,
+		Incomplete: e.erased != 0, Problem: e.shownProblem(), Mark: e.shownMark(), Replaced: e.replaced,
 	}
 	if e.kind == file {
 		one.Size = e.size
 	}
 	return one
+}
+
+// shownProblem returns what a client hears about the last try. News stay in it: somebody can have wanted to put the thing back since,
+// or have brought it here again with the folder around it, and has not read of them by that.
+func (e trashRow) shownProblem() *wire.ErrorPayload {
+	switch {
+	case e.news == nil || e.problem != nil && e.problem.Message == e.news.Message:
+		return e.problem
+	case e.problem == nil:
+		return e.news
+	}
+	both := *e.problem
+	both.Message += "; and an erase before that has left it alone: " + e.news.Message
+	return &both
+}
+
+// toRead returns what somebody has to read before he deletes the thing for good, or nil.
+func (e trashRow) toRead() *wire.ErrorPayload {
+	if e.news == nil && e.problem != nil && e.problem.Code == wire.CodeChanged {
+		return e.problem // which is not about what the server has there, and goes with the next try
+	}
+	return e.news
+}
+
+// shownMark returns the mark of an entry, see wire.TrashEntry. The message alone does not tell two versions of a file apart, and what
+// the list has of them can be the same too, if the server did not say more. So the time counts as well.
+func (e trashRow) shownMark() string {
+	reason := e.toRead()
+	if reason == nil {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(packJSON([]any{e.kind, packSize(e.size), packTime(e.mtime), reason, e.newsAt.UnixMilli()})))
+	return base64.RawURLEncoding.EncodeToString(sum[:9]) // a request has room for thousands of these
 }
 
 // holds returns how many other entries go along with each of these.

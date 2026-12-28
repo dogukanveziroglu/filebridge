@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,6 +16,8 @@ import (
 // deleting is what a server does when it is asked to delete something for good.
 type deleting struct {
 	cannotErase bool
+	// cannotYet says the same until somebody changes something on the server.
+	cannotYet bool
 	// byItself says that one request deletes a whole thing, and that the server goes on with it when nobody
 	// waits for the answer any more, also after a crash of the engine. Otherwise the engine deletes one
 	// file after the other.
@@ -89,6 +92,8 @@ func (f *fakeFiles) Erase(ctx context.Context, e Erase, on Erasing) error {
 		err = missing(folder)
 	case v.cannotErase:
 		err = wire.Errorf(wire.CodeCannotErase, "not over this connection")
+	case v.cannotYet:
+		err = wire.Errorf(wire.CodeCannotErase, "%w", AfterAChange{errors.New("not with these rights")})
 	}
 	f.mu.Unlock()
 	if err != nil {

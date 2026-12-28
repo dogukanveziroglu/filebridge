@@ -693,6 +693,11 @@ func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 		if t.state == cancelled || t.files.Failed == 0 {
 			return nil
 		}
+		if canHelp, err := has(tx, "SELECT 1 FROM items WHERE transfer = ? AND "+failedAgain, t.n); err != nil {
+			return err
+		} else if !canHelp && t.operation != wire.OperationErase {
+			return wire.Errorf(wire.CodeChanged, "another try would leave what has failed as it is, because something has its name at the target; look at that, delete it if it is no good, and copy the file again")
+		}
 		// Another transfer can have been made for the same things meanwhile. What has failed inside of
 		// a folder counts with the folder.
 		again, err := list(tx, scanItem, "SELECT "+itemColumns+" FROM items WHERE transfer = ? AND place = 0 AND parent = 0 AND ("+failedAgain+" OR how = 'copy' AND kind = 'folder')", t.n)
@@ -714,7 +719,7 @@ func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 		chosen := chosenBy{}
 		for i, e := range rows { // as long as another transfer works there, only that one counts
 			if again[i].how == toErase && e.n != 0 {
-				if err := again[i].isStillChosen(tx, t.n, e, chosen); err != nil {
+				if err := again[i].isStillChosen(tx, t, e, chosen); err != nil {
 					return err
 				}
 			}
@@ -730,8 +735,11 @@ func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 }
 
 // failedAgain are the items that another try is for. If something in the trash is not what the user has chosen to delete
-// for good, he has to look at it and choose it again: another try of the transfer does not say that he has.
-const failedAgain = "(state = 'failed' AND NOT (how = 'erase' AND coalesce(error ->> '$.code', '') = 'changed'))"
+// for good, he has to look at it and choose it again: another try of the transfer does not say that he has. If the server
+// has damaged a copy under its name, a try that replaces nothing would leave that there as a file that exists already, and an
+// update could take it for unchanged. Then nothing would have failed any more.
+const failedAgain = `(state = 'failed' AND NOT (coalesce(error ->> '$.code', '') = 'changed' AND (how = 'erase' OR how = 'copy' AND
+	(SELECT on_conflict FROM transfers WHERE transfers.n = transfer) IN ('skip', 'update'))))`
 
 // asked writes a transfer down as the last one that was asked to bring back what is in the trash, or to
 // delete it for good. Its items can be limited to some of them.
@@ -759,15 +767,11 @@ func (c chosenBy) has(tx *sql.Tx, transfer, entry int64) (bool, error) {
 
 // isStillChosen returns an error if another try of an erase would delete something that nobody has chosen for this
 // transfer. The entry can have what another erase has found at its place since, and other things can be inside of it.
-func (it item) isStillChosen(tx *sql.Tx, transfer int64, e trashRow, chosen chosenBy) error {
-	isSame := e.problem == nil || e.problem.Code != wire.CodeChanged
-	if !isSame && e.erased != 0 {
-		// A restore looks at nothing if a part can be gone, and gives the same code, see errErased.
-		var err error
-		if isSame, err = has(tx, "SELECT 1 FROM transfers WHERE n = ? AND operation = ?", e.restore, wire.OperationRestore); err != nil {
-			return err
-		}
-	}
+func (it item) isStillChosen(tx *sql.Tx, t transfer, e trashRow, chosen chosenBy) error {
+	isSame := e.news == nil || t.n > e.newsAfter // and not the times, because somebody can set the clock back
+	// Something else has another kind. But the list can have had a link as a folder, see isLink, and of an unknown thing nobody
+	// can say more.
+	isSame = isSame && (it.kind == e.kind || it.kind == unknown || it.kind == tree && e.kind == string(wire.Link))
 	if e.kind == file || it.kind == file {
 		isSame = isSame && it.kind == e.kind && it.size != nil == (e.size != nil) && (it.size == nil || *it.size == *e.size) &&
 			it.mtime != nil == (e.mtime != nil) && (it.mtime == nil || isSameTime(*it.mtime, *e.mtime))
@@ -776,7 +780,7 @@ func (it item) isStillChosen(tx *sql.Tx, transfer int64, e trashRow, chosen chos
 		return wire.Errorf(wire.CodeChanged, "something else is in the place of %q since it was chosen, so nothing was deleted; look at the trash, and choose it there again", shown(e.was()))
 	}
 	goesAlong, args := goesWith(e.at())
-	others, err := list(tx, scanNumber, "SELECT DISTINCT restore FROM trash WHERE "+goesAlong+" AND restore <> ?", append(args, transfer)...) // see takesAlong
+	others, err := list(tx, scanNumber, "SELECT DISTINCT restore FROM trash WHERE "+goesAlong+" AND restore <> ?", append(args, t.n)...) // see takesAlong
 	if err != nil {
 		return err
 	}

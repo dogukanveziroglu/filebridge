@@ -76,6 +76,7 @@ func (d *desktop) startKeyring(args ...string) (logOut func()) {
 	d.t.Helper()
 	keyring := exec.Command("gnome-keyring-daemon", append(args, "--foreground", "--components=secrets")...)
 	keyring.Env, keyring.Stdin = d.env, strings.NewReader("password of the test")
+	testssh.EndWithTests(keyring) // it ends with its bus too, but not while it stands still
 	if err := keyring.Start(); err != nil {
 		d.t.Fatal(err)
 	}
@@ -90,6 +91,18 @@ func (d *desktop) startKeyring(args ...string) (logOut func()) {
 	}
 	d.t.Cleanup(logOut)
 	return logOut
+}
+
+func TestKeyringEndsWithTheTests(t *testing.T) {
+	t.Parallel()
+	testssh.KillTests(t, func(kill func()) {
+		d := startDesktop(t)
+		d.logIn()
+		if err := d.keyring.Signal(syscall.SIGSTOP); err != nil {
+			t.Fatal(err)
+		}
+		kill()
+	})
 }
 
 // A vault that waits for the user, or that hangs, does not hold the engine up.

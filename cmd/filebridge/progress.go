@@ -74,22 +74,27 @@ func (p *progress) end() {
 type words struct {
 	done   string // completes "not everything was"
 	count  string // completes "3 of 10"
-	paused string // what is said about the work so far
+	paused string // what is said about the work so far, also after a stop
 }
+
+// mayBeFinished comes before every promise about the rest. Of a rename or a deletion that has begun, nobody can say how
+// it ends.
+const mayBeFinished = "What the server is doing now may still be finished. "
 
 func wordsFor(t wire.Transfer) words {
 	switch {
 	case t.Operation == wire.OperationMove && t.Name != "":
-		return words{"renamed", "entries renamed", "It has its old name until then."}
+		return words{"renamed", "entries renamed", mayBeFinished + "Otherwise it has its old name until then."}
 	case t.Operation == wire.OperationMove:
 		// A folder is moved as a whole and counts as one.
 		return words{"moved", "entries moved", "What has been moved so far stays at its new place."}
 	case t.Operation == wire.OperationDelete:
 		return words{"deleted", "entries moved to the trash", "What has been deleted so far is in the trash."}
 	case t.Operation == wire.OperationRestore:
-		return words{"put back", "entries put back", "What is not back yet stays in the trash."}
+		return words{"put back", "entries put back", mayBeFinished + "What is not back by then stays in the trash."}
 	case t.Operation == wire.OperationErase:
-		return words{"deleted for good", "entries deleted for good", "What is not deleted yet stays in the trash."}
+		return words{"deleted for good", "entries deleted for good",
+			mayBeFinished + "What is not gone by then stays in the trash; of a folder that is just being deleted, a part can be gone."}
 	}
 	return words{"copied", "files copied", "Files that were only half copied begin anew."}
 }

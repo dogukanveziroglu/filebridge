@@ -552,8 +552,10 @@ func (f *fakeFiles) Commit(ctx context.Context, u Upload, r Receipt) error {
 		err = v.missing(dir)
 	case d == nil && holder == "" || d != nil && d.text != r.SHA256:
 		err = wire.Errorf(wire.CodeRemoteError, "the temporary file is not right: %w", ErrDamaged)
-	case d == nil && (v.files[holder] == nil || v.files[holder].text != r.SHA256): // the real one compares the content too
+	case d == nil && v.files[holder] == nil:
 		err = ErrExists
+	case d == nil && v.files[holder].text != r.SHA256: // the real one compares the content too
+		err = wire.Errorf(wire.CodeChanged, "%q is not the copy that was verified", holder)
 	case d == nil:
 	case holder != "":
 		err = ErrExists

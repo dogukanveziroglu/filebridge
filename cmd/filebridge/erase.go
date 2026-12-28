@@ -40,10 +40,10 @@ What another transfer works with stays, and so does everything of which nobody k
 it has got into the trash. This works on this computer and over SFTP and SMB, and in part over FTP and
 WebDAV. What filebridge cannot delete safely stays, with the reason.
 
-Ctrl+C ends the work, and what is not deleted yet stays in the trash. The exit code is 1 if something
-could not be deleted, or if another transfer still works with everything. It is 0 if there was nothing
-to delete. With --json, the output at the end is that of "filebridge transfers ID --json", or of
-"filebridge trash --json" if there was nothing to delete.`,
+Ctrl+C ends the work. What the server is doing then may still be finished, and what is not gone by then
+stays in the trash. The exit code is 1 if something could not be deleted, or if another transfer still
+works with everything. It is 0 if there was nothing to delete. With --json, the output at the end is that of
+"filebridge transfers ID --json", or of "filebridge trash --json" if there was nothing to delete.`,
 		Example: `  filebridge trash empty c_abcdefghijkl
   filebridge trash empty --deleted
   filebridge trash empty --replaced --older-than 30d --yes`,
@@ -78,8 +78,8 @@ func (a *app) trashDeleteCommand() *cobra.Command {
 them back. A folder goes with everything in it, also with what was deleted in it earlier and has an ID
 of its own. The command shows what goes and asks first.
 
-Ctrl+C ends the work, and what is not deleted yet stays in the trash. The exit code is 1 if something
-could not be deleted.`,
+Ctrl+C ends the work. What the server is doing then may still be finished, and what is not gone by then
+stays in the trash. The exit code is 1 if something could not be deleted.`,
 		Args: usage(cobra.MinimumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return a.deleteFromTrash(cmd.Context(), args, yes, detach)
@@ -204,7 +204,7 @@ func (a *app) emptyTrash(ctx context.Context, which wire.TrashFilter, age string
 			say(a.errOut, "%s\n", whatStays(totals))
 		default:
 			// Also with --yes: a variable that a script has not set can have made it more.
-			a.sayWhatGoes(totals, scopeOf(which, age), nil)
+			a.sayWhatGoes(totals, scopeOf(which, age), nil, 0)
 			if !yes {
 				if err := a.askToErase(ctx); err != nil {
 					return err
@@ -277,8 +277,8 @@ func (a *app) canAsk(command string, yes bool) error {
 }
 
 // sayWhatGoes says what will be deleted. scope completes "This deletes 3 things". The things are named if they
-// were chosen one by one.
-func (a *app) sayWhatGoes(totals wire.TrashTotals, scope string, things []string) {
+// were chosen one by one, and more is how many others there are.
+func (a *app) sayWhatGoes(totals wire.TrashTotals, scope string, things []string, more int) {
 	size := "Nobody has counted how much that is."
 	switch {
 	case totals.Unsized == 0:
@@ -295,10 +295,10 @@ func (a *app) sayWhatGoes(totals wire.TrashTotals, scope string, things []string
 		what = oldVersions(totals.Things)
 	}
 	say(a.errOut, "This deletes %s%s. %s\n", what, scope, size)
-	for _, thing := range things[:min(len(things), mostNames)] {
+	for _, thing := range things {
 		say(a.errOut, "  %s\n", thing)
 	}
-	if more := len(things) - mostNames; more > 0 {
+	if more > 0 {
 		say(a.errOut, "  and %d more\n", more)
 	}
 	if totals.Holds > 0 {
@@ -351,14 +351,21 @@ func (a *app) deleteFromTrash(ctx context.Context, ids []string, yes, detach boo
 		if err != nil {
 			return err
 		}
-		what.Holds = map[string]int64{}
-		things := make([]string, len(chosen))
-		for i, e := range chosen {
-			// The same place can have been deleted several times.
-			things[i] = oldPlace(e) + ", " + whatHappened(e.Replaced) + " " + e.DeletedAt.Local().Format(timeFormat) + notes(e)
+		inside, err := a.findOthersInside(ctx, chosen)
+		if err != nil {
+			return err
+		}
+		what.Holds, what.Marks = map[string]int64{}, map[string]string{}
+		for _, e := range chosen {
 			what.Holds[e.ID] = e.Holds
 		}
-		a.sayWhatGoes(totalsOf(chosen), " for good", things)
+		for _, e := range slices.Concat(chosen, inside) {
+			if hasToBeSeen(e) {
+				what.Marks[e.ID] = e.Mark
+			}
+		}
+		things, more := namesOf(chosen, inside)
+		a.sayWhatGoes(totalsOf(chosen), " for good", things, more)
 		if err := a.askToErase(ctx); err != nil {
 			return err
 		}
@@ -370,6 +377,54 @@ func (a *app) deleteFromTrash(ctx context.Context, ids []string, yes, detach boo
 	things := slices.Compact(slices.Sorted(slices.Values(ids)))
 	a.sayWhatIsCounted(int64(len(things)), t)
 	return a.finish(ctx, wire.OperationErase, t, answer, detach)
+}
+
+// hasToBeSeen reports whether an erase has found something else at the place of an entry, which nobody has chosen yet.
+func hasToBeSeen(e wire.TrashEntry) bool { return e.Mark != "" }
+
+// namesOf describes what goes for good. What has something new in it comes first, with the reason, and is never left out,
+// also if it is inside of a chosen thing: nobody would look for it among many others. That takes no place from what was chosen,
+// or nobody would notice a wrong ID. more is how many are not named.
+func namesOf(chosen, inside []wire.TrashEntry) (names []string, more int) {
+	name := func(e wire.TrashEntry, where string) {
+		// The same place can have been deleted several times.
+		names = append(names, oldPlace(e)+", "+where+whatHappened(e.Replaced)+" "+e.DeletedAt.Local().Format(timeFormat)+notes(e))
+	}
+	for _, e := range chosen {
+		if hasToBeSeen(e) {
+			name(e, "")
+		}
+	}
+	for _, e := range inside {
+		name(e, "inside of another one, ")
+	}
+	for _, e := range chosen {
+		switch {
+		case hasToBeSeen(e):
+		case len(names) < mostNames+len(inside):
+			name(e, "")
+		default:
+			more++
+		}
+	}
+	return names, more
+}
+
+// findOthersInside returns the entries with something new in them that go along with these, because they are inside of them.
+func (a *app) findOthersInside(ctx context.Context, chosen []wire.TrashEntry) (found []wire.TrashEntry, err error) {
+	if !slices.ContainsFunc(chosen, func(e wire.TrashEntry) bool { return e.Holds > 0 }) {
+		return nil, nil
+	}
+	isInside := insideOf(chosen)
+	for e, err := range a.entries(ctx, wire.TrashFilter{}) {
+		if err != nil {
+			return nil, err
+		}
+		if hasToBeSeen(e) && isInside(e) && !slices.ContainsFunc(chosen, func(c wire.TrashEntry) bool { return c.ID == e.ID }) {
+			found = append(found, e)
+		}
+	}
+	return found, nil
 }
 
 // findInTrash returns these entries, each once.
@@ -395,11 +450,11 @@ func (a *app) findInTrash(ctx context.Context, ids []string) (found []wire.Trash
 }
 
 // sayHowToForget names the commands for what an erase could not delete, and will not be able to: things that are
-// missing, and those that it cannot delete on this server.
+// missing, and those that it cannot delete on this server. If the user can change that, another try is the way, see sayWhatNext.
 func (a *app) sayHowToForget(ctx context.Context, id string, failed []wire.TransferItem) error {
 	why := map[wire.Location]wire.Code{} // by the place in the trash
 	for _, item := range failed {
-		if e := item.Error; e != nil && (e.Code == wire.CodePathNotFound || e.Code == wire.CodeCannotErase) {
+		if e := item.Error; e != nil && !e.Retryable && (e.Code == wire.CodePathNotFound || e.Code == wire.CodeCannotErase) {
 			why[item.Source] = e.Code
 		}
 	}
@@ -459,14 +514,28 @@ func (a *app) sayHowToForget(ctx context.Context, id string, failed []wire.Trans
 	return nil
 }
 
-// totalsOf adds up entries as the engine does it for the whole trash. A link holds nothing, whatever it leads to.
-func totalsOf(chosen []wire.TrashEntry) (totals wire.TrashTotals) {
+// insideOf returns a function that reports whether an entry is inside of one of these. A link holds nothing, whatever it
+// leads to.
+func insideOf(chosen []wire.TrashEntry) func(wire.TrashEntry) bool {
 	places := map[wire.Location]bool{}
 	for _, e := range chosen {
 		if e.Kind == nil || *e.Kind == wire.Folder {
 			places[wire.Location{Connection: e.Connection, Path: e.Place}] = true
 		}
 	}
+	return func(e wire.TrashEntry) bool {
+		for i, c := range e.Place {
+			if c == '/' && places[wire.Location{Connection: e.Connection, Path: e.Place[:i]}] {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// totalsOf adds up entries as the engine does it for the whole trash.
+func totalsOf(chosen []wire.TrashEntry) (totals wire.TrashTotals) {
+	isInside := insideOf(chosen)
 	for _, e := range chosen {
 		totals.Things++
 		if e.Replaced {
@@ -477,11 +546,7 @@ func totalsOf(chosen []wire.TrashEntry) (totals wire.TrashTotals) {
 		} else {
 			totals.Unsized++
 		}
-		isInside := false
-		for i, c := range e.Place {
-			isInside = isInside || c == '/' && places[wire.Location{Connection: e.Connection, Path: e.Place[:i]}]
-		}
-		if isInside { // the one around it counts it, and what is inside of it
+		if isInside(e) { // the one around it counts it, and what is inside of it
 			totals.Holds--
 		} else {
 			totals.Holds += e.Holds

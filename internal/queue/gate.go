@@ -331,7 +331,7 @@ func (s *Service) recheck(connections ...string) {
 // payload is an error as clients see it.
 func (s *Service) payload(err error) *wire.ErrorPayload {
 	p := &wire.ErrorPayload{Code: wire.CodeOf(err), Message: message(err)}
-	p.Retryable = p.Code.Retryable()
+	p.Retryable = p.Code.Retryable() || errors.As(err, new(AfterAChange))
 	var e *wire.Error
 	if errors.As(err, &e) {
 		p.Details = e.Details

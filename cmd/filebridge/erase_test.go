@@ -340,6 +340,8 @@ func TestAdviceForManyThings(t *testing.T) {
 			[]string{"!retry", "cannot delete 11 things for good there yet", "!\n  c_1:", "transfers t_1\n", "trash forget ID...\n"}},
 		{"both", func() { fail(wire.CodeCannotErase, "c_1", 1); fail(wire.CodePathNotFound, wire.LocalID, 1) },
 			[]string{"transfers retry t_1\n", "with: ", "trash forget e_0\n", "trash forget e_1\n"}},
+		{"one of them can work later", func() { fail(wire.CodeCannotErase, "c_1", 2); failed[1].Error.Retryable = true },
+			[]string{"transfers retry t_1\n", "cannot delete 1 thing for good there yet:\n  c_1:bin/c_1/0\n", "trash forget e_0\n", "!  c_1:bin/c_1/1\n"}},
 		{"something else", func() { fail(wire.CodeRemoteDenied, "c_1", 1) }, []string{"transfers retry t_1\n", "!forget"}},
 		{"not what was chosen", func() { fail(wire.CodeChanged, "c_1", 2) }, []string{"!retry", "!forget"}},
 	} {
@@ -501,7 +503,7 @@ func TestInterruptedErase(t *testing.T) {
 		if r.code != exitError || !f.queue.called("cancel t_1") || f.queue.called("pause t_1") {
 			t.Errorf("%q: got %+v after the calls %q", args, r, f.queue.calls)
 		}
-		contains(t, "errors", r.errOut, "Stopped. The rest is still in the trash", "a part can be gone", "interrupted", "!paused", "!resume")
+		contains(t, "errors", r.errOut, "Stopped. What the server is doing now may still be finished. What is not gone by then stays in the trash", "a part can be gone", "interrupted", "!paused", "!resume")
 		contains(t, "output", r.out, "t_1: cancelled, 1 of 3 entries deleted for good\nDeleted for good: 1\n")
 
 		// It has ended before the engine could stop it.

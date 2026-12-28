@@ -10,7 +10,7 @@ interface Server {
   user: string
   password: string
   fingerprint: string
-  /** How many sign-ins the server has seen. */
+  /** How many sign-ins the server has seen since it has this key. */
   logins: number
   /** An empty folder on this computer. */
   target: string

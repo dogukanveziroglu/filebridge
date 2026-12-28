@@ -218,8 +218,13 @@ type TrashEntry struct {
 	Incomplete bool `json:"incomplete"`
 	// Unclear is true if nobody knows whether it has got here, and whether all of it has.
 	Unclear bool `json:"unclear"`
-	// Problem is why the last try to put it back or to delete it for good has failed.
+	// Problem is why the last try to put it back or to delete it for good has failed. If there is a Mark, it says what that is
+	// about too, also after other tries.
 	Problem *ErrorPayload `json:"problem"`
+	// Mark stands for what an erase has found if something else is at its place, with the code "changed". It stays until the entry
+	// is gone. Only if an erase finds something else once more it is another one, also if the Problem is the same. Otherwise it is
+	// empty.
+	Mark string `json:"mark"`
 }
 
 // Trash is one page of GET /v1/trash?connection=&before=&replaced=&cursor=, the newest first. The
@@ -261,7 +266,11 @@ type EraseTrash struct {
 	// TrashEntry.Holds. If one has more by now, the error is "changed" and nothing happens. Without it, nobody has
 	// looked.
 	Holds map[string]int64 `json:"holds,omitzero"`
-	All   *AllTrash        `json:"all,omitempty"`
+	// Marks is what the user has read of these and of everything that goes along, by id: each TrashEntry.Mark that is not
+	// empty. If one has another one by now, the error is "changed" and nothing happens. Without it, nobody has read
+	// anything.
+	Marks map[string]string `json:"marks,omitzero"`
+	All   *AllTrash         `json:"all,omitempty"`
 }
 
 // TrashFilter chooses entries of the trash.

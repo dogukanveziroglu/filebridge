@@ -116,21 +116,25 @@ folder that they are in, nor your home folder.
 
 `filebridge cp --replace` and `cp --update` replace files at the target.
 
-- The old version goes to the trash first, and then the new one gets its name. Nothing is ever
+- The old version goes to the trash first, and then the new one gets its name. The old one is never
   overwritten. If a server cannot do that, the old file stays, and the new one is not copied.
 - An update looks at the time and the size of both files. Many
   servers keep the time of a file. If one does not, filebridge finds that out before the first
   file, and leaves the files there as they are. A change that leaves both the time and the size as
   they were is not found. If the target has a file with the name of a folder, that whole folder is
   left out, and the list says so.
+- If a server has damaged a copy, it is named as failed and stays there. Delete it before the next
+  update: it can have the size and the time of a good one, and would count as unchanged.
 - What only the target has stays there: this is a copy, and not a mirror.
 - *Trash* lists old versions apart from what you have deleted. If its name is taken when it comes back,
   an old version gets another one, such as `report (2).pdf`. They take up space until you delete them
   for good, so a copy that runs every night needs a `trash empty --replaced --older-than 30d` now and
   then.
-- On this computer and over SFTP, the new file gets the permissions of the old one. For a moment,
-  no file has the name. If the connection breaks just then, filebridge waits up to two and a half
-  minutes until it is certain what the server has done.
+- On this computer and over SFTP, the new file gets the permissions of the old one. Access lists on
+  an SFTP server cannot be seen, and are not kept.
+- For a moment, no file has the name. Over FTP and on some SFTP servers, a file that another program
+  saves under it just then is lost. If the connection breaks in that moment, filebridge waits up to
+  two and a half minutes until it is certain what the server has done.
 
 ### Deleting and the trash
 
@@ -202,10 +206,10 @@ again from the start.
 
 `mv`, `rename`, `rm` and `restore` follow the work to its end like `cp`. `mv` has the same exit
 codes; the others end with 1 if anything was not done. So do `trash empty` and `trash delete`, but
-Ctrl+C ends them for good, and the rest stays in the trash. To have nothing to delete is no error,
-but it is one if another transfer still works with all of it. Without a `/` at its end, the name of
-a symbolic link means the link itself. `rm` and `mv` take no other form, so that they never touch
-what it leads to.
+Ctrl+C ends them for good. What the server is doing then may still be finished, and the rest stays in
+the trash. To have nothing to delete is no error, but it is one if another transfer still works with
+all of it. Without a `/` at its end, the name of a symbolic link means the link itself. `rm` and `mv`
+take no other form, so that they never touch what it leads to.
 
 `--secret NAME` asks for the value without showing it. When standard input is not a
 terminal, it reads one line for each secret instead. `--json` prints the engine's answers

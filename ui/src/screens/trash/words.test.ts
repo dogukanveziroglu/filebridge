@@ -19,6 +19,7 @@ const entry = (place: string, change: Partial<TrashEntry> = {}): TrashEntry => (
   incomplete: false,
   unclear: false,
   problem: null,
+  mark: '',
   ...change,
 })
 const folder = (place: string, holds = 0) => entry(place, { kind: 'folder', size: null, holds })

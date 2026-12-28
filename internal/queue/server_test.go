@@ -10,11 +10,13 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,6 +61,10 @@ func TestRealBackend(t *testing.T) {
 	})
 	t.Run("all", func(t *testing.T) { // so that the runtime closes after the parallel ones
 		t.Run("damaged", func(t *testing.T) { commitDamaged(t, runtime) })
+		t.Run("webdav is away before the last rename", func(t *testing.T) {
+			t.Parallel()
+			copyWhileAway(t, runtime, connections)
+		})
 		t.Run("answer lost over FTP", func(t *testing.T) {
 			t.Parallel()
 			moveOverFTP(t, runtime, connectServer(t, runtime, connections, "c_lost", "ftp"))
@@ -124,6 +130,52 @@ func commitDamaged(t *testing.T, runtime *rcl.Runtime) {
 		if err := files.Commit(t.Context(), u, receipt); !errors.Is(err, queue.ErrDamaged) {
 			t.Errorf("%s: got %v", name, err)
 		}
+	}
+}
+
+// copyWhileAway copies a file to a server that starts again between the proof and the last rename, and loses what it has not written
+// yet. rclone sends the lost question again, so nobody hears of that. The file has its name then, but does not count as done.
+func copyWhileAway(t *testing.T, runtime *rcl.Runtime, connections *store.Memory) {
+	base, source := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(source, "a"), "content")
+	folder := filepath.Join(base, "usb", "backup")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var isProven, wasAway atomic.Bool
+	handler := &webdav.Handler{FileSystem: webdav.Dir(base), LockSystem: webdav.NewMemLS()}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isProven.Load() && r.URL.Path == "/usb/backup/a" && wasAway.CompareAndSwap(false, true) {
+			hidden, _ := filepath.Glob(filepath.Join(folder, "fb-*.partial"))
+			for _, name := range hidden { // one is the marker of the folder
+				if text, err := os.ReadFile(name); err != nil || string(text) == "content" {
+					write(t, name, strings.Repeat("\x00", len("content")))
+				}
+			}
+			time.Sleep(11 * time.Second) // no server starts in less than ten
+			panic(http.ErrAbortHandler)
+		}
+		if handler.ServeHTTP(w, r); r.Method == http.MethodGet {
+			isProven.Store(true)
+		}
+	}))
+	t.Cleanup(server.Close)
+	c := store.Connection{ID: "c_away", Label: "c_away", Type: "webdav", Options: map[string]string{"url": server.URL}}
+	var err error
+	if c.Options, err = runtime.Prepare(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	if err := connections.Add(c); err != nil {
+		t.Fatal(err)
+	}
+	q := startCopy(t, runtime, c.ID, source, "")
+	tr := q.until(t, "finished", isFinished)
+	failed, err := q.Items(t.Context(), tr.ID, wire.ItemFailed, "")
+	if err != nil || len(failed.Items) != 1 || failed.Items[0].Error.Code != wire.CodeChanged || !wasAway.Load() {
+		t.Errorf("got %+v, %+v, %v", tr.Files, failed.Items, err)
+	}
+	if text, err := os.ReadFile(filepath.Join(folder, "a")); err != nil || string(text) == "content" {
+		t.Errorf("the target has %q, %v", text, err)
 	}
 }
 

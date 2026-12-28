@@ -16,6 +16,7 @@ export function EraseQuestion({
   about,
   numbers,
   hasChanged = false,
+  news = [],
   onConfirm,
   onClose,
 }: {
@@ -26,6 +27,8 @@ export function EraseQuestion({
   numbers: Numbers
   /** The user has said yes to other numbers a moment ago. */
   hasChanged?: boolean
+  /** The entries with something in their place that nobody has chosen yet. All of them have a problem. */
+  news?: readonly TrashEntry[]
   onConfirm: () => Promise<unknown>
   onClose: () => void
 }) {
@@ -38,6 +41,14 @@ export function EraseQuestion({
       onConfirm={onConfirm}
       onClose={onClose}
     >
+      {news.length > 0 && (
+        <p>
+          <strong>{news.length === 1 ? 'Look at this before you delete it:' : 'Look at these before you delete them:'}</strong>
+        </p>
+      )}
+      {news.map(({ id, path, problem }) => (
+        <p key={id} className="server-text">{`"${visibleText(path)}": ${sentence(problem?.message ?? '')}`}</p>
+      ))}
       {hasChanged && (
         <p>
           <strong>The trash has changed meanwhile. This is what would go now.</strong>

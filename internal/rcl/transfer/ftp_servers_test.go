@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/fs/config/obscure"
@@ -102,6 +103,7 @@ func realFTP(t testing.TB, kind, setting string) *target {
 			t.Fatal(err)
 		}
 		command.Stdout, command.Stderr = out, out
+		testssh.EndWithTests(command)
 		if err := command.Start(); err != nil {
 			t.Fatal(err)
 		}

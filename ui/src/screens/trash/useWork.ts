@@ -129,7 +129,7 @@ export function useWork(readAgain: () => void) {
    * is lost, the question is over too: what it says can be old by now, and a second yes would be to something
    * else. The lines at the bottom show what goes on meanwhile.
    */
-  const erase = async (what: Required<Pick<EraseTrash, 'ids' | 'holds'>> | { all: AllTrash }) => {
+  const erase = async (what: Required<Pick<EraseTrash, 'ids' | 'holds' | 'marks'>> | { all: AllTrash }) => {
     const ids = 'ids' in what ? what.ids : []
     try {
       const { id } = await engine.eraseTrash(what)

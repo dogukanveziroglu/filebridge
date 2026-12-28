@@ -156,7 +156,7 @@ test('what is being deleted for good can be stopped', async ({ page }) => {
   const line = page.getByRole('group', { name: 'Deleting for good' })
   await expect(line).toContainText(/[\d,]+ files and folders gone since it last started/)
   await line.getByRole('button', { name: 'Stop' }).press('Enter')
-  await expect(page.getByText(/^Stopped\. What is not deleted yet stays in the trash/)).toBeVisible()
+  await expect(page.getByText(/^Stopped\. What the server is doing now may still be finished\. Everything else stays in the trash/)).toBeVisible()
   await expect(line).toHaveCount(0)
   await expect(page.getByRole('row', { name: /^2019 Raw/ })).toContainText('A part of it may be gone')
   await expect(page.getByRole('grid', { name: 'Trash' })).toBeFocused()
@@ -418,6 +418,24 @@ test('the keys go on from the list when a button has done its work', async ({ pa
   await expect(page.getByRole('grid', { name: 'Trash' })).toBeFocused()
   await expect(page.getByRole('row', { name: /^blurred/ })).toHaveCount(0)
   await expect(page.getByRole('grid', { name: 'Trash' })).toBeFocused()
+})
+
+test('the keys go on at the title of a transfer that is not in the list any more', async ({ page }) => {
+  await page.goto('/transfers')
+  await page.getByRole('main').getByRole('link', { name: 'Contracts', exact: true }).press('Enter')
+  await page.getByRole('link', { name: 'All transfers' }).press('Enter')
+  await page.getByRole('button', { name: 'Remove finished ones' }).press('Enter')
+  await expect(page.getByRole('heading', { name: 'Transfers' })).toBeFocused()
+  await page.goBack()
+  await expect(page.getByText('This transfer is not in the list')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Transfer', exact: true })).toBeFocused()
+
+  // From another screen. The list with its title is still there, but nobody can see it.
+  await page.getByRole('link', { name: 'Trash', exact: true }).press('Enter')
+  await page.getByRole('button', { name: 'All connections' }).focus()
+  await page.goBack()
+  await expect(page.getByText('This transfer is not in the list')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Transfer', exact: true })).toBeFocused()
 })
 
 test('the line of the last thing is in sight, however many copies run', async ({ page }) => {

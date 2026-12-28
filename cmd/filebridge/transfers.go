@@ -184,9 +184,17 @@ func (a *app) showTransfer(ctx context.Context, id string) (wire.Transfer, error
 
 // sayWhatNext names the commands for what has failed and for what is in the trash.
 func (a *app) sayWhatNext(t wire.Transfer, failed []wire.TransferItem) {
-	canHelp := func(item wire.TransferItem) bool { // some things a server will never do, and some have to be chosen again
-		return item.Error == nil || item.Error.Code != wire.CodeCannotErase && item.Error.Code != wire.CodeCannotMove &&
-			(t.Operation != wire.OperationErase || item.Error.Code != wire.CodeChanged)
+	canHelp := func(item wire.TransferItem) bool {
+		if item.Error == nil || item.Error.Retryable {
+			return true
+		}
+		switch item.Error.Code {
+		case wire.CodeCannotErase, wire.CodeCannotMove: // some things a server will never do
+			return false
+		case wire.CodeChanged: // and some somebody has to look at first, see Service.Retry
+			return t.Operation != wire.OperationErase && !(isCopy(t) && (t.OnConflict == wire.Skip || t.OnConflict == wire.Update))
+		}
+		return true
 	}
 	if slices.ContainsFunc(failed, canHelp) {
 		say(a.out, "Try the failed %s again with: %s\n", things(t), a.command("transfers", "retry", t.ID))

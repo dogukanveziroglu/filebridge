@@ -749,6 +749,39 @@ func TestThingsInsideOfAnotherGoWithIt(t *testing.T) {
 	})
 }
 
+// Another program replaces a file inside of a deleted folder, and then once more. In one window, somebody finds that out each
+// time. The other one still has the older question, and its folder goes only if the user has read of what is there.
+func TestFolderWithSomethingNewInItStays(t *testing.T) {
+	t.Parallel()
+	p := overSFTP(start(t), t.TempDir(), "")
+	const name = "docs/a.txt"
+	put(t, p.root, map[string]string{name: "old", "docs/b.txt": "b"})
+	p.deletedNow(name)
+	p.deletedNow("docs")
+	docs, file := p.inTrash("docs")[0], p.inTrash(name)[0]
+	request := wire.EraseTrash{IDs: idsOf([]wire.TrashEntry{docs}), Holds: map[string]int64{docs.ID: 1}, Marks: map[string]string{}}
+	for _, content := range []string{"new, and nowhere else", "newer, and nowhere else"} {
+		put(t, p.root, map[string]string{file.Place: content})
+		if tr := p.finished(p.erase(file)); tr.Files.Failed != 1 {
+			t.Fatalf("got %s", summary(tr))
+		}
+		file = p.inTrash(name)[0]
+		if tr, err := p.askErase(request); wire.CodeOf(err) != wire.CodeChanged || !strings.Contains(err.Error(), file.Problem.Message) {
+			t.Fatalf("got %s, %v", summary(tr), err)
+		}
+		if got, err := os.ReadFile(p.disk(file.Place)); err != nil || string(got) != content {
+			t.Errorf("the new file has %q, %v", got, err)
+		}
+		request.Marks[file.ID] = file.Mark
+	}
+	tr, err := p.askErase(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.gone(tr.ID, docs)
+	p.wantTrash(nil)
+}
+
 // What the user has put into a folder of the trash by himself is in no list. It stays, and so does the
 // folder.
 func TestStrangersInTheTrashStay(t *testing.T) {

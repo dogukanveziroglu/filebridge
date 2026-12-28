@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -37,20 +40,36 @@ func TestEndWithTests(t *testing.T) {
 			if err == nil {
 				t.Error("the tests have passed")
 			}
-			var program int
-			if _, err := fmt.Sscanf(string(out), "program %d", &program); err != nil {
+			var program string
+			if _, err := fmt.Sscanf(string(out), "program %s", &program); err != nil {
 				t.Fatalf("%v: %s", err, out)
 			}
-			for start := time.Now(); ; time.Sleep(10 * time.Millisecond) {
-				// Something that has ended can stay in the list of processes until somebody collects it, but
-				// without a command. In a container, that is perhaps never.
-				if command, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", program)); err != nil || len(command) == 0 {
-					break
-				}
-				if time.Since(start) > 20*time.Second {
-					t.Fatal("the program goes on")
-				}
-			}
+			waitForEnd(t, program)
 		})
 	}
+}
+
+// A program can start another one and end without it. KillTests has to know that too, or it would not notice that it goes on.
+func TestKillTestsKnowsWhatWasLeftAlone(t *testing.T) {
+	KillTests(t, func(kill func()) {
+		c := exec.Command("sleep", "300")
+		EndWithTests(c)
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command("sh", "-c", "sleep 300 >/dev/null 2>&1 & echo $!").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		alone, err := strconv.Atoi(strings.TrimSpace(string(out)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := programsBelow(t, os.Getpid())
+		_ = syscall.Kill(alone, syscall.SIGKILL) // nothing else ends it
+		if !slices.Contains(found, c.Process.Pid) || !slices.Contains(found, alone) {
+			t.Fatalf("got %v, want %d and %d", found, c.Process.Pid, alone)
+		}
+		kill()
+	})
 }
