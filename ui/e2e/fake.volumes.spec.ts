@@ -6,6 +6,11 @@ import { expect, type Page, test } from '@playwright/test'
 declare const fake: {
   offline: boolean
   connections: { id: string; label: string; fails?: [code: string, message: string] }[]
+  changes: {
+    list: () => { id: string; version: number; volume: string }[]
+    edit: (id: string, what: object) => void
+    giveUp: (id: string, version: number) => void
+  }
   volumes: { pause: number; list: () => { id: string; name: string; connection: string }[]; unmount: (id: string, force: boolean) => Promise<unknown> }
 }
 
@@ -147,6 +152,11 @@ test('folders whose connection is gone have room in a narrow window, and can be 
     const volume = fake.volumes.list().find(({ name }) => name === 'Minutes')
     if (!volume) return
     await fake.volumes.unmount(volume.id, true)
+    // No connection goes as long as something for it was not sent, also what a program was writing until then.
+    for (const { id, version } of fake.changes.list().filter((change) => change.volume === volume.id)) {
+      fake.changes.edit(id, { state: 'interrupted', is_written: false })
+      fake.changes.giveUp(id, version)
+    }
     fake.connections.splice(fake.connections.findIndex(({ id }) => id === volume.connection), 1)
     // The engine begins anew, and the page reads everything again.
     fake.offline = true

@@ -10,13 +10,14 @@ import { EmptyState, Loading } from '../../components/States'
 import { toast } from '../../components/Toast'
 import { TrustDialog } from '../../components/TrustDialog'
 import { isUnsure, toEngineError } from '../../engine/errors'
-import { useConnections, useEngine, useEngineState, useTransfers, useVolumes } from '../../engine/hooks'
+import { useChanges, useConnections, useEngine, useEngineState, useTransfers, useVolumes } from '../../engine/hooks'
 import { asksTheSame, dependentsOf, type Ways, waysOf } from '../../engine/jump'
 import { lacksSignIn } from '../../engine/signin'
 import { canErase } from '../../engine/trash'
 import type { Connection, Transfer } from '../../engine/types'
 import { plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
+import { isUnsent } from '../unsent/words'
 import { challengeIn, type Checked, inTurn, reachedOf, useChecks } from './checks'
 import { ConnectionForm } from './ConnectionForm'
 import { ConnectionRow } from './ConnectionRow'
@@ -31,8 +32,8 @@ import { SignInDialog } from './SignInDialog'
 import { providerName, shortName } from './texts'
 import { type DraftKeeper, useDraftKeeper } from './useDraftKeeper'
 import { VolumeDialog } from './VolumeDialog'
-import { Volumes } from './Volumes'
-import { volumesOf } from './volumeWords'
+import { GoesToo, useReading, Volumes } from './Volumes'
+import { isOnlyHere, volumesOf } from './volumeWords'
 
 // At most so many checks at the same time that nobody has asked for one by one.
 const atOnce = 4
@@ -599,7 +600,10 @@ function DeleteDialog({ connection: { id, label, type }, onClose }: { connection
   const volumes = volumesOf(id, known.data)
   const placesOf = (isOff: boolean) => volumes.filter(({ state }) => (state === 'off') === isOff).map(({ place }) => place)
   const [mounted, off] = [placesOf(false), placesOf(true)]
-  if (dependents.length > 0 || mounted.length > 0) {
+  const changes = useChanges().data?.filter(({ connection }) => connection === id) ?? null
+  const unsent = changes?.filter(isUnsent).length ?? 0
+  const reading = useReading()
+  if (dependents.length > 0 || mounted.length > 0 || unsent > 0) {
     return (
       <Dialog
         title={`“${visibleText(label)}” is still needed`}
@@ -622,6 +626,12 @@ function DeleteDialog({ connection: { id, label, type }, onClose }: { connection
             {someOf(mounted)} {mounted.length === 1 ? 'shows its files. Unmount this folder first.' : 'show its files. Unmount these folders first.'}
           </p>
         )}
+        {unsent > 0 && (
+          <p>
+            {plural(unsent, 'file')} that programs have saved for it {unsent === 1 ? 'was' : 'were'} not sent yet.{' '}
+            <a {...linkTo('unsent', {}, onClose)}>Look at {unsent === 1 ? 'it' : 'them'}</a> first.
+          </p>
+        )}
       </Dialog>
     )
   }
@@ -630,6 +640,7 @@ function DeleteDialog({ connection: { id, label, type }, onClose }: { connection
       danger
       title={`Delete “${visibleText(label)}”?`}
       confirm={anyway ? 'Delete anyway' : 'Delete connection'}
+      off={reading}
       onClose={onClose}
       onConfirm={async () => {
         try {
@@ -637,8 +648,8 @@ function DeleteDialog({ connection: { id, label, type }, onClose }: { connection
         } catch (err) {
           const error = toEngineError(err)
           const { code, details } = error
-          // Nothing gets past a transfer that has not ended, a connection that is reached through this one, or a folder that shows it.
-          if (code === 'in_use' && (details?.connections || details?.volumes)) engine.refresh()
+          // Nothing gets past a transfer that has not ended, a connection that is reached through this one, a folder that shows it, or a file that was not sent.
+          if (code === 'in_use' && (details?.connections || details?.volumes || details?.changes)) engine.refresh()
           else if (code === 'in_use' && details?.transfer === undefined && usedBy(id, engine.getState().transfers.data) === 0) setAnyway(true)
           // Another program was faster, so the list is old, or nobody knows whether it is. After an error of its own, the engine can have
           // deleted the connection all the same, but not its folders.
@@ -657,6 +668,7 @@ function DeleteDialog({ connection: { id, label, type }, onClose }: { connection
           It also forgets {off.length === 1 ? 'the folder' : 'the folders'} {someOf(off)} on this computer, where programs have found these files.
         </p>
       )}
+      <GoesToo files={changes && changes.filter(isOnlyHere)} />
       <InTrash id={id} type={type} onLeave={onClose} />
     </ConfirmDialog>
   )

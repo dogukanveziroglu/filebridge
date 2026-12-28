@@ -348,7 +348,8 @@ function failureText(
   const { past, subject } = verb
   const entries = started.reduce((sum, { sources }) => sum + sources.length, 0)
   const some = `Only the first ${formatCount(entries)} entries are being ${past}.`
-  if (error.code === 'in_use') {
+  // What a program has saved and nobody has sent is no transfer, and the message says what to do.
+  if (error.code === 'in_use' && error.details?.changes === undefined) {
     if (name !== undefined) return `"${visibleText(name)}" was not ${past}: another transfer still works with it.`
     return `${entries > 0 ? some : `Nothing was ${past}.`} Another transfer still works with some of them.`
   }

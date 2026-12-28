@@ -880,7 +880,7 @@ test('a sign-in stands in the address: back to what was entered, forward, and lo
   await expect(page).toHaveURL(/\?add=dropbox&draft=d_\w+$/)
 
   // Another screen and back again changes nothing.
-  await page.getByRole('link', { name: 'Files' }).click()
+  await page.getByRole('link', { name: 'Files', exact: true }).click()
   await page.goBack()
   await expect(page.getByRole('link', { name: 'Open the sign-in page' })).toBeVisible()
   expect(await page.evaluate(() => fake.drafts.ids.length)).toBe(1)

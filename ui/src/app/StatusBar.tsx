@@ -1,14 +1,15 @@
 import { useState } from 'react'
 import { ProgressBar } from '../components/Progress'
-import { useEngineState, useTransfers } from '../engine/hooks'
+import { useChanges, useEngineState, useTransfers } from '../engine/hooks'
 import { Icon } from '../icons/Icon'
 import { formatCount, formatPercent, formatSpeed, plural } from '../lib/format'
+import { isUnsent, needsYou } from '../screens/unsent/words'
 import { type Activity, summarise } from './activity'
 import { linkTo } from './router'
 import styles from './StatusBar.module.css'
 import { type EngineWarnings, WarningDialog } from './Warnings'
 
-/** The line at the bottom: what the transfers do, how many warnings there are, the version. */
+/** The line at the bottom: what the transfers do, how many files are not sent yet, how many warnings there are, the version. */
 export function StatusBar({ warnings }: { warnings: EngineWarnings }) {
   const version = useEngineState((state) => state.engine.data?.engine_version)
   const rclone = useEngineState((state) => state.engine.data?.rclone_version)
@@ -16,6 +17,7 @@ export function StatusBar({ warnings }: { warnings: EngineWarnings }) {
   return (
     <footer className={styles['bar']}>
       <TransferIndicator />
+      <UnsentIndicator />
       {warnings.all.length > 0 && (
         <button type="button" className={styles['item']} onClick={() => setOpen(true)}>
           <span className={styles['warn']}>
@@ -73,6 +75,32 @@ function TransferIndicator() {
               .filter(Boolean)
               .join(' · ')}
           </span>
+        </span>
+      )}
+    </a>
+  )
+}
+
+/** What programs have saved here and no server has. Nobody may shut down a computer without knowing that. */
+function UnsentIndicator() {
+  const { data, error } = useChanges()
+  const link = { ...linkTo('unsent', {}), className: styles['item'] }
+  if (data === null) {
+    return error ? <a {...link}>Unsent files could not be read</a> : null
+  }
+  const unsent = data.filter(isUnsent)
+  if (unsent.length === 0) return null
+  const yours = unsent.filter(needsYou).length
+  const [all, some] = [`${plural(unsent.length, 'file')} not sent yet`, `${formatCount(yours)} ${yours === 1 ? 'needs' : 'need'} you`]
+  return (
+    // A narrow window has room for only one of them.
+    <a {...link} aria-label={yours > 0 ? `${all}, ${some}` : all}>
+      <Icon name="up" />
+      <span className={styles['text']}>{all}</span>
+      {yours > 0 && (
+        <span className={styles['danger']}>
+          <Icon name="error" />
+          <span className={styles['text']}>{some}</span>
         </span>
       )}
     </a>

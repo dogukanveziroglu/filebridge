@@ -14,7 +14,7 @@ import type { Connection, ErrorPayload, NewVolume, Volume } from '../../engine/t
 import { sentence, visibleText } from '../../lib/text'
 import { outsideText } from '../files/place'
 import { FolderChoice } from './FolderChoice'
-import { atStartLabel, newName } from './volumeWords'
+import { atStartLabel, newName, writeLabel } from './volumeWords'
 import styles from './Volumes.module.css'
 
 /** Makes a folder of this computer from a connection or from a part of it, or says what is missing for that. */
@@ -119,6 +119,7 @@ function VolumeForm({
   // Null as long as the user has not typed one.
   const [typedName, setName] = useState<string | null>(null)
   const [typedPlace, setPlace] = useState<string | null>(null)
+  const [canWrite, setCanWrite] = useState(false)
   const [atStart, setAtStart] = useState(false)
   /** The name of the volume that is being made. From then on it is taken, and must not become another one here. */
   const [making, setMaking] = useState<string | null>(null)
@@ -197,11 +198,11 @@ function VolumeForm({
       return refuse('folder', wrong)
     }
     // Of its own place, the engine also makes the folder above.
-    const wanted = { connection: connection.id, path, name, place: place === ownPlace ? '' : place, read_only: true, at_start: atStart }
+    const wanted = { connection: connection.id, path, name, place: place === ownPlace ? '' : place, read_only: !canWrite, at_start: atStart }
     const { volume, failure, isGone } = await makeAndMount(engine, wanted)
     if (volume) {
       if (failure) toastError(failure) // the line of the volume has the button for another try
-      else toast({ text: `“${volume.name}” is in ${volume.place}. Programs cannot write there yet.`, tone: 'ok' })
+      else toast({ text: `“${volume.name}” is in ${volume.place}. Programs can ${volume.read_only ? 'only read' : 'read and save'} there.`, tone: 'ok' })
       if (!isLeft.current) onClose()
       return onMade()
     }
@@ -270,11 +271,24 @@ function VolumeForm({
           forget('place')
         }}
       />
+      <Checkbox
+        label={writeLabel}
+        checked={canWrite}
+        onChange={(next) => {
+          setCanWrite(next)
+          setError(null)
+        }}
+      />
       <Checkbox label={atStartLabel} checked={atStart} onChange={setAtStart} />
-      <p>
-        Programs can open these files as if they were on this computer. They can only read so far. Nothing of them stays on this
-        computer.
-      </p>
+      {canWrite ? (
+        <p>
+          Programs can use these files as if they were on this computer. What they save is sent a moment after they have closed the
+          file. As long as the server does not answer, it waits on this computer{connection.type === 'crypt' && ', without encryption'}.
+          Old versions and deleted files go to the trash.
+        </p>
+      ) : (
+        <p>Programs can open these files as if they were on this computer, and only read them. Nothing of them stays on this computer.</p>
+      )}
       <p>
         A backup or a search that goes through this folder downloads everything in it. If the folder is inside of one that you back
         up, leave it out there.

@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { ask, open, watch } from './engine'
 
 // A folder of an SSH server becomes one of this computer, with the real engine. TestVolumeInBrowser in internal/acceptance runs
-// this file, starts the programs that look into the folder, and lets the server be silent and refuse a password.
+// this file, starts the programs that look into the folder and save there, and lets the server be silent and refuse a password.
 
 /** What a program reads there. */
 const read = () => ask<string>('read')
@@ -25,7 +25,7 @@ test('use a server as a folder, with a program in it, a silent server and anothe
     await expect(box.getByRole('textbox', { name: 'Place' })).toHaveValue(place)
     await box.getByRole('checkbox', { name: 'Mount it whenever filebridge starts' }).check()
     await box.getByRole('button', { name: 'Use as a folder' }).click()
-    await expect(page.getByText(`“Pictures” is in ${place}. Programs cannot write there yet.`)).toBeVisible()
+    await expect(page.getByText(`“Pictures” is in ${place}. Programs can only read there.`)).toBeVisible()
     await expect(there).toContainText('On')
     expect(await read()).toBe('a picture')
   })
@@ -42,6 +42,25 @@ test('use a server as a folder, with a program in it, a silent server and anothe
     expect(await read()).toMatch(/Permission denied|No such file/)
     await there.getByRole('button', { name: 'Mount' }).click()
     await expect(there).toContainText('On')
+  })
+
+  await test.step('a program that saves there, and keeps its file open', async () => {
+    const saves = there.getByRole('switch', { name: 'Programs can save, rename and delete there' })
+    await expect(saves).toBeDisabled()
+    await there.getByRole('button', { name: 'Unmount' }).click()
+    await saves.click()
+    await expect(saves).toBeChecked() // when the engine has said so
+    await there.getByRole('button', { name: 'Mount' }).click()
+    await expect(there).toContainText('On')
+    await ask('write')
+    await page.getByRole('link', { name: '1 file not sent yet' }).click()
+    const file = page.getByRole('listitem', { name: 'b.jpg', exact: true })
+    await file.getByRole('button', { name: 'Send now' }).click()
+    await expect.poll(() => ask<string>('saved')).toBe('half a picture')
+    await ask('close')
+    await expect(file).toHaveCount(0)
+    await expect.poll(() => ask<string>('saved')).toBe('half a picture and the rest')
+    await page.getByRole('link', { name: 'Connections', exact: true }).click()
   })
 
   await test.step('a server that says nothing, and comes back', async () => {

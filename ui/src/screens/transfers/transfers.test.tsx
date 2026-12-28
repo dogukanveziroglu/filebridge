@@ -7,10 +7,14 @@ import { Toasts } from '../../components/Toast'
 import { EngineError } from '../../engine/errors'
 import { EngineProvider } from '../../engine/hooks'
 import { EngineStore } from '../../engine/store'
+import type { Transfer } from '../../engine/types'
 import { FakeEngine } from '../../fake/engine'
 import { payload } from '../../fake/fail'
 import { daysAgo, file, files, find, folder } from '../../fake/tree'
 import { memorySession, signedIn } from '../../test/engine'
+import { Actions } from './Actions'
+import { aTransfer, counts } from './samples'
+import { TransferDetail } from './TransferDetail'
 
 const downloads = 'home/user/Downloads'
 const local = (path: string) => ({ connection: 'local', path })
@@ -1073,4 +1077,42 @@ test('two large folders that a bucket hides at once cannot be stopped, and come 
   await user.click(await screen.findByRole('button', { name: 'Put back' }))
   await waitFor(() => expect(fake.transfers.list()).toHaveLength(2))
   expect(fake.transfers.list()[0]).toMatchObject({ operation: 'restore', sources: [{ path: 'two' }, { path: 'one' }] })
+})
+
+test('nobody can stop or repeat what programs do in a folder, but what they have deleted can come back', () => {
+  const work = aTransfer({ operation: 'volume', files: counts(4, 2, 0, 1), in_trash: 2, volume: { id: 'v_1', name: 'NAS', sent: 0, deleted: 2, moved: 0, conflicts: 0 } })
+  const names = () => screen.queryAllByRole('button').map((button) => button.textContent)
+  const actionsOf = (transfer: Transfer) => <EngineProvider store={store}><Actions transfer={transfer} /></EngineProvider>
+  const { rerender } = render(actionsOf({ ...work, state: 'active', finished_at: null, in_trash: 0 }))
+  expect(names()).toEqual([])
+  // One file can wait for its folder for days, and what was deleted in the same hour does not have to.
+  const reason = { code: 'path_not_found', message: '"docs/disk" does not exist', retryable: true } as const
+  rerender(actionsOf({ ...work, state: 'waiting', finished_at: null, reason }))
+  expect(names()).toEqual(['Put back'])
+  expect(screen.getByRole('button', { name: 'Put back' }).getAttribute('data-tip')).toBe('Everything that programs have deleted in this folder within the hour: 2 things')
+  rerender(actionsOf({ ...work, state: 'waiting', finished_at: null, reason, files: { ...work.files, replaced: 2 } }))
+  expect(names()).toEqual(['Old versions', 'Put back'])
+  // The engine refuses another try, because it goes on by itself.
+  rerender(actionsOf({ ...work, state: 'waiting', finished_at: null, in_trash: 0, reason: { code: 'remote_auth_failed', message: 'no', retryable: false } }))
+  expect(names()).toEqual([])
+  rerender(actionsOf(work))
+  expect(names()).toEqual(['Put back', 'Remove from the list'])
+})
+
+test('the page of what programs do in a folder says nothing about a choice that nobody had', () => {
+  const work = aTransfer({
+    operation: 'volume',
+    state: 'waiting',
+    finished_at: null,
+    sources: [],
+    on_conflict: 'fail',
+    reason: { code: 'path_not_found', message: '"docs/disk" does not exist', retryable: true },
+    volume: { id: 'v_1', name: 'NAS', sent: 0, deleted: 2, moved: 0, conflicts: 0 },
+  })
+  const { rerender } = render(<EngineProvider store={store}><TransferDetail transfer={work} connections={[]} filter="all" /></EngineProvider>)
+  expect(document.body.textContent).toContain('A folder is missing at the server')
+  expect(screen.getByRole('link', { name: 'Show what was not sent' }).getAttribute('href')).toBe('/unsent')
+  expect(screen.queryByText('If a name exists already')).toBeNull()
+  rerender(<EngineProvider store={store}><TransferDetail transfer={aTransfer()} connections={[]} filter="all" /></EngineProvider>)
+  expect(screen.getByText('If a name exists already')).toBeDefined()
 })

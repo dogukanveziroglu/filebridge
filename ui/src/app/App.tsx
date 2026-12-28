@@ -9,6 +9,7 @@ import { useHiddenDraft } from '../screens/connections/useDraft'
 import { FilesScreen } from '../screens/files'
 import { TransfersScreen } from '../screens/transfers'
 import { TrashScreen } from '../screens/trash'
+import { UnsentScreen } from '../screens/unsent'
 import styles from './App.module.css'
 import { Connecting, SignIn, Unreachable } from './Gate'
 import { linkTo, type ScreenName, useQuery, useScreen } from './router'
@@ -16,7 +17,7 @@ import { StatusBar } from './StatusBar'
 import { ThemeMenu } from './ThemeMenu'
 import { useEngineWarnings, WarningStrip } from './Warnings'
 
-const names: Record<ScreenName, string> = { files: 'Files', transfers: 'Transfers', trash: 'Trash', connections: 'Connections' }
+const names: Record<ScreenName, string> = { files: 'Files', transfers: 'Transfers', trash: 'Trash', unsent: 'Not sent', connections: 'Connections' }
 
 /** Decides between the screens and the pages that stand in for them without an engine. */
 export function App() {
@@ -44,6 +45,9 @@ function Shell() {
   const screen = useScreen()
   const warnings = useEngineWarnings()
   useHiddenDraft()
+  // Most people have no folder in which programs can write. Only the answer and not the list, or each file that a program saves would
+  // draw all screens again.
+  const hasUnsent = useEngineState(({ changes }) => changes.data?.some(({ state }) => state !== 'kept') ?? false)
 
   useEffect(() => {
     document.title = `${names[screen]} – filebridge`
@@ -60,6 +64,7 @@ function Shell() {
           <ScreenLink name="files" />
           <ScreenLink name="transfers" />
           <ScreenLink name="trash" />
+          {(hasUnsent || screen === 'unsent') && <ScreenLink name="unsent" />}
           <ScreenLink name="connections" />
         </nav>
         <ThemeMenu />
@@ -74,6 +79,9 @@ function Shell() {
         </Pane>
         <Pane name="trash">
           <TrashScreen />
+        </Pane>
+        <Pane name="unsent">
+          <UnsentScreen />
         </Pane>
         <Pane name="connections">
           <ConnectionsScreen />

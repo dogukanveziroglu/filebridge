@@ -1,0 +1,100 @@
+.group {
+  flex: none;
+}
+
+.group h2 {
+  padding-top: var(--s3);
+  font-size: var(--body);
+}
+
+.group ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.line {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--s1) var(--s3);
+  align-items: center;
+  padding: var(--s3) 0;
+  border-bottom: 1px solid var(--line);
+}
+
+/* It only gets the focus when a button in the line above is gone; its buttons show their own. */
+.line:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.line > svg {
+  color: var(--text-muted);
+}
+
+.what {
+  min-width: 0;
+}
+
+.what h3 {
+  font-size: var(--body);
+}
+
+.where {
+  display: flex;
+  gap: var(--s2);
+  min-width: 0;
+  color: var(--text-muted);
+}
+
+.where > span {
+  flex: none;
+}
+
+.where > * + *::before {
+  content: '·';
+  margin-right: var(--s2);
+}
+
+.muted {
+  color: var(--text-muted);
+  font-size: var(--small);
+}
+
+/* A reason can be a long sentence of a server. */
+.state {
+  max-width: 340px;
+}
+
+.more,
+.actions {
+  grid-column: 2 / -1;
+}
+
+.more {
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+
+.more:empty {
+  display: none;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+}
+
+@media (max-width: 719px) {
+  .where {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .state {
+    grid-column: 2;
+    max-width: none;
+  }
+}

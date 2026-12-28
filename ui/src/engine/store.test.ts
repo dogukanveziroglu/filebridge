@@ -183,6 +183,85 @@ test('the volumes of a connection go with it', async () => {
   expect(store.getState().volumes.data).toEqual([])
 })
 
+test('unsent files that come, change and go are followed, and many events are one change of the state', async () => {
+  const { fake, store } = await open({ news: 30 })
+  const seen = () => store.getState().changes.data?.map(({ path, state }) => `${path} ${state}`)
+  expect(seen()).toEqual([])
+  let count = 0
+  store.subscribe(() => count++)
+  for (let n = 0; n < 300; n++) fake.changes.add(wanted.connection, `${n}`)
+  await vi.waitFor(() => expect(seen()).toHaveLength(300))
+  expect(count).toBeLessThan(30)
+  const [first, second] = store.getState().changes.data ?? []
+  for (const { id } of store.getState().changes.data?.slice(2) ?? []) fake.changes.giveUp(id, fake.changes.get(id).version)
+  await vi.waitFor(() => expect(seen()).toEqual(['0 settling', '1 settling']))
+  fake.changes.edit(second?.id ?? '', { state: 'failed' })
+  await vi.waitFor(() => expect(seen()).toEqual(['0 settling', '1 failed']))
+  expect(await store.retryChange(second?.id ?? '', { path: '2' })).toMatchObject({ path: '2', state: 'settling' })
+  expect(seen()).toEqual(['0 settling', '2 settling'])
+  await expect(store.giveUpChange({ id: first?.id ?? '', version: 0 })).rejects.toMatchObject({ code: 'changed' })
+  if (first) await store.giveUpChange(first)
+  expect(seen()).toEqual(['2 settling'])
+})
+
+test('an old answer about unsent files does not bring back one that was sent meanwhile', async () => {
+  const fake = new FakeEngine()
+  let hold: Promise<void> | null = null
+  let release = () => {}
+  const store = new EngineStore({
+    session: memorySession(),
+    fetch: async (url, init) => {
+      const answer = await fake.fetch(url, init)
+      if (url === '/v1/changes') await hold
+      return answer
+    },
+    news: 1,
+  })
+  stores.push(store)
+  await store.signIn(fake.ticket())
+  await vi.waitFor(() => expect(store.getState().changes.data).toEqual([]))
+  const { id, version } = fake.changes.add(wanted.connection, 'a')
+  await vi.waitFor(() => expect(store.getState().changes.data).toHaveLength(1))
+  hold = new Promise((resolve) => {
+    release = resolve
+  })
+  store.refresh()
+  await vi.waitFor(() => expect(store.getState().engine.data).not.toBeNull())
+  fake.changes.giveUp(id, version)
+  await vi.waitFor(() => expect(store.getState().changes.data).toEqual([]))
+  let brought = false
+  store.subscribe(() => {
+    brought ||= store.getState().changes.data?.length !== 0
+  })
+  release()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(store.getState().changes.data).toEqual([])
+  expect(brought).toBe(false)
+})
+
+test('news from before a request does not hide its answer', async () => {
+  const fake = new FakeEngine()
+  let isSent = false // and its event is still on its way
+  const store = new EngineStore({
+    session: memorySession(),
+    fetch: async (url, init) => (isSent && url === '/v1/changes' ? new Response('[]') : fake.fetch(url, init)),
+    news: 100_000,
+  })
+  stores.push(store)
+  await store.signIn(fake.ticket())
+  await vi.waitFor(() => expect(store.getState().changes.data).toEqual([]))
+  fake.changes.add(wanted.connection, 'a')
+  fake.volumes.create(wanted)
+  await vi.waitFor(() => expect(store.getState().volumes.data).toHaveLength(1)) // so the event before it has come too
+  isSent = true
+  store.refresh()
+  const { data } = store.getState().changes
+  await vi.waitFor(() => expect(store.getState().changes.data).not.toBe(data))
+  await vi.waitFor(() => expect(store.getState().changes.data).toEqual([]))
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(store.getState().changes.data).toEqual([])
+})
+
 test('a mount that takes long does not bring back what was before a break', async () => {
   const fake = new FakeEngine()
   let release = () => {}
@@ -318,7 +397,7 @@ test('a page that is loaded again asks for the proof first', async () => {
   await store.start(null)
   await vi.waitFor(() => expect(store.getState().transfers.data).toEqual([]))
   // One proof is enough for as long as the event stream is open.
-  expect(urls).toEqual(['/v1/hello', '/v1/events', '/v1/engine', '/v1/connections', '/v1/transfers', '/v1/volumes'])
+  expect(urls).toEqual(['/v1/hello', '/v1/events', '/v1/engine', '/v1/connections', '/v1/transfers', '/v1/volumes', '/v1/changes'])
 })
 
 test('a used ticket from the history is not sent again, and costs no session', async () => {

@@ -6,6 +6,7 @@ import { isProof, newNonce } from './proof'
 import { type HeldSession, markUsed, type SessionStore, wasUsed } from './session'
 import { isInTrash } from './trash'
 import type {
+  Change,
   ClearedTransfers,
   Connection,
   ConnectionChange,
@@ -17,8 +18,10 @@ import type {
   NewConnection,
   NewTransfer,
   NewVolume,
+  RemovedChange,
   RemovedTransfer,
   RemovedVolume,
+  RetryChange,
   Transfer,
   Volume,
   VolumeChange,
@@ -51,6 +54,8 @@ export interface State {
   volumes: Loaded<Volume[]>
   /** The connections of volumes that are not there any more. One that the list does not have can also be newer than the list. */
   gone: ReadonlySet<string>
+  /** What programs have saved in volumes and what is not at the servers yet, the oldest first. */
+  changes: Loaded<Change[]>
 }
 
 export interface StoreOptions {
@@ -63,6 +68,7 @@ export interface StoreOptions {
   silence?: number
   engineEvery?: number
   hidden?: number
+  news?: number
   pollEvery?: number
   pollHidden?: number
 }
@@ -79,10 +85,11 @@ const signedOut: State = {
   transfers: nothing,
   volumes: nothing,
   gone: new Set(),
+  changes: nothing,
 }
 
 /**
- * The one copy of what the engine says about itself, the connections, the transfers and the volumes.
+ * The one copy of what the engine says about itself, the connections, the transfers, the volumes and the changes.
  *
  * It keeps an event stream open and reads all of them again whenever the stream opens. Events
  * are only hints and the GET routes are the truth, so nothing depends on events that were
@@ -96,7 +103,7 @@ export class EngineStore {
   private readonly listeners = new Set<() => void>()
   private readonly session: SessionStore
   private readonly place: typeof withPlace
-  private readonly waits: Record<'first' | 'most' | 'silence' | 'engineEvery' | 'hidden' | 'poll' | 'pollHidden', number>
+  private readonly waits: Record<'first' | 'most' | 'silence' | 'engineEvery' | 'hidden' | 'news' | 'poll' | 'pollHidden', number>
 
   private running: AbortController | null = null
   private wake: () => void = () => {}
@@ -112,6 +119,10 @@ export class EngineStore {
 
   // Events that have arrived while an answer was on its way, one list for each such request.
   private readonly recordings = new Set<ServerEvent[]>()
+  // What events have said of changes, and null if one is gone. A program that copies a folder makes hundreds of them in a second, and
+  // each by itself would draw the screens again.
+  private readonly news = new Map<string, Change | null>()
+  private newsTimer: ReturnType<typeof setTimeout> | undefined
   // Goes up with every change of the connections and with every list of them that arrives, so that
   // an answer that was asked for before is not taken for the truth.
   private connectionChanges = 0
@@ -129,6 +140,7 @@ export class EngineStore {
       silence: options.silence ?? 45_000,
       engineEvery: options.engineEvery ?? 60_000,
       hidden: options.hidden ?? 10_000,
+      news: options.news ?? 100,
       poll: options.pollEvery ?? 2_000,
       // Only so that the engine does not end the session, which it does after an hour.
       pollHidden: options.pollHidden ?? 600_000,
@@ -186,6 +198,7 @@ export class EngineStore {
   private signOut(error: EngineError | null, ended = false): void {
     this.running?.abort()
     this.running = null
+    this.news.clear()
     this.session.set(null)
     this.set({ ...signedOut, link: { state: 'signed_out', ended, error } })
   }
@@ -262,6 +275,20 @@ export class EngineStore {
   async removeVolume(id: string): Promise<void> {
     await this.client.deleteVolume(id)
     this.dropVolume(id)
+  }
+
+  /** Sends a change again that has failed, was cut off or was deleted. `path` is another place for it, or empty. */
+  retryChange = (id: string, how: Partial<RetryChange> = {}): Promise<Change> =>
+    this.replaying(() => this.client.retryChange(id, { path: '', force: false, ...how }), this.putChange)
+
+  /** Sends a copy of what a program is still writing. */
+  sendChange = (id: string): Promise<Change> => this.replaying(() => this.client.sendChange(id), this.putChange)
+
+  /** Deletes a change for good, but only the version that the user has seen. */
+  async giveUpChange({ id, version }: Pick<Change, 'id' | 'version'>): Promise<void> {
+    await this.client.giveUpChange(id, version)
+    this.hear(id, null)
+    this.takeNews()
   }
 
   startTransfer(transfer: NewTransfer): Promise<Transfer> {
@@ -361,7 +388,7 @@ export class EngineStore {
     // Every request for the connections makes the engine ask for the key of a locked store, which
     // can be a window that asks the user for a password.
     if (data.store !== 'ready' && this.state.connections.error !== null) {
-      await Promise.all([this.loadTransfers(signal), this.loadVolumes(signal)])
+      await Promise.all([this.loadTransfers(signal), this.loadVolumes(signal), this.loadChanges(signal)])
     } else await this.sync()
   }
 
@@ -489,6 +516,12 @@ export class EngineStore {
       } else if (event.name === 'volume_removed') {
         const removed: RemovedVolume = JSON.parse(event.data)
         this.dropVolume(removed.id)
+      } else if (event.name === 'change') {
+        const change: Change = JSON.parse(event.data)
+        this.putChange(change)
+      } else if (event.name === 'change_removed') {
+        const removed: RemovedChange = JSON.parse(event.data)
+        this.hear(removed.id, null)
       } else if (event.name === 'resync') {
         void this.sync()
       }
@@ -520,6 +553,7 @@ export class EngineStore {
         this.loadConnections(signal),
         this.loadTransfers(signal),
         this.loadVolumes(signal),
+        this.loadChanges(signal),
       ])
     } while (this.syncAgain)
   }
@@ -536,6 +570,13 @@ export class EngineStore {
       () => this.client.volumes(signal),
       (data) => this.setVolumes({ data, error: null }),
     ).catch((err: unknown) => this.failed('volumes', err))
+  }
+
+  private async loadChanges(signal: AbortSignal): Promise<void> {
+    await this.replaying(
+      () => this.client.changes(signal),
+      (data) => this.set({ changes: { data, error: null } }),
+    ).catch((err: unknown) => this.failed('changes', err))
   }
 
   private async loadEngine(signal: AbortSignal): Promise<void> {
@@ -585,17 +626,18 @@ export class EngineStore {
     }
   }
 
-  private failed(what: 'engine' | 'connections' | 'transfers' | 'volumes', err: unknown): void {
+  private failed(what: 'engine' | 'connections' | 'transfers' | 'volumes' | 'changes', err: unknown): void {
     if (isAbort(err) || this.state.link.state === 'signed_out') return
     this.set({ [what]: { data: this.state[what].data, error: toEngineError(err) } })
   }
 
   /**
-   * Applies an answer about transfers or volumes, and then again the events that came while it was on
+   * Applies an answer about transfers, volumes or changes, and then again the events that came while it was on
    * its way. Without that, an old answer could hide the last event of a transfer that has finished
    * in between, and no other event would correct it.
    */
   private async replaying<T>(ask: () => Promise<T>, apply: (answer: T) => void): Promise<T> {
+    this.takeNews() // what is known by now is older than the answer
     const recording: ServerEvent[] = []
     const session = this.running
     this.recordings.add(recording)
@@ -604,6 +646,7 @@ export class EngineStore {
       if (session !== null && session === this.running) {
         apply(answer)
         for (const event of recording) if (event.name !== 'resync') this.apply(event)
+        this.takeNews()
       }
       return answer
     } finally {
@@ -673,6 +716,26 @@ export class EngineStore {
     if (connections.data === null || connections.error) return false
     const known = new Set(connections.data.map(({ id }) => id))
     return volumes.data?.some(({ connection }) => !known.has(connection) && !gone.has(connection)) ?? false
+  }
+
+  private putChange = (change: Change): void => this.hear(change.id, change)
+
+  private hear(id: string, change: Change | null): void {
+    this.news.set(id, change)
+    this.newsTimer ??= setTimeout(this.takeNews, this.waits.news)
+  }
+
+  private takeNews = (): void => {
+    clearTimeout(this.newsTimer)
+    this.newsTimer = undefined
+    const { data, error } = this.state.changes
+    if (this.news.size > 0 && data !== null) { // otherwise the list is on its way
+      const known = new Set(data.map(({ id }) => id))
+      const others = [...this.news.values()].flatMap((change) => (change !== null && !known.has(change.id) ? change : []))
+      const now = data.flatMap((each) => (this.news.has(each.id) ? (this.news.get(each.id) ?? []) : each))
+      this.set({ changes: { data: [...now, ...others], error } })
+    }
+    this.news.clear()
   }
 
   private changeConnections(change: (all: Connection[]) => Connection[]): void {
