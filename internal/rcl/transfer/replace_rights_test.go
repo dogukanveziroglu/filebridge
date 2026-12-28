@@ -768,7 +768,7 @@ func TestUploadIntoAFolderForAGroup(t *testing.T) {
 	}
 	for name, losesBit := range map[string]bool{"needs no other folder": false, "keeps the bit": false, "loses it": true} {
 		root := t.TempDir()
-		to := trusted(t, testssh.Config{Dir: root, Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
+		to := trusted(t, testssh.Config{Dir: root, Program: openSSHWith(t, "umask 022"), OnRequest: func(packet []byte) testssh.Fate {
 			const setstat, bit = 9, 0o2000
 			if name != "needs no other folder" {
 				ignoreMode(packet)
@@ -792,7 +792,7 @@ func TestUploadIntoAFolderForAGroup(t *testing.T) {
 		}
 		hasGroup := groupOf(t, filepath.Join(root, partial(u))) == group
 		wantGroup := !losesBit || system.GOOS != "linux" // where every file has the group of its folder
-		want := newMode(t)
+		want := uint32(0o644)
 		if !wantGroup {
 			want = want&0o700 | want>>3&want&7*0o11
 		}

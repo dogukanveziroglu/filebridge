@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -73,12 +74,22 @@ func keepMarker(ctx context.Context, to *rcl.Backend, last fs.Object) (bool, err
 	if shown := last.ModTime(ctx); isRight && stepOf(&shown) > 0 {
 		return true, nil
 	}
+	hasGone := func(err error) bool { return errors.Is(err, os.ErrNotExist) || errors.Is(err, fs.ErrorObjectNotFound) }
 	err := remove(ctx, to, last)
-	if err == nil || !to.HasAnswered(err) {
+	if err == nil || hasGone(err) {
+		return false, nil
+	}
+	if !to.HasAnswered(err) {
 		return false, err
 	}
 	// The server lets nobody delete it.
-	if finishErr := finishMarker(ctx, to, last); finishErr == nil || isRight && to.HasAnswered(finishErr) && !errors.Is(finishErr, rcl.ErrOther) {
+	finishErr := finishMarker(ctx, to, last)
+	switch {
+	case finishErr == nil:
+		return true, nil
+	case hasGone(finishErr): // somebody else has deleted it meanwhile
+		return false, nil
+	case isRight && to.HasAnswered(finishErr) && !errors.Is(finishErr, rcl.ErrOther):
 		return true, nil
 	}
 	return false, err

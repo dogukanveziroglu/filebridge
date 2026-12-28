@@ -364,7 +364,7 @@ func TestSecondEngineWithAnotherRuntimeFolder(t *testing.T) {
 		t.Error("the second engine started rclone")
 		return &fakeCore{}, nil
 	})
-	if !errors.Is(err, ErrAlreadyRunning) || !strings.Contains(err.Error(), second.Runtime+"; check XDG_RUNTIME_DIR") || strings.Contains(err.Error(), "4711") {
+	if !errors.Is(err, ErrAlreadyRunning) || !strings.Contains(err.Error(), second.Runtime+"; check XDG_RUNTIME_DIR") || strings.Contains(err.Error(), "process") {
 		t.Errorf("got %v, want ErrAlreadyRunning with the reason", err)
 	}
 	// The runtime folder is free again.
