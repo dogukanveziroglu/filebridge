@@ -142,7 +142,7 @@ func (s *ftpSession) prove() error {
 	}
 	switch {
 	case isOff:
-		return wire.Errorf(wire.CodeCannotErase, "the option disable_mlsd of the connection is on, and without these lists filebridge cannot find out how this FTP server deletes, so everything stays")
+		return afterAChange(wire.CodeCannotErase, "the option disable_mlsd of the connection is on, and without these lists filebridge cannot find out how this FTP server deletes, so everything stays; turn it off, and try again")
 	case list.number == "":
 		return wire.Errorf(wire.CodeCannotErase, "filebridge knows only of vsftpd, ProFTPD and Pure-FTPd how they delete, and this is another FTP server, so everything stays; delete it on the server, and take it off the list")
 	}

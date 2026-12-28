@@ -742,7 +742,7 @@ func TestEraseWithAnOptionInTheWay(t *testing.T) {
 	n := &news{}
 	e := queue.Erase{Folder: to.at(inTrash), Operation: operation, Things: []queue.Erased{{ID: "1", Name: "a"}}}
 	err := New(runtime).Erase(t.Context(), e, n.erasing(t))
-	if wire.CodeOf(err) != wire.CodeCannotErase || !strings.Contains(err.Error(), "this connection has the option versions on") || len(server.Objects()) != 1 {
+	if wire.CodeOf(err) != wire.CodeCannotErase || !errors.As(err, new(queue.AfterAChange)) || !strings.Contains(err.Error(), "this connection has the option versions on") || len(server.Objects()) != 1 {
 		t.Errorf("got %v, and %d objects are left", err, len(server.Objects()))
 	}
 
