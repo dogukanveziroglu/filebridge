@@ -67,7 +67,7 @@ TestMoveCrashAtEveryPoint 129 TestMoveModel 118 TestDoubtModel 110 TestEraseCanc
 TestEraseLostAnswerAtEveryPoint 33 TestEraseCrashAtEveryPoint 31 TestModel 51 TestLostAnswer 37 TestDeleteManyFiles 33 TestSameCopySeveralTimes 25 TestInTheWay 23 TestManyFilesOfOneFolder 21
 TestPauseAndCancelMoves 16 TestManyInTheWay 13 TestMoveWithoutTheDatabase 13 TestReasonBetweenTwoTries 11
 TestUnmountBeforeTheRename 10 TestDamagedList 10 TestStopAtEveryPointOfTheSecondHalf 65 TestOriginalsModel 30 TestMoveAwayInTheWay 20
-TestStoreCrashAtEveryPoint 470 TestStoreCancelAtEveryPoint 165 TestStoreModel 75
+TestStoreCrashAtEveryPoint 470 TestStoreCancelAtEveryPoint 165 TestStoreModel 75 TestVisitModel 23
 
 internal/acceptance:
 TestUploadsBreakOffOnGuardedServers 40 TestRoundTripOnGuardedServers 21 TestServersWithFewConnections 16

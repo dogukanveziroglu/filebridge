@@ -807,3 +807,29 @@
 - **Result:** All tests of `internal/rcl` pass with the race detector, with real servers and through each wrapper. 38 of 39 changes that break a rule on purpose made a test fail; the last one changes nothing that can be seen.
 - **Files:** `internal/rcl/{reading,sftp,ftp_connection,lost,open}.go`, `internal/rcl/transfer/{open,stream,space}.go`
 - **Next / open issue:** What a lens, such as `crypt`, asks about one dead file still keeps its connection. A lens over FTP still reads the list of the folder for each stream.
+
+## 2026-12-28 16:27 — Volumes: the core and the gates
+- **Done:** `internal/volume` answers looks, lists, opens, reads and the space for a front, with what the design says about names, lists that are not complete, versions, memory, lines and streams. `internal/queue/visit.go` lets it ask through the gates of the transfers, and the queue tries the gate of a mounted volume by itself.
+- **Other than planned, and now in the design:** a try is the question about the root, also the first one after the start, and the call of a program only if that hangs. What was sent before an outage says nothing after it. A lost connection is tried again after 100 ms, because all of them can be lost at once. A time of a full minute is weak for a minute longer, because of FTP.
+- **Result:** every rule was taken out once, and a test failed each time. 2,000 random runs of the core and 250 with the queue found nothing in the end. Together with the streams in front of the SSH server of the tests, with 1,000 programs: a frozen folder and a frozen server cost a program 30 seconds and its place in the line, and nothing was left behind.
+- **Files:** `internal/volume/common.go`, `core.go`, `list.go`, `read.go`, `internal/queue/visit.go`, `gate.go`, `schedule.go`
+
+## 2026-12-29 10:39 — Reading through a volume, read line by line once more
+- **Found:** readers went through the streams, the core and the gates line by line, and hostile ones through the corrections. What could have cost files or their content:
+  - With a large `chunk_size`, a program got wrong bytes from an SFTP server that sends less than it was asked for, and `cp` said nothing.
+  - After two lists in a row that were not complete, names of the last complete one counted as deleted, so a mirror would delete its copies.
+  - Over FTP, a link kept its old content after the file behind it had changed, if its path was as long as the file.
+- **And what stopped programs or locked accounts:**
+  - After a restart of an FTP or SMB server, no file could be opened for 5 to 20 seconds. A file in a slow folder ended with an error while it was being read.
+  - After a new password, a new server key or a mount, a wrong password could go to the server several times. Now it goes once, whoever asks, and a check waits for that answer.
+  - A film with the last connection of a server let a copy fail after 42 seconds. Now only the steps wait, and the programs do not notice.
+- **Result:** each correction has a test that fails without it, and the random models know the new cases: late lists, lists that lack names, a second volume of an inner folder.
+- **Files:** `internal/rcl/{sftp,reading,dead,errors}.go`, `internal/rcl/transfer/{open,space}.go`, `internal/volume/{list,read,common}.go`, `internal/queue/{gate,visit,schedule}.go`
+
+## 2026-12-29 19:10 — A mounted folder that asked again and again
+- **Found** by readers of the encrypted folders, which use the same gates:
+  - If the server had another password by the time that somebody opened the store of the connections, and an answer from before said that the store is locked, the wrong password went to the server again and again without a pause. The test stopped at 100 times. Some servers lock an account after three.
+  - As long as an upload had the last connection of a server, and nobody knew whether the server is well, a mounted folder asked it without a pause, 1,000 times in five minutes.
+- **Done:** an answer about the store from before it was opened shuts nothing any more. A question that says nothing about the server is asked again only after a pause, and the pauses grow to 5 minutes. Whoever needs the server does not wait for that.
+- **Result:** `TestRefusedAfterTheStoreIsOpen` and `TestVolumeBesideAnUploadToAFullServer` fail without it.
+- **Files:** `internal/queue/{gate,visit}.go`, `docs/design/volumes.md`

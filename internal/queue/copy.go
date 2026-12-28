@@ -160,20 +160,22 @@ func (s *Service) progress(r *run, size *int64, p Progress) {
 	}
 	bytes := p.Bytes
 	if p.State == wire.ItemVerifying {
-		r.state, r.moved = p.State, time.Now()
+		r.state = p.State
+		s.showsLife(r, r.connections[len(r.connections)-1]) // nobody asks the source any more
 		if size != nil {
 			bytes = *size
 		}
 	}
 	if r.bytes == 0 && bytes > 0 {
 		// A large file is no reason to let the others wait until it is done.
-		s.works(r.gates()[1:]...)
+		s.worksSince(r.began, r.gates()[1:]...)
 	}
 	if bytes > r.bytes {
 		if m := s.memory[r.transfer]; m != nil {
 			m.meter.add(bytes-r.bytes, time.Now())
 		}
-		r.bytes, r.moved = bytes, time.Now()
+		r.bytes = bytes
+		s.showsLife(r, r.connections...)
 	}
 	s.announce(r.id)
 }

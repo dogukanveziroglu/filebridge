@@ -70,7 +70,7 @@ var (
 	ErrTooLarge  = errors.New("nobody knows the size of the file, and it is too large to find out")
 )
 
-// Gates are those of the queue.
+// Gates are those of the queue. internal/queue implements it.
 type Gates interface {
 	// Ask makes a call for a place, with the rules of section 4 of the design, and returns after 30 seconds at the latest. The call may
 	// only read: it can be made twice, and it can go on when Ask has returned. ctx is that of the program, and does not reach the call.

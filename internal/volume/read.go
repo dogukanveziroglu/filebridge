@@ -24,7 +24,7 @@ const (
 	leaveLimit = time.Second
 	// What a stream has in store is kept for storedFor, and of all streams without a place at most mostStoredInAll.
 	storedFor, mostStoredInAll = time.Minute, 32 << 20
-	// lostPause comes before the second try after a stream has failed.
+	// lostPause comes before the second try after a stream has failed, as in queue.twice.
 	lostPause = 100 * time.Millisecond
 	// heardPause is how often a gate is told that something has come.
 	heardPause = time.Second

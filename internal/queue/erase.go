@@ -1009,13 +1009,13 @@ func (s *Service) wentAway(r *run, things int64) {
 	if !s.runs[r] {
 		return
 	}
-	r.moved = time.Now()
+	s.showsLife(r, r.connections...)
 	if things <= r.gone {
 		return
 	}
 	if r.gone == 0 {
 		// A large folder is no reason to let the others wait until it is done.
-		s.works(r.gates()[1:]...)
+		s.worksSince(r.began, r.gates()[1:]...)
 	}
 	if m := s.memory[r.transfer]; m != nil {
 		m.gone += things - r.gone

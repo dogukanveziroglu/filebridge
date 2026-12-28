@@ -31,6 +31,7 @@ const (
 	erasing  // deletes things in the trash for good, see erase.go
 	leaving  // looks at an original and its copy, and takes the original away, see original.go
 	settling // gives an upload its final name or deletes its rest; goes on after a pause and a cancellation
+	visiting // asks for a program that looks into a volume, or for the volume itself; no transfer has it, see visit.go
 )
 
 // run is a step that is being done.
@@ -43,6 +44,7 @@ type run struct {
 	notBefore   int64    // of the item or the upload when the scheduler has seen it, as in the database
 	connections []string // that the step talks to
 	silent      bool     // the last try of the item, or of a connection, got no answer or lost the connection
+	began       uint64   // the value of rechecks when its last call began, see worksSince; guarded by the lock of the service
 	cancel      context.CancelFunc
 	// folder is the one in the trash that a move or an erase uses. Guarded by the lock of the service.
 	folder wire.Location
@@ -63,12 +65,22 @@ type run struct {
 	// looks is true while a settling step looks at an original once more. Then it has one of the places of the kind
 	// leaving, and a pause ends it. Guarded by the lock of the service.
 	looks bool
+	// isAsked is only for a visiting step: a program has caused it, so it changes nothing about when the next one tries.
+	isAsked bool
 }
 
 // gates are the names of the gates that a step goes through. A transfer has one of its own, for
-// its target folder. Its id is empty if it was removed, and that is the name of the database.
+// its target folder. Its id is empty if it was removed, and that is the name of the database. A program can read also while
+// the disk of this computer is full.
 func (r *run) gates() []string {
-	return append([]string{database, r.id}, withStore(r.connections)...)
+	if r.kind == visiting {
+		return withStore(r.connections)
+	}
+	names := append([]string{database, r.id}, withStore(r.connections)...)
+	for _, c := range r.connections {
+		names = append(names, roomAt+c)
+	}
+	return names
 }
 
 // step is a run that could begin.
@@ -142,6 +154,7 @@ func (s *Service) startSteps() time.Duration {
 	p.move(jobs)
 	p.share(erasing, jobs, func(j job) bool { return j.erases() }, p.eraseFolder)
 	p.share(leaving, jobs, func(j job) bool { return j.leaves && p.memory[j.n].target }, p.takeAway)
+	p.keep() // after the steps, which try more than the root
 	p.explain(jobs)
 	return p.wait
 }
@@ -398,6 +411,8 @@ func (p *pass) ready(st step) bool {
 			return false
 		case g.prober == nil && !g.next.IsZero():
 			p.wait = min(p.wait, g.next.Sub(p.now))
+		case g.prober != nil && !g.next.IsZero():
+			p.wait = min(p.wait, max(g.next.Sub(p.now), p.patience(g)-p.now.Sub(g.tried)))
 		}
 		p.held[st.transfer] = g
 		return false
@@ -433,13 +448,8 @@ func (p *pass) start(r *run, do func(ctx context.Context)) {
 			p.gates[c] = &gate{next: p.now}
 		}
 	}
-	for _, name := range r.gates() {
-		if g := p.gates[name]; g != nil {
-			g.prober = r
-			// Its first call can open the gate, and the next one can fail all the same.
-			r.silent = r.silent || g.reason != nil
-		}
-	}
+	// Its first call can open the gate, and the next one can fail all the same.
+	r.silent = p.probes(r, p.now) || r.silent
 	p.working.Go(func() {
 		defer cancel()
 		do(ctx)
@@ -451,17 +461,8 @@ func (s *Service) end(r *run) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.runs, r)
-	for name, g := range s.gates {
-		if g.prober == r {
-			g.prober = nil
-			if name == database {
-				// Only now, because a small change can succeed where a large one fails.
-				delete(s.gates, name)
-			}
-		}
-	}
+	s.leaves(r)
 	s.announce(r.id)
-	s.nudge()
 }
 
 // plan starts the next step of the planner.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"path/filepath"
 	"reflect"
@@ -18,6 +19,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/catalog"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/transfer"
 	"github.com/dogukanveziroglu/filebridge/internal/s3test"
+	"github.com/dogukanveziroglu/filebridge/internal/state"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -266,12 +268,32 @@ func TestFilesInABucket(t *testing.T) {
 	}
 }
 
+// idleQueue has no transfer, and its gates are open.
+func (d *disk) idleQueue(t *testing.T) *queue.Service {
+	t.Helper()
+	db, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := queue.Open(db, d.files, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := errors.Join(q.Close(context.Background()), db.Close()); err != nil {
+			t.Error(err)
+		}
+	})
+	return q
+}
+
 func TestCheckSaysHowThingsAreDeleted(t *testing.T) {
 	d := newDisk(t)
 	s := &bucketStore{}
 	c := d.withBuckets(t, s)
 	servers := &listed{Runtime: runtimeOf{d.runtime}}
 	c.Service = connection.New(d.connections, servers, catalog.Catalog{}, quiet{})
+	c.queue = d.idleQueue(t)
 	thirty, never, no := 30, 0, false
 	option := &queue.Refused{Err: wire.Errorf(wire.CodeCannotMove, "an option is in the way")}
 	for name, test := range map[string]struct {
@@ -334,6 +356,7 @@ func TestCheckWithoutObjects(t *testing.T) {
 	c, _, _ := d.core()
 	c.Service = connection.New(d.connections, &listed{Runtime: runtimeOf{d.runtime}}, catalog.Catalog{}, quiet{})
 	d.files.files = transfer.New(d.runtime)
+	c.queue = d.idleQueue(t)
 	if err := d.connections.Add(store.Connection{ID: "c_memory", Type: "memory"}); err != nil {
 		t.Fatal(err)
 	}

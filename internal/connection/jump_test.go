@@ -274,8 +274,20 @@ func TestDependents(t *testing.T) {
 			t.Errorf("behind %q: %q, %v; want %q", id, got, err, want)
 		}
 	}
+	for id, want := range map[string][]string{
+		"c_gate":  nil,
+		"c_inner": {"c_second", "c_gate"},
+		"c_a":     {"c_b"},
+		"c_gone":  nil,
+	} {
+		if got, err := s.Before(id); err != nil || !slices.Equal(got, want) {
+			t.Errorf("before %q: %q, %v; want %q", id, got, err, want)
+		}
+	}
 	f.storeErr = wire.Errorf(wire.CodeStoreLocked, "locked")
 	_, err := s.Dependents("c_gate")
+	wantCode(t, err, wire.CodeStoreLocked)
+	_, err = s.Before("c_inner")
 	wantCode(t, err, wire.CodeStoreLocked)
 }
 

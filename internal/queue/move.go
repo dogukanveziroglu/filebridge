@@ -252,7 +252,7 @@ func (s *Service) lookBack(r *run, u *upload) (found wire.Entry, err error) {
 func (s *Service) alive(r *run) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r.moved = time.Now()
+	s.showsLife(r, r.connections...)
 }
 
 // lookAt asks what is at a path. The error is path_not_found only if there is certainly nothing.

@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	// answerLimit is how long a program waits for a server. rcl.limits.call is the same.
+	// answerLimit is how long a program waits for a server. rcl.limits.call and queue.answerLimit are the same.
 	answerLimit = 30 * time.Second
 	// silentFor is how long nobody is asked again for a file or a folder that was silent, and silentCheck how long after that has begun
 	// a gate that is still shut says that it is the server.
