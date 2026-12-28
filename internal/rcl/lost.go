@@ -136,7 +136,7 @@ func hiddenByLocal(f fs.Fs, path string) error {
 
 // watchLists puts a check below a backend that sees the lists of the server before the
 // backend does. It counts what the backend will leave out as an error of the call, and
-// refuses an answer that is no list. For webdav, it also puts keepTarget and deleteOnce there.
+// refuses an answer that is no list. For webdav, it also puts keepTarget, deleteOnce and tellDigest there.
 func watchLists(provider string, f fs.Fs) error {
 	var client *http.Client
 	var watcher listWatcher
@@ -145,10 +145,13 @@ func watchLists(provider string, f fs.Fs) error {
 		client = httpClient(f.(*webdav.Fs), "srv", "c")
 		watcher = listWatcher{isList: isPropfind, check: checkMembers}
 		if client != nil {
-			client.Transport = deleteOnce{keepTarget{client.Transport}}
+			client.Transport = tellDigest{deleteOnce{keepTarget{client.Transport}}}
 		}
 	case "s3":
 		client = httpClient(f.(*s3.Fs), "srv")
+		if client != nil {
+			client.Transport = &keptNames{next: client.Transport, store: f.(*s3.Fs), names: map[string]int{}}
+		}
 		watcher = listWatcher{isList: isListOfKeys, check: checkKeys}
 		if f.Root() == "" {
 			// Only below a bucket does rclone look for the right region itself. Above, it

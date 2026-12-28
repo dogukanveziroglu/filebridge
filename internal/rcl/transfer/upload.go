@@ -262,11 +262,15 @@ func put(ctx context.Context, to *rcl.Backend, src *source, name string, direct 
 	ci.Metadata = direct && keepsMarker(to)
 	// The name can be taken after we have looked, and an upload can last for hours.
 	if direct && to.Fs.Features().BucketBased && !to.ShowsUploads() { // or this could see our own unfinished upload
+		ctx = rcl.NewName(ctx)
 		ci.BufferSize = 0 // or rclone would read the end of the file long before it sends it
 		src.last = func() error {
+			ctx := rcl.LastLook(ctx)
 			o, err := lookAt(ctx, to, name)
 			if err == nil && o != nil {
 				err = queue.ErrExists
+			} else if err == nil {
+				err = rcl.Unanswered(ctx)
 			}
 			return err
 		}
@@ -277,9 +281,9 @@ func put(ctx context.Context, to *rcl.Backend, src *source, name string, direct 
 		// gets the name.
 		ci.UploadHeaders = []*fs.HTTPOption{{Key: "If-None-Match", Value: "*"}}
 	}
-	o, err := operations.Copy(ctx, to.Fs, nil, name, src)
+	o, err := operations.Copy(ctx, toFTP(to.Fs), nil, name, src)
 	if status(err) == http.StatusNotImplemented && ci.UploadHeaders != nil {
-		ci.UploadHeaders = nil // some servers do not know such conditions
+		ci.UploadHeaders = nil // some servers do not know such conditions, and with some the last look gets no answer then
 		src.again()
 		o, err = operations.Copy(ctx, to.Fs, nil, name, src)
 	}
@@ -324,11 +328,17 @@ func errNotThere(to *rcl.Backend, name string) error {
 	return wire.Errorf(wire.CodeRemoteError, "the target accepted the file, but does not have it")
 }
 
-// status returns the HTTP status of an S3 error, or 0.
+// status returns the HTTP status of an S3 error, or 0. A request that was not sent to its end has none, but the last look that has ended
+// it can have one.
 func status(err error) int {
-	var aws interface{ HTTPStatusCode() int }
-	if errors.As(err, &aws) {
-		return aws.HTTPStatusCode()
+	var aws interface {
+		error
+		HTTPStatusCode() int
+	}
+	for ; errors.As(err, &aws); err = errors.Unwrap(aws) {
+		if status := aws.HTTPStatusCode(); status != 0 {
+			return status
+		}
 	}
 	return 0
 }
@@ -720,7 +730,7 @@ func discardHidden(ctx context.Context, b *rcl.Backend, name, shown string) erro
 	// another reason. So it is made anew first. rclone says that this has failed, because it
 	// does not see the file; the rename shows the truth.
 	info := object.NewStaticObjectInfo(name, time.Now(), 0, true, nil, nil)
-	_, _ = b.Fs.Put(ctx, strings.NewReader(""), info)
+	_, _ = toFTP(b.Fs).Put(ctx, strings.NewReader(""), info)
 	if err := b.Fs.Features().DirMove(ctx, b.Fs, name, shown); err != nil {
 		return err
 	}

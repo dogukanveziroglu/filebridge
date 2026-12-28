@@ -23,7 +23,7 @@ func (r *Runtime) Do(ctx context.Context, fn func(ctx context.Context) error) er
 }
 
 // use runs fn on the backend of a connection, opened if necessary, with the time limit
-// of an API call.
+// of an API call. fn only asks something, and can be called several times.
 func (r *Runtime) use(ctx context.Context, id string, fn func(ctx context.Context, f fs.Fs) error) error {
 	asked := time.Now()
 	ctx, cancel := withIdleLimit(ctx, r.limits.call)
@@ -34,7 +34,8 @@ func (r *Runtime) use(ctx context.Context, id string, fn func(ctx context.Contex
 	}
 	// An open backend is no progress yet: some open without an answer from the server.
 	return r.run(ctx, []*call{c}, func(ctx context.Context) error {
-		return fn(c.opening.mark(ctx), c.fs)
+		ctx = c.opening.mark(ctx)
+		return askAgain(ctx, c.opening, func() error { return fn(ctx, c.fs) })
 	})
 }
 

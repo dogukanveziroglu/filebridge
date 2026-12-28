@@ -99,7 +99,18 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 	// Union and combine open their members in new goroutines, where a fatal error would
 	// end the process. A job of its own for each backend turns it into an error.
 	err = runNestedJob(ctx, func(ctx context.Context) (err error) {
+		explicit, _ := m.Get("explicit_tls")
+		if on, _ := strconv.ParseBool(explicit); on && provider == "ftp" {
+			// When rclone tries to connect once more, it encrypts from the first byte, which such a server does not understand.
+			// And nobody would learn why the first try has failed.
+			var ci *fs.ConfigInfo
+			ctx, ci = fs.AddConfig(ctx)
+			ci.LowLevelRetries = 1
+		}
 		f, err = original(ctx, remote, root, managedMapper{m, managed})
+		if provider == "webdav" {
+			err = digestAtTheRoot(ctx, err, root, managedMapper{m, managed})
+		}
 		if err == nil || err == fs.ErrorIsFile {
 			if watchErr := watchLists(provider, f); watchErr != nil {
 				return watchErr
@@ -212,7 +223,13 @@ func (r *Runtime) check(ctx context.Context, o *opening, provider string, option
 	case "ftp":
 		encoding, err := keepInside(values["encoding"], encoder.EncodeSlash|encoder.EncodeDot)
 		// It would read the password from the standard input of the engine.
-		return configmap.Simple{"ask_password": "false", "encoding": encoding}, err
+		managed := configmap.Simple{"ask_password": "false", "encoding": encoding}
+		var wait fs.Duration
+		if wait.Set(values["shut_timeout"]) == nil && (wait <= 0 || wait == fs.DurationOff) {
+			// Without an end, the time limit of the last command would still hold, and the answer to a long upload would come too late.
+			managed["shut_timeout"] = "8760h"
+		}
+		return managed, err
 	case "smb":
 		encoding, err := keepInside(values["encoding"], encoder.EncodeSlash|encoder.EncodeBackSlash|encoder.EncodeDot)
 		return configmap.Simple{"encoding": encoding}, err

@@ -69,6 +69,7 @@ TestPauseAndCancelMoves 16 TestManyInTheWay 13 TestMoveWithoutTheDatabase 13 Tes
 TestUnmountBeforeTheRename 10 TestDamagedList 10
 
 internal/acceptance:
+TestUploadsBreakOffOnGuardedServers 40 TestRoundTripOnGuardedServers 21 TestServersWithFewConnections 16
 TestKilledWhileFilesAreReplaced 400 TestDeleteForGoodWhatNeverGotThere 160 TestAnswerAboutAReplacedFileIsLost 180
 TestKilledBetweenTheTwoRenames 75 TestFileIsSavedAllTheTime 60 TestKilledDuringAnErase 55 TestKilledWhileOldVersionsComeBack 50
 TestKilledDuringAMove 620 TestKilledDuringACopy 380 TestPutBackAfterACancelledRestore 180 TestAnswerToARenameIsLost 180
@@ -133,6 +134,8 @@ programs() { # NUMBER OF
 	[ "$1" != "$2" ] || start commands packages ./cmd/filebridge
 	if linux; then
 		need programs TestLinksAreNotReplacedOnRealServers TestLinksAreDeletedAsLinksOnRealServers \
+			TestRoundTripOnGuardedServers TestUploadsBreakOffOnGuardedServers TestGuardsOfRealServers \
+			TestServersWithFewConnections TestListAfterARestartOfTheServer \
 			TestUnmountedDisk TestNoSpaceOnTheDisk TestCopyWaitsForTheVault TestFirstStartOnADesktop TestVaultThatDoesNotAnswer \
 			TestFolderWithAMountedDiskStays TestMoveToADiskThatIsNotMounted TestDiskInTheTrashStays TestDiskThatWasInTheTrash \
 			TestDiskThatIsMountedMeanwhile TestTrashOnADiskThatIsNotMounted TestTrashOnADiskThatCannotBeWritten \
@@ -146,7 +149,7 @@ rcl() { # [HALF]
 	[ "${1:-}" = files ] || start rcl-rest packages $(go list ./internal/rcl/... | grep -v '/transfer$')
 	[ "${1:-}" = rest ] || start rcl-files packages ./internal/rcl/transfer
 	if linux && [ $# = 0 ]; then
-		need rcl TestNoServerIsNoSuccess TestMoveOnSMB TestMoveRefusedByOpenSSH TestLookAtLinksOnSMB TestMoveWithDisks \
+		need rcl TestUploadToFTPWithTLS TestNoServerIsNoSuccess TestMoveOnSMB TestMoveRefusedByOpenSSH TestLookAtLinksOnSMB TestMoveWithDisks \
 			TestMoveWithADiskThatHasAnotherPath TestEraseLeavesDisksAlone TestEraseWithoutStatx TestEraseWhereNobodyKnowsTheDisks \
 			TestEraseBelowADisk TestEraseWithDisks TestEraseWithADiskThatHasAnotherPath TestEraseWhileDisksAreMounted \
 			TestEraseWhenADiskComesAlong TestEraseOnAFullDisk TestEraseOnSMB TestEraseWithADiskOnSMB \
@@ -159,7 +162,9 @@ rcl() { # [HALF]
 # others is everything that is in no other part, so a new package cannot be forgotten. That
 # includes the licence list (internal/licences).
 others() {
-	local all
+	local all unformatted
+	unformatted=$(gofmt -l cmd internal) || exit 1
+	[ -z "$unformatted" ] || { echo "gofmt would change these files:" "$unformatted" >&2 && exit 1; }
 	all=$(go list ./... | grep -v -E '/(internal/(queue|state|acceptance|rcl)|cmd/filebridge)(/|$)') || exit 1
 	start others packages $all
 	if linux; then

@@ -2,6 +2,7 @@ package rcl
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net"
@@ -9,6 +10,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,6 +48,8 @@ func mapError(err error) error {
 		return wire.Errorf(code, "the server refused the sign-in; check the access key and the secret key: %w", err)
 	case code == wire.CodeRemoteAuthFailed:
 		return wire.Errorf(code, "the server refused the sign-in: %w", err)
+	case isFullBeforeTLS(err):
+		return wire.Errorf(code, "the server refused the connection with the code 421; perhaps it takes no more connections at the moment: %w", err)
 	}
 	return wire.Errorf(code, "%w", err)
 }
@@ -83,7 +87,7 @@ func errorCode(err error) wire.Code {
 	// "permission denied".
 	var timeout net.Error
 	switch {
-	case isUnreachable(err):
+	case isUnreachable(err), isFull(err): // the second is not in the first, because such a server has answered
 		return wire.CodeRemoteUnreachable
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled),
 		errors.As(err, &timeout) && timeout.Timeout():
@@ -138,6 +142,27 @@ func isUnreachable(err error) bool {
 	}
 	// The SFTP library has no type for a request that it could not send.
 	return errors.Is(err, io.EOF) && strings.Contains(err.Error(), "failed to send packet")
+}
+
+// fullTexts are what FTP servers say if they take no more connections. They name what there is too much of, because a text about too many
+// failed sign-ins must not look like one of these: the queue would send the wrong password again and again.
+var fullTexts = regexp.MustCompile(`(?i)(maximum number of (allowed )?|too many )(clients|connections|hosts|sessions|users)`)
+
+// isFull reports whether an FTP server takes no more connections, from this computer or from anybody. Many servers for web pages allow
+// only a few. ProFTPD says so in its answer to the password, with the code for a wrong one. The other code is for every end of a
+// connection that the server wants, and the same request can work with the next one.
+func isFull(err error) bool {
+	const notLoggedIn = 530
+	var said *textproto.Error
+	return errors.As(err, &said) && (said.Code == closing || said.Code == notLoggedIn && fullTexts.MatchString(said.Msg)) || isFullBeforeTLS(err)
+}
+
+// isFullBeforeTLS reports whether an FTP server has answered the beginning of TLS as one does that takes no more connections, for example
+// with "421 There are too many connections". The TLS library has only the first bytes of that, so the server can also have given another
+// reason, such as that it does not let this computer in.
+func isFullBeforeTLS(err error) bool {
+	var plain tls.RecordHeaderError
+	return errors.As(err, &plain) && string(plain.RecordHeader[:4]) == strconv.Itoa(closing)+" "
 }
 
 // signInTexts are errors without a type that mean a wrong user name or password, from

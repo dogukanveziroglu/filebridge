@@ -3,6 +3,7 @@ package transfer
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -11,11 +12,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
@@ -67,6 +71,10 @@ type ftpConfig struct {
 	// what a command says. If it returns true, the connection ends without the answer.
 	before func(command, argument string) (answer string)
 	after  func(command, argument string) bool
+	// keepsWhole: it deletes a file whose upload has broken off.
+	keepsWhole bool
+	// tls: everything is encrypted from the beginning.
+	tls *tls.Config
 }
 
 // ftpServer serves a folder the way vsftpd does: it has no commands that describe one file,
@@ -85,12 +93,15 @@ func ftpServer(t testing.TB, config ftpConfig) *target {
 			if err != nil {
 				return
 			}
+			if config.tls != nil {
+				c = tls.Server(c, config.tls)
+			}
 			go serveFTP(c, root, config)
 		}
 	}()
 	host, port, _ := net.SplitHostPort(control.Addr().String())
 	return onDisk(t, connect(t, "ftp", "", map[string]string{
-		"host": host, "port": port, "user": "u", "pass": obscure.MustObscure("ftp-pass-1"),
+		"host": host, "port": port, "user": "u", "pass": obscure.MustObscure("ftp-pass-1"), "tls": strconv.FormatBool(config.tls != nil),
 	}), root)
 }
 
@@ -142,9 +153,22 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 		say("150 here it comes")
 		conn, err := data.Accept()
 		if err == nil {
-			err = errors.Join(fn(conn), conn.Close())
+			if config.tls != nil {
+				// This one never goes on with another session, because then Go would send its tickets earlier than OpenSSL does.
+				own := config.tls.Clone()
+				own.SetSessionTicketKeys([][32]byte{[32]byte([]byte(text(32)))})
+				encrypted := tls.Server(conn, own)
+				conn, err = encrypted, encrypted.Handshake()
+			}
+			if err == nil {
+				err = fn(conn)
+			}
+			err = errors.Join(err, conn.Close())
 		}
 		if err != nil {
+			if command == "STOR" && config.keepsWhole {
+				_ = os.Remove(onDisk(argument))
+			}
 			say("451 failed")
 		} else {
 			say("226 done")
@@ -259,7 +283,7 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 			say("331 password")
 		case "PASS":
 			say("230 logged in")
-		case "TYPE", "OPTS", "NOOP":
+		case "TYPE", "OPTS", "NOOP", "PBSZ", "PROT":
 			say("200 ok")
 		case "PWD":
 			say(`257 "%s"`, strings.ReplaceAll(folder, `"`, `""`))
@@ -404,6 +428,9 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 				if err != nil {
 					return err
 				}
+				if config.tls != nil {
+					untilWritten(conn) // Most of it still waits on the side of the client then.
+				}
 				_, err = io.Copy(f, conn)
 				return errors.Join(err, f.Close())
 			})
@@ -423,6 +450,26 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 		default:
 			say("502 unknown")
 		}
+	}
+}
+
+// untilWritten waits until the other end of a connection, which is in this process, has written everything and closed its half. The
+// system tells that at once, although not all of it has arrived. If the file is larger than what the system takes, the other end
+// waits for the server, and nothing closes.
+func untilWritten(conn net.Conn) {
+	from, to := conn.RemoteAddr().(*net.TCPAddr), conn.LocalAddr().(*net.TCPAddr)
+	// The address in the table is four bytes in the order of the processor, and 01 is a connection that is open in both directions.
+	open := regexp.MustCompile(fmt.Sprintf(`(?m)^ *\d+: [0-9A-F]+:%04X [0-9A-F]+:%04X 01 `, from.Port, to.Port))
+	for range 500 {
+		table, err := os.ReadFile("/proc/net/tcp")
+		if err != nil { // no Linux
+			time.Sleep(time.Second)
+			return
+		}
+		if !open.Match(table) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -477,6 +524,36 @@ func TestFTP(t *testing.T) {
 	}
 	copyTo(t, files, to.at("a.txt"), source.at("back.txt"))
 	source.wantFile(t, "back.txt", content)
+}
+
+// A list meets a connection that ends then. The user does not hear of it, also if another connection such as crypt is between the
+// server and them.
+func TestListAfterTheEndOfAConnection(t *testing.T) {
+	t.Parallel()
+	var ends atomic.Bool
+	server := ftpServer(t, ftpConfig{drops: func(command, _ string) bool { return command == "LIST" && ends.CompareAndSwap(true, false) }})
+	server.write("a", "A")
+	for kind, id := range map[string]string{
+		"ftp": server.id,
+		"crypt": connect(t, "crypt", "", map[string]string{
+			"remote": server.id + ":", "password": obscure.MustObscure("crypt-pass-1"), "filename_encryption": "off", "suffix": "none",
+		}),
+		"combine": connect(t, "combine", "", map[string]string{"upstreams": "all=" + server.id + ":"}),
+	} {
+		folder := ""
+		if kind == "combine" {
+			folder = "all"
+		}
+		for _, end := range []bool{false, true} {
+			ends.Store(end)
+			if listing, err := runtime.List(t.Context(), id, folder); err != nil || len(listing.Entries) != 1 {
+				t.Errorf("%s, %v: %+v, %v", kind, end, listing, err)
+			}
+			if ends.Load() {
+				t.Errorf("%s: no list has met the end", kind)
+			}
+		}
+	}
 }
 
 // Nobody can ask such a server whether a name with a dot is taken, and it replaces what has

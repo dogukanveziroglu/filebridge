@@ -36,7 +36,7 @@ func (t *Files) Mark(ctx context.Context, u queue.Upload) error {
 				return err
 			}
 			info := object.NewStaticObjectInfo(name, markTime, int64(len(markText)), true, nil, nil)
-			if _, err := to.Fs.Put(ctx, strings.NewReader(markText), info); err != nil {
+			if _, err := toFTP(to.Fs).Put(ctx, strings.NewReader(markText), info); err != nil {
 				return err
 			}
 			// Without it after a power failure, the queue would take the disk for another one.

@@ -82,8 +82,16 @@ func (s *source) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadClo
 	r := &reading{ReadCloser: in, want: s.Size(), hasher: hasher}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.first == nil {
-		s.first, r.last = r, s.last
+	if s.first != nil {
+		return r, nil
+	}
+	s.first, r.last = r, s.last
+	if r.want == 0 && r.last != nil {
+		// Encrypted, an empty file has a beginning, and that is all of it. The target has a whole file before anybody reads on.
+		if _, err := r.Read(nil); !r.hasEnded() { // it looks for the end, and then runs last
+			_ = in.Close()
+			return nil, err
+		}
 	}
 	return r, nil
 }

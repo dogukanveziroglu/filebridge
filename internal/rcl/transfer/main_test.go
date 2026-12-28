@@ -3,7 +3,9 @@ package transfer
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -46,6 +48,9 @@ var (
 	// environment is the one the tests were started with. Go needs it to build a program.
 	environment = os.Environ()
 	number      atomic.Int64
+	// certificate is for the servers here with TLS. On macOS and Windows, Go asks the system what to trust, and not the
+	// variable of this process.
+	certificate tls.Certificate
 )
 
 func TestMain(m *testing.M) {
@@ -70,6 +75,15 @@ func run(m *testing.M) int {
 		if err := os.Setenv(name, home); err != nil {
 			panic(err)
 		}
+	}
+	trusted := httptest.NewTLSServer(nil)
+	certificate = trusted.TLS.Certificates[0]
+	trusted.Close()
+	if err := os.WriteFile(filepath.Join(scratch, "certificate"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Certificate[0]}), 0o600); err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("SSL_CERT_FILE", filepath.Join(scratch, "certificate")); err != nil {
+		panic(err)
 	}
 	// The first use of it changes it, also when a test server closes, while rclone may be copying it.
 	http.DefaultTransport.(*http.Transport).CloseIdleConnections()

@@ -51,6 +51,12 @@ func TestMapError(t *testing.T) {
 		{"http 401", errors.New("HTTP Error: 401 Unauthorized"), wire.CodeRemoteAuthFailed},
 		{"ftp login", &textproto.Error{Code: 530, Msg: "Login incorrect."}, wire.CodeRemoteAuthFailed},
 		{"ssh login", sshLoginError(t), wire.CodeRemoteAuthFailed},
+		{"ftp server that is full", &textproto.Error{Code: 421, Msg: "There are too many connections from your internet address."}, wire.CodeRemoteUnreachable},
+		{"ProFTPD that is full", &textproto.Error{Code: 530, Msg: "Sorry, the maximum number of clients (2) from your host are already connected."}, wire.CodeRemoteUnreachable},
+		{"ProFTPD that is full for everybody", &textproto.Error{Code: 530, Msg: "Sorry, the maximum number of allowed clients (30) are already connected."}, wire.CodeRemoteUnreachable},
+		{"ftp server with too many users", &textproto.Error{Code: 530, Msg: "Too many users logged in, closing control connection"}, wire.CodeRemoteUnreachable},
+		{"ftp server that locks an account", &textproto.Error{Code: 530, Msg: "Maximum number of login attempts exceeded."}, wire.CodeRemoteAuthFailed},
+		{"ftp account that is locked", &textproto.Error{Code: 530, Msg: "Account locked: maximum number of failed logins reached."}, wire.CodeRemoteAuthFailed},
 		{"sftp request not sent", fmt.Errorf("failed to send packet: %w", io.EOF), wire.CodeRemoteUnreachable},
 		{"ssh cut at its start", fmt.Errorf("couldn't connect SSH: %w", fmt.Errorf("ssh: handshake failed: %w", io.EOF)), wire.CodeRemoteUnreachable},
 

@@ -5,6 +5,7 @@ package acceptance
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -30,7 +31,10 @@ type realServer struct {
 	program string
 	// command returns the arguments. own is a folder for the files of the server itself, and write puts one there and
 	// returns its path.
-	command func(root, own, port string, write func(name, content string) string) []string
+	command command
+	// needs is a file beside the program without which it cannot do this.
+	needs   string
+	ports   int // how many it needs besides its own, right after that
 	typ     string
 	path    string // the root of the connection
 	options map[string]string
@@ -38,7 +42,9 @@ type realServer struct {
 	showsLinks bool
 }
 
-func smbServer(more, share string) func(root, own, port string, write func(name, content string) string) []string {
+type command func(root, own, port string, write func(name, content string) string) []string
+
+func smbServer(more, share string) command {
 	return func(root, own, port string, write func(name, content string) string) []string {
 		settings := "[global]\nserver role = standalone server\nmap to guest = Bad User\nguest account = " + currentUser().Username +
 			"\ninterfaces = 127.0.0.1/8\nbind interfaces only = yes\nrpc start on demand helpers = no\ndisable netbios = yes" +
@@ -55,34 +61,45 @@ var realServers = map[string]realServer{
 	"Samba": {program: "smbd", typ: "smb", path: "data", command: smbServer("", ""), showsLinks: true},
 	"Samba with wide links": {program: "smbd", typ: "smb", path: "data",
 		command: smbServer("smb3 unix extensions = no\nunix extensions = no\nallow insecure wide links = yes\n", "wide links = yes\n")},
-	"vsftpd": {program: "vsftpd", typ: "ftp", options: map[string]string{"user": "anonymous"}, showsLinks: true,
-		command: func(root, own, port string, write func(name, content string) string) []string {
-			me := currentUser().Username
-			return []string{write("conf", strings.Join([]string{
-				"listen=YES", "listen_address=127.0.0.1", "listen_port=" + port, "background=NO", "run_as_launching_user=YES",
-				"anonymous_enable=YES", "no_anon_password=YES", "anon_root=" + root, "write_enable=YES", "anon_upload_enable=YES",
-				"anon_mkdir_write_enable=YES", "anon_other_write_enable=YES", "anon_world_readable_only=NO", "anon_umask=077",
-				"seccomp_sandbox=NO", "secure_chroot_dir=" + own, "ftp_username=" + me, "nopriv_user=" + me, "",
-			}, "\n"))}
-		}},
-	"ProFTPD": {program: "proftpd", typ: "ftp", showsLinks: true,
-		command: func(root, own, port string, write func(name, content string) string) []string {
-			me := currentUser()
-			group, err := user.LookupGroupId(me.Gid)
-			if err != nil {
-				panic(err)
-			}
-			const password = "$1$filebrid$DQWcjMXJGZND9eTUchnRE1" // real-pass-1
-			users := write("users", fmt.Sprintf("nobody-here:%s:%s:%s::%s:/bin/sh\n", password, me.Uid, me.Gid, root))
-			program, _ := exec.LookPath("proftpd")
-			return []string{"-n", "-q", "-c", write("conf", strings.Join([]string{
-				"<IfModule mod_dso.c>", "ModulePath " + filepath.Join(filepath.Dir(program), "../lib/proftpd"),
-				"LoadModule mod_ls.c", "LoadModule mod_xfer.c", "</IfModule>",
-				"ServerType standalone", "DefaultAddress 127.0.0.1", "SocketBindTight on", "Port " + port, "UseIPv6 off",
-				"User " + me.Username, "Group " + group.Name, "AuthOrder mod_auth_file.c", "AuthUserFile " + users, "RequireValidShell off",
-				"WtmpLog off", "TransferLog none", "SystemLog " + own + "/log", "ScoreboardFile " + own + "/board", "PidFile " + own + "/pid", "",
-			}, "\n"))}
-		}},
+	"vsftpd":  {program: "vsftpd", typ: "ftp", options: map[string]string{"user": "anonymous"}, showsLinks: true, command: vsftpd()},
+	"ProFTPD": {program: "proftpd", typ: "ftp", showsLinks: true, command: proftpd()},
+}
+
+func vsftpd(more ...string) command {
+	return func(root, own, port string, write func(name, content string) string) []string {
+		me := currentUser().Username
+		return []string{write("conf", strings.Join(append([]string{
+			"listen=YES", "listen_address=127.0.0.1", "listen_port=" + port, "background=NO", "run_as_launching_user=YES",
+			"anonymous_enable=YES", "no_anon_password=YES", "anon_root=" + root, "write_enable=YES", "anon_upload_enable=YES",
+			"anon_mkdir_write_enable=YES", "anon_other_write_enable=YES", "anon_world_readable_only=NO", "anon_umask=077",
+			"seccomp_sandbox=NO", "secure_chroot_dir=" + own, "ftp_username=" + me, "nopriv_user=" + me, "",
+		}, more...), "\n"))}
+	}
+}
+
+func proftpd(more ...string) command {
+	return func(root, own, port string, write func(name, content string) string) []string {
+		me := currentUser()
+		group, err := user.LookupGroupId(me.Gid)
+		if err != nil {
+			panic(err)
+		}
+		const password = "$1$filebrid$DQWcjMXJGZND9eTUchnRE1" // real-pass-1
+		users := write("users", fmt.Sprintf("nobody-here:%s:%s:%s::%s:/bin/sh\n", password, me.Uid, me.Gid, root))
+		return []string{"-n", "-q", "-c", write("conf", strings.Join(append([]string{
+			"<IfModule mod_dso.c>", "ModulePath " + modulesOf("proftpd", "../lib/proftpd"),
+			"LoadModule mod_ls.c", "LoadModule mod_xfer.c", "</IfModule>",
+			"ServerType standalone", "DefaultAddress 127.0.0.1", "SocketBindTight on", "Port " + port, "UseIPv6 off",
+			"User " + me.Username, "Group " + group.Name, "AuthOrder mod_auth_file.c", "AuthUserFile " + users, "RequireValidShell off",
+			"WtmpLog off", "TransferLog none", "SystemLog " + own + "/log", "ScoreboardFile " + own + "/board", "PidFile " + own + "/pid", "",
+		}, more...), "\n"))}
+	}
+}
+
+// modulesOf returns the folder with the modules of a program, which is beside it.
+func modulesOf(program, folder string) string {
+	program, _ = exec.LookPath(program)
+	return filepath.Join(filepath.Dir(program), folder)
 }
 
 func currentUser() *user.User {
@@ -96,6 +113,13 @@ func currentUser() *user.User {
 // start starts the server on a folder and connects an engine to it.
 func (s realServer) start(e *engine) *place {
 	e.t.Helper()
+	p, _ := s.startBehind(e, nil)
+	return p
+}
+
+// startBehind is start for a server that the engine reaches through a cable, if there is one. That has the same port at another address.
+func (s realServer) startBehind(e *engine, through *cable) (*place, *realProcess) {
+	e.t.Helper()
 	program, err := exec.LookPath(s.program)
 	if err != nil {
 		e.t.Skip(err)
@@ -103,46 +127,38 @@ func (s realServer) start(e *engine) *place {
 	if s.program == "smbd" && runtime.GOOS == "darwin" {
 		e.t.Skip("the smbd of macOS is another program")
 	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(program), s.needs)); err != nil {
+		e.t.Skip(err)
+	}
 	root := e.t.TempDir()
 	mark := "mark-" + strconv.FormatUint(rand.Uint64(), 36)
 	put(e.t, root, map[string]string{mark: ""})
 	for range 5 {
-		own, port := e.t.TempDir(), strconv.Itoa(20000+rand.IntN(10000)) // none of them can choose a free one itself
-		command := exec.Command(program, s.command(root, own, port, func(name, content string) string {
+		own, port := e.t.TempDir(), 20000+rand.IntN(10000) // none of them can choose a free one itself
+		host := "127.0.0.1"
+		if through != nil {
+			host = behindCable
+			if err := through.lay(e.t, port, s.ports); err != nil {
+				e.t.Log(err)
+				continue
+			}
+		}
+		r := &realProcess{t: e.t, program: program, port: strconv.Itoa(port)}
+		r.args = s.command(root, own, r.port, func(name, content string) string {
 			name = filepath.Join(own, name)
-			if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
-				e.t.Fatal(err)
-			}
+			write(e.t, name, []byte(content))
 			return name
-		})...)
-		input, err := command.StdinPipe() // Samba ends when this does
-		if err == nil {
-			err = command.Start()
-		}
-		if err != nil {
-			e.t.Fatal(err)
-		}
-		ended := make(chan struct{})
-		go func() { _ = command.Wait(); close(ended) }()
-		e.t.Cleanup(func() {
-			_ = input.Close()
-			_ = command.Process.Kill()
-			<-ended
 		})
-		for hasEnded := false; !hasEnded; {
-			if c, err := net.Dial("tcp", "127.0.0.1:"+port); err == nil {
-				_ = c.Close()
-				break
-			}
-			select {
-			case <-ended: // perhaps somebody else has the port
-				hasEnded = true
-			case <-time.After(20 * time.Millisecond):
-			}
+		e.t.Cleanup(r.stop)
+		if !r.start() { // perhaps somebody else has the port
+			continue
 		}
-		options := map[string]string{"host": "127.0.0.1", "port": port, "user": "nobody-here", "pass": "real-pass-1"}
+		options := map[string]string{"user": "nobody-here", "pass": "real-pass-1"}
+		if s.typ != "webdav" {
+			options["host"], options["port"] = host, r.port
+		}
 		for name, value := range s.options {
-			options[name] = value
+			options[name] = strings.ReplaceAll(value, "ADDRESS", host+":"+r.port)
 		}
 		p := &place{engine: e, root: root, connection: e.add(s.typ, s.path, options), remote: true, untidy: true}
 		// Another program can have the port, and then this is not the folder of the test.
@@ -151,14 +167,74 @@ func (s realServer) start(e *engine) *place {
 			if err := os.Remove(p.disk(mark)); err != nil {
 				e.t.Fatal(err)
 			}
-			return p
+			return p, r
 		}
+		e.t.Logf("%s: %+v, %v", s.program, listing.Entries, err)
 		if err := e.do(http.MethodDelete, "/v1/connections/"+p.connection, nil, nil); err != nil {
 			e.t.Fatal(err)
 		}
 	}
 	e.t.Fatalf("%s has not started", s.program)
+	return nil, nil
+}
+
+const behindCable = "127.0.0.2"
+
+// lay lets the cable lead to the same ports of this computer, the first one and as many more as a server needs.
+func (c *cable) lay(t *testing.T, port, more int) error {
+	for last := port + more; port <= last; port++ {
+		l, err := net.Listen("tcp", net.JoinHostPort(behindCable, strconv.Itoa(port)))
+		if err != nil {
+			return err
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		c.lead(l, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	}
 	return nil
+}
+
+// realProcess is the process of a real server. It can be started again at the same place.
+type realProcess struct {
+	t       *testing.T
+	program string
+	args    []string
+	port    string
+	command *exec.Cmd
+	input   io.Closer
+	ended   chan struct{}
+}
+
+// start waits until the server listens. It returns false if it has ended before.
+func (r *realProcess) start() bool {
+	r.t.Helper()
+	r.command = exec.Command(r.program, r.args...)
+	var err error
+	if r.input, err = r.command.StdinPipe(); err == nil { // Samba ends when this does
+		err = r.command.Start()
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	command, ended := r.command, make(chan struct{})
+	r.ended = ended
+	go func() { _ = command.Wait(); close(ended) }()
+	for {
+		if c, err := net.Dial("tcp", "127.0.0.1:"+r.port); err == nil {
+			_ = c.Close()
+			return true
+		}
+		select {
+		case <-r.ended:
+			return false
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+func (r *realProcess) stop() {
+	_ = r.input.Close()
+	_ = r.command.Process.Kill()
+	<-r.ended
 }
 
 // atEveryRealServer runs a test with each server that is installed, and an engine for each.
