@@ -11,17 +11,21 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/net/webdav"
 
 	"github.com/dogukanveziroglu/filebridge/internal/client"
 	"github.com/dogukanveziroglu/filebridge/internal/home"
@@ -369,6 +373,168 @@ func addServer(t *testing.T, folder string, server *testssh.Server) (id string, 
 		t.Fatalf("add: %+v", r)
 	}
 	return added.ID, r
+}
+
+// startWithWebDAV starts an engine and connects it to a folder of a server on which filebridge deletes no folder for good.
+func startWithWebDAV(t *testing.T) (f *fakeEngine, connection, remote string) {
+	t.Helper()
+	folder, remote := t.TempDir(), t.TempDir()
+	server := httptest.NewServer(&webdav.Handler{FileSystem: webdav.Dir(remote), LockSystem: webdav.NewMemLS()})
+	t.Cleanup(server.Close)
+	initStore(t, folder)
+	startEngine(t, folder)
+	f = &fakeEngine{home: folder}
+	var added wire.Connection
+	r := f.run(t, "dav-pass-1\n", "connections", "add", "webdav", "--label", "NAS", "--json", "-o", "url="+server.URL, "-o", "user=me", "--secret", "pass")
+	if r.code != exitOK || json.Unmarshal([]byte(r.out), &added) != nil {
+		t.Fatalf("add: %+v", r)
+	}
+	return f, added.ID, remote
+}
+
+// wants runs a command that has to end with this code.
+func (f *fakeEngine) wants(t *testing.T, code int, args ...string) result {
+	t.Helper()
+	r := f.run(t, "", args...)
+	if r.code != code {
+		t.Fatalf("%q: want the code %d, got %+v", args, code, r)
+	}
+	return r
+}
+
+// offered returns the command that comes after a text.
+func (f *fakeEngine) offered(t *testing.T, r result, text string) []string {
+	t.Helper()
+	_, command, isThere := strings.Cut(r.out, text+" with: filebridge --home "+f.home+" ")
+	command, _, _ = strings.Cut(command, "\n")
+	if !isThere {
+		t.Fatalf("no command after %q: %+v", text, r)
+	}
+	return strings.Fields(command)
+}
+
+// binnedAt returns what the trash has, by its old place.
+func (f *fakeEngine) binnedAt(t *testing.T) map[string]wire.TrashEntry {
+	t.Helper()
+	var page wire.Trash
+	if err := json.Unmarshal([]byte(f.wants(t, exitOK, "trash", "--json").out), &page); err != nil {
+		t.Fatal(err)
+	}
+	all := map[string]wire.TrashEntry{}
+	for _, e := range page.Entries {
+		all[e.Path] = e
+	}
+	return all
+}
+
+// On some servers, filebridge deletes nothing for good. Whoever runs what each command names next, and deletes there what it
+// says, has nothing left in the trash and in its list. Nobody says to delete anything before filebridge has looked.
+func TestOriginalsThatAreDeletedOnTheServer(t *testing.T) {
+	f, connection, remote := startWithWebDAV(t)
+	target := t.TempDir()
+	writeTree(t, filepath.Join(remote, "docs"), 3)
+	r := f.run(t, "", "mv", connection+":docs", target)
+	_, place, _ := strings.Cut(r.out, "In the trash: "+connection+":")
+	place, _, _ = strings.Cut(place, "\n")
+	if r.code != exitOK || !strings.HasPrefix(place, ".filebridge-trash/") {
+		t.Fatalf("mv: %+v", r)
+	}
+	contains(t, "mv", r.out, "It looks at them once more, and then says what to delete on the server itself.\n", "!delete the folder", "!forget")
+	next := func(text string) []string { return f.offered(t, r, text) }
+	_, move, _ := strings.Cut(strings.Join(next("Put them back"), " "), "restore ")
+	if r = f.run(t, "", append(next("To free that space, begin"), "--yes")...); r.code != exitError {
+		t.Errorf("the look: %+v", r)
+	}
+	contains(t, "the look", r.out, "cannot delete 1 thing for good there yet:\n  "+connection+":"+place+"/docs\n")
+	forget := next("Then take it off the list")
+	// Whoever comes back later reads the same.
+	r = f.run(t, "", "transfers", move)
+	contains(t, "after the look", r.out, "In the trash: "+connection+":"+place+"\n", "on the server itself, and nothing beside it:\n  "+connection+":"+place+"/docs\nOnce", "!trash empty")
+	if later := next("Once that is done, take them off the list"); !slices.Equal(later, forget) {
+		t.Errorf("got the command %q, want %q", later, forget)
+	}
+	if err := os.RemoveAll(filepath.Join(remote, filepath.FromSlash(place), "docs")); err != nil {
+		t.Fatal(err)
+	}
+	if r = f.run(t, "", forget...); r.code != exitOK || !strings.HasPrefix(r.out, connection+":docs/, in the trash at "+connection+":"+place+"/docs\n") {
+		t.Errorf("%q: %+v", forget, r)
+	}
+	if r := f.run(t, "", "trash"); r.out != "Nothing is in the trash.\n" {
+		t.Errorf("the list has %+v", r)
+	}
+}
+
+// Somebody takes an original off the list, because he wants to keep what a program has written into it. No text may name the
+// folder that it is in: whoever deletes that on the server loses it.
+func TestOriginalOffTheListIsNotDeletedOnTheServer(t *testing.T) {
+	f, connection, remote := startWithWebDAV(t)
+	writeTree(t, filepath.Join(remote, "docs"), 2)
+	writeTree(t, filepath.Join(remote, "papers"), 2)
+	r := f.wants(t, exitOK, "mv", connection+":docs", connection+":papers", t.TempDir())
+	move := f.offered(t, r, "Put them back")[2]
+	entries := f.binnedAt(t)
+	late := filepath.Join(remote, filepath.FromSlash(entries["docs"].Place), "late.txt")
+	if err := os.WriteFile(late, []byte("only here"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.wants(t, exitError, "trash", "empty", "--transfer", move, "--yes")
+	f.wants(t, exitOK, "trash", "forget", entries["docs"].ID)
+
+	r = f.wants(t, exitOK, "transfers", move)
+	contains(t, "after that", r.out, "on the server itself, and nothing beside it:\n  "+connection+":"+entries["papers"].Place+"\nOnce that is done", "!/docs\n", "!folder")
+	if err := os.RemoveAll(filepath.Join(remote, filepath.FromSlash(entries["papers"].Place))); err != nil {
+		t.Fatal(err)
+	}
+	f.wants(t, exitOK, f.offered(t, r, "Once that is done, take them off the list")...)
+	contains(t, "at the end", f.wants(t, exitOK, "transfers", move).out, "!take up", "!trash forget")
+	if text, err := os.ReadFile(late); string(text) != "only here" {
+		t.Errorf("the only version has %q, %v", text, err)
+	}
+}
+
+// A folder was moved with the trash that was in it, and an original in there has something new. An erase of everything leaves
+// the folder then, so nobody offers it. As soon as that original is off the list, nothing but these texts tells of it.
+func TestSomethingNewInsideOfAnOriginal(t *testing.T) {
+	f, connection, _ := startWithWebDAV(t)
+	from := t.TempDir()
+	for _, isForgotten := range []bool{true, false} {
+		folder := filepath.Join(from, fmt.Sprintf("docs %t", isForgotten))
+		writeTree(t, folder, 2)
+		writeTree(t, filepath.Join(folder, "log"), 1)
+		f.wants(t, exitOK, "mv", filepath.Join(folder, "log"), connection+":")
+		at := func(path string) string { return strings.TrimPrefix(filepath.ToSlash(path), "/") }
+		log := f.binnedAt(t)[at(folder)+"/log"]
+		if err := os.WriteFile(filepath.Join("/", filepath.FromSlash(log.Place), "late.txt"), []byte("only here"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.wants(t, exitError, "trash", "empty", "--yes")
+
+		r := f.wants(t, exitOK, "mv", folder, connection+":")
+		log, docs := f.binnedAt(t)[at(folder)+"/log"], f.binnedAt(t)[at(folder)]
+		const look = "Something inside of them can be nowhere else. Look at it before you delete them for good:\n  "
+		contains(t, "mv", r.out, look+placeNow(log)+" (", "written after it was copied", "!trash empty")
+		later := f.wants(t, exitOK, "transfers", f.offered(t, r, "Put them back")[2])
+		contains(t, "later", later.out, look+placeNow(log)+" (", "!trash empty")
+		remove := f.offered(t, later, "If you do not need that, delete them for good")
+		if want := []string{"trash", "delete", docs.ID}; !slices.Equal(remove, want) {
+			t.Errorf("got the command %q, want %q", remove, want)
+		}
+
+		if isForgotten {
+			r = f.wants(t, exitOK, "trash", "forget", log.ID)
+			contains(t, "forget", r.out, "Taken off the list: 1\nSomething of that is inside of this, which is still in the list. If you delete this for good, it goes too:\n  "+placeNow(docs)+" (", "\"filebridge trash empty\" leaves it.")
+			contains(t, "the move around it", f.wants(t, exitOK, "transfers", docs.Transfer).out, "Look at them before you delete them for good.", "!trash empty")
+			f.wants(t, exitSkipped, "trash", "empty", "--yes")
+			if text, err := os.ReadFile(filepath.Join("/", filepath.FromSlash(log.Place), "late.txt")); string(text) != "only here" {
+				t.Errorf("the only version has %q, %v", text, err)
+			}
+			continue
+		}
+		f.wants(t, exitOK, append(remove, "--yes")...)
+		if _, err := os.Lstat(filepath.Join("/", filepath.FromSlash(docs.Place))); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("after the command that was offered: %v", err)
+		}
+	}
 }
 
 // Files go to a server and back, with everything a user meets on the way.

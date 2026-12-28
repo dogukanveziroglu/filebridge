@@ -205,6 +205,11 @@ func (s *Service) refresh(ctx context.Context, r *run, t transfer, it *item, cau
 	case found.Kind != wire.File:
 		return wire.Errorf(wire.CodeNotAFolder, "%q is no longer a file", shown(it.source))
 	}
+	if t.takesAway() && unknownOf(found) != "" { // the original is compared with these later
+		if found, err = s.lookAt(ctx, r, it.source); err != nil {
+			return cause
+		}
+	}
 	it.size, it.mtime = found.Size, found.MTime
 	// If the disk of the target is gone, the file has to wait and not fail.
 	if gone := s.needTarget(ctx, r, t); gone != nil {
@@ -260,7 +265,7 @@ func named(u upload, receipt Receipt) []statement {
 // settle finishes an upload that was interrupted. If it was verified, it only needs its
 // final name. Otherwise its rest is deleted, and its item begins again. For a marker, it is time to
 // go away.
-func (s *Service) settle(r *run) {
+func (s *Service) settle(ctx context.Context, r *run) {
 	var u upload
 	var it item
 	var t transfer
@@ -287,6 +292,9 @@ func (s *Service) settle(r *run) {
 	switch {
 	case u.step == toErase:
 		s.settleErase(r, it, u)
+		return
+	case it.isOriginal():
+		s.settleOriginal(ctx, r, t, it, u)
 		return
 	case u.step != byCopy:
 		s.settleMove(r, t, it, u)

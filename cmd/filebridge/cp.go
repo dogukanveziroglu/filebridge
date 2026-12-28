@@ -290,13 +290,21 @@ func (a *app) finish(ctx context.Context, operation wire.Operation, t wire.Trans
 	if t.Name != "" {
 		text = "it was not renamed"
 	}
+	done, failed, total := t.Files.Done, t.Files.Failed, t.Files.Total
+	mayLeaveOut := (operation == wire.OperationCopy || operation == wire.OperationMove) && t.Name == ""
+	if o := t.Originals; o != nil {
+		// All files can have arrived, and an original has stayed all the same.
+		done, failed, total = o.Done, failed+o.Failed, o.Total
+		mayLeaveOut = t.OnConflict == wire.Skip
+	}
 	switch {
+	case t.State == wire.TransferCancelled && t.Originals != nil && done == total: // the server was at the last ones
+		return errors.New("the transfer was cancelled, but everything had gone by then")
 	case t.State != wire.TransferFinished:
 		return errors.New(text)
-	case t.Files.Done == t.Files.Total:
+	case done == total:
 		return nil
-	case (operation == wire.OperationCopy || operation == wire.OperationMove) && t.Name == "" &&
-		t.Files.Failed == 0 && t.Files.Done+t.Files.Skipped == t.Files.Total:
+	case mayLeaveOut && failed == 0 && done+t.Files.Skipped == total:
 		// A link in a folder that is copied every night must not look like a full disk, or soon nobody looks
 		// any more.
 		return endedError{"nothing has failed, but " + count(t.Files.Skipped, "thing was", "things were") + " skipped", exitSkipped}

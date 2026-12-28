@@ -62,11 +62,11 @@ packages() { go test $RACE -count=1 -timeout 25m -v ${wrapper:+-exec "$wrapper"}
 # two. This only decides who gets which test: if it is wrong, one computer is done later than the others.
 seconds='
 internal/queue:
-TestUnmountAtEveryPoint 344 TestReplaceCrashAtEveryPoint 330 TestCrashAtEveryPoint 185 TestReplaceWithoutTheDisk 145 TestRealBackend 135
+TestMoveAwayCrashAtEveryPoint 400 TestUnmountAtEveryPoint 344 TestReplaceCrashAtEveryPoint 330 TestCrashAtEveryPoint 185 TestReplaceWithoutTheDisk 145 TestRealBackend 135
 TestMoveCrashAtEveryPoint 129 TestMoveModel 118 TestDoubtModel 110 TestEraseCancelAtEveryPoint 88 TestReplaceModel 39
 TestEraseLostAnswerAtEveryPoint 33 TestEraseCrashAtEveryPoint 31 TestModel 51 TestLostAnswer 37 TestDeleteManyFiles 33 TestSameCopySeveralTimes 25 TestInTheWay 23 TestManyFilesOfOneFolder 21
 TestPauseAndCancelMoves 16 TestManyInTheWay 13 TestMoveWithoutTheDatabase 13 TestReasonBetweenTwoTries 11
-TestUnmountBeforeTheRename 10 TestDamagedList 10
+TestUnmountBeforeTheRename 10 TestDamagedList 10 TestStopAtEveryPointOfTheSecondHalf 65 TestOriginalsModel 30 TestMoveAwayInTheWay 20
 
 internal/acceptance:
 TestUploadsBreakOffOnGuardedServers 40 TestRoundTripOnGuardedServers 21 TestServersWithFewConnections 16
@@ -76,6 +76,12 @@ TestKilledDuringAMove 620 TestKilledDuringACopy 380 TestPutBackAfterACancelledRe
 TestPutBackLater 160 TestMoveRenameDeleteAndPutBack 150 TestCopyInAllDirections 150 TestCutConnectionDuringACopy 110
 TestNoSpaceOnTheDisk 75 TestMoveToADiskThatIsNotMounted 60 TestTransfersInEachOthersWay 55 TestNoSpaceOnTheServer 50
 TestCorruptedUploads 50 TestTransfersAfterARestart 40
+TestMoveBetweenConnections 90 TestMovesBetweenConnectionsInTheWay 50 TestExitCodesOfMovesBetweenConnections 30
+TestWrittenIntoAnOriginalInTheTrash 30 TestOriginalsThatChangeMeanwhileStay 30 TestCopyIsGoneBeforeItsOriginal 20
+TestMoveOfAFolderWithATrash 20 TestMoveToANameThatIsTakenElsewhere 20
+TestAnswerAboutAnOriginalIsLost 218 TestSourceIsEditedDuringAMove 140 TestKilledDuringAMoveToAnotherConnection 111
+TestAllTroubleAtOnceDuringAMove 105 TestConnectionBreaksAtTheSameRequest 83 TestFrozenTargetWhileTheOriginalsGo 66
+TestNoSpaceAtTheTargetOfAMove 38 TestCutConnectionsDuringAMoveBetweenServers 30
 '
 
 # share prints the tests of a folder that are for one of several computers, the longest first. Each test goes to
@@ -139,7 +145,11 @@ programs() { # NUMBER OF
 			TestUnmountedDisk TestNoSpaceOnTheDisk TestCopyWaitsForTheVault TestFirstStartOnADesktop TestVaultThatDoesNotAnswer \
 			TestFolderWithAMountedDiskStays TestMoveToADiskThatIsNotMounted TestDiskInTheTrashStays TestDiskThatWasInTheTrash \
 			TestDiskThatIsMountedMeanwhile TestTrashOnADiskThatIsNotMounted TestTrashOnADiskThatCannotBeWritten \
-			TestPartThatCannotBeDeletedOnThisComputer TestPartThatCannotBeDeleted TestAccessListOfAReplacedFile
+			TestPartThatCannotBeDeletedOnThisComputer TestPartThatCannotBeDeleted TestAccessListOfAReplacedFile \
+			TestMoveBetweenConnections TestNothingIsCopiedOfWhatCannotGo TestCopyIsGoneBeforeItsOriginal TestExitCodesOfMovesBetweenConnections \
+			TestEmptyTheTrashOfOneMove TestWrittenIntoAnOriginalInTheTrash TestMovesBetweenConnectionsInTheWay \
+			TestOriginalsThatChangeMeanwhileStay TestMoveBetweenTwoWaysToOneFolder TestLinksOnAServerGoWithoutWhatTheyLeadTo \
+			TestMoveBetweenConnectionsWithAMountedDisk TestMoveFromRealServers TestMoveToRealServers
 	fi
 }
 
@@ -155,7 +165,12 @@ rcl() { # [HALF]
 			TestEraseWhenADiskComesAlong TestEraseOnAFullDisk TestEraseOnSMB TestEraseWithADiskOnSMB \
 			TestEraseOnAFullDiskOverSMB TestEraseWithDisksOnWebDAV TestEraseOnRealApache \
 			TestEraseOnFTP/real_vsftpd TestEraseOnFTP/real_proftpd \
-			TestReplaceWithAFault TestReplaceAnOpenFile TestReplaceKeepsTheAccessList
+			TestReplaceWithAFault TestReplaceAnOpenFile TestReplaceKeepsTheAccessList \
+			TestDeadNames
+		local server
+		for server in openssh samba apache vsftpd proftpd; do
+			need rcl TestOriginalsLookTheSameInTheTrash/$server TestTrashOnlyToFindOut/$server TestTrashInAClosedFolder/$server
+		done
 	fi
 }
 

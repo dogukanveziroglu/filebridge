@@ -533,6 +533,10 @@ func TestConnectionBreaksAgainAndAgain(t *testing.T) {
 	}
 }
 
+// away is a folder for what a test takes out of the trash of a load. It is as deep as that of the operation. The engine
+// moves folders up before it empties them, and in a place that is less deep, a link in one of them would leave the test.
+const away = "some/where/else"
+
 // halted runs a test while the engine stands still in the middle of an erase, and lets it go on after that.
 func (p *place) halted(test func(l *load), after func(id string, l *load)) {
 	p.t.Helper()
@@ -569,17 +573,18 @@ func (p *place) halted(test func(l *load), after func(id string, l *load)) {
 func TestFolderIsTakenOutOfTheTrash(t *testing.T) {
 	atEveryPlace(t, func(t *testing.T, p *place) {
 		left := 0
+		put(t, p.root, map[string]string{path.Dir(away) + "/": ""})
 		p.halted(func(l *load) {
 			left = filesIn(t, p.disk(l.trash))
-			if err := os.Rename(p.disk(l.trash), p.disk("rescued")); err != nil {
+			if err := os.Rename(p.disk(l.trash), p.disk(away)); err != nil {
 				t.Fatal(err)
 			}
 		}, func(id string, l *load) {
 			tr := p.finished(id)
-			now := filesIn(t, p.disk("rescued"))
+			now := filesIn(t, p.disk(away))
 			t.Logf("%d files were rescued, and %d are still there", left, now)
-			// What is under way is lost, but not more.
-			if lost := left - now; lost > left/10 {
+			// What is under way is lost, but not more. Over SFTP these are 32 requests, however few files are left.
+			if lost := left - now; lost > max(left/10, 32) {
 				t.Errorf("%d of %d files that were rescued are gone", lost, left)
 			}
 			if tr.Files.Failed == 0 {
@@ -592,11 +597,12 @@ func TestFolderIsTakenOutOfTheTrash(t *testing.T) {
 				}
 			}
 			// When it is there again, the list still knows everything.
-			if err := os.Rename(p.disk("rescued"), p.disk(l.trash)); err != nil {
+			if err := os.Rename(p.disk(away), p.disk(l.trash)); err != nil {
 				t.Fatal(err)
 			}
 			p.finished(p.empty())
 			p.awaitGone("things/.filebridge-trash")
+			l.before.anyTime(path.Dir(away))
 			p.want(l.before.without(t, append(pathsOf(l.chosen), slices.Sorted(maps.Keys(l.kept))...)...))
 			p.wantTrash(nil)
 		})
@@ -614,7 +620,6 @@ func pathsOf(entries []wire.TrashEntry) (paths []string) {
 func TestFoldersAreExchangedForLinksMeanwhile(t *testing.T) {
 	t.Parallel()
 	p := onThisComputer(start(t), t.TempDir())
-	const away = "some/where/else" // as deep as before, so that the links in them do not leave the test
 	var precious tree
 	var rescued []string
 	p.halted(func(l *load) {

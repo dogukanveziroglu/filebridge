@@ -22,10 +22,11 @@ func (a *app) trashCommand() *cobra.Command {
 		Use:   "trash [CONNECTION]",
 		Short: "Show what is in the trash, put it back, or delete it for good",
 		Long: `Show what is in the trash, the newest first: where it was, and where it is now. "deleted" stands
-for what somebody has deleted with filebridge, and "replaced" for the old version of a file whose
-name "filebridge cp --replace" or "--update" has given to a new one. With --deleted or --replaced,
-show only these. With the ID of a connection, show only what was there. On this computer, that is
-"local".
+for what somebody has deleted with filebridge, "moved" for the original of something that was moved to
+another connection, and "replaced" for the old version of a file whose name "filebridge cp --replace" or
+"--update" has given to a new one. With --deleted, show what was deleted or moved, and with --replaced
+only old versions. With --transfer, show only what one transfer has put there, also if it was removed
+from the list. With the ID of a connection, show only what was there. On this computer, that is "local".
 
 All of it stays here also when its transfer is removed from the list. It takes up space until it is
 deleted for good, with "filebridge trash empty" or "filebridge trash delete".`,
@@ -74,13 +75,21 @@ func connectionIn(args []string) (*string, error) {
 	return &args[0], nil
 }
 
-// filterFlags adds the options that choose between what was deleted and what was replaced. The function that it
-// returns reads them and the connection.
+// filterFlags adds the options that choose between what was deleted, what was replaced, and what one transfer has put
+// into the trash. The function that it returns reads them and the connection.
 func filterFlags(c *cobra.Command) func(args []string) (wire.TrashFilter, error) {
 	var deleted, replaced bool
-	c.Flags().BoolVar(&deleted, "deleted", false, "only what somebody has deleted")
+	var transfer string
+	c.Flags().BoolVar(&deleted, "deleted", false, "only what somebody has deleted, or moved to another connection")
 	c.Flags().BoolVar(&replaced, "replaced", false, "only the old versions of files that a copy has replaced")
+	c.Flags().StringVar(&transfer, "transfer", "", "only what the transfer with this `ID` has put there")
 	return func(args []string) (which wire.TrashFilter, err error) {
+		if c.Flags().Changed("transfer") {
+			if transfer == "" { // a variable that a script has not set
+				return which, usageError{errors.New("the ID of the transfer is empty")}
+			}
+			which.Transfer = &transfer
+		}
 		switch {
 		case deleted && replaced:
 			return which, usageError{errors.New("only one of --deleted and --replaced is possible; without them, it is about both")}
@@ -99,9 +108,11 @@ func (a *app) transfersRestoreCommand() *cobra.Command {
 	var detach bool
 	c := &cobra.Command{
 		Use:   "restore ID",
-		Short: "Put back what a transfer has deleted",
+		Short: "Put back what a transfer has deleted or moved to another connection",
 		Long: `Put back everything that a transfer has put into the trash and that is still there. That is a
 transfer of its own. For single things, see "filebridge trash".
+
+After a move to another connection, these are the originals. The copies stay where they are.
 
 This is not possible for a copy that has replaced files: the new ones would stay. "filebridge trash
 --replaced" shows the old versions, which can be put back one by one.
@@ -109,11 +120,31 @@ This is not possible for a copy that has replaced files: the new ones would stay
 The exit code is 1 if anything was not put back. It is still in the trash then.`,
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.transfer(cmd.Context(), wire.OperationRestore, transferPath(args[0], "/restore"), nil, detach)
+			ctx := cmd.Context()
+			t, answer, err := a.begin(ctx, wire.OperationRestore, transferPath(args[0], "/restore"), nil)
+			if err != nil {
+				return err
+			}
+			err = a.finish(ctx, wire.OperationRestore, t, answer, detach)
+			if !detach && !a.json {
+				a.sayWhereCopiesAre(ctx, args[0])
+			}
+			return err
 		},
 	}
 	detachFlag(c, &detach)
 	return c
+}
+
+// sayWhereCopiesAre reminds of the copies after the originals of a move are back. For another transfer it says nothing,
+// and also if the move is not in the list any more.
+func (a *app) sayWhereCopiesAre(ctx context.Context, id string) {
+	longer, cancel := outlive(ctx)
+	defer cancel()
+	var moved wire.Transfer
+	if _, err := a.call(longer, http.MethodGet, transferPath(id, ""), nil, &moved); err == nil && moved.Originals != nil && moved.Target != nil {
+		say(a.out, "The copies stay at %s\n", printTarget(moved))
+	}
 }
 
 // trashPath is the route for one page of the trash. The first one has an empty cursor.
@@ -127,6 +158,9 @@ func trashPath(which wire.TrashFilter, cursor string) string {
 	}
 	if which.Replaced != nil {
 		query.Set("replaced", strconv.FormatBool(*which.Replaced))
+	}
+	if which.Transfer != nil {
+		query.Set("transfer", *which.Transfer)
 	}
 	if cursor != "" {
 		query.Set("cursor", cursor)
@@ -171,7 +205,7 @@ func (a *app) listTrash(ctx context.Context, which wire.TrashFilter) error {
 			if e.Size != nil {
 				size = formatSize(*e.Size)
 			}
-			say(w, "%s\t%s\t%s\t%s\t%s\t%s%s\n", e.ID, whatHappened(e.Replaced), e.DeletedAt.Local().Format(timeFormat), size, oldPlace(e), placeNow(e), notes(e))
+			say(w, "%s\t%s\t%s\t%s\t%s\t%s%s\n", e.ID, whatHappened(e), e.DeletedAt.Local().Format(timeFormat), size, oldPlace(e), placeNow(e), notes(e))
 		}
 		if page.Next == nil {
 			break
@@ -189,11 +223,25 @@ func (a *app) listTrash(ctx context.Context, which wire.TrashFilter) error {
 }
 
 // whatHappened says why something is in the trash.
-func whatHappened(replaced bool) string {
-	if replaced {
+func whatHappened(e wire.TrashEntry) string {
+	switch {
+	case e.Replaced:
 		return "replaced"
+	case e.MovedTo != nil:
+		return "moved"
 	}
 	return "deleted"
+}
+
+// whatMatches says the same for everything that a filter lets through, in which nil stands for all.
+func whatMatches(replaced *bool) string {
+	switch {
+	case replaced == nil:
+		return "deleted, moved or replaced"
+	case *replaced:
+		return "replaced"
+	}
+	return "deleted or moved"
 }
 
 // oldPlace says where something in the trash was.
@@ -208,6 +256,18 @@ func oldPlace(e wire.TrashEntry) string {
 // placeNow says where it is now.
 func placeNow(e wire.TrashEntry) string {
 	return printPlace(wire.Location{Connection: e.Connection, Path: e.Place})
+}
+
+// hasToBeSeen reports whether there can be something at the place of an entry that nobody has seen yet, such as something new
+// in the original of a move. For these the engine knows it. Of everything else, an erase has found it.
+func hasToBeSeen(e wire.TrashEntry) bool {
+	return e.Unproven || e.MovedTo == nil && e.Mark != ""
+}
+
+// hasToBeRead reports whether the user has to read of an entry before it goes for good, also if it is inside of what was chosen.
+// The engine wants to hear of everything that is something else than before.
+func hasToBeRead(e wire.TrashEntry) bool {
+	return e.Unproven || e.Mark != ""
 }
 
 // notes says what somebody has to know before he does something with an entry.
@@ -227,7 +287,13 @@ func notes(e wire.TrashEntry) string {
 	if e.Holds > 0 {
 		all = append(all, count(e.Holds, "more thing of this list is inside of it", "more things of this list are inside of it"))
 	}
-	if e.Problem != nil {
+	// Such an original may be the only one that has what is new in it. That it has a copy would say the opposite.
+	if e.MovedTo != nil && !e.Unproven {
+		all = append(all, "its copy went to "+printPlace(*e.MovedTo))
+	}
+	if e.Unproven && e.Problem != nil {
+		all = append(all, e.Problem.Message)
+	} else if e.Problem != nil {
 		all = append(all, "the last try has failed: "+e.Problem.Message)
 	}
 	if len(all) == 0 {

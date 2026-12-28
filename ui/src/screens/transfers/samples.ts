@@ -28,6 +28,7 @@ export function aTransfer(change: Partial<Transfer> = {}): Transfer {
     scanned: true,
     files: counts(2, 2),
     bytes: { total: 3_000_000, done: 3_000_000 },
+    originals: null,
     speed: 0,
     eta: null,
     warnings: [],

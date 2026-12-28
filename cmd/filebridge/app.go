@@ -27,7 +27,7 @@ const (
 	exitError          = 1 // something has failed, or was stopped or cancelled
 	exitUsage          = 2
 	exitAlreadyRunning = 3
-	exitSkipped        = 4 // cp and mv have come to their end, and nothing has failed, but something was left out
+	exitSkipped        = 4 // cp, mv and trash empty have come to their end, and nothing has failed, but something was left out
 )
 
 // app is one run of the program.
@@ -55,6 +55,11 @@ type endedError struct {
 }
 
 func (e endedError) Error() string { return e.text }
+
+// staysError is why the engine has begun nothing, if that is no failure: everything that is left has to stay for now.
+type staysError struct{ error }
+
+func (e staysError) Unwrap() error { return e.error }
 
 // run runs the program and returns its exit code.
 func run(ctx context.Context, args []string, in *os.File, out, errOut io.Writer) int {
@@ -163,6 +168,10 @@ func (a *app) report(ctx context.Context, err error) int {
 		say(a.errOut, "filebridge: interrupted\n")
 		return exitError
 	}
+	if e, ok := errors.AsType[staysError](err); ok {
+		a.report(ctx, e.error)
+		return exitSkipped
+	}
 	if e, ok := errors.AsType[usageError](err); ok {
 		say(a.errOut, "filebridge: %s\nSee: filebridge help\n", e)
 		return exitUsage
@@ -199,7 +208,12 @@ func (a *app) report(ctx context.Context, err error) int {
 		say(a.errOut, "This is about the option: %s\n", e.Details.Field)
 	}
 	if e.Details != nil && e.Details.Transfer != "" {
-		say(a.errOut, "The other transfer: %s\nGive it up with: %s\n", a.command("transfers", e.Details.Transfer), a.command("transfers", "cancel", e.Details.Transfer))
+		say(a.errOut, "The other transfer: %s\n", a.command("transfers", e.Details.Transfer))
+		// One that was cancelled can still wait for the end of something, and nobody can give it up once more.
+		var other wire.Transfer
+		if _, err := a.call(ctx, http.MethodGet, transferPath(e.Details.Transfer, ""), nil, &other); err != nil || !hasEnded(other) {
+			say(a.errOut, "Give it up with: %s\n", a.command("transfers", "cancel", e.Details.Transfer))
+		}
 	}
 	return exitError
 }

@@ -31,6 +31,11 @@ import (
 
 // EraseTrash makes a transfer that deletes entries of the trash for good.
 func (s *Service) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Transfer, error) {
+	if e.All != nil {
+		if err := checkFilter(e.All.TrashFilter); err != nil {
+			return wire.Transfer{}, err
+		}
+	}
 	if e.All != nil && (len(e.IDs) > 0 || e.Holds != nil || e.Marks != nil) { // whoever has chosen some things does not mean all of them
 		return wire.Transfer{}, wire.Errorf(wire.CodeBadRequest, "either some things can be deleted for good, or all, but not both").WithField("ids")
 	}
@@ -63,7 +68,7 @@ func (s *Service) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Trans
 		q := request{transfer: transfer{operation: wire.OperationErase}, chosen: firstPlaces(rows)}
 		for _, e := range rows {
 			q.items = append(q.items, item{
-				how: toErase, state: queued, kind: e.kind, size: e.size, mtime: e.mtime, trash: e.n,
+				how: toErase, state: queued, kind: e.kind, size: e.fileSize(), mtime: e.mtime, trash: e.n,
 				source: e.at(), targetPath: above(e.at()).Path, inside: inside[e.at()],
 			})
 		}
@@ -77,9 +82,16 @@ func (s *Service) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Trans
 }
 
 // checkRead returns an error if an erase has found something else at the place of one of the entries, or of one that goes
-// along with them, and the user has not read of it. The number of what goes along does not say that: it stays the same.
+// along with them, or if something in it can be nowhere else, and the user has not read of it. To choose it says that somebody
+// has looked. The number of what goes along does not say that: it stays the same.
 func checkRead(tx *sql.Tx, rows []trashRow, read map[string]string) error {
-	found, err := list(tx, scanTrash, "SELECT "+trashColumns+" FROM trash WHERE upload = 0 AND (news IS NOT NULL OR problem ->> '$.code' = 'changed') ORDER BY n")
+	doubts, err := findDoubts(tx)
+	if err != nil {
+		return err
+	}
+	// All that can have a mark, see toRead.
+	found, err := list(tx, scanTrash, "SELECT "+trashColumns+` FROM trash WHERE upload = 0
+		AND (news IS NOT NULL OR problem ->> '$.code' = 'changed' OR forgotten <> '' OR moved_to IS NOT NULL AND seal = ?) ORDER BY n`, noSeal)
 	if err != nil {
 		return err
 	}
@@ -88,8 +100,9 @@ func checkRead(tx *sql.Tx, rows []trashRow, read map[string]string) error {
 		chosen[e.n] = true
 	}
 	for _, e := range found {
-		if (chosen[e.n] || goesAlong(e)) && e.shownMark() != read[e.id] {
-			return wire.Errorf(wire.CodeChanged, "something was found out about %q since you have looked at the trash, so nothing was deleted: %s", shown(e.was()), e.toRead().Message)
+		isUnclear := doubts.about(e) != nil
+		if (chosen[e.n] || goesAlong(e)) && e.shownMark(isUnclear) != read[e.id] {
+			return wire.Errorf(wire.CodeChanged, "something was found out about %q since you have looked at the trash, so nothing was deleted: %s", shown(e.was()), e.toRead(isUnclear).Message)
 		}
 	}
 	return nil
@@ -258,11 +271,13 @@ func selectTrash(tx *sql.Tx, which wire.TrashFilter, seen *count) (all selection
 	})
 	matches := func(e trashRow) bool {
 		return (which.Before == nil || e.createdAt.UnixMilli() < which.Before.UnixMilli()) &&
-			(which.Replaced == nil || e.replaced == *which.Replaced) && (seen == nil || seen.isOlder(e))
+			(which.Replaced == nil || e.replaced == *which.Replaced) && (which.Transfer == nil || e.transferID == *which.Transfer) &&
+			(seen == nil || seen.isOlder(e))
 	}
+	isUnproven := unproven(rows)
 	isLeft := make([]bool, len(rows))
 	for i, e := range rows {
-		if isLeft[i] = e.upload != 0 || !matches(e) || doubts.about(e) != nil || isBusy(above(e.at())); !isLeft[i] {
+		if isLeft[i] = e.upload != 0 || !matches(e) || isUnproven[e.at()] || doubts.about(e) != nil || isBusy(above(e.at())); !isLeft[i] {
 			all.rows = append(all.rows, e)
 		}
 	}
@@ -282,8 +297,8 @@ func selectTrash(tx *sql.Tx, which wire.TrashFilter, seen *count) (all selection
 		follows = isCounted
 	}
 	for _, e := range all.rows {
-		if e.kind == file && e.size != nil {
-			all.totals.Bytes += *e.size
+		if size := e.shownSize(); size != nil {
+			all.totals.Bytes += *size
 		} else {
 			all.totals.Unsized++
 		}
@@ -404,7 +419,7 @@ func everything(tx *sql.Tx, which wire.AllTrash) ([]trashRow, error) {
 	case all.busy != nil:
 		return nil, all.busy
 	case all.totals.Left > 0:
-		return nil, wire.Errorf(wire.CodeBadRequest, "nobody knows whether all of what is in the trash has got there; look at these things, and choose them one by one")
+		return nil, wire.Errorf(wire.CodeBadRequest, "nobody knows whether all of what is in the trash has got there, or whether its copy is good; look at these things, and choose them one by one")
 	}
 	return nil, wire.Errorf(wire.CodeBadRequest, "there is nothing in the trash to delete for good")
 }
@@ -492,7 +507,7 @@ type erasure struct {
 	things []*thing
 	names  map[string]*thing
 	whole  bool            // see Erase
-	asks   bool            // whether it only asks what is gone
+	asks   bool            // whether it only asks what is gone, of the things that nobody can see
 	news   []*thing        // those that have ended, which nobody has written down yet
 	noted  time.Time       // when somebody has tried that last
 	fails  bool            // whether that has failed
@@ -514,11 +529,23 @@ func (e *erasure) read(tx *sql.Tx, which string) (missing []*thing, err error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := list(tx, scanTrash, "SELECT "+trashColumns+" FROM trash WHERE "+isInside, inside(e.folder)...)
+	args, whole := inside(e.folder), true
+	if e.first == e.last && len(items) == 1 {
+		// There can be thousands of others in the folder, and each one has a step of its own.
+		for _, th := range items {
+			args = inside(wire.Location{Connection: e.folder.Connection, Path: th.place})
+		}
+		hasOthers, err := has(tx, "SELECT 1 FROM trash WHERE "+isInside+" AND NOT ("+isInside+")", append(inside(e.folder), args...)...)
+		if err != nil {
+			return nil, err
+		}
+		whole = !hasOthers
+	}
+	rows, err := list(tx, scanTrash, "SELECT "+trashColumns+" FROM trash WHERE "+isInside, args...)
 	if err != nil {
 		return nil, err
 	}
-	e.things, e.names, e.whole = nil, map[string]*thing{}, true
+	e.things, e.names, e.whole = nil, map[string]*thing{}, whole
 	entries := map[string]int{} // by place
 	for _, row := range rows {
 		entries[row.place]++
@@ -559,7 +586,7 @@ func (s *Service) eraseFolder(ctx context.Context, r *run) {
 		if it, err = r.begin(tx, queued); err != nil {
 			return err
 		}
-		if e.group, err = findGroup(tx, it.transfer, r.folder, it.n); err != nil {
+		if e.group, err = findStep(tx, it.transfer, r.folder, it.n); err != nil {
 			return err
 		}
 		all, err = e.doubts(tx)
@@ -578,8 +605,15 @@ func (s *Service) eraseFolder(ctx context.Context, r *run) {
 		return
 	}
 	answers, err := s.askAbout(ctx, r, all, it.attempts >= len(retryPauses))
+	var seals map[int64]sealed
 	if err == nil {
-		err = s.beginErase(r, it, &e, answers)
+		seals, err = s.readSeals(ctx, r, e.group)
+	}
+	if err == nil {
+		// What nobody can look at must not go, also if it is there again a moment later. So the server is only asked
+		// whether it is gone.
+		e.asks = seals[it.trash].isMissing
+		err = s.beginErase(r, it, &e, answers, seals)
 	}
 	if err != nil {
 		if !errors.Is(err, errWaits) {
@@ -616,8 +650,8 @@ func (e *erasure) doubts(tx *sql.Tx) (some doubts, err error) {
 
 // beginErase writes down what the server is about to be asked for. From then on, a part of each folder can
 // be gone, and of everything inside of it. Before that, it writes down what has turned out about the doubts.
-func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer) error {
-	busy, moved := false, (*doubt)(nil)
+func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer, seals map[int64]sealed) error {
+	busy, isNew, moved := false, false, (*doubt)(nil)
 	err := s.writeNews(r, e, func(tx *sql.Tx) (err error) {
 		if busy, err = has(tx, "SELECT 1 FROM uploads WHERE target_connection = ? AND target_key = ?", e.folder.Connection, key(e.folder.Path, true)); err != nil || busy {
 			return err
@@ -634,7 +668,31 @@ func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer) erro
 			return err
 		}
 		e.hasNews(from...)
-		claim := e.change("state = 'copying', starts = starts + (n <> ?)", []any{it.n}, "state = 'queued' AND (not_before <= ? OR n = ?) AND "+transferIsActive, time.Now().UnixMilli(), it.n)
+		left, err := findDoubts(tx)
+		if err != nil {
+			return err
+		}
+		if _, err := e.read(tx, "state = 'queued'"); err != nil {
+			return err
+		}
+		// By now, an original can be inside of a thing at which nobody has looked. What has turned out about the doubts is
+		// kept, so the next try looks at it. What stays anyway needs no look.
+		isNew = slices.ContainsFunc(e.things, func(th *thing) bool {
+			return th.isUnread(seals) && th.unseen(answers) == nil && th.refuse(e.folder, left) == nil
+		})
+		if isNew {
+			e.things = nil
+			return nil
+		}
+		// A step is about the things that nobody can see, or about the others. What cannot be seen says nothing about those.
+		hidden := []int64{}
+		for n, now := range seals {
+			if now.isMissing {
+				hidden = append(hidden, n)
+			}
+		}
+		claim := e.change("state = 'copying', starts = starts + (n <> ?)", []any{it.n}, "state = 'queued' AND (not_before <= ? OR n = ?) AND "+transferIsActive+
+			" AND (trash IN (SELECT value FROM json_each(?))) = ?", time.Now().UnixMilli(), it.n, packJSON(hidden), e.asks)
 		result, err := tx.Exec(claim.query, claim.args...)
 		if err != nil {
 			return err
@@ -646,12 +704,14 @@ func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer) erro
 		if err != nil {
 			return err
 		}
-		left, err := findDoubts(tx)
-		if err != nil {
-			return err
-		}
 		for _, th := range e.things {
-			if err := cmp.Or(th.unseen(answers), th.refuse(e.folder, left)); err != nil {
+			why := cmp.Or(th.unseen(answers), th.refuse(e.folder, left))
+			if why == nil {
+				if why, err = th.compareSeals(tx, seals, s.payload); err != nil {
+					return err
+				}
+			}
+			if err := why; err != nil {
 				th.end(false, err)
 				e.news = append(e.news, th)
 			}
@@ -668,6 +728,9 @@ func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer) erro
 			return nil
 		}
 		for _, th := range e.things {
+			if e.asks {
+				break // which deletes nothing
+			}
 			if err := th.mark(tx); err != nil {
 				return err
 			}
@@ -680,7 +743,7 @@ func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer) erro
 	case err != nil:
 		e.upload, e.things, e.news = 0, nil, nil
 		return err
-	case busy:
+	case busy, isNew:
 		return s.wait(r, it)
 	case moved != nil:
 		return moved.errBusy()
@@ -692,7 +755,7 @@ func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer) erro
 // folder. So that goes first.
 func (e *erasure) hasTheWay(tx *sql.Tx) (bool, error) {
 	// Hardly any folder has such things, and with the plus the items are only read if one has.
-	return has(tx, "SELECT 1 FROM trash WHERE "+isInside+` AND behind > ? AND behind < ?
+	return has(tx, "SELECT 1 FROM trash WHERE "+isInside+` AND behind <> '' AND behind > ? AND behind < ?
 		AND +n IN (SELECT trash FROM items WHERE transfer = ? AND state IN ('queued', 'copying'))`,
 		append(inside(e.folder), e.folder.Path+"/", e.folder.Path+"0", e.transfer)...) // which comes after the slash
 }
@@ -798,9 +861,15 @@ func (th *thing) unmark(tx *sql.Tx) error {
 func (s *Service) finishErase(ctx context.Context, r *run, it item, e *erasure) {
 	err := s.erase(ctx, r, e)
 	changes := s.lookAgain(ctx, r, e)
+	if e.asks && !e.begun && wire.CodeOf(err) == wire.CodeCannotErase {
+		err = s.lookOnceMore(ctx, r, e)
+	}
 	if isRefused(err) && !e.begun {
 		for _, th := range e.things {
-			s.ended(ctx, r, e, th, false, err)
+			if !th.hasEnded { // also if the server was only asked
+				th.end(false, err)
+				e.news = append(e.news, th)
+			}
 		}
 		err = nil
 	}
@@ -812,6 +881,23 @@ func (s *Service) finishErase(ctx context.Context, r *run, it item, e *erasure) 
 		return
 	}
 	s.release(r, e, changes...)
+}
+
+// lookOnceMore looks at the things that nobody could see, where the server cannot say what is gone. A single look can miss
+// one. Each one that is missing has its end, and the error is about the others.
+func (s *Service) lookOnceMore(ctx context.Context, r *run, e *erasure) (err error) {
+	for _, th := range e.things {
+		switch _, lookErr := s.lookAt(ctx, r, th.at()); {
+		case isMissing(lookErr):
+			th.end(false, wire.Errorf(wire.CodePathNotFound, "%q is not at its place in the trash", shown(th.was())))
+			e.news = append(e.news, th)
+		case lookErr != nil:
+			return lookErr
+		default: // so the next try compares it
+			err = wire.Errorf(wire.CodeRemoteError, "the server has not shown %q for a moment", shown(th.was()))
+		}
+	}
+	return err
 }
 
 // isRefused is true for errors of Erase after which certainly nothing has happened, and no request is at work.
@@ -828,7 +914,7 @@ func (s *Service) erase(ctx context.Context, r *run, e *erasure) error {
 	call := Erase{Folder: e.folder, Operation: operationIn(e.folder.Path), Whole: e.whole, Ask: e.asks}
 	for _, th := range e.things {
 		_, name := split(th.place)
-		one := Erased{ID: th.id, Name: name, Size: th.size, MTime: th.mtime}
+		one := Erased{ID: th.id, Name: name, Size: th.fileSize(), MTime: th.mtime}
 		if kind := shownKind(th.kind); kind != nil {
 			one.Kind = *kind
 		}
@@ -1036,7 +1122,7 @@ func (s *Service) writeEnd(tx *sql.Tx, th *thing, gone map[int64]bool) error {
 	// Nothing tries it again by itself: what could not be deleted once is looked at by the user.
 	return exec(tx,
 		sqlf("UPDATE items SET state = ?, attempts = attempts + ?, error = ?, not_before = 0, starts = 0 WHERE n = ?", state, attempts, reason, th.item),
-		sqlf("UPDATE trash SET problem = ? WHERE n = ?", reason, th.n))
+		sqlf("UPDATE trash SET "+newProblem("?1")+" WHERE n = ?2", reason, th.n))
 }
 
 // keepNews writes down that an erase has found something else at the place of some entries, if their problem says that. This comes
@@ -1127,7 +1213,7 @@ func (s *Service) release(r *run, e *erasure, more ...statement) {
 	most := len(retryPauses)
 	err := s.writeNews(r, e, nil, append(more,
 		sqlf("DELETE FROM uploads WHERE n = ?", e.upload),
-		sqlf("UPDATE trash SET problem = given_up.error FROM (SELECT trash, error FROM items WHERE "+inGroup+" AND state IN ('copying', 'queued') AND attempts > ?) AS given_up WHERE trash.n = given_up.trash",
+		sqlf("UPDATE trash SET "+newProblem("given_up.error")+" FROM (SELECT trash, error FROM items WHERE "+inGroup+" AND state IN ('copying', 'queued') AND attempts > ?) AS given_up WHERE trash.n = given_up.trash",
 			append(e.args(), most)...),
 		keepNews("n IN (SELECT trash FROM items WHERE "+inGroup+" AND state IN ('copying', 'queued') AND attempts > ?)", append(e.args(), most)...),
 		e.change("starts = iif(state = 'copying', 0, starts), state = iif(attempts > ?, 'failed', 'queued')", []any{most},
@@ -1151,6 +1237,17 @@ func (s *Service) settleErase(r *run, it item, u upload) {
 	if err != nil {
 		return
 	}
+	// The originals of a move that nobody has begun with have a step of their own, which looks at them before anything else.
+	// Only a folder has a mark that says so, see mark. A request for anything else can be on its way.
+	e.things = slices.DeleteFunc(e.things, func(th *thing) bool {
+		isLeft := slices.ContainsFunc(th.inside, func(e trashRow) bool { return e.isCompared(true) }) || canHold(th.kind) && th.isCompared(false)
+		if isLeft {
+			_, name := split(th.place)
+			delete(e.names, name)
+			e.whole = false
+		}
+		return isLeft
+	})
 	r.silent = true // if there is no answer about the folder, the connection can work all the same, and is asked by itself
 	err = s.erase(s.ctx, r, &e)
 	if waits(wire.CodeOf(err)) && !errors.As(err, new(held)) && !errors.Is(err, ErrAtWork) && u.tries >= len(retryPauses) {
@@ -1172,7 +1269,8 @@ func (s *Service) settleErase(r *run, it item, u upload) {
 }
 
 // ForgetEntries takes entries off the list of the trash, and touches no file. Only what has a problem may
-// go: everything else would stay where no list has it.
+// go: everything else would stay where no list has it. What is around something that can be nowhere else stays too, see
+// keepAround.
 func (s *Service) ForgetEntries(ctx context.Context, f wire.ForgetTrash) (forgotten wire.ForgottenTrash, err error) {
 	from := map[string]bool{} // the transfers with news
 	forgotten.Entries = []wire.TrashEntry{}
@@ -1191,10 +1289,13 @@ func (s *Service) ForgetEntries(ctx context.Context, f wire.ForgetTrash) (forgot
 			if err != nil {
 				return err
 			}
+			if err := e.keepAround(tx); err != nil {
+				return err
+			}
 			from[id] = true
 			left.add(e.at())
-			one := e.show()
-			one.Transfer, one.Unclear = id, doubts.about(e) != nil
+			one := e.show(doubts.about(e) != nil)
+			one.Transfer = id
 			forgotten.Entries = append(forgotten.Entries, one)
 		}
 		forgotten.Removed = len(rows)
@@ -1225,11 +1326,11 @@ func forgettable(tx *sql.Tx, f wire.ForgetTrash) ([]trashRow, error) {
 	if err != nil {
 		return nil, err
 	}
+	doubts, err := findDoubts(tx)
+	if err != nil {
+		return nil, err
+	}
 	if f.Missing {
-		doubts, err := findDoubts(tx)
-		if err != nil {
-			return nil, err
-		}
 		// What can also be at another place is not missing.
 		rows = slices.DeleteFunc(rows, func(e trashRow) bool { return e.problem.Code != wire.CodePathNotFound || doubts.about(e) != nil })
 	}
@@ -1247,7 +1348,7 @@ func forgettable(tx *sql.Tx, f wire.ForgetTrash) ([]trashRow, error) {
 		case err != nil && !f.Missing:
 			return nil, err
 		case err != nil:
-		case e.shownProblem() == nil:
+		case e.shownProblem(doubts.about(e) != nil) == nil:
 			return nil, wire.Errorf(wire.CodeBadRequest, "%q has no problem, so it stays in the list; put it back or delete it for good", shown(e.was())).WithField("ids")
 		default:
 			free = append(free, e)

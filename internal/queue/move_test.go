@@ -189,7 +189,6 @@ func TestRefusedMoves(t *testing.T) {
 			{"sources", wire.NewTransfer{Operation: wire.OperationDelete, Sources: wire.Sources(at(there, "filebridge-trash"))}},
 			{"sources", wire.NewTransfer{Operation: wire.OperationDelete, Sources: []wire.Source{{Location: at(there, "d"), Kind: "tree"}}}},
 			{"target", wire.NewTransfer{Operation: wire.OperationMove, Sources: d}},
-			{"target", wire.NewTransfer{Operation: wire.OperationMove, Sources: d, Target: new(at(here, "t"))}},
 			{"target", wire.NewTransfer{Operation: wire.OperationMove, Sources: d, Target: to("d")}},
 			{"target", wire.NewTransfer{Operation: wire.OperationMove, Sources: d, Target: to("d/sub")}},
 			{"target", wire.NewTransfer{Operation: wire.OperationDelete, Sources: d, Target: to("t")}},
@@ -364,6 +363,10 @@ func TestRefusedByTheServer(t *testing.T) {
 				it := one(t, b.items(tr.ID, ""))
 				if it.State != test.state || it.Attempts != test.attempts || it.Error != nil && it.Error.Code != test.code {
 					t.Errorf("%v: got %+v, %+v", test.err, it, it.Error)
+				}
+				// Without a reason of the server, another disk is only what is most likely. The disk can also be full.
+				if test.code == wire.CodeCannotMove && it.Error.Retryable == isDelete {
+					t.Errorf("deleted %v: whether another try can help is %v", isDelete, it.Error.Retryable)
 				}
 				if test.state == wire.ItemFailed {
 					if it.Trashed != nil || tr.InTrash != 0 || len(b.trash("")) != 0 {

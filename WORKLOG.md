@@ -292,6 +292,16 @@
 - **Tested** on OpenSSH, Samba, Apache, vsftpd, ProFTPD and Pure-FTPd: a file keeps its size and time when it goes to the trash, and a folder its names, kinds and sizes. The rest relies on that.
 - **Files:** `internal/rcl/transfer/move.go`, `trash.go`, `internal/rcl/listing.go`, `ftp_connection.go`, `smb_rename.go`, `internal/engine/own.go`
 
+## 2026-12-25 23:47 — Moving to another connection: the queue, the API and the commands
+- **Done:** `mv` works between two connections. Everything is copied and verified, and then the originals go to the trash beside them, a folder as a whole or not at all. They stay there until somebody deletes them for good (`trash empty --transfer ID`), and until then `transfers restore ID` puts them back.
+- **Rules:** three looks before an original goes and one after it. A rename without an answer is only asked about. An erase compares each original with what the last look has seen, and leaves what somebody has to look at, however often a script runs. Where filebridge cannot delete, it looks all the same before it tells anybody to delete by hand.
+- **Found by two rounds of reviews and the random test:** more than 50 points. The worst ones let an erase take the only version of a file: a file in a chosen folder was not compared, a server hid something for one request, a list had no times, and a file that was about to be copied once more counted as copied. Two erases never ended. All of it has a test now, or is in the list of accepted risks.
+- **Result:** 498 tests of the queue pass, and 9,900 random runs of the last version. With the built program: names of every kind, links, mounted disks, a full target, cut connections, an engine that is killed, and programs that write into the originals all the time.
+- **Changed for scripts:** `trash empty` ends with 4 if nothing has failed, but something stays because another transfer works with it or somebody has to look at it.
+- **Update:** the database gets a new version by itself. An older filebridge cannot open it any more.
+- **Next / open issue:** over SFTP, a link in an original is looked at as what it leads to, so work in that place makes the original count as changed.
+- **Files:** `internal/queue/original.go`, `erase.go`, `order.go`, `internal/state/schema.go`, `internal/api/`, `cmd/filebridge/mv.go`, `erase.go`, `internal/acceptance/between*_test.go`
+
 ## 2026-12-26 19:55 — A disk that goes in the first moment of a move
 - **Found (a test that failed once in about twenty runs on a busy computer; also in `main`):** if the disk of the target went away while the first files of a move were at work, up to eight of them failed with "does not exist", and only the others waited for the disk.
 - **Reason:** the place of the disk is written down when a move is made, but only for the built-in connection. For a connection that the user has made for a folder of this computer, which is the only kind on Windows, the first file wrote it down, and seven others had begun before.

@@ -76,7 +76,10 @@ func (s *Service) needTarget(ctx context.Context, r *run, t transfer) error {
 		}
 	}
 	// A copy has a marker later. Nothing else tells the folder of a move from the one below its disk.
-	if found != tracesGone && (!t.mount.Valid || !t.copies()) {
+	// Of a move to another connection, everything depends on the right folder, so there this counts until the first
+	// file is there.
+	isEmpty := t.takesAway() && found == noTrace && t.files.Done == 0
+	if found != tracesGone && (!t.mount.Valid || !t.copies() || isEmpty) {
 		if err := s.needSeen(ctx, r, t); err != nil {
 			return err
 		}
@@ -105,7 +108,9 @@ func (s *Service) hasSeen(r *run, t transfer) (seen bool) {
 }
 
 // needSeen makes sure that the target folder has what the client has seen in it. If that is gone, the
-// transfer waits until it is back or the user says that the folder is the right one, see Pause.
+// transfer waits until it is back or the user says that the folder is the right one, see Pause. A move to another
+// connection takes no such answer, because the originals would go too. Nothing is copied yet, so nothing is lost if the user
+// cancels it and asks again.
 func (s *Service) needSeen(ctx context.Context, r *run, t transfer) error {
 	if t.targetHas == "" {
 		return nil
@@ -116,6 +121,9 @@ func (s *Service) needSeen(ctx context.Context, r *run, t transfer) error {
 		return aboutTarget(err)
 	case found:
 		return s.emptied(r, t, userPaused, notEmptied)
+	case t.takesAway():
+		return s.waitForTarget(r, t, wire.Errorf(wire.CodePathNotFound,
+			"%q is not in the target folder any more, so another disk or none may be mounted; if the folder is the right one, cancel the move and ask for it again", t.targetHas))
 	case t.emptied == userPaused && t.state == active:
 		return s.write(r, func(tx *sql.Tx) error {
 			return exec(tx, sqlf("UPDATE transfers SET target_has = '', emptied = 0 WHERE n = ?", t.n))
@@ -295,7 +303,7 @@ const mostTraces = 4
 func someFiles(tx *sql.Tx, transfer int64) (paths []string, err error) {
 	for _, order := range []string{"DESC", "ASC"} {
 		some, err := list(tx, func(row scanner) (path string, err error) { return path, row.Scan(&path) },
-			"SELECT target_path FROM items INDEXED BY items_done WHERE transfer = ? AND state = 'done' AND kind = 'file' ORDER BY n "+order+" LIMIT ?", transfer, mostTraces)
+			"SELECT target_path FROM items INDEXED BY items_done WHERE transfer = ? AND state = 'done' AND kind = 'file' AND place >= 0 ORDER BY n "+order+" LIMIT ?", transfer, mostTraces)
 		if err != nil {
 			return nil, err
 		}
@@ -321,6 +329,9 @@ func (s *Service) waitForMarker(r *run, t transfer, marker string) error {
 	if marker != "" {
 		_, name := split(marker)
 		err = wire.Errorf(wire.CodePathNotFound, "the file %q, by which the transfer knows its target folder, is not there any more, so another disk or none may be mounted; if you have deleted the file yourself, pause the transfer and resume it", name)
+	}
+	if t.takesAway() && t.mount.String == "" { // see provesTarget
+		err = wire.Errorf(wire.CodePathNotFound, "%s; the originals stay where they are then", message(err))
 	}
 	defer s.setEmptied(t.id, true)
 	return s.waitForTarget(r, t, err)

@@ -145,6 +145,7 @@ func (s *Service) Create(ctx context.Context, n wire.NewTransfer) (wire.Transfer
 	}
 	for _, source := range n.Sources {
 		q.chosen = append(q.chosen, source.Location)
+		q.connections = appendNew(q.connections, source.Connection) // which tell the two kinds of moves apart
 	}
 	switch {
 	case q.copies():
@@ -154,6 +155,12 @@ func (s *Service) Create(ctx context.Context, n wire.NewTransfer) (wire.Transfer
 				target = join(target, name) // the planner decides whether it stays so
 			}
 			q.items = append(q.items, item{how: byCopy, state: stateScan, source: source.Location, targetPath: target})
+		}
+		if q.takesAway() {
+			q.originals = moves(q.transfer, n.Sources)
+			if err := s.noteDisk(ctx, &q.transfer, q.items); err != nil {
+				return wire.Transfer{}, err
+			}
 		}
 	default:
 		q.items = moves(q.transfer, n.Sources)
@@ -193,9 +200,17 @@ func (s *Service) add(ctx context.Context, prepare func(*sql.Tx) (request, error
 			return err
 		}
 		defer insert.Close()
-		for _, it := range q.items {
+		for i, it := range q.items {
 			it.transfer = q.n
 			if err := insert.QueryRow(it.values()...).Scan(&it.n); err != nil {
+				return err
+			}
+			if q.originals == nil {
+				continue
+			}
+			original := q.originals[i]
+			original.transfer, original.parent = q.n, it.n
+			if err := insert.QueryRow(original.values()...).Scan(&original.n); err != nil {
 				return err
 			}
 		}
@@ -229,11 +244,18 @@ func check(n *wire.NewTransfer) error {
 		n.Operation = wire.OperationCopy
 	}
 	conflicts := []string{wire.KeepBoth, wire.Skip}
+	isBetween := n.Operation == wire.OperationMove && n.Target != nil &&
+		slices.ContainsFunc(n.Sources, func(source wire.Source) bool { return source.Connection != n.Target.Connection })
 	switch n.Operation {
 	case wire.OperationCopy:
 		conflicts = append(conflicts, wire.Replace, wire.Update)
 	case wire.OperationMove:
-		conflicts = append(conflicts, wire.Fail)
+		switch {
+		case !isBetween:
+			conflicts = append(conflicts, wire.Fail)
+		case n.Name != "":
+			return refuse("name", "a move to another connection cannot give a new name; move it first, and then rename it")
+		}
 	case wire.OperationDelete:
 		// Whoever sends one of these means something else.
 		switch {
@@ -269,6 +291,9 @@ func check(n *wire.NewTransfer) error {
 	}
 	if strings.Contains(n.TargetHas, "/") {
 		return refuse("target_has", "target_has must be the name of something in the target folder")
+	}
+	if isBetween && slices.ContainsFunc(n.Sources, func(source wire.Source) bool { return source.Connection != n.Sources[0].Connection }) {
+		return refuse("sources", "everything that goes to another connection has to come from one connection; use one transfer for each")
 	}
 	var sources []wire.Source
 	seen := map[wire.Location]bool{}
@@ -388,7 +413,12 @@ func (s *Service) views(ctx context.Context, where string, args ...any) ([]wire.
 				return damaged(err)
 			}
 			v.Folders = foldersOf(t, v.Sources)
-			if t.operation == wire.OperationDelete {
+			if t.takesAway() {
+				if v.Originals, err = countOriginals(tx, t.n); err != nil {
+					return err
+				}
+			}
+			if t.operation == wire.OperationDelete || t.takesAway() {
 				err := tx.QueryRow("SELECT count(*) FROM trash WHERE transfer = ? AND upload = 0 AND erased = 0", t.n).Scan(&v.InTrash)
 				if err != nil {
 					return err
@@ -400,8 +430,17 @@ func (s *Service) views(ctx context.Context, where string, args ...any) ([]wire.
 			if t.moreWarnings > 0 {
 				v.Warnings = append(v.Warnings, fmt.Sprintf("Warnings that are not shown here: %d. All new names are listed by \"filebridge transfers %s\", and the log of the engine has all copies that could not be deleted.", t.moreWarnings, t.id))
 			}
-			if t.state == cancelled && !working[t.id] { // otherwise it is a matter of a moment
-				rests, err := list(tx, scanUpload, "SELECT "+uploadColumns+" FROM uploads WHERE transfer = ? ORDER BY item = 0, n", t.n)
+			// A pause does not end a rename that the server was asked for, and an unfinished copy goes on later. What a
+			// step still works with is known in a moment. But an original that was asked for is not where it was.
+			which := map[string]string{cancelled: "", paused: onlyOriginals}
+			if t.takesAway() && v.State == wire.TransferWaiting { // it can wait for its target for days
+				which[active] = onlyOriginals
+			}
+			if t.takesAway() && working[t.id] {
+				which[cancelled] = onlyOriginals
+			}
+			if which, isOpen := which[t.state]; isOpen && (which != "" && t.takesAway() || !working[t.id]) {
+				rests, err := list(tx, scanUpload, "SELECT "+uploadColumns+" FROM uploads WHERE transfer = ?"+which+" ORDER BY item = 0, n", t.n)
 				if err != nil {
 					return err
 				}
@@ -422,10 +461,17 @@ func (s *Service) views(ctx context.Context, where string, args ...any) ([]wire.
 	return views, err
 }
 
-// pending says what is left to do for an upload of a transfer that was cancelled.
-func (u upload) pending() string {
+// onlyOriginals leaves only what the server was asked to give another place.
+const onlyOriginals = " AND step = 'trash'"
+
+// pending says what is left to do for an upload of a transfer that was cancelled. isOriginal is true for something whose
+// copy went to another connection.
+func (u upload) pending(isOriginal bool) string {
 	if u.step == toErase {
 		return fmt.Sprintf("The server may still be deleting for good what was chosen in %q. What is left of it is known as soon as that has ended.", shown(u.Source))
+	}
+	if u.step == toTrash && isOriginal {
+		return fmt.Sprintf("It is not known yet whether %q got to the trash as it was copied. That is found out as soon as possible. Until then, look for it %s.", shown(u.Source), u.whereToLook())
 	}
 	if u.step != byCopy {
 		return fmt.Sprintf("It is not known yet whether %q was moved. That is found out as soon as possible. Until then, look for it %s.", shown(u.Source), u.whereToLook())
@@ -488,7 +534,8 @@ func (s *Service) view(t transfer, scanned bool) wire.Transfer {
 // Items returns one page of the files of a transfer. An empty state means all, and an empty
 // cursor the first page.
 func (s *Service) Items(ctx context.Context, id string, state wire.ItemState, cursor string) (wire.TransferItems, error) {
-	return s.page(ctx, id, "shown AND state <> 'unchanged'", state, cursor)
+	// An original has a line only if it has a problem. Until then, the one of its copy says everything.
+	return s.page(ctx, id, "shown AND state <> 'unchanged' AND (place >= 0 OR state = 'failed')", state, cursor)
 }
 
 // Chosen returns one page of what the user has chosen, with the names that it has got. The folders are there too, which
@@ -543,7 +590,7 @@ func (s *Service) page(ctx context.Context, id, which string, state wire.ItemSta
 			args = append(args, stored)
 		}
 		rows, err = list(tx, scanItem, query+" ORDER BY n LIMIT ?", append(args, pageSize+1)...)
-		if err != nil || len(rows) == 0 || t.operation != wire.OperationDelete {
+		if err != nil || len(rows) == 0 || t.operation != wire.OperationDelete && !t.takesAway() {
 			return err
 		}
 		_, err = list(tx, func(row scanner) (n int64, err error) {
@@ -566,8 +613,12 @@ func (s *Service) page(ctx context.Context, id, which string, state wire.ItemSta
 	defer s.mu.Unlock()
 	for _, it := range rows {
 		v := s.viewItem(t, it)
-		if place := trashed[it.n]; place != "" {
+		switch place := trashed[it.n]; {
+		case place != "":
 			v.Trashed = &wire.Location{Connection: it.source.Connection, Path: place}
+		case it.seen.Trashed && v.Error != nil: // somebody has put it back since, or has deleted it for good
+			v.Error = new(*v.Error)
+			v.Error.Message += " (it is not in the trash any more)"
 		}
 		if state == "" || v.State == state {
 			page.Items = append(page.Items, v)
@@ -583,6 +634,9 @@ func (s *Service) viewItem(t transfer, it item) wire.TransferItem {
 	}
 	if it.how != toTrash && it.how != toErase {
 		v.Target = new(it.goal(t))
+	}
+	if it.kind == tree {
+		v.Size = nil // that of the original of a move is known, but no other folder has one
 	}
 	switch it.state {
 	case committing, done:
@@ -657,9 +711,16 @@ func (s *Service) Pause(ctx context.Context, id string) (wire.Transfer, error) {
 // the target is deleted soon after. What has been moved or deleted so far stays at its new place, and
 // what is deleted for good is gone.
 func (s *Service) Cancel(ctx context.Context, id string) (wire.Transfer, error) {
-	return s.halt(ctx, id, sqlf("UPDATE transfers SET state = 'cancelled', finished_at = ? WHERE id = ? AND state IN ('active', 'paused')",
+	t, err := s.halt(ctx, id, sqlf("UPDATE transfers SET state = 'cancelled', finished_at = ? WHERE id = ? AND state IN ('active', 'paused')",
 		time.Now().UnixMilli(), id),
 		sqlf("DELETE FROM items WHERE state = 'unchanged' AND transfer = (SELECT n FROM transfers WHERE id = ? AND state = 'cancelled')", id)) // see finish
+	if err == nil { // what is still open does not wait for the target any more
+		s.mu.Lock()
+		delete(s.gates, id)
+		s.nudge()
+		s.mu.Unlock()
+	}
+	return t, err
 }
 
 func (s *Service) halt(ctx context.Context, id string, changes ...statement) (wire.Transfer, error) {
@@ -675,7 +736,7 @@ func (s *Service) interrupt(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for r := range s.runs {
-		if r.id == id && r.kind != settling {
+		if r.id == id && (r.kind != settling || r.looks) {
 			r.cancel()
 		}
 	}
@@ -690,19 +751,48 @@ func (s *Service) Resume(ctx context.Context, id string) (wire.Transfer, error) 
 // known of it is added.
 func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 	check := func(tx *sql.Tx, t transfer) error {
-		if t.state == cancelled || t.files.Failed == 0 {
+		if t.state == cancelled {
 			return nil
 		}
-		if canHelp, err := has(tx, "SELECT 1 FROM items WHERE transfer = ? AND "+failedAgain, t.n); err != nil {
+		which := "(" + failedAgain + " OR how = 'copy' AND kind = 'folder')"
+		if t.takesAway() {
+			// All that it still wants to take away, also if its copy is good.
+			which = "state <> 'skipped' AND n NOT IN (SELECT parent FROM items AS original WHERE transfer = ?1 AND place = -1 AND (state = 'done' OR " + isSettled + "))"
+		}
+		hasFailed, err := has(tx, "SELECT 1 FROM items INDEXED BY items_by_state WHERE transfer = ? AND state = 'failed'", t.n)
+		if err != nil || !hasFailed {
 			return err
-		} else if !canHelp && t.operation != wire.OperationErase {
+		}
+		// An original that has only stayed because of its files goes as soon as those are copied, and not before.
+		canHelp, err := has(tx, "SELECT 1 FROM items WHERE transfer = ? AND "+failedAgain+" AND NOT (place = -1 AND coalesce(error ->> '$.code', '') = 'not_copied')", t.n)
+		if err != nil {
+			return err
+		}
+		isDamaged, err := has(tx, "SELECT 1 FROM items WHERE transfer = ? AND state = 'failed' AND how = 'copy' AND NOT "+failedAgain, t.n)
+		if err != nil {
+			return err
+		}
+		if !canHelp && isDamaged {
 			return wire.Errorf(wire.CodeChanged, "another try would leave what has failed as it is, because something has its name at the target; look at that, delete it if it is no good, and copy the file again")
 		}
 		// Another transfer can have been made for the same things meanwhile. What has failed inside of
 		// a folder counts with the folder.
-		again, err := list(tx, scanItem, "SELECT "+itemColumns+" FROM items WHERE transfer = ? AND place = 0 AND parent = 0 AND ("+failedAgain+" OR how = 'copy' AND kind = 'folder')", t.n)
+		again, err := list(tx, scanItem, "SELECT "+itemColumns+" FROM items WHERE transfer = ?1 AND place = 0 AND parent = 0 AND "+which, t.n)
 		if err != nil {
 			return err
+		}
+		if t.takesAway() {
+			canTry, err := has(tx, "SELECT 1 FROM items AS original WHERE transfer = ? AND "+failedAgain+" AND NOT (place = -1 AND "+isSettled+")", t.n)
+			if err != nil {
+				return err
+			}
+			if !canTry { // it is in the trash, and another try would change nothing there
+				it, err := scanItem(tx.QueryRow("SELECT "+itemColumns+" FROM items INDEXED BY items_by_state WHERE transfer = ? AND state = 'failed' ORDER BY n LIMIT 1", t.n))
+				if err != nil {
+					return err
+				}
+				return wire.Errorf(wire.CodeChanged, "somebody has to look at what has failed first: %s", it.reason.Message)
+			}
 		}
 		if len(again) == 0 && t.operation == wire.OperationErase {
 			return wire.Errorf(wire.CodeChanged, "somebody has to look at what has failed first, so nothing was deleted; look at the trash, and choose it there again")
@@ -728,10 +818,19 @@ func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 		return exec(tx, append(q.takesAlong(), asked(t.n, " AND "+failedAgain))...)
 	}
 	return s.goOn(ctx, id, check,
-		sqlf(`UPDATE items SET state = iif(kind = 'file' OR how <> 'copy', 'queued', 'scan'), attempts = 0, renames = 0, not_before = 0, starts = 0, error = NULL, problem = NULL
-			WHERE `+failedAgain+` AND transfer = (SELECT n FROM transfers WHERE id = ? AND state <> 'cancelled')`, id),
+		// If something is to be copied again, all originals wait for that.
+		sqlf(waitAgain, id, id),
+		// In a move to another connection, everything that has failed below a chosen thing was found. So a folder is only
+		// missing at the target. An original that is certainly in the trash needs no other try.
+		sqlf(`UPDATE items AS original SET state = CASE
+				WHEN place = -1 THEN 'waits'
+				WHEN kind = 'file' OR how <> 'copy' THEN 'queued'
+				WHEN kind = 'folder' AND EXISTS (SELECT 1 FROM items AS other WHERE other.transfer = original.transfer AND other.place = -1) THEN 'make'
+				ELSE 'scan' END, attempts = 0, renames = 0, not_before = 0, starts = 0, error = NULL, problem = NULL,
+				seen = iif(place = -1, nullif(json_remove(seen, '$.trashed'), '{}'), seen)
+			WHERE `+failedAgain+` AND transfer = (SELECT n FROM transfers WHERE id = ? AND state <> 'cancelled') AND NOT (place = -1 AND `+isSettled+`)`, id),
 		sqlf(`UPDATE transfers SET state = 'active', finished_at = NULL WHERE id = ? AND state = 'finished'
-			AND EXISTS (SELECT 1 FROM items WHERE transfer = transfers.n AND state IN ('scan', 'queued'))`, id))
+			AND (EXISTS (SELECT 1 FROM items WHERE transfer = transfers.n AND state IN ('scan', 'make', 'queued')) OR EXISTS (`+readyOriginals+` = transfers.n))`, id))
 }
 
 // failedAgain are the items that another try is for. If something in the trash is not what the user has chosen to delete
@@ -741,10 +840,19 @@ func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 const failedAgain = `(state = 'failed' AND NOT (coalesce(error ->> '$.code', '') = 'changed' AND (how = 'erase' OR how = 'copy' AND
 	(SELECT on_conflict FROM transfers WHERE transfers.n = transfer) IN ('skip', 'update'))))`
 
+// waitAgain puts the originals back with which nobody has begun, if something else is copied again before. It looks for
+// that only once: a transfer can have thousands of originals and of files, and everybody else waits for the database.
+const waitAgain = `UPDATE items SET state = 'waits' WHERE place = -1 AND state = 'queued' AND transfer = (SELECT n FROM transfers WHERE id = ? AND state <> 'cancelled')
+	AND transfer IN (SELECT transfer FROM items INDEXED BY items_by_state WHERE transfer = (SELECT n FROM transfers WHERE id = ?) AND state = 'failed' AND place >= 0)`
+
+// isSettled is true for an original in the trash that somebody has looked at there. The rest is up to the user. If only a
+// part of an earlier try is there, see goesOn, the original can still go.
+const isSettled = `coalesce(original.seen ->> '$.trashed', 0) AND coalesce(original.seen ->> '$.tried', '') = '' AND EXISTS (SELECT 1 FROM trash WHERE trash.transfer = original.transfer AND trash.item = original.n AND trash.upload = 0)`
+
 // asked writes a transfer down as the last one that was asked to bring back what is in the trash, or to
 // delete it for good. Its items can be limited to some of them.
 func asked(transfer int64, some string) statement {
-	return sqlf("UPDATE trash SET restore = ?, problem = NULL WHERE n IN (SELECT trash FROM items WHERE transfer = ?"+some+")", transfer, transfer)
+	return sqlf("UPDATE trash SET restore = ?, problem = "+lastingProblem+" WHERE n IN (SELECT trash FROM items WHERE transfer = ?"+some+")", transfer, transfer)
 }
 
 // chosenBy has the entries that some erases were asked for, by the numbers of the transfers.
@@ -769,12 +877,19 @@ func (c chosenBy) has(tx *sql.Tx, transfer, entry int64) (bool, error) {
 // transfer. The entry can have what another erase has found at its place since, and other things can be inside of it.
 func (it item) isStillChosen(tx *sql.Tx, t transfer, e trashRow, chosen chosenBy) error {
 	isSame := e.news == nil || t.n > e.newsAfter // and not the times, because somebody can set the clock back
+	if e.erased == 0 {                           // otherwise there is nothing to compare any more
+		isOpen := e.movedTo != nil && e.news == nil && e.problem != nil && e.problem.Code == wire.CodeChanged // nobody has compared the original
+		isSame = isSame && !isOpen && e.forgotten == ""
+	}
 	// Something else has another kind. But the list can have had a link as a folder, see isLink, and of an unknown thing nobody
 	// can say more.
 	isSame = isSame && (it.kind == e.kind || it.kind == unknown || it.kind == tree && e.kind == string(wire.Link))
 	if e.kind == file || it.kind == file {
 		isSame = isSame && it.kind == e.kind && it.size != nil == (e.size != nil) && (it.size == nil || *it.size == *e.size) &&
 			it.mtime != nil == (e.mtime != nil) && (it.mtime == nil || isSameTime(*it.mtime, *e.mtime))
+	}
+	if !isSame && (e.movedTo != nil || e.forgotten != "") { // see lastingProblem and keepAround
+		return wire.Errorf(wire.CodeChanged, "somebody has to look at %q before it goes for good, so nothing was deleted; look at the trash, and choose it there again", shown(e.was()))
 	}
 	if !isSame {
 		return wire.Errorf(wire.CodeChanged, "something else is in the place of %q since it was chosen, so nothing was deleted; look at the trash, and choose it there again", shown(e.was()))

@@ -3,6 +3,7 @@ package queue
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -436,6 +437,16 @@ func TestDoubtsThatEnd(t *testing.T) {
 	})
 }
 
+// beforeNews and beforeMoves take the tables back to the version before each of these updates, the last one first.
+var (
+	beforeNews  = []string{"ALTER TABLE trash DROP COLUMN news", "ALTER TABLE trash DROP COLUMN news_at", "ALTER TABLE trash DROP COLUMN news_after"}
+	beforeMoves = []string{
+		"DROP INDEX trash_by_item", "DROP INDEX trash_behind",
+		"ALTER TABLE trash DROP COLUMN moved_to", "ALTER TABLE trash DROP COLUMN seal", "ALTER TABLE trash DROP COLUMN refused",
+		"ALTER TABLE trash DROP COLUMN forgotten", "ALTER TABLE trash DROP COLUMN more",
+	}
+)
+
 // The database is from a version that could not delete anything for good, and in which only the items knew of a
 // move that was given up.
 func TestDoubtsAfterAnUpdate(t *testing.T) {
@@ -452,10 +463,8 @@ func TestDoubtsAfterAnUpdate(t *testing.T) {
 		b.finish(b.restoreOne("k").ID)
 		b.prepare = func() {
 			b.prepare = nil
-			for _, statement := range []string{
-				// This version.
-				"ALTER TABLE trash DROP COLUMN news", "ALTER TABLE trash DROP COLUMN news_at", "ALTER TABLE trash DROP COLUMN news_after",
-				// The one before. The update replaces these triggers.
+			for _, statement := range slices.Concat(beforeMoves, beforeNews, []string{
+				// The one before that. The update replaces these triggers.
 				"DROP TRIGGER items_added", "CREATE TRIGGER items_added AFTER INSERT ON items BEGIN SELECT 1; END",
 				"DROP TRIGGER items_changed", "CREATE TRIGGER items_changed AFTER INSERT ON items BEGIN SELECT 1; END",
 				"DROP INDEX trash_by_upload", "ALTER TABLE trash DROP COLUMN replaced", "ALTER TABLE items DROP COLUMN replaced",
@@ -464,7 +473,7 @@ func TestDoubtsAfterAnUpdate(t *testing.T) {
 				"DROP TABLE doubts", "ALTER TABLE trash DROP COLUMN mtime", "ALTER TABLE trash DROP COLUMN erased", "ALTER TABLE trash DROP COLUMN problem",
 				"ALTER TABLE trash DROP COLUMN behind",
 				"PRAGMA user_version = 2",
-			} {
+			}) {
 				b.mustWrite(statement)
 			}
 			if err := b.db.Close(); err != nil {

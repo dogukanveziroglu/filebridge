@@ -609,7 +609,7 @@ Mountain Duck has no browser window and no transfer window, so its column is mos
 | T7 Search with the server's own index | - | yes: Google Drive, Dropbox, S3, Backblaze B2, OneDrive ([cd-browser]). [features] gives a different list | part: `drive` has a `query` command (`backend/drive/drive.go:3958`); nothing for the others | no | 5? |
 | T8 Browse the local disk | - | yes ([cd-browser]) | full: `local`, `core/disks` | no | 1 |
 | T9 New folder, new empty file | yes, in Finder | yes ([cd-browser]) | part: `operations/mkdir`; an empty file needs an upload | no | 1 |
-| T10 Rename, move, duplicate; cut, copy and paste | yes, in Finder | yes ([cd-browser]) | full: `operations/movefile`, `operations/copyfile`, `sync/move` | no | 1 |
+| T10 Rename, move, duplicate; cut, copy and paste | yes, in Finder | yes ([cd-browser]) | full: `operations/movefile`, `operations/copyfile`, `sync/move` | no: new names and moves, also to another connection, are built (`TestMovesInBrowser`, `TestBetweenInBrowser`), but these tests do not name the row yet. Missing: duplicate, cut and paste, object stores as a source | 1 |
 | T11 Ask before renaming or moving; name pattern for duplicates | - | expert settings ([cd-browser]) | nothing | no | 5? |
 | T12 Delete to the service's trash | - | Google Drive ([cd-browser]); iRODS by its own setting ([irods]) | full where the service has a trash; the default differs per backend, for example `use_trash` (`backend/drive/drive.go:370`) and `hard_delete` (`backend/onedrive/onedrive.go:308`) | no | 1 |
 | T13 Folder delete, move and copy with one request where the server can | yes, table in [features] | yes | part: `operations/purge` and server-side folder move where the backend has them; a folder copy goes file by file | no | 1 |
@@ -768,7 +768,7 @@ Cyberduck's `duck` is a separate download. It runs on macOS, Windows and Linux (
 | T115 List, with details | - | `--list`, `--longlist` ([cli]) | full: `operations/list` | no | 0 |
 | T116 Download and upload, with wildcards | - | `--download`, `--upload` ([cli]) | full: `operations/copyfile`, `sync/copy` | no | 0? |
 | T117 Synchronize | - | `--synchronize` ([cli]) | see 3.3 | no | 5 |
-| T118 Copy and move, also between servers | - | `--copy`, `--move` ([cli]) | full: `operations/copyfile`, `operations/movefile`, `sync/copy`, `sync/move` | no | 1? |
+| T118 Copy and move, also between servers | - | `--copy`, `--move` ([cli]) | full: `operations/copyfile`, `operations/movefile`, `sync/copy`, `sync/move` | no: `cp` and `mv` do both (`TestCopyInAllDirections`, `TestMoveToAnotherConnection`; with a crash at every step `TestMoveAwayCrashAtEveryPoint`), but these tests do not name the row yet. Missing: a move out of an object store, Windows | 1? |
 | T119 Delete, make folder, make empty file | - | `--delete`, `--mkdir`, `--touch` ([cli]) | part: as in 3.1 | no | 1? |
 | T120 Edit | - | `--edit` ([cli]) | see 3.4 | no | 5 |
 | T121 Open a vault | - | `--vault` ([cli]) | nothing | no | 4 |
@@ -810,7 +810,7 @@ These are defaults for the whole app, not options that the user has to find.
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
 | N10 Every copy is checked by hash; a file that could not be checked is not shown as done | no: a setting, and only for some services ([features]) | no: same | part: see the row on hash checks in 3.2. FTP and SMB have no hash and WebDAV has one only with some servers, so we need a second read or a clear "not verified" state | no | 1 |
-| N11 Deleted files go to a trash first, on servers without one too | no | no: only where the service has one (Google Drive, iRODS) | part: `backup_dir` | no | 1? |
+| N11 Deleted files go to a trash first, on servers without one too | no | no: only where the service has one (Google Drive, iRODS) | part: `backup_dir` | no: built for what is deleted, replaced or moved to another connection (`TestTrashInBrowser`, `TestReplaceInBrowser`, `TestMoveAwayEverywhere`), but these tests do not name the row yet. Missing: object stores, Windows | 1? |
 | N12 Append-only mode per bookmark: add files, never change or delete | no | no | part: `immutable` refuses changed files in copy jobs; it does not cover deletes or mounts | no | 2? |
 | N13 When the state is unclear, nothing is deleted on the server | no: see the "Do Not Sync" and the changed-file rows in 2.2 and 2.4 | - | part: `max_delete` limits, `bisync` safety checks | no | 3 |
 | N14 Rules also apply behind wrapper backends and connection strings | - | - | nothing: rclone checks each remote on its own | no | 1? |

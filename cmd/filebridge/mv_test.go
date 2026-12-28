@@ -370,7 +370,7 @@ func TestKindsOfTrash(t *testing.T) {
 		"--deleted":        {"!e_2", "e_1  deleted"},
 		"--replaced":       {"e_2  replaced", "!e_1", "e_0"}, // the next page has the same filter
 		"--replaced c_1":   {"e_2  replaced", "!e_1", "!e_0"},
-		"c_1 --deleted":    {"Nothing of c_1 that was deleted is in the trash.\n", "!ID"},
+		"c_1 --deleted":    {"Nothing of c_1 that was deleted or moved is in the trash.\n", "!ID"},
 		"c_2 --replaced":   {"Nothing of c_2 that was replaced is in the trash.\n", "!ID"},
 		"--replaced local": {"Nothing of this computer that was replaced is in the trash.\n", "!ID"},
 		"--deleted --json": {`"id":"e_1"`, "!e_2"},

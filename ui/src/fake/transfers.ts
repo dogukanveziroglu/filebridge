@@ -216,6 +216,7 @@ export class FakeTransfers {
       scanned: !copy,
       files: { total: copy ? 0 : request.sources.length, done: 0, skipped: 0, failed: 0, replaced: 0, unchanged: 0 },
       bytes: { total: 0, done: 0 },
+      originals: null,
       speed: 0,
       eta: null,
       warnings: [],

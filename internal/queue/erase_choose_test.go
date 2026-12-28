@@ -1100,7 +1100,7 @@ func TestNewsFromBeforeAnUpdate(t *testing.T) {
 		b.finish(b.erase("a").ID)
 		b.prepare = func() {
 			b.prepare = nil
-			for _, statement := range []string{"ALTER TABLE trash DROP COLUMN news", "ALTER TABLE trash DROP COLUMN news_at", "ALTER TABLE trash DROP COLUMN news_after", "PRAGMA user_version = 4"} {
+			for _, statement := range slices.Concat(beforeMoves, beforeNews, []string{"PRAGMA user_version = 4"}) {
 				b.mustWrite(statement)
 			}
 			if err := b.db.Close(); err != nil {

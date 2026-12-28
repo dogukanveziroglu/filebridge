@@ -20,20 +20,39 @@ func (a *app) mvCommand() *cobra.Command {
 	var detach, skip bool
 	c := &cobra.Command{
 		Use:   "mv SOURCE... TARGET",
-		Short: "Move files and folders into another folder of the same connection",
+		Short: "Move files and folders into another folder, also of another connection",
 		Long: `Move files and folders into the folder TARGET, which must exist. Places are written as for
-"filebridge cp". All of them have to be in one connection: the server only gives the things
-another place, a folder as a whole, and nothing is copied. If the server cannot do that, for
-example because the target is on another disk, everything stays where it is.
+"filebridge cp". All sources have to be in one connection.
+
+If the target is in the same connection, the server only gives the things another place, a folder as a
+whole, and nothing is copied. If the server cannot do that, for example because the target is on
+another disk, everything stays where it is.
+
+To another connection, everything is copied, and every copy is verified. Then the originals go to the
+trash beside them, a folder as a whole. This frees no space before they are deleted for good, and
+whoever can read a file on a server can still read it there. At the end, the command says how much
+that is, how to delete it for good, and how to put it back.
+
+If filebridge cannot delete for good on a server, it looks at the originals once more, and then says what
+to delete there. Do not delete them before that: a program can have written into one since.
+
+An original stays where it is if a part of it was not copied, or if it was changed meanwhile. Nothing is
+copied of a folder with symbolic links in it, or if filebridge can see before that you may not delete it.
+An SFTP server shows a link as what it leads to, so there the content is copied, and only a link that
+leads nowhere stops the folder. From an FTP server only single files can be moved, and from an object
+store such as S3 nothing: use "filebridge cp" there. Permissions, owners and other attributes are not
+copied. Only the original has them.
 
 Nothing is ever replaced. If a name exists already at the target, the moved thing gets a new
 one, such as "name (2).ext". To give something a new name, use "filebridge rename".
 
 Ctrl+C pauses the transfer. The exit code is 0 if everything was moved, and 4 if nothing has
-failed, but something was skipped. It is 1 if something has failed, or if the transfer was paused or
-cancelled. With --json, the output at the end is that of "filebridge transfers ID --json".`,
+failed, but something was skipped. It is 1 if something has failed, also if everything was copied and an
+original has stayed, or if the transfer was paused or cancelled. With --json, the output at the end is
+that of "filebridge transfers ID --json".`,
 		Example: `  filebridge mv c_abcdefghijkl:docs/a.txt c_abcdefghijkl:docs/b.txt c_abcdefghijkl:archive
-  filebridge mv ~/Downloads/photos ~/Pictures`,
+  filebridge mv ~/Downloads/photos ~/Pictures
+  filebridge mv ~/Videos/2025 c_abcdefghijkl:videos`,
 		Args: usage(cobra.MinimumNArgs(2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			n := wire.NewTransfer{Operation: wire.OperationMove, OnConflict: wire.KeepBoth}
@@ -53,7 +72,7 @@ cancelled. With --json, the output at the end is that of "filebridge transfers I
 			return a.transfer(cmd.Context(), n.Operation, "/v1/transfers", n, detach)
 		},
 	}
-	c.Flags().BoolVar(&skip, "skip-existing", false, "leave out what has a name that exists already at the target")
+	c.Flags().BoolVar(&skip, "skip-existing", false, "leave out what has a name that exists already at the target; it stays where it is")
 	detachFlag(c, &detach)
 	return c
 }
@@ -197,6 +216,10 @@ func (a *app) showOutcome(ctx context.Context, id string) (wire.Transfer, error)
 		say(a.out, "%s: %s\n", t.ID, describeTransfer(t))
 	}
 	switch {
+	case t.Originals != nil:
+		if t.Originals.Done > 0 {
+			say(a.out, "Moved to %s: %d\n", printTarget(t), t.Originals.Done)
+		}
 	case t.Files.Done == 0:
 	case t.Operation == wire.OperationMove && t.Name != "":
 		say(a.out, "Renamed to \"%s\"\n", newName(t))
@@ -212,7 +235,9 @@ func (a *app) showOutcome(ctx context.Context, id string) (wire.Transfer, error)
 	case t.Operation == wire.OperationErase:
 		say(a.out, "Deleted for good: %d\n", t.Files.Done)
 	}
-	a.sayWhatNext(t, failed)
+	if err := a.sayWhatNext(ctx, t, failed); err != nil {
+		return t, err
+	}
 	if t.Operation == wire.OperationErase {
 		if err := a.sayHowToForget(ctx, id, failed); err != nil {
 			return t, err
@@ -222,7 +247,7 @@ func (a *app) showOutcome(ctx context.Context, id string) (wire.Transfer, error)
 		e := item.Error
 		return e != nil && (e.Code == wire.CodePathNotFound || e.Code == wire.CodeNotAFolder) && e.Details != nil && e.Details.Field == "target"
 	}
-	if t.Operation == wire.OperationMove && t.Name == "" && len(t.Sources) == 1 && slices.ContainsFunc(failed, noFolder) {
+	if t.Operation == wire.OperationMove && t.Originals == nil && t.Name == "" && len(t.Sources) == 1 && slices.ContainsFunc(failed, noFolder) {
 		say(a.errOut, "The target of mv is a folder that exists. To give something a new name, use: %s\n", a.command("rename", "PATH", "NAME"))
 	}
 	return t, nil
@@ -252,14 +277,174 @@ func (a *app) printTrashed(ctx context.Context, id string) error {
 			places = append(places, at)
 		}
 	}
-	for _, at := range places[:min(len(places), mostTrashFolders)] {
-		say(a.out, "In the trash: %s\n", printPlace(at))
-	}
+	a.sayPlaces(places, a.command("trash"))
 	switch {
-	case len(places) > mostTrashFolders:
-		say(a.out, "There is more in other folders. See: %s\n", a.command("trash"))
+	case len(places) > mostTrashFolders: // which is said already
 	case page.Next != nil:
 		say(a.out, "There can be more in other folders. See: %s\n", a.command("trash"))
 	}
 	return nil
+}
+
+// sayPlaces names places in the trash. see is the command that shows all of them.
+func (a *app) sayPlaces(places []wire.Location, see string) {
+	for _, at := range places[:min(len(places), mostTrashFolders)] {
+		say(a.out, "In the trash: %s\n", printPlace(at))
+	}
+	if len(places) > mostTrashFolders {
+		say(a.out, "There is more in other folders. See: %s\n", see)
+	}
+}
+
+// sayThings names things in the trash, each with what there is to say about it. see is the command that shows all of them.
+func (a *app) sayThings(things []wire.TrashEntry, see string, about func(wire.TrashEntry) string) {
+	for _, e := range things[:min(len(things), mostNames)] {
+		say(a.out, "  %s%s\n", placeNow(e), about(e))
+	}
+	if more := len(things) - mostNames; more > 0 {
+		say(a.out, "  and %d more, see: %s\n", more, see)
+	}
+}
+
+// originals are those of a move to another connection that are in the trash.
+type originals struct {
+	entries []wire.TrashEntry
+	folders []wire.Location // of the operation, which nothing but this move has made
+	// These can have something in them that was not copied, or be at another place, so somebody has to look at them. An
+	// erase of everything leaves them.
+	unproven []wire.TrashEntry
+	// Others of the trash that are inside of them and have something new in them. An erase of everything leaves what is
+	// around these too.
+	inside    []wire.TrashEntry
+	stuck     int   // how many of them filebridge has tried to delete for good, and cannot on this server
+	holds     int64 // how many other things of the trash are inside of them, which nobody has copied
+	hasFolder bool
+}
+
+// findOriginals asks for that. The list of files does not have the originals that went as they were copied.
+func (a *app) findOriginals(ctx context.Context, t wire.Transfer) (found originals, err error) {
+	for e, err := range a.entries(ctx, wire.TrashFilter{Transfer: &t.ID}) {
+		if err != nil {
+			return found, err
+		}
+		found.entries = append(found.entries, e)
+		at := wire.Location{Connection: e.Connection, Path: e.Place[:max(0, strings.LastIndex(e.Place, "/"))]}
+		if !e.Unclear && !slices.Contains(found.folders, at) {
+			found.folders = append(found.folders, at)
+		}
+		found.holds += e.Holds
+		found.hasFolder = found.hasFolder || canBeFolder(e)
+		if e.Unclear || hasToBeSeen(e) {
+			found.unproven = append(found.unproven, e)
+		}
+		if e.Problem != nil && e.Problem.Code == wire.CodeCannotErase {
+			found.stuck++
+		}
+	}
+	found.inside, err = a.findOthersInside(ctx, found.entries)
+	return found, err
+}
+
+// sayWhereOriginalsAre says where the originals of a move to another connection are, how much space they take, and how to
+// delete them for good. It returns whether it has said anything.
+func (a *app) sayWhereOriginalsAre(ctx context.Context, t wire.Transfer, found originals) bool {
+	if len(found.entries) == 0 {
+		return false
+	}
+	see := a.command("trash", "--transfer", t.ID)
+	a.sayPlaces(found.folders, see)
+	if o := t.Originals; o.Unclear > 0 {
+		say(a.out, "%s\n", originalsInTrash(max(0, t.InTrash-o.Unclear), o.Unclear, o.Total))
+	}
+	size, empty := formatSize(t.Originals.Bytes), a.command("trash", "empty", "--transfer", t.ID)
+	switch {
+	case len(found.unproven) > 0:
+		// The advice would be to delete what somebody has to look at first.
+		if len(found.folders) > 0 {
+			say(a.out, "The originals there take up %s. ", size)
+		}
+		say(a.out, "Look at them before you delete them for good. The reasons are in: %s\n", see)
+		return true
+	case t.Originals.Failed > 0: // the reasons say what comes first
+		say(a.out, "The originals there take up %s.\n", size)
+		return true
+	case len(found.inside) > 0: // by their IDs they go, after a question that names these once more
+		say(a.out, "The originals still take up %s. Something inside of them can be nowhere else. Look at it before you delete them for good:\n", size)
+		a.sayThings(found.inside, a.command("trash"), notes)
+		say(a.out, "If you do not need that, delete them for good with: %s\n", a.commandFor(found.entries, "trash", "delete"))
+		if len(found.entries) > mostNames {
+			say(a.out, "The IDs are in: %s\n", see)
+		}
+		return true
+	case found.stuck == len(found.entries):
+		a.sayHowToDeleteByHand(size, see, found)
+		return true
+	}
+	// Nobody is told to delete by hand before filebridge has looked: a program can have written into an original since.
+	switch canErase(a.typeOf(ctx, found.folders[0].Connection), found.hasFolder) {
+	case erases:
+		say(a.out, "The originals still take up %s. Delete them for good with: %s\n", size, empty)
+	case mayErase:
+		say(a.out, "The originals still take up %s. Delete them for good with: %s\n", size, empty)
+		say(a.out, "If filebridge cannot do that on this server, it looks at them once more, and then says what to delete there.\n")
+	default:
+		say(a.out, "The originals still take up %s. To free that space, begin with: %s\n", size, empty)
+		say(a.out, "filebridge cannot delete them for good there. %s\n", looksOnly)
+	}
+	return true
+}
+
+// looksOnly is what an erase does where filebridge can delete nothing.
+const looksOnly = "It looks at them once more, and then says what to delete on the server itself."
+
+// sayHowToDeleteByHand is for originals that filebridge has looked at and cannot delete. It never names the folder that they
+// are in: that can also have one that somebody has taken off the list, because he wants to keep what is new in it.
+func (a *app) sayHowToDeleteByHand(size, see string, found originals) {
+	how := "on the server itself"
+	if found.folders[0].Connection == wire.LocalID {
+		how = "with another program"
+	}
+	say(a.out, "The originals still take up %s. filebridge cannot delete them for good there. Delete exactly this %s, and nothing beside it:\n", size, how)
+	a.sayThings(found.entries, see, func(wire.TrashEntry) string { return "" })
+	if found.holds > 0 { // no question comes after this that could say it
+		say(a.out, "That also deletes %s.\n", count(found.holds, "thing that was in the trash before and was not copied", "things that were in the trash before and were not copied"))
+	}
+	say(a.out, "Once that is done, take them off the list with: %s\n", a.commandFor(found.entries, "trash", "forget"))
+	if len(found.entries) > mostNames {
+		say(a.out, "The IDs are in: %s\n", see)
+	}
+}
+
+// erasing says whether filebridge can delete something for good.
+type erasing int
+
+const (
+	never erasing = iota
+	mayErase
+	erases
+)
+
+// canErase goes by the type of a connection, like the function of that name in the web screens. Only a try tells
+// more about a server. hasFolder says whether a folder is among the things.
+func canErase(typ string, hasFolder bool) erasing {
+	switch {
+	case typ == "local", typ == "sftp", typ == "smb":
+		return erases
+	case typ == "", typ == "ftp", typ == "webdav" && !hasFolder:
+		return mayErase
+	}
+	return never
+}
+
+// typeOf returns the type of a connection, or nothing if the engine does not say it. Only an advice needs it, so that is
+// no failure.
+func (a *app) typeOf(ctx context.Context, connection string) string {
+	if connection == wire.LocalID {
+		return "local"
+	}
+	var c wire.Connection
+	if _, err := a.call(ctx, http.MethodGet, connectionPath(connection, ""), nil, &c); err != nil {
+		return ""
+	}
+	return c.Type
 }

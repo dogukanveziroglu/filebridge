@@ -69,6 +69,11 @@ func (s *Service) planStep(ctx context.Context, r *run, m *memory, stage string)
 		about, err = s.identify(ctx, r, t, m, it)
 	default:
 		err = s.readFolder(ctx, r, t, m, it)
+		if t.takesAway() && isGivenUp(it, err) {
+			m.top = nil
+			s.refuse(ctx, r, t, it, err)
+			return
+		}
 	}
 	if err != nil {
 		m.top = nil // it can hold names that were not written down
@@ -130,7 +135,7 @@ func unsettled(err error) bool {
 func hopeless(code wire.Code) bool {
 	switch code {
 	case wire.CodeNotFound, wire.CodePathNotFound, wire.CodeNotAFolder, wire.CodeBadRequest,
-		wire.CodeExists, wire.CodeChanged, wire.CodeCannotMove:
+		wire.CodeExists, wire.CodeChanged, wire.CodeCannotMove, wire.CodeNotCopied:
 		return true
 	}
 	return false
@@ -162,6 +167,9 @@ type chosen struct {
 	// before has the number of the item that goes right before another one, if both want the same name in a
 	// transfer that replaces files. One that has exactly its own name at the target goes first.
 	before map[int64]int64
+	// originals has what the client has shown of the things that go to another connection, by the numbers of the items of
+	// their copies.
+	originals map[int64]seen
 }
 
 // mostTogether is how many of them are written down in one step.
@@ -203,7 +211,7 @@ func (s *Service) identify(ctx context.Context, r *run, t transfer, m *memory, i
 		}
 	}
 	var changes []func(*sql.Tx) error
-	placed := map[int64]bool{}
+	placed, trashes := map[int64]bool{}, map[wire.Location]error{}
 	for _, it := range next {
 		if it.source.Path != "" && !m.chosen.folders[above(it.source)] {
 			break
@@ -215,6 +223,12 @@ func (s *Service) identify(ctx context.Context, r *run, t transfer, m *memory, i
 		}
 		if err == nil {
 			found, err = s.findSource(ctx, r, m.chosen, it.source)
+		}
+		if err == nil && t.takesAway() {
+			found, err = s.lookForTime(ctx, r, it.source, found)
+		}
+		if err == nil && t.takesAway() {
+			err = s.mayLeave(ctx, r, t, it, m.chosen.originals[it.n], found, trashes)
 		}
 		if unsettled(err) || errors.As(err, new(held)) {
 			return first, err
@@ -290,6 +304,16 @@ func findChosen(tx *sql.Tx, t transfer, names *folder) (*chosen, error) {
 			}
 			k := names.key(name)
 			c.before[it.n], last[k] = last[k], it.n
+		}
+	}
+	if t.takesAway() {
+		c.originals = map[int64]seen{}
+		originals, err := list(tx, scanItem, "SELECT "+itemColumns+" FROM items INDEXED BY items_by_place WHERE transfer = ? AND place = -1", t.n)
+		if err != nil {
+			return nil, err
+		}
+		for _, it := range originals {
+			c.originals[it.parent] = it.seen
 		}
 	}
 	return c, nil
@@ -468,7 +492,11 @@ func tellName(tx *sql.Tx, it item) error {
 	if it.overOld() || it.state == unchanged {
 		return nil // it has the name of the file at the target, which is only written in another way
 	}
-	return warn(tx, it.transfer, mostNewNames, fmt.Sprintf("%q exists already at the target, so the copy is called %q.", name, given))
+	return warn(tx, it.transfer, mostNewNames, newNameText(name, given))
+}
+
+func newNameText(name, given string) string {
+	return fmt.Sprintf("%q exists already at the target, so the copy is called %q.", name, given)
 }
 
 // expectOne turns the result of an update that has found nothing into errStale.
@@ -592,8 +620,12 @@ func (f *folder) place(it *item, parent, name string, t transfer) {
 	}
 	old, conflict := f.find(name)
 	switch {
-	case !conflict || t.onConflict == wire.KeepBoth:
+	case !conflict || t.onConflict == wire.KeepBoth || t.takesAway() && it.parent != 0:
 		name = f.free(name, it.kind)
+	case it.kind == dir && old.kind == dir && t.takesAway(): // no folder is joined with another one, or only a part could go
+		it.targetPath = join(parent, old.name)
+		it.skip("%q exists already at the target, so this folder was left out with everything in it, and stays where it is", old.name)
+		return
 	case t.replaces() && f.caseUnknown && old.name != name:
 		// This can be the file or the folder of something else, and what is replaced in there too.
 		who := "the target"
@@ -640,6 +672,8 @@ func (s *Service) readFolder(ctx context.Context, r *run, t transfer, m *memory,
 	})
 	if above, err := s.leadsBack(ctx, r, it, listing); err != nil {
 		return err
+	} else if above != nil && t.takesAway() {
+		return cannotCopy(takeOut, "%q has the same content as the folder %q, in which it is, so it must be a link that leads back", shown(it.source), shown(above.source))
 	} else if above != nil {
 		reason := s.payload(wire.Errorf(wire.CodeBadRequest,
 			"%q has the same content as the folder %q, in which it is; it must be a link that leads back, and is not copied", shown(it.source), shown(above.source)))
@@ -647,6 +681,11 @@ func (s *Service) readFolder(ctx context.Context, r *run, t transfer, m *memory,
 			return expectOne(tx.Exec("UPDATE items SET state = 'skipped', error = ?, attempts = 0, not_before = 0, starts = 0 WHERE n = ? AND state = 'scan' AND "+transferIsActive,
 				packReason(reason), it.n))
 		})
+	}
+	if t.takesAway() {
+		if err := allCanGo(it, listing); err != nil {
+			return err
+		}
 	}
 	var names *folder
 	if it.contents() == 0 {
@@ -702,7 +741,8 @@ func (s *Service) readFolder(ctx context.Context, r *run, t transfer, m *memory,
 			next, reason = failed, problem
 		}
 	}
-	return s.writeUntil(ctx, r, func(tx *sql.Tx) error {
+	var refused error
+	err = s.writeUntil(ctx, r, func(tx *sql.Tx) error {
 		err := expectOne(tx.Exec(`UPDATE items SET state = ?, error = ?, problem = ?, attempts = 0, not_before = 0, starts = 0
 			WHERE n = ? AND state = 'scan' AND `+transferIsActive, next, packReason(reason), packReason(problem), it.n))
 		if err != nil {
@@ -732,6 +772,14 @@ func (s *Service) readFolder(ctx context.Context, r *run, t transfer, m *memory,
 			if err := skipUnfinished(tx, &child); err != nil {
 				return err
 			}
+			if child.state == skipped && t.takesAway() {
+				help := giveNewName
+				if _, isPartial := partialID(e.Name); isPartial || e.Kind != wire.File && e.Kind != wire.Folder {
+					help = takeOut
+				}
+				refused = cannotCopy(help, "%q: %s", shown(child.source), child.reason.Message)
+				return errStale // which takes everything back
+			}
 			if child.outdated {
 				outdated++
 			}
@@ -742,6 +790,7 @@ func (s *Service) readFolder(ctx context.Context, r *run, t transfer, m *memory,
 		}
 		return countOutdated(tx, t.n, outdated)
 	})
+	return cmp.Or(refused, err)
 }
 
 // mostRepeats is how many folders above it a folder without files may look like.

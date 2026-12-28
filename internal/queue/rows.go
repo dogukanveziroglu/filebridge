@@ -21,6 +21,8 @@ import (
 const (
 	stateScan = "scan"
 	stateMake = "make"
+	// stateWaits is that of the original of a move to another connection, as long as something is left to copy.
+	stateWaits = "waits"
 
 	active    = string(wire.TransferActive)
 	paused    = string(wire.TransferPaused)
@@ -128,9 +130,15 @@ func scanTransfer(row scanner) (transfer, error) {
 	return t, damaged(errors.Join(json.Unmarshal([]byte(connections), &t.connections), json.Unmarshal([]byte(warnings), &t.warnings)))
 }
 
-// copies reports whether the transfer copies. The others give things another place or delete them, and
-// need neither the planner nor a marker.
-func (t transfer) copies() bool { return t.operation == wire.OperationCopy }
+// copies reports whether the transfer copies, also as the first half of a move to another connection. The others
+// give things another place or delete them, and need neither the planner nor a marker.
+func (t transfer) copies() bool { return t.operation == wire.OperationCopy || t.takesAway() }
+
+// takesAway reports whether the transfer is a move to another connection. It copies everything, and then the
+// originals go to the trash beside them, see original.go.
+func (t transfer) takesAway() bool {
+	return t.operation == wire.OperationMove && !slices.Contains(t.connections, t.target.Connection)
+}
 
 func (t transfer) erases() bool { return t.operation == wire.OperationErase }
 
@@ -187,6 +195,13 @@ type item struct {
 	trash         int64 // the number of what the item brings back from the trash or deletes for good, or 0
 }
 
+// isOriginal reports whether an item stands for the original of something that goes to another connection. Its
+// parent is the item of the copy.
+func (it item) isOriginal() bool { return it.place < 0 }
+
+// placeOfOriginals is the place of such items. Nothing is copied there.
+const placeOfOriginals = -1
+
 // seen is what a client has shown of something that the user chose. It is all empty if nobody has. In a
 // copy, it is the file at the target that is to be replaced.
 type seen struct {
@@ -202,6 +217,8 @@ type seen struct {
 	// Taken is the name that something is not to get because it is taken. The user reads that when the thing has
 	// another one.
 	Taken string `json:"taken,omitempty"`
+	// Trashed says that the original of a move has failed after it had got to the trash.
+	Trashed bool `json:"trashed,omitempty"`
 }
 
 const itemColumns = `n, transfer, parent, place, kind, source_connection, source_path, target_path,
@@ -275,6 +292,7 @@ type upload struct {
 	// last is the highest number in the table trash when the move was given up, or 0 if that has never happened. If it has,
 	// what is at the old place now need not have gone along, see namesakes. doubt is the number of the doubt about it.
 	last, doubt int64
+	names       Names // of the source, as soon as lookBack has asked for them
 }
 
 const uploadColumns = `n, transfer, item, id, source_connection, source_path, size, mtime,

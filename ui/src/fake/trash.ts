@@ -244,7 +244,7 @@ export class FakeTrash {
     const id = `x_${++this.count}`
     const { kind } = node
     const size = node.kind === 'file' ? node.size : null
-    const fine = { incomplete: false, unclear: false, problem: null }
+    const fine = { incomplete: false, unclear: false, unproven: false, problem: null, moved_to: null }
     this.entries.set(id, { id, connection, path, place, kind, size, deleted_at: at, transfer, replaced, ...fine })
     return id
   }

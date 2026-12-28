@@ -146,6 +146,19 @@ func TestCreateChecksTheRequest(t *testing.T) {
 		"to the list of shares":     {move(share("c_shares", ""), share("c_shares", "music/a")), "target", "shares"},
 		"to a share":                {move(share("c_shares", "music"), share("c_shares", "music/a/b")), "", ""},
 
+		// What is moved to another connection goes to the trash in the end, so everything stays that a delete leaves.
+		"moved to a server":              {move(server("b"), fine, at(filepath.Join(d.home, "docs"))), "", ""},
+		"moved from a server":            {move(docs, server("a")), "", ""},
+		"a connection, to a server":      {move(server("b"), wire.Location{Connection: "c_home"}), "sources", "whole connection"},
+		"a server, to this computer":     {move(docs, server("")), "sources", "whole connection"},
+		"a place, to a server":           {move(server("b"), fine, at(d.keyFile)), "sources", "belongs to the engine"},
+		"a folder with places":           {move(server("b"), at(filepath.Dir(d.home))), "sources", "your home folder"},
+		"by its other name, to a server": {move(server("b"), wire.Location{Connection: "c_home", Path: ".config"}), "sources", d.places[0]},
+		"from a server into a place":     {move(at(d.places[1]), server("a")), "target", "belongs to the engine"},
+		"a share, to a server":           {move(server("b"), share("c_shares", "music")), "sources", "share"},
+		"from a server to the shares":    {move(share("c_shares", ""), server("a")), "target", "shares"},
+		"from a server into a share":     {move(share("c_shares", "music"), server("a")), "", ""},
+
 		"a new name":             {named("b.txt", move(server(""), server("a.txt"))), "", ""},
 		"a name of every kind":   {named(`‛a␊ş:"*?`, move(server(""), server("a.txt"))), "", ""},
 		"a real look-alike":      {named("AC‛／DC", move(server(""), server("a.txt"))), "", ""}, // rclone has quoted it
@@ -364,6 +377,29 @@ func TestTrashOfAConnection(t *testing.T) {
 	}
 	if len(behind.calls) > 0 {
 		t.Errorf("the queue was asked: %q", behind.calls)
+	}
+}
+
+// Whoever clears the list must not lose the only line that says which original has stayed, or has something new in it.
+func TestWhatClearLeaves(t *testing.T) {
+	originals := func(o wire.Originals) *wire.Originals { return &o }
+	for name, test := range map[string]struct {
+		transfer wire.Transfer
+		want     bool
+	}{
+		"a copy":                    {wire.Transfer{State: wire.TransferFinished, Files: wire.FileCounts{Total: 2, Done: 1, Skipped: 1}}, true},
+		"a file has failed":         {wire.Transfer{State: wire.TransferFinished, Files: wire.FileCounts{Total: 2, Done: 1, Failed: 1}}, false},
+		"a warning":                 {wire.Transfer{State: wire.TransferFinished, Warnings: []string{"x"}}, false},
+		"cancelled":                 {wire.Transfer{State: wire.TransferCancelled}, false},
+		"not at its end":            {wire.Transfer{State: wire.TransferWaiting}, false},
+		"all originals went":        {wire.Transfer{State: wire.TransferFinished, Originals: originals(wire.Originals{Total: 2, Done: 2})}, true},
+		"one was left out":          {wire.Transfer{State: wire.TransferFinished, Files: wire.FileCounts{Skipped: 1}, Originals: originals(wire.Originals{Total: 2, Done: 1})}, true},
+		"one original has a reason": {wire.Transfer{State: wire.TransferFinished, Files: wire.FileCounts{Total: 9, Done: 9}, Originals: originals(wire.Originals{Total: 2, Done: 1, Failed: 1})}, false},
+		"nobody knows where one is": {wire.Transfer{State: wire.TransferFinished, Files: wire.FileCounts{Skipped: 1}, Originals: originals(wire.Originals{Total: 1, Unclear: 1})}, false},
+	} {
+		if got := isWithoutProblem(test.transfer); got != test.want {
+			t.Errorf("%s: got %v", name, got)
+		}
 	}
 }
 
