@@ -44,6 +44,7 @@ const row = async (name: string) =>
 const press = (name: string) => user.click(screen.getByRole('button', { name }))
 const answer = (name: string) => user.click(within(screen.getByRole('dialog')).getByRole('button', { name }))
 const isNew = payload('changed', 'something else is in its place')
+const markOf = async (id: string) => (await store.client.trash({})).entries.find((entry) => entry.id === id)?.mark
 
 // What is inside goes with its folder, if it is really there. Through a link it is not, and would go only if it was chosen.
 test('nobody deletes a folder with something new in it before he has read of that, and nothing else is chosen by that', async () => {
@@ -65,13 +66,50 @@ test('nobody deletes a folder with something new in it before he has read of tha
   expect(question.textContent).toMatch(/2 more things .+ inside of it and go too/)
   expect(document.activeElement).toBe(within(question).getByRole('button', { name: 'Keep it' }))
   expect(erases()).toEqual([])
+  const mark = await markOf(a)
   await answer('Delete for good')
   await waitFor(() => expect(erases()).toHaveLength(1))
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(sent.mock.calls.map(([request]) => request)).toEqual([
-    { ids: [id], holds: { [id]: 2 }, problems: {} },
-    { ids: [id], holds: { [id]: 2 }, problems: { [a]: isNew.message } },
+    { ids: [id], holds: { [id]: 2 }, marks: {} },
+    { ids: [id], holds: { [id]: 2 }, marks: { [a]: mark } },
   ])
+})
+
+// The list of the page does not say what is inside of a folder, so the user hears of that only when he has said yes.
+test('what was new before the page was opened is no change', async () => {
+  const id = put('srv/photos', folder({ 'a.jpg': file(5) }))
+  const [photos] = fake.trash.withIds([id])
+  fake.trash.setProblem(put(`${photos?.place}/a.jpg`), isNew)
+  show()
+  await user.click(await row('photos'))
+  await press('Delete for good')
+  const first = screen.getByRole('dialog', { name: 'Delete "photos" for good?' })
+  await answer('Delete for good')
+  await waitFor(() => expect(first.isConnected).toBe(false))
+  const question = screen.getByRole('dialog', { name: 'Delete "photos" for good?' })
+  expect(question.textContent).toContain('a.jpg": Something else is in its place.')
+  expect(question.textContent).not.toContain('has changed meanwhile')
+})
+
+// Two windows are open, and another program writes twice. The second time, the reason is the same, and only the file another one.
+test('what is new once more is another question, also if the reason is the same', async () => {
+  const id = put('srv/a.txt')
+  fake.trash.setProblem(id, isNew)
+  show()
+  await user.click(await row('a\\.txt'))
+  await press('Delete for good')
+  const first = screen.getByRole('dialog', { name: 'Delete "a.txt" for good?' })
+  expect(first.textContent).not.toContain('has changed meanwhile')
+  fake.trash.edit(() => ({ size: 7 })) // the other window has found it
+  await answer('Delete for good')
+  await waitFor(() => expect(first.isConnected).toBe(false))
+  const question = screen.getByRole('dialog', { name: 'Delete "a.txt" for good?' })
+  expect(question.textContent).toContain('"srv/a.txt": Something else is in its place.The trash has changed meanwhile.')
+  expect(document.activeElement).toBe(within(question).getByRole('button', { name: 'Keep it' }))
+  expect(erases()).toEqual([])
+  await answer('Delete for good')
+  await waitFor(() => expect(erases()).toHaveLength(1))
 })
 
 test('the question says what is new in the chosen things themselves', async () => {
@@ -88,12 +126,13 @@ test('the question says what is new in the chosen things themselves', async () =
   expect(question.textContent).not.toContain('owns it')
   // One more was found since.
   fake.trash.setProblem(b, payload('changed', 'it has grown'))
+  const marks = [await markOf(a), await markOf(b)]
   await answer('Delete for good')
   await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Look at these before you delete them:'))
   expect(screen.getByRole('dialog').textContent).toContain('"srv/b.txt": It has grown.')
   await answer('Delete for good')
   await waitFor(() => expect(erases()).toHaveLength(1))
-  expect(sent.mock.calls.map(([{ problems }]) => problems)).toEqual([{ [a]: isNew.message }, { [a]: isNew.message, [b]: 'it has grown' }])
+  expect(sent.mock.calls.map(([request]) => request.marks)).toEqual([{ [a]: marks[0] }, { [a]: marks[0], [b]: marks[1] }])
 })
 
 test('if nobody can read what is new, the refusal says it', async () => {
@@ -111,11 +150,11 @@ test('if nobody can read what is new, the refusal says it', async () => {
 
 test('what is new is looked for in the whole list, and only inside of the chosen things', async () => {
   const entry = (id: string, place: string, more: Partial<TrashEntry> = {}) =>
-    ({ id, connection: 'local', path: id, place, holds: 0, problem: null, ...more }) as TrashEntry
+    ({ id, connection: 'local', path: id, place, holds: 0, problem: null, mark: '', ...more }) as TrashEntry
   const [old, now] = [entry('k', 'bin/k'), entry('k', 'bin/above/bin/k', { holds: 3 })]
   const pages: Record<string, Trash> = {
-    first: { entries: [entry('beside', 'bin/above/bin/k2/a', { problem: isNew }), entry('fine', 'bin/above/bin/k/b')], next: 'second', totals: null },
-    second: { entries: [entry('new', 'bin/above/bin/k/a', { problem: isNew }), now], next: 'third', totals: null },
+    first: { entries: [entry('beside', 'bin/above/bin/k2/a', { problem: isNew, mark: 'x' }), entry('fine', 'bin/above/bin/k/b')], next: 'second', totals: null },
+    second: { entries: [entry('new', 'bin/above/bin/k/a', { problem: isNew, mark: 'y' }), now], next: 'third', totals: null },
     third: { entries: [entry('denied', 'bin/above/bin/k/c', { problem: payload('remote_denied', 'no') })], next: null, totals: null },
   }
   const trash = vi.fn<EngineClient['trash']>(({ cursor } = {}) => Promise.resolve(pages[cursor ?? 'first'] as Trash))

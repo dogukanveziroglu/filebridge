@@ -31,7 +31,7 @@ import (
 
 // EraseTrash makes a transfer that deletes entries of the trash for good.
 func (s *Service) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Transfer, error) {
-	if e.All != nil && (len(e.IDs) > 0 || e.Holds != nil || e.Problems != nil) { // whoever has chosen some things does not mean all of them
+	if e.All != nil && (len(e.IDs) > 0 || e.Holds != nil || e.Marks != nil) { // whoever has chosen some things does not mean all of them
 		return wire.Transfer{}, wire.Errorf(wire.CodeBadRequest, "either some things can be deleted for good, or all, but not both").WithField("ids")
 	}
 	t, err := s.add(ctx, func(tx *sql.Tx) (request, error) {
@@ -54,8 +54,8 @@ func (s *Service) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Trans
 				return request{}, wire.Errorf(wire.CodeChanged, "by now, %d other things that were deleted would go with %q, and you have seen %d, so nothing was deleted; look at the trash again", now, shown(one.was()), seen)
 			}
 		}
-		if e.Problems != nil {
-			if err := s.checkRead(tx, rows, e.Problems); err != nil {
+		if e.Marks != nil {
+			if err := checkRead(tx, rows, e.Marks); err != nil {
 				return request{}, err
 			}
 		}
@@ -78,8 +78,8 @@ func (s *Service) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Trans
 
 // checkRead returns an error if an erase has found something else at the place of one of the entries, or of one that goes
 // along with them, and the user has not read of it. The number of what goes along does not say that: it stays the same.
-func (s *Service) checkRead(tx *sql.Tx, rows []trashRow, read map[string]string) error {
-	found, err := list(tx, scanTrash, "SELECT "+trashColumns+" FROM trash WHERE upload = 0 AND problem ->> '$.code' = ? ORDER BY n", string(wire.CodeChanged))
+func checkRead(tx *sql.Tx, rows []trashRow, read map[string]string) error {
+	found, err := list(tx, scanTrash, "SELECT "+trashColumns+" FROM trash WHERE upload = 0 AND (news IS NOT NULL OR problem ->> '$.code' = 'changed') ORDER BY n")
 	if err != nil {
 		return err
 	}
@@ -88,12 +88,8 @@ func (s *Service) checkRead(tx *sql.Tx, rows []trashRow, read map[string]string)
 		chosen[e.n] = true
 	}
 	for _, e := range found {
-		message := e.problem.Message
-		if s.Clean != nil {
-			message = s.Clean(message)
-		}
-		if (chosen[e.n] || goesAlong(e)) && message != read[e.id] {
-			return wire.Errorf(wire.CodeChanged, "something was found out about %q since you have looked at the trash, so nothing was deleted: %s", shown(e.was()), e.problem.Message)
+		if (chosen[e.n] || goesAlong(e)) && e.shownMark() != read[e.id] {
+			return wire.Errorf(wire.CodeChanged, "something was found out about %q since you have looked at the trash, so nothing was deleted: %s", shown(e.was()), e.toRead().Message)
 		}
 	}
 	return nil
@@ -165,7 +161,7 @@ type span struct{ first, last int64 }
 // add counts an entry. The one with the highest number comes first, and follows says that the one before
 // this in the list was counted too.
 func (c *count) add(e trashRow, follows bool) {
-	c.number, c.time = max(c.number, e.n), max(c.time, e.createdAt.UnixMilli())
+	c.number, c.time = max(c.number, e.n), max(c.time, e.changedAt())
 	if follows && c.spans != nil {
 		c.spans[len(c.spans)-1].first = e.n
 		return
@@ -174,7 +170,11 @@ func (c *count) add(e trashRow, follows bool) {
 }
 
 // isOlder reports whether an entry was there already.
-func (c count) isOlder(e trashRow) bool { return e.n <= c.number && e.createdAt.UnixMilli() <= c.time }
+func (c count) isOlder(e trashRow) bool { return e.n <= c.number && e.changedAt() <= c.time }
+
+// changedAt is when the thing has got there, or when an erase has found something else in its place since. Whoever has seen the old
+// one has not seen that.
+func (e trashRow) changedAt() int64 { return max(e.createdAt.UnixMilli(), e.newsAt.UnixMilli()) }
 
 // has reports whether an entry was counted, with the content that it has now.
 func (c count) has(e trashRow) bool {
@@ -477,6 +477,7 @@ type thing struct {
 	// hasEnded says that the server is done with it, and err is nil then if it is gone. partly says that a
 	// part of it can be gone, and untouched that nothing of it is, although it has no end.
 	hasEnded, partly, untouched bool
+	isFound                     bool // the server has something else at its place
 	err                         error
 }
 
@@ -923,6 +924,7 @@ func (s *Service) ended(ctx context.Context, r *run, e *erasure, th *thing, part
 		return
 	}
 	th.end(partly, err)
+	th.isFound = wire.CodeOf(err) == wire.CodeChanged
 	e.begun = e.begun || partly || err == nil
 	e.news = append(e.news, th)
 }
@@ -971,10 +973,17 @@ func (s *Service) writeNews(r *run, e *erasure, first func(tx *sql.Tx) error, mo
 			}
 		}
 		gone := map[int64]bool{} // the transfers from whose trash something is gone
+		var found []int64
 		for _, th := range e.news {
 			if err := s.writeEnd(tx, th, gone); err != nil {
 				return err
 			}
+			if th.isFound {
+				found = append(found, th.n)
+			}
+		}
+		if err := exec(tx, keepNews("n IN (SELECT value FROM json_each(?))", packJSON(found))); err != nil {
+			return err
 		}
 		for n := range gone {
 			ids, err := list(tx, func(row scanner) (id string, err error) { return id, row.Scan(&id) }, "SELECT id FROM transfers WHERE n = ?", n)
@@ -1030,6 +1039,16 @@ func (s *Service) writeEnd(tx *sql.Tx, th *thing, gone map[int64]bool) error {
 		sqlf("UPDATE trash SET problem = ? WHERE n = ?", reason, th.n))
 }
 
+// keepNews writes down that an erase has found something else at the place of some entries, if their problem says that. This comes
+// together with the problem: if nobody can look at the thing afterwards, the list goes on to show the old one.
+func keepNews(which string, args ...any) statement {
+	return sqlf("UPDATE trash SET news = problem, news_at = max(?, "+afterAll+", coalesce((SELECT max(created_at) + 1 FROM transfers), 0)) WHERE problem ->> '$.code' = 'changed' AND "+which,
+		append([]any{time.Now().UnixMilli()}, args...)...)
+}
+
+// afterAll is later than every time that somebody can have seen in the list, see count. The clock can have been set back.
+const afterAll = "(SELECT max(max(created_at), max(news_at)) + 1 FROM trash)"
+
 // lookAgain looks at the things that are not what the list has. The list shows what is there from now on,
 // and whoever chooses it again deletes it. What nobody has looked at any more has to be chosen once more.
 func (s *Service) lookAgain(ctx context.Context, r *run, e *erasure) (changes []statement) {
@@ -1049,7 +1068,7 @@ func (s *Service) lookAgain(ctx context.Context, r *run, e *erasure) (changes []
 			size, mtime = packSize(found.Size), packTime(found.MTime)
 		}
 		// Whoever has seen the old one has not seen this. So it is newer than everything that was there, see count.
-		changes = append(changes, sqlf(`UPDATE trash SET created_at = iif(kind = ?1 AND size IS ?2 AND mtime IS ?3, created_at, max(?4, (SELECT max(created_at) + 1 FROM trash))),
+		changes = append(changes, sqlf(`UPDATE trash SET created_at = iif(kind = ?1 AND size IS ?2 AND mtime IS ?3, created_at, max(?4, `+afterAll+`)),
 			kind = ?1, size = ?2, mtime = ?3 WHERE n = ?5`, storedKind(found.Kind), size, mtime, time.Now().UnixMilli(), th.n))
 	}
 	return changes
@@ -1110,6 +1129,7 @@ func (s *Service) release(r *run, e *erasure, more ...statement) {
 		sqlf("DELETE FROM uploads WHERE n = ?", e.upload),
 		sqlf("UPDATE trash SET problem = given_up.error FROM (SELECT trash, error FROM items WHERE "+inGroup+" AND state IN ('copying', 'queued') AND attempts > ?) AS given_up WHERE trash.n = given_up.trash",
 			append(e.args(), most)...),
+		keepNews("n IN (SELECT trash FROM items WHERE "+inGroup+" AND state IN ('copying', 'queued') AND attempts > ?)", append(e.args(), most)...),
 		e.change("starts = iif(state = 'copying', 0, starts), state = iif(attempts > ?, 'failed', 'queued')", []any{most},
 			"(state = 'copying' OR state = 'queued' AND attempts > ?)", most))...)
 	if err == nil {
@@ -1227,7 +1247,7 @@ func forgettable(tx *sql.Tx, f wire.ForgetTrash) ([]trashRow, error) {
 		case err != nil && !f.Missing:
 			return nil, err
 		case err != nil:
-		case e.problem == nil:
+		case e.shownProblem() == nil:
 			return nil, wire.Errorf(wire.CodeBadRequest, "%q has no problem, so it stays in the list; put it back or delete it for good", shown(e.was())).WithField("ids")
 		default:
 			free = append(free, e)

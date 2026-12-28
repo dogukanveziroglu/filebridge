@@ -558,8 +558,8 @@ func TestEraseRoutes(t *testing.T) {
 			t.Errorf("everything: sent %+v", all)
 		}
 
-		answer[wire.Transfer](t, send("/v1/trash/erase", `{"ids":["e_1","e_2"],"holds":{"e_1":3},"problems":{"e_2":"why"}}`), http.StatusCreated)
-		if e := f.queue.erase; len(e.IDs) != 2 || len(e.Holds) != 1 || e.Holds["e_1"] != 3 || len(e.Problems) != 1 || e.Problems["e_2"] != "why" {
+		answer[wire.Transfer](t, send("/v1/trash/erase", `{"ids":["e_1","e_2"],"holds":{"e_1":3},"marks":{"e_2":"x"}}`), http.StatusCreated)
+		if e := f.queue.erase; len(e.IDs) != 2 || len(e.Holds) != 1 || e.Holds["e_1"] != 3 || len(e.Marks) != 1 || e.Marks["e_2"] != "x" {
 			t.Errorf("sent %+v", e)
 		}
 

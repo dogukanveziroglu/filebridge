@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -146,7 +147,7 @@ func TestCommitThatIsNotSeenAtOnce(t *testing.T) {
 					}
 					f.arm(t, nil)
 					err := s.files.Commit(t.Context(), s.u, s.r)
-					if wantCode(t, err, wire.CodeRemoteError); errors.Is(err, queue.ErrDamaged) || !isAway {
+					if wantCode(t, err, wire.CodeRemoteError); errors.Is(err, queue.ErrDamaged) || isLate && !isUnproven(err) || !isAway {
 						t.Fatalf("got error %v", err)
 					}
 					f.disarm()
@@ -195,90 +196,291 @@ func TestCommitThatEndsWhenNobodyWaits(t *testing.T) {
 	}
 }
 
-// After the rename, the server answers none of the questions about the final name any more, from the first one on or from a later one.
-// The error says that the copy can have its name. If its proof is old, the last question reads it.
-func TestCommitThatCannotReadTheName(t *testing.T) {
-	for _, isOld := range []bool{false, true} {
-		t.Run(fmt.Sprintf("old %v", isOld), func(t *testing.T) {
-			t.Parallel()
-			for from, isRefused := 1, true; isRefused; from++ {
-				var files *Files
-				var u queue.Upload
-				isNamed, asked := false, 0
-				source := localDisk(t)
-				source.write("a", theNew)
-				to := webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool { // one after the other
-					switch {
-					case r.Method == "MOVE":
-						if isNamed = true; isOld {
-							age(files, u)
+// silence is a server that answers no question any more after the copy has got its name: none about the name, or none at all,
+// from the first one on or from a later one. The answer to the rename can be lost too, or be wrong: if a gateway sends the request
+// once more, the second one finds nothing to rename.
+type silence struct {
+	onlyName bool
+	answer   string // to the rename: right, none or wrong
+	from     int    // the number of the first question without an answer
+	asked    int
+	isNamed  bool
+}
+
+// handle is a handler for webDAV, for the copy that gets a name. onNamed is called when it has that.
+func (q *silence) handle(root, name string, onNamed func(), w http.ResponseWriter, r *http.Request) bool {
+	switch {
+	case r.Method == "MOVE" && strings.HasSuffix(r.Header.Get("Destination"), name) && strings.HasSuffix(r.URL.Path, ".partial") && !q.isNamed:
+		q.isNamed = true
+		onNamed()
+		if q.answer == "right" || os.Rename(filepath.Join(root, filepath.FromSlash(r.URL.Path)), filepath.Join(root, filepath.FromSlash(name))) != nil {
+			return false
+		}
+		if q.answer == "none" {
+			panic(http.ErrAbortHandler)
+		}
+		w.WriteHeader(http.StatusNotFound)
+		return true
+	case !q.isNamed, q.onlyName && r.URL.Path != name:
+		return false
+	}
+	if q.asked++; q.asked < q.from {
+		return false
+	}
+	w.WriteHeader(http.StatusForbidden)
+	return true
+}
+
+// isUnproven reports whether an error says that the copy can have its name. Its text is for the user, and has no code of the program.
+func isUnproven(err error) bool {
+	return errors.As(err, new(queue.Unproven)) && !regexp.MustCompile(`[a-z]_[a-z_]+: `).MatchString(textOf(err))
+}
+
+// eachSilence calls fn until all questions have got an answer. fn sends them, and returns the error.
+func eachSilence(t *testing.T, fn func(t *testing.T, q *silence, isOld bool) error) {
+	for _, onlyName := range []bool{true, false} {
+		for _, answer := range []string{"right", "none", "wrong"} {
+			for _, isOld := range []bool{false, true} { // the last question reads the file then
+				t.Run(fmt.Sprintf("only the name %v, answer %s, old %v", onlyName, answer, isOld), func(t *testing.T) {
+					t.Parallel()
+					for from, isRefused := 1, true; isRefused; from++ {
+						q := &silence{onlyName: onlyName, answer: answer, from: from}
+						err := fn(t, q, isOld)
+						if isRefused = q.asked >= from; !isRefused && err != nil {
+							t.Error(err)
 						}
-						return false
-					case !isNamed || r.URL.Path != "/a":
-						return false
+						if isRefused && !isUnproven(err) {
+							t.Errorf("refused from question %d on, it does not say that the copy can have its name: %v", from, err)
+						}
 					}
-					if asked++; asked < from {
-						return false
-					}
-					w.WriteHeader(http.StatusForbidden)
-					return true
 				})
-				files = New(runtime)
-				u = newUpload(t, files, source.at("a"), to.at("a"))
-				r, err := files.Upload(t.Context(), u, ignore)
-				if err != nil {
+			}
+		}
+	}
+}
+
+// Nobody can look at the copy after its rename, or not at everything that tells where it is. The error says that it can have its name,
+// and so does that of the next call, also after a restart of the engine.
+func TestCommitThatCannotReadTheName(t *testing.T) {
+	eachSilence(t, func(t *testing.T, q *silence, isOld bool) error {
+		var files *Files
+		var u queue.Upload
+		source := localDisk(t)
+		source.write("a", theNew)
+		to := webDAV(t, func(root string, w http.ResponseWriter, r *http.Request) bool { // one after the other
+			return q.handle(root, "/a", func() {
+				if isOld {
+					age(files, u)
+				}
+			}, w, r)
+		})
+		files = New(runtime)
+		u = newUpload(t, files, source.at("a"), to.at("a"))
+		r, err := files.Upload(t.Context(), u, ignore)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = files.Commit(t.Context(), u, r)
+		for _, next := range []*Files{files, New(runtime)} {
+			if q.asked < q.from {
+				break
+			}
+			if err := next.Commit(t.Context(), u, r); !isUnproven(err) || wire.CodeOf(err) != wire.CodeRemoteDenied {
+				t.Errorf("refused from question %d on, the next call does not say that the copy can have its name: %v", q.from, err)
+			}
+		}
+		to.wantFile(t, "a", theNew)
+		return err
+	})
+}
+
+// The same after the second rename of a replacement.
+func TestReplaceThatCannotReadTheName(t *testing.T) {
+	eachSilence(t, func(t *testing.T, q *silence, isOld bool) error {
+		var s *scene
+		s = newScene(t, webDAV(t, func(root string, w http.ResponseWriter, r *http.Request) bool { // one after the other
+			return s != nil && q.handle(root, "/"+s.folder+"/a.txt", func() {
+				if isOld {
+					age(s.files, s.u)
+				}
+			}, w, r)
+		}))
+		_, err := s.files.Replace(t.Context(), s.u, s.r, s.old)
+		for range 2 {
+			if q.asked < q.from {
+				break
+			}
+			if _, err := s.files.Replace(t.Context(), s.u, s.r, s.old); !isUnproven(err) || wire.CodeOf(err) != wire.CodeRemoteDenied {
+				t.Errorf("refused from question %d on, the next call does not say that the copy can have its name: %v", q.from, err)
+			}
+			s.restart()
+		}
+		s.wantFiles(t, map[string]string{"a.txt": theNew, s.place(): theOld})
+		return err
+	})
+}
+
+// Somebody has moved the folder of the copy right after its rename, whose answer is lost. The text says that without a code.
+func TestCommitIntoAFolderThatHasMoved(t *testing.T) {
+	t.Parallel()
+	f := &faults{}
+	s := newScene(t, faultyServers["webdav"](t, f))
+	if err := os.Remove(s.onDisk("a.txt")); err != nil {
+		t.Fatal(err)
+	}
+	isMoved := false
+	f.before = func(int) {
+		if _, err := os.Stat(s.onDisk("a.txt")); err == nil && !isMoved {
+			isMoved = true
+			if err := os.Rename(s.onDisk(""), filepath.Join(t.TempDir(), "moved")); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	f.arm(t, nil)
+	if err := s.files.Commit(t.Context(), s.u, s.r); !isMoved || !isUnproven(err) {
+		t.Errorf("got error %v", err)
+	}
+	f.disarm()
+	if err := s.files.Commit(t.Context(), s.u, s.r); !isUnproven(err) || wire.CodeOf(err) != wire.CodePathNotFound {
+		t.Errorf("the next call: %v", err)
+	}
+}
+
+// The last rename has worked, and then the server lets nobody in any more, so that the connection cannot even be opened once more. The
+// copy can still have its name, also after a restart of the engine. If no rename was ever sent, it certainly does not.
+func TestNameOfACopyBehindAClosedDoor(t *testing.T) {
+	for _, replaces := range []bool{false, true} {
+		for _, isNamed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("replaces %v, named %v", replaces, isNamed), func(t *testing.T) {
+				t.Parallel()
+				var s *scene
+				isClosed, root := false, t.TempDir()
+				if err := os.Mkdir(filepath.Join(root, "home"), 0o755); err != nil {
 					t.Fatal(err)
 				}
-				err = files.Commit(t.Context(), u, r)
-				if isRefused = asked >= from; !isRefused && err != nil {
+				s = newScene(t, webDAVIn(t, root, "home", func(_ string, w http.ResponseWriter, r *http.Request) bool { // one after the other
+					if isClosed {
+						w.WriteHeader(http.StatusForbidden)
+						return true
+					}
+					isClosed = s != nil && r.Method == "MOVE" && strings.HasSuffix(r.URL.Path, ".partial")
+					return false
+				}))
+				call := func() error { _, err := s.files.Replace(t.Context(), s.u, s.r, s.old); return err }
+				if !replaces {
+					if err := os.Remove(s.onDisk("a.txt")); err != nil {
+						t.Fatal(err)
+					}
+					call = func() error { return s.files.Commit(t.Context(), s.u, s.r) }
+				}
+				if isNamed {
+					if err := call(); !isUnproven(err) {
+						t.Errorf("the first call: %v", err)
+					}
+				}
+				isClosed = true
+				for _, isRestarted := range []bool{false, true} {
+					if isRestarted {
+						s.restart()
+					}
+					runtime.Invalidate(s.to.id)
+					err := call()
+					if wantCode(t, err, wire.CodeRemoteDenied); !strings.Contains(err.Error(), "read metadata") || isUnproven(err) != (isNamed || isRestarted) {
+						t.Errorf("restarted %v: got error %v", isRestarted, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// The server has renamed the copy at the last try, but has only a part of it, or a gateway does not know how the rename has ended and
+// the copy still has its old name. So it can have its final name without its content, and the error says so.
+func TestCommitWithoutAProofAtTheEnd(t *testing.T) {
+	for _, isLate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("late %v", isLate), func(t *testing.T) {
+			t.Parallel()
+			var s *scene
+			s = newScene(t, webDAV(t, func(root string, w http.ResponseWriter, r *http.Request) bool {
+				if s == nil || r.Method != "MOVE" {
+					return false
+				}
+				if isLate {
+					w.WriteHeader(http.StatusGatewayTimeout)
+					return true
+				}
+				if err := errors.Join(os.Rename(s.onDisk(s.temp()), s.onDisk("a.txt")), os.Truncate(s.onDisk("a.txt"), 3)); err != nil {
 					t.Error(err)
 				}
-				if isRefused && (wire.CodeOf(err) != wire.CodeRemoteDenied || !errors.As(err, new(queue.Unproven))) {
-					t.Errorf("refused from question %d on, it does not say that the copy can have its name: %v", from, err)
-				}
-				to.wantFile(t, "a", theNew)
+				w.WriteHeader(http.StatusCreated)
+				return true
+			}))
+			if err := os.Remove(s.onDisk("a.txt")); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.files.Commit(t.Context(), s.u, s.r); !isUnproven(err) {
+				t.Errorf("got error %v", err)
 			}
 		})
 	}
 }
 
-// The same after the second rename of a replacement: the temporary file is gone then, so the new version can have the name.
-func TestReplaceThatCannotReadTheName(t *testing.T) {
-	for _, isOld := range []bool{false, true} {
-		t.Run(fmt.Sprintf("old %v", isOld), func(t *testing.T) {
+// The server has certainly refused to give the copy its name. So it does not have that, also if nobody can look at anything afterwards.
+func TestRefusedRenameIsNoDoubt(t *testing.T) {
+	for _, replaces := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replaces %v", replaces), func(t *testing.T) {
 			t.Parallel()
-			for from, isRefused := 1, true; isRefused; from++ {
-				var s *scene
-				isNamed, asked := false, 0
-				s = newScene(t, webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool { // one after the other
-					switch {
-					case s == nil:
-						return false
-					case r.Method == "MOVE" && strings.HasSuffix(r.Header.Get("Destination"), "/"+s.folder+"/a.txt"):
-						if isNamed = true; isOld {
-							age(s.files, s.u)
-						}
-						return false
-					case !isNamed || r.URL.Path != "/"+s.folder+"/a.txt":
-						return false
-					}
-					if asked++; asked < from {
-						return false
-					}
+			var s *scene
+			refused, isSilent := 0, false
+			s = newScene(t, webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool { // one after the other
+				isNew := s != nil && r.Method == "MOVE" && strings.HasSuffix(r.URL.Path, ".partial")
+				if isNew {
+					refused++
+				}
+				if isNew || isSilent {
 					w.WriteHeader(http.StatusForbidden)
-					return true
-				}))
-				_, err := s.files.Replace(t.Context(), s.u, s.r, s.old)
-				if isRefused = asked >= from; !isRefused && err != nil {
-					t.Error(err)
 				}
-				if isRefused && (wire.CodeOf(err) != wire.CodeRemoteDenied || !errors.As(err, new(queue.Unproven))) {
-					t.Errorf("refused from question %d on, it does not say that the new version can have its name: %v", from, err)
+				return isNew || isSilent
+			}))
+			call := func() error { _, err := s.files.Replace(t.Context(), s.u, s.r, s.old); return err }
+			if !replaces {
+				if err := os.Remove(s.onDisk("a.txt")); err != nil {
+					t.Fatal(err)
 				}
-				s.wantFiles(t, map[string]string{"a.txt": theNew, s.place(): theOld})
+				call = func() error { return s.files.Commit(t.Context(), s.u, s.r) }
+			}
+			for range 2 {
+				if err := call(); wire.CodeOf(err) != wire.CodeRemoteDenied || errors.As(err, new(queue.Unproven)) || refused == 0 {
+					t.Errorf("silent %v: got error %v", isSilent, err)
+				}
+				isSilent = true
 			}
 		})
 	}
+}
+
+// The old file is a link that the server does not show in the trash, and the copy is damaged when it has its name. So neither of the
+// two is seen, and what has the name can be the copy.
+func TestReplaceALinkWhileTheServerIsAway(t *testing.T) {
+	t.Parallel()
+	f := &faults{}
+	s := newScene(t, faultyServers["webdav"](t, f))
+	if err := errors.Join(os.Rename(s.onDisk("a.txt"), s.onDisk("real.txt")), os.Symlink("real.txt", s.onDisk("a.txt"))); err != nil {
+		t.Fatal(err)
+	}
+	s.old.Seen = nil
+	f.beforeRename = func(n int) {
+		if n == 2 {
+			age(s.files, s.u)
+			s.lose(t, s.temp(), damaged)
+		}
+	}
+	f.arm(t, nil)
+	if _, err := s.files.Replace(t.Context(), s.u, s.r, s.old); !errors.As(err, new(queue.Unproven)) {
+		t.Errorf("got error %v", err)
+	}
+	s.wantFiles(t, map[string]string{"a.txt": damaged, "real.txt": theOld, s.place(): "-> real.txt"})
 }
 
 // The same during the second rename of a replacement. The old file stays in the trash, and the answer says so.

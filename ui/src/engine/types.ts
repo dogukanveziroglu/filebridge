@@ -273,8 +273,13 @@ export interface TrashEntry {
   incomplete: boolean
   /** Nobody knows whether it has got here, and whether all of it has. */
   unclear: boolean
-  /** Why the last try to put it back or to delete it for good has failed. */
+  /** Why the last try to put it back or to delete it for good has failed. With a mark, it says what that is about too. */
   problem: ErrorPayload | null
+  /**
+   * Stands for what an erase has found if something else is at its place. It stays until the entry is gone. Only if an erase finds
+   * something else once more it is another one, also if the problem is the same. Otherwise it is empty.
+   */
+  mark: string
 }
 
 /** One page of the trash, the newest first. Only the first page has the totals. */
@@ -311,10 +316,10 @@ export interface EraseTrash {
   /** The `holds` of these entries that the user has seen, by id. If one has more by now, the error is `changed`. */
   holds?: Record<string, number>
   /**
-   * The messages of the problems with the code `changed` that the user has read, of these entries and of what is inside of
-   * them, by id. If one has another one by now, the error is `changed` too.
+   * What the user has read of these entries and of what is inside of them, by id: each `mark` that is not empty. If one has
+   * another one by now, the error is `changed` too.
    */
-  problems?: Record<string, string>
+  marks?: Record<string, string>
   all?: AllTrash
 }
 

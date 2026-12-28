@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/state"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -734,6 +735,19 @@ func TestEraseUnclear(t *testing.T) {
 			if v.files["d/a"] == nil || v.files[place+"/b"] == nil {
 				t.Error("a part is gone")
 			}
+			// Somebody has to read that too. But nothing else was found at its place, so it is over with the next try.
+			if b.entry("d").Mark == "" {
+				t.Error("nobody has to read why it was left alone")
+			}
+			b.files.set(func() { v.down = errUnreachable })
+			if _, err := b.Cancel(t.Context(), b.restoreOne("d").ID); err != nil {
+				t.Fatal(err)
+			}
+			b.files.set(func() { v.down = nil })
+			time.Sleep(time.Hour)
+			if e := b.entry("d"); e.Problem != nil || e.Mark != "" {
+				t.Errorf("after another try: got %+v, %+v", e, e.Problem)
+			}
 			b.clean(t)
 		})
 	})
@@ -836,12 +850,12 @@ func TestEraseHoldsMoreThanSeen(t *testing.T) {
 }
 
 // An erase has found something else in the place of one thing. By then, somebody else has the older list on the screen, and
-// chooses the same thing or the folder in which it is. As many things are inside of that as before.
+// chooses the same thing or the folder in which it is. As many things are inside of that as before. The same happens again when
+// the other program writes once more, and then even the reason is the same.
 func TestEraseWhatNobodyHasReadOf(t *testing.T) {
 	for _, chosen := range []string{"k", "k/a"} {
 		synctest.Test(t, func(t *testing.T) {
 			b := newBench(t)
-			b.Clean = func(text string) string { return strings.ReplaceAll(text, "else", "*") } // as if this was a secret
 			v := b.files.servers[there]
 			for _, path := range []string{"k/a", "k/b", "k/c", "other"} {
 				v.put(path, path)
@@ -852,37 +866,258 @@ func TestEraseWhatNobodyHasReadOf(t *testing.T) {
 				v.files[b.placeOf("other")] = &data{text: "beside it", mtime: time.Now()}
 			})
 			b.finish(b.erase("other").ID)
-			erase := func(problems map[string]string) (wire.Transfer, error) {
+			erase := func(marks map[string]string) (wire.Transfer, error) {
 				e := b.entry(chosen)
-				return b.EraseTrash(t.Context(), wire.EraseTrash{IDs: []string{e.ID}, Holds: map[string]int64{e.ID: e.Holds}, Problems: problems})
+				return b.EraseTrash(t.Context(), wire.EraseTrash{IDs: []string{e.ID}, Holds: map[string]int64{e.ID: e.Holds}, Marks: marks})
 			}
-			b.files.set(func() { v.files[b.placeOf("k/a")] = &data{text: "something new", mtime: time.Now()} })
-			before := b.entry("k").Holds
-			b.finish(b.erase("k/a").ID)
-			a := b.entry("k/a")
-			if a.Problem == nil || a.Problem.Code != wire.CodeChanged || b.entry("k").Holds != before {
-				t.Fatalf("got %+v and %+v", a, b.entry("k"))
+			before, a := b.entry("k").Holds, b.entry("k/a")
+			if a.Mark != "" {
+				t.Errorf("nothing is wrong, and the mark is %q", a.Mark)
 			}
-			for _, seen := range []map[string]string{{}, {a.ID: "what was wrong before"}, {b.entry("k").ID: a.Problem.Message}} {
-				_, err := erase(seen)
-				if e := wantCode(t, err, wire.CodeChanged); !strings.Contains(e.Message, "k/a") || !strings.HasSuffix(e.Message, a.Problem.Message) {
-					t.Errorf("chosen %s: the user cannot know why: %v", chosen, e)
+			now := time.Now()
+			for _, next := range []*data{
+				{text: "something new", mtime: now},
+				{text: "something old", mtime: now.Add(time.Hour)}, // which has the same size
+				{text: "something with the same time", mtime: now.Add(time.Hour)},
+			} {
+				last := a
+				b.files.set(func() { v.files[b.placeOf("k/a")] = next })
+				b.finish(b.erase("k/a").ID)
+				a = b.entry("k/a")
+				if a.Problem == nil || a.Problem.Code != wire.CodeChanged || last.Problem != nil && *a.Problem != *last.Problem || b.entry("k").Holds != before {
+					t.Fatalf("got %+v and %+v", a, b.entry("k"))
+				}
+				for _, seen := range []map[string]string{{}, {a.ID: last.Mark}, {a.ID: a.Problem.Message}, {b.entry("k").ID: a.Mark}} {
+					_, err := erase(seen)
+					if e := wantCode(t, err, wire.CodeChanged); !strings.Contains(e.Message, "k/a") || !strings.HasSuffix(e.Message, a.Problem.Message) {
+						t.Errorf("chosen %s: the user cannot know why: %v", chosen, e)
+					}
+				}
+				if time.Sleep(time.Minute); !b.hasFile(next.text) {
+					t.Errorf("chosen %s: %q is gone, and nobody knew about it", chosen, next.text)
 				}
 			}
-			_, err := b.EraseTrash(t.Context(), wire.EraseTrash{All: &wire.AllTrash{Seen: b.totals(wire.TrashFilter{}).Seen}, Problems: map[string]string{}})
+			_, err := b.EraseTrash(t.Context(), wire.EraseTrash{All: &wire.AllTrash{Seen: b.totals(wire.TrashFilter{}).Seen}, Marks: map[string]string{}})
 			wantCode(t, err, wire.CodeBadRequest)
-			if time.Sleep(time.Minute); !b.hasFile("something new") {
-				t.Errorf("chosen %s: what nobody knew about is gone", chosen)
-			}
-			tr, err := erase(map[string]string{a.ID: b.Clean(a.Problem.Message)})
+			tr, err := erase(map[string]string{a.ID: a.Mark})
 			if err != nil {
 				t.Fatalf("chosen %s: %v", chosen, err)
 			}
-			if tr = b.finish(tr.ID); tr.Files.Done != 1 || b.hasFile("something new") || !b.hasFile("beside it") {
+			if tr = b.finish(tr.ID); tr.Files.Done != 1 || b.hasFile("something with the same time") || !b.hasFile("beside it") {
 				t.Errorf("chosen %s: got %+v, and the list has %q", chosen, tr.Files, b.inTrash())
 			}
 		})
 	}
+}
+
+// The other program has written once more, and an erase has found that, but the server does not say what is there. So the list still
+// has the version of which the user has read. He has not read of this one, and it must not go with its folder.
+func TestEraseWhatTheListDoesNotHave(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		v.put("k/a", "a")
+		b.finish(b.remove(at(there, "k/a")).ID)
+		b.finish(b.remove(at(there, "k")).ID)
+		var read wire.TrashEntry
+		for _, text := range []string{"something new", "something newer"} {
+			read = b.entry("k/a")
+			b.files.set(func() { v.files[b.placeOf("k/a")] = &data{text: text, mtime: time.Now()} })
+			if text == "something newer" {
+				b.files.failing("look", 1000, wire.Errorf(wire.CodeRemoteDenied, "nobody may look at it"))
+			}
+			b.finish(b.erase("k/a").ID)
+		}
+		if now := b.entry("k/a"); *now.Size != *read.Size || *now.Problem != *read.Problem {
+			t.Fatalf("got %+v after %+v", now, read)
+		}
+		_, err := b.EraseTrash(t.Context(), wire.EraseTrash{IDs: []string{b.entry("k").ID}, Marks: map[string]string{read.ID: read.Mark}})
+		wantCode(t, err, wire.CodeChanged)
+		if time.Sleep(time.Minute); !b.hasFile("something newer") {
+			t.Error("what nobody knew about is gone")
+		}
+	})
+}
+
+// An erase has found something else in the place of a file, and nobody could look at that afterwards: the server refuses it, the
+// connection is lost, or the engine is killed at that moment. Whoever has seen only the old file counted has not chosen this one.
+func TestEraseEverythingAfterNobodyCouldLook(t *testing.T) {
+	for _, reason := range []string{"refused", "lost", "killed"} {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t)
+			v := b.files.servers[there]
+			v.put("k/a", "a")
+			b.finish(b.remove(at(there, "k/a")).ID)
+			b.finish(b.remove(at(there, "k")).ID)
+			question, before := b.all(wire.TrashFilter{}), b.entry("k/a")
+			b.files.set(func() { v.files[before.Place] = &data{text: "something new", mtime: time.Now()} })
+			switch reason {
+			case "refused":
+				b.files.failing("look", 1000, wire.Errorf(wire.CodeRemoteDenied, "nobody may look at it"))
+			case "lost":
+				b.files.before("look c_1:"+plainPath(before.Place), func() error { b.files.set(func() { v.down = errUnreachable }); return errUnreachable })
+			case "killed":
+				b.files.before("look c_1:"+plainPath(before.Place), func() error { time.Sleep(time.Hour); return nil })
+			}
+			tr := b.erase("k/a")
+			b.until(tr.ID, "sure that something else is there", func(wire.Transfer) bool { return b.entry("k/a").Mark != "" })
+			if reason == "killed" {
+				b.crash()
+			}
+			b.files.set(func() { b.files.hook, v.down = nil, nil })
+			if e := b.entry("k/a"); *e.Size != *before.Size || !e.DeletedAt.Equal(before.DeletedAt) {
+				t.Errorf("%s: the list has %d bytes from %v, and nobody has looked", reason, *e.Size, e.DeletedAt)
+			}
+			b.finish(tr.ID)
+			_, err := b.EraseTrash(t.Context(), question)
+			wantCode(t, err, wire.CodeChanged)
+			if time.Sleep(time.Minute); !b.hasFile("something new") {
+				t.Errorf("%s: what nobody knew about is gone", reason)
+			}
+			if tr := b.finish(b.empty().ID); tr.Files.Failed != 0 || b.hasFile("something new") {
+				t.Errorf("%s: the new question is about it, and it is still there: %+v", reason, tr.Files)
+			}
+		})
+	}
+}
+
+// An erase has found something else in the place of a file. Whatever happens to the entry after that, the list goes on to say so with
+// the same mark, and nobody deletes the thing for good who has not read of it: neither with an older question nor with another try of
+// an older transfer.
+func TestNewsStayUntilSomebodyHasReadThem(t *testing.T) {
+	refused := wire.Errorf(wire.CodeRemoteDenied, "nobody may do that")
+	for name, then := range map[string]func(b *bench){
+		"put back and deleted again with its folder": func(b *bench) {
+			b.finish(b.restoreOne("k").ID)
+			b.finish(b.remove(at(there, "k")).ID)
+		},
+		"a restore that fails": func(b *bench) {
+			b.files.failing("move", 1000, &Refused{Err: refused, Lasting: true})
+			if tr := b.finish(b.restoreOne("k/a").ID); tr.Files.Failed != 1 {
+				b.t.Errorf("got %+v", tr.Files)
+			}
+		},
+		"a restore that is cancelled": func(b *bench) {
+			v := b.files.servers[there]
+			b.files.set(func() { v.down = errUnreachable })
+			if _, err := b.Cancel(b.t.Context(), b.restoreOne("k/a").ID); err != nil {
+				b.t.Error(err)
+			}
+			b.files.set(func() { v.down = nil })
+			time.Sleep(time.Hour)
+		},
+		"an erase that fails": func(b *bench) {
+			b.files.failing("erase", 1, refused)
+			if tr := b.finish(b.erase("k").ID); tr.Files.Failed != 1 {
+				b.t.Errorf("got %+v", tr.Files)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t)
+				v := b.files.servers[there]
+				v.put("k/a", "a")
+				v.put("k/b", "b")
+				b.finish(b.remove(at(there, "k/a")).ID)
+				b.finish(b.remove(at(there, "k")).ID)
+				b.files.failing("erase", 1, refused)
+				older := b.finish(b.erase("k/a").ID)
+				b.files.set(func() {
+					v.files[b.placeOf("k/a")] = &data{text: "x", mtime: v.files[b.placeOf("k/a")].mtime.Add(time.Hour)}
+				})
+				b.files.failing("look", 1, refused) // so the list cannot say what is there
+				b.finish(b.erase("k/a").ID)
+				found := b.entry("k/a")
+				then(b)
+				e, k := b.entry("k/a"), b.entry("k")
+				if e.Mark == "" || e.Mark != found.Mark || e.Problem == nil || !strings.Contains(e.Problem.Message, found.Problem.Message) {
+					t.Errorf("got %+v, %+v after %+v, %+v", e, e.Problem, found, found.Problem)
+				}
+				request := wire.EraseTrash{IDs: []string{k.ID}, Holds: map[string]int64{k.ID: k.Holds}, Marks: map[string]string{}}
+				_, err := b.EraseTrash(t.Context(), request)
+				wantCode(t, err, wire.CodeChanged)
+				_, err = b.Retry(t.Context(), older.ID)
+				wantCode(t, err, wire.CodeChanged)
+				if time.Sleep(time.Minute); !b.hasFile("x") {
+					t.Fatal("what nobody has read of is gone")
+				}
+				request.Marks[found.ID] = found.Mark
+				tr, err := b.EraseTrash(t.Context(), request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tr = b.finish(tr.ID); tr.Files.Done != 1 || b.hasFile("x") {
+					t.Errorf("somebody has read of it: got %+v", tr.Files)
+				}
+				b.clean(t)
+			})
+		})
+	}
+}
+
+// The engine before the update has found something else in the place of a file. Nobody has to find that a second time.
+func TestNewsFromBeforeAnUpdate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		v.put("a", "a")
+		v.put("b", "b")
+		b.finish(b.remove(at(there, "a"), at(there, "b")).ID)
+		refused := wire.Errorf(wire.CodeRemoteDenied, "nobody may do that")
+		b.files.failing("erase", 1, refused)
+		older := b.finish(b.erase("a").ID)
+		b.files.set(func() { v.files[b.placeOf("a")] = &data{text: "something new", mtime: time.Now()} })
+		b.files.failing("look", 1, refused) // so the list cannot say what is there
+		b.finish(b.erase("a").ID)
+		b.prepare = func() {
+			b.prepare = nil
+			for _, statement := range []string{"ALTER TABLE trash DROP COLUMN news", "ALTER TABLE trash DROP COLUMN news_at", "PRAGMA user_version = 4"} {
+				b.mustWrite(statement)
+			}
+			if err := b.db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			if b.db, err = state.Open(b.dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b.crash()
+		if a, other := b.entry("a"), b.entry("b"); a.Mark == "" || other.Mark != "" || other.Problem != nil {
+			t.Errorf("got %+v and %+v", a, other)
+		}
+		_, err := b.Retry(t.Context(), older.ID)
+		wantCode(t, err, wire.CodeChanged)
+	})
+}
+
+// Something new is in the place of thousands of things, and a request with the marks of all of them is still far from its limit.
+func TestMarksStaySmall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		b.fillTrash(there, 5000)
+		b.mustWrite("UPDATE trash SET id = printf('%026d', n)") // as long as they are
+		reason := packReason(&wire.ErrorPayload{Code: wire.CodeChanged, Message: "something else is at the place of " + strings.Repeat("ü", 120)})
+		b.mustWrite("UPDATE trash SET problem = '" + reason.(string) + "', news = '" + reason.(string) + "', news_at = created_at")
+		request := wire.EraseTrash{Holds: map[string]int64{}, Marks: map[string]string{}}
+		for next := new(""); next != nil; {
+			page, err := b.Trash(t.Context(), wire.TrashFilter{}, *next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range page.Entries {
+				request.IDs, request.Holds[e.ID], request.Marks[e.ID] = append(request.IDs, e.ID), e.Holds, e.Mark
+			}
+			next = page.Next
+		}
+		if text := packJSON(request); len(request.Marks) != 5000 || len(text) > 600_000 {
+			t.Errorf("%d marks need %d bytes", len(request.Marks), len(text))
+		}
+		if tr, err := b.EraseTrash(t.Context(), request); err != nil || tr.Files.Total != 5000 {
+			t.Errorf("%+v, %v", tr.Files, err)
+		}
+	})
 }
 
 // The rights of the account keep the engine from deleting anything. As soon as somebody has changed them, another try does

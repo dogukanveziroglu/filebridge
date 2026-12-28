@@ -242,7 +242,7 @@ func TestEraseNamesWhatNobodyHasChosen(t *testing.T) {
 	entry := func(id, path, problem string) wire.TrashEntry {
 		e := binned(id, path, wire.File, ptr(int64(1)))
 		if e.DeletedAt = day; problem != "" {
-			e.Problem = &wire.ErrorPayload{Code: wire.CodeChanged, Message: problem}
+			e.Problem, e.Mark = &wire.ErrorPayload{Code: wire.CodeChanged, Message: problem}, "mark of "+id
 		}
 		return e
 	}
@@ -254,14 +254,14 @@ func TestEraseNamesWhatNobodyHasChosen(t *testing.T) {
 	want := map[string]string{}
 	for i := range 12 { // more than a text names
 		id := fmt.Sprint("n_", i)
-		all, want[id] = append(all, entry(id, fmt.Sprint("docs/bin/", i), "something else is there")), "something else is there"
+		all, want[id] = append(all, entry(id, fmt.Sprint("docs/bin/", i), "something else is there")), "mark of "+id
 	}
 	for i := range 11 {
 		id := fmt.Sprint("m_", i)
 		all, args = append(all, entry(id, fmt.Sprint("many/", i), "")), append(args, id)
 	}
 	all, args = append(all, entry("e_2", "own", "this is new")), append(args, "e_2")
-	want["e_2"] = "this is new"
+	want["e_2"] = "mark of e_2"
 
 	f := startFake(t)
 	next := "+2"
@@ -272,13 +272,36 @@ func TestEraseNamesWhatNobodyHasChosen(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := runWith(t, program, append([]string{"--home", f.home, "trash", "delete"}, args...)...)
-	if r.code != exitOK || len(f.queue.erases) != 1 || !maps.Equal(f.queue.erases[0].Problems, want) {
+	if r.code != exitOK || len(f.queue.erases) != 1 || !maps.Equal(f.queue.erases[0].Marks, want) {
 		t.Fatalf("got %+v, sent %+v, want %v", r, f.queue.erases, want)
 	}
 	const at = "deleted 2026-12-24 17:00:00 (the last try has failed: "
 	contains(t, "question", r.errOut, "such as folders.\n  c_1:own, "+at+"this is new)\n  c_1:docs/bin/0, inside of another one, "+at+"something else is there)\n",
 		"!it is beside", "  c_1:docs/bin/11, inside of another one, "+at+"something else is there)\n  c_1:docs/, deleted 2026-12-24 17:00:00 (14 more things of this list are inside of it; the last try has failed: it stays)\n  c_1:many/0, ",
 		"\n  and 3 more\n14 more things of the list are inside of that", "!fine", "!docs2")
+}
+
+// Something new is in the place of thousands of things in one folder. What the user has read of them fits into the request.
+func TestEraseWithThousandsOfNews(t *testing.T) {
+	f := startFake(t)
+	folder := binned("e_1", "docs", wire.Folder, nil)
+	folder.Holds = 5000
+	page := wire.Trash{Entries: []wire.TrashEntry{folder}}
+	for i := range 5000 {
+		name := fmt.Sprintf("%0240d", i)
+		e := binned(fmt.Sprintf("%026d", i), "docs/bin/"+name, wire.File, ptr(int64(1)))
+		e.Problem, e.Mark = &wire.ErrorPayload{Code: wire.CodeChanged, Message: "something else is at the place of " + name}, "123456789abc"
+		page.Entries = append(page.Entries, e)
+	}
+	f.queue.trash = map[string]wire.Trash{"": page}
+	f.queue.set(taking(wire.OperationErase, wire.TransferFinished, 3))
+	user, program := openTerminal(t)
+	if _, err := user.WriteString("delete\n"); err != nil {
+		t.Fatal(err)
+	}
+	if r := runWith(t, program, "--home", f.home, "trash", "delete", "e_1"); r.code != exitOK || len(f.queue.erases) != 1 || len(f.queue.erases[0].Marks) != 5000 {
+		t.Errorf("exit code %d, and it ends with %s", r.code, r.errOut[max(0, len(r.errOut)-500):])
+	}
 }
 
 // If more has come into the trash since the question, nobody has agreed to delete that.

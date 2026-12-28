@@ -255,6 +255,9 @@ func (t *Files) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, ol
 			defer leave()
 			close(waits)
 			kept, err := x.run(ctx)
+			if kept == nil {
+				err = i.unproven(b, err)
+			}
 			ended <- kept
 			return err
 		})
@@ -274,7 +277,7 @@ func (t *Files) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, ol
 	var mark refusal
 	switch {
 	case kept == nil:
-		return queue.Kept{}, openEnd(err)
+		return queue.Kept{}, openEnd(t.unopened(u, err))
 	case errors.Is(err, queue.ErrExists):
 		return *kept, queue.ErrExists
 	case errors.Is(err, queue.ErrNotMoved):
@@ -395,6 +398,9 @@ func (x *replacing) step(ctx, long context.Context) (kept *queue.Kept, isOver bo
 			x.item.isSaid, x.item.sentTo = false, "" // nothing is at the place any more
 		}
 		last, x.item.late = late{}, late{}
+	}
+	if p.temp != tempGone && p.name == nameFree && !x.item.late.isOpen() {
+		x.item.isNamed = false
 	}
 	if p.isAway() && p.temp != tempGone {
 		if err := x.keepRights(long); err != nil {
@@ -517,14 +523,6 @@ func (x *replacing) look(ctx context.Context) (p places, err error) {
 	}
 	if err != nil {
 		return p, err
-	}
-	if temp == nil {
-		// The new version can have its name, and without an answer nobody has proven it there.
-		defer func() {
-			if err != nil {
-				err = unproven(x.b, err)
-			}
-		}()
 	}
 	name, err := x.lookAtName(ctx)
 	if err != nil {
@@ -869,6 +867,9 @@ func (x *replacing) send(ctx context.Context, what action, from, to string) (ver
 	}
 	if what == takeBack { // the refusal before it counts
 		return v, err
+	}
+	if what == putNew && v != unsent {
+		x.item.isNamed = true // also if it was refused: only a look tells whether that is true, see step
 	}
 	switch v {
 	case unclear: // which can have worked, also if one before it was refused

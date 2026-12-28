@@ -70,7 +70,7 @@ func (t *Files) Commit(ctx context.Context, u queue.Upload, r queue.Receipt) err
 	if r.Committed {
 		return nil
 	}
-	return plain(t.runtime.Use(ctx, []string{u.Target.Connection}, func(ctx context.Context, b []*rcl.Backend) error {
+	return plain(t.unopened(u, t.runtime.Use(ctx, []string{u.Target.Connection}, func(ctx context.Context, b []*rcl.Backend) error {
 		return t.alone(ctx, b[0], u, func(u queue.Upload, i *item) error {
 			leave, err := t.reserve(ctx, u.Target.Connection, u.Target.Path)
 			if err != nil {
@@ -84,7 +84,7 @@ func (t *Files) Commit(ctx context.Context, u queue.Upload, r queue.Receipt) err
 			i.isNamed = true // if nobody has heard of this, the next call has to know it
 			return b[0].Flush(folderOf(u.Target.Path))
 		})
-	}))
+	})))
 }
 
 // Discard implements queue.Files.
@@ -468,7 +468,7 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 	want := content{r.Size, map[hash.Type]string{proof: r.SHA256}}
 	o, err := lookAt(ctx, b, from)
 	if err != nil {
-		return err
+		return i.unproven(b, err)
 	}
 	if o != nil {
 		size := o.Size()
@@ -476,7 +476,7 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 		if !damaged && isOld(i.proven) {
 			_, err := verify(ctx, b, o, want)
 			if damaged = errors.Is(err, errDiffers); err != nil && !damaged {
-				return err
+				return i.unproven(b, err)
 			}
 			i.proven = wallClock()
 		}
@@ -491,13 +491,13 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 	for try := 1; o != nil; try++ {
 		final, err := holder(ctx, b, to)
 		if err != nil {
-			return err
+			return i.unproven(b, err)
 		}
 		if final != nil {
 			return t.errTaken(ctx, b, u.Target.Connection, i, final, o)
 		}
 		if err := openForAll(ctx, b, u, i); err != nil {
-			return err
+			return i.unproven(b, err)
 		}
 		begin := time.Now()
 		i.isNamed, hasTried = true, true
@@ -507,9 +507,9 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 			final, err := lookAt(ctx, b, to)
 			switch {
 			case err != nil:
-				return unproven(b, err)
+				return i.unproven(b, err)
 			case final == nil || final.Size() >= 0 && final.Size() != r.Size:
-				return errNotShown
+				return i.unproven(b, errNotShown)
 			case !isOld(i.proven):
 				return nil
 			}
@@ -524,7 +524,7 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 			i.late = lateAfter(b, putNew, time.Since(begin), renameErr)
 		}
 		if o, err = lookAt(ctx, b, from); err != nil {
-			return renameErr
+			return i.unproven(b, renameErr)
 		}
 		if o == nil {
 			break
@@ -533,30 +533,32 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 			return queue.ErrExists
 		} else if final != nil {
 			return t.errTaken(ctx, b, u.Target.Connection, i, final, o)
+		} else if err == nil && !i.late.isOpen() {
+			i.isNamed = false
 		}
 		// rclone would send it again at once, without a look. See keepTarget.
 		if try == mostRenames || !isSent || status != 0 {
-			return renameErr
+			return i.unproven(b, renameErr)
 		}
 		select {
 		case <-time.After(commitPause):
 		case <-ctx.Done():
-			return renameErr
+			return i.unproven(b, renameErr)
 		}
 	}
 	// The temporary file is gone, or its proof is old. It has its name now, or somebody has deleted it.
 	final, err := lookAt(ctx, b, to)
 	if err != nil {
-		return unproven(b, err)
+		return i.unproven(b, err)
 	}
 	if final == nil {
 		if !hasVirtualFolders(b) {
 			if err := b.CheckFolder(ctx, folderOf(to)); err != nil {
-				return err
+				return i.unproven(b, err)
 			}
 		}
 		if hasTried {
-			return errNotShown
+			return i.unproven(b, errNotShown)
 		}
 		return wire.Errorf(wire.CodeRemoteError, "the temporary file is gone: %w", queue.ErrDamaged)
 	}
@@ -565,7 +567,7 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 	case err == nil:
 		return nil
 	case !errors.Is(err, errDiffers):
-		return unproven(b, err)
+		return i.unproven(b, err)
 	case i.isKnown && !i.isNamed:
 		return queue.ErrExists
 	}
@@ -573,12 +575,43 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 	return wire.Errorf(wire.CodeChanged, "%q is not the copy that was verified: the server has damaged it since, or somebody has changed it or put another file there; look at it, and delete it if you want to copy the file again", b.Shown(to))
 }
 
-// unproven is the error if nobody can look at what has the final name after the rename, or read it.
-func unproven(b *rcl.Backend, err error) error {
-	if errors.Is(err, queue.ErrExists) {
+// unproven is an error after which nobody knows where the copy is, for example because one of its two names cannot be looked at. If
+// the rename to the final name was sent, perhaps by the engine before this one, it says that the copy can have that: nobody has proven
+// it there.
+func (i *item) unproven(b *rcl.Backend, err error) error {
+	if i.isKnown && !i.isNamed || errors.Is(err, queue.ErrExists) {
 		return err
 	}
-	return wire.Errorf(b.CodeOf(err), "%w", queue.Unproven{Err: err})
+	return unproven(b.CodeOf(err), err)
+}
+
+// unopened is the same for a call that has not begun, because its connection cannot be opened. Other errors stay as they are.
+func (t *Files) unopened(u queue.Upload, err error) error {
+	open := (*rcl.OpenError)(nil)
+	if !errors.As(err, &open) {
+		return err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if i := t.items[u.Item]; i != nil {
+		select {
+		case i.turn <- struct{}{}:
+			defer func() { <-i.turn }()
+			if i.isKnown && !i.isNamed {
+				return err
+			}
+		default: // an earlier call is still at work, and can have sent the rename
+		}
+	}
+	return unproven(wire.CodeOf(err), open.Err)
+}
+
+func unproven(code wire.Code, err error) error {
+	open := wire.Errorf(code, "%w", queue.Unproven{Err: err})
+	if known := (*wire.Error)(nil); errors.As(err, &known) {
+		open.Message, open.Details = known.Message, known.Details
+	}
+	return open
 }
 
 // errTaken is the error for a file with the final name while the temporary one is there too. Some servers

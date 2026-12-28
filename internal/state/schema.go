@@ -2,7 +2,7 @@ package state
 
 // migrations bring the database from version i to version i+1. A released one is never
 // changed; a change of the tables is a new one at the end.
-var migrations = []string{queueTables, trashTables, eraseTables, replaceTables}
+var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns}
 
 // Times are milliseconds since 1970. Paths are stored as they are, also when they are not
 // valid UTF-8.
@@ -263,4 +263,16 @@ CREATE TRIGGER items_changed AFTER UPDATE OF kind, state, size, replaced ON item
 		bytes_done  = bytes_done + iif(new.state = 'done', new.bytes, 0) - iif(old.state = 'done', old.bytes, 0)
 	WHERE n = new.transfer;
 END;
+`
+
+// newsColumns are for what an erase has found in the trash in the place of something else.
+const newsColumns = `
+-- JSON; what problem was then. It stays until the entry is gone, whatever problem says later: whoever wants to delete the
+-- thing for good has to read of it first.
+ALTER TABLE trash ADD COLUMN news TEXT;
+-- When that was, but later than every time that was here and in transfers, also if somebody has set the clock back. 0 without
+-- news.
+ALTER TABLE trash ADD COLUMN news_at INTEGER NOT NULL DEFAULT 0;
+UPDATE trash SET news = problem, news_at = max(created_at, coalesce((SELECT max(created_at) + 1 FROM transfers), 0))
+	WHERE problem ->> '$.code' = 'changed';
 `

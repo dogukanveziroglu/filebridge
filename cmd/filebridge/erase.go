@@ -355,13 +355,13 @@ func (a *app) deleteFromTrash(ctx context.Context, ids []string, yes, detach boo
 		if err != nil {
 			return err
 		}
-		what.Holds, what.Problems = map[string]int64{}, map[string]string{}
+		what.Holds, what.Marks = map[string]int64{}, map[string]string{}
 		for _, e := range chosen {
 			what.Holds[e.ID] = e.Holds
 		}
 		for _, e := range slices.Concat(chosen, inside) {
-			if hasToBeSeen(e) { // the other problems would only make the request too large
-				what.Problems[e.ID] = e.Problem.Message
+			if hasToBeSeen(e) {
+				what.Marks[e.ID] = e.Mark
 			}
 		}
 		things, more := namesOf(chosen, inside)
@@ -380,9 +380,7 @@ func (a *app) deleteFromTrash(ctx context.Context, ids []string, yes, detach boo
 }
 
 // hasToBeSeen reports whether an erase has found something else at the place of an entry, which nobody has chosen yet.
-func hasToBeSeen(e wire.TrashEntry) bool {
-	return e.Problem != nil && e.Problem.Code == wire.CodeChanged
-}
+func hasToBeSeen(e wire.TrashEntry) bool { return e.Mark != "" }
 
 // namesOf describes what goes for good. What has something new in it comes first, with the reason, and is never left out,
 // also if it is inside of a chosen thing: nobody would look for it among many others. That takes no place from what was chosen,

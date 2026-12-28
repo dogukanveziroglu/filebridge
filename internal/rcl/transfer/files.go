@@ -64,7 +64,8 @@ type item struct {
 	// isKnown says that this process has made the upload, so it has sent every request for it. For the folder of an Erase, it
 	// says the same about every request to delete something there that can still be at work.
 	isKnown bool
-	// isNamed says that Commit has sent the rename to the final name, so what has that name can be the copy.
+	// isNamed says that Commit or Replace has sent the rename to the final name, and that no look has shown since that it has come to
+	// nothing. So what has that name can be the copy.
 	isNamed bool
 	// isUnheard says that nobody has heard how the last call has ended, because its caller had given up. The next one has to
 	// know that this process has made the upload, or it would wait for what the engine before this one can have sent.

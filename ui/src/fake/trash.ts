@@ -27,12 +27,13 @@ interface Server {
 }
 
 /** What the fake engine keeps of an entry. The rest comes from the transfers and from the other entries. */
-export type Kept = Omit<TrashEntry, 'holds' | 'restoring' | 'erasing'>
+export type Kept = Omit<TrashEntry, 'holds' | 'restoring' | 'erasing' | 'mark'>
 
 type User = Pick<Transfer, 'id' | 'operation'>
 
 const numberOf = ({ id }: { id: string }) => Number(id.slice(2))
 const keyOf = (connection: string, path: string) => `${connection}:${path}`
+const markOf = ({ kind, size, problem }: Kept) => (problem?.code === 'changed' ? [kind, size, problem.message].join(' ') : '')
 
 /** Everything that is in the trash, and the steps that put things there, take them out and delete them. */
 export class FakeTrash {
@@ -59,7 +60,7 @@ export class FakeTrash {
       entries: all.slice(from, next).map((entry) => {
         const operation = this.users.takes(entry)?.operation
         const holds = inside.get(entry.id)?.length ?? 0
-        return { ...entry, holds, restoring: operation === 'restore', erasing: operation === 'erase' }
+        return { ...entry, holds, restoring: operation === 'restore', erasing: operation === 'erase', mark: markOf(entry) }
       }),
       next: next < all.length ? String(next) : null,
       totals: cursor === null ? this.totals(all, inside) : null,
@@ -134,7 +135,7 @@ export class FakeTrash {
   }
 
   /** The same, if nobody works with them, if no more goes along than the user has seen, and if he has read of all that is new. */
-  free(ids: readonly string[], seen?: EraseTrash['holds'], problems?: EraseTrash['problems']): Kept[] {
+  free(ids: readonly string[], seen?: EraseTrash['holds'], marks?: EraseTrash['marks']): Kept[] {
     const entries = this.withIds(ids)
     const inside = this.inside()
     for (const entry of entries) {
@@ -143,9 +144,9 @@ export class FakeTrash {
       if (!other && seen && now > (seen[entry.id] ?? 0)) {
         throw new Failure('changed', `by now, ${now} other things that were deleted would go with "${nameOf(entry.path)}"; look at the trash again`)
       }
-      const isNew = ({ id, problem }: Kept) => problem?.code === 'changed' && problem.message !== problems?.[id]
+      const isNew = (each: Kept) => markOf(each) !== (marks?.[each.id] ?? '')
       const news = [entry, ...(inside.get(entry.id) ?? [])].find(isNew)
-      if (!other && problems && news) {
+      if (!other && marks && news) {
         throw new Failure('changed', `something was found out about "${news.path}" since you have looked at the trash, so nothing was deleted: ${news.problem?.message}`)
       }
       if (!other) continue
@@ -183,7 +184,7 @@ export class FakeTrash {
     const fine = entries.find(({ problem }) => problem === null)
     if (fine) throw new Failure('bad_request', `"${nameOf(fine.path)}" has no problem, so it stays in the list`, { field: 'ids' })
     for (const { id } of entries) this.entries.delete(id)
-    return entries.map((entry) => ({ ...entry, holds: 0, restoring: false, erasing: false }))
+    return entries.map((entry) => ({ ...entry, holds: 0, restoring: false, erasing: false, mark: markOf(entry) }))
   }
 
   countIn(connection: string): number {

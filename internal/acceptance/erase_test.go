@@ -749,35 +749,31 @@ func TestThingsInsideOfAnotherGoWithIt(t *testing.T) {
 	})
 }
 
-// Another program has replaced a file inside of a deleted folder. The folder goes only if the user has read of that, as the
-// engine has told it: without secrets. The name of this file becomes one after that was written down.
+// Another program replaces a file inside of a deleted folder, and then once more. In one window, somebody finds that out each
+// time. The other one still has the older question, and its folder goes only if the user has read of what is there.
 func TestFolderWithSomethingNewInItStays(t *testing.T) {
 	t.Parallel()
 	p := overSFTP(start(t), t.TempDir(), "")
-	const name = "docs/holiday 2024.txt"
+	const name = "docs/a.txt"
 	put(t, p.root, map[string]string{name: "old", "docs/b.txt": "b"})
 	p.deletedNow(name)
 	p.deletedNow("docs")
 	docs, file := p.inTrash("docs")[0], p.inTrash(name)[0]
-	put(t, p.root, map[string]string{file.Place: "new, and nowhere else"})
-	if tr := p.finished(p.erase(file)); tr.Files.Failed != 1 {
-		t.Fatalf("got %s", summary(tr))
+	request := wire.EraseTrash{IDs: idsOf([]wire.TrashEntry{docs}), Holds: map[string]int64{docs.ID: 1}, Marks: map[string]string{}}
+	for _, content := range []string{"new, and nowhere else", "newer, and nowhere else"} {
+		put(t, p.root, map[string]string{file.Place: content})
+		if tr := p.finished(p.erase(file)); tr.Files.Failed != 1 {
+			t.Fatalf("got %s", summary(tr))
+		}
+		file = p.inTrash(name)[0]
+		if tr, err := p.askErase(request); wire.CodeOf(err) != wire.CodeChanged || !strings.Contains(err.Error(), file.Problem.Message) {
+			t.Fatalf("got %s, %v", summary(tr), err)
+		}
+		if got, err := os.ReadFile(p.disk(file.Place)); err != nil || string(got) != content {
+			t.Errorf("the new file has %q, %v", got, err)
+		}
+		request.Marks[file.ID] = file.Mark
 	}
-	other := p.server.options()
-	other["pass"] = "holiday 2024"
-	_, _ = p.list(p.add("sftp", "", other), "") // which is refused
-	file = p.inTrash(name)[0]
-	if e := file.Problem; e == nil || e.Code != wire.CodeChanged || !strings.Contains(e.Message, "[redacted]") {
-		t.Fatalf("got %+v", e)
-	}
-	request := wire.EraseTrash{IDs: idsOf([]wire.TrashEntry{docs}), Holds: map[string]int64{docs.ID: 1}, Problems: map[string]string{}}
-	if tr, err := p.askErase(request); wire.CodeOf(err) != wire.CodeChanged || !strings.Contains(err.Error(), file.Problem.Message) {
-		t.Fatalf("got %s, %v", summary(tr), err)
-	}
-	if got, err := os.ReadFile(p.disk(file.Place)); err != nil || string(got) != "new, and nowhere else" {
-		t.Errorf("the new file has %q, %v", got, err)
-	}
-	request.Problems[file.ID] = file.Problem.Message
 	tr, err := p.askErase(request)
 	if err != nil {
 		t.Fatal(err)

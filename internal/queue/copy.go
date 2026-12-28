@@ -371,6 +371,7 @@ func (s *Service) commit(r *run, t transfer, it item, u upload) {
 				continue
 			}
 		}
+		isUnproven := errors.As(err, new(Unproven))
 		if wire.CodeOf(err) == wire.CodePathNotFound && t.n != 0 && t.state != cancelled {
 			// The upload was there, so its folder has gone away.
 			if gone := s.needTarget(s.ctx, r, t); gone != nil {
@@ -380,7 +381,7 @@ func (s *Service) commit(r *run, t transfer, it item, u upload) {
 		if s.postpone(r, u, err) {
 			return
 		}
-		if errors.As(err, new(Unproven)) {
+		if isUnproven {
 			err = wire.Errorf(wire.CodeChanged, "%q could not be read again under its name, so nobody knows whether the copy there is still good; look at it, and delete it if you want to copy the file again: %s", shown(u.Target), message(err))
 		} else {
 			err = wire.Errorf(wire.CodeOf(err), "the copy is complete, but did not get its final name: %s", message(err))

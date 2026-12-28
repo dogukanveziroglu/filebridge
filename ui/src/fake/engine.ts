@@ -190,7 +190,7 @@ export class FakeEngine {
         return { status: 200, body: this.trash.page(this.filter(Object.fromEntries(query)), query.get('cursor')) }
       case 'POST /trash/*':
         if (id === 'restore') return { status: 201, body: this.transfers.restoreTrash(fields(body, 'ids').ids as string[]) }
-        if (id === 'erase') return { status: 201, body: this.erase(fields(body, 'ids', 'holds', 'problems', 'all') as EraseTrash) }
+        if (id === 'erase') return { status: 201, body: this.erase(fields(body, 'ids', 'holds', 'marks', 'all') as EraseTrash) }
         if (id === 'forget') return { status: 200, body: this.forget(fields(body, 'ids', 'missing', 'connection') as ForgetTrash) }
         break
       case 'POST /transfers/*':
@@ -329,8 +329,8 @@ export class FakeEngine {
     return this.transfers.create(transfer)
   }
 
-  private erase({ ids, holds, problems, all }: EraseTrash): object {
-    const chosen = { ...(ids && { ids }), ...(holds && { holds }), ...(problems && { problems }) }
+  private erase({ ids, holds, marks, all }: EraseTrash): object {
+    const chosen = { ...(ids && { ids }), ...(holds && { holds }), ...(marks && { marks }) }
     if (all === undefined) return this.transfers.eraseTrash(chosen)
     const { seen } = fields(all, 'connection', 'before', 'seen') as AllTrash
     return this.transfers.eraseTrash({ ...chosen, all: { ...this.filter(all), seen } })

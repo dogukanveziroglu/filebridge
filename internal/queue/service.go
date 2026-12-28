@@ -27,9 +27,6 @@ type Service struct {
 	db    *state.DB
 	files Files
 	log   *slog.Logger
-	// Clean is how the API makes a message fit for clients. They send back what they have read, see checkRead. It has to be
-	// set before the first client comes, and nil changes nothing.
-	Clean func(message string) string
 
 	ctx     context.Context // ends with Close
 	stop    context.CancelFunc
@@ -722,7 +719,7 @@ func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 		chosen := chosenBy{}
 		for i, e := range rows { // as long as another transfer works there, only that one counts
 			if again[i].how == toErase && e.n != 0 {
-				if err := again[i].isStillChosen(tx, t.n, e, chosen); err != nil {
+				if err := again[i].isStillChosen(tx, t, e, chosen); err != nil {
 					return err
 				}
 			}
@@ -770,15 +767,8 @@ func (c chosenBy) has(tx *sql.Tx, transfer, entry int64) (bool, error) {
 
 // isStillChosen returns an error if another try of an erase would delete something that nobody has chosen for this
 // transfer. The entry can have what another erase has found at its place since, and other things can be inside of it.
-func (it item) isStillChosen(tx *sql.Tx, transfer int64, e trashRow, chosen chosenBy) error {
-	isSame := e.problem == nil || e.problem.Code != wire.CodeChanged
-	if !isSame && e.erased != 0 {
-		// A restore looks at nothing if a part can be gone, and gives the same code, see errErased.
-		var err error
-		if isSame, err = has(tx, "SELECT 1 FROM transfers WHERE n = ? AND operation = ?", e.restore, wire.OperationRestore); err != nil {
-			return err
-		}
-	}
+func (it item) isStillChosen(tx *sql.Tx, t transfer, e trashRow, chosen chosenBy) error {
+	isSame := e.news == nil || !e.newsAt.After(t.createdAt)
 	// Something else has another kind. But the list can have had a link as a folder, see isLink, and of an unknown thing nobody
 	// can say more.
 	isSame = isSame && (it.kind == e.kind || it.kind == unknown || it.kind == tree && e.kind == string(wire.Link))
@@ -790,7 +780,7 @@ func (it item) isStillChosen(tx *sql.Tx, transfer int64, e trashRow, chosen chos
 		return wire.Errorf(wire.CodeChanged, "something else is in the place of %q since it was chosen, so nothing was deleted; look at the trash, and choose it there again", shown(e.was()))
 	}
 	goesAlong, args := goesWith(e.at())
-	others, err := list(tx, scanNumber, "SELECT DISTINCT restore FROM trash WHERE "+goesAlong+" AND restore <> ?", append(args, transfer)...) // see takesAlong
+	others, err := list(tx, scanNumber, "SELECT DISTINCT restore FROM trash WHERE "+goesAlong+" AND restore <> ?", append(args, t.n)...) // see takesAlong
 	if err != nil {
 		return err
 	}

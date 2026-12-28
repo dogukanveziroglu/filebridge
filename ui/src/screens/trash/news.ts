@@ -5,14 +5,13 @@ import type { TrashEntry } from '../../engine/types'
 // of it first: the engine takes the choice as the answer of somebody who has looked.
 
 /** Whether something is at the place of an entry that nobody has chosen. */
-export function hasNews({ problem }: Pick<TrashEntry, 'problem'>): boolean {
-  return problem?.code === 'changed'
+export function hasNews({ mark }: Pick<TrashEntry, 'mark'>): boolean {
+  return mark !== ''
 }
 
 /** What a question says about the news of these entries, as the engine wants to hear it. */
 export function readIn(entries: readonly TrashEntry[]): Record<string, string> {
-  // The other problems would only make the request too large, after a disk was away for example.
-  return Object.fromEntries(entries.filter(hasNews).map(({ id, problem }) => [id, problem?.message ?? '']))
+  return Object.fromEntries(entries.filter(hasNews).map(({ id, mark }) => [id, mark]))
 }
 
 /**

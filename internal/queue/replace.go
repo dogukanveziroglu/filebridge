@@ -416,7 +416,8 @@ func (e trashRow) unclear() []statement { return doubtOld("n = ?", e.n) }
 // pause. A cancellation stops it only as long as nothing has happened to the old file.
 func (s *Service) replace(r *run, t transfer, it item, u upload) {
 	defer s.leaveFolder(r, t, it, u, nil)
-	var last error // why the last try has failed. Then somebody only looks how far it has come.
+	var last error      // why the last try has failed. Then somebody only looks how far it has come.
+	isUnproven := false // see Unproven. Whatever the next try or a look at the target folder says, it does not take that back.
 	for times := 1; ; times++ {
 		row, now, err := s.beginReplace(r, t, it, u)
 		if err != nil {
@@ -502,11 +503,15 @@ func (s *Service) replace(r *run, t transfer, it item, u upload) {
 			s.notReplaced(r, now, u, err)
 			return
 		}
+		isUnproven = isUnproven || errors.As(err, new(Unproven))
 		err = s.orTarget(r, now, err)
 		if s.postpone(r, u, err) {
 			return
 		}
 		if last != nil {
+			if isUnproven {
+				err = Unproven{err}
+			}
 			copied := s.restOf(r, now, u)
 			if now.state != cancelled {
 				if what := s.waitsFor(r, replacement{u, row}, copied); what != "" {

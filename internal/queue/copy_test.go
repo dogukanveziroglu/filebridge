@@ -507,6 +507,33 @@ func TestNewVersionThatNobodyCanReadUnderItsName(t *testing.T) {
 	})
 }
 
+// After three tries, somebody looks once more how far the last one has come. If one of these two says that the new version can have its
+// name, the other one takes nothing back, because it does not know more.
+func TestOneOfTwoTriesCannotReadTheNewVersion(t *testing.T) {
+	last := len(retryPauses) + 2
+	for unproven, want := range map[int]wire.Code{last - 1: wire.CodeChanged, last: wire.CodeChanged, 0: wire.CodeRemoteError} {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t)
+			b.files.servers[here].putAt("a", "content", time.Unix(9000, 0))
+			b.files.servers[there].timeStep = time.Second
+			b.files.servers[there].putAt("a", "old", time.Unix(5000, 0))
+			calls := 0
+			b.files.before("after replace c_1:a", func() error {
+				calls++
+				err := error(wire.Errorf(wire.CodeRemoteDenied, "nobody may look at it"))
+				if calls == unproven {
+					return Unproven{err}
+				}
+				return err
+			})
+			tr := b.finish(b.create(wire.Update, at(there, ""), at(here, "a")).ID)
+			if it := one(t, b.items(tr.ID, wire.ItemFailed)); it.Error.Code != want || calls != last {
+				t.Errorf("call %d of %d says that it can have its name: got %+v", unproven, calls, it.Error)
+			}
+		})
+	}
+}
+
 // The disk of the target is away while a copy gets its name. The disk below has another file of that name, which says nothing about
 // the copy.
 func TestOtherFileOnTheDiskBelow(t *testing.T) {

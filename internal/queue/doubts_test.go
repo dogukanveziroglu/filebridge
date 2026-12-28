@@ -453,7 +453,9 @@ func TestDoubtsAfterAnUpdate(t *testing.T) {
 		b.prepare = func() {
 			b.prepare = nil
 			for _, statement := range []string{
-				// The last version. The update replaces these triggers.
+				// This version.
+				"ALTER TABLE trash DROP COLUMN news", "ALTER TABLE trash DROP COLUMN news_at",
+				// The one before. The update replaces these triggers.
 				"DROP TRIGGER items_added", "CREATE TRIGGER items_added AFTER INSERT ON items BEGIN SELECT 1; END",
 				"DROP TRIGGER items_changed", "CREATE TRIGGER items_changed AFTER INSERT ON items BEGIN SELECT 1; END",
 				"DROP INDEX trash_by_upload", "ALTER TABLE trash DROP COLUMN replaced", "ALTER TABLE items DROP COLUMN replaced",
