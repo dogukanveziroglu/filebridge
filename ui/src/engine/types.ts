@@ -603,6 +603,8 @@ export interface ImportEntry {
   same_as: string
   /** The other entries on which this one is built. */
   leads_to: string[]
+  /** Stands for the servers over which it is reached and the user at each, also if saved connections lead there. Or "". */
+  way: string
   /** The key by which SSH knows the server already. */
   server_key: ImportKey | null
   notes: ImportNote[]

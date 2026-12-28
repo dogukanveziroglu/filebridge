@@ -65,6 +65,9 @@ type ImportEntry struct {
 	// LeadsTo are the keys of other entries, or the names that they have in the file, on which this one is built. A server on the way
 	// is missing if a saved connection leads there in its place, and a note names that one.
 	LeadsTo []string `json:"leads_to"`
+	// Way stands for the servers over which it is reached and the user at each, or is "". It is the same if a saved connection leads
+	// there. With it, a client that reads a file again finds out whether a password would go to another place.
+	Way string `json:"way"`
 	// ServerKey is the key by which SSH knows the server already.
 	ServerKey *ImportKey   `json:"server_key"`
 	Notes     []ImportNote `json:"notes"`

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -32,6 +33,25 @@ func chosenKeys(c wire.ImportChoice) (keys []string) {
 		keys = append(keys, e.Key)
 	}
 	return keys
+}
+
+// A company can have hundreds of servers with passwords behind one. For each of them, the way is looked for once, and not once for
+// each question.
+func TestQuestionsForManyServersBehindOne(t *testing.T) {
+	memory := func(count int) float64 {
+		var entries []wire.ImportEntry
+		for n := range count {
+			entries = append(entries, wire.ImportEntry{Key: fmt.Sprintf("server %d", n), State: wire.ImportNeeds, Needs: []string{"pass"}, LeadsTo: []string{"gate"}})
+		}
+		entries = append(entries, wire.ImportEntry{Key: "gate", State: wire.ImportNeeds, Needs: []string{"pass"}})
+		if all := missingIn(entries); len(all) != count+1 || len(all[count].behind) != count || len(all[0].behind) != 0 {
+			t.Fatalf("%d questions: %+v", len(all), all)
+		}
+		return testing.AllocsPerRun(1, func() { missingIn(entries) }) // it does not depend on the speed of the computer
+	}
+	if few, many := memory(50), memory(200); many > 5*few {
+		t.Errorf("four times as many servers take %.0f pieces of memory in place of %.0f", many, few)
+	}
 }
 
 // Without the servers on the way, a connection would lead nowhere.

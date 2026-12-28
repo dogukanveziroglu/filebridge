@@ -36,6 +36,8 @@ func show(c found.Connection) string {
 func TestWays(t *testing.T) {
 	const gate = "Host gate\nHostName gate.example\nUser admin\nPort 2222\n"
 	const blocked = "sftp nas: me@nas: BLOCKED"
+	// ssh compares the name as it stands there, and has the same user for both in the end.
+	const sameUser = "Host gate\nUser %u\nMatch originalhost gate user me\n"
 	for _, tt := range []struct {
 		name, text string
 		want       []string // beside the entry for gate, if the text begins with it
@@ -50,6 +52,10 @@ func TestWays(t *testing.T) {
 		{"what the line says is the same", gate + "Host nas\nProxyJump admin@gate:2222\n", []string{"sftp nas: me@nas: through gate"}},
 		{"the usual port", "Host gate\nHost nas\nProxyJump gate:22\n", []string{"sftp gate: me@gate:", "sftp nas: me@nas: through gate"}},
 		{"in two ways that are the same", "Host nas\nProxyJump a\nHost web\nProxyJump me@a\n", []string{"ssh a: me@a:", "sftp nas: me@nas: through a", "sftp web: me@web: through a"}},
+		{"another address for the same user", "Host nas\nProxyJump me@gate\n" + sameUser + "HostName second.example\n", []string{"ssh me@gate: me@second.example:", "sftp nas: me@nas: through me@gate", "sftp gate: me@gate:"}},
+		{"another proxy for the same user", "Host nas\nProxyJump me@gate\n" + sameUser + "ProxyCommand nc -x p:1 %h %p\n", []string{"ssh me@gate: me@gate: socks_proxy=p:1", "sftp nas: me@nas: through me@gate", "sftp gate: me@gate:"}},
+		{"no program for the same user", "Host nas\nProxyJump me@gate\n" + sameUser + "ProxyCommand none\nHost gate\nProxyCommand x\n", []string{"ssh me@gate: me@gate:", "sftp nas: me@nas: through me@gate", "sftp gate: me@gate: BLOCKED"}},
+		{"nothing that matters for the same user", "Host nas\nProxyJump me@gate\n" + sameUser + "LogLevel DEBUG\n", []string{"sftp nas: me@nas: through gate", "sftp gate: me@gate:"}},
 		{"a chain", gate + "Host nas\nProxyJump gate,b\n", []string{"ssh b via gate: me@b: through gate", "sftp nas: me@nas: through b via gate"}},
 		{"a chain in the blocks", gate + "Host b\nProxyJump gate\nHost nas\nProxyJump b\n", []string{"sftp b: me@b: through gate", "sftp nas: me@nas: through b"}},
 		{"a chain that is the one in the blocks", gate + "Host b\nProxyJump gate\nHost nas\nProxyJump gate,b\n", []string{"sftp b: me@b: through gate", "sftp nas: me@nas: through b"}},
@@ -57,6 +63,10 @@ func TestWays(t *testing.T) {
 			[]string{"ssh c: me@c:", "sftp b: me@b: through c", "ssh b via gate: me@b: through gate", "sftp nas: me@nas: through b via gate"}},
 		{"the way of the first one does", "Host a\nProxyJump c\nHost nas\nProxyJump a,b\n",
 			[]string{"ssh c: me@c:", "sftp a: me@a: through c", "ssh b via a: me@b: through a", "sftp nas: me@nas: through b via a"}},
+		{"a full name behind another server", "CanonicalizeHostname yes\nCanonicalDomains example\nHost nas\nProxyJump a\n",
+			[]string{"ssh a: me@a: not_decided host", "sftp nas: me@nas: through a"}},
+		{"a full name in any case", "CanonicalizeHostname always\nCanonicalDomains example\nHost nas\nProxyJump a\n",
+			[]string{"ssh a: me@a: not_decided host", "sftp nas: me@nas: through a not_decided host"}},
 		{"three", "Host nas\nProxyJump a,b,c\n", []string{"ssh a: me@a:", "ssh b via a: me@b: through a", "ssh c via b via a: me@c: through b via a", "sftp nas: me@nas: through c via b via a"}},
 		{"with the values of the target", "Host nas\nHostName %h.example\nUser you\nPort 5\nProxyJump %r@gate-%n-%p,%h\n",
 			[]string{"ssh you@gate-nas-5: you@gate-nas-5:", "ssh nas.example via you@gate-nas-5: me@nas.example: through you@gate-nas-5", "sftp nas: you@nas.example:5 through nas.example via you@gate-nas-5"}},

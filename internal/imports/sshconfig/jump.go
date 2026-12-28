@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -344,9 +345,8 @@ func (r *reader) keyOf(to hop, next string) (key string, ok bool) {
 	if key, ok := r.byHop[to]; ok {
 		return key, true
 	}
-	h := r.resolve(to)
 	for _, other := range append([]hop{{name: to.name}}, r.onWays...) {
-		if key, ok := r.byHop[other]; ok && other.name == to.name && h.same(r.resolve(other)) {
+		if key, ok := r.byHop[other]; ok && other.name == to.name && r.same(to, other) {
 			r.byHop[to] = key
 			return key, true
 		}
@@ -374,8 +374,10 @@ func (r *reader) keyOf(to hop, next string) (key string, ok bool) {
 	return key, true
 }
 
-// same reports whether ssh would do the same for two hops with one name. Only what the hops themselves say can differ.
-func (h *host) same(other *host) bool {
-	one, two := h.way.next, other.way.next
-	return h.user == other.user && h.port == other.port && slices.Equal(h.keys, other.keys) && (one == two || one != nil && two != nil && *one == *two)
+// same reports whether ssh would do the same for two hops with one name. What they say themselves can differ, and with it what the
+// file has for them: a "Match user" goes by the name of the user as it stands there, and can change everything else.
+func (r *reader) same(to, other hop) bool {
+	h, o := r.resolve(to), r.resolve(other)
+	return h.address == o.address && h.user == o.user && h.port == o.port && slices.Equal(h.keys, o.keys) && reflect.DeepEqual(h.way, o.way) &&
+		reflect.DeepEqual(r.connection(to, to.name, "ssh", to.name), r.connection(other, to.name, "ssh", to.name))
 }

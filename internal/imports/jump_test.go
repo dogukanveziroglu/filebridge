@@ -346,6 +346,44 @@ func TestSavedGatewayInThePlaceOfAnEntry(t *testing.T) {
 	}
 }
 
+// The reader and the rules for connections have the same limit, or a preview would show what nobody can save.
+func TestLongestWay(t *testing.T) {
+	w := withKey(t)
+	all, err := w.take(w.fromSSH("Host inner\nProxyJump a,b,c,d,e,f,g,h,i,j\n"), wire.ChosenEntry{Key: "inner"})
+	if err != nil || len(all) != 11 {
+		t.Errorf("%d connections, %v", len(all), err)
+	}
+}
+
+// Whoever reads a file again compares the ways: a password that was typed for a server must not go to the one that has its address
+// behind another gate. The names of the entries do not say it, because a saved connection can stand in for one.
+func TestWayInThePreview(t *testing.T) {
+	w := withKey(t)
+	wayOf := func(gate, jump string) string {
+		t.Helper()
+		return entryNamed(t, w.fromSSH("Host gate\nUser me\nHostName "+gate+"\nHost middle\nUser you\nHost inner\nHostName 192.0.2.5\nProxyJump "+jump+"\n"), "inner").Way
+	}
+	ways := func() []string {
+		t.Helper()
+		return []string{
+			wayOf("a.example", "none"), wayOf("a.example", "gate"), wayOf("b.example", "gate"), wayOf("a.example", "you@gate"), wayOf("a.example", "gate,middle"),
+			wayOf("a.example\nProxyCommand nc -x proxy.example:1080 %h %p", "gate"),
+		}
+	}
+	want := ways()
+	if all := slices.Compact(slices.Sorted(slices.Values(want))); len(all) != len(want) || want[0] != "" {
+		t.Errorf("these ways are not all different, or the first one is not empty: %q", want)
+	}
+	for _, host := range []string{"a.example", "b.example"} {
+		if err := w.store.Add(store.Connection{ID: "c_" + host, Label: "Bastion", Type: "ssh", Options: map[string]string{"host": host, "user": "me", "key_file": "~/.ssh/id_ed25519"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := ways(); !slices.Equal(got, want) {
+		t.Errorf("over saved connections, the ways are %q, want %q", got, want)
+	}
+}
+
 // A server without files is compared as one with files: what counts is where it is, and then how one signs in there.
 func TestSavedServersOnWays(t *testing.T) {
 	for _, tt := range []struct {

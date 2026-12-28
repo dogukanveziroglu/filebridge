@@ -30,6 +30,7 @@ function entry(key: string, { options = {}, notes = [], ...rest }: Rough): Impor
     needs: [],
     same_as: '',
     leads_to: [],
+    way: '',
     server_key: null,
     ...rest,
     options: Object.fromEntries(Object.entries(options).map(([name, value]) => [name, typeof value === 'string' ? option(value) : value])),
@@ -222,6 +223,7 @@ const fromSSH = () => {
     entry('behind', {
       options: { host: 'inside.example.com', user: 'me', key_file: '/home/user/.ssh/id_ci' },
       leads_to: ['bastion'],
+      way: 'over bastion',
       notes: [
         ['jump', 'jump', 'It is reached through “bastion”, which comes along with it.'],
         ['reads_file', 'key_file', 'It uses the file /home/user/.ssh/id_ci on this computer.'],

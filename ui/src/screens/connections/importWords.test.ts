@@ -13,6 +13,7 @@ const entry: ImportEntry = {
   needs: [],
   same_as: '',
   leads_to: [],
+  way: '',
   server_key: null,
   notes: [],
 }

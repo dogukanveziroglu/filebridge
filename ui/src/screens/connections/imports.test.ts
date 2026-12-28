@@ -34,6 +34,7 @@ function entry(key: string, rest: Partial<ImportEntry> = {}): ImportEntry {
     needs: [],
     same_as: '',
     leads_to: [],
+    way: '',
     server_key: null,
     notes: [],
     ...rest,
@@ -423,11 +424,18 @@ test('a long file with many servers behind one is not searched for each of them'
 
 test('the same address behind another server does not get what was typed for the old one', () => {
   const needs: Partial<ImportEntry> = { state: 'needs', needs: ['pass'] }
-  const file = (host: string) => preview([entry('gate', { options: { host: { value: host } } }), behind('inner', 'gate', needs), entry('nas', needs)])
-  const typed = choices({ secrets: new Map(['inner', 'nas'].map((key) => [key, { pass: 'x' }])) })
-  expect([...carryOver(typed, file('a.example.com'), file('a.example.com')).secrets.keys()]).toEqual(['inner', 'nas'])
-  expect([...carryOver(typed, file('a.example.com'), file('b.example.com')).secrets.keys()]).toEqual(['nas'])
-  // Entries that are built on each other cannot be chosen, and nobody goes around in the circle.
-  const circle = () => preview([behind('a', 'b', { state: 'blocked' }), behind('b', 'a', { state: 'blocked' })])
-  expect(carryOver(noChoices, circle(), circle())).toEqual(noChoices)
+  const file = (way: string, leads_to: string[] = []) => preview([entry('gate'), entry('inner', { ...needs, leads_to, way }), entry('nas', needs)])
+  const typed = choices({ secrets: new Map(['inner', 'nas'].map((key) => [key, { pass: 'x' }])), chosen: new Map([['inner', true]]) })
+  const kept = (before: Import, after: Import) => {
+    const { secrets, chosen } = carryOver(typed, before, after)
+    return [...secrets.keys(), ...chosen.keys()]
+  }
+  const [first, second] = ['over a', 'over b']
+  expect(kept(file(first, ['gate']), file(first, ['gate']))).toEqual(['inner', 'nas', 'inner'])
+  expect(kept(file(first, ['gate']), file(second, ['gate']))).toEqual(['nas'])
+  // A saved connection can lead there, and then the file has no entry that comes along.
+  expect(kept(file(first), file(second))).toEqual(['nas'])
+  expect(kept(file(first), file(''))).toEqual(['nas'])
+  // Somebody has saved the server on the way in between.
+  expect(kept(file(first, ['gate']), file(first))).toEqual(['inner', 'nas', 'inner'])
 })

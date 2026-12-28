@@ -694,9 +694,10 @@ func missingIn(entries []wire.ImportEntry) (all []*missing) {
 			all[i].entries = append(all[i].entries, e)
 		}
 	}
-	for _, m := range all {
-		for _, e := range entries {
-			if !m.has(e.Key) && slices.ContainsFunc(waysOf(entries, e), func(way wire.ImportEntry) bool { return m.has(way.Key) }) {
+	for _, e := range entries {
+		ways := waysOf(entries, e)
+		for _, m := range all {
+			if !m.has(e.Key) && slices.ContainsFunc(ways, func(way wire.ImportEntry) bool { return m.has(way.Key) }) {
 				m.behind = append(m.behind, e)
 			}
 		}

@@ -322,7 +322,7 @@ export function carryOver(choices: Choices, before: Import, after: Import): Choi
   const come = new Set<string>()
   for (const entry of after.entries) {
     const last = old.get(entry.key)
-    if (last && placeOf(before, last) === placeOf(after, entry)) same.add(entry.key)
+    if (last && placeOf(last) === placeOf(entry)) same.add(entry.key)
     if (entry.state === 'known' && last?.state !== 'known') come.add(entry.key)
   }
   const kept = <T>(all: ReadonlyMap<string, T>) => new Map([...all].filter(([key]) => same.has(key)))
@@ -366,14 +366,11 @@ export const writtenByUse = new Set([
 ])
 
 /** Everything that says where an entry leads and what goes there, as one text. The same address behind another server is another place. */
-function placeOf(preview: Import, entry: ImportEntry): string {
-  const { type, root, options, leads_to: leads } = entry
+function placeOf({ type, root, options, way }: ImportEntry): string {
   const sorted = Object.entries(options)
     .filter(([name]) => !writtenByUse.has(name))
     .toSorted(([a], [b]) => (a < b ? -1 : 1))
-  // One that cannot be chosen has nothing that could go to another place, and it can lead to itself.
-  const way = canChoose(entry) && isServer(type) ? preview.entries.find(({ key }) => leads.includes(key)) : undefined
-  return JSON.stringify([type, root, sorted.map(([name, { value, set }]) => [name, value, set]), way && placeOf(preview, way)])
+  return JSON.stringify([type, root, sorted.map(([name, { value, set }]) => [name, value, set]), way])
 }
 
 /** The entries that have every word of a search in their name, service or address. */

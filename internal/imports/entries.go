@@ -2,6 +2,8 @@ package imports
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -248,6 +250,11 @@ func (b *builder) entry(c raw, through *entry) (*entry, error) {
 		LeadsTo: slices.Clone(c.LeadsTo),
 	}}
 	e.name = e.view.Label
+	if way := e.way().account; way != "" {
+		// In a small file, a thousand entries can go the same way over ten servers with very long names.
+		sum := sha256.Sum256([]byte(way))
+		e.view.Way = hex.EncodeToString(sum[:])
+	}
 	// Clients take the servers on the way along. One that is not saved itself must not come if another connection leads there.
 	if through != nil && (through.leads == "" || through.view.State == wire.ImportKnown) {
 		e.view.LeadsTo = append(e.view.LeadsTo, through.view.Key)

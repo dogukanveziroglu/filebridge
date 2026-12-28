@@ -68,7 +68,8 @@ func (r *reader) resolve(to hop) *host {
 		// ssh reads everything once more, with the address in the place of the name, also for Host. What it has already stays.
 		h.values["hostname"] = strings.ReplaceAll(h.address, "%", "%%")
 		h.second = true
-		if looks {
+		// Behind another server or a program, ssh looks for the full name only if somebody wants that in any case.
+		if isDirect := !set(h.values["proxyjump"]) && !set(h.values["proxycommand"]); looks && (isDirect || strings.EqualFold(canonical, "always")) {
 			h.findNames()
 		}
 		all()
