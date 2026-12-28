@@ -156,16 +156,6 @@ func TestPasteAtTheTerminal(t *testing.T) {
 	r = f.atTerminal(t, addArgs(), talk{paste, "\x04"})
 	f.wantDraft(t, r, exitError)
 	contains(t, "errors", r.errOut, "cannot read from the terminal")
-	f = startFake(t)
-	f.steps = []wire.Draft{signInStep(), secretQuestion("config_2fa"), done}
-	fakeBrowser(t, "")
-	go func() {
-		time.Sleep(2 * lookAgain)
-		f.goOn()
-	}()
-	r = f.atTerminal(t, addArgs(), talk{"Press Enter to go on.\n", "\x04"})
-	f.wantDraft(t, r, exitError)
-	contains(t, "errors", r.errOut, "the question was not answered", "!EOF")
 }
 
 // A terminal of Linux drops what is beyond 4,095 characters of a line, and one of macOS keeps only 1,024.

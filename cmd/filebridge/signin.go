@@ -545,7 +545,7 @@ func (s *setup) reply(ctx context.Context) (string, error) {
 func (s *setup) askSecretAnswer(ctx context.Context, name string) (string, error) {
 	if s.pending != nil && s.atTerminal() {
 		say(s.errOut, "Press Enter to go on.\n")
-		if l := s.readEnter(ctx); errors.Is(l.err, io.EOF) { // Ctrl+D
+		if l := s.readEnter(ctx); errors.Is(l.err, io.EOF) { // such as Ctrl+Z on Windows; Linux and macOS drop Ctrl+D here
 			return "", errNotAnswered
 		} else if l.err != nil {
 			return "", l.err
