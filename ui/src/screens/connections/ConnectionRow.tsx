@@ -4,7 +4,7 @@ import { Button, IconButton } from '../../components/Button'
 import { ErrorPanel } from '../../components/ErrorPanel'
 import { Name } from '../../components/Name'
 import { askedServer, isOnlyAWay, type Ways } from '../../engine/jump'
-import { canSignInAgain, hasKey, hasPassword, lacksSignIn, needsOtherClient } from '../../engine/signin'
+import { canSignInAgain, hasKey, hasOnlyPassword, hasPassword, lacksSignIn, needsOtherClient, repairOf } from '../../engine/signin'
 import type { Connection } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { formatTime } from '../../lib/format'
@@ -12,7 +12,7 @@ import { sentence, visibleText } from '../../lib/text'
 import { challengeIn, type Checked, isStillAWay } from './checks'
 import styles from './ConnectionRow.module.css'
 import { someOf } from './importWords'
-import { hasOnlyPassword, labelOf, repairOf, serverOf, shownValue } from './texts'
+import { labelOf, serverOf, shownValue } from './texts'
 
 /** One connection: what it is, whether it works, and what can be done with it. */
 export function ConnectionRow({

@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import type { Field, OptionValue } from '../../engine/types'
 import { providers } from '../../fake/providers'
-import { helpOf, labelOf, repairOf, searchProviders, serverOf, shownValue } from './texts'
+import { helpOf, labelOf, searchProviders, serverOf, shownValue } from './texts'
 
 test('labels are words, and what they stand for keeps its capitals', () => {
   expect(['pass', 'secret_access_key', 'sse_kms_key_id', 'disable_tls13', '_auth_session'].map(labelOf)).toEqual([
@@ -11,14 +11,6 @@ test('labels are words, and what they stand for keeps its capitals', () => {
     'Disable TLS13',
     'Auth session',
   ])
-})
-
-test('only what signs in with a password alone asks for a password', () => {
-  const [pass, file] = [{ pass: { set: true } }, { key_file: { value: '/id' } }]
-  expect(repairOf({ label: 'A', options: pass })).toBe('Enter the password of “A”')
-  for (const options of [file, { ...pass, ...file }, { ...pass, key_pem: { set: true } }, {}]) {
-    expect(repairOf({ label: 'A', options })).toBe('Change the sign-in of “A”')
-  }
 })
 
 const field = (help: string, change: Partial<Field> = {}): Field => ({

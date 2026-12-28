@@ -1,3 +1,4 @@
+import { visibleText } from '../lib/text'
 import type { Connection, ErrorPayload } from './types'
 
 interface Asking {
@@ -102,4 +103,14 @@ export function hasPassword({ options }: Pick<Connection, 'options'>): boolean {
 /** Whether a saved connection signs in with a private key, which can have a passphrase. */
 export function hasKey({ options }: Pick<Connection, 'options'>): boolean {
   return Boolean(options['key_file']?.value) || options['key_pem']?.set === true
+}
+
+/** Whether a new password is what a refused sign-in needs. With a key, it can be the passphrase that is wrong or missing. */
+export function hasOnlyPassword(connection: Pick<Connection, 'options'>): boolean {
+  return hasPassword(connection) && !hasKey(connection)
+}
+
+/** The button that repairs a connection whose sign-in was refused, where the user is looking at another one. */
+export function repairOf(connection: Pick<Connection, 'label' | 'options'>): string {
+  return `${hasOnlyPassword(connection) ? 'Enter the password' : 'Change the sign-in'} of “${visibleText(connection.label)}”`
 }
