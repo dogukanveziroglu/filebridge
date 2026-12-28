@@ -32,11 +32,11 @@ func TestProgressInAnObjectStore(t *testing.T) {
 	for want, transfer := range map[string]wire.Transfer{
 		"active, counting, 100,000 files so far":                   at(wire.OperationMove, 1, wire.ObjectsCounting),
 		"active, copying on the server: 42,000 of 100,000 files":   at(wire.OperationMove, 1, wire.ObjectsCopying),
-		"active, checking the copies":                              at(wire.OperationDelete, 1, wire.ObjectsChecking),
+		"active, checking the files":                               at(wire.OperationDelete, 1, wire.ObjectsChecking),
 		"active, removing the originals: 42,000 of 100,000 files":  at(wire.OperationMove, 1, wire.ObjectsRemoving),
 		"active, putting into the trash: 42,000 of 100,000 files":  at(wire.OperationDelete, 1, wire.ObjectsRemoving),
 		"active, taking out of the trash: 42,000 of 100,000 files": at(wire.OperationRestore, 1, wire.ObjectsRemoving),
-		"active, 0 of 3 entries moved, checking the copies":        at(wire.OperationMove, 3, wire.ObjectsChecking),
+		"active, 0 of 3 entries moved, checking the files":         at(wire.OperationMove, 3, wire.ObjectsChecking),
 		"cancelled, taking the copies back":                        cancelled,
 		"active, 0 of 1 entries moved":                             func() wire.Transfer { one := at(wire.OperationMove, 1, ""); one.Objects = nil; return one }(),
 	} {
@@ -235,7 +235,7 @@ func TestTooLateToGiveUp(t *testing.T) {
 	renamed.Name, renamed.Target = "new docs", &wire.Location{Connection: "c_1"}
 	three := one(wire.OperationDelete, "\"docs\" is on its way to the trash.")
 	three.Files.Total = 3
-	byPhase := one(wire.OperationMove)
+	byPhase := one(wire.OperationMove) // the numbers can be about something that has just ended
 	byPhase.Objects = &wire.ObjectProgress{Phase: wire.ObjectsRemoving, Total: 5}
 	for name, test := range map[string]struct {
 		paused    wire.Transfer
@@ -246,7 +246,7 @@ func TestTooLateToGiveUp(t *testing.T) {
 		"a new name":           {renamed, true, " rename 'c_1:new docs' docs\n"},
 		"a name with a line":   {one(wire.OperationMove, "All of \"a\nb\" is at its new place, and originals can still be at the old one."), true, " mv SOURCE... TARGET\n"},
 		"a way back":           {one(wire.OperationRestore, "\"docs\" is on its way back from the trash."), true, "Afterwards, delete it again with: filebridge"},
-		"without a warning":    {byPhase, true, " mv SOURCE... TARGET\n"},
+		"without a warning":    {byPhase, false, ""},
 		"while it copies":      {one(wire.OperationMove, "Copies of \"docs\" can be at \"new\" already. The originals are all there."), false, ""},
 		"one of three things":  {three, false, ""},
 		"no object store":      {one(wire.OperationDelete), false, ""},
@@ -325,9 +325,10 @@ func TestOtherTransferIsBeingFinished(t *testing.T) {
 	}
 	other := taking(wire.OperationDelete, wire.TransferActive, 0)
 	other.Files.Total, other.Objects = 1, &wire.ObjectProgress{Phase: wire.ObjectsRemoving, Total: 5}
+	other.Warnings = []string{"\"docs\" is on its way to the trash."}
 	f.queue.set(other)
 	contains(t, "active", f.run(t, "", "trash", "empty", "--yes", "--transfer", "t_1").errOut, "The other transfer: ", "!Give it up", "!given up")
-	other.State, other.Objects, other.Warnings = wire.TransferPaused, nil, []string{"\"docs\" is on its way to the trash."}
+	other.State, other.Objects = wire.TransferPaused, nil
 	f.queue.set(other)
 	contains(t, "paused", f.run(t, "", "trash", "empty", "--yes", "--transfer", "t_1").errOut, "The other transfer: ", tooLate, "!Give it up")
 	other.Files.Total = 2

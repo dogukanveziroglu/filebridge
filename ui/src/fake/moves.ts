@@ -2,7 +2,7 @@ import type { Location, NewTransfer, Operation, Transfer, TrashEntry } from '../
 import { isInTrash, isTemporary, isTrash } from '../engine/trash'
 import { Failure } from './fail'
 import { isReplacing } from './replace'
-import { type FakeFolder, folder } from './tree'
+import { type FakeFolder, find, folder } from './tree'
 import type { FakeConnection } from './world'
 
 // What the server does by itself, without a copy: names and places, and what the engine refuses. The
@@ -146,10 +146,20 @@ export function makeFolder(root: FakeFolder, path: string): FakeFolder {
   for (const name of path === '' ? [] : path.split('/')) {
     let next = here.children.get(name)
     if (next?.kind !== 'folder') {
-      next = folder({}, {}, 0)
+      next = { ...folder({}, {}, 0), marker: false }
       here.children.set(name, next)
     }
     here = next
   }
   return here
+}
+
+/** What an object store does by itself when something has left a folder: that goes if nothing is left, and so do those above it. */
+export function dropEmpty(root: FakeFolder, path: string): void {
+  for (let each = path; each !== ''; each = parentOf(each)) {
+    const here = find(root, each)
+    if (here && (here.kind !== 'folder' || here.marker || here.children.size > 0)) return
+    const above = find(root, parentOf(each))
+    if (above?.kind === 'folder') above.children.delete(nameOf(each))
+  }
 }

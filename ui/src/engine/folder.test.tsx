@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
-import { find } from '../fake/tree'
+import { file, find } from '../fake/tree'
 import { signedIn } from '../test/engine'
 import { readFolder, useFolder } from './folder'
 import { EngineProvider } from './hooks'
@@ -92,3 +92,31 @@ test('a reload keeps the old entries, also when it fails', async () => {
 function never(): never {
   throw new Error('the fake engine has no connections')
 }
+
+test('an old list stays if the folder cannot be read again, but not if there is no such folder any more', async () => {
+  const { result, fake } = await open('home/user/Documents/Contracts')
+  await waitFor(() => expect(result.current.folder?.entries).toHaveLength(38))
+  const tree = fake.connections[0]?.tree
+  const [contracts, above] = ['home/user/Documents/Contracts', 'home/user/Documents'].map((path) => tree && find(tree, path))
+  if (contracts?.kind !== 'folder' || above?.kind !== 'folder') throw new Error('no folder')
+  const again = async (code: string) => {
+    act(() => result.current.reload())
+    await waitFor(() => expect(result.current).toMatchObject({ loading: false, error: { code } }))
+  }
+  contracts.trouble.fails = ['remote_timeout', 'no answer']
+  await again('remote_timeout')
+  expect(result.current.folder?.entries).toHaveLength(38)
+  above.children.delete('Contracts')
+  await again('path_not_found')
+  expect(result.current).toMatchObject({ folder: null, partial: false })
+
+  // When it is back, it is read like any other one. A file can have taken its name too.
+  delete contracts.trouble.fails
+  above.children.set('Contracts', contracts)
+  act(() => result.current.reload())
+  await waitFor(() => expect(result.current.folder?.entries).toHaveLength(38))
+  expect(result.current.error).toBeNull()
+  above.children.set('Contracts', file(5))
+  await again('not_a_folder')
+  expect(result.current.folder).toBeNull()
+})

@@ -5,6 +5,7 @@ import { askingTypes, canSignInAgain, refusesClient, usesBrowser } from '../engi
 import type {
   AllTrash,
   Challenge,
+  Check,
   Code,
   Connection,
   DraftAddress,
@@ -27,6 +28,7 @@ import type {
   NewTransfer,
   Provider,
   Session,
+  Size,
   TrashFilter,
 } from '../engine/types'
 import type { HeldSession } from '../engine/session'
@@ -36,6 +38,7 @@ import { Failure, payload } from './fail'
 import { FakeImports } from './imports'
 import { forms, providers } from './providers'
 import { checkName, join, makeFolder, nameOf, parentOf } from './moves'
+import { noFolder, sizeOf, wayOf } from './objects'
 import { FakeTransfers } from './transfers'
 import { FakeTrash } from './trash'
 import { type FakeNode, file, find, folder } from './tree'
@@ -46,6 +49,7 @@ const pageSize = 5_000
 /** What can stand behind the question mark. Everything else is refused, as in the engine. */
 const queries: Record<string, readonly string[]> = {
   'GET /connections/*/files': ['path', 'cursor'],
+  'GET /connections/*/size': ['path', 'kind', 'for'],
   'DELETE /connections/*': ['force'],
   'GET /transfers/*/items': ['state', 'cursor'],
   'GET /trash': ['connection', 'before', 'replaced', 'transfer', 'cursor'],
@@ -69,6 +73,8 @@ interface Request {
 export class FakeEngine {
   /** Milliseconds that every answer takes. */
   delay = 0
+  /** How many files of an object store are counted before something is deleted or moved. The rest takes too long. */
+  mostCounted = 1_000_000
   /** While true, nothing answers and the event streams break. */
   #offline = false
   readonly info: Engine = {
@@ -212,8 +218,14 @@ export class FakeEngine {
           return { status: 200, body: { complete: true, warnings: [] } }
         }
         const { complete, warnings } = await this.list(id, '', null, signal)
-        return { status: 200, body: { complete, warnings } }
+        const connection = this.connection(id)
+        const way = wayOf(connection, 'delete')
+        const days = way === 'versions' ? (connection.versions?.days ?? null) : null
+        const conditions = way === 'folder' ? null : (connection.conditions ?? null)
+        return { status: 200, body: { complete, warnings, trash: way, days, conditions } satisfies Check }
       }
+      case 'GET /connections/*/size':
+        return { status: 200, body: this.size(id, query) }
       case 'GET /connections/*/files':
         return { status: 200, body: await this.list(id, query.get('path') ?? '', query.get('cursor'), signal) }
       case 'POST /connections/*/folders':
@@ -479,19 +491,29 @@ export class FakeEngine {
   }
 
   private addFolder(connection: string, { path, parents = false }: NewFolder): Entry {
-    const { type, tree } = this.connection(connection)
+    const { tree } = this.connection(connection)
     checkPath(path)
     checkName(nameOf(path))
-    if (type === 's3') {
-      throw new Failure('bad_request', 'This storage has no empty folders. A folder appears with the first file in it.')
-    }
     const above = parents ? makeFolder(tree, parentOf(path)) : this.open({ connection, path: parentOf(path) })
     if (above.kind !== 'folder') throw new Failure('not_a_folder', `"${parentOf(path)}" is not a folder`)
     const name = nameOf(path)
     const there = above.children.get(name)
     if (there && !(parents && there.kind === 'folder')) throw new Failure('exists', `"${name}" exists already`)
-    const { mtime } = makeFolder(above, name)
+    const made = makeFolder(above, name)
+    made.marker = true
+    const { mtime } = made
     return { name, path, kind: 'folder', size: null, mtime }
+  }
+
+  private size(id: string, query: URLSearchParams): Size {
+    const [path, kind, operation] = ['path', 'kind', 'for'].map((name) => query.get(name) ?? '')
+    if (kind !== '' && kind !== 'file' && kind !== 'folder') {
+      throw new Failure('bad_request', 'kind must be file or folder; leave it out if nobody knows', { field: 'kind' })
+    }
+    if (operation !== 'delete' && operation !== 'move') throw new Failure('bad_request', 'for must be delete or move', { field: 'for' })
+    this.open({ connection: id, path: '' })
+    checkPath(path ?? '')
+    return sizeOf(this.connection(id), path ?? '', kind ?? '', operation, this.mostCounted)
   }
 
   /** The node at a place, without waiting for a slow folder. */
@@ -531,8 +553,14 @@ export class FakeEngine {
   }
 
   private async list(id: string, path: string, cursor: string | null, signal: AbortSignal | null): Promise<Listing> {
-    const there = find(this.connection(id).tree, path)
+    const { type, tree } = this.connection(id)
+    const there = find(tree, path)
     if (there?.kind === 'folder' && there.trouble.slow) await wait(there.trouble.slow * 1000, signal)
+    if (type === 's3' && !there) {
+      this.open({ connection: id, path: '' })
+      checkPath(path)
+      throw new Failure('path_not_found', noFolder(path))
+    }
     const node = this.open({ connection: id, path })
     if (node.kind !== 'folder') throw new Failure('not_a_folder', `"${path}" is not a folder`)
     const from = cursor === null ? 0 : Number(cursor)

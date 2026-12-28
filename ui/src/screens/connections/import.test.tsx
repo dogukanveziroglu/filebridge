@@ -1085,7 +1085,7 @@ test('a server that waits for an approval is not counted with what does not work
   })
   const challenge = { id: 'q_1', address: 'nas.example.com:22', key_type: 'ssh-ed25519', fingerprint: 'SHA256:a', expires_at: at }
   const all: Checked[] = [
-    { state: 'works', at, complete: true, warnings: [] },
+    { state: 'works', at, complete: true, warnings: [], trash: '', days: 0, conditions: null },
     failed('trust_required', { challenge }),
     // Somebody may be in between, so this is no question of the first contact.
     failed('trust_required', { challenge: { ...challenge, old_fingerprint: 'SHA256:b' } }),
@@ -1133,7 +1133,7 @@ test('what works without a sign-in needs none', () => {
   )
   const { rerender } = render(shown({}))
   expect(screen.getByRole('status').textContent).toContain('It still needs a sign-in.')
-  rerender(shown({ c_1: { state: 'works', at, complete: true, warnings: [] } }))
+  rerender(shown({ c_1: { state: 'works', at, complete: true, warnings: [], trash: 'folder', days: null, conditions: null } }))
   expect(screen.getByRole('status').textContent.trim()).toBe('It works.')
 })
 

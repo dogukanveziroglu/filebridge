@@ -183,7 +183,7 @@ test('what the engine refuses at once', async () => {
   await refused({ operation: 'restore', sources: move.sources }, 'operation')
 })
 
-test('a new folder, and where there can be none', async () => {
+test('a new folder, also in an object store', async () => {
   expect(await client.createFolder('local', { path: 'srv/a new one' })).toMatchObject({ name: 'a new one', path: 'srv/a new one', kind: 'folder' })
   await expect(client.createFolder('local', { path: 'srv/backup' })).rejects.toMatchObject({ code: 'exists' })
   await expect(client.createFolder('local', { path: 'srv/x/y' })).rejects.toMatchObject({ code: 'path_not_found' })
@@ -191,8 +191,8 @@ test('a new folder, and where there can be none', async () => {
   await client.createFolder('local', { path: 'srv/x/y', parents: true })
   expect(await names('srv/x')).toEqual(['y'])
   const media = 'c_w5t2hn6p3rzd'
-  await expect(client.createFolder(media, { path: 'x' })).rejects.toThrow('This storage has no empty folders.')
-  expect(await reasons(await run({ operation: 'delete', sources: [{ connection: media, path: 'masters' }] }))).toEqual(['cannot_move'])
+  expect(await client.createFolder(media, { path: 'x' })).toMatchObject({ path: 'x', kind: 'folder' })
+  await expect(client.createFolder(media, { path: 'masters' })).rejects.toMatchObject({ code: 'exists' })
 })
 
 test('a connection with something in its trash is deleted only with force', async () => {

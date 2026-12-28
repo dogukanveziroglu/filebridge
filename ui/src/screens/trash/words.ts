@@ -5,7 +5,7 @@ import type { Connection, Location, Transfer, TrashEntry, TrashTotals } from '..
 import type { IconName } from '../../icons/Icon'
 import { formatBytes, formatCount, formatDay, formatTime, plural } from '../../lib/format'
 import { isWithin } from '../../lib/paths'
-import { sentence, visibleText } from '../../lib/text'
+import { quoted, sentence, visibleText } from '../../lib/text'
 import { baseName, parentOf, placeName } from '../transfers/words'
 import { hasNews } from './news'
 import type { Tab } from './useTrash'
@@ -203,7 +203,7 @@ export function warningsOf(moves: readonly Transfer[], chosen?: readonly TrashEn
     const others = chosen
       ? sources.filter((source) => !chosen.some((entry) => entry.path === source.path || goesAlong(source, move, entry)))
       : []
-    return warnings.filter((warning) => !namesCopy.test(warning) && !others.some((other) => warning.startsWith(`"${written(other)}" `)))
+    return warnings.filter((warning) => !namesCopy.test(warning) && !others.some((other) => warning.startsWith(`${quoted(written(other))} `)))
   })
   return [...new Set(all)].map(sentence)
 }

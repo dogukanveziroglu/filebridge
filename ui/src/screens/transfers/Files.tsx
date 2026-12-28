@@ -199,7 +199,8 @@ function FileDialog({ item, transfer, onClose }: { item: TransferItem; transfer:
           <>
             {/* The server has not said whether something that has failed got there. Of an original, a difference was found there. */}
             <dt>{item.state === 'failed' && !(isOriginal(item, transfer) && item.error?.code === 'changed') ? 'Perhaps in the trash' : 'In the trash'}</dt>
-            <dd>{visibleText(placeName(item.trashed, connections))}</dd>
+            {/* A bucket that keeps versions gives it no other place, and something new can be at the old one. */}
+            <dd>{item.trashed.path === item.source.path ? 'The bucket keeps what was deleted, and only hides it' : visibleText(placeName(item.trashed, connections))}</dd>
           </>
         )}
         <dt>Size</dt>

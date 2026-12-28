@@ -6,7 +6,7 @@ import { useConnections, useEngineState, useTransfers } from '../../engine/hooks
 import { isOnlyAWay } from '../../engine/jump'
 import type { Connection, Location, Transfer } from '../../engine/types'
 import { isWithin } from '../../lib/paths'
-import { copiesFiles, unsettledOf } from '../transfers/words'
+import { cancelledInStore, copiesFiles, isLeaving, unsettledOf } from '../transfers/words'
 import { cameFrom, follow, placeAt, placeText, readPlace, type Side, startOf, step, visit } from './place'
 import { keyFor, type Leaving, leavingFrom, markLeaving, nameOrder, type Row, sortRows, toRows, type Visible, visibleRows } from './rows'
 import type { SavedPane } from './saved'
@@ -109,7 +109,8 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
     setSelection({ place: here, keys: new Set([expected.key]), all: false })
   }
 
-  useReloads(here, place, view)
+  const connection = connections?.find((each) => each.id === place?.connection)
+  useReloads(here, place, connection?.counts ?? false, view)
 
   const go = (to: Location) => {
     setTrail((now) => visit(now, to))
@@ -136,7 +137,6 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
     if (all) select(everything)
   }
 
-  const connection = connections?.find((each) => each.id === place?.connection)
   const server = connection?.label ?? (connections ? 'Unknown connection' : 'Connection')
   const child = cameFrom(trail)
   return {
@@ -201,19 +201,20 @@ function useLeaving(place: Location | null, folder: Folder | null, isOld: boolea
 }
 
 /** Reads the folder again when a transfer has ended that changes it, and when the engine is back. */
-function useReloads(here: string | null, place: Location | null, { error, reload }: FolderView & { reload: () => void }) {
-  const ended = useEngineState((state) => endedIn(place, state.transfers.data))
-  const open = useEngineState((state) => openIn(place, state.transfers.data))
-  const seen = useRef({ here, ended, open })
+function useReloads(here: string | null, place: Location | null, isInStore: boolean, { error, reload }: FolderView & { reload: () => void }) {
+  const ended = useEngineState((state) => endedIn(place, isInStore, state.transfers.data))
+  const open = useEngineState((state) => openIn(place, isInStore, state.transfers.data))
+  const seen = useRef({ here, isInStore, ended, open })
   useEffect(() => {
     const before = seen.current
-    seen.current = { here, ended, open }
-    if (before.here !== here || before.ended === null) return
+    seen.current = { here, isInStore, ended, open }
+    // What kind of connection it is can be known only after a moment.
+    if (before.here !== here || before.isInStore !== isInStore || before.ended === null) return
     // One that is not in the list any more has ended too, only that nobody here has seen it.
     const still = new Set(open.split(','))
     const isGone = before.open.split(',').some((id) => id !== '' && !still.has(id))
     if (before.ended !== ended || isGone) reload()
-  }, [here, ended, open, reload])
+  }, [here, isInStore, ended, open, reload])
 
   const online = useEngineState((state) => state.link.state === 'online')
   const readAgain = useEffectEvent(() => {
@@ -224,37 +225,46 @@ function useReloads(here: string | null, place: Location | null, { error, reload
   }, [online])
 }
 
-/** The transfers that change a place or a folder above it. A restore can also make a folder below it again. */
-function changing(place: Location | null, transfers: readonly Transfer[] | null): readonly Transfer[] {
+/**
+ * The transfers that change a place or a folder above it. A restore can also make a folder below it again, and in an
+ * object store a folder below it goes with the last thing in it. That can also be in the trash, and an erase names no folders.
+ */
+function changing(place: Location | null, isInStore: boolean, transfers: readonly Transfer[] | null): readonly Transfer[] {
   if (!place) return []
-  return (transfers ?? []).filter(({ folders, operation }) =>
-    folders.some(
-      ({ connection, path }) =>
-        connection === place.connection &&
-        (isWithin(path, place.path) || (operation === 'restore' && isWithin(place.path, path))),
-    ),
+  return (transfers ?? []).filter(
+    ({ folders, operation, sources }) =>
+      (isInStore && operation === 'erase' && sources.some(({ connection }) => connection === place.connection)) ||
+      folders.some(
+        ({ connection, path }) =>
+          connection === place.connection &&
+          (isWithin(path, place.path) || ((operation === 'restore' || isInStore) && isWithin(place.path, path))),
+      ),
   )
 }
 
 /** Whether something has left its place already, or can have left it. */
 const hasTaken = (transfer: Transfer) =>
-  transfer.in_trash > 0 || unsettledOf(transfer) !== null || (transfer.operation === 'move' && !copiesFiles(transfer) && transfer.files.done > 0)
+  transfer.in_trash > 0 || isLeaving(transfer) || unsettledOf(transfer) !== null || (['move', 'erase'].includes(transfer.operation) && !copiesFiles(transfer) && transfer.files.done > 0)
 
 /**
  * Those that have ended, as one text. A step can still be finished after its transfer was cancelled. One that is paused or
- * waits, perhaps for days, is like that too if it has taken something away.
+ * waits, perhaps for days, is like that too if it has taken something away. In an object store, the copies of a cancelled
+ * one go again, and no number says so.
  */
-function endedIn(place: Location | null, transfers: readonly Transfer[] | null): string | null {
+function endedIn(place: Location | null, isInStore: boolean, transfers: readonly Transfer[] | null): string | null {
   if (!place || !transfers) return null
-  return changing(place, transfers)
+  return changing(place, isInStore, transfers)
     .filter((transfer) => transfer.finished_at !== null || (transfer.state !== 'active' && hasTaken(transfer)))
-    .map(({ id, finished_at, files, originals }) => `${id} ${finished_at} ${files.done} ${(originals?.done ?? 0) + (originals?.failed ?? 0)}`)
+    .map((transfer) => {
+      const { id, finished_at, files, originals } = transfer
+      return `${id} ${finished_at} ${files.done} ${(originals?.done ?? 0) + (originals?.failed ?? 0)} ${cancelledInStore(transfer)}`
+    })
     .join()
 }
 
 /** The ids of those that have not ended. */
-function openIn(place: Location | null, transfers: readonly Transfer[] | null): string {
-  return changing(place, transfers)
+function openIn(place: Location | null, isInStore: boolean, transfers: readonly Transfer[] | null): string {
+  return changing(place, isInStore, transfers)
     .filter(({ finished_at }) => finished_at === null)
     .map(({ id }) => id)
     .join()

@@ -618,6 +618,8 @@ test('the way from an erase that has failed leads to the list that has the thing
 
 test('of a list with the thing itself and one with the folder around it, the first one is meant, however late it answers', async () => {
   const shop = 'c_w5t2hn6p3rzd'
+  const connection = fake.connections.find(({ id }) => id === shop)
+  if (connection) connection.type = 'drive' // where nothing can be deleted for good
   const old = fake.trash.put(shop, 'poster.pdf', file(5), daysAgo(3), true)
   const [entry] = fake.trash.page({ replaced: true }, null).entries
   if (!entry) throw new Error('there is no old version')
@@ -974,4 +976,101 @@ test('if somebody has to look at an original after another try, there is no thir
   expect(fake.transfers.items(id, 'failed', null).items.map(({ error }) => error?.code)).toEqual(['changed'])
   expect(await screen.findByRole('button', { name: 'Open the trash' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: /^Retry/ })).toBeNull()
+})
+
+test('when nothing goes back any more, there is no button to cancel, and an open question goes away', async () => {
+  const media = fake.connections.find(({ id }) => id === 'c_w5t2hn6p3rzd')
+  if (!media) throw new Error('no connection')
+  media.tree.children.set('large', folder(Object.fromEntries(Array.from({ length: 25_000 }, (_, n) => [`${n}.jpg`, file(1)]))))
+  const { id } = fake.transfers.create({ operation: 'move', sources: [{ connection: media.id, path: 'large' }], target: { connection: media.id, path: '' }, name: 'huge' })
+  await step(2)
+  show()
+  const row = rowOf('large')
+  await user.click(row.getByRole('button', { name: 'Cancel' }))
+  expect(screen.getByRole('dialog', { name: 'Cancel this transfer?' })).toBeTruthy()
+  await act(async () => {
+    while (fake.transfers.get(id).objects?.phase !== 'removing') fake.transfers.step(1)
+    await heard()
+  })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(row.queryByRole('button', { name: 'Cancel' })).toBeNull()
+  expect(row.getByRole('button', { name: 'Pause' })).toBeTruthy()
+  expect(row.getByRole('link').textContent).toContain('Being finished')
+
+  await user.click(row.getByRole('button', { name: 'Pause' }))
+  await waitFor(() => expect(row.queryByText('Being finished')).toBeNull())
+  expect(row.queryByRole('button', { name: 'Cancel' })).toBeNull()
+  await user.click(row.getByRole('link'))
+  expect(detail()).toContain('This cannot be cancelled any more, so resume it. When it has ended, you can give it its old name again.')
+
+  // Somebody has cancelled it with a command.
+  await act(async () => {
+    fake.transfers.control(id, 'cancel')
+    await heard()
+  })
+  expect(detail()).toMatch(/Cancelled.*Being finished.*Removing the originals/)
+  await waitFor(() => expect(screen.getByRole('row', { name: /^large/ }).textContent).toContain('Being finished'))
+  expect(screen.getByRole('tab', { name: 'Being finished' })).toBeTruthy()
+  await step(20)
+  await waitFor(() => expect(detail()).not.toContain('Being finished'))
+  await waitFor(() => expect(screen.getByRole('row', { name: /^large/ }).textContent).toContain('Renamed to "huge"'))
+})
+
+test.each([
+  ['c_h8d3k6v9n2qs', 'The bucket keeps what was deleted, and only hides it'],
+  ['c_w5t2hn6p3rzd', 'Media archive: .filebridge-trash/'],
+])('the details of something deleted in a bucket say where it is, and not where it was: %s', async (connection, place) => {
+  fake.connections.find(({ id }) => id === connection)?.tree.children.set('note.txt', file(5))
+  const { id } = fake.transfers.create({ operation: 'delete', sources: [{ connection, path: 'note.txt' }] })
+  await step(3)
+  act(() => navigate('transfers', { id }, { replace: true }))
+  show()
+  await user.click(await screen.findByRole('button', { name: 'Details' }))
+  expect(screen.getByRole('dialog').textContent).toContain(`In the trash${place}`)
+})
+
+test('two large folders that a bucket hides at once cannot be stopped, and come back only when all of it is done', async () => {
+  const website = fake.connections.find(({ id }) => id === 'c_h8d3k6v9n2qs')
+  if (!website) throw new Error('no connection')
+  const many = (count: number) => folder(Object.fromEntries(Array.from({ length: count }, (_, n) => [`${n}.jpg`, file(1)])))
+  website.tree.children.set('one', many(30_000)).set('two', many(45_000))
+  const { id } = fake.transfers.create({ operation: 'delete', sources: ['one', 'two'].map((path) => ({ connection: website.id, path })) })
+  const until = (isSo: () => boolean) =>
+    act(async () => {
+      for (let n = 0; n < 60 && !isSo(); n++) fake.transfers.step(0.5)
+      expect(isSo()).toBe(true)
+      await heard()
+    })
+  const warnings = () => fake.transfers.get(id).warnings
+  await step(1)
+  show()
+  const row = rowOf('one and two')
+  // Of the larger one, nothing is hidden yet, and that can still be given up.
+  await until(() => warnings().length === 1)
+  expect(row.getByRole('button', { name: 'Cancel' })).toBeTruthy()
+  await until(() => warnings().length === 2)
+  expect(warnings()).toEqual(['"one" is on its way to the trash.', '"two" is on its way to the trash.'])
+  expect(row.queryByRole('button', { name: 'Cancel' })).toBeNull()
+  expect(row.getByRole('link').textContent).toContain('Being finished')
+  expect(row.getByRole('link').textContent).not.toContain('warning')
+  await user.click(row.getByRole('link'))
+  expect(detail()).toContain('This cannot be cancelled any more. When it has ended, you can put it back.')
+  expect(detail()).not.toContain('is on its way to the trash')
+
+  await until(() => fake.transfers.get(id).files.done === 1)
+  await act(async () => {
+    fake.transfers.control(id, 'cancel')
+    await heard()
+  })
+  expect(detail()).toMatch(/Cancelled.*Being finished/)
+  // The engine is still at work on it, so its state is not yet that of the others.
+  await user.click(screen.getByRole('tab', { name: 'Being finished' }))
+  expect((await screen.findByRole('row', { name: /^two/ })).textContent).toContain('Being finished')
+  expect(fake.transfers.get(id).in_trash).toBe(1)
+  expect(screen.queryByRole('button', { name: 'Put back' })).toBeNull()
+  expect(() => fake.transfers.restore(id)).toThrow('nothing of this deletion can be put back yet, because "two" is still on its way to the trash')
+  await until(() => fake.transfers.get(id).files.done === 2)
+  await user.click(await screen.findByRole('button', { name: 'Put back' }))
+  await waitFor(() => expect(fake.transfers.list()).toHaveLength(2))
+  expect(fake.transfers.list()[0]).toMatchObject({ operation: 'restore', sources: [{ path: 'two' }, { path: 'one' }] })
 })

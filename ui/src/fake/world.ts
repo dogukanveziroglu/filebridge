@@ -1,5 +1,5 @@
 import type { Challenge, Code, Connection, Details } from '../engine/types'
-import { daysAgo, type FakeFolder, file, files, folder, other } from './tree'
+import { daysAgo, type FakeFolder, type FakeNode, file, files, folder, other } from './tree'
 
 export interface FakeConnection extends Connection {
   tree: FakeFolder
@@ -8,6 +8,13 @@ export interface FakeConnection extends Connection {
   fails?: [code: Code, message: string, details?: Details]
   /** False if files have the time of the upload there, or none. An update cannot work with that. */
   keepsTimes?: false
+  /**
+   * Only for a bucket that keeps versions, and so what is deleted there: for how many days. 0 means for ever, and null
+   * that nobody may read its rules.
+   */
+  versions?: { days: number | null }
+  /** Only for an object store: false if it replaces files although it was asked not to. */
+  conditions?: boolean
 }
 
 const photo = (n: number) => `IMG_${String(n).padStart(5, '0')}.jpg`
@@ -57,6 +64,10 @@ const homeFolder = () =>
     }),
     '.config': folder({ 'settings.ini': file(812, 40) }),
   })
+
+/** Files of which a bucket has some earlier versions each. */
+const withVersions = (nodes: Record<string, FakeNode>, earlier: number): Record<string, FakeNode> =>
+  Object.fromEntries(Object.entries(nodes).map(([name, node]) => [name, node.kind === 'file' ? { ...node, earlier } : node]))
 
 const option = (value: string) => ({ value })
 const secret = { set: true }
@@ -123,7 +134,35 @@ export function connections(): FakeConnection[] {
           // The engine sends this one in pages.
           thumbnails: folder(files(20_000, (n) => `thumb_${String(n).padStart(6, '0')}.webp`, 14_000, null), {}, null),
           masters: folder(files(140, (n) => `master-${n}.mov`, 31_000_000_000, null), {}, null),
+          // An object store would have to copy these, and cannot.
+          'cold storage': folder(
+            files(12, (n) => `reel-${n}.mov`, 88_000_000_000, null),
+            { stays: ['cannot_move', '"reel-1.mov" is archived (GLACIER) and cannot be copied; restore it first with the console of the service'] },
+            null,
+          ),
           'catalogue.sqlite': file(412_000_000, null),
+        },
+        {},
+        null,
+      ),
+    },
+    {
+      id: 'c_h8d3k6v9n2qs',
+      label: 'Website bucket',
+      type: 's3',
+      root: 'example-website',
+      options: { provider: option('AWS'), region: option('eu-central-1'), access_key_id: secret, secret_access_key: secret },
+      built_in: false,
+      counts: true,
+      created_at: daysAgo(60),
+      keepsTimes: false,
+      versions: { days: 30 },
+      tree: folder(
+        {
+          assets: folder(withVersions(files(3_120, (n) => `asset-${String(n).padStart(4, '0')}.webp`, 41_000, null), 2), {}, null),
+          'old pages': folder(withVersions(files(40, (n) => `page-${n}.html`, 9_000, null), 5), {}, null),
+          'index.html': { ...file(5_100, null), earlier: 14 },
+          'press kit.zip': file(48_000_000, null),
         },
         {},
         null,

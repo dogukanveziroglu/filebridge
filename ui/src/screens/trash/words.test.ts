@@ -233,6 +233,10 @@ test('the warnings of a move are known in the words of the engine: where an orig
 
   const here = aMoveAway({ sources: ['home/a', 'home/b'].map((path) => ({ connection: 'local', path })), warnings: [along('/home/a'), along('/home/b')] })
   expect(warningsOf([here], [entry('home/b', { connection: 'local' })])).toEqual([along('/home/b')])
+
+  // The engine writes a code for the narrow space in the names of screenshots.
+  const shots = aMoveAway({ sources: ['Shot 1\u202fAM', 'Shot 2\u202fAM'].map((path) => ({ connection: 'c_1', path })), warnings: [1, 2].map((n) => along(String.raw`Shot ${n}\u202fAM`)) })
+  expect(warningsOf([shots], [entry('Shot 2\u202fAM')])).toEqual([along(String.raw`Shot 2\u202fAM`)])
 })
 
 test('a button at the top says what it leaves', () => {

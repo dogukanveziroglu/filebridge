@@ -13,6 +13,7 @@ import { cx } from '../../lib/cx'
 import { formatBytes, formatCount, formatPercent, formatSpeed, plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
 import {
+  cancelledInStore,
   canHaveLeft,
   certainOf,
   copiedText,
@@ -26,8 +27,10 @@ import {
   hasLeftTrash,
   isAtOriginals,
   isOriginal,
+  isTooEarly,
   needsALook,
   nothingLeft,
+  objectsText,
   oldVersionsOf,
   originalsText,
   placeName,
@@ -75,9 +78,10 @@ export function Lines({
     return whole ? [{ line, whole, parts }] : []
   })
   const reasons = useReasons(shown.map(({ whole }) => whole))
+  const isInStore = ({ sources }: Transfer) => connections?.some(({ id, counts }) => counts && sources.some(({ connection }) => connection === id)) ?? false
   const say = (whole: Transfer) => {
     const { item, late } = reasons[endOf(whole)] ?? { late: hasToAsk(whole) ? null : 0 }
-    return describeTransfer(whole, item?.error ?? undefined, item, late, connections)
+    return describeTransfer(whole, item?.error ?? undefined, item, late, connections, isInStore(whole))
   }
 
   // Without the changing numbers, which would never let a screen reader finish.
@@ -151,7 +155,7 @@ function Line({
   const isCopy = copiesFiles(transfer)
   const [done, total] = isCopy ? [bytes.done, bytes.total] : [files.done, files.total]
   // The bar of a move is not full before the last original has gone.
-  const part = originals !== null ? progressOf(transfer) : scanned && total > 0 ? done / total : null
+  const part = originals !== null || transfer.objects !== null ? progressOf(transfer) : scanned && total > 0 ? done / total : null
   const ended = hasEnded(transfer)
   // Only what was looked at in the trash goes for good from here. After a cancellation, one can still be on its way into it.
   const areFine = state === 'finished' && inTrash > 0 && originals?.failed === 0
@@ -167,7 +171,7 @@ function Line({
             </span>
           )}
           {/* A single step of a server is over before a bar could say anything. */}
-          {!ended && (isCopy || files.total > 1) && (
+          {!ended && (isCopy || files.total > 1 || transfer.objects !== null) && (
             <span className={styles['progress']}>
               <ProgressBar label="Progress" value={state === 'active' ? part : (part ?? 0)} tone={state === 'active' ? 'accent' : 'quiet'} />
             </span>
@@ -183,7 +187,7 @@ function Line({
               .join(' · ')}
           </span>
         </span>
-        {(operation === 'delete' || originals !== null) && ended && inTrash > 0 && (
+        {(operation === 'delete' || originals !== null) && ended && inTrash > 0 && !parts.some(isTooEarly) && (
           <Button icon="putBack" busy={restoring} data-tip="Ctrl+Z" onClick={onPutBack}>
             {originals === null ? 'Put back' : 'Put the originals back'}
           </Button>
@@ -333,6 +337,8 @@ export function together(parts: readonly Transfer[]): Transfer | null {
           unclear: sum(({ originals }) => originals?.unclear ?? 0),
           bytes: sum(({ originals }) => originals?.bytes ?? 0),
         },
+    // Of several transfers that work in an object store, the one that is least far says it.
+    objects: parts.find((part) => part.objects !== null && part.state === worst.state)?.objects ?? null,
     speed: sum(({ speed }) => speed),
     warnings: parts.flatMap(({ warnings }) => warnings),
   }
@@ -345,7 +351,8 @@ const join = (...parts: (string | false)[]) => parts.filter(Boolean).join(', ')
 /**
  * A transfer in a few words. "Finished" alone would hide that files have failed. `failure` is why
  * the only thing that has failed did so, if that is known, and `item` is that thing. `late` is how many of the originals
- * that have failed are in the trash, or null if nobody has looked yet.
+ * that have failed are in the trash, or null if nobody has looked yet. `isInStore` says that it is in an object store, where
+ * a move can fail in the middle.
  */
 export function describeTransfer(
   transfer: Transfer,
@@ -353,6 +360,7 @@ export function describeTransfer(
   item?: TransferItem,
   late: number | null = 0,
   connections: readonly Connection[] | null = null,
+  isInStore = false,
 ): { text: string; tone: Tone | null } {
   const { state, reason, scanned, files, originals } = transfer
   const { subject, running } = wordsFor(transfer)
@@ -366,6 +374,10 @@ export function describeTransfer(
   switch (state) {
     case 'active':
       if (isOver) return { text: `${copiedText(transfer)} ${originalsText(transfer) ?? 'Looking at the originals once more'}`, tone }
+      if (transfer.objects !== null) {
+        const done = files.total > 1 && `${formatCount(files.done)} of ${countOf(transfer, files.total)} ${counted}`
+        return { text: join(objectsText(transfer) ?? running, done, skipped, failed), tone }
+      }
       if (isRename) return { text: running, tone }
       return {
         text:
@@ -385,15 +397,19 @@ export function describeTransfer(
       const text = isOver ? `${copiedText(transfer)} ${subject} is paused` : join(`${subject} is paused`, failed)
       return { text: withUnsettled(text, transfer), tone }
     }
-    case 'cancelled':
+    case 'cancelled': {
+      const inStore = cancelledInStore(transfer)
       if (originals !== null) {
         const copied = `Cancelled: ${formatCount(files.done)} of ${plural(files.total, 'file')} ${files.done === 1 ? 'is' : 'are'} copied`
         const originalsAre = [originalsText(transfer), unsettledOf(transfer)].filter((part) => part !== null).join('. ')
         return { text: `${copied}. ${originalsAre || (canHaveLeft(transfer) ? 'Nothing is left to put back' : 'The originals are where they were')}`, tone: tone ?? 'warn' }
       }
-      return { text: join(`Cancelled: ${countOf(transfer, files.done)} ${counted}`, ...beside, failed), tone: tone ?? 'warn' }
+      const isEmpty = inStore !== null && files.done + files.failed === 0
+      const soFar = isEmpty ? 'Cancelled' : join(`Cancelled: ${countOf(transfer, files.done)} ${counted}`, ...beside, failed)
+      return { text: inStore === null ? soFar : `${soFar}. ${inStore}`, tone: tone ?? 'warn' }
+    }
     case 'finished':
-      return originals === null ? describeFinished(transfer, failure) : describeMoved(transfer, item, late)
+      return originals === null ? describeFinished(transfer, failure, isInStore) : describeMoved(transfer, item, late)
     default:
       // A newer engine can have states that this page does not know.
       return { text: `${subject} is in the list of transfers`, tone }
@@ -413,8 +429,10 @@ function besidesOf({ files: { replaced, unchanged } }: Transfer): (string | fals
 
 // After one of these, nothing has happened. Other errors can also mean that the answer of the server was lost.
 const refusals: readonly Code[] = ['exists', 'changed', 'cannot_move', 'path_not_found', 'not_a_folder', 'remote_denied', 'bad_request', 'in_use']
+// In an object store, these two can also come when all copies are there and a part of the originals has gone. The reason says it.
+const lateRefusals: readonly Code[] = ['changed', 'remote_denied']
 
-function describeFinished(transfer: Transfer, failure: ErrorPayload | undefined): { text: string; tone: Tone | null } {
+function describeFinished(transfer: Transfer, failure: ErrorPayload | undefined, isInStore: boolean): { text: string; tone: Tone | null } {
   const { files, operation, name, in_trash: inTrash } = transfer
   const { subject, counted, nothingDone, nothingToDo } = wordsFor(transfer)
   // The screen of the transfers must not say anything else about the same transfer.
@@ -426,7 +444,8 @@ function describeFinished(transfer: Transfer, failure: ErrorPayload | undefined)
   if (!isCopy && files.failed === files.total && files.failed > 0) {
     // The reason names both places, which is too long for a line. The details have it.
     if (unclear === files.failed) return { text: `Not certain: ${countOf(transfer, unclear)} may be in the trash`, tone: 'danger' }
-    const isRefused = operation === 'delete' || (failure !== undefined && refusals.includes(failure.code))
+    const isLate = isInStore && failure !== undefined && lateRefusals.includes(failure.code)
+    const isRefused = !isLate && (operation === 'delete' || (failure !== undefined && refusals.includes(failure.code)))
     if (unclear === 0) return { text: `${isRefused ? nothingDone : `${subject} has failed`}${why}`, tone: 'danger' }
   }
 

@@ -19,7 +19,8 @@ export const filters: Record<FilterName, Filter> = {
   copied: { label: (transfer) => fileWordsFor(transfer).done, states: ['done'], count: ({ files }) => files.done },
   running: { label: () => 'Running', states: ['copying', 'verifying', 'committing', 'moving', 'erasing'] },
   queued: { label: () => 'Queued', states: ['queued'] },
-  cancelled: { label: whatIsLeft, states: ['cancelled'] },
+  // What the server was asked for before the cancellation can take a while, and there is no other filter for it then.
+  cancelled: { label: whatIsLeft, states: ['cancelled', 'moving', 'erasing'] },
 }
 
 /** The engine calls everything cancelled that is not done, also what it is still finishing. */

@@ -2,11 +2,11 @@ import type { Tone } from '../../components/Badge'
 import { errorTitle } from '../../engine/errors'
 import { refusesClient } from '../../engine/signin'
 import { needsUser } from '../../engine/store'
-import { folderBefore } from '../../engine/trash'
+import { folderBefore, isInTrash } from '../../engine/trash'
 import type { Connection, ErrorPayload, Location, ObjectPhase, Operation, Transfer, TransferItem } from '../../engine/types'
 import type { IconName } from '../../icons/Icon'
 import { formatBytes, formatCount, formatDuration, formatPercent, formatSpeed, formatTime, plural, unknown } from '../../lib/format'
-import { sentence, visibleText } from '../../lib/text'
+import { quoted, sentence, visibleText } from '../../lib/text'
 
 // All sentences about transfers and their files. One rule stands above the others: only
 // something that has arrived completely may sound like it. The engine can add states and codes,
@@ -180,6 +180,8 @@ export function objectsText(transfer: Transfer): string | null {
 // What the engine says of something that is between its two places. A warning has no code, so this goes by its words.
 const goesBack = /^(?:The copies|Copies) of "/
 const goesOn = /^(?:All of ".*" is at its new place\b|".*" is on its way (?:to|back from) the trash\b)/s
+const comesBack = /^".*" is on its way back from the trash\b/s
+const waitsForRoom = / go as soon as other large folders are done\. The originals are all there\.$/
 const isCounted = /^".*" is being counted, and nothing has happened to it yet\.$/s
 
 /** What the user has to know about a transfer. Of one that is active, its state says already what it works on. */
@@ -189,10 +191,11 @@ export function shownWarnings({ state, warnings }: Transfer): readonly string[] 
 
 /** Whether there is something of which copies go back after a cancellation, and something that is finished all the same. */
 function halfwayIn({ objects, state, warnings }: Transfer): { back: boolean; on: boolean } {
-  // Only the warnings are about each thing. The numbers are about those that are least far.
+  // Only the warnings are about each thing with which it has begun. The numbers are about those that are least far, and
+  // these can still be counted, so that nothing of them was copied. They can also be about something that has just ended.
   const says = (what: RegExp) => state !== 'finished' && warnings.some((warning) => what.test(warning))
-  const isRemoving = objects?.phase === 'removing'
-  return { back: (objects !== null && !isRemoving) || says(goesBack), on: isRemoving || says(goesOn) }
+  const on = says(goesOn)
+  return { back: (objects !== null && objects.phase !== 'removing' && !on) || says(goesBack), on }
 }
 
 /** Whether all that a transfer still has to do in an object store happens in any case. Then resuming and cancelling do the same. */
@@ -200,8 +203,7 @@ export function isBeingFinished(transfer: Transfer): boolean {
   const { originals, files, warnings } = transfer
   if (originals !== null || transfer.state === 'finished' || !halfwayIn(transfer).on) return false
   const open = files.total - files.done - files.skipped - files.failed
-  // Without the warnings, this is known of one thing only.
-  return open <= Math.max(1, warnings.filter((warning) => goesOn.test(warning)).length)
+  return open <= warnings.filter((warning) => goesOn.test(warning)).length
 }
 
 /** Stands beside the state of a transfer that nobody can stop any more, and in the place of "Not deleted" for its things. */
@@ -238,12 +240,14 @@ export function tooLateText(transfer: Transfer): string | null {
 
 /** What a cancelled transfer still does in an object store, or null. */
 export function cancelledInStore(transfer: Transfer): string | null {
-  const { state, files } = transfer
+  const { state, files, warnings } = transfer
   const { back, on } = halfwayIn(transfer)
   if (state !== 'cancelled' || (!back && !on)) return null
   if (!back) return finishes(transfer)
-  if (on) return 'What has all of its copies already is finished. The other copies are being removed, and their originals were not touched.'
-  return files.done === 0 ? 'The copies are being removed. The originals were not touched.' : 'The copies of the others are being removed. Their originals were not touched.'
+  const theirs = warnings.filter((warning) => goesBack.test(warning))
+  const go = theirs.length > 0 && theirs.every((warning) => waitsForRoom.test(warning)) ? 'go as soon as other large folders are done' : 'are being removed'
+  if (on) return `What has all of its copies already is finished. The other copies ${go}, and their originals were not touched.`
+  return files.done === 0 ? `The copies ${go}. The originals were not touched.` : `The copies of the others ${go}. Their originals were not touched.`
 }
 
 /** From the seal on, nothing goes back. But of many things, only some have begun, and a cancellation stops the others. */
@@ -800,8 +804,8 @@ export function itemStatus(item: TransferItem, transfer: Transfer): Status {
     case 'committing':
       return { tone: 'accent', icon: 'transfers', text: 'Putting it in place' }
     case 'moving':
-      if (transfer.state === 'cancelled' && isItemGoingOn(item, transfer)) return { tone: 'accent', icon: 'transfers', text: beingFinished }
-      return { tone: 'accent', icon: 'transfers', text: movingText[doingOf(transfer)] ?? running }
+      // Until the last copies have ended that were sent, it is not called cancelled.
+      return afterCancellation(item, transfer) ?? { tone: 'accent', icon: 'transfers', text: movingText[doingOf(transfer)] ?? running }
     case 'erasing':
       return { tone: 'accent', icon: 'trash', text: running }
     case 'done': {
@@ -817,18 +821,32 @@ export function itemStatus(item: TransferItem, transfer: Transfer): Status {
     case 'failed':
       return { tone: 'danger', icon: 'error', text: 'Failed' }
     case 'cancelled':
-      if (isItemGoingOn(item, transfer)) return { tone: 'accent', icon: 'transfers', text: beingFinished }
-      return { tone: 'neutral', icon: 'stop', text: left }
+      return afterCancellation(item, transfer) ?? { tone: 'neutral', icon: 'stop', text: left }
     default:
       return { tone: 'warn', icon: 'info', text: unknownState(item.state) }
   }
 }
 
-/** Whether a thing of a cancelled transfer gets to its new place all the same. The warnings name those of several. */
-function isItemGoingOn({ source, target }: TransferItem, transfer: Transfer): boolean {
-  if (isBeingFinished(transfer)) return true
-  const names = [source, ...(target ? [target] : [])].map(({ path }) => JSON.stringify(path)) // as the engine quotes them
-  return halfwayIn(transfer).on && transfer.warnings.some((warning) => goesOn.test(warning) && names.some((name) => warning.includes(name)))
+/** What becomes of a thing of a cancelled transfer in an object store, or null if no warning is about it. */
+function afterCancellation(item: TransferItem, transfer: Transfer): Status | null {
+  if (transfer.state !== 'cancelled') return null
+  const finishing: Status = { tone: 'accent', icon: 'transfers', text: beingFinished }
+  if (isBeingFinished(transfer)) return finishing
+  const [on, back] = [goesOn, goesBack].map((kind) => isNamed(item, transfer, kind))
+  if (!on && !back) return null
+  // A warning has only the path. If another connection has the same one, nobody can tell which of the two it is about.
+  const isShared = transfer.sources.some(({ connection, path }) => path === item.source.path && connection !== item.source.connection)
+  if (isShared && (on || item.state === 'moving')) return { tone: 'neutral', icon: 'stop', text: 'Cancelled' }
+  return on ? finishing : { tone: 'neutral', icon: 'stop', text: fileWordsFor(transfer).left }
+}
+
+/** Whether a warning of this kind is about an item. */
+function isNamed({ source, target }: TransferItem, { warnings }: Transfer, kind: RegExp): boolean {
+  return warnings.some((warning) => {
+    // Only what a bucket has hidden has the place in the warning to which it comes back. It has never been in a folder for the trash.
+    const place = !comesBack.test(warning) ? source : isInTrash(source.path) ? null : target
+    return kind.test(warning) && place !== null && warning.includes(quoted(place.path))
+  })
 }
 
 const movingText: Partial<Record<string, string>> = { delete: 'Moving to the trash', restore: 'Putting it back' }

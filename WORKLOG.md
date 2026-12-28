@@ -693,6 +693,14 @@
 - **Next / open issue:** the queue, the requests to S3, the commands and the screens. Nobody has asked a real service or MinIO yet. `TestMoveToADiskThatGoesAway` can fail on a very busy computer, also without this change: the fake server answers "too late" in the moment of a crash, and that counts as an attempt.
 - **Files:** `internal/queue/files.go`, `internal/wire/objects.go`, `internal/state/schema.go`, `internal/rcl/transfer/store*.go`, `relocate.go`, `hide.go`, `internal/s3test/`, `ui/src/engine/types.ts`
 
+## 2026-12-26 22:34 — Object stores: the screens and their fake engine
+- **Done:** before a deletion, a move or a new name in an object store, the screens ask the engine for the size, and from 1,000 files on the user has to agree. They show how far the files are, what a cancellation still does, what a bucket keeps and until when, and how many earlier versions go with a deletion for good. The check of a connection says how it keeps what is deleted. New folders work there too.
+- **Fake engine:** it has a bucket with versions and one without, and does everything step by step, with cancellations before and after the last copy.
+- **Decisions:** what cannot be done does not hold up the other things that were chosen; the transfer says why it has stayed. If nobody could count, nothing starts. What is put back is not asked about.
+- **Result:** the unit tests and the browser tests with the fake engine pass. Nothing was tried with the real engine, because its part is built at the same time.
+- **Next / open issue:** the screens know a cancelled transfer that still removes something by the words of its warnings, so the queue has to use those of `docs/design/objects.md`.
+- **Files:** `ui/src/screens/files/sizes.ts`, `SizeQuestion.tsx`, `ui/src/screens/transfers/words.ts`, `ui/src/screens/trash/`, `ui/src/fake/objects.ts`
+
 ## 2026-12-26 23:22 — Object stores: the queue
 - **Done:** rename, move, delete, put back and erase go through the queue for object stores too (`relocate.go`). One item stands for the chosen thing, and its row says how far it is. Before the seal everything can be taken back, afterwards it only goes on, also after a crash, a cancellation or with another try. Clients see how far the objects are.
 - **Decisions:** a request that is still at work closes no gate, so nobody else waits for it. After the seal only the thing itself changes in the list of the trash, because something else can have been deleted at the old place meanwhile. An entry has only what was certainly hidden.
@@ -722,3 +730,11 @@
 - **Result:** all tests pass with the race detector. A model with versions that are switched, missing rights, crashes and other programs lost nothing in 21,000 random runs; the code before the last round did in 14 of 300.
 - **Open:** no real service and no MinIO was asked yet.
 - **Files:** `internal/rcl/transfer/{relocate,store,store_s3,hide,erase_store}.go`, `internal/queue/relocate.go`, `internal/queue/room.go`, `internal/s3test/`, `docs/design/objects.md`
+
+## 2026-12-27 17:22 — Object stores, read line by line before the pull requests
+- **Done:** five reviews, side by side, went through this part line by line and found 33 things, each with a proof. All of them are corrected.
+- **Several could lose a file:** after a request that a server refuses as a whole, nobody had tried whether the next kind of request keeps the condition, so a file that somebody had just written could be deleted; a large file could be copied half from another version, and the original was then deleted; a question about versions that was refused counted as "there are none"; and a deletion that was tried again took what a later one had hidden.
+- **Others:** copies, parts and markers that the service does not let anybody take away are named; a name that cannot be sent is refused before anything happens; servers that lack single conditions can be used all the same; after a cancellation the page says what stays.
+- **Rule for all of it:** a question that was refused, or that nobody has asked, proves nothing.
+- **Result:** each correction has a test that fails without it. Never tried again with the real servers since.
+- **Files:** `internal/rcl/transfer/store_s3.go`, `relocate.go`, `hide.go`, `erase_store.go`, `internal/queue/relocate.go`, `ui/src/screens/{files,transfers,trash}/`, `docs/design/objects.md`

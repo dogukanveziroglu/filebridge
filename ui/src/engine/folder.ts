@@ -47,7 +47,7 @@ export interface FolderView {
   loading: boolean
   /** True while `folder` has only the first pages of a large folder, and the rest is on its way. */
   partial: boolean
-  /** Set when the last attempt failed. `folder` can still hold what was read before. */
+  /** Set when the last attempt failed. `folder` can still hold what was read before, unless the folder has gone. */
   error: EngineError | null
 }
 
@@ -56,6 +56,9 @@ interface Held extends Omit<FolderView, 'partial'> {
   /** False while `folder` has only the first pages. */
   whole: boolean
 }
+
+/** What the engine says if there is no such folder. Nobody may think then that the list of before is only old. */
+const hasGone = ({ code }: EngineError) => code === 'path_not_found' || code === 'not_a_folder'
 
 /**
  * Reads a folder, and again after `reload`. Another folder starts with nothing, and a late
@@ -87,7 +90,10 @@ export function useFolder(connection: string | null, path: string): FolderView &
       onPage: (soFar) => update((now) => (now.whole ? {} : { folder: soFar, error: null })),
     }).then(
       (folder) => update(() => ({ folder, whole: true, loading: false, error: null })),
-      (err: unknown) => update(() => ({ loading: false, error: toEngineError(err) })),
+      (err: unknown) => {
+        const error = toEngineError(err)
+        update(() => ({ loading: false, error, ...(hasGone(error) && { folder: null, whole: false }) }))
+      },
     )
     return () => request.abort()
     // "round" only serves to run this again.

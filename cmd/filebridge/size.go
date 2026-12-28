@@ -309,14 +309,11 @@ func goingOn(t wire.Transfer) (going, open int64) {
 	if copiesFiles(t) || t.Operation == wire.OperationErase || t.State == wire.TransferFinished {
 		return 0, 0
 	}
+	// Only the warnings say it. The numbers can still be about something that has just ended.
 	for _, warning := range t.Warnings {
 		if goesOn.MatchString(warning) {
 			going++
 		}
-	}
-	// Without a warning, this is about one of several things, and nobody knows about the others.
-	if going == 0 && t.Objects != nil && t.Objects.Phase == wire.ObjectsRemoving {
-		going = 1
 	}
 	return going, t.Files.Total - t.Files.Done - t.Files.Failed - t.Files.Skipped
 }
@@ -361,7 +358,7 @@ func describeObjects(t wire.Transfer) string {
 	case wire.ObjectsCopying:
 		return "copying on the server" + progress
 	case wire.ObjectsChecking:
-		return "checking the copies"
+		return "checking the files"
 	case wire.ObjectsUndoing:
 		return "taking the copies back"
 	}

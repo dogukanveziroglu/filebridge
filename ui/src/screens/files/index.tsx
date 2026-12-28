@@ -22,6 +22,9 @@ import { load, type Rule, safeRule, save } from './saved'
 import { type PaneState, usePane } from './usePane'
 import { useTasks } from './useTasks'
 
+/** Why nothing can be copied or moved. */
+const noTarget = 'The other pane has no folder that could be read. Open one there first'
+
 const other = (side: Side): Side => (side === 'left' ? 'right' : 'left')
 
 interface RuleText {
@@ -143,13 +146,12 @@ export function FilesScreen() {
       if (!picked || picked.rows.length === 0) return
       const target = across.view.folder && across.place
       if (!target || !across.view.folder) {
-        const text = across.view.loading
-          ? 'The folder in the other pane is still being read. Try again in a moment.'
-          : 'The other pane has no folder that could be read. Open one there first.'
+        const text = across.view.loading ? 'The folder in the other pane is still being read. Try again in a moment.' : `${noTarget}.`
         toast({ text, tone: 'danger' })
         return
       }
-      const seen = across.view.folder.entries.filter(({ path }) => !across.leaving.has(path))
+      // In an object store no disk can be missing, and the engine sees by itself whether the folder is still there.
+      const seen = across.connection?.counts ? [] : across.view.folder.entries.filter(({ path }) => !across.leaving.has(path))
       if (operation === 'copy' && rule !== onConflict) setReplacing({ rule, into: { [other(side)]: target } })
       const task: Task =
         operation === 'copy' ? { operation, target, onConflict: rule } : { operation, target, onConflict, seen }
@@ -169,6 +171,7 @@ export function FilesScreen() {
         }
         isBusy={(operation) => picked !== null && tasks.isAsked(picked, { operation, target: operation === 'delete' ? null : across.place })}
         copyNote={copyNote}
+        off={across.view.folder === null && across.view.error !== null ? noTarget : undefined}
         onCopy={() => bring('copy')}
         onMove={() => bring('move')}
         onDelete={() => {
@@ -187,8 +190,9 @@ export function FilesScreen() {
           const why = whyUnseen(made, pane)
           if (why === null) select(keyFor(made))
           else toast({ text: `The folder "${visibleText(made.name)}" was made, but ${why}.`, tone: 'ok' })
-          // Nobody else tells the panes about it, because there is no transfer.
-          for (const each of [left, right]) if (samePlace(each.place, pane.place)) each.view.reload()
+          // Nobody else tells the panes about it, because there is no transfer. One can show that it did not exist.
+          const places = [pane.place, { ...pane.place, path: made.path }]
+          for (const each of [left, right]) if (places.some((place) => samePlace(each.place, place))) each.view.reload()
         }}
         onOther={() => {
           // In a narrow window, the other list has to appear first.
@@ -258,6 +262,7 @@ export function FilesScreen() {
           />
         </span>
       </div>
+      {tasks.question}
     </div>
   )
 }

@@ -9,6 +9,7 @@ const pictures = 'home/user/Pictures'
 const local = (path: string) => ({ connection: 'local', path })
 const backup = 'c_k3v7m2q9ab4x'
 const media = 'c_w5t2hn6p3rzd'
+const website = 'c_h8d3k6v9n2qs'
 const webServer = 'c_a6n3g5z2wq7t'
 const nas = 'c_z3m5x7c2h6fq'
 const team = 'c_7yq4d2xj5mce'
@@ -51,6 +52,11 @@ export function addTransfers({ transfers, trash, connections }: FakeEngine): voi
   put('local', 'media/card', folder({}))
   // It goes along with its folder, which is deleted below.
   trash.put('local', `${documents}/Offer/report.docx`, file(312_000, 50), daysAgo(5.3))
+
+  // One bucket keeps what is deleted itself, and the other one has a folder of filebridge for it.
+  const campaign = files(240, (n) => `banner-${n}.webp`, 180_000, null)
+  trash.put(website, 'old campaign', folder(Object.fromEntries(Object.entries(campaign).map(([name, node]) => [name, { ...node, earlier: 13 }])), {}, null), daysAgo(5.2))
+  trash.put(media, 'first cuts', folder(files(36, (n) => `cut-${n}.mov`, 2_100_000_000, null), {}, null), daysAgo(5.15))
 
   // Each one is brought to its state before the next one begins, because steps move them all.
   put('local', 'home/user/Downloads/old plans', folder({ 'garage.pdf': file(1_900_000, 900) }))
@@ -168,4 +174,9 @@ export function addTransfers({ transfers, trash, connections }: FakeEngine): voi
   }, 11_000_000)
 
   transfers.eraseTrash({ ids: [raw] })
+
+  // An object store has to copy every file for a new name.
+  put(media, 'renders', folder(files(60_000, (n) => `frame-${String(n).padStart(5, '0')}.exr`, 11_000_000, null), {}, null))
+  const root = { connection: media, path: '' }
+  transfers.create({ operation: 'move', sources: [{ connection: media, path: 'renders' }], target: root, name: 'frames', on_conflict: 'fail' })
 }

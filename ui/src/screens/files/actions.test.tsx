@@ -198,14 +198,19 @@ test('F7 makes a folder, which both panes show and one has selected', async () =
   await waitFor(() => expect(document.activeElement).toBe(pane('Left').getByRole('grid')))
 })
 
-test('where there are no empty folders, the dialog says so and keeps the name', async () => {
+test('where a folder cannot be made, the dialog says so and keeps the name', async () => {
   show('c_w5t2hn6p3rzd:', 'local:srv')
   await row('Left', 'masters')
   await user.click(button('Left', 'New folder'))
   const field = screen.getByRole('textbox', { name: 'Name' })
+  const refusal = new EngineError({ code: 'remote_denied', message: 'the key may not write here', retryable: false })
+  vi.spyOn(store.client, 'createFolder').mockRejectedValueOnce(refusal)
   await user.type(field, 'photos{Enter}')
-  expect((await screen.findByRole('alert')).textContent).toContain('This storage has no empty folders. A folder appears with the first file in it.')
+  expect((await screen.findByRole('alert')).textContent).toContain('The key may not write here.')
   expect(field).toHaveProperty('value', 'photos')
+  // The same name works as soon as the key may.
+  await user.type(field, '{Enter}')
+  await row('Left', 'photos')
 })
 
 test('Del puts things into the trash without a question, and the line brings them back', async () => {
@@ -410,16 +415,18 @@ test('something that another transfer works with stays, and the message leads th
 })
 
 test('the line says why a thing could not be deleted', async () => {
-  show('c_w5t2hn6p3rzd:', 'local:srv')
-  await user.click(await row('Left', 'masters'))
+  show(`${backup}:`, 'local:srv')
+  await user.click(await row('Left', 'photos'))
   await user.keyboard('{Delete}')
+  await waitFor(() => expect(list()).toHaveLength(1))
+  node(backup, 'photos').trouble.fails = ['cannot_move', 'the folder "photos" cannot be renamed there']
   await work(1)
   await waitFor(async () =>
-    expect((await line()).textContent).toContain('Nothing was deleted: Things in an object store cannot be moved or deleted yet.'),
+    expect((await line()).textContent).toContain('Nothing was deleted: The folder "photos" cannot be renamed there.'),
   )
   expect(within(await line()).queryByRole('button', { name: 'Put back' })).toBeNull()
   // It is still there, and so it is not marked any more.
-  await row('Left', 'masters .*folder')
+  await row('Left', 'photos .*folder')
   await waitFor(() => expect(pane('Left').queryByText(/being deleted/)).toBeNull())
 })
 

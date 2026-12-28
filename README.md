@@ -208,8 +208,6 @@ can take hours, and the service can charge for the requests.
   choose by itself takes about 15 requests, and one in a folder about one. At a service that does not protect
   files (see below) it takes about four, and the first question there says too few, because filebridge finds
   that out only when it begins. You are asked too if the service does not say how much it is.
-- So far only the commands ask. The web screens can rename, move and delete here too, but they begin without a
-  question.
 - `filebridge mv` moves something into a folder that is there. For a new name, use `filebridge rename`.
 - A folder goes with the last thing in it. Only one that was made as a folder stays when it is empty, for example
   with *New folder* or `filebridge mkdir`. So before you move something back into a folder that has gone, make it again.
@@ -227,7 +225,7 @@ can take hours, and the service can charge for the requests.
   `s3:GetBucketVersioning`, `s3:ListBucketVersions` and `s3:DeleteObjectVersion`. Without one of the last two,
   it deletes nothing there and says which one is missing. Without the first one, it cannot know that the bucket
   keeps versions, so it copies what you delete, as in other buckets. A new name needs none of the three.
-  `filebridge connections check` says how deleted things are kept.
+  *Check* next to the connection says how deleted things are kept.
 - If a service does not answer to a deletion, that can still arrive. So filebridge waits for about two minutes
   before it goes on, and says so. Nothing is lost meanwhile.
 - Some services do not protect a file that somebody writes in the same moment. filebridge finds that out before

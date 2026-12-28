@@ -5,13 +5,15 @@ import { toast } from '../../components/Toast'
 import { failureOf, whenEnded } from '../../engine/ended'
 import { type EngineError, errorTitle, fromPayload, isUnsure, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
+import { needsUser } from '../../engine/store'
 import type { Entry, Location, Transfer } from '../../engine/types'
 import { formatCount } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
-import { hasEnded, isAtOriginals, isReplacing, oldVersionsOf, unsettledOf } from '../transfers/words'
+import { hasEnded, isAtOriginals, isBeingFinished, isReplacing, isTooEarly, oldVersionsOf, unsettledOf } from '../transfers/words'
 import { pathIn, placeText } from './place'
 import { leftOutText, type Picked, refusal, requestsFor, sourceOf, type Task, verbs } from './requests'
 import type { Row } from './rows'
+import { useSizeQuestion } from './SizeQuestion'
 
 /** What has become of one wish of the user: its transfers, and what is in none of them, in words. */
 export interface Started {
@@ -52,8 +54,8 @@ const wishFor = ({ from, rows }: Picked, { operation, target }: { operation: str
 const wishBack = (ids: readonly string[]) => `restore ${ids.toSorted().join()}`
 
 /**
- * Everything that the Files screen can start, and the lines that tell of it. Nothing here asks a
- * question, and all of it says what it could not do.
+ * Everything that the Files screen can start, and the lines that tell of it. Only what an object store
+ * would have to copy asks a `question` first, and all of it says what it could not do.
  */
 export function useTasks() {
   const engine = useEngine()
@@ -66,6 +68,7 @@ export function useTasks() {
   const undoable = useRef<readonly Undoable[]>([])
   /** The line whose question is open. */
   const held = useRef<Started | null>(null)
+  const { ask, question } = useSizeQuestion()
 
   /** Those of some transfers that are still in the list, as they are now. */
   const known = (ids: readonly string[]): Transfer[] =>
@@ -112,6 +115,14 @@ export function useTasks() {
   const start = async (picked: Picked, task: Task, started: Transfer[]): Promise<EngineError | null> => {
     const { requests, leftOut: rows } = requestsFor(picked, task)
     const leftOut = leftOutText(rows, task.operation)
+    const name = picked.rows.length === 1 ? picked.rows[0]?.entry.name : undefined
+    try {
+      if (!(await mayBegin(picked, task))) return null
+    } catch (err) {
+      const why = toEngineError(err)
+      toast({ text: failureText(why, verbs[task.operation], [], name, false), tone: 'danger', ...showBlocking(why) })
+      return null
+    }
     let error: EngineError | null = null
     try {
       for (const request of requests) {
@@ -122,18 +133,26 @@ export function useTasks() {
       if (leftOut !== '') toast({ text: leftOut, tone: 'danger' })
     } catch (err) {
       error = toEngineError(err)
-      const name = picked.rows.length === 1 ? picked.rows[0]?.entry.name : undefined
       toast({ text: failureText(error, verbs[task.operation], started, name), tone: 'danger', ...showBlocking(error) })
     }
     if (started.length > 0) addLine({ started, leftOut })
     return error
   }
 
+  /** Asks the user where that is needed. What goes to another connection is never copied by the store itself. */
+  const mayBegin = async (picked: Picked, task: Task): Promise<boolean> => {
+    if (task.operation === 'copy' || (task.operation === 'move' && task.target.connection !== picked.from.connection)) return true
+    return ask(picked, task.operation)
+  }
+
   /**
    * Gives something a new name. It throws if the name is taken, so that the user can type another one.
-   * `onRenamed` can come later, because the result does not wait for a slow server.
+   * `onRenamed` can come later, because the result does not wait for a slow server. If the user does not
+   * want it after all, it throws an AbortError, and nothing has happened.
    */
-  const rename = async (from: Location, { entry }: Row, name: string, onRenamed: () => void): Promise<void> => {
+  const rename = async (from: Location, row: Row, name: string, onRenamed: () => void): Promise<void> => {
+    const { entry } = row
+    if (!(await ask({ from, rows: [row] }, 'rename'))) throw new DOMException('the user has said no', 'AbortError')
     const started = await engine.startTransfer({
       operation: 'move',
       sources: [sourceOf(from, entry)],
@@ -207,7 +226,7 @@ export function useTasks() {
     const now = known(idsOf(started))
     const hasDone = ({ in_trash: inTrash, files }: Transfer) =>
       operation === 'copy' ? files.replaced > 0 : inTrash > 0 || files.done > 0
-    return lost || now.length < started.length || started.length === 0 || now.some((one) => hasDone(one) || !hasEnded(one))
+    return lost || now.length < started.length || started.length === 0 || now.some((one) => hasDone(one) || !hasEnded(one) || unsettledOf(one) !== null)
   }
 
   /**
@@ -256,7 +275,10 @@ export function useTasks() {
     const isCopy = deletion.operation === 'copy'
     const open = now.find((transfer) => !hasEnded(transfer))
     if (open) {
-      const text = `Nothing was put back, because the ${what} has not ended yet. You can cancel it.`
+      // One that does not go on by itself never ends if somebody only waits for it.
+      const first = open.state === 'paused' ? 'resume it' : needsUser(open) ? 'see what it needs from you' : 'wait'
+      const next = isBeingFinished(open) ? `It cannot be cancelled any more, so ${first}, and press the key again when it has ended.` : 'You can cancel it.'
+      const text = `Nothing was put back, because the ${what} has not ended yet. ${next}`
       toast({ text, tone: 'danger', action: { label: 'Show it', to: open.id, onSelect: () => navigate('transfers', { id: open.id }) } })
       return
     }
@@ -272,12 +294,12 @@ export function useTasks() {
         ? `The answer to the last ${what} was lost. If it has happened, you can put everything back from the trash.`
         : `The last ${what} is not in the list of transfers any more. You can put everything back from the trash.`
       toast({ text, tone: 'danger', action: { label: 'Open the trash', to: 'trash', onSelect: () => navigate('trash', {}) } })
-    } else if (now.length > 0 && now.every((one) => one.in_trash === 0)) {
-      const unsettled = findUnsettled(now)
-      if (unsettled !== null) {
+    } else if (now.length > 0 && (now.some(isTooEarly) || now.every((one) => one.in_trash === 0))) {
+      const first = now.find(isTooEarly) ?? now.find((one) => unsettledOf(one) !== null)
+      if (first) {
         // It stays the last thing. The next press must not bring back something older in its place.
-        const [first] = now
-        toast({ text: `Nothing was put back. ${unsettled}`, tone: 'danger', action: { label: 'Show it', to: first?.id ?? '', onSelect: () => navigate('transfers', { id: first?.id }) } })
+        const text = `Nothing was put back. ${unsettledOf(first)}${isTooEarly(first) ? ' Press the key again when that has ended.' : ''}`
+        toast({ text, tone: 'danger', action: { label: 'Show it', to: first.id, onSelect: () => navigate('transfers', { id: first.id }) } })
         return
       }
       // Whoever has put it back or deleted it for good knows it. The one before is another wish.
@@ -296,6 +318,8 @@ export function useTasks() {
 
   return {
     lines,
+    /** The dialog that asks before something large, or null. */
+    question,
     hide,
     /** Keeps a line as long as it asks something. With null, there is no such line. */
     hold: (line: Started | null) => void (held.current = line),
@@ -312,9 +336,15 @@ export function useTasks() {
 
 /**
  * Why something was refused, and what is true about the part of it that has started before. `name` is
- * that of the only thing that it was about.
+ * that of the only thing that it was about. It is not `asked` if the engine has not got the wish at all.
  */
-function failureText(error: EngineError, verb: { past: string; subject: string }, started: readonly Transfer[], name?: string): string {
+function failureText(
+  error: EngineError,
+  verb: { past: string; subject: string },
+  started: readonly Transfer[],
+  name?: string,
+  asked = true,
+): string {
   const { past, subject } = verb
   const entries = started.reduce((sum, { sources }) => sum + sources.length, 0)
   const some = `Only the first ${formatCount(entries)} entries are being ${past}.`
@@ -322,7 +352,7 @@ function failureText(error: EngineError, verb: { past: string; subject: string }
     if (name !== undefined) return `"${visibleText(name)}" was not ${past}: another transfer still works with it.`
     return `${entries > 0 ? some : `Nothing was ${past}.`} Another transfer still works with some of them.`
   }
-  const unsure = isUnsure(error)
+  const unsure = asked && isUnsure(error)
   return [
     entries > 0 ? some : !unsure && `Nothing was ${past}.`,
     `${errorTitle(error)}. ${sentence(error.message)}`,

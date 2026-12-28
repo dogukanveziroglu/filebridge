@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { sentence, visibleText } from './text'
+import { quoted, sentence, visibleText } from './text'
 import cases from './text.cases.json'
 
 // The command line tool has to show the same names in the same way, so the table is made for
@@ -16,4 +16,15 @@ test('messages of the engine become sentences', () => {
   expect(sentence('the server refused access to "a"')).toBe('The server refused access to "a".')
   expect(sentence('Done.')).toBe('Done.')
   expect(sentence('no\u202e')).toBe('No\\u202e.')
+})
+
+// What fmt.Sprintf writes for %q.
+test.each([
+  ['a "b" \\ c', String.raw`"a \"b\" \\ c"`],
+  ['Shot\u00a010.04\u202fAM.png', String.raw`"Shot\u00a010.04\u202fAM.png"`],
+  ['\u0000\u0007\b\f\n\r\t\v\u001f\u007f\u0085', String.raw`"\x00\a\b\f\n\r\t\v\x1f\x7f\u0085"`],
+  ['\u{1f468}\u200d\u{1f680} \u{e0001}\ue000', '"\u{1f468}\\u200d\u{1f680} \\U000e0001\\ue000"'],
+  ['\u00fc\u0301\u65e5\ufffd', '"\u00fc\u0301\u65e5\ufffd"'],
+])('a name is quoted as the engine does it', (name, text) => {
+  expect(quoted(name)).toBe(text)
 })

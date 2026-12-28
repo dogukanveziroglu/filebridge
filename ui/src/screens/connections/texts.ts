@@ -1,4 +1,5 @@
-import type { Connection, Field, OptionValue, ProviderSummary } from '../../engine/types'
+import type { Check, Connection, Field, OptionValue, ProviderSummary } from '../../engine/types'
+import { plural } from '../../lib/format'
 
 /** The providers that most people look for, in the order in which they are offered first. */
 export const common: readonly { type: string; name: string; about: string }[] = [
@@ -165,3 +166,21 @@ export function shownValue({ value, set }: OptionValue): string {
   if (value && set) return `${value} (the password in it is saved and not shown)`
   return value || (set ? 'Saved, not shown' : 'Not set')
 }
+
+/**
+ * How an object store keeps what is deleted there, as the last check has found it. Everywhere else it goes into a folder
+ * beside it, which the trash says. An unknown way says nothing.
+ */
+export function keepsText({ trash, days }: Pick<Check, 'trash' | 'days'>): string | null {
+  if (trash === 'copy') {
+    const ends = days === null ? '' : ` The rules of the bucket delete what is there after ${plural(days, 'day')}.`
+    return `What is deleted goes into a folder of filebridge beside it. The service cannot rename, so it copies every file for that, and it can charge for it.${ends}`
+  }
+  if (trash === 'none') return 'filebridge can neither delete nor rename anything there.'
+  if (trash !== 'versions') return null
+  const kept = 'The bucket itself keeps what is deleted'
+  if (days === null) return `${kept}. Its rules may delete that for good, and nobody could read them (s3:GetLifecycleConfiguration).`
+  return days === 0 ? `${kept}, until you delete it for good.` : `${kept} for ${plural(days, 'day')}.`
+}
+
+export const ignoresConditions = 'filebridge looks right before each step, but something can still come in between. While it moves or deletes something there, do not write to the old or the new place of that with another program.'

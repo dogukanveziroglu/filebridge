@@ -7,12 +7,24 @@ const dangerous = /(?![\u200c\u200d])[\p{Cc}\p{Cf}\u2028\u2029\ufffd\u115f\u1160
 
 /** Text from outside, safe to show. Everything that is not dangerous stays as it is. */
 export function visibleText(text: string): string {
-  return text.replace(dangerous, (char) => {
-    const code = char.codePointAt(0) ?? 0
-    const hex = code.toString(16)
-    if (code < 0x80) return `\\x${hex.padStart(2, '0')}`
-    return code > 0xffff ? `\\U${hex.padStart(8, '0')}` : `\\u${hex.padStart(4, '0')}`
-  })
+  return text.replace(dangerous, codeOf)
+}
+
+function codeOf(char: string): string {
+  const code = char.codePointAt(0) ?? 0
+  const hex = code.toString(16)
+  if (code < 0x80) return `\\x${hex.padStart(2, '0')}`
+  return code > 0xffff ? `\\U${hex.padStart(8, '0')}` : `\\u${hex.padStart(4, '0')}`
+}
+
+const short: Partial<Record<string, string>> = { '"': '\\"', '\\': '\\\\', '\u0007': '\\a', '\b': '\\b', '\f': '\\f', '\n': '\\n', '\r': '\\r', '\t': '\\t', '\v': '\\v' }
+
+/**
+ * A name with its quotes as the engine writes it in a message, to find it there. That has a code also for each space but
+ * the ordinary one, such as the narrow one in the names of screenshots.
+ */
+export function quoted(name: string): string {
+  return `"${name.replace(/["\\]|(?! )[\p{C}\p{Z}]/gu, (char) => short[char] ?? codeOf(char))}"`
 }
 
 /** A message of the engine as a sentence. Go writes errors in lower case and without a full stop. */
