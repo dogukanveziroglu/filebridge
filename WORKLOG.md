@@ -545,3 +545,8 @@
 - **In the web screens:** a warning about a cancellation stays until the engine has heard all of them; going back to the settings gives up a sign-in that is just beginning; a deleted connection does not come back; an error in closed fields opens them; a move whose list was not read yet does not say that nothing was moved.
 - **Not taken:** old backends still get the new sign-in of Seafile. Nobody can use it up, and without it they would send the password.
 - **Files:** `cmd/filebridge/signin.go`, `internal/connection/drafts.go`, `internal/rcl/signin/refused.go`, `ui/src/screens/{connections,files}`, `ui/src/lib/paths.ts`
+
+## 2026-12-28 23:57 — After the merge of the sign-in and of the new files
+- **New files:** the last review of #25 is in too. A copy that has failed goes only if its name still belongs to it, and a version that gets another group than new files have there is open to nobody in that group.
+- **A test that looked too early:** the empty folder of a refused deletion goes right after the end of the transfer. The test waits for it now; on a slow computer it had seen the folder.
+- **Files:** `internal/rcl/transfer/newfiles.go`, `internal/queue/move_test.go`

@@ -360,6 +360,7 @@ func TestRefusedByTheServer(t *testing.T) {
 					}
 				}
 				tr = b.finish(tr.ID)
+				synctest.Wait() // the empty folder in the trash goes right after the end of the transfer
 				it := one(t, b.items(tr.ID, ""))
 				if it.State != test.state || it.Attempts != test.attempts || it.Error != nil && it.Error.Code != test.code {
 					t.Errorf("%v: got %+v, %+v", test.err, it, it.Error)
