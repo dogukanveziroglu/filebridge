@@ -557,6 +557,53 @@ test('a new connection that needs another list waits for nothing else, and is in
   transfers.open()
 })
 
+test('many who need a new list of the connections at once share it, and one that gets lost says nothing about the next one', async () => {
+  const fake = new FakeEngine()
+  const [created, lost] = [gate(), gate()]
+  let [lists, transfers, breaks] = [0, 0, false]
+  const store = new EngineStore({
+    session: memorySession(),
+    fetch: async (url, init) => {
+      const route = `${init.method} ${url}`
+      const breaksNow = breaks && route === 'GET /v1/connections'
+      if (breaksNow) breaks = false
+      const answer = await fake.fetch(url, init)
+      if (route === 'GET /v1/connections') lists++
+      if (route === 'GET /v1/transfers') transfers++
+      if (route === 'POST /v1/connections') await created.pass()
+      if (breaksNow) {
+        await lost.pass()
+        throw new TypeError('the connection has broken off')
+      }
+      return answer
+    },
+  })
+  stores.push(store)
+  await store.signIn(fake.ticket())
+  const list = () => (store.getState().connections.data ?? []).map(({ id }) => id)
+  const all = () => fake.connections.map(({ id }) => id)
+  await vi.waitFor(() => expect(list()).toEqual(all()))
+  await vi.waitFor(() => expect(transfers).toBe(1))
+
+  const before = all().length
+  const asked = [1, 2, 3, 4].map((n) => store.createConnection({ label: `${n}`, type: 'webdav', root: '', options: { url: `https://${n}.example` } }))
+  await vi.waitFor(() => expect(all()).toHaveLength(before + 4))
+  store.refresh() // its list arrives before all four answers, so each of them needs another one
+  await vi.waitFor(() => expect(list()).toEqual(all()))
+  await vi.waitFor(() => expect(transfers).toBe(2))
+  lists = 0
+  breaks = true
+  created.open()
+  await lost.reached
+  store.refresh()
+  await vi.waitFor(() => expect(transfers).toBe(3))
+  lost.open()
+  await Promise.all(asked)
+  expect(store.getState().connections.error).toBeNull()
+  expect(list()).toEqual(all())
+  expect(lists).toBeLessThan(4)
+})
+
 /** A place where an answer waits until the test lets it go on. */
 function gate() {
   let [release, reach] = [() => {}, () => {}]

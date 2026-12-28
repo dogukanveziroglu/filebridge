@@ -559,3 +559,9 @@
 - **Result:** each correction has a test that fails without it. 1,223 tests of the screens pass, and those of the commands, the import and the server keys.
 - **macOS:** the tests of the programs did not fit into the time of one computer there, so two share them.
 - **Files:** `cmd/filebridge/import.go`, `internal/imports`, `internal/rcl/{hostkeys,guard,open}.go`, `ui/src/engine/store.ts`, `ui/src/screens/connections/{imports.ts,ImportPreview.tsx,ImportRow.tsx,Import.tsx,index.tsx}`
+
+## 2026-12-29 01:11 — The second look of Kody at the import
+- **Found:** six points in the corrections, five of them right. If a list of ssh could not be read, a key of another list was offered, although the unread one can revoke it. A server for which ssh looks only in `known_hosts` got a key from the old second list. An import that was given up still read all lists while others waited. If several answers needed a new list of the connections at once, each asked for its own, and one that got lost put its error beside a newer list.
+- **Not taken:** to read standard input also if nothing is missing. A script whose input stays open, such as one over ssh, would wait for ever. The manual says now when the lines are not read.
+- **Result:** each correction has a test that fails without it; 1,224 tests of the screens pass, and all of the import with the race detector.
+- **Files:** `internal/imports/{keys,takeover}.go`, `internal/imports/sshconfig/sshconfig.go`, `ui/src/engine/store.ts`

@@ -105,6 +105,8 @@ export class EngineStore {
   // Goes up with every change of the connections and with every list of them that arrives, so that
   // an answer that was asked for before is not taken for the truth.
   private connectionChanges = 0
+  // The list of the connections that is on its way.
+  private listing: { signal: AbortSignal; done: Promise<void> } | null = null
   private syncing: Promise<void> | null = null
   private syncAgain = false
 
@@ -492,20 +494,33 @@ export class EngineStore {
     }
   }
 
-  private async loadConnections(signal: AbortSignal): Promise<void> {
-    try {
-      let changes: number
-      let data: Connection[]
-      // A change while the answer was on its way can be missing in it, so only the next one is right.
-      do {
-        changes = this.connectionChanges
-        data = await this.client.connections(signal)
-        if (signal.aborted) return
-      } while (changes !== this.connectionChanges)
+  /** Reads the list of the connections. If it is on its way already, it can be too old for this call, so it is read once more. */
+  private loadConnections(signal: AbortSignal): Promise<void> {
+    if (this.listing?.signal === signal) {
       this.connectionChanges++
-      this.set({ connections: { data, error: null } })
-    } catch (err) {
-      this.failed('connections', err)
+      return this.listing.done
+    }
+    const done = this.readConnections(signal).finally(() => {
+      if (this.listing?.done === done) this.listing = null
+    })
+    this.listing = { signal, done }
+    return done
+  }
+
+  private async readConnections(signal: AbortSignal): Promise<void> {
+    for (;;) {
+      const changes = this.connectionChanges
+      try {
+        const data = await this.client.connections(signal)
+        if (signal.aborted) return
+        if (changes === this.connectionChanges) {
+          this.connectionChanges++
+          return this.set({ connections: { data, error: null } })
+        }
+      } catch (err) {
+        if (signal.aborted || changes === this.connectionChanges) return this.failed('connections', err)
+      }
+      // A change while the answer was on its way can be missing in it, so only the next one counts.
     }
   }
 
