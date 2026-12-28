@@ -1,0 +1,193 @@
+//go:build unix
+
+package acceptance
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/testssh"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// Several programs have the same file open, or go on with one that has lost its name or its place, and some of them are killed. Each sees the
+// size and the content of what it has open, and nothing that was saved is lost, mixed with half a file, or open to others.
+func TestVolumeWithFilesThatStayOpen(t *testing.T) {
+	t.Parallel()
+	const begin = `
+import mmap, os, signal, subprocess, sys, time
+p, there = [os.environ[root] + "/" + sys.argv[1] for root in ("M", "SERVER")]
+r, rw, new, empty = os.O_RDONLY, os.O_RDWR, os.O_RDWR | os.O_CREAT | os.O_EXCL, os.O_WRONLY | os.O_TRUNC
+def end(f): return os.lseek(f, 0, os.SEEK_END)
+def killed(does):
+    child = os.fork()
+    if child == 0: does(); os.kill(os.getpid(), signal.SIGKILL)
+    os.waitpid(child, 0); time.sleep(0.3)
+def writer(first, then): # it does the first thing, and the second one before it is killed by what this returns
+    (did, done), (goes, go) = os.pipe(), os.pipe()
+    child = os.fork()
+    if child == 0: w = first(); os.write(done, b"x"); os.read(goes, 1); then(w); os.kill(os.getpid(), signal.SIGKILL)
+    os.read(did, 1)
+    return lambda: (os.write(go, b"x"), os.waitpid(child, 0), time.sleep(0.3))
+def sent(text): # waits until the server has a file, and the engine has heard of that
+    for i in range(600):
+        if os.path.exists(there) and open(there).read() == text: break
+        time.sleep(0.05)
+    time.sleep(0.3)
+def says(does):
+    try: print(does())
+    except OSError as e: print(e.strerror)
+`
+	hour, young := time.Now().Add(-time.Hour), time.Now().Add(time.Hour) // a version that is not some seconds old is weak
+	tests := []struct {
+		name, text  string    // of the file at the server, if there is one
+		at          time.Time // of that
+		script, out string
+		atServer    string // what it has at the end, or nothing
+		left        int64  // the size of what is interrupted, or 0
+	}{
+		// Whoever has opened a weak version to read stays with that.
+		{"young", "0123456789", young, `
+f = os.open(p, r); os.read(f, 100)
+w = os.open(p, rw); end(w); os.write(w, b"abc")
+print(os.fstat(w).st_size, os.pread(w, 100, 0), end(w)); os.write(w, b"def")`,
+			"13 b'0123456789abc' 13\n", "0123456789abcdef", 0},
+		{"young and replaced", "0123456789", young, `
+f = os.open(p, r); os.read(f, 100)
+w = os.open(p, rw); end(w); os.write(w, b"abc")
+with open(p + ".tmp", "w") as g: g.write("another one")
+os.rename(p + ".tmp", p)
+os.write(w, b"d"); os.utime(w, (5, 5)); print(end(w)); os.write(w, b"ef")`,
+			"14\n", "another one", 0},
+		{"young, and of a killed program", strings.Repeat("o", 1000), young, `
+idle = os.open(p, rw); os.pwrite(idle, b"OO", 0); os.close(os.dup(idle))
+g = os.open(p, rw); os.pwrite(g, b"N", 0); os.utime(g, (time.time() + 3600,) * 2); os.close(g)
+sent("NO" + "o" * 998)
+killed(lambda: os.write(os.open(p, empty), b"half"))
+f = os.open(p, r)
+print(os.fstat(f).st_size, len(open(p).read()))`,
+			"1000 1000\n", "NO" + strings.Repeat("o", 998), 4},
+		// What a mapping needs, the kernel keeps for everybody, so it is what the other one has written.
+		{"young and mapped", strings.Repeat("o", 50_000), young, `
+f = os.open(p, r); w = os.open(p, rw); end(w); os.write(w, b"n" * 20_000)
+print(mmap.mmap(f, 0, mmap.MAP_PRIVATE, mmap.PROT_READ)[:] == b"o" * 50_000 + b"n" * 20_000, len(os.pread(f, 100_000, 0)), end(w)); os.write(w, b"end")`,
+			"True 50000 70000\n", strings.Repeat("o", 50_000) + strings.Repeat("n", 20_000) + "end", 0},
+		{"young, mapped, and saved by another program", strings.Repeat("o", 50_000), young, `
+f = os.open(p, r); m = mmap.mmap(f, 0, mmap.MAP_PRIVATE, mmap.PROT_READ)
+with open(p, "r+") as g: g.write("x" * 50_000 + "end")
+to = os.pipe()[1]; says(lambda: os.write(to, m)); print(open(p).read().count("x"), os.stat(p).st_size)`,
+			"Bad address\n50000 50003\n", strings.Repeat("x", 50_000) + "end", 0},
+		{"of a killed program", strings.Repeat("o", 100_000), hour, `
+idle = os.open(p, rw)
+killed(lambda: os.write(os.open(p, empty), b"half"))
+f = os.open(p, r)
+print(os.fstat(f).st_size, len(open(p).read()))`,
+			"100000 100000\n", strings.Repeat("o", 100_000), 4},
+		{"saved and closed", "old", hour, `
+f = os.open(p, rw); os.pwrite(f, b"the good version", 0); os.close(os.dup(f))
+killed(lambda: os.write(os.open(p, empty), b"half"))`,
+			"", "the good version", 4},
+		{"saved after another one was killed", strings.Repeat("o", 10), hour, `
+kill = writer(lambda: os.pwrite(os.open(p, rw), b"B", 0), lambda w: None)
+f = os.open(p, rw); os.pwrite(f, b"A", 1); os.close(os.dup(f)); kill()
+os.pwrite(f, b"A", 2); os.close(f)`,
+			"", "BAAooooooo", 0},
+		{"new, and of a killed program", "", hour, `
+def first(): w = os.open(p, new); os.write(w, b"1" * 100_000); return w
+kill = writer(first, lambda w: os.write(w, b"2" * 100_000))
+f = os.open(p, r); print(len(os.read(f, 200_000)), os.fstat(f).st_size)
+kill(); time.sleep(1); says(lambda: len(os.read(f, 200_000)))`,
+			"100000 100000\nInput/output error\n", "", 200_000},
+		{"changed in its place", strings.Repeat("o", 8192), hour, `
+killed(lambda: os.pwrite(os.open(p, rw), b"N" * 4096, 0))
+print(open(p).read().count("N"))
+time.sleep(1.2)
+print(open(p).read().count("N"))`,
+			"0\n0\n", strings.Repeat("o", 8192), 8192},
+		// Whoever has had it open goes along with the half, and must not bring it into what the kernel keeps for all others. It gets an error,
+		// or the good file, if the kernel has not forgotten that when it was asked to.
+		{"read by another program", strings.Repeat("o", 8192), hour, `
+idle = os.open(p, r)
+killed(lambda: os.pwrite(os.open(p, rw), b"N" * 4096, 0))
+f = open(p); f.read(); os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+try: print(os.pread(idle, 8192, 0).count(b"N"))
+except OSError: print(0)
+print(open(p).read().count("N"))`,
+			"0\n0\n", strings.Repeat("o", 8192), 8192},
+		{"without a name", "", hour, `
+f = os.open(p, new); os.unlink(p); os.write(f, b"0123456789"); os.utime(f, (5, 5))
+print(os.pread(f, 100, 0), end(f), os.lseek(f, 0, os.SEEK_DATA), os.fstat(f).st_mtime); os.lseek(f, 0, os.SEEK_END); os.write(f, b"abc")
+print(os.pread(f, 100, 0)); os.fchmod(f, 0o600)
+g = os.open(p, new); os.unlink(p); os.write(g, b"0123456789"); print(os.lseek(g, 0, os.SEEK_DATA))`,
+			"b'0123456789' 10 0 5.0\nb'0123456789abc'\n0\n", "", 0},
+		{"replaced", "", hour, `
+w = os.open(p, new); os.write(w, b"0123456789")
+with open(p + ".tmp", "w") as f: f.write("another one")
+os.rename(p + ".tmp", p); os.fchmod(w, 0o600)
+os.write(w, b"abc"); os.utime(w, (5, 5)); print(end(w)); os.write(w, b"def")
+os.close(w)`,
+			"13\n", "another one", 0},
+		{"closed to others", "password=one", hour, `
+os.chmod(p, 0o644); f = os.open(p, r); os.chmod(p, 0o600)
+print(oct(os.stat(p).st_mode), oct(os.fstat(f).st_mode)); subprocess.run(["sed", "-i", "s/one/two/", p])
+sent("password=two"); print(oct(os.stat(there).st_mode))`,
+			"0o100600 0o100600\n0o100600\n", "password=two", 0},
+		{"made anew", "public", hour, `
+f = os.open(p, rw); os.unlink(p); os.umask(0o077)
+with open(p, "w") as g: g.write("a secret")
+sent("a secret"); says(lambda: os.fchmod(f, 0o644)); print(oct(os.stat(there).st_mode))`,
+			"None\n0o100600\n", "a secret", 0},
+		{"made by a rename", "public", hour, `
+f = os.open(p, r); os.umask(0o077)
+with open(p + ".tmp", "w") as g: g.write("a secret")
+os.rename(p + ".tmp", p)
+sent("a secret"); says(lambda: os.fchmod(f, 0o644)); print(oct(os.stat(there).st_mode))`,
+			"None\n0o100600\n", "a secret", 0},
+		{"folder made anew", "", hour, `
+os.mkdir(p); f = os.open(p, r); os.rmdir(p); os.umask(0o077); os.mkdir(p)
+says(lambda: os.fchmod(f, 0o755)); print(oct(os.stat(there).st_mode)); os.rmdir(p)`,
+			"None\n0o40700\n", "", 0},
+	}
+	e, _ := startAtHome(t)
+	dir := t.TempDir()
+	for _, test := range tests {
+		if path := filepath.Join(dir, test.name); test.text != "" {
+			if err := errors.Join(os.WriteFile(path, []byte(test.text), 0o600), os.Chtimes(path, test.at, test.at)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	v := e.mounted(e.addTrusted(testssh.Start(t, testssh.Config{Dir: dir})), "--name", "NAS", "--write")
+	for _, test := range tests {
+		if got := sh(t, v, `export M SERVER="$3"; exec python3 -c "$1" "$2"`, begin+test.script, test.name, dir); got != test.out {
+			t.Errorf("%s:\n%s\nwant:\n%s", test.name, got, test.out)
+		}
+	}
+	left := map[string]int64{}
+	for _, c := range e.sent() {
+		if left[c.Path] = c.Size; c.State != wire.ChangeInterrupted {
+			t.Errorf("a change is %s: %+v", c.State, c.Reason)
+		}
+	}
+	atServer := texts(t, dir)
+	for _, test := range tests {
+		if got := atServer[test.name]; got != test.atServer {
+			t.Errorf("%s: the server has %d bytes: %.30q", test.name, len(got), got)
+		}
+		if left[test.name] != test.left {
+			t.Errorf("%s: %d bytes are interrupted, want %d", test.name, left[test.name], test.left)
+		}
+		delete(atServer, test.name)
+	}
+	for name, text := range atServer {
+		if !strings.Contains(name, "replaced (conflict ") || text != "0123456789abcdef" {
+			t.Errorf("the server has %s with %q", name, text)
+		} else if info, err := os.Stat(filepath.Join(dir, name)); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s is not private: %v, %v", name, info, err)
+		}
+	}
+}

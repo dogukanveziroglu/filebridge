@@ -115,8 +115,13 @@ func modulesOf(program, folder string) string {
 	return filepath.Join(filepath.Dir(program), folder)
 }
 
+// currentUser is who runs the servers. Tests that mount are root of a namespace, which these servers do not want to be. There they are nobody,
+// who is the same user outside.
 func currentUser() *user.User {
 	me, err := user.Current()
+	if err == nil && me.Uid == "0" {
+		me, err = user.Lookup("nobody")
+	}
 	if err != nil {
 		panic(err)
 	}
@@ -162,6 +167,11 @@ func (s realServer) startBehind(e *engine, through *cable) (*place, *realProcess
 			write(e.t, name, []byte(content))
 			return name
 		})
+		if os.Getuid() == 0 {
+			me := currentUser()
+			r.args = append([]string{"--user", "--map-user=" + me.Uid, "--map-group=" + me.Gid, program}, r.args...)
+			r.program = "unshare"
+		}
 		e.t.Cleanup(r.stop)
 		if !r.start() { // perhaps somebody else has the port
 			continue

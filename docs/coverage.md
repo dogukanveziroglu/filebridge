@@ -343,7 +343,7 @@ The Info window (permissions, metadata, bucket settings, CDN) is documented for 
 
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
-| M1 Online mode: read on demand, upload when the program finishes saving, keep nothing after disconnect | yes ([md-online]) | - | part: `mount/mount` (`cmd/mountlib/rc.go:49`). With no cache rclone cannot open a file for reading and writing at once (`vfs/vfs.md`), so a small disk cache is needed and must be cleared on disconnect | no: reading is built on Linux, and nothing of a file is kept on the disk (`TestVolume`), but the tests do not name the row yet. Missing: writing, macOS, Windows | 2 |
+| M1 Online mode: read on demand, upload when the program finishes saving, keep nothing after disconnect | yes ([md-online]) | - | part: `mount/mount` (`cmd/mountlib/rc.go:49`). With no cache rclone cannot open a file for reading and writing at once (`vfs/vfs.md`), so a small disk cache is needed and must be cleared on disconnect | no: built on Linux. Reading keeps nothing of a file on the disk (`TestVolume`), and what a program saves stays there only until it is sent (`TestVolumeWithProgramsThatSave`), but the tests do not name the row yet. Missing: macOS, Windows | 2 |
 | M2 Smart Synchronization mode: local cache, offline use, background upload, on a network volume | yes ([md-sync]) | - | part: `vfs_cache_mode=full` with write-back. Folder listings are kept in memory only, there is no offline pin and no conflict handling | no | 4 |
 | M3 Integrated mode on macOS (File Provider) | yes, version 5 ([md-integrated]) | - | nothing | no | 3 |
 | M4 Integrated mode on Windows (Cloud Files) | yes, version 5 ([md-integrated]) | - | nothing | no | 6 |
@@ -356,7 +356,7 @@ The Info window (permissions, metadata, bucket settings, CDN) is documented for 
 | M160 Volume in the Finder sidebar, with an icon per service in Finder and Explorer | yes ([md-issues]); icons in 3.0.1 (changelog) | - | nothing | no | 2? |
 | M161 Choosing a connected bookmark in the menu shows its volume | yes ([md-ui]) | - | nothing | no | 2? |
 | M11 Fixed drive letter on Windows | yes ([md-ui]) | - | full: drive letter as mount point | no | 6 |
-| M12 Read-only volume | yes ([md-ui]) | - | full: `read_only` (`vfs/vfscommon/options.go:44`) | no: on Linux every volume is read-only so far (`TestVolume`). Missing: the choice, as soon as programs can write; macOS, Windows | 2 |
+| M12 Read-only volume | yes ([md-ui]) | - | full: `read_only` (`vfs/vfscommon/options.go:44`) | no: on Linux the user chooses it for each volume (`TestVolume`, `TestVolumeWithProgramsThatSave`), but the tests do not name the row yet. Missing: macOS, Windows | 2 |
 | M13 Reconnect volumes at sign-in (login item plus saved workspace) | yes ([md-prefs]) | - | nothing | no: a volume can come back whenever the engine starts, also after a crash (`TestVolumeAtStart`, `TestVolumeOfAKilledEngine`). Missing: something that starts the engine at sign-in; macOS, Windows | 2 |
 | M14 Unmount or ask when the connection fails; option to stay mounted | yes ([md-online]) | - | nothing | no: on Linux a volume stays mounted, says what it waits for and goes on by itself (`TestVolumeOfAServerInTrouble`, `TestVolumeWithANewPassword`), but the tests do not name the row yet. Missing: the choice to unmount it; macOS, Windows | 2? |
 | M162 Connect while the server cannot be reached and work with the cached files | yes ([md-compare]); fixes in 4.15.0 and 5.0.2 (changelog) | - | nothing: opening an `sftp` remote already needs the server (`backend/sftp/sftp.go:1638`), so the mount cannot start | no: a volume can be mounted without its server (`TestVolumeAtStart`), but without the server there are no files | 3 |
@@ -418,13 +418,13 @@ The Info window (permissions, metadata, bucket settings, CDN) is documented for 
 
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
-| M56 Upload in the background after saving | yes ([md-sync]) | - | full: write-back queue, `vfs/queue` (`vfs/rc.go:467`) | no | 2 |
-| M57 Waiting uploads survive a crash or restart | not stated | - | full, if the mount starts again with the same options (`vfs/vfs.md`) | no | 2 |
+| M56 Upload in the background after saving | yes ([md-sync]) | - | full: write-back queue, `vfs/queue` (`vfs/rc.go:467`) | no: built on Linux (`TestVolumeWithProgramsThatSave`), but the tests do not name the row yet. Missing: object stores, macOS, Windows | 2 |
+| M57 Waiting uploads survive a crash or restart | not stated | - | full, if the mount starts again with the same options (`vfs/vfs.md`) | no: built on Linux (`TestVolumeOfAnEngineKilledWhileProgramsSave`, `TestNothingIsLost`), but the tests do not name the row yet. Missing: macOS, Windows | 2 |
 | M58 Pause and resume by hand | yes ([md-sync]) | - | nothing | no | 4 |
 | M59 Pause by itself on network, sign-in or quota errors and resume when the server is back | yes ([md-sync]) | - | part: retries with growing waits up to 5 minutes (`vfs/vfscache/writeback/writeback.go:19`); no pause | no | 3 |
 | M165 Pause when the computer goes to sleep, resume when it wakes up | macOS, 4.16.2 (changelog) | - | nothing | no | 3? |
 | M60 Cancel one upload or download | yes; in Smart Synchronization only by pausing and deleting ([md-sync]), directly in the Activity panel ([md-ui]) | - | part: `job/stop` stops our own jobs, not a mount upload | no | 4 |
-| M61 Conflict: keep both versions, the existing server file gets a time stamp in its name | yes ([md-sync], [md-versions]) | - | **nothing, and the default is unsafe**: when the file changed on both sides the cache keeps the local change (`vfs/vfscache/item.go:900-931`) and uploads it over the server version without another check (`vfs/vfscache/item.go:642-657`) | no | 3 |
+| M61 Conflict: keep both versions, the existing server file gets a time stamp in its name | yes ([md-sync], [md-versions]) | - | **nothing, and the default is unsafe**: when the file changed on both sides the cache keeps the local change (`vfs/vfscache/item.go:900-931`) and uploads it over the server version without another check (`vfs/vfscache/item.go:642-657`) | no: built on Linux for programs that save in a folder (`TestSendTable`, `TestSendMeanwhile`), but the tests do not name the row yet. Missing: macOS, Windows | 3 |
 | M166 Look for a newer version on the server when a document is opened | for Microsoft Office documents, 4.0.0 (changelog) | - | part: the cached copy is compared with the folder listing, and that can be 5 minutes old (`dir_cache_time`, `vfs/vfscommon/options.go:29`) | no | 3 |
 | M62 Conflict setting: rename or overwrite | yes ([md-versions]) | - | nothing. Overwrite must save the old version first | no | 3? |
 | M63 The 15 conflict cases in the Mountain Duck table, one test each | yes ([md-sync]) | - | nothing | no | 3 |

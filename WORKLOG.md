@@ -991,6 +991,16 @@
 - **Next:** the five parts side by side; then the option for writing.
 - **Files:** `docs/design/volumes.md`, `internal/changes/`, `internal/spool/`, `internal/testspool/`, `internal/volume/writing.go`, `internal/state/changes.go`, `internal/api/changes.go`, `internal/wire/change.go`
 
+## 2026-12-28 04:11 — Saving through folders: five corrections side by side, joined and tried as one
+- **Done:** five reviews had attacked how programs save in a mounted folder and found 45 things. All of them are corrected, and all of it is together now.
+- **The worst:** `rm -r` emptied the folder behind a link at the server; a program that outlived its engine replaced the version of somebody else; the copy of a conflict and what vim saves were open to all at the server; one write that never fits deleted everything that could still be put back; `rm` said yes, and an older version was there again.
+- **Hangs:** nobody waits for the copy of a large file any more, and whatever holds a folder has 30 seconds. FTP folders take new files.
+- **What the five did to each other:** a silent folder held up the deletion of files that no server has seen; a fetch that takes its room first lost its file if that was renamed in this moment; the index for what is due did not know "send now"; `chmod -R` went through links. Each has a test that fails without its correction.
+- **Found by the attack on the whole:** if the server got a version in the moment in which its program went on, the next one was a conflict with nobody, and a `chmod 600` said yes and changed nothing. Both only when the core had not heard of it yet. In the same moment a file could be missing in the list of its folder for some tenths of a second, as also before all of these corrections.
+- **Proof:** for each of the 45, its correction (or for the screens, the new file) was taken out of the joined code, and its test failed. The models know slow disks, cuts, permissions, links and a missing disk now, and ran with thousands of seeds. The built program was tried with every copy late and slow.
+- **Open:** `chmod` on a file whose next version still waits closes only that one, and not yet the one at the server; a mix of two versions with the same size and time is not noticed; WebDAV, `wide links` and shortcuts of online services do not say what is a link; Use% in `df` is near 100%.
+- **Files:** `internal/volume/`, `internal/changes/`, `internal/spool/`, `internal/queue/{away,send,volumes}.go`, `internal/rcl/`, `cmd/filebridge/unsent.go`, `ui/src/screens/{transfers,unsent}/`, `docs/design/volumes.md`
+
 ## 2026-12-28 18:51 — Saving in mounted folders, on top of the last corrections below
 - **Done:** the layer for saving stands on the moves between connections, the marks of the trash and the later checks of a copy. The tables for it are the ninth version of the database now.
 - **Joined:** if one of several tries says that a new version can have its name although nobody could read it there, the next answer does not take that back. Copies had that rule already, and what programs save has it too. The content is still on this computer then, whatever the server says.

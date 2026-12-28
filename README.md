@@ -159,8 +159,10 @@ that is mounted, and one of your own cannot look into it while it is unmounted. 
 itself.
 
 - **Programs can only read there,** unless you allow more, as described below.
-- **Permissions and owners of the server are not shown.** All files are yours, and none of them can be
-  started, so a copy does not have these rights either. The folders belong to nobody. Otherwise `git` would
+- **Permissions and owners of the server are not shown** where programs can only read: all files are yours, and
+  a copy of a program cannot be started. Where programs can save, and the server keeps permissions, as most
+  with SFTP do, the folder shows who can use a file at the server, and a copy of a program can be started on
+  your disk. In the folder itself, nothing can be started. The folders belong to nobody. Otherwise `git` would
   start programs that somebody has written into the settings of a repository at the server. If you trust a
   repository there, tell git so with `git config --global --add safe.directory FOLDER`.
 - **Nothing is downloaded before a program reads it,** and nothing of it stays on your disk. So without the
@@ -238,8 +240,9 @@ like one on your disk. To change that later, unmount the folder first.
   server that is nearly empty. The files are in the folder `spool` beside the database of filebridge, which can
   be a link to a larger disk. Make a folder there that belongs only to you: filebridge closes it for others,
   and does not start if they can change it all the same. If that disk is missing when filebridge starts, connect
-  it and start filebridge again; what has waited is sent then. The files for an encrypted connection are there
-  without encryption until they are sent.
+  it and start filebridge again; what has waited is sent then. What programs save meanwhile is in the folder that
+  the disk covers, so wait until that was sent before you connect it. The files for an encrypted connection are
+  there without encryption until they are sent.
 - **A private file stays private** on SFTP servers. The folder shows who can use a file at the server, and `chmod`
   changes that. So the file that `ssh-keygen` makes, or an editor saves, is not open to other accounts there, not
   even while it is sent. Over WebDAV, SMB and FTP, and at the few SFTP servers that keep no permissions, nobody can
@@ -260,9 +263,10 @@ like one on your disk. To change that later, unmount the folder first.
   for links before you let a program delete a large folder there.
 - **What does not work:** to rename a file over another one when the server has both already ("File exists";
   most editors save in another way), to set the time of a file at the server, and to make links. Owners are
-  accepted and change nothing. git needs `safe.directory` there also for your own repositories. Many FTP servers
-  do not show names that start with a dot. If something is there already with such a name, what you save waits in
-  the list.
+  accepted and change nothing. `cp -a` and `cp -p` into a folder that is there already copy everything, and end
+  with exit code 1 all the same, because the folder belongs to nobody. git needs `safe.directory` there also for
+  your own repositories. Many FTP servers do not show names that start with a dot. If something is there already
+  with such a name, what you save waits in the list.
 - **In some folders programs can only read,** because filebridge could not keep the old versions: object
   stores such as S3, connections of the types union, chunker and compress, and encrypted folders on this
   computer or on an SFTP, SMB or FTP server.
