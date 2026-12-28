@@ -350,6 +350,13 @@
 - **Result:** the test asks in both orders now, and the second one fails each time without the correction.
 - **Files:** `internal/rcl/transfer/files.go`, `upload.go`
 
+## 2026-12-26 23:03 — Object stores: deleting by versions, putting back, and deleting for good
+- **Done:** where a bucket keeps versions, a deletion sets a marker on each object, and the way back takes it away or copies the version beside what is newer. Deleting for good works for both ways: for what markers hide, and for what was copied into the trash. The S3 server for the tests can behave like other servers: exceptions from the versions, missing rights, locks, archives, poor lists, and requests that hang or come late.
+- **Decision:** other than the design says, a question about an erase waits until a request without an answer cannot arrive any more, two minutes at most after the server answers again. A version keeps its id when it is put back, so a late request would delete for good what the user has just got back.
+- **Result:** a random test with faults, crashes and other writers. It and some attacks by hand have found five errors in the first version, which are corrected and have tests of their own.
+- **Next / open issue:** it works on a stand-in for the bucket until the parts are joined. If another program brings a file back between the list and the request that deletes it for good, it goes all the same, because S3 has no condition for that. The S3 library can cut off the answer of a very fast server; the stand-in goes around that, and the real requests need the same.
+- **Files:** `internal/rcl/transfer/hide.go`, `erase_store.go`, `erase.go`, `internal/s3test/`
+
 ## 2026-12-26 23:12 — What two reviewers have found in the replacing of files
 - **Folders:** with strange `XDG` variables, the folder for temporary files could have the connections in it, and the engine empties that folder when it starts. It refuses to start now. Two engines with different settings could also share one state folder, with one list of transfers. That folder has a lock of its own.
 - **Permissions over SFTP:** the new version of a private file was open for a moment before it was closed for others, and whoever opened it then could read what came later. It is made in a folder that only the user can enter now. Changes go to the open file and not to its name, because somebody could put a link there that leads to a private file. If a server says yes to a change of the group and does nothing, that is seen.

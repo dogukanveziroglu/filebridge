@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -97,7 +98,11 @@ func (w *erasing) run(ctx context.Context) error {
 	case *ftp.Fs:
 		return w.onFTP(ctx)
 	}
-	return wire.Errorf(wire.CodeCannotErase, "filebridge cannot delete anything for good over this connection yet")
+	err := w.inStore(ctx, func(path string) (versioned, string, error) { return w.files.bucketOf(ctx, w.b, path) })
+	if errors.Is(err, errors.ErrUnsupported) {
+		return wire.Errorf(wire.CodeCannotErase, "filebridge cannot delete anything for good over this connection yet")
+	}
+	return err
 }
 
 // begins has to be asked right before the first request that changes a thing. If it is false, the call has ended for

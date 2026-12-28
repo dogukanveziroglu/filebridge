@@ -118,6 +118,12 @@ func (t *Files) relocate(ctx context.Context, b *rcl.Backend, r queue.Relocation
 		}
 	}
 	defer sayParts()
+	if r.Way == wire.WayVersions {
+		if err := s.tryOut(ctx, from, r.Begun); err != nil {
+			return err
+		}
+		return t.hide(ctx, s, from, path, r, on)
+	}
 	other, to, err := t.bucketOf(ctx, b, r.To)
 	if err != nil {
 		return err
@@ -648,7 +654,7 @@ func (x *relocation) read(ctx context.Context, prefix string, isTrash bool, each
 					each(o)
 				}
 				return nil
-			case isRead: // some servers answer with something else than versions
+			case isRead: // some servers answer with something else than versions, see lookBelow
 			case !isForbidden(err) && !isUnknown(err):
 				return err
 			default:

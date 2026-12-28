@@ -204,6 +204,15 @@ type Erased struct {
 	// "a/.filebridge-trash/<operation>". These entries go with it, except for what is behind a link, see
 	// Erasing.
 	Holds []string
+	// Hidden is only set for WayVersions. Then nothing is in the folder of the operation: what is right below these markers
+	// goes, down to the next marker, and then the markers. Ended can say partly for a file too, if its own version is gone.
+	Hidden *Hidden
+}
+
+// Hidden is what markers hide in a bucket that keeps versions.
+type Hidden struct {
+	Path  string
+	Known func(part int) ([]Object, error) // see Relocating
 }
 
 // Erasing gets the news of an Erase, one call at a time.
