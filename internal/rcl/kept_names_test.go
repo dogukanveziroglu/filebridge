@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/store"
@@ -40,7 +41,7 @@ func atLockedName(t *testing.T, r *Runtime, s *fakeStore, options map[string]str
 			return say(req, http.StatusNotFound, ""), nil
 		})
 		if _, err := f.NewObject(ctx, name); !errors.Is(err, fs.ErrorObjectNotFound) {
-			return err
+			return fmt.Errorf("a name that nobody has: got %v", err)
 		}
 		kept.next = answer
 		kept.count(address, 1)
@@ -255,10 +256,8 @@ func TestLastLookNoticesAnUploadThatBeginsLater(t *testing.T) {
 	r, s := testRuntime(t, nil)
 	const address = "store.example/bucket/a"
 	var kept *keptNames
-	asked := make(chan struct{})
 	server := func(req *http.Request) (*http.Response, error) {
 		if req.Method == http.MethodHead {
-			close(asked)
 			<-req.Context().Done()
 			return nil, req.Context().Err()
 		}
@@ -267,18 +266,50 @@ func TestLastLookNoticesAnUploadThatBeginsLater(t *testing.T) {
 		}
 		return say(req, http.StatusOK, listOf("url", false)), nil
 	}
-	atLockedName(t, r, s, map[string]string{"endpoint": "https://store.example"}, "bucket", "a", server, func(ctx context.Context, f fs.Fs) {
+	atLockedName(t, r, s, map[string]string{"endpoint": "https://store.example"}, "bucket", "a", server, func(_ context.Context, f fs.Fs) {
 		kept = httpClient(f.(*s3.Fs), "srv").Transport.(listWatcher).next.(*keptNames)
 		kept.count(address, -1)
-		go func() {
-			<-asked
-			time.Sleep(secondQuestion + 100*time.Millisecond)
-			kept.count(address, 1)
-		}()
-		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		if _, err := f.NewObject(LastLook(ctx), "a"); !errors.Is(err, fs.ErrorObjectNotFound) {
-			t.Errorf("got %v", err)
+		synctest.Test(t, func(t *testing.T) { // with a clock that goes on only when everybody waits
+			go func() {
+				time.Sleep(secondQuestion + secondQuestion/8) // when the look has seen once that there is no upload yet
+				kept.count(address, 1)
+			}()
+			ctx, cancel := context.WithTimeout(LastLook(t.Context()), 30*time.Second)
+			defer func() { cancel(); time.Sleep(2 * lateAnswer) }() // the question to the server ends too
+			req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+address, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp, err := kept.RoundTrip(req); err != nil || resp.StatusCode != http.StatusNotFound {
+				t.Errorf("got %+v, %v", resp, err)
+			}
+		})
+	})
+}
+
+// A server that does not know the question itself has said nothing about the condition, which the next uploads need.
+func TestLastLookThatIsNotKnown(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	server := func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodPut {
+			return say(req, http.StatusOK, ""), nil
+		}
+		return say(req, http.StatusNotImplemented, ""), nil
+	}
+	atLockedName(t, r, s, map[string]string{"endpoint": "https://store.example"}, "bucket", "a", server, func(ctx context.Context, f fs.Fs) {
+		transport := httpClient(f.(*s3.Fs), "srv").Transport
+		transport.(listWatcher).next.(*keptNames).locks.Store(false) // or it would begin with the list
+		look := LastLook(ctx)
+		if _, err := f.NewObject(look, "a"); err == nil || errors.Is(err, fs.ErrorObjectNotFound) || httpStatus(err) != 0 || Unanswered(look) == nil {
+			t.Errorf("got %v", err) // with that status, the file would be sent again without the condition
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, "https://store.example/bucket/b", http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("If-None-Match", "*")
+		if resp, err := transport.RoundTrip(req); err != nil || resp.StatusCode != http.StatusOK {
+			t.Errorf("the next upload with the condition: got %+v, %v", resp, err)
 		}
 	})
 }

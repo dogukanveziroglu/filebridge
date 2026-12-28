@@ -1,6 +1,7 @@
 package rcl
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -82,6 +83,34 @@ func TestDigestAtARootElsewhere(t *testing.T) {
 		}
 		if n := refused.Load(); n > 1 {
 			t.Errorf("%s: the server has refused the password %d times", name, n)
+		}
+	}
+}
+
+// The second question is only for a better text. If the server does not end its answer, everybody hears the first one in time.
+func TestDigestWithoutAnAnswer(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	for name, status := range map[string]int{"redirect": http.StatusFound, "nothing": 0} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if status != 0 {
+				w.Header().Set("Location", "/elsewhere")
+				w.WriteHeader(status)
+				_ = http.NewResponseController(w).Flush()
+			}
+			<-r.Context().Done()
+		}))
+		defer server.Close()
+		options := map[string]string{"url": server.URL, "user": "u", "pass": obscure.MustObscure("dav-pass-1")}
+		_ = s.Add(store.Connection{ID: "c_" + name, Label: name, Type: "webdav", Root: "files", Options: options})
+		ctx, cancel := context.WithTimeout(t.Context(), 10*digestWithin)
+		_, err := r.List(ctx, "c_"+name, "")
+		cancel()
+		if e := wantCode(t, err, wire.CodeRemoteAuthFailed); !strings.Contains(e.Message, "401 Unauthorized") {
+			t.Errorf("%s: the message is %q", name, e.Message)
 		}
 	}
 }

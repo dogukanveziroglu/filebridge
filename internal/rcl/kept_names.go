@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	rclone "github.com/rclone/rclone/backend/s3"
@@ -146,8 +148,9 @@ const lateAnswer = 5 * time.Second
 // because the server may not know the condition, and would replace the file of somebody else.
 func (k *keptNames) look(req *http.Request, address string) (*http.Response, error) {
 	type answer struct {
-		resp *http.Response
-		err  error
+		resp   *http.Response
+		err    error
+		isList bool
 	}
 	answers := make(chan answer, 2)
 	var wasFree atomic.Bool
@@ -166,12 +169,12 @@ func (k *keptNames) look(req *http.Request, address string) (*http.Response, err
 		if err == nil && resp.StatusCode == http.StatusOK && wasFree.Load() {
 			k.locks.Store(true) // the server has kept the question waiting until there was a file
 		}
-		answers <- answer{resp, err}
+		answers <- answer{resp, err, false}
 	}
 	list := func() {
 		if resp := k.list(ctx, req); resp != nil {
 			wasFree.Store(resp.StatusCode == http.StatusNotFound)
-			answers <- answer{resp, nil}
+			answers <- answer{resp, nil, true}
 		}
 	}
 	first, second := ask, list
@@ -184,6 +187,10 @@ func (k *keptNames) look(req *http.Request, address string) (*http.Response, err
 		select {
 		case a := <-answers:
 			if a.err == nil && a.resp.StatusCode == http.StatusNotImplemented {
+				if !a.isList {
+					// Whoever uploads would take this status for one about the condition, and do without it from now on.
+					return nil, final{wire.Errorf(wire.CodeRemoteError, "%v", noAnswer(a.resp.StatusCode))}
+				}
 				k.noLists.Store(true)
 			}
 			return a.resp, a.err

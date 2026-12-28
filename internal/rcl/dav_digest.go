@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -38,6 +39,9 @@ func (d tellDigest) RoundTrip(req *http.Request) (*http.Response, error) {
 		"this server takes a password only as \"Digest\", which filebridge cannot do yet; let the server take \"Basic\" too, over https"))
 }
 
+// digestWithin is how long digestAtTheRoot may take. Without an answer, everybody still hears that the sign-in was refused.
+const digestWithin = 3 * time.Second
+
 // digestAtTheRoot is tellDigest for the one question that comes too early for it. If a connection has a root, rclone asks the server
 // about that while it opens the connection. This asks once more, and without the password, so that no server counts a second refusal.
 func digestAtTheRoot(ctx context.Context, refused error, root string, m configmap.Getter) error {
@@ -52,6 +56,8 @@ func digestAtTheRoot(ctx context.Context, refused error, root string, m configma
 	if value, _ := m.Get("encoding"); encoding.Set(value) == nil {
 		path = encoding.FromStandardPath(path)
 	}
+	ctx, end := context.WithTimeout(ctx, digestWithin)
+	defer end()
 	req, err := http.NewRequestWithContext(ctx, "PROPFIND", strings.TrimRight(address, "/")+"/"+rest.URLPathEscapeAll(path), nil)
 	if err != nil {
 		return refused
