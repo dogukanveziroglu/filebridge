@@ -315,6 +315,13 @@ describe('the same message again', () => {
     await closeAll()
   })
 
+  test('is not the one that goes when there is no room for more', async () => {
+    render(<Toasts />)
+    for (const text of ['one', 'two', 'three', 'four', 'one', 'five']) show(text, 't_1')
+    expect(texts()).toEqual(['one', 'three', 'four', 'five'])
+    await closeAll()
+  })
+
   test('stays as long as a new one', () => {
     vi.useFakeTimers()
     try {

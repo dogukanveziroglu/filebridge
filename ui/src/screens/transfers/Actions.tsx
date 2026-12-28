@@ -77,7 +77,7 @@ export function Actions({
     const [connection, ...others] = connectionsOf(transfer)
     const only = others.length === 0 ? connection : undefined
     const isHere = stay()
-    // If there is no answer, the trash says why. A folder is always in the first list.
+    // If there is no answer, the trash says why.
     const show = await listWithFailed(store.client, id, only).catch(() => undefined)
     if (isHere()) navigate('trash', { connection: only, show })
   }
@@ -183,26 +183,34 @@ export function Actions({
 
 /**
  * Which list of the trash has what an erase could not delete, as the address says it: that of the old versions, or
- * undefined for the first one. Both are read at once until one of them has it. The error says that neither does, or that there was no
- * answer in time.
+ * undefined for the first one, which has all folders. Both are read at once until one of them has the thing itself.
  */
 async function listWithFailed(client: EngineClient, transfer: string, connection: string | undefined): Promise<'replaced' | undefined> {
   const end = new AbortController()
   const signal = AbortSignal.any([AbortSignal.timeout(patience), end.signal])
   const { items } = await client.transferItems(transfer, { state: 'failed' }, signal)
-  // It can also be inside of a folder that was to go.
-  const failed = new Set(items.flatMap(({ source }) => stepsTo(source.path).map((path) => `${source.connection}:${path}`)))
+  const failed = new Set(items.map(({ source }) => `${source.connection}:${source.path}`))
+  const around = new Set(items.flatMap(({ source }) => stepsTo(source.path).map((path) => `${source.connection}:${path}`)))
+  /** The first list was read to its end, and has neither the thing nor a folder around it. */
+  let isElsewhere = false
   const find = async (show: 'replaced' | undefined) => {
+    let hasFolder = false
     let cursor: string | null = null
     do {
       const page: Trash = await client.trash({ connection: connection ?? null, replaced: show !== undefined, cursor }, signal)
-      if (page.entries.some((entry) => failed.has(`${entry.connection}:${entry.place}`))) return show
+      const places = page.entries.map((entry) => `${entry.connection}:${entry.place}`)
+      if (places.some((place) => failed.has(place))) return show
+      hasFolder ||= places.some((place) => around.has(place))
       cursor = page.next
     } while (cursor !== null)
+    if (show === undefined) isElsewhere = !hasFolder
     throw new Error('it is not in this list')
   }
   try {
     return await Promise.any([find('replaced'), find(undefined)])
+  } catch (err) {
+    if (isElsewhere && signal.aborted) return 'replaced' // there was no time for the end of that one
+    throw err
   } finally {
     end.abort()
   }

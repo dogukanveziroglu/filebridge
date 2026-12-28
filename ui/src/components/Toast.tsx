@@ -12,8 +12,11 @@ interface Message {
   action?: { label: string; onSelect: () => void; to?: string }
 }
 
-/** `times` is how often it was said. */
-type Shown = Message & { id: number; times: number }
+/** `said` grows with every message, so the smallest one was said the longest time ago. */
+type Shown = Message & { id: number; said: number }
+
+/** There is room for so many. */
+const most = 4
 
 let shown: readonly Shown[] = []
 let last = 0
@@ -31,8 +34,10 @@ function set(next: readonly Shown[]) {
 export function toast(message: Message): void {
   // Whoever tries the same again gets the same answer, and needs it only once. It keeps its id, and with that the focus.
   const same = shown.find((each) => isSame(each, message))
-  if (same) set(shown.map((each) => (each === same ? { ...message, id: same.id, times: same.times + 1 } : each)))
-  else set([...shown.slice(-3), { ...message, id: ++last, times: 1 }])
+  const said = ++last
+  if (same) return set(shown.map((each) => (each === same ? { ...message, id: same.id, said } : each)))
+  const oldest = shown.length < most ? undefined : Math.min(...shown.map((each) => each.said))
+  set([...shown.filter((each) => each.said !== oldest), { ...message, id: said, said }])
 }
 
 /** The same words can be about two things, and then each action is needed. */
@@ -69,14 +74,14 @@ export function Toasts() {
 
 const icons: Record<NonNullable<Message['tone']>, IconName> = { ok: 'ok', danger: 'error' }
 
-function ToastMessage({ message: { id, times, text, tone, action } }: { message: Shown }) {
+function ToastMessage({ message: { id, said, text, tone, action } }: { message: Shown }) {
   const [held, setHeld] = useState(false)
   useEffect(() => {
     if (held || tone === 'danger') return
     const timer = setTimeout(() => close(id), 6000)
     return () => clearTimeout(timer)
     // oxlint-disable-next-line react/exhaustive-effect-dependencies
-  }, [held, id, tone, times])
+  }, [held, id, tone, said])
 
   return (
     <div
@@ -92,7 +97,7 @@ function ToastMessage({ message: { id, times, text, tone, action } }: { message:
         </span>
       )}
       {/* Screen readers say it again only if it is a new one. */}
-      <p key={times} className="server-text">
+      <p key={said} className="server-text">
         {visibleText(text)}
       </p>
       {action && (

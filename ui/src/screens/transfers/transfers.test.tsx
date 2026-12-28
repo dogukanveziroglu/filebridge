@@ -549,6 +549,55 @@ test('the way from an erase that has failed leads to the list that has the thing
   expect(await erase('poster.pdf')).toBe(`?connection=${shop}`)
 })
 
+test('of a list with the thing itself and one with the folder around it, the first one is meant, however late it answers', async () => {
+  const shop = 'c_w5t2hn6p3rzd'
+  const old = fake.trash.put(shop, 'poster.pdf', file(5), daysAgo(3), true)
+  const [entry] = fake.trash.page({ replaced: true }, null).entries
+  if (!entry) throw new Error('there is no old version')
+  const page = (place: string, next: string | null = null) => ({ entries: [{ ...entry, place }], next, totals: null })
+  const folderAround = entry.place.slice(0, entry.place.lastIndexOf('/'))
+  const patience = new AbortController()
+  vi.spyOn(AbortSignal, 'timeout').mockReturnValue(patience.signal)
+  const answers = vi.spyOn(store.client, 'trash')
+  const open = async () => {
+    fake.transfers.eraseTrash({ ids: [old] })
+    await step(2)
+    act(() => navigate('transfers', {}))
+    await user.click(rowOf('poster.pdf').getByRole('button', { name: 'Open the trash' }))
+  }
+  const leadsTo = async (address: string) => {
+    await waitFor(() => expect(window.location.pathname + window.location.search).toBe(address))
+    fake.transfers.remove(fake.transfers.list()[0]?.id ?? '')
+  }
+  show()
+
+  answers.mockImplementation(async (query) => {
+    if (!query?.replaced) return page(folderAround)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    return page(entry.place)
+  })
+  await open()
+  await leadsTo(`/trash?connection=${shop}&show=replaced`)
+
+  // The list of the old versions has no end in time. What is not in the first one can only be there.
+  for (const [place, address] of [
+    ['somewhere else', `/trash?connection=${shop}&show=replaced`],
+    [folderAround, `/trash?connection=${shop}`],
+  ] as const) {
+    answers.mockImplementation(async (query, signal) => {
+      if (!query?.replaced) return page(place)
+      if (query.cursor === null) return page('another one', '1')
+      return new Promise<never>((_, reject) => signal?.addEventListener('abort', () => reject(new DOMException('', 'TimeoutError'))))
+    })
+    const patient = new AbortController()
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(patient.signal)
+    await open()
+    await waitFor(() => expect(answers.mock.lastCall?.[0]?.cursor).toBe('1'))
+    act(() => patient.abort())
+    await leadsTo(address)
+  }
+})
+
 test.each([false, true])('the way to the trash does not pull anybody away who has gone on meanwhile (and has come back: %s)', async (comesBack) => {
   const flyer = fake.trash.put('c_7yq4d2xj5mce', 'flyers', folder({}), daysAgo(3))
   fake.transfers.eraseTrash({ ids: [flyer] })

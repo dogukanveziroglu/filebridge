@@ -271,11 +271,15 @@ declare const fake: {
 
 const erases = (page: Page) => page.evaluate(() => fake.transfers.list().filter(({ operation }) => operation === 'erase').length)
 
-/** The second click of a double click comes when there is a question at the place of the first one. */
+/**
+ * The second click of a double click comes when there is a question at the place of the first one. The browser says that it is the second
+ * one, so it does not matter how long that takes here.
+ */
 async function doubleClick(page: Page, x: number, y: number, question: Locator): Promise<void> {
   await page.mouse.click(x, y)
   await expect(question).toBeVisible()
-  await page.mouse.click(x, y, { clickCount: 2 })
+  await page.mouse.down({ clickCount: 2 })
+  await page.mouse.up({ clickCount: 2 })
 }
 
 test('a double click on "Delete for good" in the menu does not answer the question', async ({ page }) => {
