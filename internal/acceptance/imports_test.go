@@ -106,9 +106,9 @@ func TestOnlyKnownFunctionsOfRclone(t *testing.T) {
 // deleting are the names of functions that delete something or give it another place: of rclone, of the
 // libraries of its backends, of Go, and of internal/rcl itself.
 var deleting = []string{
-	"CleanUp", "Delete", "DirMove", "Move", "PosixRename", "Purge", "Remove", "RemoveAll", "RemoveDirectory", "Rename",
+	"CleanUp", "Delete", "DeleteObject", "DeleteObjects", "DirMove", "Move", "PosixRename", "Purge", "Remove", "RemoveAll", "RemoveDirectory", "Rename",
 	"RenamexNp", "Renameat", "Renameat2", "MoveFileEx", "Rmdir", "Unlink", "Unlinkat",
-	"DeleteOnDAV", "MethodDelete", "RemoveOnSFTP", "RenameOnSFTP", "RenameOnSMB", "remove", "removeFile", "removeOnce", "setInfo", "unlinkAt",
+	"DeleteOnDAV", "MethodDelete", "RemoveOnSFTP", "RenameOnSFTP", "RenameOnSMB", "remove", "removeFile", "removeIf", "removeMany", "removeOnce", "setInfo", "unlinkAt",
 }
 
 // deletingFTP are the commands of FTP that do the same. They are sent as texts.
@@ -188,6 +188,12 @@ var whereItIsSafe = map[string]string{
 	"transfer/newfiles.go Put":           "a file with the temporary name of the upload, which an earlier try has left",
 	"transfer/replace.go canReplace":     "only asks whether the storage can rename",
 	"transfer/replace.go send":           "one rename after a look at both places: the old version into the trash, the copy to the name that is free then, or the old version back",
+	"transfer/store_order.go inOrder":    "only takes a name out of a list in memory",
+	"transfer/store_s3.go compared":      "one copy that this call has just made, by its ETag or its version, because it has another content than its original",
+	"transfer/store_s3.go remove":        "objects by an id or an ETag, and none without both; its callers know what these are",
+	"transfer/store_s3.go removeIf":      "one request; only the try-out sends it without an id or an ETag, or removeOne to a server that knows no condition, after a look",
+	"transfer/store_s3.go removeMany":    "one request with an id or an ETag for each object; only the try-out sends it without both",
+	"transfer/store_s3.go removeOne":     "one request by an id or an ETag; its callers know what it is, and look before if the server ignores the ETag",
 	"transfer/trash.go Tidy":             "only folders of the trash, and only where the server refuses that if something is in them",
 	"transfer/trash.go makeTrash":        "only folders that this call has made, and only where the server refuses that if something is in them",
 	"transfer/upload.go discard":         "only a file of which this process knows that it was written by the upload",

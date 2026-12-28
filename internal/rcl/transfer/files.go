@@ -35,13 +35,15 @@ type Files struct {
 	mu    sync.Mutex
 	items map[string]*item     // the uploads and moves that calls work on, and those that isNeeded
 	heard map[string]time.Time // when the server of a connection has first answered this engine, see hear
+	// stores has what is known about the buckets of a connection.
+	stores map[string]*storeState
 }
 
 var _ queue.Files = (*Files)(nil)
 
 // New returns the files of all connections of r.
 func New(r *rcl.Runtime) *Files {
-	return &Files{runtime: r, items: make(map[string]*item), heard: make(map[string]time.Time)}
+	return &Files{runtime: r, items: make(map[string]*item), heard: make(map[string]time.Time), stores: make(map[string]*storeState)}
 }
 
 // item is what this process knows about an upload or a move. For a name (see reserve) it only lets one

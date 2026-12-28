@@ -337,6 +337,45 @@ export interface TrashTotals {
   seen: string
 }
 
+/**
+ * How a connection deletes things: it renames them into a folder of filebridge, the bucket hides them behind a marker,
+ * each file is copied and then removed, or not at all.
+ */
+export type Way = 'folder' | 'versions' | 'copy' | 'none'
+
+/** Earlier versions of files. */
+export interface Versions {
+  count: number
+  bytes: number
+}
+
+/** How far a transfer is with the files of what it works on now. */
+export interface ObjectProgress {
+  phase: ObjectPhase
+  /** While counting, those that were found so far. */
+  total: number
+  done: number
+  bytes_total: number
+  bytes_done: number
+}
+
+/** In this order. Where nothing is copied, there is only counting and removing. */
+export type ObjectPhase = 'counting' | 'copying' | 'checking' | 'removing' | 'undoing'
+
+/** What it would mean to delete or to move something. It is asked for before that. */
+export interface Size {
+  /** Nothing was counted unless this is `copy`. */
+  way: Way
+  /** At least that many if it is not `complete`: counting ends after ten seconds. */
+  objects: number
+  bytes: number
+  complete: boolean
+  /** About how many the service gets for it. It can charge for them. */
+  requests: number
+  /** Why it certainly cannot be done. */
+  refused: ErrorPayload | null
+}
+
 export interface RestoreTrash {
   ids: string[]
 }

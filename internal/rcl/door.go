@@ -31,6 +31,7 @@ type Backend struct {
 	Fs      fs.Fs
 	opening *opening
 	hashes  func() hash.Set
+	located sync.Map // the buckets that Locate is done with
 }
 
 func newBackend(o *opening, f fs.Fs) *Backend {

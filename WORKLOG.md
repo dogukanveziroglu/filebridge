@@ -308,6 +308,13 @@
 - **Next:** signing in to online services, and importing connections from rclone and SSH.
 - **Files:** `ui/src/screens/files/`, `transfers/`, `trash/`, `ui/src/fake/originals.ts`, `ui/e2e/between.spec.ts`
 
+## 2026-12-26 19:38 — Design: object stores, S3 first
+- **Done:** `docs/design/objects.md` says how S3 buckets get what connections with folders have: delete, put back, delete for good, rename, move, new folders. It has the contract for the queue, the tables (version 6), the errors, the tests and a plan for five parts that are built side by side.
+- **Decisions:** where a bucket keeps versions, a deletion only hides, and copies nothing. Everywhere else each object is copied, and no original goes before all copies are proven. A list of the service decides what has happened, never an answer.
+- **Result:** the types and the migration were built and run in a copy. Trials with a small server: the order of versions can be read, and 200,000 random rounds of hiding, putting back and erasing lost nothing.
+- **Next / open issue:** nobody has asked a real service or MinIO yet, and the check of a connection cannot say beforehand whether a server keeps conditions.
+- **Files:** `docs/design/objects.md`, `docs/design/engine.md`
+
 ## 2026-12-26 19:55 — A disk that goes in the first moment of a move
 - **Found (a test that failed once in about twenty runs on a busy computer; also in `main`):** if the disk of the target went away while the first files of a move were at work, up to eight of them failed with "does not exist", and only the others waited for the disk.
 - **Reason:** the place of the disk is written down when a move is made, but only for the built-in connection. For a connection that the user has made for a folder of this computer, which is the only kind on Windows, the first file wrote it down, and seven others had begun before.
@@ -315,6 +322,13 @@
 - **Done:** the queue asks whether a connection leads to a disk of this computer, and not whether it is the built-in one. For servers, a step that finds no folder looks whether another one has seen it.
 - **Result:** both new tests fail without the correction. 210 repeated runs of the old one pass on four processors, where it had failed in one of twenty.
 - **Files:** `internal/queue/move.go`, `target.go`, `internal/rcl/open.go`
+
+## 2026-12-26 20:02 — Design: object stores, corrected after three reviews
+- **Done:** three reviews tried to break the design, and `docs/design/objects.md` has the corrections. Another try after the seal goes on with the same relocation, and a new one has a name of its own in the trash. After a deletion without an answer every server gets two minutes. Only copies that this engine has sent count as its own. Every bucket is tried out before the first change.
+- **Decisions:** refused with a clear text: moves into another bucket, and deletions by versions if the key could not take a marker away again. Accepted and written down: a bucket whose versions are suspended later, and what a copy on the server loses.
+- **Result:** a model of the corrected rules lost and hid nothing in 20,000 random rounds for each of four settings; without the wait, or with the old place in the trash, it does. The contract and the migration were built in a copy.
+- **Next / open issue:** nobody has asked a real service or MinIO yet. Two computers that rename the same folder at once can still lose files if one of them ends at the wrong moment.
+- **Files:** `docs/design/objects.md`
 
 ## 2026-12-26 22:27 — A file that grows right after it was sent
 - **Found (a test that failed once under load; also in `main`):** if somebody wrote into a file just after its last byte was read, and the target was an object store, the upload ended with an error although the store had the whole old version. Nobody knew that it was there.

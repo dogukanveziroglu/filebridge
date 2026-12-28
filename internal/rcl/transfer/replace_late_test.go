@@ -850,7 +850,7 @@ func TestReplaceListsNoTrash(t *testing.T) {
 			t.Parallel()
 			var lists atomic.Int32
 			s := newScene(t, start(t, func(path string) {
-				if isInTrash(path) {
+				if leadsToTheTrash(path) {
 					lists.Add(1)
 				}
 			}))
@@ -864,8 +864,8 @@ func TestReplaceListsNoTrash(t *testing.T) {
 	}
 }
 
-// isInTrash reports whether a path leads into a trash. On some FTP servers, its name has no dot.
-func isInTrash(path string) bool {
+// leadsToTheTrash reports whether a path leads into a trash. On some FTP servers, its name has no dot.
+func leadsToTheTrash(path string) bool {
 	return strings.Contains(path, "/"+strings.TrimPrefix(queue.TrashName, ".")) || strings.Contains(path, queue.TrashName)
 }
 
@@ -902,7 +902,7 @@ func TestReplaceAFileThatCouldBeALink(t *testing.T) {
 			var s *scene
 			var isDone atomic.Bool
 			s = newScene(t, ftpServer(t, ftpConfig{facts: kind, before: func(command, argument string) string {
-				if command == "RNTO" && isInTrash(argument) && !isDone.Swap(true) {
+				if command == "RNTO" && leadsToTheTrash(argument) && !isDone.Swap(true) {
 					// In the last moment, somebody puts a link to a file of the same size and time in the place of the old one.
 					if err := errors.Join(os.Rename(s.onDisk("a.txt"), s.onDisk("other")), os.Symlink(s.onDisk("other"), s.onDisk("a.txt"))); err != nil {
 						t.Error(err)

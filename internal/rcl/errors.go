@@ -21,6 +21,8 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/way"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/cloudsoda/go-smb2"
 	httpclient "github.com/koofr/go-httpclient"
 	"github.com/pkg/sftp"
@@ -61,9 +63,7 @@ func mapError(err error, openings ...*opening) error {
 	code := errorCode(err)
 	var aws awsError
 	isAWS := errors.As(err, &aws)
-	if isAWS {
-		err = answer{err, aws}
-	}
+	err = Said(err)
 	switch {
 	case said(err, "couldn't initialise SFTP") != "" && (code == wire.CodeRemoteError || errors.Is(err, io.EOF)):
 		// Some servers just end the session, for example with "ForceCommand /bin/false". A connection that is lost there looks like
@@ -187,26 +187,54 @@ type awsError interface {
 	ErrorMessage() string
 }
 
-// answer is an error with the text that comes from the server. The S3 library puts the name of the
-// request, the status and two ids in front of it, which are left out.
+// answer is an error of the S3 library with a text for people.
 type answer struct {
 	error
-	from awsError
+	text string
 }
 
-func (a answer) Error() string {
-	before, _, isKnown := strings.Cut(a.error.Error(), "operation error ")
+func (a answer) Error() string { return a.text }
+func (a answer) Unwrap() error { return a.error }
+
+// Said gives an error of the S3 library the text that comes from the server, or why there is none. The library puts the name
+// of the request, the status, two ids and the address in front of it, which are left out. Whoever makes a wire.Error of such
+// an error calls this before.
+func Said(err error) error {
+	if err == nil || errors.As(err, new(answer)) {
+		return err
+	}
+	before, _, isKnown := strings.Cut(err.Error(), "operation error ")
 	if !isKnown {
 		before = ""
 	}
-	code, message := a.from.ErrorCode(), a.from.ErrorMessage()
-	if message == "" || message == code { // if the answer has no body, as to a HEAD request
-		return before + "the server says " + strconv.Quote(code)
+	var aws awsError
+	var request *smithy.OperationError
+	var sent *url.Error
+	var unread *smithy.DeserializationError
+	switch {
+	case errors.As(err, &aws):
+		code, message := aws.ErrorCode(), aws.ErrorMessage()
+		if message == "" || message == code { // if the answer has no body, as to a HEAD request
+			return answer{err, before + "the server says " + strconv.Quote(code)}
+		}
+		return answer{err, before + "the server says " + strconv.Quote(message) + " (" + code + ")"}
+	case !errors.As(err, &request):
+		return err
+	case errors.As(err, &sent):
+		why := sent.Err.Error()
+		if errors.Is(sent, io.EOF) || errors.Is(sent, io.ErrUnexpectedEOF) {
+			why = "it has closed the connection before the end of its answer"
+		}
+		return answer{err, before + "the service does not answer: " + why}
+	case errors.As(err, &unread) && unread.Err != nil:
+		return answer{err, before + "nobody can read the answer of the service: " + unread.Err.Error()}
 	}
-	return before + "the server says " + strconv.Quote(message) + " (" + code + ")"
+	cause := request.Err
+	if reply := (*smithyhttp.ResponseError)(nil); errors.As(cause, &reply) && reply.Err != nil {
+		cause = reply.Err // the rest is a status and ids
+	}
+	return answer{err, before + cause.Error()}
 }
-
-func (a answer) Unwrap() error { return a.error }
 
 func errorCode(err error) wire.Code {
 	// The network comes first: a connection blocked by a firewall is also a

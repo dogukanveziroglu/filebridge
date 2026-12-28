@@ -19,6 +19,10 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/cloudsoda/go-smb2"
 	internxt "github.com/internxt/rclone-adapter/errors"
 	"github.com/rclone/rclone/backend/union"
@@ -136,6 +140,28 @@ func TestMapError(t *testing.T) {
 		}
 	}
 
+	// Without an answer that somebody can read, the reason is somewhere inside.
+	for err, want := range map[error]string{
+		&smithyhttp.RequestSendError{Err: &url.Error{Op: "Put", URL: "http://x/bucket/key", Err: refused}}:           "the service does not answer: " + refused.Error(),
+		&smithyhttp.RequestSendError{Err: &url.Error{Op: "Put", URL: "http://x/bucket/key", Err: io.EOF}}:            "the service does not answer: it has closed the connection before the end of its answer",
+		&smithy.DeserializationError{Err: errors.New("no number")}:                                                   "nobody can read the answer of the service: no number",
+		&smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{}}, Err: context.Canceled}: "context canceled",
+		errors.New("no key is known"): "no key is known",
+	} {
+		raw := fmt.Errorf("cannot read it: %w", &smithy.OperationError{ServiceID: "S3", OperationName: "GetObject", Err: err})
+		if got := wantCode(t, mapError(raw), errorCode(raw)); got.Message != "cannot read it: "+want {
+			t.Errorf("the message is %q, want %q", got.Message, want)
+		}
+	}
+	// Somebody has put a text of his own around it.
+	inside := Said(fmt.Errorf("operation error S3: GetObject: %w", &smithyError{403, "AccessDenied", "Access Denied."}))
+	if got := wantCode(t, mapError(fmt.Errorf("the first one: %w", inside)), wire.CodeRemoteDenied); got.Message != `the first one: the server says "Access Denied." (AccessDenied)` {
+		t.Errorf("the message is %q", got.Message)
+	}
+	if other := errors.New("of somebody else"); Said(other) != other || Said(nil) != nil {
+		t.Error("an error of somebody else has another text")
+	}
+
 	if err := mapError(nil); err != nil {
 		t.Errorf("mapError(nil) = %#v", err)
 	}
@@ -209,6 +235,40 @@ func TestWrongS3Key(t *testing.T) {
 		if e := wantCode(t, err, wire.CodeRemoteAuthFailed); e.Message != want {
 			t.Errorf("%q: the message is %q", path, e.Message)
 		}
+	}
+}
+
+// What the library says about a request without a readable answer has the name of the request, a status and two ids. Nobody
+// needs these.
+func TestTextWithoutAnAnswer(t *testing.T) {
+	for name, c := range map[string]struct {
+		answer func(w http.ResponseWriter)
+		want   string
+	}{
+		"no answer": {func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, "cannot read it: the service does not answer: it has closed the connection before the end of its answer"},
+		"no list":   {func(w http.ResponseWriter) { _, _ = w.Write([]byte("<ListBucketResult><Name")) }, "cannot read it: nobody can read the answer of the service: "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { c.answer(w) }))
+			t.Cleanup(server.Close)
+			client := s3.New(s3.Options{BaseEndpoint: &server.URL, UsePathStyle: true, Region: "us-east-1", Retryer: aws.NopRetryer{}, Credentials: aws.AnonymousCredentials{}})
+			_, err := client.ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: new("bucket")})
+			if err == nil || !strings.Contains(err.Error(), "operation error S3: ListObjectsV2, https response error StatusCode") {
+				t.Fatalf("the library says %v", err)
+			}
+			got := mapError(fmt.Errorf("cannot read it: %w", err))
+			if text := got.Error(); !strings.Contains(text, c.want) {
+				t.Errorf("got %q, want %q", text, c.want)
+			}
+			for _, raw := range []string{"operation error", "response error", "send failed", server.URL} {
+				if strings.Contains(got.Error(), raw) {
+					t.Errorf("got %q with %q", got, raw)
+				}
+			}
+			if !errors.Is(got, err) {
+				t.Error("the cause is lost")
+			}
+		})
 	}
 }
 

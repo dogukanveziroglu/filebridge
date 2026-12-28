@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"context"
+	"errors"
 
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -14,6 +15,11 @@ func (t *Files) Folder(ctx context.Context, at wire.Location) (string, error) {
 		if mount, err = b.Mount(at.Path); err != nil {
 			return err
 		}
+		if s, key, err := t.bucketOf(ctx, b, at.Path); err == nil { // it can say so without reading the folder
+			if found, err := s.hasFolder(ctx, key); found || err != nil {
+				return err
+			}
+		}
 		return b.CheckFolder(ctx, at.Path)
 	})
 	// After any other error, fn may still be running.
@@ -21,6 +27,27 @@ func (t *Files) Folder(ctx context.Context, at wire.Location) (string, error) {
 		return "", err
 	}
 	return mount, err
+}
+
+// HasFolder reports whether there is a folder at a path of an object store: a marker, or anything below the name. For
+// everything else the error is errors.ErrUnsupported. Folder finds one at every free name there, because a copy can go to it.
+func (t *Files) HasFolder(ctx context.Context, at wire.Location) (bool, error) {
+	found := false
+	err := t.useSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) error {
+		s, key, err := t.bucketOf(ctx, b, at.Path)
+		if errors.As(err, new(refusal)) { // the bucket itself is there, and the first change says what is in the way
+			found = true
+			return nil
+		}
+		if err == nil {
+			found, err = s.hasFolder(ctx, key)
+		}
+		return err
+	})
+	if err != nil {
+		return false, err // fn may still be running
+	}
+	return found, nil
 }
 
 // IsLocal implements queue.Files.
