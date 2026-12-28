@@ -38,11 +38,12 @@ type trashRow struct {
 	problem    *wire.ErrorPayload
 	news       *wire.ErrorPayload // what the last erase that has found something else at the place has said, whatever problem says since
 	newsAt     time.Time          // when that was, but later than everything that was there; the zero time in 1970 without news
+	newsAfter  int64              // the highest number of a transfer then
 	behind     string             // the last symbolic link on the way to it that the server has shown as a folder, or empty
 	replaced   bool               // it is the old version of a file whose name a copy has got
 }
 
-const trashColumns = "n, id, transfer, transfer_id, connection, path, place, kind, size, mtime, created_at, upload, restore, erased, problem, news, news_at, behind, replaced"
+const trashColumns = "n, id, transfer, transfer_id, connection, path, place, kind, size, mtime, created_at, upload, restore, erased, problem, news, news_at, news_after, behind, replaced"
 
 func scanTrash(row scanner) (trashRow, error) {
 	var e trashRow
@@ -50,7 +51,7 @@ func scanTrash(row scanner) (trashRow, error) {
 	var mtime, problem, news sql.NullString
 	var createdAt, newsAt int64
 	err := row.Scan(&e.n, &e.id, &e.transfer, &e.transferID, &e.connection, &e.path, &e.place, &e.kind, &size, &mtime, &createdAt, &e.upload, &e.restore,
-		&e.erased, &problem, &news, &newsAt, &e.behind, &e.replaced)
+		&e.erased, &problem, &news, &newsAt, &e.newsAfter, &e.behind, &e.replaced)
 	if err != nil {
 		return trashRow{}, err
 	}

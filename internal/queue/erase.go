@@ -1042,7 +1042,7 @@ func (s *Service) writeEnd(tx *sql.Tx, th *thing, gone map[int64]bool) error {
 // keepNews writes down that an erase has found something else at the place of some entries, if their problem says that. This comes
 // together with the problem: if nobody can look at the thing afterwards, the list goes on to show the old one.
 func keepNews(which string, args ...any) statement {
-	return sqlf("UPDATE trash SET news = problem, news_at = max(?, "+afterAll+", coalesce((SELECT max(created_at) + 1 FROM transfers), 0)) WHERE problem ->> '$.code' = 'changed' AND "+which,
+	return sqlf("UPDATE trash SET news = problem, news_at = max(?, "+afterAll+"), news_after = (SELECT coalesce(max(n), 0) FROM transfers) WHERE problem ->> '$.code' = 'changed' AND "+which,
 		append([]any{time.Now().UnixMilli()}, args...)...)
 }
 

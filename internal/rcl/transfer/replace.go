@@ -400,7 +400,7 @@ func (x *replacing) step(ctx, long context.Context) (kept *queue.Kept, isOver bo
 		last, x.item.late = late{}, late{}
 	}
 	if p.temp != tempGone && p.name == nameFree && !x.item.late.isOpen() {
-		x.item.isNamed = false
+		x.item.isNamed, x.item.isClear = false, server.isAtOnce
 	}
 	if p.isAway() && p.temp != tempGone {
 		if err := x.keepRights(long); err != nil {

@@ -1056,6 +1056,34 @@ func TestNewsStayUntilSomebodyHasReadThem(t *testing.T) {
 	}
 }
 
+// The clock was an hour fast when an erase found something new, and is right again since. Whoever has read of that and has chosen it can
+// try once more.
+func TestNewsWhileTheClockWasWrong(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		b.files.servers[there].put("a", "a")
+		b.finish(b.remove(at(there, "a")).ID)
+		b.files.set(func() { b.files.servers[there].files[b.placeOf("a")] = &data{text: "something new", mtime: time.Now()} })
+		older := b.finish(b.erase("a").ID)
+		b.mustWrite("UPDATE trash SET created_at = created_at + 3600000, news_at = news_at + 3600000")
+		b.files.failing("erase", 1, wire.Errorf(wire.CodeRemoteDenied, "nobody may do that"))
+		e := b.entry("a")
+		tr, err := b.EraseTrash(t.Context(), wire.EraseTrash{IDs: []string{e.ID}, Marks: map[string]string{e.ID: e.Mark}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tr = b.finish(tr.ID); tr.Files.Failed != 1 {
+			t.Fatalf("got %+v", tr.Files)
+		}
+		_, err = b.Retry(t.Context(), older.ID)
+		wantCode(t, err, wire.CodeChanged)
+		if tr = b.again(tr.ID); tr.Files.Done != 1 || b.hasFile("something new") {
+			t.Errorf("got %+v", tr.Files)
+		}
+		b.clean(t)
+	})
+}
+
 // The engine before the update has found something else in the place of a file. Nobody has to find that a second time.
 func TestNewsFromBeforeAnUpdate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -1072,7 +1100,7 @@ func TestNewsFromBeforeAnUpdate(t *testing.T) {
 		b.finish(b.erase("a").ID)
 		b.prepare = func() {
 			b.prepare = nil
-			for _, statement := range []string{"ALTER TABLE trash DROP COLUMN news", "ALTER TABLE trash DROP COLUMN news_at", "PRAGMA user_version = 4"} {
+			for _, statement := range []string{"ALTER TABLE trash DROP COLUMN news", "ALTER TABLE trash DROP COLUMN news_at", "ALTER TABLE trash DROP COLUMN news_after", "PRAGMA user_version = 4"} {
 				b.mustWrite(statement)
 			}
 			if err := b.db.Close(); err != nil {

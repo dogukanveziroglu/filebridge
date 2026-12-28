@@ -1,8 +1,10 @@
 package transfer
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +25,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -455,6 +458,56 @@ func TestRefusedRenameIsNoDoubt(t *testing.T) {
 					t.Errorf("silent %v: got error %v", isSilent, err)
 				}
 				isSilent = true
+			}
+		})
+	}
+}
+
+// The same after a restart, on a server that does a rename at once or never: the engine before this one can have nothing on its way.
+func TestRefusedRenameAfterARestartIsNoDoubt(t *testing.T) {
+	const rename, extended = 18, 200
+	for _, replaces := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replaces %v", replaces), func(t *testing.T) {
+			t.Parallel()
+			var refused atomic.Int32
+			s := newScene(t, trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
+				from := packet[9:]
+				if packet[4] == extended && bytes.Contains(packet, []byte("posix-rename@")) {
+					from = from[4+binary.BigEndian.Uint32(from):]
+				} else if packet[4] != rename {
+					return testssh.Fate{}
+				}
+				if name := from[4 : 4+binary.BigEndian.Uint32(from)]; bytes.HasSuffix(name, []byte(".partial")) {
+					refused.Add(1)
+					packet[4] = extended
+					copy(packet[13:], "none")
+				}
+				return testssh.Fate{}
+			}}))
+			if !replaces {
+				if err := os.Remove(s.onDisk("a.txt")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			call := func() error {
+				if replaces {
+					_, err := s.files.Replace(t.Context(), s.u, s.r, s.old)
+					return err
+				}
+				return s.files.Commit(t.Context(), s.u, s.r)
+			}
+			for _, when := range []string{"before the restart", "after it", "once more"} {
+				err := call()
+				if errors.Is(err, queue.ErrAtWork) { // Replace waits for what the engine before this one can have sent
+					s.wait()
+					err = call()
+				}
+				if err == nil || errors.As(err, new(queue.Unproven)) || refused.Swap(0) == 0 {
+					t.Errorf("%s: got error %v", when, err)
+				}
+				if when == "before the restart" {
+					s.restart()
+				}
 			}
 		})
 	}

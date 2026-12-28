@@ -768,7 +768,7 @@ func (c chosenBy) has(tx *sql.Tx, transfer, entry int64) (bool, error) {
 // isStillChosen returns an error if another try of an erase would delete something that nobody has chosen for this
 // transfer. The entry can have what another erase has found at its place since, and other things can be inside of it.
 func (it item) isStillChosen(tx *sql.Tx, t transfer, e trashRow, chosen chosenBy) error {
-	isSame := e.news == nil || !e.newsAt.After(t.createdAt)
+	isSame := e.news == nil || t.n > e.newsAfter // and not the times, because somebody can set the clock back
 	// Something else has another kind. But the list can have had a link as a folder, see isLink, and of an unknown thing nobody
 	// can say more.
 	isSame = isSame && (it.kind == e.kind || it.kind == unknown || it.kind == tree && e.kind == string(wire.Link))

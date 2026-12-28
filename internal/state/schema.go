@@ -270,9 +270,10 @@ const newsColumns = `
 -- JSON; what problem was then. It stays until the entry is gone, whatever problem says later: whoever wants to delete the
 -- thing for good has to read of it first.
 ALTER TABLE trash ADD COLUMN news TEXT;
--- When that was, but later than every time that was here and in transfers, also if somebody has set the clock back. 0 without
--- news.
+-- When that was, but later than every time that was here, also if somebody has set the clock back. 0 without news.
 ALTER TABLE trash ADD COLUMN news_at INTEGER NOT NULL DEFAULT 0;
-UPDATE trash SET news = problem, news_at = max(created_at, coalesce((SELECT max(created_at) + 1 FROM transfers), 0))
+-- The highest number of a transfer then. Only somebody who has asked for a later one can have read of it.
+ALTER TABLE trash ADD COLUMN news_after INTEGER NOT NULL DEFAULT 0;
+UPDATE trash SET news = problem, news_at = created_at, news_after = (SELECT coalesce(max(n), 0) FROM transfers)
 	WHERE problem ->> '$.code' = 'changed';
 `

@@ -534,7 +534,7 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 		} else if final != nil {
 			return t.errTaken(ctx, b, u.Target.Connection, i, final, o)
 		} else if err == nil && !i.late.isOpen() {
-			i.isNamed = false
+			i.isNamed, i.isClear = false, isAtOnce(b)
 		}
 		// rclone would send it again at once, without a look. See keepTarget.
 		if try == mostRenames || !isSent || status != 0 {
@@ -568,18 +568,21 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 		return nil
 	case !errors.Is(err, errDiffers):
 		return i.unproven(b, err)
-	case i.isKnown && !i.isNamed:
+	case i.hasNoName():
 		return queue.ErrExists
 	}
 	// It is not deleted, because nobody can tell a damaged copy from one that somebody has changed.
 	return wire.Errorf(wire.CodeChanged, "%q is not the copy that was verified: the server has damaged it since, or somebody has changed it or put another file there; look at it, and delete it if you want to copy the file again", b.Shown(to))
 }
 
+// hasNoName reports whether nothing that was ever sent can have given the copy its final name.
+func (i *item) hasNoName() bool { return (i.isKnown || i.isClear) && !i.isNamed }
+
 // unproven is an error after which nobody knows where the copy is, for example because one of its two names cannot be looked at. If
 // the rename to the final name was sent, perhaps by the engine before this one, it says that the copy can have that: nobody has proven
 // it there.
 func (i *item) unproven(b *rcl.Backend, err error) error {
-	if i.isKnown && !i.isNamed || errors.Is(err, queue.ErrExists) {
+	if i.hasNoName() || errors.Is(err, queue.ErrExists) {
 		return err
 	}
 	return unproven(b.CodeOf(err), err)
@@ -597,7 +600,7 @@ func (t *Files) unopened(u queue.Upload, err error) error {
 		select {
 		case i.turn <- struct{}{}:
 			defer func() { <-i.turn }()
-			if i.isKnown && !i.isNamed {
+			if i.hasNoName() {
 				return err
 			}
 		default: // an earlier call is still at work, and can have sent the rename
