@@ -360,17 +360,24 @@ func TestConditionalUpload(t *testing.T) {
 			defer mu.Unlock()
 			change()
 		}
+		// theirs is a file of somebody else that appears as a whole, also if the same request comes twice.
+		dir := t.TempDir()
+		theirs := func(root string) {
+			from, err := os.CreateTemp(dir, "")
+			if err == nil {
+				_, err = from.WriteString(other)
+				err = errors.Join(err, from.Close(), os.Rename(from.Name(), filepath.Join(root, "a")))
+			}
+			if err != nil {
+				t.Error(err)
+			}
+		}
 		files := New(runtime)
 		u := newUpload(t, files, source.at(name), to.at("a"))
 
 		t.Run(name+", taken meanwhile", func(t *testing.T) {
 			set(func() {
-				before = func(root string, _ http.ResponseWriter, _ *http.Request) bool {
-					if err := os.WriteFile(filepath.Join(root, "a"), []byte(other), 0o600); err != nil {
-						t.Error(err)
-					}
-					return false
-				}
+				before = func(root string, _ http.ResponseWriter, _ *http.Request) bool { theirs(root); return false }
 			})
 			_, err := files.Upload(t.Context(), u, ignore)
 			wantExists(t, err)
@@ -429,9 +436,7 @@ func TestConditionalUpload(t *testing.T) {
 					if !unknown(root, w, r) {
 						return false
 					}
-					if err := os.WriteFile(filepath.Join(root, "a"), []byte(other), 0o600); err != nil {
-						t.Error(err)
-					}
+					theirs(root)
 					return true
 				}
 			})

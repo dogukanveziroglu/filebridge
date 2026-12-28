@@ -479,6 +479,7 @@ func TestMoveOfAShare(t *testing.T) {
 	all := &target{id: connect(t, "smb", "", smbOptions(address))}
 	files, base := New(runtime), "data/"+filepath.Base(inside.root)
 	wantRefused(t, files.Move(t.Context(), newMove(all, "data", "new", wire.Folder)), wire.CodeBadRequest)
+	wantRefused(t, files.CanMove(t.Context(), all.at("data"), wire.Folder), wire.CodeBadRequest)
 	wantRefused(t, files.Move(t.Context(), newMove(all, base+"/a", "new", wire.File)), wire.CodeBadRequest)
 	if err := files.Move(t.Context(), newMove(all, base+"/a", "veto/a", wire.File)); !errors.Is(err, queue.ErrCannotMove) {
 		t.Errorf("to another share: got error %v, want ErrCannotMove", err)
@@ -534,6 +535,9 @@ func TestMoveIsNotPossibleEverywhere(t *testing.T) {
 		if err := files.Move(t.Context(), newMove(at, "a", "b", wire.File)); !errors.Is(err, queue.ErrCannotMove) || wire.CodeOf(err) != wire.CodeCannotMove {
 			t.Errorf("%s: got error %v, want ErrCannotMove", name, err)
 		}
+		if err := files.CanMove(t.Context(), at.at("a"), wire.File); !errors.Is(err, queue.ErrCannotMove) || wire.CodeOf(err) != wire.CodeCannotMove {
+			t.Errorf("%s: before: got error %v, want ErrCannotMove", name, err)
+		}
 		if _, err := files.TrashFolder(t.Context(), at.at(""), "op1"); name != "crypt over a disk" && !errors.Is(err, queue.ErrCannotMove) {
 			t.Errorf("%s: a trash: got error %v, want ErrCannotMove", name, err)
 		}
@@ -553,6 +557,10 @@ func TestMoveInACombine(t *testing.T) {
 		t.Errorf("got error %v, want ErrCannotMove", err)
 	}
 	wantRefused(t, files.Move(t.Context(), newMove(both, "a", "c", wire.Folder)), wire.CodeBadRequest)
+	wantRefused(t, files.CanMove(t.Context(), both.at("a"), wire.Folder), wire.CodeBadRequest)
+	if err := files.CanMove(t.Context(), both.at("b/report.txt"), wire.File); err != nil {
+		t.Error(err)
+	}
 	if err := files.Move(t.Context(), newMove(both, "b/report.txt", "b/moved.txt", wire.File)); err != nil {
 		t.Error(err)
 	}

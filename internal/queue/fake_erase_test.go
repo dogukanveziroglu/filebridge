@@ -55,6 +55,11 @@ func (f *fakeFiles) unlink(v *server, path string) {
 		if f.wished != nil && !f.wished[d] {
 			f.broken = append(f.broken, fmt.Sprintf("nobody wanted %q to be deleted, which was at %s", d.text, path))
 		}
+		if f.mayGo != nil {
+			if why := f.mayGo(v, path); why != "" {
+				f.broken = append(f.broken, fmt.Sprintf("%q was deleted, which was at %s: %s", d.text, path, why))
+			}
+		}
 		if f.erased == nil {
 			f.erased = map[*data]bool{}
 		}
@@ -168,7 +173,7 @@ func (f *fakeFiles) eraseThing(ctx context.Context, v *server, at wire.Location,
 	var refused error
 	switch {
 	case !isThere || e.Ask:
-	case isLink && at.Connection != wire.LocalID:
+	case isLink && !v.names.ListsLinks:
 	case thing.Kind != "" && thing.Kind != found.Kind,
 		found.Kind == wire.File && thing.Size != nil && *thing.Size != *found.Size,
 		found.Kind == wire.File && thing.MTime != nil && !isSameTime(*thing.MTime, *found.MTime):

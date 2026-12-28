@@ -28,6 +28,20 @@ type renaming struct {
 	closed map[string]bool
 	// relative has links that can only be seen in the folder that is written here.
 	relative map[string]string
+	// lists says what a list makes of such a link that cannot be seen: "dead" names it and is not complete, as over SFTP,
+	// and "silent" leaves it out without a word, as Samba does. If it is empty, the list shows everything.
+	lists string
+	// asLink are links of which Look says what they are, although their target cannot be seen.
+	asLink map[string]bool
+	// noTime are files without a time, and secret is a folder that no list shows, wherever it goes.
+	noTime map[string]bool
+	secret string
+	// asksForTime is a server whose lists have no time, as those of vsftpd. Only Look asks for it.
+	asksForTime bool
+	// unseen is a folder that no answer shows at the moment, nor anything in it.
+	unseen string
+	// stays has the things that cannot get another place, with the reason that CanMove gives.
+	stays map[string]error
 	// stamps are the times of the folders, if each one is to have its own.
 	stamps map[string]time.Time
 	// outside is the mount point if the server has things on the disk below, too, see unplug. With
@@ -69,8 +83,10 @@ func plainPath(path string) string {
 func (v *server) isShown(path string) bool {
 	folder, isRelative := v.relative[path]
 	dir, _ := split(path)
-	return !isRelative || folder == dir
+	return (!isRelative || folder == dir) && !v.isUnseen(path)
 }
+
+func (v *server) isUnseen(path string) bool { return v.unseen != "" && within(path, v.unseen, false) }
 
 // rename gives a file or a folder with everything in it another path.
 func (v *server) rename(from, to string) {
@@ -82,8 +98,12 @@ func (v *server) rename(from, to string) {
 	change(v.closed, from, to)
 	change(v.stamps, from, to)
 	change(v.relative, from, to)
+	change(v.asLink, from, to)
 	change(v.stuck, from, to)
 	change(v.disks, from, to)
+	if v.secret != "" && within(v.secret, from, false) {
+		v.secret = rebase(v.secret, from, to)
+	}
 }
 
 func change[V any](all map[string]V, from, to string) {
@@ -104,9 +124,10 @@ func (f *fakeFiles) Look(ctx context.Context, at wire.Location) (wire.Entry, err
 	defer f.mu.Unlock()
 	path := v.actual(at.Path)
 	e, found := v.entry(path)
-	if !found || !v.isShown(path) {
+	if !found || !v.isShown(path) && !v.asLink[path] {
 		return e, v.missing(at.Path)
 	}
+	v.show(path)
 	return e, nil
 }
 
@@ -130,6 +151,20 @@ func (f *fakeFiles) alone(ctx context.Context, item string) (leave func(), err e
 	case <-time.After(30 * time.Second):
 		return nil, wire.Errorf(wire.CodeRemoteTimeout, "%w", ErrAtWork)
 	}
+}
+
+// CanMove implements Files.
+func (f *fakeFiles) CanMove(ctx context.Context, at wire.Location, kind wire.EntryKind) error {
+	at = f.real(at)
+	v, err := f.begin(ctx, "canmove", at)
+	if err != nil {
+		return err
+	}
+	defer f.mu.Unlock()
+	if e, found := v.entry(v.actual(at.Path)); found && e.Kind != kind {
+		f.broken = append(f.broken, fmt.Sprintf("%s is not a %s", at.Path, kind))
+	}
+	return v.stays[at.Path]
 }
 
 // Move implements Files.
@@ -161,12 +196,30 @@ func (f *fakeFiles) Move(ctx context.Context, m Move) error {
 		err = f.refuse(m)
 		ready = err == nil
 	}
-	var late time.Duration
+	var late, stray time.Duration
 	if ready && f.late != nil {
 		late = f.late(m)
 	}
+	if ready && late == 0 && f.stray != nil {
+		stray = f.stray(m)
+	}
 	switch {
 	case !ready:
+	case stray > 0:
+		go func() {
+			time.Sleep(stray)
+			var hook func(context.Context, string) error
+			f.set(func() {
+				hook = f.hook
+				if _, ready := v.check(Move{}, from.Path, to.Path); ready {
+					v.rename(v.actual(from.Path), v.goal(to.Path))
+				}
+			})
+			if hook != nil { // nobody waits for this one, so nobody gets its error
+				_ = hook(context.Background(), fmt.Sprintf("after stray move %s:%s", from.Connection, plainPath(from.Path)))
+			}
+		}()
+		err = wire.Errorf(wire.CodeRemoteTimeout, "no answer in time")
 	case late > 0:
 		// The engine gives up, but the server is still at it.
 		isLate = true
@@ -297,6 +350,13 @@ func (v *server) timeOf(folder string) *time.Time {
 		v.stamps[folder] = at
 	}
 	return &at
+}
+
+// is asks about something that the hook changes with the lock held.
+func (f *fakeFiles) is(ok func() bool) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return ok()
 }
 
 // everything is tree with links and other things, and without what is different in every run.

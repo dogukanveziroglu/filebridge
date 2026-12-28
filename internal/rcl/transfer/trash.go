@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -141,13 +142,37 @@ func makeTrash(ctx context.Context, b *rcl.Backend, folder, name string) (err er
 			if makeErr != nil {
 				return makeErr
 			}
-			return err
+			return cmp.Or(whyNotMade(ctx, b, path), err)
 		}
 		if err := flushFolder(b, above); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// whyNotMade returns the reason of an FTP server that has made no folder, or nil if it says none. rclone takes the usual
+// answer for "it is there already", and says nothing.
+func whyNotMade(ctx context.Context, b *rcl.Backend, folder string) error {
+	conn, err := b.TakeFTP(ctx, folder)
+	if errors.Is(err, errors.ErrUnsupported) {
+		return nil // no FTP server, or one behind a wrapper
+	} else if err != nil {
+		return err
+	}
+	defer conn.Close()
+	full := b.FTPPath(folder)
+	if !strings.HasPrefix(full, "/") {
+		full = "./" + full // a name can begin with a dash or a tilde
+	}
+	answers, err := conn.Send("MKD " + full)
+	if err != nil {
+		return err
+	}
+	if code := answers[0].Code / 100; code != 4 && code != 5 {
+		return nil
+	}
+	return wire.Errorf(answers[0].CodeOr(wire.CodeRemoteDenied), "the server refuses to make a folder: %s", answers[0])
 }
 
 // checkTrash returns nil only if the server shows the folder. On the local disk and over SFTP it must not be a

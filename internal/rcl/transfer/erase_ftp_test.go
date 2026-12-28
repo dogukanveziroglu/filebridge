@@ -30,7 +30,7 @@ const (
 
 // ftpKinds are the servers that give a proof about folders.
 var ftpKinds = map[string]ftpConfig{
-	"vsftpd": {hidesDots: true}, "proftpd": {facts: "proftpd"}, "pure-ftpd": {facts: "pure-ftpd"},
+	"vsftpd": {hidesDots: true, hasSizes: true}, "proftpd": {facts: "proftpd"}, "pure-ftpd": {facts: "pure-ftpd"},
 }
 
 // ftpWithoutLinks are the servers of these kinds with settings that show a link as what it leads to, and lead
@@ -1214,7 +1214,7 @@ func emptiesOnQuestion(t *testing.T, config ftpConfig, emptied string, before fu
 
 func TestEraseOnFTPChecksTheThing(t *testing.T) {
 	t.Parallel()
-	everyFTP(t, func(t *testing.T, to *target, kind string) {
+	everyFTP(t, func(t *testing.T, to *target, _ string) {
 		files := New(runtime)
 		to.write(ftpTrash+"/file", "12345")
 		to.write(ftpTrash+"/folder/a", "A")
@@ -1222,9 +1222,7 @@ func TestEraseOnFTPChecksTheThing(t *testing.T) {
 		five, six, long := int64(5), int64(6), time.Now().Add(-time.Hour)
 		things := []queue.Erased{
 			{Name: "file", Kind: wire.File, Size: &six}, {Name: "file", Kind: wire.Folder}, {Name: "folder", Kind: wire.File, Size: &five},
-		}
-		if kind != "vsftpd" { // it shows no exact time
-			things = append(things, queue.Erased{Name: "file", Kind: wire.File, Size: &five, MTime: &long})
+			{Name: "file", Kind: wire.File, Size: &five, MTime: &long},
 		}
 		for _, thing := range things {
 			staysInside(t, to.root)
@@ -1271,6 +1269,91 @@ func TestEraseOnFTPChecksTheThing(t *testing.T) {
 			news.want(t, 0)
 		}
 	})
+}
+
+// The lists of vsftpd have no exact time, so the server is asked for that of each file that is to go.
+func TestEraseOnFTPAsksForTheTime(t *testing.T) {
+	t.Parallel()
+	const refused, notNow = "550 Could not get file modification time.", "450 Busy"
+	for name, c := range map[string]struct {
+		answer    string // to the question about one of them
+		disappear bool   // right before that
+		noCommand bool
+		want      wire.Code // for this one
+	}{
+		"another file":               {want: wire.CodeChanged},
+		"no time any more":           {answer: refused, want: wire.CodeChanged},
+		"an answer without a time":   {answer: "213 yesterday", want: wire.CodeChanged},
+		"gone since the list":        {answer: refused, disappear: true},
+		"not now":                    {answer: notNow, want: wire.CodeRemoteUnreachable},
+		"a server without a command": {noCommand: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			config := ftpKinds["vsftpd"]
+			config.hasSizes = !c.noCommand
+			var root string
+			config.before = func(command, argument string) string {
+				if command != "MDTM" || nameOf(argument) != "other" || c.answer == "" {
+					return ""
+				}
+				if c.disappear {
+					if err := os.Remove(filepath.Join(root, filepath.FromSlash(argument))); err != nil {
+						t.Error(err)
+					}
+				}
+				return c.answer
+			}
+			to := ftpServer(t, config)
+			root = to.root
+			staysInside(t, to.root)
+			old := time.Date(2021, 3, 4, 5, 6, 7, 0, time.UTC)
+			e := queue.Erase{Folder: to.at(ftpTrash), Operation: ftpOperation}
+			var others []string
+			for i := range commandsAtOnce + 10 { // more than one question can have
+				others = append(others, fmt.Sprintf("file %d", i))
+			}
+			for _, name := range append([]string{"other", "without a time"}, others...) {
+				to.write(ftpTrash+"/"+name, "12345")
+				if err := os.Chtimes(filepath.Join(to.root, filepath.FromSlash(ftpTrash), name), old, old); err != nil {
+					t.Fatal(err)
+				}
+				thing := queue.Erased{ID: idOnFTP(name), Name: name, Kind: wire.File, Size: new(int64(5)), MTime: &old}
+				if name == "without a time" { // the list of the trash has none either
+					thing.MTime = nil
+				}
+				e.Things = append(e.Things, thing)
+			}
+			if later := old.Add(time.Minute); name == "another file" || c.noCommand {
+				if err := os.Chtimes(filepath.Join(to.root, filepath.FromSlash(ftpTrash), "other"), later, later); err != nil {
+					t.Fatal(err)
+				}
+			}
+			news, err := eraseThings(t.Context(), t, New(runtime), to, e)
+			why := news.ended["other"]
+			if c.want == wire.CodeRemoteUnreachable { // the whole call is tried again, but the others went before that
+				why = err
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if _, isThere := to.read(ftpTrash + "/other"); isThere != (c.want != "") {
+				t.Errorf("it is there: %t", isThere)
+			}
+			if c.want != "" {
+				wantCode(t, why, c.want)
+				delete(news.ended, "other")
+			}
+			gone := int64(len(others) + 1)
+			if c.noCommand {
+				gone++
+			}
+			names := append(others, "without a time")
+			if c.want == "" {
+				names = append(names, "other")
+			}
+			news.want(t, gone, names...)
+		})
+	}
 }
 
 // The folder goes away while the server is asked, as if its disk was unmounted. Then nothing is gone.
@@ -1367,23 +1450,64 @@ func TestEraseOnFTPGoesOn(t *testing.T) {
 	}
 }
 
-// Nothing stays behind, also if the connection is lost at any answer.
+// Nothing stays behind, also if the connection is lost at any answer. What the server has got with that command, it does
+// before the connection ends, or never, or when the next try has just made its first folder. What belongs to another
+// operation stays.
 func TestTidyOnFTPGoesOn(t *testing.T) {
 	t.Parallel()
+	const before, never, later = "before", "never", "later"
 	for name, config := range ftpKinds {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			wasLost := true
-			for at := int32(1); wasLost && !t.Failed(); at++ {
-				var answers atomic.Int32
-				config.after = func(string, string) bool { return answers.Add(1) == at }
-				to := ftpServer(t, config)
-				folder(t, to.root, ftpTrash)
-				New(runtime).Tidy(t.Context(), to.at(ftpTrash))
-				wasLost = answers.Load() >= at
-				wantTree(t, to.root, map[string]string{"docs/": ""})
-			}
-		})
+		for _, c := range []struct {
+			rest     string
+			hasOther bool
+		}{{before, false}, {never, false}, {never, true}, {later, false}} {
+			t.Run(fmt.Sprintf("%s, the rest %s, beside another %t", name, c.rest, c.hasOther), func(t *testing.T) {
+				t.Parallel()
+				config := config // of this test alone
+				wasLost := true
+				for at := int32(1); wasLost && !t.Failed(); at++ {
+					var answers atomic.Int32
+					var isWaiting atomic.Bool
+					goOn, done := make(chan struct{}), make(chan struct{})
+					doRest := func() {
+						if isWaiting.Swap(false) {
+							close(goOn)
+							<-done
+						}
+					}
+					config.after = func(command, _ string) bool {
+						if answers.Add(1) == at {
+							isWaiting.Store(c.rest == later)
+							return true
+						}
+						if command == "MKD" {
+							doRest()
+						}
+						return false
+					}
+					switch c.rest {
+					case never:
+						config.rest = func() func() { return nil }
+					case later:
+						config.rest = func() func() { <-goOn; return func() { close(done) } }
+					}
+					to := ftpServer(t, config)
+					folder(t, to.root, ftpTrash)
+					want := map[string]string{"docs/": ""}
+					if c.hasOther {
+						other := folderOf(ftpTrash) + "/other"
+						to.write(other+"/x", "X")
+						want[folderOf(ftpTrash)+"/"], want[other+"/"], want[other+"/x"] = "", "", "X"
+					}
+					New(runtime).Tidy(t.Context(), to.at(ftpTrash))
+					doRest()
+					wasLost = answers.Load() >= at
+					if wantTree(t, to.root, want); t.Failed() {
+						t.Logf("the connection was lost at answer %d", at)
+					}
+				}
+			})
+		}
 	}
 }
 

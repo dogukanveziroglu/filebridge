@@ -351,6 +351,10 @@ func (x *replacing) run(ctx context.Context) (*queue.Kept, error) {
 	for round := 1; ; round++ {
 		kept, isOver, err := x.step(ctx, long)
 		if isOver {
+			if kept != nil && kept.Old != nil && kept.Old.Kind == wire.File && kept.Old.MTime == nil {
+				// The row in the trash needs it, see erasing.check. Without an answer it goes without.
+				kept.Old.MTime, _ = x.b.TimeOnFTP(x.either(ctx, long), x.place)
+			}
 			return kept, err
 		}
 		if round == mostRounds {

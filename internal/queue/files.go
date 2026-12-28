@@ -128,6 +128,10 @@ type Files interface {
 	//   - Every other error: nobody knows. The server may still do it, or have done it. The next call
 	//     needs Again.
 	Move(ctx context.Context, m Move) error
+	// CanMove returns the error with which Move certainly could not take a thing to the trash beside it: ErrCannotMove, or
+	// in_use if a disk is mounted in it. It changes nothing. nil proves nothing, and every other error says that nobody
+	// has found out. A move to another connection asks before it copies anything.
+	CanMove(ctx context.Context, at wire.Location, kind wire.EntryKind) error
 	// TrashFolder makes the folder for what one operation takes out of a folder, and returns its
 	// path. It is <folder>/.filebridge-trash/<operation>, or another one if the server refuses that;
 	// IsTrash knows them all. It is no error if it exists. The error is path_not_found if the folder

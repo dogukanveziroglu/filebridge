@@ -1,6 +1,7 @@
 package rcl
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -13,7 +14,12 @@ import (
 	"unicode/utf8"
 	"unsafe" // also for go:linkname
 
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+
 	"github.com/cloudsoda/go-smb2"
+	"github.com/rclone/rclone/backend/combine"
+	"github.com/rclone/rclone/backend/crypt"
+	"github.com/rclone/rclone/backend/hasher"
 	"github.com/rclone/rclone/backend/sftp"
 	"github.com/rclone/rclone/backend/smb"
 	"github.com/rclone/rclone/fs"
@@ -60,10 +66,7 @@ func (b *Backend) RenameOnSMB(ctx context.Context, from, to string, isOurs bool)
 			return err
 		}
 		if !isOurs {
-			var isLink bool
-			if isLink, err = leadsAway(share, file, below); isLink {
-				err = ErrLeadsAway
-			}
+			err = staysHere(share, file, below)
 		}
 		if err == nil {
 			isSent = true
@@ -76,6 +79,78 @@ func (b *Backend) RenameOnSMB(ctx context.Context, from, to string, isOurs bool)
 		return true, nil // whatever has become of the connection since
 	}
 	return isSent, err
+}
+
+// staysHere returns ErrLeadsAway or ErrUntold if a rename of what the server has opened could move something else than
+// what has the path.
+func staysHere(share *smb2.Share, file *smb2.File, path string) error {
+	isLink, err := leadsAway(share, file, path)
+	if isLink {
+		return ErrLeadsAway
+	}
+	return err
+}
+
+// errOnlyAsked is the end of a rename that was only a question, if the server would move the folder itself.
+var errOnlyAsked = errors.New("this was only a question")
+
+// onlyAsks marks the context of a rename that is only a question.
+type onlyAsks struct{}
+
+// CheckLink returns ErrLeadsAway or ErrUntold if a rename of a file or a folder on an SMB or SFTP server would move what a
+// link leads to, or nobody can tell. It changes nothing. A folder can also be behind wrappers. For everything else it asks
+// nobody, and there is no error.
+func (b *Backend) CheckLink(ctx context.Context, path string, kind wire.EntryKind) error {
+	switch f := b.Fs.(type) {
+	case *smb.Fs:
+		path, err := b.Path(path)
+		if err != nil {
+			return err
+		}
+		return onSMB(b.opening.mark(ctx), f, path, func(share *smb2.Share, below string) error {
+			file, err := openOnSMB(share, below, smbReadAttributes, smbShareRead|smbShareWrite|smbShareDelete, smbOpenLinks)
+			if err != nil {
+				return err
+			}
+			return firstOf(staysHere(share, file, below), file.Close())
+		})
+	case *sftp.Fs:
+		follows, err := b.FollowsLink(ctx, path)
+		if follows {
+			return ErrLeadsAway
+		}
+		return err
+	}
+	// Only the backend below knows the name on the server, so the question goes the way of a rename. keepWhatLinksLeadTo
+	// ends it there, for these backends. If it did not, the folder would get the name that it has.
+	isWrapper := func(f fs.Fs) bool {
+		switch f.(type) {
+		case *crypt.Fs, *hasher.Fs, *combine.Fs:
+			return true
+		}
+		return false
+	}
+	move := b.Fs.Features().DirMove
+	if kind != wire.Folder || move == nil || !isWrapper(b.Fs) || b.Any(func(f fs.Fs) bool { return !isWrapper(f) && !asksForLinks(f) }) {
+		return nil
+	}
+	path, err := b.Path(path)
+	if err != nil {
+		return err
+	}
+	if err = move(context.WithValue(ctx, onlyAsks{}, true), b.Fs, path, path); errors.Is(err, errOnlyAsked) {
+		return nil
+	}
+	return err
+}
+
+// asksForLinks reports whether keepWhatLinksLeadTo looks for links in a backend that is behind a wrapper.
+func asksForLinks(f fs.Fs) bool {
+	switch f.(type) {
+	case *smb.Fs, *sftp.Fs:
+		return true
+	}
+	return false
 }
 
 // keepWhatLinksLeadTo makes sure that a folder which is moved through a wrapper, such as crypt or combine, is no link that
@@ -95,6 +170,9 @@ func (o *opening) keepWhatLinksLeadTo(top fs.Fs) {
 				if src != f {
 					return fs.ErrorCantDirMove
 				}
+				if ctx.Value(onlyAsks{}) != nil {
+					return cmp.Or(b.CheckLink(ctx, from, wire.Folder), errOnlyAsked)
+				}
 				_, err := b.RenameOnSMB(ctx, from, to, false)
 				if errors.Is(err, os.ErrExist) {
 					return fs.ErrorDirExists
@@ -104,10 +182,12 @@ func (o *opening) keepWhatLinksLeadTo(top fs.Fs) {
 		case *sftp.Fs:
 			move := features.DirMove
 			features.DirMove = func(ctx context.Context, src fs.Fs, from, to string) error {
-				if follows, err := b.FollowsLink(ctx, from); err != nil {
+				err := b.CheckLink(ctx, from, wire.Folder)
+				switch {
+				case err != nil:
 					return err
-				} else if follows {
-					return ErrLeadsAway
+				case ctx.Value(onlyAsks{}) != nil:
+					return errOnlyAsked
 				}
 				return move(ctx, src, from, to)
 			}

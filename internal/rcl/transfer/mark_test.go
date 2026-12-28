@@ -3,6 +3,7 @@ package transfer
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -120,6 +121,18 @@ func TestTimeStep(t *testing.T) {
 		"smb":                {func(t *testing.T) *target { return smbShare(t, "data", nil) }, 100 * time.Nanosecond},
 		"webdav":             {func(t *testing.T) *target { return webDAV(t, nil) }, 0},
 		"ftp":                {func(t *testing.T) *target { return ftpServer(t, ftpConfig{}) }, 0},
+		"vsftpd":             {func(t *testing.T) *target { return realFTP(t, "vsftpd", "") }, 0},
+		// The copies keep their times there, but only a question about one file shows them. An update has only the lists.
+		"vsftpd that sets times": {func(t *testing.T) *target {
+			to := realFTP(t, "vsftpd", "")
+			c, err := connections.Connection(to.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			options := maps.Clone(c.Options)
+			options["writing_mdtm"] = "true"
+			return onDisk(t, connect(t, "ftp", "", options), to.root)
+		}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			to := test.make(t)

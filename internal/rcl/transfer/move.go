@@ -37,12 +37,120 @@ func (t *Files) Look(ctx context.Context, at wire.Location) (wire.Entry, error) 
 	var entry wire.Entry
 	err := t.useSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) (err error) {
 		entry, err = b.Look(ctx, at.Path)
+		if err == nil && entry.Kind == wire.File && entry.MTime == nil {
+			entry.MTime, err = b.TimeOnFTP(ctx, at.Path)
+		}
 		return err
 	})
 	if err != nil {
 		return wire.Entry{}, err // fn may still be running
 	}
 	return entry, nil
+}
+
+// CanMove implements queue.Files. Its answers for certain are ErrCannotMove, or a Refused error as from Move.
+func (t *Files) CanMove(ctx context.Context, at wire.Location, kind wire.EntryKind) error {
+	err := t.useSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) error {
+		from, err := b.Path(at.Path)
+		if err != nil {
+			return err
+		}
+		if err := mayMove(b, from); err != nil {
+			return err
+		}
+		r := &renaming{step: &step{Move: queue.Move{Kind: kind}}, b: b, from: from}
+		v, err := r.check(ctx, kind != wire.Folder)
+		switch {
+		case v == impossible:
+			return cannotMove(textOf(err)) // nothing was asked, so nobody has to hear that it is still there
+		case errors.Is(err, errMounted):
+			return certain(err)
+		}
+		return err
+	})
+	var mark refusal
+	if errors.As(err, &mark) {
+		return &queue.Refused{Err: err, Lasting: mark.lasting}
+	}
+	return err
+}
+
+// mayMove returns why nothing can have another place in a connection, or not what has one of these paths.
+func mayMove(b *rcl.Backend, paths ...string) error {
+	if err := canMove(b); err != nil {
+		return err
+	}
+	for _, path := range paths {
+		if isTop(b, path) {
+			return refuse(wire.CodeBadRequest, "%q is a share or another part of the connection itself, which cannot be moved, renamed or deleted", path)
+		}
+	}
+	return nil
+}
+
+// check returns why a rename of the thing would certainly fail, or would take along or move something else. It changes
+// nothing, and is what Move and CanMove have in common. Over SMB, the rename itself looks once more.
+func (r *renaming) check(ctx context.Context, isFile bool) (verdict, error) {
+	switch r.b.Fs.(type) {
+	case *local.Fs:
+		return r.checkDisk(ctx)
+	case *smb.Fs, *sftp.Fs, *ftp.Fs:
+	default:
+		if err := checkRequest(r.b, isFile); err != nil {
+			return impossible, err
+		}
+	}
+	return r.checkLink(ctx)
+}
+
+// checkDisk is check for the local disk.
+func (r *renaming) checkDisk(ctx context.Context) (verdict, error) {
+	entry, err := r.b.Look(ctx, r.from)
+	if err != nil || entry.Kind == wire.Link { // the link goes, and nothing can be mounted at it
+		return refused, err
+	}
+	mount, err := r.b.MountIn(r.from)
+	switch {
+	case err != nil:
+		return refused, err
+	case mount == "":
+		return refused, nil
+	}
+	text := fmt.Sprintf("another disk is mounted at %q, which would go along with the folder; unmount it first", mount)
+	if entry.Kind != wire.Folder {
+		text = fmt.Sprintf("something else is mounted at %q; unmount it first", mount)
+	}
+	return busy, wire.Errorf(wire.CodeInUse, "%w", because{text, errMounted})
+}
+
+// checkRequest returns why a backend has no request that gives a file or a folder another name, or only one that could
+// replace something. It is for WebDAV and all other providers.
+func checkRequest(b *rcl.Backend, isFile bool) error {
+	switch {
+	case isFile && b.Any(func(f fs.Fs) bool { return f.Features().Move == nil }), !isFile && b.Fs.Features().DirMove == nil:
+		// A combine would copy the file and then delete it.
+		return errors.New("this provider cannot rename it")
+	case isFile && b.Any(replacesFiles):
+		return errors.New("through this kind of connection, a file with the new name could be replaced")
+	}
+	return nil
+}
+
+// checkLink makes sure that the server does not move what a link leads to.
+func (r *renaming) checkLink(ctx context.Context) (verdict, error) {
+	err := r.b.CheckLink(ctx, r.from, r.Kind)
+	return unsent, r.linkError(err)
+}
+
+// linkError says for the user what the server does with a link.
+func (r *renaming) linkError(err error) error {
+	switch {
+	case errors.Is(err, rcl.ErrLeadsAway):
+		return cannotMove(fmt.Sprintf("%q is a link, and this server would move what it leads to; delete or move the link with another program", r.from))
+	case errors.Is(err, rcl.ErrUntold):
+		return cannotMove(untold)
+	}
+	return err
 }
 
 // Move implements queue.Files.
@@ -275,13 +383,8 @@ func (s *step) run(ctx context.Context, b *rcl.Backend) error {
 	if err != nil {
 		return err
 	}
-	if err := canMove(b); err != nil {
+	if err := mayMove(b, from, to); err != nil {
 		return err
-	}
-	for _, path := range []string{from, to} {
-		if isTop(b, path) {
-			return refuse(wire.CodeBadRequest, "%q is a share or another part of the connection itself, which cannot be moved, renamed or deleted", path)
-		}
 	}
 	if first, _, _ := strings.Cut(from, "/"); !strings.HasPrefix(to, first+"/") && b.Any(isCombineRoot) {
 		// rclone would rename something on the wrong server (backend/combine/combine.go, Move).
@@ -702,10 +805,8 @@ func (r *renaming) send(ctx context.Context) (verdict, error) {
 		}
 		return r.onSMB(ctx, false)
 	case *sftp.Fs, *ftp.Fs:
-		if follows, err := r.b.FollowsLink(ctx, r.from); err != nil {
-			return unsent, err
-		} else if follows {
-			return unsent, r.errFollowed()
+		if v, err := r.checkLink(ctx); err != nil {
+			return v, err
 		}
 		if err := r.begin(ctx); err != nil {
 			return unclear, err
@@ -722,39 +823,22 @@ func (r *renaming) onSMB(ctx context.Context, isOurs bool) (verdict, error) {
 	isSent, err := r.b.RenameOnSMB(ctx, r.from, r.to, isOurs)
 	v := verdictOf(r.b, err)
 	switch {
-	case errors.Is(err, rcl.ErrLeadsAway):
-		return unsent, r.errFollowed()
-	case errors.Is(err, rcl.ErrUntold):
-		return unsent, cannotMove(untold)
+	case errors.Is(err, rcl.ErrLeadsAway), errors.Is(err, rcl.ErrUntold):
+		return unsent, r.linkError(err)
 	case v == unclear && !isSent:
 		return unsent, err
 	}
 	return v, err
 }
 
-func (r *renaming) errFollowed() error {
-	return cannotMove(fmt.Sprintf("%q is a link, and this server would move what it leads to; delete or move the link with another program", r.from))
-}
-
 func (r *renaming) onDisk(ctx context.Context) (verdict, error) {
-	entry, err := r.b.Look(ctx, r.from)
-	if err != nil {
-		return refused, err
-	}
-	if entry.Kind == wire.Folder {
-		mount, err := r.b.MountIn(r.from)
-		if err != nil {
-			return refused, err
-		}
-		if mount != "" {
-			text := fmt.Sprintf("another disk is mounted at %q, which would go along with the folder; unmount it first", mount)
-			return busy, wire.Errorf(wire.CodeInUse, "%w", because{text, errMounted})
-		}
+	if v, err := r.checkDisk(ctx); err != nil {
+		return v, err
 	}
 	if err := r.begin(ctx); err != nil {
 		return unclear, err
 	}
-	err = r.b.RenameOnDisk(r.from, r.to)
+	err := r.b.RenameOnDisk(r.from, r.to)
 	return verdictOf(r.b, err), err
 }
 
@@ -783,12 +867,8 @@ func (r *renaming) elsewhere(ctx context.Context) (verdict, error) {
 			return unsent, err
 		}
 	}
-	switch {
-	case file != nil && r.b.Any(func(f fs.Fs) bool { return f.Features().Move == nil }), file == nil && features.DirMove == nil:
-		// A combine would copy the file and then delete it.
-		return impossible, errors.New("this provider cannot rename it")
-	case file != nil && r.b.Any(replacesFiles):
-		return impossible, errors.New("through this kind of connection, a file with the new name could be replaced")
+	if err := checkRequest(r.b, file != nil); err != nil {
+		return impossible, err
 	}
 	if err := r.begin(ctx); err != nil {
 		return unclear, err
@@ -808,11 +888,8 @@ func (r *renaming) elsewhere(ctx context.Context) (verdict, error) {
 		status, isSent := watched.Answer()
 		v = davVerdict(status, isSent, err)
 	}
-	switch {
-	case errors.Is(err, rcl.ErrLeadsAway):
-		return unsent, r.errFollowed()
-	case errors.Is(err, rcl.ErrUntold):
-		return unsent, cannotMove(untold)
+	if errors.Is(err, rcl.ErrLeadsAway) || errors.Is(err, rcl.ErrUntold) {
+		return unsent, r.linkError(err)
 	}
 	r.last = lateAfter(r.b, putAway, time.Since(begin), err)
 	return v, err

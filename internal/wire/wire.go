@@ -163,6 +163,9 @@ type Listing struct {
 	Complete bool     `json:"complete"`
 	Warnings []string `json:"warnings"`
 	Next     *string  `json:"next"`
+	// Dead are the names of links that lead nowhere and of special files, which Entries leaves out. It is only set if
+	// nothing else can be missing. Only the engine itself needs that.
+	Dead []string `json:"-"`
 }
 
 // Check answers POST /v1/connections/{id}/check.

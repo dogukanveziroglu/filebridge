@@ -68,13 +68,19 @@ type ftpConfig struct {
 	// atMost is how many names are in a list, if it is not 0.
 	atMost int
 	// before can answer a command in place of the server, or wait. after is asked once the server has done
-	// what a command says. If it returns true, the connection ends without the answer.
+	// what a command says. If it returns true, the connection ends without the answer. Until then the server does the
+	// rest of what it has got, so that no test meets it at that by chance.
 	before func(command, argument string) (answer string)
 	after  func(command, argument string) bool
+	// rest changes that: the connection ends at once, and then rest is called, which can wait. It returns what the server
+	// calls when it has done the rest. If that is nil, it does nothing more.
+	rest func() (done func())
 	// keepsWhole: it deletes a file whose upload has broken off.
 	keepsWhole bool
 	// tls: everything is encrypted from the beginning.
 	tls *tls.Config
+	// hasSizes: it says the size and the time of one file, as vsftpd does.
+	hasSizes bool
 }
 
 // ftpServer serves a folder the way vsftpd does: it has no commands that describe one file,
@@ -115,12 +121,24 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 	defer func() { _ = data.Close() }()
 	folder, from := "/", ""
 	command, argument := "", ""
+	isLost, isOver, done := false, false, func() {}
+	defer func() { done() }()
 	say := func(format string, args ...any) {
-		if config.after != nil && config.after(command, argument) {
+		isEnd := config.after != nil && config.after(command, argument)
+		switch {
+		case isLost:
+		case isEnd && config.rest == nil:
+			isLost = true
+			_ = c.SetReadDeadline(time.Now()) // what has been read stays
+		case isEnd:
+			isLost = true
 			_ = c.Close()
-			return
+			if done = config.rest(); done == nil {
+				isOver, done = true, func() {}
+			}
+		default:
+			fmt.Fprintf(c, format+"\r\n", args...)
 		}
-		fmt.Fprintf(c, format+"\r\n", args...)
 	}
 	onDisk := func(name string) string {
 		if !path.IsAbs(name) {
@@ -151,6 +169,9 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 	}
 	transfer := func(fn func(net.Conn) error) {
 		say("150 here it comes")
+		if isLost { // the client does not know that it can begin
+			return
+		}
 		conn, err := data.Accept()
 		if err == nil {
 			if config.tls != nil {
@@ -231,7 +252,7 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 		return fmt.Sprintf("type=%s;size=%d;modify=%s;%s %s", kind, info.Size(), info.ModTime().UTC().Format("20060102150405"), number(at), name)
 	}
 	say("220 ready")
-	for lines := bufio.NewScanner(c); lines.Scan(); {
+	for lines := bufio.NewScanner(c); !isOver && lines.Scan(); {
 		command, argument, _ = strings.Cut(lines.Text(), " ")
 		if (command == "MKD" || command == "LIST") && config.drops != nil && config.drops(command, argument) {
 			return
@@ -241,6 +262,10 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 				say("%s", answer)
 				continue
 			}
+		}
+		if config.hasSizes && command == "FEAT" {
+			say("211-Features:\r\n MDTM\r\n SIZE\r\n211 End")
+			continue
 		}
 		if config.facts == "" && (command == "FEAT" || strings.HasPrefix(command, "MLS")) {
 			say("502 unknown")
@@ -444,6 +469,18 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 				_, err := io.Copy(conn, f)
 				return errors.Join(err, f.Close())
 			})
+		case "SIZE", "MDTM":
+			info, err := os.Stat(onDisk(argument))
+			switch {
+			case config.facts != "" || !config.hasSizes:
+				say("502 unknown")
+			case err != nil || !info.Mode().IsRegular():
+				say("550 failed")
+			case command == "SIZE":
+				say("213 %d", info.Size())
+			default:
+				say("213 %s", info.ModTime().UTC().Format("20060102150405"))
+			}
 		case "QUIT":
 			say("221 bye")
 			return
