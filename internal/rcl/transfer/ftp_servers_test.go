@@ -163,6 +163,7 @@ func realFTP(t testing.TB, kind, setting string) *target {
 		users = file("users", fmt.Sprintf("u:%s:%s:%s::%s/./:/bin/sh\n", kept, me.Uid, me.Gid, root))
 	}
 	var said []byte
+	var refused error
 	for range 5 {
 		port := strconv.Itoa(20000 + rand.IntN(10000)) // none of them can choose a free one itself
 		var command *exec.Cmd
@@ -215,12 +216,10 @@ func realFTP(t testing.TB, kind, setting string) *target {
 			if greets("127.0.0.1:" + port) {
 				to := onDisk(t, id, root)
 				isOwn, err := servesFolder(t, to)
-				if err != nil {
-					t.Skipf("%s does not work without root: %v", kind, err)
-				}
-				if isOwn {
+				if isOwn && err == nil {
 					return to
 				}
+				refused = err // the server of another test does not take this password
 				break
 			}
 			select {
@@ -231,7 +230,7 @@ func realFTP(t testing.TB, kind, setting string) *target {
 		}
 		said, _ = os.ReadFile(output)
 	}
-	t.Skipf("%s has not started: %s", kind, said)
+	t.Skipf("%s has not started, or does not work without root: %v, %s", kind, refused, said)
 	return nil
 }
 
