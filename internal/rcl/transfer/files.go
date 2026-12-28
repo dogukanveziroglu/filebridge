@@ -2,8 +2,8 @@
 // place in their connection. It implements queue.Files. See docs/design/engine.md, section 8.
 //
 // It never replaces a file at the target and never deletes one at the source. All it ever deletes is
-// what its own uploads have written, empty folders that it has made for the trash, and with Erase what is in
-// the trash.
+// what its own uploads have written, empty folders that it has made for the trash, with Erase what is in
+// the trash, and with Relocate the originals in an object store whose copies it has just seen.
 package transfer
 
 import (
@@ -99,6 +99,12 @@ type item struct {
 	// says what it could not get.
 	rights, before *rcl.Rights
 	warning        string
+	// isRelocating says that a Relocate has not come to its end, and that this engine has sent every request to delete
+	// something for it.
+	isRelocating bool
+	// said is when an object store has last said to a Relocate that something is at the new place, and unclear is when it has last
+	// not answered to a copy, which can still come then.
+	said, unclear time.Time
 	// newMode is what the temporary file needs to get the permissions of a new file, if it replaces none after
 	// all. It is 0 if it has them.
 	newMode iofs.FileMode
@@ -116,7 +122,7 @@ func (i *item) isThere(place string) bool { return i.isSaid && i.sentTo == place
 // isNeeded reports whether a later call has to know what this one has learned.
 func (i *item) isNeeded() bool {
 	return i.wrote != "" || i.suspect || !i.proven.IsZero() || i.unused || i.isUnheard || i.isErasing ||
-		i.late.isOpen() && !i.late.isOver(goesOnFor) || i.mayDelete()
+		i.late.isOpen() && !i.late.isOver(goesOnFor) || i.mayDelete() || i.isRelocating
 }
 
 // mayDelete reports whether the server can still be at work on a request of this engine to delete one of these files,

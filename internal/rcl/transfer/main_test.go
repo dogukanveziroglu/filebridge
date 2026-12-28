@@ -95,6 +95,7 @@ func run(m *testing.M) int {
 	if err != nil {
 		panic(err)
 	}
+	lookAgainAfter = time.Millisecond
 	code := m.Run()
 	stopS3()
 	defer stopSMB()

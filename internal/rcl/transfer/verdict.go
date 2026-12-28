@@ -242,6 +242,9 @@ func textOf(err error) string {
 	return err.Error()
 }
 
+// plain is the text of an error for the middle or the end of another one.
+func (t *Files) plain(err error) string { return strings.TrimSuffix(textOf(t.runtime.Clean(err)), ".") }
+
 // canMove returns an error if the backend cannot give a thing another place with one request.
 func canMove(b *rcl.Backend) error {
 	if b.Any(func(f fs.Fs) bool { return !f.Features().CanHaveEmptyDirectories }) {

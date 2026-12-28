@@ -7,7 +7,7 @@ Built are the engine with its encrypted store, copying with its queue, the comma
 ## 1. Goals and non-goals
 
 Goals, in this order:
-1. No silent data loss. Nothing at a target is overwritten, and a copy never deletes anything at its source. A move to another connection takes an original away only after its copies were verified, and only into the trash. An unverified file is never reported as done, and a place that could not be read is never reported as empty. Section 11 names the few cases in which a server or a disk does not let us keep that.
+1. No silent data loss. Nothing at a target is overwritten, and a copy never deletes anything at its source. A move to another connection takes an original away only after its copies were verified, and only into the trash. An object store has no rename, so there an original goes only when a list has just shown its copy. An unverified file is never reported as done, and a place that could not be read is never reported as empty. Section 11 names the few cases in which a server or a disk does not let us keep that.
 2. Every rclone provider works without provider-specific code in filebridge, apart from small reviewed lists, the requests with which S3 moves and deletes ([objects.md](objects.md)), and checks in `internal/rcl` for the few backends that would otherwise lose data or weaken security without a sign (sections 4 and 7).
 3. One engine for macOS, Linux and Windows. Platform shells stay thin.
 4. A contract that a File Provider extension, a Cloud Files provider and a mount can all use.
@@ -61,7 +61,7 @@ Start order: clean the environment (section 4), take the locks, delete a runtime
 | `internal/testssh`, `internal/testcloud`, `internal/s3test`, `internal/acceptance`, `internal/licences` | tests only: SSH server, a fake of the online services, S3 server, acceptance criteria with the real program and a real browser, licence list | 0 |
 | `internal/state` | the database `state.db`: tables, versions, damage | 1 |
 | `internal/queue` | what was asked, what is done and what comes next; plans, schedules and retries; does not import rclone | 1 |
-| `internal/rcl/transfer` | copies, proves, renames and discards one file | 1 |
+| `internal/rcl/transfer` | copies, proves, renames and discards one file, and in an object store gives a thing with all of its objects another place | 1 |
 | `internal/rcl/safety` | our own layer around a backend: read-only, append-only, recorded listing errors | 1 |
 | `internal/rcl/mount` | mount drivers | 2 |
 | `internal/items`, `internal/watch`, `internal/content` | item ids, change detection, verified local copies | 3 |

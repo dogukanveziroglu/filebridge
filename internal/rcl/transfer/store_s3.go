@@ -66,7 +66,7 @@ type bucket struct {
 
 	state *bucketState    // what all calls for this bucket share
 	turns chan struct{}   // has room for the requests that run at a time, or is nil
-	stop  <-chan struct{} // closed when somebody pauses or cancels
+	stop  <-chan struct{} // see queue.Relocating
 }
 
 // bucketState is what this engine has found out about a bucket.
@@ -235,7 +235,7 @@ func withExpires(value string) func(*s3.Options) {
 // errStopped is what a call ends with when somebody has paused or cancelled.
 var errStopped = wire.Errorf(wire.CodeRemoteTimeout, "%w", as{context.Canceled})
 
-// as marks an error that the caller gets as it is.
+// as marks an error that the caller of Relocate gets as it is.
 type as struct{ error }
 
 func (a as) Unwrap() error { return a.error }
@@ -751,7 +751,7 @@ func (s *bucket) compared(ctx context.Context, from, copied stored) (stored, err
 			return stored{}, err
 		}
 	}
-	copied.etag = "" // it is there, and nobody knows what it is
+	copied.etag = "" // it is there, and nobody knows what it is; see relocation.prove
 	return copied, nil
 }
 

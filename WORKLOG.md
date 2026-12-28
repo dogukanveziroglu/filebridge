@@ -360,6 +360,14 @@
 - **Result:** each correction has a test that fails without it.
 - **Files:** `internal/rcl/rights.go`, `replace.go`, `ftp_connection.go`, `internal/rcl/transfer/`, `internal/engine/engine.go`, `internal/home/home.go`
 
+## 2026-12-26 23:21 — Object stores: another place by copying
+- **Done:** `Relocate` renames, moves, deletes and puts back in S3 by copying each object, and `Store`, `Size`, `NewFolder` and `Conditions` answer. The requests are our own, go through the client of rclone, and each one is sent once. A try-out finds out before the first change what a server ignores and what the key may not do.
+- **Found with the tests:** where versions are suspended, every new object has the id `null`, so a late deletion by that id could take the next copy. An old copy goes by its ETag there. And the id of a copy in parts was forgotten when the service had no time to end it.
+- **Decisions:** a server that refuses a condition counts as one that ignores it. A round of copies ends after 32 requests in a row without an answer. A copy without an answer makes the call wait on every server that ignores conditions, also for the trash.
+- **Result:** in thousands of random rounds, others wrote and deleted, requests were lost or late and the engine ended, and nothing was lost. The S3 server of rclone works too.
+- **Next / open issue:** nobody has asked a real service or MinIO yet, and nothing has tried a bucket in another region. rclone ends a request after five minutes without an answer, so a copy cannot be silent for longer.
+- **Files:** `internal/rcl/s3.go`, `internal/rcl/transfer/store.go`, `store_s3.go`, `relocate.go`
+
 ## 2026-12-26 23:26 — Four tests that knew only Linux
 - **Found (the CI of #18, on macOS):** the port that a closed test server keeps refuses a client at once on Linux. On macOS it gives no answer at all, so the client waited for its whole time limit, and two tests failed. Two new tests needed a disk that tells `a.txt` and `A.TXT` apart, and a system where a file does not always have the group of its folder.
 - **Done:** the port is kept only on Linux. Elsewhere, another test can get it again, which is rare. The two others know both habits.
@@ -498,6 +506,12 @@
 - **Found** in complete runs with a load of up to 330, and each explained: none of them was a fault of the program.
 - **Corrected:** the test that edits originals during a move has one that is edited exactly when its rename comes; the one about somebody else's file during an upload lets that file appear at once, also if the same request comes twice; the one of `filebridge ui` waits for what it says after it has started the browser; questions in the browser tests are answered with a key, and the fake engine stands still at a step that somebody wants to look at.
 - **Files:** `internal/acceptance/betweenfaults_test.go`, `internal/rcl/transfer/direct_test.go`, `cmd/filebridge/terminal_linux_test.go`, `ui/e2e`
+
+## 2026-12-27 23:53 — Object stores: a copy that comes when everything was taken back
+- **Found** by a random run of `TestTroubleInAnObjectStore` (seed 11023983673819660248, 4 of 16 runs): if the answer to a copy was lost and the move was given up, the copy could still come, stayed as one more file, and nobody said so. No file was lost.
+- **Now** a warning says it: `"new" can still get a copy of "z" in the next minutes, because the service has not answered.` (`TestUndoSaysWhatCanStillCome`, which fails without it.)
+- **Also:** the acceptance test knows what a failed deletion has left in the trash and says so, and a slow computer may have counted only a part of a large folder after ten seconds.
+- **Files:** `internal/rcl/transfer/relocate.go`, `internal/acceptance/objectfaults_test.go`, `docs/design/objects.md`
 
 ## 2026-12-28 04:59 — What the reviewers of #11 to #19 were still right about
 - **Found:** every note on the merged pull requests that still looked open was checked again, and 17 of them are corrected here. The worst one: rclone sends a lost question again by itself, so a server that was away between the proof of a copy and its last rename only seemed to be slow. If it had lost a part of the file, the copy still counted as verified, on every kind of server.
