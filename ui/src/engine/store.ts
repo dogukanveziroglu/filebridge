@@ -210,8 +210,11 @@ export class EngineStore {
 
   /** Takes a connection into the list that a draft has saved. */
   async draftSaved(id: string): Promise<Connection> {
+    const changes = this.connectionChanges
     const saved = await this.client.connection(id)
-    this.changeConnections((all) => (all.some((c) => c.id === id) ? all.map((c) => (c.id === id ? saved : c)) : [...all, saved]))
+    // Somebody can have changed or deleted it while the answer was on its way.
+    if (changes === this.connectionChanges) this.changeConnections((all) => [...all.filter((c) => c.id !== id), saved])
+    else await this.sync()
     return saved
   }
 

@@ -444,6 +444,24 @@ test('connections that are added, changed and deleted here show up at once', asy
   expect(store.getState().connections.data?.some((c) => c.id === 'local')).toBe(true)
 })
 
+test('a connection that is deleted while somebody reads its new sign-in does not come back', async () => {
+  const { store } = await open()
+  const added = await store.createConnection({ label: 'Test', type: 'webdav', root: '', options: { url: 'https://example.com' } })
+  const read = store.client.connection.bind(store.client)
+  let goOn = () => {}
+  const held = new Promise<void>((resolve) => (goOn = resolve))
+  vi.spyOn(store.client, 'connection').mockImplementationOnce(async (id) => {
+    const answer = await read(id)
+    await held
+    return answer
+  })
+  const saved = store.draftSaved(added.id)
+  await store.deleteConnection(added.id)
+  goOn()
+  await saved
+  expect(store.getState().connections.data?.some((c) => c.id === added.id)).toBe(false)
+})
+
 test('only an error that the user has to solve needs the user', () => {
   const waiting = (retryable: boolean) =>
     ({ state: 'waiting', reason: { code: 'remote_error', message: '', retryable } }) as Transfer

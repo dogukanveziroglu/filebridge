@@ -121,10 +121,11 @@ and Ctrl+C gives everything up.
 Google Drive and Google Photos need a client ID of your own. The README says how to get one.
 
 Without a terminal and with --json, nobody is asked. Then --answer NAME=VALUE answers the question
-NAME, and --secret NAME does it with a line from standard input. If an answer is missing, the
-command shows the question and ends with exit code 1. An address that you paste also comes from
-standard input. With --json, each question and each sign-in is printed as the engine describes it,
-and the new connection at the end.
+NAME, and --secret NAME does it with a line from standard input. These lines come after those for
+options, in the order in which the service asks. If an answer is missing, the command shows the
+question and ends with exit code 1. An address that you paste also comes from standard input. With
+--json, each question and each sign-in is printed as the engine describes it, and the new
+connection at the end.
 
 Adding a connection does not test it; "filebridge connections check" does.`,
 		Example: `  filebridge connections add sftp --label NAS -o host=nas.example -o user=me --secret pass

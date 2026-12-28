@@ -1,4 +1,5 @@
 import type { Connection, Location } from '../../engine/types'
+import { isWithin } from '../../lib/paths'
 
 export const sides = ['left', 'right'] as const
 export type Side = (typeof sides)[number]
@@ -54,11 +55,6 @@ export function paneNames(panes: Record<Side, Named>): Record<Side, string> {
     place?.path ? `${server}: ${whole ? place.path : nameOf(place.path)}` : server
   const whole = name(panes.left, false) === name(panes.right, false)
   return { left: name(panes.left, whole), right: name(panes.right, whole) }
-}
-
-/** Whether `path` is the folder itself or something below it. */
-export function isWithin(folder: string, path: string): boolean {
-  return folder === '' || path === folder || path.startsWith(`${folder}/`)
 }
 
 /** Every folder on the way to `path`, without the root. */

@@ -341,6 +341,7 @@ function QuestionStep({
         <RadioGroup
           labelledBy={`${id}-title`}
           describedBy={words.help ? `${id}-help` : undefined}
+          required
           value={picked}
           onChange={(value) => {
             setPicked(value)

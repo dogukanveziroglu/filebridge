@@ -480,6 +480,9 @@ func TestTokenServerInTroubleAfterTheBrowser(t *testing.T) {
 		{401, `{"error":"invalid_client","error_description":"y"}`, refused, "the service does not accept the client id; use one of your own, and check its secret: y (invalid_client)"},
 		{400, `{"sub_error":20152,"error_description":"the code has expired","error":1101}`, refused, "the service does not accept the sign-in (1101)"},
 		{401, `{"message":"no"}`, refused, "the service does not accept the sign-in"},
+		{400, `{}`, trouble, "(400 Bad Request)"},
+		{401, `null`, trouble, "(401 Unauthorized)"},
+		{401, `"no"`, trouble, "(401 Unauthorized)"},
 	} {
 		cloud.Handle("api.dropboxapi.com", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")

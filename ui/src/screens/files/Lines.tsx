@@ -76,7 +76,7 @@ export function Lines({
   })
   const reasons = useReasons(shown.map(({ whole }) => whole))
   const say = (whole: Transfer) => {
-    const { item, late } = reasons[endOf(whole)] ?? {}
+    const { item, late } = reasons[endOf(whole)] ?? { late: hasToAsk(whole) ? null : 0 }
     return describeTransfer(whole, item?.error ?? undefined, item, late)
   }
 
@@ -345,9 +345,9 @@ const join = (...parts: (string | false)[]) => parts.filter(Boolean).join(', ')
 /**
  * A transfer in a few words. "Finished" alone would hide that files have failed. `failure` is why
  * the only thing that has failed did so, if that is known, and `item` is that thing. `late` is how many of the originals
- * that have failed are in the trash, if somebody has looked.
+ * that have failed are in the trash, or null if nobody has looked yet.
  */
-export function describeTransfer(transfer: Transfer, failure?: ErrorPayload, item?: TransferItem, late = 0): { text: string; tone: Tone | null } {
+export function describeTransfer(transfer: Transfer, failure?: ErrorPayload, item?: TransferItem, late: number | null = 0): { text: string; tone: Tone | null } {
   const { state, reason, scanned, files, originals } = transfer
   const { subject, running } = wordsFor(transfer)
   const { counted } = fileWordsFor(transfer)
@@ -444,7 +444,7 @@ function describeFinished(transfer: Transfer, failure: ErrorPayload | undefined)
 }
 
 /** How a move to another connection has ended. It counts what was chosen, because that is what has gone or has stayed. */
-function describeMoved(transfer: Transfer, item: TransferItem | undefined, known: number): { text: string; tone: Tone } {
+function describeMoved(transfer: Transfer, item: TransferItem | undefined, known: number | null): { text: string; tone: Tone } {
   const { originals, in_trash: inTrash } = transfer
   const { total = 0, done = 0, unclear = 0, bytes = 0 } = originals ?? {}
   const { nothingDone } = wordsFor(transfer)
@@ -454,7 +454,8 @@ function describeMoved(transfer: Transfer, item: TransferItem | undefined, known
   const why = item?.error ? sentence(item.error.message) : null
   // Somebody has put it back or has deleted it for good since. Nobody may say that it has stayed.
   if (rest > 0 && why !== null && item && hasLeftTrash(item)) return { text: `${formatCount(done)} of ${entryCount(total)} moved. ${why}`, tone }
-  // All of them can be back by now. That something has gone before is still true.
+  // All of them can be back by now. That something has gone before is still true, so nobody may deny it before the list was read.
+  if (rest > 0 && nothingLeft(transfer) && known === null) return { text: `${formatCount(done)} of ${entryCount(total)} moved`, tone }
   if (rest > 0 && nothingLeft(transfer)) return { text: why === null ? nothingDone : `${nothingDone}: ${why}`, tone }
   if (rest > 0) {
     const some = `${formatCount(done)} of ${entryCount(total)} moved`
@@ -463,7 +464,7 @@ function describeMoved(transfer: Transfer, item: TransferItem | undefined, known
       const open = Math.min(rest, unclear)
       // These are in the trash too, so nobody may look for them at their old place. The numbers alone do not tell it if
       // others have left the trash since.
-      const late = Math.min(rest - open, Math.max(known - unclear, certainOf(transfer) - done, 0))
+      const late = Math.min(rest - open, Math.max((known ?? 0) - unclear, certainOf(transfer) - done, 0))
       const stayed = rest - open - late
       const [is, it] = late === 1 ? ['is', 'it'] : ['are', 'them']
       const text = [

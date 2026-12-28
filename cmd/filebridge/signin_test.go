@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -575,16 +576,70 @@ func TestInterruptedDraft(t *testing.T) {
 	contains(t, "output", j.out.String(), "Added c_new")
 }
 
-// The connection was saved between the last look and the end. Nobody may say then that nothing was.
-func TestInterruptedTooLate(t *testing.T) {
-	f := startFake(t)
-	f.steps, f.noEnd = []wire.Draft{failedStep(wire.CodeRemoteError, "no")}, wire.Errorf(wire.CodeChanged, "the connection was saved a moment ago")
-	r := f.run(t, "", addArgs()...)
-	if r.code != exitError {
-		t.Errorf("got %+v", r)
+// The browser comes back, and somebody presses Ctrl+C before this program has heard of it. The engine saves the sign-in once
+// somebody looks at it.
+func TestInterruptedBeforeTheLastLook(t *testing.T) {
+	interrupt := func() result {
+		f := startFake(t)
+		f.steps = []wire.Draft{signInStep(), working, done}
+		j := f.background(t, noInput(t), addArgs()...)
+		j.find(t, "(on standard input)")
+		looks := func() int {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.looks
+		}
+		for before := looks(); looks() == before; { // the next one comes only after a pause
+			time.Sleep(time.Millisecond)
+		}
+		f.mu.Lock()
+		f.fakeDrafts.at++
+		j.cancel()
+		f.mu.Unlock()
+		code := j.wait(t)
+		return result{code, j.out.String(), j.errOut.String()}
 	}
-	contains(t, "errors", r.errOut, "everything was saved a moment before. See: filebridge --home "+f.home+" connections\n", "!Nothing was")
+	var r result
+	for range 5 { // a look can have been on its way already
+		if r = interrupt(); r.code == exitError && strings.Contains(r.errOut, "\nNothing was saved.\n") {
+			return
+		}
+	}
+	t.Errorf("it is saved all the same: %+v", r)
 }
+
+// The connection was saved between the last look and the end. Nobody may say then that nothing was, and not if nobody knows it.
+func TestInterruptedTooLate(t *testing.T) {
+	for _, test := range []struct {
+		code wire.Code
+		want string
+	}{
+		{wire.CodeChanged, "everything was saved a moment before. See: filebridge --home "},
+		{wire.CodeNotFound, "nothing was saved, unless you had just finished. See: filebridge --home "},
+	} {
+		f := startFake(t)
+		f.steps, f.noEnd = []wire.Draft{failedStep(wire.CodeRemoteError, "no")}, wire.Errorf(test.code, "x")
+		r := f.run(t, "", addArgs()...)
+		if r.code != exitError {
+			t.Errorf("got %+v", r)
+		}
+		contains(t, "errors", r.errOut, test.want+f.home+" connections\n", "!Nothing was")
+	}
+}
+
+// Nobody has read the question then, so the engine need not wait for an answer.
+func TestDraftAsJSONWithoutARoom(t *testing.T) {
+	f := startFake(t)
+	f.steps = []wire.Draft{question("config_type", wire.QuestionChoice, "a", "a"), done}
+	var errOut output
+	code := run(t.Context(), append([]string{"--home", f.home}, addArgs("--json")...), noInput(t), fullDisk{}, &errOut)
+	f.wantDraft(t, result{code, "", errOut.String()}, exitError)
+	contains(t, "errors", errOut.String(), "no space left")
+}
+
+type fullDisk struct{}
+
+func (fullDisk) Write([]byte) (int, error) { return 0, syscall.ENOSPC }
 
 // Ctrl+C while the engine works on an answer: what it says afterwards counts.
 func TestInterruptedRequest(t *testing.T) {

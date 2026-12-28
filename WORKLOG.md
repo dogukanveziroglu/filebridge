@@ -539,3 +539,9 @@
 - **Done:** such an answer to a question says nothing about the connection, for every move and not only for those that were given up. The test looks at the gate of the connection itself now, so it does not depend on luck any more.
 - **Also:** Ctrl+D was not heard at "Press Enter to go on." after a sign-in in the browser (last note of Kody on #24).
 - **Files:** `internal/queue/move.go`, `cmd/filebridge/{longlines_unix,trust}.go`
+
+## 2026-12-28 20:24 — What the review of the sign-in has found
+- **Done:** thirteen of its fourteen points. Ctrl+C right after the browser has come back saves nothing any more: the command deletes the sign-in before anybody looks at it. If the engine does not know a sign-in any more, the command does not claim that nothing was saved. A sign-in lives as long as somebody looks at it. An empty answer of a token server is no refusal.
+- **In the web screens:** a warning about a cancellation stays until the engine has heard all of them; going back to the settings gives up a sign-in that is just beginning; a deleted connection does not come back; an error in closed fields opens them; a move whose list was not read yet does not say that nothing was moved.
+- **Not taken:** old backends still get the new sign-in of Seafile. Nobody can use it up, and without it they would send the password.
+- **Files:** `cmd/filebridge/signin.go`, `internal/connection/drafts.go`, `internal/rcl/signin/refused.go`, `ui/src/screens/{connections,files}`, `ui/src/lib/paths.ts`

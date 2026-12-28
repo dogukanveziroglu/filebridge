@@ -109,3 +109,9 @@ test.skipIf(!files.existsSync(rclone))('there are words for every question of rc
   })
   expect(types.filter((type) => !neverAsk.includes(type)).toSorted()).toEqual([...askingTypes].toSorted())
 })
+
+test('a value with the name of something that every object has is like any other', () => {
+  const asked = question('config_drive', { kind: 'choice', choices: ['constructor', 'toString', '__proto__'].map((value) => ({ value, help: `The ${value}` })) })
+  expect(labelledChoices(asked, wordsFor('onedrive', asked)).map(({ label }) => label)).toEqual(['The constructor', 'The toString', 'The __proto__'])
+  expect(wordsFor('onedrive', question('constructor', { title: 'Which one?' })).title).toBe('Which one?')
+})

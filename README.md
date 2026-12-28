@@ -397,8 +397,8 @@ and the command that fails shows how to do the same. The connection stays, so no
 ### In scripts
 
 Without a terminal and with `--json`, nobody is asked. `--answer` gives an answer before the question,
-and `--secret` reads one from standard input. If one is missing or wrong, the command shows the question
-with its choices, ends with the exit code 1 and saves nothing:
+and `--secret` reads one from standard input, after the lines for options. If one is missing or wrong, the
+command shows the question with its choices, ends with the exit code 1 and saves nothing:
 
 ```
 ./filebridge connections add onedrive --label Work --answer config_type=onedrive --answer config_driveid=ID

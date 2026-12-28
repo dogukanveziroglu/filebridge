@@ -31,13 +31,12 @@ func IsBusy(reason string) bool { return slices.Contains(notNow, reason) }
 // sign-in.
 func Refusal(answer *oauth2.RetrieveError) (reason string, isClear bool) {
 	reason = answer.ErrorCode
-	canRead := reason != ""
-	if !canRead { // the library does not look for it after it has sent the key of a service account
-		var body struct {
-			Error any `json:"error"`
-		}
-		canRead = json.Unmarshal(answer.Body, &body) == nil
-		switch e := body.Error.(type) {
+	saysSomething := reason != ""
+	if !saysSomething { // the library does not look for it after it has sent the key of a service account
+		var body map[string]any
+		_ = json.Unmarshal(answer.Body, &body) // what is no object says nothing, and an empty one does not either
+		saysSomething = len(body) > 0
+		switch e := body["error"].(type) {
 		case string:
 			reason = e
 		case float64: // Huawei
@@ -45,6 +44,6 @@ func Refusal(answer *oauth2.RetrieveError) (reason string, isClear bool) {
 		}
 	}
 	isBusy := IsBusy(reason) || tooMany.Match(answer.Body)
-	return reason, canRead && !isBusy && answer.Response != nil &&
+	return reason, saysSomething && !isBusy && answer.Response != nil &&
 		slices.Contains([]int{http.StatusOK, http.StatusBadRequest, http.StatusUnauthorized}, answer.Response.StatusCode)
 }

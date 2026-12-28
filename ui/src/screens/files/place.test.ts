@@ -3,7 +3,6 @@ import {
   cameFrom,
   fieldText,
   follow,
-  isWithin,
   noTrail,
   paneNames,
   parentOf,
@@ -30,9 +29,6 @@ test('the way to a folder', () => {
   expect(parentOf('a')).toBe('')
   expect(stepsTo('a/b/c')).toEqual(['a', 'a/b', 'a/b/c'])
   expect(stepsTo('')).toEqual([])
-  expect(isWithin('photos', 'photos/2026')).toBe(true)
-  expect(isWithin('photos', 'photos 2026')).toBe(false)
-  expect(isWithin('', 'photos')).toBe(true)
 })
 
 test('the two panes never have the same name for different places', () => {

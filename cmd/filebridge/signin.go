@@ -160,13 +160,17 @@ func (a *app) setUp(ctx context.Context, n wire.NewDraft, flags setupFlags) (c w
 	if s.answers, err = parseAnswers(flags.answers); err != nil {
 		return c, err
 	}
-	if err := s.send(ctx, http.MethodPost, "/v1/drafts", n); err != nil {
-		if s.draft.ID == "" && errors.Is(err, context.Canceled) {
+	err = s.send(ctx, http.MethodPost, "/v1/drafts", n)
+	if s.draft.ID == "" {
+		if errors.Is(err, context.Canceled) {
 			say(a.errOut, "The engine did not answer in time. See whether it has saved something: %s\n", a.command("connections"))
 		}
-		return c, err
+		return c, cmp.Or(err, errors.New("the engine does not say how this goes on"))
 	}
-	if err := s.follow(ctx); err != nil && !s.giveUp(ctx) {
+	if err == nil {
+		err = s.follow(ctx)
+	}
+	if err != nil && !s.giveUp(ctx) {
 		return c, err
 	}
 	a.sayUnused(s.answers, s.secrets)
@@ -243,27 +247,27 @@ func (s *setup) step(ctx context.Context, rest string, body any) error {
 func (s *setup) giveUp(ctx context.Context) (saved bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grace)
 	defer cancel()
-	// The last answer can have been enough just now.
-	if s.look(ctx) == nil && s.draft.State == wire.DraftDone {
-		return true
+	what := "saved"
+	if s.id != "" {
+		what = "changed"
 	}
+	// Nobody looks at it before. If the browser has just come back, the engine only waits for that to save everything.
 	_, err := s.call(ctx, http.MethodDelete, s.path(""), nil, nil)
-	switch isGone := err == nil || wire.CodeOf(err) == wire.CodeNotFound; {
-	case wire.CodeOf(err) == wire.CodeChanged:
-		say(s.errOut, "\nThis came too late: everything was saved a moment before. See: %s\n", s.command("connections"))
-	case errors.Is(err, home.ErrNoEngine) || wire.CodeOf(err) == wire.CodeEngineStopping:
-		// It keeps drafts in memory only. The sign-in could have ended right before it.
-		what := "saved"
-		if s.id != "" {
-			what = "changed"
+	switch code := wire.CodeOf(err); {
+	case err == nil:
+		say(s.errOut, "\nNothing was %s.\n", what)
+	case code == wire.CodeChanged: // the last answer was enough
+		if s.look(ctx) == nil && s.draft.State == wire.DraftDone {
+			return true
 		}
+		say(s.errOut, "\nThis came too late: everything was saved a moment before. See: %s\n", s.command("connections"))
+	case code == wire.CodeNotFound:
+		// The engine keeps drafts in memory only, and forgets one that is done if it needs the place.
+		say(s.errOut, "\nThe engine does not know this sign-in any more, so nothing was %s, unless you had just finished. See: %s\n", what, s.command("connections"))
+	case errors.Is(err, home.ErrNoEngine) || code == wire.CodeEngineStopping:
 		say(s.errOut, "\nThe engine has stopped, so nothing was %s, unless you had just finished. When it runs again, see: %s\n", what, s.command("connections"))
-	case !isGone:
-		say(s.errOut, "\nThe engine could not be told to give this up: %s\n", err)
-	case s.id != "":
-		say(s.errOut, "\nNothing was changed.\n")
 	default:
-		say(s.errOut, "\nNothing was saved.\n")
+		say(s.errOut, "\nThe engine could not be told to give this up: %s\n", err)
 	}
 	return false
 }
