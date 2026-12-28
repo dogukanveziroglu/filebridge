@@ -81,11 +81,11 @@ func TestImportAtTheTerminal(t *testing.T) {
 			lines: []turn{{question: which, typed: "my drive, hoem\n"}, {question: "there is no \"hoem\" in the file\n"},
 				{question: which, typed: "secret\n"}, {question: "\"secret\" cannot be imported: It is built on another connection\n"},
 				{question: which, typed: "home, my drive\n"}, {question: "home needs the password.\nEnter a password.\n"}, {question: "leaves this out): ", typed: "p\n", hidden: true}},
-			want: []wire.ChosenEntry{drive, with("home", "pass", "p")}},
+			want: []wire.ChosenEntry{with("home", "pass", "p"), drive}},
 		{name: "one passphrase for two", lines: []turn{{question: which, typed: "box1 box2 ftp-old\n"},
 			{question: "The key /home/me/.ssh/id_all has a passphrase. It is for: box1, box2" + agent, typed: "hunter2 \n", hidden: true},
 			{question: "ftp-old needs the password.\nNobody can read its password.\nValue (only Enter leaves this out): ", typed: "hunter3\n", hidden: true}},
-			want: []wire.ChosenEntry{with("box1", "key_file_pass", "hunter2 "), with("ftp-old", "pass", "hunter3"), with("box2", "key_file_pass", "hunter2 ")}},
+			want: []wire.ChosenEntry{with("box1", "key_file_pass", "hunter2 "), with("box2", "key_file_pass", "hunter2 "), with("ftp-old", "pass", "hunter3")}},
 		{name: "the agent", lines: []turn{{question: which, typed: "box1\n"}, {question: agent, typed: "\n", hidden: true}},
 			want: []wire.ChosenEntry{{Key: "box1", UseAgent: true}}},
 		{name: "the agent for a server without a key file", source: "ssh", lines: []turn{{question: which, typed: "ftp-old\n"},
@@ -117,6 +117,29 @@ func TestImportAtTheTerminal(t *testing.T) {
 				t.Error("the preview still lives")
 			}
 		})
+	}
+}
+
+// A script can ask its user for the passwords. It must not go on as if everything that it names were saved.
+func TestImportOfNamedEntriesWithoutAPassword(t *testing.T) {
+	const question = "Value (only Enter ends this, and nothing is imported): "
+	for _, test := range []struct {
+		typed string
+		code  int
+		saved int
+		shown string
+	}{
+		{"\n", exitError, 0, "no value for the password of ftp-old. Nothing was imported\n"},
+		{"hunter2\n", exitOK, 1, "Imported 2 connections:\n"},
+	} {
+		f, i := startImport(t)
+		user, program := openTerminal(t)
+		j := f.background(t, program, "import", "rclone", "--only", "nas", "--only", "home", "--only", "ftp-old")
+		converse(t, j, user, program, []turn{{question: question, typed: test.typed, hidden: true}})
+		if code := j.wait(t); code != test.code || len(i.choices) != test.saved || i.open {
+			t.Errorf("%q: exit code %d, chosen %+v, the preview lives: %t", test.typed, code, i.choices, i.open)
+		}
+		contains(t, "output", j.out.String()+j.errOut.String(), test.shown, "!Left out", "!home needs")
 	}
 }
 

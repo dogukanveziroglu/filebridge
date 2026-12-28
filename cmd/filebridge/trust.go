@@ -305,20 +305,20 @@ func readLine(r *bufio.Reader) (string, error) {
 }
 
 // wait runs a read that cannot be interrupted and stops waiting for it when ctx ends.
-func wait(ctx context.Context, read func() (string, error)) (string, error) {
+func wait[T any](ctx context.Context, read func() (T, error)) (T, error) {
 	type result struct {
-		text string
-		err  error
+		found T
+		err   error
 	}
 	done := make(chan result, 1)
 	go func() {
-		text, err := read()
-		done <- result{text, err}
+		found, err := read()
+		done <- result{found, err}
 	}()
 	select {
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return *new(T), ctx.Err()
 	case r := <-done:
-		return r.text, r.err
+		return r.found, r.err
 	}
 }

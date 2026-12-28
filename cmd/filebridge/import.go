@@ -85,9 +85,11 @@ that has a few other settings in the file. --only takes whatever you name, so it
 
 Passwords are never given as arguments. The command asks for them on the terminal, or reads one line
 for each from standard input: first the password of the file, if it has one, then what is missing, in
-the order of the preview. The passphrase of a key file counts once, also if several servers use it.
-An empty line in its place takes the key from the SSH agent, if the engine can use that and the key has
-no certificate.
+the order in which --only names the connections. The passphrase of a key file counts once, also if
+several servers use it. An empty line in its place takes the key from the SSH agent, if the engine can
+use that and the key has no certificate. What is there already keeps its line, so a script can run again
+with the same input. Standard input has to end after these lines. If there are more or fewer of them,
+also empty ones, nothing is saved, because a password could go to the wrong server.
 
 If SSH or rclone know the key of a server already, filebridge can trust the same key. The preview shows
 its fingerprint. The command asks for that at the terminal, and does it with --only and --all. With
@@ -159,6 +161,7 @@ type importRun struct {
 	noKeys  bool
 
 	forms map[string]wire.Provider
+	named []wire.ImportEntry // by --only, also what is there already
 	taken []wire.ImportEntry // what the engine was asked to save, in that order
 }
 
@@ -246,9 +249,12 @@ func isBlank(text string) bool { return strings.TrimSpace(strings.ReplaceAll(tex
 // isUsual reports whether the named file is the one at the usual place. The engine reads that one itself, with the files that
 // it includes.
 func (r *importRun) isUsual(ctx context.Context) (bool, error) {
-	named, err := os.Stat(r.file)
+	look := func(path string) (os.FileInfo, error) { // its disk can be one that does not answer
+		return wait(ctx, func() (os.FileInfo, error) { return os.Stat(path) })
+	}
+	named, err := look(r.file)
 	if err != nil {
-		return false, nil // whoever reads it says why
+		return false, ctx.Err() // whoever reads it says why
 	}
 	var all []wire.ImportSource
 	if _, err := r.call(ctx, http.MethodGet, importsPath+"/sources", nil, &all); err != nil {
@@ -258,11 +264,11 @@ func (r *importRun) isUsual(ctx context.Context) (bool, error) {
 		if s.Source != r.source || !s.Found {
 			continue
 		}
-		if usual, err := os.Stat(s.Path); err == nil && os.SameFile(named, usual) {
+		if usual, err := look(s.Path); err == nil && os.SameFile(named, usual) {
 			return true, nil
 		}
 	}
-	return false, nil
+	return false, ctx.Err()
 }
 
 // read returns the request for the preview. It has the content of the file if that is not at the usual place.
@@ -366,7 +372,7 @@ func (r *importRun) explain(err error) error {
 	return &hinted
 }
 
-// choose returns the entries that the user wants, in the order of the preview.
+// choose returns the entries that the user wants.
 func (r *importRun) choose(ctx context.Context, preview wire.Import) ([]wire.ImportEntry, error) {
 	switch {
 	case r.all:
@@ -434,6 +440,7 @@ func (r *importRun) chooseOnly(ctx context.Context, preview wire.Import) ([]wire
 	if other := knownWith(chosen, otherSecret); len(other) > 0 {
 		return nil, fmt.Errorf("there already, but with another password: %s. Nothing was imported", names(other))
 	}
+	r.named = chosen
 	if known := withState(chosen, wire.ImportKnown); len(known) > 0 && !r.json {
 		say(r.errOut, "\nNot taken again, because it is there already: %s\n", names(known))
 	}
@@ -474,30 +481,37 @@ func withState(entries []wire.ImportEntry, states ...wire.ImportState) (found []
 	return found
 }
 
-// pick returns the entries with these names, in the order of the preview. A text can hold several names, with commas
-// or spaces between them, and the word for all entries in ready, if there are any.
+// pick returns the entries with these names, in the order in which they are named: the passwords of a script have the same one,
+// and that of the file can change. A text can hold several names, with commas or spaces between them, and the word for all entries
+// in ready, if there are any.
 func pick(entries, ready []wire.ImportEntry, texts ...string) (found []wire.ImportEntry, err error) {
-	wanted := map[string]bool{}
-	var want func(text string, separators ...string) error
-	want = func(text string, separators ...string) error {
+	take := func(some ...wire.ImportEntry) error {
+		for _, e := range some {
+			if e.State == wire.ImportBlocked {
+				return fmt.Errorf("%q cannot be imported%s", e.Key, reasons(e))
+			}
+			if !slices.ContainsFunc(found, func(other wire.ImportEntry) bool { return other.Key == e.Key }) {
+				found = append(found, e)
+			}
+		}
+		return nil
+	}
+	var want func(text string, separators ...byte) error
+	want = func(text string, separators ...byte) error {
 		text = strings.TrimSpace(text)
 		// Names can have spaces and commas too, so the whole text comes first.
 		for _, name := range []string{text, unquoted(text)} {
-			if slices.ContainsFunc(entries, func(e wire.ImportEntry) bool { return e.Key == name }) {
-				wanted[name] = true
-				return nil
+			if i := slices.IndexFunc(entries, func(e wire.ImportEntry) bool { return e.Key == name }); i >= 0 {
+				return take(entries[i])
 			}
 		}
 		if len(ready) > 0 && strings.EqualFold(unquoted(text), answerReady) {
-			for _, e := range ready {
-				wanted[e.Key] = true
-			}
-			return nil
+			return take(ready...)
 		}
 		if len(separators) == 0 {
 			return fmt.Errorf("there is no %q in the file", text)
 		}
-		for part := range strings.SplitSeq(text, separators[0]) {
+		for _, part := range partsOf(text, separators[0]) {
 			if strings.TrimSpace(part) == "" {
 				continue
 			}
@@ -508,19 +522,28 @@ func pick(entries, ready []wire.ImportEntry, texts ...string) (found []wire.Impo
 		return nil
 	}
 	for _, text := range texts {
-		if err := want(text, ",", " "); err != nil {
+		if err := want(text, ',', ' '); err != nil {
 			return nil, err
 		}
 	}
-	for _, e := range entries {
-		if wanted[e.Key] && e.State == wire.ImportBlocked {
-			return nil, fmt.Errorf("%q cannot be imported%s", e.Key, reasons(e))
-		}
-		if wanted[e.Key] {
-			found = append(found, e)
+	return found, nil
+}
+
+// partsOf cuts a text at a separator, but not inside of the marks that people put around a name. An apostrophe in a name is no such mark.
+func partsOf(text string, separator byte) (parts []string) {
+	isEdge := func(i int) bool { return i < 0 || i >= len(text) || text[i] == ' ' || text[i] == ',' }
+	begin := 0
+	for i := 0; i < len(text); i++ {
+		switch c := text[i]; {
+		case (c == '"' || c == '\'') && isEdge(i-1):
+			if end := strings.IndexByte(text[i+1:], c); end >= 0 && isEdge(i+end+2) {
+				i += end + 1
+			}
+		case c == separator:
+			parts, begin = append(parts, text[begin:i]), i+1
 		}
 	}
-	return found, nil
+	return append(parts, text[begin:])
 }
 
 // unquoted removes the marks that people put around a name with spaces.
@@ -568,12 +591,19 @@ func missingIn(entries []wire.ImportEntry) (all []*missing) {
 // takeOver asks for what is missing and saves the entries, all or none.
 func (r *importRun) takeOver(ctx context.Context, preview wire.Import, entries []wire.ImportEntry) (done wire.Imported, answer []byte, err error) {
 	questions := missingIn(entries)
-	for _, m := range questions {
-		if !slices.ContainsFunc(m.entries, func(e wire.ImportEntry) bool { return !isOut(questions, e) }) {
-			continue
-		}
-		if err := r.askMissing(ctx, m, preview.Agent); err != nil {
+	if len(questions) > 0 && !r.atTerminal() {
+		questions = missingIn(r.named)
+		if err := r.readAnswers(ctx, questions, preview.Agent); err != nil {
 			return done, nil, err
+		}
+	} else {
+		for _, m := range questions {
+			if !slices.ContainsFunc(m.entries, func(e wire.ImportEntry) bool { return !isOut(questions, e) }) {
+				continue
+			}
+			if err := r.askMissing(ctx, m, preview.Agent); err != nil {
+				return done, nil, err
+			}
 		}
 	}
 	trust, err := r.askKeys(ctx, slices.DeleteFunc(slices.Clone(entries), func(e wire.ImportEntry) bool { return isOut(questions, e) }))
@@ -601,6 +631,40 @@ func (r *importRun) takeOver(ctx context.Context, preview wire.Import, entries [
 			return done, nil, err
 		}
 	}
+}
+
+// readAnswers reads the lines of a script. Nothing in them says which server a password is for, only their order. So what is there
+// already needs its line too, and nothing may be left over: the file can have changed since somebody wrote the script. An empty
+// line counts like any other, because it can be the answer that takes the key from the SSH agent.
+func (r *importRun) readAnswers(ctx context.Context, questions []*missing, agent bool) error {
+	var known []wire.ImportEntry
+	answer := func(m *missing) error {
+		if len(withState(m.entries, wire.ImportKnown)) < len(m.entries) {
+			return r.askMissing(ctx, m, agent)
+		}
+		known = append(known, m.entries...)
+		_, err := r.readLine(ctx)
+		if errors.Is(err, io.EOF) {
+			return errors.New("standard input has too few lines. Nothing was imported")
+		}
+		return err
+	}
+	for _, m := range questions {
+		if err := answer(m); err != nil {
+			if len(known) > 0 && ctx.Err() == nil {
+				return fmt.Errorf("%w. There has to be a line for this too, although it is there already: %s", err, names(known))
+			}
+			return err
+		}
+	}
+	switch _, err := r.readLine(ctx); {
+	case errors.Is(err, io.EOF):
+		return nil
+	case err != nil:
+		return err
+	}
+	return errors.New("standard input has more lines than passwords are missing, and an empty line counts too. " +
+		"So a password could go to the wrong server. Nothing was imported")
 }
 
 func isOut(questions []*missing, e wire.ImportEntry) bool {
@@ -656,7 +720,8 @@ func (r *importRun) wrong(err error, questions []*missing) *missing {
 	return nil
 }
 
-// askMissing asks one question. Only Enter takes the key from the SSH agent, or leaves the entries out.
+// askMissing asks one question. Only Enter takes the key from the SSH agent, or leaves the entries out. What --only names is
+// never left out: the script around this command would take it for saved.
 func (r *importRun) askMissing(ctx context.Context, m *missing, agent bool) error {
 	agent = agent && !m.noAgent && r.agentHelps(m.field) && !slices.ContainsFunc(m.entries, hasCertificate)
 	what, prompt := needWords(m.field)+" of "+names(m.entries), "Value"
@@ -680,9 +745,12 @@ func (r *importRun) askMissing(ctx context.Context, m *missing, agent bool) erro
 				}
 			}
 		}
-		if agent {
+		switch {
+		case agent:
 			prompt += " (only Enter takes the key from the SSH agent)"
-		} else {
+		case len(r.only) > 0:
+			prompt += " (only Enter ends this, and nothing is imported)"
+		default:
 			prompt += " (only Enter leaves this out)"
 		}
 	}
@@ -699,6 +767,9 @@ func (r *importRun) askMissing(ctx context.Context, m *missing, agent bool) erro
 	}
 	if !r.atTerminal() {
 		return fmt.Errorf("the line for %s on standard input is empty. Nothing was imported", what)
+	}
+	if len(r.only) > 0 {
+		return fmt.Errorf("no value for %s. Nothing was imported", what)
 	}
 	say(r.errOut, "Left out: %s\n", names(m.entries))
 	return nil

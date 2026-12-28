@@ -238,7 +238,9 @@ If other settings have changed in the file, such as `chunk_size`, `--all` names 
 whatever you name. So it saves a server with other settings once more, as a second connection.
 
 Passwords are read from standard input then, one line for each: first the one of the file, if it has one,
-then what is missing, in the order of the preview. `--only` and `--all` also take over the server keys;
+then what is missing, in the order in which `--only` names the connections. What is there already keeps its
+line, so the same input works each time. If there are more or fewer lines than that, also empty ones, nothing
+is saved, because a password could go to the wrong server. `--only` and `--all` also take over the server keys;
 `--no-server-keys` leaves them out.
 
 ## The same on the command line

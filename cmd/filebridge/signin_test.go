@@ -589,8 +589,11 @@ func TestInterruptedBeforeTheLastLook(t *testing.T) {
 			defer f.mu.Unlock()
 			return f.looks
 		}
-		for before := looks(); looks() == before; { // the next one comes only after a pause
-			time.Sleep(time.Millisecond)
+		deadline := time.Now().Add(10 * time.Second)
+		for before := looks(); looks() == before; time.Sleep(time.Millisecond) { // the next one comes only after a pause
+			if time.Now().After(deadline) {
+				t.Fatalf("nobody looks at the draft again: %s", j.errOut.String())
+			}
 		}
 		f.mu.Lock()
 		f.fakeDrafts.at++

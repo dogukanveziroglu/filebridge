@@ -1,9 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -231,9 +233,9 @@ func TestImportInScripts(t *testing.T) {
 		{name: "without the keys", args: []string{"--all", "--no-server-keys"}, want: []wire.ChosenEntry{{Key: "nas"}, drive}},
 		{name: "one", args: []string{"--only", "nas"}, want: []wire.ChosenEntry{nas},
 			shown: []string{"Imported 1 connection:\n", "SHA256:nas", "Ciphers are left out", "!built on another", "!box1"}},
-		// The order is that of the preview, and both keys are one question.
-		{name: "with secrets", input: passphrase + "\r\n" + password, args: []string{"--only", "ftp-old", "--only", "box2,box1"},
-			want: []wire.ChosenEntry{box1, ftp, box2}, shown: []string{"!passphrase, 1", "!ftp: password"}},
+		// The order is that of the names and not that of the file, and both keys are one question.
+		{name: "with secrets", input: password + "\r\n" + passphrase, args: []string{"--only", "ftp-old", "--only", "box2,box1"},
+			want: []wire.ChosenEntry{ftp, box2, box1}, shown: []string{"!passphrase, 1", "!ftp: password"}},
 		{name: "with the agent", input: "\n", args: []string{"--only", "box2"}, want: []wire.ChosenEntry{{Key: "box2", UseAgent: true}}},
 		{name: "without the agent", input: "\n", args: []string{"--only", "box2"}, noAgent: true, code: exitError,
 			shown: []string{"the line for the passphrase of the key /home/me/.ssh/id_all on standard input is empty. Nothing was imported"}},
@@ -282,6 +284,90 @@ func TestImportInScripts(t *testing.T) {
 	i.preview.Entries = nil
 	if r := f.run(t, "", "import", "rclone", "--all", "--json"); r.code != exitOK || r.out != `{"connections":[]}`+"\n" {
 		t.Errorf("--json without anything: %+v", r)
+	}
+}
+
+// The lines of a script have only their order. Between two runs, a connection can have been saved, or the file or the SSH agent has
+// what was missing. The password of one server must not go to another one then.
+func TestImportInScriptsKeepsPasswordsApart(t *testing.T) {
+	with := func(key, field, secret string) wire.ChosenEntry {
+		return wire.ChosenEntry{Key: key, Secrets: map[string]string{field: secret}}
+	}
+	const left = "standard input has more lines than passwords are missing"
+	const needsLine = "There has to be a line for this too, although it is there already: "
+	for _, test := range []struct {
+		name, input string
+		file        string   // the entries in their order; "" for ab
+		known       string   // the entries that are there already
+		complete    string   // the entries that lack nothing
+		key         []string // the entries that lack the passphrase of the same key, and not a password
+		want        []wire.ChosenEntry
+		code        int
+		shown       string
+	}{
+		{name: "both", input: "for a\nfor b\n", want: []wire.ChosenEntry{with("a", "pass", "for a"), with("b", "pass", "for b")}},
+		{name: "another order in the file", input: "for a\nfor b\n", file: "ba", want: []wire.ChosenEntry{with("a", "pass", "for a"), with("b", "pass", "for b")}},
+		{name: "no Enter at the end", input: "for a\nfor b", want: []wire.ChosenEntry{with("a", "pass", "for a"), with("b", "pass", "for b")}},
+		{name: "an empty line at the end", input: "for a\nfor b\n\n", code: exitError, shown: left},
+		{name: "the second from the agent", input: "for a\n\n", want: []wire.ChosenEntry{with("a", "pass", "for a"), {Key: "b", UseAgent: true}}},
+		{name: "the second from the agent, and the first lacks nothing any more", input: "for a\n\n", complete: "a", code: exitError, shown: left},
+		{name: "the first is there", input: "for a\nfor b\n", known: "a", want: []wire.ChosenEntry{with("b", "pass", "for b")}},
+		{name: "the second is there", input: "for a\nfor b\n", known: "b", want: []wire.ChosenEntry{with("a", "pass", "for a")}},
+		{name: "the second is there and has no line", input: "for a\n", known: "b", code: exitError, shown: "standard input has too few lines. Nothing was imported. " + needsLine + "b\n"},
+		{name: "the second is there and its line is empty", input: "for a\n\n", known: "b", want: []wire.ChosenEntry{with("a", "pass", "for a")}},
+		{name: "both are there", input: "for a\nfor b\n", known: "ab"},
+		{name: "the first is there and has no line", input: "for b\n", known: "a", code: exitError, shown: "no value for the password of b on standard input. Nothing was imported. " + needsLine + "a\n"},
+		{name: "the first is there and lacks nothing", input: "for a\nfor b\n", known: "a", complete: "a", code: exitError, shown: left},
+		{name: "the first lacks nothing any more", input: "for a\nfor b\n", complete: "a", code: exitError, shown: left},
+		{name: "one key, and the first is there", input: "for the key\n", known: "a", key: []string{"a", "b"}, want: []wire.ChosenEntry{with("b", "key_file_pass", "for the key")}},
+	} {
+		f, i := startImport(t)
+		i.preview.Agent, i.preview.Entries = true, nil
+		for _, key := range strings.Split(cmp.Or(test.file, "ab"), "") {
+			e := wire.ImportEntry{Key: key, Label: key, Type: "sftp", State: wire.ImportNeeds, Needs: []string{"pass"}, Options: options("host", key+".example")}
+			if slices.Contains(test.key, key) {
+				e.Needs, e.Options["key_file"] = []string{"key_file_pass"}, wire.OptionValue{Value: "/id"}
+			}
+			if strings.Contains(test.complete, key) {
+				e.State, e.Needs = wire.ImportReady, nil
+			}
+			if strings.Contains(test.known, key) {
+				e.State, e.SameAs = wire.ImportKnown, "c_1"
+			}
+			i.preview.Entries = append(i.preview.Entries, e)
+		}
+		r := f.run(t, test.input, "import", "ssh", "--only", "a", "--only", "b")
+		var got []wire.ChosenEntry
+		for _, c := range i.choices {
+			got = append(got, c.Entries...)
+		}
+		if r.code != test.code || !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s: exit code %d, chosen %+v, want %+v", test.name, r.code, got, test.want)
+		}
+		contains(t, test.name, r.out+r.errOut, test.shown, "!for a", "!for b", "!for the key")
+	}
+
+	// The first line was for the file, which has no password any more.
+	f, i := startImport(t)
+	r := f.run(t, "open sesame\nfor ftp-old\n", "import", "rclone", "--only", "ftp-old")
+	if r.code != exitError || len(i.choices) != 0 {
+		t.Errorf("a file without its password: %+v, chosen %+v", r, i.choices)
+	}
+
+	// Such as from yes '', which never ends.
+	in, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	defer w.Close()
+	if _, err := io.WriteString(w, "\n\n"); err != nil {
+		t.Fatal(err)
+	}
+	i.preview.Agent = true
+	r = runWith(t, in, "--home", f.home, "import", "ssh", "--only", "ftp-old")
+	if r.code != exitError || !strings.Contains(r.errOut, left) || len(i.choices) != 0 {
+		t.Errorf("an input without an end: %+v, chosen %+v", r, i.choices)
 	}
 }
 
@@ -424,13 +510,13 @@ func TestImportErrors(t *testing.T) {
 	}
 }
 
-// A script has said everything that it can say. The next line of its input is not a second try.
+// A script has said everything that it can say, so nobody asks it for a second try.
 func TestImportInScriptsAsksOnce(t *testing.T) {
 	f, i := startImport(t)
 	i.refuse = func(wire.ImportChoice) error {
 		return &wire.Error{Code: wire.CodeOptionInvalid, Message: "this passphrase does not open the key", Details: &wire.Details{Entry: "box2", Field: "key_file_pass"}}
 	}
-	r := f.run(t, "wrong\nanother\n", "import", "ssh", "--only", "box2")
+	r := f.run(t, "wrong\n", "import", "ssh", "--only", "box2")
 	if r.code != exitError || len(i.choices) != 1 || i.open {
 		t.Errorf("%+v, chosen %+v, the preview lives: %t", r, i.choices, i.open)
 	}
@@ -676,8 +762,9 @@ func TestImportOfTheUsualFileByItsPath(t *testing.T) {
 func TestPick(t *testing.T) {
 	entries := []wire.ImportEntry{{Key: "a"}, {Key: "a b"}, {Key: "b"}, {Key: "c,d"}, {Key: "x", State: wire.ImportBlocked}}
 	for text, want := range map[string]string{
-		"a": "a", " b ": "b", "a b": "a b", "b a": "a;b", "a,b": "a;b", "b, a b,": "a b;b", "c,d": "c,d", "a a": "a", ",": "",
+		"a": "a", " b ": "b", "a b": "a b", "b a": "b;a", "a,b": "a;b", "b, a b,": "b;a b", "c,d": "c,d", "a a": "a", ",": "",
 		"c": "!", "a x": "!", "A": "!", "a, d": "!", "ready": "!", "\"a b\", 'b'": "a b;b", "\"c,d\"": "c,d", "\"a": "!", "\"": "!",
+		"\"c,d\", a": "c,d;a", "a, 'c,d' ,b": "a;c,d;b", "\"a b\" b": "a b;b", "b \"c,d\"": "b;c,d", "'a', b": "a;b", "\"a b\"b": "!", "'a, b": "!",
 	} {
 		found, err := pick(entries, nil, text)
 		keys := make([]string, len(found))
