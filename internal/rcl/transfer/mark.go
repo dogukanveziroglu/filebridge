@@ -78,7 +78,7 @@ func keepMarker(ctx context.Context, to *rcl.Backend, last fs.Object) (bool, err
 		return false, err
 	}
 	// The server lets nobody delete it.
-	if finishErr := finishMarker(ctx, to, last); finishErr == nil || isRight && to.HasAnswered(finishErr) {
+	if finishErr := finishMarker(ctx, to, last); finishErr == nil || isRight && to.HasAnswered(finishErr) && !errors.Is(finishErr, rcl.ErrOther) {
 		return true, nil
 	}
 	return false, err

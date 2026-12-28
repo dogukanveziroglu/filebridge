@@ -211,13 +211,18 @@ func (b *Backend) putOnDisk(ctx context.Context, f *local.Fs, n NewFile) (made o
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	mine, err := statOnDisk(out)
 	defer func() {
-		if err != nil {
-			_ = out.Close()
+		if err == nil {
+			return
+		}
+		_ = out.Close()
+		// Somebody else can have given the name to something else by now.
+		if info, lookErr := os.Lstat(name); lookErr == nil && (mine == nil || isSameOnDisk(mine, fileOnDisk{FileInfo: info})) {
 			_ = os.Remove(name)
 		}
 	}()
-	if made, err = statOnDisk(out); err != nil {
+	if made = mine; err != nil {
 		return nil, 0, 0, err
 	}
 	now = made.Mode().Perm()
@@ -283,7 +288,7 @@ func putOnSFTP(ctx context.Context, f *sftp.Fs, n NewFile) (made os.FileInfo, fi
 	}
 	defer func() {
 		o.close()
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrOther) {
 			_ = RemoveOnSFTP(client, o.path)
 		}
 	}()
@@ -343,11 +348,11 @@ func putOnSFTP(ctx context.Context, f *sftp.Fs, n NewFile) (made os.FileInfo, fi
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	now = rightsOnSFTP(o.info).mode
-	if first = now; every != nil && every.uid == rightsOnSFTP(o.info).uid { // else somebody else has shown a file of their own
-		first = every.mode
+	has := rightsOnSFTP(o.info)
+	if first = has.mode; every != nil && every.uid == has.uid { // else somebody else has shown a file of their own
+		first = every.mode&0o700 | every.forNew(every.gid == has.gid)
 	}
-	return o.info, first, now, nil
+	return o.info, first, has.mode, nil
 }
 
 // makeForUpload makes an empty file and leaves it open. With replaces, nobody can read what is written into it who cannot read that
@@ -422,8 +427,8 @@ func makeForUpload(client *pkgsftp.Client, name, replaces string) (o *openedOnSF
 	return o, &complete, err
 }
 
-// replacedOnSFTP returns the permissions of the file that a new one will replace. If it has gone meanwhile, nobody else has any, and if
-// the server does not say them, they are nil.
+// replacedOnSFTP returns the permissions of the file that a new one will replace. If it has gone meanwhile, nobody else has any. They are
+// nil if the server does not say them, which is no reason to close the new file.
 func replacedOnSFTP(client *pkgsftp.Client, name string) (*Rights, error) {
 	info, err := client.Lstat(name)
 	switch {

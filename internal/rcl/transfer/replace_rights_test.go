@@ -766,10 +766,13 @@ func TestUploadIntoAFolderForAGroup(t *testing.T) {
 	if group < 0 {
 		t.Skip("the user has only one group")
 	}
-	for name, losesBit := range map[string]bool{"keeps the bit": false, "loses it": true} {
+	for name, losesBit := range map[string]bool{"needs no other folder": false, "keeps the bit": false, "loses it": true} {
 		root := t.TempDir()
 		to := trusted(t, testssh.Config{Dir: root, Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
 			const setstat, bit = 9, 0o2000
+			if name != "needs no other folder" {
+				ignoreMode(packet)
+			}
 			if packet[4] == setstat && losesBit { // the mode is the last thing in it
 				mode := packet[len(packet)-4:]
 				binary.BigEndian.PutUint32(mode, binary.BigEndian.Uint32(mode)&^bit)

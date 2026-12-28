@@ -935,6 +935,10 @@ func TestUploadToDiskWritesOnlyIntoItsFile(t *testing.T) {
 					t.Errorf("outside is\n%q\nwant\n%q", got, want)
 				}
 				to.wantFile(t, "a", theOld)
+				// It is not the file of the upload, so that must not take it away either.
+				if _, err := os.Lstat(name); err != nil {
+					t.Errorf("what somebody else has put there is gone: %v", err)
+				}
 			})
 		}
 	}
@@ -1001,6 +1005,37 @@ func TestMarkAgainOnAStrictServer(t *testing.T) {
 			t.Errorf("the step is %v, want %v; %v", step, want, err)
 		}
 	}
+}
+
+// Somebody changes a good marker right after the engine has read it, on a server that keeps no times and lets nobody delete anything.
+func TestMarkerThatSomebodyChanges(t *testing.T) {
+	t.Parallel()
+	const remove, extended = 13, 200
+	theirs := strings.Repeat("x", len(markText))
+	var marker atomic.Pointer[string]
+	to := trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
+		if packet[4] == remove {
+			packet[4] = extended
+			if name := marker.Load(); name != nil {
+				if err := os.WriteFile(*name, []byte(theirs), 0o600); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		changeNothing(packet)
+		return testssh.Fate{}
+	}})
+	files, u := New(runtime), queue.Upload{Item: "changed", Target: to.at("")}
+	u.Target.Path = partial(u)
+	if err := files.Mark(t.Context(), u); err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(to.root, u.Target.Path)
+	marker.Store(&name)
+	if err := files.Mark(t.Context(), u); err == nil {
+		t.Error("something else counts as a marker")
+	}
+	to.wantFile(t, u.Target.Path, theirs)
 }
 
 // The engine has ended between the two renames, and a private file has got the temporary name. It stays private: only what is proven
