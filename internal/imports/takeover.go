@@ -1,0 +1,282 @@
+package imports
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/connection"
+	"github.com/dogukanveziroglu/filebridge/internal/imports/sshconfig"
+	"github.com/dogukanveziroglu/filebridge/internal/store"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// TakeOver saves the chosen entries, all or none, and ends the preview.
+func (s *Service) TakeOver(ctx context.Context, id string, c wire.ImportChoice) (wire.Imported, error) {
+	p, err := s.find(id)
+	if err != nil {
+		return wire.Imported{}, err
+	}
+	if len(c.Entries) == 0 {
+		return wire.Imported{}, wire.Errorf(wire.CodeBadRequest, "nothing is chosen").WithField("entries")
+	}
+	if err := s.unchanged(ctx, p); err != nil {
+		return wire.Imported{}, err
+	}
+	t := taking{Service: s, preview: p, now: time.Now().UTC(), askAgent: sync.OnceValues(s.computer.askAgent),
+		opened: map[[sha256.Size]byte]openedKey{}, keys: map[string]store.TrustedKey{}}
+	for _, one := range c.Entries {
+		if err := ctx.Err(); err != nil {
+			return wire.Imported{}, err
+		}
+		if err := t.add(one); err != nil {
+			e, ok := errors.AsType[*wire.Error](err)
+			if !ok {
+				return wire.Imported{}, err
+			}
+			return wire.Imported{}, e.WithEntry(one.Key)
+		}
+	}
+	made, err := t.save(ctx)
+	if err != nil {
+		return wire.Imported{}, err
+	}
+	s.Runtime.KeysAdded(slices.Collect(maps.Keys(t.keys)))
+	return wire.Imported{Connections: made}, nil
+}
+
+// save saves everything, if nothing has come in between. Only one import does that at a time: two of them that have looked at the
+// store before either was saved would both save the same servers.
+func (t *taking) save(ctx context.Context) ([]wire.Connection, error) {
+	t.saving.Lock()
+	defer t.saving.Unlock()
+	if err := ctx.Err(); err != nil { // the lists of ssh can take long, and others wait for this
+		return nil, err
+	}
+	if err := t.lookAgain(); err != nil {
+		return nil, err
+	}
+	// The user can have left meanwhile, or the same preview was saved by a request that came at the same time.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := t.find(t.view.ID); err != nil {
+		return nil, err
+	}
+	saved, err := t.Store.Connections()
+	if err != nil {
+		return nil, err
+	}
+	if err := t.compareAgain(saved); err != nil {
+		return nil, err
+	}
+	labels := labelsOf(saved)
+	for i := range t.all {
+		if c := &t.all[i]; c.Label == "" {
+			c.Label = labels.free(t.taken[i].view.Label) // an entry that is there already has no number yet
+		} else {
+			labels[c.Label] = true
+		}
+		t.Runtime.Adopt(t.all[i].Type, t.all[i].Options, t.Redactor)
+	}
+	made, err := t.Connections.AddAll(t.all, slices.Collect(maps.Values(t.keys)))
+	if err != nil {
+		return nil, err
+	}
+	_ = t.DeleteImport(t.view.ID) // its time can be over by now
+	return made, nil
+}
+
+// lookAgain returns an error if a key that the user trusts does not count any more in the lists of ssh, for example because it was
+// revoked while the keys were opened or another import was saved.
+func (t *taking) lookAgain() error {
+	if len(t.trusts) == 0 {
+		return nil
+	}
+	known, _ := t.computer.knownServers(nil)
+	for _, e := range t.trusts {
+		if !e.counts(known) {
+			return wire.Errorf(wire.CodeChanged, "the lists of ssh have changed, and the key that was shown for the server %s does not fit them any more; read the file again", e.key.Address).WithEntry(e.view.Key)
+		}
+	}
+	return nil
+}
+
+// compareAgain returns an error if a chosen entry has come into the store since the preview: from another window, from a script, or by
+// an import whose answer was lost. Only of what the preview has shown as known can the user want one more.
+func (t *taking) compareAgain(saved []store.Connection) error {
+	b := &builder{Service: t.Service, forms: map[string]form{}}
+	var come []string
+	for _, e := range t.taken {
+		if e.view.State == wire.ImportKnown {
+			continue
+		}
+		if a := b.lookUp(e, saved); a.same != nil || a.named != nil || a.changed != nil && a.changed.ID != e.like {
+			come = append(come, "“"+e.name+"”")
+		}
+	}
+	if len(come) > 0 {
+		return wire.Errorf(wire.CodeChanged, "this was added since the file was read: %s; read it again", sshconfig.Few(come))
+	}
+	return nil
+}
+
+// unchanged returns an error if the file, or one that it includes, is not the one of the preview any more. The user
+// would get something else than what is there, for example a sign-in that rclone has renewed meanwhile.
+func (s *Service) unchanged(ctx context.Context, p *preview) error {
+	if p.view.Path == "" {
+		return nil
+	}
+	data, _, err := s.computer.readFirst(ctx, []string{p.view.Path})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	same := err == nil && sha256.Sum256(data) == p.sum
+	for pattern, sum := range p.included {
+		same = same && sumOf(s.computer.include(pattern)) == sum
+	}
+	if !same {
+		return wire.Errorf(wire.CodeChanged, "the file has changed since it was read; read it again")
+	}
+	return nil
+}
+
+// taking collects what is saved together.
+type taking struct {
+	*Service
+	*preview
+	now    time.Time
+	taken  []*entry
+	trusts []*entry                    // those of which the user trusts the key of the server
+	all    []store.Connection          // of the entries; one without a label gets that of the preview
+	keys   map[string]store.TrustedKey // by address
+	// askAgent asks the SSH agent only once. It can have other keys than at the time of the preview, or be gone.
+	askAgent func() (keys []ssh.PublicKey, there bool)
+	opened   map[[sha256.Size]byte]openedKey // by key and passphrase; finding out whether they fit takes long on purpose
+}
+
+// add checks one choice and what was typed for it.
+func (t *taking) add(one wire.ChosenEntry) error {
+	e := t.entries[one.Key]
+	switch {
+	case e == nil:
+		return wire.Errorf(wire.CodeBadRequest, "the file has no such entry").WithField("key")
+	case slices.Contains(t.taken, e):
+		return wire.Errorf(wire.CodeBadRequest, "the entry is chosen twice").WithField("key")
+	case e.blocked():
+		return wire.Errorf(wire.CodeOptionDenied, "%s cannot be taken over", e.view.Label)
+	}
+	t.taken = append(t.taken, e)
+	label := one.Label
+	if label != "" {
+		var err error
+		if label, err = connection.CleanLabel(label); err != nil {
+			return err
+		}
+	}
+	options, err := t.complete(e, one)
+	if err != nil {
+		return err
+	}
+	if err := t.Catalog.Validate(e.view.Type, options); err != nil {
+		return err
+	}
+	if one.Trust && e.key != nil {
+		key := *e.key // all entries for this server have the same one, see settleKeys
+		key.ApprovedAt = t.now
+		t.keys[key.Address] = key
+		t.trusts = append(t.trusts, e)
+	}
+	t.all = append(t.all, store.Connection{
+		ID: connection.NewID(), Label: label, Type: e.view.Type, Root: e.view.Root, Options: options, CreatedAt: t.now,
+	})
+	return nil
+}
+
+// complete returns the options of an entry with what was missing.
+func (t *taking) complete(e *entry, one wire.ChosenEntry) (map[string]string, error) {
+	needs := slices.Clone(e.view.Needs)
+	for name := range one.Secrets {
+		if !slices.Contains(needs, name) {
+			return nil, wire.Errorf(wire.CodeOptionInvalid, "%s is not missing in this entry", name).WithField(name)
+		}
+	}
+	options := maps.Clone(e.options)
+	if one.UseAgent && (slices.Contains(needs, "key_file_pass") || slices.Contains(needs, "pass")) {
+		if one.Secrets["key_file_pass"] != "" {
+			return nil, wire.Errorf(wire.CodeOptionInvalid, "enter the passphrase or use the SSH agent; with the agent, nobody needs it").WithField("use_agent")
+		}
+		if err := t.useAgent(e, options); err != nil {
+			return nil, err
+		}
+		needs = slices.DeleteFunc(needs, func(name string) bool {
+			return name == "key_file_pass" || name == "pass" && one.Secrets[name] == ""
+		})
+	}
+	typed := make(map[string]string, len(needs))
+	for _, name := range needs {
+		if one.Secrets[name] == "" {
+			return nil, wire.Errorf(wire.CodeOptionInvalid, "%s is missing", name).WithField(name)
+		}
+		typed[name] = one.Secrets[name]
+	}
+	saved, err := t.Runtime.Obscure(e.view.Type, typed)
+	if err != nil {
+		return nil, err
+	}
+	if passphrase := typed["key_file_pass"]; passphrase != "" {
+		half, err := t.open(options, passphrase)
+		if err != nil {
+			return nil, err
+		}
+		// The preview could not tell whether they belong together, and has said so.
+		certificate, err := readCertificate(t.computer.expand(options["pubkey_file"]))
+		if t.view.Source == wire.ImportSSH && err == nil && !sameKey(certificate.Key, half) {
+			delete(options, "pubkey_file")
+		}
+	}
+	maps.Copy(options, saved)
+	return options, nil
+}
+
+// openedKey is the public half of a locked key, or why nobody can open it.
+type openedKey struct {
+	half ssh.PublicKey
+	err  error
+}
+
+// open opens the key of a connection, and returns its public half.
+func (t *taking) open(options map[string]string, passphrase string) (ssh.PublicKey, error) {
+	key, err := connection.PrivateKey(options, func(path string) ([]byte, error) {
+		data, _, err := readUsual(t.computer.expand(path))
+		return data, err
+	})
+	if err != nil {
+		return nil, wire.Errorf(wire.CodeOptionInvalid, "%w", err).WithField("key_file_pass")
+	}
+	id := sha256.Sum256(append(append(key[:len(key):len(key)], 0), passphrase...))
+	o, tried := t.opened[id]
+	if !tried {
+		o.half, o.err = connection.OpenKey(key, passphrase)
+		t.opened[id] = o
+	}
+	return o.half, o.err
+}
+
+// asError returns what an error says to people, and the option that it is about.
+func asError(err error) (message, field string) {
+	e, ok := errors.AsType[*wire.Error](err)
+	if !ok {
+		return err.Error(), ""
+	}
+	if e.Details != nil {
+		field = e.Details.Field
+	}
+	return e.Message, field
+}

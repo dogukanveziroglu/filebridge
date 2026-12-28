@@ -40,32 +40,33 @@ const (
 // fakeEngine is an engine without rclone. It serves the real API.
 type fakeEngine struct {
 	*fakeDrafts
-	home      string
-	stopped   func()
-	asked     func() // called by Engine, if set
-	created   *wire.NewConnection
-	changed   map[string]string // by the last Update
-	deleted   string
-	forced    bool   // by the last Delete
-	path      string // of the last listing
-	listing   wire.Listing
-	challenge *wire.Challenge // open, until Trust answers it
-	decision  string
-	noScreens bool
-	typ       string                   // of every connection; empty is sftp
-	lost      error                    // the answer of Get, if set
-	folders   []wire.NewFolder         // that NewFolder was asked for, with the connection in front of the path
-	refused   map[string]error         // the answers of NewFolder, in the same way
-	forms     map[string]wire.Provider // more than sftp
-	queue     fakeQueue
-	fields    []wire.Field // more options of the provider
-	types     []string     // of more providers
-	summaries []wire.ProviderSummary
-	noChange  error // the answer of Update, if set
-	noDelete  error // the answer of Delete, if set
-	noList    error // the answer of Files, if set
-	server    *httptest.Server
-	options   map[string]wire.OptionValue // of the saved connections
+	api.Imports // which only some tests need
+	home        string
+	stopped     func()
+	asked       func() // called by Engine, if set
+	created     *wire.NewConnection
+	changed     map[string]string // by the last Update
+	deleted     string
+	forced      bool   // by the last Delete
+	path        string // of the last listing
+	listing     wire.Listing
+	challenge   *wire.Challenge // open, until Trust answers it
+	decision    string
+	noScreens   bool
+	typ         string                   // of every connection; empty is sftp
+	lost        error                    // the answer of Get, if set
+	folders     []wire.NewFolder         // that NewFolder was asked for, with the connection in front of the path
+	refused     map[string]error         // the answers of NewFolder, in the same way
+	forms       map[string]wire.Provider // more than sftp
+	queue       fakeQueue
+	fields      []wire.Field // more options of the provider
+	types       []string     // of more providers
+	summaries   []wire.ProviderSummary
+	noChange    error // the answer of Update, if set
+	noDelete    error // the answer of Delete, if set
+	noList      error // the answer of Files, if set
+	server      *httptest.Server
+	options     map[string]wire.OptionValue // of the saved connections
 }
 
 func (f *fakeEngine) Engine() wire.Engine {
@@ -219,6 +220,17 @@ func (f *fakeEngine) run(t *testing.T, input string, args ...string) result {
 		w.Close()
 	}()
 	return runWith(t, in, append([]string{"--home", f.home}, args...)...)
+}
+
+// noInput is standard input that is not a terminal.
+func noInput(t *testing.T) *os.File {
+	t.Helper()
+	in, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { in.Close() })
+	return in
 }
 
 func runWith(t *testing.T, in *os.File, args ...string) result {

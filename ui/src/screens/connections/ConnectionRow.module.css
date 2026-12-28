@@ -22,6 +22,9 @@
 }
 
 .what h2 {
+  display: flex;
+  gap: var(--s2);
+  align-items: center;
   font-size: var(--body);
 }
 

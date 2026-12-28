@@ -171,10 +171,11 @@ function NewClient({
     // The form had to be read first, and the user can have gone elsewhere meanwhile.
     if (refused && ['BODY', 'H1'].includes(document.activeElement?.tagName ?? 'BODY')) box.current?.querySelector('input')?.focus()
   }, [refused])
-  const wrong = Object.keys(problems).length > 0
   useLayoutEffect(() => {
-    if (wrong) box.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
-  }, [wrong])
+    if (Object.keys(problems).length === 0 || !box.current) return
+    box.current.open = true // the user can have closed it, and would not see why nothing happens
+    box.current.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
+  }, [problems])
   const changesID = changesOf(newClientFields(form), { options }, values)['client_id'] !== undefined
   return (
     <details ref={box} open={refused || undefined} className={styles['elsewhere']}>

@@ -128,7 +128,9 @@ test('mistakes of a screen are refused as by the real engine', async () => {
 
 test('when the engine starts again, it forgets what was on its way', async () => {
   const { fake } = await start()
+  const { id } = fake.imports.create({ source: 'ssh' })
   const draft = fake.drafts.create({ label: 'A', type: 'dropbox', root: '', options: {} })
   fake.endSessions()
+  expect(() => fake.imports.get(id)).toThrow(/./)
   expect(() => fake.drafts.get(draft.id)).toThrow(/over/)
 })

@@ -444,6 +444,178 @@ test('connections that are added, changed and deleted here show up at once', asy
   expect(store.getState().connections.data?.some((c) => c.id === 'local')).toBe(true)
 })
 
+test('a connection that is deleted while somebody reads its new sign-in does not come back', async () => {
+  const { store } = await open()
+  const added = await store.createConnection({ label: 'Test', type: 'webdav', root: '', options: { url: 'https://example.com' } })
+  const read = store.client.connection.bind(store.client)
+  let goOn = () => {}
+  const held = new Promise<void>((resolve) => (goOn = resolve))
+  vi.spyOn(store.client, 'connection').mockImplementationOnce(async (id) => {
+    const answer = await read(id)
+    await held
+    return answer
+  })
+  const saved = store.draftSaved(added.id)
+  await store.deleteConnection(added.id)
+  goOn()
+  await saved
+  expect(store.getState().connections.data?.some((c) => c.id === added.id)).toBe(false)
+})
+
+test('a late answer does not bring back what was deleted meanwhile, nor an older sign-in', async () => {
+  const { fake, store } = await open()
+  const list = () => store.getState().connections.data ?? []
+  /** The engine has done this, and its answer waits until something else has happened. */
+  const late = async <T,>(name: 'createConnection' | 'changeConnection' | 'takeOver', ask: () => Promise<T>, meanwhile: () => Promise<unknown>) => {
+    const real = store.client[name].bind(store.client) as (...args: unknown[]) => Promise<never>
+    let [goOn, arrive] = [() => {}, () => {}]
+    const held = new Promise<void>((resolve) => (goOn = resolve))
+    const done = new Promise<void>((resolve) => (arrive = resolve))
+    vi.spyOn(store.client, name).mockImplementationOnce(async (...args: unknown[]) => {
+      const answer = await real(...args)
+      arrive()
+      await held
+      return answer
+    })
+    const asked = ask()
+    await done
+    await meanwhile()
+    goOn()
+    return asked
+  }
+  /** Shows what the engine has. */
+  const show = async () => {
+    store.refresh()
+    await vi.waitFor(() => expect(list().map(({ id }) => id)).toEqual(fake.connections.map(({ id }) => id)))
+  }
+
+  const preview = await store.client.newImport({ source: 'ssh' })
+  const entries = preview.entries.filter(({ suggested }) => suggested).map(({ key }) => ({ key }))
+  let deleted = ''
+  const imported = await late('takeOver', () => store.takeOver(preview.id, { entries }), async () => {
+    await show()
+    deleted = fake.connections.at(-1)?.id ?? ''
+    await store.deleteConnection(deleted)
+  })
+  expect(imported.map(({ id }) => id)).toContain(deleted)
+  expect(list().map(({ id }) => id)).not.toContain(deleted)
+
+  // Another program has deleted it, so only the list says so.
+  const created = await late(
+    'createConnection',
+    () => store.createConnection({ label: 'Test', type: 'webdav', root: '', options: { url: 'https://example.com' } }),
+    async () => {
+      await show()
+      fake.connections.pop()
+      await show()
+    },
+  )
+  expect(list().map(({ id }) => id)).not.toContain(created.id)
+
+  const id = 'c_k3v7m2q9ab4x'
+  await late('changeConnection', () => store.changeConnection(id, { options: { user: 'first', pass: 'a' } }), () =>
+    store.changeConnection(id, { options: { user: 'second', pass: 'b' } }),
+  )
+  expect(list().find((c) => c.id === id)?.options['user']).toEqual({ value: 'second' })
+})
+
+test('a new connection that needs another list waits for nothing else, and is in it whatever happens meanwhile', async () => {
+  const fake = new FakeEngine()
+  const [transfers, created, lists] = [gate(), gate(), gate()]
+  let [holding, late] = [false, false]
+  const store = new EngineStore({
+    session: memorySession(),
+    fetch: async (url, init) => {
+      const answer = await fake.fetch(url, init)
+      const route = `${init.method} ${url}`
+      if (holding && route === 'GET /v1/transfers') await transfers.opened
+      if (route === 'POST /v1/connections') await created.pass()
+      if (late && route === 'GET /v1/connections') await lists.pass()
+      return answer
+    },
+  })
+  stores.push(store)
+  await store.signIn(fake.ticket())
+  const list = () => (store.getState().connections.data ?? []).map(({ id }) => id)
+  await vi.waitFor(() => expect(list()).not.toHaveLength(0))
+  await vi.waitFor(() => expect(store.getState().transfers.data).not.toBeNull())
+
+  holding = true
+  const asked = store.createConnection({ label: 'Test', type: 'webdav', root: '', options: { url: 'https://example.com' } })
+  await created.reached
+  store.refresh() // its list arrives before the answer, and its transfers do not
+  await vi.waitFor(() => expect(list()).toEqual(fake.connections.map(({ id }) => id)))
+  late = true
+  created.open()
+  await lists.reached
+  // The list on its way does not know of this.
+  await store.deleteConnection('c_k3v7m2q9ab4x')
+  lists.open()
+  const { id } = await asked
+  expect(list()).toContain(id)
+  expect(list()).toEqual(fake.connections.map((c) => c.id))
+  transfers.open()
+})
+
+test('many who need a new list of the connections at once share it, and one that gets lost says nothing about the next one', async () => {
+  const fake = new FakeEngine()
+  const [created, lost] = [gate(), gate()]
+  let [lists, transfers, breaks] = [0, 0, false]
+  const store = new EngineStore({
+    session: memorySession(),
+    fetch: async (url, init) => {
+      const route = `${init.method} ${url}`
+      const breaksNow = breaks && route === 'GET /v1/connections'
+      if (breaksNow) breaks = false
+      const answer = await fake.fetch(url, init)
+      if (route === 'GET /v1/connections') lists++
+      if (route === 'GET /v1/transfers') transfers++
+      if (route === 'POST /v1/connections') await created.pass()
+      if (breaksNow) {
+        await lost.pass()
+        throw new TypeError('the connection has broken off')
+      }
+      return answer
+    },
+  })
+  stores.push(store)
+  await store.signIn(fake.ticket())
+  const list = () => (store.getState().connections.data ?? []).map(({ id }) => id)
+  const all = () => fake.connections.map(({ id }) => id)
+  await vi.waitFor(() => expect(list()).toEqual(all()))
+  await vi.waitFor(() => expect(transfers).toBe(1))
+
+  const before = all().length
+  const asked = [1, 2, 3, 4].map((n) => store.createConnection({ label: `${n}`, type: 'webdav', root: '', options: { url: `https://${n}.example` } }))
+  await vi.waitFor(() => expect(all()).toHaveLength(before + 4))
+  store.refresh() // its list arrives before all four answers, so each of them needs another one
+  await vi.waitFor(() => expect(list()).toEqual(all()))
+  await vi.waitFor(() => expect(transfers).toBe(2))
+  lists = 0
+  breaks = true
+  created.open()
+  await lost.reached
+  store.refresh()
+  await vi.waitFor(() => expect(transfers).toBe(3))
+  lost.open()
+  await Promise.all(asked)
+  expect(store.getState().connections.error).toBeNull()
+  expect(list()).toEqual(all())
+  expect(lists).toBeLessThan(4)
+})
+
+/** A place where an answer waits until the test lets it go on. */
+function gate() {
+  let [release, reach] = [() => {}, () => {}]
+  const opened = new Promise<void>((resolve) => (release = resolve))
+  const reached = new Promise<void>((resolve) => (reach = resolve))
+  const pass = () => {
+    reach()
+    return opened
+  }
+  return { opened, reached, open: () => release(), pass }
+}
+
 test('only an error that the user has to solve needs the user', () => {
   const waiting = (retryable: boolean) =>
     ({ state: 'waiting', reason: { code: 'remote_error', message: '', retryable } }) as Transfer

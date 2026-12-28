@@ -431,6 +431,19 @@
 - **Result:** 1020 tests of the screens and 30 in a browser pass.
 - **Files:** `ui/src/screens/connections/`, `ui/src/engine/signin.ts`, `ui/src/fake/drafts.ts`
 
+## 2026-12-27 13:27 — Taking connections over from rclone and SSH: the engine and the commands
+- **Done:** `filebridge import rclone` and `import ssh` show what is in `rclone.conf` and `~/.ssh/config`, where each entry leads and what is left out, and save the chosen ones, all or none. The files are only read.
+- **Rules:** no program that a file names is ever started. What makes a connection less safe stays behind. What leads to the same place as a saved connection is not taken twice, so a script can run each week.
+- **Result:** the reader of ssh gives the same as `ssh -G` for 21,000 random files, and that of rclone the same as rclone itself for 200,000.
+- **Open:** servers behind a `ProxyJump` and connections that are built on others, such as `crypt`, are refused with a reason. Both come later.
+- **Files:** `internal/imports/`, `internal/policy/imports.go`, `cmd/filebridge/import.go`
+
+## 2026-12-27 13:27 — Taking connections over from the web screens
+- **Done:** *Connections → Import* finds both files by itself or takes one from another computer, asks for a passphrase once for all servers that use the key, shows the keys of servers with their fingerprints, and checks the new connections at the end.
+- **Result:** 1097 tests of the screens and 38 in a browser pass, also at 360 pixels and with the keyboard alone.
+- **Next:** servers behind another SSH server; renaming and deleting in object stores.
+- **Files:** `ui/src/screens/connections/Import.tsx`, `ImportPreview.tsx`, `imports.ts`, `ui/src/fake/imports.ts`
+
 ## 2026-12-27 13:30 — Moves between two connections, read line by line before their pull requests
 - **Done:** four have read this part side by side and found 38 things, each with a proof. Four others have corrected them, each in a working copy of their own.
 - **Three could lose something:** the numbers and the time of an original were those of an earlier try; whoever took an original off the list that may have the only version of a file could still delete the folder around it with "empty the trash"; and a question that was open deleted a thing of which something new had been found out meanwhile.
@@ -508,7 +521,47 @@
 - **macOS:** the path of a socket has room for only 103 bytes there, so tests take a short one (`testssh.Socket`).
 - **Files:** `internal/queue/{erase,original}.go`, `cmd/filebridge/erase.go`, `internal/rcl/ftp_connection.go`, `ui/src/engine/items.ts`, `ui/src/screens/{files/Lines.tsx,transfers/Actions.tsx,trash/words.ts}`, `ui/src/components/Toast.module.css`
 
+## 2026-12-28 19:27 — New files are written only through the file that was made for them
+- **Done:** on this computer and over SFTP, the content of a copy, its time and its permissions go only into the file that filebridge has made for it, and only that file counts as copied. Before, each step went by the name of the file, which can belong to something else by then if others may write into the folder.
+- **After two attacks on the finished work:** thirteen points, twelve corrected. Four of them were copies that had worked before: on SFTP servers that refuse to describe an open file, on servers that let nobody delete, on disks that number their files anew, and beside a program that has a lease on the new file.
+- **After the review of #25:** some servers give a file its permissions only when it is complete. There, the new version of a file was open to everybody while it arrived. Now nothing of it is written before. Three smaller points beside that.
+- **Left:** a new version gets the permissions of the file that it replaces in that moment, see section 11 of the design.
+- **Result:** all tests of the engine pass with real servers; each of the new tests fails without the change.
+- **Files:** `internal/rcl/{newfile,rights,rights_unix}.go`, `internal/rcl/transfer/{newfiles,verify,replace,mark}.go`
+
 ## 2026-12-28 19:31 — What the review of the sign-in found
 - **Found:** four points of Kody on #24. `connections change --secret client_secret` began a whole sign-in although the connection has no client ID that the secret could belong to. What somebody had begun to type at the prompt for the address became the beginning of the next answer when the browser came back by itself, and an Enter for it agreed to what the next question suggested. On Windows, each typed character of that address was shown twice.
 - **Result:** the first three have tests that fail without the correction. The last one is for a system on which no test runs yet.
 - **Files:** `cmd/filebridge/{signin,connections,trust,longlines_other}.go`
+
+## 2026-12-28 20:14 — A server that is still at work, and Ctrl+D after a sign-in
+- **Found:** a test that failed in 3 of 138 runs was right. If a transfer was taken off the list while the server still moves a folder, the engine asks every 30 seconds how that has ended. The answer "still at it" was taken for an outage, so nothing new began at that connection for a moment, or for up to five seconds if nothing else was going on.
+- **Done:** such an answer to a question says nothing about the connection, for every move and not only for those that were given up. The test looks at the gate of the connection itself now, so it does not depend on luck any more.
+- **Also:** Ctrl+D was not heard at "Press Enter to go on." after a sign-in in the browser (last note of Kody on #24).
+- **Files:** `internal/queue/move.go`, `cmd/filebridge/{longlines_unix,trust}.go`
+
+## 2026-12-28 20:24 — What the review of the sign-in has found
+- **Done:** thirteen of its fourteen points. Ctrl+C right after the browser has come back saves nothing any more: the command deletes the sign-in before anybody looks at it. If the engine does not know a sign-in any more, the command does not claim that nothing was saved. A sign-in lives as long as somebody looks at it. An empty answer of a token server is no refusal.
+- **In the web screens:** a warning about a cancellation stays until the engine has heard all of them; going back to the settings gives up a sign-in that is just beginning; a deleted connection does not come back; an error in closed fields opens them; a move whose list was not read yet does not say that nothing was moved.
+- **Not taken:** old backends still get the new sign-in of Seafile. Nobody can use it up, and without it they would send the password.
+- **Files:** `cmd/filebridge/signin.go`, `internal/connection/drafts.go`, `internal/rcl/signin/refused.go`, `ui/src/screens/{connections,files}`, `ui/src/lib/paths.ts`
+
+## 2026-12-28 23:57 — After the merge of the sign-in and of the new files
+- **New files:** the last review of #25 is in too. A copy that has failed goes only if its name still belongs to it, and a version that gets another group than new files have there is open to nobody in that group.
+- **A test that looked too early:** the empty folder of a refused deletion goes right after the end of the transfer. The test waits for it now; on a slow computer it had seen the folder.
+- **Files:** `internal/rcl/transfer/newfiles.go`, `internal/queue/move_test.go`
+
+## 2026-12-29 00:53 — What the reviews of the import found
+- **Found:** Kody had 29 notes on #26 and CodeRabbit 14, five of them the same. The heaviest: if a script gave two passwords and one of the two connections was there already, the other one was saved with the wrong password, and its server would have got it at the next sign-in. A server key was offered although ssh refuses it, for example because a list revokes it or because ssh is told to look in other lists.
+- **Done:** the lines of a script go by the order of `--only`, what is there already keeps its line, and one line too many or too few saves nothing. A key is offered only if the usual lists of ssh, also the old `known_hosts2`, say nothing against it, and that is asked once more right before the save. `Match canonical` counts as for ssh. A late answer does not bring a deleted connection back into the list, and nobody is checked twice with a wrong password.
+- **After that,** one reader for each of the four corrections tried to break it, and found 16 more points. The first form of the correction for scripts still had two holes.
+- **Left on purpose:** a sign-in that is given up while another request waits for it stays in memory for up to one more hour, closed; and an import without server keys lets waiting transfers try once more.
+- **Result:** each correction has a test that fails without it. 1,223 tests of the screens pass, and those of the commands, the import and the server keys.
+- **macOS:** the tests of the programs did not fit into the time of one computer there, so two share them.
+- **Files:** `cmd/filebridge/import.go`, `internal/imports`, `internal/rcl/{hostkeys,guard,open}.go`, `ui/src/engine/store.ts`, `ui/src/screens/connections/{imports.ts,ImportPreview.tsx,ImportRow.tsx,Import.tsx,index.tsx}`
+
+## 2026-12-29 01:11 — The second look of Kody at the import
+- **Found:** six points in the corrections, five of them right. If a list of ssh could not be read, a key of another list was offered, although the unread one can revoke it. A server for which ssh looks only in `known_hosts` got a key from the old second list. An import that was given up still read all lists while others waited. If several answers needed a new list of the connections at once, each asked for its own, and one that got lost put its error beside a newer list.
+- **Not taken:** to read standard input also if nothing is missing. A script whose input stays open, such as one over ssh, would wait for ever. The manual says now when the lines are not read.
+- **Result:** each correction has a test that fails without it; 1,224 tests of the screens pass, and all of the import with the race detector.
+- **Files:** `internal/imports/{keys,takeover}.go`, `internal/imports/sshconfig/sshconfig.go`, `ui/src/engine/store.ts`

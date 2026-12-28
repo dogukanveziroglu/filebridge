@@ -735,8 +735,10 @@ test('if the list of what has failed does not answer once, the line says the rea
   const noAnswer = new EngineError({ code: 'engine_unreachable', message: 'the engine does not answer', retryable: true })
   vi.spyOn(store.client, 'transferItems').mockRejectedValueOnce(noAnswer)
   await step(8)
-  await says('Nothing was moved')
-  expect((await line()).textContent).not.toContain('Change its rights')
+  // One that has failed can have been in the trash, and only the list knows that.
+  await says('0 of 1 entry moved')
+  expect((await line()).textContent).not.toContain('Nothing was moved')
+  await says('Nothing was moved: ')
   await says('Change its rights, and try again')
 })
 

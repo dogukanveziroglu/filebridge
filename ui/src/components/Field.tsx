@@ -165,19 +165,21 @@ export interface RadioOption {
 export function RadioGroup({
   labelledBy,
   describedBy,
+  required = false,
   options,
   value,
   onChange,
 }: {
   labelledBy: string
   describedBy?: string | undefined
+  required?: boolean
   options: readonly RadioOption[]
   value: string
   onChange: (value: string) => void
 }) {
   const id = useId()
   return (
-    <div role="radiogroup" aria-labelledby={labelledBy} aria-describedby={describedBy} className={styles['radios']}>
+    <div role="radiogroup" aria-labelledby={labelledBy} aria-describedby={describedBy} aria-required={required} className={styles['radios']}>
       {options.map((option, n) => (
         <div key={option.value} className={styles['toggle']}>
           <input

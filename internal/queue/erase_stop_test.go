@@ -435,13 +435,17 @@ func TestServerAtWorkHoldsUpNobody(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			time.Sleep(time.Minute)
+			time.Sleep(time.Minute + 500*time.Millisecond) // so no file arrives in the moment in which somebody asks
 			b.files.waiting("put")
 			for tr = b.create("", at(there, "copies"), at(here, "small")); tr.State != wire.TransferFinished; tr = b.get(tr.ID) {
-				if isWaiting(tr) {
+				b.mu.Lock()
+				g := b.gates[there]
+				isShut := g != nil && g.reason != nil // only until the next file has arrived, but nothing new begins meanwhile
+				b.mu.Unlock()
+				if isShut || isWaiting(tr) {
 					t.Fatalf("%s: the others wait after %d: %+v", how, tr.Files.Done, tr.Reason)
 				}
-				time.Sleep(500 * time.Millisecond)
+				time.Sleep(50 * time.Millisecond)
 			}
 			if b.count("SELECT count(*) FROM uploads") == 0 {
 				t.Errorf("%s: the server is not at work any more", how)

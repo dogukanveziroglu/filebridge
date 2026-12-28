@@ -743,32 +743,25 @@ func (s *Service) finishMove(r *run, t transfer, it item, u upload, again, ask b
 	}
 }
 
-// askMove calls Move for an upload. again and ask are those of Move.
+// askMove calls Move for an upload. again and ask are those of Move. If it only asks, and the server can still be at the move, that says
+// nothing about the connection, which has just answered other questions. So the others need not wait for that.
 func (s *Service) askMove(r *run, it item, u upload, again, ask bool) error {
 	defer s.alive(r)
-	return s.ask(s.ctx, r, func() error {
-		return s.files.Move(s.ctx, Move{
-			Item: u.Item, Connection: u.Source.Connection, From: u.Source.Path, To: u.Target.Path, Kind: it.entryKind(), Again: again, Ask: ask,
-		})
-	}, u.Source.Connection)
-}
-
-// askTried asks how a move has ended that was given up. As long as the server can still be at it, that says nothing about
-// the connection, which has just answered other questions. So the others need not wait for that.
-func (s *Service) askTried(r *run, it item, u upload) error {
 	var atWork error
 	err := s.ask(s.ctx, r, func() error {
 		err := s.files.Move(s.ctx, Move{
-			Item: u.Item, Connection: u.Source.Connection, From: u.Source.Path, To: u.Target.Path, Kind: it.entryKind(), Again: true, Ask: true,
+			Item: u.Item, Connection: u.Source.Connection, From: u.Source.Path, To: u.Target.Path, Kind: it.entryKind(), Again: again, Ask: ask,
 		})
-		if errors.Is(err, ErrAtWork) {
+		if ask && errors.Is(err, ErrAtWork) {
 			atWork, err = err, nil
 		}
 		return err
 	}, u.Source.Connection)
-	s.alive(r)
 	return cmp.Or(err, atWork)
 }
+
+// askTried asks how a move has ended that was given up.
+func (s *Service) askTried(r *run, it item, u upload) error { return s.askMove(r, it, u, true, true) }
 
 // isStillThere is for the answer that something has the new name, some time after the move. It reports
 // whether the thing is certainly at its old place. In the trash, nobody else uses the new name.

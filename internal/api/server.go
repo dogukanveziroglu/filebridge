@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
@@ -24,11 +25,25 @@ import (
 const (
 	helloPath   = "/v1/hello"
 	sessionPath = "/v1/ui/session"
+	importsPath = "/v1/imports"
 	bodyLimit   = 5 * time.Second // for receiving a body
 )
 
-// MaxBody is the size of the largest request body, in bytes.
-const MaxBody = 1 << 20
+const (
+	maxBody = 1 << 20
+	// MaxImport is the size of the largest file that a client can send for an import, in bytes. The engine reads no larger
+	// one by itself either.
+	MaxImport  = 1 << 20
+	importRest = 64 << 10 // for the password, and what is around it
+)
+
+// MaxBody returns the size of the largest body that a request with this path can have, in bytes.
+func MaxBody(path string) int {
+	if path == importsPath {
+		return base64.StdEncoding.EncodedLen(MaxImport) + importRest
+	}
+	return maxBody
+}
 
 type server struct {
 	Config
@@ -80,9 +95,10 @@ func readBody(w http.ResponseWriter, r *http.Request) error {
 	if r.ContentLength == 0 {
 		return nil
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBody))
+	largest := MaxBody(r.URL.Path)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(largest)))
 	if errors.As(err, new(*http.MaxBytesError)) {
-		return wire.Errorf(wire.CodeBadRequest, "the request body is larger than %d bytes", MaxBody)
+		return wire.Errorf(wire.CodeBadRequest, "the request body is larger than %d bytes", largest)
 	}
 	if err != nil {
 		return wire.Errorf(wire.CodeBadRequest, "cannot read the request body: %w", err)

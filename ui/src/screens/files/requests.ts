@@ -1,7 +1,8 @@
 import { isTemporary, isTrash } from '../../engine/trash'
 import type { Entry, Location, NewTransfer, Source } from '../../engine/types'
+import { isWithin } from '../../lib/paths'
 import { visibleText } from '../../lib/text'
-import { isWithin, samePlace } from './place'
+import { samePlace } from './place'
 import type { Row } from './rows'
 import type { Rule, SafeRule } from './saved'
 

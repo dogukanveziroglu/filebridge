@@ -24,8 +24,9 @@ type fakeDrafts struct {
 	refuse  map[string]error // for answers and addresses, once
 	hurry   bool             // the next answer comes too late, because the step is over
 	deleted bool
-	saved   bool  // the draft is done at the next look
+	saved   bool  // the draft is done
 	noEnd   error // the answer when a client gives the draft up, if set
+	looks   int
 }
 
 func question(name string, kind wire.QuestionKind, preset string, choices ...string) wire.Draft {
@@ -103,6 +104,7 @@ func (f *fakeDrafts) CreateDraft(ctx context.Context, n wire.NewDraft) (wire.Dra
 func (f *fakeDrafts) Draft(string) (wire.Draft, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.looks++
 	d, err := f.now()
 	if d.State == wire.DraftWorking {
 		f.at++
@@ -155,7 +157,10 @@ func (f *fakeDrafts) RetryDraft(_ context.Context, _ string, a wire.DraftStep) (
 func (f *fakeDrafts) DeleteDraft(string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	_, err := f.now()
+	d, err := f.now()
+	if d.State == wire.DraftDone {
+		return wire.Errorf(wire.CodeChanged, "it is saved already")
+	}
 	f.deleted = true
 	return cmp.Or(f.noEnd, err)
 }

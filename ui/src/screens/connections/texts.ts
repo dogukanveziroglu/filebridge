@@ -146,7 +146,7 @@ const people = ['user', 'username', 'email', 'account', 'apple_id']
  * Where a connection leads, as people write it: "backup@192.0.2.10:2222". It is empty for a
  * provider with a single address, whose name already says it.
  */
-export function serverOf({ options }: Connection): string {
+export function serverOf({ options }: Pick<Connection, 'options'>): string {
   const first = (names: readonly string[]) => names.map((name) => options[name]?.value).find(Boolean) ?? ''
   const place = first(places)
   const person = first(people)

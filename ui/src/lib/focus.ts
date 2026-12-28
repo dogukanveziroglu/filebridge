@@ -38,3 +38,31 @@ export function useKeptFocus(box: RefObject<HTMLElement | null>, next: (near: El
     }
   }, [box])
 }
+
+/**
+ * Brings what the keys have reached into sight once more when the rows around it have their real height. A row that was out of sight only
+ * has the height that the style sheet expects (`content-visibility`), and the browser scrolls to where it would be with that.
+ */
+export function useFocusInSight(box: RefObject<HTMLElement | null>): void {
+  useEffect(() => {
+    const element = box.current
+    if (!element) return
+    let frame = 0
+    const follow = ({ target }: FocusEvent) => {
+      cancelAnimationFrame(frame)
+      let left = 3 // that can bring other rows into sight, which get another height too
+      const look = () => {
+        if (!(target instanceof HTMLElement) || target !== document.activeElement || !target.matches(':focus-visible')) return
+        target.scrollIntoView({ block: 'nearest' })
+        left -= 1
+        if (left > 0) frame = requestAnimationFrame(look)
+      }
+      frame = requestAnimationFrame(look)
+    }
+    element.addEventListener('focusin', follow)
+    return () => {
+      cancelAnimationFrame(frame)
+      element.removeEventListener('focusin', follow)
+    }
+  }, [box])
+}

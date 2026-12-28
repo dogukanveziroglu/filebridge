@@ -141,7 +141,7 @@ export const knownQuestions: readonly string[] = Object.keys(known)
 /** The words for a question. One that is not known shows the text of the provider, so a new version of rclone works too. */
 export function wordsFor(type: string, question: Question): Words {
   const { name, title, help } = question
-  const own = known[`${type} ${name}`] ?? known[name]
+  const own = entryOf(known, `${type} ${name}`) ?? entryOf(known, name)
   if (!own) {
     return { title: visibleText(title) || 'The service has a question', help: visibleLines(help), field: 'Answer', choices: {}, code: false }
   }
@@ -160,7 +160,7 @@ export function labelledChoices({ kind, choices }: Question, words: Words): (Lab
   const all = choices.length > 0 || kind !== 'yes_no' ? choices : [choice('true', 'Yes'), choice('false', 'No')]
   const names = all.map(({ value, help }) => help.trim().split('\n', 1)[0] || value)
   return all.map(({ value, help }) => {
-    const own = words.choices[value]
+    const own = entryOf(words.choices, value)
     if (own) return { value, ...own }
     const [first = '', ...rest] = help.trim().split('\n')
     const twice = names.filter((name) => name === first).length > 1
@@ -170,6 +170,9 @@ export function labelledChoices({ kind, choices }: Question, words: Words): (Lab
 }
 
 const choice = (value: string, help: string): Choice => ({ value, help })
+
+/** The key comes from a provider, and every object has something called "constructor". */
+const entryOf = <T>(table: Readonly<Partial<Record<string, T>>>, key: string): T | undefined => (Object.hasOwn(table, key) ? table[key] : undefined)
 
 /** Text of a provider with its own line breaks. */
 const visibleLines = (text: string) => text.trim().split(/\r?\n/).map(visibleText).join('\n')

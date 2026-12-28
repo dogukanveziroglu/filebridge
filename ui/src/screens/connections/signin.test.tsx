@@ -8,6 +8,7 @@ import { EngineProvider } from '../../engine/hooks'
 import { EngineStore } from '../../engine/store'
 import { FakeEngine } from '../../fake/engine'
 import { memorySession } from '../../test/engine'
+import { giveUp } from './giveUp'
 
 let fake: FakeEngine
 let store: EngineStore
@@ -154,6 +155,7 @@ test('questions come one at a time, with words of our own and the note of the se
   browser(true)
   await heading('Which files?')
   const group = screen.getByRole('radiogroup', { name: 'Which files?' })
+  expect(group.getAttribute('aria-required')).toBe('true')
   expect(within(group).getAllByRole('radio')).toHaveLength(7)
   // Only what the engine takes is offered.
   expect(screen.queryByLabelText('Something else')).toBeNull()
@@ -403,6 +405,31 @@ test('nobody has answered for too long, and later the engine has forgotten it', 
   expect(sent.filter(({ route }) => route === 'POST /v1/drafts').map(({ body }) => body)).toHaveLength(2)
   browser(true)
   await heading('Which files?')
+})
+
+test('whoever goes back to the settings while a new sign-in begins stays there', async () => {
+  await begin('onedrive')
+  await user.click(button('Continue'))
+  await screen.findByRole('link', { name: 'Open the sign-in page' })
+  fake.drafts.forget()
+  look()
+  await heading('This sign-in is over')
+  const create = store.client.createDraft.bind(store.client)
+  let goOn = () => {}
+  const made = new Promise<void>((resolve) => (goOn = resolve))
+  vi.spyOn(store.client, 'createDraft').mockImplementationOnce(async (...what) => {
+    const draft = await create(...what)
+    await made
+    return draft
+  })
+  await user.click(button('Start again'))
+  await waitFor(() => expect(fake.drafts.ids).toHaveLength(1))
+  await user.click(button('Back to the settings'))
+  await screen.findByLabelText('Name (required)')
+  goOn()
+  await waitFor(() => expect(fake.drafts.ids).toEqual([]))
+  expect(screen.getByLabelText('Name (required)')).toBeDefined()
+  expect(new URLSearchParams(window.location.search).get('draft')).toBeNull()
 })
 
 test('a step that another window has answered leads to the next one', async () => {
@@ -810,12 +837,15 @@ test('after a cancel the focus is where the way began', async () => {
   await user.click(button('Cancel'))
   await waitFor(() => expect(document.activeElement).toBe(button('Add connection')))
 
-  // Not there, if the next way ends with the back button.
+  // Not on "Import", which was left without one before.
+  await user.click(button('Import'))
+  await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(document.activeElement).toBe(button('Import')))
   await user.click(button('Add connection'))
   await screen.findByRole('heading', { name: 'New connection' })
   act(() => navigate('connections', {})) // the back button
   await screen.findByRole('listitem', { name: 'Work files' })
-  expect(document.activeElement).not.toBe(button('Add connection'))
+  expect(document.activeElement).not.toBe(button('Import'))
   await user.click(button('Sign in again to Work files'))
   await user.click(await screen.findByRole('button', { name: 'Cancel' }))
   const work = await screen.findByRole('listitem', { name: 'Work files' })
@@ -917,6 +947,24 @@ test('a new client id can come without a secret, and then the old one is gone', 
   const { options } = (await saved(work.label)) ?? {}
   expect(options).toMatchObject({ client_id: { value: 'public-id' }, token: { set: true } })
   expect(options).not.toHaveProperty('client_secret')
+})
+
+test('what is wrong with a new client id is shown also if its fields were closed', async () => {
+  act(() => navigate('connections', { sign_in: known('onedrive').id }))
+  open()
+  const title = await screen.findByText('Sign in with another client id or secret')
+  await user.click(title)
+  await user.type(screen.getByLabelText('Client secret'), 'hush')
+  const box = title.closest('details')
+  for (const _ of ['at first', 'and once more']) {
+    await user.click(title)
+    expect(box?.open).toBe(false)
+    await user.click(button('Continue'))
+    expect(box?.open).toBe(true)
+    expect(document.activeElement).toBe(screen.getByLabelText('Client ID'))
+    expect(screen.getByText('Enter the client id that belongs to the secret.')).toBeDefined()
+  }
+  expect(sent).toEqual([])
 })
 
 test('a client id that has stopped working: the button asks for another one', async () => {
@@ -1236,6 +1284,26 @@ test('a cancellation that the engine does not hear is said again until it does',
     expect(work.fails).toBeDefined()
     await pass(60_000)
     expect(sent.filter(({ route }) => route.startsWith('DELETE'))).toHaveLength(1)
+  })
+})
+
+test('the warning about cancellations stays until the engine has heard the last one', async () => {
+  open()
+  await withClock(async (_, pass) => {
+    const deaf = new Set(['d_1', 'd_2'])
+    vi.spyOn(store.client, 'deleteDraft').mockImplementation(async (id) => {
+      if (deaf.has(id)) throw unreachable()
+    })
+    void giveUp(store, 'd_1')
+    void giveUp(store, 'd_2')
+    await waitFor(() => expect(notHeard()).not.toBeNull())
+    deaf.delete('d_2')
+    await pass(6_000)
+    expect(screen.getByText('The sign-in is given up. It does not count any more.')).toBeDefined()
+    expect(notHeard()).not.toBeNull()
+    deaf.delete('d_1')
+    await pass(6_000)
+    expect(notHeard()).toBeNull()
   })
 })
 

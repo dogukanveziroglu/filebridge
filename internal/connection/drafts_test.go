@@ -384,6 +384,26 @@ func TestDraftLivesWithItsAnswers(t *testing.T) {
 	})
 }
 
+// A page can stay open at a sign-in that has failed. As long as somebody looks at it now and then, it can be tried again.
+func TestDraftLivesWithItsLooks(t *testing.T) {
+	draftTest(t, func(t *testing.T, s *Service, f *fake, p *fakeSetup) {
+		f.addErr = wire.Errorf(wire.CodeRemoteError, "x")
+		p.next <- theEnd
+		view := newDraft(t, s)
+		wantState(t, view, nil, wire.DraftFailed, 0)
+		d := s.drafts.byID[view.ID]
+		for range 3 {
+			time.Sleep(59 * time.Minute)
+			look(t, s, view.ID, wire.DraftFailed)
+		}
+		s.forget(d) // the time was over in the moment in which somebody looked
+		look(t, s, view.ID, wire.DraftFailed)
+		time.Sleep(61 * time.Minute)
+		_, err := s.Draft(view.ID)
+		wantCode(t, err, wire.CodeNotFound)
+	})
+}
+
 // Somebody can set the clock of the computer back while a draft waits. Only the monotonic part of a time does not care about
 // that. In the world of synctest no time has one, so this test runs in the real one.
 func TestLimitOfADraftWithoutTheClock(t *testing.T) {

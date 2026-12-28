@@ -1,0 +1,53 @@
+# A sample. No server in it exists.
+Include conf.d/*.conf
+Include missing/*.conf
+
+Host nas nas.example !bad.example
+    HostName 192.0.2.10
+    User "me too"
+    Port=2222
+    IdentityFile ~/.ssh/id_nas
+    IdentityFile %d/.ssh/second_%h_%r
+    IdentitiesOnly yes
+
+Host jump
+    HostName jump.example
+    ProxyJump hop1,me@hop2:2200
+Host cmd
+    ProxyCommand /usr/bin/nc -X 5 -x 127.0.0.1:9050 %h %p
+Host cert
+    CertificateFile ~/.ssh/id-cert.pub
+Host krb
+    GSSAPIAuthentication yes
+    IdentityFile none
+Host *.wild
+    HostName %h.internal.example
+    User wild
+Match host exec1 exec "touch ran"
+    User fromexec
+Match originalhost web* user me
+    Port 8022
+Match originalhost web1
+    User web
+Host env
+    IdentityFile ${FBKEY}/key
+    IdentityAgent SSH_AUTH_SOCK
+Host weak
+    Ciphers +aes128-cbc
+    KexAlgorithms diffie-hellman-group1-sha1
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null
+    HostKeyAlias realname
+    HostKeyAlgorithms +ssh-rsa
+Host none
+    IdentityFile none
+    ProxyJump none
+Host V6
+    HostName 2001:db8::1
+Host *
+    User fallback
+    Port 99
+    ServerAliveInterval 30
+    IdentityFile ~/.ssh/id_all
+Host inc
+    User included

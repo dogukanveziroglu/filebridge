@@ -2,9 +2,10 @@
 
 Çalışma adı `filebridge` (değiştirilebilir).
 Durum (2026-12-28): Aşama 1 sürüyor. Motor, komut satırı ve web ekranları Linux ile macOS'ta kopyalıyor, taşıyor
-(iki bağlantı arasında da), çöpe atıyor, çöpü kalıcı boşaltıyor ve dosya değiştiriyor (eskisi çöpe gider). Sırada:
-tarayıcıyla oturum açma, rclone ve SSH ayarlarını içe aktarma, S3 gibi nesne depolarında taşıma ve silme, disk
-olarak bağlama. Aşama 0'dan File Provider denemesi duruyor, çünkü Xcode ister.
+(iki bağlantı arasında da), çöpe atıyor, çöpü kalıcı boşaltıyor ve dosya değiştiriyor (eskisi çöpe gider). Bulut
+servislerine tarayıcıda oturum açılıyor, rclone ve SSH ayarları içe aktarılıyor. Sırada: başka bir SSH sunucusunun
+arkasındaki sunucular, S3 gibi nesne depolarında taşıma ve silme, disk olarak bağlama, şifreli klasörler, eşitleme.
+Aşama 0'dan File Provider denemesi duruyor, çünkü Xcode ister.
 
 ## Verilen kararlar
 

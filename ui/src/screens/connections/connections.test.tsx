@@ -503,6 +503,35 @@ test('a new connection that does not work can be entered again, without its pass
   expect(fake.connections.at(-1)?.id).not.toBe(first)
 })
 
+test('an imported connection that has never worked can be corrected like one that was typed in', async () => {
+  await show()
+  await user.click(button('Import'))
+  await user.click(await screen.findByRole('button', { name: /^rclone/ }))
+  await user.type(await screen.findByLabelText('Password of the rclone configuration'), 'open{Enter}')
+  await user.type(await screen.findByLabelText('Password of old web host'), 'hunter2')
+  await user.click(button(/^Import \d+ connections$/))
+  await screen.findByRole('group', { name: 'Imported connections' })
+  const broken = await row('old web host')
+  const before = fake.connections.find((each) => each.label === 'old web host')
+  // Nobody has seen yet that it does not work.
+  expect(within(broken).queryByRole('button', { name: 'Change the settings' })).toBeNull()
+  const refused = new EngineError({ code: 'remote_auth_failed', message: 'wrong password', retryable: false })
+  vi.spyOn(store.client, 'check').mockRejectedValueOnce(refused)
+  await user.click(button('Check old web host', broken))
+  // The password alone can be new, too.
+  await within(broken).findByRole('button', { name: 'Enter a new password' })
+  await user.click(button('Change the settings', broken))
+  await screen.findByRole('heading', { name: 'Saving replaces “old web host”' })
+  await fillIn('Server', 'new.example.com')
+  await fillIn('Password', 'right')
+  await user.click(button('Save and check'))
+  await within(await row('old web host')).findByText('Works')
+  const after = fake.connections.filter((each) => each.label === 'old web host')
+  expect(after).toHaveLength(1)
+  expect(after[0]?.id).not.toBe(before?.id)
+  expect(after[0]?.options['host']).toEqual({ value: 'new.example.com' })
+})
+
 test('a way that ends without a new connection leads back to where it began', async () => {
   await show()
   await user.click(button('Add connection'))

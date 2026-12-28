@@ -96,6 +96,44 @@ func TestUnknownServerGetsNoLogin(t *testing.T) {
 }
 
 // Wrappers first open a path as a file. The connection for that must not stay open.
+// rclone would open the two for ever and fill the memory.
+func TestCircleOfReferencesEnds(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	s.add("c_one", "alias", map[string]string{"remote": "c_two:x"})
+	s.add("c_two", "alias", map[string]string{"remote": "c_one:x"})
+	s.add("c_left", "union", map[string]string{"upstreams": "c_right:x c_right:y"})
+	s.add("c_right", "combine", map[string]string{"upstreams": "x=c_left:x y=c_left:y"})
+	for _, id := range []string{"c_one", "c_left"} {
+		wantCode(t, openOnly(r, id), wire.CodeOptionInvalid)
+	}
+	// A long chain that ends is fine.
+	s.add("c_0", "local", nil)
+	for n := range maxNested - 1 {
+		s.add(fmt.Sprintf("c_%d", n+1), "alias", map[string]string{"remote": fmt.Sprintf("c_%d:%s", n, t.TempDir())})
+	}
+	if err := openOnly(r, fmt.Sprintf("c_%d", maxNested-1)); err != nil {
+		t.Error(err)
+	}
+}
+
+// A union opens all its folders at once.
+func TestLimitOfBackendsThatOpenAtOnce(t *testing.T) {
+	var o opening
+	var opened atomic.Int32
+	var all sync.WaitGroup
+	for range 2 * maxNested {
+		all.Go(func() {
+			if _, ok := o.saw("c_one", "local"); ok {
+				opened.Add(1)
+			}
+		})
+	}
+	all.Wait()
+	if opened.Load() != maxNested || len(o.connections) != maxNested {
+		t.Errorf("%d may open, %d are noted", opened.Load(), len(o.connections))
+	}
+}
+
 func TestLeftoverBackendsAreClosed(t *testing.T) {
 	r, s := testRuntime(t, nil)
 	server := trustedServer(t, s, "c_ssh", testssh.Config{})

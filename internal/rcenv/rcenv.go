@@ -1,5 +1,5 @@
 // Package rcenv removes rclone's variables from the environment before rclone is
-// initialised. Import it for its side effect only, first in every program and test
+// initialised. Import it for this side effect first in every program and test
 // binary that links rclone. See docs/design/engine.md, section 4, "Environment".
 //
 // It must import nothing but os and strings. Go initialises packages that are ready in
@@ -12,7 +12,13 @@ import (
 	"strings"
 )
 
+// UserConfig is what the user has set RCLONE_CONFIG to: the path of a configuration of rclone, or
+// "". It is only for the command that takes connections over from there. The rclone inside of this
+// program never reads that file.
+var UserConfig string
+
 func init() {
+	UserConfig = os.Getenv("RCLONE_CONFIG")
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
 		if unwanted(name) {

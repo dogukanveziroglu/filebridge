@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -330,12 +329,11 @@ func TestAnswerThatIsNoJSON(t *testing.T) {
 // Whoever has one of these addresses can read or write a file without a sign-in. The error of a lost connection repeats it, and rclone
 // also writes some of them to its log.
 func TestKeysInAddressesStayOut(t *testing.T) {
-	r, s := testRuntime(t, nil)
 	var log lockedBuffer
+	r, s := runtimeWithLog(t, &log, nil)
 	ci := fs.GetConfig(context.Background())
 	defer func(l fs.LogLevel) { ci.LogLevel = l }(ci.LogLevel)
 	ci.LogLevel = fs.LogLevelDebug
-	r.log = r.redactor.Handler(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	serveAll(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		switch path := r.URL.Path; {
@@ -482,6 +480,9 @@ func TestTokenServerInTroubleAfterTheBrowser(t *testing.T) {
 		{401, `{"error":"invalid_client","error_description":"y"}`, refused, "the service does not accept the client id; use one of your own, and check its secret: y (invalid_client)"},
 		{400, `{"sub_error":20152,"error_description":"the code has expired","error":1101}`, refused, "the service does not accept the sign-in (1101)"},
 		{401, `{"message":"no"}`, refused, "the service does not accept the sign-in"},
+		{400, `{}`, trouble, "(400 Bad Request)"},
+		{401, `null`, trouble, "(401 Unauthorized)"},
+		{401, `"no"`, trouble, "(401 Unauthorized)"},
 	} {
 		cloud.Handle("api.dropboxapi.com", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")

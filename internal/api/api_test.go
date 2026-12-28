@@ -40,6 +40,7 @@ type fake struct {
 	delay   time.Duration // the time that Create, Files and Trust need
 	files   func(ctx context.Context, id, path string) (wire.Listing, error)
 	check   wire.Check
+	imports fakeImports
 	err     error
 }
 

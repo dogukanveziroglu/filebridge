@@ -298,8 +298,9 @@ func (a *access) isOver() bool {
 	return a.storage.signIns[a.section] != a.signIn
 }
 
-// get reads an option. A backend whose time is over does not get the new sign-in. It could renew it, and with many services
-// that ends the one in the store.
+// get reads an option. A backend whose time is over does not get the new token. It could renew it, and with many services that ends
+// the one in the store. Nobody renews the other kinds of sign-ins, such as the one of Seafile, and without it a backend would send
+// the password in its place.
 func (a *access) get(key string, from configmap.Getter) (string, bool) {
 	if key != config.ConfigToken {
 		return from.Get(key)

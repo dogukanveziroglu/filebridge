@@ -47,7 +47,8 @@ export function useDraftKeeper(query: URLSearchParams): DraftKeeper {
 
   return useMemo(() => {
     const here = Object.fromEntries(new URLSearchParams(page.address))
-    const isHere = () => visible.current === page
+    // Somebody can also have gone back from a draft to the settings, which have the same address but for the draft.
+    const isHere = () => visible.current === page && open.current === id
     return {
       id,
       isHere,

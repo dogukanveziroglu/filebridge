@@ -10,6 +10,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/api"
 	"github.com/dogukanveziroglu/filebridge/internal/connection"
+	imported "github.com/dogukanveziroglu/filebridge/internal/imports"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/catalog"
@@ -23,6 +24,7 @@ import (
 type realCore struct {
 	catalog.Catalog
 	*connection.Service
+	imports
 	runtime *rcl.Runtime
 	db      *state.DB
 	queue   *queue.Service
@@ -30,6 +32,9 @@ type realCore struct {
 	// using makes sure that no connection is deleted while a new transfer begins to use it.
 	using sync.RWMutex
 }
+
+// imports is a name for the embedded field, because connection.Service has the same one.
+type imports = *imported.Service
 
 // startCore starts rclone and then the queue, which goes on with its transfers at once. own returns
 // the places of the engine itself, which no transfer may touch.
@@ -49,6 +54,9 @@ func startCore(cfg rcl.Config, stateDir string, own func() []string) (core, erro
 		return nil, errors.Join(err, c.Close())
 	}
 	c.Service = connection.New(cfg.Store, runtimeOf{c.runtime}, catalog.Catalog{}, c.queue)
+	c.imports = imported.New(imported.Config{
+		Store: cfg.Store, Connections: c.Service, Runtime: c.runtime, Catalog: catalog.Catalog{}, Redactor: cfg.Redactor,
+	})
 	return c, nil
 }
 
@@ -114,6 +122,16 @@ func (c *realCore) Trust(ctx context.Context, challengeID, decision string) erro
 		c.queue.Recheck()
 	}
 	return err
+}
+
+// TakeOver also lets transfers go on that wait for the answer about a server key, which can have come
+// with the import.
+func (c *realCore) TakeOver(ctx context.Context, id string, choice wire.ImportChoice) (wire.Imported, error) {
+	done, err := c.imports.TakeOver(ctx, id, choice)
+	if err == nil {
+		c.queue.Recheck()
+	}
+	return done, err
 }
 
 func (c *realCore) Transfers() api.Transfers { return &transfers{c.queue, c, c.queue} }

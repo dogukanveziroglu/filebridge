@@ -64,6 +64,27 @@ func (m *Memory) Add(c Connection) error {
 	return nil
 }
 
+// AddAll implements Store.
+func (m *Memory) AddAll(connections []Connection, keys []TrustedKey) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	added := make(map[string]Connection, len(connections))
+	for _, c := range connections {
+		_, exists := m.connections[c.ID]
+		if _, twice := added[c.ID]; exists || twice {
+			return wire.Errorf(wire.CodeInternal, "connection %q exists already", c.ID)
+		}
+		added[c.ID] = copyConnection(c)
+	}
+	maps.Copy(m.connections, added)
+	for _, key := range keys {
+		if _, trusted := m.keys[key.Address]; !trusted {
+			m.keys[key.Address] = key
+		}
+	}
+	return nil
+}
+
 // Delete implements Store.
 func (m *Memory) Delete(id string) error {
 	m.mu.Lock()

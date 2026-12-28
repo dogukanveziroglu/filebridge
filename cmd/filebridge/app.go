@@ -88,7 +88,7 @@ func (a *app) rootCommand() *cobra.Command {
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 	},
 		a.initCommand(), a.engineCommand(), a.statusCommand(), a.uiCommand(), a.providersCommand(),
-		a.connectionsCommand(), a.lsCommand(), a.trustCommand(),
+		a.connectionsCommand(), a.importCommand(), a.lsCommand(), a.trustCommand(),
 		a.cpCommand(), a.mvCommand(), a.renameCommand(), a.rmCommand(), a.mkdirCommand(),
 		a.trashCommand(), a.transfersCommand())
 	root.PersistentFlags().StringVar(&a.home, "home", "", "keep all files of the engine below this `folder` (default $FILEBRIDGE_HOME, or the standard folders of the system)")
@@ -212,6 +212,12 @@ func (a *app) report(ctx context.Context, err error) int {
 	isOption := e.Code == wire.CodeOptionInvalid || e.Code == wire.CodeOptionDenied
 	if isOption && e.Details != nil && !strings.Contains(e.Message, e.Details.Field) {
 		say(a.errOut, "This is about the option: %s\n", e.Details.Field)
+	}
+	if e.Details != nil && e.Details.Entry != "" && !strings.Contains(e.Message, e.Details.Entry) {
+		say(a.errOut, "This is about the entry: %s\n", e.Details.Entry)
+	}
+	if e.Details != nil && e.Details.Line > 0 && !strings.Contains(e.Message, fmt.Sprint("line ", e.Details.Line)) {
+		say(a.errOut, "This is about line %d of the file.\n", e.Details.Line)
 	}
 	if e.Details != nil && e.Details.Transfer != "" {
 		say(a.errOut, "The other transfer: %s\n", a.command("transfers", e.Details.Transfer))

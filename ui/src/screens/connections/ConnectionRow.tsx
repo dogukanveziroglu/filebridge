@@ -18,6 +18,7 @@ export function ConnectionRow({
   provider,
   checked,
   arrived,
+  fresh = false,
   onSeen,
   onOpen,
   onCheck,
@@ -33,6 +34,8 @@ export function ConnectionRow({
   checked: Checked | undefined
   /** It was added just now, so the user is taken to it. `onSeen` ends that. */
   arrived: boolean
+  /** It has just come from another program. */
+  fresh?: boolean
   onSeen: () => void
   onOpen: () => void
   onCheck: () => void
@@ -71,6 +74,7 @@ export function ConnectionRow({
       <div className={styles['what']}>
         <h2>
           <Name>{label}</Name>
+          {fresh && <Badge tone="accent">New</Badge>}
         </h2>
         <div className={styles['where']}>
           {!builtIn && <span>{provider}</span>}

@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { useRef } from 'react'
 import { expect, test, vi } from 'vitest'
-import { useKeptFocus } from './focus'
+import { useFocusInSight, useKeptFocus } from './focus'
 
 const next = vi.fn<(near: Element) => HTMLElement | null>((near) => near.closest('li'))
 
@@ -62,4 +62,30 @@ test('it stays alone when the focus is somewhere else, or when nothing took it a
   await act(async () => {})
   expect(document.activeElement).toBe(document.body)
   expect(next).not.toHaveBeenCalled()
+})
+
+test('what the keys have reached comes into sight again when the rows have their real height, unless the focus has gone on', async () => {
+  const seen = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(function (this: HTMLElement) {
+    shown.push(this.textContent ?? '')
+  })
+  const shown: string[] = []
+  function Long() {
+    const box = useRef<HTMLDivElement>(null)
+    useFocusInSight(box)
+    return (
+      <div ref={box}>
+        <button type="button">first</button>
+        <button type="button">last</button>
+      </div>
+    )
+  }
+  const { unmount } = render(<Long />)
+  focus('first')
+  focus('last')
+  await waitFor(() => expect(shown).toEqual(['last', 'last', 'last']))
+  focus('first')
+  unmount()
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  expect(shown).toHaveLength(3)
+  seen.mockRestore()
 })

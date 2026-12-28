@@ -76,6 +76,7 @@ type draft struct {
 	patience *time.Timer        // until nobody has answered in time
 	until    time.Time          // when that is; not view.ExpiresAt, which moves if somebody sets the clock of the computer
 	end      *time.Timer        // until the draft is forgotten
+	alive    time.Time          // the last sign of life
 }
 
 var errDraftOver = wire.Errorf(wire.CodeNotFound, "this sign-in is over; begin again")
@@ -182,12 +183,13 @@ func (s *Service) Draft(id string) (wire.Draft, error) {
 	if !ok {
 		return wire.Draft{}, errDraftOver
 	}
-	return d.look(), nil
+	return s.look(d), nil
 }
 
 // look returns the draft for a client. The caller holds the lock.
-func (d *draft) look() wire.Draft {
-	d.looked, d.seen = time.Now(), true
+func (s *Service) look(d *draft) wire.Draft {
+	s.live(d)
+	d.looked, d.seen = d.alive, true
 	if d.missed != nil {
 		close(d.missed)
 		d.missed = nil
@@ -314,10 +316,16 @@ func (s *Service) drop(d *draft) {
 	d.setup.Close()
 }
 
+// live notes a sign of life of a draft. The caller holds the lock.
+func (s *Service) live(d *draft) {
+	d.alive = time.Now()
+	d.end.Reset(s.drafts.limits.life)
+}
+
 func (s *Service) forget(d *draft) {
 	s.drafts.mu.Lock()
 	defer s.drafts.mu.Unlock()
-	if s.drafts.byID[d.view.ID] == d {
+	if s.drafts.byID[d.view.ID] == d && time.Since(d.alive) >= s.drafts.limits.life { // else somebody was faster
 		s.drop(d)
 	}
 }
@@ -481,7 +489,7 @@ func (s *Service) change(d *draft, next wire.Draft) {
 	d.until = time.Now().Add(s.drafts.limits.answer)
 	v.ExpiresAt = d.until.UTC()
 	d.patience.Reset(s.drafts.limits.answer)
-	d.end.Reset(s.drafts.limits.life)
+	s.live(d)
 	d.wake()
 }
 
@@ -496,7 +504,7 @@ func (s *Service) settled(ctx context.Context, d *draft) wire.Draft {
 	defer limit.Stop()
 	for {
 		s.drafts.mu.Lock()
-		view, changed := d.look(), d.changed
+		view, changed := s.look(d), d.changed
 		s.drafts.mu.Unlock()
 		if view.State != wire.DraftWorking {
 			return view
