@@ -38,10 +38,13 @@ What it can do now:
   of them to this computer,
 - sign in to online services such as OneDrive, Dropbox and Google Drive in the browser, also if the
   browser is on another computer,
+- keep files in an encrypted folder on this computer or on a server, where nobody can read them or their names, and
+  open the folders that rclone has encrypted,
+- show a folder as a connection of its own, or several folders of different servers side by side in one,
 - keep connections, their passwords and sign-ins in an encrypted file, with notes, groups and a folder
   for downloads,
-- take over connections that rclone and SSH know already, and open an address such as
-  `sftp://nas.example.com/photos`,
+- take over connections that rclone and SSH know already, also what rclone builds on others, such as `crypt`,
+  and open an address such as `sftp://nas.example.com/photos`,
 - ask before it trusts an SSH server, and stop when the key of the server has changed,
 - reach a server through one or more other SSH servers, as with `ProxyJump` in SSH.
 
@@ -63,6 +66,7 @@ What it cannot do yet:
 - show a server as a folder on macOS and Windows, and let programs save in the folder of an object store,
 - change the server through which a connection is reached: remove it and add it again, after its
   transfers have ended or were cancelled,
+- write to what rclone keeps in several places (`union`, `chunker` and `compress`), and open a vault of Cryptomator,
 - copy permissions, or symbolic links of this computer, which are skipped and named,
 - connect without encryption (plain FTP, `http://`), except to this computer,
 - keep connections or show this computer on Windows, where it only compiles.
@@ -299,8 +303,8 @@ like one on your disk. To change that later, unmount the folder first.
   new index file": use `git add` before it. Many FTP servers do not show names that start with a dot. If something
   is there already with such a name, what you save waits in the list.
 - **In some folders programs can only read,** because filebridge could not keep the old versions: object
-  stores such as S3, connections of the types union, chunker and compress, and encrypted folders on this
-  computer or on an SFTP, SMB or FTP server.
+  stores such as S3, connections of the types union, chunker and compress, and the folder at the server that
+  belongs to an encrypted one. The encrypted folder itself can be a folder of this computer too.
 
 ### Moving to another connection
 
@@ -498,9 +502,11 @@ and why. filebridge never changes these files, and later changes in them do not 
   needs a password, you are asked for it.
 - **The description** that a connection has in rclone becomes its note.
 - **Left out** are settings that make a connection less safe, such as `no_check_certificate`.
+- **What is built on others** in rclone, such as `crypt`, `alias` and `union`, comes over together with what it is
+  built on, and with its password. If its folder is written with a path from the top of an SFTP or FTP server, such as
+  `nas:/srv/vault`, take over the server first and read the file again: only the server can say where that is.
 - **Not possible yet:** servers that SSH reaches through any other program, unencrypted servers, everything
-  that starts a program on this computer, and connections of rclone that are built on others, such as `crypt`
-  and `union`.
+  that starts a program on this computer, and the types `cache` and `archive` of rclone.
 
 In a script, say what to take:
 
@@ -717,6 +723,62 @@ open your connections any more: it says so and changes nothing. Notes are in the
 passwords. The version before your last change, `connections.sealed.bak`, does not keep a text that you have
 taken out of a note.
 
+### An encrypted folder
+
+An encrypted folder is a folder on any server, or on this computer, in which other programs see only noise:
+
+```
+./filebridge encrypt c_abcdefghijkl:backup/vault            # makes the folder, and shows its password
+./filebridge encrypt c_abcdefghijkl:backup/vault --sheet ~/vault.txt    # also writes a recovery sheet
+./filebridge encrypt c_abcdefghijkl:old                     # with files of rclone in it: asks for the password
+./filebridge connections recovery Vault                     # shows the password and the sheet again
+```
+
+It becomes a connection of its own, with its own ID. What you copy into that is encrypted before it leaves this
+computer, and what you copy out is plain again. The sign-in, the trash and the waiting are those of the server below.
+
+- **The password is the only key.** filebridge makes one that nobody can guess, and asks for its end before it goes on,
+  so write it down or save it in your password manager. If you lose it and the connection, the files are lost. The
+  recovery sheet has the password and what the program [rclone](https://rclone.org) needs to read the files without
+  filebridge. Whoever has the sheet and the files can read them.
+- **A folder that somebody has encrypted already** is opened with its password. filebridge tries it first and shows
+  some of the names. With a wrong one, nothing is written. What does not open with it stays as it is, and `ls` marks it
+  with a `!`. If you delete a folder with such a file in it, it can be put back, but it is not deleted for good as long
+  as that file is in it: perhaps it belongs to somebody else.
+- **A new folder has to be empty,** also of things in a trash there, and of what filebridge has deleted there in a bucket
+  that keeps old versions: everybody at the server could still read those. What other programs have deleted there is not
+  noticed. Your own files are not encrypted where they are. Make a new encrypted folder beside them, and move them there.
+- The server still sees how many files there are, how large they are, and when they change. With `--readable-names`, it
+  sees their names too.
+- An encrypted name is longer than yours. On most servers up to 143 letters fit, and fewer with letters such as “ş”. A
+  longer name is refused.
+- After a move into the folder, the originals are in the trash beside their old place, and not encrypted. The command
+  says how to delete them for good.
+- Past the encrypted folder, nothing is copied into the one below it: the files would be plain there. Nor does a folder
+  get another name, or come back from the trash, if that would bring files in there. If you mean that, for example
+  because they are encrypted already, add `--unencrypted` to `cp` or `mv`.
+- A password with which something was written cannot become another one. For a new password, make a second encrypted
+  folder and move everything into it.
+
+### A folder as a connection of its own
+
+A folder that you need often can have a name of its own, and several folders of different servers can stand side by side
+in one connection:
+
+```
+./filebridge connections add alias --label Photos --on c_abcdefghijkl:media/photos
+./filebridge connections add combine --label Everything --on nas=c_abcdefghijkl: --on papers=~/Documents
+```
+
+Both use the sign-ins and the trash of the servers below. What rclone has written through a `union`, a `chunker` or a
+`compress` can be added in the same way, with `--on` and the options that it had there, and filebridge only reads from
+it. A file that is damaged there is not copied. A file of a `union` is that of its first folder that has it, and while a
+folder before that one is gone, it is not copied either: it could be an older version.
+
+`filebridge connections` shows below each connection what is built on it, and it can only be removed after those. As soon
+as there is a connection of this kind, or an encrypted folder, an older version of filebridge cannot open your
+connections any more: it says so and changes nothing.
+
 ## Online services
 
 These commands do the same as *Add connection* on the screens. `./filebridge providers` shows all
@@ -861,7 +923,8 @@ anything back, but the things are still in their folders.
 
 Files that you hand over to the web screens are kept in `~/filebridge/.incoming` until they are copied,
 or in `.incoming` in the folder that you have chosen with `--home`. What could not be copied stays there for
-another try, and is deleted if you remove the transfer from the list.
+another try, and is deleted if you remove the transfer from the list. They are not encrypted there, so
+filebridge takes no such files while `~/filebridge` itself is an encrypted folder.
 
 Nobody can open the connections without their key. If the key is lost, stop the engine and
 move `connections.sealed` and `connections.sealed.bak` to another folder. Then begin again

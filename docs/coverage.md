@@ -199,13 +199,13 @@ These do not connect to a service. They add a function to another remote, so the
 
 | Backend | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
-| P90 Encrypt names and contents | no; they use Cryptomator | same | full: `crypt`; tier 1 | no | 1 |
-| P91 Merge several storages | no | no | full: `union`; tier 1 | no | 1 |
-| P92 Several storages side by side in one tree | no | no | full: `combine`; tier 1 | no | 1 |
-| P93 Short name for a path | bookmark with a path | same | full: `alias`; tier 1 | no | 1 |
-| P94 Split large files | no | no | full: `chunker`; tier 4 | no | 1 |
-| P95 Compress files | no | no | full: `compress`; tier 4 | no | 1 |
-| P96 Store hashes for storages without them | no | no | full: `hasher`; tier 4 | no | 1 |
+| P90 Encrypt names and contents | no; they use Cryptomator | same | full: `crypt`; tier 1 | no: built (`TestEncryptedFolder`, `TestEncryptedInBrowser`), but the tests do not name the row yet. Missing: a real server, macOS, Windows | 1 |
+| P91 Merge several storages | no | no | full: `union`; tier 1 | no: filebridge only reads there (`TestSettingsOfRcloneWithEverythingInThem`). Missing: writing | 1 |
+| P92 Several storages side by side in one tree | no | no | full: `combine`; tier 1 | no: built (`TestMoveBetweenFoldersSideBySide`), but the tests do not name the row yet. Missing: a real server, macOS, Windows | 1 |
+| P93 Short name for a path | bookmark with a path | same | full: `alias`; tier 1 | no: built, and all tests about files run through one too (`FILEBRIDGE_LENS`), but the tests do not name the row yet. Missing: a real server, macOS, Windows | 1 |
+| P94 Split large files | no | no | full: `chunker`; tier 4 | no: filebridge only reads there (`TestSettingsOfRcloneWithEverythingInThem`). Missing: writing | 1 |
+| P95 Compress files | no | no | full: `compress`; tier 4 | no: filebridge only reads there (`TestSettingsOfRcloneWithEverythingInThem`). Missing: writing | 1 |
+| P96 Store hashes for storages without them | no | no | full: `hasher`; tier 4 | no: the folder is shown as it is. Missing: what rclone remembers about checksums | 1 |
 | P97 Read ZIP and SquashFS files as folders | no | no | full: `archive`; tier 3 | no | 1 |
 | P98 Old cache | no | no | full: `cache`; tier 5; deprecated: do not offer it | no | none: deprecated |
 
@@ -744,7 +744,7 @@ CloudFront streaming (RTMP) is still described in the documentation but Amazon e
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
 | T98 Import from `~/.ssh/config` | reads it live ([sftp]) | reads it live | nothing: a reader of our own (`design/engine.md`, section 5) | no | 1 |
-| T99 Import from `rclone.conf`, also when it is encrypted | - | no | full: rclone reads its own file; `config/unlock` for an encrypted one. Import a copy, never edit the user's file. A reader of our own does it (`design/engine.md`, section 5); wrappers are missing | no | 1 |
+| T99 Import from `rclone.conf`, also when it is encrypted | - | no | full: rclone reads its own file; `config/unlock` for an encrypted one. Import a copy, never edit the user's file. A reader of our own does it (`design/engine.md`, section 5). What is built on others comes along (`TestSettingsOfRcloneWithEverythingInThem`), but for `cache` and `archive` | no | 1 |
 | T100 Import from Cyberduck and Mountain Duck (`.duck`) | shared folder ([md-ui]) | drag the file in ([cd-bookmarks]) | nothing | no | 5 |
 | T101 Import from FileZilla | - | yes ([cd-bookmarks]) | nothing | no | 5 |
 | T102 Import from WinSCP, Transmit, ExpanDrive, CloudMounter, CrossFTP, Total Commander, SmartFTP, FlashFXP, WS_FTP, Fetch, Flow, Interarchy, FireFTP, CloudBerry Explorer | Transmit 5 and CloudMounter 3.3.4, NetDrive 2 on Windows 1.6.0 (changelog) | yes ([cd-bookmarks]) | nothing | no | 5? |
@@ -815,7 +815,7 @@ These are defaults for the whole app, not options that the user has to find.
 | N11 Deleted files go to a trash first, on servers without one too | no | no: only where the service has one (Google Drive, iRODS) | part: `backup_dir` | no: built for what is deleted, replaced or moved to another connection (`TestTrashInBrowser`, `TestReplaceInBrowser`, `TestMoveAwayEverywhere`), but these tests do not name the row yet. In S3 a deletion goes to the trash too, or is hidden where the bucket keeps versions (`TestDeleteInStore`). Missing: replacing files in S3, other object stores, Windows | 1? |
 | N12 Append-only mode per bookmark: add files, never change or delete | no | no | part: `immutable` refuses changed files in copy jobs; it does not cover deletes or mounts | no | 2? |
 | N13 When the state is unclear, nothing is deleted on the server | no: see the "Do Not Sync" and the changed-file rows in 2.2 and 2.4 | - | part: `max_delete` limits, `bisync` safety checks | no | 3 |
-| N14 Rules also apply behind wrapper backends and connection strings | - | - | nothing: rclone checks each remote on its own | no | 1? |
+| N14 Rules also apply behind wrapper backends and connection strings | - | - | nothing: rclone checks each remote on its own | no: built. The engine finds the place at the server first, and every rule holds there (`TestThrough`, `TestOwnFilesThroughAVault`), but the tests do not name the row yet | 1? |
 | N15 User's `RCLONE_*` environment variables cannot change a connection | - | - | nothing: they override the config file (`fs/configmap.go`) | no | 0? |
 | N16 Local interface only on `127.0.0.1` and only with a key | - | - | part: rclone's server supports a user and password; ours is separate | no | 0 |
 | N17 No usage data collected | the page speaks only of crash reports: the IP address is stored ([md-privacy]) | "no user data is collected or shared"; same rule for crash reports ([cd-privacy]) | unverified: needs a test that records network traffic | no | 0 |
@@ -826,9 +826,9 @@ They cost little because the engine already has them. "No" here means that the d
 
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
-| N18 Several storages as one folder | no | no | full: `union`, `combine` | no | 7? |
-| N19 Encrypt any storage in rclone's own format | no, Cryptomator only | no, Cryptomator only | full: `crypt` | no | 5? |
-| N20 Compress, split large files, add missing hashes | no | no | full: `compress` (tier 4), `chunker` (tier 4), `hasher` (tier 4) | no | 7? |
+| N18 Several storages as one folder | no | no | full: `union`, `combine` | no: as for P91 and P92 | 7? |
+| N19 Encrypt any storage in rclone's own format | no, Cryptomator only | no, Cryptomator only | full: `crypt` | no: as for P90 | 5? |
+| N20 Compress, split large files, add missing hashes | no | no | full: `compress` (tier 4), `chunker` (tier 4), `hasher` (tier 4) | no: as for P94 to P96 | 7? |
 | N21 Open a ZIP or SquashFS file on a server as a folder | no | no | full, read only: `archive` | no | 7? |
 | N22 Two-way sync with deletes and renames | no | no | full: `sync/bisync`; rclone calls it advanced and warns about data loss, so it needs extra checks | no | 5? |
 | N23 Check a folder against a list of hashes, make such a list | no | no | full: `operations/check`, `operations/hashsum` | no | 5? |
