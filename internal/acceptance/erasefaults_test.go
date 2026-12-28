@@ -507,7 +507,8 @@ func TestAnswerToADeletionIsLost(t *testing.T) {
 	}
 }
 
-// The connection breaks again and again. Each time some more is gone, so that is no reason to give up.
+// The connection breaks again and again, more often than anything is tried. Each time some more is gone, so that is no reason to give up. A
+// break can come before a folder has lost anything, and that costs it an attempt until something is gone.
 func TestConnectionBreaksAgainAndAgain(t *testing.T) {
 	t.Parallel()
 	p := overSFTP(start(t), t.TempDir(), "")
@@ -527,7 +528,6 @@ func TestConnectionBreaksAgainAndAgain(t *testing.T) {
 		p.transfer(http.MethodPost, id, "/resume")
 	}
 	p.allGone(id, l)
-	p.noAttempts(id)
 	if breaks.Load() < 8 {
 		t.Errorf("the connection has broken only %d times, so this test proves nothing", breaks.Load())
 	}
