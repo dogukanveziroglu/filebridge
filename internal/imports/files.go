@@ -21,6 +21,7 @@ import (
 const (
 	maxFile     = 1 << 20 // of a file with settings; the largest that anybody has are far below
 	maxIncluded = 200     // files that one Include may name
+	maxTogether = 8 << 20 // of all files of one Include; the reader of ssh refuses more
 )
 
 // accounts is the folder with the lists of the users and the groups. A test has one of its own.
@@ -88,21 +89,31 @@ func firstThatExists(places []string) string {
 }
 
 // readFirst reads the first file that exists. rclone saves with two renames, between which there is
-// no file, so it looks a few times.
+// no file, so it looks a few times. Another file than the first one counts only after that, and never one behind
+// a place where there was a file: it can be one that rclone has not used for years.
 func (c computer) readFirst(ctx context.Context, places []string) (data []byte, path string, err error) {
-	for try := range 4 {
+	const tries = 4
+	left := places
+	for try := range tries {
 		if try > 0 {
 			if err := c.pause(ctx); err != nil {
 				return nil, "", err
 			}
 		}
-		if path := firstThatExists(places); path != "" {
-			data, err := readSettings(path)
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			return data, path, err
+		at := slices.Index(left, firstThatExists(left))
+		if at < 0 {
+			continue
 		}
+		left = left[:at+1]
+		if now, problem := readSettings(left[at]); !errors.Is(problem, fs.ErrNotExist) {
+			data, path, err = now, left[at], problem
+			if at == 0 {
+				break
+			}
+		}
+	}
+	if path == left[len(left)-1] {
+		return data, path, err
 	}
 	return nil, "", wire.Errorf(wire.CodePathNotFound, "there is no such file; filebridge has looked at %s", strings.Join(places, " and "))
 }
@@ -240,12 +251,22 @@ func (c computer) include(pattern string) (files map[string][]byte, order []stri
 	if err != nil {
 		return nil, nil, err
 	}
+	if len(names) == 0 {
+		// Nothing fits, or the folder is closed. As ssh does, look for a file with the pattern as its name: the answer says which it is.
+		if _, err := stat(pattern); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, fs.ErrInvalid) {
+			return nil, nil, err
+		}
+	}
 	if len(names) > maxIncluded {
 		return nil, nil, errors.New("too many files")
 	}
 	var bad sshconfig.BadFiles
 	files = make(map[string][]byte, len(names))
+	together := 0
 	for _, name := range names {
+		if together > maxTogether {
+			break
+		}
 		data, err := readSettings(name)
 		if err != nil {
 			why, _ := asError(err)
@@ -254,6 +275,7 @@ func (c computer) include(pattern string) (files map[string][]byte, order []stri
 		}
 		files[name] = data
 		order = append(order, name)
+		together += len(data)
 	}
 	if len(bad) > 0 {
 		return files, order, bad

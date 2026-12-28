@@ -34,7 +34,7 @@ type Import struct {
 	Source    string    `json:"source"`
 	Path      string    `json:"path"` // "" if a client has sent the content
 	ExpiresAt time.Time `json:"expires_at"`
-	// Agent is true if the engine can use the SSH agent of the user.
+	// Agent is true if the engine can use the SSH agent of the user. Without an entry for SSH, it does not look for one.
 	Agent    bool          `json:"agent"`
 	Warnings []string      `json:"warnings"` // about the file as a whole
 	Entries  []ImportEntry `json:"entries"`

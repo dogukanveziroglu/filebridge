@@ -319,6 +319,8 @@ func TestLimits(t *testing.T) {
 		{"a circle in a large value", []byte("[a]\ntype = local\nc = %(c)s\nx = " + strings.Repeat("v", 200<<10) + "%(c)s\n"), 1, true, nil},
 		{"many brackets", fill("[a]\ntype = local\nx = ", "%("), 1, false, nil},
 		{"many references", fill("a = bbbbbbbb\n[a]\ntype = local\nx = ", "%(a)s"), 1, true, nil},
+		// On a computer with 32 bits, the new size of x would be a small number again.
+		{"many references to a large value", []byte("a = " + strings.Repeat("v", 1<<17+5) + "\n[a]\ntype = local\nx = " + strings.Repeat("%(a)s", 1<<15)), 1, true, nil},
 		{"many different references", []byte("[a]\ntype = union\nupstreams = " + strings.Repeat("%(b)s%(c)s", 20000)), 1, false, nil},
 		{"many targets", fill("[a]\ntype = union\nupstreams =", " a:b"), 1, false, nil},
 	}

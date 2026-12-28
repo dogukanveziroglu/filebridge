@@ -2,11 +2,15 @@ package imports
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha1"
+	"encoding/base64"
 	"errors"
 	"io"
 	"io/fs"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -98,8 +102,8 @@ func halfIn(data []byte) ssh.PublicKey {
 // keyring is what a preview knows about the keys of the user beside b.keyFiles.
 type keyring struct {
 	halves    map[string]ssh.PublicKey // of the key files, by their paths
+	agent     bool                     // the SSH agent can be used
 	agentKeys []ssh.PublicKey
-	asked     bool // the agent was asked for them
 }
 
 func (b *builder) lookAt(path string) keyFile {
@@ -125,17 +129,8 @@ func (b *builder) half(path string) ssh.PublicKey {
 	return half
 }
 
-// keysOfAgent returns the public halves of the keys that the SSH agent has.
-func (b *builder) keysOfAgent() []ssh.PublicKey {
-	if b.agent && !b.asked {
-		b.asked = true
-		b.agentKeys, _ = b.computer.askAgent()
-	}
-	return b.agentKeys
-}
-
 func (b *builder) agentHas(key ssh.PublicKey) bool {
-	return key != nil && slices.ContainsFunc(b.keysOfAgent(), func(other ssh.PublicKey) bool { return sameKey(key, other) })
+	return key != nil && slices.ContainsFunc(b.agentKeys, func(other ssh.PublicKey) bool { return sameKey(key, other) })
 }
 
 func sameKey(one, other ssh.PublicKey) bool { return bytes.Equal(one.Marshal(), other.Marshal()) }
@@ -169,7 +164,7 @@ func (b *builder) checkSSH(e *entry, c found.Connection) {
 		// Without a password and a key, rclone takes one from the agent.
 		if b.agent {
 			more := ""
-			if len(b.keysOfAgent()) == 0 {
+			if len(b.agentKeys) == 0 {
 				more = " At the moment it has none."
 			}
 			e.note(usesAgent, "key_use_agent", "The SSH agent has to have a key for this server.%s", more)
@@ -244,7 +239,7 @@ func (b *builder) tellAboutAgent(e *entry, c found.Connection) {
 	if b.lookAt(path) == keyLocked && !b.agentHas(mine) {
 		return // tellWhatStandsIn says what the agent is good for
 	}
-	if c.AsksAgent && slices.ContainsFunc(b.keysOfAgent(), func(other ssh.PublicKey) bool { return mine == nil || !sameKey(mine, other) }) {
+	if c.AsksAgent && slices.ContainsFunc(b.agentKeys, func(other ssh.PublicKey) bool { return mine == nil || !sameKey(mine, other) }) {
 		e.note(usesAgent, "key_file", "ssh would also try the keys of the SSH agent. This connection uses only the key %s.", path)
 	}
 }
@@ -298,7 +293,7 @@ func (b *builder) tellWhatStandsIn(e *entry, half ssh.PublicKey, what string) {
 	case e.options["pubkey_file"] != "":
 		e.note(usesAgent, "pubkey_file", "The SSH agent cannot stand in for the passphrase of this key, because the certificate would not count.")
 	case b.agentHas(half):
-	case len(b.keysOfAgent()) == 0:
+	case len(b.agentKeys) == 0:
 		e.note(usesAgent, "key_file_pass", "The SSH agent has no key at the moment, so it cannot stand in for the passphrase. ssh-add gives it one.")
 	case half == nil:
 		e.note(usesAgent, "key_file_pass", "Nobody can tell without the passphrase whether the SSH agent has %s. With the agent, the connection tries every key that it has.", what)
@@ -437,44 +432,65 @@ func (c computer) askAgent() (keys []ssh.PublicKey, there bool) {
 	return keys, true
 }
 
-// hasAgent reports whether filebridge can use the SSH agent of the user.
-func (c computer) hasAgent() bool {
-	_, there := c.askAgent()
-	return there
-}
-
 // servers are the server keys that the user has approved for ssh.
 type servers struct {
-	check   ssh.HostKeyCallback // nil if there are none
-	lines   map[string][][]byte // of each file
-	revoked map[string]bool     // keys, in the form of Marshal
-	asked   map[string]ssh.PublicKey
+	lines   []knownLine
+	revoked map[string]bool // keys, in the form of Marshal
+	broken  bool            // one of the lists cannot be used
+	asked   map[string]knownKey
 	cost    int // of a question about a server
 	left    int // for all questions of a preview
 }
 
+// knownLine says which key some servers have. A name can be a pattern, or hashed.
+type knownLine struct {
+	names []string
+	key   ssh.PublicKey
+}
+
+// knownKey is what the lists say about a server.
+type knownKey struct {
+	key     ssh.PublicKey   // the one to offer, or nil
+	all     []ssh.PublicKey // those that ssh takes
+	unclear bool            // ssh may refuse others than these
+}
+
+func (k knownKey) has(key ssh.PublicKey) bool {
+	return slices.ContainsFunc(k.all, func(other ssh.PublicKey) bool { return sameKey(key, other) })
+}
+
+// hasOnly reports whether a key is there, and no other one of its type.
+func (k knownKey) hasOnly(key ssh.PublicKey) bool {
+	return k.has(key) && !slices.ContainsFunc(k.all, func(other ssh.PublicKey) bool { return other.Type() == key.Type() && !sameKey(key, other) })
+}
+
 // Every name has to be compared with every line, and ssh can write the names in a form that takes long on purpose. Many
 // servers and a long list would keep the user waiting for minutes, so there is a limit of a few seconds.
-var maxQuestions = 64_000_000 // lines of all questions; a test takes fewer
+var maxQuestions = 200_000_000 // names of all questions; a test takes fewer
 
-// hashedCost is how many other lines are as much work as one with a hashed name.
-const hashedCost = 16
+// slowCost is how many other names are as much work as a pattern, or as one that is hashed.
+const slowCost = 32
 
 // maxKnown is larger than maxFile, because some companies hand out the keys of all their servers.
 const maxKnown = 16 << 20
 
-// knownServers reads the two usual lists of ssh, and never one that a configuration names.
+// knownServers reads the usual lists of ssh, and never one that a configuration names. ssh has two in each folder.
 func (c computer) knownServers(warnings []string) (*servers, []string) {
-	s := &servers{lines: map[string][][]byte{}, revoked: map[string]bool{}, asked: map[string]ssh.PublicKey{}, left: maxQuestions}
-	places := []string{filepath.Join(c.home, ".ssh", "known_hosts")}
+	s := &servers{revoked: map[string]bool{}, asked: map[string]knownKey{}, left: maxQuestions}
+	first := filepath.Join(c.home, ".ssh", "known_hosts")
+	places := []string{first, first + "2"}
 	if c.systemSSH != "" {
-		places = append(places, filepath.Join(c.systemSSH, "ssh_known_hosts"))
+		first = filepath.Join(c.systemSSH, "ssh_known_hosts")
+		places = append(places, first, first+"2")
 	}
-	var files []string
+	silent := "" // the folder of a list whose disk does not answer; one warning is enough for it
 	for _, path := range places {
 		data, info, err := readAtMost(path, maxKnown)
-		if errors.Is(err, fs.ErrNotExist) {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errSilent) && filepath.Dir(path) == silent {
 			continue
+		}
+		if errors.Is(err, errSilent) {
+			silent = filepath.Dir(path)
 		}
 		why := ""
 		if err == nil {
@@ -482,29 +498,84 @@ func (c computer) knownServers(warnings []string) (*servers, []string) {
 				why, _ = asError(err)
 				why = " The reason: " + why
 			}
-			_, err = knownhosts.New(path)
 		}
-		if err != nil || why != "" {
+		lines, ok := s.read(data)
+		if err != nil || why != "" || !ok {
+			s.broken = true
 			warnings = append(warnings, "The list of known servers in "+path+" cannot be used, so filebridge will ask you about the keys of these servers."+why)
 			continue
 		}
-		files, s.lines[path] = append(files, path), bytes.Split(data, []byte("\n"))
-		for _, line := range s.lines[path] {
-			line = bytes.TrimSpace(line)
-			s.cost++
-			if bytes.HasPrefix(line, []byte("|")) {
-				s.cost += hashedCost - 1
-			} else if bytes.HasPrefix(line, []byte("@revoked")) {
-				if _, _, key, _, _, err := ssh.ParseKnownHosts(line); err == nil {
-					s.revoked[string(key.Marshal())] = true
-				}
+		s.lines = append(s.lines, lines...)
+	}
+	for _, line := range s.lines {
+		for _, name := range line.names {
+			if s.cost++; strings.ContainsAny(name, "|*?") {
+				s.cost += slowCost - 1
 			}
 		}
 	}
-	if len(files) > 0 {
-		s.check, _ = knownhosts.New(files...)
-	}
 	return s, warnings
+}
+
+// read returns the lines of a list that name the key of a server, and whether it is a list at all: as for ssh, a line with a
+// mistake costs only itself. A key that is revoked counts in any case, also in a list that cannot be used otherwise.
+func (s *servers) read(data []byte) (lines []knownLine, ok bool) {
+	good, bad := false, false
+	for line := range bytes.Lines(data) {
+		marker, names, key, _, _, err := ssh.ParseKnownHosts(line)
+		if err != nil {
+			bad = bad || !errors.Is(err, io.EOF) // which means that nothing stands there
+			continue
+		}
+		good = true
+		switch marker { // the key of an authority only signs the keys of servers
+		case "":
+			lines = append(lines, knownLine{names, key})
+		case "revoked":
+			s.revoked[string(key.Marshal())] = true
+		}
+	}
+	return lines, good || !bad
+}
+
+// isFor reports whether ssh takes a line for a server. A name with ! in front takes the server out again. A hashed name counts
+// only if the line has no other.
+func (l knownLine) isFor(server string) bool {
+	if strings.HasPrefix(l.names[0], "|") {
+		return len(l.names) == 1 && isHashOf(l.names[0], server)
+	}
+	fits := false
+	for _, name := range l.names {
+		name, not := strings.CutPrefix(name, "!")
+		if isName(name, server) {
+			if not {
+				return false
+			}
+			fits = true
+		}
+	}
+	return fits
+}
+
+// signsOfPath are those that mean something to path.Match, but not to ssh.
+var signsOfPath = strings.NewReplacer(`\`, `\\`, "[", `\[`)
+
+// isHashOf reports whether a name is the one of a server as ssh-keygen -H writes it.
+func isHashOf(name, server string) bool {
+	hashed, ok := strings.CutPrefix(name, "|1|")
+	salt, hash, _ := strings.Cut(hashed, "|")
+	key, err := base64.StdEncoding.DecodeString(salt)
+	h := hmac.New(sha1.New, key)
+	h.Write([]byte(server))
+	return ok && err == nil && base64.StdEncoding.EncodeToString(h.Sum(nil)) == hash
+}
+
+func isName(name, server string) bool {
+	if strings.IndexByte(name, '*') < 0 && strings.IndexByte(name, '?') < 0 { // most names, and ContainsAny takes three times as long
+		return strings.EqualFold(name, server)
+	}
+	fits, _ := path.Match(signsOfPath.Replace(strings.ToLower(name)), server)
+	return fits
 }
 
 // hasOwnList reports whether rclone looks for the keys of servers in the file of the option known_hosts_file, and not in the usual
@@ -513,25 +584,50 @@ func (c computer) hasOwnList(file string) bool {
 	return file != "" && file != "none" && filepath.Clean(c.expand(file)) != filepath.Join(c.home, ".ssh", "known_hosts")
 }
 
-// probeKey belongs to nobody. Asked about it, the library answers with all keys that it knows.
-var probeKey, _ = ssh.ParsePublicKey([]byte("\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + strings.Repeat("\x01", 32)))
-
-// key returns the key of a server, or nil if ssh does not know one, or more than one of the same type:
-// a wrong one would look like an attack later. The types are in the order of the probe of the engine.
-func (s *servers) key(host, port string) ssh.PublicKey {
-	if s == nil || s.check == nil {
-		return nil
+// offer returns the key that the user can trust at once for a server, or nil. pinned is the one that the other program accepts, or
+// nil if it does not say so. Then refused says why it does not count.
+func (s *servers) offer(host, port string, pinned ssh.PublicKey) (key ssh.PublicKey, refused string) {
+	known := s.key(host, port)
+	switch {
+	case pinned == nil:
+		return known.key, ""
+	case s.revoked[string(pinned.Marshal())]:
+		return nil, "it is revoked in a list of ssh"
+	case known.has(pinned): // it can be of another type than known.key, because most servers have several
+		return pinned, ""
+	case known.key != nil:
+		return nil, "ssh knows another key for this server"
+	case known.unclear:
+		return nil, "nobody can tell whether ssh would accept this key"
 	}
-	address := net.JoinHostPort(host, port)
-	key, ok := s.asked[address] // many entries can lead to one server
+	return pinned, ""
+}
+
+// counts reports whether a key that was offered for a server can still be trusted. ssh learns the other keys of a server by
+// itself, and takes this one all the same.
+func (s *servers) counts(host, port string, key, pinned ssh.PublicKey) bool {
+	if pinned != nil {
+		again, _ := s.offer(host, port, pinned)
+		return again != nil
+	}
+	return s.key(host, port).hasOnly(key)
+}
+
+// key returns what ssh knows about a server. Behind a proxy, there is no host.
+func (s *servers) key(host, port string) knownKey {
+	if host == "" {
+		return knownKey{unclear: s.broken}
+	}
+	server := knownhosts.Normalize(net.JoinHostPort(host, port))
+	known, ok := s.asked[server] // many entries can lead to one server
 	if !ok {
 		if s.left -= s.cost; s.left < 0 {
-			return nil
+			return knownKey{unclear: true}
 		}
-		key = s.find(address)
-		s.asked[address] = key
+		known = s.find(server)
+		s.asked[server] = known
 	}
-	return key
+	return known
 }
 
 // addWarning says it if there were too many questions. Without a server for SSH, s is nil.
@@ -542,34 +638,27 @@ func (s *servers) addWarning(warnings []string) []string {
 	return append(warnings, "The list of known servers is very long, so filebridge has not looked for the keys of all servers. It will ask you about the others.")
 }
 
-func (s *servers) find(address string) ssh.PublicKey {
-	wrong, ok := errors.AsType[*knownhosts.KeyError](s.check(address, &net.TCPAddr{}, probeKey))
-	if !ok {
-		return nil
+// find looks for the key of a server. With more than one of the same type there is none, because a wrong one would look like an
+// attack later. The types are in the order of the probe of the engine.
+func (s *servers) find(server string) knownKey {
+	known := knownKey{unclear: s.broken}
+	for _, line := range s.lines {
+		if line.isFor(server) {
+			known.unclear = true
+			if !s.revoked[string(line.key.Marshal())] {
+				known.all = append(known.all, line.key)
+			}
+		}
 	}
 	for _, typ := range []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSA} {
-		var one ssh.PublicKey
-		for _, known := range wrong.Want {
-			if known.Key.Type() != typ || s.isAuthority(known) || s.revoked[string(known.Key.Marshal())] {
-				continue
+		if i := slices.IndexFunc(known.all, func(key ssh.PublicKey) bool { return key.Type() == typ }); i >= 0 {
+			if known.hasOnly(known.all[i]) {
+				known.key = known.all[i]
 			}
-			if one != nil && !bytes.Equal(one.Marshal(), known.Key.Marshal()) {
-				return nil
-			}
-			one = known.Key
-		}
-		if one != nil {
-			return one
+			break
 		}
 	}
-	return nil
-}
-
-// isAuthority reports whether the key only signs the keys of servers. The library does not tell
-// these lines from the others.
-func (s *servers) isAuthority(known knownhosts.KnownKey) bool {
-	lines := s.lines[known.Filename]
-	return known.Line < 1 || known.Line > len(lines) || bytes.HasPrefix(bytes.TrimSpace(lines[known.Line-1]), []byte("@"))
+	return known
 }
 
 // parseKey reads a key in the form "type base64".

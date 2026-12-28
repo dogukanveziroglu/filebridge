@@ -8,12 +8,16 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,8 +31,8 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 )
 
-// startAgent starts an SSH agent with some keys, where the engine finds it.
-func (w *world) startAgent(keys ...key) {
+// startAgent starts an SSH agent with some keys, where the engine finds it. It counts how often somebody asks.
+func (w *world) startAgent(keys ...key) (asked *atomic.Int32) {
 	w.t.Helper()
 	keyring := agent.NewKeyring()
 	for _, k := range keys {
@@ -42,12 +46,14 @@ func (w *world) startAgent(keys ...key) {
 		w.t.Fatal(err)
 	}
 	w.t.Cleanup(func() { _ = listener.Close() })
+	asked = new(atomic.Int32)
 	go func() {
 		for {
 			c, err := listener.Accept()
 			if err != nil {
 				return
 			}
+			asked.Add(1)
 			go func() {
 				_ = agent.ServeAgent(keyring, c)
 				_ = c.Close()
@@ -55,6 +61,19 @@ func (w *world) startAgent(keys ...key) {
 		}
 	}()
 	w.env["SSH_AUTH_SOCK"] = socket
+	return asked
+}
+
+// An agent can take ten seconds for an answer, or have none.
+func TestAgentIsAskedOnce(t *testing.T) {
+	w := newWorld(t)
+	asked := w.startAgent(newKey(t, ""))
+	if i := w.preview(wire.ImportRclone, one("local", nil)); i.Agent || asked.Load() != 0 {
+		t.Errorf("without a server for SSH: %d questions, %+v", asked.Load(), i)
+	}
+	if i := w.preview(wire.ImportRclone, one("sftp", nas)); !i.Agent || asked.Load() != 1 || i.Entries[0].State != wire.ImportReady {
+		t.Errorf("with one: %d questions, %+v", asked.Load(), i)
+	}
 }
 
 // certificate makes one for the public half of a key.
@@ -414,22 +433,22 @@ func TestLongListOfServers(t *testing.T) {
 	k := newKey(t, "")
 	w.write(".ssh/known_hosts", "a.example "+k.text()+"\n"+hashedHost("b.example")+" "+k.text()+"\n"+hashedHost("c.example")+" "+k.text())
 	s, warnings := w.computer.knownServers(nil)
-	if len(warnings) > 0 || s.cost != 1+2*hashedCost {
+	if len(warnings) > 0 || s.cost != 1+2*slowCost {
 		t.Fatalf("a question costs %d, %q", s.cost, warnings)
 	}
 	s.left = 2 * s.cost
 	for _, host := range []string{"a.example", "b.example", "a.example", "b.example"} {
-		if s.key(host, "22") == nil {
+		if s.key(host, "22").key == nil {
 			t.Errorf("no key of %s", host)
 		}
 	}
 	if warnings := s.addWarning(nil); len(warnings) > 0 {
 		t.Errorf("got %q", warnings)
 	}
-	if s.key("c.example", "22") != nil || len(s.addWarning(nil)) != 1 {
+	if s.key("c.example", "22").key != nil || len(s.addWarning(nil)) != 1 {
 		t.Error("there is no limit, or nobody hears about it")
 	}
-	if s.key("a.example", "22") == nil {
+	if s.key("a.example", "22").key == nil {
 		t.Error("a key that was found before is gone")
 	}
 	defer func(most int) { maxQuestions = most }(maxQuestions)
@@ -441,6 +460,85 @@ func TestLongListOfServers(t *testing.T) {
 	}
 	if i := w.preview(wire.ImportRclone, one("local", nil)); len(i.Warnings) != 0 {
 		t.Errorf("without a server: %q", i.Warnings)
+	}
+}
+
+// Some companies hand out a list with the keys of all their servers: three of each, and three names on each line.
+func TestListOfACompany(t *testing.T) {
+	w := newWorld(t)
+	k := newKey(t, "").text()
+	var list strings.Builder
+	for n := range 100 {
+		fmt.Fprintf(&list, "s%d,s%d.example,192.0.2.%d %s\n", n, n, n, k)
+	}
+	w.write("etc/ssh_known_hosts", list.String())
+	s, _ := w.computer.knownServers(nil)
+	if servers, entries := 10_000, 1000; s.cost*servers/100*3*entries > maxQuestions {
+		t.Errorf("a question costs %d for 100 lines, which is too much for %d entries", s.cost, entries)
+	}
+}
+
+// ssh-keygen is the judge of the names in a list.
+func TestNamesInAListSameAsSSH(t *testing.T) {
+	program, err := exec.LookPath("ssh-keygen")
+	if err != nil || runtime.GOOS == "windows" {
+		t.Skip("there is no ssh-keygen here, or its paths are others")
+	}
+	w := newWorld(t)
+	keys := map[string]string{} // the names of the lines
+	var list strings.Builder
+	for _, names := range []string{
+		"a.example", "A.Example", "a.example,b.example", "*.example", "*.example,!a.example", "!a.example,*.example", "!a.example", "?.example", "a.*", "*a*e*e", "*",
+		"[a.example]:22", "a.example:2222", "[a.example]:2222", "[*.example]:2222", "[a.example]:*", "[ab].example", "[!b].example", `\a.example`, "192.0.2.?", "::1", "[::1]:2222", ",a.example,",
+		hashedHost("a.example"), hashedHost("[a.example]:2222"), "|1|a.example", "|2|x|y",
+		"b.example," + hashedHost("a.example"), hashedHost("b.example") + ",a.example", hashedHost("a.example") + "," + hashedHost("b.example"),
+		"*.example,!" + hashedHost("a.example"), "!" + hashedHost("a.example"), hashedHost("a.example") + ",",
+	} {
+		k := newKey(t, "").text()
+		keys[k] = names
+		list.WriteString(names + " " + k + "\n")
+	}
+	path := w.write(".ssh/known_hosts", list.String())
+	s, warnings := w.computer.knownServers(nil)
+	if len(warnings) > 0 || len(s.lines) != len(keys) {
+		t.Fatalf("%d lines, %q", len(s.lines), warnings)
+	}
+	for _, server := range []string{"a.example", "b.example", "c.example", "[a.example]:2222", "[a.example]:2223", "192.0.2.1", "::1", "[::1]:2222", "other"} {
+		var got, want []string
+		for _, line := range s.lines {
+			if line.isFor(server) {
+				got = append(got, keys[strings.TrimSpace(string(ssh.MarshalAuthorizedKey(line.key)))])
+			}
+		}
+		out, _ := exec.Command(program, "-F", server, "-f", path).Output() // it fails if there is none
+		for line := range strings.Lines(string(out)) {
+			if _, k, ok := strings.Cut(strings.TrimSpace(line), " "); ok && keys[k] != "" {
+				want = append(want, keys[k])
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q as ssh", server, got, want)
+		}
+	}
+}
+
+// Whoever can put another file in the place of a list must not do it between the look at its owner and the look at its keys.
+func TestListOfServersIsReadOnce(t *testing.T) {
+	w := newWorld(t)
+	k := newKey(t, "")
+	list := w.write(".ssh/known_hosts", "nas.example "+k.text()+"\n")
+	other := "nas.example " + newKey(t, "").text() + "\n"
+	defer func(usual func(string, int64) ([]byte, fs.FileInfo, error)) { readFile = usual }(readFile)
+	usual := readFile
+	readFile = func(path string, most int64) ([]byte, fs.FileInfo, error) {
+		data, info, err := usual(path, most)
+		if path == list {
+			w.write(".ssh/known_hosts", other)
+		}
+		return data, info, err
+	}
+	if key := w.entry(wire.ImportRclone, one("sftp", nas)).ServerKey; key == nil || key.Fingerprint != fingerprintOf(k) {
+		t.Errorf("got %+v, want %s", key, fingerprintOf(k))
 	}
 }
 
@@ -476,6 +574,12 @@ func TestKeyThatTheOtherProgramRefuses(t *testing.T) {
 		{wire.ImportRclone, list(right, newKey(t, "")), ""},
 		{wire.ImportSSH, "", fingerprintOf(usual)},
 		{wire.ImportSSH, "UserKnownHostsFile ~/own_hosts", ""},
+		{wire.ImportSSH, "UserKnownHostsFile ~/.ssh/known_hosts ~/own_hosts", ""},
+		{wire.ImportSSH, "UserKnownHostsFile ~/.ssh/known_hosts", fingerprintOf(usual)},
+		{wire.ImportSSH, "GlobalKnownHostsFile none", ""},
+		{wire.ImportSSH, "KnownHostsCommand /bin/true", ""},
+		{wire.ImportSSH, "CanonicalizeHostname yes", fingerprintOf(usual)}, // without a domain, there is no other name
+		{wire.ImportSSH, "CanonicalizeHostname yes\nCanonicalDomains example", ""},
 		{wire.ImportSSH, "RevokedHostKeys ~/revoked", ""},
 		{wire.ImportSSH, "RevokedHostKeys none", fingerprintOf(usual)},
 		{wire.ImportSSH, "Match exec \"true\"\nRevokedHostKeys ~/revoked", ""},

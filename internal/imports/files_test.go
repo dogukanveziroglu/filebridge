@@ -1,6 +1,7 @@
 package imports
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -76,6 +77,28 @@ func TestIncludeSameAsSSH(t *testing.T) {
 				t.Errorf("%q, want %q as ssh; warnings %q", got, theirs["hostname"], i.Warnings)
 			}
 		})
+	}
+}
+
+func TestIncludeOfTooMuch(t *testing.T) {
+	w := withSSH(t)
+	for n := range 20 {
+		w.write(fmt.Sprintf(".ssh/conf.d/%d", n), "")
+	}
+	config, read := w.write(".ssh/config", "Include conf.d/*\nHost nas\n"), 0
+	defer func(usual func(string, int64) ([]byte, fs.FileInfo, error)) { readFile = usual }(readFile)
+	usual := readFile
+	readFile = func(path string, most int64) ([]byte, fs.FileInfo, error) {
+		data, info, err := usual(path, most)
+		if path != config {
+			read++
+			data = make([]byte, maxFile)
+		}
+		return data, info, err
+	}
+	_, err := w.NewImport(t.Context(), wire.NewImport{Source: wire.ImportSSH})
+	if wire.CodeOf(err) != wire.CodeFileInvalid || read != maxTogether/maxFile+1 {
+		t.Errorf("%d files of 1 MiB were read: %v", read, err)
 	}
 }
 

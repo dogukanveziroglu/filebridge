@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -114,10 +115,57 @@ func TestFileThatIsJustReplaced(t *testing.T) {
 		t.Errorf("got %v after %d times", err, waited)
 	}
 
+	// An old file at another place does not count meanwhile.
+	w.write(".rclone.conf", "bad")
+	path := filepath.Join(w.computer.home, ".config", "rclone", "rclone.conf")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	waited = 0
+	if i, err := w.NewImport(t.Context(), wire.NewImport{Source: wire.ImportRclone}); err != nil || i.Path != path {
+		t.Errorf("got %q, %v", i.Path, err)
+	}
+
+	// Nor does it if the file in use is at the second place, whenever that one is away.
+	w.env["XDG_CONFIG_HOME"] = filepath.Join(w.computer.home, "settings")
+	for away := range 4 { // the look that finds nothing
+		w.write(".config/rclone/rclone.conf", "x")
+		look := 0
+		move := func() {
+			from, to := path, path+".old"
+			if look == away+1 {
+				from, to = to, from
+			}
+			if look == away || look == away+1 {
+				if err := os.Rename(from, to); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		w.computer.pause = func(context.Context) error { look++; move(); return nil }
+		move()
+		if i, err := w.NewImport(t.Context(), wire.NewImport{Source: wire.ImportRclone}); err != nil || i.Path != path {
+			t.Errorf("away at look %d: got %q, %v", away, i.Path, err)
+		}
+	}
+	// If it is seen only once and gone before anybody can read it, the old one does not count either.
+	w.write(".config/rclone/rclone.conf", "x")
+	w.computer.pause = func(context.Context) error { return nil }
+	usual := readFile
+	readFile = func(name string, most int64) ([]byte, fs.FileInfo, error) {
+		if name == path {
+			_ = os.Remove(path)
+		}
+		return usual(name, most)
+	}
+	_, err := w.NewImport(t.Context(), wire.NewImport{Source: wire.ImportRclone})
+	readFile = usual
+	wantError(t, err, wire.CodePathNotFound, wire.Details{})
+
 	w = &world{Service: w.Service, t: t}
 	w.computer.home = t.TempDir()
 	w.computer.pause = func(context.Context) error { return nil }
-	_, err := w.NewImport(t.Context(), wire.NewImport{Source: wire.ImportRclone})
+	_, err = w.NewImport(t.Context(), wire.NewImport{Source: wire.ImportRclone})
 	wantError(t, err, wire.CodePathNotFound, wire.Details{})
 	for _, place := range []string{filepath.Join(".config", "rclone", "rclone.conf"), ".rclone.conf"} {
 		if !strings.Contains(err.Error(), filepath.Join(w.computer.home, place)) {
@@ -243,6 +291,19 @@ func TestInclude(t *testing.T) {
 			t.Errorf("a file that others can change: %v, %v", order, err)
 		}
 	}
+	if runtime.GOOS != "windows" && os.Getuid() != 0 {
+		w.write(".ssh/closed/a.conf", "A")
+		closed := filepath.Join(w.computer.home, ".ssh", "closed")
+		if err := os.Chmod(closed, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+		for _, pattern := range []string{"closed/*.conf", "closed/a.conf"} {
+			if _, order, err := w.computer.include(pattern); err == nil || len(order) != 0 {
+				t.Errorf("%s in a folder that is closed: %v, %v", pattern, order, err)
+			}
+		}
+	}
 	for i := range maxIncluded + 1 {
 		w.write(filepath.Join(".ssh", "many", strings.Repeat("x", i+1)), "")
 	}
@@ -291,6 +352,13 @@ func TestPreviewsExpire(t *testing.T) {
 		synctest.Wait()
 		if len(s.previews) != 0 {
 			t.Error("its secrets are still in memory")
+		}
+		// Making a preview can have taken a while.
+		s.keep(&preview{view: wire.Import{ID: "i_3", ExpiresAt: time.Now().Add(time.Minute)}})
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if len(s.previews) != 0 {
+			t.Error("the secrets of a preview that took long are still in memory")
 		}
 		// After a sleep of the computer, the timer can be late.
 		s.keep(&preview{view: wire.Import{ID: "i_2", ExpiresAt: time.Now().Add(-time.Second)}})
@@ -481,6 +549,115 @@ func TestIncludedFileHasChanged(t *testing.T) {
 	w.write(".ssh/more/a.conf", "Host nas\n  HostName old.example\n  User me\n")
 	if _, err := w.TakeOver(t.Context(), i.ID, choice); err != nil || w.stored()[0].Options["host"] != "old.example" {
 		t.Errorf("the same files again: %v, %+v", err, w.stored())
+	}
+
+	// Two lines name the same file, and it changes between them. The first value counts, and the file has the second one.
+	w.write(".ssh/config", "Include more/*.conf\nInclude more/*.conf\n")
+	w.write(".ssh/more/a.conf", "Host nas\n  HostName first.example\n  User me\n")
+	w.Service.ssh = func(data []byte, c sshconfig.Config) ([]found.Connection, []string, error) {
+		include := c.Include
+		c.Include = func(pattern string) (map[string][]byte, []string, error) {
+			defer w.write(".ssh/more/a.conf", "Host nas\n  HostName second.example\n  User me\n")
+			return include(pattern)
+		}
+		return sshconfig.Read(data, c)
+	}
+	if i, err = w.NewImport(t.Context(), wire.NewImport{Source: wire.ImportSSH}); err != nil || i.Entries[0].Options["host"].Value != "first.example" {
+		t.Fatalf("got %+v, %v", i, err)
+	}
+	if _, err := w.TakeOver(t.Context(), i.ID, choice); wire.CodeOf(err) != wire.CodeChanged {
+		t.Errorf("a file that has changed while it was read: %v", err)
+	}
+}
+
+// The lists of ssh can say something else about a server than at the time of the preview, for example that its key is revoked.
+func TestServerKeyHasChanged(t *testing.T) {
+	w := newWorld(t)
+	listed, pinned, other := newECDSAKey(t), newECDSAKey(t), newECDSAKey(t)
+	better := newKey(t, "") // of the type that is offered first
+	c := one("sftp", nas, map[string]string{"pass": w.hidden("x")})
+	c.HostKey = pinned.text()
+	c.Key, c.Options["host"] = "pinned", "other.example"
+	usual := "nas.example " + listed.text() + "\n"
+	for _, tt := range []struct {
+		name, user, all string // the lists
+		entry           string
+		fails           bool
+	}{
+		{"nothing", usual, "", "one", false},
+		{"nothing, for a pinned key", usual, "", "pinned", false},
+		{"another server", usual + "new.example " + other.text() + "\n", "", "one", false},
+		{"revoked", usual, "@revoked * " + listed.text() + "\n", "one", true},
+		{"a pinned key is revoked", usual, "@revoked * " + pinned.text() + "\n", "pinned", true},
+		{"another key", "nas.example " + other.text() + "\n", "", "one", true},
+		{"one more", usual + "nas.example " + other.text() + "\n", "", "one", true},
+		{"one of another type", usual + "nas.example " + better.text() + "\n", "", "one", false},
+		{"only one of another type", "nas.example " + better.text() + "\n", "", "one", true},
+		{"a pinned key and one of another type", usual + "other.example " + pinned.text() + "\nother.example " + better.text() + "\n", "", "pinned", false},
+		{"only one of another type than the pinned one", usual + "other.example " + better.text() + "\n", "", "pinned", true},
+		{"another key than the pinned one", usual + "other.example " + other.text() + "\n", "", "pinned", true},
+		{"no key", "", "", "one", true},
+	} {
+		w.store.Memory = store.NewMemory()
+		w.write(".ssh/known_hosts", usual)
+		w.write("etc/ssh_known_hosts", "")
+		i := w.preview(wire.ImportRclone, one("sftp", nas, map[string]string{"pass": w.hidden("x")}), c)
+		w.write(".ssh/known_hosts", tt.user)
+		w.write("etc/ssh_known_hosts", tt.all)
+		choice := wire.ChosenEntry{Key: tt.entry, Trust: true}
+		_, err := w.TakeOver(t.Context(), i.ID, wire.ImportChoice{Entries: []wire.ChosenEntry{choice}})
+		if !tt.fails {
+			host := map[string]string{"one": "nas.example", "pinned": "other.example"}[tt.entry]
+			if key, _, _ := w.store.TrustedKey(host + ":22"); err != nil || key.Type != listed.signer.PublicKey().Type() {
+				t.Errorf("%s: %v, trusts %+v", tt.name, err, key)
+			}
+			continue
+		}
+		if wire.CodeOf(err) != wire.CodeChanged || len(w.stored()) > 0 {
+			t.Errorf("%s: %v, saved %+v", tt.name, err, w.stored())
+		}
+		// Who does not trust the key hears of it when the server shows its own.
+		choice.Trust = false
+		if _, err := w.TakeOver(t.Context(), i.ID, wire.ImportChoice{Entries: []wire.ChosenEntry{choice}}); err != nil {
+			t.Errorf("%s, without the key: %v", tt.name, err)
+		}
+	}
+}
+
+// Between the choice and the save, somebody else can hold up the import: a key that takes long to open, or another import.
+func TestServerKeyIsRevokedDuringTheSave(t *testing.T) {
+	w := newWorld(t)
+	k := newKey(t, "")
+	w.write("keys/id", lockedKey(t).private)
+	w.write(".ssh/known_hosts", "nas.example "+k.text()+"\n")
+	late := one("sftp", map[string]string{"host": "late.example", "key_file": "$KEYS/id"})
+	late.Key = "late"
+	opens := make(chan struct{}, 100)
+	w.computer.getenv = func(name string) string {
+		if name != "KEYS" {
+			return ""
+		}
+		opens <- struct{}{}
+		return filepath.Join(w.computer.home, "keys")
+	}
+	i := w.preview(wire.ImportRclone, one("sftp", nas, map[string]string{"pass": w.hidden("x")}), late)
+	for len(opens) > 0 {
+		<-opens
+	}
+	w.saving.Lock() // another import saves
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.TakeOver(t.Context(), i.ID, wire.ImportChoice{Entries: []wire.ChosenEntry{
+			{Key: "one", Trust: true}, {Key: "late", Secrets: map[string]string{"key_file_pass": "open sesame"}},
+		}})
+		done <- err
+	}()
+	<-opens
+	w.write("etc/ssh_known_hosts", "@revoked * "+k.text()+"\n")
+	w.saving.Unlock()
+	wantError(t, <-done, wire.CodeChanged, wire.Details{Entry: "one"})
+	if _, ok, _ := w.store.TrustedKey("nas.example:22"); ok || len(w.stored()) > 0 {
+		t.Errorf("trusted: %v, saved %+v", ok, w.stored())
 	}
 }
 

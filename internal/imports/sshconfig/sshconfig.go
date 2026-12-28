@@ -57,7 +57,8 @@ const (
 	maxPath        = 4096        // bytes of a path
 	maxKeys        = 100         // key files of one server, as in ssh
 	maxWarnings    = 20
-	maxNamed       = 3 // files or lines that one note names
+	maxDomains     = 32 // for the full name of a server, as in ssh
+	maxNamed       = 3  // files or lines that one note names
 )
 
 // Config is what a file can depend on.
@@ -135,8 +136,8 @@ func (r *reader) connection(name string) found.Connection {
 	if len(h.open) > 0 {
 		note(found.NotDecided, "", "ssh may use other settings for this server. The file has conditions that only ssh can decide: %s.", Few(h.open))
 	}
-	if v := h.values["canonicalizehostname"]; set(v) && !isNo(v) {
-		note(found.NotDecided, "host", "ssh looks for the full name of this server (CanonicalizeHostname). filebridge takes the name that stands here.")
+	if h.renamed() {
+		note(found.NotDecided, "host", "ssh looks for the full name of this server, and can have other settings for that (CanonicalizeHostname). filebridge takes the name that stands here.")
 	}
 
 	r.keys(h, &c)
@@ -160,15 +161,29 @@ func (r *reader) connection(name string) found.Connection {
 			note(found.LeftOut, other.word, "%s", other.message)
 		}
 	}
-	if lists := h.values["userknownhostsfile"]; lists != "" {
-		c.OwnList = !slices.ContainsFunc(strings.Split(lists, "\n"), func(name string) bool {
-			path, ok := r.path(name, h)
-			return ok && path == filepath.Join(r.Home, ".ssh", "known_hosts")
-		})
-	}
-	// ssh refuses a key that stands in a list of its own for that, and only ssh knows the settings of an undecided condition.
-	c.OwnList = c.OwnList || set(h.values["revokedhostkeys"]) || h.openKeys
+	// Here is what can make ssh refuse a key that stands in a usual list. Only ssh knows the settings of an undecided
+	// condition, and the full name for which it looks in the lists.
+	c.OwnList = r.otherList(h, "userknownhostsfile", filepath.Join(r.Home, ".ssh", "known_hosts")) ||
+		r.System != "" && r.otherList(h, "globalknownhostsfile", filepath.Join(r.System, "ssh_known_hosts")) ||
+		set(h.values["knownhostscommand"]) || set(h.values["revokedhostkeys"]) || h.openKeys || h.renamed()
 	return c
+}
+
+// otherList reports whether a setting names another list of server keys than the usual one, also beside it: that list can
+// revoke a key of the usual one, or have a newer one. ssh itself adds a second list, whose name ends with a 2.
+func (r *reader) otherList(h *host, setting, usual string) bool {
+	names := h.values[setting]
+	for _, usual := range []string{usual, usual + "2"} {
+		if names == "" {
+			break
+		}
+		var name string
+		name, names, _ = strings.Cut(names, "\n")
+		if path, ok := r.path(name, h); !ok || path != usual {
+			return true
+		}
+	}
+	return names != ""
 }
 
 // keys finds what ssh would use to sign in without a password: all key files that are there, in its order, and all certificates.
@@ -305,14 +320,13 @@ func (r *reader) fill(text string, h *host, without string) (string, bool) {
 	}
 	var b strings.Builder
 	for i := 0; i < len(text); i++ {
-		if text[i] != '%' {
-			b.WriteByte(text[i])
-			continue
+		value, ok := text[i:i+1], true
+		if value == "%" {
+			if i++; i == len(text) || strings.IndexByte(without, text[i]) >= 0 {
+				return "", false
+			}
+			value, ok = r.token(text[i], h)
 		}
-		if i++; i == len(text) || strings.IndexByte(without, text[i]) >= 0 {
-			return "", false
-		}
-		value, ok := r.token(text[i], h)
 		if b.WriteString(value); !ok || b.Len() > maxPath {
 			return "", false
 		}

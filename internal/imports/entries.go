@@ -1,7 +1,6 @@
 package imports
 
 import (
-	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -57,8 +56,10 @@ type entry struct {
 	name    string            // the label before it got a number
 	options map[string]string // as they will be saved; nil if it is blocked
 	key     *store.TrustedKey // that of view.ServerKey
-	like    string            // the id of the saved connection that differs only in its settings
-	why     []wire.ImportNote // it is blocked
+	// counts reports whether that key can still be trusted, by the lists of ssh as they are then.
+	counts func(*servers) bool
+	like   string            // the id of the saved connection that differs only in its settings
+	why    []wire.ImportNote // it is blocked
 	// What ssh would try for it: these key files, and the other keys of the SSH agent.
 	keyFiles  []string
 	asksAgent bool
@@ -90,7 +91,6 @@ type builder struct {
 	keyring
 	source   string
 	own      bool // the file is at its usual place, and nobody but the user could write it
-	agent    bool
 	saved    []store.Connection
 	known    *servers
 	labels   labels             // that are taken
@@ -106,13 +106,17 @@ type form struct {
 	defaults map[string]string
 	choices  map[string][]wire.Choice
 	switches map[string]bool // the options that are on or off
+	// The names of the options that can have a password in them.
+	secrets, urls []string
 }
 
 // oneWord returns the value of an option as it is saved. rclone takes several words for a switch that is on, but asks some of its
 // questions only for "true".
 func (f form) oneWord(name, value string) string {
-	if on, err := strconv.ParseBool(value); err == nil && f.switches[name] {
-		return strconv.FormatBool(on)
+	if f.switches[name] {
+		if on, err := strconv.ParseBool(value); err == nil {
+			return strconv.FormatBool(on)
+		}
 	}
 	return value
 }
@@ -120,7 +124,15 @@ func (f form) oneWord(name, value string) string {
 func (b *builder) form(typ string) form {
 	f, ok := b.forms[typ]
 	if !ok {
-		f = form{b.Connections.Classes(typ), map[string]string{}, map[string][]wire.Choice{}, map[string]bool{}}
+		f = form{classes: b.Connections.Classes(typ), defaults: map[string]string{}, choices: map[string][]wire.Choice{}, switches: map[string]bool{}}
+		for name, class := range f.classes {
+			switch class {
+			case policy.Secret:
+				f.secrets = append(f.secrets, name)
+			case policy.URL:
+				f.urls = append(f.urls, name)
+			}
+		}
 		if provider, err := b.Catalog.Provider(typ); err == nil {
 			for _, field := range provider.Fields {
 				f.defaults[field.Name], f.choices[field.Name] = field.Default, field.Choices
@@ -526,10 +538,7 @@ func (b *builder) sameAccount(e *entry, options map[string]string) bool {
 func (b *builder) otherSecrets(e *entry, options map[string]string) []string {
 	typ, whole := e.view.Type, e.whole()
 	differ := b.Runtime.OtherSecrets(typ, e.options, options)
-	for name, class := range b.form(typ).classes {
-		if class != policy.URL {
-			continue
-		}
+	for _, name := range b.form(typ).urls {
 		_, one := policy.SplitURL(e.options[name])
 		if _, other := policy.SplitURL(options[name]); one != other {
 			differ = append(differ, name)
@@ -539,9 +548,9 @@ func (b *builder) otherSecrets(e *entry, options map[string]string) []string {
 		return differ
 	}
 	signIn, _ := policy.SignInOf(typ)
-	for name, class := range b.form(typ).classes {
+	for _, name := range b.form(typ).secrets {
 		has, otherHas := whole[name] != "", options[name] != ""
-		if class != policy.Secret || !has && !otherHas || name != signIn.Option && isRenewed(typ, name, options) {
+		if !has && !otherHas || name != signIn.Option && isRenewed(typ, name, options) {
 			continue
 		}
 		if has && otherHas {
@@ -588,6 +597,8 @@ func (b *builder) difference(e *entry, typ, root string, options map[string]stri
 	for _, some := range []map[string]string{e.options, options} {
 		for name := range some {
 			switch one := e.options[name]; {
+			case name == "client_id" && one != options[name] && (isOn(e.options["client_credentials"]) || isOn(options["client_credentials"])):
+				return nil, true // it says who signs in, and not only which program asks
 			case b.sameValue(typ, name, one, options[name]), open && one == "" && policy.TellsApart(name):
 			case triesKey && (name == "key_file" || name == "pubkey_file"):
 			case policy.SaysWhere(b.form(typ).classes[name], typ, name):
@@ -602,6 +613,9 @@ func (b *builder) difference(e *entry, typ, root string, options map[string]stri
 }
 
 func (b *builder) sameValue(typ, name, one, other string) bool {
+	if one == other {
+		return true
+	}
 	form := b.form(typ)
 	class := form.classes[name]
 	one, other = form.oneWord(name, one), form.oneWord(name, other)
@@ -656,35 +670,30 @@ func (b *builder) findServerKey(e *entry, knownAs string, pinned ssh.PublicKey) 
 	if e.blocked() || err != nil {
 		return nil // checkRest says what is wrong
 	}
-	if !b.own {
-		knownAs = "" // in a file from a stranger, it could make another server pass for one of the user
+	accepts := pinned
+	if !b.own { // in a file from a stranger, both could make another server pass for one of the user
+		knownAs, accepts = "", nil
 	}
-	var key ssh.PublicKey
+	host, port := "", ""
 	// With a proxy, the address has more parts, and behind that the same name can be another server.
-	if host, port, err := net.SplitHostPort(address); err == nil {
-		if knownAs != "" {
+	if h, p, err := net.SplitHostPort(address); err == nil {
+		if host, port = h, p; knownAs != "" {
 			host, port = strings.ToLower(knownAs), "22" // ssh looks for such a name without the port
 		}
-		key = b.known.key(host, port)
+	}
+	key, refused := b.known.offer(host, port, accepts)
+	if !b.own && pinned != nil && (key == nil || !sameKey(key, pinned)) {
+		refused = "only a file at its usual place can say which key a server has"
 	}
 	ours, isTrusted, err := b.Store.TrustedKey(address)
 	if err != nil {
 		return err
 	}
-	if pinned != nil && (key == nil || !bytes.Equal(key.Marshal(), pinned.Marshal())) {
-		switch {
-		case !b.own: // for the same reason
-			if !isTrusted {
-				e.note(found.LeftOut, "host_keys", "host_keys is left out: only a file at its usual place can say which key a server has.")
-			}
-		case key == nil:
-			key = pinned
-		default: // the user decides when the server shows its key
-			if !isTrusted {
-				e.note(found.LeftOut, "host_keys", "host_keys is left out: ssh knows another key for this server. filebridge asks you when it sees the one of the server.")
-			}
-			return nil
+	if refused != "" && !isTrusted {
+		if key == nil {
+			refused += ". filebridge asks you when it sees the one of the server"
 		}
+		e.note(found.LeftOut, "host_keys", "host_keys is left out: %s.", refused)
 	}
 	if key == nil {
 		return nil
@@ -693,6 +702,7 @@ func (b *builder) findServerKey(e *entry, knownAs string, pinned ssh.PublicKey) 
 	switch {
 	case !isTrusted:
 		e.key = &one
+		e.counts = func(s *servers) bool { return s.counts(host, port, key, accepts) }
 		e.view.ServerKey = &wire.ImportKey{Address: address, KeyType: key.Type(), Fingerprint: ssh.FingerprintSHA256(key)}
 	case ours.Key != one.Key:
 		e.note(otherKey, "", "You have approved another key for the server %s in filebridge than for the other program. The one of filebridge stays.", address)

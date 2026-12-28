@@ -10,7 +10,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -140,15 +139,11 @@ func (s *Service) NewImport(ctx context.Context, n wire.NewImport) (wire.Import,
 		Source:    n.Source,
 		Path:      path,
 		ExpiresAt: time.Now().Add(lifetime).UTC().Truncate(time.Second),
-		Agent:     s.computer.hasAgent(),
 	}
 	secrets := redact.New() // of the whole file
 	b := &builder{
-		Service: s, source: n.Source, own: path != "", agent: p.view.Agent, saved: saved, labels: labelsOf(saved),
+		Service: s, source: n.Source, own: path != "", saved: saved, labels: labelsOf(saved),
 		keyFiles: map[string]keyFile{}, forms: map[string]form{}, clean: secrets.String,
-	}
-	if slices.ContainsFunc(all, func(c found.Connection) bool { return c.Type == "sftp" }) {
-		b.known, warnings = s.computer.knownServers(warnings)
 	}
 	// All secrets first, so that no text about one entry has the one of another.
 	every := make([]raw, 0, len(all))
@@ -157,6 +152,11 @@ func (s *Service) NewImport(ctx context.Context, n wire.NewImport) (wire.Import,
 			return wire.Import{}, err
 		}
 		every = append(every, b.raw(c, secrets))
+	}
+	if slices.ContainsFunc(every, func(c raw) bool { return c.typ == "sftp" }) {
+		b.known, warnings = s.computer.knownServers(warnings)
+		b.agentKeys, b.agent = s.computer.askAgent()
+		p.view.Agent = b.agent
 	}
 	for _, c := range every {
 		if err := ctx.Err(); err != nil {
@@ -182,7 +182,7 @@ func (s *Service) NewImport(ctx context.Context, n wire.NewImport) (wire.Import,
 		return wire.Import{}, err
 	}
 	s.keep(p)
-	return p.copy(), nil
+	return p.view, nil
 }
 
 // content returns the file: what the client has sent, or what is at the usual place, with its path.
@@ -213,7 +213,11 @@ func (s *Service) read(n wire.NewImport, data []byte, path string, p *preview) (
 		if path != "" { // a file from somewhere else must not lead to files of this computer
 			c.Include = func(pattern string) (map[string][]byte, []string, error) {
 				files, order, err := s.computer.include(pattern)
-				p.included[pattern] = sumOf(files, order, err)
+				sum := sumOf(files, order, err)
+				if last, isKnown := p.included[pattern]; isKnown && last != sum {
+					sum = [sha256.Size]byte{} // it has changed since another line has named it, so what comes of both is of no file
+				}
+				p.included[pattern] = sum
 				return files, order, err
 			}
 		}
@@ -259,7 +263,7 @@ func (s *Service) keep(p *preview) {
 		s.previews[0].over.Stop()
 		s.previews = slices.Delete(s.previews, 0, 1)
 	}
-	p.over = time.AfterFunc(lifetime, func() { _ = s.DeleteImport(p.view.ID) })
+	p.over = time.AfterFunc(time.Until(p.view.ExpiresAt), func() { _ = s.DeleteImport(p.view.ID) })
 }
 
 func (s *Service) find(id string) (*preview, error) {
@@ -274,23 +278,13 @@ func (s *Service) find(id string) (*preview, error) {
 	return nil, errOver
 }
 
-// copy returns the view with lists of its own.
-func (p *preview) copy() wire.Import {
-	view := p.view
-	view.Warnings, view.Entries = slices.Clone(view.Warnings), slices.Clone(view.Entries)
-	for i := range view.Entries {
-		view.Entries[i].Options = maps.Clone(view.Entries[i].Options)
-	}
-	return view
-}
-
-// Import returns a preview that was made before.
+// Import returns a preview that was made before. Nobody may change what is in it: the choice is compared with it.
 func (s *Service) Import(id string) (wire.Import, error) {
 	p, err := s.find(id)
 	if err != nil {
 		return wire.Import{}, err
 	}
-	return p.copy(), nil
+	return p.view, nil
 }
 
 // DeleteImport ends a preview.

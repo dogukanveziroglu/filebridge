@@ -297,6 +297,7 @@ func TestCertificateFile(t *testing.T) {
 func TestKnownServers(t *testing.T) {
 	w := newWorld(t)
 	first, second, third, authority, revoked := newKey(t, ""), newKey(t, ""), newKey(t, ""), newKey(t, ""), newKey(t, "")
+	otherType := newECDSAKey(t)
 	w.write(".ssh/known_hosts", strings.Join([]string{
 		"# a comment", "broken line",
 		"nas.example " + first.text(),
@@ -305,6 +306,7 @@ func TestKnownServers(t *testing.T) {
 		"@cert-authority *.corp.example " + authority.text(),
 		"two.example " + first.text(), "two.example " + second.text(),
 		"same.example " + first.text(), "same.example " + first.text(),
+		"types.example " + first.text(), "types.example " + otherType.text(),
 		"revoked.example " + revoked.text(),
 		// The name hashed.example, as ssh-keygen -H writes it.
 		hashedHost("hashed.example") + " " + third.text(),
@@ -334,6 +336,9 @@ func TestKnownServers(t *testing.T) {
 		{"pinned behind a proxy", map[string]string{"host": "nas.example", "http_proxy": "http://proxy.example"}, "", third.text(), &third},
 		{"pinned, and the same for ssh", nas, "", first.text(), &first},
 		{"pinned, and another one for ssh", nas, "", third.text(), nil},
+		{"two types", map[string]string{"host": "types.example"}, "", "", &first},
+		{"two types, and the other one pinned", map[string]string{"host": "types.example"}, "", otherType.text(), &otherType},
+		{"another one of that type pinned", map[string]string{"host": "types.example"}, "", newECDSAKey(t).text(), nil},
 	} {
 		c := one("sftp", tt.options, map[string]string{"pass": w.hidden("x")})
 		c.KnownAs, c.HostKey = tt.knownAs, tt.pinned
@@ -394,6 +399,70 @@ func TestKnownServers(t *testing.T) {
 	c.HostKey = second.text()
 	if e := w.entry(wire.ImportSSH, c); e.ServerKey != nil || slices.Contains(codes(e), "other_server_key ") {
 		t.Errorf("the same key: %+v", e)
+	}
+}
+
+// ssh has two lists for the user and two for the computer, and a revoked key in any of them counts.
+func TestAllListsOfSSH(t *testing.T) {
+	w := newWorld(t)
+	k := newKey(t, "")
+	c := one("sftp", nas, map[string]string{"pass": "by hand"})
+	for _, name := range []string{".ssh/known_hosts", ".ssh/known_hosts2", "etc/ssh_known_hosts", "etc/ssh_known_hosts2"} {
+		c.HostKey = ""
+		w.write(name, "nas.example "+k.text()+"\n")
+		if e := w.entry(wire.ImportRclone, c); e.ServerKey == nil {
+			t.Errorf("the key in %s is not offered", name)
+		}
+		c.HostKey = k.text()
+		w.write(name, "@revoked * "+k.text()+"\n")
+		if e := w.entry(wire.ImportRclone, c); e.ServerKey != nil {
+			t.Errorf("the key that is revoked in %s is offered", name)
+		}
+		w.write(name, "")
+	}
+}
+
+// A key that rclone has pinned must not come back if ssh has a reason not to take it.
+func TestPinnedKeyThatSSHDoesNotTake(t *testing.T) {
+	w := newWorld(t)
+	k, other, third := newKey(t, ""), newKey(t, ""), newKey(t, "")
+	c := one("sftp", nas, map[string]string{"pass": w.hidden("x")})
+	c.HostKey = k.text()
+	for _, tt := range []struct {
+		name, user, all string // the lists
+		most            int    // for questions, or 0
+		offered         bool
+		says            string
+	}{
+		{"nothing is known", "", "", 0, true, ""},
+		{"another server", "other.example " + other.text(), "@revoked * " + other.text(), 0, true, ""},
+		{"revoked", "", "@revoked * " + k.text(), 0, false, "revoked"},
+		{"revoked, and known", "nas.example " + k.text(), "@revoked nas.example " + k.text(), 0, false, "revoked"},
+		{"revoked in a list with nonsense", "nothing but nonsense\n@revoked * " + k.text(), "", 0, false, "revoked"},
+		{"another one", "nas.example " + other.text(), "", 0, false, "ssh knows another key"},
+		{"two others", "nas.example " + other.text() + "\nnas.example " + third.text(), "", 0, false, "nobody can tell"},
+		{"one of two", "nas.example " + other.text() + "\nnas.example " + k.text(), "", 0, true, ""},
+		{"a list that cannot be used", "nothing but nonsense", "", 0, false, "nobody can tell"},
+		{"too many questions", "a.example,b.example " + other.text(), "", 1, false, "nobody can tell"},
+	} {
+		w.write(".ssh/known_hosts", tt.user+"\n")
+		w.write("etc/ssh_known_hosts", tt.all+"\n")
+		func() {
+			defer func(most int) { maxQuestions = most }(maxQuestions)
+			if tt.most > 0 {
+				maxQuestions = tt.most
+			}
+			e := w.entry(wire.ImportRclone, c)
+			said := ""
+			for _, n := range e.Notes {
+				if n.Field == "host_keys" {
+					said += n.Message
+				}
+			}
+			if (e.ServerKey != nil) != tt.offered || (said == "") != tt.offered || !strings.Contains(said, tt.says) {
+				t.Errorf("%s: offers %+v, says %q", tt.name, e.ServerKey, said)
+			}
+		}()
 	}
 }
 
@@ -646,6 +715,8 @@ func TestAnotherSignIn(t *testing.T) {
 		{"a folder that was chosen with the sign-in", "drive", nil, map[string]string{"token": token("2"), "team_drive": "t"}, nil, ""},
 		{"a program that signs in itself", "onedrive", map[string]string{"client_credentials": "true", "drive_id": "d", "client_id": "app"},
 			map[string]string{"client_secret": "s"}, map[string]string{"client_secret": "t"}, "other_secret "},
+		{"another program that signs in itself", "onedrive", map[string]string{"client_credentials": "true", "drive_id": "d"},
+			map[string]string{"client_id": "app", "client_secret": "s"}, map[string]string{"client_id": "other", "client_secret": "t"}, "elsewhere"},
 		{"the program of Azure", "azureblob", map[string]string{"account": "data", "client_secret": "s", "tenant": "t"}, map[string]string{"client_id": "app"}, map[string]string{"client_id": "other"}, "elsewhere"},
 		{"a password for the program of Azure", "azureblob", map[string]string{"account": "data", "client_id": "app", "tenant": "t"}, map[string]string{"client_secret": "s"}, map[string]string{"client_secret": "t"}, "other_secret "},
 		{"a client id beside a key file", "drive", map[string]string{"service_account_file": "/account.json"}, map[string]string{"client_id": "mine", "client_secret": "s"}, nil, ""},

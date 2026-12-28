@@ -42,6 +42,7 @@ func TestConnections(t *testing.T) {
 		{"no port at all", "Host nas\nPort 0\n", []string{key}, map[string]string{"host": "nas", "user": "me", "key_file": key}, []string{"!bad_value port"}},
 		{"tokens", "Host nas\nHostName %h.example\nUser %u-%n\nPort 5\nIdentityFile %d/%h/%n/%p/%r/%u/%L/%l/%k/%%\n", []string{home + "/nas.example/nas/5/me-nas/me/here/here.example/nas/%"},
 			map[string]string{"host": "nas.example", "user": "me-nas", "port": "5", "key_file": home + "/nas.example/nas/5/me-nas/me/here/here.example/nas/%"}, nil},
+		{"a user whose name gets too long", "Host nas\nUser %n" + strings.Repeat("a", maxPath-2) + "\n", []string{key}, map[string]string{"host": "nas", "key_file": key}, []string{"!bad_value user"}},
 		{"a user who names himself", "Host nas\nUser %r\n", []string{key}, map[string]string{"host": "nas", "key_file": key}, []string{"!bad_value user"}},
 		{"a path from the home folder", "Host nas\nIdentityFile keys/a\n", []string{home + "/keys/a"},
 			map[string]string{"host": "nas", "user": "me", "key_file": home + "/keys/a"}, nil},
@@ -83,12 +84,28 @@ func TestConnections(t *testing.T) {
 		{"no other way", "Host nas\nRevokedHostKeys none\nKnownHostsCommand none\n", []string{key}, map[string]string{"host": "nas", "user": "me", "key_file": key}, nil},
 		{"words that ssh has or passes over", "IgnoreUnknown nobody*,!nobodyelse\nNobodyKnows a b\nHost nas\nUseKeychain yes\nAddKeysToAgent yes\nCipher blowfish\nUseRoaming no\n", []string{key},
 			map[string]string{"host": "nas", "user": "me", "key_file": key}, nil},
-		{"a short name", "Host nas\nCanonicalizeHostname yes\n", []string{key}, map[string]string{"host": "nas", "user": "me", "key_file": key}, []string{"not_decided host"}},
+		{"a short name", "Host nas\nCanonicalizeHostname yes\nCanonicalDomains example\n", []string{key}, map[string]string{"host": "nas", "user": "me", "key_file": key}, []string{"not_decided host"}},
+		{"a short name that stays", "Host nas\nCanonicalizeHostname yes\n", []string{key}, map[string]string{"host": "nas", "user": "me", "key_file": key}, nil},
 		{"a condition for ssh", "Match originalhost nas exec \"true\"\nProxyJump a\n", []string{key}, map[string]string{"host": "nas", "user": "me", "key_file": key}, []string{"not_decided "}},
+		{"a condition about the agent", "Host nas\nMatch exec \"true\"\nIdentitiesOnly yes\nMatch exec \"false\"\nIdentityAgent none\n", []string{key},
+			map[string]string{"host": "nas", "user": "me", "key_file": key}, []string{"not_decided "}},
 		{"one that changes nothing", "Host nas\nUser you\nMatch exec \"true\"\nUser me\nForwardAgent yes\nCiphers a\n", []string{key}, map[string]string{"host": "nas", "user": "you", "key_file": key}, nil},
 		{"one that is for another name", "Match exec \"true\" originalhost web\nUser you\nHost nas\n", []string{key}, map[string]string{"host": "nas", "user": "me", "key_file": key}, nil},
 		{"the second pass", "Match final host nas.example\nUser you\nHost nas.example\nPort 5\nHost nas\nHostName nas.example\nPort 6\n", []string{key},
 			map[string]string{"host": "nas.example", "user": "you", "port": "6", "key_file": key}, nil},
+		{"the second pass for the full name", "CanonicalizeHostname yes\nMatch canonical\nProxyJump a\nHost nas.example\nPort 5\nHost nas\nHostName nas.example\n", []string{key},
+			map[string]string{"host": "nas.example", "user": "me", "port": "5", "key_file": key}, []string{"!jump ProxyJump"}},
+		{"a full name that does not fit", "CanonicalizeHostname yes\nCanonicalDomains example\nMatch canonical !host *.example\nProxyJump a\nUser you\nHost nas\n", []string{key},
+			map[string]string{"host": "nas", "user": "me", "key_file": key}, []string{"not_decided ", "not_decided host"}},
+		{"one that does not fit a Host", "CanonicalizeHostname yes\nCanonicalDomains example\nHost nas\nHostName web\nHost web !*.example\nProxyJump a\n", []string{key},
+			map[string]string{"host": "web", "user": "me", "key_file": key}, []string{"not_decided ", "not_decided host"}},
+		{"one that can fit", "CanonicalizeHostname yes\nCanonicalDomains other Example\nHost *.example\nProxyJump a\nHost nas\n", []string{key},
+			map[string]string{"host": "nas", "user": "me", "key_file": key}, []string{"not_decided ", "not_decided host"}},
+		{"one that changes nothing", "CanonicalizeHostname yes\nCanonicalDomains example\nHost nas\nIdentityFile " + key + "\nHost web\nPort 5\nMatch canonical host nas*\nPort 6\n", []string{key},
+			map[string]string{"host": "nas", "user": "me", "port": "6", "key_file": key}, []string{"not_decided host"}},
+		{"another name for the server", "CanonicalizeHostname yes\nCanonicalizePermittedCNAMEs *:*\nMatch canonical host nas\nProxyJump a\n", []string{key},
+			map[string]string{"host": "nas", "user": "me", "key_file": key}, []string{"not_decided ", "not_decided host"}},
+		{"no second pass", "CanonicalizeHostname no\nMatch canonical\nProxyJump a\nHost nas\n", []string{key}, map[string]string{"host": "nas", "user": "me", "key_file": key}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -320,12 +337,56 @@ func TestKeysThatAreNotInAFile(t *testing.T) {
 		"UserKnownHostsFile /dev/null":          {true, true},
 		"UserKnownHostsFile none":               {true, true},
 		"UserKnownHostsFile ~/.ssh/known_hosts": {true, false},
-		"UserKnownHostsFile /x \"%d/.ssh/known_hosts\" # comment": {true, false},
+		"UserKnownHostsFile \"%d/.ssh/known_hosts\" # comment":                                              {true, false},
+		"UserKnownHostsFile ~/.ssh/known_hosts /x":                                                          {true, true},
+		"UserKnownHostsFile ~/.ssh/known_hosts2":                                                            {true, true},
+		"UserKnownHostsFile ~/.ssh/known_hosts ~/.ssh/known_hosts2":                                         {true, false},
+		"UserKnownHostsFile ~/.ssh/known_hosts ~/.ssh/known_hosts2 /x":                                      {true, true},
+		"GlobalKnownHostsFile /etc/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2":                           {true, false},
+		"GlobalKnownHostsFile none":                                                                         {true, true},
+		"GlobalKnownHostsFile /x":                                                                           {true, true},
+		"GlobalKnownHostsFile /etc/ssh/ssh_known_hosts":                                                     {true, false},
+		"GlobalKnownHostsFile /etc/ssh/ssh_known_hosts /x":                                                  {true, true},
+		"KnownHostsCommand /x":                                                                              {true, true},
+		"KnownHostsCommand none":                                                                            {true, false},
+		"RevokedHostKeys /x":                                                                                {true, true},
+		"CanonicalizeHostname always\nCanonicalDomains a":                                                   {true, true},
+		"CanonicalizeHostname yes\nCanonicalizePermittedCNAMEs *:*":                                         {true, true},
+		"CanonicalizeHostname yes\nCanonicalizePermittedCNAMEs none":                                        {true, false},
+		"CanonicalizeHostname yes\nCanonicalDomains none":                                                   {true, false},
+		"CanonicalizeHostname yes\nCanonicalDomains a\nHostName 192.0.2.1":                                  {true, false},
+		"CanonicalizeHostname yes\nCanonicalDomains a\nHostName 2001:db8::1":                                {true, false},
+		"CanonicalizeHostname yes\nCanonicalDomains a\nHostName a.b":                                        {true, true},
+		"CanonicalizeHostname yes\nCanonicalDomains a\nHostName a.b.c":                                      {true, false},
+		"CanonicalizeHostname yes\nCanonicalDomains a\nHostName a.b.c\nCanonicalizeMaxDots 2":               {true, true},
+		"CanonicalizeHostname no\nCanonicalDomains a":                                                       {true, false},
+		"CanonicalDomains a\nMatch final\nCanonicalizeHostname yes":                                         {true, false},
+		"Match exec a\nCanonicalizeHostname yes":                                                            {true, true},
+		"CanonicalizeHostname yes\nMatch exec a\nCanonicalDomains a":                                        {true, true},
+		"CanonicalizeHostname yes\nMatch exec a\nCanonicalizePermittedCNAMEs *:*":                           {true, true},
+		"CanonicalizeHostname yes\nCanonicalDomains a\nHostName a.b.c\nMatch exec a\nCanonicalizeMaxDots 2": {true, true},
+		"Match exec a\nGlobalKnownHostsFile /x":                                                             {true, true},
+		"Match exec a\nKnownHostsCommand /x":                                                                {true, true},
+		"Match exec a\nForwardAgent yes":                                                                    {true, false},
 	} {
-		all, warnings, err := Read([]byte("Host nas\n"+text+"\n"), here(home+"/.ssh/id_rsa"))
+		c := here(home + "/.ssh/id_rsa")
+		c.System = "/etc/ssh"
+		all, warnings, err := Read([]byte("Host nas\n"+text+"\n"), c)
 		if err != nil || len(warnings) > 0 || len(all) != 1 || all[0].AsksAgent != want.asksAgent || all[0].OwnList != want.ownList {
 			t.Errorf("%s: %+v, %q, %v, want %+v", text, all, warnings, err, want)
+			continue
 		}
+		if open := slices.Contains(codes(all[0]), "not_decided "); open != (want.ownList && strings.Contains(text, "Match exec")) {
+			t.Errorf("%s: a condition is open: %v", text, open)
+		}
+	}
+}
+
+// Without the folder for all users, nobody reads the list of server keys in it either.
+func TestOtherListForAllUsers(t *testing.T) {
+	all, _, err := Read([]byte("Host nas\nGlobalKnownHostsFile none\n"), here())
+	if err != nil || len(all) != 1 || all[0].OwnList {
+		t.Errorf("%+v, %v", all, err)
 	}
 }
 
@@ -420,6 +481,9 @@ func TestLimits(t *testing.T) {
 		{"many servers in other files", []byte("Host a\nInclude a\n"), loop(names(3 * maxConnections)), nil},
 		{"long names of keys", []byte(names(maxConnections) + "Host *\n" + strings.Repeat("IdentityFile "+strings.Repeat("%h", 2000)+"\n", 40)), nil, nil},
 		{"many addresses", fill(names(maxConnections)+"Host *\n", "HostName a\n"), nil, ErrTooLarge},
+		{"many servers with many domains", []byte("CanonicalizeHostname yes\nCanonicalDomains" + strings.Repeat(" example", maxDomains) + "\n" + names(maxConnections)), nil, nil},
+		{"many patterns for unknown words", []byte("IgnoreUnknown " + strings.Repeat("a,", 200_000) + "a\n" + strings.Repeat("x\n", 1100)), nil, ErrTooLarge},
+		{"many patterns for no word", []byte("Host a\nInclude a a\n"), loop("IgnoreUnknown " + strings.Repeat(",", 300_000) + "\nPort 1\n"), ErrTooLarge},
 		{"many mistakes", fill("Host a\n", "x\n"), nil, nil},
 		{"many servers", []byte(names(3 * maxConnections)), nil, nil},
 	}
@@ -438,6 +502,19 @@ func TestLimits(t *testing.T) {
 				t.Errorf("%d connections and %d warnings", len(all), len(warnings))
 			}
 		})
+	}
+}
+
+// Such a line can stand there for a thousand servers, so none of them may look at each value in it.
+func TestManyValues(t *testing.T) {
+	for _, text := range []string{"UserKnownHostsFile", "CanonicalizeHostname yes\nCanonicalDomains"} {
+		r, err := read([]byte("Host nas\n"+text+strings.Repeat(" a", 10_000)+"\n"), here())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := testing.AllocsPerRun(5, func() { r.connection("nas") }); n > 1000 {
+			t.Errorf("%s: a server takes %v pieces of memory", text, n)
+		}
 	}
 }
 

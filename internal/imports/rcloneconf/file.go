@@ -16,8 +16,8 @@ const (
 type file struct {
 	sections []*section // in their order
 	byName   map[string]*section
-	filled   int // what is left of maxFilled
-	options  int // what is left of maxOptions
+	filled   int64 // what is left of maxFilled
+	options  int   // what is left of maxOptions
 }
 
 type section struct {
@@ -168,8 +168,9 @@ func (f *file) fill(s *section, text string, depth int) (string, bool) {
 		} else {
 			value = s.raw[key]
 		}
-		size := len(text) + strings.Count(text, ref)*(len(value)-len(ref))
-		if f.filled -= len(text) + size; size > maxValue || f.filled < 0 {
+		// The new size can be more than an int takes on a computer with 32 bits.
+		size := int64(len(text)) + int64(strings.Count(text, ref))*int64(len(value)-len(ref))
+		if f.filled -= int64(len(text)) + size; size > maxValue || f.filled < 0 {
 			return "", false
 		}
 		text = strings.ReplaceAll(text, ref, value)

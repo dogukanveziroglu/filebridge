@@ -51,29 +51,33 @@ type condition struct {
 }
 
 // used are the settings that matter for a connection. The others that ssh knows are left out without a word.
-var used = words(`bindaddress bindinterface canonicalizehostname certificatefile ciphers gssapiauthentication hostkeyalgorithms
-	hostkeyalias hostname identitiesonly identityagent identityfile kexalgorithms knownhostscommand macs pkcs11provider port
+var used = words(`bindaddress bindinterface canonicaldomains canonicalizehostname canonicalizemaxdots
+	canonicalizepermittedcnames certificatefile ciphers globalknownhostsfile gssapiauthentication hostkeyalgorithms hostkeyalias
+	hostname identitiesonly identityagent identityfile kexalgorithms knownhostscommand macs pkcs11provider port
 	preferredauthentications proxycommand proxyjump pubkeyacceptedalgorithms pubkeyauthentication revokedhostkeys
 	securitykeyprovider stricthostkeychecking user userknownhostsfile`)
 
+// lists are those with several values, which nobody sees.
+var lists = words(`canonicaldomains canonicalizepermittedcnames globalknownhostsfile userknownhostsfile`)
+
 // known are the others: of OpenSSH, also those that it only passes over by now, and those that Apple and Linux systems add.
 // ssh refuses a file with any other word.
-var known = words(`addkeystoagent addressfamily afstokenpassing applemultipath batchmode canonicaldomains
-	canonicalizefallbacklocal canonicalizemaxdots canonicalizepermittedcnames casignaturealgorithms
-	challengeresponseauthentication channeltimeout checkhostip cipher clearallforwardings compression compressionlevel
-	connectionattempts connecttimeout controlmaster controlpath controlpersist dynamicforward enableescapecommandline
-	enablesshkeysign escapechar exitonforwardfailure fallbacktorsh fingerprinthash forkafterauthentication forwardagent
-	forwardx11 forwardx11timeout forwardx11trusted gatewayports globalknownhostsfile globalknownhostsfile2 gssapiclientidentity
-	gssapidelegatecredentials gssapikexalgorithms gssapikeyexchange gssapirenewalforcesrekey gssapiserveridentity gssapitrustdns
-	hashknownhosts hostbasedacceptedalgorithms hostbasedauthentication hostbasedkeytypes ignoreunknown include ipqos
-	kbdinteractiveauthentication kbdinteractivedevices keepalive kerberosauthentication kerberostgtpassing localcommand
-	localforward loglevel logverbose nohostauthenticationforlocalhost nohostauthenticationforproxycommand
-	numberofpasswordprompts obscurekeystroketiming passwordauthentication permitlocalcommand permitremoteopen protocol
-	protocolkeepalives proxyusefdpass refuseconnection rekeylimit remotecommand remoteforward requesttty requiredrsasize
-	rhostsauthentication rhostsrsaauthentication rsaauthentication sendenv serveralivecountmax serveraliveinterval sessiontype
-	setenv setuptimeout skeyauthentication stdinnull streamlocalbindmask streamlocalbindunlink syslogfacility tag tcpkeepalive
-	tisauthentication tunnel tunneldevice updatehostkeys useblacklistedkeys usekeychain useprivilegedport useroaming
-	userknownhostsfile2 usersh verifyhostkeydns versionaddendum visualhostkey warnweakcrypto xauthlocation`)
+var known = words(`addkeystoagent addressfamily afstokenpassing applemultipath batchmode canonicalizefallbacklocal
+	casignaturealgorithms challengeresponseauthentication channeltimeout checkhostip cipher clearallforwardings compression
+	compressionlevel connectionattempts connecttimeout controlmaster controlpath controlpersist dynamicforward
+	enableescapecommandline enablesshkeysign escapechar exitonforwardfailure fallbacktorsh fingerprinthash
+	forkafterauthentication forwardagent forwardx11 forwardx11timeout forwardx11trusted gatewayports globalknownhostsfile2
+	gssapiclientidentity gssapidelegatecredentials gssapikexalgorithms gssapikeyexchange gssapirenewalforcesrekey
+	gssapiserveridentity gssapitrustdns hashknownhosts hostbasedacceptedalgorithms hostbasedauthentication hostbasedkeytypes
+	ignoreunknown include ipqos kbdinteractiveauthentication kbdinteractivedevices keepalive kerberosauthentication
+	kerberostgtpassing localcommand localforward loglevel logverbose nohostauthenticationforlocalhost
+	nohostauthenticationforproxycommand numberofpasswordprompts obscurekeystroketiming passwordauthentication
+	permitlocalcommand permitremoteopen protocol protocolkeepalives proxyusefdpass refuseconnection rekeylimit remotecommand
+	remoteforward requesttty requiredrsasize rhostsauthentication rhostsrsaauthentication rsaauthentication sendenv
+	serveralivecountmax serveraliveinterval sessiontype setenv setuptimeout skeyauthentication stdinnull streamlocalbindmask
+	streamlocalbindunlink syslogfacility tag tcpkeepalive tisauthentication tunnel tunneldevice updatehostkeys
+	useblacklistedkeys usekeychain useprivilegedport useroaming userknownhostsfile2 usersh verifyhostkeydns versionaddendum
+	visualhostkey warnweakcrypto xauthlocation`)
 
 // oldNames are names of settings that ssh still takes.
 var oldNames = map[string]string{
@@ -142,7 +146,9 @@ func (r *reader) read(data []byte, file string, depth int) ([]line, error) {
 	var lines []line
 	n, inBlock := 0, false
 	for text := range strings.Lines(strings.TrimPrefix(string(data), "\ufeff")) { // some editors put this mark there
-		n++
+		if n++; r.steps < 0 || r.parts > maxParts {
+			return nil, ErrTooLarge
+		}
 		indented := text[0] == ' ' || text[0] == '\t'
 		text = strings.Trim(strings.TrimRight(text, " \t\r\n\f"), " \t\r")
 		if text == "" || text[0] == '#' {
@@ -188,13 +194,14 @@ func (r *reader) read(data []byte, file string, depth int) ([]line, error) {
 			l.args = args
 		case l.key == "ignoreunknown":
 			r.ignored = append(r.ignored, strings.Split(strings.ToLower(args[0]), ",")...)
+			r.parts += strings.Count(args[0], ",") + 1
 			continue
 		case !used[l.key], r.inSystem && notForAll[l.key]:
 			continue
 		case l.key == "proxyjump" || l.key == "proxycommand" || l.key == "knownhostscommand":
 			l.args = []string{strings.Join(args, " ")} // a whole line, which nobody sees
-		case l.key == "userknownhostsfile":
-			l.args = []string{strings.Join(args, "\n")} // the only one with several values, which nobody sees either
+		case lists[l.key]:
+			l.args = []string{strings.Join(args, "\n")}
 		case args[0] == "":
 			r.refuse(l, "has no value")
 		case len(args) > 1:

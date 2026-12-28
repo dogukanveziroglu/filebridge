@@ -129,8 +129,10 @@ func compare(t *testing.T, r *reader, name string, theirs map[string][]string, t
 	if value := h.values["pubkeyauthentication"]; isNo(value) != isNo(theirs["pubkeyauthentication"][0]) {
 		t.Errorf("PubkeyAuthentication of %s: %q, want %q as ssh\n%s", name, value, theirs["pubkeyauthentication"], text)
 	}
-	if value := h.values["userknownhostsfile"]; value != "" && strings.ReplaceAll(value, "\n", " ") != theirs["userknownhostsfile"][0] {
-		t.Errorf("UserKnownHostsFile of %s: %q, want %q as ssh\n%s", name, value, theirs["userknownhostsfile"], text)
+	for _, key := range []string{"userknownhostsfile", "globalknownhostsfile"} {
+		if value := h.values[key]; value != "" && strings.ReplaceAll(value, "\n", " ") != theirs[key][0] {
+			t.Errorf("%s of %s: %q, want %q as ssh\n%s", key, name, value, theirs[key], text)
+		}
 	}
 	if alias := h.values["hostkeyalias"]; alias != "" {
 		ours["hostkeyalias"] = []string{alias}
@@ -194,7 +196,8 @@ func randomConfig(r *rand.Rand, me string, lines int, dir string) string {
 		case 11:
 			b.WriteString(pick("# comment", "", "   ", "#Host a") + "\n")
 		case 12:
-			b.WriteString(indent + pick("Compression no", "ServerAliveCountMax=3", "LogLevel INFO", "ForwardAgent no", "PubkeyAuthentication false", "UserKnownHostsFile /a /b") + end)
+			b.WriteString(indent + pick("Compression no", "ServerAliveCountMax=3", "LogLevel INFO", "ForwardAgent no", "PubkeyAuthentication false", "UserKnownHostsFile /a /b",
+				"GlobalKnownHostsFile /c /d", "CanonicalizeHostname yes", "CanonicalizeHostname no", "CanonicalDomains none") + end)
 		case 13:
 			if dir != "" {
 				b.WriteString(indent + "Include" + sep + dir + pick("/part1", "/part*", "/part?", "/nothing", "/part2 "+dir+"/part1") + end)

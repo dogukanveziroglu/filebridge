@@ -3,7 +3,9 @@ package sshconfig
 import (
 	"cmp"
 	"fmt"
+	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -19,6 +21,8 @@ type host struct {
 	open         []string // the conditions that only ssh could decide, and that would change something
 	openKeys     bool     // one of them would change which key of the server ssh accepts
 	second       bool     // this is the second pass
+	full         []string // in the second pass, what ssh can have found as the full name, beside the address
+	anyName      bool     // it can also have found any other name
 }
 
 // block says whether the lines after a Host or Match line count.
@@ -43,15 +47,44 @@ func (r *reader) resolve(name string) *host {
 		r.apply(h, r.system, block{answer: yes})
 	}
 	all()
-	if r.final {
+	canonical := h.values["canonicalizehostname"]
+	looks := set(canonical) && !isNo(canonical)
+	if r.final || looks {
 		// ssh reads everything once more, with the address in the place of the name, also for Host. What it has already stays.
 		h.values["hostname"] = strings.ReplaceAll(h.address, "%", "%%")
 		h.second = true
+		if looks {
+			h.findNames()
+		}
 		all()
 	}
 	h.port = port(h.values["port"])
 	return h
 }
+
+// findNames finds the names that the server can have in the second pass. ssh asks the network for the full name: it puts each
+// domain after a short name, and follows an alias if it may. An address stays as it is.
+func (h *host) findNames() {
+	if _, err := netip.ParseAddr(h.address); err == nil || h.address == "" {
+		return
+	}
+	h.anyName = set(h.values["canonicalizepermittedcnames"])
+	dots, err := strconv.Atoi(h.values["canonicalizemaxdots"])
+	if err != nil {
+		dots = 1
+	}
+	if domains := h.values["canonicaldomains"]; set(domains) && strings.Count(h.address, ".") <= dots {
+		for domain := range strings.SplitSeq(strings.ToLower(domains), "\n") {
+			if len(h.full) == maxDomains {
+				break
+			}
+			h.full = append(h.full, h.address+"."+domain)
+		}
+	}
+}
+
+// renamed reports whether ssh can have another name for the server than filebridge.
+func (h *host) renamed() bool { return h.anyName || len(h.full) > 0 }
 
 // address returns the address of the server, or "" if only ssh can tell it.
 func (r *reader) address(h *host) string {
@@ -96,11 +129,13 @@ func (r *reader) apply(h *host, lines []line, outer block) {
 		i++
 		switch l.key {
 		case "host":
-			now = block{}
-			if r.fits(l.args, name) {
+			switch r.named(h, l.args, name) {
+			case no:
+				now, i = block{}, l.next
+			case maybe:
+				now = r.undecided(l, "Host")
+			case yes:
 				now = outer
-			} else {
-				i = l.next
 			}
 		case "match":
 			switch now = r.match(h, l); {
@@ -126,30 +161,27 @@ func (r *reader) apply(h *host, lines []line, outer block) {
 
 // set takes a setting over, if there is none yet. It returns whether it did.
 func (h *host) set(l *line) bool {
-	value := l.args[0]
-	switch l.key {
-	case "identityfile":
-		if len(h.keys) < maxKeys && !slices.Contains(h.keys, value) {
-			h.keys = append(h.keys, value)
-		}
-		return true
-	case "certificatefile":
-		if len(h.certificates) < maxKeys && !slices.Contains(h.certificates, value) {
-			h.certificates = append(h.certificates, value)
-		}
-		return true
-	}
-	if h.has(l.key) {
+	if h.has(l) {
 		return false
 	}
-	h.values[l.key] = value
+	switch value := l.args[0]; l.key {
+	case "identityfile":
+		h.keys = append(h.keys, value)
+	case "certificatefile":
+		h.certificates = append(h.certificates, value)
+	default:
+		h.values[l.key] = value
+	}
 	return true
 }
 
-func (h *host) has(key string) bool {
-	switch key {
-	case "identityfile", "certificatefile":
-		return false
+// has reports whether a setting would change nothing any more.
+func (h *host) has(l *line) bool {
+	switch l.key {
+	case "identityfile":
+		return len(h.keys) >= maxKeys || slices.Contains(h.keys, l.args[0])
+	case "certificatefile":
+		return len(h.certificates) >= maxKeys || slices.Contains(h.certificates, l.args[0])
 	case "proxycommand":
 		// The first of the two counts. But ssh takes a ProxyCommand after "ProxyJump none".
 		if set(h.values["proxyjump"]) {
@@ -160,22 +192,32 @@ func (h *host) has(key string) bool {
 			return true
 		}
 	}
-	return h.values[key] != ""
+	return h.values[l.key] != ""
 }
 
 // note remembers a condition that only ssh can decide, if it would change where a connection leads or how it signs in.
 func (h *host) note(l *line, condition string) {
-	switch l.key {
-	case "hostkeyalias", "revokedhostkeys", "userknownhostsfile":
-		h.openKeys = h.openKeys || !h.has(l.key)
+	if h.has(l) {
+		return
 	}
 	switch l.key {
-	case "hostname", "user", "port", "identityfile", "certificatefile", "proxyjump", "proxycommand", "pubkeyauthentication",
-		"preferredauthentications", "userknownhostsfile", "hostkeyalias", "revokedhostkeys":
-		if !h.has(l.key) && len(h.open) < maxKeys && !slices.Contains(h.open, condition) {
-			h.open = append(h.open, condition)
-		}
+	case "canonicaldomains", "canonicalizehostname", "canonicalizemaxdots", "canonicalizepermittedcnames", "globalknownhostsfile",
+		"hostkeyalias", "knownhostscommand", "revokedhostkeys", "userknownhostsfile":
+		h.openKeys = true
+	case "hostname", "user", "port", "identityfile", "identitiesonly", "identityagent", "certificatefile", "proxyjump", "proxycommand",
+		"pubkeyauthentication", "preferredauthentications":
+	default:
+		return
 	}
+	if len(h.open) < maxKeys && !slices.Contains(h.open, condition) {
+		h.open = append(h.open, condition)
+	}
+}
+
+// undecided is the block of a condition that only ssh can decide.
+func (r *reader) undecided(l *line, what string) block {
+	r.steps -= 20 * lineSteps // for the text
+	return block{maybe, fmt.Sprintf("%s in %s", what, strings.ToLower(l.String()[:1])+l.String()[1:])}
 }
 
 // match decides a Match line. A condition that does not fit is stronger than one that only ssh can decide.
@@ -186,36 +228,56 @@ func (r *reader) match(h *host, l *line) block {
 	}
 	for _, c := range l.when {
 		r.steps -= lineSteps
-		var is bool
+		is := maybe
 		switch c.key {
 		case "all":
-			is = true
+			is = yes
 		case "canonical", "final":
-			is = h.second
+			is = sure(h.second)
 		case "originalhost":
-			is = r.fits(c.patterns, h.lower)
+			is = sure(r.fits(c.patterns, h.lower))
 		case "host":
-			is = r.fits(c.patterns, cmp.Or(strings.ToLower(h.address), h.lower))
+			is = r.named(h, c.patterns, cmp.Or(strings.ToLower(h.address), h.lower))
 		case "user":
 			user := h.values["user"]
 			if user == "" {
 				user = r.User
 			}
-			is = r.fits(c.patterns, user)
+			is = sure(r.fits(c.patterns, user))
 		case "localuser":
-			is = r.fits(c.patterns, r.User)
-		default:
-			if result.answer == yes {
-				r.steps -= 20 * lineSteps // for the text
-				result = block{maybe, fmt.Sprintf("Match %s in %s", c.key, strings.ToLower(l.String()[:1])+l.String()[1:])}
-			}
-			continue
+			is = sure(r.fits(c.patterns, r.User))
 		}
-		if is == c.not {
+		switch {
+		case is == maybe:
+			if result.answer == yes {
+				result = r.undecided(l, "Match "+c.key)
+			}
+		case (is == yes) == c.not:
 			return block{}
 		}
 	}
 	return result
+}
+
+func sure(is bool) answer {
+	if is {
+		return yes
+	}
+	return no
+}
+
+// named reports whether the name of the server fits. Only ssh can tell it if that depends on the full name.
+func (r *reader) named(h *host, patterns []string, name string) answer {
+	if h.anyName {
+		return maybe
+	}
+	is := r.fits(patterns, name)
+	for _, full := range h.full {
+		if r.fits(patterns, full) != is {
+			return maybe
+		}
+	}
+	return sure(is)
 }
 
 // fits reports whether a name fits one of the patterns, and none of those with a ! before them.

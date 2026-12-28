@@ -56,6 +56,9 @@ func (s *Service) TakeOver(ctx context.Context, id string, c wire.ImportChoice) 
 func (t *taking) save(ctx context.Context) ([]wire.Connection, error) {
 	t.saving.Lock()
 	defer t.saving.Unlock()
+	if err := t.lookAgain(); err != nil {
+		return nil, err
+	}
 	// The user can have left meanwhile, or the same preview was saved by a request that came at the same time.
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -85,6 +88,21 @@ func (t *taking) save(ctx context.Context) ([]wire.Connection, error) {
 	}
 	_ = t.DeleteImport(t.view.ID) // its time can be over by now
 	return made, nil
+}
+
+// lookAgain returns an error if a key that the user trusts does not count any more in the lists of ssh, for example because it was
+// revoked while the keys were opened or another import was saved.
+func (t *taking) lookAgain() error {
+	if len(t.trusts) == 0 {
+		return nil
+	}
+	known, _ := t.computer.knownServers(nil)
+	for _, e := range t.trusts {
+		if !e.counts(known) {
+			return wire.Errorf(wire.CodeChanged, "the lists of ssh have changed, and the key that was shown for the server %s does not fit them any more; read the file again", e.key.Address).WithEntry(e.view.Key)
+		}
+	}
+	return nil
 }
 
 // compareAgain returns an error if a chosen entry has come into the store since the preview: from another window, from a script, or by
@@ -130,10 +148,11 @@ func (s *Service) unchanged(ctx context.Context, p *preview) error {
 type taking struct {
 	*Service
 	*preview
-	now   time.Time
-	taken []*entry
-	all   []store.Connection          // of the entries; one without a label gets that of the preview
-	keys  map[string]store.TrustedKey // by address
+	now    time.Time
+	taken  []*entry
+	trusts []*entry                    // those of which the user trusts the key of the server
+	all    []store.Connection          // of the entries; one without a label gets that of the preview
+	keys   map[string]store.TrustedKey // by address
 	// askAgent asks the SSH agent only once. It can have other keys than at the time of the preview, or be gone.
 	askAgent func() (keys []ssh.PublicKey, there bool)
 	opened   map[[sha256.Size]byte]openedKey // by key and passphrase; finding out whether they fit takes long on purpose
@@ -169,6 +188,7 @@ func (t *taking) add(one wire.ChosenEntry) error {
 		key := *e.key // all entries for this server have the same one, see settleKeys
 		key.ApprovedAt = t.now
 		t.keys[key.Address] = key
+		t.trusts = append(t.trusts, e)
 	}
 	t.all = append(t.all, store.Connection{
 		ID: connection.NewID(), Label: label, Type: e.view.Type, Root: e.view.Root, Options: options, CreatedAt: t.now,

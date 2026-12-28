@@ -2,7 +2,9 @@ package imports
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/pem"
 	"errors"
@@ -263,6 +265,20 @@ func newKey(t *testing.T, passphrase string) key {
 		t.Fatal(err)
 	}
 	return key{string(pem.EncodeToMemory(block)), string(ssh.MarshalAuthorizedKey(signer.PublicKey())), signer, private}
+}
+
+// newECDSAKey is only good for the key of a server.
+func newECDSAKey(t *testing.T) key {
+	t.Helper()
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key{public: string(ssh.MarshalAuthorizedKey(signer.PublicKey())), signer: signer}
 }
 
 // lockedKey is a key with the passphrase "open sesame". Making one takes long on purpose, so all tests have the same.
