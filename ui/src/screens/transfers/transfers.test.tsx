@@ -574,7 +574,9 @@ test('what an erase could not delete is chosen again in the trash, and not tried
 })
 
 test('the way from an erase that has failed leads to the list that has the thing', async () => {
-  const shop = 'c_w5t2hn6p3rzd' // where nothing can be deleted for good
+  const shop = 'c_w5t2hn6p3rzd'
+  const connection = fake.connections.find(({ id }) => id === shop)
+  if (connection) connection.type = 'drive' // where nothing can be deleted for good
   fake.trash.put(shop, 'flyer.pdf', file(5), daysAgo(3))
   const old = fake.trash.put(shop, 'poster.pdf', file(5), daysAgo(3), true)
   const erase = async (name: string) => {

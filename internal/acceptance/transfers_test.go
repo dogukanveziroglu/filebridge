@@ -148,6 +148,18 @@ func readTree(t *testing.T, root string) tree {
 	return all
 }
 
+// readFiles returns the content of all files in a folder, and "" for each folder.
+func readFiles(t *testing.T, root string) map[string]string {
+	t.Helper()
+	all := map[string]string{}
+	for path := range readTree(t, root) {
+		if all[path] = ""; !strings.HasSuffix(path, "/") {
+			all[path] = readFile(t, filepath.Join(root, path))
+		}
+	}
+	return all
+}
+
 func describe(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {

@@ -222,7 +222,15 @@ func TestNewFolderInAStore(t *testing.T) {
 	if err := files.NewFolder(t.Context(), g.at("simple")); err != nil {
 		t.Error(err)
 	}
-	wantCode(t, files.NewFolder(t.Context(), g.at(strings.Repeat("n", 1024))), wire.CodeBadRequest)
+	for _, path := range []string{strings.Repeat("n", 1024), "b/\x01"} {
+		wantCode(t, files.NewFolder(t.Context(), g.at(path)), wire.CodeBadRequest)
+		wantCode(t, files.CanBeFolder(t.Context(), g.at(path)), wire.CodeBadRequest)
+	}
+	for _, path := range []string{strings.Repeat("n", 1023), "file"} { // whether a name is taken is another question
+		if err := files.CanBeFolder(t.Context(), g.at(path)); err != nil {
+			t.Error(err)
+		}
+	}
 	if _, isThere := f.server.Objects()["simple/"]; !isThere {
 		t.Error("simple does not exist")
 	}

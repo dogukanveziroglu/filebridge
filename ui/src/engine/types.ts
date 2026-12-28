@@ -78,6 +78,8 @@ export interface Connection {
   root: string
   options: Record<string, OptionValue>
   built_in: boolean
+  /** For an object store: before something there is moved or deleted, ask for its Size. */
+  counts: boolean
   /** The folder to show first. Only this computer has one. */
   home?: string
   created_at: string | null
@@ -113,6 +115,12 @@ export interface Listing {
 export interface Check {
   complete: boolean
   warnings: string[]
+  /** How things are deleted there, or "" if nobody knows. */
+  trash: Way | ''
+  /** How long a bucket keeps what is deleted: 0 if there is no end, and null if nobody may read its rules. */
+  days: number | null
+  /** False if the server replaces files although it was asked not to, and null as long as nobody knows. */
+  conditions: boolean | null
 }
 
 export interface Challenge {
@@ -372,10 +380,10 @@ export interface ObjectProgress {
   bytes_done: number
 }
 
-/** In this order. Where nothing is copied, there is only counting and removing. */
+/** In this order. Where nothing is copied, there is only counting and removing, and checking when it goes on after a break. */
 export type ObjectPhase = 'counting' | 'copying' | 'checking' | 'removing' | 'undoing'
 
-/** What it would mean to delete or to move something. It is asked for before that. */
+/** What it would mean to delete or to move something. It is asked for before that, if the connection `counts`. */
 export interface Size {
   /** Nothing was counted unless this is `copy`. */
   way: Way

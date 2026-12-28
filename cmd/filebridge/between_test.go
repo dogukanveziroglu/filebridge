@@ -575,7 +575,7 @@ func TestNoAdviceToCancelTwice(t *testing.T) {
 	for state, isOffered := range map[wire.TransferState]bool{wire.TransferCancelled: false, wire.TransferPaused: true} {
 		f.queue.set(between(state, 120, 0))
 		r := f.run(t, "", "trash", "empty", "--yes", "--transfer", "t_1")
-		if r.code != exitSkipped || !strings.Contains(r.errOut, "The other transfer: ") || strings.Contains(r.errOut, "transfers cancel t_1") != isOffered {
+		if r.code != exitSkipped || !strings.Contains(r.errOut, "\nThe transfer: ") || strings.Contains(r.errOut, "transfers cancel t_1") != isOffered {
 			t.Errorf("%s: got %+v", state, r)
 		}
 	}

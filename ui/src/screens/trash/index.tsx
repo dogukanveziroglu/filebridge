@@ -16,7 +16,7 @@ import { Icon } from '../../icons/Icon'
 import { cx } from '../../lib/cx'
 import { formatBytes, formatCount, formatTime } from '../../lib/format'
 import { visibleText } from '../../lib/text'
-import { baseName, connectionName, parentOf, placeName } from '../transfers/words'
+import { baseName, connectionName, isTooEarly, parentOf, placeName } from '../transfers/words'
 import { EntryDialog } from './EntryDialog'
 import { Erasures } from './Erasures'
 import { hasNews, readIn, withNews } from './news'
@@ -24,7 +24,7 @@ import { EraseQuestion, ForgetQuestion } from './questions'
 import styles from './Trash.module.css'
 import { otherTab, type Tab, tabNamed, tabs, type TrashView, useTrash } from './useTrash'
 import { useWork } from './useWork'
-import { emptyTitle, isBusy, isMissing, limitsFor, limitsText, movesOf, noteOf, numbersOf, tabWords, warningsOf, whatIsEmptied, whatIsSaid, whereTheyWere } from './words'
+import { canComeBack, emptyTitle, isBusy, isMissing, limitsFor, limitsText, movesOf, noteOf, numbersOf, tabWords, tooEarly, warningsOf, whatCanStay, whatIsEmptied, whatIsSaid, whereTheyWere } from './words'
 
 /** The last row while more follows. It reads the next page when it comes into sight. */
 interface MoreRow {
@@ -69,7 +69,7 @@ const columns: readonly Column<Row>[] = [
     width: '84px',
     align: 'end',
     from: 460,
-    // Of a folder, only the originals of a move were counted.
+    // Of a folder, only the originals of a move were counted, and what is in an object store.
     render: (row) => !isMore(row) && (row.entry.kind === 'file' || row.entry.size !== null) && formatBytes(row.entry.size),
   },
 ]
@@ -142,7 +142,11 @@ export function TrashScreen() {
   const selected = selection.place === place ? selection.keys : none
   // What a transfer works with already is not asked for twice.
   const chosen = view.items?.filter((entry) => selected.has(entry.id) && !isBusy(entry)) ?? []
-  const whole = chosen.filter(({ incomplete }) => !incomplete)
+  // The engine refuses these as long as it is not done with their transfer.
+  const early = new Set(transfers?.filter(isTooEarly).map(({ id }) => id))
+  const canReturn = (entry: TrashEntry) => canComeBack(entry) && !early.has(entry.transfer)
+  const whole = chosen.filter(canReturn)
+  const isEarly = whole.length === 0 && chosen.some(canComeBack)
   const restore = (entries: readonly TrashEntry[]) => void putBack(entries)
   const [question, setQuestion] = useState<Question | null>(null)
   // While a question is open, somebody else can find out more about its things, and that has to be in it before a yes.
@@ -162,6 +166,13 @@ export function TrashScreen() {
   const list = useRef<HTMLDivElement>(null)
   const grid = () => list.current?.querySelector<HTMLElement>('[role="grid"]')
 
+  /** What stays if a whole list goes. The page behind the question can have another one by now, or only the first part of it. */
+  const staysOf = ({ connection: of, tab: which }: Question & { about: 'all' }) => {
+    const items = of === connection && which === tab ? view.items : null
+    // Nothing is replaced in an object store, so it has no old versions.
+    const canHaveCopies = which === 'deleted' && (connections?.some(({ id, counts }) => counts && (of === null || id === of)) ?? true)
+    return whatCanStay(items ?? [], (items === null || view.more) && canHaveCopies)
+  }
   const all = 'All connections'
   const label = connection === null ? all : connectionName(connection, connections)
   const totals = view.head
@@ -228,7 +239,8 @@ export function TrashScreen() {
           <Button
             icon="putBack"
             {...(whole.length > 0 && { variant: 'primary' as const })}
-            disabled={whole.length === 0}
+            disabled={whole.length === 0 && !isEarly}
+            off={isEarly ? tooEarly : undefined}
             data-tip={tab === 'deleted' ? 'Ctrl+Enter' : 'Ctrl+Enter. If its name is taken, an old version gets another one'}
             onClick={() => {
               // The button cannot be used without a selection, and would lose the focus with it.
@@ -282,6 +294,7 @@ export function TrashScreen() {
             place={connection === null ? null : label}
             selected={selected}
             chosen={chosen}
+            canReturn={canReturn}
             onSelect={(keys) => setSelection({ place, keys })}
             onPutBack={restore}
             onErase={askToErase}
@@ -300,6 +313,7 @@ export function TrashScreen() {
             question.others,
             question.totals.holds,
           )}
+          stays={staysOf(question)}
           numbers={question.totals}
           warnings={question.tab === 'deleted' ? warningsOf(moves.filter((move) => move.in_trash > 0 && isFrom(move, question.connection))) : []}
           hasChanged={question.round > 0}
@@ -314,6 +328,7 @@ export function TrashScreen() {
           inside={question.inside}
           about={whereTheyWere(question.entries, connections)}
           limits={limitsText(limitsFor(question.entries, connections))}
+          stays={whatCanStay(question.entries)}
           numbers={numbersOf(question.entries)}
           warnings={warningsOf(movesOf(moves, question.entries), question.entries)}
           // The reason can be the same as before, and only the file another one.
@@ -354,6 +369,7 @@ function Entries({
   place,
   selected,
   chosen,
+  canReturn,
   onSelect,
   onPutBack,
   onErase,
@@ -366,6 +382,8 @@ function Entries({
   place: string | null
   selected: ReadonlySet<string>
   chosen: readonly TrashEntry[]
+  /** Whether an entry can be put back now. */
+  canReturn: (entry: TrashEntry) => boolean
   onSelect: (keys: ReadonlySet<string>) => void
   onPutBack: (entries: readonly TrashEntry[]) => void
   onErase: (entries: readonly TrashEntry[]) => void
@@ -381,8 +399,8 @@ function Entries({
   const rows: Row[] = items.map((entry) => ({ id: entry.id, entry, folder: placeName({ connection: entry.connection, path: parentOf(entry.path) }, connections) }))
   // Its id changes with every page, so that the End key reads one page and not all of them.
   if (more) rows.push({ id: `more ${pages}`, more: loadMore })
-  // A part of the others can be gone, and they cannot be put back.
-  const whole = chosen.filter(({ incomplete }) => !incomplete)
+  // A part of the others can be gone, or their transfer is not done yet, and they cannot be put back.
+  const whole = chosen.filter(canReturn)
   const failed = chosen.filter(({ problem }) => problem !== null)
   const menuItems = (entry: TrashEntry): MenuItem[] => [
     { label: 'Put back', icon: 'putBack', shortcut: 'Ctrl+Enter', disabled: whole.length === 0, onSelect: () => onPutBack(whole) },

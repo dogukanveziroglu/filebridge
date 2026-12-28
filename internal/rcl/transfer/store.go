@@ -327,18 +327,33 @@ func oneOr(n int, one, several string) string {
 	return several
 }
 
+// CanBeFolder returns why NewFolder can never make a folder with such a name.
+func (t *Files) CanBeFolder(ctx context.Context, at wire.Location) error {
+	return asRefused(t.runtime.UseSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) error {
+		_, _, err := t.folderAt(ctx, b, at.Path)
+		return err
+	}))
+}
+
+// folderAt is bucketOf for a new folder. The marker has one more character.
+func (t *Files) folderAt(ctx context.Context, b *rcl.Backend, path string) (*bucket, string, error) {
+	s, key, err := t.bucketOf(ctx, b, path)
+	switch {
+	case err != nil:
+	case len(key) >= longestKey:
+		err = refuseForGood(wire.CodeBadRequest, "%q is too long: object stores allow no names of more than 1,024 bytes", path)
+	case !fitsXML(key):
+		err = refuseForGood(wire.CodeBadRequest, "%q has a character that cannot be sent to the service; choose another name", path)
+	}
+	return s, key, err
+}
+
 // NewFolder makes the marker of a folder in an object store. queue.ErrExists: something has the name.
 func (t *Files) NewFolder(ctx context.Context, at wire.Location) error {
 	err := t.useSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) error {
-		s, key, err := t.bucketOf(ctx, b, at.Path)
+		s, key, err := t.folderAt(ctx, b, at.Path)
 		if err != nil {
 			return err
-		}
-		if len(key) >= longestKey {
-			return refuseForGood(wire.CodeBadRequest, "%q is too long: object stores allow no names of more than 1,024 bytes", at.Path)
-		}
-		if !fitsXML(key) {
-			return refuseForGood(wire.CodeBadRequest, "%q has a character that cannot be sent to the service; choose another name", at.Path)
 		}
 		isTaken, err := s.isTaken(ctx, key)
 		if err != nil {

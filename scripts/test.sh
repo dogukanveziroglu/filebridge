@@ -3,7 +3,7 @@
 #
 #	scripts/test.sh               all of them at the same time, for a computer with many cores
 #	scripts/test.sh queue rcl     only these; in the CI, every part has a computer of its own
-#	scripts/test.sh queue-2-of-4  the share of the second one of four computers; "programs" has shares too
+#	scripts/test.sh queue-2-of-6  the share of the second one of six computers; "programs" has shares too
 #
 # RACE= switches the race detector off, which makes SQLite many times slower. The logs go to $LOGS.
 #
@@ -83,6 +83,9 @@ TestMoveOfAFolderWithATrash 20 TestMoveToANameThatIsTakenElsewhere 20
 TestAnswerAboutAnOriginalIsLost 218 TestSourceIsEditedDuringAMove 140 TestKilledDuringAMoveToAnotherConnection 111
 TestAllTroubleAtOnceDuringAMove 105 TestConnectionBreaksAtTheSameRequest 83 TestFrozenTargetWhileTheOriginalsGo 66
 TestNoSpaceAtTheTargetOfAMove 38 TestCutConnectionsDuringAMoveBetweenServers 30
+TestTroubleInAnObjectStore 1200 TestSilentObjectStore 500 TestKilledInAnObjectStore 350 TestCancelledInAnObjectStore 110
+TestKilledOnRealServers 250 TestObjectStoreOnRealServers 60 TestLockedFilesOnRealServers 5 TestRealObjectStoresAndAnotherConnection 10
+TestManyFilesInAnObjectStore 90 TestObjectStoreIsAway 60 TestPauseAndCancelInAnObjectStore 50 TestCancelledDuringTheTryOut 20
 '
 
 # share prints the tests of a folder that are for one of several computers, the longest first. Each test goes to
@@ -102,12 +105,13 @@ share() { # FOLDER NUMBER OF
 			  sum[least] += $1; if (least == number) print $2; else print $2 >>elsewhere }'
 }
 
-# all_shares fails if the workflow has not all of them. Nobody would miss the tests of the others.
+# all_shares fails if the workflow has not all of them for this system. Nobody would miss the tests of the others.
 all_shares() { # NAME NUMBER OF
-	local number
+	local number system=macos-latest race=
+	if linux; then system=ubuntu-latest race='race: -race'; fi
 	[ "$2" -le "$3" ] || { echo "there is no $1-$2-of-$3" >&2 && exit 2; }
 	for number in $(seq "$3"); do
-		grep -qE "^ *- [{] os: ubuntu-latest, parts: [^,}]*$1-$number-of-$3[ ,].*race: -race" .github/workflows/ci.yml ||
+		grep -qE "^ *- [{] os: $system, parts: [^,}]*$1-$number-of-$3[ ,].*$race" .github/workflows/ci.yml ||
 			{ echo "no computer has $1-$number-of-$3" >&2 && exit 2; }
 	done
 }
@@ -152,7 +156,13 @@ programs() { # NUMBER OF
 			TestMoveBetweenConnections TestNothingIsCopiedOfWhatCannotGo TestCopyIsGoneBeforeItsOriginal TestExitCodesOfMovesBetweenConnections \
 			TestEmptyTheTrashOfOneMove TestWrittenIntoAnOriginalInTheTrash TestMovesBetweenConnectionsInTheWay \
 			TestOriginalsThatChangeMeanwhileStay TestMoveBetweenTwoWaysToOneFolder TestLinksOnAServerGoWithoutWhatTheyLeadTo \
-			TestMoveBetweenConnectionsWithAMountedDisk TestMoveFromRealServers TestMoveToRealServers
+			TestMoveBetweenConnectionsWithAMountedDisk TestQuestionBeforeManyCopiesInAnObjectStore TestQuestionWithoutASizeInAnObjectStore \
+			TestMoveFromRealServers TestMoveToRealServers
+		local server
+		for server in MinIO Versity; do
+			need programs TestObjectStoreOnRealServers/$server TestKilledOnRealServers/$server TestRealObjectStoresAndAnotherConnection/$server \
+				TestLockedFilesOnRealServers/$server
+		done
 	fi
 }
 

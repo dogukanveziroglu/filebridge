@@ -21,6 +21,7 @@ export function EraseQuestion({
   inside = [],
   about,
   limits,
+  stays,
   numbers,
   warnings = [],
   hasChanged = false,
@@ -35,6 +36,8 @@ export function EraseQuestion({
   about: string
   /** That filebridge cannot delete some of it there, if that is known. */
   limits?: string | undefined
+  /** What nobody deletes, although the user could think so. */
+  stays?: string | undefined
   numbers: Numbers
   /** What the moves have said that have put the things there. */
   warnings?: readonly string[]
@@ -70,6 +73,7 @@ export function EraseQuestion({
       {warnings.length > 0 && <Listed title="Warnings of the moves:">{shortened(warnings, 'The details of the moves have all of them.', mostNamed)}</Listed>}
       <p>{visibleText(about)}</p>
       {limits && <p>{limits}</p>}
+      {stays && <p>{stays}</p>}
       {whatGoes(numbers).map((text) => (
         <p key={text}>{text}</p>
       ))}
@@ -118,6 +122,7 @@ export function ForgetQuestion({
     const around = thingAround(entry.place)
     return entry.unproven && !isMissing(entry) && around !== null ? [`"${entry.path}" is inside of "${baseName(around)}"`] : []
   })
+  const isInStore = entries.filter(isMissing).every(({ way }) => way !== 'folder')
   const forget = async () => {
     try {
       // Of all that are missing, the engine keeps those that can also be somewhere else. The chosen ones go by their ids.
@@ -149,13 +154,19 @@ export function ForgetQuestion({
       {missing > 0 && (
         <p>
           {missing < entries.length && `${plural(missing, 'entry', 'entries')} of them ${missing === 1 ? 'was' : 'were'} not found. `}
-          Do this only if you have deleted {one ? 'it' : 'them'} yourself. If a disk is only away, connect that first.
+          {isInStore
+            ? `The bucket does not have ${one ? 'it' : 'them'} in the trash any more: its rules or another program have deleted ${one ? 'it' : 'them'}, or somebody has brought ${one ? 'it' : 'them'} back.`
+            : `Do this only if you have deleted ${one ? 'it' : 'them'} yourself. If a disk is only away, connect that first.`}
         </p>
       )}
       {missing < entries.length && (
         <p>
           What is still there takes up space, and filebridge cannot find it any more.
-          {one && first && ` It is in the folder "${visibleText(parentOf(first.place))}".`}
+          {one &&
+            first &&
+            (first.way === 'versions'
+              ? ' The bucket keeps it, and only the console of the service can bring it back or delete it then.'
+              : ` It is in the folder "${visibleText(parentOf(first.place))}".`)}
         </p>
       )}
       {inOthers.length > 0 && (

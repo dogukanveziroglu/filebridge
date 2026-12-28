@@ -29,6 +29,8 @@ type realCore struct {
 	db      *state.DB
 	queue   *queue.Service
 	files   *ownFiles
+	// objects is what files is made of, for what only an object store has. The engine has no place there.
+	objects objects
 	// using makes sure that no connection is deleted while a new transfer begins to use it.
 	using sync.RWMutex
 }
@@ -49,7 +51,9 @@ func startCore(cfg rcl.Config, stateDir string, own func() []string) (core, erro
 	if c.db, err = state.Open(stateDir); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
-	c.files = newOwnFiles(transfer.New(c.runtime), cfg.Store, c.runtime, own)
+	files := transfer.New(c.runtime)
+	c.objects = files
+	c.files = newOwnFiles(files, cfg.Store, c.runtime, own)
 	if c.queue, err = queue.Open(c.db, c.files, cfg.Logger); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
@@ -97,15 +101,6 @@ func withoutSecrets(c store.Connection) map[string]string {
 		}
 	}
 	return options
-}
-
-// Check signs in to a server that only leads to others, because it has no folder that could be listed.
-func (c *realCore) Check(ctx context.Context, id string) (wire.Check, error) {
-	if known, err := c.Get(id); err == nil && connection.HasFiles(known.Label, known.Type) != nil {
-		err := c.runtime.UseSoon(ctx, id, func(context.Context, *rcl.Backend) error { return nil })
-		return wire.Check{Complete: err == nil}, err
-	}
-	return c.Service.Check(ctx, id)
 }
 
 // Delete refuses while a transfer uses the connection.

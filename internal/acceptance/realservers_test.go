@@ -199,6 +199,8 @@ type realProcess struct {
 	t       *testing.T
 	program string
 	args    []string
+	env     []string // instead of that of the tests
+	out     io.Writer
 	port    string
 	command *exec.Cmd
 	input   io.Closer
@@ -209,6 +211,8 @@ type realProcess struct {
 func (r *realProcess) start() bool {
 	r.t.Helper()
 	r.command = exec.Command(r.program, r.args...)
+	r.command.Env, r.command.Stdout, r.command.Stderr = r.env, r.out, r.out
+	testssh.InheritNothing(r.command)
 	testssh.EndWithTests(r.command) // Samba and vsftpd would end by themselves, and others would not
 	var err error
 	if r.input, err = r.command.StdinPipe(); err == nil { // Samba ends when this does
@@ -266,6 +270,20 @@ func (p *place) thingInTrash(old string) (entry wire.TrashEntry, info os.FileInf
 		}
 	}
 	return entry, info
+}
+
+// A check finds out how things are deleted without deleting one, and each server says in its own way that nothing has the
+// name that it asks about.
+func TestCheckOfRealServers(t *testing.T) {
+	atEveryRealServer(t, func(t *testing.T, p *place, _ realServer) {
+		var check wire.Check
+		if err := p.do(http.MethodPost, "/v1/connections/"+p.connection+"/check", nil, &check); err != nil || check.Trash != wire.WayFolder {
+			t.Errorf("got %+v, %v", check, err)
+		}
+		if left := inventory(t, p.root); len(left) != 0 {
+			t.Errorf("the check has left %v", left)
+		}
+	})
 }
 
 // A link is in the place of a file that is to be replaced. If the server shows it as one, it stays. Otherwise it goes to

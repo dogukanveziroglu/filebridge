@@ -296,7 +296,8 @@ func TestCommandLine(t *testing.T) {
 		t.Errorf("%d login attempts before the approval", n)
 	}
 	run(0, "", "trust", challenge.ID)
-	run(0, "", "connections", "check", added.ID)
+	out, _ = run(0, "", "connections", "check", added.ID)
+	wantText(out, "The connection works.", "Deleted things go to the trash")
 	out, _ = run(0, "", "ls", added.ID)
 	wantText(out, "hello.txt")
 

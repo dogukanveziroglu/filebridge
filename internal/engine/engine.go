@@ -278,6 +278,7 @@ type core interface {
 	Delete(id string, force bool) error
 	Check(ctx context.Context, id string) (wire.Check, error)
 	Files(ctx context.Context, id, path string) (wire.Listing, error)
+	Size(ctx context.Context, id, path string, kind wire.EntryKind, operation wire.Operation) (wire.Size, error)
 	NewFolder(ctx context.Context, id string, n wire.NewFolder) (wire.Entry, error)
 	Trust(ctx context.Context, challengeID, decision string) error
 	api.Drafts

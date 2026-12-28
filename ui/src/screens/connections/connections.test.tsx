@@ -243,8 +243,12 @@ test('what a transfer works with can be deleted or replaced, and the question do
 })
 
 test('where nothing can be deleted for good, the question does not send anybody to the trash for that', async () => {
+  const media = fake.connections.find(({ label }) => label === 'Media archive')
+  if (media) media.type = 'drive'
+  store.refresh()
+  await waitFor(() => expect(store.getState().connections.data?.some(({ type }) => type === 'drive')).toBe(true))
   await show()
-  fake.trash.put('c_w5t2hn6p3rzd', 'masters/flyer.pdf', file(5), daysAgo(3)) // S3
+  fake.trash.put('c_w5t2hn6p3rzd', 'masters/flyer.pdf', file(5), daysAgo(3))
   await user.click(button('Delete Media archive'))
   const dialog = await screen.findByRole('dialog')
   await within(dialog).findByText(/cannot delete things for good on this kind of server yet\. If you do not need it, delete these folders with another program\./)

@@ -208,10 +208,9 @@ func interrupted(ctx context.Context, things []queue.Erased, on queue.Erasing, e
 	return err
 }
 
-// Store implements queue.Files. The queue gets no object store to see before the commands can say how much a move there is
-// about, so for now everything is as if there was none.
-func (o *ownFiles) Store(context.Context, wire.Location) (queue.Store, error) {
-	return queue.Store{}, errors.ErrUnsupported
+// Store implements queue.Files.
+func (o *ownFiles) Store(ctx context.Context, at wire.Location) (queue.Store, error) {
+	return o.files.Store(ctx, at)
 }
 
 // Relocate implements queue.Files. It is only for object stores, and the engine has no place there.

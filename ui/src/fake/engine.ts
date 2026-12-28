@@ -376,6 +376,7 @@ export class FakeEngine {
       id: `c_new${(++this.count).toString(36).padStart(9, 'a')}`,
       ...from,
       built_in: false,
+      counts: from.type === 's3',
       created_at: new Date().toISOString(),
       tree: folder({ Documents: folder({ 'welcome.txt': file(400, 1) }), 'read me.txt': file(1_300, 1) }),
       ...(['sftp', 'ssh'].includes(from.type) &&
@@ -596,8 +597,8 @@ export class FakeEngine {
 
 /** A connection without what only the fake engine may know. */
 function shown(connection: FakeConnection): Connection {
-  const { id, label, type, root, options, built_in, home, created_at } = connection
-  return { id, label, type, root, options, built_in, ...(home !== undefined && { home }), created_at }
+  const { id, label, type, root, options, built_in, counts, home, created_at } = connection
+  return { id, label, type, root, options, built_in, counts, ...(home !== undefined && { home }), created_at }
 }
 
 const isSecret = (type: string, name: string) => form(type).fields.some((each) => each.name === name && each.class === 'secret')

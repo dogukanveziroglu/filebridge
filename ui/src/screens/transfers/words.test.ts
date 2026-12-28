@@ -1,15 +1,21 @@
 import { describe, expect, test } from 'vitest'
-import type { Code, Connection, Details, ErrorPayload, ItemState, Transfer, TransferState } from '../../engine/types'
+import type { Code, Connection, Details, ErrorPayload, ItemState, ObjectPhase, ObjectProgress, Transfer, TransferState } from '../../engine/types'
 import { emptyText, filterNamed, filters, filtersFor } from './filters'
 import { aDelete, aMove, anErase, anItem, aRename, aReplacing, aRestore, aTransfer, counts as files } from './samples'
 import {
+  beingFinished,
+  cancelledInStore,
   cancelText,
   conflictText,
   folderOf,
+  goesOnAnyway,
+  isBeingFinished,
+  isTooEarly,
   itemReason,
   itemStatus,
   needsALook,
   numbersOf,
+  objectsText,
   originOf,
   pauseNote,
   placeName,
@@ -17,15 +23,21 @@ import {
   progressOf,
   reasonOf,
   routeOf,
+  shownWarnings,
   statusOf,
   timeOf,
   titleOf,
+  tooLateText,
+  unsettledOf,
   verifiedText,
 } from './words'
 
 const running = (change: Partial<Transfer> = {}) =>
   aTransfer({ state: 'active', finished_at: null, files: files(10, 4), bytes: { total: 1000, done: 480 }, ...change })
 const reason = (code: Code, retryable = false): ErrorPayload => ({ code, message: 'some reason', retryable })
+
+// A warning has no code, so the screens go by its words.
+const relocations = Object.values(import.meta.glob<string>('../../../../internal/queue/relocate.go', { query: '?raw', import: 'default', eager: true })).join('')
 
 describe('the state of a transfer', () => {
   test.each<[string, string, Transfer]>([
@@ -178,7 +190,7 @@ describe('why a transfer waits', () => {
 })
 
 describe('names', () => {
-  const connection = (id: string, label: string): Connection => ({ id, label, type: 'sftp', root: '', options: {}, built_in: false, created_at: null })
+  const connection = (id: string, label: string): Connection => ({ id, label, type: 'sftp', root: '', options: {}, built_in: false, counts: false, created_at: null })
   const connections = [connection('local', 'This computer'), connection('c_1', 'Backup server')]
   const from = (...paths: string[]) => aTransfer({ sources: paths.map((path) => ({ connection: 'local', path })) })
 
@@ -323,7 +335,7 @@ test('the rule for existing names, and the time', () => {
 
 describe('what is not a copy', () => {
   const connections: Connection[] = [
-    { id: 'c_1', label: 'Backup server', type: 'sftp', root: '', options: {}, built_in: false, created_at: null },
+    { id: 'c_1', label: 'Backup server', type: 'sftp', root: '', options: {}, built_in: false, counts: false, created_at: null },
   ]
   const now = { state: 'active' as const, finished_at: null, files: files(500, 3) }
 
@@ -468,6 +480,243 @@ describe('what is not a copy', () => {
     expect(filters.running.states).toContain('erasing')
     expect(emptyText('running', anErase(now))).toBe('Nothing is being deleted now')
     expect(emptyText('copied', anErase(now))).toBe('No entry was deleted for good so far')
+  })
+})
+
+describe('something that gets another place in an object store', () => {
+  const progress = (phase: ObjectPhase, change: Partial<ObjectProgress> = {}): ObjectProgress => ({
+    phase,
+    total: 100_000,
+    done: 42_000,
+    bytes_total: 1_200_000_000_000,
+    bytes_done: 300_000_000_000,
+    ...change,
+  })
+  const now = { state: 'active', finished_at: null, in_trash: 0 } as const
+  const rename = (phase: ObjectPhase, change: Partial<ObjectProgress> = {}) => aRename({ ...now, files: files(1, 0), objects: progress(phase, change) })
+
+  test('it says what happens to its files, and how far that is', () => {
+    const text = (phase: ObjectPhase, change = {}) => objectsText(rename(phase, change))
+    expect(text('counting', { total: 34_000, done: 0 })).toBe('Counting… 34,000 files')
+    expect(text('counting', { total: 0, done: 0 })).toBe('Counting')
+    expect(text('copying')).toBe('Copying on the server: 42,000 of 100,000')
+    expect(text('checking')).toBe('Checking')
+    expect(text('removing')).toBe('Removing the originals: 42,000 of 100,000')
+    expect(text('undoing')).toBe('Taking the copies back: 42,000 of 100,000')
+    expect(objectsText(aRestore({ ...now, objects: progress('removing') }))).toBe('Taking it out of the trash: 42,000 of 100,000')
+    expect(objectsText(aDelete({ ...now, objects: progress('removing') }))).toBe('Moving to the trash: 42,000 of 100,000')
+    expect(objectsText(aRename(now))).toBeNull()
+    // An engine that is newer than this page.
+    expect(text('dreaming' as ObjectPhase)).toBe('Renaming: 42,000 of 100,000')
+    expect(statusOf(rename('copying'))).toMatchObject({ tone: 'accent', text: 'Copying on the server' })
+    expect(statusOf(aRename({ ...now, files: files(1, 0) })).text).toBe('Renaming')
+  })
+
+  test('the bar and the numbers are about its files, and are never full before the end', () => {
+    expect(progressOf(rename('copying'))).toBe(0.25)
+    expect(progressOf(rename('copying', { bytes_total: 0 }))).toBe(0.42)
+    expect(progressOf(rename('removing'))).toBe(0.42)
+    expect(progressOf(rename('removing', { done: 100_000 }))).toBe(0.99)
+    expect([progressOf(rename('counting')), progressOf(rename('checking')), progressOf(rename('removing', { total: 0, done: 0 }))]).toEqual([null, null, null])
+    expect(numbersOf(rename('copying'))).toEqual(['25%', '42,000 of 100,000 files', '300 GB of 1.20 TB'])
+    expect(numbersOf(rename('counting', { total: 34_000 }))).toEqual(['34,000 files so far'])
+    expect(numbersOf(rename('removing'))).toEqual(['42%', '42,000 of 100,000 files'])
+    // Of several things, one can be through while another one is still counted.
+    const two = aMove({ ...now, files: files(2, 1), objects: progress('counting', { total: 5 }) })
+    expect(progressOf(two)).toBe(0.5)
+    expect(numbersOf(two)).toEqual(['50%', '5 files so far', '1 of 2 entries'])
+  })
+
+  test('a cancellation takes everything back before the seal, and nothing after it', () => {
+    const back = 'The copies that were made so far are removed again. The originals are not touched.'
+    expect(cancelText(rename('copying'))).toBe(back)
+    // After a pause it counts once more, and then there can be copies already.
+    expect(cancelText(rename('counting'))).toBe(back)
+    expect(cancelText(rename('removing'))).toBe('All copies are there already, so filebridge finishes.')
+    expect(cancelText(aDelete({ ...now, files: files(1, 0), objects: progress('removing') }))).toBe('The rest goes to the trash too.')
+    expect(cancelText(aRestore({ ...now, files: files(1, 0), objects: progress('removing') }))).toBe('The rest comes back too.')
+    expect(cancelText(aDelete({ ...now, files: files(4, 1), objects: progress('copying') }))).toBe(
+      '1 entry is in the trash already and stays there. Copies are removed again, and their originals are not touched. ' +
+        'Where all copies are there already, filebridge finishes. What has not begun stays where it is.',
+    )
+  })
+
+  test('of many things, nobody says that all of them go on although only some have begun', () => {
+    const onItsWay = (count: number) => Array.from({ length: count }, (_, n) => `"v${n}" is on its way to the trash.`)
+    const deletion = (going: number, change: Partial<Transfer> = {}) => aDelete({ ...now, files: files(20, 0), warnings: onItsWay(going), objects: progress('removing'), ...change })
+    const some = 'What is on its way still goes to the trash. What has not begun stays where it is.'
+    expect(cancelText(deletion(8))).toBe(some)
+    expect(cancelText(deletion(8, { files: files(20, 5) }))).toBe(`5 entries are in the trash already and stay there. ${some}`)
+    for (const objects of [null, progress('removing')]) {
+      const cancelled = (going: number, done = 0) => deletion(going, { state: 'cancelled', files: files(20, done), objects })
+      expect(cancelledInStore(cancelled(8))).toBe(some)
+      expect(cancelledInStore(cancelled(3, 5))).toBe(some)
+      expect(unsettledOf(cancelled(8))).toBe(some)
+      expect(cancelledInStore(cancelled(8, 12))).toBe('The rest goes to the trash too.')
+      expect(cancelledInStore(cancelled(1, 19))).toBe('The rest goes to the trash too.')
+    }
+    // All of them have begun while the question was open, so nothing stays.
+    expect(cancelText(deletion(8, { files: files(20, 12) }))).toBe('12 entries are in the trash already and stay there. The rest goes to the trash too.')
+
+    const back = { files: files(3, 0), warnings: ['"a" is on its way back from the trash.'] }
+    const comesBack = 'What is on its way still comes back. What has not begun stays in the trash.'
+    expect(cancelText(aRestore({ ...now, ...back, objects: progress('removing') }))).toBe(comesBack)
+    expect(cancelledInStore(aRestore({ ...back, state: 'cancelled' }))).toBe(comesBack)
+    const moved = { files: files(3, 0), warnings: ['All of "a" is at its new place, and the originals are being removed.'] }
+    const isMoved = 'Where all copies are there already, filebridge finishes. What has not begun stays where it is.'
+    expect(cancelText(aMove({ ...now, ...moved, objects: progress('removing') }))).toBe(isMoved)
+    expect(cancelledInStore(aMove({ ...moved, state: 'cancelled' }))).toBe(isMoved)
+  })
+
+  test('of a paused one, the warnings say what a cancellation does', () => {
+    const paused = (...warnings: string[]) => cancelText(aDelete({ state: 'paused', files: files(1, 0), in_trash: 0, warnings }))
+    expect(paused('Copies of "a" can be at "b" already. The originals are all there.')).toMatch(/^The copies that were made so far are removed again\./)
+    for (const warning of ['All of "a" is at its new place, and originals can still be at the old one.', '"a" is on its way to the trash.']) {
+      expect(paused(warning)).toBe('The rest goes to the trash too.')
+    }
+    expect(paused('something else')).toBe('What the server is doing now may still be finished. Nothing else will be deleted.')
+  })
+
+  test('the words of the engine are known: all of those for something that is between its two places, and no others', () => {
+    const said = (text: string) => cancelledInStore(aDelete({ state: 'cancelled', files: files(1, 0), warnings: [text.replaceAll('%q', '"a"').replaceAll('%s', 'x')] })) !== null
+    const [between = ''] = /func \(u upload\) relocating\([^]*?\n}\n/.exec(relocations) ?? []
+    const others = relocations.replace(between, '')
+    const texts = (source: string) => [...source.matchAll(/Sprintf\("([^"]*)"/g)].map(([, text = '']) => text)
+    expect(texts(between).filter((text) => !said(text))).toEqual(['%q is being counted, and nothing has happened to it yet.'])
+    expect(texts(between).length).toBeGreaterThanOrEqual(7)
+    const quiet = texts(between).map((text) => text.replaceAll('%q', '"a\nb"'))
+    expect(shownWarnings(aDelete({ ...now, warnings: quiet }))).toEqual([])
+    expect(texts(others).length).toBeGreaterThan(2)
+    expect(texts(others).filter((text) => said(text.slice(0, 1).toUpperCase() + text.slice(1)))).toEqual([])
+  })
+
+  test('after a cancellation, the warnings say which things go back, also between two steps', () => {
+    const [back, on, hidden] = [
+      'The copies of "a" are being removed. The originals are all there.',
+      'All of "b" is at its new place, and the originals are being removed.',
+      '"c\nd" is on its way to the trash.',
+    ]
+    const after = (warnings: string[], change: Partial<Transfer> = {}) => cancelledInStore(aDelete({ state: 'cancelled', files: files(1, 0), in_trash: 0, warnings, ...change }))
+    const isBack = 'The copies are being removed. The originals were not touched.'
+    expect(after([back])).toBe(isBack)
+    for (const phase of ['copying', 'undoing'] as const) expect(after([], { objects: progress(phase) })).toBe(isBack)
+    expect(after([back], { files: files(3, 1) })).toBe('The copies of the others are being removed. Their originals were not touched.')
+    for (const warning of [on, hidden]) expect(after([warning])).toBe('The rest goes to the trash too.')
+    expect(after([on], { operation: 'move' })).toBe('All copies are there already, so filebridge finishes.')
+    expect(after(['"c" is on its way back from the trash.'], { operation: 'restore' })).toBe('The rest comes back too.')
+    // The numbers are only about one of the two.
+    expect(after([back, on], { objects: progress('removing') })).toBe(
+      'What has all of its copies already is finished. The other copies are being removed, and their originals were not touched.',
+    )
+    for (const over of ['something else', 'Some copies of "a" may still be at "b", because they could not be removed: the service does not answer; the originals are all there.']) {
+      expect(after([over])).toBeNull()
+    }
+    expect(after([back], { state: 'active', objects: progress('copying') })).toBeNull()
+  })
+
+  test('a deletion that goes on after its cancellation is not over, and one that goes back is', () => {
+    const cancelled = (phase: ObjectPhase) => aDelete({ state: 'cancelled', files: files(1, 0), in_trash: 0, objects: progress(phase) })
+    expect(unsettledOf(cancelled('removing'))).toBe('The rest goes to the trash too.')
+    expect(unsettledOf(cancelled('undoing'))).toBeNull()
+    expect(unsettledOf(aDelete({ ...now, objects: progress('removing') }))).toBeNull()
+    expect(unsettledOf(aRename({ state: 'cancelled', objects: progress('removing') }))).toBeNull()
+    expect(numbersOf(cancelled('removing'))).toContain('Moving to the trash: 42,000 of 100,000')
+  })
+
+  test('from the last way back on, nothing offers a cancellation, and the way back afterwards is named', () => {
+    const one = { files: files(1, 0), in_trash: 0 }
+    const [toTrash, moved] = ['"a" is on its way to the trash.', 'All of "a" is at its new place, and originals can still be at the old one.']
+    const waits = { state: 'waiting', reason: { code: 'remote_timeout', message: 'filebridge waits for about two minutes', retryable: true } } as const
+    for (const [transfer, text] of [
+      [rename('removing'), 'This cannot be cancelled any more. When it has ended, you can give it its old name again.'],
+      [aMove({ ...now, ...one, objects: progress('removing') }), 'This cannot be cancelled any more. When it has ended, you can move it back.'],
+      [aRestore({ ...now, ...one, objects: progress('removing') }), 'This cannot be cancelled any more. When it has ended, you can delete it again.'],
+      [aDelete({ ...one, ...waits, warnings: [toTrash] }), 'This cannot be cancelled any more. When it has ended, you can put it back.'],
+      [aDelete({ ...one, state: 'paused', warnings: [toTrash] }), 'This cannot be cancelled any more, so resume it. When it has ended, you can put it back.'],
+      [aMove({ state: 'paused', files: files(2, 0), warnings: [moved, moved] }), 'This cannot be cancelled any more, so resume it. When it has ended, you can move it back.'],
+    ] as const) {
+      expect(tooLateText(transfer)).toBe(text)
+      expect(isBeingFinished(transfer)).toBe(true)
+      // Of a paused one, nothing goes on.
+      expect(goesOnAnyway(transfer)).toBe(transfer.state !== 'paused')
+    }
+    for (const open of [
+      rename('copying'),
+      rename('undoing'),
+      aRename(now),
+      aMove({ ...now, files: files(3, 1), objects: progress('removing') }), // the third one can have to wait for its turn
+      aDelete({ state: 'paused', files: files(2, 0), in_trash: 0, warnings: [toTrash] }),
+      aDelete({ ...one, state: 'paused', warnings: ['Copies of "a" can be at "b" already. The originals are all there.'] }),
+      aDelete({ ...one, ...waits, warnings: ['Copies of "a" can be at "b" already. The originals are all there.'] }),
+    ]) {
+      expect(isBeingFinished(open)).toBe(false)
+      expect(tooLateText(open)).toBeNull()
+    }
+  })
+
+  test('what an active transfer works on is no warning, but it says whether anything can still be stopped', () => {
+    const [a, b] = ['"a" is on its way to the trash.', '"b" is on its way to the trash.']
+    const deletion = (total: number, ...warnings: string[]) => aDelete({ ...now, files: files(total, 0), in_trash: 0, objects: progress('removing'), warnings })
+    expect(isBeingFinished(deletion(2, a, b))).toBe(true)
+    expect(tooLateText(deletion(2, a, b))).toBe('This cannot be cancelled any more. When it has ended, you can put it back.')
+    // The third one has not begun, or the numbers are about one that is less far.
+    expect(isBeingFinished(deletion(3, a, b))).toBe(false)
+    expect(isBeingFinished({ ...deletion(2, a), objects: progress('counting') })).toBe(false)
+    const quiet = [
+      a,
+      '"a" is on its way back from the trash.',
+      '"a" is being counted, and nothing has happened to it yet.',
+      'Copies of "a" can be at "b" already. The originals are all there.',
+      'The copies of "a" are being removed. The originals are all there.',
+      'All of "a" is at its new place, and originals can still be at the old one.',
+    ]
+    const loud = '"a" is being counted, and nothing has happened to it yet. Nobody knows why'
+    expect(shownWarnings(deletion(1, ...quiet, loud))).toEqual([loud])
+    expect(problemsOf(deletion(1, ...quiet))).toEqual([])
+    expect(problemsOf(deletion(1, ...quiet, loud))).toEqual([{ tone: 'warn', text: '1 warning' }])
+    expect(needsALook(deletion(1, a))).toBe(false)
+    // Of one that has stopped, nothing else says where everything is.
+    for (const state of ['paused', 'waiting', 'cancelled'] as const) expect(shownWarnings({ ...deletion(1, a), state })).toEqual([a])
+  })
+
+  test('nothing of a deletion comes back as long as something of it goes on whatever anybody does', () => {
+    const warnings = ['"a" is on its way to the trash.']
+    const deletion = (state: Transfer['state'], total: number) => aDelete({ state, files: files(total, 1), in_trash: 1, warnings })
+    for (const state of ['active', 'waiting', 'paused', 'cancelled'] as const) expect(isTooEarly(deletion(state, 2))).toBe(true)
+    // Somebody can still stop the third thing. The engine looks only at the second one.
+    for (const state of ['active', 'waiting', 'paused', 'cancelled'] as const) expect(isTooEarly(deletion(state, 3))).toBe(true)
+    expect(isTooEarly(deletion('finished', 3))).toBe(false)
+    expect(isTooEarly({ ...deletion('cancelled', 2), warnings: ['The copies of "a" are being removed. The originals are all there.'] })).toBe(false)
+    expect(isTooEarly({ ...deletion('cancelled', 2), warnings: [] })).toBe(false)
+    expect(isTooEarly(aRestore({ state: 'cancelled', files: files(2, 1), warnings: ['"a" is on its way back from the trash.'] }))).toBe(false)
+  })
+
+  test('what goes on after a cancellation is not called "Not deleted"', () => {
+    const warnings = ['"photos/2024" is on its way to the trash.']
+    const cancelled = (total: number, done = 0, change: Partial<Transfer> = {}) => aDelete({ state: 'cancelled', files: files(total, done), in_trash: 0, warnings, ...change })
+    const left = (transfer: Transfer, path: string) => itemStatus(anItem({ state: 'cancelled', source: { connection: 'c_1', path }, target: null, error: null }), transfer).text
+    expect(left(cancelled(1), 'photos/2024')).toBe(beingFinished)
+    expect(filters.cancelled.label(cancelled(1))).toBe(beingFinished)
+    expect(goesOnAnyway(cancelled(1))).toBe(true)
+    expect(tooLateText(cancelled(1))).toBeNull() // it has no buttons any more
+    // Of three, one is on its way, and nothing has begun with the others.
+    expect(left(cancelled(3), 'photos/2024')).toBe(beingFinished)
+    expect(left(cancelled(3), 'photos/a.jpg')).toBe('Not deleted')
+    expect(filters.cancelled.label(cancelled(3))).toBe('Cancelled')
+    expect(left(cancelled(1, 0, { warnings: [], objects: progress('removing') }), 'photos/2024')).toBe(beingFinished)
+    for (const back of [cancelled(1, 0, { warnings: ['The copies of "photos/2024" are being removed. The originals are all there.'] }), cancelled(2, 1, { warnings: [] })]) {
+      expect(left(back, 'photos/2024')).toBe('Not deleted')
+      expect(filters.cancelled.label(back)).toBe('Not deleted')
+      expect(goesOnAnyway(back)).toBe(false)
+    }
+    // The warning about something that comes back has its new place.
+    const back = aRestore({ state: 'cancelled', files: files(2, 0), warnings: ['"photos/a.jpg" is on its way back from the trash.'] })
+    const item = anItem({ state: 'cancelled', source: { connection: 'c_1', path: 'x' }, target: { connection: 'c_1', path: 'photos/a.jpg' }, error: null })
+    expect(itemStatus(item, back).text).toBe(beingFinished)
+  })
+
+  test('what the server has done itself was checked all the same', () => {
+    expect(verifiedText(anItem({ verified: 'server' }))).toBe('Done by the server itself, and checked before anything was removed')
   })
 })
 

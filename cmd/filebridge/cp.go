@@ -263,7 +263,7 @@ func (a *app) finish(ctx context.Context, operation wire.Operation, t wire.Trans
 		return nil
 	}
 
-	f := follower{app: a, progress: a.newProgress()}
+	f := follower{app: a, progress: a.newProgress(), last: t}
 	err := a.withTrust(ctx, func() error { return f.follow(ctx, t.ID) })
 	switch {
 	case ctx.Err() != nil && operation == wire.OperationErase:
@@ -271,8 +271,8 @@ func (a *app) finish(ctx context.Context, operation wire.Operation, t wire.Trans
 	case ctx.Err() != nil:
 		err = a.pause(ctx, t.ID)
 	case err != nil:
-		say(a.errOut, "The transfer %s stays in the queue. See how it goes with: %s\nGive it up with: %s\n",
-			t.ID, a.command("transfers", t.ID), a.command("transfers", "cancel", t.ID))
+		say(a.errOut, "The transfer %s stays in the queue. See how it goes with: %s\n", t.ID, a.command("transfers", t.ID))
+		a.sayHowToGiveUp(f.last)
 	}
 	if err != nil {
 		return err
@@ -283,12 +283,19 @@ func (a *app) finish(ctx context.Context, operation wire.Operation, t wire.Trans
 	if operation != wire.OperationCopy {
 		show = a.showOutcome
 	}
-	if t, err = show(longer, t.ID); err != nil {
+	t, notDone, err := show(longer, t.ID)
+	if err != nil {
 		return err
 	}
 	text := "not everything was " + wordsFor(t).done
 	if t.Name != "" {
 		text = "it was not renamed"
+	}
+	switch going, _ := goingOn(t); {
+	case going > 0: // another client has cancelled it
+		text = "it was too late to cancel all of it, so filebridge finishes what it has begun"
+	case len(notDone) > 0 && !slices.ContainsFunc(notDone, func(item wire.TransferItem) bool { return !isAllThere(item) }):
+		text = "not everything was removed from its old place"
 	}
 	done, failed, total := t.Files.Done, t.Files.Failed, t.Files.Total
 	mayLeaveOut := (operation == wire.OperationCopy || operation == wire.OperationMove) && t.Name == ""
@@ -323,10 +330,24 @@ func (a *app) pause(ctx context.Context, id string) error {
 		return err
 	}
 	if t.State == wire.TransferPaused {
-		say(a.errOut, "The transfer is paused. Go on with: %s\nGive it up with: %s\n%s\n",
-			a.command("transfers", "resume", id), a.command("transfers", "cancel", id), wordsFor(t).paused)
+		say(a.errOut, "The transfer is paused. Go on with: %s\n", a.command("transfers", "resume", id))
+		a.sayHowToGiveUp(t)
+		say(a.errOut, "%s\n", a.whatIsPaused(longer, t))
 	}
 	return nil
+}
+
+// sayHowToGiveUp names the command for that, or says that it is too late.
+func (a *app) sayHowToGiveUp(t wire.Transfer) {
+	if isBeingFinished(t) {
+		say(a.errOut, "%s\n", tooLate)
+		a.sayHowToUndo(a.errOut, t)
+		return
+	}
+	say(a.errOut, "Give it up with: %s\n", a.command("transfers", "cancel", t.ID))
+	if going, _ := goingOn(t); going > 0 {
+		say(a.errOut, "It is too late for %s, which filebridge finishes all the same.\n", count(going, "entry", "entries"))
+	}
 }
 
 // cancel is pause for a transfer that deletes for good. If that were only paused, nobody could put back
@@ -358,7 +379,8 @@ func outlive(ctx context.Context) (context.Context, context.CancelFunc) {
 type follower struct {
 	*app
 	progress *progress
-	asked    string // the last challenge that follow has returned
+	asked    string        // the last challenge that follow has returned
+	last     wire.Transfer // as it was then
 }
 
 // follow returns when the transfer has ended. It returns an error when the transfer waits
@@ -370,6 +392,7 @@ func (f *follower) follow(ctx context.Context, id string) error {
 		if _, err := f.call(ctx, http.MethodGet, transferPath(id, ""), nil, &t); err != nil {
 			return err
 		}
+		f.last = t
 		f.progress.show(t, time.Now())
 		if t.State == wire.TransferFinished || t.State == wire.TransferCancelled {
 			return nil

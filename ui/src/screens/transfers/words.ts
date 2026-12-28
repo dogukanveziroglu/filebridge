@@ -3,7 +3,7 @@ import { errorTitle } from '../../engine/errors'
 import { refusesClient } from '../../engine/signin'
 import { needsUser } from '../../engine/store'
 import { folderBefore } from '../../engine/trash'
-import type { Connection, ErrorPayload, Location, Operation, Transfer, TransferItem } from '../../engine/types'
+import type { Connection, ErrorPayload, Location, ObjectPhase, Operation, Transfer, TransferItem } from '../../engine/types'
 import type { IconName } from '../../icons/Icon'
 import { formatBytes, formatCount, formatDuration, formatPercent, formatSpeed, formatTime, plural, unknown } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
@@ -146,6 +146,117 @@ export function isAtOriginals({ originals, scanned, files }: Transfer): boolean 
   return originals !== null && scanned && files.done + files.skipped + files.failed === files.total
 }
 
+// In an object store, a new place takes time: everything is counted, copied and checked, and then the originals go. A
+// bucket that keeps versions only hides what is deleted.
+
+const phases: Record<ObjectPhase, string> = {
+  counting: 'Counting',
+  copying: 'Copying on the server',
+  checking: 'Checking',
+  removing: 'Removing the originals',
+  undoing: 'Taking the copies back',
+}
+
+/** What a transfer does in an object store right now, or null if it does nothing there. */
+function phaseOf(transfer: Transfer): string | null {
+  const { objects, operation } = transfer
+  if (objects === null) return null
+  // Where the bucket keeps versions, nothing was copied, and the transfer does not say that. So these are true for both.
+  if (objects.phase === 'removing' && operation === 'delete') return 'Moving to the trash'
+  if (objects.phase === 'removing' && operation === 'restore') return 'Taking it out of the trash'
+  return (phases as Partial<Record<string, string>>)[objects.phase] ?? wordsFor(transfer).running
+}
+
+/** How far that is: "Copying on the server: 42,000 of 100,000". */
+export function objectsText(transfer: Transfer): string | null {
+  const { objects } = transfer
+  const phase = phaseOf(transfer)
+  if (objects === null || phase === null) return null
+  const { phase: name, total, done } = objects
+  if (total === 0 || name === 'checking') return phase
+  return name === 'counting' ? `${phase}… ${plural(total, 'file')}` : `${phase}: ${formatCount(done)} of ${formatCount(total)}`
+}
+
+// What the engine says of something that is between its two places. A warning has no code, so this goes by its words.
+const goesBack = /^(?:The copies|Copies) of "/
+const goesOn = /^(?:All of ".*" is at its new place\b|".*" is on its way (?:to|back from) the trash\b)/s
+const isCounted = /^".*" is being counted, and nothing has happened to it yet\.$/s
+
+/** What the user has to know about a transfer. Of one that is active, its state says already what it works on. */
+export function shownWarnings({ state, warnings }: Transfer): readonly string[] {
+  return state === 'active' ? warnings.filter((warning) => ![goesBack, goesOn, isCounted].some((what) => what.test(warning))) : warnings
+}
+
+/** Whether there is something of which copies go back after a cancellation, and something that is finished all the same. */
+function halfwayIn({ objects, state, warnings }: Transfer): { back: boolean; on: boolean } {
+  // Only the warnings are about each thing. The numbers are about those that are least far.
+  const says = (what: RegExp) => state !== 'finished' && warnings.some((warning) => what.test(warning))
+  const isRemoving = objects?.phase === 'removing'
+  return { back: (objects !== null && !isRemoving) || says(goesBack), on: isRemoving || says(goesOn) }
+}
+
+/** Whether all that a transfer still has to do in an object store happens in any case. Then resuming and cancelling do the same. */
+export function isBeingFinished(transfer: Transfer): boolean {
+  const { originals, files, warnings } = transfer
+  if (originals !== null || transfer.state === 'finished' || !halfwayIn(transfer).on) return false
+  const open = files.total - files.done - files.skipped - files.failed
+  // Without the warnings, this is known of one thing only.
+  return open <= Math.max(1, warnings.filter((warning) => goesOn.test(warning)).length)
+}
+
+/** Stands beside the state of a transfer that nobody can stop any more, and in the place of "Not deleted" for its things. */
+export const beingFinished = 'Being finished'
+
+/** Whether a transfer works on something that gets to its end whatever the user does. Of a paused one, nothing goes on. */
+export function goesOnAnyway(transfer: Transfer): boolean {
+  if (transfer.state === 'paused') return false
+  return isBeingFinished(transfer) || (transfer.state === 'cancelled' && halfwayIn(transfer).on)
+}
+
+/**
+ * Whether something of a transfer has begun to leave its old place in an object store, and nobody can take that back. A
+ * paused one stops in the middle of it.
+ */
+export function isLeaving(transfer: Transfer): boolean {
+  return halfwayIn(transfer).on
+}
+
+/**
+ * Whether nothing of a deletion can be put back yet, because something of it gets to the trash whatever anybody does. The
+ * engine refuses it, or only a part would come back. That is so also if somebody can still stop the others.
+ */
+export function isTooEarly(transfer: Transfer): boolean {
+  return transfer.operation === 'delete' && isLeaving(transfer)
+}
+
+/** Why there is no button to cancel a transfer, and what the user can do instead, or null. */
+export function tooLateText(transfer: Transfer): string | null {
+  if (hasEnded(transfer) || !isBeingFinished(transfer)) return null
+  const back = { delete: 'put it back', restore: 'delete it again', rename: 'give it its old name again' }[doingOf(transfer) as string] ?? 'move it back'
+  return `This cannot be cancelled any more${transfer.state === 'paused' ? ', so resume it' : ''}. When it has ended, you can ${back}.`
+}
+
+/** What a cancelled transfer still does in an object store, or null. */
+export function cancelledInStore(transfer: Transfer): string | null {
+  const { state, files } = transfer
+  const { back, on } = halfwayIn(transfer)
+  if (state !== 'cancelled' || (!back && !on)) return null
+  if (!back) return finishes(transfer)
+  if (on) return 'What has all of its copies already is finished. The other copies are being removed, and their originals were not touched.'
+  return files.done === 0 ? 'The copies are being removed. The originals were not touched.' : 'The copies of the others are being removed. Their originals were not touched.'
+}
+
+/** From the seal on, nothing goes back. But of many things, only some have begun, and a cancellation stops the others. */
+function finishes(transfer: Transfer): string {
+  const { operation } = transfer
+  const isAll = isBeingFinished(transfer)
+  if (operation === 'delete') return isAll ? 'The rest goes to the trash too.' : `What is on its way still goes to the trash. ${staysThere(operation)}`
+  if (operation === 'restore') return isAll ? 'The rest comes back too.' : `What is on its way still comes back. ${staysThere(operation)}`
+  return isAll ? 'All copies are there already, so filebridge finishes.' : `Where all copies are there already, filebridge finishes. ${staysThere(operation)}`
+}
+
+const staysThere = (operation: Operation) => `What has not begun stays ${operation === 'restore' ? 'in the trash' : 'where it is'}.`
+
 /** Whether no original of a move to another connection has left its place, or all are back again. */
 export function nothingLeft({ originals, in_trash: inTrash }: Transfer): boolean {
   return originals !== null && originals.done === 0 && inTrash === 0
@@ -195,8 +306,11 @@ export function originalsText(transfer: Transfer, size = ''): string | null {
 /**
  * What the engine says about originals of which nobody knows yet whether they are in the trash, or null. As long as it
  * says that, nothing here may say that the originals are where they were. A warning has no code, so this goes by its words.
+ * What a cancelled deletion still takes away in an object store is such a thing too.
  */
-export function unsettledOf({ originals, warnings }: Transfer): string | null {
+export function unsettledOf(transfer: Transfer): string | null {
+  const { originals, warnings, operation } = transfer
+  if (operation === 'delete' && halfwayIn(transfer).on) return cancelledInStore(transfer)
   const [first, ...others] = originals === null ? [] : warnings.filter((warning) => warning.startsWith('It is not known yet whether '))
   if (first === undefined) return null
   return others.length === 0 ? sentence(first) : `${sentence(first)} The same is true of ${formatCount(others.length)} more.`
@@ -247,7 +361,7 @@ function leftOver({ state, scanned, files, originals }: Transfer): boolean {
 
 /** True if the user should know something about a transfer that no failed file stands for. */
 export function needsALook(transfer: Transfer): boolean {
-  return transfer.warnings.length > 0 || leftOver(transfer)
+  return shownWarnings(transfer).length > 0 || leftOver(transfer)
 }
 
 /**
@@ -276,6 +390,7 @@ export function statusOf(transfer: Transfer): Status {
       // Of such a move, nothing is copied before all folders are read.
       if (originals !== null && !scanned) return { tone: 'accent', icon: 'transfers', text: 'Reading folders' }
       if (isAtOriginals(transfer)) return { tone: 'accent', icon: 'trash', text: 'Moving the originals to the trash' }
+      if (transfer.objects !== null) return { tone: 'accent', icon: 'transfers', text: phaseOf(transfer) ?? running }
       return { tone: 'accent', icon: 'transfers', text: scanned || files.total > 0 || operation !== 'copy' ? running : 'Reading folders' }
     case 'waiting':
       if (!needsUser(transfer)) return { tone: 'warn', icon: 'waiting', text: 'Waiting' }
@@ -329,7 +444,13 @@ function unknownState(state: string): string {
  * can take longer than all the rest.
  */
 export function progressOf(transfer: Transfer): number | null {
-  const { operation, scanned, files, bytes, originals } = transfer
+  const { operation, scanned, files, bytes, originals, objects } = transfer
+  // Of one large thing, the bar is that of the present phase, which the words beside it name.
+  if (objects !== null && files.total === 1) {
+    if (objects.phase === 'counting' || objects.phase === 'checking' || objects.total === 0) return null
+    const [done, total] = objects.phase === 'copying' && objects.bytes_total > 0 ? [objects.bytes_done, objects.bytes_total] : [objects.done, objects.total]
+    return Math.min(0.99, done / total)
+  }
   // A full bar would look like the end as long as an original is where it was.
   if (isAtOriginals(transfer)) return originals?.done === originals?.total ? 1 : 0.99
   if (!scanned || files.total === 0 || operation === 'erase') return null
@@ -340,7 +461,8 @@ export function progressOf(transfer: Transfer): number | null {
 
 /** What did not go well so far, the worst first. */
 export function problemsOf(transfer: Transfer): { tone: Tone; text: string }[] {
-  const { files, warnings } = transfer
+  const { files } = transfer
+  const warnings = shownWarnings(transfer)
   const failed = failedOf(transfer)
   const problems: { tone: Tone; text: string }[] = []
   if (failed > 0) problems.push({ tone: 'danger', text: `${formatCount(failed)} failed` })
@@ -351,7 +473,7 @@ export function problemsOf(transfer: Transfer): { tone: Tone; text: string }[] {
 
 /** The numbers of a transfer: files, bytes and, while it runs, percent, speed and time left. */
 export function numbersOf(transfer: Transfer): string[] {
-  const { state, scanned, files, bytes, speed, eta, operation, erased, in_trash: inTrash, originals } = transfer
+  const { state, scanned, files, bytes, speed, eta, operation, erased, in_trash: inTrash, originals, objects } = transfer
   const progress = progressOf(transfer)
   const active = state === 'active'
   const all = state === 'finished' && files.done === files.total
@@ -360,7 +482,9 @@ export function numbersOf(transfer: Transfer): string[] {
   const unclear = hasEnded(transfer) ? unclearOf(transfer) : 0
   return [
     !hasEnded(transfer) && progress !== null && !isAtOriginals(transfer) && formatPercent(progress),
-    files.total > 0 && (scanned ? count : `${count} found${hasEnded(transfer) ? '' : ' so far'}`),
+    ...inStore(transfer),
+    // "0 of 1 entry" says less than how many of its files are copied.
+    files.total > 0 && !(objects !== null && files.total === 1) && (scanned ? count : `${count} found${hasEnded(transfer) ? '' : ' so far'}`),
     files.replaced > 0 && `${formatCount(files.replaced)} replaced`,
     files.unchanged > 0 && `${files.total > 0 ? formatCount(files.unchanged) : countOf(transfer, files.unchanged)} unchanged`,
     // With all that was inside of the folders. After a pause or a break it begins at 0 again.
@@ -375,6 +499,18 @@ export function numbersOf(transfer: Transfer): string[] {
     // While folders are still being read, the rest is not known yet.
     active && scanned && eta !== null && timeLeft(eta),
   ].filter((part) => part !== false)
+}
+
+/** The files of what a transfer works on in an object store. A cancelled one has no other place that says what it still does. */
+function inStore(transfer: Transfer): string[] {
+  const { objects, state } = transfer
+  if (objects === null) return []
+  const { phase, total, done, bytes_total: size, bytes_done: arrived } = objects
+  if (state !== 'active') return [objectsText(transfer) ?? '']
+  if (total === 0) return []
+  if (phase === 'counting') return [`${plural(total, 'file')} so far`]
+  if (phase === 'checking') return [plural(total, 'file')]
+  return [`${formatCount(done)} of ${plural(total, 'file')}`, ...(phase === 'copying' && size > 0 ? [`${formatBytes(arrived)} of ${formatBytes(size)}`] : [])]
 }
 
 const goneText = (n: number) =>
@@ -403,6 +539,8 @@ export function cancelText(transfer: Transfer): string {
   const [stay, are] = files.done === 1 ? ['stays', 'is'] : ['stay', 'are']
   const count = countOf(transfer, files.done)
   if (transfer.originals !== null) return cancelledMove(transfer)
+  const { back, on } = halfwayIn(transfer)
+  if (back || on) return cancelInStore(transfer, back)
   switch (operation) {
     case 'copy': {
       // Of a file that is being replaced, both steps are done, or nothing would have its name.
@@ -431,6 +569,26 @@ export function cancelText(transfer: Transfer): string {
     default:
       return cancelled(some && `${count} moved so far ${stay} at the target.`, 'Everything else stays where it is.')
   }
+}
+
+/**
+ * The same for something that is on its way in an object store. Until all of its copies are there and proven, everything
+ * can be taken back, and after that nothing is.
+ */
+function cancelInStore(transfer: Transfer, isGoingBack: boolean): string {
+  const { operation, files } = transfer
+  const count = countOf(transfer, files.done)
+  const [stay, are] = files.done === 1 ? ['stays', 'is'] : ['stay', 'are']
+  const soFar = {
+    delete: `${count} ${are} in the trash already and ${stay} there.`,
+    restore: `${count} ${are} back already.`,
+  }[operation as string]
+  // Of several things, the numbers are about those that are least far.
+  const isOne = files.total - files.done - files.failed - files.skipped <= 1
+  const back = isOne
+    ? 'The copies that were made so far are removed again. The originals are not touched.'
+    : `Copies are removed again, and their originals are not touched. Where all copies are there already, filebridge finishes. ${staysThere(operation)}`
+  return [files.done > 0 && (soFar ?? `${count} moved so far ${stay} at the target.`), isGoingBack ? back : finishes(transfer)].filter(Boolean).join(' ')
 }
 
 /** What a move to another connection leaves behind: the copies, and the originals, most of them where they were. */
@@ -642,6 +800,7 @@ export function itemStatus(item: TransferItem, transfer: Transfer): Status {
     case 'committing':
       return { tone: 'accent', icon: 'transfers', text: 'Putting it in place' }
     case 'moving':
+      if (transfer.state === 'cancelled' && isItemGoingOn(item, transfer)) return { tone: 'accent', icon: 'transfers', text: beingFinished }
       return { tone: 'accent', icon: 'transfers', text: movingText[doingOf(transfer)] ?? running }
     case 'erasing':
       return { tone: 'accent', icon: 'trash', text: running }
@@ -658,10 +817,18 @@ export function itemStatus(item: TransferItem, transfer: Transfer): Status {
     case 'failed':
       return { tone: 'danger', icon: 'error', text: 'Failed' }
     case 'cancelled':
+      if (isItemGoingOn(item, transfer)) return { tone: 'accent', icon: 'transfers', text: beingFinished }
       return { tone: 'neutral', icon: 'stop', text: left }
     default:
       return { tone: 'warn', icon: 'info', text: unknownState(item.state) }
   }
+}
+
+/** Whether a thing of a cancelled transfer gets to its new place all the same. The warnings name those of several. */
+function isItemGoingOn({ source, target }: TransferItem, transfer: Transfer): boolean {
+  if (isBeingFinished(transfer)) return true
+  const names = [source, ...(target ? [target] : [])].map(({ path }) => JSON.stringify(path)) // as the engine quotes them
+  return halfwayIn(transfer).on && transfer.warnings.some((warning) => goesOn.test(warning) && names.some((name) => warning.includes(name)))
 }
 
 const movingText: Partial<Record<string, string>> = { delete: 'Moving to the trash', restore: 'Putting it back' }
@@ -700,6 +867,8 @@ export function verifiedText({ state, verified }: TransferItem): string {
   if (state !== 'done') return unknown
   if (verified === 'readback') return 'Read back and compared'
   if (verified === 'moved') return 'Moved by the server itself, so there was nothing to compare'
+  // It has copied each file, or it has hidden it. Before an original went, somebody has looked at what is in its place.
+  if (verified === 'server') return 'Done by the server itself, and checked before anything was removed'
   if (verified === 'size_only') return 'Only the size was compared'
   if (verified === '') return 'Not verified'
   const hash = /^hash:(.+)$/.exec(verified)?.[1]

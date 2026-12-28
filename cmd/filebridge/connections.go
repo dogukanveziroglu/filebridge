@@ -145,6 +145,9 @@ func (a *app) checkConnection(ctx context.Context, id string) error {
 	// Not an error: FTP servers and web pages never give a list that is surely complete.
 	a.warn(c.Warnings)
 	a.done("The connection works.")
+	if !a.json {
+		a.sayHowThingsAreDeleted(c)
+	}
 	return nil
 }
 

@@ -33,7 +33,7 @@ with the skipped and the failed files, if there are any.`,
 			if len(args) == 0 {
 				return a.listTransfers(cmd.Context())
 			}
-			_, err := a.showTransfer(cmd.Context(), args[0])
+			_, _, err := a.showTransfer(cmd.Context(), args[0])
 			return err
 		},
 	}
@@ -58,6 +58,7 @@ with the skipped and the failed files, if there are any.`,
 				if t.Originals != nil && (t.State == wire.TransferPaused || t.State == wire.TransferCancelled) {
 					say(a.out, "%s\n", whereOriginalsAre(t))
 				}
+				a.sayIfTooLate(t)
 				return nil
 			},
 		}
@@ -69,7 +70,13 @@ with the skipped and the failed files, if there are any.`,
 Files that have arrived stay. Those that are being copied, up to four at a time, begin anew
 later, however much of them has arrived.`),
 		action("resume", "Go on with a paused transfer; one that waits tries again at once", ""),
-		action("cancel", "Give a transfer up; what was done stays", ""),
+		action("cancel", "Give a transfer up; what was done stays", `Give a transfer up. What was done stays.
+
+In an object store such as S3, a move is a copy of every file, and then the originals go. If a transfer
+is given up while it copies, the copies of the last thing go again, and the originals stay. If all copies
+are there already, the originals still go, or everything would stay at both places. A bucket that keeps
+versions hides what is deleted, without a copy, so there every deletion that has begun is finished. The
+command says so then, and how to put the things back.`),
 		action("retry", "Try again what has failed", ""),
 		&cobra.Command{
 			Use:   "rm ID",
@@ -101,6 +108,24 @@ what a transfer has put into the trash can still be put back with "filebridge tr
 			},
 		})
 	return c
+}
+
+// sayIfTooLate says of a paused or cancelled transfer that filebridge finishes something all the same.
+func (a *app) sayIfTooLate(t wire.Transfer) {
+	going, open := goingOn(t)
+	switch {
+	case going == 0 || t.State != wire.TransferPaused && t.State != wire.TransferCancelled:
+		return
+	case t.State == wire.TransferPaused && going < open:
+		return // the rest can be given up
+	case t.State == wire.TransferPaused:
+		say(a.out, "%s\n", tooLate)
+	case going < open:
+		say(a.out, "It was too late to give all of it up: filebridge finishes %s. The others stay where they are.\n", count(going, "entry", "entries"))
+	default:
+		say(a.out, "It was too late to give it up, so filebridge finishes it.\n")
+	}
+	a.sayHowToUndo(a.out, t)
 }
 
 func transferPath(id, rest string) string { return "/v1/transfers/" + url.PathEscape(id) + rest }
@@ -161,15 +186,15 @@ func (a *app) showProblems(ctx context.Context, id string) (t wire.Transfer, fai
 	return t, failed, nil
 }
 
-// showTransfer prints a transfer and what was not done.
-func (a *app) showTransfer(ctx context.Context, id string) (wire.Transfer, error) {
-	t, failed, err := a.showProblems(ctx, id)
+// showTransfer prints a transfer and what was not done. It also returns what has failed.
+func (a *app) showTransfer(ctx context.Context, id string) (t wire.Transfer, failed []wire.TransferItem, err error) {
+	t, failed, err = a.showProblems(ctx, id)
 	if err != nil || a.json {
-		return t, err
+		return t, failed, err
 	}
-	a.warn(t.Warnings)
+	a.warn(warningsOf(t))
 	if err := a.sayNewNames(ctx, t); err != nil {
-		return t, err
+		return t, failed, err
 	}
 	for _, source := range t.Sources {
 		say(a.out, "From:    %s\n", printPlace(source))
@@ -187,7 +212,8 @@ func (a *app) showTransfer(ctx context.Context, id string) (wire.Transfer, error
 		a.about = onlyServer(t)
 		a.explain(ctx, &wire.Error{Code: t.Reason.Code, Message: t.Reason.Message, Details: t.Reason.Details})
 	}
-	return t, a.sayWhatNext(ctx, t, failed)
+	a.sayIfTooLate(t)
+	return t, failed, a.sayWhatNext(ctx, t, failed)
 }
 
 // onlyServer returns the id of the only connection of a transfer besides this computer, or "" if there are two.
@@ -245,6 +271,17 @@ func (a *app) sayWhatNext(ctx context.Context, t wire.Transfer, failed []wire.Tr
 		// After a cancellation, one can still be on its way into the folder that somebody would delete by this advice.
 		areNamed = t.State == wire.TransferFinished && a.sayWhereOriginalsAre(ctx, t, found)
 	}
+	isMissing := func(item wire.TransferItem) bool { return isAboutTarget(item, wire.CodePathNotFound) }
+	if t.Operation == wire.OperationMove && t.Name == "" && t.Target != nil && slices.ContainsFunc(failed, isMissing) {
+		// In an object store, a folder goes with the last thing in it, so it can be the one that something has just left.
+		makeIt := []string{"mkdir", quote(printPlace(*t.Target))}
+		if !a.connectionOf(ctx, t.Target.Connection).Counts {
+			// What is moved below a disk that is not mounted is hidden as soon as somebody mounts it.
+			say(a.out, "If the folder is on a disk that is not mounted, mount that first.\n")
+			makeIt = slices.Insert(makeIt, 1, "-p") // those above it can be missing too
+		}
+		say(a.out, "To make the folder, use: %s\n", a.command(makeIt...))
+	}
 	if canRetry {
 		say(a.out, "Try the failed %s again with: %s\n", things(t), a.command("transfers", "retry", t.ID))
 	}
@@ -259,6 +296,13 @@ func (a *app) sayWhatNext(ctx context.Context, t wire.Transfer, failed []wire.Tr
 		return nil
 	}
 	if t.InTrash == 0 {
+		return nil
+	}
+	// The engine puts nothing back before it is done with what nobody can give up any more.
+	if going, _ := goingOn(t); going > 0 && (hasEnded(t) || isBeingFinished(t)) {
+		if t.State != wire.TransferPaused && t.State != wire.TransferCancelled { // or sayIfTooLate has said it
+			a.sayHowToUndo(a.out, t)
+		}
 		return nil
 	}
 	what, again := "it", "it"

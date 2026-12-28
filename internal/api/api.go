@@ -32,6 +32,9 @@ type Backend interface {
 	Delete(id string, force bool) error
 	Check(ctx context.Context, id string) (wire.Check, error)
 	Files(ctx context.Context, id, path string) (wire.Listing, error)
+	// Size says what a deletion or a move of something would mean, before anybody asks for that. kind is empty if nobody
+	// knows, and operation is wire.OperationDelete or wire.OperationMove.
+	Size(ctx context.Context, id, path string, kind wire.EntryKind, operation wire.Operation) (wire.Size, error)
 	// NewFolder makes a folder and returns it as a listing shows it.
 	NewFolder(ctx context.Context, id string, n wire.NewFolder) (wire.Entry, error)
 	Trust(ctx context.Context, challengeID, decision string) error

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useEngine, useEngineState } from '../../engine/hooks'
 import { PagedList, type PagesView } from '../../engine/pages'
 import type { Transfer, TrashEntry, TrashTotals } from '../../engine/types'
-import { isReplacing } from '../transfers/words'
+import { cancelledInStore, isReplacing } from '../transfers/words'
 
 /** The two lists of the trash: what somebody has deleted, and the old versions of files that a copy has replaced. */
 export const tabs = ['deleted', 'replaced'] as const
@@ -96,10 +96,12 @@ function newestFirst(_: readonly TrashEntry[], fresh: readonly TrashEntry[]): Tr
 export function signsOf(transfers: readonly Transfer[] | null, tab: Tab): string {
   return (transfers ?? [])
     .filter((transfer) => transfer.operation !== 'copy' || (tab === 'replaced' && isReplacing(transfer)))
-    .map(({ id, operation, state, files, in_trash: inTrash, originals }) => {
+    .map((transfer) => {
+      const { id, operation, state, files, in_trash: inTrash, originals } = transfer
       // The new files alone would make the list read itself again as long as the copy runs.
       const done = operation === 'copy' ? files.replaced : (originals?.done ?? files.done)
-      return `${id} ${state} ${done} ${originals?.failed ?? files.failed} ${inTrash}`
+      // What a cancelled deletion has copied in an object store goes out of the trash again, and no number says so.
+      return `${id} ${state} ${done} ${originals?.failed ?? files.failed} ${inTrash} ${state === 'cancelled' && cancelledInStore(transfer) !== null}`
     })
     .join()
 }

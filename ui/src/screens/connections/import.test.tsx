@@ -1094,7 +1094,7 @@ test('a server that waits for an approval is not counted with what does not work
   const textOf = (which: Checked[]) => {
     const { container, unmount } = render(
       <Imported
-        connections={which.map((_, n) => ({ id: `c_${n}`, label: 'nas', type: 'sftp', root: '', options: {}, built_in: false, created_at: at }))}
+        connections={which.map((_, n) => ({ id: `c_${n}`, label: 'nas', type: 'sftp', root: '', options: {}, built_in: false, counts: false, created_at: at }))}
         ways={new Map()}
         checks={Object.fromEntries(which.map((each, n) => [`c_${n}`, each]))}
         arrived={false}
@@ -1118,7 +1118,7 @@ test('a server that waits for an approval is not counted with what does not work
 
 test('what works without a sign-in needs none', () => {
   const at = new Date().toISOString()
-  const cloud = { id: 'c_1', label: 'cloud', type: 'google cloud storage', root: '', options: {}, built_in: false, created_at: at }
+  const cloud = { id: 'c_1', label: 'cloud', type: 'google cloud storage', root: '', options: {}, built_in: false, counts: false, created_at: at }
   const shown = (checked: Record<string, Checked>) => (
     <Imported
       connections={[cloud]}

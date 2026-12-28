@@ -820,6 +820,11 @@ func TestDescribeTransfer(t *testing.T) {
 }
 
 func (q *fakeQueue) Restore(_ context.Context, id string) (wire.Transfer, error) {
+	if q.refuse != nil {
+		if err := q.refuse(); err != nil {
+			return wire.Transfer{}, err
+		}
+	}
 	return q.call("restore " + id)
 }
 

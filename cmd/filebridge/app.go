@@ -220,11 +220,20 @@ func (a *app) report(ctx context.Context, err error) int {
 		say(a.errOut, "This is about line %d of the file.\n", e.Details.Line)
 	}
 	if e.Details != nil && e.Details.Transfer != "" {
-		say(a.errOut, "The other transfer: %s\n", a.command("transfers", e.Details.Transfer))
-		// One that was cancelled can still wait for the end of something, and nobody can give it up once more.
+		which := "The transfer" // it can be the one that the user has named
+		if strings.Contains(e.Message, "another transfer") {
+			which = "The other transfer"
+		}
+		say(a.errOut, "%s: %s\n", which, a.command("transfers", e.Details.Transfer))
+		// One that was cancelled can still wait for the end of something, and nobody can give it up once more. The same is
+		// true of one that is being finished: it ends by itself, or after a pause.
 		var other wire.Transfer
-		if _, err := a.call(ctx, http.MethodGet, transferPath(e.Details.Transfer, ""), nil, &other); err != nil || !hasEnded(other) {
+		_, err := a.call(ctx, http.MethodGet, transferPath(e.Details.Transfer, ""), nil, &other)
+		switch {
+		case err != nil || !hasEnded(other) && !isBeingFinished(other):
 			say(a.errOut, "Give it up with: %s\n", a.command("transfers", "cancel", e.Details.Transfer))
+		case other.State == wire.TransferPaused:
+			say(a.errOut, "%s\n", tooLate)
 		}
 	}
 	if e.Details != nil && len(e.Details.Connections) > 0 {

@@ -26,6 +26,7 @@ func (s *server) routes() []route {
 		{pattern: "DELETE /v1/connections/{id}", status: http.StatusNoContent, handle: s.delete, query: []string{"force"}},
 		{pattern: "POST /v1/connections/{id}/check", status: ok, handle: s.checkConnection},
 		{pattern: "GET /v1/connections/{id}/files", status: ok, handle: s.files, query: []string{"path", "cursor"}},
+		{pattern: "GET /v1/connections/{id}/size", status: ok, handle: s.size, query: []string{"path", "kind", "for"}},
 		{pattern: "POST /v1/connections/{id}/folders", status: http.StatusCreated, handle: s.newFolder, body: true},
 		{pattern: "POST /v1/trust/{challenge}", status: http.StatusNoContent, handle: s.trust, body: true},
 		{pattern: "POST /v1/drafts", status: http.StatusCreated, handle: s.newDraft, body: true},
@@ -154,6 +155,20 @@ func (s *server) files(r *http.Request) (any, error) {
 	l.Entries = list(l.Entries)
 	l.Warnings = s.redacted(l.Warnings)
 	return l, err
+}
+
+func (s *server) size(r *http.Request) (any, error) {
+	q := r.URL.Query()
+	kind, operation := wire.EntryKind(q.Get("kind")), wire.Operation(q.Get("for"))
+	if kind != "" && kind != wire.File && kind != wire.Folder {
+		return nil, wire.Errorf(wire.CodeBadRequest, "kind must be file or folder; leave it out if nobody knows").WithField("kind")
+	}
+	if operation != wire.OperationDelete && operation != wire.OperationMove {
+		return nil, wire.Errorf(wire.CodeBadRequest, "for must be delete or move").WithField("for")
+	}
+	size, err := s.Backend.Size(r.Context(), r.PathValue("id"), q.Get("path"), kind, operation)
+	size.Refused = s.reason(size.Refused)
+	return size, err
 }
 
 func (s *server) newFolder(r *http.Request) (any, error) {

@@ -450,8 +450,13 @@ func (p *place) tidyTrash(folder string) {
 // thing by its old path. It returns the entries by their old paths.
 func (p *place) wantTrash(want map[string]string) map[string]wire.TrashEntry {
 	p.t.Helper()
+	return p.wantEntries(p.trash(), want)
+}
+
+func (p *place) wantEntries(all []wire.TrashEntry, want map[string]string) map[string]wire.TrashEntry {
+	p.t.Helper()
 	got, entries := map[string]string{}, map[string]wire.TrashEntry{}
-	for _, entry := range p.trash() {
+	for _, entry := range all {
 		if _, twice := got[entry.Path]; twice || entry.ID == "" || entry.Connection != p.connection || entry.Restoring ||
 			time.Since(entry.DeletedAt).Abs() > time.Hour {
 			p.t.Errorf("an entry of the trash: %+v", entry)

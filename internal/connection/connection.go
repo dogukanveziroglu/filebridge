@@ -472,6 +472,7 @@ func (s *Service) view(c store.Connection) wire.Connection {
 		Type:      c.Type,
 		Root:      c.Root,
 		Options:   options,
+		Counts:    c.Type == "s3", // not for a wrapper over it, where filebridge cannot delete anything
 		CreatedAt: &c.CreatedAt,
 	}
 }

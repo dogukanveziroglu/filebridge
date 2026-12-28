@@ -175,15 +175,6 @@ func (e *engine) trustNext(id string) (question string) {
 	return question
 }
 
-func wantTexts(t *testing.T, what, got string, texts ...string) {
-	t.Helper()
-	for _, text := range texts {
-		if !strings.Contains(got, text) {
-			t.Errorf("%s: %q is missing in\n%s", what, text, got)
-		}
-	}
-}
-
 // A server that only leads to others, and one behind it: everything that people do there.
 func TestServerBehindABastion(t *testing.T) {
 	t.Parallel()
@@ -262,18 +253,6 @@ func TestBastionThatLeadsSomewhereElse(t *testing.T) {
 	toInner := e.addOver("sftp", "inner", inner, e.addOver("ssh", "gate", gate, ""))
 	e.trustNext(toInner)
 	wantTexts(t, "check", e.wantRun(1, "connections", "check", toInner), `"gate"`, inner.address(), "(remote_denied)\n")
-}
-
-// readFiles returns the content of all files in a folder, and "" for each folder.
-func readFiles(t *testing.T, root string) map[string]string {
-	t.Helper()
-	all := map[string]string{}
-	for path := range readTree(t, root) {
-		if all[path] = ""; !strings.HasSuffix(path, "/") {
-			all[path] = readFile(t, filepath.Join(root, path))
-		}
-	}
-	return all
 }
 
 // Each server on a longer way has a question and a sign-in of its own, and an error names the right one.

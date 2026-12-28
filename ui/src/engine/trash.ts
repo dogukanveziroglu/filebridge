@@ -15,7 +15,7 @@ export function isTrash(name: string): boolean {
  * same, such as folders over WebDAV; then the reason says so.
  */
 export function canErase(type: string): boolean {
-  return ['local', 'sftp', 'smb', 'ftp', 'webdav'].includes(type)
+  return ['local', 'sftp', 'smb', 'ftp', 'webdav', 's3'].includes(type)
 }
 
 /** Whether a path leads to a trash or into one. */

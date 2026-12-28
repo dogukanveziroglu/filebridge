@@ -28,6 +28,9 @@ another connection, and "replaced" for the old version of a file whose name "fil
 only old versions. With --transfer, show only what one transfer has put there, also if it was removed
 from the list. With the ID of a connection, show only what was there. On this computer, that is "local".
 
+An S3 bucket that keeps versions only hides what is deleted. That is at no other place, so the list says
+"kept by the bucket", and until when, if the bucket has a rule for that.
+
 All of it stays here also when its transfer is removed from the list. It takes up space until it is
 deleted for good, with "filebridge trash empty" or "filebridge trash delete".`,
 		Args: usage(cobra.MaximumNArgs(1)),
@@ -51,7 +54,9 @@ func (a *app) trashRestoreCommand() *cobra.Command {
 		Short: "Put things back that are in the trash",
 		Long: `Put things back to where they were. "filebridge trash" shows their IDs. A folder that is gone is
 made again. If something else has the name by now, the thing gets a new one, such as
-"name (2).ext". So an old version comes back beside the new one, and replaces nothing.
+"name (2).ext". So an old version comes back beside the new one, and replaces nothing. In an S3 bucket
+that keeps versions, a folder goes into the one that has its name by now, and only the files in it get
+new names where that is needed.
 
 The exit code is 1 if anything was not put back. It is still in the trash then.`,
 		Args: usage(cobra.MinimumNArgs(1)),
@@ -190,6 +195,16 @@ func (a *app) entries(ctx context.Context, which wire.TrashFilter) iter.Seq2[wir
 	}
 }
 
+func (a *app) allEntries(ctx context.Context, which wire.TrashFilter) (all []wire.TrashEntry, err error) {
+	for e, err := range a.entries(ctx, which) {
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, e)
+	}
+	return all, nil
+}
+
 func (a *app) listTrash(ctx context.Context, which wire.TrashFilter) error {
 	w := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
 	say(w, "ID\tWHAT\tSINCE\tSIZE\tWAS\tIS NOW\n")
@@ -255,6 +270,17 @@ func oldPlace(e wire.TrashEntry) string {
 
 // placeNow says where it is now.
 func placeNow(e wire.TrashEntry) string {
+	switch {
+	case e.Way != wire.WayVersions:
+	case e.Problem != nil && e.Problem.Code == wire.CodePathNotFound: // somebody has brought it back or deleted it for good
+		return "not there any more"
+	case e.UntilUnknown:
+		return "kept by the bucket; its rules may delete it, and nobody could read them (s3:GetLifecycleConfiguration)"
+	case e.Until != nil:
+		return "kept by the bucket until " + e.Until.Local().Format("2 January 2006")
+	default:
+		return "kept by the bucket"
+	}
 	return printPlace(wire.Location{Connection: e.Connection, Path: e.Place})
 }
 
@@ -276,13 +302,23 @@ func notes(e wire.TrashEntry) string {
 	if e.Restoring {
 		all = append(all, "on its way back")
 	}
-	if e.Erasing {
+	switch {
+	case e.Erasing:
 		all = append(all, "being deleted for good")
-	} else if e.Incomplete {
+	case e.Incomplete && e.Way == wire.WayVersions: // which comes back file by file, each as it was
+		all = append(all, "a part of it can be gone; what is left can still be put back")
+	case e.Incomplete:
 		all = append(all, "a part of it can be gone, so it can only be deleted for good")
 	}
 	if e.Unclear {
 		all = append(all, "nobody knows whether all of it is there")
+	}
+	switch { // of what a bucket hides, placeNow says it
+	case e.Way == wire.WayVersions:
+	case e.UntilUnknown:
+		all = append(all, "the rules of the bucket may delete it, and nobody could read them (s3:GetLifecycleConfiguration)")
+	case e.Until != nil:
+		all = append(all, "the rules of the bucket can delete it after "+e.Until.Local().Format("2 January 2006"))
 	}
 	if e.Holds > 0 {
 		all = append(all, count(e.Holds, "more thing of this list is inside of it", "more things of this list are inside of it"))

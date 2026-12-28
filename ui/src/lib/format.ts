@@ -49,6 +49,14 @@ export function formatPercent(part: number): string {
   return `${Math.min(99, Math.floor(Math.max(0, part) * 100))}%`
 }
 
+const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
+
+/** The day of a time of the engine, as "25 January 2027". */
+export function formatDay(iso: string): string {
+  const t = new Date(iso)
+  return Number.isNaN(t.getTime()) ? unknown : day.format(t)
+}
+
 const two = (n: number) => String(n).padStart(2, '0')
 
 /** A time of the engine in local time, as "2026-12-23 14:05". */

@@ -10,6 +10,7 @@ const made = (id: string, jump?: string): Connection => ({
   root: '',
   options: jump === undefined ? {} : { jump: { value: jump } },
   built_in: false,
+  counts: false,
   created_at: null,
 })
 const ids = (connections: readonly Connection[]) => connections.map(({ id }) => id)

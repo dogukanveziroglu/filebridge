@@ -41,9 +41,10 @@ What another transfer works with stays, and so does everything of which nobody k
 it has got into the trash. The original of a move stays if something in it may have been written after it
 was copied. "filebridge trash" says that, and "filebridge trash delete" deletes it all the same.
 
-This works on this computer and over SFTP and SMB, and in part over FTP and WebDAV. What filebridge
-cannot delete safely stays, with the reason. It has looked at the originals of moves once more by then,
-and says what to delete on the server itself, and how to take that off the list afterwards.
+This works on this computer, over SFTP and SMB and in S3, and in part over FTP and WebDAV. If a bucket
+keeps versions, the earlier ones of a deleted file go with it. What filebridge cannot delete safely
+stays, with the reason. It has looked at the originals of moves once more by then, and says what to
+delete on the server itself, and how to take that off the list afterwards.
 
 Ctrl+C ends the work. What the server is doing then may still be finished, and what is not gone by then
 stays in the trash. The exit code is 1 if something could not be deleted.
@@ -105,7 +106,7 @@ stays in the trash. The exit code is 1 if something could not be deleted.`,
 }
 
 func eraseFlags(c *cobra.Command, yes, detach *bool) {
-	c.Flags().BoolVar(yes, "yes", false, "do not ask")
+	yesFlag(c, yes)
 	detachFlag(c, detach)
 }
 
@@ -146,7 +147,11 @@ connect that instead.`,
 				return err
 			}
 			for _, e := range forgotten.Entries { // no list has them any more
-				say(a.out, "%s, in the trash at %s\n", oldPlace(e), placeNow(e))
+				where := "in the trash at " + placeNow(e)
+				if e.Way == wire.WayVersions {
+					where = placeNow(e)
+				}
+				say(a.out, "%s, %s\n", oldPlace(e), where)
 			}
 			a.done(fmt.Sprintf("Taken off the list: %d", forgotten.Removed))
 			return a.sayWhatHolds(cmd.Context(), forgotten.Entries)
@@ -254,15 +259,21 @@ func (a *app) emptyTrash(ctx context.Context, which wire.TrashFilter, age string
 			if err := a.warnOfMoves(ctx, func(t wire.Transfer) bool { return canMatch(which, t) }); err != nil {
 				return err
 			}
-			// Also with --yes: a variable that a script has not set can have made it more.
-			a.sayWhatGoes(totals, scopeOf(which, age), nil, 0)
-			tried := first.Entries // there can be more, but these are the newest
-			if totals.Left > 0 {
-				if tried, err = a.withoutWhatStays(ctx, tried); err != nil {
+			things := first.Entries
+			if first.Next != nil { // what has to be said can be about the oldest one
+				if things, err = a.allEntries(ctx, which); err != nil {
 					return err
 				}
 			}
-			a.sayWhereNothingGoes(ctx, tried)
+			// Also with --yes: a variable that a script has not set can have made it more.
+			a.sayWhatGoes(totals, scopeOf(which, age), nil, 0)
+			if totals.Left > 0 {
+				if things, err = a.withoutWhatStays(ctx, things); err != nil {
+					return err
+				}
+			}
+			a.sayWhatCanStay(things)
+			a.sayWhereNothingGoes(ctx, things)
 			if !yes {
 				if err := a.askToErase(ctx); err != nil {
 					return err
@@ -389,6 +400,9 @@ func (a *app) sayWhatGoes(totals wire.TrashTotals, scope string, things []string
 		size = fmt.Sprintf("The files have %s; nobody has counted what is in %s, such as folders.",
 			formatSize(totals.Bytes), count(totals.Unsized, "more thing", "more things"))
 	}
+	if n := totals.Earlier.Count; n > 0 {
+		size += fmt.Sprintf(" With them go %s, %s.", countLarge(n, "earlier version", "earlier versions"), formatSize(totals.Earlier.Bytes))
+	}
 	if deleted := totals.Things - totals.Replaced; deleted > 0 && totals.Replaced > 0 {
 		scope += fmt.Sprintf(": %s and %s", count(deleted, "that was deleted or moved", "that were deleted or moved"), oldVersions(totals.Replaced))
 	}
@@ -409,6 +423,13 @@ func (a *app) sayWhatGoes(totals wire.TrashTotals, scope string, things []string
 	}
 	if totals.Left > 0 {
 		say(a.errOut, "%s\n", whatStays(totals))
+	}
+}
+
+// sayWhatCanStay is about things that an object store has copied to the trash. Only the copy goes for good then.
+func (a *app) sayWhatCanStay(things []wire.TrashEntry) {
+	if slices.ContainsFunc(things, func(e wire.TrashEntry) bool { return e.Way == wire.WayCopy }) {
+		say(a.errOut, "If the bucket keeps versions, or has kept some before, older ones can stay in it under the old names.\n")
 	}
 }
 
@@ -540,6 +561,7 @@ func (a *app) askAbout(ctx context.Context, what *wire.EraseTrash) error {
 			return err
 		}
 		a.sayWhatGoes(totalsOf(chosen), " for good", things, more)
+		a.sayWhatCanStay(chosen)
 		a.sayWhereNothingGoes(ctx, chosen)
 		if err := a.askToErase(ctx); err != nil {
 			return err
@@ -580,8 +602,9 @@ func namesOf(chosen, inside []wire.TrashEntry) (names []string, more int) {
 // has the transfers that have put the chosen ones into the trash, or anything inside of them.
 func (a *app) findOthersInside(ctx context.Context, chosen []wire.TrashEntry) (found []wire.TrashEntry, from map[string]bool, err error) {
 	from = map[string]bool{}
+	isChosen := map[string]bool{} // by ID
 	for _, e := range chosen {
-		from[e.Transfer] = true
+		from[e.Transfer], isChosen[e.ID] = true, true
 	}
 	if !slices.ContainsFunc(chosen, func(e wire.TrashEntry) bool { return e.Holds > 0 }) {
 		return nil, from, nil
@@ -591,7 +614,7 @@ func (a *app) findOthersInside(ctx context.Context, chosen []wire.TrashEntry) (f
 		if err != nil {
 			return nil, nil, err
 		}
-		if !isInside(e) || slices.ContainsFunc(chosen, func(c wire.TrashEntry) bool { return c.ID == e.ID }) {
+		if !isInside(e) || isChosen[e.ID] {
 			continue
 		}
 		if from[e.Transfer] = true; hasToBeRead(e) {
@@ -642,6 +665,11 @@ func (a *app) sayHowToForget(ctx context.Context, id string, failed []wire.Trans
 		}
 		code, found := why[wire.Location{Connection: e.Connection, Path: e.Place}]
 		if !found {
+			continue
+		}
+		// What a bucket keeps is at no place of its own. Several things can have been deleted there under one name, and a new
+		// one can have it, so nobody is told to delete that by hand. The reason says when the bucket lets it go.
+		if e.Way == wire.WayVersions && (code == wire.CodeCannotErase || e.Problem == nil || e.Problem.Code != code) {
 			continue
 		}
 		things[code] = append(things[code], e)
@@ -724,22 +752,25 @@ func placesAround(things []wire.TrashEntry) map[wire.Location]bool {
 }
 
 // insideOf returns a function that reports whether an entry is inside of one of these. A link holds nothing, whatever it
-// leads to.
+// leads to, and so does what a bucket keeps as versions.
 func insideOf(chosen []wire.TrashEntry) func(wire.TrashEntry) bool {
 	places := map[wire.Location]bool{}
 	for _, e := range chosen {
-		if canBeFolder(e) {
+		if canBeFolder(e) && e.Way != wire.WayVersions {
 			places[placeOf(e)] = true
 		}
 	}
-	return func(e wire.TrashEntry) bool {
-		for i, c := range e.Place {
-			if c == '/' && places[wire.Location{Connection: e.Connection, Path: e.Place[:i]}] {
-				return true
-			}
+	return func(e wire.TrashEntry) bool { return isInOneOf(places, placeOf(e)) }
+}
+
+// isInOneOf reports whether a place is inside of one of these.
+func isInOneOf(places map[wire.Location]bool, at wire.Location) bool {
+	for i, c := range at.Path {
+		if c == '/' && places[wire.Location{Connection: at.Connection, Path: at.Path[:i]}] {
+			return true
 		}
-		return false
 	}
+	return false
 }
 
 // canBeFolder is also true if nobody knows what it is.
@@ -750,6 +781,8 @@ func totalsOf(chosen []wire.TrashEntry) (totals wire.TrashTotals) {
 	isInside := insideOf(chosen)
 	for _, e := range chosen {
 		totals.Things++
+		totals.Earlier.Count += e.Earlier.Count
+		totals.Earlier.Bytes += e.Earlier.Bytes
 		if e.Replaced {
 			totals.Replaced++
 		}
