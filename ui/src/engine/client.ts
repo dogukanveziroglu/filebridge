@@ -14,11 +14,16 @@ import type {
   ForgetTrash,
   ForgottenTrash,
   Hello,
+  Import,
+  ImportChoice,
+  ImportSource,
+  Imported,
   ItemState,
   Listing,
   NewConnection,
   NewDraft,
   NewFolder,
+  NewImport,
   NewSession,
   NewTransfer,
   Provider,
@@ -121,6 +126,29 @@ export class EngineClient {
   /** Nothing of it was saved. */
   async deleteDraft(id: string, signal?: AbortSignal): Promise<void> {
     await this.send('DELETE', path`/v1/drafts/${id}`, { signal })
+  }
+
+  /** Where the settings of other programs are, or usually would be. */
+  importSources(signal?: AbortSignal): Promise<ImportSource[]> {
+    return this.list('/v1/imports/sources', signal)
+  }
+
+  /** Reads such a file and shows what can be taken over. */
+  newImport(body: NewImport): Promise<Import> {
+    return this.json('POST', '/v1/imports', { body })
+  }
+
+  importPreview(id: string, signal?: AbortSignal): Promise<Import> {
+    return this.json('GET', path`/v1/imports/${id}`, { signal })
+  }
+
+  /** Saves the chosen ones, all or none, and ends the preview. */
+  takeOver(id: string, body: ImportChoice): Promise<Imported> {
+    return this.json('POST', path`/v1/imports/${id}/connections`, { body })
+  }
+
+  async deleteImport(id: string): Promise<void> {
+    await this.send('DELETE', path`/v1/imports/${id}`)
   }
 
   /** Opens the connection and lists its root. */

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { linkTo, navigate, type Query, reset, returnTo, useQuery } from '../../app/router'
 import { Button } from '../../components/Button'
@@ -15,9 +15,11 @@ import { canErase } from '../../engine/trash'
 import type { Connection, Transfer } from '../../engine/types'
 import { plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
-import { challengeIn, useChecks } from './checks'
+import { challengeIn, inTurn, useChecks } from './checks'
 import { ConnectionForm } from './ConnectionForm'
 import { ConnectionRow } from './ConnectionRow'
+import { Imported, NoServers } from './Imported'
+import { ImportPage } from './Import'
 import styles from './index.module.css'
 import { ProviderChooser } from './ProviderChooser'
 import { useRead } from './read'
@@ -26,20 +28,28 @@ import { SignInDialog } from './SignInDialog'
 import { providerName, shortName } from './texts'
 import { type DraftKeeper, useDraftKeeper } from './useDraftKeeper'
 
+// At most so many checks at the same time that nobody has asked for one by one.
+const atOnce = 4
+
 /**
  * The addresses: "/connections" is the list, "?add=" the choice of a provider, "?add=sftp" its
  * form, and "&replace=" names the connection that never worked and is entered again. "?sign_in=" has the id of a
  * connection that signs in again, "&client=new" with another client id, and "&from=files" for who has come from there and
- * goes back afterwards. Both can have "&draft=", the id of a sign-in that is on its way.
+ * goes back afterwards. Both can have "&draft=", the id of a sign-in that is on its way. "?import=" is the choice of the
+ * settings of another program, and "?import=ID" what can be taken over from them.
  */
 export function ConnectionsScreen() {
   const query = useQuery('connections')
   const type = query.get('add')
   const replaced = query.get('replace')
   const signingIn = query.get('sign_in')
+  const importing = query.get('import')
   const { data } = useConnections()
   const [providers, readProviders] = useRead((client, signal) => client.providers(signal))
   const checks = useChecks()
+  const [few] = useState(() => inTurn(atOnce))
+  // Those that are checked in turn. That goes on while the user looks at another page of the connections.
+  const [inLine, setInLine] = useState<ReadonlySet<string>>(new Set())
   const drafts = useDraftKeeper(query)
   // What was entered for a draft before the page of the sign-in has opened.
   const [typed, setTyped] = useState<{ draft: string; options: Record<string, string> } | null>(null)
@@ -49,13 +59,22 @@ export function ConnectionsScreen() {
   // The connection for which the list opens the dialog for a new password at once.
   const [entering, setEntering] = useState<string | null>(null)
   const [asking, setAsking] = useState<string | null>(null)
-  // The way to a new connection was left without one, so the focus goes back to its button.
-  const [returned, setReturned] = useState(false)
+  const [imported, setImported] = useState<{ ids: ReadonlySet<string>; seen: boolean } | null>(null)
+  // A way to new connections was left without one, so the focus goes back to its button.
+  const [returned, setReturned] = useState<'add' | 'import' | null>(null)
+  const nameOf = useCallback((of: string) => providerName(of, providers.data), [providers.data])
+  const previewIsOver = useEndOfPreview(importing)
 
   const check = async (id: string, anew = false) => {
     const result = await checks.run(id, anew)
     if (result.state === 'works') setUnproven((all) => new Set([...all].filter((each) => each !== id)))
     return result
+  }
+  const checkInTurn = (ids: readonly string[]) => {
+    setInLine((all) => new Set([...all, ...ids]))
+    for (const id of ids) {
+      void few(() => check(id)).then(() => setInLine((all) => new Set([...all].filter((each) => each !== id))))
+    }
   }
   /** After something has changed: a new connection, another password, or an answer about the server. */
   const checkAndAsk = async (id: string) => {
@@ -64,11 +83,11 @@ export function ConnectionsScreen() {
 
   // From the list to another page. Where the focus goes afterwards is up to that way, and not to the one before.
   const leaveList = (to: Query) => {
-    setReturned(false)
+    setReturned(null)
     navigate('connections', to)
   }
   const backToAdd = () => {
-    setReturned(true)
+    setReturned('add')
     toList()
   }
 
@@ -108,10 +127,44 @@ export function ConnectionsScreen() {
     )
   }
 
+  if (importing !== null) {
+    return (
+      <ImportPage
+        id={importing}
+        nameOf={nameOf}
+        onImported={(connections) => {
+          previewIsOver(importing)
+          setImported({ ids: new Set(connections.map(({ id }) => id)), seen: false })
+          setUnproven((all) => new Set([...all, ...connections.map(({ id }) => id)]))
+        }}
+        onDone={toList}
+        onCancel={() => {
+          setReturned('import')
+          toList()
+        }}
+      />
+    )
+  }
+
   if (type === null) {
     return (
       <ConnectionList
-        nameOf={(connection) => providerName(connection.type, providers.data)}
+        nameOf={(connection) => nameOf(connection.type)}
+        head={
+          imported &&
+          data?.some(({ id }) => imported.ids.has(id)) && (
+            <Imported
+              connections={data.filter(({ id }) => imported.ids.has(id))}
+              checks={checks.last}
+              arrived={!imported.seen}
+              onSeen={() => setImported({ ...imported, seen: true })}
+              onCheck={checkInTurn}
+              running={data.some(({ id }) => imported.ids.has(id) && inLine.has(id))}
+              onClose={() => setImported(null)}
+            />
+          )
+        }
+        fresh={imported?.ids}
         returned={returned}
         onLeave={leaveList}
         checks={checks.last}
@@ -129,13 +182,17 @@ export function ConnectionsScreen() {
         onAsked={(id, draft, options) => {
           if (drafts.isHere()) {
             setTyped({ draft, options })
-            setReturned(false)
+            setReturned(null)
           }
           drafts.opened(draft, false, { sign_in: id })
         }}
         onAnswered={(id) => {
           setAsking(null)
-          void checkAndAsk(id)
+          // The answer counts for the server, and an import can bring many connections to one.
+          const server = challengeIn(checks.last[id])?.address
+          const waiting = data?.filter((each) => each.id !== id && server && challengeIn(checks.last[each.id])?.address === server) ?? []
+          void few(() => checkAndAsk(id), true)
+          checkInTurn(waiting.map((each) => each.id))
         }}
       />
     )
@@ -170,7 +227,7 @@ export function ConnectionsScreen() {
       onDone={toList}
       onCancel={() => {
         if (data?.some(({ id }) => id === replaced)) setArrived(replaced)
-        else setReturned(true)
+        else setReturned('add')
         toList()
       }}
     />
@@ -240,6 +297,24 @@ function SignInPage({
   )
 }
 
+/**
+ * Ends a preview when its page is left, because it holds passwords. It would end by itself some minutes later.
+ * The result is for one that has ended already, because everything was saved. The user can have opened another one meanwhile.
+ */
+function useEndOfPreview(importing: string | null): (id: string) => void {
+  const { client } = useEngine()
+  const last = useRef(importing)
+  useEffect(() => {
+    const before = last.current
+    last.current = importing
+    // Nothing depends on the answer.
+    if (before && before !== importing) client.deleteImport(before).catch(() => {})
+  }, [client, importing])
+  return (id) => {
+    if (last.current === id) last.current = null
+  }
+}
+
 function FormPage({
   type,
   name,
@@ -287,6 +362,8 @@ function FormPage({
 
 function ConnectionList({
   nameOf,
+  head,
+  fresh,
   returned,
   onLeave,
   checks,
@@ -302,8 +379,12 @@ function ConnectionList({
   onAnswered,
 }: {
   nameOf: (connection: Connection) => string
-  /** The user comes back without a new connection. */
-  returned: boolean
+  /** What stands above the list. */
+  head: ReactNode
+  /** The ones that have just come from another program. */
+  fresh: ReadonlySet<string> | undefined
+  /** The user comes back from one of these pages without a new connection. */
+  returned: 'add' | 'import' | null
   /** Goes to another page. */
   onLeave: (query: Query) => void
   checks: ReturnType<typeof useChecks>['last']
@@ -332,10 +413,16 @@ function ConnectionList({
     <Screen
       title="Connections"
       actions={
-        // oxlint-disable-next-line jsx-a11y/no-autofocus
-        <Button variant="primary" icon="plus" autoFocus={returned} onClick={() => onLeave({ add: '' })}>
-          Add connection
-        </Button>
+        <>
+          {/* oxlint-disable-next-line jsx-a11y/no-autofocus */}
+          <Button autoFocus={returned === 'import'} onClick={() => onLeave({ import: '' })}>
+            Import
+          </Button>
+          {/* oxlint-disable-next-line jsx-a11y/no-autofocus */}
+          <Button variant="primary" icon="plus" autoFocus={returned === 'add'} onClick={() => onLeave({ add: '' })}>
+            Add connection
+          </Button>
+        </>
       }
     >
       {error && (
@@ -346,9 +433,11 @@ function ConnectionList({
         />
       )}
       {data === null && !error && <Loading>Reading the connections…</Loading>}
+      {head}
       {data && data.length > 0 && (
         <ul className={styles['list']}>
-          {data.map((connection) => {
+          {/* The new ones first: in a long list, nobody would see that they have come. */}
+          {data.toSorted((a, b) => Number(fresh?.has(b.id) ?? false) - Number(fresh?.has(a.id) ?? false)).map((connection) => {
             const { id } = connection
             const failed = checks[id]?.state === 'failed'
             return (
@@ -358,6 +447,7 @@ function ConnectionList({
                 provider={visibleText(nameOf(connection))}
                 checked={checks[id]}
                 arrived={id === arrived}
+                fresh={fresh?.has(id) ?? false}
                 onSeen={onSeen}
                 onOpen={() => openInFiles(connection)}
                 onCheck={() => onCheck(id)}
@@ -376,17 +466,7 @@ function ConnectionList({
         </ul>
       )}
       {data && data.every((each) => each.built_in) && (
-        <EmptyState
-          icon="server"
-          title="No servers yet"
-          action={
-            <Button icon="plus" onClick={() => onLeave({ add: '' })}>
-              Add the first one
-            </Button>
-          }
-        >
-          Add a server or a cloud service to see its files next to those of this computer.
-        </EmptyState>
+        <NoServers onAdd={() => onLeave({ add: '' })} onImport={() => onLeave({ import: '' })} />
       )}
       {asked && challenge && (
         <TrustDialog

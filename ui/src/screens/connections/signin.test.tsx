@@ -810,12 +810,15 @@ test('after a cancel the focus is where the way began', async () => {
   await user.click(button('Cancel'))
   await waitFor(() => expect(document.activeElement).toBe(button('Add connection')))
 
-  // Not there, if the next way ends with the back button.
+  // Not on "Import", which was left without one before.
+  await user.click(button('Import'))
+  await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(document.activeElement).toBe(button('Import')))
   await user.click(button('Add connection'))
   await screen.findByRole('heading', { name: 'New connection' })
   act(() => navigate('connections', {})) // the back button
   await screen.findByRole('listitem', { name: 'Work files' })
-  expect(document.activeElement).not.toBe(button('Add connection'))
+  expect(document.activeElement).not.toBe(button('Import'))
   await user.click(button('Sign in again to Work files'))
   await user.click(await screen.findByRole('button', { name: 'Cancel' }))
   const work = await screen.findByRole('listitem', { name: 'Work files' })

@@ -1,0 +1,33 @@
+.imported {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  margin-bottom: var(--s2);
+  padding: var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--sunken);
+}
+
+.imported:focus {
+  outline: 2px solid var(--accent);
+  /* Outside, the edge of the screen would cut it off. */
+  outline-offset: -2px;
+}
+
+.imported > :first-child {
+  flex: 1 1 260px;
+}
+
+.imported h2 {
+  font-size: var(--body);
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--s2);
+}

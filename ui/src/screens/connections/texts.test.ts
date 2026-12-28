@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import type { Connection, Field, OptionValue } from '../../engine/types'
+import type { Field, OptionValue } from '../../engine/types'
 import { providers } from '../../fake/providers'
 import { helpOf, labelOf, searchProviders, serverOf, shownValue } from './texts'
 
@@ -61,7 +61,7 @@ test('the address says who and where', () => {
   const server = (values: Record<string, string>) => {
     const options: Record<string, OptionValue> = {}
     for (const [name, value] of Object.entries(values)) options[name] = { value }
-    return serverOf({ options } as Connection)
+    return serverOf({ options })
   }
   expect(server({ host: '192.0.2.10', user: 'backup', port: '2222' })).toBe('backup@192.0.2.10:2222')
   expect(server({ host: 'nas.example.com' })).toBe('nas.example.com')
@@ -70,7 +70,7 @@ test('the address says who and where', () => {
   expect(server({ provider: 'AWS', region: 'eu-central-1' })).toBe('AWS')
   expect(server({ provider: 'Minio', endpoint: 's3.example.com' })).toBe('s3.example.com')
   expect(server({ email: 'me@example.com' })).toBe('me@example.com')
-  expect(serverOf({ options: { token: { set: true } } } as unknown as Connection)).toBe('')
+  expect(serverOf({ options: { token: { set: true } } })).toBe('')
 })
 
 test('a secret is only said to be there', () => {

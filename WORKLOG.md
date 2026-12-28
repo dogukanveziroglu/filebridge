@@ -438,6 +438,12 @@
 - **Open:** servers behind a `ProxyJump` and connections that are built on others, such as `crypt`, are refused with a reason. Both come later.
 - **Files:** `internal/imports/`, `internal/policy/imports.go`, `cmd/filebridge/import.go`
 
+## 2026-12-27 13:27 — Taking connections over from the web screens
+- **Done:** *Connections → Import* finds both files by itself or takes one from another computer, asks for a passphrase once for all servers that use the key, shows the keys of servers with their fingerprints, and checks the new connections at the end.
+- **Result:** 1097 tests of the screens and 38 in a browser pass, also at 360 pixels and with the keyboard alone.
+- **Next:** servers behind another SSH server; renaming and deleting in object stores.
+- **Files:** `ui/src/screens/connections/Import.tsx`, `ImportPreview.tsx`, `imports.ts`, `ui/src/fake/imports.ts`
+
 ## 2026-12-27 13:30 — Moves between two connections, read line by line before their pull requests
 - **Done:** four have read this part side by side and found 38 things, each with a proof. Four others have corrected them, each in a working copy of their own.
 - **Three could lose something:** the numbers and the time of an original were those of an earlier try; whoever took an original off the list that may have the only version of a file could still delete the folder around it with "empty the trash"; and a question that was open deleted a thing of which something new had been found out meanwhile.

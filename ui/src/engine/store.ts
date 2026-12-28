@@ -13,6 +13,7 @@ import type {
   EraseTrash,
   ForgetTrash,
   ForgottenTrash,
+  ImportChoice,
   NewConnection,
   NewTransfer,
   RemovedTransfer,
@@ -212,6 +213,14 @@ export class EngineStore {
     const saved = await this.client.connection(id)
     this.changeConnections((all) => (all.some((c) => c.id === id) ? all.map((c) => (c.id === id ? saved : c)) : [...all, saved]))
     return saved
+  }
+
+  /** Saves what the user has chosen from the settings of another program. */
+  async takeOver(importID: string, choice: ImportChoice): Promise<Connection[]> {
+    const { connections } = await this.client.takeOver(importID, choice)
+    const ids = new Set(connections.map((c) => c.id))
+    this.changeConnections((all) => [...all.filter((c) => !ids.has(c.id)), ...connections])
+    return connections
   }
 
   async changeConnection(id: string, change: ConnectionChange): Promise<Connection> {

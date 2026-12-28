@@ -13,11 +13,14 @@ import type {
   Field,
   ForgetTrash,
   ForgottenTrash,
+  ImportChoice,
+  ImportEntry,
   Listing,
   Location,
   NewConnection,
   NewDraft,
   NewFolder,
+  NewImport,
   NewTransfer,
   Provider,
   Session,
@@ -27,6 +30,7 @@ import type { HeldSession } from '../engine/session'
 import { fromHex, toHex } from '../lib/hex'
 import { FakeDrafts } from './drafts'
 import { Failure, payload } from './fail'
+import { FakeImports } from './imports'
 import { forms, providers } from './providers'
 import { checkName, join, makeFolder, nameOf, parentOf } from './moves'
 import { FakeTransfers } from './transfers'
@@ -85,7 +89,7 @@ export class FakeEngine {
   readonly transfers = new FakeTransfers(this.disk, this.trash)
   readonly drafts = new FakeDrafts({
     check: (body) => this.checkNew(body),
-    save: (body, extra) => this.save({ ...body, options: { ...body.options, ...extra } }).id,
+    save: (body, extra) => this.saveTyped({ ...body, options: { ...body.options, ...extra } }).id,
     refuses: ({ connection: id, options = {} }) => {
       if (options['client_id'] === 'wrong') return payload('remote_auth_failed', 'there is no such client', { field: 'client_id' })
       const fails = id === undefined ? undefined : this.connection(id).fails
@@ -102,6 +106,10 @@ export class FakeEngine {
       const old = Object.entries(connection.options).map(([name, { value, set }]) => [name, value ?? (set ? 'secret' : '')] as const)
       return { type: connection.type, label: connection.label, options: { ...Object.fromEntries(old), ...options } }
     },
+  })
+  readonly imports = new FakeImports({
+    connections: () => this.connections,
+    add: (entry, label, trusted) => this.addImported(entry, label, trusted),
   })
   private readonly tickets = new Map<string, string | null>()
   private readonly sessions = new Map<string, Required<HeldSession>>() // by the token
@@ -130,6 +138,7 @@ export class FakeEngine {
   endSessions(): void {
     this.sessions.clear()
     this.drafts.forget()
+    this.imports.expire()
     this.breakStreams()
   }
 
@@ -218,6 +227,18 @@ export class FakeEngine {
       case 'POST /trust/*':
         this.trust(id, fields(body, 'decision').decision)
         return { status: 204 }
+      case 'GET /imports/*':
+        return { status: 200, body: id === 'sources' ? this.imports.sources : this.imports.get(id) }
+      case 'POST /imports':
+        return { status: 201, body: this.imports.create(fields(body, 'source', 'data', 'password') as unknown as NewImport) }
+      case 'POST /imports/*/connections': {
+        const { entries } = fields(body, 'entries') as unknown as ImportChoice
+        for (const each of entries) fields(each, 'key', 'label', 'secrets', 'use_agent', 'trust')
+        return { status: 201, body: { connections: this.imports.take(id, { entries }) } }
+      }
+      case 'DELETE /imports/*':
+        this.imports.remove(id)
+        return { status: 204 }
       case 'GET /transfers':
         return { status: 200, body: this.transfers.list() }
       case 'POST /transfers':
@@ -294,7 +315,7 @@ export class FakeEngine {
     if (askingTypes.includes(request.type ?? '')) {
       throw new Failure('setup_required', 'this provider needs a sign-in or asks questions; use a draft')
     }
-    return this.save(request)
+    return this.saveTyped(request)
   }
 
   /** Refuses what is wrong before anybody is asked anything. */
@@ -317,27 +338,36 @@ export class FakeEngine {
     if (missing) throw new Failure('option_invalid', `the option "${missing.name}" is required`, { field: missing.name })
   }
 
-  private save({ label = '', type = '', root = '', options = {} }: NewDraft): Connection {
+  /** Saves what somebody has typed. */
+  private saveTyped({ label = '', type = '', root = '', options = {} }: NewDraft): Connection {
     const { fields: all } = form(type)
     const secret = (name: string) => all.some((each) => each.name === name && each.class === 'secret') || name.endsWith('token')
+    const hidden = Object.entries(options).map(([name, value]) => [name, secret(name) ? { set: true } : { value }] as const)
+    return this.save({ label, type, root, options: Object.fromEntries(hidden) }, false)
+  }
+
+  private addImported({ type, root, options, needs }: ImportEntry, label: string, trusted: boolean): Connection {
+    const filled = Object.fromEntries(needs.map((name) => [name, { set: true }]))
+    return this.save({ label, type, root, options: { ...options, ...filled } }, trusted)
+  }
+
+  /** A new connection. An SSH server has a key that nobody has approved, unless it is trusted already. */
+  private save(from: Pick<Connection, 'label' | 'type' | 'root' | 'options'>, trusted: boolean): Connection {
+    const { host, port } = from.options
     const connection: FakeConnection = {
       id: `c_new${(++this.count).toString(36).padStart(9, 'a')}`,
-      label,
-      type,
-      root,
-      options: Object.fromEntries(
-        Object.entries(options).map(([name, value]) => [name, secret(name) ? { set: true } : { value }]),
-      ),
+      ...from,
       built_in: false,
       created_at: new Date().toISOString(),
       tree: folder({ Documents: folder({ 'welcome.txt': file(400, 1) }), 'read me.txt': file(1_300, 1) }),
-      ...(type === 'sftp' && {
-        key: {
-          address: `${options['host']}:${options['port'] || '22'}`,
-          key_type: 'ssh-ed25519',
-          fingerprint: 'SHA256:Zk4XwR8sNfUe1LdTq6BvYp3HjC0mGaO7iS5rKxEt2Wn',
-        },
-      }),
+      ...(from.type === 'sftp' &&
+        !trusted && {
+          key: {
+            address: `${host?.value}:${port?.value || '22'}`,
+            key_type: 'ssh-ed25519',
+            fingerprint: 'SHA256:Zk4XwR8sNfUe1LdTq6BvYp3HjC0mGaO7iS5rKxEt2Wn',
+          },
+        }),
     }
     this.connections.push(connection)
     return shown(connection)

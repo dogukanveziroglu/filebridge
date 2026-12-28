@@ -49,6 +49,26 @@ export function useChecks(): Checks {
   return { last, run }
 }
 
+/**
+ * Lets only so many work at the same time, whoever has sent them, and the others wait for their turn. One that is `urgent`,
+ * because somebody waits for it, begins at once and counts all the same.
+ */
+export function inTurn(most: number): (work: () => Promise<unknown>, urgent?: boolean) => Promise<unknown> {
+  const waiting: (() => void)[] = []
+  let running = 0
+  return async (work, urgent = false) => {
+    if (running < most || urgent) running++
+    else await new Promise<void>((resolve) => waiting.push(resolve))
+    try {
+      return await work()
+    } finally {
+      const next = running <= most ? waiting.shift() : undefined
+      if (next) next() // in the place of this one
+      else running--
+    }
+  }
+}
+
 const now = () => new Date().toISOString()
 
 /** The server key that a check has stumbled over, or null. */

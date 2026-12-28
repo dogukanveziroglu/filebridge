@@ -82,6 +82,7 @@ test.each([
   ['ItemState', 'ItemState'],
   ['DraftState', 'DraftState'],
   ['QuestionKind', 'QuestionKind'],
+  ['ImportState', 'ImportState'],
 ])('%s has the same values as in Go', (goName, name) => {
   const expected = [...go.matchAll(new RegExp(`^\\t\\w+\\s+${goName}\\s+= "(\\w+)"`, 'gm'))].map((match) => match[1])
   const union = new RegExp(`^export type ${name} =([^\\n]*(?:\\n  .*)*)`, 'm').exec(ours)?.[1] ?? ''

@@ -1,0 +1,328 @@
+import type { EngineError } from '../../engine/errors'
+import type { ChosenEntry, Import, ImportChoice, ImportEntry, NewImport, OptionValue } from '../../engine/types'
+import { serverOf } from './texts'
+
+/**
+ * What the user has decided and typed. What is missing here follows the preview. These are maps and not
+ * objects, because the names come from a file: every object has something under the name "constructor".
+ */
+export interface Choices {
+  /** Whether an entry is wanted, by its key. The others follow their state. */
+  chosen: ReadonlyMap<string, boolean>
+  labels: ReadonlyMap<string, string>
+  /** What was missing in an entry, by its key. Inside are the names of the options. */
+  secrets: ReadonlyMap<string, Readonly<Record<string, string>>>
+  /** Passphrases by the path of the key file, because many entries share one. */
+  passphrases: ReadonlyMap<string, string>
+  /** The key files that come from the SSH agent. */
+  keysInAgent: ReadonlySet<string>
+  /** The entries without a key file that take one from the SSH agent. */
+  withAgent: ReadonlySet<string>
+  /** The server keys that are not taken over, by `serverKeyOf`. */
+  distrusted: ReadonlySet<string>
+}
+
+export const noChoices: Choices = {
+  chosen: new Map(),
+  labels: new Map(),
+  secrets: new Map(),
+  passphrases: new Map(),
+  keysInAgent: new Set(),
+  withAgent: new Set(),
+  distrusted: new Set(),
+}
+
+/** The map with one more value. */
+export function withEntry<T>(all: ReadonlyMap<string, T>, key: string, value: T): ReadonlyMap<string, T> {
+  return new Map([...all, [key, value]])
+}
+
+/** The set with an element, or without it. */
+export function withMember(all: ReadonlySet<string>, key: string, on: boolean): ReadonlySet<string> {
+  return new Set(on ? [...all, key] : [...all].filter((each) => each !== key))
+}
+
+const passphrase = 'key_file_pass'
+
+/**
+ * The server key of an entry as a name for it, or null. The engine trusts a key for its address, so the answer
+ * counts for all entries that lead there: a "no" for one of them must not be lost because of another one.
+ */
+export function serverKeyOf({ server_key: key }: ImportEntry): string | null {
+  return key && `${key.address} ${key.fingerprint}`
+}
+
+/** The key file whose passphrase is missing, or null. A key that is not in a file belongs to its entry alone. */
+export function lockedKeyOf(entry: ImportEntry): string | null {
+  return entry.needs.includes(passphrase) ? (entry.options['key_file']?.value ?? null) : null
+}
+
+/** What has to be typed for this entry alone. */
+export function ownNeedsOf(entry: ImportEntry): string[] {
+  return lockedKeyOf(entry) === null ? entry.needs : entry.needs.filter((name) => name !== passphrase)
+}
+
+/** Whether the SSH agent can stand in for the password that is missing. */
+export function canUseAgent({ source, agent }: Import, entry: ImportEntry): boolean {
+  return agent && source === 'ssh' && entry.needs.includes('pass')
+}
+
+/**
+ * Whether the SSH agent can stand in for the passphrase of a key. It cannot if one of those that use the key has a certificate:
+ * no server would get to see that one, so the engine wants the passphrase. Whether an entry comes can depend on this answer, so
+ * it only looks at what the user has said.
+ */
+export function canComeFromAgent({ agent, entries }: Import, file: string, { chosen }: Choices): boolean {
+  const canCount = (entry: ImportEntry) => canChoose(entry) && (!isAside(entry) || chosen.get(entry.key))
+  return agent && !entries.some((entry) => entry.options['pubkey_file']?.value && lockedKeyOf(entry) === file && canCount(entry))
+}
+
+/** Whether a key comes from the SSH agent. The user can have said so when that was still possible. */
+export function isFromAgent(preview: Import, file: string, choices: Choices): boolean {
+  return choices.keysInAgent.has(file) && canComeFromAgent(preview, file, choices)
+}
+
+/** What is missing in an entry, by the name of the option. */
+function missingOf(preview: Import, entry: ImportEntry, choices: Choices): Record<string, string> {
+  const missing: Record<string, string> = {}
+  const file = lockedKeyOf(entry)
+  if (file !== null && !choices.passphrases.get(file) && !isFromAgent(preview, file, choices)) {
+    missing[passphrase] = canComeFromAgent(preview, file, choices) ? 'Enter the passphrase, or use the SSH agent.' : 'Enter the passphrase.'
+  }
+  const agent = canUseAgent(preview, entry) && choices.withAgent.has(entry.key)
+  for (const name of ownNeedsOf(entry)) {
+    if (!choices.secrets.get(entry.key)?.[name] && !(agent && name === 'pass')) missing[name] = 'Fill this in.'
+  }
+  return missing
+}
+
+/** Whether everything is there that the entry needs. */
+export function isComplete(preview: Import, entry: ImportEntry, choices: Choices): boolean {
+  return Object.keys(missingOf(preview, entry, choices)).length === 0
+}
+
+export function canChoose({ state }: ImportEntry): boolean {
+  return state !== 'blocked'
+}
+
+/**
+ * Whether an entry only comes if the user says so: it is there already, also with other settings, or it is the same as
+ * another one or a server for source code. A passphrase that opens the key of many must not bring it along.
+ */
+function isAside({ state, notes }: ImportEntry): boolean {
+  return state === 'known' || notes.some(({ code }) => ['same_entry', 'git_server', 'other_settings'].includes(code))
+}
+
+/**
+ * Whether an entry comes. Without a word of the user, that is what the engine suggests, and one that lacks
+ * something as soon as it is there.
+ */
+export function isChosen(preview: Import, entry: ImportEntry, choices: Choices): boolean {
+  if (!canChoose(entry)) return false
+  const { state, key, suggested } = entry
+  return choices.chosen.get(key) ?? (suggested || (state === 'needs' && !isAside(entry) && isComplete(preview, entry, choices)))
+}
+
+/** Whether to ask for what the entry lacks. Nobody has to answer for one that does not come. */
+export function isAsked(preview: Import, entry: ImportEntry, choices: Choices): boolean {
+  return canChoose(entry) && (!isAside(entry) || isChosen(preview, entry, choices))
+}
+
+export function chosenOf(preview: Import, choices: Choices): ImportEntry[] {
+  return preview.entries.filter((entry) => isChosen(preview, entry, choices))
+}
+
+/** A key file with a passphrase, and the entries that use it. */
+export interface LockedKey {
+  file: string
+  entries: ImportEntry[]
+}
+
+/** The keys to ask for, those of most entries first. One question for each, however many entries use it. */
+export function lockedKeysOf(preview: Import, choices: Choices): LockedKey[] {
+  const keys = new Map<string, ImportEntry[]>()
+  for (const entry of preview.entries) {
+    const file = lockedKeyOf(entry)
+    if (file === null || !isAsked(preview, entry, choices)) continue
+    const same = keys.get(file)
+    if (same) same.push(entry)
+    else keys.set(file, [entry])
+  }
+  return [...keys].map(([file, entries]) => ({ file, entries })).toSorted((a, b) => b.entries.length - a.entries.length)
+}
+
+/** What keeps the chosen ones from being saved. */
+export interface Problems {
+  /** By the path of the key file. */
+  keys: ReadonlyMap<string, string>
+  /** By the key of the entry. Inside are options, "label" for its name, and "" for the entry as a whole. */
+  entries: ReadonlyMap<string, Readonly<Record<string, string>>>
+}
+
+export const noProblems: Problems = { keys: new Map(), entries: new Map() }
+
+export function isProblem({ keys, entries }: Problems): boolean {
+  return keys.size + entries.size > 0
+}
+
+/** What is missing in the entries that the user wants. */
+export function problemsOf(preview: Import, choices: Choices): Problems {
+  const keys = new Map<string, string>()
+  const entries = new Map<string, Record<string, string>>()
+  for (const entry of chosenOf(preview, choices)) {
+    const missing = missingOf(preview, entry, choices)
+    const file = lockedKeyOf(entry)
+    if (file !== null && missing[passphrase]) {
+      keys.set(file, missing[passphrase])
+      delete missing[passphrase]
+    }
+    if (choices.labels.get(entry.key)?.trim() === '') missing['label'] = 'Give the connection a name.'
+    if (Object.keys(missing).length > 0) entries.set(entry.key, missing)
+  }
+  return { keys, entries }
+}
+
+/** The place of an error that the engine has found in one entry, or null if it is not about one. */
+export function placeOfError(preview: Import, { message, details }: Pick<EngineError, 'message' | 'details'>): Problems | null {
+  const entry = preview.entries.find(({ key }) => key === details?.entry)
+  if (!entry) return null
+  const field = details?.field ?? ''
+  const file = lockedKeyOf(entry)
+  if ((field === passphrase || field === 'use_agent') && file !== null) return { ...noProblems, keys: new Map([[file, message]]) }
+  const seen = field === 'label' || ownNeedsOf(entry).includes(field)
+  return { ...noProblems, entries: new Map([[entry.key, { [seen ? field : '']: message }]]) }
+}
+
+/** What is sent to the engine. It has nothing that was typed for an entry which does not come. */
+export function choiceOf(preview: Import, choices: Choices): ImportChoice {
+  return { entries: chosenOf(preview, choices).map((entry) => chosenEntry(preview, entry, choices)) }
+}
+
+function chosenEntry(preview: Import, entry: ImportEntry, choices: Choices): ChosenEntry {
+  const { key } = entry
+  const serverKey = serverKeyOf(entry)
+  const label = choices.labels.get(key)?.trim()
+  const file = lockedKeyOf(entry)
+  // The agent stands in for a password or for a passphrase. The other one can still be missing.
+  const noPassword = canUseAgent(preview, entry) && choices.withAgent.has(key)
+  const noPassphrase = file !== null && isFromAgent(preview, file, choices)
+  const secrets: Record<string, string> = {}
+  for (const name of ownNeedsOf(entry)) {
+    const value = choices.secrets.get(key)?.[name]
+    if (value && !(noPassword && name === 'pass')) secrets[name] = value
+  }
+  const phrase = file === null || noPassphrase ? undefined : choices.passphrases.get(file)
+  if (phrase) secrets[passphrase] = phrase
+  return {
+    key,
+    ...(label !== undefined && label !== entry.label && { label }),
+    ...(Object.keys(secrets).length > 0 && { secrets }),
+    ...((noPassword || noPassphrase) && { use_agent: true }),
+    ...(serverKey !== null && !choices.distrusted.has(serverKey) && { trust: true }),
+  }
+}
+
+/**
+ * The choices for the same file after it was read again. An entry that leads to another place than before is
+ * a new one: a password that was typed for the old server must not go to another one.
+ */
+export function carryOver(choices: Choices, before: Import, after: Import): Choices {
+  const old = new Map(before.entries.map((entry) => [entry.key, entry]))
+  const same = new Set<string>()
+  // What was imported meanwhile is not wanted once more, unless the user says so again.
+  const come = new Set<string>()
+  for (const entry of after.entries) {
+    const last = old.get(entry.key)
+    if (last && placeOf(last) === placeOf(entry)) same.add(entry.key)
+    if (entry.state === 'known' && last?.state !== 'known') come.add(entry.key)
+  }
+  const kept = <T>(all: ReadonlyMap<string, T>) => new Map([...all].filter(([key]) => same.has(key)))
+  // Whoever does not trust the known key of a server does not trust another one either.
+  const refused = after.entries.filter(({ server_key: key }) => key && [...choices.distrusted].some((each) => each.startsWith(`${key.address} `)))
+  return {
+    ...choices, // a passphrase belongs to a file on this computer
+    distrusted: new Set([...choices.distrusted, ...refused.map(serverKeyOf).filter((each) => each !== null)]),
+    // A "no" is never wrong, wherever the entry leads.
+    chosen: new Map([...choices.chosen].filter(([key, on]) => !come.has(key) && (!on || same.has(key)))),
+    labels: kept(choices.labels),
+    secrets: kept(choices.secrets),
+    withAgent: new Set([...choices.withAgent].filter((key) => same.has(key))),
+  }
+}
+
+/**
+ * What rclone writes into its file by itself when it uses a connection, and what says nothing about where that leads: those that
+ * are "Passing" in the table of the engine, internal/policy/written.go.
+ */
+export const writtenByUse = new Set([
+  '_auth_session',
+  'authorization',
+  'authorization_expiry',
+  'captcha_token',
+  'client_access_token',
+  'client_refresh_token',
+  'client_salted_key_pass',
+  'client_uid',
+  'configVersion',
+  'cookies',
+  'device_id',
+  'hns',
+  'master_key',
+  'session_id',
+  'shell_type',
+  'token',
+  'token_expiry',
+  'version',
+  'web_token',
+])
+
+/** Everything that says where an entry leads and what goes there, as one text. */
+function placeOf({ type, root, options }: ImportEntry): string {
+  const sorted = Object.entries(options)
+    .filter(([name]) => !writtenByUse.has(name))
+    .toSorted(([a], [b]) => (a < b ? -1 : 1))
+  return JSON.stringify([type, root, sorted.map(([name, { value, set }]) => [name, value, set])])
+}
+
+/** The entries that have every word of a search in their name, service or address. */
+export function searchEntries(entries: readonly ImportEntry[], search: string, nameOf: (type: string) => string): ImportEntry[] {
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean)
+  return entries.filter((entry) => {
+    const text = [entry.key, entry.label, entry.type, nameOf(entry.type), serverOf(entry), entry.root].join(' ').toLowerCase()
+    return words.every((word) => text.includes(word))
+  })
+}
+
+/**
+ * The settings that say who gets something beside the server: a proxy on the way, addresses for the
+ * sign-in, and files of this computer. The file can come from a stranger, so these are always in sight. The
+ * engine has a note for some of them, which says more, or only that it is a file.
+ */
+export function worthSeeing({ options, notes }: ImportEntry): [name: string, option: OptionValue][] {
+  const noted = (name: string, code: string) => notes.some((note) => note.field === name && note.code === code)
+  return Object.entries(options)
+    .filter(([name, { value }]) => {
+      if (!value || noted(name, 'other_address')) return false
+      return noted(name, 'reads_file') || /(^|_)(file|proxy|auth_url|token_url|tokenurl)$/i.test(name)
+    })
+    .toSorted(([a], [b]) => a.localeCompare(b, 'en'))
+}
+
+/** The most that a file can have, as in the engine. A larger one is not even read. */
+export const mostBytes = 1 << 20
+
+/** The request for a file: the usual one, or one that the user has picked. The bytes of that stay as they are. */
+export async function requestFor(source: string, file: Blob | null, password: string): Promise<NewImport> {
+  return {
+    source,
+    ...(file && { data: toBase64(new Uint8Array(await file.arrayBuffer())) }),
+    ...(password && { password }),
+  }
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let text = ''
+  // A call can have only so many arguments.
+  for (let at = 0; at < bytes.length; at += 8192) text += String.fromCharCode(...bytes.subarray(at, at + 8192))
+  return btoa(text)
+}
