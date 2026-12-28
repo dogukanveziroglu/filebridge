@@ -260,12 +260,20 @@ func put(ctx context.Context, to *rcl.Backend, src *source, name string, direct 
 	ci.LowLevelRetries = 1
 	ci.MultiThreadStreams = 0 // source needs the data in its order
 	ci.Metadata = direct && keepsMarker(to)
-	var waiting func(isUploaded bool) // see lookAtTheEnd
 	// The name can be taken after we have looked, and an upload can last for hours.
 	if direct && to.Fs.Features().BucketBased && !to.ShowsUploads() { // or this could see our own unfinished upload
+		ctx = rcl.NewName(ctx)
 		ci.BufferSize = 0 // or rclone would read the end of the file long before it sends it
-		free := partial(queue.Upload{Item: src.item, Target: wire.Location{Path: name}})
-		src.last = func() error { return lookAtTheEnd(ctx, to, src, name, free, &waiting) }
+		src.last = func() error {
+			ctx := rcl.LastLook(ctx)
+			o, err := lookAt(ctx, to, name)
+			if err == nil && o != nil {
+				err = queue.ErrExists
+			} else if err == nil {
+				err = rcl.Unanswered(ctx)
+			}
+			return err
+		}
 	}
 	if direct && to.Any(func(f fs.Fs) bool { _, ok := f.(*s3.Fs); return ok }) {
 		// The server refuses the upload if the name is taken when it ends. That is not enough by
@@ -274,11 +282,8 @@ func put(ctx context.Context, to *rcl.Backend, src *source, name string, direct 
 		ci.UploadHeaders = []*fs.HTTPOption{{Key: "If-None-Match", Value: "*"}}
 	}
 	o, err := operations.Copy(ctx, toFTP(to.Fs), nil, name, src)
-	if waiting != nil {
-		waiting(err == nil)
-	}
 	if status(err) == http.StatusNotImplemented && ci.UploadHeaders != nil {
-		ci.UploadHeaders = nil // some servers do not know such conditions
+		ci.UploadHeaders = nil // some servers do not know such conditions, and with some the last look gets no answer then
 		src.again()
 		o, err = operations.Copy(ctx, to.Fs, nil, name, src)
 	}
@@ -315,90 +320,6 @@ func put(ctx context.Context, to *rcl.Backend, src *source, name string, direct 
 	return found, err
 }
 
-// answersWhileItUploads is how long the end of an upload waits for the look at its name before it asks whether the server is only
-// slow, and then once more.
-const answersWhileItUploads = time.Second
-
-// lookAtTheEnd looks at a name once more, right before the target gets the last bytes of a file. free is a name that nobody has.
-//
-// With a condition for the name, MinIO keeps everybody from it as long as the upload runs, also this look, and each would wait for the
-// other. So the upload goes on without an answer then: whoever locks a name keeps the condition too. A server that is only slow may
-// not know such conditions, and there the upload has to wait, as it does if the condition is not for this name. Two more questions
-// tell a lock from a slow server, one about the name and one about the free one. If only that is answered, the name is locked.
-//
-// waiting has to be called after the upload. If an answer that was late shows the new file, the server has kept it back until the
-// end, and the next uploads do not ask any more.
-func lookAtTheEnd(ctx context.Context, to *rcl.Backend, src *source, name, free string, waiting *func(isUploaded bool)) error {
-	type answer struct {
-		found fs.Object
-		err   error
-	}
-	var look rcl.Look
-	ctx, cancel := context.WithCancel(look.Watch(ctx))
-	var looks sync.WaitGroup
-	stop := func() { cancel(); looks.Wait() }
-	ask := func(ctx context.Context, name string, answers chan<- answer) {
-		found, err := lookAt(ctx, to, name)
-		answers <- answer{found, err}
-	}
-	answers, others := make(chan answer, 2), make(chan answer, 1)
-	looks.Go(func() { ask(ctx, name, answers) })
-	tick := time.NewTicker(answersWhileItUploads)
-	defer tick.Stop()
-	limit := 4 * answersWhileItUploads // for one question about the free name; it can get lost too
-	for isRepeated, isAsking, isAnswered := false, false, false; ; {
-		select {
-		case a := <-answers:
-			stop()
-			switch {
-			case errors.Is(a.err, rcl.ErrLocked):
-				return nil
-			case a.err == nil && a.found != nil:
-				return queue.ErrExists
-			}
-			return a.err
-		case a := <-others:
-			isAsking = false // without an answer, that says nothing about the server, and the next tick asks again
-			if isAnswered = a.err == nil || status(a.err) != 0; isAnswered {
-				tick.Reset(answersWhileItUploads) // for an answer that is on its way
-			}
-			continue
-		case <-tick.C:
-		}
-		if isAnswered {
-			break
-		}
-		if look.IsKept() && !isAsking {
-			if !isRepeated {
-				isRepeated = true
-				looks.Go(func() { ask(ctx, name, answers) })
-			}
-			isAsking = true
-			own, end := context.WithTimeout(ctx, limit)
-			looks.Go(func() { ask(own, free, others); end() })
-			limit = min(2*limit, time.Minute)
-		}
-	}
-	*waiting = func(isUploaded bool) {
-		defer stop()
-		if !isUploaded {
-			return
-		}
-		select {
-		case a := <-answers:
-			if a.err != nil || a.found == nil {
-				return
-			}
-			if isOurs, err := isMarked(ctx, to, a.found, src.item); err == nil && isOurs {
-				look.Locks()
-			}
-		case <-time.After(answersWhileItUploads):
-		case <-ctx.Done():
-		}
-	}
-	return nil
-}
-
 // errNotThere is the error for a file that the target has accepted and does not show.
 func errNotThere(to *rcl.Backend, name string) error {
 	if isFTP(to) && strings.HasPrefix(name[strings.LastIndex(name, "/")+1:], ".") {
@@ -407,11 +328,17 @@ func errNotThere(to *rcl.Backend, name string) error {
 	return wire.Errorf(wire.CodeRemoteError, "the target accepted the file, but does not have it")
 }
 
-// status returns the HTTP status of an S3 error, or 0.
+// status returns the HTTP status of an S3 error, or 0. A request that was not sent to its end has none, but the last look that has ended
+// it can have one.
 func status(err error) int {
-	var aws interface{ HTTPStatusCode() int }
-	if errors.As(err, &aws) {
-		return aws.HTTPStatusCode()
+	var aws interface {
+		error
+		HTTPStatusCode() int
+	}
+	for ; errors.As(err, &aws); err = errors.Unwrap(aws) {
+		if status := aws.HTTPStatusCode(); status != 0 {
+			return status
+		}
 	}
 	return 0
 }

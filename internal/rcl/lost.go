@@ -150,7 +150,7 @@ func watchLists(provider string, f fs.Fs) error {
 	case "s3":
 		client = httpClient(f.(*s3.Fs), "srv")
 		if client != nil {
-			client.Transport = &keptNames{next: client.Transport, names: map[string]int{}}
+			client.Transport = &keptNames{next: client.Transport, store: f.(*s3.Fs), names: map[string]int{}}
 		}
 		watcher = listWatcher{isList: isListOfKeys, check: checkKeys}
 		if f.Root() == "" {
