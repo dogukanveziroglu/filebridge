@@ -35,7 +35,10 @@ func (it item) overOld() bool { return it.how == byCopy && it.seen.Kind != "" }
 // with the name of its source replaces another one, and nothing in a trash is replaced: the list of the
 // trash would name something else then.
 func (t transfer) ruleFor(it item) string {
-	if !t.replaces() {
+	switch {
+	case t.takesAway() && it.parent != 0:
+		return wire.KeepBoth // skip is about what was chosen, and its folder is a new one
+	case !t.replaces():
 		return t.onConflict
 	}
 	_, wanted := split(it.source.Path)
@@ -772,7 +775,11 @@ func (u upload) pendingIn(tx *sql.Tx) (string, error) {
 				shown(u.Source)), err
 		}
 	}
-	return u.pending(), err
+	isOriginal := false
+	if err == nil && u.step == toTrash {
+		isOriginal, err = has(tx, "SELECT 1 FROM trash WHERE id = ? AND moved_to IS NOT NULL", u.Item)
+	}
+	return u.pending(isOriginal), err
 }
 
 // leaveReplacements is for a transfer that somebody takes from the list. That is refused as long as a file

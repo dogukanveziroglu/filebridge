@@ -350,6 +350,8 @@ type ftpEntry struct {
 	kind  wire.EntryKind
 	size  *int64
 	mtime *time.Time
+	// timeless is the answer to askTimes if there was no time in it.
+	timeless *rcl.FTPAnswer
 }
 
 // ftpList is the list of a folder.
@@ -515,19 +517,27 @@ func readLongLine(line string) (entry ftpEntry, ok bool) {
 // tidyFTP removes the empty folder of an operation, and the trash above it if nothing else is in there. Nobody
 // calls it again. So if the connection is lost, it tries once more, or what prove has made could stay for ever. The
 // server can have done everything already. That does no harm: the second try looks for the folder and tries out RMD
-// again before it asks for anything, and RMD takes only empty folders. What was sent over the lost connection can also
-// be done just then, and be in the way of the second try. So there is a third one a moment later.
+// again before it asks for anything, and RMD takes only empty folders. If only the folder of the operation is gone, the
+// trash above it is left to do. What was sent over the lost connection can also be done just then, and be in the way of
+// the second try. So there is a third one a moment later.
 func tidyFTP(ctx context.Context, b *rcl.Backend, folder string) error {
 	err := tidyFTPOnce(ctx, b, folder)
 	if err == nil || !b.CodeOf(err).Retryable() {
 		return err
 	}
-	if err = tidyFTPOnce(ctx, b, folder); err == nil || b.CodeOf(err) == wire.CodePathNotFound {
+	again := func() error {
+		err := tidyFTPOnce(ctx, b, folder)
+		if above := folderOf(folder); b.CodeOf(err) == wire.CodePathNotFound && queue.IsTrash(nameOf(above)) {
+			return tidyFTPOnce(ctx, b, above)
+		}
+		return err
+	}
+	if err = again(); err == nil || b.CodeOf(err) == wire.CodePathNotFound {
 		return err
 	}
 	select {
 	case <-time.After(time.Second):
-		return tidyFTPOnce(ctx, b, folder)
+		return again()
 	case <-ctx.Done():
 		return err
 	}
@@ -659,7 +669,7 @@ func (e *ftpErase) erase(ctx context.Context, open []*ftpThing) error {
 		var next []ftpItem
 		var tools []string
 		atOnce := max(thingsPerLook, len(open)/10)
-		for _, t := range open {
+		for i, t := range open {
 			entry, isThere := shown[nameOf(t.path)]
 			_, hasWork := shown[nameOf(t.work)]
 			switch {
@@ -680,7 +690,14 @@ func (e *ftpErase) erase(ctx context.Context, open []*ftpThing) error {
 			case t.wasMoved: // and is gone, so this is another one
 				e.ended(t.Name, false, wire.Errorf(wire.CodeChanged, "something else is at the place of %q by now", t.Name))
 			default:
-				err := e.check(t.Erased, wire.Entry{Kind: entry.kind, Size: entry.size, MTime: entry.mtime})
+				if err := e.askTimes(open[i:], shown); err != nil {
+					return err
+				}
+				isGone, err := e.compare(t, shown[nameOf(t.path)])
+				if isGone {
+					missing = append(missing, t)
+					continue
+				}
 				var badName error
 				if err == nil {
 					var ends error
@@ -743,6 +760,57 @@ func (e *ftpErase) erase(ctx context.Context, open []*ftpThing) error {
 			open = append(open, item.thing)
 		}
 	}
+}
+
+// askTimes asks for the time of the first of these things, if the row has one and the list has not, as that of vsftpd. So that
+// not each of them takes a round trip, it asks for others after it at the same time.
+func (e *ftpErase) askTimes(open []*ftpThing, shown map[string]ftpEntry) error {
+	lacksTime := func(t *ftpThing) bool {
+		entry, isThere := shown[nameOf(t.path)]
+		return isThere && entry.kind == wire.File && entry.mtime == nil && entry.timeless == nil && t.MTime != nil && !t.tried
+	}
+	if !e.HasTimes() || !lacksTime(open[0]) {
+		return nil
+	}
+	var names, commands []string
+	for _, t := range open {
+		if len(commands) == commandsAtOnce {
+			break
+		}
+		if lacksTime(t) {
+			names, commands = append(names, nameOf(t.path)), append(commands, "MDTM "+t.path)
+		}
+	}
+	answers, err := e.Send(commands...)
+	if err != nil {
+		return err
+	}
+	for i, name := range names {
+		entry := shown[name]
+		if entry.mtime = answers[i].Time(); entry.mtime == nil {
+			entry.timeless = &answers[i]
+		}
+		shown[name] = entry
+	}
+	return nil
+}
+
+// compare returns an error unless what the list has shown at the place of a thing is this thing. isGone says that nothing is
+// there any more: somebody has deleted it since the list, perhaps a late request of an earlier call.
+func (e *ftpErase) compare(t *ftpThing, entry ftpEntry) (isGone bool, err error) {
+	err = e.check(t.Erased, wire.Entry{Kind: entry.kind, Size: entry.size, MTime: entry.mtime})
+	answer := entry.timeless
+	switch {
+	case err != nil || answer == nil:
+		return false, err
+	case answer.Code/100 == 4:
+		return false, wire.Errorf(wire.CodeRemoteUnreachable, "the server does not say now when %q was changed: %s", e.name(t.path), answer)
+	}
+	kind, err := e.kindOf(t.path)
+	if err == nil && kind != "" { // the server has said the time before, so this is something else
+		err = errOther(t.Name)
+	}
+	return err == nil, err
 }
 
 // rests takes back that something can have happened to a thing.

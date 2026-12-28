@@ -114,6 +114,17 @@ func (o *ownFiles) Move(ctx context.Context, m queue.Move) error {
 	return &queue.Refused{Err: err}
 }
 
+// CanMove implements queue.Files.
+func (o *ownFiles) CanMove(ctx context.Context, at wire.Location, kind wire.EntryKind) error {
+	err := o.onDisk(ctx, at.Connection, []string{at.Path}, func(_ context.Context, now *places, names []string) error {
+		return now.mayLeave(names[0])
+	})
+	if err != nil {
+		return err
+	}
+	return o.files.CanMove(ctx, at, kind)
+}
+
 // TrashFolder implements queue.Files.
 func (o *ownFiles) TrashFolder(ctx context.Context, folder wire.Location, operation string) (string, error) {
 	if err := o.check(ctx, folder); err != nil {

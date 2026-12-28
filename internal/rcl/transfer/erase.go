@@ -249,7 +249,7 @@ func (w *erasing) tellLinks(t queue.Erased, isLink func(path string) (bool, erro
 // check returns an error if something is not the thing that the list has at its place. Kind is Link only
 // if the thing itself is one, and then most listings have shown what it leads to.
 func (w *erasing) check(t queue.Erased, found wire.Entry) error {
-	saysLess := isFTP(w.b) // than the list has got from rclone, see readFTPList
+	saysLess := isFTP(w.b) // than the row has, if the server has no command for the time, see askTimes
 	switch {
 	case found.Kind == wire.Link && !w.b.ListsLinks():
 		return nil

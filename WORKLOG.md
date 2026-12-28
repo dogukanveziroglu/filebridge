@@ -287,6 +287,27 @@
 - **Lesson:** a new test is repeated with the race detector before it is committed. The one about the disk passed without it, and failed most of the time with it.
 - **Files:** `internal/queue/service.go`, `internal/rcl/mount.go`, `open.go`, `internal/rcl/transfer/erase_ftp.go`, `cmd/filebridge/process_test.go`
 
+## 2026-12-25 23:47 — What cannot be taken away is said before the copy
+- **Done:** a question for a move to another connection that goes the way of a rename and changes nothing. It says whether the server can give things another place, whether it would move what a link leads to, and whether a disk is mounted in the thing. Lists name the links that lead nowhere, and an FTP server says the time of a single file.
+- **Tested** on OpenSSH, Samba, Apache, vsftpd, ProFTPD and Pure-FTPd: a file keeps its size and time when it goes to the trash, and a folder its names, kinds and sizes. The rest relies on that.
+- **Files:** `internal/rcl/transfer/move.go`, `trash.go`, `internal/rcl/listing.go`, `ftp_connection.go`, `smb_rename.go`, `internal/engine/own.go`
+
+## 2026-12-25 23:47 — Moving to another connection: the queue, the API and the commands
+- **Done:** `mv` works between two connections. Everything is copied and verified, and then the originals go to the trash beside them, a folder as a whole or not at all. They stay there until somebody deletes them for good (`trash empty --transfer ID`), and until then `transfers restore ID` puts them back.
+- **Rules:** three looks before an original goes and one after it. A rename without an answer is only asked about. An erase compares each original with what the last look has seen, and leaves what somebody has to look at, however often a script runs. Where filebridge cannot delete, it looks all the same before it tells anybody to delete by hand.
+- **Found by two rounds of reviews and the random test:** more than 50 points. The worst ones let an erase take the only version of a file: a file in a chosen folder was not compared, a server hid something for one request, a list had no times, and a file that was about to be copied once more counted as copied. Two erases never ended. All of it has a test now, or is in the list of accepted risks.
+- **Result:** 498 tests of the queue pass, and 9,900 random runs of the last version. With the built program: names of every kind, links, mounted disks, a full target, cut connections, an engine that is killed, and programs that write into the originals all the time.
+- **Changed for scripts:** `trash empty` ends with 4 if nothing has failed, but something stays because another transfer works with it or somebody has to look at it.
+- **Update:** the database gets a new version by itself. An older filebridge cannot open it any more.
+- **Next / open issue:** over SFTP, a link in an original is looked at as what it leads to, so work in that place makes the original count as changed.
+- **Files:** `internal/queue/original.go`, `erase.go`, `order.go`, `internal/state/schema.go`, `internal/api/`, `cmd/filebridge/mv.go`, `erase.go`, `internal/acceptance/between*_test.go`
+
+## 2026-12-25 23:47 — Moving to another connection from the web screens
+- **Done:** the button "Move to ..." works between two connections. The line below the panes says where the originals are, puts them back with one key, and deletes them for good after a question. If somebody has to look at one first, it leads to the trash instead. No text says that an original is where it was as long as nobody knows that.
+- **Result:** 927 tests of the screens pass, 21 with the fake engine in a real browser, and one that goes through a whole move with the program itself.
+- **Next:** signing in to online services, and importing connections from rclone and SSH.
+- **Files:** `ui/src/screens/files/`, `transfers/`, `trash/`, `ui/src/fake/originals.ts`, `ui/e2e/between.spec.ts`
+
 ## 2026-12-26 19:55 — A disk that goes in the first moment of a move
 - **Found (a test that failed once in about twenty runs on a busy computer; also in `main`):** if the disk of the target went away while the first files of a move were at work, up to eight of them failed with "does not exist", and only the others waited for the disk.
 - **Reason:** the place of the disk is written down when a move is made, but only for the built-in connection. For a connection that the user has made for a folder of this computer, which is the only kind on Windows, the first file wrote it down, and seven others had begun before.
@@ -389,3 +410,64 @@
 - **Found (by a reviewer):** two folders with a ／ in their name, which some servers write in another way, were not seen as the same after an update. So a file of the second one could take the place of an unchanged one of the first. Another finding was wrong, and has a test now that shows it.
 - **Result:** the corrected rule has a test that fails without it. All 425 tests of the queue pass with the race detector.
 - **Files:** `internal/testssh/port_linux.go`, `internal/rcl/transfer/erase_apache_test.go`, `internal/queue/schedule.go`
+
+## 2026-12-27 13:12 — Uploads to MinIO that never ended
+- **Found:** the built program was tried with five object stores that people run themselves. With MinIO, most uploads hung. It locks a name from the start of an upload with a condition until its end. Right before the last bytes, the engine looked once more whether the name was still free, and so each waited for the other.
+- **Done (#20):** the upload goes on if there is no answer after two seconds, because the server keeps the condition for the name itself. After the first one that succeeds, the engine does not ask there any more.
+- **Result:** a server that locks names in the same way makes the test fail without the correction. With a real MinIO, files of 12 MB and trees of 1,500 files arrive.
+- **Files:** `internal/rcl/transfer/upload.go`, `internal/rcl/door.go`, `internal/rcl/transfer/upload_lock_test.go`
+
+## 2026-12-27 13:30 — Moves between two connections, read line by line before their pull requests
+- **Done:** four have read this part side by side and found 38 things, each with a proof. Four others have corrected them, each in a working copy of their own.
+- **Three could lose something:** the numbers and the time of an original were those of an earlier try; whoever took an original off the list that may have the only version of a file could still delete the folder around it with "empty the trash"; and a question that was open deleted a thing of which something new had been found out meanwhile.
+- **Others:** another try with something at both places led nowhere; many originals made each search slow (6.2 ms for 50,000, now 0.06); a list of the trash that failed once was not read again; one test would always have failed on macOS, because its disk refuses names that are no UTF-8.
+- **New in the API:** `POST /v1/trash/erase` takes `problems`, which is what the user has read about the chosen things. If the engine knows something newer, nothing is deleted.
+- **Result:** each correction has a test that fails without it. 1,200 random runs in which somebody also takes things off the list lose nothing; without the protection, four of them do.
+- **Files:** `internal/queue/original.go`, `erase.go`, `trash.go`, `cmd/filebridge/`, `ui/src/screens/{files,transfers,trash}/`, `docs/design/engine.md`
+
+## 2026-12-27 16:13 — What the review of the real file servers found
+- **Found (review):** the last look at a name could be given up at a server that is only slow, and one slow answer turned it off for all later uploads. A file that somebody else had just stored could be replaced, for certain with chunker, which gives the name with a copy that has no condition.
+- **Done:** the engine goes on without that look only if the server answers about another name and not about this one, which is a lock. It believes that for good only if a late answer shows its own new file.
+- **Also:** `shut_timeout` counts for the whole end of an FTP upload with TLS, also above five minutes and for `off`. A WebDAV server that takes only Digest is named as that also if the connection has a root. Three tests do not depend on the speed of the computer any more.
+- **Result:** the tests of `internal/rcl` and `internal/rcl/transfer` with the race detector and those with real servers pass; the new ones fail with the old code.
+- **Files:** `internal/rcl/transfer/upload.go`, `internal/rcl/transfer/ftp_upload.go`, `internal/rcl/dav_digest.go`, `internal/rcl/guard.go` | **PR:** #20
+
+## 2026-12-27 17:59 — Three tests that failed once on a very busy computer
+- **One was a fault of the program:** if an FTP server deletes the folder of an operation in the trash and the connection is lost at that answer, the next try found the folder gone and gave up, so an empty `filebridge-trash` could stay. Now it looks at the trash around it too. The old program failed in 4 of 893 runs, the new one in none of 822.
+- **Two were faults of the tests:** one moved the trash to a place that is less deep, so a link in it led out of the test; the other gave the short limit for calls that should time out also to those that should work.
+- **Also:** the FTP server of the tests does the rest of what it has read before it closes a lost connection, as real ones do. 13 tests of slow servers do not depend on the speed of the computer any more.
+- **Files:** `internal/rcl/transfer/erase_ftp.go`, `internal/rcl/open_test.go`, `internal/rcl/transfer/ftp_test.go`, `internal/acceptance/erasefaults_test.go`
+
+## 2026-12-27 23:53 — Six tests that depended on the speed of the computer
+- **Found** in complete runs with a load of up to 330, and each explained: none of them was a fault of the program.
+- **Corrected:** the test that edits originals during a move has one that is edited exactly when its rename comes; the one about somebody else's file during an upload lets that file appear at once, also if the same request comes twice; the one of `filebridge ui` waits for what it says after it has started the browser; questions in the browser tests are answered with a key, and the fake engine stands still at a step that somebody wants to look at.
+- **Files:** `internal/acceptance/betweenfaults_test.go`, `internal/rcl/transfer/direct_test.go`, `cmd/filebridge/terminal_linux_test.go`, `ui/e2e`
+
+## 2026-12-28 04:59 — What the reviewers of #11 to #19 were still right about
+- **Found:** every note on the merged pull requests that still looked open was checked again, and 17 of them are corrected here. The worst one: rclone sends a lost question again by itself, so a server that was away between the proof of a copy and its last rename only seemed to be slow. If it had lost a part of the file, the copy still counted as verified, on every kind of server.
+- **Done for copies:** if more than ten seconds have passed since the proof when the last rename has ended, the file is read once more under its name. If it is not the copy any more, the item is `failed` with `changed`, and the file stays for the user to look at, whatever the rule is. Another try of an update or of a copy with `--skip-existing` leaves it as it is, because it would count as unchanged or as a file that exists already. The same is so if nobody can look whether the copy has its name, or read it there, or if the connection cannot be opened any more. If the server says that the copy has its name but does not show it, or only a part, nothing is copied a second time before the next look, and after the last one it is `changed` too.
+- **Done for the trash:** whoever deletes a folder for good reads first what an erase has found to be new inside of it, or the engine refuses, except with `--yes`. Each time that an erase finds something new, the entry gets another short `mark`, and the clients send back the marks that the user has seen. So an older question does not count for a third version, and thousands of entries fit into one request. What was found has columns of its own in the database (migration 5) and stays until the entry is gone, also if nobody could look at the thing afterwards or a later restore has failed. The page Trash still sends only what was chosen. A retry takes no folder for a link. If the user can remove the reason of a refusal, the retry is offered. With `--home`, the folder that the engine empties at its start is called `filebridge-tmp`, because a `tmp` there can belong to somebody else.
+- **Also:** "Stop" promises nothing about a deletion that has begun, a hidden title takes the focus from nobody, and the browser, the keyring and the FTP servers end with tests that are killed. README.md names a loss that only the design had named: over FTP and on some SFTP servers, what another program saves under the name of a file just while that is replaced.
+- **Result:** each correction of the program has a test that fails without it. All tests of the queue pass with the race detector. Those of the servers, the programs and the screens pass too, also joined with #20 and #21.
+- **Open:** over SFTP, a private new file and its folder are closed by their names, so a link that somebody puts there in that moment is followed. That waits for a branch that replaces this code.
+- **Files:** `internal/rcl/transfer/{upload,verify,replace}.go`, `internal/queue/{copy,erase,replace,service,trash}.go`, `internal/state/schema.go`, `internal/home/home.go`, `cmd/filebridge/erase.go`, `ui/src/screens/trash/news.ts`, `ui/src/lib/focus.ts`
+
+## 2026-12-28 15:42 — What the reviewers of the screens for replacing files found
+- **Found:** thirteen points of CodeRabbit and five of Kody on #21, all of them small. While a copy replaced files, the page Trash read both of its lists again every second. An old version that was selected went out of the list when more than a thousand new ones came between two readings. *Open the trash* could lead to the list that did not have what an erase had left.
+- **Done:** each list is read again only for what concerns it, and a held row is looked for in the next 10,000. What an erase has left is looked for in both lists. An update whose folders were not all read is not called up to date. The same message is there once and keeps the focus, but two with different buttons are both there.
+- **Left on purpose:** a choice to replace that was made with nothing selected holds in both open folders until the first copy. README.md says so now.
+- **Result:** 781 tests of the screens and 22 in a real browser pass; each correction has a test that fails without it.
+- **Files:** `ui/src/engine/pages.ts`, `ui/src/components/Toast.tsx`, `ui/src/app/router.ts`, `ui/src/screens/transfers/{Actions.tsx,words.ts,filters.ts}`, `ui/src/screens/trash/useTrash.ts`
+
+## 2026-12-28 16:30 — Moves between two connections on top of the last corrections of the trash
+- **Done:** the moves and the corrections of #22 answer the same question in two ways: what does somebody have to read before a thing goes for good? Now one place says it (`toRead` in `internal/queue/trash.go`): what an erase has found, an original that nobody has compared with its copy, and one that was taken off the list. Each of them has a mark, and the clients send the marks back. If something writes into an original once more, that is another mark, also if the words are the same.
+- **Result:** all tests of the screens (999) and of the commands pass, and those of the queue about originals, marks and other tries.
+- **Files:** `internal/queue/{erase,original,service,trash}.go`, `internal/state/schema.go`, `cmd/filebridge/{erase,trash}.go`, `ui/src/screens/trash/{index.tsx,words.ts}`, `ui/src/fake/trash.ts`
+
+## 2026-12-28 18:35 — What the review of the moves between connections found
+- **Found:** three small points of Kody on #23. A thing that was refused stayed in the number of the warnings that are not shown. If many files of an original were deleted meanwhile, each of them was looked for, and WebDAV reads the whole folder for one answer. The question about one original from this computer showed the warnings about the others too.
+- **Why nobody saw the last one:** the fake engine of the screens wrote the paths of this computer without the slash in front. It writes them as the real one now.
+- **Found by the tests on macOS:** when somebody pauses a transfer or stops the engine, each copy that was cut off stood in the log as an error. A second test only failed because temporary files are in `/var/folders` there.
+- **Result:** each correction has a test that fails without it. All tests of the queue, the commands and the screens pass.
+- **Also:** the free reviewer reads at most 100 files of a pull request, so it leaves out the tests from now on.
+- **Files:** `internal/queue/{original,plan}.go`, `internal/engine/log.go`, `ui/src/screens/trash/words.ts`, `ui/src/fake/transfers.ts`, `.coderabbit.yaml`

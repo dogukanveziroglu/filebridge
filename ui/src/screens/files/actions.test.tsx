@@ -359,19 +359,6 @@ test('a move waits while the disk of its target may be away', async () => {
   expect(node('local', 'srv').children.has('backup')).toBe(true)
 })
 
-test('between two connections nothing can be moved yet, and the button says why', async () => {
-  show(documents, `${backup}:`)
-  await user.click(await row('Left', 'empty'))
-  const move = button('Left', /^Move to/)
-  expect(move.getAttribute('aria-disabled')).toBe('true')
-  expect(move.dataset['tip']).toMatch(/^Moving between two connections comes later/)
-  expect(move.getAttribute('aria-description')).toBe(move.dataset['tip'])
-  await user.click(move)
-  expect(list()).toEqual([])
-  await user.pointer({ keys: '[MouseRight]', target: await row('Left', 'empty') })
-  expect(screen.getByRole('menuitem', { name: /^Move to/ }).getAttribute('aria-disabled')).toBe('true')
-})
-
 test('the menu has everything that the keys can do', async () => {
   show('local:home/user/Documents/Projects', 'local:srv')
   await user.pointer({ keys: '[MouseRight]', target: await row('Left', 'website') })

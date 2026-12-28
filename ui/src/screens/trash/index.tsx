@@ -9,8 +9,8 @@ import { EmptyState, Loading } from '../../components/States'
 import { Tabs } from '../../components/Tabs'
 import { type Column, VirtualList } from '../../components/VirtualList'
 import { toEngineError } from '../../engine/errors'
-import { useConnections, useEngine } from '../../engine/hooks'
-import type { Connection, TrashEntry, TrashTotals } from '../../engine/types'
+import { useConnections, useEngine, useTransfers } from '../../engine/hooks'
+import type { Connection, Transfer, TrashEntry, TrashTotals } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { cx } from '../../lib/cx'
 import { formatBytes, formatCount, formatTime } from '../../lib/format'
@@ -23,7 +23,7 @@ import { EraseQuestion, ForgetQuestion } from './questions'
 import styles from './Trash.module.css'
 import { otherTab, type Tab, tabNamed, tabs, type TrashView, useTrash } from './useTrash'
 import { useWork } from './useWork'
-import { emptyTitle, isBusy, isMissing, noteOf, numbersOf, tabWords, whatIsEmptied, whereTheyWere } from './words'
+import { emptyTitle, isBusy, isMissing, limitsFor, limitsText, noteOf, numbersOf, tabWords, warningsOf, whatIsEmptied, whatIsSaid, whereTheyWere } from './words'
 
 /** The last row while more follows. It reads the next page when it comes into sight. */
 interface MoreRow {
@@ -68,14 +68,14 @@ const columns: readonly Column<Row>[] = [
     width: '84px',
     align: 'end',
     from: 460,
-    // Nobody has counted what is in a folder.
-    render: (row) => !isMore(row) && row.entry.kind === 'file' && formatBytes(row.entry.size),
+    // Of a folder, only the originals of a move were counted.
+    render: (row) => !isMore(row) && (row.entry.kind === 'file' || row.entry.size !== null) && formatBytes(row.entry.size),
   },
 ]
 
 /** What is special about an entry. A narrow window has room for its icon only. */
 function EntryNote({ entry }: { entry: TrashEntry }) {
-  const note = noteOf(entry)
+  const note = noteOf(entry, useConnections().data)
   if (note === null) return null
   return (
     <span className={cx(styles['note'], styles[note.tone])} data-tip={`${note.text}. ${note.tip}.`}>
@@ -101,19 +101,21 @@ function More({ load }: { load: () => void }) {
 
 /**
  * What the user is asked. It has everything that the answer is about, because the page behind it can go on to
- * another connection, with the back button of the browser.
+ * another connection, with the back button of the browser. `round` counts how often something about that has changed
+ * since: what was said before is another question.
  */
-type Question =
-  | { about: 'chosen'; entries: readonly TrashEntry[] }
-  /** `others` is what the other tab has, and `round` counts how often the numbers were old when the user said yes. */
-  | { about: 'all'; connection: string | null; tab: Tab; totals: TrashTotals; others: number | null; round: number }
-  /** `others` is the connection that has more entries that are missing, with null for all of them. */
-  | { about: 'list'; entries: readonly TrashEntry[]; others: string | null | undefined }
+type Question = { round: number } & (
   /**
    * `inside` is what was found to be new inside of the chosen entries. The user has to read of it, but has not chosen it.
-   * `isNewer` says that he has read of something there a moment ago, and that something else is there by now.
+   * `asOf` is the list of the page that is older than the question. `isNewer` says that something is there by now that was not
+   * there when the question began.
    */
-  | { about: 'news'; entries: readonly TrashEntry[]; inside: readonly TrashEntry[]; isNewer: boolean }
+  | { about: 'chosen'; entries: readonly TrashEntry[]; inside: readonly TrashEntry[]; asOf: readonly TrashEntry[] | null; isNewer: boolean }
+  /** `others` is what the other tab has. */
+  | { about: 'all'; connection: string | null; tab: Tab; totals: TrashTotals; others: number | null }
+  /** `others` is the connection that has more entries that are missing, with null for all of them. */
+  | { about: 'list'; entries: readonly TrashEntry[]; others: string | null | undefined }
+)
 
 /**
  * Everything that was deleted with filebridge and is still there, the newest first, and in a tab of its own the
@@ -127,6 +129,8 @@ export function TrashScreen() {
   const tab = tabNamed(query.get('show'))
   const { client } = useEngine()
   const { data: connections } = useConnections()
+  const { data: transfers } = useTransfers()
+  const moves = transfers?.filter(({ originals }) => originals !== null) ?? []
   const trash = useTrash(connection, tab)
   const { present, putBack, erase } = useWork(trash.retry)
   const view = { ...trash, items: trash.items?.map((entry) => present(entry, trash.since)) ?? null }
@@ -140,6 +144,20 @@ export function TrashScreen() {
   const whole = chosen.filter(({ incomplete }) => !incomplete)
   const restore = (entries: readonly TrashEntry[]) => void putBack(entries)
   const [question, setQuestion] = useState<Question | null>(null)
+  // While a question is open, somebody else can find out more about its things, and that has to be in it before a yes.
+  if (question !== null && question.about !== 'all' && (question.about === 'list' || question.asOf !== trash.items)) {
+    const known = new Map(view.items?.map((entry) => [entry.id, entry]))
+    const asNow = (old: TrashEntry) => {
+      const now = known.get(old.id)
+      return now === undefined || isBusy(now) || whatIsSaid(now) === whatIsSaid(old) ? old : now
+    }
+    const isOld = (old: TrashEntry) => asNow(old) !== old
+    const { entries } = question
+    const next = question.about === 'list' ? question : { ...question, inside: question.inside.map(asNow), isNewer: true }
+    if (entries.some(isOld) || (question.about === 'chosen' && question.inside.some(isOld))) {
+      setQuestion({ ...next, entries: entries.map(asNow), round: question.round + 1 })
+    }
+  }
   const list = useRef<HTMLDivElement>(null)
   const grid = () => list.current?.querySelector<HTMLElement>('[role="grid"]')
 
@@ -162,7 +180,8 @@ export function TrashScreen() {
       return false
     }
   }
-  const eraseChosen = async (entries: readonly TrashEntry[], inside: readonly TrashEntry[]) => {
+  const eraseChosen = async (old: Question & { about: 'chosen' }) => {
+    const { entries, inside } = old
     const marks = readIn([...entries, ...inside])
     try {
       await erase({ ids: entries.map(({ id }) => id), holds: Object.fromEntries(entries.map(({ id, holds }) => [id, holds])), marks })
@@ -174,15 +193,18 @@ export function TrashScreen() {
       const isUnread = (entry: TrashEntry) => hasNews(entry) && entry.mark !== marks[entry.id]
       const unread = now === null ? [] : [...now.entries, ...now.inside].filter(isUnread)
       if (now === null || unread.length === 0) throw err
-      setQuestion({ about: 'news', ...now, isNewer: unread.some(({ id }) => id in marks) })
+      // The page does not say what is inside of a chosen thing, so what is new to the user there can be old.
+      const isNewer = unread.some(({ id }) => id in marks || entries.some((entry) => entry.id === id))
+      // The page can be older than that until it has read its list again.
+      setQuestion({ ...old, ...now, asOf: trash.items, isNewer, round: old.round + 1 })
       return false
     }
   }
-  const inside = question?.about === 'news' ? question.inside : []
+  const askToErase = (entries: readonly TrashEntry[]) => setQuestion({ about: 'chosen', entries, inside: [], asOf: null, isNewer: false, round: 0 })
   const askToForget = (entries: readonly TrashEntry[]) => {
     const own = new Set(entries.map(({ id }) => id))
     const isAnother = (entry: TrashEntry) => isMissing(entry) && !own.has(entry.id)
-    setQuestion({ about: 'list', entries, others: view.more || view.items?.some(isAnother) ? connection : undefined })
+    setQuestion({ about: 'list', entries, others: view.more || view.items?.some(isAnother) ? connection : undefined, round: 0 })
   }
   return (
     <Screen
@@ -223,7 +245,7 @@ export function TrashScreen() {
               data-tip="Del"
               onClick={() => {
                 grid()?.focus()
-                setQuestion({ about: 'chosen', entries: chosen })
+                askToErase(chosen)
               }}
             >
               Delete for good
@@ -261,7 +283,7 @@ export function TrashScreen() {
             chosen={chosen}
             onSelect={(keys) => setSelection({ place, keys })}
             onPutBack={restore}
-            onErase={(entries) => setQuestion({ about: 'chosen', entries })}
+            onErase={askToErase}
             onForget={askToForget}
           />
         </Tabs>
@@ -278,28 +300,31 @@ export function TrashScreen() {
             question.totals.holds,
           )}
           numbers={question.totals}
+          warnings={question.tab === 'deleted' ? warningsOf(moves.filter((move) => move.in_trash > 0 && isFrom(move, question.connection))) : []}
           hasChanged={question.round > 0}
           onConfirm={() => empty(question)}
           onClose={() => setQuestion(null)}
         />
       )}
-      {(question?.about === 'chosen' || question?.about === 'news') && (
+      {question?.about === 'chosen' && (
         <EraseQuestion
-          only={question.entries.length === 1 ? question.entries[0] : undefined}
+          key={question.round}
+          chosen={question.entries}
+          inside={question.inside}
           about={whereTheyWere(question.entries, connections)}
+          limits={limitsText(limitsFor(question.entries, connections))}
           numbers={numbersOf(question.entries)}
-          // Nothing goes that these numbers do not have.
-          onConfirm={() => eraseChosen(question.entries, inside)}
-          news={[...question.entries, ...inside].filter(hasNews)}
+          warnings={warningsOf(moves.filter(({ id }) => question.entries.some(({ transfer }) => transfer === id)), question.entries)}
           // The reason can be the same as before, and only the file another one.
-          hasChanged={question.about === 'news' && question.isNewer}
-          // With other news it is another question, which begins at the button that deletes nothing.
-          key={JSON.stringify(readIn([...question.entries, ...inside]))}
+          hasChanged={question.isNewer}
+          // Nothing goes that these numbers do not have, or that somebody has to look at without having heard of it.
+          onConfirm={() => eraseChosen(question)}
           onClose={() => setQuestion(null)}
         />
       )}
       {question?.about === 'list' && (
         <ForgetQuestion
+          key={question.round}
           entries={question.entries}
           connections={connections}
           others={question.others}
@@ -312,8 +337,10 @@ export function TrashScreen() {
 }
 
 function nothingToEmpty(tab: Tab, { left }: TrashTotals): string {
-  return left === 0 ? tabWords[tab].nothing : 'Other transfers work with what is in the trash, or nobody knows whether all of it is there'
+  return left === 0 ? tabWords[tab].nothing : 'Other transfers work with what is in the trash, nobody knows whether all of it is there, or you have to look at it first'
 }
+
+const isFrom = ({ sources }: Transfer, connection: string | null) => connection === null || sources.some((source) => source.connection === connection)
 
 function show(connection: string | null, tab: Tab) {
   navigate('trash', { connection, show: tab === 'deleted' ? null : tab }, { replace: true })

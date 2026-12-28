@@ -1,5 +1,5 @@
 import type { ItemState, Transfer } from '../../engine/types'
-import { hasEnded, upToDate, wordsFor } from './words'
+import { copiesFiles, failedOf, fileWordsFor, hasEnded, upToDate } from './words'
 
 export type FilterName = 'all' | 'failed' | 'skipped' | 'copied' | 'running' | 'queued' | 'cancelled'
 
@@ -12,14 +12,14 @@ interface Filter {
 }
 
 export const filters: Record<FilterName, Filter> = {
-  all: { label: () => 'All', states: [undefined], count: ({ files }) => files.total },
-  failed: { label: () => 'Failed', states: ['failed'], count: ({ files }) => files.failed },
+  all: { label: () => 'All', states: [undefined], count: ({ files, originals }) => files.total + (originals?.failed ?? 0) },
+  failed: { label: () => 'Failed', states: ['failed'], count: failedOf },
   skipped: { label: () => 'Skipped', states: ['skipped'], count: ({ files }) => files.skipped },
   // "copied" is what the address says for everything that is done, whatever the transfer does.
-  copied: { label: (transfer) => wordsFor(transfer).done, states: ['done'], count: ({ files }) => files.done },
+  copied: { label: (transfer) => fileWordsFor(transfer).done, states: ['done'], count: ({ files }) => files.done },
   running: { label: () => 'Running', states: ['copying', 'verifying', 'committing', 'moving', 'erasing'] },
   queued: { label: () => 'Queued', states: ['queued'] },
-  cancelled: { label: (transfer) => wordsFor(transfer).left, states: ['cancelled'] },
+  cancelled: { label: (transfer) => fileWordsFor(transfer).left, states: ['cancelled'] },
 }
 
 const names: readonly FilterName[] = ['all', 'failed', 'skipped', 'copied', 'running', 'queued', 'cancelled']
@@ -43,8 +43,8 @@ export function filtersFor(transfer: Transfer, present: FilterName): FilterName[
 /** What stands in the place of the files when a filter has none. */
 export function emptyText(filter: FilterName, transfer: Transfer): string {
   const soFar = hasEnded(transfer) ? '' : ' so far'
-  const one = transfer.operation === 'copy' ? 'file' : 'entry'
-  const { counted } = wordsFor(transfer)
+  const one = copiesFiles(transfer) ? 'file' : 'entry'
+  const { counted } = fileWordsFor(transfer)
   switch (filter) {
     case 'all':
       // The files are not in the list, because nothing was to do with them.
@@ -52,7 +52,7 @@ export function emptyText(filter: FilterName, transfer: Transfer): string {
         if (transfer.state === 'finished') return upToDate(transfer) ?? 'No file to copy was found, but the folders were not read to the end'
         return `No file to copy was found${transfer.state === 'cancelled' ? ' before it was cancelled' : soFar}`
       }
-      if (transfer.scanned) return transfer.operation === 'copy' ? 'There are no files in this transfer' : 'There is nothing in this transfer'
+      if (transfer.scanned) return copiesFiles(transfer) ? 'There are no files in this transfer' : 'There is nothing in this transfer'
       return hasEnded(transfer) ? 'The folders were not read, so no files are known' : 'No files found so far'
     case 'failed':
       return `No ${one} has failed${soFar}`
@@ -62,7 +62,7 @@ export function emptyText(filter: FilterName, transfer: Transfer): string {
       return `No ${one} was ${counted}${soFar}`
     case 'running':
       if (transfer.operation === 'erase') return 'Nothing is being deleted now'
-      return transfer.operation === 'copy' ? 'No file is being copied now' : 'Nothing is being moved now'
+      return copiesFiles(transfer) ? 'No file is being copied now' : 'Nothing is being moved now'
     case 'queued':
       return `No ${one} is waiting for its turn`
     case 'cancelled':

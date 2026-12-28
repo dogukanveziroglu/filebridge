@@ -96,10 +96,10 @@ function newestFirst(_: readonly TrashEntry[], fresh: readonly TrashEntry[]): Tr
 export function signsOf(transfers: readonly Transfer[] | null, tab: Tab): string {
   return (transfers ?? [])
     .filter((transfer) => transfer.operation !== 'copy' || (tab === 'replaced' && isReplacing(transfer)))
-    .map(({ id, operation, state, files, in_trash: inTrash }) => {
+    .map(({ id, operation, state, files, in_trash: inTrash, originals }) => {
       // The new files alone would make the list read itself again as long as the copy runs.
-      const done = operation === 'copy' ? files.replaced : files.done
-      return `${id} ${state} ${done} ${files.failed} ${inTrash}`
+      const done = operation === 'copy' ? files.replaced : (originals?.done ?? files.done)
+      return `${id} ${state} ${done} ${originals?.failed ?? files.failed} ${inTrash}`
     })
     .join()
 }

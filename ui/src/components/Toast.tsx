@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { type EngineError, errorTitle } from '../engine/errors'
 import { Icon, type IconName } from '../icons/Icon'
+import { cx } from '../lib/cx'
 import { sentence, visibleText } from '../lib/text'
 import { Button, IconButton } from './Button'
 import styles from './Toast.module.css'
@@ -85,7 +86,7 @@ function ToastMessage({ message: { id, said, text, tone, action } }: { message: 
 
   return (
     <div
-      className={styles['toast']}
+      className={cx(styles['toast'], action && styles['offers'])}
       onPointerEnter={() => setHeld(true)}
       onPointerLeave={() => setHeld(false)}
       onFocus={() => setHeld(true)}

@@ -129,6 +129,23 @@ func (s *fakeStore) add(id, typ string, options map[string]string) string {
 	return id
 }
 
+// limited runs calls that get no answer, with a time limit for which a test can wait. All other calls keep the usual one,
+// because nobody knows how long a busy computer needs for an answer. Nothing else may call r meanwhile. An attempt to open
+// a connection that is still running has had its time, by the usual limit too.
+func limited(r *Runtime, limit time.Duration, calls func()) {
+	usual := r.limits.call
+	r.limits.call = limit
+	calls()
+	r.limits.call = usual
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, g := range r.generations {
+		if g.opening != nil {
+			g.opening.started = time.Time{}
+		}
+	}
+}
+
 // openOnly opens a connection and does nothing with it.
 func openOnly(r *Runtime, id string) error {
 	return r.use(context.Background(), id, func(context.Context, fs.Fs) error { return nil })

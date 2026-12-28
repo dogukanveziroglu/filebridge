@@ -103,9 +103,12 @@ type Transfer struct {
 	State  TransferState `json:"state"`
 	Reason *ErrorPayload `json:"reason"`
 	// Scanned is false while the folders are still being read, and Files and Bytes grow.
-	Scanned    bool       `json:"scanned"`
-	Files      FileCounts `json:"files"`
-	Bytes      ByteCounts `json:"bytes"`
+	Scanned bool       `json:"scanned"`
+	Files   FileCounts `json:"files"`
+	Bytes   ByteCounts `json:"bytes"`
+	// Originals is null for everything but a move to another connection. There, Files and Bytes count only
+	// the copy, and what was chosen goes to the trash when nothing is left to copy.
+	Originals  *Originals `json:"originals"`
 	Speed      int64      `json:"speed"` // bytes per second, 0 when unknown
 	ETA        *int64     `json:"eta"`   // seconds
 	Warnings   []string   `json:"warnings"`
@@ -131,6 +134,21 @@ type FileCounts struct {
 type ByteCounts struct {
 	Total int64 `json:"total"`
 	Done  int64 `json:"done"`
+}
+
+// Originals are the things that were chosen for a move to another connection. A folder counts as one.
+type Originals struct {
+	Total int64 `json:"total"`
+	// Done are those that went to the trash, with everything in them as it was copied.
+	Done int64 `json:"done"`
+	// Failed are those with an item of their own, which has no target. They have stayed where they were, or they are in the
+	// trash with something new in them; then the item has the place there. What is neither done nor failed when the
+	// transfer has ended has stayed, and the item of its copy says why.
+	Failed int64 `json:"failed"`
+	// Unclear are those of which nobody knows whether they have got to the trash. The list of the trash has them, so InTrash
+	// counts them too: putting one back is what finds it out.
+	Unclear int64 `json:"unclear"`
+	Bytes   int64 `json:"bytes"` // of the files in those that are certainly still in the trash
 }
 
 // ClearedTransfers is the answer to POST /v1/transfers/clear.
@@ -200,14 +218,16 @@ type TrashEntry struct {
 	Path       string     `json:"path"`
 	Place      string     `json:"place"`
 	Kind       *EntryKind `json:"kind"` // null if nobody knows
-	Size       *int64     `json:"size"` // only of a file
+	Size       *int64     `json:"size"` // of a file, or of all files in the original of a move to another connection
 	DeletedAt  time.Time  `json:"deleted_at"`
 	Transfer   string     `json:"transfer"` // the id of the transfer that has put it there, or ""
 	// Holds is how many other entries are inside of it. They go with it.
 	Holds int64 `json:"holds"`
 	// Replaced is true for the old version of a file whose name a copy has got. Otherwise somebody
-	// has deleted the thing.
+	// has deleted the thing, or moved it to another connection.
 	Replaced bool `json:"replaced"`
+	// MovedTo is where its copy went, if it was moved to another connection.
+	MovedTo *Location `json:"moved_to"`
 	// Restoring is true while a transfer is on its way that brings it back, and Erasing while one is
 	// that deletes it for good, by itself or with a folder around it.
 	Restoring bool `json:"restoring"`
@@ -218,6 +238,11 @@ type TrashEntry struct {
 	Incomplete bool `json:"incomplete"`
 	// Unclear is true if nobody knows whether it has got here, and whether all of it has.
 	Unclear bool `json:"unclear"`
+	// Unproven is true for the original of a move to another connection that was not found here as it was copied, or
+	// that was changed since. It is also true for everything around such a thing that was taken off this list.
+	// Something in it can be nowhere else, and Problem says why. An erase of everything leaves it. Somebody has to look
+	// at it and to choose it by itself.
+	Unproven bool `json:"unproven"`
 	// Problem is why the last try to put it back or to delete it for good has failed. If there is a Mark, it says what that is
 	// about too, also after other tries.
 	Problem *ErrorPayload `json:"problem"`
@@ -227,8 +252,8 @@ type TrashEntry struct {
 	Mark string `json:"mark"`
 }
 
-// Trash is one page of GET /v1/trash?connection=&before=&replaced=&cursor=, the newest first. The
-// first three are those of TrashFilter.
+// Trash is one page of GET /v1/trash?connection=&before=&replaced=&transfer=&cursor=, the newest first.
+// The first four are those of TrashFilter.
 type Trash struct {
 	Entries []TrashEntry `json:"entries"`
 	Next    *string      `json:"next"`
@@ -280,6 +305,8 @@ type TrashFilter struct {
 	Connection *string    `json:"connection,omitzero"`
 	Before     *time.Time `json:"before,omitzero"`   // only what was deleted before
 	Replaced   *bool      `json:"replaced,omitzero"` // true: only old versions; false: only what was deleted
+	// Transfer is the id of the transfer that has put them there. An empty one is refused, as for Connection.
+	Transfer *string `json:"transfer,omitzero"`
 }
 
 // AllTrash is everything in the trash that matches, as GET /v1/trash shows it with the same filter.

@@ -9,7 +9,7 @@ import { EngineProvider } from '../../engine/hooks'
 import type { EngineStore } from '../../engine/store'
 import type { FakeEngine } from '../../fake/engine'
 import { payload } from '../../fake/fail'
-import { daysAgo, type FakeNode, file, files, folder } from '../../fake/tree'
+import { daysAgo, type FakeFolder, type FakeNode, file, files, find, folder } from '../../fake/tree'
 import { signedIn } from '../../test/engine'
 
 const backup = 'c_k3v7m2q9ab4x'
@@ -396,13 +396,9 @@ test('what has turned out to be inside of an entry since the question does not g
   const [photos] = fake.trash.withIds([id])
   put(`${photos?.place}/b.jpg`)
   await answer('Delete for good')
-  expect((await within(screen.getByRole('dialog')).findByRole('alert')).textContent).toContain('look at the trash again')
+  await waitFor(() => expect(screen.getByRole('dialog').textContent).toMatch(/The trash has changed meanwhile\..*1 more thing .+ inside of it and goes too/))
   expect(erases()).toEqual([])
-
-  await answer('Keep it')
-  await waitFor(async () => expect((await row('photos')).textContent).toContain('1 other entry inside'))
-  await press('Delete for good')
-  expect(screen.getByRole('dialog').textContent).toMatch(/1 more thing .+ inside of it and goes too/)
+  expect((await screen.findByRole('row', { name: /^photos/, hidden: true })).textContent).toContain('1 other entry inside')
   await answer('Delete for good')
   await waitFor(() => expect(erases()).toHaveLength(1))
 })
@@ -422,7 +418,7 @@ test('if the answer is lost, nothing says that the thing stays, and the list say
   const said = await screen.findByText(/^The engine cannot be reached\..*Deleting for good may have started all the same, so look at the transfers/)
   expect(said.textContent).not.toContain('Nothing')
   // A second yes would need another question, with the numbers of then.
-  expect(screen.queryByRole('dialog')).toBeNull()
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   await waitFor(async () => expect((await row('a\\.txt')).textContent).toContain('being deleted for good'))
   expect(await screen.findByRole('group', { name: 'Deleting for good' })).toBeTruthy()
 })
@@ -571,4 +567,154 @@ test('only what is whole is put back', async () => {
   expect(await screen.findByText('Putting back 1 entry')).toBeTruthy()
   await work()
   expect(inTrash()).toEqual(['cache'])
+})
+
+const isFolder = (node: FakeNode | null | undefined): node is FakeFolder => node?.kind === 'folder'
+const contentsOf = (path: string) => {
+  const node = find(fake.connections.find(({ id }) => id === 'local')?.tree ?? folder(), path)
+  if (!isFolder(node)) throw new Error(`no folder ${path}`)
+  return node.children
+}
+
+/** Moves something in "srv" to another connection, to the end, and returns where the original is in the trash. */
+async function moveAway(name: string): Promise<string> {
+  const { id } = fake.transfers.create({ operation: 'move', sources: [{ connection: 'local', path: `srv/${name}` }], target: { connection: backup, path: '' } })
+  await work()
+  return fake.trash.placesOf(id)[0] ?? ''
+}
+const eraseAll = () => fake.transfers.eraseTrash({ all: { seen: fake.trash.page({}, null).totals?.seen ?? '' } })
+
+test('a question that is open says what the engine finds out meanwhile about an original, and begins again', async () => {
+  contentsOf('srv').set('plans', folder({ a: file(5) }))
+  const place = await moveAway('plans')
+  show()
+  await user.click(await row('plans'))
+  await press('Delete for good')
+  const before = screen.getByRole('dialog', { name: 'Delete "plans" for good?' }).textContent
+  expect(before).not.toMatch(/Look at this|meanwhile/)
+  // A script empties the trash, and the engine finds something that the copy does not have.
+  contentsOf(place).set('late.txt', file(7))
+  act(() => void eraseAll())
+  await work()
+  await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Look at this before you delete it:'))
+  const question = screen.getByRole('dialog', { name: 'Delete "plans" for good?' })
+  expect(question.textContent).toContain('"plans": Something in "srv/plans" may have been written after it was copied')
+  expect(question.textContent).toContain('The trash has changed meanwhile. This is what would go now.')
+  expect(question.textContent).toContain('It has 12 B.')
+  expect(document.activeElement).toBe(within(question).getByRole('button', { name: 'Keep it' }))
+  expect(contentsOf(place).has('late.txt')).toBe(true)
+  // Whoever has read that can still say yes.
+  await answer('Delete for good')
+  await work()
+  await waitFor(() => expect(inTrash()).toEqual([]))
+})
+
+test('a yes to an original of which the page has not heard yet that it has to be looked at deletes nothing', async () => {
+  contentsOf('srv').set('plans', folder({ a: file(5) }))
+  const place = await moveAway('plans')
+  show()
+  await user.click(await row('plans'))
+  await press('Delete for good')
+  let read = () => {}
+  const slow = new Promise<void>((resolve) => (read = resolve))
+  const trash = store.client.trash.bind(store.client)
+  vi.spyOn(store.client, 'trash').mockImplementation(async (...which) => {
+    await slow
+    return trash(...which)
+  })
+  contentsOf(place).set('late.txt', file(7))
+  act(() => void eraseAll())
+  await work()
+  await answer('Delete for good')
+  expect(erases()).toHaveLength(1) // that of somebody else
+  expect(screen.getByRole('dialog').textContent).not.toContain('Look at this')
+  read()
+  await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Look at this before you delete it:'))
+  expect(contentsOf(place).has('late.txt')).toBe(true)
+  await answer('Delete for good')
+  await waitFor(() => expect(erases()).toHaveLength(2))
+})
+
+test.each(['moved', 'deleted'])('what was taken off the list and can be nowhere else keeps the folder around it that was %s, and both questions say so', async (how) => {
+  contentsOf('srv').set('docs', folder({ a: file(5), log: folder({ b: file(3) }) }))
+  const place = await moveAway('docs/log')
+  contentsOf(place).set('late.txt', file(7))
+  act(() => void eraseAll())
+  await work()
+  if (how === 'moved') await moveAway('docs')
+  else fake.transfers.create({ operation: 'delete', sources: [{ connection: 'local', path: 'srv/docs' }] })
+  await work()
+  show()
+  await user.pointer({ keys: '[MouseRight]', target: await row('log') })
+  await user.click(screen.getByRole('menuitem', { name: 'Take off the list' }))
+  const question = screen.getByRole('dialog', { name: 'Take "log" off the list?' })
+  expect(question.textContent).toContain('Something in this can be nowhere else, and goes with what is around it in the trash. Look for it before you delete that for good:"srv/docs/log" is inside of "docs"')
+  await answer('Take off the list')
+  await waitFor(() => expect(screen.queryByRole('row', { name: /^log/ })).toBeNull())
+  // An erase of everything leaves it.
+  await waitFor(async () => expect((await row('docs')).textContent).toContain('Look at it before you delete it'))
+  await waitFor(() => expect(button('Empty the trash').getAttribute('aria-description')).toContain('you have to look at it first'))
+  await user.click(await row('docs'))
+  await press('Delete for good')
+  expect(screen.getByRole('dialog', { name: 'Delete "docs" for good?' }).textContent).toContain(
+    'Look at this before you delete it:"docs": "srv/docs/log" is inside of it, and may have something that is nowhere else.',
+  )
+})
+
+test('something that is around nothing, or that somebody has only deleted, is taken off the list as before', async () => {
+  contentsOf('srv').set('plans', folder({ a: file(5) }))
+  const place = await moveAway('plans')
+  contentsOf(place).set('late.txt', file(7))
+  act(() => void eraseAll())
+  await work()
+  show()
+  await user.dblClick(await row('plans'))
+  await answer('Take off the list')
+  expect(screen.getByRole('dialog', { name: 'Take "plans" off the list?' }).textContent).not.toContain('can be nowhere else')
+})
+
+test('an original that nobody could look at says so in its details too, without a problem', async () => {
+  contentsOf('srv').set('plans', folder({ a: file(5) }))
+  await moveAway('plans')
+  fake.trash.edit(() => ({ seal: '' }))
+  const page = store.client.trash.bind(store.client)
+  // An engine that has nothing to say about it.
+  vi.spyOn(store.client, 'trash').mockImplementation(async (...which) => {
+    const { entries, ...rest } = await page(...which)
+    return { ...rest, entries: entries.map((entry) => ({ ...entry, problem: null })) }
+  })
+  show()
+  await user.dblClick(await row('plans'))
+  expect(screen.getByRole('dialog', { name: 'plans' }).textContent).toContain(
+    'Look at it before you delete it: Nobody knows whether all of it has got here, so look at its old place too.',
+  )
+})
+
+test('the question before something goes off the list follows what the engine finds out', async () => {
+  const id = put('srv/a.txt')
+  fake.trash.setProblem(id, missing)
+  show()
+  await user.dblClick(await row('a\\.txt'))
+  await answer('Take off the list')
+  expect(screen.getByRole('dialog').textContent).toContain('Do this only if you have deleted it yourself.')
+  // Its disk is back, and another program has tried again.
+  fake.trash.setProblem(id, payload('remote_denied', 'permission denied'))
+  act(() => void document.dispatchEvent(new Event('visibilitychange')))
+  await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('What is still there takes up space'))
+  expect(screen.getByRole('dialog').textContent).not.toContain('deleted it yourself')
+})
+
+test('the question before something goes off the list says what has got around it since', async () => {
+  contentsOf('srv').set('docs', folder({ a: file(5), log: folder({ b: file(3) }) }))
+  const place = await moveAway('docs/log')
+  contentsOf(place).set('late.txt', file(7))
+  act(() => void eraseAll())
+  await work()
+  show()
+  await user.dblClick(await row('log'))
+  await answer('Take off the list')
+  expect(screen.getByRole('dialog', { name: 'Take "log" off the list?' }).textContent).not.toContain('is inside of')
+  act(() => void fake.transfers.create({ operation: 'delete', sources: [{ connection: 'local', path: 'srv/docs' }] }))
+  await work()
+  await waitFor(() => expect(screen.getByRole('dialog', { name: 'Take "log" off the list?' }).textContent).toContain('"srv/docs/log" is inside of "docs"'))
 })

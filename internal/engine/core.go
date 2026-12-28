@@ -227,15 +227,14 @@ func (t *transfers) exists(connection *string) error {
 	return nil
 }
 
-// Clear keeps what somebody may still have to look at: failures, warnings and transfers that
-// were cancelled.
+// Clear keeps what somebody may still have to look at.
 func (t *transfers) Clear(ctx context.Context) (removed int, err error) {
 	all, err := t.List(ctx)
 	if err != nil {
 		return 0, err
 	}
 	for _, one := range all {
-		if one.State != wire.TransferFinished || one.Files.Failed > 0 || len(one.Warnings) > 0 {
+		if !isWithoutProblem(one) {
 			continue
 		}
 		switch err := t.Remove(ctx, one.ID); {
@@ -246,6 +245,13 @@ func (t *transfers) Clear(ctx context.Context) (removed int, err error) {
 		}
 	}
 	return removed, nil
+}
+
+// isWithoutProblem is false for transfers with failures or warnings, and for those that have not ended or were
+// cancelled. An original that has not gone as it was copied is no failed file, so it counts by itself, and so
+// does one of which nobody knows where it is.
+func isWithoutProblem(t wire.Transfer) bool {
+	return t.State == wire.TransferFinished && t.Files.Failed == 0 && len(t.Warnings) == 0 && (t.Originals == nil || t.Originals.Failed == 0 && t.Originals.Unclear == 0)
 }
 
 func (c *realCore) Warnings() []string {

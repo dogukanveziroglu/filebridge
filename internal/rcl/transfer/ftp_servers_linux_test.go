@@ -17,3 +17,10 @@ func TestFTPServersEndWithTheTests(t *testing.T) {
 		})
 	}
 }
+
+func TestApacheEndsWithTheTests(t *testing.T) {
+	testssh.KillTests(t, func(kill func()) {
+		realApache(t)
+		kill()
+	})
+}

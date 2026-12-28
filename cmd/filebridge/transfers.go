@@ -21,8 +21,10 @@ func (a *app) transfersCommand() *cobra.Command {
 		Short: "List all transfers, or show one with what was not done",
 		Long: `List all transfers, the newest first. With an ID, show one transfer and the files that
 were skipped or have failed, with the reasons. Files that "filebridge cp --update" has found
-unchanged are only counted. If more files have got a new name than the warnings have room for,
-all of these are named too.
+unchanged are only counted. After a move to another connection, an original that has stayed where it
+was, or has something new in it, is among those that have failed. The end says how to delete the
+originals for good and how to put them back. If more files have got a new name than the warnings have
+room for, all of these are named too.
 
 With --json, the answers of the engine follow each other: first the transfer, then pages
 with the skipped and the failed files, if there are any.`,
@@ -47,9 +49,15 @@ with the skipped and the failed files, if there are any.`,
 				if err != nil || a.json {
 					return err
 				}
+				if t.State != wire.TransferActive {
+					a.warn(t.Warnings) // one can say that nobody knows yet where something is
+				}
 				// What the transfer does now can differ from what was asked, for example
 				// if it had already ended.
 				say(a.out, "%s: %s\n", t.ID, describeTransfer(t))
+				if t.Originals != nil && (t.State == wire.TransferPaused || t.State == wire.TransferCancelled) {
+					say(a.out, "%s\n", whereOriginalsAre(t))
+				}
 				return nil
 			},
 		}
@@ -79,9 +87,9 @@ later, however much of them has arrived.`),
 			Use:   "clear",
 			Short: "Remove all transfers from the list that have finished without a problem",
 			Long: `Remove all transfers from the list that have finished without a problem. Those that
-were cancelled, that have a warning or in which files have failed stay until they are removed
-with "filebridge transfers rm". Skipped files are no problem. No file is touched, and what a
-transfer has put into the trash can still be put back with "filebridge trash".`,
+were cancelled, that have a warning, or in which a file or an original has failed stay until they
+are removed with "filebridge transfers rm". Skipped files are no problem. No file is touched, and
+what a transfer has put into the trash can still be put back with "filebridge trash".`,
 			Args: usage(cobra.NoArgs),
 			RunE: func(cmd *cobra.Command, _ []string) error {
 				var cleared wire.ClearedTransfers
@@ -115,7 +123,7 @@ func (a *app) listTransfers(ctx context.Context) error {
 		// "finished" alone would look like a success.
 		state := strings.Join(append([]string{string(t.State)}, otherNumbers(t)...), ", ")
 		what, size := cmp.Or(string(t.Operation), string(wire.OperationCopy)), formatSize(t.Bytes.Total)
-		if !isCopy(t) {
+		if !copiesFiles(t) {
 			size = "-"
 		}
 		if t.Name != "" {
@@ -145,7 +153,7 @@ func (a *app) showProblems(ctx context.Context, id string) (t wire.Transfer, fai
 			return t, nil, err
 		}
 	}
-	if t.Files.Failed > 0 {
+	if t.Files.Failed > 0 || t.Originals != nil && t.Originals.Failed > 0 {
 		if failed, err = a.printItems(ctx, id, wire.ItemFailed); err != nil {
 			return t, nil, err
 		}
@@ -178,25 +186,44 @@ func (a *app) showTransfer(ctx context.Context, id string) (wire.Transfer, error
 	if t.Reason != nil {
 		a.explainTrust(&wire.Error{Code: t.Reason.Code, Message: t.Reason.Message, Details: t.Reason.Details})
 	}
-	a.sayWhatNext(t, failed)
-	return t, nil
+	return t, a.sayWhatNext(ctx, t, failed)
 }
 
 // sayWhatNext names the commands for what has failed and for what is in the trash.
-func (a *app) sayWhatNext(t wire.Transfer, failed []wire.TransferItem) {
+func (a *app) sayWhatNext(ctx context.Context, t wire.Transfer, failed []wire.TransferItem) error {
+	isOriginal := func(item wire.TransferItem) bool { return t.Originals != nil && item.Target == nil }
+	// The server has damaged a copy, and another try would leave that there as a file that exists already, see Service.Retry.
+	isDamaged := func(item wire.TransferItem) bool {
+		return item.Error != nil && item.Error.Code == wire.CodeChanged && copiesFiles(t) && !isOriginal(item) && (t.OnConflict == wire.Skip || t.OnConflict == wire.Update)
+	}
 	canHelp := func(item wire.TransferItem) bool {
-		if item.Error == nil || item.Error.Retryable {
+		if item.Error == nil || item.Error.Retryable { // such as a link in a folder, which somebody can take out
 			return true
 		}
 		switch item.Error.Code {
 		case wire.CodeCannotErase, wire.CodeCannotMove: // some things a server will never do
 			return false
-		case wire.CodeChanged: // and some somebody has to look at first, see Service.Retry
-			return t.Operation != wire.OperationErase && !(isCopy(t) && (t.OnConflict == wire.Skip || t.OnConflict == wire.Update))
+		case wire.CodeChanged: // and some somebody has to look at first
+			// The copy of an original that was changed does not get better by another try.
+			return t.Operation != wire.OperationErase && !isOriginal(item) && !isDamaged(item)
+		case wire.CodeNotCopied: // an original that waits for its files
+			return !slices.ContainsFunc(failed, isDamaged)
 		}
 		return true
 	}
-	if slices.ContainsFunc(failed, canHelp) {
+	// Nothing goes on after a cancellation.
+	canRetry := t.State != wire.TransferCancelled && slices.ContainsFunc(failed, canHelp)
+	areNamed := false // whether the line before is about the originals
+	var found originals
+	if t.Originals != nil && t.InTrash > 0 && hasEnded(t) {
+		var err error
+		if found, err = a.findOriginals(ctx, t); err != nil {
+			return err
+		}
+		// After a cancellation, one can still be on its way into the folder that somebody would delete by this advice.
+		areNamed = t.State == wire.TransferFinished && a.sayWhereOriginalsAre(ctx, t, found)
+	}
+	if canRetry {
 		say(a.out, "Try the failed %s again with: %s\n", things(t), a.command("transfers", "retry", t.ID))
 	}
 	if isCopy(t) {
@@ -207,22 +234,38 @@ func (a *app) sayWhatNext(t wire.Transfer, failed []wire.TransferItem) {
 			say(a.out, "The old versions of %s went to the trash. See what is there with: %s\n",
 				count(t.Files.Replaced, "file", "files"), a.command("trash", t.Target.Connection, "--replaced"))
 		}
-		return
+		return nil
 	}
 	if t.InTrash == 0 {
-		return
+		return nil
+	}
+	what, again := "it", "it"
+	if t.Originals != nil {
+		what, again = "the originals", "them"
+		if areNamed && !canRetry {
+			what = again
+		}
 	}
 	back := a.command("transfers", "restore", t.ID)
-	if t.State != wire.TransferFinished && t.State != wire.TransferCancelled {
-		say(a.out, "To put it back, first end the transfer with: %s\n", a.command("transfers", "cancel", t.ID))
-		say(a.out, "Then put it back with: %s\n", back)
-		return
+	if !hasEnded(t) {
+		say(a.out, "To put %s back, first end the transfer with: %s\n", what, a.command("transfers", "cancel", t.ID))
+		say(a.out, "Then put %s back with: %s\n", again, back)
+		return nil
 	}
-	say(a.out, "Put it back with: %s\n", back)
+	if n := len(found.unproven); n > 0 && n < len(found.entries) {
+		// The reasons say to put one of them back. The others went as they were copied, and can stay where they are.
+		say(a.out, "To put back only what somebody has to look at, use: %s\n", a.commandFor(found.unproven, "trash", "restore"))
+		if n > mostNames {
+			say(a.out, "The IDs are in: %s\n", a.command("trash", "--transfer", t.ID))
+		}
+		what = "all originals"
+	}
+	say(a.out, "Put %s back with: %s\n", what, back)
+	return nil
 }
 
 func things(t wire.Transfer) string {
-	if isCopy(t) {
+	if copiesFiles(t) {
 		return "files"
 	}
 	return "entries"

@@ -1,21 +1,22 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { showBlocking } from '../../app/blocked'
 import { navigate, stay } from '../../app/router'
 import { Button, IconButton } from '../../components/Button'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
-import { toastError } from '../../components/Toast'
+import { toast, toastError } from '../../components/Toast'
 import { TrustDialog } from '../../components/TrustDialog'
 import type { EngineClient } from '../../engine/client'
 import { isAbort, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
+import { readUntilAnswered } from '../../engine/reading'
 import { needsUser } from '../../engine/store'
 import type { Challenge, Transfer, Trash } from '../../engine/types'
 import type { IconName } from '../../icons/Icon'
-import { formatCount } from '../../lib/format'
+import { formatCount, plural } from '../../lib/format'
 import { useMediaQuery } from '../../lib/media'
 import { stepsTo } from '../files/place'
 import { openQuestion } from './question'
-import { cancelText, connectionsOf, countOf, hasEnded, needsALook, oldVersionsOf, pauseNote } from './words'
+import { cancelText, connectionsOf, countOf, failedOf, hasEnded, isOnlyLate, needsALook, oldVersionsOf, pauseNote, unsettledOf } from './words'
 
 type ActionName = 'pause' | 'resume' | 'cancel' | 'retry' | 'open' | 'remove' | 'solve' | 'restore'
 
@@ -49,6 +50,8 @@ export function Actions({
   const [seen, setSeen] = useState<string | null>(null)
   const { id, operation, state, reason, files, in_trash: inTrash } = transfer
   const ended = hasEnded(transfer)
+  const failed = failedOf(transfer)
+  const isLate = useIsLate(transfer)
   const narrow = useMediaQuery('(max-width: 719px)')
   // The transfer can end while the question is open, and then there is nothing to cancel. The
   // question must not come back by itself either, when failed files are tried again.
@@ -64,16 +67,25 @@ export function Actions({
       .finally(() => setBusy(null))
   }
   const putBack = async () => {
+    const isStillHere = stay()
+    const unsettled = unsettledOf(transfer)
     const back = await store.restoreTransfer(id)
-    onRestoring?.(back)
+    // The new transfer does not have what is still on its way into the trash.
+    if (unsettled !== null) toast({ text: `Not everything can be put back yet. ${unsettled}`, tone: 'danger' })
+    if (isStillHere()) onRestoring?.(back)
   }
   const remove = async () => {
+    const isStillHere = stay()
     await store.removeTransfer(id)
-    onRemoved?.()
+    if (isStillHere()) onRemoved?.()
   }
   // What has failed can be something else by now than what the user has agreed to, and nobody can undo it.
   // So it is chosen again there, and the question has the present numbers.
   const openTrash = async () => {
+    if (operation !== 'erase') {
+      navigate('trash', { connection: transfer.sources[0]?.connection })
+      return
+    }
     const [connection, ...others] = connectionsOf(transfer)
     const only = others.length === 0 ? connection : undefined
     const isHere = stay()
@@ -106,24 +118,24 @@ export function Actions({
         (reason?.code === 'trust_required'
           ? button('solve', 'key', 'Review the server key', () => run('solve', review))
           : button('solve', 'refresh', 'Try again', () => run('solve', () => store.resumeTransfer(id))))}
-      {files.failed > 0 &&
+      {failed > 0 &&
         state !== 'cancelled' &&
         (!compact || ended) &&
-        (operation === 'erase'
+        (operation === 'erase' || isLate
           ? button('open', 'right', 'Open the trash', () => run('open', openTrash))
-          : button('retry', 'refresh', `Retry the ${files.failed === 1 ? 'one' : formatCount(files.failed)} that failed`, () =>
+          : button('retry', 'refresh', `Retry the ${failed === 1 ? 'one' : formatCount(failed)} that failed`, () =>
               run('retry', () => store.retryTransfer(id)),
             ))}
       {/* A copy cannot be undone as a whole: the old files would come back beside the new ones. */}
       {ended && files.replaced > 0 && button('open', 'right', 'Old versions', () => navigate('trash', oldVersionsOf(transfer)), oldVersionsTip)}
-      {ended && inTrash > 0 && button('restore', 'putBack', 'Put back', () => run('restore', putBack))}
+      {ended && inTrash > 0 && button('restore', 'putBack', transfer.originals === null ? 'Put back' : 'Put the originals back', () => run('restore', putBack))}
       {!ended &&
         (state === 'paused'
           ? button('resume', 'play', 'Resume', () => run('resume', () => store.resumeTransfer(id)))
           : button('pause', 'pause', 'Pause', () => run('pause', () => store.pauseTransfer(id)), pauseNote(transfer)))}
       {ended
         ? button('remove', 'close', 'Remove from the list', () => {
-            if (files.failed > 0 || needsALook(transfer)) setAsking('remove')
+            if (failed > 0 || needsALook(transfer)) setAsking('remove')
             else run('remove', remove)
           })
         : button('cancel', 'stop', 'Cancel', () => setAsking('cancel'))}
@@ -151,8 +163,8 @@ export function Actions({
           onClose={() => setAsking(null)}
         >
           <p>
-            {files.failed > 0
-              ? `${formatCount(files.failed)} of ${countOf(transfer, files.total)} failed. ` +
+            {failed > 0
+              ? `${whatFailed(transfer)} failed. ` +
                 (operation === 'erase'
                   ? 'The page “Trash” has the reasons too.'
                   : 'Only this list says which ones, and that goes away with it.')
@@ -179,6 +191,37 @@ export function Actions({
       )}
     </>
   )
+}
+
+/**
+ * Whether another try would do nothing, because all that has failed are originals in the trash that somebody has to
+ * look at first. One of them can also be there without anybody having seen it, and then a try looks again.
+ */
+function useIsLate(transfer: Transfer): boolean {
+  const { client } = useEngine()
+  const { id, originals, finished_at: end } = transfer
+  const [open, setOpen] = useState<string | null>(null)
+  // After another try it can be another original, or the same one for another reason.
+  const which = isOnlyLate(transfer) ? `${id} ${originals?.failed} ${end}` : null
+  useEffect(() => {
+    if (which === null) return
+    return readUntilAnswered(async (signal) => {
+      const { items } = await client.transferItems(id, { state: 'failed' }, signal)
+      if (!signal.aborted && items.some(({ error }) => error?.code !== 'changed')) setOpen(which)
+    })
+  }, [client, id, which])
+  return which !== null && which !== open
+}
+
+/** "2 of 40 files", "1 of 3 originals", or both. */
+function whatFailed(transfer: Transfer): string {
+  const { files, originals } = transfer
+  return [
+    files.failed > 0 && `${formatCount(files.failed)} of ${countOf(transfer, files.total)}`,
+    originals !== null && originals.failed > 0 && `${formatCount(originals.failed)} of ${plural(originals.total, 'original')}`,
+  ]
+    .filter(Boolean)
+    .join(' and ')
 }
 
 /**

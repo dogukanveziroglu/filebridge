@@ -8,7 +8,7 @@ import { formatBytes, formatTime, plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
 import { baseName, parentOf, placeName } from '../transfers/words'
 import styles from './Trash.module.css'
-import { isBusy } from './words'
+import { isBusy, isMissing, lookFirst, whyUnproven } from './words'
 
 /** Everything about one entry. Its place counts most when filebridge cannot put it back. */
 export function EntryDialog({
@@ -30,12 +30,13 @@ export function EntryDialog({
   onClose: () => void
 }) {
   const { data: transfers } = useTransfers()
-  const { connection, path, place, kind, size, deleted_at: time, transfer, replaced, restoring, incomplete, problem } = entry
+  const { connection, path, place, kind, size, deleted_at: time, transfer, replaced, restoring, incomplete, unclear, unproven, problem, moved_to: movedTo } = entry
   const facts: [string, string][] = [
     ['Was in', placeName({ connection, path: parentOf(path) }, connections)],
     ['Is now in', placeName({ connection, path: parentOf(place) }, connections)],
-    [replaced ? 'Replaced' : 'Deleted', formatTime(time)],
-    ...(kind === 'file' ? [['Size', formatBytes(size)] satisfies [string, string]] : []),
+    [replaced ? 'Replaced' : movedTo ? 'Moved' : 'Deleted', formatTime(time)],
+    // Of a folder, only the originals of a move were counted.
+    ...(kind === 'file' || size !== null ? [['Size', formatBytes(size)] satisfies [string, string]] : []),
   ]
   const busy = isBusy(entry)
   return (
@@ -66,16 +67,24 @@ export function EntryDialog({
       </dl>
       {isGone && <p>It is not in the trash any more.</p>}
       {!isGone && busy && <p>{restoring ? 'It is on its way back.' : 'It is being deleted for good.'}</p>}
+      {movedTo && (
+        <p>
+          This is the original of something that was moved.
+          {!unproven && ` Its copy went to "${visibleText(placeName(movedTo, connections))}" and was verified then.`}
+        </p>
+      )}
       {!isGone && !busy && <State entry={entry} />}
+      {/* If it is unclear, that has been said already. */}
+      {!isGone && !busy && unproven && !problem && !unclear && <p>{`${lookFirst}: ${whyUnproven(entry)}`}</p>}
       {!isGone && !busy && problem && (
         <div className={styles['problem']}>
-          <h3>The last try has failed: {errorTitle(problem)}</h3>
+          <h3>{unproven && !isMissing(entry) ? lookFirst : `The last try has failed: ${errorTitle(problem)}`}</h3>
           <p className="server-text">{sentence(problem.message)}</p>
           {problem.code === 'cannot_erase' && !problem.retryable && <p>You can delete it there with another program, and then take it off the list.</p>}
           <Button onClick={onForget}>Take off the list</Button>
         </div>
       )}
-      {transfers?.some(({ id }) => id === transfer) && <a {...linkTo('transfers', { id: transfer })}>{replaced ? 'Show the copy that has replaced it' : 'Show the transfer that has deleted it'}</a>}
+      {transfers?.some(({ id }) => id === transfer) && <a {...linkTo('transfers', { id: transfer })}>{replaced ? 'Show the copy that has replaced it' : movedTo ? 'Show the move' : 'Show the transfer that has deleted it'}</a>}
     </Dialog>
   )
 }

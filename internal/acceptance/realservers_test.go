@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -208,6 +209,7 @@ type realProcess struct {
 func (r *realProcess) start() bool {
 	r.t.Helper()
 	r.command = exec.Command(r.program, r.args...)
+	testssh.EndWithTests(r.command) // Samba and vsftpd would end by themselves, and others would not
 	var err error
 	if r.input, err = r.command.StdinPipe(); err == nil { // Samba ends when this does
 		err = r.command.Start()
@@ -315,6 +317,35 @@ func TestLinksAreNotReplacedOnRealServers(t *testing.T) {
 			} else if after[entry.Place] != before[name] {
 				t.Errorf("%s was %s, and is %s in the trash", name, before[name], after[entry.Place])
 			}
+		}
+	})
+}
+
+// Another program has put a file of the same size at the place of something in the trash, which was deleted or replaced. Only the
+// time tells the two apart, and not every server has that in its lists. The file goes only if somebody chooses it who can have
+// seen it.
+func TestAnotherFileInTheTrashOfRealServers(t *testing.T) {
+	atEveryRealServer(t, func(t *testing.T, p *place, _ realServer) {
+		source := onThisComputer(p.engine, t.TempDir())
+		put(t, source.root, map[string]string{"replaced": "a new one"})
+		put(t, p.root, map[string]string{"docs/deleted": "12345", "docs/replaced": "12345"})
+		p.whole(p.remove(p.sources("docs/deleted")...), 1)
+		if tr := p.finished(p.copy(wire.Replace, p.at("docs"), source.at("replaced"))); tr.Files.Replaced != 1 {
+			t.Fatalf("%s", summary(tr))
+		}
+		for _, name := range []string{"docs/deleted", "docs/replaced"} {
+			entry, _ := p.thingInTrash(name)
+			put(t, p.root, map[string]string{entry.Place: "other"})
+			later := past.Add(time.Hour)
+			if err := os.Chtimes(p.disk(entry.Place), later, later); err != nil {
+				t.Fatal(err)
+			}
+			p.notGone(p.erase(entry), 1, wire.CodeChanged)
+			if text := readFile(t, p.disk(entry.Place)); text != "other" {
+				t.Errorf("%s: %q is there", name, text)
+			}
+			entry, _ = p.thingInTrash(name)
+			p.gone(p.erase(entry), entry)
 		}
 	})
 }

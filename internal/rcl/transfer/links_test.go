@@ -58,7 +58,7 @@ func TestMoveOfALinkThatTheServerFollows(t *testing.T) {
 		want := tree(t, to.root)
 		for name, kind := range map[string]wire.EntryKind{"to films": wire.Folder, "to film": wire.File} {
 			m := newMove(to, name, "new/"+name, kind)
-			err := files.Move(t.Context(), m)
+			err := moveAsForetold(t, files, to.root, m)
 			if habit == testssh.Honest {
 				if err != nil {
 					t.Errorf("%s: %v", name, err)
@@ -76,7 +76,7 @@ func TestMoveOfALinkThatTheServerFollows(t *testing.T) {
 			}
 		}
 		for name, kind := range map[string]wire.EntryKind{"films": wire.Folder, "film": wire.File} {
-			if err := files.Move(t.Context(), newMove(to, name, "new/"+name, kind)); err != nil {
+			if err := moveAsForetold(t, files, to.root, newMove(to, name, "new/"+name, kind)); err != nil {
 				t.Errorf("habit %d, %s is no link: %v", habit, name, err)
 			}
 			for path, content := range want {

@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from '@playwright/test'
+import type { FakeNode } from '../src/fake/tree'
 
 // Copying, moving and deleting, with the fake engine. The unit tests know every case; these prove that a real browser
 // comes from one pane to the other and through the life of a transfer.
@@ -136,9 +137,9 @@ test('one entry goes for good, and then everything that a connection has in the 
 
   await page.getByRole('button', { name: 'All connections' }).click()
   await page.getByRole('menuitemradio', { name: 'This computer' }).click()
-  await expect(entries.getByRole('row')).toHaveCount(6) // with the header
+  await expect(entries.getByRole('row')).toHaveCount(7) // with the header
   await page.getByRole('button', { name: 'Empty the trash' }).press('Enter')
-  const all = page.getByRole('dialog', { name: 'Delete 5 things for good?' })
+  const all = page.getByRole('dialog', { name: 'Delete 6 things for good?' })
   await expect(all).toContainText('This empties the trash of "This computer". Old versions of files that were replaced stay there.')
   await expect(all).toContainText('Nobody has counted the other 2, such as folders.')
   await expect(all.getByRole('button', { name: 'Keep them' })).toBeFocused()
@@ -260,13 +261,17 @@ declare const fake: {
   offline: boolean
   transfers: {
     create: (request: unknown, bytesPerSecond?: number) => unknown
-    list: () => { operation: string }[]
+    list: () => { id: string; operation: string }[]
     restoreTrash: (ids: string[]) => { id: string }
     eraseTrash: (request: { ids: string[] }) => unknown
     control: (id: string, action: string) => unknown
+    step: (seconds: number) => void
   }
-  trash: { page: (filter: { connection?: string; replaced?: boolean }, cursor: null) => { entries: { id: string; path: string }[] } }
-  connections: { id: string; fails?: [code: string, message: string] }[]
+  trash: {
+    page: (filter: { connection?: string; replaced?: boolean }, cursor: null) => { entries: { id: string; path: string }[] }
+    placesOf: (transfer: string) => string[]
+  }
+  connections: { id: string; fails?: [code: string, message: string]; tree: FakeNode }[]
 }
 
 const erases = (page: Page) => page.evaluate(() => fake.transfers.list().filter(({ operation }) => operation === 'erase').length)
@@ -320,7 +325,7 @@ test('a double click does not agree to numbers that have just changed', async ({
   })
   await expect(holiday).toContainText('being put back')
   await page.getByRole('button', { name: 'Empty the trash' }).press('Enter')
-  const old = page.getByRole('dialog', { name: 'Delete 4 things for good?' })
+  const old = page.getByRole('dialog', { name: 'Delete 5 things for good?' })
   await expect(old).toContainText('This does not touch 1 other thing')
   await page.evaluate((id) => fake.transfers.control(id, 'cancel'), restore)
 
@@ -328,7 +333,7 @@ test('a double click does not agree to numbers that have just changed', async ({
   const { x, y } = await middleOf(old.getByRole('button', { name: 'Delete for good' }))
   // Whoever has read the first question may click on it.
   await page.waitForTimeout(600)
-  const now = page.getByRole('dialog', { name: 'Delete 5 things for good?' })
+  const now = page.getByRole('dialog', { name: 'Delete 6 things for good?' })
   await doubleClick(page, x, y, now)
   await expect(now).toContainText('The trash has changed meanwhile.')
   await now.getByRole('button', { name: 'Keep them' }).press('Enter')
@@ -556,4 +561,71 @@ test('a warning that comes later leaves the focus in sight', async ({ page }) =>
   })
   await expect(page.getByText('This one is new.')).toBeVisible()
   await isInSight()
+})
+
+test('things move to another connection, come back with one key, and go for good after a question', async ({ page }) => {
+  await page.goto(`/files?${new URLSearchParams({ left: 'local:home/user/Documents', right: target })}`)
+  await expect(row(page, 'Right', '2023 Garden')).toBeVisible()
+  const move = async () => {
+    await row(page, 'Left', 'Çalışma notları').click()
+    await row(page, 'Left', 'empty.txt').click({ modifiers: ['ControlOrMeta'] })
+    await pane(page, 'Left').getByRole('button', { name: 'Move to Backup server: photos' }).click()
+  }
+  const line = page.getByRole('group', { name: 'Last move' })
+  // The engine stands still at the look at the originals, until somebody has seen it.
+  const goOn = await page.evaluateHandle(() => {
+    const { transfers } = fake
+    const step = transfers.step.bind(transfers)
+    transfers.step = (seconds) => {
+      if (!document.querySelector('main')?.textContent?.includes('Looking at the originals once more')) step(seconds)
+    }
+    return () => (transfers.step = step)
+  })
+  await move()
+  await expect(line).toContainText('All files are copied. Looking at the originals once more')
+  await expect(line.getByRole('progressbar')).not.toHaveAttribute('aria-valuenow', '100')
+  await goOn.evaluate((go) => go())
+  await expect(line).toContainText(/2 entries moved\. The originals \(90\.5 kB\) are in the trash/)
+  await expect(row(page, 'Left', 'Çalışma notları')).toHaveCount(0)
+  await expect(row(page, 'Right', 'Çalışma notları')).toBeVisible()
+
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(page.getByRole('group', { name: 'Last restore' })).toContainText('2 entries put back. The copies are still in "Backup server: photos".')
+  await expect(row(page, 'Left', 'Çalışma notları')).toBeVisible()
+
+  await move()
+  await expect(line).toContainText('2 entries moved, with warnings.') // the copies have other names
+  // In a narrow window, all buttons of the line can still be reached.
+  await page.setViewportSize({ width: 700, height: 800 })
+  await expect(line.getByRole('button', { name: 'Put the originals back' })).toBeInViewport({ ratio: 1 })
+  await expect(line.getByRole('button', { name: 'Hide this line' })).toBeInViewport({ ratio: 1 })
+  await line.getByRole('button', { name: 'Delete the originals…' }).click()
+  const question = page.getByRole('dialog', { name: 'Delete 2 things for good?' })
+  await expect(question).toContainText('They were moved from "This computer: home/user/Documents" to "Backup server: photos".')
+  await expect(question.getByRole('button', { name: 'Keep them' })).toBeFocused()
+  await question.getByRole('button', { name: 'Delete for good' }).press('Enter')
+  await expect(line).toContainText('Nothing is left to put back')
+})
+
+test('an original that somebody has written into stays, and a narrow window shows all of the reason', async ({ page }) => {
+  await page.goto(`/files?${new URLSearchParams({ left: 'local:home/user/Documents', right: target })}`)
+  await expect(row(page, 'Right', '2023 Garden')).toBeVisible()
+  await row(page, 'Left', 'Çalışma notları').click()
+  await pane(page, 'Left').getByRole('button', { name: 'Move to Backup server: photos' }).click()
+  const line = page.getByRole('group', { name: 'Last move' })
+  await expect(line).toContainText('1 entry moved. The original')
+  await page.evaluate(() => {
+    const [place = ''] = fake.trash.placesOf(fake.transfers.list()[0]?.id ?? '')
+    let at: FakeNode | undefined = fake.connections[0]?.tree
+    for (const name of place.split('/')) at = at?.kind === 'folder' ? at.children.get(name) : undefined
+    if (at?.kind === 'folder') at.children.set('late.txt', { kind: 'file', size: 3, mtime: null })
+  })
+  await page.setViewportSize({ width: 390, height: 800 })
+  await line.getByRole('button', { name: 'Delete the originals…' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete for good' }).press('Enter')
+  const message = page.getByText(/^Deleting for good has failed for 1 entry: .* choose it again if you do not need that\.$/)
+  await expect(message).toBeInViewport({ ratio: 1 })
+  expect(await message.evaluate((text) => text.scrollHeight - text.clientHeight)).toBe(0)
+  await expect(page.getByRole('button', { name: 'Close this message' })).toBeInViewport({ ratio: 1 })
+  await expect(page.getByText('Look at the originals in the trash before you delete them for good.')).toBeVisible()
 })

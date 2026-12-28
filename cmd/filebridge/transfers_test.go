@@ -23,7 +23,7 @@ type fakeQueue struct {
 	mu        sync.Mutex
 	steps     []wire.Transfer               // the last one stays
 	pages     map[string]wire.TransferItems // by state and cursor
-	trash     map[string]wire.Trash         // by connection, "deleted" or "replaced" if only that is asked for, and cursor
+	trash     map[string]wire.Trash         // by connection, "deleted" or "replaced" and "of" a transfer if only that is asked for, and cursor
 	which     wire.TrashFilter              // by the last Trash
 	erases    []wire.EraseTrash
 	forget    *wire.ForgetTrash
@@ -819,7 +819,10 @@ func (q *fakeQueue) Trash(_ context.Context, which wire.TrashFilter, cursor stri
 		connection = *which.Connection
 	}
 	if which.Replaced != nil {
-		connection += " " + whatHappened(*which.Replaced)
+		connection += map[bool]string{false: " deleted", true: " replaced"}[*which.Replaced]
+	}
+	if which.Transfer != nil {
+		connection += " of " + *which.Transfer
 	}
 	return q.trash[connection+cursor], nil
 }

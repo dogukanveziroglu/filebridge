@@ -24,6 +24,7 @@ const (
 	CodeInUse              Code = "in_use"
 	CodeExists             Code = "exists"
 	CodeChanged            Code = "changed"
+	CodeNotCopied          Code = "not_copied" // so the original has stayed
 	CodeCannotMove         Code = "cannot_move"
 	CodeCannotErase        Code = "cannot_erase"
 	CodeOptionInvalid      Code = "option_invalid"
@@ -55,7 +56,7 @@ func (c Code) Status() int {
 		return http.StatusMisdirectedRequest
 	case CodeNotFound, CodePathNotFound:
 		return http.StatusNotFound
-	case CodeTrustRequired, CodeNotAFolder, CodeStoreUninitialised, CodeInUse, CodeExists, CodeChanged:
+	case CodeTrustRequired, CodeNotAFolder, CodeStoreUninitialised, CodeInUse, CodeExists, CodeChanged, CodeNotCopied:
 		return http.StatusConflict
 	case CodeOptionInvalid, CodeOptionDenied, CodeSetupRequired, CodeCannotMove, CodeCannotErase:
 		return http.StatusUnprocessableEntity

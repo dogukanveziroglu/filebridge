@@ -4,6 +4,7 @@ import type { Sort } from '../../components/VirtualList'
 import { type Folder, type FolderView, useFolder } from '../../engine/folder'
 import { useConnections, useEngineState, useTransfers } from '../../engine/hooks'
 import type { Connection, Location, Transfer } from '../../engine/types'
+import { copiesFiles, unsettledOf } from '../transfers/words'
 import { cameFrom, follow, isWithin, placeAt, placeText, readPlace, type Side, startOf, step, visit } from './place'
 import { keyFor, type Leaving, leavingFrom, markLeaving, nameOrder, type Row, sortRows, toRows, type Visible, visibleRows } from './rows'
 import type { SavedPane } from './saved'
@@ -233,12 +234,19 @@ function changing(place: Location | null, transfers: readonly Transfer[] | null)
   )
 }
 
-/** Those that have ended, as one text. A step can still be finished after its transfer was cancelled. */
+/** Whether something has left its place already, or can have left it. */
+const hasTaken = (transfer: Transfer) =>
+  transfer.in_trash > 0 || unsettledOf(transfer) !== null || (transfer.operation === 'move' && !copiesFiles(transfer) && transfer.files.done > 0)
+
+/**
+ * Those that have ended, as one text. A step can still be finished after its transfer was cancelled. One that is paused or
+ * waits, perhaps for days, is like that too if it has taken something away.
+ */
 function endedIn(place: Location | null, transfers: readonly Transfer[] | null): string | null {
   if (!place || !transfers) return null
   return changing(place, transfers)
-    .filter(({ finished_at }) => finished_at !== null)
-    .map(({ id, finished_at, files }) => `${id} ${finished_at} ${files.done}`)
+    .filter((transfer) => transfer.finished_at !== null || (transfer.state !== 'active' && hasTaken(transfer)))
+    .map(({ id, finished_at, files, originals }) => `${id} ${finished_at} ${files.done} ${(originals?.done ?? 0) + (originals?.failed ?? 0)}`)
     .join()
 }
 

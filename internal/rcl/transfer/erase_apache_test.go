@@ -33,6 +33,7 @@ func realApache(t testing.TB) *davServer {
 		t.Fatal(err)
 	}
 	command := exec.Command(program, "-X", "-f", config)
+	testssh.EndWithTests(command)
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}

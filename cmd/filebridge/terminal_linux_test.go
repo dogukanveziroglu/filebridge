@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -180,17 +182,17 @@ func TestEraseAtTheTerminal(t *testing.T) {
 		question   string
 	}{
 		{"everything", "empty", wire.TrashTotals{Things: 43, Replaced: 42, Bytes: 12 << 20, Unsized: 40, Holds: 12, Left: 5},
-			"This deletes 43 things of all connections for good: 1 that was deleted and 42 old versions of files. The files have 12.0 MiB; nobody has counted what is in 40 more things, such as folders.\n" +
+			"This deletes 43 things of all connections for good: 1 that was deleted or moved and 42 old versions of files. The files have 12.0 MiB; nobody has counted what is in 40 more things, such as folders.\n" +
 				"12 more things of the list are inside of that and go too. Old versions of files go with their folder as well.\n" +
-				"5 things stay in the trash: another transfer works with them, or nobody knows whether all of them is there.\n" + end},
+				"5 things stay in the trash: another transfer works with them, nobody knows whether all of them is there, or something in them may have been written after they were copied to another connection.\n" + end},
 		{"only files", "empty c_1", wire.TrashTotals{Things: 1, Bytes: 2048}, "This deletes 1 thing of c_1 for good. The files have 2.0 KiB.\n" + end},
 		{"only folders", "empty --older-than 2w", wire.TrashTotals{Things: 2, Unsized: 2, Holds: 1},
-			"This deletes 2 things of all connections for good, only what was deleted or replaced more than 2 weeks ago. Nobody has counted how much that is.\n1 more thing of the list is inside of that and goes too. Old versions of files go with their folder as well.\n" + end},
+			"This deletes 2 things of all connections for good, only what was deleted, moved or replaced more than 2 weeks ago. Nobody has counted how much that is.\n1 more thing of the list is inside of that and goes too. Old versions of files go with their folder as well.\n" + end},
 		{"of this computer", "empty local --older-than 1d", wire.TrashTotals{Things: 1, Bytes: 2048},
-			"This deletes 1 thing of this computer for good, only what was deleted or replaced more than 1 day ago. The files have 2.0 KiB.\n" + end},
+			"This deletes 1 thing of this computer for good, only what was deleted, moved or replaced more than 1 day ago. The files have 2.0 KiB.\n" + end},
 		{"an old version", "empty local --replaced", wire.TrashTotals{Things: 1, Replaced: 1, Bytes: 2048}, "This deletes 1 old version of a file of this computer for good. The files have 2.0 KiB.\n" + end},
 		{"chosen ones", "delete e_1 e_3 e_2 e_1", wire.TrashTotals{},
-			"This deletes 3 things for good: 2 that were deleted and 1 old version of a file. The files have 4.0 KiB; nobody has counted what is in 1 more thing, such as folders.\n" +
+			"This deletes 3 things for good: 2 that were deleted or moved and 1 old version of a file. The files have 4.0 KiB; nobody has counted what is in 1 more thing, such as folders.\n" +
 				"  c_1:docs/, deleted 2026-12-24 17:00:00 (2 more things of this list are inside of it)\n  c_1:a\\u202e.txt, replaced 2026-12-24 17:00:00\n" +
 				"  c_1:c, deleted 2026-12-23 17:00:00 (nobody knows whether all of it is there)\n" +
 				"2 more things of the list are inside of that and go too. Old versions of files go with their folder as well.\n" + end},
@@ -210,7 +212,13 @@ func TestEraseAtTheTerminal(t *testing.T) {
 			if !strings.Contains(r.errOut, test.question) {
 				t.Errorf("%s: the question is\n%s\nwant\n%s", test.name, r.errOut, test.question)
 			}
-			if agrees != (len(f.queue.erases) == 1) || agrees != (r.code == exitOK) {
+			want := exitError
+			if agrees && test.totals.Left > 0 {
+				want = exitSkipped
+			} else if agrees {
+				want = exitOK
+			}
+			if agrees != (len(f.queue.erases) == 1) || r.code != want {
 				t.Errorf("%s, %q: got %+v, sent %+v", test.name, typed, r, f.queue.erases)
 			}
 			// The engine has to know what the user has agreed to.
@@ -304,6 +312,191 @@ func TestEraseWithThousandsOfNews(t *testing.T) {
 	}
 }
 
+// What has something new in it can be the only version. Whoever has chosen it together with many others has to read that
+// before he agrees.
+func TestWhatIsNewComesFirstInTheQuestion(t *testing.T) {
+	day := time.Date(2026, 12, 24, 17, 0, 0, 0, time.Local)
+	isNew := &wire.ErrorPayload{Code: wire.CodeChanged, Message: "something in it may have been written after it was copied"}
+	line := func(id string, e wire.TrashEntry, where string) string {
+		return fmt.Sprintf("  c_1:docs/%s/, %smoved 2026-12-24 17:00:00 (%s)\n", id, where, e.Problem.Message)
+	}
+	var entries []wire.TrashEntry
+	var ids []string
+	first := ""
+	add := func(e wire.TrashEntry) wire.TrashEntry {
+		e.DeletedAt = day
+		entries, ids = append(entries, e), append(ids, e.ID)
+		return e
+	}
+	for i := range 12 {
+		add(binned(fmt.Sprint("m_", i), fmt.Sprint("many/", i), wire.File, ptr(int64(1))))
+	}
+	for i := range 11 { // more than a text names otherwise
+		id := fmt.Sprint("n_", i)
+		e := lookedAt(movedAway(id, "docs", id, wire.Folder), true, wire.CodeChanged, isNew.Message)
+		if i%2 == 1 {
+			e.Problem = &wire.ErrorPayload{Code: wire.CodeRemoteUnreachable, Message: "nobody could look at its copy"}
+		}
+		first += line(id, add(e), "")
+	}
+	around := binned("e_1", "old", wire.Folder, nil)
+	around.Holds, around.DeletedAt = 2, day
+	inside, quiet := movedAway("e_2", "docs", "log", wire.Folder), movedAway("e_3", "docs", "quiet", wire.File)
+	inside.Unproven, inside.Problem, inside.DeletedAt, inside.Place, quiet.Place = true, isNew, day, around.Place+"/bin/log", around.Place+"/bin/quiet"
+	elsewhere := inside
+	elsewhere.ID, elsewhere.Path, elsewhere.Connection = "e_4", "docs/elsewhere", "c_2"
+
+	const warning = "What is in that was not copied."
+	move := between(wire.TransferFinished, 120, 3)
+	move.Warnings = []string{warning}
+	for _, test := range []struct {
+		name     string
+		chosen   []string
+		question string
+		isWarned bool
+	}{
+		{"many", ids, first + "  and 12 more\n", true},
+		{"two", []string{"m_0", "n_3"}, line("n_3", entries[15], "") + "  c_1:many/0, deleted 2026-12-24 17:00:00\n", true},
+		{"inside of another one", []string{"m_0", "e_1"}, line("log", inside, "inside of another one, ") + "  c_1:old/, deleted 2026-12-24 17:00:00 (2 more things of this list are inside of it)\n  c_1:many/0, deleted 2026-12-24 17:00:00\n", true},
+		{"both of them", []string{"e_1", "e_2"}, line("log", inside, "") + "  c_1:old/, deleted", true},
+		{"nothing new", []string{"m_1"}, "  c_1:many/1, deleted 2026-12-24 17:00:00\n", false},
+	} {
+		f := startFake(t)
+		f.queue.trash = map[string]wire.Trash{"": {Entries: append([]wire.TrashEntry{around}, entries...), Next: ptr("+2")}, "+2": {Entries: []wire.TrashEntry{elsewhere, quiet, inside}}}
+		f.queue.set(move)
+		user, program := openTerminal(t)
+		if _, err := user.WriteString("no\n"); err != nil {
+			t.Fatal(err)
+		}
+		r := runWith(t, program, append([]string{"--home", f.home, "trash", "delete"}, test.chosen...)...)
+		if r.code != exitError || f.queue.erases != nil || !strings.Contains(r.errOut, "\n"+test.question) || strings.Contains(r.errOut, "elsewhere") || strings.Contains(r.errOut, "quiet") {
+			t.Errorf("%s: the question is\n%s\nwant\n%s", test.name, r.errOut, test.question)
+		}
+		if strings.HasPrefix(r.errOut, "Warning of the move t_1: "+warning+"\nThis deletes ") != test.isWarned {
+			t.Errorf("%s: the warning of the move is in the question: %s", test.name, r.errOut)
+		}
+	}
+}
+
+// The question is open, and meanwhile an erase of everything finds something new in the original. For the engine, a yes would be
+// that of somebody who has looked at that. So the command asks once more, and says it.
+func TestQuestionThatIsOutOfDate(t *testing.T) {
+	const isNew = "something in it may have been written after it was copied"
+	docs := movedAway("e_1", "docs", "a", wire.Folder)
+	around := binned("e_2", "old", wire.Folder, nil)
+	around.Holds = 1
+	inside := docs
+	inside.ID, inside.Place = "e_3", around.Place+"/bin/a"
+	newer := func(mark string) wire.TrashEntry { // the words are the same
+		e := lookedAt(docs, true, wire.CodeChanged, isNew)
+		e.Mark = mark
+		return e
+	}
+	for name, test := range map[string]struct {
+		id     string
+		before []wire.TrashEntry
+		after  []wire.TrashEntry
+		typed  string // as the second answer
+		asked  int
+		code   int
+	}{
+		"nothing has changed":   {"e_1", []wire.TrashEntry{docs}, []wire.TrashEntry{docs}, "", 1, exitOK},
+		"something new in it":   {"e_1", []wire.TrashEntry{docs}, []wire.TrashEntry{lookedAt(docs, true, wire.CodeChanged, isNew)}, "no\n", 2, exitError},
+		"and it goes anyhow":    {"e_1", []wire.TrashEntry{docs}, []wire.TrashEntry{lookedAt(docs, true, wire.CodeChanged, isNew)}, "delete\n", 2, exitOK},
+		"another version of it": {"e_1", []wire.TrashEntry{newer("a")}, []wire.TrashEntry{newer("b")}, "no\n", 2, exitError},
+		"something new inside":  {"e_2", []wire.TrashEntry{around, inside}, []wire.TrashEntry{around, lookedAt(inside, true, wire.CodeChanged, isNew)}, "no\n", 2, exitError},
+		"it has gone":           {"e_1", []wire.TrashEntry{docs}, []wire.TrashEntry{around}, "", 1, exitError},
+	} {
+		f := startFake(t)
+		f.queue.set(taking(wire.OperationErase, wire.TransferFinished, 3))
+		f.queue.trash = map[string]wire.Trash{"": {Entries: test.before}}
+		user, program := openTerminal(t)
+		questions := &watched{onText: map[int]func(){}, text: "Nobody can bring that back."}
+		questions.onText[1] = func() {
+			f.queue.trash = map[string]wire.Trash{"": {Entries: test.after}}
+			_, _ = user.WriteString("delete\n")
+		}
+		questions.onText[2] = func() { _, _ = user.WriteString(test.typed) }
+		var out bytes.Buffer
+		code := run(t.Context(), []string{"--home", f.home, "trash", "delete", test.id}, program, &out, questions)
+		if code != test.code || questions.n != test.asked || len(f.queue.erases) != map[bool]int{true: 1, false: 0}[code == exitOK] {
+			t.Errorf("%s: code %d after %d questions, sent %+v\n%s", name, code, questions.n, f.queue.erases, questions)
+		}
+		if last := questions.String()[strings.LastIndex(questions.String(), "This deletes"):]; (test.asked == 2) != strings.Contains(last, isNew) {
+			t.Errorf("%s: the last question is\n%s", name, last)
+		}
+		// The engine gets what the user has read, so that it can refuse something newer.
+		if code == exitOK && (f.queue.erases[0].Marks == nil || (test.asked == 2) != strings.Contains(f.queue.erases[0].Marks["e_1"], isNew)) {
+			t.Errorf("%s: sent %+v", name, f.queue.erases[0])
+		}
+	}
+}
+
+// watched is an output that does something when a text comes for the first, the second or another time.
+type watched struct {
+	output
+	text   string
+	n      int
+	onText map[int]func()
+}
+
+func (w *watched) Write(p []byte) (int, error) {
+	n, err := w.output.Write(p)
+	for w.n < strings.Count(w.String(), w.text) {
+		w.n++
+		if do := w.onText[w.n]; do != nil {
+			do()
+		}
+	}
+	return n, err
+}
+
+// Where filebridge can delete nothing, it looks at the originals of moves all the same, and the question says that. It also says
+// how large an original is, also if that is a folder.
+func TestQuestionWhereNothingCanGo(t *testing.T) {
+	folder, file := movedAway("e_1", "docs", "a", wire.Folder), movedAway("e_2", "docs", "b", wire.File)
+	folder.Size, file.Size = ptr(int64(48<<30)), ptr(int64(1<<30))
+	deleted := folder
+	deleted.MovedTo = nil
+	const (
+		looks = " for good. It looks at them once more, and then says what to delete on the server itself.\n"
+		says  = " for good. It only says what to delete on the server itself.\n"
+	)
+	for _, test := range []struct {
+		typ, args string
+		entries   []wire.TrashEntry
+		want      string // before the question; empty: nothing
+	}{
+		{"webdav", "delete e_1 e_2", []wire.TrashEntry{file, folder}, "On c_1, filebridge cannot delete folders" + looks},
+		{"webdav", "delete e_2", []wire.TrashEntry{file}, ""},
+		{"drive", "delete e_1 e_2", []wire.TrashEntry{file, folder}, "On c_1, filebridge cannot delete anything" + looks},
+		{"drive", "empty", []wire.TrashEntry{file, folder}, "On c_1, filebridge cannot delete anything" + looks},
+		{"drive", "empty --transfer t_1", []wire.TrashEntry{folder}, "On c_1, filebridge cannot delete anything" + looks},
+		{"webdav", "delete e_1 e_2", []wire.TrashEntry{file, deleted}, "On c_1, filebridge cannot delete folders" + says},
+		{"drive", "empty", []wire.TrashEntry{deleted, file}, "On c_1, filebridge cannot delete anything" + looks},
+		{"webdav", "empty c_1", []wire.TrashEntry{file}, ""},
+		{"ftp", "empty", []wire.TrashEntry{file, folder}, ""},
+		{"sftp", "delete e_1 e_2", []wire.TrashEntry{file, folder}, ""},
+	} {
+		f := startFake(t)
+		f.typ = test.typ
+		page := wire.Trash{Entries: test.entries, Totals: &wire.TrashTotals{Things: 2, Bytes: 49 << 30, Seen: "9-2"}}
+		f.queue.trash = map[string]wire.Trash{"": page, "c_1": page, " of t_1": page}
+		f.queue.set(taking(wire.OperationErase, wire.TransferFinished, 3))
+		user, program := openTerminal(t)
+		if _, err := user.WriteString("no\n"); err != nil {
+			t.Fatal(err)
+		}
+		r := runWith(t, program, append([]string{"--home", f.home, "trash"}, strings.Fields(test.args)...)...)
+		if !strings.Contains(r.errOut, "\n"+test.want+"Nobody can bring that back. ") || (test.want == "") == strings.Contains(r.errOut, "on the server itself") {
+			t.Errorf("%s, %s: the question is\n%s\nwant before its end\n%s", test.typ, test.args, r.errOut, test.want)
+		}
+		if len(test.entries) == 2 {
+			contains(t, test.typ+", "+test.args, r.errOut, "This deletes 2 things ", "The files have 49.0 GiB.\n", "!Nobody has counted")
+		}
+	}
+}
+
 // If more has come into the trash since the question, nobody has agreed to delete that.
 func TestTrashThatGrowsDuringTheQuestion(t *testing.T) {
 	for typed, want := range map[string]int{"delete\ndelete\n": exitOK, "delete\nno\n": exitError} {
@@ -351,7 +544,7 @@ func TestUIAtTheTerminal(t *testing.T) {
 	t.Run("the browser does not appear", func(t *testing.T) {
 		f, browser, user, j := start(t)
 		waitForFile(t, filepath.Join(browser, "page"))
-		contains(t, "output", j.errOut.String(), "If they do not appear, press Enter here.\n")
+		j.find(t, `(If they do not appear, press Enter here\.\n)`) // it says that after it has started the browser
 		press(t, user, "\n")
 		j.find(t, question)
 		f.noPages(t)
@@ -452,4 +645,48 @@ func TestTrustInTheMiddleOfARealCopy(t *testing.T) {
 		t.Errorf("got %+v", r)
 	}
 	wantTree(t, filepath.Join(remote, "music"), tree)
+}
+
+// The same with rclone. An erase of everything has refused what was written into an original, and later the folder around
+// it was deleted too. Whoever deletes that folder for good gets to know of it, although he has chosen only the folder.
+func TestQuestionNamesARealOriginal(t *testing.T) {
+	disk, target, folder := t.TempDir(), t.TempDir(), t.TempDir()
+	writeTree(t, filepath.Join(disk, "docs", "log"), 2)
+	initStore(t, folder)
+	startEngine(t, folder)
+	f := &fakeEngine{home: folder}
+	var added wire.Connection
+	if r := f.run(t, "", "connections", "add", "local", "--label", "Disk", "--root", disk, "--json"); r.code != exitOK || json.Unmarshal([]byte(r.out), &added) != nil {
+		t.Fatalf("add: %+v", r)
+	}
+	if r := f.run(t, "", "mv", added.ID+":docs/log", target); r.code != exitOK {
+		t.Fatalf("mv: %+v", r)
+	}
+	there, err := filepath.Glob(filepath.Join(disk, "docs", ".filebridge-trash", "*", "log"))
+	if err != nil || len(there) != 1 {
+		t.Fatalf("in the trash: %q, %v", there, err)
+	}
+	if err := os.WriteFile(filepath.Join(there[0], "late.txt"), []byte("only here"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.run(t, "", "trash", "empty", "--yes"); r.code != exitError {
+		t.Errorf("the original goes: %+v", r)
+	}
+	if r := f.run(t, "", "rm", added.ID+":docs"); r.code != exitOK {
+		t.Fatalf("rm: %+v", r)
+	}
+	var trash wire.Trash
+	if r := f.run(t, "", "trash", "--json"); json.Unmarshal([]byte(r.out), &trash) != nil || len(trash.Entries) != 2 {
+		t.Fatalf("the trash has %+v", r)
+	}
+	i := slices.IndexFunc(trash.Entries, func(e wire.TrashEntry) bool { return e.MovedTo == nil })
+	if i < 0 {
+		t.Fatalf("the folder is not in the trash: %+v", trash.Entries)
+	}
+	user, program := openTerminal(t)
+	if _, err := user.WriteString("no\n"); err != nil {
+		t.Fatal(err)
+	}
+	r := runWith(t, program, "--home", folder, "trash", "delete", trash.Entries[i].ID)
+	contains(t, "the question", r.errOut, "This deletes 1 thing for good. ", "\n  "+added.ID+":docs/log/, inside of another one, moved ", "may have been written after it was copied", "nothing was deleted")
 }

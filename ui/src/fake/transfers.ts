@@ -12,7 +12,28 @@ import type {
 } from '../engine/types'
 import { isInTrash, isTrash } from '../engine/trash'
 import { Failure, payload } from './fail'
-import { checkRequest, clash, freeName, isCopy, isWithin, join, makeFolder, nameOf, parentOf, type Places, placesOf } from './moves'
+import { checkRequest, clash, freeName, isBetween, isCopy, isWithin, join, makeFolder, nameOf, parentOf, type Places, placesOf } from './moves'
+import {
+  contentsOf,
+  copyHasGone,
+  copyIsGone,
+  goneFrom,
+  holdsTrash,
+  isRealTrash,
+  lookFirst,
+  looksLikeTrash,
+  mayGo,
+  mayLeave,
+  newOriginal,
+  notAllOf,
+  notCopied,
+  notLetGo,
+  notLookedAt,
+  noteOf,
+  type Original,
+  whyDifferent,
+  writtenLate,
+} from './originals'
 import { decide, isReplacing, whyLeftOut } from './replace'
 import type { FakeTrash, Kept } from './trash'
 import { type FakeFolder, type FakeNode, find } from './tree'
@@ -34,6 +55,8 @@ interface Place {
   name: string
   /** True for what the user has selected. The rest is in one of these folders. */
   chosen?: boolean
+  /** Only for a move to another connection: the chosen thing that this is or belongs to. */
+  original?: Original | undefined
 }
 
 interface Job {
@@ -53,6 +76,8 @@ interface Job {
   /** The ids of these entries. */
   takes: ReadonlySet<string>
   places: Places
+  /** Only for a move to another connection: what was chosen. The items are those of the copy. */
+  originals: Original[]
   /** Only for a copy that replaces: the names that it has given away, and the items that have replaced a file. */
   names: Set<string>
   replaced: Set<string>
@@ -66,6 +91,7 @@ interface Job {
 
 const atOnce = 4
 const movesAtOnce = 8
+const originalsAtOnce = 4
 /** How many files an update can compare in a second. */
 const comparedInASecond = 4000
 /** Files and folders that a server deletes for good in a second, and in how many folders of the trash at a time. */
@@ -80,6 +106,7 @@ const mostNewNames = 10
 const noUpdate =
   'An update is not possible at this target, because it does not keep the times of files, or because nobody can find that out. ' +
   'The files that exist there stay as they are. To copy them all the same, choose to replace them.'
+const noEmptyFolders = 'The target has no real folders, so empty folders do not appear there.'
 const open: ItemState[] = ['queued', 'copying', 'verifying', 'committing', 'moving', 'erasing']
 
 /** The transfers of the fake engine. Nothing happens except in `step`. */
@@ -107,13 +134,27 @@ export class FakeTransfers {
 
   /** With the present number of things in the trash. When others take them out, there is no event. */
   private shown(job: Job): Transfer {
-    const count = this.trash.of(job.transfer.id).length
-    if (count !== job.transfer.in_trash) job.transfer = { ...job.transfer, in_trash: count }
+    const inTrash = this.trash.of(job.transfer.id)
+    const originals = job.originals.length > 0 ? countOriginals(job.originals, inTrash) : null
+    const { in_trash: before, originals: old } = job.transfer
+    if (inTrash.length !== before || originals?.bytes !== old?.bytes || originals?.unclear !== old?.unclear) {
+      job.transfer = { ...job.transfer, in_trash: inTrash.length, originals }
+    }
     return job.transfer
   }
 
   items(id: string, state: string | null, cursor: string | null): TransferItems {
-    const { items } = this.job(id)
+    const job = this.job(id)
+    // An original has a line only when it has stayed, or when something in it was written at the last moment.
+    const stayed = job.originals
+      .filter((original) => original.state === 'failed')
+      .map(({ item, entry }): TransferItem => {
+        const { error } = item
+        const trashed = this.trash.placeOf(entry)
+        const isGone = entry !== null && trashed === null
+        return { ...item, trashed, error: isGone && error ? { ...error, message: `${error.message} (it is not in the trash any more)` } : error }
+      })
+    const items = stayed.length === 0 ? job.items : [...stayed, ...job.items].toSorted((a, b) => Number(a.id.slice(2)) - Number(b.id.slice(2)))
     const from = cursor === null ? 0 : Number(cursor)
     const matching = state === null ? items : items.filter((item) => item.state === state)
     const next = from + pageSize
@@ -188,7 +229,7 @@ export class FakeTransfers {
     const isShown = ({ connection }: Location, n: number) => n < placesShown || old.findIndex((each) => each.connection === connection) === n
     const what = { operation, sources: isErase ? old.filter(isShown) : old, target: null, name: '', on_conflict: '' }
     const transfer = this.begin({ sources: things }, { ...what, folders: isErase ? [] : entries.map(folderOf) }, entries)
-    for (const { id } of entries) this.trash.setProblem(id, null)
+    for (const { id } of entries) this.trash.tryAgain(id)
     return transfer
   }
 
@@ -216,6 +257,7 @@ export class FakeTransfers {
       scanned: !copy,
       files: { total: copy ? 0 : request.sources.length, done: 0, skipped: 0, failed: 0, replaced: 0, unchanged: 0 },
       bytes: { total: 0, done: 0 },
+      originals: null,
       speed: 0,
       eta: null,
       warnings: [],
@@ -226,9 +268,17 @@ export class FakeTransfers {
     const takes = new Set(entries.map(({ id }) => id))
     const seen = { names: new Set<string>(), replaced: new Set<string>(), unchanged: new Set<string>(), leftOut: 0 }
     const said = { warnings: [], moreWarnings: 0 }
-    const job: Job = { transfer, target, items: [], count: 0, unread: [], rate, request, entries, takes, places, ...seen, ...said }
+    const job: Job = { transfer, target, items: [], count: 0, unread: [], rate, request, entries, takes, places, originals: [], ...seen, ...said }
     if (what.on_conflict === 'update' && this.disk.connection(target.connection).keepsTimes === false) warn(job, noUpdate)
-    if (copy) {
+    if (isBetween(what)) {
+      job.originals = request.sources.map((asked) => {
+        const row = job.count++
+        const { connection, path, kind = null } = asked
+        return newOriginal(newItem(job.count++, { connection, path }, null, { kind }), asked, row)
+      })
+      job.unread = job.originals.map((original) => chosenPlace(job, original))
+      job.transfer = { ...transfer, originals: countOriginals(job.originals, []) }
+    } else if (copy) {
       job.unread = what.sources.map((source) => ({ source, into: target.path, name: what.name || nameOf(source.path), chosen: true }))
     } else {
       job.items = request.sources.map(({ connection, path, kind }, n) => {
@@ -237,8 +287,8 @@ export class FakeTransfers {
       })
     }
     this.jobs.unshift(job)
-    this.disk.emit('transfer', transfer)
-    return transfer
+    this.disk.emit('transfer', job.transfer)
+    return job.transfer
   }
 
   /** Where something goes that is not copied. A delete says it only when the thing is there, and an erase never. */
@@ -253,28 +303,29 @@ export class FakeTransfers {
     const { state } = job.transfer
     const ended = state === 'finished' || state === 'cancelled'
     // Whoever pauses a transfer that misses something in the target folder says that this is right.
-    if (action === 'pause' && job.transfer.reason?.code === 'path_not_found') delete job.request.target_has
+    // A move to another connection takes no such yes, because the originals go away after it.
+    if (action === 'pause' && job.transfer.reason?.code === 'path_not_found' && job.originals.length === 0) delete job.request.target_has
     if (action === 'pause' && !ended) this.stop(job, 'queued', { state: 'paused', reason: null })
     if (action === 'resume' && state === 'paused') this.change(job, { state: 'active' })
     if (action === 'cancel' && !ended) {
       job.unread = []
       this.stop(job, 'cancelled', { state: 'cancelled', reason: null, finished_at: new Date().toISOString() })
     }
+    if (action === 'retry' && job.originals.length > 0) return this.retryOriginals(job)
     if (action === 'retry' && state !== 'cancelled') {
       // What is not what somebody has chosen to delete for good has to be chosen again. And a copy that was damaged under its
       // name would count as a file that exists, or as an unchanged one.
-      const { operation, on_conflict: rule } = job.transfer
+      const { operation } = job.transfer
       const isErase = operation === 'erase'
-      const stays = ({ error }: TransferItem) =>
-        error?.code === 'changed' && (isErase || (operation === 'copy' && (rule === 'skip' || rule === 'update')))
+      const stays = (item: TransferItem) => (isErase && item.error?.code === 'changed') || (operation === 'copy' && isDamaged(job, item))
       const failed = job.items.filter((item) => item.state === 'failed')
       if (failed.length > 0 && failed.every(stays)) {
-        throw new Failure('changed', isErase ? 'look at the trash, and choose there again what is to be deleted' : 'look at the file at the target, and delete it if it is no good')
+        throw isErase ? new Failure('changed', 'look at the trash, and choose there again what is to be deleted') : lookAtCopy()
       }
       for (const [n, item] of job.items.entries()) {
         if (item.state !== 'failed' || stays(item)) continue
         Object.assign(item, { state: 'queued', error: null, bytes: 0 })
-        this.trash.setProblem(job.entries[n]?.id ?? '', null)
+        this.trash.tryAgain(job.entries[n]?.id ?? '')
       }
       if (state === 'finished') this.change(job, { state: 'active', finished_at: null })
     }
@@ -292,7 +343,10 @@ export class FakeTransfers {
 
   /** Removes what has finished without a problem. */
   clear(): number {
-    const fine = this.list().filter(({ state, files, warnings }) => state === 'finished' && files.failed === 0 && warnings.length === 0)
+    const fine = this.list().filter(
+      ({ state, files, warnings, originals }) =>
+        state === 'finished' && files.failed === 0 && warnings.length === 0 && !originals?.failed && !originals?.unclear,
+    )
     for (const { id } of fine) this.remove(id)
     return fine.length
   }
@@ -311,7 +365,8 @@ export class FakeTransfers {
       const { state } = job.transfer
       if (state !== 'active' && state !== 'waiting') {
         // A step that the server has begun is finished, whatever the user has said meanwhile.
-        if (this.finishMoves(job)) this.change(job, {})
+        const hasFinished = [this.finishMoves(job), this.finishOriginals(job)]
+        if (hasFinished.includes(true)) this.change(job, {})
         continue
       }
       try {
@@ -325,10 +380,15 @@ export class FakeTransfers {
       }
       const copy = isCopy(job.transfer)
       if (copy) this.read(job)
-      const copied = copy ? this.copy(job, seconds) : 0
+      // Of a move, everything is read before the first copy. So nothing has arrived of what cannot go.
+      const isReading = job.originals.length > 0 && job.unread.length > 0
+      if (!isReading) this.makeFolders(job)
+      const copied = copy && !isReading ? this.copy(job, seconds) : 0
+      this.finishOriginals(job)
+      this.takeAway(job)
       const erased = job.transfer.operation === 'erase' ? this.erase(job, seconds) : 0
       if (!copy && job.transfer.operation !== 'erase') this.move(job)
-      const finished = job.unread.length === 0 && !job.items.some((item) => open.includes(item.state))
+      const finished = isCopied(job) && !job.originals.some((original) => original.state === 'queued' || original.state === 'leaving')
       this.change(job, {
         erased: finished ? 0 : job.transfer.erased + erased,
         reason: null,
@@ -341,11 +401,18 @@ export class FakeTransfers {
   }
 
   /** Throws if one of the servers is away, or the target may be on a disk that is not mounted. */
-  private checkPlaces({ transfer: { target, sources }, request }: Job): void {
+  private checkPlaces({ transfer: { target, sources }, request, originals, items }: Job): void {
     for (const { connection } of sources) this.disk.open({ connection, path: '' })
     const folder = target && this.disk.open(target)
     const { target_has: has } = request
-    if (has !== undefined && folder?.kind === 'folder' && !folder.children.has(has)) {
+    const isGone = has !== undefined && folder?.kind === 'folder' && !folder.children.has(has)
+    if (isGone && originals.length > 0) {
+      // What has arrived shows that it is the right folder.
+      if (items.some(({ state }) => state === 'done')) return
+      const message = `"${has}" is not in the target folder any more, so another disk or none may be mounted; if the folder is the right one, cancel the move and ask for it again`
+      throw new Failure('path_not_found', message)
+    }
+    if (isGone) {
       throw new Failure('path_not_found', `"${has}" is not in the target folder any more, so its disk may not be mounted`)
     }
   }
@@ -415,6 +482,10 @@ export class FakeTransfers {
   private read(job: Job): void {
     for (const place of job.unread.splice(0, atOnce)) {
       try {
+        if (place.original) {
+          this.readForMove(job, place, place.original)
+          continue
+        }
         const node = this.disk.open(place.source)
         if (place.chosen) this.rename(job, place, node)
         if (node.kind !== 'folder') {
@@ -429,15 +500,239 @@ export class FakeTransfers {
         const into = join(place.into, place.name)
         for (const [name, child] of node.children) {
           const found = { source: { ...place.source, path: join(place.source.path, name) }, into, name }
-          if (child.kind === 'folder' && isTrash(name)) continue
-          if (child.kind === 'folder') job.unread.push(found)
+          if (child.kind === 'folder' && isTrash(name)) {
+            if (!isRealTrash(name)) this.add(job, found, { kind: 'folder', ...skipped(looksLikeTrash(name)) })
+          } else if (child.kind === 'folder') job.unread.push(found)
           else this.add(job, found, child.kind === 'file' ? { size: child.size } : refused(name, child.kind))
         }
       } catch (err) {
         if (!(err instanceof Failure)) throw err
-        this.add(job, place, { state: 'failed', error: err.payload, attempts: 1 })
+        if (place.original) this.leaveOut(job, place.original, { state: 'failed', error: err.payload, attempts: 1 })
+        else this.add(job, place, { state: 'failed', error: err.payload, attempts: 1 })
       }
     }
+  }
+
+  /** Reads a thing that goes to another connection, or a folder in it. Throws if the thing cannot go, so that nothing of it is copied. */
+  private readForMove(job: Job, place: Place, original: Original): void {
+    if (original.out) return
+    const server = this.disk.connection(place.source.connection)
+    const chosen = original.asked.path
+    const node = this.openOrRefuse(place, chosen)
+    if (place.chosen) {
+      mayLeave(node, original.asked, server)
+      const target = this.disk.open(job.target)
+      const names = new Set(target.kind === 'folder' ? target.children.keys() : [])
+      if (job.transfer.on_conflict === 'skip' && names.has(place.name)) {
+        this.leaveOut(job, original, { kind: node.kind, state: 'skipped', error: payload('exists', `"${place.name}" exists already at the target`) })
+        return
+      }
+      for (const { copy } of job.originals) if (copy) names.add(nameOf(copy.path))
+      const name = freeName(place.name, { children: names }, node.kind === 'folder')
+      if (name !== place.name) {
+        original.renamed = `"${place.name}" exists already at the target, so the copy is called "${name}".`
+        warn(job, original.renamed, mostNewNames)
+        place.name = name
+      }
+      original.copy = { ...job.target, path: join(place.into, name) }
+    }
+    const inside = place.source.path.slice(chosen.length + 1)
+    original.seen.set(inside, noteOf(node))
+    if (node.kind !== 'folder') {
+      original.files.push(this.add(job, place, { size: node.kind === 'file' ? node.size : null }, original.row))
+      return
+    }
+    mayGo(node, place.source.path, chosen, server)
+    const into = join(place.into, place.name)
+    original.folders.push(into)
+    for (const [name, child] of node.children) {
+      if (child.kind === 'folder' && isRealTrash(name)) continue
+      const found = { source: { ...place.source, path: join(place.source.path, name) }, into, name, original }
+      if (child.kind === 'folder') {
+        job.unread.push(found)
+        continue
+      }
+      original.seen.set(join(inside, name), noteOf(child))
+      original.files.push(this.add(job, found, { size: child.kind === 'file' ? child.size : null }))
+    }
+  }
+
+  private openOrRefuse({ source, chosen: isChosen }: Place, chosen: string): FakeNode {
+    try {
+      return this.disk.open(source)
+    } catch (err) {
+      if (!(err instanceof Failure) || isChosen) throw err
+      throw notAllOf(chosen, err.payload)
+    }
+  }
+
+  /** Takes everything of a chosen thing out of the transfer again. Only one line stays, which says why. */
+  private leaveOut(job: Job, original: Original, why: Partial<TransferItem>): void {
+    const own = new Set(original.files)
+    job.items = job.items.filter((item) => !own.has(item))
+    job.unread = job.unread.filter((place) => place.original !== original)
+    job.warnings = job.warnings.filter((warning) => warning !== original.renamed)
+    Object.assign(original, newOriginal(original.item, original.asked, original.row), { out: true })
+    const { source } = original.item
+    job.items.push(newItem(original.row, source, { ...job.target, path: join(job.target.path, nameOf(source.path)) }, why))
+    // Others can have it at once.
+    job.places = placesOf({ ...job.transfer, sources: stillThere(job) }, [])
+  }
+
+  private makeFolders(job: Job): void {
+    for (const original of job.originals) {
+      const { type, tree } = this.disk.connection(job.target.connection)
+      if (original.made) continue
+      original.made = true
+      const { folders, files } = original
+      if (type !== 's3') for (const path of folders) makeFolder(tree, path)
+      else if (folders.some((path) => !files.some(({ target }) => target && isWithin(path, target.path)))) warn(job, noEmptyFolders)
+    }
+  }
+
+  /** The second half of a move to another connection: it begins when nothing is left to copy. */
+  private takeAway(job: Job): void {
+    for (const original of job.originals.filter(({ state }) => state === 'queued').slice(0, originalsAtOnce)) {
+      try {
+        this.letGo(job, original)
+      } catch (err) {
+        this.fail(original, err)
+      }
+    }
+    if (!isCopied(job)) return
+    for (const original of job.originals) {
+      // If the copy of a single file has failed, that line says why, and the original has none.
+      const isOver = original.out || (original.folders.length === 0 && original.files.some(({ state }) => state !== 'done'))
+      if (original.state === 'waits' && !isOver) original.state = 'queued'
+    }
+  }
+
+  /** Looks at the copy and at the original once more, and then puts the original into the trash. */
+  private letGo(job: Job, original: Original): void {
+    const { asked, copy, item } = original
+    const missing = notCopied(original)
+    if (missing) throw missing
+    const gone = goneFrom(original, this.disk.connection(job.target.connection))
+    if (gone.files.length > 0 || gone.folders.length > 0) {
+      const reason = copyIsGone(original, gone)
+      original.made = false
+      for (const file of gone.files) {
+        const error = payload('not_copied', 'it was copied, but it is not at the target any more, or has another size there')
+        Object.assign(file, { state: 'failed', bytes: 0, verified: '', error, attempts: 1 })
+      }
+      throw reason
+    }
+    const node = this.open(item.source)
+    if (!node || !copy) throw new Failure('path_not_found', `"${asked.path}" is not at its place any more, so nothing was taken away. Its copy is at "${copy?.path}"`)
+    const different = whyDifferent(original, contentsOf(node))
+    if (different) throw different
+    if (node.kind === 'folder' && node.trouble.refuses) throw notLetGo(asked.path, node.trouble.refuses)
+    Object.assign(item, { kind: node.kind, size: node.kind === 'file' ? node.size : null })
+    const { id, along } = this.trash.takeOriginal(job.transfer, item.source, copy)
+    Object.assign(original, { state: 'leaving', entry: id })
+    if (along > 0) {
+      const things = along === 1 ? '1 thing in it that was there already. It was not copied.' : `${along} things in it that were there already. They were not copied.`
+      warn(job, `"${written(asked)}" went to the trash with ${things}`)
+    } else if (holdsTrash(node)) {
+      warn(job, `"${written(asked)}" went to the trash with a trash in it that was there already. What is in that was not copied.`)
+    }
+  }
+
+  /** What a server has begun comes to its end, whatever the user has said meanwhile. Returns false if there was nothing. */
+  private finishOriginals(job: Job): boolean {
+    const leaving = job.originals.filter(({ state }) => state === 'leaving')
+    for (const original of leaving) {
+      try {
+        this.lookOnceMore(job, original)
+      } catch (err) {
+        this.fail(original, err)
+      }
+      this.trash.arrived(original.entry ?? '')
+    }
+    return leaving.length > 0
+  }
+
+  /** The last look, in the trash: what was written during the rename is nowhere else. */
+  private lookOnceMore(job: Job, original: Original): void {
+    const { asked, entry, copy } = original
+    const place = this.trash.placeOf(entry)
+    original.unlooked = false
+    try {
+      // An object store does not show a folder in which nothing is.
+      const isShown = original.folders.length === 0 || this.disk.connection(job.target.connection).type !== 's3'
+      if (copy && isShown && !this.open(copy)) throw copyHasGone(asked.path)
+      const node = place && this.open(place)
+      if (!node) {
+        // Most servers do not show a link that leads nowhere from there.
+        const text = `"${asked.path}" was moved to "${place?.path}", but cannot be seen there`
+        warn(job, `${text}.`)
+        this.trash.setProblem(entry ?? '', payload('changed', text))
+      } else {
+        const late = writtenLate(original, contentsOf(node))
+        if (late) throw late
+        this.trash.prove(entry ?? '')
+      }
+      original.state = 'done'
+    } catch (err) {
+      if (!(err instanceof Failure) || err.payload.code === 'changed') throw err
+      original.unlooked = true
+      throw notLookedAt(asked.path, err.payload)
+    }
+  }
+
+  private fail(original: Original, err: unknown): void {
+    if (!(err instanceof Failure)) throw err
+    original.state = 'failed'
+    Object.assign(original.item, { state: 'failed', error: err.payload, attempts: original.item.attempts + 1 })
+    this.trash.setProblem(original.entry ?? '', err.payload)
+  }
+
+  /** What is at a place, or null if there is nothing. Every other error is thrown. */
+  private open(place: Location): FakeNode | null {
+    try {
+      return this.disk.open(place)
+    } catch (err) {
+      if (err instanceof Failure && err.payload.code === 'path_not_found') return null
+      throw err
+    }
+  }
+
+  /** Copies what has failed, reads again what could not go, and looks once more at the originals that have stayed. */
+  private retryOriginals(job: Job): Transfer {
+    if (job.transfer.state === 'cancelled') return job.transfer
+    const failed = job.items.filter((item) => item.state === 'failed' && !isDamaged(job, item))
+    const isRefused = ({ out, row }: Original) => out && failed.some(({ id }) => id === `i_${row + 1}`)
+    const again = job.originals.filter((original) => isRefused(original) || (original.state === 'failed' && (original.entry === null || original.unlooked)))
+    // An original that has only stayed because of its files goes as soon as those are copied, and not before.
+    const canHelp = failed.length > 0 || again.some(({ item }) => item.error?.code !== 'not_copied')
+    if (!canHelp && job.items.some((item) => isDamaged(job, item))) throw lookAtCopy()
+    if (failed.length === 0 && again.length === 0) {
+      const late = job.originals.find((original) => original.state === 'failed')
+      if (late) throw lookFirst(late)
+      return job.transfer
+    }
+    const unread = again.filter(isRefused)
+    for (const original of unread) original.out = false
+    const places = placesOf({ ...job.transfer, sources: stillThere(job) }, [])
+    for (const other of this.jobs) {
+      const place = other === job || hasEnded(other) ? undefined : clash(places, other.places)
+      if (!place) continue
+      for (const original of unread) original.out = true
+      throw new Failure('in_use', `another transfer still works with "${nameOf(place.path)}"`, { transfer: other.transfer.id })
+    }
+    job.places = places
+    for (const original of again) {
+      if (unread.includes(original)) {
+        job.items = job.items.filter(({ id }) => id !== `i_${original.row + 1}`)
+        job.unread.push(chosenPlace(job, original))
+      } else {
+        original.state = original.unlooked ? 'leaving' : 'waits'
+        this.trash.setProblem(original.entry ?? '', null)
+      }
+    }
+    for (const item of failed) Object.assign(item, { state: 'queued', error: null, bytes: 0 })
+    this.change(job, { scanned: job.unread.length === 0, ...(job.transfer.state === 'finished' && { state: 'active', finished_at: null }) })
+    return job.transfer
   }
 
   /** Something that the user has selected gets another name if the target has the same, and a warning. */
@@ -463,15 +758,16 @@ export class FakeTransfers {
     return other === undefined ? null : `the target has "${other}", and nobody can tell whether that is the same name for the server`
   }
 
-  private add(job: Job, place: Place, more: Partial<TransferItem>): void {
+  private add(job: Job, place: Place, more: Partial<TransferItem>, row = job.count++): TransferItem {
     const target = { ...job.target, path: join(place.into, place.name) }
-    const item = newItem(job.count++, place.source, target, { kind: 'file', ...more })
+    const item = newItem(row, place.source, target, { kind: 'file', ...more })
     job.items.push(item)
-    if (item.state !== 'queued' || !isReplacing(job.transfer)) return
+    if (item.state !== 'queued' || !isReplacing(job.transfer)) return item
     const why = this.whyNotThere(job, place, false)
     if (why !== null) Object.assign(item, skipped(why))
     else if (job.names.has(target.path)) Object.assign(item, skipped(`another file of this transfer has the name "${place.name}" at the target already`))
     job.names.add(target.path)
+    return item
   }
 
   private copy(job: Job, seconds: number): number {
@@ -555,7 +851,9 @@ export class FakeTransfers {
         job.replaced.add(item.id)
       }
     }
-    if (parent.children.has(wanted) && job.transfer.on_conflict === 'skip') {
+    // Inside of a folder that is moved, which is always a new one, the rule means nothing.
+    const isInside = job.originals.some((original) => original.folders.length > 0 && original.files.includes(item))
+    if (parent.children.has(wanted) && job.transfer.on_conflict === 'skip' && !isInside) {
       Object.assign(item, { state: 'skipped', bytes: 0, error: payload('bad_request', `"${wanted}" exists already at the target`) })
       return
     }
@@ -572,6 +870,7 @@ export class FakeTransfers {
   private stop(job: Job, to: ItemState, change: Partial<Transfer>): void {
     const ends = (item: TransferItem) => open.includes(item.state) && item.state !== 'moving'
     for (const item of job.items) if (ends(item)) Object.assign(item, { state: to, bytes: 0 })
+    for (const original of job.originals) if (original.state === 'queued') original.state = 'waits'
     this.change(job, { ...change, speed: 0, erased: 0 })
   }
 
@@ -585,11 +884,23 @@ export class FakeTransfers {
       bytes.total += item.size ?? 0
       bytes.done += item.bytes
     }
-    const next = { ...job.transfer, files, bytes, warnings: warningsOf(job), ...change }
+    const originals = job.originals.length > 0 ? countOriginals(job.originals, this.trash.of(job.transfer.id)) : null
+    const isStopped = ['cancelled', 'paused', 'waiting'].includes(change.state ?? job.transfer.state)
+    const next = { ...job.transfer, files, bytes, originals, warnings: [...warningsOf(job), ...(isStopped ? this.pendingIn(job) : [])], ...change }
     const running = next.state === 'active' && next.scanned && next.speed > 0
     next.eta = running ? Math.ceil((bytes.total - bytes.done) / next.speed) : null
     job.transfer = next
     this.disk.emit('transfer', this.shown(job))
+  }
+
+  /** What a move that does not go on just now still finds out about originals that were on their way. */
+  private pendingIn({ originals }: Job): string[] {
+    return originals
+      .filter(({ state }) => state === 'leaving')
+      .map(
+        ({ asked, entry }) =>
+          `It is not known yet whether "${written(asked)}" got to the trash as it was copied. That is found out as soon as possible. Until then, look for it at its old place and at "${this.trash.placeOf(entry)?.path}".`,
+      )
   }
 
   private job(id: string): Job {
@@ -599,8 +910,34 @@ export class FakeTransfers {
   }
 }
 
+/** Whether nothing is left to read or to copy. */
+const isCopied = ({ unread, items }: Job) => unread.length === 0 && !items.some((item) => open.includes(item.state))
+
+const chosenPlace = (job: Job, original: Original): Place => {
+  const { source } = original.item
+  return { source, into: job.target.path, name: nameOf(source.path), chosen: true, original }
+}
+
+/** What a move still needs: neither what stays anyway, nor what has gone already. */
+const stillThere = ({ originals }: Job) => originals.filter(({ out, entry }) => !out && entry === null).map(({ item }) => item.source)
+
+function countOriginals(originals: readonly Original[], inTrash: readonly Kept[]): Transfer['originals'] {
+  const count = (state: Original['state']) => originals.filter((each) => each.state === state).length
+  return {
+    total: originals.length,
+    done: count('done'),
+    failed: count('failed'),
+    unclear: inTrash.filter(({ unclear }) => unclear).length,
+    bytes: inTrash.reduce((sum, { unclear, held, size }) => sum + (unclear ? 0 : (held ?? size ?? 0)), 0),
+  }
+}
+
 const isSame = (a: Location, b: Location) => a.connection === b.connection && a.path === b.path
 const isBelow = (above: Location, place: Location) => above.connection === place.connection && isWithin(above.path, place.path)
+/** The server has damaged a copy, and another try would leave that there as a file that exists, or as an unchanged one. */
+const isDamaged = ({ transfer: { on_conflict: rule } }: Job, { state, error }: TransferItem) =>
+  state === 'failed' && error?.code === 'changed' && (rule === 'skip' || rule === 'update')
+const lookAtCopy = () => new Failure('changed', 'look at the file at the target, and delete it if it is no good')
 const hasEnded = ({ transfer: { state } }: Job) => state === 'finished' || state === 'cancelled'
 
 /** Whether a transfer keeps an entry from being deleted for good. */
@@ -609,6 +946,9 @@ function isInTheWay({ transfer, takes, places }: Job, entry: Kept): boolean {
   // Everything that an erase needs is in the folder of its operation.
   return clash(placesOf({ operation: 'erase', sources: [], target: null, name: '', on_conflict: '' }, [entry]), places) !== undefined
 }
+
+/** A path as the engine writes it in a text: those of this computer have a slash in front. */
+const written = ({ connection, path }: Location) => (connection === 'local' ? `/${path}` : path)
 
 /** Adds a warning to a transfer, once. If it has the `most` of them already, it is only counted. */
 function warn(job: Job, warning: string, most = mostWarnings): void {

@@ -1,7 +1,9 @@
 import { expect, test } from 'vitest'
 import type { Code, TrashEntry } from '../../engine/types'
 import { formatTime } from '../../lib/format'
-import { emptyTitle, isAboutName, noteOf, numbersOf, questionFor, whatGoes, whatIsEmptied, whereTheyWere } from './words'
+import { aMoveAway } from '../transfers/samples'
+import { unsettledOf } from '../transfers/words'
+import { emptyTitle, hasToBeSeen, isAboutName, limitsFor, limitsText, noteOf, numbersOf, questionFor, whatGoes, whatIsEmptied, warningsOf, whereTheyWere, whyToLook } from './words'
 
 const entry = (place: string, change: Partial<TrashEntry> = {}): TrashEntry => ({
   id: place,
@@ -14,19 +16,22 @@ const entry = (place: string, change: Partial<TrashEntry> = {}): TrashEntry => (
   transfer: '',
   holds: 0,
   replaced: false,
+  moved_to: null,
   restoring: false,
   erasing: false,
   incomplete: false,
   unclear: false,
+  unproven: false,
   problem: null,
   mark: '',
   ...change,
 })
+const aConnection = { type: 'sftp', root: '', options: {}, built_in: false, created_at: null }
 const folder = (place: string, holds = 0) => entry(place, { kind: 'folder', size: null, holds })
 const problem = (code: Code) => ({ code, message: 'why', retryable: false })
 
 test('the most important note of an entry comes first', () => {
-  const text = (change: Partial<TrashEntry>) => noteOf(entry('a', change))?.text
+  const text = (change: Partial<TrashEntry>) => noteOf(entry('a', change), null)?.text
   const all = { holds: 2, unclear: true, problem: problem('remote_denied'), incomplete: true, restoring: true }
   expect(text({ ...all, restoring: false, erasing: true })).toBe('being deleted for good')
   expect(text(all)).toBe('being put back')
@@ -37,7 +42,54 @@ test('the most important note of an entry comes first', () => {
   expect(text({ holds: 2, unclear: true })).toBe('It may not be here')
   expect(text({ holds: 2 })).toBe('2 other entries inside')
   expect(text({ holds: 1 })).toBe('1 other entry inside')
-  expect(noteOf(entry('a'))).toBeNull()
+  expect(noteOf(entry('a'), null)).toBeNull()
+})
+
+test('the question names what nobody could compare, or what is something else than before', () => {
+  const moved_to = { connection: 'c_2', path: 'archive/b' }
+  const has = (change: Partial<TrashEntry>) => hasToBeSeen(entry('a', change))
+  expect(has({ problem: problem('changed'), mark: 'a' })).toBe(true)
+  // Somebody could not put it back since.
+  expect(has({ problem: problem('remote_denied'), mark: 'a' })).toBe(true)
+  // Of an original, the engine says it.
+  expect(has({ moved_to, unproven: true, problem: problem('remote_unreachable') })).toBe(true)
+  expect(has({ moved_to, unproven: true })).toBe(true)
+  expect(whyToLook(entry('docs/a', { moved_to, unclear: true }))).toBe('"a": Nobody knows whether all of it has got here, so look at its old place too.')
+  expect(has({ moved_to })).toBe(false)
+  for (const code of ['path_not_found', 'cannot_erase', 'remote_denied'] as const) expect(has({ moved_to, problem: problem(code) })).toBe(false)
+  expect(has({ moved_to, problem: problem('changed'), mark: 'a' })).toBe(false)
+  expect(has({ problem: problem('remote_denied') })).toBe(false)
+})
+
+test('the original of a move says where its copy went, or that somebody has to look at it', () => {
+  const nas = { ...aConnection, id: 'c_2', label: 'NAS' }
+  const moved = { moved_to: { connection: 'c_2', path: 'archive/b' } }
+  const note = (change: Partial<TrashEntry>) => noteOf(entry('a', { ...moved, ...change }), [nas])
+  expect(note({})).toMatchObject({ text: 'moved', tip: 'Its copy went to "NAS: archive/b"' })
+  expect(note({ holds: 2 })).toMatchObject({ text: 'moved', tip: 'Its copy went to "NAS: archive/b". 2 other entries inside' })
+  expect(note({ unproven: true, problem: problem('changed') })).toMatchObject({ tone: 'danger', text: 'Look at it before you delete it', tip: 'Why' })
+  // Nobody could look at it, and no try has failed.
+  expect(note({ unproven: true, problem: problem('remote_unreachable') })?.text).toBe('Look at it before you delete it')
+  expect(note({ unproven: true })?.tip).toBe('Nobody knows whether all of it has got here, so look at its old place too')
+  expect(note({ unproven: true, problem: problem('path_not_found') })?.text).toBe('Not found at its place')
+  expect(note({ incomplete: true, problem: problem('changed') })?.text).toBe('A part of it may be gone')
+  expect(note({ problem: problem('remote_denied') })?.text).toBe('Access was refused')
+  // Of what was only deleted, the last try to delete it for good has found something else.
+  expect(note({ moved_to: null, problem: problem('changed') })?.text).toBe('It is not the same any more')
+  expect(note({ restoring: true })?.text).toBe('being put back')
+})
+
+test('before a try, only what is known of the server says that filebridge cannot delete the originals there', () => {
+  const moved_to = { connection: 'c_2', path: 'archive/b' }
+  const of = (type: string, ...entries: TrashEntry[]) => limitsFor(entries, [{ ...aConnection, type, id: 'c_1', label: 'NAS' }])
+  const [one, all] = [entry('a', { moved_to }), { ...folder('b'), moved_to }]
+  expect([of('sftp', one, all), of('webdav', one), of('webdav', one, all), of('drive', one)]).toEqual(['none', 'none', 'folders', 'everything'])
+  // Nobody looks at what was only deleted, and "this server" has to be one.
+  expect([of('drive', one, entry('c')), of('drive', one, { ...one, connection: 'c_3' }), limitsFor([one], null)]).toEqual(['none', 'none', 'none'])
+  expect(limitsText('none')).toBeUndefined()
+  expect(limitsText('everything')).toBe(
+    'On this server, filebridge cannot delete anything for good. It looks at the originals once more, and then says what to delete on the server itself.',
+  )
 })
 
 test('the numbers of some entries count what goes with them once, and only if it was not chosen', () => {
@@ -45,6 +97,8 @@ test('the numbers of some entries count what goes with them once, and only if it
   expect(numbersOf([entry('t/1/x'), folder('t/1/y')])).toEqual({ things: 2, bytes: 1000, unsized: 1, left: 0, holds: 0, replaced: 0 })
   expect(numbersOf([entry('t/1/x', { replaced: true }), folder('t/1/y')]).replaced).toBe(1)
   expect(numbersOf([entry('t/1/link', { kind: 'link', size: null }), folder('t/1/link/t/2/b', 5)]).holds).toBe(5)
+  // The original of a move has a size, also if it is a folder.
+  expect(numbersOf([entry('t/1/x'), { ...folder('t/1/y'), size: 500 }])).toMatchObject({ things: 2, bytes: 1500, unsized: 0 })
   expect(numbersOf([outer]).holds).toBe(3)
   expect(numbersOf([inner]).holds).toBe(1)
   expect(numbersOf([outer, inner]).holds).toBe(2)
@@ -60,13 +114,13 @@ test('the question says what goes, what stays, and what nobody knows', () => {
   expect(whatGoes({ ...numbers, unsized: 2, left: 5, holds: 12 })).toEqual([
     'The files have 48.2 GB. Nobody has counted the other 2, such as folders.',
     '12 more things of the trash, such as old versions of files, are inside of them and go too. Put them back first if you want to keep them.',
-    'This does not touch 5 other things, because another transfer works with them or nobody knows whether all of it is there.',
+    'This does not touch 5 other things, because another transfer works with them, nobody knows whether all of it is there, or you have to look at it first.',
     'Nobody can bring them back.',
   ])
   expect(whatGoes({ things: 1, replaced: 0, bytes: 0, unsized: 1, left: 1, holds: 1 })).toEqual([
     'Nobody has counted how large it is.',
     '1 more thing of the trash, such as an old version of a file, is inside of it and goes too. Put it back first if you want to keep it.',
-    'This does not touch 1 other thing, because another transfer works with it or nobody knows whether all of it is there.',
+    'This does not touch 1 other thing, because another transfer works with it, nobody knows whether all of it is there, or you have to look at it first.',
     'Nobody can bring it back.',
   ])
   expect(whatGoes({ ...numbers, things: 2, bytes: 0, unsized: 2 })[0]).toBe('Nobody has counted how large they are.')
@@ -117,6 +171,22 @@ test('the warnings about new names are known in the words of the engine, and no 
     expect.stringMatching(/^Warnings that are not shown here: %d\. /),
   ])
   expect(formats.length).toBeGreaterThan(20)
+})
+
+test('the warnings of a move are known in the words of the engine: where an original is, and that a copy has another name', () => {
+  const [unsettled, ...others] = Object.values(queue).flatMap((source) => [...source.matchAll(/"(It is not known yet whether %q got to the trash[^"]*)"/g)].map(([, text = '']) => text))
+  expect(others).toEqual([])
+  expect(unsettledOf(aMoveAway({ warnings: ['w', unsettled ?? ''] }))).toContain('That is found out as soon as possible.')
+  expect(unsettledOf(aMoveAway({ warnings: ['w'] }))).toBeNull()
+
+  const [renamed = ''] = Object.values(queue).flatMap((source) => source.match(/%q exists already at the target, so the copy is called [^"]*/) ?? [])
+  const along = (path: string) => `"${path}" went to the trash with 1 thing in it that was there already. It was not copied.`
+  const warnings = [renamed.replaceAll('%q', '"a"'), along('photos/a'), along('photos/b')]
+  expect(warningsOf([aMoveAway({ warnings })])).toEqual([along('photos/a'), along('photos/b')])
+  expect(warningsOf([aMoveAway({ warnings })], [entry('photos/b')])).toEqual([along('photos/b')])
+
+  const here = aMoveAway({ sources: ['home/a', 'home/b'].map((path) => ({ connection: 'local', path })), warnings: [along('/home/a'), along('/home/b')] })
+  expect(warningsOf([here], [entry('home/b', { connection: 'local' })])).toEqual([along('/home/b')])
 })
 
 test('a button at the top says what it leaves', () => {

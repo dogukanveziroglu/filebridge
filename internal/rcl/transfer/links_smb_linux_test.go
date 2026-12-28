@@ -64,7 +64,7 @@ func TestMoveLinksOnSMB(t *testing.T) {
 						if share == "nofollow" && folderOf(place) == "docs" {
 							continue // for that, somebody has to look without the request about links
 						}
-						err := files.Move(t.Context(), newMove(to, "docs/"+name, place, wire.File))
+						err := moveAsForetold(t, files, to.root, newMove(to, "docs/"+name, place, wire.File))
 						if isOld && share == "usual" {
 							if !errors.Is(err, queue.ErrCannotMove) || !strings.Contains(err.Error(), "is a link") {
 								t.Errorf("%s to %s: %v", name, place, err)
@@ -126,7 +126,7 @@ func TestMoveOrdinaryThingsOnSMB(t *testing.T) {
 			if _, err := os.Lstat(filepath.Join(to.root, now)); err != nil {
 				t.Fatal(err)
 			}
-			if err := files.Move(t.Context(), newMove(to, name, "new/"+nameOf(name), wire.File)); err != nil {
+			if err := moveAsForetold(t, files, to.root, newMove(to, name, "new/"+nameOf(name), wire.File)); err != nil {
 				t.Errorf("old %t, %s: %v", isOld, name, err)
 			}
 			place := "new/" + nameOf(name)
@@ -169,7 +169,7 @@ func TestMoveNamesWithABackslashOnSMB(t *testing.T) {
 					continue
 				}
 				name := things[*entry.Size-1]
-				err := files.Move(t.Context(), newMove(to, entry.Path, "new/"+entry.Name, wire.File))
+				err := moveAsForetold(t, files, to.root, newMove(to, entry.Path, "new/"+entry.Name, wire.File))
 				_, oldErr := os.Lstat(filepath.Join(to.root, name))
 				// Nobody can look into a folder with the name a:b, or tell the last one from the link that leads to it.
 				if strings.Contains(name, ":") || strings.Contains(name, "linked") {
@@ -251,7 +251,7 @@ func TestMoveLinksThroughAWrapper(t *testing.T) {
 			}
 			want := tree(t, to.root)
 			place := strings.TrimPrefix(trash, above)
-			err = files.Move(t.Context(), newMove(at, above+"docs/folder", trash+"/folder", wire.Folder))
+			err = moveAsForetold(t, files, to.root, newMove(at, above+"docs/folder", trash+"/folder", wire.Folder))
 			if server == "old Samba" || server == "ProFTPD" {
 				if !errors.Is(err, queue.ErrCannotMove) || !strings.Contains(err.Error(), "is a link") {
 					t.Errorf("%s over %s: got error %v, want ErrCannotMove with the reason", wrapper, server, err)
@@ -264,7 +264,7 @@ func TestMoveLinksThroughAWrapper(t *testing.T) {
 				delete(want, "docs/folder")
 			}
 			wantTree(t, to.root, want)
-			if err := files.Move(t.Context(), newMove(at, above+"docs/sub", trash+"/sub", wire.Folder)); err != nil {
+			if err := moveAsForetold(t, files, to.root, newMove(at, above+"docs/sub", trash+"/sub", wire.Folder)); err != nil {
 				t.Errorf("%s over %s: a folder: %v", wrapper, server, err)
 			}
 			to.wantFile(t, place+"/sub/deep.txt", "precious too")

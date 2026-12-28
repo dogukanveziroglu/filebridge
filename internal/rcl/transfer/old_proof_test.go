@@ -502,10 +502,11 @@ func TestRefusedRenameAfterARestartIsNoDoubt(t *testing.T) {
 					t.Errorf("%s: got error %v", when, err)
 				}
 			}
-			isPlain("before the restart", call())
+			before := call()
+			isPlain("before the restart", before)
 			s.restart()
-			if err := call(); !errors.Is(err, queue.ErrAtWork) {
-				t.Errorf("right after it: got error %v", err)
+			if err := call(); !errors.Is(err, queue.ErrAtWork) || !replaces && (wire.CodeOf(err) != wire.CodeOf(before) || err.Error() != before.Error()) {
+				t.Errorf("right after it: got error %v, and before it %v", err, before)
 			}
 			s.wait()
 			isPlain("later", call())

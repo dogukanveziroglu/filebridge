@@ -14,7 +14,7 @@ export const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastInd
 export const isWithin = (above: string, path: string) => above === '' || path === above || path.startsWith(`${above}/`)
 
 /** "report.pdf", or "report (2).pdf" if that name is taken. A folder has no ending. */
-export function freeName(name: string, { children }: FakeFolder, isFolder = false): string {
+export function freeName(name: string, { children }: { children: { has: (name: string) => boolean } }, isFolder = false): string {
   const [, base = name, end = ''] = (isFolder ? null : /^(.+?)(\.[^.]*)?$/s.exec(name)) ?? []
   let free = name
   for (let n = 2; children.has(free); n++) free = `${base} (${n})${end}`
@@ -32,9 +32,12 @@ export function checkRequest(request: NewTransfer, connection: (id: string) => F
   if (operation === 'delete') {
     if (target || name !== undefined || rule !== undefined) refuse('target', 'a delete has no target, no name and no rule')
   } else if (!target) refuse('target', 'a target is required')
+  const between = target !== undefined && isBetween({ operation, sources, target })
+  if (between && rule !== undefined && !['keep_both', 'skip'].includes(rule)) refuse('on_conflict', 'on_conflict must be one of keep_both, skip')
   if (rule !== undefined && !['keep_both', 'skip', ...(operation === 'move' ? ['fail'] : ['replace', 'update'])].includes(rule)) {
     refuse('on_conflict', `unknown rule "${rule}"`)
   }
+  if (between && name !== undefined) refuse('name', 'a move to another connection cannot give a new name; move it first, and then rename it')
   if (name !== undefined) {
     if (sources.length !== 1) refuse('name', 'only a single source can get a new name')
     checkName(name)
@@ -48,8 +51,11 @@ export function checkRequest(request: NewTransfer, connection: (id: string) => F
     if (path === '') refuse('sources', 'the root of a connection cannot be moved or deleted')
     if (home !== null && isWithin(path, home)) refuse('sources', 'the home folder, and what it is in, cannot be moved or deleted')
     if (operation === 'delete' && isInTrash(path)) refuse('sources', `"${path}" is in the trash already`)
-    if (target && target.connection !== id) refuse('target', 'things can only be moved within one connection')
-    if (target && isWithin(path, target.path)) refuse('target', 'a folder cannot be moved into itself')
+    if (between && id !== sources[0]?.connection) {
+      refuse('sources', 'everything that goes to another connection has to come from one connection; use one transfer for each')
+    }
+    if (between && isInTrash(path)) refuse('sources', `"${path}" is in a trash; put it back first, or copy it`)
+    if (target?.connection === id && isWithin(path, target.path)) refuse('target', 'a folder cannot be moved into itself')
   }
 }
 
@@ -83,8 +89,12 @@ export function checkName(name: string): void {
   }
 }
 
+/** Whether a move takes things to another connection. It copies them, and then the originals go to the trash. */
+export const isBetween = ({ operation, sources, target }: Pick<Transfer, 'operation' | 'sources' | 'target'>) =>
+  operation === 'move' && target !== null && sources.some(({ connection }) => connection !== target.connection)
+
 /** Whether a transfer copies, or lets the server do the work. */
-export const isCopy = ({ operation }: Pick<Transfer, 'operation'>) => operation === 'copy'
+export const isCopy = (what: Pick<Transfer, 'operation' | 'sources' | 'target'>) => what.operation === 'copy' || isBetween(what)
 
 /** The places that a transfer takes away, and all that it needs or makes. */
 export interface Places {

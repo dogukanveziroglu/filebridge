@@ -34,8 +34,10 @@ test('there is a transfer in every state', async () => {
     ['finished', true, null, 0], // three deletes
     ['finished', true, null, 0],
     ['finished', true, null, 0],
+    ['finished', true, null, 0], // a move to another connection
     ['finished', true, null, 0], // a move
   ])
+  expect(transfers[14]).toMatchObject({ files: { done: 92 }, originals: { total: 2, done: 1, failed: 1 }, in_trash: 1 })
   expect(transfers[10]?.files).toEqual({ total: 12, done: 12, skipped: 0, failed: 0, replaced: 9, unchanged: 9_988 })
   const partly = transfers[7]?.id ?? ''
   const failed = await client.transferItems(partly, { state: 'failed' })

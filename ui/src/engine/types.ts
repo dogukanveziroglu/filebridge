@@ -186,11 +186,25 @@ export interface Transfer {
   scanned: boolean
   files: FileCounts
   bytes: ByteCounts
+  /** Null for everything but a move to another connection. There, `files` and `bytes` count only the copy. */
+  originals: Originals | null
   speed: number
   eta: number | null
   warnings: string[]
   created_at: string
   finished_at: string | null
+}
+
+/** The things that were chosen for a move to another connection. They go to the trash when nothing is left to copy. */
+export interface Originals {
+  total: number
+  done: number
+  /** They have stayed, or they are in the trash with something new in them. Each has an item without a target. */
+  failed: number
+  /** Nobody knows whether these have got to the trash. `in_trash` counts them too: putting one back finds it out. */
+  unclear: number
+  /** Of the files in those that are certainly still in the trash. */
+  bytes: number
 }
 
 /** A folder that is moved as a whole counts as one. */
@@ -257,6 +271,7 @@ export interface TrashEntry {
   path: string
   place: string
   kind: EntryKind | null
+  /** Of a file, or of all files in the original of a move to another connection. */
   size: number | null
   deleted_at: string
   /** The transfer that has put it there, or "". It can be gone from the list. */
@@ -265,6 +280,8 @@ export interface TrashEntry {
   holds: number
   /** It is the old version of a file whose name a copy has got. Otherwise somebody has deleted it. */
   replaced: boolean
+  /** Where its copy went, if it was moved to another connection. */
+  moved_to: Location | null
   /** A transfer is on its way that brings it back. */
   restoring: boolean
   /** A transfer is on its way that deletes it for good. */
@@ -273,6 +290,12 @@ export interface TrashEntry {
   incomplete: boolean
   /** Nobody knows whether it has got here, and whether all of it has. */
   unclear: boolean
+  /**
+   * It is the original of a move to another connection and was not found here as it was copied, or was changed since. Or
+   * such a thing is inside of it that was taken off the list. Something in it can be nowhere else, so an erase of
+   * everything leaves it.
+   */
+  unproven: boolean
   /** Why the last try to put it back or to delete it for good has failed. With a mark, it says what that is about too. */
   problem: ErrorPayload | null
   /**
@@ -329,6 +352,8 @@ export interface TrashFilter {
   before?: string
   /** With true only old versions, and with false only what was deleted. */
   replaced?: boolean
+  /** The id of the transfer that has put them there. */
+  transfer?: string
 }
 
 export interface AllTrash extends TrashFilter {
@@ -371,6 +396,7 @@ export type Code =
   | 'in_use'
   | 'exists'
   | 'changed'
+  | 'not_copied'
   | 'cannot_move'
   | 'cannot_erase'
   | 'option_invalid'

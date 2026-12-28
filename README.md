@@ -22,8 +22,10 @@ What it can do now:
   the reason,
 - replace files that exist already at the target, or only those that were changed since; the old
   versions go to the trash,
-- rename things, move them to another folder of the same connection, make folders, and delete
-  things into a trash, from which they can be put back at any time,
+- rename things, make folders, and delete things into a trash, from which they can be put back at
+  any time,
+- move things to another folder, also of another connection: then everything is copied and verified,
+  and the originals go to the trash,
 - delete for good what is in the trash, on this computer and over SFTP and SMB, and in part over
   FTP and WebDAV,
 - keep connections and their passwords in an encrypted file,
@@ -35,10 +37,10 @@ let us keep that are listed in the [engine design](docs/design/engine.md), secti
 
 What it cannot do yet:
 
-- move something from one connection to another,
 - delete anything for good at an online service, folders over WebDAV, and anything on FTP and WebDAV
   servers that it does not know: there, what is in the trash still takes up space,
-- move, rename or delete in object stores such as S3, which have no real folders,
+- rename or delete in object stores such as S3, which have no real folders, or move something out of
+  them,
 - open or preview a file,
 - mount a connection as a disk or folder,
 - sign in to providers that need a browser for it, such as Google Drive, Dropbox and
@@ -112,6 +114,26 @@ filebridge never copies its own folders and its key file, also not when they are
 folder that you copy. They are named as skipped. It does not move or delete them either, nor a
 folder that they are in, nor your home folder.
 
+### Moving to another connection
+
+Open a folder of another connection on the other side, choose something, and press *Move to ...*.
+filebridge copies everything, verifies each copy, and then puts the originals into its trash, beside
+their old place. A folder goes only when all of it has arrived. If something in it was changed
+meanwhile, it stays where it is, and the line below the panes says why. Dragging only copies.
+
+- This frees no space by itself. Look at the copies, and then press *Delete the originals...*, or use
+  `./filebridge trash empty --transfer ID`. Do that also where filebridge cannot delete for good, such as
+  folders on a WebDAV server and everything at an online service. It looks at the originals once more, and
+  then says what to delete on the server itself. If a program has written into one since, that is said too.
+- *Put the originals back* (Ctrl+Z) brings them back to their old place. The copies stay.
+- A folder on this computer with symbolic links in it, a folder on an FTP server and everything in object
+  stores can only be copied. filebridge says so before it copies anything. An SFTP server shows a link as
+  what it leads to, so there the content is copied, and only a link that leads nowhere stops the folder.
+- If a program goes on writing into an original in the trash, *Empty the trash* leaves that one. The list
+  says why, and you can put it back or delete it by itself. End the program first. Otherwise filebridge
+  refuses that once more, and only the next try deletes it with whatever is in it by then.
+- Permissions, owners and other attributes are not copied. Only the original has them.
+
 ### Replacing files
 
 `filebridge cp --replace` and `cp --update` replace files at the target.
@@ -139,8 +161,9 @@ folder that they are in, nor your home folder.
 ### Deleting and the trash
 
 What you delete goes into a folder beside it, `.filebridge-trash`, or `filebridge-trash` where a
-server does not allow or show names with a dot. The server only gives it another place, so this is
-quick, also for large folders. *Trash* lists everything that was deleted, and puts it back.
+server does not allow or show names with a dot. So does the original of what you move to another
+connection. The server only gives it another place, so this is quick, also for large folders. *Trash*
+lists everything that is there, and puts it back.
 
 - It takes up space until you delete it for good, with *Empty the trash* or for single things. A folder
   goes with everything in it, and a symbolic link as a link: what it leads to stays. Nobody can bring
@@ -148,9 +171,12 @@ quick, also for large folders. *Trash* lists everything that was deleted, and pu
 - Some servers delete what a link leads to, or a mounted disk with the folder around it, and say
   nothing about it. So filebridge deletes only what it can prove to be yours. That works on this
   computer and over SFTP and SMB, on the FTP servers vsftpd, ProFTPD and Pure-FTPd, and for single
-  files over WebDAV on Apache and Nextcloud. Everything else stays, with the reason. To free that space,
-  delete these folders on the server itself. When filebridge has tried to delete or put back something
-  that you have removed yourself, you can take it off the list. No file is touched by that.
+  files over WebDAV on Apache and Nextcloud. Everything else stays, with the reason. Let filebridge try it
+  first all the same: it looks at the originals of moves once more, and then says what to delete on the
+  server itself. Delete exactly that: something else beside it can be the only version. Afterwards you can
+  take it off the list, and so you can when filebridge has not found something that you have removed
+  yourself. No file is touched by that. But if it is inside of a folder that is in the trash too, it goes for
+  good with that folder. *Empty the trash* leaves the folder if there can be something new in it.
 - A folder in which a disk is mounted stays completely. If only a part of a folder can be deleted, the
   rest of it stays in the list, with the reason, and cannot be put back any more.
 - If the folder belongs to somebody else, yours has a longer name: `.filebridge-trash-` and the time.
@@ -181,6 +207,7 @@ again from the start.
 ./filebridge cp --replace ~/report.pdf c_abcdefghijkl:backup   # also if it looks unchanged
 ./filebridge mkdir c_abcdefghijkl:archive   # with -p also the folders above it
 ./filebridge mv c_abcdefghijkl:backup/2025 c_abcdefghijkl:archive      # into a folder that exists
+./filebridge mv ~/Videos/2025 c_abcdefghijkl:videos      # to another connection: the originals go to the trash
 ./filebridge rename c_abcdefghijkl:archive/2025 "year 2025"
 ./filebridge rm c_abcdefghijkl:backup/old.txt   # to the trash; says how to put it back
 ./filebridge trash                          # what is in there, with the ID of each thing
@@ -188,12 +215,13 @@ again from the start.
 ./filebridge trash empty                    # deletes everything in there for good, after a question
 ./filebridge trash empty --older-than 30d --yes    # without a question, for example every night
 ./filebridge trash empty --replaced         # only the old versions of files that were replaced
+./filebridge trash empty --transfer t_abcdefghijkl   # only the originals of this move
 ./filebridge trash delete ID                # only this one
 ./filebridge trash forget ID                # takes off the list what you have deleted yourself
 ./filebridge trash forget --missing c_abcdefghijkl   # everything there that filebridge has looked for in vain
 ./filebridge transfers                      # everything that was asked for, the newest first
 ./filebridge transfers t_abcdefghijkl       # one of them, with what was not done and why
-./filebridge transfers restore t_abcdefghijkl   # puts back what it has deleted
+./filebridge transfers restore t_abcdefghijkl   # puts back what it has deleted, or moved to another connection
 ./filebridge transfers resume t_abcdefghijkl    # also: pause, cancel, retry, rm
 ./filebridge transfers clear                # takes those off the list that ended without a problem
 ./filebridge ls local:                      # this computer, from its root
@@ -205,11 +233,14 @@ again from the start.
 ```
 
 `mv`, `rename`, `rm` and `restore` follow the work to its end like `cp`. `mv` has the same exit
-codes; the others end with 1 if anything was not done. So do `trash empty` and `trash delete`, but
-Ctrl+C ends them for good. What the server is doing then may still be finished, and the rest stays in
-the trash. To have nothing to delete is no error, but it is one if another transfer still works with
-all of it. Without a `/` at its end, the name of a symbolic link means the link itself. `rm` and `mv`
-take no other form, so that they never touch what it leads to.
+codes, and ends with 1 also if everything was copied to another connection and an original has stayed.
+After such a move it says how to delete the originals for good, and how to put them back. The others
+end with 1 if anything was not done. So do `trash empty` and `trash delete`, but Ctrl+C ends them for
+good. What the server is doing then may still be finished, and the rest stays in the trash. `trash empty`
+ends with 4 if nothing has failed, but something stays because another transfer works with it, or because
+somebody has to look at it first. To have nothing to delete is no error. Without a `/` at its end, the
+name of a symbolic link means the link itself. `rm` and `mv` take no other form, so that they never touch
+what it leads to.
 
 `--secret NAME` asks for the value without showing it. When standard input is not a
 terminal, it reads one line for each secret instead. `--json` prints the engine's answers

@@ -17,6 +17,9 @@ import (
 // An erase takes its things away and works in the folder of their operation. But a copy leaves out every
 // trash that it finds, also if it replaces files. So these two are only in the way of each other where
 // something that the copy has chosen is itself in a trash, or where the copy puts old files.
+//
+// A move to another connection takes its sources away from the beginning, like a delete, and is a copy for its target.
+// In the database, the items of its copies stand for the originals too.
 
 // place is a path as it is compared here: without case, because nobody has asked the server for its
 // rules yet. That can refuse too much, but never too little.
@@ -73,6 +76,9 @@ type request struct {
 	transfer // without its number and its id
 	chosen   []wire.Location
 	items    []item
+	// originals are the second items of a move to another connection, one for each of the others. Here, the others
+	// stand for both.
+	originals []item
 
 	touches, takes places // everything, and what goes away
 	inTrash        places // of a copy, everything that is in a trash
@@ -85,12 +91,16 @@ func (q *request) use() {
 		operation = q.operationName()
 	}
 	for _, it := range q.items {
-		q.add(it.source, it.how != byCopy)
+		q.add(it.source, it.how != byCopy || q.takesAway())
 		leaves := it.source // for the trash beside it
 		if it.how != toTrash {
-			leaves = it.goal(q.transfer)
+			goal := it.goal(q.transfer)
 			replaces := it.how == byCopy && q.replaces()
-			if q.add(leaves, replaces || it.how == toErase); !replaces {
+			q.add(goal, replaces || it.how == toErase)
+			switch {
+			case replaces:
+				leaves = goal
+			case !q.takesAway():
 				continue
 			}
 		}
@@ -126,7 +136,7 @@ func trashOf(source wire.Location, operation string) (folders []wire.Location) {
 // folder of the operation.
 func (it item) goal(t transfer) wire.Location {
 	at := wire.Location{Connection: t.target.Connection, Path: it.targetPath}
-	if !t.copies() {
+	if it.how != byCopy {
 		at.Connection = it.source.Connection
 	}
 	return at
@@ -134,13 +144,18 @@ func (it item) goal(t transfer) wire.Location {
 
 // openItems are the chosen things of the other transfers that have not ended, as long as something is to
 // do for them. A folder that is copied counts until its transfer ends, because nobody can see here what
-// is still to do inside of it.
+// is still to do inside of it. So does everything whose original is still to go. What a move to another connection has
+// refused before the copy has no kind, and does not count.
 const openItems = `SELECT transfers.id, transfers.created_at, items.how, items.source_connection, items.source_path,
 	iif(items.how = 'copy', transfers.target_connection, items.source_connection), items.target_path,
-	` + isReplacing + `, ''
+	` + isReplacing + `, '', ` + isTaking + `
 	FROM transfers CROSS JOIN items INDEXED BY items_by_place ON items.transfer = transfers.n AND items.place = 0
 	WHERE transfers.state IN ('active', 'paused') AND transfers.n <> ? AND items.parent = 0
-		AND (items.state IN ('scan', 'make', 'queued', 'copying', 'committing') OR items.how = 'copy' AND items.kind = 'folder')`
+		AND (items.state IN ('scan', 'make', 'queued', 'copying', 'committing') OR items.how = 'copy' AND items.kind = 'folder'
+			OR items.state = 'done' AND ` + isTaking + `)`
+
+// isTaking is true for the copy of something that goes to another connection.
+const isTaking = "(transfers.operation = 'move' AND items.how = 'copy')"
 
 // isReplacing is true for a transfer that can replace files.
 const isReplacing = "(transfers.operation = 'copy' AND transfers.on_conflict IN ('replace', 'update'))"
@@ -149,12 +164,12 @@ const isReplacing = "(transfers.operation = 'copy' AND transfers.on_conflict IN 
 // removed. A marker is only a place at its target. An upload that replaces a file has the place of that in
 // the trash, as long as it is on its way there.
 const openUploads = `SELECT coalesce((SELECT id FROM transfers WHERE n = uploads.transfer), ''), 0, step, source_connection, source_path, target_connection, target_path,
-	coalesce(trash.replaced, 0), coalesce(trash.place, '')
+	coalesce(trash.replaced, 0), coalesce(trash.place, ''), 0
 	FROM uploads LEFT JOIN trash ON trash.upload = uploads.n AND trash.upload <> 0 AND trash.replaced = 1 WHERE uploads.transfer <> ?`
 
 // openTrash is what the transfers that have not ended have put into the trash. They still use the folders
 // there.
-const openTrash = `SELECT transfers.id, 0, 'trash', '', '', trash.connection, trash.place, 0, ''
+const openTrash = `SELECT transfers.id, 0, 'trash', '', '', trash.connection, trash.place, 0, '', 0
 	FROM transfers CROSS JOIN trash INDEXED BY trash_by_transfer ON trash.transfer = transfers.n
 	WHERE transfers.state IN ('active', 'paused') AND transfers.n <> ?`
 
@@ -165,6 +180,7 @@ type work struct {
 	source   wire.Location   // its connection is empty if there is none
 	goals    []wire.Location // where it goes, or can go
 	replaces bool            // whether something can go away from the first of them
+	takes    bool            // whether it is a copy after which the source goes away
 }
 
 // others calls fn for everything that the other transfers do, as far as it can be in the way of the
@@ -221,7 +237,7 @@ func eachWork(rows *sql.Rows, fn func(work) error) error {
 		var createdAt int64
 		var target wire.Location
 		var place string
-		if err := rows.Scan(&w.id, &createdAt, &w.how, &w.source.Connection, &w.source.Path, &target.Connection, &target.Path, &w.replaces, &place); err != nil {
+		if err := rows.Scan(&w.id, &createdAt, &w.how, &w.source.Connection, &w.source.Path, &target.Connection, &target.Path, &w.replaces, &place, &w.takes); err != nil {
 			return err
 		}
 		w.goals = []wire.Location{target}
@@ -229,6 +245,8 @@ func eachWork(rows *sql.Rows, fn func(work) error) error {
 		switch {
 		case w.how == toTrash && createdAt != 0: // then the target is only a name; an upload has the real place
 			w.goals = trashOf(w.source, operation)
+		case w.takes:
+			w.goals = append(w.goals, trashOf(w.source, operation)...)
 		case w.replaces && createdAt != 0:
 			w.goals = append(w.goals, trashOf(target, operation)...)
 		case w.replaces:
@@ -251,24 +269,27 @@ func (w work) places() []wire.Location {
 
 // goes are those of its places from which something goes away.
 func (w work) goes() []wire.Location {
-	switch w.how {
-	case byCopy:
-		if w.replaces {
-			return w.goals[:1]
-		}
+	switch {
+	case w.takes:
+		return []wire.Location{w.source}
+	case w.how == byCopy && w.replaces:
+		return w.goals[:1]
+	case w.how == byCopy:
 		return nil
-	case toErase:
+	case w.how == toErase:
 		return w.places()
 	}
 	return w.places()[:len(w.places())-len(w.goals)]
 }
 
 // isBesideErase reports whether a place of a copy is of no interest for an erase.
-func (w work) isBesideErase(at wire.Location) bool { return w.how == byCopy && !isInTrash(at.Path) }
+func (w work) isBesideErase(at wire.Location) bool {
+	return w.how == byCopy && !isInTrash(at.Path) && !(w.takes && at == w.source)
+}
 
 func (q *request) compare(w work) error {
 	touches, takes := &q.touches, &q.takes
-	if q.copies() && w.how == toErase { // a copy takes nothing out of a trash
+	if q.copies() && !q.takesAway() && w.how == toErase { // a copy takes nothing out of a trash
 		touches, takes = &q.inTrash, &places{}
 	}
 	for _, at := range w.places() {

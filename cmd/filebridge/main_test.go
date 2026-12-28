@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -49,6 +50,8 @@ type fakeEngine struct {
 	challenge *wire.Challenge // open, until Trust answers it
 	decision  string
 	noScreens bool
+	typ       string           // of every connection; empty is sftp
+	lost      error            // the answer of Get, if set
 	folders   []wire.NewFolder // that NewFolder was asked for, with the connection in front of the path
 	refused   map[string]error // the answers of NewFolder, in the same way
 	queue     fakeQueue
@@ -83,7 +86,7 @@ func (f *fakeEngine) List() ([]wire.Connection, error) {
 }
 
 func (f *fakeEngine) Get(id string) (wire.Connection, error) {
-	return wire.Connection{ID: id, Label: "NAS", Type: "sftp"}, nil
+	return wire.Connection{ID: id, Label: "NAS", Type: cmp.Or(f.typ, "sftp")}, f.lost
 }
 
 func (f *fakeEngine) Update(_ context.Context, id string, c wire.ConnectionChange) (wire.Connection, error) {

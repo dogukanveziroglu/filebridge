@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"regexp"
 	"slices"
@@ -29,8 +31,8 @@ type trashRow struct {
 	path       string // where it was
 	place      string // where it is
 	kind       string
-	size       *int64     // of a file
-	mtime      *time.Time // the same
+	size       *int64     // of a file; for the original of a move to another connection, of all files in it
+	mtime      *time.Time // of a file
 	createdAt  time.Time  // when it has got there
 	upload     int64      // its row in uploads, as long as nobody knows whether it has got there
 	restore    int64      // the last transfer that was asked to bring it back or to delete it for good, perhaps with a folder around it
@@ -41,17 +43,26 @@ type trashRow struct {
 	newsAfter  int64              // the highest number of a transfer then
 	behind     string             // the last symbolic link on the way to it that the server has shown as a folder, or empty
 	replaced   bool               // it is the old version of a file whose name a copy has got
+	// movedTo is where the copy went of the original of a move to another connection, and seal what is known about that,
+	// see internal/state.
+	movedTo *wire.Location
+	seal    sql.NullString
+	refused int // how often an erase has left it because something was written into it
+	// forgotten is the old path of something in it that was taken off the list although only that may have something, and
+	// more is how many others there are. It is empty if there is none.
+	forgotten string
+	more      int
 }
 
-const trashColumns = "n, id, transfer, transfer_id, connection, path, place, kind, size, mtime, created_at, upload, restore, erased, problem, news, news_at, news_after, behind, replaced"
+const trashColumns = "n, id, transfer, transfer_id, connection, path, place, kind, size, mtime, created_at, upload, restore, erased, problem, news, news_at, news_after, behind, replaced, moved_to, seal, refused, forgotten, more"
 
 func scanTrash(row scanner) (trashRow, error) {
 	var e trashRow
 	var size sql.NullInt64
-	var mtime, problem, news sql.NullString
+	var mtime, problem, news, movedTo sql.NullString
 	var createdAt, newsAt int64
 	err := row.Scan(&e.n, &e.id, &e.transfer, &e.transferID, &e.connection, &e.path, &e.place, &e.kind, &size, &mtime, &createdAt, &e.upload, &e.restore,
-		&e.erased, &problem, &news, &newsAt, &e.newsAfter, &e.behind, &e.replaced)
+		&e.erased, &problem, &news, &newsAt, &e.newsAfter, &e.behind, &e.replaced, &movedTo, &e.seal, &e.refused, &e.forgotten, &e.more)
 	if err != nil {
 		return trashRow{}, err
 	}
@@ -59,11 +70,30 @@ func scanTrash(row scanner) (trashRow, error) {
 		e.size = &size.Int64
 	}
 	e.createdAt, e.newsAt = time.UnixMilli(createdAt).UTC(), time.UnixMilli(newsAt).UTC()
-	var errs [3]error
+	var errs [4]error
 	e.mtime, errs[0] = unpackTime(mtime)
 	e.problem, errs[1] = unpackReason(problem)
 	e.news, errs[2] = unpackReason(news)
+	if movedTo.Valid {
+		errs[3] = json.Unmarshal([]byte(movedTo.String), &e.movedTo)
+	}
 	return e, damaged(errors.Join(errs[:]...))
+}
+
+// fileSize is its size, if it is a file.
+func (e trashRow) fileSize() *int64 {
+	if e.kind != file {
+		return nil
+	}
+	return e.size
+}
+
+// shownSize is that of all files in it, if anybody knows it. The originals of a move were counted.
+func (e trashRow) shownSize() *int64 {
+	if e.movedTo != nil && e.erased == 0 {
+		return e.size
+	}
+	return e.fileSize()
 }
 
 // at is its place in the trash.
@@ -89,9 +119,17 @@ func writeTrash(tx *sql.Tx, t transfer, it item, u upload) error {
 	if it.kind == file { // that of a folder changes with everything that is done in it
 		mtime = packTime(it.mtime)
 	}
-	return exec(tx, sqlf(`INSERT INTO trash (id, transfer, transfer_id, item, connection, path, place, place_key, kind, size, mtime, created_at, upload)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET place = excluded.place, place_key = excluded.place_key, upload = excluded.upload`,
-		u.Item, t.n, t.id, it.n, u.Source.Connection, u.Source.Path, u.Target.Path, key(u.Target.Path, true), it.kind, packSize(it.size), mtime, time.Now().UnixMilli(), u.n))
+	var movedTo, seal any
+	if it.isOriginal() {
+		var goal string
+		if err := tx.QueryRow("SELECT target_path FROM items WHERE n = ?", it.parent).Scan(&goal); err != nil {
+			return err
+		}
+		movedTo, seal = packJSON(wire.Location{Connection: t.target.Connection, Path: goal}), noSeal
+	}
+	return exec(tx, sqlf(`INSERT INTO trash (id, transfer, transfer_id, item, connection, path, place, place_key, kind, size, mtime, created_at, upload, moved_to, seal)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET place = excluded.place, place_key = excluded.place_key, upload = excluded.upload, moved_to = excluded.moved_to, seal = excluded.seal`,
+		u.Item, t.n, t.id, it.n, u.Source.Connection, u.Source.Path, u.Target.Path, key(u.Target.Path, true), it.kind, packSize(it.size), mtime, time.Now().UnixMilli(), u.n, movedTo, seal))
 }
 
 // arrived writes down that a thing has got into the trash, or that it was given up to find out, see doubt.
@@ -109,12 +147,12 @@ func onlyOne(at wire.Location, column string, value any) statement {
 }
 
 // tellTrash is the change of the entry that an item brings back: it has the reason if that has failed. If
-// the entry has got another place meanwhile, the reason is not about that.
+// the entry has got another place meanwhile, the reason is not about that. See also lastingProblem.
 func (it item) tellTrash() []statement {
 	if it.trash == 0 {
 		return nil
 	}
-	return []statement{sqlf("UPDATE trash SET problem = (SELECT error FROM items WHERE n = ? AND state IN ('failed', 'skipped')) WHERE n = ? AND place = ?", it.n, it.trash, it.source.Path)}
+	return []statement{sqlf("UPDATE trash SET "+newProblem("(SELECT error FROM items WHERE n = ?1 AND state IN ('failed', 'skipped'))")+" WHERE n = ?2 AND place = ?3", it.n, it.trash, it.source.Path)}
 }
 
 // inTrashOf returns what is in the trash at a path or below it, and perhaps some more.
@@ -287,7 +325,7 @@ func moveTrash(tx *sql.Tx, u upload, it item, ignoreCase bool, others map[string
 		if err := exec(tx,
 			// What was wrong was about its last place. Whoever takes everything off the list that is missing must
 			// not take this.
-			sqlf("UPDATE trash SET place = ?, place_key = ?, path = ?, problem = NULL, behind = ? WHERE n = ?", place, key(place, true), path, behind, e.n),
+			sqlf("UPDATE trash SET place = ?, place_key = ?, path = ?, problem = "+lastingProblem+", behind = ? WHERE n = ?", place, key(place, true), path, behind, e.n),
 			onlyOne(wire.Location{Connection: u.Target.Connection, Path: place}, "n", e.n)); err != nil {
 			return nil, err
 		}
@@ -493,6 +531,9 @@ func (s *Service) trashFolder(ctx context.Context, r *run, t transfer, folder wi
 	})
 	if err != nil {
 		if errors.Is(err, ErrCannotMove) || errors.Is(err, errors.ErrUnsupported) {
+			if t.takesAway() {
+				return "", wire.Errorf(wire.CodeCannotMove, "this connection cannot have a trash, so nothing can be taken away from it; copy it, and delete the original with another program")
+			}
 			return "", wire.Errorf(wire.CodeCannotMove, "this connection cannot have a trash, so nothing can be deleted there")
 		}
 		return "", soon(err)
@@ -581,7 +622,7 @@ func (s *Service) Restore(ctx context.Context, id string) (wire.Transfer, error)
 		if err != nil {
 			return nil, err
 		}
-		if t.copies() {
+		if t.copies() && !t.takesAway() {
 			return nil, wire.Errorf(wire.CodeBadRequest, "a copy cannot be undone as a whole; the old versions of files that it has replaced are in the trash, and can be put back from there one by one")
 		}
 		rows, err := list(tx, scanTrash, "SELECT "+trashColumns+" FROM trash WHERE transfer = ? AND upload = 0 AND erased = 0 ORDER BY item, n", t.n)
@@ -675,7 +716,7 @@ func (s *Service) restore(ctx context.Context, choose func(tx *sql.Tx) ([]trashR
 		for _, e := range rows {
 			q.chosen = append(q.chosen, wire.Location{Connection: e.connection, Path: e.path})
 			q.items = append(q.items, item{
-				how: byMove, state: queued, kind: e.kind, size: e.size, trash: e.n,
+				how: byMove, state: queued, kind: e.kind, size: e.fileSize(), trash: e.n,
 				source: wire.Location{Connection: e.connection, Path: e.place}, targetPath: e.path,
 			})
 		}
@@ -783,6 +824,12 @@ func (s *Service) Trash(ctx context.Context, which wire.TrashFilter, cursor stri
 	if which.Replaced != nil {
 		query, args = query+" AND replaced = ?", append(args, *which.Replaced)
 	}
+	if which.Transfer != nil {
+		query, args = query+" AND transfer_id = ?", append(args, *which.Transfer)
+	}
+	if err := checkFilter(which); err != nil {
+		return page, err
+	}
 	err := s.db.Read(ctx, func(tx *sql.Tx) error {
 		rows, err := list(tx, scanTrash, query+" ORDER BY n DESC LIMIT ?", append(args, trashPage+1)...)
 		if err != nil {
@@ -812,8 +859,8 @@ func (s *Service) Trash(ctx context.Context, which wire.TrashFilter, cursor stri
 			return err
 		}
 		for _, e := range rows {
-			one := e.show()
-			one.Unclear, one.Holds = doubts.about(e) != nil, held[e.at()]
+			one := e.show(doubts.about(e) != nil)
+			one.Holds = held[e.at()]
 			if t := askers[e.restore]; t.id != "" {
 				one.Erasing = t.erases()
 				one.Restoring = !one.Erasing
@@ -829,20 +876,43 @@ func (s *Service) Trash(ctx context.Context, which wire.TrashFilter, cursor stri
 }
 
 // show returns an entry as clients see it, without what only other tables know.
-func (e trashRow) show() wire.TrashEntry {
-	one := wire.TrashEntry{
+func (e trashRow) show(isUnclear bool) wire.TrashEntry {
+	return wire.TrashEntry{
 		ID: e.id, Connection: e.connection, Path: e.path, Place: e.place, Kind: shownKind(e.kind), DeletedAt: e.createdAt,
-		Incomplete: e.erased != 0, Problem: e.shownProblem(), Mark: e.shownMark(), Replaced: e.replaced,
+		Incomplete: e.erased != 0, Unclear: isUnclear, Unproven: e.isUnproven(), Problem: e.shownProblem(isUnclear), Mark: e.shownMark(isUnclear),
+		Replaced: e.replaced, MovedTo: e.movedTo, Size: e.shownSize(),
 	}
-	if e.kind == file {
-		one.Size = e.size
-	}
-	return one
 }
 
-// shownProblem returns what a client hears about the last try. News stay in it: somebody can have wanted to put the thing back since,
-// or have brought it here again with the folder around it, and has not read of them by that.
-func (e trashRow) shownProblem() *wire.ErrorPayload {
+// shownProblem is the problem that the list shows. What is not proven always has one, unless nobody knows whether it is
+// here at all: then there is nothing to look at yet.
+func (e trashRow) shownProblem(isUnclear bool) *wire.ErrorPayload {
+	last := e.lastProblem()
+	switch isUnproven := e.isUnproven() && !isUnclear; {
+	case isUnproven && e.forgotten != "":
+		problem, reason := wire.ErrorPayload{Code: wire.CodeChanged}, ""
+		switch {
+		case last != nil && slices.Contains([]wire.Code{wire.CodeChanged, wire.CodePathNotFound, wire.CodeCannotErase}, last.Code): // as in newProblem
+			problem, reason = *last, last.Message+". And "
+		case e.news != nil:
+			reason = e.news.Message + ". And "
+		}
+		name := shown(wire.Location{Connection: e.connection, Path: e.forgotten})
+		what := fmt.Sprintf("%q is", name)
+		if e.more > 0 {
+			what = fmt.Sprintf("%q and %d more are", name, e.more)
+		}
+		problem.Message = fmt.Sprintf("%s%s inside of it, and may have something that is nowhere else. This list does not have that any more, so look for it before you delete %q for good", reason, what, shown(e.was()))
+		return &problem
+	case isUnproven && last == nil: // somebody else has found out where it is, and nobody has compared it
+		return &wire.ErrorPayload{Code: wire.CodeChanged, Message: fmt.Sprintf("nobody has compared %q with its copy since it is in the trash; look at both before you delete it for good", shown(e.was()))}
+	}
+	return last
+}
+
+// lastProblem says why the last try has failed. News stay in it: somebody can have wanted to put the thing back since, or have brought
+// it here again with the folder around it, and has not read of them by that.
+func (e trashRow) lastProblem() *wire.ErrorPayload {
 	switch {
 	case e.news == nil || e.problem != nil && e.problem.Message == e.news.Message:
 		return e.problem
@@ -854,23 +924,50 @@ func (e trashRow) shownProblem() *wire.ErrorPayload {
 	return &both
 }
 
-// toRead returns what somebody has to read before he deletes the thing for good, or nil.
-func (e trashRow) toRead() *wire.ErrorPayload {
-	if e.news == nil && e.problem != nil && e.problem.Code == wire.CodeChanged {
-		return e.problem // which is not about what the server has there, and goes with the next try
+// toRead returns what somebody has to read before he deletes the thing for good, or nil. Why a later try has failed is not in it. Without
+// news, it is not about what the server has there, and goes with the next try, or nobody has compared an original yet.
+func (e trashRow) toRead(isUnclear bool) *wire.ErrorPayload {
+	if e.news != nil {
+		e.problem, e.news = e.news, nil
 	}
-	return e.news
+	if reason := e.shownProblem(isUnclear); reason != nil && reason.Code == wire.CodeChanged {
+		return reason
+	}
+	return nil
 }
 
 // shownMark returns the mark of an entry, see wire.TrashEntry. The message alone does not tell two versions of a file apart, and what
 // the list has of them can be the same too, if the server did not say more. So the time counts as well.
-func (e trashRow) shownMark() string {
-	reason := e.toRead()
+func (e trashRow) shownMark(isUnclear bool) string {
+	reason := e.toRead(isUnclear)
 	if reason == nil {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(packJSON([]any{e.kind, packSize(e.size), packTime(e.mtime), reason, e.newsAt.UnixMilli()})))
+	sum := sha256.Sum256([]byte(packJSON([]any{e.kind, packSize(e.size), packTime(e.mtime), e.seal.String, reason, e.newsAt.UnixMilli()})))
 	return base64.RawURLEncoding.EncodeToString(sum[:9]) // a request has room for thousands of these
+}
+
+// keepAround writes down in everything around an entry that the entry leaves the list, if something in it can be nowhere
+// else. As long as it was in the list, an erase of everything has left all of them, see unproven.
+func (e trashRow) keepAround(tx *sql.Tx) error {
+	if !e.isUnproven() {
+		return nil
+	}
+	for around := above(e.at()); around.Path != "" && e.goesWith(around.Path); around = above(around) {
+		if err := exec(tx, sqlf("UPDATE trash SET more = more + (forgotten <> ''), forgotten = iif(forgotten = '', ?, forgotten) WHERE connection = ? AND place_key = ? AND place = ?",
+			e.path, around.Connection, key(around.Path, true), around.Path)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkFilter refuses an empty id. Whoever sends one means a transfer and not everything.
+func checkFilter(which wire.TrashFilter) error {
+	if which.Transfer != nil && *which.Transfer == "" {
+		return wire.Errorf(wire.CodeBadRequest, "the id of the transfer is empty").WithField("transfer")
+	}
+	return nil
 }
 
 // holds returns how many other entries go along with each of these.

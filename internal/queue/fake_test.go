@@ -34,12 +34,17 @@ type fakeFiles struct {
 	era  int
 	// late says how long a server goes on with a rename after the engine has given it up.
 	late func(Move) time.Duration
+	// stray says when a server does a rename by itself of which nobody knows any more that it was sent: the
+	// calls after it do not wait for it, and a crash of the engine does not end it.
+	stray func(Move) time.Duration
 	// refuse can make a server refuse a rename that would be possible.
 	refuse func(Move) error
 	items  map[string]chan struct{} // see alone
 	// wished are the files that somebody wants to be deleted for good, if a test says so, and erased those
 	// that are.
 	wished, erased map[*data]bool
+	// mayGo is asked before a file is deleted for good, with the lock held, and returns what speaks against it.
+	mayGo func(v *server, path string) string
 }
 
 // server is one connection.
@@ -83,6 +88,18 @@ type data struct {
 	mtime time.Time
 	// upload is the id of the upload that has written it.
 	upload string
+	// shownAs is what the last look at it has shown, if it was in the trash then.
+	shownAs string
+}
+
+// show notes that somebody sees a file as it is there.
+func (v *server) show(path string) {
+	if d := v.files[path]; d != nil {
+		d.shownAs = ""
+		if isInTrash(path) {
+			d.shownAs = d.text
+		}
+	}
 }
 
 // markerText is the content of the files that Mark writes.
@@ -133,7 +150,9 @@ func (v *server) entry(path string) (wire.Entry, bool) {
 	e := wire.Entry{Name: name, Path: path}
 	if d := v.files[path]; d != nil {
 		size, mtime := int64(len(d.text)), d.mtime
-		e.Kind, e.Size, e.MTime = wire.File, &size, &mtime
+		if e.Kind, e.Size = wire.File, &size; !v.noTime[path] {
+			e.MTime = &mtime
+		}
 		return e, true
 	}
 	if kind := v.others[path]; kind != "" {
@@ -273,14 +292,19 @@ func missing(path string) error {
 }
 
 func (f *fakeFiles) Stat(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	at = f.real(at)
 	v, err := f.begin(ctx, "stat", at)
 	if err != nil {
 		return wire.Entry{}, err
 	}
 	defer f.mu.Unlock()
-	e, found := v.entry(v.actual(at.Path))
-	if !found {
+	path := v.actual(at.Path)
+	e, found := v.entry(path)
+	if !found || v.isUnseen(path) {
 		return e, v.missing(at.Path)
+	}
+	if v.asksForTime {
+		e.MTime = nil
 	}
 	return e, nil
 }
@@ -298,18 +322,32 @@ func (f *fakeFiles) List(ctx context.Context, at wire.Location) (wire.Listing, e
 	if v.files[at.Path] != nil && !v.folders[at.Path] {
 		return l, wire.Errorf(wire.CodeNotAFolder, "%q is a file", at.Path)
 	}
-	if !v.folders[at.Path] && !v.names.VirtualFolders {
+	if (!v.folders[at.Path] || v.isUnseen(at.Path)) && !v.names.VirtualFolders {
 		return l, v.missing(at.Path)
 	}
 	for i, paths := range []func(func(string) bool){keys(v.files), keys(v.folders), keys(v.links), keys(v.others)} {
 		for path := range paths {
 			if dir, _ := split(path); path != "" && dir == at.Path {
 				e, _ := v.entry(path)
+				if v.secret != "" && path == v.secret || v.isUnseen(path) {
+					continue
+				}
+				v.show(path)
+				if v.lists != "" && !v.isShown(path) {
+					if v.lists == "dead" {
+						l.Complete, l.Dead = false, append(l.Dead, e.Name)
+						l.Warnings = append(l.Warnings, e.Name+" leads nowhere")
+					}
+					continue
+				}
 				if i == 1 && e.Kind == wire.File { // an object store can have both
 					e = wire.Entry{Name: e.Name, Path: path, Kind: wire.Folder}
 				}
 				if len(v.links) > 0 {
 					e.Path = join(asked, e.Name)
+				}
+				if v.asksForTime {
+					e.MTime = nil
 				}
 				l.Entries = append(l.Entries, e)
 			}
@@ -317,7 +355,7 @@ func (f *fakeFiles) List(ctx context.Context, at wire.Location) (wire.Listing, e
 	}
 	slices.SortFunc(l.Entries, func(a, b wire.Entry) int { return cmp.Compare(a.Name, b.Name) })
 	if reason := v.hidden[at.Path]; reason != "" {
-		l.Complete, l.Warnings = false, []string{reason}
+		l.Complete, l.Warnings, l.Dead = false, []string{reason}, nil
 	}
 	return l, nil
 }
@@ -340,7 +378,7 @@ func (f *fakeFiles) Folder(ctx context.Context, at wire.Location) (string, error
 	if v.files[path] != nil {
 		return mount, wire.Errorf(wire.CodeNotAFolder, "%q is a file", at.Path)
 	}
-	if !v.folders[path] && !v.names.VirtualFolders {
+	if (!v.folders[path] || v.isUnseen(path)) && !v.names.VirtualFolders {
 		return mount, v.missing(at.Path)
 	}
 	return mount, nil

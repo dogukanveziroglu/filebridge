@@ -1,3 +1,4 @@
+import type { Transfer } from '../engine/types'
 import type { FakeEngine } from './engine'
 import { payload } from './fail'
 import { nameOf, parentOf } from './moves'
@@ -38,7 +39,7 @@ export function addTransfers({ transfers, trash, connections }: FakeEngine): voi
   const locked = folder({}, { fails: ['remote_denied', 'permission denied'] })
   const phone = folder({ ...files(420, (n) => `PXL_${n}.jpg`, 3_900_000), 'app data': locked })
   const inPart = trash.put('local', `${pictures}/Old phone`, phone, daysAgo(9))
-  const away = trash.put('local', 'media/card/holiday.mov', file(2_100_000_000, 60), daysAgo(8))
+  const missing = trash.put('local', 'media/card/holiday.mov', file(2_100_000_000, 60), daysAgo(8))
   const draft = trash.put('local', `${documents}/draft.odt`, file(31_000, 60), daysAgo(7))
   const raw = trash.put(backup, 'photos/2019 Raw', folder(files(60_000, (n) => `DSC_${n}.arw`, 24_000_000)), daysAgo(6))
   trash.put(team, 'Drafts 2025', folder(files(12, (n) => `Draft ${n}.md`, 9_000)), daysAgo(5.5))
@@ -54,6 +55,17 @@ export function addTransfers({ transfers, trash, connections }: FakeEngine): voi
   const moved = transfers.create({ operation: 'move', sources: [local('home/user/Downloads/old plans')], target: local('srv') })
   finish(moved.id)
   started(moved.id, 5.1, 5.1)
+
+  // A move to another connection. Somebody has gone on writing in one of the two folders, so that one has stayed.
+  put('local', `${pictures}/2021 Island`, folder(files(80, (n) => `IMG_${n}.jpg`, 5_400_000)))
+  put('local', `${pictures}/Drawings`, folder(files(12, (n) => `drawing ${n}.kra`, 38_000_000)))
+  const away = [local(`${pictures}/2021 Island`), local(`${pictures}/Drawings`)]
+  const movedAway = transfers.create({ operation: 'move', sources: away, target: { connection: backup, path: 'photos' } }, 90_000_000_000)
+  const isCopied = ({ files: { total, done } }: Transfer) => total > 0 && done === total
+  for (let n = 0; n < 50 && !isCopied(transfers.get(movedAway.id)); n++) transfers.step(1)
+  put('local', `${pictures}/Drawings/drawing 13.kra`, file(41_000_000, 0))
+  finish(movedAway.id)
+  started(movedAway.id, 4.9, 4.89)
 
   put(backup, 'photos/2022 Harbour', folder({ 'IMG_00001.jpg': file(5_000_000, 400) }))
   put(backup, 'photos/blurred.jpg', file(4_700_000, 95))
@@ -84,7 +96,7 @@ export function addTransfers({ transfers, trash, connections }: FakeEngine): voi
 
   // What a transfer has put into the trash was put there when it ran.
   trash.edit(({ transfer, deleted_at: at }) => ({ deleted_at: transfer === '' ? at : transfers.get(transfer).created_at }))
-  const erased = transfers.eraseTrash({ ids: [inPart, away, draft] })
+  const erased = transfers.eraseTrash({ ids: [inPart, missing, draft] })
   finish(erased.id)
   started(erased.id, 1.6, 1.6)
 

@@ -171,7 +171,6 @@ test('what the engine refuses at once', async () => {
   const move = { operation: 'move' as const, sources: [local(`${documents}/empty.txt`)], target: local('srv') }
   const refused = async (request: NewTransfer, field: string) =>
     await expect(client.createTransfer(request)).rejects.toMatchObject({ code: 'bad_request', details: { field } })
-  await refused({ ...move, target: { connection: backup, path: '' } }, 'target')
   await refused({ ...move, sources: [local(documents)], target: local(`${documents}/Projects`) }, 'target')
   await refused({ ...move, name: 'a/b' }, 'name')
   await refused({ ...move, name: '.filebridge-trash' }, 'name')

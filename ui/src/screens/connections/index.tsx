@@ -296,7 +296,7 @@ function InTrash({ id, type, onLeave }: { id: string; type: string; onLeave: () 
   // can everything as long as there is no answer.
   const { things = 0, replaced = 0, left = 1 } = data?.totals ?? {}
   const [hasDeleted, hasOld] = [things > replaced || left > 0, replaced > 0 || left > 0]
-  const source = `you have ${[hasDeleted && 'deleted', hasOld && 'replaced'].filter(Boolean).join(' or ')} there`
+  const source = `you have ${hasDeleted ? (hasOld ? 'deleted, moved away or replaced' : 'deleted or moved away') : 'replaced'} there`
   const what =
     count === undefined
       ? `If something that ${source} is still in the trash, it stays`

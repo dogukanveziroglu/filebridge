@@ -1,6 +1,6 @@
 import { needsUser } from '../engine/store'
 import type { Transfer } from '../engine/types'
-import { needsALook } from '../screens/transfers/words'
+import { failedOf, needsALook } from '../screens/transfers/words'
 
 /** What all transfers together are doing. */
 export interface Activity {
@@ -34,8 +34,8 @@ export function summarise(transfers: readonly Transfer[]): Activity {
     waiting: waiting.filter((t) => !needsUser(t)).length,
     stuck: waiting.filter(needsUser).length,
     paused: transfers.filter((t) => t.state === 'paused').length,
-    failed: sum(transfers, (t) => (t.state === 'cancelled' ? 0 : t.files.failed)),
-    warned: transfers.filter((t) => t.state !== 'cancelled' && t.files.failed === 0 && needsALook(t)).length,
+    failed: sum(transfers, (t) => (t.state === 'cancelled' ? 0 : failedOf(t))),
+    warned: transfers.filter((t) => t.state !== 'cancelled' && failedOf(t) === 0 && needsALook(t)).length,
     progress: known ? Math.min(0.99, sum(active, (t) => t.bytes.done) / total) : null,
     speed: sum(active, (t) => t.speed),
   }

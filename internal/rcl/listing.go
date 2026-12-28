@@ -82,6 +82,9 @@ func listFolder(ctx context.Context, f fs.Fs, dir string) (wire.Listing, error) 
 	if err != nil && !c.hasOnlyLeftOut() {
 		return wire.Listing{}, err
 	}
+	if c.allNames && len(c.twins) == 0 {
+		c.Dead = c.dead // the only names that are missing
+	}
 	return c.Listing, nil
 }
 

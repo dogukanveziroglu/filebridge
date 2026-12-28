@@ -113,6 +113,18 @@
   justify-items: start;
 }
 
+.listed {
+  display: grid;
+  gap: var(--s1);
+}
+
+.listed ul {
+  display: grid;
+  gap: var(--s1);
+  padding-left: var(--s4);
+  list-style: disc;
+}
+
 /* At the other end than the buttons that delete nothing. */
 .first {
   margin-right: auto;

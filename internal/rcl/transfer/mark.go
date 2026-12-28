@@ -8,6 +8,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/fs/object"
 )
@@ -49,9 +50,13 @@ func (t *Files) Mark(ctx context.Context, u queue.Upload) error {
 func (t *Files) TimeStep(ctx context.Context, marker queue.Upload) (time.Duration, error) {
 	at := marker.Target
 	at.Path = partial(marker)
-	entry, err := t.Look(ctx, at)
+	var entry wire.Entry
+	err := t.useSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) (err error) {
+		entry, err = b.Look(ctx, at.Path) // and not Look: an update compares the times in the lists, and an FTP server can have one only there
+		return err
+	})
 	if err != nil {
-		return 0, err
+		return 0, err // fn may still be running
 	}
 	return stepOf(entry.MTime), nil
 }

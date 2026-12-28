@@ -1,10 +1,12 @@
 import type { Tone } from '../../components/Badge'
 import { errorTitle } from '../../engine/errors'
-import type { Connection, TrashEntry, TrashTotals } from '../../engine/types'
+import { canErase } from '../../engine/trash'
+import type { Connection, Location, Transfer, TrashEntry, TrashTotals } from '../../engine/types'
 import type { IconName } from '../../icons/Icon'
 import { formatBytes, formatCount, formatTime, plural } from '../../lib/format'
-import { visibleText } from '../../lib/text'
+import { sentence, visibleText } from '../../lib/text'
 import { baseName, parentOf, placeName } from '../transfers/words'
+import { hasNews } from './news'
 import type { Tab } from './useTrash'
 
 // The sentences about the trash: its two lists, single entries, and what goes for good.
@@ -30,7 +32,7 @@ export const tabWords: Record<Tab, TabWords> = {
     empty: 'Empty the trash',
     nothing: 'Nothing that was deleted is in the trash',
     about:
-      'What was deleted is in a folder of filebridge beside its old place, and takes up space there until it is deleted for good.',
+      'What was deleted, or moved to another connection, is in a folder of filebridge beside its old place, and takes up space there until it is deleted for good.',
     source: 'What you delete in Files comes here first, and can be put back.',
   },
   replaced: {
@@ -60,7 +62,8 @@ export interface Note {
 }
 
 /** What the user should know about an entry before anything else, or null. */
-export function noteOf({ erasing, restoring, incomplete, unclear, problem, holds }: TrashEntry): Note | null {
+export function noteOf(entry: TrashEntry, connections: readonly Connection[] | null): Note | null {
+  const { erasing, restoring, incomplete, unclear, unproven, problem, holds, moved_to: movedTo } = entry
   if (erasing) return { tone: 'danger', icon: 'trash', text: 'being deleted for good', tip: 'Nobody can bring it back' }
   if (restoring) return { tone: 'neutral', icon: 'waiting', text: 'being put back', tip: 'This is being put back' }
   if (incomplete) {
@@ -69,15 +72,101 @@ export function noteOf({ erasing, restoring, incomplete, unclear, problem, holds
   if (isMissing({ problem })) {
     return { tone: 'danger', icon: 'error', text: 'Not found at its place', tip: 'Its disk may be away, or another program has deleted it' }
   }
+  if (unproven) return { tone: 'danger', icon: 'warning', text: lookFirst, tip: whyUnproven(entry).replace(/\.$/, '') }
   if (problem) return { tone: 'danger', icon: 'error', text: errorTitle(problem), tip: 'This is why the last try has failed' }
   if (unclear) {
     return { tone: 'warn', icon: 'warning', text: 'It may not be here', tip: 'Nobody knows whether all of it has got here. Look at its old place, too' }
   }
+  const text = `${plural(holds, 'other entry', 'other entries')} inside`
+  if (movedTo) {
+    const tip = `Its copy went to "${visibleText(placeName(movedTo, connections))}"${holds > 0 ? `. ${text}` : ''}`
+    return { tone: 'neutral', icon: 'info', text: 'moved', tip }
+  }
   if (holds > 0) {
-    const text = `${plural(holds, 'other entry', 'other entries')} inside`
     return { tone: 'neutral', icon: 'info', text, tip: 'What is inside of this folder and in this list too goes with it' }
   }
   return null
+}
+
+/** Stands above the reason if something in the original of a move can be nowhere else. */
+export const lookFirst = 'Look at it before you delete it'
+
+/**
+ * Whether the question before an entry goes for good has to name it. Something in the original of a move can be nowhere
+ * else, or nobody could look at it here: the engine says that, and it says it also of everything around such an original
+ * that was taken off the list. In the place of what was only deleted, there can be something else by now. Whoever chooses
+ * it a second time deletes it.
+ */
+export function hasToBeSeen(entry: TrashEntry): boolean {
+  return entry.unproven || (entry.moved_to === null && hasNews(entry))
+}
+
+/**
+ * Whether the user has to read of an entry before it goes for good, also if it is inside of what was chosen. The engine wants to
+ * hear of everything that is something else than before.
+ */
+export const hasToBeRead = (entry: TrashEntry) => hasToBeSeen(entry) || hasNews(entry)
+
+export const whyUnproven = ({ problem }: TrashEntry) =>
+  sentence(problem?.message ?? 'nobody knows whether all of it has got here, so look at its old place too')
+
+/** An entry with the reason why somebody has to look at it. */
+export function whyToLook(entry: TrashEntry, name = baseName(entry.path)): string {
+  return `"${visibleText(name)}": ${whyUnproven(entry)}`
+}
+
+/** What the questions say of an entry, as a text to compare. If that is another one, the user has to be asked again. */
+export function whatIsSaid(entry: TrashEntry): string {
+  const { path, place, kind, size, holds, mark } = entry
+  return JSON.stringify([path, place, kind, size, holds, mark, isMissing(entry), hasToBeRead(entry) && whyToLook(entry)])
+}
+
+/** What filebridge cannot delete for good on a server, as far as that is known before it tries. */
+export type Limits = 'none' | 'folders' | 'everything'
+
+export function limitsOf(type: string, hasFolder: boolean): Limits {
+  if (!canErase(type)) return 'everything'
+  return type === 'webdav' && hasFolder ? 'folders' : 'none'
+}
+
+/** The same for some entries that were chosen together. The text is about the originals of moves, all on one server. */
+export function limitsFor(entries: readonly TrashEntry[], connections: readonly Connection[] | null): Limits {
+  const [first] = entries
+  const type = connections?.find(({ id }) => id === first?.connection)?.type
+  if (type === undefined || entries.some(({ connection, moved_to: movedTo }) => connection !== first?.connection || movedTo === null)) return 'none'
+  return limitsOf(type, entries.some(({ kind }) => kind !== 'file'))
+}
+
+/** Says before a try that filebridge cannot do it, and what the try is good for all the same. */
+export function limitsText(limits: Limits): string | undefined {
+  if (limits === 'none') return undefined
+  const what = limits === 'folders' ? 'folders' : 'anything'
+  return `On this server, filebridge cannot delete ${what} for good. It looks at the originals once more, and then says what to delete on the server itself.`
+}
+
+/** What is said of a copy whose name was taken. Nothing is missing then. */
+const namesCopy = /^".*" exists already at the target, so the copy is called ".*"\.$/
+
+/** A path as the engine writes it in a text: those of this computer have a slash in front. */
+const written = ({ connection, path }: Location) => (connection === 'local' ? `/${path}` : path)
+
+/**
+ * What moves to another connection have warned about, for whoever deletes their originals. Something can be in those
+ * that was never copied. With `chosen`, what is said about others of their things is left out.
+ */
+export function warningsOf(moves: readonly Transfer[], chosen?: readonly TrashEntry[]): string[] {
+  const own = chosen && new Set(chosen.map(({ path }) => path))
+  const all = moves.flatMap(({ sources, warnings }) => {
+    const others = own ? sources.filter(({ path }) => !own.has(path)) : []
+    return warnings.filter((warning) => !namesCopy.test(warning) && !others.some((other) => warning.startsWith(`"${written(other)}" `)))
+  })
+  return [...new Set(all)].map(sentence)
+}
+
+/** The first few of some sentences, and how many more there are. */
+export function shortened(texts: readonly string[], where: string, most = 3): string[] {
+  const more = texts.length - most
+  return more <= 0 ? [...texts] : [...texts.slice(0, most), `There ${more === 1 ? 'is' : 'are'} ${formatCount(more)} more. ${where}`]
 }
 
 /** Whether nothing was found where an entry should be. */
@@ -174,7 +263,7 @@ export function whatGoes(numbers: Numbers): string[] {
         `Put ${holds === 1 ? 'it' : 'them'} back first if you want to keep ${holds === 1 ? 'it' : 'them'}.`,
     left > 0 &&
       // Some of them can be on their way to their end already.
-      `This does not touch ${plural(left, 'other thing')}, because another transfer works with ${left === 1 ? 'it' : 'them'} or nobody knows whether all of it is there.`,
+      `This does not touch ${plural(left, 'other thing')}, because another transfer works with ${left === 1 ? 'it' : 'them'}, nobody knows whether all of it is there, or you have to look at it first.`,
     // Whether the new files are still there, nobody here knows. These can be the last versions.
     `${areOld(numbers) ? `Only ${one ? 'this old version goes' : 'old versions go'}, and nothing else. ` : ''}Nobody can bring ${one ? 'it' : 'them'} back.`,
   ].filter((text) => text !== false)

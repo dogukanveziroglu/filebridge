@@ -47,6 +47,7 @@ func (p passed) Move(_ context.Context, m queue.Move) error {
 	}
 	return p.move
 }
+func (passed) CanMove(context.Context, wire.Location, wire.EntryKind) error { return nil }
 func (p passed) TrashFolder(_ context.Context, folder wire.Location, operation string) (string, error) {
 	return folder.Path + "/" + operation, nil
 }
@@ -182,6 +183,10 @@ func TestOwnFiles(t *testing.T) {
 		}
 		d.calls()
 		d.files.Tidy(t.Context(), test.at)
+		// What must not leave its place is more than what is ours, such as the home folder.
+		if err := d.files.CanMove(t.Context(), test.at, wire.Folder); test.own && wire.CodeOf(err) != wire.CodeBadRequest {
+			t.Errorf("CanMove %+v: %v", test.at, err)
+		}
 		// Its other end is in the same connection.
 		other := map[string]string{wire.LocalID: fine.Path, "c_home": "docs/x", "c_server": "x"}[test.at.Connection]
 		err := d.files.Move(t.Context(), queue.Move{Connection: test.at.Connection, From: other, To: test.at.Path})
@@ -253,6 +258,9 @@ func TestWhatHasToStay(t *testing.T) {
 		err = d.files.refused(t.Context(), "sources", wire.LocalID, []string{filepath.Join(d.folder, "docs")[1:], path[1:]}, false)
 		if e, ok := errors.AsType[*wire.Error](err); ok != stays || stays && (e.Code != wire.CodeBadRequest || e.Details.Field != "sources") {
 			t.Errorf("%s: refused at once with %v", path, err)
+		}
+		if err := d.files.CanMove(t.Context(), wire.Location{Connection: wire.LocalID, Path: path[1:]}, wire.Folder); stays != (wire.CodeOf(err) == wire.CodeBadRequest) || !stays && err != nil {
+			t.Errorf("%s: whether it can move: %v", path, err)
 		}
 	}
 	// Through another connection to the same disk.
@@ -672,6 +680,7 @@ func TestLogOfRclone(t *testing.T) {
 		log.Debug("details")
 		log.Info("Copied (new)")
 		log.Log(t.Context(), rcloneNotice, link)
+		log.Error("Failed to copy: " + context.Canceled.Error()) // after a pause, or when the engine ends
 		log.Log(t.Context(), rcloneNotice, "a notice")
 		log.Error("an error")
 		return out.String()
@@ -680,7 +689,7 @@ func TestLogOfRclone(t *testing.T) {
 	if strings.Count(normal, "\n") != 2 || !strings.Contains(normal, "a notice") || !strings.Contains(normal, "an error") {
 		t.Errorf("the log has %s", normal)
 	}
-	if all := say(slog.LevelDebug); strings.Count(all, "\n") != 5 {
+	if all := say(slog.LevelDebug); strings.Count(all, "\n") != 6 {
 		t.Errorf("the log for debugging has %s", all)
 	}
 }

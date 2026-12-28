@@ -7,13 +7,14 @@ import { EmptyState, Loading } from '../../components/States'
 import { toastError } from '../../components/Toast'
 import { isAbort, toEngineError } from '../../engine/errors'
 import { useConnections, useEngine, useTransfers } from '../../engine/hooks'
+import type { Transfer } from '../../engine/types'
 import { focusTitle } from '../../lib/focus'
 import { filterNamed } from './filters'
 import styles from './index.module.css'
 import { OldNote } from './Parts'
 import { TransferDetail } from './TransferDetail'
 import { TransferList } from './TransferList'
-import { connectionsOf } from './words'
+import { connectionsOf, failedOf } from './words'
 
 /** The list of all transfers, or with "id" in the address one of them with its files. */
 export function TransfersScreen() {
@@ -72,12 +73,16 @@ export function TransfersScreen() {
   )
 }
 
-/** Takes everything off the list that needs nobody to look at it. It has the same rule as the engine. */
+/** Whether a transfer can leave the list without a question. It is the rule of the engine. */
+const isFine = (transfer: Transfer) =>
+  transfer.state === 'finished' && failedOf(transfer) === 0 && transfer.warnings.length === 0 && !transfer.originals?.unclear
+
+/** Takes everything off the list that needs nobody to look at it. */
 function ClearButton() {
   const store = useEngine()
   const { data: transfers } = useTransfers()
   const [busy, setBusy] = useState(false)
-  if (!transfers?.some(({ state, files, warnings }) => state === 'finished' && files.failed === 0 && warnings.length === 0)) return null
+  if (!transfers?.some(isFine)) return null
   const clear = () => {
     setBusy(true)
     store

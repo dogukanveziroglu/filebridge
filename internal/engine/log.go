@@ -28,6 +28,11 @@ func (c calmer) Handle(ctx context.Context, rec slog.Record) error {
 	if !c.debugs(ctx) && strings.Contains(rec.Message, "--copy-links") {
 		return nil
 	}
+	// Somebody has paused or cancelled a transfer, or the engine ends. That is no error of a file. Whoever ends a call for another
+	// reason says it.
+	if !c.debugs(ctx) && strings.HasSuffix(rec.Message, ": "+context.Canceled.Error()) {
+		return nil
+	}
 	return c.Handler.Handle(ctx, rec)
 }
 

@@ -2,7 +2,7 @@ package state
 
 // migrations bring the database from version i to version i+1. A released one is never
 // changed; a change of the tables is a new one at the end.
-var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns}
+var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables}
 
 // Times are milliseconds since 1970. Paths are stored as they are, also when they are not
 // valid UTF-8.
@@ -276,4 +276,50 @@ ALTER TABLE trash ADD COLUMN news_at INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE trash ADD COLUMN news_after INTEGER NOT NULL DEFAULT 0;
 UPDATE trash SET news = problem, news_at = created_at, news_after = (SELECT coalesce(max(n), 0) FROM transfers)
 	WHERE problem ->> '$.code' = 'changed';
+`
+
+// betweenTables is for moves between two connections. Everything that was chosen has two rows in items there: that of
+// the copy, and one for the original, with how = 'trash', place = -1 and the row of the copy as parent. That one has
+// the state waits until nothing is left to copy, and is in no number of the transfer.
+const betweenTables = `
+-- JSON; for the original of such a move, where its copy went. Otherwise NULL.
+ALTER TABLE trash ADD COLUMN moved_to TEXT;
+-- For such an original: '' as long as nobody has found it in the trash as it was copied, and then, for a
+-- folder, a hash over everything in it. An erase compares that before it begins. Otherwise NULL.
+ALTER TABLE trash ADD COLUMN seal TEXT;
+-- How often an erase has left such an original at its place because something was written into it.
+ALTER TABLE trash ADD COLUMN refused INTEGER NOT NULL DEFAULT 0;
+-- If something inside of an entry was taken off the list although something in it can be nowhere else: the path where the
+-- first such thing was, and how many others there are. From then on, an erase of everything leaves the entry. Otherwise ''.
+ALTER TABLE trash ADD COLUMN forgotten TEXT NOT NULL DEFAULT '';
+ALTER TABLE trash ADD COLUMN more INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX trash_by_item ON trash (transfer, item);
+CREATE INDEX trash_behind ON trash (connection, place_key) WHERE behind <> '';
+
+DROP TRIGGER items_added;
+DROP TRIGGER items_changed;
+CREATE TRIGGER items_added AFTER INSERT ON items WHEN new.place >= 0 BEGIN
+	UPDATE transfers SET
+		total       = total + (new.shown AND new.state <> 'unchanged'),
+		done        = done + (new.shown AND new.state = 'done'),
+		skipped     = skipped + (new.state = 'skipped'),
+		failed      = failed + (new.state = 'failed'),
+		unchanged   = unchanged + (new.state = 'unchanged'),
+		replaced    = replaced + (new.state = 'done' AND new.replaced),
+		bytes_total = bytes_total + iif(new.state = 'unchanged', 0, new.bytes),
+		bytes_done  = bytes_done + iif(new.state = 'done', new.bytes, 0)
+	WHERE n = new.transfer;
+END;
+CREATE TRIGGER items_changed AFTER UPDATE OF kind, state, size, replaced ON items WHEN new.place >= 0 BEGIN
+	UPDATE transfers SET
+		total       = total + (new.shown AND new.state <> 'unchanged') - (old.shown AND old.state <> 'unchanged'),
+		done        = done + (new.shown AND new.state = 'done') - (old.shown AND old.state = 'done'),
+		skipped     = skipped + (new.state = 'skipped') - (old.state = 'skipped'),
+		failed      = failed + (new.state = 'failed') - (old.state = 'failed'),
+		unchanged   = unchanged + (new.state = 'unchanged') - (old.state = 'unchanged'),
+		replaced    = replaced + (new.state = 'done' AND new.replaced) - (old.state = 'done' AND old.replaced),
+		bytes_total = bytes_total + iif(new.state = 'unchanged', 0, new.bytes) - iif(old.state = 'unchanged', 0, old.bytes),
+		bytes_done  = bytes_done + iif(new.state = 'done', new.bytes, 0) - iif(old.state = 'done', old.bytes, 0)
+	WHERE n = new.transfer;
+END;
 `

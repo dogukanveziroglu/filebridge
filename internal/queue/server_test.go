@@ -65,10 +65,18 @@ func TestRealBackend(t *testing.T) {
 			t.Parallel()
 			copyWhileAway(t, runtime, connections)
 		})
+		t.Run("a link in the place of an original", func(t *testing.T) { replaceByALink(t, runtime, connections) })
 		t.Run("answer lost over FTP", func(t *testing.T) {
 			t.Parallel()
 			moveOverFTP(t, runtime, connectServer(t, runtime, connections, "c_lost", "ftp"))
 		})
+		for _, server := range []string{"sftp", "webdav", "ftp"} {
+			t.Run("move between this computer and "+server, func(t *testing.T) {
+				t.Parallel()
+				id := "c_between_" + server
+				moveBetween(t, runtime, id, server, connectServer(t, runtime, connections, id, server))
+			})
+		}
 		n := 0
 		for _, server := range []string{"sftp", "webdav", "ftp"} {
 			for _, earlier := range []bool{false, true} {
@@ -224,12 +232,17 @@ type real struct {
 
 func openQueue(t *testing.T, runtime *rcl.Runtime) *queue.Service {
 	t.Helper()
+	return openQueueWith(t, transfer.New(runtime))
+}
+
+func openQueueWith(t *testing.T, files queue.Files) *queue.Service {
+	t.Helper()
 	db, err := state.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	q, err := queue.Open(db, transfer.New(runtime), slog.New(slog.DiscardHandler))
+	q, err := queue.Open(db, files, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,6 +288,132 @@ func moveOverFTP(t *testing.T, runtime *rcl.Runtime, disk string) {
 	if text, err := os.ReadFile(filepath.Join(disk, "backup", "lost.txt")); err != nil || string(text) != "text" {
 		t.Errorf("%q, %v", text, err)
 	}
+}
+
+// moveBetween moves a folder to a server and back, puts it back once, and deletes the originals for good where that is
+// possible. A folder cannot go from an FTP server, because no list of it is certainly complete, but a file can.
+func moveBetween(t *testing.T, runtime *rcl.Runtime, connection, kind, disk string) {
+	q, local := openQueue(t, runtime), t.TempDir()
+	home := func(name string) wire.Location {
+		return wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(filepath.ToSlash(filepath.Join(local, name)), "/")}
+	}
+	want := map[string]string{"docs/a.txt": "content of a", "docs/deep/er/b": "content of b", "docs/\u00e9 '\"": "c"}
+	for path, text := range want {
+		write(t, filepath.Join(local, "from", path), text)
+	}
+	write(t, filepath.Join(local, "back", "other"), "other")
+	finish := func(tr wire.Transfer, err error) wire.Transfer {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return real{q, tr.ID}.until(t, "finished", isFinished)
+	}
+	has := func(what, folder string, want map[string]string) {
+		t.Helper()
+		for path, text := range want {
+			if got, err := os.ReadFile(filepath.Join(folder, path)); err != nil || string(got) != text {
+				t.Errorf("%s: %s is %q, %v", what, path, got, err)
+			}
+		}
+	}
+	take := func(source, target wire.Location) wire.Transfer {
+		t.Helper()
+		return finish(q.Create(t.Context(), wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(source), Target: &target}))
+	}
+	went := func(what string, tr wire.Transfer) {
+		t.Helper()
+		if *tr.Originals != (wire.Originals{Total: 1, Done: 1, Bytes: tr.Bytes.Total}) || tr.Files.Done != tr.Files.Total {
+			page, err := q.Items(t.Context(), tr.ID, wire.ItemFailed, "")
+			t.Fatalf("%s: got %+v, %+v, %q, %v", what, tr.Files, tr.Originals, tr.Warnings, errors.Join(err, reasons(page)))
+		}
+	}
+
+	first := take(home("from/docs"), wire.Location{Connection: connection, Path: "usb/backup"})
+	went("to the server", first)
+	has("at the server", filepath.Join(disk, "backup"), want)
+	if _, err := os.Stat(filepath.Join(local, "from", "docs")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the original is still there: %v", err)
+	}
+	finish(q.Restore(t.Context(), first.ID))
+	has("put back", filepath.Join(local, "from"), want)
+
+	source := wire.Location{Connection: connection, Path: "usb/backup/docs"}
+	if kind == "ftp" {
+		tr := take(source, home("back"))
+		if page, err := q.Items(t.Context(), tr.ID, wire.ItemFailed, ""); err != nil || len(page.Items) != 1 || page.Items[0].Error.Code != wire.CodeCannotMove {
+			t.Errorf("a folder has gone from an FTP server: %+v, %v", page, err)
+		}
+		source.Path, want = "usb/backup/docs/a.txt", map[string]string{"a.txt": "content of a"}
+	}
+	second := take(source, home("back"))
+	went("from the server", second)
+	has("back", filepath.Join(local, "back"), want)
+	if kind == "ftp" {
+		return
+	}
+	page, err := q.Trash(t.Context(), wire.TrashFilter{Transfer: &second.ID}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	erased := finish(q.EraseTrash(t.Context(), wire.EraseTrash{All: &wire.AllTrash{TrashFilter: wire.TrashFilter{Transfer: &second.ID}, Seen: page.Totals.Seen}}))
+	if kind == "sftp" { // folders in the trash of a WebDAV server have to be deleted there
+		if page, err := q.Items(t.Context(), erased.ID, wire.ItemFailed, ""); erased.Files.Done != 1 {
+			t.Errorf("got %+v, %v", erased.Files, errors.Join(err, reasons(page)))
+		}
+	}
+}
+
+// afterCommit are files with which something happens after each copy has got its name.
+type afterCommit struct {
+	queue.Files
+	do func()
+}
+
+func (f afterCommit) Commit(ctx context.Context, u queue.Upload, r queue.Receipt) error {
+	defer f.do()
+	return f.Files.Commit(ctx, u, r)
+}
+
+// replaceByALink puts a link to a new version in the place of a file that has just been copied. The file is on this computer,
+// and comes through a connection of the user.
+func replaceByALink(t *testing.T, runtime *rcl.Runtime, connections *store.Memory) {
+	base := t.TempDir()
+	app, version := filepath.Join(base, "app"), filepath.Join(base, "releases", "app")
+	write(t, app, "version 1")
+	write(t, version, "version 2, copied nowhere")
+	if err := os.Symlink(version, filepath.Join(base, "link")); err != nil {
+		t.Skip(err) // Windows can refuse it
+	}
+	if err := connections.Add(store.Connection{ID: "c_home", Label: "home", Type: "local", Root: base}); err != nil {
+		t.Fatal(err)
+	}
+	q := openQueueWith(t, afterCommit{transfer.New(runtime), func() {
+		if err := os.Rename(filepath.Join(base, "link"), app); err != nil {
+			t.Error(err)
+		}
+	}})
+	target := wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(filepath.ToSlash(t.TempDir()), "/")}
+	tr, err := q.Create(t.Context(), wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(wire.Location{Connection: "c_home", Path: "app"}), Target: &target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr = real{q, tr.ID}.until(t, "finished", isFinished)
+	page, err := q.Items(t.Context(), tr.ID, wire.ItemFailed, "")
+	if err != nil || len(page.Items) != 1 || page.Items[0].Error.Code != wire.CodeChanged {
+		t.Errorf("got %+v, %v", tr.Originals, errors.Join(err, reasons(page)))
+	}
+	if to, err := os.Readlink(app); err != nil || to != version {
+		t.Errorf("the link is not at its place: %q, %v", to, err)
+	}
+}
+
+// reasons are the errors of some items as one.
+func reasons(page wire.TransferItems) (all error) {
+	for _, it := range page.Items {
+		all = errors.Join(all, fmt.Errorf("%s: %s", it.Source.Path, it.Error.Message))
+	}
+	return all
 }
 
 // until waits as long as the transfer goes on: hundreds of tests share the computer and its disk.

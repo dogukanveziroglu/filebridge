@@ -6,7 +6,7 @@ const statuses: Record<number, Code[]> = {
   401: ['unauthorized'],
   403: ['bad_origin'],
   404: ['not_found', 'path_not_found'],
-  409: ['trust_required', 'not_a_folder', 'store_uninitialised', 'in_use', 'exists', 'changed'],
+  409: ['trust_required', 'not_a_folder', 'store_uninitialised', 'in_use', 'exists', 'changed', 'not_copied'],
   421: ['bad_host'],
   422: ['option_invalid', 'option_denied', 'setup_required', 'cannot_move', 'cannot_erase'],
   423: ['store_locked', 'store_wrong_key'],
@@ -16,17 +16,18 @@ const statuses: Record<number, Code[]> = {
 }
 const retryable: Code[] = ['remote_unreachable', 'remote_timeout', 'engine_stopping']
 
-export function payload(code: Code, message: string, details?: Details): ErrorPayload {
-  return { code, message, retryable: retryable.includes(code), ...(details && { details }) }
+export function payload(code: Code, message: string, details?: Details, canHelp = retryable.includes(code)): ErrorPayload {
+  return { code, message, retryable: canHelp, ...(details && { details }) }
 }
 
 /** An error that the fake engine sends as an answer. */
 export class Failure extends Error {
   readonly payload: ErrorPayload
 
-  constructor(code: Code, message: string, details?: Details) {
+  /** `canHelp` says whether another try can help. For most errors the code tells it. */
+  constructor(code: Code, message: string, details?: Details, canHelp?: boolean) {
     super(message)
-    this.payload = payload(code, message, details)
+    this.payload = payload(code, message, details, canHelp)
   }
 
   get status(): number {

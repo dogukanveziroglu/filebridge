@@ -72,16 +72,19 @@ func TestMoveWithDisks(t *testing.T) {
 	to.write("a", "A")
 	to.write("file with a disk", "")
 	mount(t, filepath.Join(to.root, "a"), filepath.Join(to.root, "file with a disk"), "", "")
+	folder(t, to.root, "with a folder/inner") // of the same disk, so its number says nothing
+	mount(t, filepath.Join(to.root, "disk"), filepath.Join(to.root, "with a folder/inner"), "", "")
 	files := New(runtime)
 	before := tree(t, to.root)
-	for _, from := range []string{"with a disk", "with a disk/deeper", "with a disk/deeper/usb"} {
-		err := files.Move(t.Context(), newMove(to, from, "new", wire.Folder))
+	for _, from := range []string{"with a disk", "with a disk/deeper", "with a disk/deeper/usb", "with a folder", "with a folder/inner"} {
+		err := moveAsForetold(t, files, to.root, newMove(to, from, "new", wire.Folder))
+		wantRefused(t, files.CanMove(t.Context(), to.at(from), wire.Folder), wire.CodeInUse)
 		wantRefused(t, err, wire.CodeInUse)
 		if refused := (*queue.Refused)(nil); !errors.As(err, &refused) || !refused.Lasting {
 			t.Errorf("%s: the queue would try again in vain", from)
 		}
 	}
-	wantRefused(t, files.Move(t.Context(), newMove(to, "file with a disk", "new", wire.File)), wire.CodeInUse)
+	wantRefused(t, moveAsForetold(t, files, to.root, newMove(to, "file with a disk", "new", wire.File)), wire.CodeInUse)
 	for from, kind := range map[string]wire.EntryKind{"a": wire.File, "disk": wire.Folder} {
 		m := newMove(to, from, "usb/"+from, kind)
 		for _, m.Again = range []bool{false, true} {
@@ -114,7 +117,7 @@ func TestMoveWithADiskThatHasAnotherPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = files.Move(t.Context(), newMove(share, "project", trash+"/project", wire.Folder))
+	err = moveAsForetold(t, files, share.root, newMove(share, "project", trash+"/project", wire.Folder))
 	wantRefused(t, err, wire.CodeInUse)
 	if !strings.Contains(err.Error(), "project/usb") {
 		t.Errorf("the user cannot know which disk: %v", err)
@@ -122,7 +125,7 @@ func TestMoveWithADiskThatHasAnotherPath(t *testing.T) {
 	if content, err := os.ReadFile(important); err != nil || string(content) != "I" {
 		t.Errorf("%q, %v", content, err)
 	}
-	if err := files.Move(t.Context(), newMove(share, "other", trash+"/other", wire.Folder)); err != nil {
+	if err := moveAsForetold(t, files, share.root, newMove(share, "other", trash+"/other", wire.Folder)); err != nil {
 		t.Errorf("a folder without a disk: %v", err)
 	}
 }

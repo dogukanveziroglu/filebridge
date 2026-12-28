@@ -547,7 +547,8 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 			_, isLocal := b.Fs.(*local.Fs)
 			i.isNamed, i.isClear = false, isLocal || isAtOnce(b) && t.hear(u.Target.Connection, i).isOver(onItsWayFor)
 			if !i.isKnown && !i.isClear && isAtOnce(b) {
-				return errAtWork // one of the engine before this one can still be on its way
+				// One of the engine before this one can still be on its way. The code stays: this is no outage, so nothing else has to wait.
+				return wire.Errorf(b.CodeOf(renameErr), "%w", because{textOf(renameErr), queue.ErrAtWork})
 			}
 		}
 		// rclone would send it again at once, without a look. See keepTarget.

@@ -67,19 +67,31 @@ func TestEmptyTrash(t *testing.T) {
 		t.Errorf("--json: %+v, %v", r, err)
 	}
 
-	// What stays is no failure, but it is said.
+	// What stays is no failure, but a script notices it, with other things beside it and without.
 	totals.Left = 5
-	r = f.run(t, "", "trash", "empty", "--yes")
-	if r.code != exitOK {
-		t.Errorf("something is left: %+v", r)
+	for _, args := range [][]string{{}, {"--json"}} {
+		r = f.run(t, "", append([]string{"trash", "empty", "--yes"}, args...)...)
+		if r.code != exitSkipped {
+			t.Errorf("something is left: %+v", r)
+		}
+		contains(t, "errors", r.errOut, "5 things stay in the trash: another transfer", "filebridge: nothing has failed, but 5 things stay in the trash\n")
 	}
-	contains(t, "errors", r.errOut, "5 things stay in the trash: another transfer")
+	if r = f.run(t, "", "trash", "empty", "--yes", "--detach"); r.code != exitOK || strings.Contains(r.errOut, "nothing has failed") {
+		t.Errorf("nobody knows the end: %+v", r)
+	}
+	bad := taking(wire.OperationErase, wire.TransferFinished, 2)
+	bad.Files.Failed = 1
+	f.queue.set(bad)
+	if r = f.run(t, "", "trash", "empty", "--yes"); r.code != exitError || strings.Contains(r.errOut, "nothing has failed") {
+		t.Errorf("something has failed: %+v", r)
+	}
+	f.queue.set(taking(wire.OperationErase, wire.TransferFinished, 3))
 
 	// A variable that a script has not set can have made it more, and nobody was asked.
 	for want, args := range map[string][]string{
-		"This deletes 3 things of all connections for good. ":                                              {},
-		"This deletes 3 things of c_1 for good. ":                                                          {"c_1"},
-		"This deletes 3 things of c_1 for good, only what was deleted or replaced more than 30 days ago. ": {"c_1", "--older-than", "30d"},
+		"This deletes 3 things of all connections for good. ":                                                     {},
+		"This deletes 3 things of c_1 for good. ":                                                                 {"c_1"},
+		"This deletes 3 things of c_1 for good, only what was deleted, moved or replaced more than 30 days ago. ": {"c_1", "--older-than", "30d"},
 	} {
 		r := f.run(t, "", append([]string{"trash", "empty", "--yes"}, args...)...)
 		contains(t, strings.Join(args, " "), r.errOut, want)
@@ -97,7 +109,7 @@ func TestEraseOfThingsInsideOfOthers(t *testing.T) {
 	f.queue.set(one)
 	const explained = "The transfer counts 1 entry for that: what is inside of a deleted folder goes with it, and something can have left the trash meanwhile.\n"
 	r := f.run(t, "", "trash", "empty", "--yes")
-	if r.code != exitOK || r.out != "Deleted for good: 1\n" || !strings.Contains(r.errOut, "This deletes 6 things of all connections for good: 1 that was deleted and 5 old versions of files.") || !strings.Contains(r.errOut, explained) {
+	if r.code != exitOK || r.out != "Deleted for good: 1\n" || !strings.Contains(r.errOut, "This deletes 6 things of all connections for good: 1 that was deleted or moved and 5 old versions of files.") || !strings.Contains(r.errOut, explained) {
 		t.Errorf("got %+v", r)
 	}
 	if r := f.run(t, "", "trash", "delete", "e_1", "e_2", "e_1", "--yes"); r.code != exitOK || !strings.Contains(r.errOut, explained) {
@@ -121,11 +133,11 @@ func TestEmptyOneKindOfTrash(t *testing.T) {
 		seen string
 		want string
 	}{
-		{"", "both", "This deletes 7 things of all connections for good: 2 that were deleted and 5 old versions of files. " + size + "; nobody has counted what is in 2 more things, such as folders.\n"},
-		{"--older-than 1w", "both", "This deletes 7 things of all connections for good, only what was deleted or replaced more than 1 week ago: 2 that were deleted and 5 old versions of files. " + size},
-		{"--deleted", "deleted", "This deletes 2 things of all connections for good, only what was deleted. Nobody has counted how much that is.\n" +
+		{"", "both", "This deletes 7 things of all connections for good: 2 that were deleted or moved and 5 old versions of files. " + size + "; nobody has counted what is in 2 more things, such as folders.\n"},
+		{"--older-than 1w", "both", "This deletes 7 things of all connections for good, only what was deleted, moved or replaced more than 1 week ago: 2 that were deleted or moved and 5 old versions of files. " + size},
+		{"--deleted", "deleted", "This deletes 2 things of all connections for good, only what was deleted or moved. Nobody has counted how much that is.\n" +
 			"4 more things of the list are inside of that and go too. Old versions of files go with their folder as well.\n"},
-		{"--deleted --older-than 1w", "deleted", "This deletes 2 things of all connections for good, only what was deleted more than 1 week ago. "},
+		{"--deleted --older-than 1w", "deleted", "This deletes 2 things of all connections for good, only what was deleted or moved more than 1 week ago. "},
 		{"--replaced", "replaced", "This deletes 5 old versions of files of all connections for good. " + size + ".\n"},
 		{"c_1 --replaced --older-than 1w", "replaced", "This deletes 5 old versions of files of c_1 for good, only what was replaced more than 1 week ago. " + size + ".\n"},
 	} {
@@ -138,6 +150,46 @@ func TestEmptyOneKindOfTrash(t *testing.T) {
 		all := f.queue.erases[0].All
 		if all.Seen != test.seen || !reflect.DeepEqual(all.TrashFilter, f.queue.which) || (all.Replaced != nil) != (test.seen != "both") || all.Replaced != nil && *all.Replaced != (test.seen == "replaced") {
 			t.Errorf("%q: sent %+v after a look at %+v", test.args, all, f.queue.which)
+		}
+	}
+}
+
+// Before an erase, filebridge says where it can only look. It says that of nothing that it leaves alone: something that somebody
+// has to look at, or that has such a thing inside of it, also if that is from another transfer.
+func TestOnlyWhatIsTriedIsAnnounced(t *testing.T) {
+	const looks = "filebridge cannot delete folders for good. It looks at them once more"
+	f := startFake(t)
+	f.typ = "webdav"
+	f.queue.set(taking(wire.OperationErase, wire.TransferFinished, 1))
+	file, folder, other := movedAway("e_1", "docs", "a", wire.File), movedAway("e_2", "docs", "b", wire.Folder), movedAway("e_3", "docs", "c", wire.Folder)
+	inside := movedAway("e_4", "docs/b", "log", wire.File)
+	inside.Transfer, inside.Place, inside.Unproven = "t_9", folder.Place+"/bin/log", true
+	with := func(change func(e *wire.TrashEntry)) wire.TrashEntry {
+		e := folder
+		change(&e)
+		return e
+	}
+	for name, test := range map[string]struct {
+		entries []wire.TrashEntry
+		left    int64
+		isSaid  bool
+	}{
+		"nothing stays":         {[]wire.TrashEntry{file, folder}, 0, true},
+		"something new in it":   {[]wire.TrashEntry{file, with(func(e *wire.TrashEntry) { e.Unproven = true })}, 1, false},
+		"unclear":               {[]wire.TrashEntry{file, with(func(e *wire.TrashEntry) { e.Unclear = true })}, 1, false},
+		"on its way back":       {[]wire.TrashEntry{file, with(func(e *wire.TrashEntry) { e.Restoring = true })}, 1, false},
+		"being deleted":         {[]wire.TrashEntry{file, with(func(e *wire.TrashEntry) { e.Erasing = true })}, 1, false},
+		"something new inside":  {[]wire.TrashEntry{file, holding(folder, 1)}, 1, false},
+		"another one is tried":  {[]wire.TrashEntry{holding(folder, 1), other}, 1, true},
+		"something else inside": {[]wire.TrashEntry{file, holding(other, 1)}, 1, true},
+	} {
+		f.queue.trash = map[string]wire.Trash{
+			"":        {Entries: append([]wire.TrashEntry{inside}, test.entries...)},
+			" of t_1": {Entries: test.entries, Totals: &wire.TrashTotals{Things: 1, Left: test.left, Seen: "9-1"}},
+		}
+		r := f.run(t, "", "trash", "empty", "--yes", "--transfer", "t_1")
+		if strings.Contains(r.errOut, looks) != test.isSaid || !strings.Contains(r.errOut, "This deletes 1 thing") {
+			t.Errorf("%s: got %+v", name, r)
 		}
 	}
 }
@@ -181,8 +233,8 @@ func TestNothingToErase(t *testing.T) {
 		"Nothing in the trash is older than 30 days.\n":                               {"--older-than", "30d"},
 		"Nothing of c_1 is in the trash.\n":                                           {"c_1"},
 		"Nothing of this computer in the trash is older than 1 week.\n":               {"local", "--older-than", "1w"},
-		"Nothing that was deleted is in the trash.\n":                                 {"--deleted"},
-		"Nothing in the trash was deleted more than 1 day ago.\n":                     {"--deleted", "--older-than", "1d"},
+		"Nothing that was deleted or moved is in the trash.\n":                        {"--deleted"},
+		"Nothing in the trash was deleted or moved more than 1 day ago.\n":            {"--deleted", "--older-than", "1d"},
 		"Nothing of c_1 that was replaced is in the trash.\n":                         {"c_1", "--replaced"},
 		"Nothing of this computer in the trash was replaced more than 30 days ago.\n": {"local", "--replaced", "--older-than", "30d"},
 		`{"entries":[],"next":null,"totals":{"things":0,"replaced":0,"by`:             {"--json"},
@@ -196,7 +248,7 @@ func TestNothingToErase(t *testing.T) {
 	}
 }
 
-// The erase of last night still waits for a password and has everything. If that were no failure, nobody would
+// The erase of last night still waits for a password and has everything. If the exit code were 0, nobody would
 // notice, and the disk would fill up.
 func TestEraseBehindAnotherOne(t *testing.T) {
 	f := startFake(t)
@@ -205,12 +257,16 @@ func TestEraseBehindAnotherOne(t *testing.T) {
 		return &wire.Error{Code: wire.CodeInUse, Message: "another transfer works with it", Details: &wire.Details{Transfer: "t_9"}}
 	}
 	r := f.run(t, "", "trash", "empty", "c_1", "--yes")
-	if r.code != exitError || r.out != "" || len(f.queue.erases) != 1 || f.queue.erases[0].All.Seen != "0-0" {
+	if r.code != exitSkipped || r.out != "" || len(f.queue.erases) != 1 || f.queue.erases[0].All.Seen != "0-0" {
 		t.Errorf("got %+v, sent %+v", r, f.queue.erases)
 	}
 	contains(t, "errors", r.errOut, "2 things stay in the trash", "(in_use)", "transfers t_9\n", "transfers cancel t_9\n", "!This deletes")
-	if r := f.run(t, "", "trash", "empty", "c_1", "--yes", "--json"); r.code != exitError || !strings.Contains(r.out, `"transfer":"t_9"`) {
+	if r := f.run(t, "", "trash", "empty", "c_1", "--yes", "--json"); r.code != exitSkipped || !strings.Contains(r.out, `"transfer":"t_9"`) {
 		t.Errorf("--json: %+v", r)
+	}
+	f.queue.refuse = func() error { return wire.Errorf(wire.CodeInternal, "disk full") }
+	if r := f.run(t, "", "trash", "empty", "c_1", "--yes"); r.code != exitError {
+		t.Errorf("another reason: %+v", r)
 	}
 
 	// The other one has ended meanwhile.
@@ -335,9 +391,9 @@ func TestAdviceForManyThings(t *testing.T) {
 		{"many", func() { fail(wire.CodePathNotFound, "c_1", 8); fail(wire.CodePathNotFound, wire.LocalID, 3) },
 			[]string{"trash forget --missing c_1\n", "trash forget --missing local\n", "missing at another time", "!forget e_0"}},
 		{"a server that cannot do it", func() { fail(wire.CodeCannotErase, "c_1", 2) },
-			[]string{"!retry", "cannot delete 2 things for good there yet:\n  c_1:bin/c_1/0\n  c_1:bin/c_1/1\n", "trash forget e_0 e_1\n", "!yourself"}},
+			[]string{"!retry", "cannot delete 2 things for good there yet:\n  c_1:bin/c_1/0\n  c_1:bin/c_1/1\n", "trash forget e_0 e_1\n", "!yourself", "!The IDs"}},
 		{"many there", func() { fail(wire.CodeCannotErase, "c_1", 11) },
-			[]string{"!retry", "cannot delete 11 things for good there yet", "!\n  c_1:", "transfers t_1\n", "trash forget ID...\n"}},
+			[]string{"!retry", "cannot delete 11 things for good there yet", "!\n  c_1:", "transfers t_1\n", "trash forget ID...\nThe IDs are in: filebridge", " trash\n"}},
 		{"both", func() { fail(wire.CodeCannotErase, "c_1", 1); fail(wire.CodePathNotFound, wire.LocalID, 1) },
 			[]string{"transfers retry t_1\n", "with: ", "trash forget e_0\n", "trash forget e_1\n"}},
 		{"one of them can work later", func() { fail(wire.CodeCannotErase, "c_1", 2); failed[1].Error.Retryable = true },
@@ -389,8 +445,20 @@ func TestAdviceNamesOnlyWhatWasChosen(t *testing.T) {
 			t.Errorf("%q: %+v", args, r)
 		}
 		contains(t, strings.Join(args, " "), r.out, "cannot delete 1 thing for good there yet:\n  c_1:.filebridge-trash/x/a.txt\n", "exactly that",
-			"can still be put back", "trash forget e_2\n", "!thesis", "!delete the folders")
+			"can still be put back.\nThen take it off the list with: ", "trash forget e_2\n", "!thesis", "!delete the folders")
 	}
+
+	// What is inside of a folder has no line of its own, and goes with it.
+	old.Kind, old.Holds = ptr(wire.Folder), 2
+	f.queue.trash[""] = wire.Trash{Entries: []wire.TrashEntry{old, deleted}, Totals: &totals}
+	contains(t, "a folder with others in it", f.run(t, "", "trash", "delete", "e_2", "--yes").out, "can still be put back.\n2 more things of the list are inside of that and go too.\nThen ")
+	// With --yes, there was no question that could name something new in it.
+	inside := movedAway("e_3", "docs", "log", wire.File)
+	inside.Place = old.Place + "/bin/log"
+	inside = lookedAt(inside, true, wire.CodeChanged, "it was changed")
+	f.queue.trash[""] = wire.Trash{Entries: []wire.TrashEntry{old, inside, deleted}, Totals: &totals}
+	contains(t, "something new in it", f.run(t, "", "trash", "delete", "e_2", "--yes").out,
+		"and go too.\nSomething of that can be nowhere else. Look at it before:\n  c_1:"+inside.Place+" (it was changed)\nThen take it off")
 }
 
 // With --yes, what has come into the trash meanwhile goes too. But the command does not try it for ever.
@@ -472,19 +540,48 @@ func TestForget(t *testing.T) {
 		}
 	}
 
-	// With --missing, nobody has named the things, and afterwards no list has them any more. So the engine says it.
-	folder, elsewhere := binned("e_1", "docs", wire.Folder, nil), binned("e_3", "srv/a", wire.File, nil)
-	elsewhere.Connection = wire.LocalID
-	f.queue.forgotten = []wire.TrashEntry{folder, elsewhere}
+	// Afterwards no list has them any more, and one can be the only version of something. So the engine says it.
+	folder, here := binned("e_1", "docs", wire.Folder, nil), binned("e_3", "srv/a", wire.File, nil)
+	here.Connection = wire.LocalID
+	f.queue.forgotten = []wire.TrashEntry{folder, here}
 	const want = "c_1:docs/, in the trash at c_1:bin/docs\n/srv/a, in the trash at /bin/srv/a\nTaken off the list: 2\n"
 	if r := f.run(t, "", "trash", "forget", "--missing"); r.code != exitOK || r.out != want {
 		t.Errorf("--missing: %+v", r)
 	}
-	if r := f.run(t, "", "trash", "forget", "e_1", "e_3"); r.code != exitOK || r.out != "Taken off the list: 2\n" {
+	if r := f.run(t, "", "trash", "forget", "e_1", "e_3"); r.code != exitOK || r.out != want {
 		t.Errorf("with ids: %+v", r)
 	}
 	if r := f.run(t, "", "trash", "forget", "e_1", "--json"); !strings.HasPrefix(r.out, `{"removed":2,"entries":[{"id":"e_1",`) {
 		t.Errorf("--json: %+v", r)
+	}
+
+	// What is around such a thing takes it along when it is deleted for good. A link holds nothing, and what nobody has found is
+	// nowhere.
+	stuck := binned("e_1", "docs/a", wire.Folder, nil)
+	stuck.Place, stuck.Problem = "bin/docs/bin/a", &wire.ErrorPayload{Code: wire.CodeCannotErase, Message: "not over this connection"}
+	missing := stuck
+	missing.Problem = &wire.ErrorPayload{Code: wire.CodePathNotFound, Message: "it is not there"}
+	around, elsewhere, beside, link := folder, folder, binned("e_7", "docs/b", wire.Folder, nil), binned("e_8", "docs", wire.Link, nil)
+	around.ID, around.Problem, around.Unproven, elsewhere.Connection, beside.Place = "e_6", &wire.ErrorPayload{Code: wire.CodeChanged, Message: "look at it"}, true, "c_9", "bin/docs/bin/b"
+	const holds = "Something of that is inside of this, which is still in the list. If you delete this for good, it goes too:\n  c_1:bin/docs"
+	for _, test := range []struct {
+		forgotten wire.TrashEntry
+		others    []wire.TrashEntry
+		want      string
+	}{
+		{stuck, []wire.TrashEntry{elsewhere, beside, around}, holds + " (look at it)\n\"filebridge trash empty\" leaves it. Only \"filebridge trash delete\" with its ID deletes it.\n"},
+		{stuck, []wire.TrashEntry{folder}, holds + "\n"}, // there is nothing new in what was taken off
+		{stuck, []wire.TrashEntry{elsewhere, beside, link}, ""},
+		{missing, []wire.TrashEntry{around}, ""},
+	} {
+		f.queue.forgotten, f.queue.trash = []wire.TrashEntry{test.forgotten}, map[string]wire.Trash{"": {Next: ptr("+1")}, "+1": {Entries: test.others}}
+		r := f.run(t, "", "trash", "forget", "e_1")
+		if want := "c_1:docs/a/, in the trash at c_1:bin/docs/bin/a\nTaken off the list: 2\n" + test.want; r.code != exitOK || r.out != want {
+			t.Errorf("got %+v, want %s", r, want)
+		}
+		if r := f.run(t, "", "trash", "forget", "e_1", "--json"); r.code != exitOK || strings.Contains(r.out, "Something") {
+			t.Errorf("--json: %+v", r)
+		}
 	}
 
 	f.queue.fail = map[string]error{"forget": wire.Errorf(wire.CodeBadRequest, "e_1 has no problem")}

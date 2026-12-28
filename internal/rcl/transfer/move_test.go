@@ -45,6 +45,21 @@ func newMove(to *target, from, place string, kind wire.EntryKind) queue.Move {
 	return queue.Move{Item: fmt.Sprintf("m%d", number.Add(1)), Connection: to.id, From: from, To: place, Kind: kind}
 }
 
+// moveAsForetold moves something, and fails unless CanMove has known before what comes of it, without changing anything.
+// root is the folder of the disk with everything. The new place has to be one for which CanMove answers: in the trash
+// beside the thing, for example, and not on another disk.
+func moveAsForetold(t testing.TB, files *Files, root string, m queue.Move) error {
+	t.Helper()
+	before := tree(t, root)
+	said := files.CanMove(t.Context(), wire.Location{Connection: m.Connection, Path: m.From}, m.Kind)
+	wantTree(t, root, before)
+	err := files.Move(t.Context(), m)
+	if isSame := errors.Is(said, queue.ErrCannotMove) == errors.Is(err, queue.ErrCannotMove) && wire.CodeOf(said) == wire.CodeOf(err); !isSame {
+		t.Errorf("%s: before, CanMove has said %v, and then Move %v", m.From, said, err)
+	}
+	return err
+}
+
 func wantTree(t testing.TB, root string, want map[string]string) {
 	t.Helper()
 	if got := tree(t, root); !maps.Equal(got, want) {

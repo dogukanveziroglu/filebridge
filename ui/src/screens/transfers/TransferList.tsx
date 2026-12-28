@@ -5,7 +5,7 @@ import type { Connection, Transfer } from '../../engine/types'
 import { Actions } from './Actions'
 import { Dotted, problemTexts, StatusText, TransferBar } from './Parts'
 import styles from './TransferList.module.css'
-import { hasEnded, numbersOf, reasonOf, routeOf, statusOf, timeOf, titleOf } from './words'
+import { failedOf, hasEnded, numbersOf, reasonOf, routeOf, statusOf, timeOf, titleOf } from './words'
 
 type Connections = readonly Connection[] | null
 
@@ -25,7 +25,7 @@ const TransferRow = memo(function TransferRow({ transfer, connections }: { trans
   const title = useId()
   const state = useId()
   const ended = hasEnded(transfer)
-  const show = ended && transfer.files.failed > 0 ? 'failed' : null
+  const show = ended && failedOf(transfer) > 0 ? 'failed' : null
   // The most important first, because the end can be cut off.
   const reason = reasonOf(transfer)?.title
   const facts = [

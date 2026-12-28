@@ -42,7 +42,7 @@ func (s *server) routes() []route {
 		{pattern: "POST /v1/transfers/{id}/cancel", status: ok, handle: s.oneTransfer(s.Transfers.Cancel)},
 		{pattern: "POST /v1/transfers/{id}/retry", status: ok, handle: s.oneTransfer(s.Transfers.Retry)},
 		{pattern: "POST /v1/transfers/{id}/restore", status: http.StatusCreated, handle: s.oneTransfer(s.Transfers.Restore)},
-		{pattern: "GET /v1/trash", status: ok, handle: s.trash, query: []string{"connection", "before", "replaced", "cursor"}},
+		{pattern: "GET /v1/trash", status: ok, handle: s.trash, query: []string{"connection", "before", "replaced", "transfer", "cursor"}},
 		{pattern: "POST /v1/trash/restore", status: http.StatusCreated, handle: s.restoreTrash, body: true},
 		{pattern: "POST /v1/trash/erase", status: http.StatusCreated, handle: s.eraseTrash, body: true},
 		{pattern: "POST /v1/trash/forget", status: ok, handle: s.forgetTrash, body: true},
@@ -240,7 +240,10 @@ func (s *server) trash(r *http.Request) (any, error) {
 		}
 		which.Replaced = new(replaced == "true")
 	}
-	if err := checkID(which.Connection); err != nil {
+	if q.Has("transfer") {
+		which.Transfer = new(q.Get("transfer"))
+	}
+	if err := checkFilter(which); err != nil {
 		return nil, err
 	}
 	page, err := s.Transfers.Trash(r.Context(), which, q.Get("cursor"))
@@ -256,6 +259,15 @@ func (s *server) entries(all []wire.TrashEntry) []wire.TrashEntry {
 		entries[i] = e
 	}
 	return entries
+}
+
+// checkFilter refuses empty ids. The one of a transfer can be unknown, because its things stay in the trash when it is
+// removed from the list.
+func checkFilter(which wire.TrashFilter) error {
+	if which.Transfer != nil && *which.Transfer == "" {
+		return wire.Errorf(wire.CodeBadRequest, "the id of the transfer is empty; leave it out for what all transfers have put into the trash").WithField("transfer")
+	}
+	return checkID(which.Connection)
 }
 
 // checkID refuses an empty id of a connection. A variable that a script has not set must not stand for all
@@ -295,7 +307,7 @@ func (s *server) eraseTrash(r *http.Request) (any, error) {
 	case all != nil && all.Seen == "":
 		return nil, wire.Errorf(wire.CodeBadRequest, "seen is missing; it comes with the totals of the trash that the user has seen").WithField("seen")
 	case all != nil:
-		if err := checkID(all.Connection); err != nil {
+		if err := checkFilter(all.TrashFilter); err != nil {
 			return nil, err
 		}
 	}

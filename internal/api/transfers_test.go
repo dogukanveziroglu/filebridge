@@ -184,6 +184,34 @@ func TestSecretsInTransfers(t *testing.T) {
 	}
 }
 
+// A client tells a move to another connection from all other transfers by its originals, and an original by the target
+// that its item does not have.
+func TestOriginalsInAnswers(t *testing.T) {
+	f := newFixture()
+	place, there := wire.Location{Connection: "c_1", Path: "bin/a"}, wire.Location{Connection: "c_2", Path: "archive/a"}
+	f.queue.transfer = wire.Transfer{ID: "t_1", Operation: wire.OperationMove, Originals: &wire.Originals{Total: 3, Done: 1, Failed: 1, Bytes: 4096}}
+	f.queue.items.Items = []wire.TransferItem{{ID: "i", State: wire.ItemFailed, Trashed: &place, Error: &wire.ErrorPayload{Code: wire.CodeChanged, Message: "seen " + password}}}
+	f.queue.trash = wire.Trash{Entries: []wire.TrashEntry{{ID: "e_1", MovedTo: &there, Problem: &wire.ErrorPayload{Code: wire.CodeChanged, Message: "in it: " + password}}, {ID: "e_2"}}}
+	for path, wanted := range map[string][]string{
+		"/v1/transfers":            {`"originals":{"total":3,"done":1,"failed":1,"unclear":0,"bytes":4096}`},
+		"/v1/transfers/t_1":        {`"originals":{"total":3,"done":1,"failed":1,"unclear":0,"bytes":4096}`},
+		"/v1/transfers/t_1/items":  {`"target":null`, `"trashed":{"connection":"c_1","path":"bin/a"}`, `"code":"changed","message":"seen [redacted]"`},
+		"/v1/trash?transfer=t_1":   {`"moved_to":{"connection":"c_2","path":"archive/a"}`, `"moved_to":null`, `"code":"changed","message":"in it: [redacted]"`},
+		"/v1/trash?connection=c_1": {`"moved_to":{"connection":"c_2","path":"archive/a"}`},
+	} {
+		w := f.do(http.MethodGet, path, "", nil)
+		for _, want := range wanted {
+			if !strings.Contains(w.Body.String(), want) {
+				t.Errorf("%s has no %s: %s", path, want, w.Body)
+			}
+		}
+	}
+	f.queue.transfer.Originals = nil
+	if w := f.do(http.MethodGet, "/v1/transfers/t_1", "", nil); !strings.Contains(w.Body.String(), `"originals":null`) {
+		t.Errorf("another transfer: %s", w.Body)
+	}
+}
+
 // The text of a server can be endless. That of a transfer is sent again and again.
 func TestLongTextsAreCut(t *testing.T) {
 	long := "begin " + strings.Repeat("x", 1<<20) + " " + password + " end"
@@ -554,8 +582,12 @@ func TestEraseRoutes(t *testing.T) {
 			}
 		}
 		answer[wire.Transfer](t, send("/v1/trash/erase", `{"all":{"seen":"9-5"}}`), http.StatusCreated)
-		if all := f.queue.erase.All; all.Connection != nil || all.Before != nil || all.Replaced != nil {
+		if all := f.queue.erase.All; all.TrashFilter != (wire.TrashFilter{}) {
 			t.Errorf("everything: sent %+v", all)
+		}
+		answer[wire.Transfer](t, send("/v1/trash/erase", `{"all":{"transfer":"t_7","seen":"9-5"}}`), http.StatusCreated)
+		if all := f.queue.erase.All; all.Transfer == nil || *all.Transfer != "t_7" || all.Connection != nil || all.Seen != "9-5" {
+			t.Errorf("what one transfer has put there: sent %+v", all)
 		}
 
 		answer[wire.Transfer](t, send("/v1/trash/erase", `{"ids":["e_1","e_2"],"holds":{"e_1":3},"marks":{"e_2":"x"}}`), http.StatusCreated)
@@ -612,6 +644,11 @@ func TestEraseRoutes(t *testing.T) {
 		{"erase", `{"all":{"seen":"9-5","replaced":1}}`, ""},
 		{"erase", `{"all":{"seen":"9-5","Replaced":true}}`, ""},
 		{"erase", `{"all":{"seen":"9-5"},"replaced":true}`, ""},
+		{"erase", `{"all":{"seen":"9-5","transfer":""}}`, "transfer"},
+		{"erase", `{"all":{"seen":"9-5","transfer":null}}`, "transfer"},
+		{"erase", `{"all":{"seen":"9-5","Transfer":"t_1"}}`, ""},
+		{"erase", `{"all":{"seen":"9-5"},"transfer":"t_1"}`, ""},
+		{"erase", `{"ids":["e_1"],"transfer":"t_1"}`, ""},
 		{"erase", `{"ids":["e_1"],"replaced":true}`, ""},
 		{"erase", `{"all":{"seen":"9-5","Connection":"c_1"}}`, ""},
 		{"erase", `{"all":{"seen":"9-5"},"connection":"c_1"}`, ""},
@@ -626,6 +663,7 @@ func TestEraseRoutes(t *testing.T) {
 		{"forget", `{"ids":["e_1"],"connection":"c_1"}`, "connection"},
 		{"forget", `{"missing":true,"connection":""}`, "connection"},
 		{"forget", `{"missing":true,"before":"2026-12-23T10:00:00Z"}`, ""},
+		{"forget", `{"missing":true,"transfer":"t_1"}`, ""},
 	} {
 		e := wantError(t, f.do(http.MethodPost, "/v1/trash/"+test.path, test.body, nil), wire.CodeBadRequest)
 		if test.field != "" && (e.Details == nil || e.Details.Field != test.field) {
@@ -675,13 +713,17 @@ func TestFilterOfTheTrash(t *testing.T) {
 			t.Errorf("%s: asked for %+v", query, which)
 		}
 	}
+	answer[wire.Trash](t, f.do(http.MethodGet, "/v1/trash?transfer=t_7&cursor=x", "", nil), http.StatusOK)
+	if which := f.queue.which; which.Transfer == nil || *which.Transfer != "t_7" || which.Connection != nil || which.Replaced != nil {
+		t.Errorf("of one transfer: asked for %+v", which)
+	}
 	f.do(http.MethodGet, "/v1/trash", "", nil)
 	if f.queue.which != (wire.TrashFilter{}) {
 		t.Errorf("without a filter: asked for %+v", f.queue.which)
 	}
 	f = newFixture()
 	for query, field := range map[string]string{
-		"connection=": "connection", "before=": "before", "before=30d": "before", "before=2026-12-23": "before",
+		"connection=": "connection", "transfer=": "transfer", "transfer=t_1&transfer=t_2": "transfer", "Transfer=t_1": "Transfer", "before=": "before", "before=30d": "before", "before=2026-12-23": "before",
 		"before=2026-12-23T10:00:00+03:00": "before", // a plus sign means a space here
 		"Before=2026-12-23T10:00:00Z":      "Before",
 		"replaced=":                        "replaced", "replaced=1": "replaced", "replaced=True": "replaced", "replaced=no": "replaced", "replaced=true&replaced=false": "replaced", "Replaced=true": "Replaced",

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	_ "unsafe" // for go:linkname
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -211,6 +212,18 @@ func (c *FTPConnection) HasFacts() (has, isOff bool) {
 	return *c.hasMLSD(), isKnown && !*c.hasMLSD()
 }
 
+// HasTimes reports whether the server has a command for the time of a file, MDTM.
+func (c *FTPConnection) HasTimes() bool { return c.conn.IsGetTimeSupported() }
+
+// Time reads the answer to MDTM. It is nil if there is no time in it.
+func (a FTPAnswer) Time() *time.Time {
+	at, err := time.Parse("20060102150405", strings.TrimSpace(a.Text))
+	if !a.IsDone() || err != nil {
+		return nil
+	}
+	return &at
+}
+
 // List returns the list of a folder line by line, as the server has written it. The library leaves out the
 // lines that it does not understand, and does not tell everything about the others. An empty path means the
 // current folder. If the server refuses, the error is a *FTPRefused.
@@ -269,6 +282,35 @@ func (b *Backend) FTPPath(remote string) string {
 // FromFTPPath returns a path from a list of the server as rclone shows it.
 func (b *Backend) FromFTPPath(path string) string {
 	return encodingOf(reflect.ValueOf(b.Fs)).ToStandardPath(path)
+}
+
+// TimeOnFTP asks an FTP server for the time of one file. Some, such as vsftpd, have a command for that and leave the time
+// out of their lists, or are not exact there, and then neither List nor Look has it. It is nil if the server does not say
+// it, and for all other backends.
+func (b *Backend) TimeOnFTP(ctx context.Context, name string) (*time.Time, error) {
+	f, ok := b.Fs.(*ftp.Fs)
+	if !ok || !f.Features().SlowModTime {
+		return nil, nil
+	}
+	name, err := b.Path(name)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := getFTPConnection(f, ctx)
+	if err != nil {
+		return nil, err
+	}
+	at, err := conn.GetTime(b.FTPPath(name))
+	putFTPConnection(f, &conn, err)
+	var refused *textproto.Error
+	switch {
+	case errors.As(err, &refused) && refused.Code >= 500, errors.As(err, new(*time.ParseError)), err == nil && at.Unix() == 0: // see modTime
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	at = at.UTC()
+	return &at, nil
 }
 
 // KindOnFTP returns what has a name on an FTP server, or "" if it shows nothing with this name. rclone takes a link for a file
