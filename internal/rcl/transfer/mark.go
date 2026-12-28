@@ -2,7 +2,10 @@ package transfer
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -10,11 +13,16 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
+	"github.com/rclone/rclone/backend/local"
+	"github.com/rclone/rclone/backend/sftp"
+	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/object"
 )
 
 // markText is for a user who opens the file. It is not empty because some services refuse that.
 const markText = "filebridge copies into this folder and knows it again by this file. It deletes the file at the end.\n"
+
+var markSum = fmt.Sprintf("%x", sha256.Sum256([]byte(markText)))
 
 // markTime is the time that a marker gets. What a target makes of it tells whether it keeps the times of
 // files, and how exactly: some keep only even seconds, or no fractions. It is long ago, because some FTP servers
@@ -24,7 +32,7 @@ var markTime = time.Date(2001, 2, 3, 4, 5, 7, 123456789, time.UTC)
 // Mark implements queue.Files.
 func (t *Files) Mark(ctx context.Context, u queue.Upload) error {
 	return t.runtime.Use(ctx, []string{u.Target.Connection}, func(ctx context.Context, b []*rcl.Backend) error {
-		return t.alone(ctx, b[0], u, func(u queue.Upload, _ *item) error {
+		return t.alone(ctx, b[0], u, func(u queue.Upload, i *item) error {
 			to, name := b[0], partial(u)
 			if ctx.Err() != nil {
 				return context.Cause(ctx) // Discard may have been here already
@@ -36,14 +44,69 @@ func (t *Files) Mark(ctx context.Context, u queue.Upload) error {
 			if err := to.CheckFolder(ctx, folderOf(name)); err != nil {
 				return err
 			}
-			info := object.NewStaticObjectInfo(name, markTime, int64(len(markText)), true, nil, nil)
-			if _, err := toFTP(to.Fs).Put(ctx, strings.NewReader(markText), info); err != nil {
+			// If this is not the first try, others have seen the name and can have given it to something else, and most targets cannot be
+			// asked to write only into a new file. So nothing is written over what has the name.
+			last, err := holder(ctx, to, name)
+			isThere := false
+			if err == nil && last != nil {
+				isThere, err = keepMarker(ctx, to, last)
+			}
+			if err == nil && !isThere {
+				_, err = newFiles(to, "", i).Put(ctx, strings.NewReader(markText), newMarker(name))
+			}
+			if err != nil {
 				return err
 			}
 			// Without it after a power failure, the queue would take the disk for another one.
 			return errors.Join(to.Flush(name), to.Flush(folderOf(name)))
 		})
 	})
+}
+
+// keepMarker reports whether what an earlier try has left is a whole marker by now. Anything else is gone then.
+func keepMarker(ctx context.Context, to *rcl.Backend, last fs.Object) (bool, error) {
+	isRight := false
+	if last.Size() == int64(len(markText)) { // otherwise it is not read, because it can be large
+		got, err := readBack(ctx, to, last, nil)
+		isRight = err == nil && got.sums[proof] == markSum
+	}
+	if shown := last.ModTime(ctx); isRight && stepOf(&shown) > 0 {
+		return true, nil
+	}
+	err := remove(ctx, to, last)
+	if err == nil || !to.HasAnswered(err) {
+		return false, err
+	}
+	// The server lets nobody delete it.
+	if finishErr := finishMarker(ctx, to, last); finishErr == nil || isRight && to.HasAnswered(finishErr) {
+		return true, nil
+	}
+	return false, err
+}
+
+// finishMarker writes a marker to its end, and gives it its time. If it is anything else than the beginning of one, it stays.
+func finishMarker(ctx context.Context, to *rcl.Backend, last fs.Object) error {
+	switch to.Fs.(type) {
+	case *local.Fs, *sftp.Fs:
+		return to.GoOn(ctx, last.Remote(), markText, markTime)
+	}
+	in, err := rcl.OpenBack(ctx, last)
+	if err != nil {
+		return err
+	}
+	found, err := io.ReadAll(io.LimitReader(in, int64(len(markText))+1))
+	if err := errors.Join(err, in.Close()); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(markText, string(found)) {
+		return errNotSame(last.Remote())
+	}
+	_, err = toFTP(to.Fs).Put(ctx, strings.NewReader(markText), newMarker(last.Remote()))
+	return err
+}
+
+func newMarker(name string) fs.ObjectInfo {
+	return object.NewStaticObjectInfo(name, markTime, int64(len(markText)), true, nil, nil)
 }
 
 // TimeStep implements queue.Files.

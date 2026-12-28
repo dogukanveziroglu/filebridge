@@ -407,8 +407,11 @@ func (x *replacing) step(ctx, long context.Context) (kept *queue.Kept, isOver bo
 		x.item.isNamed, x.item.isClear = false, server.isAtOnce
 	}
 	if p.isAway() && p.temp != tempGone {
-		if err := x.keepRights(long); err != nil {
-			return nil, false, err
+		x.item.hasOld = true
+		if p.temp == tempGood { // nobody knows whose file anything else is
+			if err := x.keepRights(long); err != nil {
+				return nil, false, err
+			}
 		}
 	}
 	todo := next(p, x.old.Ask, x.no)
@@ -594,12 +597,9 @@ func (x *replacing) read(ctx context.Context) error {
 	if err != nil || o == nil {
 		return err // the next look sees that it is gone
 	}
-	_, err = verify(x.files.runtime.Reading(ctx), x.b, o, x.want())
+	err = x.item.prove(x.files.runtime.Reading(ctx), x.b, o, x.want())
 	if x.isBad = errors.Is(err, errDiffers); x.isBad {
 		return nil
-	}
-	if err == nil {
-		x.item.proven = wallClock()
 	}
 	return err
 }
@@ -732,7 +732,9 @@ func (x *replacing) takeRights(ctx context.Context, from *rcl.Rights, next actio
 		return nil
 	}
 	x.item.rights = nil // a call that fails can have changed a part of them
-	before, warning, err := x.b.TakeRights(ctx, from, x.temp)
+	before, warning, err := x.b.TakeRights(ctx, from, x.temp, x.item.file, func(f *os.File) error {
+		return x.item.proveOpened(x.files.runtime.Reading(ctx), x.b, x.temp, x.want(), f)
+	})
 	if x.item.before == nil {
 		x.item.before = before
 	}
@@ -742,6 +744,8 @@ func (x *replacing) takeRights(ctx context.Context, from *rcl.Rights, next actio
 	}
 	if err == nil {
 		x.item.rights, x.item.warning = from, warning
+	} else if errors.Is(err, rcl.ErrOther) {
+		x.item.doubt()
 	}
 	return err
 }
@@ -799,7 +803,7 @@ func (x *replacing) putAway(ctx, long context.Context) (*queue.Kept, bool, error
 
 // putNew gives the new file the name.
 func (x *replacing) putNew(ctx context.Context) (*queue.Kept, bool, error) {
-	if err := openForAll(ctx, x.b, x.u, x.item); errors.Is(err, queue.ErrDamaged) {
+	if err := openForAll(ctx, x.b, x.u, x.item, x.want()); errors.Is(err, queue.ErrDamaged) {
 		return &queue.Kept{}, true, err
 	} else if err != nil {
 		return nil, false, err
@@ -818,8 +822,8 @@ func (x *replacing) putNew(ctx context.Context) (*queue.Kept, bool, error) {
 		if err == nil && (o == nil || o.Size() >= 0 && o.Size() != x.r.Size) {
 			err = wire.Errorf(wire.CodeRemoteError, "the target has renamed the copy, but does not have it")
 		}
-		// With an old proof, the next look reads the file under its name.
-		if err != nil || isOld(x.item.proven) || x.item.late.stops(finish, places{}, habitsOf(x.b)) {
+		// With an old proof, or if something else had the temporary name in the last moment, the next look reads the file under its name.
+		if err != nil || isOld(x.item.proven) || !x.b.IsStill(ctx, o, x.item.file) || x.item.late.stops(finish, places{}, habitsOf(x.b)) {
 			return nil, false, err
 		}
 		return x.finish()
@@ -947,29 +951,28 @@ func hasFile(ctx context.Context, b *rcl.Backend, path string) (bool, error) {
 	return err == nil, err
 }
 
-// makePrivate makes the temporary file for an upload that replaces a file, so that nobody can read the new
-// content meanwhile who could not read the old one.
-func makePrivate(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item) (err error) {
-	i.newMode, err = b.MakePrivate(ctx, partial(u), u.Target.Path)
-	switch {
-	case errors.Is(err, errors.ErrUnsupported):
-		return nil
-	case errors.Is(err, rcl.ErrTooOpen):
-		return wire.Errorf(wire.CodeRemoteDenied, "while it arrives, the new version of %q would be open to people who cannot read the old one, and the server does not let filebridge change that", b.Shown(u.Target.Path))
-	}
-	return err
+// errOpenMeanwhile is the error if the temporary file for an upload that replaces a file cannot be closed for those who could not read
+// the old one.
+func errOpenMeanwhile(b *rcl.Backend, u queue.Upload) error {
+	return wire.Errorf(wire.CodeRemoteDenied, "while it arrives, the new version of %q would be open to people who cannot read the old one, and the server does not let filebridge change that", b.Shown(u.Target.Path))
 }
 
 // openForAll gives a temporary file that was made for a replacement the permissions of a new file, because no
 // file has the name any more.
-func openForAll(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item) error {
+func openForAll(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item, want content) (err error) {
 	if !u.Replaces || i.hasOld {
 		return nil
 	}
+	defer func() {
+		if errors.Is(err, rcl.ErrOther) {
+			i.doubt()
+		}
+	}()
+	prove := func(f *os.File) error { return i.proveOpened(ctx, b, partial(u), want, f) }
 	if i.isKnown {
 		i.rights = nil // it can still turn out to replace a file, also after a call that has changed only a part of them
 		if i.before != nil {
-			if _, _, err := b.TakeRights(ctx, i.before, partial(u)); err != nil {
+			if _, _, err := b.TakeRights(ctx, i.before, partial(u), i.file, prove); err != nil {
 				return err
 			}
 			i.before = nil
@@ -977,7 +980,7 @@ func openForAll(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item) er
 		if i.newMode == 0 {
 			return nil
 		}
-		return b.SetMode(ctx, partial(u), i.newMode)
+		return b.SetMode(ctx, partial(u), i.file, prove, i.newMode)
 	}
 	isPrivate, err := b.IsPrivate(ctx, partial(u))
 	if err != nil || !isPrivate {

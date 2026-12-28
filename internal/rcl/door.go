@@ -411,7 +411,7 @@ func (b *Backend) Flush(path string) error {
 	if !ok {
 		return nil
 	}
-	name, mode := pathOnDisk(disk, path), os.O_RDONLY
+	name, mode := pathOnDisk(disk, path), os.O_RDONLY|syscall.O_NONBLOCK // a pipe would wait for somebody who writes
 	if runtime.GOOS == "windows" {
 		// Windows wants the right to write, and has no such call for folders.
 		if info, err := os.Stat(name); err != nil || info.IsDir() {
@@ -419,9 +419,16 @@ func (b *Backend) Flush(path string) error {
 		}
 		mode = os.O_RDWR
 	}
-	f, err := os.OpenFile(name, mode, 0)
+	f, err := openNow(context.Background(), name, mode)
 	if err != nil {
 		return err
+	}
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() && !info.IsDir() {
+		err = errOther(path)
+	}
+	if err != nil {
+		return errors.Join(err, f.Close())
 	}
 	return flushAndClose(f)
 }

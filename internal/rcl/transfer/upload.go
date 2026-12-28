@@ -177,12 +177,14 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 	if !found {
 		say(queue.Progress{State: wire.ItemCopying})
 		i.unused = false
+		old := ""
 		if replaces {
-			if err := makePrivate(ctx, to, u, i); err != nil {
-				return receipt, err
-			}
+			old = u.Target.Path
 		}
-		if uploaded, err = put(ctx, to, src, name, direct, i, say); err != nil {
+		uploaded, err = put(ctx, to, src, name, old, direct, i, say)
+		if errors.Is(err, rcl.ErrTooOpen) {
+			return receipt, errOpenMeanwhile(to, u)
+		} else if err != nil {
 			return receipt, err
 		}
 		defer func() {
@@ -249,8 +251,8 @@ func takeUp(ctx context.Context, o fs.Object, src *source, direct bool) error {
 }
 
 // put copies the source to a name at the target and returns the new file as the server
-// describes it.
-func put(ctx context.Context, to *rcl.Backend, src *source, name string, direct bool, i *item, say func(queue.Progress)) (fs.Object, error) {
+// describes it. old is the file that it will replace, or "".
+func put(ctx context.Context, to *rcl.Backend, src *source, name, old string, direct bool, i *item, say func(queue.Progress)) (fs.Object, error) {
 	stop := follow(ctx, src.Size(), say)
 	defer stop()
 	ctx, ci := fs.AddConfig(ctx)
@@ -283,7 +285,8 @@ func put(ctx context.Context, to *rcl.Backend, src *source, name string, direct 
 		// gets the name.
 		ci.UploadHeaders = []*fs.HTTPOption{{Key: "If-None-Match", Value: "*"}}
 	}
-	o, err := operations.Copy(ctx, toFTP(to.Fs), nil, name, src)
+	target := newFiles(to, old, i)
+	o, err := operations.Copy(ctx, target, nil, name, src)
 	if status(err) == http.StatusNotImplemented && ci.UploadHeaders != nil {
 		ci.UploadHeaders = nil // some servers do not know such conditions, and with some the last look gets no answer then
 		src.again()
@@ -314,6 +317,9 @@ func put(ctx context.Context, to *rcl.Backend, src *source, name string, direct 
 	}
 	if direct {
 		i.remember(ctx, to, o)
+	}
+	if _, isNew := target.(newTarget); isNew {
+		return o, nil // which has just looked
 	}
 	found, err := lookAt(ctx, to, name)
 	if err == nil && found == nil {
@@ -484,11 +490,10 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 		size := o.Size()
 		damaged := size >= 0 && size != r.Size
 		if !damaged && isOld(i.proven) {
-			_, err := verify(ctx, b, o, want)
+			err := i.prove(ctx, b, o, want)
 			if damaged = errors.Is(err, errDiffers); err != nil && !damaged {
 				return i.unproven(b, err)
 			}
-			i.proven = wallClock()
 		}
 		if damaged {
 			i.proven = time.Time{}
@@ -506,7 +511,7 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 		if final != nil {
 			return t.errTaken(ctx, b, u.Target.Connection, i, final, o)
 		}
-		if err := openForAll(ctx, b, u, i); err != nil {
+		if err := openForAll(ctx, b, u, i, want); err != nil {
 			return i.unproven(b, err)
 		}
 		begin := time.Now()
@@ -520,10 +525,10 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 				return i.unproven(b, err)
 			case final == nil || final.Size() >= 0 && final.Size() != r.Size:
 				return i.unproven(b, errNotShown)
-			case !isOld(i.proven):
+			case !isOld(i.proven) && b.IsStill(ctx, final, i.file):
 				return nil
 			}
-			break // the server can have started again since the proof, at any moment until now
+			break // the server can have started again since the proof, or something else had the temporary name in the last moment
 		}
 		if errors.Is(renameErr, queue.ErrExists) {
 			return renameErr
@@ -561,7 +566,7 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 			return i.unproven(b, renameErr)
 		}
 	}
-	// The temporary file is gone, or its proof is old. It has its name now, or somebody has deleted it.
+	// The temporary file is gone, or nobody knows whether the final one is good. It has its name now, or somebody has deleted it.
 	final, err := lookAt(ctx, b, to)
 	if err != nil {
 		return i.unproven(b, err)
