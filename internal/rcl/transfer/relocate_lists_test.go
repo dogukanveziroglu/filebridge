@@ -1,12 +1,15 @@
 package transfer
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -165,23 +168,24 @@ func TestRelocateWithLateLists(t *testing.T) {
 func TestUndoWithLateLists(t *testing.T) {
 	for _, way := range lateWays {
 		for _, late := range []struct {
-			by     int
-			isDeep bool
-			sealed bool // it is cancelled when all copies were seen, and only then the lists begin to be late
-		}{{1, false, false}, {30, false, false}, {30, false, true}, {1, true, true}} {
+			by       int
+			isDeep   bool
+			sealed   bool // it is cancelled when all copies were seen, and only then the lists begin to be late
+			noLength bool // no HeadObject says how large a copy is
+		}{{1, false, false, false}, {30, false, false, false}, {30, false, true, false}, {1, true, true, false}, {1, false, false, true}, {30, false, false, true}, {30, false, true, true}} {
 			t.Run(fmt.Sprintf("%s, %+v", way.name, late), func(t *testing.T) {
 				g, f := storeWithFront(t, nil)
 				f.server.Set(func(w *s3test.Switches) { w.RandomETags = true })
 				before := thingAt(way.from, way.kind)
 				fill(f.server, before)
 				q := relocates(t, g, f.server, way.from, way.to, way.kind)
-				lists, once := listsLate(f.server, late.by, late.isDeep), sync.Once{}
+				lists, heads, once := listsLate(f.server, late.by, late.isDeep), withoutLength(f.server), sync.Once{}
 				q.stop = make(chan struct{})
 				f.answering(func(w http.ResponseWriter, r *http.Request) bool {
 					if !late.sealed && r.Header.Get("X-Amz-Copy-Source") != "" && !isTrial(r.URL.Path) {
 						once.Do(func() { close(q.stop) }) // and this copy still comes to its end
 					}
-					return lists.answer(w, r)
+					return late.noLength && heads(w, r) || lists.answer(w, r)
 				})
 				if late.sealed {
 					lists.beLateBy(0)
@@ -211,13 +215,16 @@ func TestUndoWithLateLists(t *testing.T) {
 	}
 }
 
-// Somebody else gets the new name first, and no list shows that yet. It is still not ours, and still a name that is taken.
+// Somebody else gets the new name first, and no list shows that yet. It is still not ours, and still a name that is taken, also
+// if nobody says how large it is.
 func TestRelocateToATakenNameWithLateLists(t *testing.T) {
 	for _, test := range []struct {
 		from, to, taken string
 		kind            wire.EntryKind
-	}{{"letter", "brief", "brief", wire.File}, {"photos", "pictures", "pictures/b", wire.Folder}} {
+		noLength        bool
+	}{{"letter", "brief", "brief", wire.File, false}, {"photos", "pictures", "pictures/b", wire.Folder, false}, {"letter", "brief", "brief", wire.File, true}, {"photos", "pictures", "pictures/b", wire.Folder, true}} {
 		g, f := storeWithFront(t, nil)
+		heads := withoutLength(f.server)
 		before := thingAt(test.from, test.kind)
 		fill(f.server, before)
 		lists := listsLate(f.server, 30, false)
@@ -226,7 +233,7 @@ func TestRelocateToATakenNameWithLateLists(t *testing.T) {
 			if r.URL.Path == "/"+s3test.Bucket+"/"+test.taken && r.Method == http.MethodPut {
 				once.Do(func() { f.server.Put(test.taken, "of somebody else") })
 			}
-			return lists.answer(w, r)
+			return test.noLength && heads(w, r) || lists.answer(w, r)
 		})
 		q := relocates(t, g, f.server, test.from, test.to, test.kind)
 		err := q.call(t.Context())
@@ -302,5 +309,88 @@ func TestRelocateWithALateListOfTheOriginals(t *testing.T) {
 	wantObjects(t, f.server, want)
 	if refused > 5 { // with a pause and one more look after each
 		t.Errorf("the service was asked %d times for the same copy", refused)
+	}
+}
+
+// An answer to a HeadObject does not have to name the length. That the copy is empty, or another one, does not follow from that,
+// so nothing is copied again.
+func TestRelocateWithoutALength(t *testing.T) {
+	for _, way := range lateWays {
+		for _, test := range []struct {
+			by     int // so many lists are late
+			loses  bool
+			copies int // of each file, at most; nobody asks about one without an answer before the service has made one
+		}{{0, true, 1}, {3, false, 1}, {3, true, 2}, {30, false, 1}, {30, true, 2}} {
+			t.Run(fmt.Sprintf("%s, %+v", way.name, test), func(t *testing.T) {
+				g, f := storeWithFront(t, nil)
+				f.server.Set(func(w *s3test.Switches) { w.RandomETags = true })
+				before, after := thingAt(way.from, way.kind), thingAt(way.to, way.kind)
+				fill(f.server, before)
+				heads, lists := withoutLength(f.server), listsLate(f.server, test.by, false)
+				isLost, isTakenBack, copies := false, false, map[string]int{}
+				f.answering(func(w http.ResponseWriter, r *http.Request) bool { return heads(w, r) || lists.answer(w, r) })
+				f.set(func(r *http.Request) mishap {
+					if about(r, "delete") {
+						body, _ := io.ReadAll(r.Body)
+						r.Body = io.NopCloser(bytes.NewReader(body))
+						isTakenBack = isTakenBack || strings.Contains(string(body), "<Key>"+way.to)
+					}
+					if r.Header.Get("X-Amz-Copy-Source") == "" || isTrial(r.URL.Path) {
+						return noMishap
+					}
+					copies[r.URL.Path]++
+					if !test.loses || isLost {
+						return noMishap
+					}
+					isLost = true
+					return answerLost
+				})
+				q := relocates(t, g, f.server, way.from, way.to, way.kind)
+				if err := q.finish(); err != nil {
+					t.Fatal(err)
+				}
+				wantObjects(t, f.server, after)
+				if len(q.warnings) > 0 {
+					t.Errorf("got the warnings %q", q.warnings)
+				}
+				if isTakenBack {
+					t.Error("good copies were taken back")
+				}
+				for path, n := range copies {
+					if n > test.copies {
+						t.Errorf("%s was copied %d times", path, n)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A service that shows for some lists what it has just deleted, and writes an ETag with quotes in one answer and without them in
+// another one, has not refused anything.
+func TestUndoWithLateListsWithoutQuotes(t *testing.T) {
+	for _, to := range []string{"pictures", trashedPhotos} {
+		for by := 1; by <= 3; by++ {
+			g, f := storeWithFront(t, nil)
+			before := thingAt("photos", wire.Folder)
+			fill(f.server, before)
+			q := relocates(t, g, f.server, "photos", to, wire.Folder)
+			q.stopsAtSeal()
+			lists := listsLate(f.server, by, true)
+			f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+				if !about(r, "list-type") {
+					return lists.answer(w, r)
+				}
+				got := httptest.NewRecorder()
+				lists.answer(got, r)
+				w.Header().Set("Content-Type", "application/xml")
+				_, _ = io.WriteString(w, strings.NewReplacer(`<ETag>"`, "<ETag>", `"</ETag>`, "</ETag>").Replace(got.Body.String()))
+				return true
+			})
+			if err := q.undo(); err != nil || len(q.warnings) > 0 {
+				t.Errorf("to %s, %d lists late: got %v and the warnings %q", to, by, err, q.warnings)
+			}
+			wantObjects(t, f.server, before)
+		}
 	}
 }

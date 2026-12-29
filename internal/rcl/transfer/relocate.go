@@ -16,8 +16,6 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
@@ -31,7 +29,7 @@ func (t *Files) Relocate(ctx context.Context, r queue.Relocation, on queue.Reloc
 	if !itemID.MatchString(r.ID) {
 		return wire.Errorf(wire.CodeInternal, "%q cannot be the id of a relocation", r.ID)
 	}
-	reports := &reports{on: on}
+	reports := &reports{on: on, clean: func(text string) string { return textOf(t.runtime.Clean(wire.Errorf(wire.CodeInternal, "%s", text))) }}
 	err := t.runtime.Use(ctx, []string{r.Connection}, func(ctx context.Context, b []*rcl.Backend) error {
 		return t.relocate(ctx, b[0], r, reports.all())
 	})
@@ -62,6 +60,7 @@ func afterCopies(err error) error {
 // reports hands on what a call of Relocate has to say, one thing at a time and nothing after its end.
 type reports struct {
 	on     queue.Relocating
+	clean  func(text string) string // of secrets, because a warning can have a text of the server in it
 	mu     sync.Mutex
 	isOver bool
 }
@@ -100,7 +99,7 @@ func (r *reports) all() queue.Relocating {
 		},
 		Seal:  func() error { return r.report(r.on.Seal) },
 		Moved: func(p wire.ObjectProgress) { _ = r.report(func() error { r.on.Moved(p); return nil }) },
-		Warn:  func(text string) { _ = r.report(func() error { r.on.Warn(text); return nil }) },
+		Warn:  func(text string) { _ = r.report(func() error { r.on.Warn(r.clean(text)); return nil }) },
 	}
 }
 
@@ -242,7 +241,7 @@ func (x *relocation) run(ctx context.Context) error {
 	if err := x.awaitLast(ctx); err != nil {
 		return err
 	}
-	x.item.isRelocating = true
+	x.item.isRelocating, x.item.isKnown = true, x.item.isKnown || !x.Begun
 	if x.Begun || x.Phase != queue.PhaseCopy {
 		if err := x.load(ctx); err != nil {
 			return err
@@ -267,7 +266,7 @@ const removed action = 100
 // awaitLast makes sure that no deletion of an earlier call can arrive any more. If its object has got back meanwhile, that
 // would have the same ETag, and be gone at both places.
 func (x *relocation) awaitLast(ctx context.Context) error {
-	if !x.item.late.isOpen() && (x.item.isRelocating || !x.Begun || x.Phase == queue.PhaseCopy) {
+	if !x.item.late.isOpen() && (x.item.isKnown || !x.Begun || x.Phase == queue.PhaseCopy) { // see awaitTakenBack
 		return nil
 	}
 	err := x.s.list(ctx, x.fromKey, 1, func(stored) error { return nil })
@@ -278,8 +277,28 @@ func (x *relocation) awaitLast(ctx context.Context) error {
 	if last := x.files.hear(x.Connection, x.item); !last.isOver(onItsWayFor) {
 		return errCanArrive(whereAll(x.Relocation))
 	}
-	x.item.late = late{}
+	x.item.late, x.item.isKnown = late{}, true
 	return err
+}
+
+// awaitTakenBack is awaitLast for the phase copy after a start of the engine. The one before can have asked for the deletion of
+// an outdated copy, and a server that does not look at the ETag would then delete the next copy, when the original has gone.
+func (x *relocation) awaitTakenBack(ctx context.Context, todo, back []string) error {
+	if x.item.isKnown || len(back) == 0 && !slices.ContainsFunc(todo, func(name string) bool {
+		k := x.records[name]
+		return k != nil && !isTag(k.ETag, x.src[name].etag) // the list can be too old to show the copy
+	}) {
+		return nil
+	}
+	if err := x.ready(ctx); err != nil || !x.s.ignores {
+		return err
+	}
+	if last := x.files.hear(x.Connection, x.item); !last.isOver(onItsWayFor) {
+		x.item.late = late{what: removed, since: last.since} // so the next call asks before it reads the lists
+		return errCanArrive(whereAll(x.Relocation))
+	}
+	x.item.isKnown = true
+	return nil
 }
 
 // errCanArrive says why a call does nothing for two minutes: a deletion without an answer can still arrive. meanwhile is what
@@ -292,10 +311,10 @@ func errCanArrive(meanwhile string) error {
 func whereAll(r queue.Relocation) string {
 	is, isBack := "what has left its old place is at the new one, and the rest follows", r.From == "" || isInTrash(r.From)
 	switch {
-	case r.Phase != queue.PhaseRemove && isBack:
-		is = "all of it is still in the trash"
+	case r.Phase != queue.PhaseRemove && isBack: // more is not known, because another program can have deleted something
+		is = "filebridge has taken nothing out of the trash"
 	case r.Phase != queue.PhaseRemove:
-		is = "the originals are all there"
+		is = "filebridge has deleted none of the originals"
 	case isBack:
 		is = "what has left the trash is at its old place, and the rest follows"
 	case r.To == "" || isInTrash(r.To):
@@ -566,7 +585,7 @@ func (x *relocation) spare(ctx context.Context, phase queue.Phase) error {
 // What comes back from the trash with the same content may have it: that is mostly what the deletion has left behind, and a
 // cancellation loses nothing, because until the end the trash has the content too.
 func (x *relocation) mayWrite(ctx context.Context, names []string) error {
-	if err := x.ready(ctx); err != nil {
+	if err := x.ready(ctx); err != nil || len(x.spared) == 0 { // as almost always, and there can be 500,000 names
 		return err
 	}
 	var some [][2]stored // whose ETags prove nothing: with KMS, for example, a copy has another one than its original
@@ -753,7 +772,8 @@ func (x *relocation) askForCopies(ctx context.Context, wants func(name string) b
 	return x.askAbout(ctx, x.dst, x.to, x.toTrash, names)
 }
 
-// askAbout corrects some entries of a list.
+// askAbout corrects some entries of a list. What the service names no size for gets that of its original. That proves nothing:
+// an ETag, or a comparison to the end of both, still has to say that the content is the same.
 func (x *relocation) askAbout(ctx context.Context, list map[string]stored, prefix string, isTrash bool, names []string) error {
 	versions := make([]string, len(names))
 	for i, name := range names {
@@ -761,8 +781,13 @@ func (x *relocation) askAbout(ctx context.Context, list map[string]stored, prefi
 	}
 	return x.each(len(names), func(i int) (func(), error) {
 		name := names[i]
+		leave, err := x.s.takeTurn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer leave()
 		o, err := x.s.about(ctx, prefix+name, versions[i])
-		if isPassing(err) {
+		if isNoAnswer(err) {
 			return nil, err
 		}
 		if !isTrash { // see read
@@ -771,26 +796,15 @@ func (x *relocation) askAbout(ctx context.Context, list map[string]stored, prefi
 		return func() { // without the right to ask, the list has to do
 			switch {
 			case err == nil:
+				if o.size < 0 {
+					o.size = x.src[name].size
+				}
 				list[name] = o
 			case outcomeOf(err) == isMissing:
 				delete(list, name)
 			}
 		}, nil
 	})
-}
-
-// about asks what is at a key, or what one version of it is.
-func (s *bucket) about(ctx context.Context, key, version string) (stored, error) {
-	leave, err := s.takeTurn(ctx)
-	if err != nil {
-		return stored{}, err
-	}
-	defer leave()
-	out, err := send(ctx, answersWithin, s.s3.Client.HeadObject, &s3.HeadObjectInput{Bucket: &s.name, Key: &key, VersionId: optional(version), RequestPayer: s.s3.Payer})
-	if err != nil {
-		return stored{}, err
-	}
-	return stored{key: key, etag: aws.ToString(out.ETag), class: string(out.StorageClass), size: aws.ToInt64(out.ContentLength), version: aws.ToString(out.VersionId)}, nil
 }
 
 // each asks n questions, some of them at a time. What one of them returns is done here, one after the other.
@@ -900,6 +914,9 @@ func (x *relocation) copyAll(ctx context.Context) error {
 		if n >= mostLooks {
 			return isGone(cmp.Or(x.round.last, error(wire.Errorf(wire.CodeRemoteError, "the service does not show the copies that it has made"))))
 		}
+		if err := x.awaitTakenBack(ctx, todo, back); err != nil {
+			return err
+		}
 		if err := x.takeBack(ctx, back); err != nil {
 			return err
 		}
@@ -947,7 +964,8 @@ func (x *relocation) seal(ctx context.Context) error {
 	if err := x.on.Seal(); err != nil {
 		return err
 	}
-	x.Phase = queue.PhaseRemove
+	// What the engine before has sent was looked at as in awaitTakenBack, and all other deletions come from this one.
+	x.Phase, x.item.isKnown = queue.PhaseRemove, true
 	return nil
 }
 
@@ -1015,6 +1033,18 @@ func (x *relocation) takeAway(ctx context.Context, all []stored) (map[string]err
 		if err := x.s.list(ctx, x.from, 1, func(stored) error { return nil }); err != nil {
 			return nil, err
 		}
+		if err := signInOf(refused); err != nil { // it can work again by now
+			return nil, err
+		}
+		// The answer to the look before a deletion has no text for that. So each one gets a second try.
+		if again := slices.DeleteFunc(slices.Clone(all), func(o stored) bool { return !errors.As(refused[o.key], new(notSent)) }); len(again) > 0 {
+			for _, o := range again {
+				delete(refused, o.key)
+			}
+			_, more, last := x.s.remove(ctx, again)
+			maps.Copy(refused, more)
+			err = cmp.Or(last, err)
+		}
 		for _, o := range all {
 			if o.version != "" && refused[o.key] != nil { // for a lock, not every server says AccessDenied
 				rest = append(rest, o)
@@ -1048,7 +1078,17 @@ func (x *relocation) takeAway(ctx context.Context, all []stored) (map[string]err
 	if isOnItsWay(err) && slices.ContainsFunc(all, func(o stored) bool { return o.version == "" }) {
 		x.lose()
 	}
-	return refused, err
+	return refused, cmp.Or(err, signInOf(refused))
+}
+
+// signInOf returns an error that is about the sign-in, if there is one: it says nothing about the object that has got it.
+func signInOf(refused map[string]error) error {
+	for _, err := range refused {
+		if isAboutSignIn(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 // takeBack removes copies of originals that were changed since.
@@ -1409,7 +1449,7 @@ func (x *relocation) undo(ctx context.Context) error {
 	// isStill reports whether the service shows something that it has said to be gone.
 	isStill := func(name string) bool {
 		c, isThere := x.dst[name]
-		return isThere && refused[name] == nil && c.etag == asked[name].etag
+		return isThere && refused[name] == nil && isTag(c.etag, asked[name].etag)
 	}
 	for {
 		if err := x.lists(ctx); err != nil {
@@ -1495,14 +1535,23 @@ func (x *relocation) undo(ctx context.Context) error {
 			left = append(left, name)
 		}
 	}
+	of, all, originals := fmt.Sprintf("of %q", x.path), " Everything is still at its old place.", "; the originals are all there"
+	if x.fromTrash { // the thing has the name of the place
+		of, all = "of what is in the trash", " Everything is still in the trash."
+	}
+	for name := range x.records {
+		if !x.isAtOldPlace(name) { // somebody has deleted it meanwhile
+			all, originals = "", ""
+		}
+	}
 	if len(left) > 0 {
 		slices.Sort(left)
 		first := x.To
 		if left[0] != "" {
 			first = below(x.To, x.s.shown(left[0]))
 		}
-		x.on.Warn(fmt.Sprintf("%q still has %s of %q or belong to somebody else, so filebridge has left %s there. The first one is %q.",
-			x.To, some(len(left), " that can be a copy", " that can be copies"), x.path, oneOr(len(left), "it", "them"), first))
+		x.on.Warn(fmt.Sprintf("%q still has %s %s or belong to somebody else, so filebridge has left %s there. The first one is %q.",
+			x.To, some(len(left), " that can be a copy", " that can be copies"), of, oneOr(len(left), "it", "them"), first))
 	}
 	if time.Since(x.item.unclear) < onItsWayFor {
 		late := 0
@@ -1512,14 +1561,17 @@ func (x *relocation) undo(ctx context.Context) error {
 			}
 		}
 		if late > 0 {
-			x.on.Warn(fmt.Sprintf("%q can still get %s of %q in the next minutes, because the service has not answered. Everything is still at its old place.",
-				x.To, oneOr(late, "a copy", queue.Grouped(int64(late))+" copies"), x.path))
+			x.on.Warn(fmt.Sprintf("%q can still get %s %s in the next minutes, because the service has not answered.%s",
+				x.To, oneOr(late, "a copy", queue.Grouped(int64(late))+" copies"), of, all))
 		}
 	}
 	if len(refused) > 0 {
-		first := slices.Min(slices.Collect(maps.Keys(refused)))
-		return wire.Errorf(wire.CodeRemoteDenied, "%s of %q %s still %s, because the service refuses to delete %s: %s; the originals are all there",
-			queue.Grouped(int64(len(refused)))+oneOr(len(refused), " copy", " copies"), x.path, oneOr(len(refused), "is", "are"), x.newPlace(), oneOr(len(refused), "it", "them"), x.files.plain(refused[first]))
+		names := slices.Sorted(maps.Keys(refused))
+		if only := slices.DeleteFunc(slices.Clone(names), x.isAtOldPlace); len(only) > 0 {
+			originals = fmt.Sprintf("; %s only there, because somebody has deleted the original meanwhile, and the first one is %q", some(len(only), " is", " are"), x.at(only[0]))
+		}
+		return wire.Errorf(wire.CodeRemoteDenied, "%s %s %s still %s, because the service refuses to delete %s: %s%s",
+			queue.Grouped(int64(len(refused)))+oneOr(len(refused), " copy", " copies"), of, oneOr(len(refused), "is", "are"), x.newPlace(), oneOr(len(refused), "it", "them"), x.files.plain(refused[names[0]]), originals)
 	}
 	return nil
 }

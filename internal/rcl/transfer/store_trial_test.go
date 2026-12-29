@@ -158,3 +158,77 @@ func TestTryOutWhereVersionsAreSuspended(t *testing.T) {
 		}
 	}
 }
+
+// The service does not name the marker, and refuses the list that has it, because something is wrong with the sign-in. That does
+// not mean that the bucket sets no markers: nothing would come back from the trash then until the engine ends.
+func TestTryOutWithoutAListOfTheMarkers(t *testing.T) {
+	for code, status := range map[string]int{"ExpiredToken": 400, "RequestTimeTooSkewed": 403} {
+		g, f := storeWithFront(t, nil)
+		f.server.Set(func(w *s3test.Switches) { w.Versions, w.SilentMarkers = s3test.Enabled, true })
+		f.server.Put("a", "content")
+		isSaid := false
+		f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+			if isSaid || !about(r, "versions") || !isTrial(r.URL.Query().Get("prefix")) {
+				return false
+			}
+			isSaid = true
+			say(w, status, code)
+			return true
+		})
+		q := hides(t, g, f.server, "a", wire.File)
+		if err := q.call(t.Context()); err == nil || !isSaid || errors.As(err, new(*queue.Refused)) {
+			t.Errorf("%s: got %v", code, err)
+		}
+		if err := q.finish(); err != nil {
+			t.Fatal(err)
+		}
+		if way, err := q.files.Store(t.Context(), g.at("a")); err != nil || way.Way != wire.WayVersions {
+			t.Errorf("%s: got %+v, %v", code, way, err)
+		}
+		if err := q.show(t.Context()); err != nil {
+			t.Errorf("%s: the way back: %v", code, err)
+		}
+		if got := f.server.Objects(); got["a"] != "content" || len(got) != 1 {
+			t.Errorf("%s: got the objects %q", code, got)
+		}
+	}
+}
+
+// One deletion of the try-out gets an error about the sign-in, and the next request works again. That says nothing about how this
+// server deletes, so nothing is refused for good.
+func TestTryOutWithOneRefusedDeletion(t *testing.T) {
+	for _, versions := range []s3test.Versioning{s3test.Never, s3test.Enabled} {
+		for n, isOver := 1, false; !isOver; n++ {
+			g, f := storeWithFront(t, nil)
+			f.server.Set(func(w *s3test.Switches) { w.Versions, w.RefusesMany = versions, true })
+			f.server.Put("a", "content")
+			i := 0
+			f.set(func(r *http.Request) mishap {
+				if r.Method == http.MethodDelete && isTrial(r.URL.Path) {
+					if i++; i == n {
+						return signInEnds
+					}
+				}
+				return noMishap
+			})
+			q := relocates(t, g, f.server, "a", "b", wire.File)
+			err := q.call(t.Context())
+			if isOver = i < n; !isOver && err != nil && (wire.CodeOf(err) != wire.CodeRemoteAuthFailed || errors.As(err, new(*queue.Refused))) {
+				t.Errorf("versions %q, deletion %d: got %v", versions, n, err)
+			}
+			if err != nil {
+				err = q.finish()
+			}
+			if err != nil {
+				t.Errorf("versions %q, deletion %d: %v", versions, n, err)
+			}
+			for _, state := range q.files.stores[g.id].buckets {
+				if state.noWayBack {
+					t.Errorf("versions %q, deletion %d: it counts as a bucket from which nothing comes back", versions, n)
+				}
+			}
+			wantObjects(t, f.server, map[string]string{"b": "content"})
+			wantNoTrial(t, f.server)
+		}
+	}
+}

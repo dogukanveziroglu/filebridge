@@ -68,7 +68,7 @@ type item struct {
 	// to look for. A server cannot always say so.
 	unused bool
 	// isKnown says that this process has made the upload, so it has sent every request for it. For the folder of an Erase, it
-	// says the same about every request to delete something there that can still be at work.
+	// says the same about every request to delete something there that can still be at work, and so it does for a Relocate.
 	isKnown bool
 	// isNamed says that Commit or Replace has sent the rename to the final name, and that no look has shown since that it has come to
 	// nothing. So what has that name can be the copy.
@@ -99,8 +99,7 @@ type item struct {
 	// says what it could not get.
 	rights, before *rcl.Rights
 	warning        string
-	// isRelocating says that a Relocate has not come to its end, and that this engine has sent every request to delete
-	// something for it.
+	// isRelocating says that a Relocate has not come to its end, so the next call has to know what this one has sent for it.
 	isRelocating bool
 	// said is when an object store has last said to a Relocate that something is at the new place, and unclear is when it has last
 	// not answered to a copy, which can still come then.

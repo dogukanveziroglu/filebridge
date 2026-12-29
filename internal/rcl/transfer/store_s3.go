@@ -315,10 +315,15 @@ func outcomeOf(err error) outcome {
 // statusOf returns the status of an answer, or 0 if there was none.
 func statusOf(err error) int {
 	var answer interface{ HTTPStatusCode() int }
-	if errors.As(err, &answer) {
-		return answer.HTTPStatusCode()
+	if !errors.As(err, &answer) {
+		return 0
 	}
-	return 0
+	// The library makes 500 of 200 if there is an error in the answer. But then it is from the service itself, and not from a
+	// gateway that has given up.
+	if own, isIt := answer.(interface{ HTTPResponse() *smithyhttp.Response }); isIt && strings.HasPrefix(own.HTTPResponse().Status, "200") {
+		return http.StatusOK
+	}
+	return answer.HTTPStatusCode()
 }
 
 // serviceCode returns what the service has said about a request or about one object of it, or "".
@@ -338,6 +343,9 @@ func outcomeOfCode(status int, code string) outcome {
 	case "NoSuchKey", "NoSuchVersion", "NotFound", "NoSuchUpload":
 		return isMissing
 	case "SlowDown", "SlowDownRead", "SlowDownWrite", "ServiceUnavailable", "TooManyRequests", "ThrottlingException":
+		if status/100 == 5 && status != http.StatusServiceUnavailable { // see isOnItsWay
+			return isUnclear
+		}
 		return isBusy
 	case "InternalError", "RequestTimeout", "OperationAborted", "ConditionalRequestConflict":
 		return isUnclear
@@ -381,6 +389,12 @@ func isForbidden(err error) bool {
 	return slices.Contains([]string{"AccessDenied", "Forbidden", "AllAccessDisabled"}, serviceCode(err))
 }
 
+// isAboutSignIn reports whether a service refuses every request, because something is wrong with the key or the clock.
+func isAboutSignIn(err error) bool {
+	return statusOf(err) == http.StatusUnauthorized || slices.Contains([]string{"ExpiredToken", "InvalidToken", "TokenRefreshRequired",
+		"AuthorizationHeaderMalformed", "InvalidAccessKeyId", "SignatureDoesNotMatch", "RequestTimeTooSkewed"}, serviceCode(err))
+}
+
 // isFull reports whether the storage has no room for anything new.
 func isFull(err error) bool {
 	return statusOf(err) == http.StatusInsufficientStorage || slices.Contains([]string{"XMinioStorageFull", "XMinioAdminBucketQuotaExceeded", "QuotaExceeded"}, serviceCode(err))
@@ -390,8 +404,7 @@ func isFull(err error) bool {
 // the connection or the encryption key, and that has nothing to do with the kind of the request.
 func isUnknown(err error) bool {
 	code := serviceCode(err)
-	if strings.HasPrefix(code, "KMS.") || isFull(err) ||
-		slices.Contains([]string{"ExpiredToken", "InvalidToken", "TokenRefreshRequired", "AuthorizationHeaderMalformed", "RequestTimeout", "IncompleteBody", "BadDigest"}, code) {
+	if strings.HasPrefix(code, "KMS.") || isFull(err) || isAboutSignIn(err) || slices.Contains([]string{"RequestTimeout", "IncompleteBody", "BadDigest"}, code) {
 		return false
 	}
 	return slices.Contains([]int{http.StatusBadRequest, http.StatusMethodNotAllowed, http.StatusNotImplemented}, statusOf(err))
@@ -712,8 +725,44 @@ func isInTrash(path string) bool {
 	return n >= 0 && n+2 < len(parts) && itemID.MatchString(parts[n+1])
 }
 
-// head asks for everything about an object but its content. The error says so if it is another one by now.
+// head asks for everything about an object but its content. The error says so if it is another one by now. See whyRefused.
 func (s *bucket) head(ctx context.Context, o stored) (*s3.HeadObjectOutput, error) {
+	out, err := s.look(ctx, o)
+	return out, s.whyRefused(ctx, o.key, err)
+}
+
+// whyRefused returns the error of a HeadObject, or a better one if perhaps only the sign-in is over: the answer to a HeadObject
+// has no text for that, and the one to a list has.
+func (s *bucket) whyRefused(ctx context.Context, key string, err error) error {
+	if outcomeOf(err) == isRefused {
+		if why := s.list(ctx, key, 1, func(stored) error { return nil }); isNoAnswer(why) {
+			return why
+		}
+	}
+	return err
+}
+
+// about asks what is at a key, or what one version of it is. The size is -1 if the answer does not name it.
+func (s *bucket) about(ctx context.Context, key, version string) (stored, error) {
+	ask := func() (*s3.HeadObjectOutput, error) {
+		return send(ctx, answersWithin, s.s3.Client.HeadObject, &s3.HeadObjectInput{Bucket: &s.name, Key: &key, VersionId: optional(version), RequestPayer: s.s3.Payer})
+	}
+	out, err := ask()
+	if err = s.whyRefused(ctx, key, err); outcomeOf(err) == isRefused && !isNoAnswer(err) { // the sign-in can work again by now
+		out, err = ask()
+	}
+	if err != nil {
+		return stored{}, err
+	}
+	o := stored{key: key, etag: aws.ToString(out.ETag), class: string(out.StorageClass), size: -1, version: aws.ToString(out.VersionId)}
+	if out.ContentLength != nil {
+		o.size = *out.ContentLength
+	}
+	return o, nil
+}
+
+// look is head for many objects, where the caller asks for the list after all of them.
+func (s *bucket) look(ctx context.Context, o stored) (*s3.HeadObjectOutput, error) {
 	out, err := send(ctx, answersWithin, s.s3.Client.HeadObject, &s3.HeadObjectInput{
 		Bucket: &s.name, Key: &o.key, VersionId: optional(o.version), RequestPayer: s.s3.Payer, ChecksumMode: types.ChecksumModeEnabled,
 	})
@@ -821,11 +870,11 @@ func (s *bucket) putNewFolder(ctx context.Context, key, kind string, metadata ma
 			return stored{}, notSent{err}
 		}
 		if !isThere { // but perhaps the list is late
-			about, err := send(ctx, answersWithin, s.s3.Client.HeadObject, &s3.HeadObjectInput{Bucket: &s.name, Key: &key, RequestPayer: s.s3.Payer})
+			o, err := s.about(ctx, key, "")
 			if err != nil && outcomeOf(err) != isMissing {
 				return stored{}, notSent{err}
 			}
-			isThere = err == nil && aws.ToInt64(about.ContentLength) > 0
+			isThere = err == nil && o.size != 0
 		}
 		if isThere {
 			return stored{}, queue.ErrExists
@@ -1243,14 +1292,14 @@ func (s *bucket) removeOne(ctx context.Context, o stored) (marker string, err er
 		ifMatch = nil
 	}
 	for {
-		if _, err := s.head(ctx, o); err != nil {
+		if _, err := s.look(ctx, o); err != nil {
 			if errors.Is(err, errAnother) || outcomeOf(err) == isMissing {
 				return "", nil // the next list shows it
 			}
 			if outcomeOf(err) == isUnclear && ctx.Err() == nil { // only the question was lost
 				return "", noTime{err}
 			}
-			return "", err
+			return "", notSent{err}
 		}
 		marker, err := s.removeIf(ctx, o, ifMatch)
 		if ifMatch == nil && err == nil {
@@ -1295,7 +1344,7 @@ func (s *bucket) isSame(ctx context.Context, one, other stored) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if aws.ToInt64(about.ContentLength) != o.size { // nobody has asked for that of a new copy, see copy
+		if about.ContentLength != nil && *about.ContentLength != o.size { // nobody has asked for that of a new copy, see copy
 			return false, nil
 		}
 		kind := string(about.ChecksumType) // one of all parts together, or of the sums of the parts
@@ -1311,7 +1360,7 @@ func (s *bucket) isSame(ctx context.Context, one, other stored) (bool, error) {
 	return s.readBoth(ctx, one, other)
 }
 
-// readBoth compares two objects of the same size byte by byte.
+// readBoth compares two objects byte by byte. Both should have the size of the first one.
 func (s *bucket) readBoth(ctx context.Context, one, other stored) (bool, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -1325,7 +1374,7 @@ func (s *bucket) readBoth(ctx context.Context, one, other stored) (bool, error) 
 			return false, rcl.Said(err)
 		}
 		defer out.Body.Close()
-		if !isTag(aws.ToString(out.ETag), o.etag) {
+		if !isTag(aws.ToString(out.ETag), o.etag) || out.ContentLength != nil && *out.ContentLength != one.size { // see isSame
 			return false, nil
 		}
 		bodies[i] = out.Body
@@ -1346,6 +1395,13 @@ func (s *bucket) readBoth(ctx context.Context, one, other stored) (bool, error) 
 			return false, nil
 		}
 		left -= n
+	}
+	for _, body := range bodies { // perhaps nobody has said how large it is, see isSame
+		if n, err := io.ReadFull(body, buffers[0][:1]); n > 0 {
+			return false, nil
+		} else if err != io.EOF {
+			return false, wire.Errorf(wire.CodeRemoteUnreachable, "the connection was lost while two files were compared: %w", err)
+		}
 	}
 	return true, nil
 }

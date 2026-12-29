@@ -107,11 +107,15 @@ func (m *storeModel) run() {
 	if m.is(25) {
 		// If a server looks at no conditions, and shows everything late, nobody can know that a name is taken.
 		lists := listsLate(f.server, 1+m.random.IntN(6), m.is(30) && !m.ignores)
-		m.note("the lists are late by %d, HeadObject too: %v", lists.by, lists.isDeep)
+		heads, noLength := withoutLength(f.server), m.is(50) && !lists.isDeep
+		m.note("the lists are late by %d, HeadObject too: %v, or without a length: %v", lists.by, lists.isDeep, noLength)
 		f.answering(func(w http.ResponseWriter, r *http.Request) bool {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			prefix := r.URL.Query().Get("prefix")
+			if noLength && heads(w, r) {
+				return true
+			}
 			if !lists.answer(w, r) {
 				return false
 			}
@@ -155,8 +159,8 @@ func (m *storeModel) run() {
 		if _, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/"); key != "" {
 			m.taken[key] = true
 			m.late[key] = m.late[key] || what == comesLater
-		} else if r.URL.Query().Has("prefix") {
-			clear(m.taken)
+		} else if r.URL.Query().Has("prefix") { // which can also be about one key, while others are being copied
+			maps.DeleteFunc(m.taken, func(key string, _ bool) bool { return strings.HasPrefix(key, r.URL.Query().Get("prefix")) })
 		}
 		if len(f.waiting) == 0 && what != comesLater {
 			clear(m.late)

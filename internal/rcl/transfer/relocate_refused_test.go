@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -435,4 +436,325 @@ func TestRelocateWithAKeyThatEnds(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A key that lasts only for some hours ends, whatever has to hear it first. A HeadObject has no text in its answer, so that
+// looks like a request which the server does not know, or like a right that is missing. The user has to sign in again, and
+// nothing else is wrong.
+func TestRelocateWhileTheSignInEnds(t *testing.T) {
+	oneByOne, withVersions, late := settings[0], settings[0], settings[1]
+	oneByOne.name, oneByOne.set = "one by one", func(w *s3test.Switches) { w.IgnoresNew, w.IgnoresDeleted, w.RefusesMany = true, true, true }
+	withVersions.name, withVersions.set = "versions one by one", func(w *s3test.Switches) { w.Versions, w.RefusesMany = s3test.Enabled, true }
+	late.name = "late lists" // so only a HeadObject shows the copies
+	for _, setting := range append(slices.Clone(settings), oneByOne, withVersions, late) {
+		for _, way := range []struct{ name, from, to string }{{"rename", "d", "e"}, {"delete", "d", ".filebridge-trash/op1/d"}, {"back", ".filebridge-trash/op1/d", "d"}} {
+			for _, isCancelled := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, %s, cancelled %t", setting.name, way.name, isCancelled), func(t *testing.T) {
+					t.Parallel()
+					g, f := storeWithFront(t, setting.options)
+					f.server.Set(setting.set)
+					before := map[string]string{way.from + "/a": "a content of more than fifteen bytes", way.from + "/b": "b content of more than fifteen bytes"}
+					after := movedTo(before, way.from+"/", way.to+"/")
+					if isCancelled {
+						after = before
+					}
+					for n := int32(1); !t.Failed(); n++ {
+						empty(f.server)
+						fill(f.server, before)
+						q := relocates(t, g, f.server, way.from, way.to, wire.Folder)
+						if isCancelled {
+							q.stopsAtSeal()
+							q.r.Phase = queue.PhaseUndo
+						}
+						if isCancelled && setting.name != late.name { // an engine that has just started knows nothing of late lists
+							q.files = New(runtime)
+							q.files.hasAnswered(g.id)
+							q.wait()
+						}
+						status, code := 400, "ExpiredToken"
+						if n%2 == 0 {
+							status, code = 403, "InvalidAccessKeyId"
+						}
+						var i atomic.Int32
+						lists := listsLate(f.server, 3, false)
+						if isCancelled {
+							lists.shown[way.to+"/"] = map[string]s3test.Version{} // as before the copies
+						}
+						f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+							if i.Add(1) < n {
+								return setting.name == late.name && lists.answer(w, r)
+							}
+							say(w, status, code)
+							return true
+						})
+						err := q.call(t.Context())
+						f.answering(nil)
+						if i.Load() < n {
+							if err != nil {
+								t.Fatal(err)
+							}
+							return
+						}
+						if wire.CodeOf(err) != wire.CodeRemoteAuthFailed || errors.As(err, new(*queue.Refused)) {
+							t.Errorf("from request %d on: got %v (%s)", n, err, wire.CodeOf(err))
+						}
+						if err := q.finish(); err != nil {
+							t.Errorf("after request %d: %v", n, err)
+						}
+						wantObjects(t, f.server, after)
+						if left := len(f.server.Objects()) - len(after); left > 0 {
+							t.Errorf("after request %d: %d files of the try-out are left", n, left)
+						}
+						if setting.name != "suspended, and nobody says so" { // only markers can stay there
+							wantNoTrial(t, f.server)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// One deletion gets an error about the sign-in, and the next request works again. That is no refusal of the object: nobody
+// would try it again then, and it would be at both places, or behind a marker.
+func TestRelocateWithOneRefusedDeletion(t *testing.T) {
+	const locks = "locks, so markers go there" // and one of those gets the error
+	for name, set := range map[string]func(*s3test.Switches){
+		locks: func(w *s3test.Switches) {
+			w.RefusesMany, w.Versions, w.LockedUntil = true, s3test.Enabled, time.Now().Add(time.Hour)
+		},
+		"one by one":         func(w *s3test.Switches) { w.RefusesMany = true },
+		"ignores conditions": func(w *s3test.Switches) { w.IgnoresDeleted = true },
+		"versions":           func(w *s3test.Switches) { w.RefusesMany, w.Versions = true, s3test.Enabled },
+	} {
+		for _, way := range []struct{ from, to string }{{"d", "e"}, {"d", ".filebridge-trash/op1/d"}, {".filebridge-trash/op1/d", "d"}} {
+			for _, isCancelled := range []bool{false, true} {
+				g, f := storeWithFront(t, nil)
+				f.server.Set(set)
+				before := map[string]string{way.from + "/a": "of a", way.from + "/b": "of b"}
+				fill(f.server, before)
+				q := relocates(t, g, f.server, way.from, way.to, wire.Folder)
+				q.stopsAtSeal()
+				place, want := way.from, movedTo(before, way.from+"/", way.to+"/")
+				if isCancelled {
+					q.r.Phase, place, want = queue.PhaseUndo, way.to, before
+				}
+				var isSaid atomic.Bool
+				f.set(func(r *http.Request) mishap {
+					if r.Method == http.MethodDelete && r.URL.Path == "/"+s3test.Bucket+"/"+place+"/a" && (name != locks || !about(r, "versionId")) && isSaid.CompareAndSwap(false, true) {
+						return signInEnds
+					}
+					return noMishap
+				})
+				if err := q.call(t.Context()); wire.CodeOf(err) != wire.CodeRemoteAuthFailed || errors.As(err, new(*queue.Refused)) {
+					t.Errorf("%s, %+v, cancelled %t: got %v (%s)", name, way, isCancelled, err, wire.CodeOf(err))
+				}
+				if err := q.finish(); err != nil {
+					t.Errorf("%s, %+v, cancelled %t: %v", name, way, isCancelled, err)
+				}
+				wantObjects(t, f.server, want)
+				for _, warning := range q.warnings {
+					if name != locks && strings.HasPrefix(warning, onlyHidden) {
+						t.Errorf("%s, %+v, cancelled %t: got the warning %q", name, way, isCancelled, warning)
+					}
+				}
+			}
+		}
+	}
+}
+
+// The same for a HeadObject, whose answer has no text, so nobody can know that it is about the sign-in. The second one is good.
+func TestRelocateWithOneRefusedLook(t *testing.T) {
+	for _, way := range []struct{ from, to string }{{"d", "e"}, {"d", ".filebridge-trash/op1/d"}, {".filebridge-trash/op1/d", "d"}} {
+		for _, isLate := range []bool{false, true} { // then it is about a copy that no list shows, or it is the one right before a deletion
+			for _, isCancelled := range []bool{false, true} {
+				g, f := storeWithFront(t, nil)
+				f.server.Set(func(w *s3test.Switches) { w.IgnoresDeleted, w.RandomETags = !isLate, true })
+				before := map[string]string{way.from + "/a": "of a"} // and nothing else for which the call would look again
+				fill(f.server, before)
+				q := relocates(t, g, f.server, way.from, way.to, wire.Folder)
+				q.stopsAtSeal()
+				place, want := way.from, movedTo(before, way.from+"/", way.to+"/")
+				if isCancelled {
+					q.r.Phase, want = queue.PhaseUndo, before
+				}
+				if isCancelled || isLate {
+					place = way.to
+				}
+				if isLate {
+					lists := listsLate(f.server, 3, false)
+					lists.shown[way.to+"/"] = map[string]s3test.Version{} // as before the copies
+					f.answering(lists.answer)
+				}
+				var isSaid atomic.Bool
+				f.set(func(r *http.Request) mishap {
+					if r.Method == http.MethodHead && r.URL.Path == "/"+s3test.Bucket+"/"+place+"/a" && isSaid.CompareAndSwap(false, true) {
+						return signInEnds
+					}
+					return noMishap
+				})
+				if err := q.call(t.Context()); err != nil || !isSaid.Load() || len(q.warnings) > 1 {
+					t.Errorf("%+v, late lists %t, cancelled %t: got %v and the warnings %q", way, isLate, isCancelled, err, q.warnings)
+				}
+				wantObjects(t, f.server, want)
+			}
+		}
+	}
+}
+
+// The engine ends right after it has asked for the deletion of an outdated copy. If that arrives late, a server that does not
+// look at the ETag deletes whatever has the name by then: perhaps the only copy of what somebody has written since.
+func TestRelocateWaitsForWhatTheEngineBeforeHasTakenBack(t *testing.T) {
+	for _, to := range []string{"e", ".filebridge-trash/op1/d"} {
+		for _, isLikeGarage := range []bool{false, true} {
+			for _, meanwhile := range []string{"", "an error", "an old list"} { // what the next engine gets first
+				t.Run(fmt.Sprintf("to %s, Garage %t, %s", to, isLikeGarage, meanwhile), func(t *testing.T) {
+					g, f := storeWithFront(t, nil)
+					f.server.Set(func(w *s3test.Switches) { w.IgnoresNew, w.IgnoresDeleted, w.AnyVersion = true, true, isLikeGarage })
+					fill(f.server, map[string]string{"d/a": "old", "d/b": "of b"})
+					q := relocates(t, g, f.server, "d", to, wire.Folder)
+					q.arrive = f.arrive
+					var hasChanged, isLate atomic.Bool
+					f.set(func(r *http.Request) mishap {
+						if r.URL.Query().Get("prefix") == "d/" && len(visibleIn(f.server)) == 4 && hasChanged.CompareAndSwap(false, true) {
+							f.server.Put("d/a", "new content")
+						}
+						if r.Method == http.MethodDelete && hasChanged.Load() && isLate.CompareAndSwap(false, true) {
+							return comesLater
+						}
+						return noMishap
+					})
+					if err := q.call(t.Context()); err == nil || !isLate.Load() || q.seals > 0 {
+						t.Fatalf("got %v, late: %t", err, isLate.Load())
+					}
+					q.restart()
+					switch meanwhile {
+					case "an error":
+						isBusy := false
+						f.set(func(r *http.Request) mishap {
+							if about(r, "list-type") && !isBusy {
+								isBusy = true
+								return answersBusy
+							}
+							return noMishap
+						})
+						wantCode(t, q.call(t.Context()), wire.CodeRemoteUnreachable)
+					case "an old list":
+						old := listsLate(f.server, 1, false)
+						old.shown[to+"/"] = map[string]s3test.Version{}
+						f.answering(old.answer)
+					}
+					if err := q.call(t.Context()); !errors.Is(err, queue.ErrAtWork) || !strings.HasSuffix(err.Error(), "filebridge has deleted none of the originals") {
+						t.Errorf("got %v, want ErrAtWork", err)
+					}
+					f.answering(nil)
+					if err := q.finish(); err != nil {
+						t.Fatal(err)
+					}
+					f.arrive()
+					wantObjects(t, f.server, map[string]string{to + "/a": "new content", to + "/b": "of b"})
+				})
+			}
+		}
+	}
+}
+
+// Something on the way to the service answers for it, and says SlowDown with the status 500. The deletion behind it is still at
+// work then, as after every other answer with that status, and another one that works does not change that.
+func TestRelocateWaitsAfterAnAnswerOfAGateway(t *testing.T) {
+	for _, ignores := range []bool{false, true} { // then each original goes alone
+		g, f := storeWithFront(t, nil)
+		f.server.Set(func(w *s3test.Switches) { w.IgnoresDeleted = ignores })
+		fill(f.server, map[string]string{"d/a": "of a", "d/b": "of b"})
+		q := relocates(t, g, f.server, "d", "e", wire.Folder)
+		q.stopsAtSeal()
+		q.arrive = f.arrive
+		var isLate atomic.Bool
+		f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+			if about(r, "delete") && !ignores || r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/d/a") {
+				if isLate.CompareAndSwap(false, true) {
+					f.mu.Lock()
+					f.waiting = append(f.waiting, func() { f.server.ServeHTTP(httptest.NewRecorder(), r) })
+					f.mu.Unlock()
+					say(w, http.StatusInternalServerError, "SlowDown")
+					return true
+				}
+			}
+			return false
+		})
+		if err := q.call(t.Context()); err == nil || errors.Is(err, queue.ErrAtWork) {
+			t.Errorf("without conditions %t: got %v", ignores, err)
+		}
+		if err := q.call(t.Context()); !errors.Is(err, queue.ErrAtWork) {
+			t.Errorf("without conditions %t: got %v, want ErrAtWork", ignores, err)
+		}
+		if err := q.finish(); err != nil {
+			t.Error(err)
+		}
+		wantObjects(t, f.server, map[string]string{"e/a": "of a", "e/b": "of b"})
+	}
+}
+
+// An error inside an answer with 200 is from the service itself, although the library makes 500 of it. So the copy is not on its
+// way: it is sent again at once, and after a cancellation nobody reads that it can still come.
+func TestRelocateAfterABusyAnswerWith200(t *testing.T) {
+	for _, options := range []map[string]string{nil, {"copy_cutoff": "3B"}} {
+		for _, ignores := range []bool{false, true} {
+			for _, isCancelled := range []bool{false, true} {
+				name := fmt.Sprintf("%v, without conditions %t, cancelled %t", options, ignores, isCancelled)
+				g, f := storeWithFront(t, options)
+				f.server.Set(func(w *s3test.Switches) { w.IgnoresNew = ignores })
+				before, want := map[string]string{"d/a": "of a", "d/b": "of b"}, map[string]string{"e/a": "of a", "e/b": "of b"}
+				fill(f.server, before)
+				said := 0
+				f.set(func(r *http.Request) mishap { // one after the other
+					isEnd := r.Header.Get("X-Amz-Copy-Source") != "" && !about(r, "uploadId") || r.Method == http.MethodPost && about(r, "uploadId")
+					if isEnd && strings.HasSuffix(r.URL.Path, "/e/a") && (said == 0 || isCancelled) {
+						said++
+						return answersBusyWith200
+					}
+					return noMishap
+				})
+				q := relocates(t, g, f.server, "d", "e", wire.Folder)
+				err := q.call(t.Context())
+				if isCancelled {
+					want = before
+					wantCode(t, err, wire.CodeRemoteUnreachable)
+					err = q.undo()
+				}
+				if err != nil || said == 0 {
+					t.Errorf("%s: got %v after %d such answers", name, err, said)
+				}
+				wantObjects(t, f.server, want)
+				if strings.Contains(strings.Join(q.warnings, " "), "can still get") {
+					t.Errorf("%s: got the warnings %q", name, q.warnings)
+				}
+			}
+		}
+	}
+}
+
+// After a restart, the first call finds all copies and begins to delete the originals. The next one has nothing to wait for if
+// the service has no time once, because this engine has sent every deletion itself.
+func TestRelocateGoesOnAfterSeal(t *testing.T) {
+	g, f := storeWithFront(t, nil)
+	fill(f.server, map[string]string{"d/a": "of a", "d/b": "of b"})
+	q := relocates(t, g, f.server, "d", "e", wire.Folder)
+	q.stopsAtSeal()
+	q.restart()
+	isBusy := false
+	f.set(func(r *http.Request) mishap {
+		if about(r, "delete") && q.r.Phase == queue.PhaseRemove && !isBusy {
+			isBusy = true
+			return answersBusy
+		}
+		return noMishap
+	})
+	if err := q.call(t.Context()); err == nil || errors.Is(err, queue.ErrAtWork) || !isBusy {
+		t.Errorf("got %v, want an error of the service", err)
+	}
+	if err := q.call(t.Context()); err != nil {
+		t.Error(err)
+	}
+	wantObjects(t, f.server, map[string]string{"e/a": "of a", "e/b": "of b"})
 }

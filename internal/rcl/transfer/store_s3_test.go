@@ -217,7 +217,7 @@ func TestCopyInAStore(t *testing.T) {
 func TestIsSameInAStore(t *testing.T) {
 	g, f := storeWithFront(t, nil)
 	f.server.Set(func(w *s3test.Switches) { w.RandomETags = true })
-	fill(f.server, map[string]string{"a": "content", "b": "content", "c": "CONTENT", "d": "longer than that"})
+	fill(f.server, map[string]string{"a": "content", "b": "content", "c": "CONTENT", "d": "longer than that", "e": "content and more", "f": "con"})
 	for _, hasSums := range []bool{true, false} {
 		f.answering(func(w http.ResponseWriter, r *http.Request) bool {
 			if !hasSums {
@@ -245,6 +245,15 @@ func TestIsSameInAStore(t *testing.T) {
 				t.Errorf("another object: got %v, %v", got, err)
 			}
 			f.server.Put("b", "content")
+			// The size of a copy that no list has shown yet is only what it should be, and not every answer has the real one.
+			f.answering(withoutLength(f.server))
+			for _, name := range []string{"b", "e", "f"} { // the same, more and less
+				other := stored{key: name, etag: f.server.Versions()[name][0].ETag, size: all["a"].size}
+				if got, err := s.isSame(ctx, all["a"], other); got != (name == "b") || err != nil {
+					t.Errorf("a and %s without a length: got %v, %v", name, got, err)
+				}
+			}
+			f.answering(nil)
 		})
 	}
 }

@@ -269,28 +269,48 @@ func TestRelocateWithOriginalsThatStay(t *testing.T) {
 	wantObjects(t, f.server, movedTo(objects, "d/", "e/"))
 }
 
-// The same for copies that nobody may take back.
+// The same for copies that nobody may take back. The originals are all there only if somebody has seen that.
 func TestUndoOfCopiesThatStay(t *testing.T) {
-	g, f := storeWithFront(t, nil)
-	fill(f.server, map[string]string{"d/a": "of a", "d/b": "of b"})
-	asked := map[string]int{}
-	f.answering(denying(f, asked, func(key string) bool { return key == "e/a" }))
-	q := relocates(t, g, f.server, "d", "e", "")
-	q.before = func(what string) error {
-		if what == "Seal" {
-			return context.Canceled
+	for from, of := range map[string]string{"d": `of "d"`, ".filebridge-trash/op1/e": "of what is in the trash"} {
+		for _, isDeleted := range []bool{false, true} { // the original of another copy, by somebody else
+			g, f := storeWithFront(t, nil)
+			fill(f.server, map[string]string{from + "/a": "of a", from + "/b": "of b"})
+			asked := map[string]int{}
+			f.answering(denying(f, asked, func(key string) bool { return key == "e/a" }))
+			q := relocates(t, g, f.server, from, "e", "")
+			q.stopsAtSeal()
+			want, left := fmt.Sprintf(`1 copy %s is still at "e", because the service refuses to delete it: the server says "a rule keeps it" (AccessDenied)`, of), map[string]string{from + "/a": "of a", "e/a": "of a"}
+			if isDeleted {
+				f.server.Delete(from + "/b")
+				left["e/b"] = "of b"
+			} else {
+				want += "; the originals are all there"
+				left[from+"/b"] = "of b"
+			}
+			err := q.undo()
+			if wantCode(t, err, wire.CodeRemoteDenied); textOf(err) != want {
+				t.Errorf("got %q\nwant %q", err, want)
+			}
+			wantObjects(t, f.server, left)
 		}
-		return nil
 	}
-	if err := q.call(t.Context()); err != context.Canceled {
-		t.Fatalf("got %v, want the error of Seal", err)
-	}
+}
+
+// The same in the trash, and meanwhile somebody has deleted one of the originals. Whoever read that they are all there could
+// delete the only copy for good.
+func TestUndoOfTheOnlyCopyThatStays(t *testing.T) {
+	g, server := objectStore(t, nil)
+	fill(server, map[string]string{"photos/a": "of a", "photos/b": "of b"})
+	q := relocates(t, g, server, "photos", trashedPhotos, wire.Folder)
+	q.stopsAtSeal()
+	server.Delete("photos/a")
+	server.Set(func(w *s3test.Switches) { w.Protected = []string{trashedPhotos} })
 	err := q.undo()
 	wantCode(t, err, wire.CodeRemoteDenied)
-	if want := `1 copy of "d" is still at "e", because the service refuses to delete it: the server says "a rule keeps it" (AccessDenied); the originals are all there`; textOf(err) != want {
-		t.Errorf("got %q\nwant %q", err, want)
+	if want := `; 1 file is only there, because somebody has deleted the original meanwhile, and the first one is "photos/a"`; !strings.HasSuffix(textOf(err), want) {
+		t.Errorf("got %q\nwant %q at the end", err, want)
 	}
-	wantObjects(t, f.server, map[string]string{"d/a": "of a", "d/b": "of b", "e/a": "of a"})
+	wantObjects(t, server, map[string]string{trashedPhotos + "/a": "of a", trashedPhotos + "/b": "of b", "photos/b": "of b"})
 }
 
 // What is added or changed after Seal stays, and somebody reads that. If the copies have gone, everything stays.
@@ -383,10 +403,12 @@ func TestRelocateWaitsForALateDeletion(t *testing.T) {
 	if err := q.call(t.Context()); errors.Is(err, queue.ErrAtWork) {
 		t.Error("a new engine waits in the phase copy")
 	}
-	q.restart()
 	q.r.Phase = queue.PhaseUndo
-	if err := q.call(t.Context()); !errors.Is(err, queue.ErrAtWork) {
-		t.Errorf("a new engine in the phase undo: got %v, want ErrAtWork", err)
+	for range 2 { // also after a call in the phase copy, which knows no more
+		if err := q.call(t.Context()); !errors.Is(err, queue.ErrAtWork) {
+			t.Errorf("a new engine in the phase undo: got %v, want ErrAtWork", err)
+		}
+		q.restart()
 	}
 }
 
@@ -582,26 +604,55 @@ func TestRelocateWhereVersionsAreSuspended(t *testing.T) {
 
 // If an original has gone or was changed, its copy is perhaps the only one, so it stays.
 func TestUndoKeepsTheOnlyCopy(t *testing.T) {
-	g, server := objectStore(t, nil)
-	fill(server, map[string]string{"d/a": "of a", "d/b": "of b", "d/c": "of c"})
-	q := relocates(t, g, server, "d", "e", "")
-	q.before = func(what string) error {
-		if what == "Seal" {
-			return context.Canceled
+	for from, of := range map[string]string{"d": `of "d"`, ".filebridge-trash/op1/e": "of what is in the trash"} {
+		g, server := objectStore(t, nil)
+		fill(server, map[string]string{from + "/a": "of a", from + "/b": "of b", from + "/c": "of c"})
+		q := relocates(t, g, server, from, "e", "")
+		q.stopsAtSeal()
+		server.Delete(from + "/a")
+		server.Put(from+"/b", "new")
+		if err := q.undo(); err != nil {
+			t.Fatal(err)
 		}
-		return nil
+		wantObjects(t, server, map[string]string{from + "/b": "new", from + "/c": "of c", "e/a": "of a", "e/b": "of b"})
+		want := fmt.Sprintf(`"e" still has 2 files that can be copies %s or belong to somebody else, so filebridge has left them there. The first one is "e/a".`, of)
+		if !slices.Equal(q.warnings, []string{want}) {
+			t.Errorf("got the warnings %q, want %q", q.warnings, want)
+		}
 	}
-	if err := q.call(t.Context()); err != context.Canceled {
-		t.Fatal(err)
-	}
-	server.Delete("d/a")
-	server.Put("d/b", "new")
-	if err := q.undo(); err != nil {
-		t.Fatal(err)
-	}
-	wantObjects(t, server, map[string]string{"d/b": "new", "d/c": "of c", "e/a": "of a", "e/b": "of b"})
-	if want := `"e" still has 2 files that can be copies of "d" or belong to somebody else, so filebridge has left them there. The first one is "e/a".`; !slices.Equal(q.warnings, []string{want}) {
-		t.Errorf("got the warnings %q", q.warnings)
+}
+
+// Nobody says that all is at its old place if somebody has deleted an original. Its copy is the only one then, whether the
+// service has answered to that or not.
+func TestUndoSaysWhereEverythingIsOnlyIfThatIsSo(t *testing.T) {
+	for from, of := range map[string]string{"d": `of "d"`, ".filebridge-trash/op1/e": "of what is in the trash"} {
+		for deleted, want := range map[string][]string{
+			"a": {`"e" can still get a copy %s in the next minutes, because the service has not answered.`},
+			"b": {`"e" still has 1 file that can be a copy %s or belong to somebody else, so filebridge has left it there. The first one is "e/b".`,
+				`"e" can still get a copy %s in the next minutes, because the service has not answered.`},
+		} {
+			g, f := storeWithFront(t, nil)
+			fill(f.server, map[string]string{from + "/a": "of a", from + "/b": "of b"})
+			q := relocates(t, g, f.server, from, "e", "")
+			f.set(func(r *http.Request) mishap {
+				if r.Method == http.MethodPut && r.URL.Path == "/"+s3test.Bucket+"/e/a" {
+					return comesLater
+				}
+				return noMishap
+			})
+			wantCode(t, q.call(t.Context()), wire.CodeRemoteUnreachable)
+			f.set(nil)
+			f.server.Delete(from + "/" + deleted)
+			if err := q.undo(); err != nil {
+				t.Fatal(err)
+			}
+			for i := range want {
+				want[i] = fmt.Sprintf(want[i], of)
+			}
+			if !slices.Equal(q.warnings, want) {
+				t.Errorf("without %s/%s: got the warnings %q, want %q", from, deleted, q.warnings, want)
+			}
+		}
 	}
 }
 
@@ -692,7 +743,12 @@ func TestUndoSaysWhatCanStillCome(t *testing.T) {
 		{"z", "new", "new", `"new" can still get a copy of "z" in the next minutes, because the service has not answered. Everything is still at its old place.`},
 		{"d", "e", "e/", `"e" can still get 3 copies of "d" in the next minutes, because the service has not answered. Everything is still at its old place.`},
 		{"d", ".filebridge-trash/op1/d", ".filebridge-trash/op1/d/", `".filebridge-trash/op1/d" can still get 3 copies of "d" in the next minutes, because the service has not answered. Everything is still at its old place.`},
+		{".filebridge-trash/op1/d", "d", "d/", `"d" can still get 3 copies of what is in the trash in the next minutes, because the service has not answered. Everything is still in the trash.`},
 	} {
+		files := files
+		if isInTrash(test.from) {
+			files = movedTo(files, "d/", test.from+"/")
+		}
 		for _, isLongAgo := range []bool{false, true} {
 			empty(f.server)
 			fill(f.server, files)
@@ -1818,6 +1874,23 @@ func TestRelocateWithStorageClasses(t *testing.T) {
 	call("g", "h", `2 files of "g" were restored from an archive, and their copies are archived again. Before somebody can read, move or put back one of the copies, it has to be restored there with the console of the service.`)
 }
 
+// A warning can have a text of the server in it, and that can be anything. The secrets of the connection never get out.
+func TestWarningsWithoutSecrets(t *testing.T) {
+	const secret = "a-very-long-secret-of-this-connection"
+	g, server := objectStore(t, nil)
+	g = connectAgain(t, g, server, map[string]string{"secret_access_key": secret})
+	server.Put("a", "content")
+	server.Change("a", func(v *s3test.Version) { v.Header = http.Header{"X-Amz-Storage-Class": {secret}} })
+	q := relocates(t, g, server, "a", "b", wire.File)
+	if err := q.call(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	const want = `filebridge does not know the storage class of "a" ([redacted]), so the copy gets that of the bucket, which can cost more.`
+	if !slices.Equal(q.warnings, []string{want}) {
+		t.Errorf("got the warnings %q, want %q", q.warnings, want)
+	}
+}
+
 // Where a server does not look at a condition, others can lose what they write. The warning names each place where that is so.
 func TestRelocateNamesThePlacesInDanger(t *testing.T) {
 	for _, test := range []struct{ from, to, places string }{
@@ -1993,11 +2066,12 @@ func TestWhereAllIsMeanwhile(t *testing.T) {
 		want string
 	}{
 		"a move":                 {queue.Relocation{From: "docs", To: "new", Phase: queue.PhaseRemove}, "what has left its old place is at the new one, and the rest follows"},
-		"a move that goes back":  {queue.Relocation{From: "docs", To: "new", Phase: queue.PhaseUndo}, "the originals are all there"},
+		"a move that goes back":  {queue.Relocation{From: "docs", To: "new", Phase: queue.PhaseUndo}, "filebridge has deleted none of the originals"},
+		"copies":                 {queue.Relocation{From: "docs", To: "new", Phase: queue.PhaseCopy}, "filebridge has deleted none of the originals"},
 		"a deletion":             {queue.Relocation{From: "docs/a", To: bin + "a", Phase: queue.PhaseRemove}, "what has left its place is in the trash, and the rest follows"},
 		"a deletion by versions": {queue.Relocation{From: "docs/a", Phase: queue.PhaseRemove}, "what has left its place is in the trash, and the rest follows"},
 		"a way back":             {queue.Relocation{From: bin + "a", To: "docs/a", Phase: queue.PhaseRemove}, "what has left the trash is at its old place, and the rest follows"},
-		"a way back that ends":   {queue.Relocation{From: bin + "a", To: "docs/a", Phase: queue.PhaseUndo}, "all of it is still in the trash"},
+		"a way back that ends":   {queue.Relocation{From: bin + "a", To: "docs/a", Phase: queue.PhaseUndo}, "filebridge has taken nothing out of the trash"},
 	} {
 		if got := whereAll(test.r); got != "nothing is lost: "+test.want {
 			t.Errorf("%s: got %q", name, got)

@@ -48,16 +48,17 @@ func fill(server *s3test.Server, objects map[string]string) {
 type mishap int
 
 const (
-	noMishap      mishap = iota
-	crashBefore          // the engine ends before the request arrives
-	crashAfter           // or before the answer does
-	answerLost           // the request has happened, and nobody says so
-	comesLater           // the connection ends, and the request happens later
-	answersBusy          // 503
-	answersError         // 500
-	answersOther         // 409
-	answersDenied        // 403
-	signInEnds           // 400, and the next request works again
+	noMishap           mishap = iota
+	crashBefore               // the engine ends before the request arrives
+	crashAfter                // or before the answer does
+	answerLost                // the request has happened, and nobody says so
+	comesLater                // the connection ends, and the request happens later
+	answersBusy               // 503
+	answersError              // 500
+	answersOther              // 409
+	answersDenied             // 403
+	signInEnds                // 400, and the next request works again
+	answersBusyWith200        // the error of answersBusy, but with the status 200
 )
 
 // front stands before a server and makes trouble.
@@ -129,8 +130,8 @@ func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		panic(http.ErrAbortHandler)
 	}
-	say(w, map[mishap]int{answersBusy: 503, answersError: 500, answersOther: 409, answersDenied: 403, signInEnds: 400}[what],
-		map[mishap]string{answersBusy: "SlowDown", answersError: "InternalError", answersOther: "OperationAborted", answersDenied: "AccessDenied", signInEnds: "ExpiredToken"}[what])
+	say(w, map[mishap]int{answersBusy: 503, answersError: 500, answersOther: 409, answersDenied: 403, signInEnds: 400, answersBusyWith200: 200}[what],
+		map[mishap]string{answersBusy: "SlowDown", answersError: "InternalError", answersOther: "OperationAborted", answersDenied: "AccessDenied", signInEnds: "ExpiredToken", answersBusyWith200: "SlowDown"}[what])
 }
 
 // say answers a request with an error.
@@ -191,6 +192,21 @@ func saysAll(is func(r *http.Request) bool, status int, code string) func(http.R
 			return false
 		}
 		say(w, status, code)
+		return true
+	}
+}
+
+// withoutLength answers each HeadObject without the length of the object, like some proxies.
+func withoutLength(server *s3test.Server) func(http.ResponseWriter, *http.Request) bool {
+	return func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodHead {
+			return false
+		}
+		got := httptest.NewRecorder()
+		server.ServeHTTP(got, r)
+		got.Header().Del("Content-Length")
+		maps.Copy(w.Header(), got.Header())
+		w.WriteHeader(got.Code)
 		return true
 	}
 }

@@ -43,6 +43,11 @@ func (s *bucket) tryOut(ctx context.Context, key string, sealed bool) error {
 			_ = trial.clear(ctx)
 		}
 		state.left = trial.made
+		if errors.As(err, new(refusal)) { // perhaps only the sign-in is over: not every answer says that, but one to a list does
+			if why := toItsEnd.list(ctx, key, 1, func(stored) error { return nil }); isNoAnswer(why) {
+				err = why
+			}
+		}
 		if err != nil {
 			switch {
 			case sealed && !isPassing(err):
@@ -261,7 +266,10 @@ func (t *trial) keeps(ctx context.Context, o stored, isThere bool) (hasKept bool
 
 // errKeeping is for a server that keeps an object although the request names its ETag.
 func errKeeping(why error) error {
-	if isForbidden(why) {
+	switch {
+	case isAboutSignIn(why):
+		return why
+	case isForbidden(why):
 		return errNoDelete
 	}
 	return refuseForGood(wire.CodeCannotMove, "this server does not delete files in the way that filebridge needs (%s), so nothing can be moved or deleted here", cmp.Or(serviceCode(why), "DeleteObjects"))
@@ -288,7 +296,7 @@ func (t *trial) marks(ctx context.Context, first stored) error {
 		switch {
 		case isForbidden(err): // the deletion names the right that is missing
 			return nil
-		case isPassing(err) && wire.CodeOf(err) != wire.CodeCannotMove:
+		case isNoAnswer(err) && wire.CodeOf(err) != wire.CodeCannotMove:
 			return err
 		case id == "":
 			t.noMarkers = true
@@ -297,7 +305,12 @@ func (t *trial) marks(ctx context.Context, first stored) error {
 	}
 	marker := stored{key: first.key, version: id, isMarker: true}
 	_, denied, err = t.s.remove(ctx, []stored{marker})
-	if t.noWayBack = denied[first.key] != nil; t.noWayBack || err != nil {
+	if why := denied[first.key]; isAboutSignIn(why) {
+		err = why
+	} else {
+		t.noWayBack = why != nil
+	}
+	if t.noWayBack || err != nil {
 		t.made = append(t.made, marker)
 	}
 	return err
@@ -342,7 +355,7 @@ func (t *trial) clear(ctx context.Context) error {
 		alone := all
 		if !state.get(&state.oneByOne) {
 			switch _, err := s.removeMany(ctx, all, map[string]string{}, denied); {
-			case isPassing(err):
+			case isPassing(err), isAboutSignIn(err): // so made keeps the ids of the versions for the next try-out
 				return err
 			case isUnknown(err): // perhaps it takes fewer at a time
 			default:
@@ -353,7 +366,7 @@ func (t *trial) clear(ctx context.Context) error {
 			}
 		}
 		for _, o := range alone {
-			if _, err := s.removeIf(ctx, o, nil); isPassing(err) {
+			if _, err := s.removeIf(ctx, o, nil); isPassing(err) || isAboutSignIn(err) {
 				return err
 			} else if err != nil && outcomeOf(err) != isMissing {
 				denied[o.key] = err

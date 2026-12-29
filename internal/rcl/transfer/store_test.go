@@ -228,6 +228,43 @@ func TestNewFolderInAStore(t *testing.T) {
 	}
 }
 
+// Somebody makes an object with the name of the folder in the last moment. No list shows it yet, and the answer about it does not
+// say how large it is.
+func TestNewFolderWhereSomethingOfUnknownSizeIs(t *testing.T) {
+	g, f := storeWithFront(t, nil)
+	lists, heads := listsLate(f.server, 30, false), withoutLength(f.server)
+	f.set(func(r *http.Request) mishap {
+		if r.Method == http.MethodPut && f.server.Objects()["new/"] == "" {
+			f.server.Put("new/", "of somebody else")
+		}
+		return noMishap
+	})
+	f.answering(func(w http.ResponseWriter, r *http.Request) bool { return heads(w, r) || lists.answer(w, r) })
+	wantExists(t, New(runtime).NewFolder(t.Context(), g.at("new")))
+	wantObjects(t, f.server, map[string]string{"new/": "of somebody else"})
+}
+
+// The same, and just before the answer about it the sign-in ends. That answer has no text, so only a list says it.
+func TestNewFolderWhileTheSignInEnds(t *testing.T) {
+	g, f := storeWithFront(t, nil)
+	lists, isOver := listsLate(f.server, 30, false), false
+	f.set(func(r *http.Request) mishap {
+		if r.Method == http.MethodPut {
+			f.server.Put("new/", "of somebody else")
+		}
+		return noMishap
+	})
+	f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+		if isOver = isOver || r.Method == http.MethodHead && f.server.Objects()["new/"] != ""; isOver {
+			say(w, http.StatusBadRequest, "ExpiredToken")
+		}
+		return isOver || lists.answer(w, r)
+	})
+	if err := New(runtime).NewFolder(t.Context(), g.at("new")); !isOver || wire.CodeOf(err) != wire.CodeRemoteAuthFailed {
+		t.Errorf("got %v (%s)", err, wire.CodeOf(err))
+	}
+}
+
 // A folder with many files is one after one key.
 func TestFolderInAStore(t *testing.T) {
 	g, server := objectStore(t, nil)
