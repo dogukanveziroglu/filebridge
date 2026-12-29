@@ -184,11 +184,18 @@ func (v *VolumeSteps) MakeFolder(ctx context.Context, at wire.Location) error {
 // SetMode implements volume.Steps.
 func (v *VolumeSteps) SetMode(ctx context.Context, at wire.Location, mode changes.Mode) (now fs.FileMode, err error) {
 	s := v.service
-	if err := s.db.Read(ctx, func(tx *sql.Tx) error { return s.mayWrite(tx, at) }); err != nil {
+	isFree := func(ctx context.Context) error {
+		return s.db.Read(ctx, func(tx *sql.Tx) error { return s.mayWrite(tx, at) })
+	}
+	if err := isFree(ctx); err != nil {
 		return 0, err
 	}
 	var bits atomic.Uint32 // the call can go on without this one
 	err = s.Ask(ctx, at, func(ctx context.Context) error {
+		// The server can have been away for a while, and by now a transfer puts another file there.
+		if err := isFree(ctx); err != nil {
+			return err
+		}
 		now, err := s.files.SetMode(ctx, at, mode)
 		bits.Store(uint32(now))
 		return err

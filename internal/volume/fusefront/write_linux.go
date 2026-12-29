@@ -449,7 +449,7 @@ func (i *inode) Unlink(ctx context.Context, name string) syscall.Errno {
 // Rmdir implements fs.NodeRmdirer.
 func (i *inode) Rmdir(ctx context.Context, name string) syscall.Errno {
 	e := i.takeAway(ctx, func(q *question, w volume.Writable, folder volume.Node) error {
-		return w.RemoveFolder(q, folder, name)
+		return w.RemoveFolder(q, folder, name, who(ctx))
 	})
 	if e == 0 {
 		i.loses(name)

@@ -54,7 +54,7 @@ func (s *Service) Unmount(ctx context.Context, id string, force bool) (wire.Volu
 	s.mu.Lock()
 	comesBack := v.mounted
 	s.mu.Unlock()
-	if comesBack { // it did not after a crash, and the next start would try it once more
+	if comesBack && s.noteSeen(v) { // it did not after a crash, and the next start would try it once more
 		if err := s.setMounted(v, false); err != nil {
 			return wire.Volume{}, err
 		}
@@ -285,14 +285,17 @@ func (s *Service) noteMounted(v *volume, mounted bool) {
 	}
 }
 
-// noteSeen writes down what programs have seen when a folder has gone, because they can go on for longer than the engine.
-func (s *Service) noteSeen(v *volume) {
+// noteSeen writes down what programs have seen when a folder has gone, because they can go on for longer than the engine. If that fails, the row has
+// to go on saying that the folder is mounted, as after a crash: then at least the next engine knows that it does not know it.
+func (s *Service) noteSeen(v *volume) bool {
 	if s.cfg.Writing == nil {
-		return
+		return true
 	}
-	if err := s.common.writing(s.cfg.Writing).savesSeen(); err != nil {
+	err := s.common.writing(s.cfg.Writing).savesSeen()
+	if err != nil {
 		s.cfg.Logger.Error("cannot write down which files programs have seen", "volume", v.id, "error", err)
 	}
+	return err == nil
 }
 
 // follow waits until a mount has gone, whoever has done that, and then until its front has ended.
@@ -316,8 +319,9 @@ func (s *Service) finish(v *volume, l *live) {
 	l.once.Do(func() {
 		defer close(l.gone)
 		l.keep()
-		s.noteSeen(v) // before the row says that all ended well
-		s.noteMounted(v, false)
+		if s.noteSeen(v) { // before the row says that all ended well
+			s.noteMounted(v, false)
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		v.live, v.state, v.space, v.left = nil, wire.VolumeOff, nil, time.Now()

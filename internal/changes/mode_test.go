@@ -64,6 +64,7 @@ func TestModeElsewhere(t *testing.T) {
 		{0o640, ModeBase, 0o644, 0o600},
 		{0o755, ModeBase, 0o644, 0o755},
 		{0o644, ModeBase, 0o640, 0o640},
+		{0o060, ModeBase, 0o644, 0o600}, // what only its group could read
 		{0o640, ModeMade, 0o644, 0o640},
 		{0o644, ModeSet, 0o600, 0o644},
 	} {
@@ -106,7 +107,7 @@ func TestModeOfAChange(test *testing.T) {
 
 	// A file that is renamed over another one is not open to more people than that, unless its program has said so.
 	secret := NewMode(0o600, ModeBase)
-	over := func(mode *Mode) Change {
+	over := func(mode, secret *Mode) Change {
 		c := begin("new", nil, mode)
 		t.whole(c, c.Next)
 		t.do(func(tx *sql.Tx) error {
@@ -118,7 +119,7 @@ func TestModeOfAChange(test *testing.T) {
 	for what, test := range map[string][2]*Mode{
 		"nothing": {nil, secret}, "private": {private, private}, "to start": {NewMode(0o755, ModeMade), NewMode(0o700, ModeMade)}, "set": {NewMode(0o644, ModeSet), NewMode(0o644, ModeSet)},
 	} {
-		c := over(test[0])
+		c := over(test[0], secret)
 		has("over a private file, "+what, c, test[1])
 		t.do(func(tx *sql.Tx) error { return SetMode(tx, c.N, NewMode(0o640, ModeSet)) })
 		has("after chmod", c, NewMode(0o640, ModeSet))
@@ -134,5 +135,10 @@ func TestModeOfAChange(test *testing.T) {
 		t.do(func(tx *sql.Tx) error { _, err := NotBegun(tx, c.N, next.Version); return err })
 		delete(t.files, next.Version)
 		t.do(func(tx *sql.Tx) error { _, err := Left(tx, c.N); return err })
+	}
+
+	// Together the two let nobody in, and that is not the same as a mode that nobody knows.
+	if is := t.get(over(private, NewMode(0o060, ModeBase))); !is.Mode.Shuts() || is.Mode.Of(0o060, false)&0o077 != 0 {
+		t.Errorf("a private file in the place of one for its group: %+v", is.Mode)
 	}
 }

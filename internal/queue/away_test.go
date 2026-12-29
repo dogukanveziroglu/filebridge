@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -171,8 +172,10 @@ func TestProgramDeletesWhatIsOnlyHere(t *testing.T) {
 		p.wantList("put back", "deleted docs/a.txt")
 		all, _ := p.List(t.Context())
 		first := all[slices.IndexFunc(all, func(t wire.Transfer) bool { return t.Volume != nil && t.InTrash > 0 })]
-		if _, err := p.Restore(t.Context(), first.ID); err != nil {
+		if back, err := p.Restore(t.Context(), first.ID); err != nil {
 			t.Fatal(err)
+		} else if back.ID != first.ID || back.InTrash != 0 {
+			t.Errorf("all of it is on its way, and the answer says that %d can come back: %+v", back.InTrash, back)
 		}
 		p.settled()
 		p.wantList("both hours")
@@ -1283,6 +1286,45 @@ func TestProgramMeetsACompleteCopy(t *testing.T) {
 		p.settled()
 		p.wantServer("afterwards", map[string]string{"a.txt": "mine"})
 		p.tidyAtLast(t)
+	})
+}
+
+// The answer of a server that nobody has asked yet takes a while, and a program wants to change who may use a file there. Meanwhile somebody
+// copies another file to its place. No program has seen that one, so its permissions stay as they are.
+func TestProgramChangesTheModeOfAFileThatGoes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := withPrograms(t)
+		p.put(there, "a.txt", "old")
+		p.put(here, "a.txt", "new")
+		mode := *changes.NewMode(0o644, changes.ModeSet)
+		var isLate atomic.Bool
+		isLate.Store(true)
+		p.files.set(func() {
+			p.files.hook = func(context.Context, string) error {
+				if isLate.Swap(false) {
+					time.Sleep(5 * time.Second)
+				}
+				return nil
+			}
+		})
+		done := make(chan error, 1)
+		go func() {
+			_, err := p.steps.SetMode(t.Context(), at(there, "a.txt"), mode)
+			done <- err
+		}()
+		synctest.Wait()
+		if isLate.Load() || len(done) > 0 {
+			t.Fatal("the program does not wait for the server, so this proves nothing")
+		}
+		p.create("replace", at(there, ""), at(here, "a.txt"))
+		p.wantCode("another file is on its way there", <-done, wire.CodeInUse)
+		p.settled()
+		if n := p.files.count("mode c_1:a.txt"); n != 0 {
+			t.Errorf("the server was asked %d times to change its permissions", n)
+		}
+		if _, err := p.steps.SetMode(t.Context(), at(there, "a.txt"), mode); err != nil {
+			t.Error(err)
+		}
 	})
 }
 

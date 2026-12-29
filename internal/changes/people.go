@@ -132,7 +132,8 @@ func (c Change) lostReason() *wire.ErrorPayload {
 }
 
 // Recover is for the start of the engine, before the queue and the volumes. What was being written is interrupted, because it can be only
-// a part, and what nobody has written to goes. look says what the spool has under a number, with the size -1 if it cannot tell. What was
+// a part, and what nobody has written to goes. look says what the spool has under a number, with the size -1 if it cannot tell, as for
+// what was being written if the whole spool is missing: nobody knows then whether its file was made. What was
 // being written has to be on the disk then: until now, only what was closed is safe from a failure of the power. rows are all files that
 // are needed, and last is the highest number that was ever given out, both for Spool.Tidy.
 //

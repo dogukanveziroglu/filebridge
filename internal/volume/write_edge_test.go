@@ -806,7 +806,7 @@ func TestWriteIsRefused(t *testing.T) {
 				return err
 			},
 			"unlink": func() error { return b.Remove(t.Context(), b.Writable.Root(), "a.txt", p) },
-			"rmdir":  func() error { return b.RemoveFolder(t.Context(), b.Writable.Root(), "busy") },
+			"rmdir":  func() error { return b.RemoveFolder(t.Context(), b.Writable.Root(), "busy", Program{}) },
 			"rename": func() error {
 				return b.Rename(t.Context(), b.Writable.Root(), "a.txt", b.Writable.Root(), "b.txt", false, p)
 			},
@@ -1573,6 +1573,9 @@ func TestWriteNumbersOfFolders(t *testing.T) {
 		first := make("a")
 		b.renames(p, "a", "b", "")
 		second := make("a")
+		if strange := make("a\x011"); strange == second || strange == first {
+			t.Errorf("a folder with a strange name has the number of another one: %q", strange)
+		}
 		b.renames(p, "a", "c", "")
 		third := make("a")
 		for path, want := range map[string]string{"b": first, "c": second, "a": third} {
@@ -1580,7 +1583,7 @@ func TestWriteNumbersOfFolders(t *testing.T) {
 		}
 		b.renames(p, "b", "d", "")
 		b.is("the first one", b.mustFind("d").File, first)
-		if err := b.Writable.RemoveFolder(t.Context(), b.Writable.Root(), "d"); err != nil {
+		if err := b.Writable.RemoveFolder(t.Context(), b.Writable.Root(), "d", Program{}); err != nil {
 			t.Fatal(err)
 		}
 		b.is("the second one", b.mustFind("c").File, second)
@@ -1594,7 +1597,7 @@ func TestWriteNumbersOfFolders(t *testing.T) {
 		make("a/in it")
 		for _, name := range []string{"a/in it", "a"} {
 			dir, own := split(name)
-			if err := b.Writable.RemoveFolder(t.Context(), Node{Path: dir, Kind: wire.Folder}, own); err != nil {
+			if err := b.Writable.RemoveFolder(t.Context(), Node{Path: dir, Kind: wire.Folder}, own, Program{}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -1604,7 +1607,7 @@ func TestWriteNumbersOfFolders(t *testing.T) {
 		}
 		// So does a second one at the same place, when the folder above it gets another name.
 		make("a/in it")
-		if err := b.Writable.RemoveFolder(t.Context(), Node{Path: "a", Kind: wire.Folder}, "in it"); err != nil {
+		if err := b.Writable.RemoveFolder(t.Context(), Node{Path: "a", Kind: wire.Folder}, "in it", Program{}); err != nil {
 			t.Fatal(err)
 		}
 		again := make("a/in it")

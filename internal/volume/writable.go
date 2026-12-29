@@ -1263,7 +1263,7 @@ func (w *writes) hasGone(is thing, came map[wire.Location]wire.Entry) {
 }
 
 // RemoveFolder implements Writable.
-func (w *writable) RemoveFolder(ctx context.Context, folder Node, name string) error {
+func (w *writable) RemoveFolder(ctx context.Context, folder Node, name string, by Program) error {
 	ctx, cancel := hurry(ctx)
 	defer cancel()
 	c := w.writes
@@ -1278,8 +1278,13 @@ func (w *writable) RemoveFolder(ctx context.Context, folder Node, name string) e
 	if err := w.isRefused(at); err != nil {
 		return err
 	}
-	if err := w.mayTake(ctx, n.Path, "", true, Program{}); err != nil {
-		return err
+	c.mu.Lock()
+	_, isOwn := c.made[c.madeBy(by, at)] // and it goes only if nothing is in it, whoever has put that there
+	c.mu.Unlock()
+	if !isOwn {
+		if err := w.mayTake(ctx, n.Path, "", true, by); err != nil {
+			return err
+		}
 	}
 	l, err := w.anew(ctx, n, "", "")
 	if err != nil {
@@ -1300,6 +1305,9 @@ func (w *writable) RemoveFolder(ctx context.Context, folder Node, name string) e
 	if err := w.with.Steps.Trash(ctx, w.volume, what); err != nil {
 		return err
 	}
+	c.mu.Lock()
+	delete(c.made, c.madeBy(by, at))
+	c.mu.Unlock()
 	c.isDeleted(is)
 	return nil
 }
@@ -1689,11 +1697,8 @@ func (w *writable) followed(is thing, to wire.Location, ignoreCase bool, began t
 		if err != nil {
 			return nil, nil, err
 		}
-		last, err := changes.Last(tx)
-		if err == nil {
-			err = changes.Moved(tx, is.At, to, ignoreCase, last, time.Now())
-		}
-		return []int64{is.Change}, nil, err
+		how := changes.New{At: to, IgnoreCase: ignoreCase, Neighbours: w.neighbours(to)} // only here, see renames
+		return []int64{is.Change}, nil, changes.Follow(tx, is.Change, how, time.Now())
 	}, nil)
 }
 

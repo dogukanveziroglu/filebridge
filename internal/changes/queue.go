@@ -251,6 +251,29 @@ func Moved(tx *sql.Tx, from, to wire.Location, ignoreCase bool, last int64, now 
 	return forgetNeighbour(tx, from)
 }
 
+// Follow is Moved for a change whose file at the server is gone, so that only the change gets another place. In its own folder, somebody has to say
+// that this is the right one, see New.Neighbours. But in another folder that file has never been, so the change is a new file there: to has the
+// place and what is beside it.
+func Follow(tx *sql.Tx, change int64, to New, now time.Time) error {
+	c, err := Get(tx, change)
+	if err != nil {
+		return err
+	}
+	was, _ := split(c.At.Path)
+	last, err := Last(tx)
+	if err == nil {
+		err = Moved(tx, c.At, to.At, to.IgnoreCase, last, now)
+	}
+	if err == nil {
+		c, err = Get(tx, change)
+	}
+	if folder, _ := split(to.At.Path); err != nil || c.At != to.At || folder == was {
+		return err
+	}
+	c.Base, c.Neighbours = nil, to.Neighbours
+	return save(tx, c)
+}
+
 // Removed follows a deletion at the server, as Moved does for a rename. item is the deletion.
 func Removed(tx *sql.Tx, at wire.Location, ignoreCase bool, last, item int64, now time.Time) (gone []int64, err error) {
 	all, err := Below(tx, at, ignoreCase)

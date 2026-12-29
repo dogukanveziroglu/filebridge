@@ -114,7 +114,7 @@ func writeCrowd(t *testing.T, b *writeBench, seed uint64, opened, wrote, moved *
 				case 8:
 					_, _ = w.MakeFolder(ctx, node([]string{"", "d", "e"}[random.IntN(3)]), []string{"d", "e", "f"}[random.IntN(3)], 0o755, by)
 				case 9:
-					_ = w.RemoveFolder(ctx, node([]string{"", "d"}[random.IntN(2)]), []string{"e", "f"}[random.IntN(2)])
+					_ = w.RemoveFolder(ctx, node([]string{"", "d"}[random.IntN(2)]), []string{"e", "f"}[random.IntN(2)], Program{})
 				case 10:
 					w.Lists(folder, by)
 					_, _ = w.List(ctx, folder)

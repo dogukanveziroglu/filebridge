@@ -905,6 +905,33 @@ func TestUnsentRetryAfterAnError(t *testing.T) {
 	}
 }
 
+// Whoever tries again and again to send what a program is writing leaves nothing behind, whatever goes wrong.
+func TestUnsentSendLeavesNothing(t *testing.T) {
+	c := newUnsentTest(t)
+	log := c.opens("log", "first line")
+	versions := func() (n int) {
+		c.do(func(tx *sql.Tx) error { return tx.QueryRow("SELECT count(*) FROM versions").Scan(&n) })
+		return n
+	}
+	before := versions()
+	for _, fails := range []string{"copy", "sync"} {
+		c.spool.Set(func(s *testspool.Spool) {
+			s.Fail = func(call string, _ int64) error {
+				if call == fails {
+					return spool.ErrFull
+				}
+				return nil
+			}
+		})
+		if _, err := c.Send(t.Context(), log.ID); err == nil {
+			t.Errorf("%s: it was sent", fails)
+		}
+		if n := versions(); n != before || len(c.spool.Files()) != 1 {
+			t.Errorf("%s: there are %d versions, and there were %d; the spool has %v", fails, n, before, c.spool.Files())
+		}
+	}
+}
+
 // If the program empties a large file while that is copied, nothing of it is missing: the next copy is right.
 func TestUnsentSendOfAFileThatIsEmptied(t *testing.T) {
 	c := newUnsentTest(t)

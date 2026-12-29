@@ -133,7 +133,7 @@ func (u *Unsent) deliver(r *unsentListener) {
 			}
 			continue
 		}
-		if len(r.atWork(r.waiting())) > 0 {
+		if r.isAtWork() {
 			wait = min(wait, time.Until(r.looked.Add(lookEvery)))
 		}
 		timer := time.NewTimer(wait)
@@ -160,6 +160,16 @@ func (r *unsentListener) waiting() (all []int64) {
 // atWork returns those of them that the queue can send at the moment.
 func (r *unsentListener) atWork(waiting []int64) []int64 {
 	return slices.DeleteFunc(slices.Clone(waiting), func(n int64) bool { return r.shut[r.last[n].Connection] != nil })
+}
+
+// isAtWork reports whether there is any of them. That is asked after each event, and thousands can wait.
+func (r *unsentListener) isAtWork() bool {
+	for _, told := range r.last {
+		if isWaiting(told.State) && r.shut[told.Connection] == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // collect finds the changes with news of which nobody has said the number.

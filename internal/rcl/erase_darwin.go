@@ -33,6 +33,11 @@ func newNode(s *unix.Stat_t) node {
 	}
 }
 
+// chmodItself changes the permissions of something that the user perhaps may not open, and never of what a link leads to.
+func chmodItself(name string, mode uint32) error {
+	return again(func() error { return unix.Fchmodat(unix.AT_FDCWD, name, mode, unix.AT_SYMLINK_NOFOLLOW) })
+}
+
 // allow gives the user the right to read and change a folder of his own. Nobody can hold a folder that he may
 // not read, but this call does not follow a link, and the caller looks at the folder that he then opens.
 func allow(parent int, name string, disk uint64) error {

@@ -401,7 +401,7 @@ func (w *writes) idOf(at wire.Location) string {
 	folder, name := folderAndName(at)
 	id := join(w.idOf(folder), name)
 	if gone > 0 {
-		id += "\x01" + decimal(int64(gone))
+		id += "\x00" + decimal(int64(gone)) // which no name can have in it
 	}
 	return id
 }

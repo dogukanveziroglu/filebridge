@@ -71,6 +71,12 @@ type opened interface {
 	close()
 }
 
+// changeable is something whose bits can change.
+type changeable interface {
+	chmod(mode fs.FileMode) error
+	close()
+}
+
 // ErrTooOpen means that a new file would be open to more people than the old one, or than a program wants.
 var ErrTooOpen = errors.New("more people could read or change the new file than the old one")
 
@@ -241,7 +247,10 @@ func (b *Backend) Chmod(ctx context.Context, name string, to func(now fs.FileMod
 	var said error
 	if f, isSFTP := b.Fs.(*sftp.Fs); isSFTP && info.IsDir() {
 		defer keepOpen(f)()
-		client, _, err := askSFTP(ctx, f, name)
+		client, now, err := askSFTP(ctx, f, name)
+		if err == nil && !now.IsDir() { // nobody can open a folder for this, so only this last look protects what a link leads to
+			err = errOther(name)
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -249,7 +258,7 @@ func (b *Backend) Chmod(ctx context.Context, name string, to func(now fs.FileMod
 			return 0, said
 		}
 	} else {
-		var file opened
+		var file changeable
 		if f, isLocal := b.Fs.(*local.Fs); isLocal {
 			file, err = openThing(ctx, pathOnDisk(f, name))
 		} else {
@@ -311,7 +320,7 @@ func takeRights(was Rights, file opened) (warning string, err error) {
 	if err != nil {
 		return "", err
 	}
-	mode, list := was.mode|0o400, was.list
+	first, mode, list := now.mode, was.mode|0o400, was.list
 	isOwn, hasList := now.uid == was.uid && now.gid == was.gid, bytes.Equal(now.list, list)
 	if isOwn && hasList && now.mode == mode {
 		return "", nil
@@ -353,6 +362,9 @@ func takeRights(was Rights, file opened) (warning string, err error) {
 	if now, lookErr := file.rights(); lookErr != nil {
 		return "", lookErr
 	} else if now.mode&^mode&forOthers != 0 {
+		if err == nil {
+			err = takesPart(file, first, now.mode, mode)
+		}
 		return "", tooOpen(err)
 	} else if now.mode != mode && warning == "" {
 		warning = "the new file could not get the permissions of the old one"
@@ -362,7 +374,26 @@ func takeRights(was Rights, file opened) (warning string, err error) {
 	return warning, nil
 }
 
-// tooOpen returns ErrTooOpen with the reason, if err comes from the server and not from a lost connection.
+// takesPart is for a server that has said yes to a mode, and the file is still open to others. The error is ErrTooOpen if it keeps permissions all
+// the same, and has taken over only a part of that mode. Whoever gives it the same mode again sees nothing change, so it also gets one that has
+// something else for the owner alone.
+func takesPart(file opened, first, now, mode fs.FileMode) error {
+	const reads = 0o044
+	if first&^now&reads != 0 {
+		return ErrTooOpen
+	}
+	if err := file.chmod(mode ^ 0o100); err != nil {
+		return err
+	}
+	other, err := file.rights()
+	if err == nil && other.mode != now {
+		err = ErrTooOpen
+	}
+	return firstOf(err, file.chmod(mode))
+}
+
+// tooOpen returns ErrTooOpen with the reason, if err comes from the server and not from a lost connection. Without a reason, the server has said
+// yes and changed nothing.
 func tooOpen(err error) error {
 	if err == nil {
 		return ErrKeepsNone

@@ -325,7 +325,7 @@ func (i *inode) lookAgain(ctx context.Context) syscall.Errno {
 	}
 	q := ask(ctx)
 	defer q.close()
-	n, err := i.tree.view.Look(q, *above.Operations().(*inode).node.Load(), name)
+	n, err := i.tree.view.Look(q, above.Operations().(*inode).now(), name)
 	if err != nil {
 		e := answer(q, err)
 		if e != syscall.EINTR {

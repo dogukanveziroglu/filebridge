@@ -19,7 +19,8 @@ func TestWriteServiceView(t *testing.T) {
 	c := newServiceComputer(t)
 	server := newCoreServer()
 	server.put("a.txt", "a")
-	steps := &writeSteps{t: t, server: server, db: c.db, spool: newWriteSteps(t, server).spool, busy: map[string]bool{}, trash: map[string]string{}}
+	steps := newWriteSteps(t, server)
+	steps.db = c.db
 	c.cfg.Files, c.cfg.Writing = server, steps.writing()
 	c.open(t)
 	v := c.create(t, wire.NewVolume{Name: "NAS"})
@@ -68,8 +69,12 @@ func TestWriteServiceView(t *testing.T) {
 	})
 	go func() {
 		for { // until the engine ends
-			if _, err := w.OpenFor(t.Context(), Node{Kind: wire.File, Path: "a.txt"}, Access{Write: true}, Program{}); wire.CodeOf(err) == wire.CodeEngineStopping {
+			f, err := w.OpenFor(t.Context(), Node{Kind: wire.File, Path: "a.txt"}, Access{Write: true}, Program{})
+			if wire.CodeOf(err) == wire.CodeEngineStopping && err != nil {
 				break
+			}
+			if err == nil {
+				f.Close()
 			}
 			time.Sleep(time.Millisecond)
 		}

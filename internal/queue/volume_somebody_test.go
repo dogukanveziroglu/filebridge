@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"database/sql"
 	"io/fs"
 	"maps"
 	"slices"
@@ -27,6 +28,53 @@ func (b *bench) atServer(folder string) map[string]string {
 				all[name] = d.text
 			}
 		}
+	})
+	return all
+}
+
+// A program saves a file, and before it is sent, somebody deletes that at the server. The program moves it to another folder, where nothing of it was
+// ever. So it is sent there. But in its own folder, which is empty now, another disk can be missing, and somebody has to say that this is the right one.
+func TestVolumeRenamesWhatIsGoneAtTheServer(t *testing.T) {
+	for to, want := range map[string]string{"d": "new", "e": ""} {
+		synctest.Test(t, func(t *testing.T) {
+			b, v := coreBench(t)
+			p := volume.Program{PID: 7, Start: time.Now()}
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			b.put(there, "e/a", "old")
+			b.put(there, "d/", "")
+			time.Sleep(time.Minute)
+			from, err := v.Look(t.Context(), v.Root(), "e")
+			must(err)
+			folder, err := v.Look(t.Context(), v.Root(), to)
+			must(err)
+			n, err := v.Look(t.Context(), from, "a")
+			must(err)
+			f, err := v.OpenFor(t.Context(), n, volume.Access{Write: true, Empty: true}, p)
+			must(err)
+			_, _, err = f.Write(t.Context(), []byte("new"), 0)
+			must(err)
+			must(f.Flush())
+			f.Close()
+			b.files.set(func() { delete(b.files.servers[there].files, "e/a") })
+			time.Sleep(1500 * time.Millisecond) // the list is out of date by now, and nobody has sent it yet
+			must(v.Rename(t.Context(), from, "a", folder, "b", false, p))
+			time.Sleep(10 * time.Minute)
+			if all := b.atServer(to); all["b"] != want {
+				t.Errorf("renamed into %s: the server has %q there, and what waits is %s", to, all, b.waits())
+			}
+		})
+	}
+}
+
+// waits returns what was not sent, and why.
+func (b *bench) waits() (all string) {
+	_ = b.db.Read(context.Background(), func(tx *sql.Tx) error {
+		return tx.QueryRow("SELECT coalesce(group_concat(path || ': ' || state || ' ' || coalesce(base, 'no base') || ' ' || coalesce((SELECT error FROM items WHERE change = changes.n), 'no reason'), '; '), 'nothing') FROM changes").Scan(&all)
 	})
 	return all
 }

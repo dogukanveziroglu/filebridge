@@ -50,7 +50,7 @@ func (b *writeBench) removesAll(by Program, path string) (first error) {
 	}
 	if first == nil {
 		above, name := split(path)
-		first = b.RemoveFolder(b.Context(), b.folder(above), name)
+		first = b.RemoveFolder(b.Context(), b.folder(above), name, Program{})
 	}
 	return first
 }
@@ -71,7 +71,7 @@ func TestWriteStopsAtALink(t *testing.T) {
 		photos, year := b.folder("site/photos"), b.folder("site/photos/2026")
 		b.isLink("a file", b.Remove(t.Context(), photos, "1.jpg", p))
 		b.isLink("a file further below", b.Remove(t.Context(), year, "3.jpg", p))
-		b.isLink("a folder", b.RemoveFolder(t.Context(), photos, "2026"))
+		b.isLink("a folder", b.RemoveFolder(t.Context(), photos, "2026", Program{}))
 		b.isLink("a rename out of it", b.Rename(t.Context(), photos, "1.jpg", b.folder(""), "1.jpg", false, p))
 		b.isLink("a rename of a folder out of it", b.Rename(t.Context(), photos, "2026", b.folder(""), "2026", false, p))
 		if len(b.trash) != 1 || b.at("site/photos/1.jpg") != "one" || b.at("site/photos/2.jpg") != "two" || b.at("site/photos/2026/3.jpg") != "three" {
@@ -125,6 +125,24 @@ func TestWriteOwnFilesBehindALink(t *testing.T) {
 		b.Lists(b.folder("site"), vim)
 		b.removes(vim, "site/photos/.notes.swp", "")
 		b.isLink("the same name once more", b.Remove(t.Context(), photos, "2.jpg", vim))
+		git := program(5) // makes a folder, and takes it away again when nothing is in it any more
+		for range 2 {
+			if _, err := b.Writable.MakeFolder(t.Context(), photos, "tmp_objdir", 0o755, git); err != nil {
+				t.Fatal(err)
+			}
+			b.isLink("an empty folder of another program", b.RemoveFolder(t.Context(), photos, "tmp_objdir", vim))
+			if err := b.RemoveFolder(t.Context(), photos, "tmp_objdir", git); err != nil {
+				t.Errorf("an empty folder of its own: %v", err)
+			}
+		}
+		b.put("site/photos/tmp_objdir/x", "somebody else has made it")
+		time.Sleep(time.Minute)
+		b.isLink("a folder with the name of one that it has deleted", b.RemoveFolder(t.Context(), photos, "tmp_objdir", git))
+		b.set(func() {
+			delete(b.server.files, "site/photos/tmp_objdir/x")
+			delete(b.server.files, "site/photos/tmp_objdir")
+		})
+		time.Sleep(time.Minute)
 
 		files := program(4)
 		b.saves(files, "site/photos/copy.jpg", "copy")

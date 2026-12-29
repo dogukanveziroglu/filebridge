@@ -64,7 +64,8 @@ func (b *Backend) IsFolder(ctx context.Context, path string) (bool, error) {
 }
 
 // lookOnSFTP describes something on an SFTP server without following a link. There is no info if the server
-// says that there is nothing. isLink says that it has a target, which only a link has, whatever info says.
+// says that there is nothing. isLink says that it is a link: by its own answer, or because it has a target, which only a link has. Some
+// servers show a link as what it leads to, and others do not tell its target.
 func (b *Backend) lookOnSFTP(ctx context.Context, path string) (info os.FileInfo, isLink bool, err error) {
 	f, ok := b.Fs.(*sftp.Fs)
 	if !ok {
@@ -85,7 +86,7 @@ func (b *Backend) lookOnSFTP(ctx context.Context, path string) (info os.FileInfo
 	case errors.Is(err, os.ErrNotExist):
 		return nil, linkErr == nil, nil
 	}
-	return info, linkErr == nil, err
+	return info, linkErr == nil || info != nil && info.Mode()&os.ModeSymlink != 0, err
 }
 
 // WithSFTP runs fn with a connection to the SFTP server, which stays open until fn returns. Others use it at
@@ -316,7 +317,10 @@ func (f *SFTPFile) Describe() (wire.Entry, error) {
 	case mode.IsRegular():
 		f.size = info.Size()
 		size := f.size
-		entry.Kind, entry.Size, entry.Mode = wire.File, &size, shownMode(mode)
+		entry.Kind, entry.Size = wire.File, &size
+		if saysMode(info) {
+			entry.Mode = shownMode(mode)
+		}
 	}
 	t := info.ModTime().UTC() // also the beginning of 1970, see EntryOf
 	entry.MTime = &t

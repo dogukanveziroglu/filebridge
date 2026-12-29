@@ -9,7 +9,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -206,6 +208,86 @@ func TestPrivateFileOnAServerWithoutRights(t *testing.T) {
 				t.Errorf("to let others start a file: %o, %v", now, err)
 			}
 		})
+	}
+}
+
+// The owner of something can always change its permissions, also if he may not read it himself.
+func TestSetModeOfWhatNobodyMayRead(t *testing.T) {
+	t.Parallel()
+	to, files := localDisk(t), New(runtime)
+	to.write("docs/a", theOld)
+	link(t, to.root, "link", "docs/a")
+	file, folder := filepath.Join(to.root, "docs/a"), filepath.Join(to.root, "docs")
+	for _, shut := range []fs.FileMode{0o200, 0} {
+		if err := errors.Join(os.Chmod(file, shut), syscall.Chmod(folder, 0o2100)); err != nil {
+			t.Fatal(err)
+		}
+		_, throughLink := files.SetMode(t.Context(), to.at("link"), *changes.NewMode(0o644, changes.ModeSet))
+		wantCode(t, throughLink, wire.CodeRemoteDenied)
+		if is := modeOf(t, file); is != uint32(shut) {
+			t.Errorf("through a link, a file with the mode %o has got %o", shut, is)
+		}
+		now, err := files.SetMode(t.Context(), to.at("docs/a"), *changes.NewMode(0o640, changes.ModeSet))
+		if is := modeOf(t, file); err != nil || now != 0o640 || is != 0o640 {
+			t.Errorf("a file with the mode %o: %o, %v, and it has %o", shut, now, err, is)
+		}
+		now, err = files.SetMode(t.Context(), to.at("docs"), *changes.NewMode(0o750, changes.ModeSet))
+		if is := modeOf(t, folder); err != nil || now != 0o750 || is != 0o2750 {
+			t.Errorf("a folder that nobody may list: %o, %v, and it has %o", now, err, is)
+		}
+	}
+}
+
+// Somebody at the server puts a link in the place of a folder right before its permissions change. What the link leads to stays closed.
+func TestSetModeOfAFolderThatBecomesALink(t *testing.T) {
+	t.Parallel()
+	const lstat = 7
+	var folder atomic.Pointer[string]
+	looks := 0
+	to := trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
+		path := folder.Load()
+		if path == nil || packet[4] != lstat || !strings.HasSuffix(string(packet), "/docs") {
+			return testssh.Fate{}
+		}
+		if looks++; looks == 2 { // after the first look
+			if err := errors.Join(os.Remove(*path), os.Symlink("keys", *path)); err != nil {
+				t.Error(err)
+			}
+		}
+		return testssh.Fate{}
+	}})
+	to.write("keys/id", theOld)
+	keys, docs := filepath.Join(to.root, "keys"), filepath.Join(to.root, "docs")
+	if err := errors.Join(os.Mkdir(docs, 0o700), os.Chmod(keys, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	folder.Store(&docs)
+	_, err := New(runtime).SetMode(t.Context(), to.at("docs"), *changes.NewMode(0o755, changes.ModeSet))
+	if info, statErr := os.Lstat(docs); statErr != nil || info.Mode()&fs.ModeSymlink == 0 {
+		t.Fatalf("the folder is no link (%v), so this proves nothing", statErr)
+	}
+	if mode := modeOf(t, keys); err == nil || mode != 0o700 {
+		t.Errorf("another folder has the mode %o now: %v", mode, err)
+	}
+}
+
+// A server can leave the permissions out. Then nobody knows them, whoever asks: in a list, by the name, or for an open file.
+func TestModeThatNobodyKnows(t *testing.T) {
+	t.Parallel()
+	to := trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnAnswer: func(_ byte, packet []byte) []byte { return withoutMode(packet) }})
+	to.write("a", theOld)
+	files := New(runtime)
+	looked, err := files.Look(t.Context(), to.at("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, opened, err := files.Open(t.Context(), to.at("a"), looked, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	if looked.Mode != 0 || opened.Mode != 0 {
+		t.Errorf("a look says %o, and the open file %o", looked.Mode, opened.Mode)
 	}
 }
 

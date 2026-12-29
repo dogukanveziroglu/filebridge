@@ -517,7 +517,7 @@ func TestWriteFolders(t *testing.T) {
 		remove := func(want error) {
 			t.Helper()
 			time.Sleep(time.Millisecond)
-			if err := b.Writable.RemoveFolder(t.Context(), b.Writable.Root(), "docs"); !errors.Is(err, want) {
+			if err := b.Writable.RemoveFolder(t.Context(), b.Writable.Root(), "docs", Program{}); !errors.Is(err, want) {
 				t.Errorf("rmdir: %v and not %v", err, want)
 			}
 		}
@@ -529,7 +529,7 @@ func TestWriteFolders(t *testing.T) {
 		b.put("docs/.filebridge-trash/a.txt", "a")
 		b.set(func() { b.lost["docs"] = "something" })
 		time.Sleep(time.Millisecond)
-		if err := b.Writable.RemoveFolder(t.Context(), b.Writable.Root(), "docs"); !isCode(err, wire.CodeRemoteError) {
+		if err := b.Writable.RemoveFolder(t.Context(), b.Writable.Root(), "docs", Program{}); !isCode(err, wire.CodeRemoteError) {
 			t.Errorf("rmdir of a folder that nobody knows: %v", err)
 		}
 		b.set(func() { delete(b.lost, "docs"); b.dead = map[string]bool{"docs/link": true} })

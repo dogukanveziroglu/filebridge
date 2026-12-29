@@ -497,6 +497,11 @@ func (s *Service) giveName(r *run, t transfer, it item, u upload) {
 func (s *Service) noteTime(r *run, it item, u *upload) bool {
 	_, copied := replacement{upload: *u}.places()
 	found, isLeft, err := s.lookFor(s.ctx, r, copied)
+	if err == nil && !isLeft { // without its folder, it is on a disk that is away, and has time
+		if _, folderErr := s.folder(s.ctx, r, above(copied)); isMissing(folderErr) || saysNothing(folderErr) {
+			err = folderErr
+		}
+	}
 	switch {
 	case err == nil && (!isLeft || found.Kind != wire.File || found.Size != nil && *found.Size != u.receipt.Size):
 		s.notSent(r, it, *u, wire.Errorf(wire.CodeRemoteError, "the copy of %q is gone or damaged: %w", shown(u.Target), ErrDamaged))

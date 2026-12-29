@@ -50,8 +50,11 @@ func (m *Mode) elsewhere() *Mode {
 		return m
 	}
 	both := m.Bits >> ofGroup & m.Bits & 0o7
-	return NewMode(m.Bits&0o700|both<<ofGroup|both, ModeMade)
+	return madeWith(m.Bits&0o700 | both<<ofGroup | both)
 }
+
+// madeWith is NewMode for bits that were worked out. If they let nobody in, they shut everybody out, and do not say that nobody knows them.
+func madeWith(bits fs.FileMode) *Mode { return NewMode(bits|0o400, ModeMade) }
 
 // Shuts reports whether somebody may not read the file. Then it must not be open to him for a moment.
 func (m *Mode) Shuts() bool { return m != nil && m.Bits&0o044 != 0o044 }

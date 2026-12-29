@@ -23,7 +23,7 @@ func openOnDisk(context.Context, string, os.FileInfo, func(*os.File) error) (ope
 	return nil, errors.ErrUnsupported
 }
 
-func openThing(context.Context, string) (opened, error) { return nil, errors.ErrUnsupported }
+func openThing(context.Context, string) (changeable, error) { return nil, errors.ErrUnsupported }
 
 // openToRead opens a file, and lets others rename it meanwhile.
 func openToRead(ctx context.Context, name string, _ bool) (*os.File, os.FileInfo, error) {

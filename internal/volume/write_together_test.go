@@ -340,7 +340,7 @@ func TestWriteIntoAFolderThatLeaves(t *testing.T) {
 						leaves := func() {
 							if how == "a rename" {
 								b.renames(program(2), "d", "e", "")
-							} else if err := b.RemoveFolder(t.Context(), b.Root(), "d"); err != nil {
+							} else if err := b.RemoveFolder(t.Context(), b.Root(), "d", Program{}); err != nil {
 								t.Error(err)
 							}
 							time.Sleep(time.Nanosecond)

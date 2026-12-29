@@ -754,6 +754,31 @@ func TestSendAgainWithoutTheCopy(t *testing.T) {
 	}
 }
 
+// The disk of the server goes away as soon as all of a copy is there, and before it has its name. The copy has time until the disk is back, and is not sent
+// once more.
+func TestSendWaitsForTheDiskWithTheCopy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := withPrograms(t)
+		v := p.files.servers[there]
+		v.below = &server{files: map[string]*data{}, folders: map[string]bool{"": true}, others: map[string]string{}}
+		p.put(there, "docs/beside.txt", "beside")
+		p.once("look c_1:docs/marker", v.swapDisk)
+		p.save("docs/a.txt", "mine", nil, "beside.txt")
+		time.Sleep(time.Hour)
+		if p.files.is(func() bool { return v.swaps != 1 }) {
+			t.Fatal("the disk is still there, so this proves nothing")
+		}
+		p.files.set(v.swapDisk)
+		p.settled()
+		p.wantServer("with the disk", map[string]string{"docs/": "", "docs/beside.txt": "beside", "docs/a.txt": "mine"})
+		p.wantList("with the disk")
+		if n := p.files.count("upload c_1:docs/a.txt"); n != 1 {
+			t.Errorf("it was sent %d times", n)
+		}
+		p.tidyAtLast(t)
+	})
+}
+
 // The engine ends while it sends a version, and there is a newer one already. The next engine begins with that one, before the volumes listen. They
 // hear all the same that nobody needs the file of the first one any more, or it would take up room until the engine after that.
 func TestSendTellsLaterWhichFilesCanGo(t *testing.T) {

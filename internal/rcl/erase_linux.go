@@ -92,6 +92,20 @@ func mountOf(fd int) (uint64, error) {
 	return 0, errUnsure
 }
 
+// chmodItself changes the permissions of something that the user perhaps may not open, and never of what a link leads to.
+func chmodItself(name string, mode uint32) error {
+	fd := -1
+	err := again(func() (err error) {
+		fd, err = unix.Openat(unix.AT_FDCWD, name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Close(fd) }()
+	return again(func() error { return unix.Chmod("/proc/self/fd/"+strconv.Itoa(fd), mode) })
+}
+
 // allow gives the user the right to read and change a folder of his own. The folder is held meanwhile, so
 // nothing else can get that right.
 func allow(parent int, name string, disk uint64) error {

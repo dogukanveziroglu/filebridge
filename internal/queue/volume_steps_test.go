@@ -885,7 +885,7 @@ func (m *volumeModel) removesFolder(path string) bool {
 		if err != nil {
 			return err
 		}
-		return m.views[i].RemoveFolder(ctx, folder, name)
+		return m.views[i].RemoveFolder(ctx, folder, name, volume.Program{})
 	})
 	return true
 }

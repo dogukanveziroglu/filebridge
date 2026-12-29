@@ -206,7 +206,7 @@ func TestWriteSetModeOfAFolderThatWasMadeAnew(t *testing.T) {
 		if err := b.Writable.SetMode(t.Context(), old, 0o750, Program{}); err != nil {
 			t.Errorf("after a rename: %v", err)
 		}
-		err := other.RemoveFolder(t.Context(), other.Root(), "letters")
+		err := other.RemoveFolder(t.Context(), other.Root(), "letters", Program{})
 		if err == nil {
 			_, err = other.MakeFolder(t.Context(), other.Root(), "letters", 0o700, Program{})
 		}

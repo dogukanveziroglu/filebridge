@@ -1072,3 +1072,12 @@
 - **Done:** a disk without a limit counts as half of that. From the review: a file with very many holes keeps its room, a write to a file that shares its room with a copy counts what the copy needs then, a file that is copied again and again does not keep all that were before it in memory, and a `Sync` waits for the content of a copy that has just been made.
 - **Result:** 49 tests of the spool pass with the race detector. Each correction has a test that fails without it.
 - **Files:** `internal/spool/`
+
+## 2026-12-30 02:12 — What the reviews of saving have found
+- **Rights:** a private file could be open to its group if the mode that was worked out for it was 0, or if a server takes over only a part of a mode. A folder that becomes a link in the last moment does not lead a `chmod` elsewhere. A `chmod` that has waited for the server does not reach a file that a transfer puts there meanwhile. A mode that a server leaves out stays unknown. The owner of a file on this computer can change its permissions also if he may not read it.
+- **Links:** one on a server that does not tell its target counts as a link, so `rm -r` stops there. A program can take away an empty folder of its own behind a link.
+- **Sending:** a version whose file is gone at the server is a new file in another folder, and does not wait there for a word of the user. A complete copy on a disk that goes away waits for the disk, and is not sent twice. A copy of an open file that fails leaves no row behind. After "put back", the answer says what is left.
+- **After an unmount:** if what programs have seen cannot be written down, the next engine knows that it does not know it. A folder that somebody has open is found again after an outage, also if the one above it has another name.
+- **Not changed:** two spellings of one name (a volume refuses the second one before), a deletion by a program whose view was lost (it goes to the trash, see the design), a missing disk for `Recover` (its caller says so), and the search for neighbours (1.3 ms for each deletion beside 10,000 files that wait). A folder that two computers make at once is a gap, and the design says so.
+- **Result:** each correction has a test that fails without it. All tests of the changed packages and 3,592 new random scenarios pass, and the random test now also notices half a version at the server.
+- **Files:** `internal/{changes,queue,volume}/`, `internal/rcl/{rights,rights_unix,sftp,erase_linux,erase_darwin}.go`, `docs/design/volumes.md`

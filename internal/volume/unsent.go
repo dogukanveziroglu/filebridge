@@ -318,14 +318,20 @@ func (u *Unsent) sendCopy(ctx context.Context, c changes.Change) error {
 	if err != nil {
 		return err
 	}
+	// Nobody needs the number then, nor what has it.
+	failed := func(err error) error {
+		_ = db.WriteTogether(func(tx *sql.Tx) error { _, err := changes.Discarded(tx, n); return err }) // or the next start does it
+		u.told(changes.News{Files: []int64{n}})
+		return err
+	}
 	f, err := with.Spool.Copy(ctx, n, c.Next)
 	switch {
 	case errors.Is(err, fs.ErrNotExist): // it was closed and sent, or the program has only just begun
-		return errMoved
+		return failed(errMoved)
 	case errors.Is(err, spool.ErrMissing): // of the file itself, and not of the copy
-		return errMissing(c.At.Path)
+		return failed(errMissing(c.At.Path))
 	case err != nil:
-		return ofSpool(err)
+		return failed(ofSpool(err))
 	}
 	defer f.Close()                                                  // if that is before the end of the Sync, nobody needs the copy, and the spool gives up what is missing of it
 	if err = unlessGone(ctx, f.Sync); errors.Is(err, spool.ErrCut) { // the program has emptied its file meanwhile, and goes on
@@ -345,8 +351,7 @@ func (u *Unsent) sendCopy(ctx context.Context, c changes.Change) error {
 		})
 	}
 	if err != nil {
-		u.told(changes.News{Files: []int64{n}})
-		return err
+		return failed(err)
 	}
 	u.ended(c)
 	return nil
@@ -364,17 +369,15 @@ func ofSpool(err error) error {
 // open keeps it, whatever becomes of the change.
 func (u *Unsent) Read(ctx context.Context, id string) (f spool.File, c wire.Change, err error) {
 	for range mostTries {
-		if c, err = u.Get(ctx, id); err != nil {
-			return nil, c, err
-		}
 		var row changes.Change
-		err = u.service.cfg.DB.Read(ctx, func(tx *sql.Tx) (err error) {
+		all, err := u.look(ctx, func(tx *sql.Tx) (_ []changes.Change, err error) {
 			row, err = u.find(tx, id)
-			return err
+			return []changes.Change{row}, err
 		})
 		if err != nil {
 			return nil, c, err
 		}
+		c = all[0]
 		if f, err = u.service.cfg.Writing.Spool.Open(cmp.Or(row.Whole, row.Next)); !errors.Is(err, fs.ErrNotExist) {
 			return f, c, err
 		}

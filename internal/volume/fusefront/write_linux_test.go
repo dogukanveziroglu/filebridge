@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/hanwen/go-fuse/v2/fs"
+	"golang.org/x/sys/unix"
 
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -752,6 +753,41 @@ for i in range(300):
 isOver = True
 renamer.join()
 print(all(open("b/deep/f%d" % i).read() == str(i) for i in range(300)), sorted(os.listdir(".")))`)+"$M", "True ['b', 'c']")
+}
+
+// A program has a folder open, the folder above it gets another name, and the server is away for a moment. Afterwards the folder is there again, at its
+// new place.
+func TestOpenFolderBelowARenamedOne(t *testing.T) {
+	w := byPath{newWritable("a/sub/x")}
+	s := mountView(t, w)
+	above, err := os.Open(s.at("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer above.Close()
+	sub, err := os.Open(s.at("a/sub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	if err := os.Rename(s.at("a"), s.at("b")); err != nil {
+		t.Fatal(err)
+	}
+	away := w.fail("look b/sub")
+	away(wire.Errorf(wire.CodeRemoteUnreachable, "x"))
+	soon(t, "the server is away", func() bool { // for whoever goes on from the open folder, so that nobody looks at the new name of that
+		return unix.Fstatat(int(above.Fd()), "sub", new(unix.Stat_t), 0) != nil
+	})
+	away(nil)
+	time.Sleep(remembered)
+	soon(t, "the open folder is there again", func() bool { _, err := sub.Stat(); return err == nil })
+}
+
+// byPath is a view that goes only by the path of a folder, as the core does.
+type byPath struct{ writable }
+
+func (b byPath) Look(ctx context.Context, folder volume.Node, name string) (volume.Node, error) {
+	return b.memory.Look(ctx, folder, name)
 }
 
 // Another volume moves a folder into the one that was in it. For a moment, the kernel here believes that each of them is in the other one.

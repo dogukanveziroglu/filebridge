@@ -74,7 +74,9 @@ func TestWriteOfAnOlderProgramStaysPrivate(t *testing.T) {
 		b.makes(p, "b.key.tmp", "mine", 0o644)
 		b.renames(p, "b.key.tmp", "b.key", "")
 		time.Sleep(changes.Settle)
-		for _, path := range b.send() {
+		sent := b.send()
+		b.is("how many were sent", len(sent), 2)
+		for _, path := range sent {
 			b.is(path, b.at(path), "mine")
 			if !strings.Contains(path, " (conflict ") {
 				t.Errorf("sent as %s", path)
@@ -413,6 +415,38 @@ func TestWriteAfterACrash(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// The database takes everything but what programs have seen. Then the next engine has to know that it does not know that, as after a crash: a program
+// that goes on would replace what somebody else has saved.
+func TestWriteSeenThatNobodyCanSave(t *testing.T) {
+	t.Parallel()
+	for _, isFull := range []bool{false, true} {
+		b := newSeenBench(t, false)
+		b.file("a", 1)
+		p := Program{PID: 5, Start: time.Now().Add(-time.Hour)}
+		b.reads(p, "a")
+		change := func(what string) {
+			t.Helper()
+			if err := b.db.Write(t.Context(), func(tx *sql.Tx) error { _, err := tx.Exec(what); return err }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if isFull {
+			change("CREATE TRIGGER refuses BEFORE INSERT ON seen BEGIN SELECT RAISE(FAIL, 'no room'); END")
+		}
+		b.again(false)
+		if isFull {
+			change("DROP TRIGGER refuses")
+		}
+		b.file("a", 2) // from somebody else
+		if base := b.base(p, "a"); base.Size == 2 && !base.Unknown {
+			t.Errorf("full: %v; the program has read one byte, and may replace %+v", isFull, base)
+		}
+		if err := b.s.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

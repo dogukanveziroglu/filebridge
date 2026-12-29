@@ -629,9 +629,11 @@ func Rename(tx *sql.Tx, change int64, to New, now time.Time) (gone []int64, err 
 				since = other.Since
 			}
 		}
-		if gone, _, err = other.remove(tx, 0, now, isShort); err != nil {
+		more, _, err := other.remove(tx, 0, now, isShort)
+		if err != nil {
 			return nil, err
 		}
+		gone = append(gone, more...)
 	}
 	if err := forgetItem(tx, c.N); err != nil {
 		return nil, err
@@ -648,7 +650,7 @@ func Rename(tx *sql.Tx, change int64, to New, now time.Time) (gone []int64, err 
 	case c.Mode == nil:
 		c.Mode = mode
 	case c.Mode.From == ModeMade && mode != nil:
-		c.Mode = NewMode(c.Mode.Of(mode.Bits, false), ModeMade)
+		c.Mode = madeWith(c.Mode.Of(mode.Bits, false))
 	}
 	c.At, c.IgnoreCase, c.Base, c.Neighbours, c.Error, c.IsForced = to.At, to.IgnoreCase, base, to.Neighbours, nil, false
 	return gone, save(tx, c)

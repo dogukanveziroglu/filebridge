@@ -68,7 +68,7 @@ type Writable interface {
 	Remove(ctx context.Context, folder Node, name string, by Program) error
 	// RemoveFolder puts a folder into the trash that has nothing but the trash of filebridge in it. ErrNotEmpty. ErrLink as for Remove. If
 	// the folder is a link itself, only that goes.
-	RemoveFolder(ctx context.Context, folder Node, name string) error
+	RemoveFolder(ctx context.Context, folder Node, name string, by Program) error
 	// Rename gives something another name in this volume. exists: with isNew, or if the server had to replace something; ErrElsewhere:
 	// the new name stays on this computer; changed: as for Remove, but each time. A file that a program has written keeps its Node.File,
 	// and so does a folder. The front has to change the paths of its nodes. ErrLink: it would take something away from behind a link, or

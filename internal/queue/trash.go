@@ -714,6 +714,7 @@ func (s *Service) Restore(ctx context.Context, id string) (wire.Transfer, error)
 			return err
 		}
 	}
+	isOnlyHere := false
 	found, err := s.restore(ctx, func(tx *sql.Tx) ([]trashRow, error) {
 		t, err := scanTransfer(tx.QueryRow("SELECT "+transferColumns+" FROM transfers WHERE id = ?", id))
 		if errors.Is(err, sql.ErrNoRows) {
@@ -750,10 +751,10 @@ func (s *Service) Restore(ctx context.Context, id string) (wire.Transfer, error)
 		return rows, nil
 	}, sendAgain)
 	if errors.Is(err, errOnlyHere) { // so there is nothing to do at the server
+		isOnlyHere = true
 		if err = s.db.Write(ctx, sendAgain); err == nil && len(news.Changes) == 0 {
 			err = wire.Errorf(wire.CodeBadRequest, "nothing of this transfer can be put back")
 		}
-		found = t
 	}
 	if err != nil {
 		return wire.Transfer{}, err
@@ -762,6 +763,9 @@ func (s *Service) Restore(ctx context.Context, id string) (wire.Transfer, error)
 		s.changed(id)
 		s.report(news)
 		s.nudgeSoon()
+	}
+	if isOnlyHere { // the same transfer, of which less can be put back now
+		return s.Get(ctx, id)
 	}
 	return found, nil
 }

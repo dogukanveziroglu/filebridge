@@ -168,7 +168,7 @@ func (w writable) Remove(ctx context.Context, folder volume.Node, name string, w
 	return w.remove(ctx, at)
 }
 
-func (w writable) RemoveFolder(ctx context.Context, folder volume.Node, name string) error {
+func (w writable) RemoveFolder(ctx context.Context, folder volume.Node, name string, _ volume.Program) error {
 	at := w.in(folder, name)
 	w.mu.Lock()
 	for other := range w.files {

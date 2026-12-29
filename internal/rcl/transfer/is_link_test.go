@@ -73,6 +73,17 @@ func TestIsLink(t *testing.T) {
 		to := openSSH(t, nil)
 		check(t, to, withLinks(t, to))
 	})
+	t.Run("a server that does not tell the target", func(t *testing.T) {
+		const readlink = 19
+		to := trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnAnswer: func(request byte, packet []byte) []byte {
+			if request != readlink {
+				return packet
+			}
+			denied := append([]byte{0, 0, 0, 17, 101}, packet[5:9]...)
+			return append(denied, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0)
+		}})
+		check(t, to, withLinks(t, to))
+	})
 	everyFTP(t, func(t *testing.T, to *target, _ string) { check(t, to, withLinks(t, to)) })
 	t.Run("proftpd that hides links", func(t *testing.T) {
 		to := realFTP(t, "proftpd", "ShowSymlinks off")

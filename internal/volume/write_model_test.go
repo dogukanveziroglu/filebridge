@@ -992,6 +992,7 @@ func writeModel(t *testing.T, seed uint64, good *atomic.Int64) {
 					e.fills(noRoom)
 				default:
 					m.works()
+					m.steps.set(func() { m.steps.shut = nil })
 					e.fills(hasRoom)
 					m.spool.Set(func(s *testspool.Spool) { s.Fail, s.Most, s.Slow = nil, 0, nil })
 				}
@@ -1082,7 +1083,7 @@ func (m *modelWorld) checks(e *modelEngine, trash []string) {
 		}
 		text := string(f.data)
 		have[text] = true
-		if is := m.texts[text]; is == nil && len(text) != cutTo || is != nil && !is.isOther && !is.isWhole && text != "" && !slices.Contains(listed, text) && is.at.IsZero() {
+		if is := m.texts[text]; is == nil && len(text) != cutTo || is != nil && !is.isOther && !is.isWhole && text != "" && !slices.Contains(listed, text) {
 			m.Errorf("the server has %q at %s, which nobody has written like this", text, path)
 		}
 	}

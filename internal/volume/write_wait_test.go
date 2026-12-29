@@ -163,7 +163,7 @@ func TestWriteWaitsTogether(t *testing.T) {
 		"rename": func(b *writeBench, docs Node, p Program) error {
 			return b.Rename(b.Context(), docs, "a", docs, "b", false, p)
 		},
-		"rmdir": func(b *writeBench, docs Node, _ Program) error { return b.RemoveFolder(b.Context(), docs, "empty") },
+		"rmdir": func(b *writeBench, docs Node, p Program) error { return b.RemoveFolder(b.Context(), docs, "empty", p) },
 		"chmod": func(b *writeBench, docs Node, p Program) error {
 			return b.Writable.SetMode(b.Context(), Node{Path: "docs/deep/a", Kind: wire.File}, 0o600, p)
 		},
