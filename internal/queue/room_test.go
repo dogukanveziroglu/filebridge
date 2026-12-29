@@ -325,6 +325,11 @@ func TestStoreCancelWithoutRoom(t *testing.T) {
 			}
 			time.Sleep(time.Second)
 		}
+		b.mu.Lock()
+		if n := len(b.tooLarge); n > 0 { // each one makes the scheduler read one more item of every transfer
+			t.Errorf("%d things wait for room, and nobody wants them any more", n)
+		}
+		b.mu.Unlock()
 		b.finish(first.ID)
 		if e := one(t, b.trash("")); e.Path != "first" {
 			t.Errorf("got %+v", e)

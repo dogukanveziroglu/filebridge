@@ -694,7 +694,7 @@ func (s *Service) wait(r *run, it item, first int64, why error) error {
 	const longest = time.Minute
 	s.mu.Lock()
 	pause := takenPause
-	if s.tooLarge[first] > 0 {
+	if s.tooLarge[first].objects > 0 {
 		pause = longest
 	}
 	for other := range s.runs {

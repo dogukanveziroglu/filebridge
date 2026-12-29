@@ -408,7 +408,7 @@ func (p *pass) ready(st step) bool {
 		p.waitsAgain(st)
 		return false
 	}
-	if objects := p.tooLarge[st.item]; objects > 0 && !p.fits(st.run, objects) { // the end of another step wakes the scheduler
+	if n := p.tooLarge[st.item]; n.objects > 0 && !p.fits(st.run, n.objects) { // the end of another step wakes the scheduler
 		p.waitsAgain(st)
 		return false
 	}
@@ -425,7 +425,8 @@ func (p *pass) waitsAgain(st step) {
 // start does a step in the background.
 func (p *pass) start(r *run, do func(ctx context.Context)) {
 	ctx, cancel := context.WithCancel(p.ctx)
-	r.cancel, r.since, r.moved, r.holds = cancel, p.now, p.now, p.tooLarge[r.item]
+	r.cancel, r.since, r.moved, r.holds = cancel, p.now, p.now, p.tooLarge[r.item].objects
+	delete(p.tooLarge, r.item) // it says so again if there is still no room
 	p.runs[r] = true
 	for _, c := range r.connections {
 		if p.gates[c] == nil && !p.answered[c] {

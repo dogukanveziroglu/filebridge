@@ -8,6 +8,12 @@ import (
 // is about 80 MB. So all of them share one room. If one does not fit in beside the others, its call ends, which gives its
 // lists back, and it waits in the queue until one of the others has ended.
 
+// need is how many objects a relocation has to have in memory, and the id of its transfer.
+type need struct {
+	transfer string
+	objects  int64
+}
+
 // fits reports whether a step can have so many objects in memory now. The only one always can, or it would wait for ever.
 // A small one always can too, and does not count for the others: its lists need next to nothing, and otherwise a single
 // file could wait for hours, or thousands of them could keep a large folder waiting. The caller holds the lock.
@@ -25,11 +31,10 @@ func (s *Service) fits(r *run, objects int64) bool {
 // the lock.
 func (s *Service) hold(r *run, objects int64) bool {
 	if !s.fits(r, objects) {
-		r.holds, s.tooLarge[r.item] = 0, objects
+		r.holds, s.tooLarge[r.item] = 0, need{r.id, objects}
 		return false
 	}
 	r.holds = objects
-	delete(s.tooLarge, r.item)
 	return true
 }
 

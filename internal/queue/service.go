@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -49,7 +50,7 @@ type Service struct {
 	// room is how many objects all relocations may have in memory together, and tooLarge how many of them one needs that
 	// has to wait, by its item, see room.go.
 	room     int64
-	tooLarge map[int64]int64
+	tooLarge map[int64]need
 	// answered has the connections that have worked since the engine was started.
 	answered map[string]bool
 	// rechecks counts how often the user has done something that can open a gate. rechecked has its
@@ -104,7 +105,7 @@ func open(db *state.DB, files Files, logger *slog.Logger, room int64) (*Service,
 		wake: make(chan struct{}, 1),
 		runs: map[*run]bool{}, gates: map[string]*gate{}, names: map[string]Names{}, memory: map[int64]*memory{},
 		stale: map[int64]int{}, answered: map[string]bool{}, rechecked: map[string]uint64{}, toRemove: map[string]int64{}, handled: map[string]map[int]int{},
-		room: room, tooLarge: map[int64]int64{},
+		room: room, tooLarge: map[int64]need{},
 	}
 	// After two crashes in the same step it may be the step that ends the engine. Then it has
 	// to wait, for longer each time, so that the engine can be used and the rest goes on.
@@ -766,6 +767,7 @@ func (s *Service) Cancel(ctx context.Context, id string) (wire.Transfer, error) 
 	if err == nil { // what is still open does not wait for the target any more
 		s.mu.Lock()
 		delete(s.gates, id)
+		maps.DeleteFunc(s.tooLarge, func(_ int64, n need) bool { return n.transfer == id })
 		s.nudge()
 		s.mu.Unlock()
 	}

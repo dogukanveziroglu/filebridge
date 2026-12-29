@@ -774,3 +774,10 @@
 - **Found** by a test that failed once in some thousand runs: two steps that ended at the same moment had used the same folder in the trash. Each of them saw the other one at work there, and none took the empty folder away.
 - **Done:** a step gives the folder up before it looks who else uses it, so the last one sees nobody. `TestTwoStepsLeaveAFolder` fails without that each time.
 - **Files:** `internal/queue/trash.go`
+
+## 2026-12-29 19:35 — What waits for room, after it was cancelled
+- **Found** by the review: a large folder in an object store that waits until others have given their room in memory back, and is cancelled meanwhile, counted as waiting until the engine ended. Each one made the queue read one more item of every transfer, whenever it looked for work.
+- **Done:** it is forgotten with the cancellation, and as soon as it gets its turn.
+- **Left as it is:** before everything in the trash is deleted for good, the command reads the whole list, also with `--yes`, because what it has to say can be about the oldest entry. For 50,000 entries that took one second.
+- **Result:** `TestStoreCancelWithoutRoom` fails without it.
+- **Files:** `internal/queue/{room,schedule,service}.go`
