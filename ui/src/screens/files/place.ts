@@ -88,6 +88,13 @@ export function readField(text: string, root: string): string | null {
   return path.slice(start.length + 1)
 }
 
+/** Why a typed path is outside of the root. */
+export function outsideText(root: string): string {
+  return root.startsWith('/')
+    ? `This connection only reaches what is in ${root}.`
+    : 'Leave out the slash at the start: paths begin in the folder that the connection opens.'
+}
+
 /** The places that a pane has shown, for its back and forward buttons. */
 export interface Trail {
   places: readonly Location[]

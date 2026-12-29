@@ -304,8 +304,9 @@ func (b *Backend) TimeOnFTP(ctx context.Context, name string) (*time.Time, error
 	if err != nil {
 		return nil, err
 	}
+	giveBack := lendFTP(ctx, f, conn)
 	at, err := timeOnFTP(conn, b.FTPPath(name))
-	putFTPConnection(f, &conn, err)
+	giveBack(err)
 	return at, err
 }
 
@@ -343,8 +344,9 @@ func (b *Backend) KindOnFTP(ctx context.Context, name string) (wire.EntryKind, e
 	if err != nil {
 		return "", err
 	}
+	giveBack := lendFTP(ctx, f, conn)
 	kind, err := (&FTPConnection{ctx: ctx, conn: conn}).kindOf(b.FTPPath(name))
-	putFTPConnection(f, &conn, err)
+	giveBack(err)
 	if err != nil || kind != "" {
 		return kind, err
 	}
@@ -380,8 +382,9 @@ func (b *Backend) SureKindOnFTP(ctx context.Context, name string) (wire.EntryKin
 	if err != nil {
 		return "", err
 	}
+	giveBack := lendFTP(ctx, f, conn)
 	kind, isSure, err := (&FTPConnection{ctx: ctx, conn: conn}).factsOf(b.FTPPath(name))
-	putFTPConnection(f, &conn, err)
+	giveBack(err)
 	if err != nil || !isSure {
 		return "", err
 	}
@@ -481,21 +484,28 @@ func lendFTP(ctx context.Context, f *ftp.Fs, conn *ftplib.ServerConn) (giveBack 
 		}
 		return opened, err
 	}
-	unhook := context.AfterFunc(ctx, func() {
-		time.AfterFunc(endsWithin, func() {
-			mu.Lock()
-			defer mu.Unlock()
-			if isBack {
-				return
-			}
-			isCut = true
-			_ = control.Close()
-			if content != nil {
-				_ = content.Close()
-			}
-		})
-	})
+	cut := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if isBack {
+			return
+		}
+		isCut = true
+		_ = control.Close()
+		if content != nil {
+			_ = content.Close()
+		}
+	}
+	unhook := context.AfterFunc(ctx, func() { time.AfterFunc(endsWithin, cut) })
 	return func(err error) {
+		if errors.As(err, new(*textproto.Error)) {
+			// rclone would ask this as well, but when nobody can cut the connection any more.
+			late := time.AfterFunc(endsWithin, cut)
+			if err = conn.NoOp(); err != nil {
+				err = net.ErrClosed // without a code, for which rclone would ask once more
+			}
+			late.Stop()
+		}
 		unhook()
 		mu.Lock()
 		isBack = true

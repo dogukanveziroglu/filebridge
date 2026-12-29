@@ -98,6 +98,9 @@ func (s *Service) Dependents(id string) ([]string, error) {
 
 // Before returns the ids of all connections through which this one leads, that of the nearest server first.
 func (s *Service) Before(id string) (ids []string, err error) {
+	if s.isLocal(id) {
+		return nil, nil // it is there also while nobody can open the store, and so is what is behind
+	}
 	all, err := s.store.Connections()
 	for at := id; ; {
 		i := slices.IndexFunc(all, func(c store.Connection) bool { return c.ID == at })
@@ -112,6 +115,9 @@ func (s *Service) Before(id string) (ids []string, err error) {
 }
 
 func (s *Service) behind(id string) ([]store.Connection, error) {
+	if s.isLocal(id) {
+		return nil, nil // as in Before
+	}
 	all, err := s.store.Connections()
 	if err != nil {
 		return nil, err

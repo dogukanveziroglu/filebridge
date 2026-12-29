@@ -177,3 +177,70 @@ func TestPlacesThatAreMountedTwice(t *testing.T) {
 		t.Errorf("let through: %+v", r.erased)
 	}
 }
+
+// The user has mounted a disk or a server of his own where the folder of a volume is. Its rights are his, also at the server.
+func TestAnotherDiskAtThePlaceOfAVolume(t *testing.T) {
+	if !withDisks(t) {
+		return
+	}
+	n := newShownNAS(t)
+	if _, err := n.Volumes().Unmount(t.Context(), n.volume.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	theirs, place := filepath.Join(n.home, "nas"), n.volume.Place
+	if err := os.Mkdir(theirs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mount(theirs, place, "", syscall.MS_BIND, ""); err != nil {
+		t.Skipf("no disk can be mounted: %v", err)
+	}
+	t.Cleanup(func() { syscall.Unmount(place, syscall.MNT_DETACH) })
+	wants := func(after string) {
+		t.Helper()
+		if info, err := os.Stat(theirs); err != nil || info.Mode().Perm() != 0o755 {
+			t.Errorf("after %s, the folder of the user is %v, %v", after, info.Mode(), err)
+		}
+	}
+	for _, isEmpty := range []bool{true, false} {
+		if !isEmpty {
+			if err := os.WriteFile(filepath.Join(theirs, "a"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := errors.Join(n.realCore.Close(), n.start()); err != nil {
+			t.Fatal(err)
+		}
+		_, err := n.Volumes().Mount(t.Context(), n.volume.ID) // it also waits for what the start does
+		if wire.CodeOf(err) != wire.CodeBadRequest || !strings.Contains(err.Error(), "Something else is mounted at "+place) {
+			t.Errorf("a mount on top of it: %v", err)
+		}
+		wants("a start and a mount")
+	}
+	next := filepath.Join(n.home, "next")
+	if now, err := n.Volumes().Change(t.Context(), n.volume.ID, wire.VolumeChange{Place: &next}); err != nil || now.Place != next {
+		t.Errorf("another place: %+v, %v", now, err)
+	}
+	wants("a change of the place")
+	if now, err := n.Volumes().Mount(t.Context(), n.volume.ID); err != nil || now.State != wire.VolumeOn {
+		t.Errorf("mounted at another place: %+v, %v", now, err)
+	}
+	if err := syscall.Unmount(place, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// The same for a volume that is removed.
+	other, err := n.Volumes().Create(t.Context(), wire.NewVolume{Connection: "c_nas", Name: "other", ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Chmod(theirs, 0o555), syscall.Mount(theirs, other.Place, "", syscall.MS_BIND, "")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { syscall.Unmount(other.Place, syscall.MNT_DETACH) })
+	if err := n.Volumes().Remove(t.Context(), other.ID); err != nil {
+		t.Error(err)
+	}
+	if info, err := os.Stat(theirs); err != nil || info.Mode().Perm() != 0o555 {
+		t.Errorf("after a removal, the folder of the user is %v, %v", info.Mode(), err)
+	}
+}

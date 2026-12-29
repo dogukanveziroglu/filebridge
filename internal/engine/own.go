@@ -15,22 +15,32 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
+	"github.com/dogukanveziroglu/filebridge/internal/volume"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-// ownFiles keeps the places of the engine out of every transfer: its folders and the key file. Who has
+// servers is what the queue and the volumes need from the connections.
+type servers interface {
+	queue.Files
+	volume.Files
+}
+
+// ownFiles keeps the places of the engine out of every transfer and every volume: its folders and the key file. Who has
 // them can open the store and has all rights at the engine, more than a web session. They would also
 // leave the computer when a user copies the whole home folder. And without them the engine would begin
 // anew, with an empty store. So nothing that the engine needs to find them can be moved or deleted
 // either, and the home folder of the user cannot.
 //
-// What is not checked here only says whether something exists, or ends what an Upload has begun.
+// What is not checked for that only says whether something exists, or ends what an Upload has begun.
+//
+// It also keeps the engine out of the folders at which it shows volumes. There, not even a look is allowed, see shown.
 type ownFiles struct {
-	files   queue.Files // not embedded, so that a new method does not get past the check unseen
+	files   servers // not embedded, so that a new method does not get past the check unseen
 	store   store.Store
 	runtime *rcl.Runtime
 	places  func() []string
 	home    string // the home folder of the user, or empty
+	shown   *shown
 	// patience is how long a request may wait for the answers of refused. A network drive whose server is off
 	// never gives one.
 	patience time.Duration
@@ -44,8 +54,8 @@ type ownFiles struct {
 
 // newOwnFiles also remembers what the places are now. Another program can give one of them another
 // name while the engine runs.
-func newOwnFiles(files queue.Files, s store.Store, r *rcl.Runtime, places func() []string) *ownFiles {
-	o := &ownFiles{files: files, store: s, runtime: r, places: places, patience: 3 * time.Second, first: map[string]fs.FileInfo{}}
+func newOwnFiles(files servers, s store.Store, r *rcl.Runtime, places func() []string) *ownFiles {
+	o := &ownFiles{files: files, store: s, runtime: r, places: places, shown: &shown{}, patience: 3 * time.Second, first: map[string]fs.FileInfo{}}
 	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
 		o.home = filepath.Clean(home)
 	}
@@ -96,6 +106,9 @@ func (o *ownFiles) Upload(ctx context.Context, u queue.Upload, progress func(que
 // made: until then, a folder on the way can have become a link that leads to a place of the engine.
 func (o *ownFiles) Move(ctx context.Context, m queue.Move) error {
 	if m.Ask { // changes nothing
+		if err := o.outside(ctx, m.Connection, m.From, m.To); err != nil {
+			return err
+		}
 		return o.files.Move(ctx, m)
 	}
 	err := o.onDisk(ctx, m.Connection, []string{m.From, m.To}, func(_ context.Context, now *places, names []string) error {
@@ -107,7 +120,7 @@ func (o *ownFiles) Move(ctx context.Context, m queue.Move) error {
 	switch {
 	case err == nil:
 		return o.files.Move(ctx, m)
-	case wire.CodeOf(err) != wire.CodeBadRequest:
+	case wire.CodeOf(err) != wire.CodeBadRequest, m.Again && isInVolume(err):
 		return err
 	case m.Again:
 		// The last call was allowed, and it can have done its work.
@@ -149,16 +162,30 @@ func (o *ownFiles) Tidy(ctx context.Context, at wire.Location) {
 // here stays, and the others go.
 func (o *ownFiles) Erase(ctx context.Context, e queue.Erase, on queue.Erasing) error {
 	if e.Ask { // deletes nothing
+		if err := o.outside(ctx, e.Folder.Connection, e.Folder.Path); err != nil {
+			return err
+		}
 		return o.files.Erase(ctx, e, on)
 	}
-	paths := make([]string, len(e.Things))
-	for i, thing := range e.Things {
-		paths[i] = e.Folder.Path + "/" + thing.Name
+	paths := []string{e.Folder.Path}
+	for _, thing := range e.Things {
+		paths = append(paths, e.Folder.Path+"/"+thing.Name)
 	}
 	refused := map[string]error{} // by the name of the thing
-	err := o.onDisk(ctx, e.Folder.Connection, paths, func(ctx context.Context, now *places, names []string) error {
-		for i, name := range names {
-			err := now.mayErase(ctx, name)
+	err := o.named(ctx, e.Folder.Connection, paths, func(ctx context.Context, names []string) error {
+		mayEnter := o.shown.mayEnter()
+		if err := mayEnter(names[0]); err != nil {
+			return err
+		}
+		now, err := o.look()
+		if err != nil {
+			return err
+		}
+		for i, name := range names[1:] {
+			err := mayEnter(name) // a link can lead into a volume, and then only that one stays
+			if err == nil {
+				err = now.mayErase(ctx, name)
+			}
 			if _, isRefusal := errors.AsType[*wire.Error](err); isRefusal {
 				refused[e.Things[i].Name] = err
 			} else if err != nil {
@@ -220,21 +247,33 @@ func (o *ownFiles) Relocate(ctx context.Context, r queue.Relocation, on queue.Re
 
 // Stat implements queue.Files.
 func (o *ownFiles) Stat(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	if err := o.outside(ctx, at.Connection, at.Path); err != nil {
+		return wire.Entry{}, err
+	}
 	return o.files.Stat(ctx, at)
 }
 
 // Look implements queue.Files.
 func (o *ownFiles) Look(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	if err := o.outside(ctx, at.Connection, at.Path); err != nil {
+		return wire.Entry{}, err
+	}
 	return o.files.Look(ctx, at)
 }
 
 // Folder implements queue.Files.
 func (o *ownFiles) Folder(ctx context.Context, at wire.Location) (string, error) {
+	if err := o.outside(ctx, at.Connection, at.Path); err != nil {
+		return "", err
+	}
 	return o.files.Folder(ctx, at)
 }
 
 // Has implements queue.Files.
 func (o *ownFiles) Has(ctx context.Context, at wire.Location) (bool, error) {
+	if err := o.outside(ctx, at.Connection, at.Path); err != nil {
+		return false, err
+	}
 	return o.files.Has(ctx, at)
 }
 
@@ -248,6 +287,9 @@ func (o *ownFiles) Names(ctx context.Context, connection string) (queue.Names, e
 
 // Commit implements queue.Files.
 func (o *ownFiles) Commit(ctx context.Context, u queue.Upload, r queue.Receipt) error {
+	if err := o.outside(ctx, u.Target.Connection, u.Target.Path); err != nil {
+		return err
+	}
 	return o.files.Commit(ctx, u, r)
 }
 
@@ -263,7 +305,7 @@ func (o *ownFiles) Replace(ctx context.Context, u queue.Upload, r queue.Receipt,
 	switch {
 	case err == nil:
 		return o.files.Replace(ctx, u, r, old)
-	case wire.CodeOf(err) != wire.CodeBadRequest:
+	case wire.CodeOf(err) != wire.CodeBadRequest, isInVolume(err):
 		return queue.Kept{}, err
 	}
 	// The last call was allowed, and it can have taken the old file away. What has begun is finished, or no
@@ -280,13 +322,46 @@ func (o *ownFiles) Replace(ctx context.Context, u queue.Upload, r queue.Receipt,
 
 // TimeStep implements queue.Files. Mark has checked the place of the marker.
 func (o *ownFiles) TimeStep(ctx context.Context, marker queue.Upload) (time.Duration, error) {
+	if err := o.outside(ctx, marker.Target.Connection, marker.Target.Path); err != nil {
+		return 0, err
+	}
 	return o.files.TimeStep(ctx, marker)
 }
 
 // Discard implements queue.Files.
 func (o *ownFiles) Discard(ctx context.Context, u queue.Upload) error {
+	if err := o.outside(ctx, u.Target.Connection, u.Target.Path); err != nil {
+		return err
+	}
 	return o.files.Discard(ctx, u)
 }
+
+// Open implements volume.Files.
+func (o *ownFiles) Open(ctx context.Context, at wire.Location, seen wire.Entry, from int64) (volume.Stream, wire.Entry, error) {
+	if err := o.check(ctx, at); err != nil {
+		return nil, wire.Entry{}, err
+	}
+	return o.files.Open(ctx, at, seen, from)
+}
+
+// Whole implements volume.Files.
+func (o *ownFiles) Whole(ctx context.Context, at wire.Location, most int64) ([]byte, wire.Entry, error) {
+	if err := o.check(ctx, at); err != nil {
+		return nil, wire.Entry{}, err
+	}
+	return o.files.Whole(ctx, at, most)
+}
+
+// Space implements volume.Files.
+func (o *ownFiles) Space(ctx context.Context, at wire.Location) (wire.Space, error) {
+	if err := o.outside(ctx, at.Connection, at.Path); err != nil {
+		return wire.Space{}, err
+	}
+	return o.files.Space(ctx, at)
+}
+
+// Room implements volume.Files.
+func (o *ownFiles) Room(at wire.Location) volume.Room { return o.files.Room(at) }
 
 // check returns bad_request for a path that leads to a place of the engine. Then the queue skips
 // what is there, with this text as the reason.
@@ -317,6 +392,9 @@ func (o *ownFiles) refused(ctx context.Context, field, connection string, paths 
 		}
 		return nil
 	})
+	if e, ok := errors.AsType[inVolume](err); ok {
+		return e.err.WithField(field)
+	}
 	if err != nil { // the function can still be running, so reason cannot be read
 		return nil
 	}
@@ -324,8 +402,34 @@ func (o *ownFiles) refused(ctx context.Context, field, connection string, paths 
 }
 
 // onDisk calls fn with the full names of paths of a connection and with the places as they are now. It
-// does nothing for a connection that does not lead to the local disk.
+// does nothing for a connection that does not lead to the local disk. If one of the paths is in a volume, the error is inVolume.
 func (o *ownFiles) onDisk(ctx context.Context, connection string, paths []string, fn func(ctx context.Context, now *places, names []string) error) error {
+	found := make(chan error, 1)
+	err := o.named(ctx, connection, paths, func(ctx context.Context, names []string) error {
+		mayEnter := o.shown.mayEnter()
+		for _, name := range names {
+			if err := mayEnter(name); err != nil {
+				found <- err
+				return nil
+			}
+		}
+		now, err := o.look()
+		if err != nil {
+			return err
+		}
+		return fn(ctx, now, names)
+	})
+	select {
+	case refused := <-found:
+		return refused
+	default:
+		return err
+	}
+}
+
+// named calls fn with the full names of paths of a connection on this computer, and not at all for other connections. Nobody has asked
+// the system about these names yet.
+func (o *ownFiles) named(ctx context.Context, connection string, paths []string, fn func(ctx context.Context, names []string) error) error {
 	if connection != wire.LocalID {
 		// Not with an open backend: to use one without asking its server would look like an answer.
 		c, err := o.store.Connection(connection)
@@ -344,11 +448,7 @@ func (o *ownFiles) onDisk(ctx context.Context, connection string, paths []string
 				return err
 			}
 		}
-		now, err := o.look()
-		if err != nil {
-			return err
-		}
-		return fn(ctx, now, names)
+		return fn(ctx, names)
 	})
 }
 
@@ -358,6 +458,7 @@ type places struct {
 	ways []way
 	// steps are those of all ways, see needed.
 	steps []step
+	shown *shown
 }
 
 // way is the path to something that has to be found again: a place, or the home folder.
@@ -403,7 +504,7 @@ func (p place) is(here fs.FileInfo) bool {
 // look finds the places. It also remembers those that it sees for the first time, such as a key file
 // that appears later.
 func (o *ownFiles) look() (*places, error) {
-	now := &places{}
+	now := &places{shown: o.shown}
 	if o.home != "" { // first, because most people know it better than the places
 		now.ways = append(now.ways, way{o.home, "your home folder"})
 	}
@@ -537,6 +638,15 @@ func (p *places) mayLeave(name string) error {
 	}
 	if lost := p.needs(info); lost != "" {
 		return wire.Errorf(wire.CodeBadRequest, "%q cannot be moved or deleted: it is, or leads to, %s", name, lost)
+	}
+	if info.IsDir() { // a link is moved as a link
+		// A volume would go along, into the trash and to whoever empties that.
+		here, _ := follow(name, func(fs.FileInfo) {})
+		if v, ok := p.shown.holds(here); ok && v.State == wire.VolumeOff {
+			return wire.Errorf(wire.CodeBadRequest, "%q cannot be moved or deleted: the folder of “%s” is in it, and is closed. Remove “%s” from the list of folders first.", name, v.Name, v.Name)
+		} else if ok {
+			return wire.Errorf(wire.CodeBadRequest, "%q cannot be moved or deleted while “%s” is shown in it; unmount that first", name, v.Name)
+		}
 	}
 	return nil
 }

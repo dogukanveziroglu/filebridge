@@ -180,3 +180,17 @@ export function addTransfers({ transfers, trash, connections }: FakeEngine): voi
   const root = { connection: media, path: '' }
   transfers.create({ operation: 'move', sources: [{ connection: media, path: 'renders' }], target: root, name: 'frames', on_conflict: 'fail' })
 }
+
+/** Gives it some folders of this computer that show a connection. */
+export async function addVolumes({ volumes }: FakeEngine): Promise<void> {
+  const add = async (connection: string, path: string, atStart: boolean) => {
+    const { id } = volumes.create({ connection, path, read_only: true, at_start: atStart })
+    await volumes.mount(id)
+    return id
+  }
+  const minutes = await add(team, 'Minutes', true)
+  volumes.users.set('Minutes', [{ pid: 4711, name: 'LibreOffice' }])
+  volumes.warn(minutes, 'the folder "2025" could not be read completely: 2 entries have no properties')
+  volumes.eject(await add(team, 'Templates', false))
+  await add(nas, '', false)
+}

@@ -32,6 +32,48 @@ test('all chosen things together can be much, although none of them is', async (
   expect(ask).toHaveBeenCalledTimes(3)
 })
 
+const gib = 2 ** 30
+const several = (count: number, bytes: (n: number) => number) => Array.from({ length: count }, (_, n) => bytes(n))
+
+test.each<[name: string, sizes: number[], most: number, isExact: boolean]>([
+  ['a small one first', [1024, ...several(10, () => 512 * gib)], 2, true],
+  ['a small one at the end', [...several(10, () => 512 * gib), 1024], 2, true],
+  ['one large among small', [...several(999, (n) => n * 1e6), 5000 * gib], 3, true],
+  ['many that are large', several(1000, (n) => (5 + (n % 46)) * gib), 6, false],
+  ['of every size', several(3000, (n) => 2 ** (n % 43)), 16, false],
+  ['only small ones', several(1000, (n) => n * 1024), 2, true],
+  ['many that are empty', [...several(1000, () => 0), 1024], 2, true],
+])('a large file takes a request for each of its parts, and the engine is not asked about every file: %s', async (_name, sizes, most, isExact) => {
+  // As the engine counts it, with parts of 512 MiB from 5 GiB on.
+  const requestsOf = (bytes: number) => (bytes < 5 * gib ? 15 : 20 + Math.ceil(bytes / (gib / 2)))
+  ask.mockImplementation(async (_, { path, kind }) => {
+    const bytes = sizes[Number(path)] ?? 0
+    return kind === 'folder' ? size({ objects: 5, bytes: 0, requests: 0, complete: false }) : size({ objects: 1, bytes, requests: requestsOf(bytes) })
+  })
+  const files = sizes.map((bytes, n) => entry(`${n}`, { kind: 'file', size: bytes }))
+  const want = sizes.reduce((sum, bytes) => sum + requestsOf(bytes), 0)
+  const { requests, objects } = await all(...files)
+  expect(objects).toBe(sizes.length)
+  expect(requests).toBeGreaterThanOrEqual(want)
+  expect(requests).toBeLessThanOrEqual(isExact ? want : 2 * want)
+  expect(ask.mock.calls.length).toBeLessThanOrEqual(most)
+  // What is "at least" is not too much either.
+  expect((await all(...files, entry('docs'))).requests).toBeLessThanOrEqual(want)
+})
+
+test('if a list does not say how large the files are, the engine is asked about each of them', async () => {
+  ask.mockImplementation(async (_, { path }) => size({ objects: 1, bytes: 2 ** 40, requests: path === 'b' ? 5000 : 2068 }))
+  const files = ['a', 'b', 'c'].map((name) => entry(name, { kind: 'file', size: name === 'c' ? null : 0 }))
+  expect(await all(...files)).toEqual(size({ objects: 3, bytes: 3 * 2 ** 40, requests: 9136 }))
+  // The list has 0 for an empty one too, but there that is true.
+  ask.mockImplementation(async (_, { path }) => (path === 'empty' ? size({ objects: 1, bytes: 0, requests: 15 }) : size({ objects: 1, bytes: 2 ** 40, requests: 2068 })))
+  const large = ['a', 'b', 'c', 'd', 'e'].map((name) => entry(name, { kind: 'file', size: 0 }))
+  const empty = entry('empty', { kind: 'file', size: 0 })
+  for (const chosen of [[empty, ...large], [...large, empty]]) {
+    expect(await all(...chosen)).toEqual(size({ objects: 6, bytes: 5 * 2 ** 40, requests: 5 * 2068 + 15 }))
+  }
+})
+
 test('files that were chosen one by one take more requests, and those count too', async () => {
   expect(isMuch(size({ requests: 9_999 }))).toBe(false)
   expect(isMuch(size({ requests: 10_000 }))).toBe(true)
@@ -82,8 +124,8 @@ test('what cannot be done does not hold up the rest, and is the answer if nothin
   const no = size({ way: 'none', objects: 0, bytes: 0, requests: 0, refused })
   const [a, b] = ['a', 'b'].map((name) => entry(name, { kind: 'file', size: 10 })) as [Entry, Entry]
   ask.mockResolvedValueOnce(no).mockResolvedValueOnce(size({ objects: 1, bytes: 10, requests: 9 })).mockResolvedValueOnce(no).mockResolvedValueOnce(size())
-  // It does not depend on the order which of them the engine is asked for.
-  expect(await all(a, b, entry('c'), entry('d'))).toEqual(size({ objects: 602, bytes: 6020, requests: 625 }))
+  // What stays is not copied, so it does not count.
+  expect(await all(a, b, entry('c'), entry('d'))).toEqual(size({ objects: 601, bytes: 6010, requests: 616 }))
   ask.mockResolvedValue(no)
   expect((await all(a, b, entry('c'))).refused).toEqual(refused)
   expect((await all(entry('c'))).refused).toEqual(refused)

@@ -19,8 +19,8 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/catalog"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/transfer"
 	"github.com/dogukanveziroglu/filebridge/internal/s3test"
-	"github.com/dogukanveziroglu/filebridge/internal/state"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
+	"github.com/dogukanveziroglu/filebridge/internal/teststate"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -59,7 +59,7 @@ func TestSizeWithoutObjects(t *testing.T) {
 
 // bucketStore is what transfer.Files says about object stores, with the keys of one bucket.
 type bucketStore struct {
-	queue.Files
+	servers
 	keys       []string
 	asked      []string // what it was asked for, and with which path
 	store      queue.Store
@@ -271,7 +271,7 @@ func TestFilesInABucket(t *testing.T) {
 // idleQueue has no transfer, and its gates are open.
 func (d *disk) idleQueue(t *testing.T) *queue.Service {
 	t.Helper()
-	db, err := state.Open(t.TempDir())
+	db, err := teststate.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,6 +295,7 @@ func TestCheckSaysHowThingsAreDeleted(t *testing.T) {
 	c.Service = connection.New(d.connections, servers, catalog.Catalog{}, quiet{})
 	c.queue = d.idleQueue(t)
 	thirty, never, no := 30, 0, false
+	soon := time.Now().Add(6*24*time.Hour + 12*time.Hour)
 	option := &queue.Refused{Err: wire.Errorf(wire.CodeCannotMove, "an option is in the way")}
 	for name, test := range map[string]struct {
 		connection string
@@ -302,11 +303,15 @@ func TestCheckSaysHowThingsAreDeleted(t *testing.T) {
 		err        error
 		want       wire.Check
 	}{
-		"for some time":       {"c_bucket", queue.Store{Way: wire.WayVersions, Days: &thirty}, nil, wire.Check{Trash: wire.WayVersions, Days: &thirty}},
-		"without an end":      {"c_bucket", queue.Store{Way: wire.WayVersions, Days: &never}, nil, wire.Check{Trash: wire.WayVersions, Days: &never}},
-		"with secret rules":   {"c_bucket", queue.Store{Way: wire.WayVersions}, nil, wire.Check{Trash: wire.WayVersions}},
-		"by copy, with rules": {"c_bucket", queue.Store{Way: wire.WayCopy, Days: &thirty}, nil, wire.Check{Trash: wire.WayCopy, Days: &thirty}},
-		"by copy":             {"c_bucket", queue.Store{Way: wire.WayCopy, Days: &never}, nil, wire.Check{Trash: wire.WayCopy}},
+		"for some time":               {"c_bucket", queue.Store{Way: wire.WayVersions, Days: &thirty}, nil, wire.Check{Trash: wire.WayVersions, Days: &thirty}},
+		"without an end":              {"c_bucket", queue.Store{Way: wire.WayVersions, Days: &never}, nil, wire.Check{Trash: wire.WayVersions, Days: &never}},
+		"with secret rules":           {"c_bucket", queue.Store{Way: wire.WayVersions}, nil, wire.Check{Trash: wire.WayVersions}},
+		"by copy, with rules":         {"c_bucket", queue.Store{Way: wire.WayCopy, Days: &thirty}, nil, wire.Check{Trash: wire.WayCopy, Days: &thirty}},
+		"by copy, until a day":        {"c_bucket", queue.Store{Way: wire.WayCopy, Days: &never, Date: soon}, nil, wire.Check{Trash: wire.WayCopy, Days: new(7)}},
+		"by copy, and a day is first": {"c_bucket", queue.Store{Way: wire.WayCopy, Days: &thirty, Date: soon}, nil, wire.Check{Trash: wire.WayCopy, Days: new(7)}},
+		"by copy, and a day is later": {"c_bucket", queue.Store{Way: wire.WayCopy, Days: new(3), Date: soon}, nil, wire.Check{Trash: wire.WayCopy, Days: new(3)}},
+		"by copy, since a day":        {"c_bucket", queue.Store{Way: wire.WayCopy, Days: &never, Date: time.Unix(1, 0)}, nil, wire.Check{Trash: wire.WayCopy, Days: new(1)}},
+		"by copy":                     {"c_bucket", queue.Store{Way: wire.WayCopy, Days: &never}, nil, wire.Check{Trash: wire.WayCopy}},
 		"by copy, with secret rules": {"c_bucket", queue.Store{Way: wire.WayCopy}, nil, wire.Check{Trash: wire.WayCopy, Warnings: []string{"slow",
 			"The rules of the bucket may delete what is in the trash, and nobody could read them (s3:GetLifecycleConfiguration)."}}},
 		"an option": {"c_bucket", queue.Store{}, option, wire.Check{Trash: wire.WayNone, Warnings: []string{"slow", "an option is in the way"}}},
@@ -390,6 +395,39 @@ func TestCheckWithoutObjects(t *testing.T) {
 	}
 }
 
+// lockedStore is the store of the connections as long as nobody can open it.
+type lockedStore struct {
+	store.Store
+	asked int
+}
+
+func (s *lockedStore) Connection(string) (store.Connection, error) {
+	s.asked++
+	return store.Connection{}, wire.Errorf(wire.CodeStoreLocked, "the store is locked")
+}
+
+func (s *lockedStore) Connections() ([]store.Connection, error) {
+	_, err := s.Connection("")
+	return nil, err
+}
+
+// This computer is there also while the store of the connections is locked, and nobody looks into that for it: each look can be a window that
+// asks for a password.
+func TestCheckOfThisComputerWithALockedStore(t *testing.T) {
+	d := newDisk(t)
+	locked := &lockedStore{Store: d.connections}
+	c, _, _ := d.core()
+	c.Service = connection.New(locked, runtimeOf{d.runtime}, catalog.Catalog{}, quiet{})
+	d.files.files = transfer.New(d.runtime)
+	c.queue = d.idleQueue(t)
+	if check, err := c.Check(t.Context(), wire.LocalID); err != nil || !check.Complete || check.Trash != wire.WayFolder || locked.asked != 0 {
+		t.Errorf("got %+v, %v after %d looks into the store", check, err, locked.asked)
+	}
+	if _, err := c.Check(t.Context(), "c_home"); wire.CodeOf(err) != wire.CodeStoreLocked || locked.asked != 1 {
+		t.Errorf("a connection of the store: got %v after %d looks", err, locked.asked)
+	}
+}
+
 // A disk that is mounted in one folder says nothing about the way of the others.
 func TestSizeOfSomethingInUse(t *testing.T) {
 	d := newDisk(t)
@@ -403,7 +441,7 @@ func TestSizeOfSomethingInUse(t *testing.T) {
 
 // oneKind is a server that has one answer to CanMove for files, and one for folders.
 type oneKind struct {
-	queue.Files
+	servers
 	files, folders error
 }
 

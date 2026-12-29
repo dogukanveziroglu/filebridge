@@ -798,6 +798,16 @@ describe('something that gets another place in an object store', () => {
     expect([restore(at('c_1'), comes, stays), restore(at('c_2', place), comes, stays)]).toEqual([beingFinished, 'Not put back'])
   })
 
+  test('if two things that were deleted one after the other had the same path, nobody says which of the two comes back', () => {
+    const photos = { connection: 'c_1', path: 'photos' }
+    const text = (state: ItemState, sources: Location[], ...warnings: string[]) =>
+      itemStatus(anItem({ state, source: photos, target: photos, error: null }), aRestore({ state: 'cancelled', files: files(2, 0), sources, warnings })).text
+    const comes = '"photos" is on its way back from the trash.'
+    for (const state of ['moving', 'cancelled'] as const) expect(text(state, [photos, photos], comes)).toBe('Cancelled')
+    expect(text('cancelled', [photos, photos])).toBe('Not put back')
+    expect(text('cancelled', [photos, { ...photos, path: 'other' }], comes)).toBe(beingFinished)
+  })
+
   test('what the server has done itself was checked all the same', () => {
     expect(verifiedText(anItem({ verified: 'server' }))).toBe('Done by the server itself, and checked before anything was removed')
   })

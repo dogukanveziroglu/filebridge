@@ -1,9 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -40,7 +42,7 @@ func yesFlag(c *cobra.Command, yes *bool) { c.Flags().BoolVar(yes, "yes", false,
 
 // takeAway makes a transfer that moves or deletes things, and asks before that if it means very many copies.
 func (a *app) takeAway(ctx context.Context, n wire.NewTransfer, yes, detach bool) error {
-	// Without a terminal it goes on, because nothing can be lost.
+	// If the input is no terminal, it goes on, because nothing can be lost.
 	if !yes && !a.json && term.IsTerminal(int(a.in.Fd())) {
 		if err := a.askAboutCopies(ctx, n); err != nil {
 			return err
@@ -50,7 +52,7 @@ func (a *app) takeAway(ctx context.Context, n wire.NewTransfer, yes, detach bool
 }
 
 func (a *app) askAboutCopies(ctx context.Context, n wire.NewTransfer) error {
-	c := &counting{app: a, stores: map[string]wire.Connection{}, folders: map[wire.Location]*folderOfThings{}}
+	c := &counting{app: a, stores: map[string]wire.Connection{}}
 	done := make(chan error, 1)
 	go func() { done <- c.count(ctx, n) }()
 	var err error
@@ -112,20 +114,27 @@ func (a *app) askAboutCopies(ctx context.Context, n wire.NewTransfer) error {
 // counting adds up what a service has to copy.
 type counting struct {
 	*app
-	stores  map[string]wire.Connection // those of the things. Counts says which ones lead to an object store
-	folders map[wire.Location]*folderOfThings
+	stores map[string]wire.Connection // those of the things. Counts says which ones lead to an object store
 
 	things                   int // that are copied
 	name                     string
 	objects, bytes, requests int64
+	over                     int64 // how many of the requests can be too many, see askedFor
 	complete                 bool
 	unknown                  *wire.Error // why nobody can say how much one of them has
 }
 
 // folderOfThings is a folder with something that is moved or deleted.
 type folderOfThings struct {
+	at      wire.Location
 	entries map[string]wire.Entry // by path
-	aFile   *wire.Size            // of the first file. The others need as many requests, and the list has their size
+	files   []wire.Size           // the answers for some of them. The list has the sizes of the others
+}
+
+// folderOf returns the place of the folder that something is in.
+func folderOf(at wire.Location) wire.Location {
+	at.Path = at.Path[:max(0, strings.LastIndex(at.Path, "/"))]
+	return at
 }
 
 // count asks for the size of everything that is in an object store. If nobody can say it, that is no failure, but the user
@@ -138,31 +147,48 @@ func (c *counting) count(ctx context.Context, n wire.NewTransfer) error {
 		if n.Target != nil && n.Target.Connection != source.Connection {
 			return nil // that copies everything through this computer anyway
 		}
-		if !chosen[source.Location] && c.connectionOf(ctx, source.Connection).Counts {
-			all = append(all, source.Location)
+		if !chosen[source.Location] {
+			store, err := c.connectionOf(ctx, source.Connection)
+			if err != nil {
+				return err // nobody knows whether that is an object store
+			}
+			if store.Counts {
+				all = append(all, source.Location)
+			}
 		}
 		chosen[source.Location] = true
 	}
 	// The queue takes each thing once too, and what is inside of another one goes along with it.
 	all = slices.DeleteFunc(all, func(at wire.Location) bool { return isInOneOf(chosen, at) })
+	isMany := len(all) > fewThings
+	if isMany { // what is in one folder comes one after the other, see read
+		slices.SortStableFunc(all, func(a, b wire.Location) int {
+			return cmp.Or(cmp.Compare(a.Connection, b.Connection), cmp.Compare(folderOf(a).Path, folderOf(b).Path))
+		})
+	}
 	copiesNothing := map[wire.Location]bool{} // the buckets that keep versions
+	folder := &folderOfThings{}
 	start := time.Now()
-	for i, at := range all {
-		if copiesNothing[c.bucketOf(at)] {
+	for i := range all {
+		if copiesNothing[c.bucketOf(all[i])] {
 			continue
 		}
 		if i > 0 && time.Since(start) > countingLimit {
 			c.leaveOut(all[i:], copiesNothing, &wire.Error{Message: "counting takes too long"})
 			break
 		}
-		folder, entry := &folderOfThings{}, wire.Entry{}
-		if len(all) > fewThings {
-			folder = c.read(ctx, at)
-			entry = folder.entries[at.Path] // without a kind if the list does not have it
+		if isMany && folder.at != folderOf(all[i]) {
+			folder = c.read(ctx, all[i:])
 		}
-		if entry.Kind == wire.File && entry.Size != nil && folder.aFile != nil {
-			c.add(at, wire.Size{Objects: 1, Bytes: *entry.Size, Complete: true, Requests: folder.aFile.Requests})
-			continue
+		at := all[i]
+		entry := folder.entries[at.Path] // without a kind if the list does not have it
+		isSized := entry.Kind == wire.File && entry.Size != nil
+		if isSized {
+			if most, least := askedFor(folder.files, *entry.Size); most > 0 {
+				c.add(at, wire.Size{Objects: 1, Bytes: *entry.Size, Complete: true, Requests: most})
+				c.over += most - least
+				continue
+			}
 		}
 		var size wire.Size
 		query := url.Values{"path": {at.Path}, "for": {string(n.Operation)}}
@@ -170,8 +196,11 @@ func (c *counting) count(ctx context.Context, n wire.NewTransfer) error {
 			query.Set("kind", string(entry.Kind))
 		}
 		if _, err := c.call(ctx, http.MethodGet, connectionPath(at.Connection, "/size?"+query.Encode()), nil, &size); err != nil {
-			e, _ := errors.AsType[*wire.Error](err)
-			if e == nil || e.Code == wire.CodePathNotFound || e.Code == wire.CodeBadRequest {
+			e, isAnswer := errors.AsType[*wire.Error](err)
+			if !isAnswer {
+				return err // which says nothing about the copies
+			}
+			if e.Code == wire.CodePathNotFound || e.Code == wire.CodeBadRequest {
 				continue // nothing of that is copied, and the transfer says why
 			}
 			// The others would only wait for the same service.
@@ -188,12 +217,40 @@ func (c *counting) count(ctx context.Context, n wire.NewTransfer) error {
 			copiesNothing[c.bucketOf(at)] = true
 			continue
 		}
-		if entry.Kind == wire.File {
-			folder.aFile = &size
+		// Otherwise the list is old, or the service leaves out the sizes in it. Then all files have 0 bytes there, also the one
+		// that is really empty. So that one stands for others only after a list has said the size of another file.
+		if isSized && size.Bytes == *entry.Size && (size.Bytes > 0 || len(folder.files) > 0) {
+			folder.files = append(folder.files, size)
 		}
 		c.add(at, size)
 	}
+	if !c.complete { // so that it is true that there are at least that many
+		c.requests -= c.over
+	}
 	return ctx.Err()
+}
+
+// askedFor returns how many requests a file takes at most and at least by the answers for others, or 0 if the engine has to
+// be asked. A large file is copied in parts, and each part is a request. So a larger file never takes fewer of them. Its number
+// is good enough for all with at least half of its size, and if a smaller one takes as many, for all between the two.
+func askedFor(files []wire.Size, bytes int64) (most, least int64) {
+	var above, below *wire.Size
+	for i := range files {
+		one := &files[i]
+		if one.Bytes >= bytes && (above == nil || one.Bytes < above.Bytes) {
+			above = one
+		}
+		if one.Bytes <= bytes && (below == nil || one.Bytes > below.Bytes) {
+			below = one
+		}
+	}
+	if below != nil {
+		least = below.Requests
+	}
+	if above == nil || above.Bytes/2 > bytes && above.Requests > least {
+		return 0, 0
+	}
+	return max(above.Requests, least), least
 }
 
 // leaveOut is for the rest of the things if nobody can say how much they have. Nothing is copied of those in a bucket that
@@ -216,14 +273,18 @@ func (c *counting) add(at wire.Location, size wire.Size) {
 	c.complete = c.complete && size.Complete
 }
 
-// connectionOf is app.connectionOf, but asks only once.
-func (c *counting) connectionOf(ctx context.Context, id string) wire.Connection {
+// connectionOf is app.connectionOf, but asks only once, and does not hide an error. Nothing is copied from a connection that is
+// not there, and the transfer says so.
+func (c *counting) connectionOf(ctx context.Context, id string) (wire.Connection, error) {
 	known, isKnown := c.stores[id]
 	if !isKnown {
-		known = c.app.connectionOf(ctx, id)
+		var err error
+		if known, err = c.readConnection(ctx, id); err != nil && wire.CodeOf(err) != wire.CodeNotFound {
+			return known, err
+		}
 		c.stores[id] = known
 	}
-	return known
+	return known, nil
 }
 
 // bucketOf returns the place of the bucket that something is in. The root of a connection can be the list of all buckets.
@@ -235,20 +296,15 @@ func (c *counting) bucketOf(at wire.Location) wire.Location {
 	return at
 }
 
-// read returns the folder of a thing. Its list is read once for all of them, and if that fails or takes too long, the engine
-// is asked about each one.
-func (c *counting) read(ctx context.Context, at wire.Location) *folderOfThings {
-	at.Path = at.Path[:max(0, strings.LastIndex(at.Path, "/"))]
-	folder, isRead := c.folders[at]
-	if isRead {
-		return folder
-	}
-	folder = &folderOfThings{entries: map[string]wire.Entry{}}
-	c.folders[at] = folder
+// read returns the folder of the first of these things. If its list fails or takes too long, the engine is asked about each
+// thing. It puts the things of this folder in order: the largest file, the smallest one, and then the others from the largest
+// one on, because so the engine is asked about the fewest of them, see askedFor.
+func (c *counting) read(ctx context.Context, things []wire.Location) *folderOfThings {
+	folder := &folderOfThings{at: folderOf(things[0]), entries: map[string]wire.Entry{}}
 	ctx, cancel := context.WithTimeout(ctx, countingLimit)
 	defer cancel()
 	var list wire.Listing
-	if _, err := c.call(ctx, http.MethodGet, connectionPath(at.Connection, "/files?"+url.Values{"path": {at.Path}}.Encode()), nil, &list); err != nil {
+	if _, err := c.call(ctx, http.MethodGet, connectionPath(folder.at.Connection, "/files?"+url.Values{"path": {folder.at.Path}}.Encode()), nil, &list); err != nil {
 		return folder
 	}
 	for _, entry := range list.Entries {
@@ -257,17 +313,39 @@ func (c *counting) read(ctx context.Context, at wire.Location) *folderOfThings {
 		}
 		folder.entries[entry.Path] = entry
 	}
+	if n := slices.IndexFunc(things, func(at wire.Location) bool { return folderOf(at) != folder.at }); n >= 0 {
+		things = things[:n]
+	}
+	sizeOf := func(at wire.Location) int64 {
+		if entry := folder.entries[at.Path]; entry.Kind == wire.File && entry.Size != nil {
+			return *entry.Size
+		}
+		return math.MaxInt64 // the engine is asked about each of these
+	}
+	slices.SortStableFunc(things, func(a, b wire.Location) int { return cmp.Compare(sizeOf(b), sizeOf(a)) })
+	first, last := slices.IndexFunc(things, func(at wire.Location) bool { return sizeOf(at) < math.MaxInt64 }), len(things)-1
+	if first >= 0 && last > first {
+		smallest := things[last]
+		copy(things[first+2:], things[first+1:last])
+		things[first+1] = smallest
+	}
 	return folder
 }
 
-// connectionOf returns what the engine says about a connection, or nothing if it does not answer that.
-func (a *app) connectionOf(ctx context.Context, id string) (c wire.Connection) {
+// readConnection returns what the engine says about a connection, and nothing about this computer.
+func (a *app) readConnection(ctx context.Context, id string) (c wire.Connection, err error) {
 	if id == wire.LocalID {
-		return c
+		return c, nil
 	}
-	if _, err := a.call(ctx, http.MethodGet, connectionPath(id, ""), nil, &c); err != nil {
-		return wire.Connection{}
+	if _, err = a.call(ctx, http.MethodGet, connectionPath(id, ""), nil, &c); err != nil {
+		return wire.Connection{}, err
 	}
+	return c, nil
+}
+
+// connectionOf is readConnection for a hint or the choice of a word, which can do without an answer.
+func (a *app) connectionOf(ctx context.Context, id string) wire.Connection {
+	c, _ := a.readConnection(ctx, id)
 	return c
 }
 

@@ -500,7 +500,7 @@ func TestImportErrors(t *testing.T) {
 		shown []string
 	}{
 		{"changed", wire.Errorf(wire.CodeChanged, "the file has changed."),
-			[]string{"the file has changed. Nothing was imported. Begin again with: filebridge --home ", " import rclone (changed)\n"}},
+			[]string{"the file has changed. Nothing was imported. Begin again with: filebridge --home ", " import rclone\n"}},
 		{"refused value", &wire.Error{Code: wire.CodeOptionInvalid, Message: "wrong", Details: &wire.Details{Entry: "nas", Field: "pass"}},
 			[]string{"wrong (option_invalid)", "This is about the option: pass", "This is about the entry: nas"}},
 		{"a line", &wire.Error{Code: wire.CodeFileInvalid, Message: "not such a file", Details: &wire.Details{Line: 12}},

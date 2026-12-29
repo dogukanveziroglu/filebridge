@@ -34,7 +34,7 @@ type trashRow struct {
 	kind       string
 	size       *int64     // of a file; for the original of a move to another connection, of all files in it
 	mtime      *time.Time // of a file
-	createdAt  time.Time  // when it has got there
+	createdAt  time.Time  // when it has got there, and before that, when the first of it can have got there
 	upload     int64      // its row in uploads, as long as nobody knows whether it has got there
 	restore    int64      // the last transfer that was asked to bring it back or to delete it for good, perhaps with a folder around it
 	erased     int64      // if a part of it can be gone for good, the number of the entry that was to be deleted then
@@ -145,6 +145,10 @@ func trashByNumber(tx *sql.Tx, n int64) (trashRow, error) {
 // writeTrash writes down that a thing is about to go to the trash. The row is there already if an
 // earlier try was given up.
 func writeTrash(tx *sql.Tx, t transfer, it item, u upload) error {
+	since := time.Now().UnixMilli()
+	if last := it.seen.Rest; last != nil && last.Since != 0 { // the last try has put a part of it there
+		since = last.Since
+	}
 	var mtime any
 	if it.kind == file && u.way == "" { // that of a folder changes with everything that is done in it, and a copy can have another one
 		mtime = packTime(it.mtime)
@@ -158,15 +162,29 @@ func writeTrash(tx *sql.Tx, t transfer, it item, u upload) error {
 		movedTo, seal = packJSON(wire.Location{Connection: t.target.Connection, Path: goal}), noSeal
 	}
 	return exec(tx, sqlf(`INSERT INTO trash (id, transfer, transfer_id, item, connection, path, place, place_key, kind, size, mtime, created_at, upload, moved_to, seal, way)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET place = excluded.place, place_key = excluded.place_key, upload = excluded.upload, moved_to = excluded.moved_to, seal = excluded.seal`,
-		u.Item, t.n, t.id, it.n, u.Source.Connection, u.Source.Path, u.Target.Path, key(u.Target.Path, true), it.kind, packSize(it.size), mtime, time.Now().UnixMilli(), u.n, movedTo, seal, u.way))
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET place = excluded.place, place_key = excluded.place_key, upload = excluded.upload, moved_to = excluded.moved_to, seal = excluded.seal,
+			created_at = iif(excluded.way = '', created_at, excluded.created_at)`,
+		u.Item, t.n, t.id, it.n, u.Source.Connection, u.Source.Path, u.Target.Path, key(u.Target.Path, true), it.kind, packSize(it.size), mtime, since, u.n, movedTo, seal, u.way))
 }
 
-// arrived writes down that a thing has got into the trash, or that it was given up to find out, see doubt.
+// arrived writes down that a thing has got into the trash, or that it was given up to find out, see doubt. In an object store
+// that can take days, and the days of a rule count for each object from its own arrival. So they begin with the time that the
+// entry has had so far: it was written before the first object went.
 func arrived(tx *sql.Tx, u upload) error {
+	first, err := begunAt(tx, u)
+	if err != nil {
+		return err
+	}
 	return exec(tx,
-		sqlf("UPDATE trash SET upload = 0, created_at = ?, until = ? WHERE id = ? AND upload = ?", time.Now().UnixMilli(), u.until(), u.Item, u.n),
+		sqlf("UPDATE trash SET upload = 0, created_at = ?, until = ? WHERE id = ? AND upload = ?", time.Now().UnixMilli(), u.until(time.UnixMilli(first)), u.Item, u.n),
 		onlyOne(u.Target, "id", u.Item))
+}
+
+// begunAt returns the time that the entry of a thing has as long as it is on its way to the trash. It is 0 without an entry:
+// the user can have taken the whole trash off the list, with its connection.
+func begunAt(tx *sql.Tx, u upload) (at int64, err error) {
+	err = tx.QueryRow("SELECT coalesce((SELECT created_at FROM trash WHERE id = ? AND upload = ?), 0)", u.Item, u.n).Scan(&at)
+	return at, err
 }
 
 // onlyOne removes all entries with a place but the one that has just got there. A rename replaces nothing,

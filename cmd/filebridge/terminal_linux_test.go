@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +19,8 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/dogukanveziroglu/filebridge/internal/client"
+	"github.com/dogukanveziroglu/filebridge/internal/home"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -160,6 +166,23 @@ func TestTrustAtTheTerminal(t *testing.T) {
 				t.Errorf("got %+v", r)
 			}
 		})
+	}
+}
+
+// Behind one connection there can be several servers, so the folder can ask what the root of the connection does not.
+func TestTrustForAMountAtTheTerminal(t *testing.T) {
+	for _, at := range []string{"", "docs"} {
+		f := startFake(t)
+		f.challenge, f.asksAt = &wire.Challenge{ID: "ch1", Address: "nas.example:22", KeyType: "ssh-ed25519", Fingerprint: newKey}, at
+		user, program := openTerminal(t)
+		if _, err := user.WriteString("yes\n"); err != nil {
+			t.Fatal(err)
+		}
+		r := runWith(t, program, "--home", f.home, "mount", "c_1:docs")
+		if r.code != exitOK || f.decision != wire.DecisionAccept || f.path != "docs" || !strings.Contains(r.out, "“NAS” is in ") {
+			t.Errorf("a question about %q: got %+v, decision %q", at, r, f.decision)
+		}
+		contains(t, "what the user sees", r.errOut, newKey, `type "yes"`)
 	}
 }
 
@@ -711,4 +734,97 @@ func TestQuestionNamesARealOriginal(t *testing.T) {
 	}
 	r := runWith(t, program, "--home", folder, "trash", "delete", trash.Entries[i].ID)
 	contains(t, "the question", r.errOut, "This deletes 1 thing for good. ", "\n  "+added.ID+":docs/log/, inside of another one, moved ", "may have been written after it was copied", "nothing was deleted")
+}
+
+// inShell runs a script in a terminal of its own, with a shell that manages jobs: only then the terminal stops them. waitFor returns when
+// the terminal shows a text.
+func inShell(t *testing.T, folder, script string) (user *os.File, waitFor func(text string)) {
+	t.Helper()
+	user, terminal := openTerminal(t)
+	shell := exec.Command("/bin/sh", "-c", "set -m; "+script, os.Args[0])
+	shell.Env = append(os.Environ(), "FILEBRIDGE_TEST_MAIN=1", "FILEBRIDGE_HOME="+folder, "HOME="+t.TempDir(), "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus")
+	shell.Stdin, shell.Stdout, shell.Stderr = terminal, terminal, terminal
+	shell.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Pdeathsig: syscall.SIGKILL}
+	if err := shell.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = shell.Process.Kill(); _ = shell.Wait() })
+	said := make(chan string, 1000)
+	go func() {
+		for lines := bufio.NewScanner(user); lines.Scan(); {
+			said <- lines.Text()
+		}
+	}()
+	return user, func(text string) {
+		t.Helper()
+		var all []string
+		for limit := time.After(30 * time.Second); ; {
+			select {
+			case line := <-said:
+				if all = append(all, line); strings.Contains(line, "the shell goes on") {
+					t.Fatalf("the engine was stopped: %q", all)
+				} else if strings.Contains(line, text) {
+					return
+				}
+			case <-limit:
+				t.Fatalf("it has never said %q, but %q", text, all)
+			}
+		}
+	}
+}
+
+// inTerminal finds the engine that such a script has started, and stops it at the end.
+func inTerminal(t *testing.T, folder string) (home.Dirs, *client.Client) {
+	t.Helper()
+	dirs, err := home.Resolve(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := client.Connect(t.Context(), dirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = c.Raw(context.Background(), http.MethodPost, "/v1/engine/stop", nil) })
+	return dirs, c
+}
+
+// A terminal can be set so that it stops every program in the background that writes there. The engine writes there all the time.
+func TestEngineInTheBackground(t *testing.T) {
+	folder := t.TempDir()
+	initStore(t, folder)
+	_, waitFor := inShell(t, folder, `stty tostop; "$0" engine run & sleep 1000`)
+	waitFor("Stop it with Ctrl+C")
+	inTerminal(t, folder)
+}
+
+// A program that waits for a folder of a stopped engine cannot be ended. So Ctrl+Z does not stop the engine, nor what runs beside it in the
+// terminal, and says what to do instead.
+func TestEngineGoesOnAfterCtrlZ(t *testing.T) {
+	folder := t.TempDir()
+	initStore(t, folder)
+	// What the engine says goes through a program that Ctrl+Z stops too. It lives as long as the engine, which could not end in order without
+	// a reader.
+	user, waitFor := inShell(t, folder, `"$0" engine run 2>&1 | (trap "" INT; exec cat); echo the shell goes on; sleep 1000`)
+	waitFor("Stop it with Ctrl+C")
+	dirs, c := inTerminal(t, folder)
+	for range 2 {
+		if _, err := user.Write([]byte{'Z' & 0x1f}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor("The engine goes on")
+		if _, err := c.Raw(t.Context(), http.MethodGet, "/v1/engine", nil); err != nil {
+			t.Errorf("the engine does not answer: %v", err)
+		}
+	}
+	// Ctrl+C still ends it.
+	if _, err := user.Write([]byte{'C' & 0x1f}); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := dirs.ReadRuntime(); errors.Is(err, home.ErrNoEngine) {
+			break
+		} else if time.Now().After(end) {
+			t.Fatal("the engine has not ended")
+		}
+	}
 }

@@ -34,6 +34,8 @@ type rest struct {
 	From    string   `json:"from"`
 	To      string   `json:"to"`
 	Objects int64    `json:"objects"`
+	// Since is the time of the entry in the trash before the first object of it got there, see arrived. It is 0 if none has.
+	Since int64 `json:"since,omitempty"`
 }
 
 // relocationOf returns the row of an item that has begun in an object store. Its number is 0 if there is none. As long as
@@ -76,7 +78,7 @@ func (s *Service) askStore(ctx context.Context, r *run, at wire.Location, how st
 		}
 		return answer
 	}
-	if s.refused(r, at.Connection) == nil && errors.Is(ask(), errors.ErrUnsupported) {
+	if s.refused(ctx, r, at.Connection) == nil && errors.Is(ask(), errors.ErrUnsupported) {
 		return store, answer
 	}
 	if err = s.ask(ctx, r, ask, at.Connection); err == nil && m != nil {
@@ -99,7 +101,7 @@ func (s *Service) relocateItem(ctx context.Context, r *run, t transfer, it item,
 	if err == nil {
 		u, err = s.beginRelocation(ctx, r, t, &it, u, store)
 	}
-	u.days = store.daysOf(u.way)
+	u.rules = store.rulesOf(u.way)
 	for taken := []string(nil); err == nil; {
 		if err = s.relocate(ctx, r, &it, &u, ctx.Done()); err == nil {
 			s.moved(r, t, it, u, "")
@@ -621,8 +623,8 @@ func (c *relocating) moved(p wire.ObjectProgress) {
 	s, r := c.Service, c.r
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if r.objects == nil { // a large folder is no reason to let the others wait until it is done
-		s.worksSince(r.began, r.gates()[1:]...)
+	if r.objects == nil || s.tries(r, c.u.Source.Connection) { // a step can make two of these calls, see relocateItem
+		s.advances(r, r.connections)
 	}
 	if p.Phase == wire.ObjectsCounting && c.u.objects == nil {
 		c.needsRoom(max(r.holds, p.Total)) // it can have waited for more, and get there soon
@@ -717,9 +719,24 @@ func (s *Service) leaveHalfWay(r *run, t transfer, it item, u upload, err error)
 		}
 		reason = s.payload(wire.Errorf(code, "%s: %s", u.halfWay(), message(err)))
 	}
-	nobodyLooks := t.n == 0 || t.state == cancelled // at the items any more
 	s.log.Warn("something was moved, and not all of it is gone from its old place", "transfer", t.id, "from", u.Source.Path, "to", u.Target.Path, "error", err)
 	_ = s.write(r, func(tx *sql.Tx) error {
+		isUnseen, err := nobodyLooks(tx, u.transfer)
+		if err != nil {
+			return err
+		}
+		if u.step == toTrash && it.seen.Rest != nil {
+			begun := *u.objects // copies are all there
+			if u.way == wire.WayVersions {
+				begun, _, err = sizeOf(tx, u.Item, func(o Object) bool { return o.Marker != "" || o.Parts != "" })
+			}
+			if err == nil && begun > 0 {
+				it.seen.Rest.Since, err = begunAt(tx, u)
+			}
+			if err != nil {
+				return err
+			}
+		}
 		changes := append(it.fail(reason, max(it.attempts, u.tries)+1), sqlf("DELETE FROM uploads WHERE n = ?", u.n))
 		if u.step == toTrash {
 			if err := cmp.Or(arrived(tx, u), u.countHidden(tx)); err != nil {
@@ -729,10 +746,10 @@ func (s *Service) leaveHalfWay(r *run, t transfer, it item, u upload, err error)
 		if it.trash != 0 && u.kind != file {
 			changes = append(changes, uncounted("n", it.trash)) // some of it is back
 		}
-		if nobodyLooks { // so the entry has the reason too
+		if isUnseen { // so the entry has the reason too
 			changes = append(changes, sqlf("UPDATE trash SET problem = "+theProblem("?")+" WHERE id = ? OR n = ?", packReason(reason), u.Item, it.trash))
 		}
-		if nobodyLooks && u.step != toTrash {
+		if isUnseen && u.step != toTrash {
 			if err := warn(tx, u.transfer, mostWarnings, sentence(reason.Message)); err != nil {
 				return err
 			}
@@ -849,7 +866,7 @@ func (s *Service) settleRelocation(r *run, t transfer, it item, u upload) {
 	}
 	if u.step == toTrash { // also copies can stay there, see notUndone
 		if store, err := s.askStore(s.ctx, r, u.Source, u.step); err == nil {
-			u.days = store.daysOf(u.way)
+			u.rules = store.rulesOf(u.way)
 		}
 	}
 	r.silent = r.silent || it.reason != nil && waits(it.reason.Code)
@@ -907,24 +924,35 @@ func uncounted(column string, value any) statement {
 	return sqlf("UPDATE trash SET objects = NULL, size = NULL WHERE "+column+" = ?", value)
 }
 
-// daysOf returns Days for something that was deleted that way. If the bucket has another one since, the rules that were read
+// rulesOf returns the rules for something that was deleted that way. If the bucket has another one since, those that were read
 // say nothing about it.
-func (s Store) daysOf(way wire.Way) *int {
+func (s Store) rulesOf(way wire.Way) Store {
 	if s.Way != way {
-		return nil
+		return Store{}
 	}
-	return s.Days
+	return s
 }
 
-// until is when the rules of the bucket can delete something for good that has just got to the trash, as in the table trash.
-func (u upload) until() any {
+// until is when the rules of the bucket can delete something for good, as in the table trash, if the first of it got there at a
+// given time.
+func (u upload) until(first time.Time) any {
 	switch {
-	case u.way == "" || u.days != nil && *u.days == 0:
+	case u.way == "":
 		return nil
-	case u.days == nil:
+	case u.rules.Days == nil:
 		return 0
 	}
-	return time.Now().AddDate(0, 0, *u.days).UnixMilli()
+	var ends []int64
+	if days := *u.rules.Days; days > 0 {
+		ends = append(ends, first.UTC().AddDate(0, 0, days).UnixMilli())
+	}
+	if date := u.rules.Date; !date.IsZero() {
+		ends = append(ends, max(date.UnixMilli(), first.UnixMilli()))
+	}
+	if len(ends) == 0 {
+		return nil
+	}
+	return slices.Min(ends)
 }
 
 // together adds up how far two relocations of one transfer are. The earlier phase counts, because that takes longest.

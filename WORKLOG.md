@@ -890,3 +890,89 @@
 - **Done:** a step looks once. And whoever gets a folder in the trash says that it uses the folder before the next one has its turn there. There was a moment in which nobody seemed to use it.
 - **Result:** `TestFolderThatIsMadeAgain` and `TestFolderIsUsedBeforeTheNextTurn` fail without it. All tests of the queue pass.
 - **Files:** `internal/queue/trash.go`
+## 2026-12-28 16:27 — Connections as folders: the contract
+- **Done:** `internal/volume` has the interfaces of `docs/design/volumes.md`, section 9, with a file for each part. The routes, the events and the types of the screens are there, the database has version 7 with the table `volumes`, and `go-fuse` 2.11.0 is a new dependency (BSD).
+- **Shared rules:** the names that belong to filebridge, and the rule about links that lead back, are in `internal/names` now, because the queue and the volumes have to agree on them.
+- **For the tests:** the SSH server can freeze one folder and says how many requests wait there. An HTTP server ignores ranges.
+- **Files:** `internal/volume/`, `internal/names/`, `internal/wire/volume.go`, `internal/api/volumes.go`, `internal/engine/volumes.go`, `internal/queue/visit.go`, `internal/rcl/transfer/open.go`, `internal/testssh/frozen.go`, `ui/src/engine/types.ts`
+
+## 2026-12-28 16:27 — Connections as folders of this computer: the service and the engine
+- **Done:** the list of volumes with their places, mounting and unmounting, and what a crash leaves behind (`internal/volume`). The engine never asks the system about something in its own volumes: a copy out of one comes from the server, the page Files too, and everything else is refused, also for key files, connections of this computer and imports. Programs get their answers before the computer goes to sleep.
+- **Result:** the tests of the touched packages pass with the race detector. In a copy with the FUSE front, an engine that was killed 85 times around a mount came back with the volume, or with nothing mounted.
+- **Decided:** a folder with a mounted volume in it cannot be moved or deleted with filebridge, because the volume would go along into the trash.
+- **Files:** `internal/volume/{service,mount,place,rows,dead,events}.go`, `internal/engine/{volumes,sleep,own}.go`, `internal/rcl/guard.go`
+
+## 2026-12-28 16:27 — A connection as a folder: the screens
+- **Done:** the row of a connection has *Use as a folder…*. The dialog chooses the part, the name and the place, or says what this computer is missing. The row shows each folder with its state, and has *Unmount*, *Copy the path* and *Remove*. A folder that waits for a key, a password or a sign-in has the same question there as a check that has failed.
+- **Rules:** a mount that fails leaves nothing behind, so the form can be corrected and sent again. After a mount the connection is checked, because no program has asked the server yet. A connection is not deleted while a folder shows it.
+- **Result:** the tests of the screens pass, also those in a browser, all with the fake engine. Tried once by hand with the engine: a real mount, a program in it, an unmount by another program, and eight names and places that the engine refuses.
+- **Corrected:** two browser tests of moves that depended on the speed of the computer.
+- **Files:** `ui/src/screens/connections/VolumeDialog.tsx`, `Volumes.tsx`, `FolderChoice.tsx`, `volumeWords.ts`, `ui/src/fake/volumes.ts`, `ui/src/engine/store.ts`, `ui/e2e/fake.volumes.spec.ts`
+
+## 2026-12-28 16:27 — Connections as folders, read line by line before the pull requests
+- **Done:** the first part (reading, on Linux) was read line by line. That found 40 things, each with a proof, and all are corrected.
+- **Several could lose something:** when a disk was missing at the server, its files vanished from the folder without an error, and `rsync --delete` then deleted the copies; if something else was mounted at the place of a folder that was off, each start of the engine closed that disk (mode 0), and behind a link it closed a folder of the user.
+- **Others:** a dead file or disk held connections that the transfers needed; a folder that the user had turned off came back after a crash; an open file could be half old and half new over `chunker` or if the new one had no time; a wrong new password was sent several times.
+- **Rule for all of it:** what is not certainly complete is an error and never a shorter list, and the engine changes nothing that it has not made itself.
+- **Result:** each correction has a test that fails without it. Tried with the real kernel, in a namespace of its own.
+- **Files:** `internal/volume/`, `internal/rcl/transfer/open.go`, `internal/queue/visit.go`, `cmd/filebridge/mount.go`, `ui/src/screens/connections/`, `docs/design/volumes.md`
+
+## 2026-12-29 03:07 — Mounted folders: one made-up list of processes for all tests on macOS
+- **Found** at GitHub: on a system without `/proc`, each test of the volumes made a folder in its place and took it away at its end, also from the tests that ran beside it. So `TestWriteAfterACrash` failed now and then.
+- **Done:** all tests share one, for as long as they run. On Linux with `/proc` out of sight, the old way failed in three of four runs, and the new one never.
+- **Files:** `internal/volume/{dead,service}_test.go`
+
+## 2026-12-29 07:56 — A folder that did not come back after the start
+- **Found** at GitHub, on a computer that was very busy: after the engine was killed and started again, a mounted folder stayed away, because the disk with its place had not answered within three seconds. The same can happen right after a sign-in, and nobody would try it again.
+- **Done:** the engine tries it again after 5 seconds, and then with longer pauses for about nine minutes, unless somebody has mounted, unmounted, changed or removed the volume meanwhile.
+- **Result:** `TestServiceComesBackOnASlowDisk` fails without it.
+- **Files:** `internal/volume/{service,mount}.go`, `docs/design/volumes.md`
+
+## 2026-12-29 20:37 — What the second reviewer found in moving and deleting in object stores
+- **Notes:** eight, and all were right. The ones that matter most:
+  - If the answer of the engine broke off while it counted, a command took that for "nothing is copied" and began without the question.
+  - The number of requests for the first file was taken for all others, although each part of a large file is a request: ten files of 512 GiB behind a small one counted as 165 requests and not as 10,455, so nobody was asked.
+  - How long a bucket keeps something was counted from the end of a deletion. For a folder that takes two days, the trash showed a day that was two days too late. It counts from the first file now, and a rule with a fixed date is no longer rounded up.
+  - If somebody cancelled at the moment of the last error, the reason was written nowhere.
+- **The manual** says now who asks before many copies: the screens, and a command that can ask. A script gets no question, and neither does putting something back.
+- **Left:** if a service says the sizes of some files and leaves out those of others, an empty file can still stand for one of those.
+- **Result:** each correction of the program has a test that fails without it.
+- **Files:** `cmd/filebridge/{size,mv}.go`, `internal/queue/{relocate,replace,plan,trash}.go`, `internal/rcl/transfer/store_s3.go`, `ui/src/screens/files/sizes.ts`, `README.md`
+
+## 2026-12-29 22:10 — One first attempt after a connection changes
+- **Done** Joined the sign-in corrections with the copy and move changes. Reserving a connection and recording its current sign-in now share a lock. Cancelled steps stop before the request. Late answers and listings belong to the old connection.
+- **Result** Tests for cancelled calls and an old upload hiding a new timeout both failed before the fix. They passed with the focused password, retry, visit and folder tests under the race detector.
+- **Files** `internal/queue`, `internal/volume/list.go`, `internal/connection/jump.go`, `internal/engine/size_test.go`, `docs/design/engine.md`.
+
+## 2026-12-29 22:11 — Checking the offset, the last bytes and shared connections
+- **Done** Joined the pending FTP, SFTP and stream changes with the short read and WebDAV lock fixes. A response of the requested length can still start at the wrong place. The reader starts over when the status and range disagree and propagates errors at the end of the response.
+- **Done** A closed reader cannot cut a shared SFTP connection later. Only one outstanding check per shared connection can be waiting for the server.
+- **Result** The new wrong-offset and broken-response cases failed before the fixes. The focused HTTP and stream tests passed. Both shared SFTP tests failed before and passed with the race detector in 30 repetitions after.
+- **Files** `internal/rcl`, `internal/rcl/transfer`, `docs/design/volumes.md`.
+## 2026-12-29 10:40 — Mounted folders, read line by line once more
+- **Found** in the front, the places, the engine, the commands and the screens, among 50 points:
+  - An unmount could take away another mount of the user, if something was mounted on a folder above the volume.
+  - While a server was away, a folder looked as if it did not exist, so a mirror that checks its source first would have deleted its copies.
+  - The engine could wait for its own mount for ever: through a link that led into a volume, through options with the path of a file, and in an import.
+  - One link in the trash that led to a volume stopped the whole deletion.
+  - With a silent disk, no folder of the computer could be moved, and a volume on a healthy disk could not be mounted.
+  - A volume did not come back after a crash if the system refused the mount once, and "at each start" could not be switched off while it was being tried.
+- **In the screens:** a click after typing was lost, a question came back after "Cancel", two folders of one connection were checked as one, and a folder that waits had no button. After a mount the page always checks the connection, because the engine sends no refused password twice.
+- **Result:** each correction has a test that fails without it. All tests with real mounts pass, also in the namespace that the CI uses.
+- **Files:** `internal/volume/{mount,place,service,dead,topped}.go`, `internal/volume/fusefront`, `internal/engine/{size,own,volumes}.go`, `internal/rcl/guard.go`, `internal/imports/files.go`, `ui/src/screens/connections`
+
+## 2026-12-29 16:15 — Mounted folders: what was learned before a change of the connection
+- **Found** by two readers who looked at how the corrections of this part, of saving and of connections work together:
+  - Whoever typed a new password for a server on the way sent it twice if it was wrong: once for the mounted folder behind it, and once with the check of the page. The same happened the other way round.
+  - An answer from before a new password opened the gate for a second try with the wrong one.
+  - Programs heard of the free room of the old server for up to a minute.
+- **Done:** a check waits for a try that is on its way at a server before or behind it, and takes its answer. What was asked before a change opens nothing any more.
+- **Open:** if a server on the way and a server behind it both have a mounted folder, one mistake in the password is still sent twice.
+- **Files:** `internal/queue/{gate,visit}.go`, `internal/engine/size.go`, `internal/volume/{common,core}.go`, `internal/connection/jump.go`
+
+## 2026-12-29 22:18 — Linux read-only mount on the updated reader
+- **Done** Integrated the Linux mount, commands and screens with the reviewed reader. A transfer with an old sign-in can occupy the last connection. A busy server is retried at the normal interval while that transfer runs, and a timeout with the new sign-in still counts.
+- **Result** The full queue caught an early failure on a busy server. After the correction the queue and Go vet passed, as did five repetitions of the focused cases with the race detector.
+- **Checks** Linux FUSE and acceptance tests passed, including a killed engine, wrong password and a mirror. The UI built, type checks and lint passed, 1,468 UI tests, 69 browser tests with the fake engine and nine with the built engine passed. The SMB restart case passed ten times with the race detector.
+- **Platforms** Built for Linux and macOS on amd64 and arm64, and Windows on amd64. The mount was exercised on Linux only.
+- **Files** `internal/queue/{gate,gate_test,visit}.go` and the Linux mount changes above.

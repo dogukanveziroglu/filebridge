@@ -82,6 +82,12 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 	access := r.config.newAccess(remote)
 	access.provider = provider
 	o.addAccess(access)
+	if provider == "local" {
+		if err := r.mayOpenFolder(root, isTop); err != nil {
+			o.refuse(err)
+			return nil, err
+		}
+	}
 	managed, err := r.check(ctx, o, provider, options, m)
 	if err == nil && provider == onlyAWay {
 		_, _, err = r.signInOver(ctx, o, remote)
@@ -328,6 +334,9 @@ func (r *Runtime) checkOptions(provider string, options fs.Options, m configmap.
 		if err := policy.CheckOption(described, value); err != nil {
 			return nil, err
 		}
+		if err := r.mayOpenFile(provider, option, value); err != nil {
+			return nil, err
+		}
 	}
 	if err := policy.CheckTransport(provider, values); err != nil {
 		return nil, err
@@ -341,6 +350,47 @@ func (r *Runtime) checkOptions(provider string, options fs.Options, m configmap.
 		}
 	}
 	return values, nil
+}
+
+// mayOpenFile asks Config.MayOpen for the value of an option, if that is the path of a file.
+func (r *Runtime) mayOpenFile(provider string, option fs.Option, value string) error {
+	if r.mayOpen == nil || value == "" || policy.Classify(describe(provider, option)) != policy.File {
+		return nil
+	}
+	path := env.ShellExpand(value)
+	// A ticket of Kerberos can also be written as FILE:/path or DIR:/folder.
+	if kind, rest, _ := strings.Cut(path, ":"); option.Name == "kerberos_ccache" && (kind == "FILE" || kind == "DIR") {
+		path = rest
+	}
+	return wire.AboutField(r.mayOpen(path), option.Name)
+}
+
+// mayRead asks for all files of the options that somebody has just entered. Some providers read one before a backend is opened, and only
+// then the guard would come.
+func (r *Runtime) mayRead(provider *fs.RegInfo, typed map[string]any) error {
+	for _, option := range provider.Options {
+		value, _ := typed[option.Name].(string)
+		if err := r.mayOpenFile(provider.Name, option, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mayOpenFolder asks Config.MayOpen for the folder of a backend on this computer. The user has typed the root of a connection as it is on
+// the disk. Everywhere else, it is a path of rclone.
+func (r *Runtime) mayOpenFolder(root string, isTyped bool) error {
+	if r.mayOpen == nil {
+		return nil
+	}
+	if !isTyped {
+		root = PathToDisk(root)
+	}
+	root, err := filepath.Abs(root) // as the backend does it
+	if err != nil {
+		return err
+	}
+	return r.mayOpen(root)
 }
 
 // largestPart is how much of a file fits into one packet of SFTP. Our library ends the connection when a larger packet than 256 KiB comes, and so

@@ -61,6 +61,8 @@ type Config struct {
 	Runtime     Runtime
 	Catalog     Catalog
 	Redactor    *redact.Redactor // of the engine; it learns only what is taken over
+	// MayOpen, if set, refuses a file in a folder that the engine shows itself, see rcl.Config.
+	MayOpen func(path string) error
 }
 
 // Service implements the import routes of the API.
@@ -78,7 +80,9 @@ type Service struct {
 
 // New returns a Service.
 func New(c Config) *Service {
-	return &Service{Config: c, computer: thisComputer(), rclone: rcloneconf.Read, ssh: sshconfig.Read}
+	here := thisComputer()
+	here.mayOpen = c.MayOpen
+	return &Service{Config: c, computer: here, rclone: rcloneconf.Read, ssh: sshconfig.Read}
 }
 
 // preview is an import that the user has not decided about yet.
@@ -101,11 +105,11 @@ func (s *Service) ImportSources(context.Context) ([]wire.ImportSource, error) {
 			return nil, err
 		}
 		one := wire.ImportSource{Source: source, Path: places[0]}
-		if path := firstThatExists(places); path != "" {
+		if path := s.computer.firstThatExists(places); path != "" {
 			one.Path, one.Found = path, true
 			if source == wire.ImportRclone {
 				// If it cannot be read, the user hears why after choosing it.
-				data, err := readSettings(path)
+				data, err := s.computer.readSettings(path)
 				one.Encrypted = err == nil && rcloneconf.IsEncrypted(data)
 			}
 		}
@@ -207,7 +211,7 @@ func (s *Service) read(n wire.NewImport, data []byte, path string, p *preview) (
 	if n.Source == wire.ImportRclone {
 		all, warnings, err = s.rclone(data, n.Password)
 	} else {
-		c := sshconfig.Config{Home: s.computer.home, User: s.computer.user, HostName: s.computer.name, System: s.computer.systemSSH, Exists: isFile}
+		c := sshconfig.Config{Home: s.computer.home, User: s.computer.user, HostName: s.computer.name, System: s.computer.systemSSH, Exists: s.computer.isFile}
 		if path != "" { // a file from somewhere else must not lead to files of this computer
 			c.Include = func(pattern string) (map[string][]byte, []string, error) {
 				files, order, err := s.computer.include(pattern)

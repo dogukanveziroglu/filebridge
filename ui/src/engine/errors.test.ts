@@ -16,7 +16,7 @@ test('a server that has answered is not said to be silent when the engine only w
   expect(relocation).toContain(`"${waitsText}two minutes, because `)
   const error = { code: 'remote_timeout', message: `${waitsText}two minutes, because the service can still be at work on the last request` }
   expect(errorTitle(error)).toBe('Waiting for the last request')
-  expect(errorTitle({ ...error, message: 'no answer after 30 seconds' })).toBe('The server did not answer in time')
+  expect(errorTitle({ ...error, message: 'no answer after 30 seconds' })).toBe('There was no answer in time')
 })
 
 test('a folder that waits for others is not said to be in use', () => {

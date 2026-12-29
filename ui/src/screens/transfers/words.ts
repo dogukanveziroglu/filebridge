@@ -834,8 +834,9 @@ function afterCancellation(item: TransferItem, transfer: Transfer): Status | nul
   if (isBeingFinished(transfer)) return finishing
   const [on, back] = [goesOn, goesBack].map((kind) => isNamed(item, transfer, kind))
   if (!on && !back) return null
-  // A warning has only the path. If another connection has the same one, nobody can tell which of the two it is about.
-  const isShared = transfer.sources.some(({ connection, path }) => path === item.source.path && connection !== item.source.connection)
+  // A warning has only the path. If two things have the same one, because they are in two connections or were deleted one
+  // after the other, nobody can tell which of the two it is about.
+  const isShared = transfer.sources.filter(({ path }) => path === item.source.path).length > 1
   if (isShared && (on || item.state === 'moving')) return { tone: 'neutral', icon: 'stop', text: 'Cancelled' }
   return on ? finishing : { tone: 'neutral', icon: 'stop', text: fileWordsFor(transfer).left }
 }

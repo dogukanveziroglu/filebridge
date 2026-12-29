@@ -28,6 +28,8 @@ What it can do now:
   and the originals go to the trash,
 - delete for good what is in the trash, on this computer, over SFTP and SMB and in S3, and in part over
   FTP and WebDAV,
+- show a server or a service as a folder of this computer, on Linux, so that every program can read
+  what is there,
 - sign in to online services such as OneDrive, Dropbox and Google Drive in the browser, also if the
   browser is on another computer,
 - keep connections, their passwords and sign-ins in an encrypted file,
@@ -47,8 +49,8 @@ What it cannot do yet:
   replace files or move something into another bucket or to another connection,
 - reach FTP, WebDAV, S3 and SMB servers through an SSH server, and enter a one-time code at an SSH server that
   leads to another one,
-- open or preview a file,
-- mount a connection as a disk or folder,
+- open or preview a file on the screens,
+- let programs write into a folder that shows a server, or show one on macOS and Windows,
 - change the settings of a connection, except the user name, passwords, other secrets and the client ID:
   remove it and add it again, after its transfers have ended or were cancelled,
 - copy permissions, or symbolic links of this computer, which are skipped and named,
@@ -56,7 +58,8 @@ What it cannot do yet:
 - keep connections or show this computer on Windows, where it only compiles.
 
 The tests run on Linux and macOS, with servers that are made for them and with real ones:
-OpenSSH, Samba, Apache, vsftpd and ProFTPD. Nothing has been tried with real cloud services yet: the
+OpenSSH, Samba, Apache, vsftpd and ProFTPD. Folders that show a server were tried with command line programs,
+and with no file manager or desktop program yet. Nothing has been tried with real cloud services yet: the
 sign-in and S3 are tested with programs that stand for them. Try S3 with files first that you can lose.
 
 ## Build
@@ -121,6 +124,83 @@ sign-in* next to the connection, and the copy goes on.
 filebridge never copies its own folders and its key file, also not when they are inside of a
 folder that you copy. They are named as skipped. It does not move or delete them either, nor a
 folder that they are in, nor your home folder.
+
+### A server as a folder of this computer
+
+On Linux, every program can read the files of a server as if they were here. That needs the package
+`fuse3`, for example with `sudo apt install fuse3`. Press *Use as a folder…* next to the connection and
+choose everything or one folder, or use the command line:
+
+```
+./filebridge mount c_abcdefghijkl:                         # all of it, in ~/filebridge and the name
+./filebridge mount c_abcdefghijkl:photos ~/pictures        # one folder, at a place of your choice
+./filebridge mount c_abcdefghijkl: --at-start              # and whenever filebridge starts
+./filebridge mount c_abcdefghijkl: --at-start=false        # now, but not at the next start any more
+./filebridge mounts                                        # all of them, and what they wait for
+./filebridge unmount NAME                                  # takes it away, and keeps it in the list
+./filebridge mounts rm NAME                                # takes it off the list
+```
+
+If `~/filebridge` is something else already, such as the program itself or its source, name another place.
+
+**Leave these folders out of your backup, by their name.** A program that goes through your whole home
+folder also reads everything at the server, and downloads it for that. Tell it what to skip, also the places
+that you have chosen yourself:
+
+```
+rsync -a --exclude=/filebridge ~/ BACKUP/
+tar --exclude=./filebridge -C ~ -cf BACKUP.tar .
+```
+
+`rsync -x` and `tar --one-file-system` are not enough. A backup that runs as root cannot even look at a folder
+that is mounted, and one of your own cannot look into it while it is unmounted. Both report an error then, and
+`rsync` does not delete old files any more. If you copy your home folder with filebridge, it leaves them out by
+itself.
+
+- **Programs can only read there.** They can neither save nor rename nor delete. For that, use the screens
+  or the commands of filebridge with the connection.
+- **Permissions and owners of the server are not shown.** All files are yours, and none of them can be
+  started, so a copy does not have these rights either. The folders belong to nobody. Otherwise `git` would
+  start programs that somebody has written into the settings of a repository at the server. If you trust a
+  repository there, tell git so with `git config --global --add safe.directory FOLDER`.
+- **Nothing is downloaded before a program reads it,** and nothing of it stays on your disk. So without the
+  server there are no files.
+- **If the server does not answer,** a program gets an error after about 30 seconds, and the next ones get
+  theirs at once. The folder stays, and works again by itself as soon as the server does. If the server
+  wants something, such as a new password or an answer about its key, *Connections* and
+  `./filebridge mounts` say so.
+- **What somebody changes at the server** is there a few seconds later, and in a very large or slow folder
+  after two minutes at most. Nobody tells the programs of it, so load a window of your file manager again. If
+  a file is replaced while a program reads it, the program gets an error in place of a mixture of both. A file
+  into which somebody is just writing can be half old and half new, as on every shared disk, or end with an
+  error.
+- **If filebridge does not know when a file was changed,** as on some WebDAV servers and web pages, programs
+  see 1 January 1970, and many FTP servers say only the minute. `rsync` can miss a change that keeps the size
+  then. Use `rsync --checksum` there.
+- **If something is missing in the list of a folder,** for example because a name cannot be used here,
+  programs see the rest and then an error. So a program that mirrors the folder does not delete its copies
+  of what is missing. FTP servers and web pages do not say when something is missing, so do not let a program
+  delete copies because of a folder from there.
+- **If a disk is missing at the server,** and it was mounted somewhere inside of the folder, there is only an
+  empty folder in its place, as on this computer, and nobody can tell. A mirror would delete its copies of
+  what was on it. Only if the folder itself has gone with the disk, programs get an error.
+- **A symbolic link at the server** is shown as what it leads to. A link that leads nowhere is left out. If
+  filebridge has seen it lead somewhere before, programs get the error about something that is missing too.
+  Over FTP only links to files work. All others can be shown as small files that cannot be opened.
+- **If a program uses the folder,** `unmount` says which one, and does nothing. A terminal counts too, as long
+  as it is in the folder. With `--force` the folder is unmounted at once, and the program keeps the files
+  that it has open.
+- **While a folder that filebridge has made is unmounted,** your programs cannot look into it:
+  "Permission denied". So nothing stays on your disk that you believe to be at the server, and a program that
+  mirrors the folder does not delete its copies. A folder that was there before is only empty then, and so is
+  every one for programs of root. For a mirror, let filebridge make the folder, or check first:
+  `mountpoint -q FOLDER && rsync -a --delete FOLDER/ COPY/`
+- You can copy from the folder with filebridge too. It takes the files from the connection then.
+
+Only you can look into the folder, but every program that you start can. filebridge does not start together
+with your computer yet. When you start the engine after that, the folders with `--at-start` come back. If the
+engine was killed, all folders come back that were there. Until then, programs say "Transport endpoint is not
+connected".
 
 ### Moving to another connection
 
@@ -198,16 +278,22 @@ lists everything that is there, and puts it back.
 ### Renaming and deleting in S3
 
 S3 and the services that speak it have no folders and no way to rename. A new name is a copy and a deletion
-for each file. The service does that by itself, so nothing goes through your computer, but a large folder
-can take hours, and the service can charge for the requests.
+for each file. The service does that by itself, so the files do not go through your computer, but a large
+folder can take hours, and the service can charge for the requests. Only if nothing that the service says
+proves a copy, filebridge reads both files and compares them.
 
 - First all copies are made and proven, and only then the first original goes. Until then, *Cancel* takes the
   copies back. After that, filebridge finishes, and there is no *Cancel* any more. You can put everything back
   when it has ended.
-- From 1,000 files or 10,000 requests on, you are asked before it begins, with both numbers. A file that you
-  choose by itself takes about 15 requests, and one in a folder about one. At a service that does not protect
-  files (see below) it takes about four, and the first question there says too few, because filebridge finds
-  that out only when it begins. You are asked too if the service does not say how much it is.
+- Before you rename, move or delete something in S3, the screens ask you if 1,000 files or more have to be
+  copied for that, or if it takes 10,000 requests or more, and say both numbers. You are asked too if the
+  service does not say how much it is. A command asks the same if its input is a terminal. If that is a file, a
+  pipe or nothing, as for a scheduled job, and with `--json` or `--yes`, it begins without a question.
+- Putting something back copies as much as deleting it did, and nobody asks you before that.
+- A file that you choose by itself takes about 15 requests, and one in a folder about one. A very large one is
+  copied in parts, and each part is one more. At a service that does not protect files (see below) a file in a
+  folder takes about four, and the first question there says too few, because filebridge finds that out only
+  when it begins.
 - `filebridge mv` moves something into a folder that is there. For a new name, use `filebridge rename`.
 - A folder goes with the last thing in it. Only one that was made as a folder stays when it is empty, for example
   with *New folder* or `filebridge mkdir`. So before you move something back into a folder that has gone, make it again.
@@ -350,6 +436,7 @@ filebridge cannot open your connections any more: it says so and changes nothing
 ./filebridge transfers restore t_abcdefghijkl   # puts back what it has deleted, or moved to another connection
 ./filebridge transfers resume t_abcdefghijkl    # also: pause, cancel, retry, rm
 ./filebridge transfers clear                # takes those off the list that ended without a problem
+./filebridge mount c_abcdefghijkl:photos    # as a folder of this computer; also: mounts, unmount NAME
 ./filebridge ls local:                      # this computer, from its root
 ./filebridge status
 ./filebridge providers                      # every type of server and service
@@ -479,7 +566,8 @@ command shows the question with its choices, ends with the exit code 1 and saves
 
 `--home DIR` or the variable `FILEBRIDGE_HOME` keeps all files of the engine below one
 folder. On a desktop, the first start still puts a key into your keyring. If you do not want
-that, make a key file first. It has to be outside of DIR:
+that, make a key file first. It has to be outside of DIR. Folders that show a server are in
+`~/filebridge` all the same, unless you name another place for them.
 
 ```
 export FILEBRIDGE_HOME=~/filebridge-trial
@@ -516,7 +604,8 @@ folders.
 
 Nobody can open the connections without their key. If the key is lost, stop the engine and
 move `connections.sealed` and `connections.sealed.bak` to another folder. Then begin again
-as above.
+as above. Folders of this computer that have shown a server are still in the list, and keep their
+names. Remove them under *Connections*, or with `./filebridge mounts rm NAME`.
 
 ## Tests
 

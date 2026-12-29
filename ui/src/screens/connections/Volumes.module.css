@@ -1,0 +1,153 @@
+.volumes {
+  display: grid;
+  gap: var(--s2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.volumes > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s1) var(--s3);
+  align-items: center;
+  padding: var(--s2) var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.what {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* One click selects all of it. */
+.place {
+  font-family: var(--mono);
+  user-select: all;
+}
+
+.state {
+  display: flex;
+  gap: var(--s1);
+  min-width: 0;
+}
+
+.state svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.state[data-tone='ok'] svg {
+  color: var(--ok);
+}
+
+.state[data-tone='warn'] svg {
+  color: var(--warn);
+}
+
+.muted {
+  color: var(--text-muted);
+  font-size: var(--small);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+}
+
+.more {
+  grid-column: 1 / -1;
+  color: var(--text-muted);
+  font-size: var(--small);
+  overflow-wrap: anywhere;
+}
+
+.warnings {
+  display: flex;
+  gap: var(--s1);
+  padding-top: var(--s1);
+}
+
+.warnings > svg {
+  flex: none;
+  color: var(--warn);
+}
+
+.warnings ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.question {
+  display: grid;
+  gap: var(--s1);
+}
+
+.question h3 {
+  font-size: var(--body);
+}
+
+.folder {
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.inside {
+  height: 168px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.inside:focus-visible {
+  outline-offset: -2px;
+}
+
+.inside > * {
+  margin: var(--s2);
+}
+
+.inside ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.inside li button {
+  display: flex;
+  gap: var(--s2);
+  align-items: center;
+  width: 100%;
+  height: var(--row);
+  padding: 0 var(--s2);
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.inside li button:hover {
+  background: var(--hover);
+}
+
+.inside li button:focus-visible {
+  outline-offset: -2px;
+}
+
+.inside li svg {
+  flex: none;
+  color: var(--text-muted);
+}
+
+@media (max-width: 719px) {
+  .volumes > li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

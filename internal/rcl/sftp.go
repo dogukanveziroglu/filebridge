@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"os"
 	"path"
 	"reflect"
@@ -194,7 +195,8 @@ func openOnSFTP(ctx context.Context, f *sftp.Fs, path string) (*SFTPFile, error)
 	if reflect.ValueOf(f).Elem().FieldByName("opt").FieldByName("Connections").Int() == 1 {
 		done := keepOpen(f)
 		file.giveBack(nil)
-		file.giveBack = func(error) { done() }
+		unhook := cutIfSilent(ctx, c)
+		file.giveBack = func(error) { unhook(); done() }
 	}
 	return file, nil
 }
@@ -207,22 +209,86 @@ const endsWithin = 5 * time.Second
 // still answers the questions whether it is there. After some hundreds of them, the runtime would refuse all others.
 func lend(ctx context.Context, f *sftp.Fs, c *sftpConn) (giveBack func(err error)) {
 	var mu sync.Mutex
-	isBack := false
-	unhook := context.AfterFunc(ctx, func() {
-		time.AfterFunc(endsWithin, func() {
-			mu.Lock()
-			defer mu.Unlock()
-			if !isBack {
-				c.cut()
-			}
-		})
-	})
+	isBack, isCut := false, false
+	cut := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !isBack {
+			isCut = true
+			c.cut()
+		}
+	}
+	unhook := context.AfterFunc(ctx, func() { time.AfterFunc(endsWithin, cut) })
 	return func(err error) {
+		if IsAnswerOfSFTP(err) {
+			err = nil // so the connection works
+		} else if err != nil {
+			// rclone would ask this as well, but when nobody can cut the connection any more.
+			late := time.AfterFunc(endsWithin, cut)
+			if _, err = c.sftpClient.Getwd(); err != nil {
+				cut() // or rclone would wait for the server once more
+			}
+			late.Stop()
+		}
 		unhook()
 		mu.Lock()
 		isBack = true
+		if isCut {
+			err = net.ErrClosed // or rclone would keep it
+		}
 		mu.Unlock()
 		putSFTPConnection(f, &c, err)
+	}
+}
+
+// silentTogether is how long a server has to be silent before a connection is cut that others use as well. That is longer than a disk
+// needs to start, and shorter than a program waits for an answer.
+const silentTogether = 20 * time.Second
+
+type sharedSFTP interface {
+	answers() uint32
+	probe()
+	cut()
+}
+
+func (c *sftpConn) probe() { _, _ = c.sftpClient.Getwd() }
+
+// Getwd has no cancellation. A stalled probe belongs to the connection, even if the file that started it has closed.
+var sftpProbes sync.Map // sharedSFTP -> struct{}
+
+// cutIfSilent is lend for a file whose connection others use at the same time. After the end of ctx, the connection is cut as soon as the
+// server has answered nobody on it for a while, and not even the question whether it is there. Then nobody else gets anything there either.
+func cutIfSilent(ctx context.Context, c sharedSFTP) (done func()) {
+	isDone := make(chan struct{})
+	var finish sync.Once // the file can close between the timeout and the last check
+	unhook := context.AfterFunc(ctx, func() {
+		for answers := c.answers(); ; {
+			select {
+			case <-isDone:
+				return
+			default:
+			}
+			if _, pending := sftpProbes.LoadOrStore(c, struct{}{}); !pending {
+				go func() {
+					defer sftpProbes.Delete(c)
+					c.probe()
+				}()
+			}
+			select {
+			case <-isDone:
+				return
+			case <-time.After(silentTogether):
+			}
+			before := answers
+			if answers = c.answers(); answers == before {
+				finish.Do(c.cut)
+				return
+			}
+		}
+	})
+	return func() {
+		unhook()
+		finish.Do(func() { close(isDone) })
 	}
 }
 
@@ -317,6 +383,16 @@ func (c *sftpConn) cut() {
 	if server := client.FieldByName("srv"); server.IsValid() {
 		_ = (*ssh.Client)(server.UnsafePointer()).Close()
 	}
+}
+
+// answers returns how many requests the server has answered over the connection: the library numbers them, and keeps those that wait.
+func (c *sftpConn) answers() uint32 {
+	client := reflect.ValueOf(c.sftpClient).Elem()
+	conn := client.FieldByName("clientConn")
+	mu := (*sync.Mutex)(conn.FieldByName("Mutex").Addr().UnsafePointer())
+	mu.Lock()
+	defer mu.Unlock()
+	return atomic.LoadUint32((*uint32)(client.FieldByName("nextid").Addr().UnsafePointer())) - uint32(conn.FieldByName("inflight").Len())
 }
 
 //go:linkname getSFTPConnection github.com/rclone/rclone/backend/sftp.(*Fs).getSftpConnection

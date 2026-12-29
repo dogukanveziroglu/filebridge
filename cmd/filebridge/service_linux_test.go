@@ -13,6 +13,8 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
+func init() { testcloud.ReservePort() }
+
 // startCloudEngine runs an engine for which all online services are a fake on this computer.
 func startCloudEngine(t *testing.T) (*testcloud.Cloud, *fakeEngine) {
 	t.Helper()

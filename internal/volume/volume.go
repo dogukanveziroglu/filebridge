@@ -1,5 +1,5 @@
 // Package volume shows folders of connections as folders of this computer. It knows paths, versions and streams, and nothing of the
-// file systems of an operating system: that is the work of a front. See docs/design/volumes.md.
+// file systems of an operating system: that is the work of a Front. See docs/design/volumes.md.
 //
 // It imports neither rclone nor the queue. What it needs of them are Files and Gates.
 package volume
@@ -13,7 +13,8 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-// Files is what a volume needs from the servers. internal/rcl/transfer implements it. Errors are wire.Errors.
+// Files is what a volume needs from the servers. internal/rcl/transfer implements it, and each layer of internal/engine in front of
+// that. Errors are wire.Errors.
 type Files interface {
 	// List and Look are those of queue.Files.
 	List(ctx context.Context, at wire.Location) (wire.Listing, error)
@@ -127,4 +128,36 @@ type Reader interface {
 	// ReadAt returns less than len(p) bytes only at the end of the file. changed: the file at the server is another one than at the Open.
 	ReadAt(ctx context.Context, p []byte, off int64) (int, error)
 	Close() error
+}
+
+// Front shows views in the file system.
+type Front interface {
+	Problem() error // why this computer cannot show any: mount_unavailable with details.missing, or nil
+	// Mount shows a view at a place that exists and is empty. It asks no server.
+	Mount(v View, m Mount) (Mounted, error)
+	// CleanUp takes away what a dead engine has left at a place, or wherever the table of mounts has this number, if it is not 0. in_use:
+	// another engine is still at work there, and everything dead is away.
+	CleanUp(place string, number uint32) error
+	// Abort ends the mounts of an engine that was killed and cannot end, by their numbers, as far as somebody waits for them. The caller has
+	// made sure of that.
+	Abort(numbers []uint32)
+}
+
+// Mount says what a front shows and where.
+type Mount struct {
+	Volume, Name, Place string // Volume is the id
+	IsOurs              bool   // the engine has made the folder, so it has the mode Closed while nothing is mounted there
+}
+
+// Mounted is a view that is in the file system.
+type Mounted interface {
+	// Places is where the table of mounts has it now, without links, but not where somebody has bound only a folder of it. It is read anew
+	// each time.
+	Places() []string
+	// Unmount works wherever it is. in_use, only without force, says which programs are in the way, also in details.programs, as far as the
+	// system shows them.
+	Unmount(force bool) error
+	Gone() <-chan struct{}  // closed when the table does not have it any more, whoever has done that
+	Number() uint32         // of its FUSE connection, for Abort
+	Ended() <-chan struct{} // closed when also the last program has closed its files, and the number means nothing any more
 }

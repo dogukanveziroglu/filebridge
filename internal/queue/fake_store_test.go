@@ -18,6 +18,7 @@ import (
 type storing struct {
 	way  wire.Way
 	days *int
+	date time.Time
 	// refuses is the answer of Store.
 	refuses error
 	// kept are the objects that nobody may delete, not even behind a marker.
@@ -94,7 +95,7 @@ func (f *fakeFiles) Store(ctx context.Context, at wire.Location) (Store, error) 
 		return Store{}, err
 	}
 	defer f.mu.Unlock()
-	return Store{Way: v.storing.way, Days: v.days}, v.refuses
+	return Store{Way: v.storing.way, Days: v.days, Date: v.date}, v.refuses
 }
 
 // objects returns what a name has: the names of the objects after it. If kind is empty, that is both a file and a folder.
@@ -585,12 +586,20 @@ func (c *relocation) hide() error {
 	}
 	refused := 0
 	for part := range c.parts {
+		ends := func(err error) error {
+			if c.ctx.Err() != nil {
+				return err
+			}
+			return cmp.Or(c.save(part), err)
+		}
 		for i := range c.parts[part] {
 			o := &c.parts[part][i]
 			v, err := c.request("hide", c.From+o.Name)
 			if err != nil {
-				return err
+				return ends(err)
 			}
+			o.Parts = "" // the look says what has become of the last request
+			isKnown := o.Marker != ""
 			d := v.files[c.From+o.Name]
 			hidden := slices.IndexFunc(v.masked[c.From+o.Name], func(h hiddenObject) bool { return h.text == o.ETag })
 			switch {
@@ -613,11 +622,11 @@ func (c *relocation) hide() error {
 				delete(v.files, c.From+o.Name)
 			}
 			c.mu.Unlock()
-			if err == nil {
-				err = c.pass(c.ctx, "after hide "+c.Connection+":"+plainPath(c.From+o.Name))
-			}
-			if err != nil {
-				return err
+			if err = c.pass(c.ctx, "after hide "+c.Connection+":"+plainPath(c.From+o.Name)); err != nil { // the answer
+				if !isKnown {
+					o.Marker, o.Parts = "", "open"
+				}
+				return ends(err)
 			}
 			c.moved(wire.ObjectsRemoving, part*partObjects+i+1, len(c.parts)*partObjects)
 		}

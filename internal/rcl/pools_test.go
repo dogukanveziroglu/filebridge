@@ -16,6 +16,7 @@ import (
 	"unsafe"
 
 	"github.com/cloudsoda/go-smb2"
+	pkgsftp "github.com/pkg/sftp"
 	"github.com/rclone/rclone/backend/sftp"
 	"github.com/rclone/rclone/backend/smb"
 )
@@ -82,6 +83,14 @@ func TestConnectionsOfSFTP(t *testing.T) {
 	wantFields(t, pool.Type.Elem().Elem(), reflect.TypeFor[sftpConn]())
 	opt, _ := backend.FieldByName("opt")
 	want(opt.Type, "Connections", reflect.TypeFor[int]())
+	client := reflect.TypeFor[pkgsftp.Client]()
+	want(client, "nextid", reflect.TypeFor[uint32]())
+	want(client, "clientConn", nil)
+	conn, _ := client.FieldByName("clientConn")
+	want(conn.Type, "Mutex", reflect.TypeFor[sync.Mutex]())
+	if inflight, _ := conn.Type.FieldByName("inflight"); inflight.Type == nil || inflight.Type.Kind() != reflect.Map {
+		t.Errorf("the requests that wait are %v", inflight.Type)
+	}
 	if client := openClient(&sftp.Fs{}); client != nil {
 		t.Error("there is a client without a connection")
 	}

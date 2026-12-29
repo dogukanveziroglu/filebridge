@@ -52,7 +52,8 @@ func TestStore(t *testing.T) {
 			<Rule><Status>Enabled</Status><Filter><Prefix>d/e</Prefix></Filter><Expiration><Days>3</Days></Expiration></Rule>
 			<Rule><Status>Enabled</Status><Filter><Prefix>x/.filebridge-trash/</Prefix></Filter><Expiration><Days>2</Days></Expiration></Rule>
 			<Rule><Status>Enabled</Status><Filter><Prefix>y/</Prefix></Filter><Expiration><Date>2020-01-01T00:00:00.000Z</Date></Expiration></Rule>
-			<Rule><Status>Enabled</Status><Filter><Prefix>z/</Prefix></Filter><Expiration><Date>NEXT WEEK</Date></Expiration></Rule>
+			<Rule><Status>Enabled</Status><Filter><Prefix>y/</Prefix></Filter><Expiration><Date>2031-01-01T00:00:00.000Z</Date></Expiration></Rule>
+			<Rule><Status>Enabled</Status><Filter><Prefix>y/b/</Prefix></Filter><Expiration><Days>4</Days></Expiration></Rule>
 			<Rule><Status>Disabled</Status><Prefix></Prefix><NoncurrentVersionExpiration><NoncurrentDays>1</NoncurrentDays></NoncurrentVersionExpiration></Rule>
 			</LifecycleConfiguration>`
 	)
@@ -61,14 +62,14 @@ func TestStore(t *testing.T) {
 		// These are what the service says: a status and a code, or a text.
 		versioning, rules any
 		way               wire.Way
-		days              string // "" for nobody knows
+		days              string // "" for nobody knows, and with a date if there is one
 	}{
 		{"no versions", "d/a", "<VersioningConfiguration/>", rules, wire.WayCopy, "90"},
 		{"no versions, and a rule only for the old place", "d/e", "<VersioningConfiguration/>", rules, wire.WayCopy, "90"},
 		{"no versions, and a rule only for the trash", "x/a", "<VersioningConfiguration/>", rules, wire.WayCopy, "2"},
-		{"no versions, and a rule since some day", "y/a", "<VersioningConfiguration/>", rules, wire.WayCopy, "1"},
-		{"no versions, and a rule from some day on", "z/a", "<VersioningConfiguration/>", rules, wire.WayCopy, "7"},
-		{"versions, and a rule from some day on", "z/a", enabled, rules, wire.WayVersions, "0"},
+		{"no versions, and rules from some day on", "y/a", "<VersioningConfiguration/>", rules, wire.WayCopy, "0 2020-01-01"},
+		{"no versions, and both kinds of rules", "y/b/a", "<VersioningConfiguration/>", rules, wire.WayCopy, "4 2020-01-01"},
+		{"versions, and rules from some day on", "y/a", enabled, rules, wire.WayVersions, "0"},
 		{"no versions, and no rule there", "a", "<VersioningConfiguration/>", rules, wire.WayCopy, "0"},
 		{"no versions and no rules", "d/a", "<VersioningConfiguration/>", 404, wire.WayCopy, "0"},
 		{"a server that does not know rules", "d/a", "<VersioningConfiguration/>", 501, wire.WayCopy, "0"},
@@ -102,8 +103,7 @@ func TestStore(t *testing.T) {
 					say(w, status, map[int]string{403: "AccessDenied", 404: "NoSuchLifecycleConfiguration", 500: "InternalError", 501: "NotImplemented"}[status])
 				} else {
 					w.Header().Set("Content-Type", "application/xml")
-					nextWeek := time.Now().Add(6*24*time.Hour + 12*time.Hour).UTC().Format(time.RFC3339)
-					_, _ = io.WriteString(w, strings.ReplaceAll(answer.(string), "NEXT WEEK", nextWeek))
+					_, _ = io.WriteString(w, answer.(string))
 				}
 				return true
 			})
@@ -113,6 +113,9 @@ func TestStore(t *testing.T) {
 				days := ""
 				if got.Days != nil {
 					days = fmt.Sprint(*got.Days)
+				}
+				if !got.Date.IsZero() {
+					days += got.Date.Format(" 2006-01-02")
 				}
 				if err != nil || got.Way != test.way || days != test.days {
 					t.Errorf("got %s, %q days, %v, want %s, %q days", got.Way, days, err, test.way, test.days)

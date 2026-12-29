@@ -1640,3 +1640,121 @@ func TestCoreYoungFileGetsOlder(t *testing.T) {
 		}
 	})
 }
+
+// A list from before the connection has changed comes after the first one from the new server. A folder there that looks like the old root
+// does not lead back into the new one.
+func TestCoreLeadsBackOnlyIntoTheNewServer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newCoreBench(t, "")
+		b.put("a/", "")
+		x := b.put("x", "x")
+		b.common.files = &coreSlowLists{coreServer: b.coreServer, takes: []time.Duration{3 * time.Second}} // while the new list is good
+		var all sync.WaitGroup
+		all.Go(func() {
+			if got, err := b.names(""); err != nil || !slices.Equal(got, []string{"a", "x"}) {
+				t.Errorf("the old list is %q, %v", got, err)
+			}
+		})
+		time.Sleep(time.Second)
+		b.goes("x", false)
+		b.put("y", "y")
+		b.put("a/x", "x")
+		b.put("a/a/", "")
+		b.set(func() {
+			b.files["a/x"].mtime = x.mtime
+			b.files["a/a"].mtime = b.files["a"].mtime
+		})
+		b.common.Forget("c_1")
+		if got, err := b.names(""); err != nil || !slices.Equal(got, []string{"a", "y"}) {
+			t.Errorf("the new list is %q, %v", got, err)
+		}
+		all.Wait()
+		if got, err := b.View.List(t.Context(), b.mustFind("a")); err != nil || len(got) != 2 {
+			t.Errorf("the folder has %v, %v", got, err)
+		}
+	})
+}
+
+// The user leads the connection to a folder further down while a program waits for the list of that one. It looks like the new root, because it
+// is the same folder, and does not lead back into it.
+func TestCoreOldListBesideTheNewRoot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newCoreBench(t, "")
+		b.put("a/", "")
+		b.put("a/a/", "")
+		x := b.put("a/x", "x")
+		b.set(func() { b.files["a/a"].mtime = b.files["a"].mtime })
+		a := b.mustFind("a")
+		b.common.files = &coreSlowLists{coreServer: b.coreServer, takes: []time.Duration{3 * time.Second}}
+		var all sync.WaitGroup
+		all.Go(func() {
+			if got, err := b.View.List(t.Context(), a); err != nil || len(got) != 2 {
+				t.Errorf("the old list is %v, %v", got, err)
+			}
+		})
+		time.Sleep(time.Second)
+		f := b.put("x", "x")
+		b.set(func() { f.mtime = x.mtime })
+		b.common.Forget("c_1")
+		if got, err := b.names(""); err != nil || !slices.Equal(got, []string{"a", "x"}) {
+			t.Errorf("the new list is %q, %v", got, err)
+		}
+		all.Wait()
+	})
+}
+
+// What a server says about a file comes when the connection leads to another one, where the list says the same about its own file.
+func TestCoreLateAnswerOfTheOldServer(t *testing.T) {
+	size := int64(2)
+	for what, test := range map[string]struct {
+		hasSize bool
+		files   func(b *coreBench, answer chan error) Files
+	}{
+		"an open": {true, func(b *coreBench, answer chan error) Files {
+			return &coreLateOpen{b.coreServer, wire.Entry{Name: "a", Path: "a", Kind: wire.File, Size: &size}, answer}
+		}},
+		"a whole file": {false, func(b *coreBench, answer chan error) Files { return coreLateWhole{b.coreServer, answer} }},
+	} {
+		t.Run(what, inBubble(func(t *testing.T) {
+			b := newCoreBench(t, "")
+			puts := func(text string) {
+				f := b.put("a", text)
+				b.set(func() { f.mtime, f.noSize = nil, !test.hasSize })
+			}
+			puts("one")
+			old, answer := b.mustFind("a"), make(chan error)
+			b.common.files = test.files(b, answer)
+			var all sync.WaitGroup
+			all.Go(func() {
+				if _, err := b.View.Open(t.Context(), old); !isCode(err, wire.CodeChanged) {
+					t.Errorf("the open is %v", err)
+				}
+			})
+			time.Sleep(time.Second)
+			puts("two")
+			b.common.Forget("c_1")
+			isNew := func(when string) {
+				t.Helper()
+				if n := b.mustFind("a"); n.Version != old.Version || n.Size != old.Size {
+					t.Errorf("%s the old server has answered, the file is %+v", when, n)
+				}
+			}
+			isNew("before")
+			answer <- wire.Errorf(wire.CodeChanged, "it has two bytes")
+			all.Wait()
+			isNew("after")
+		}))
+	}
+}
+
+// coreLateWhole gives a whole file as it was at the beginning when the test says so.
+type coreLateWhole struct {
+	*coreServer
+	answer chan error
+}
+
+func (l coreLateWhole) Whole(ctx context.Context, at wire.Location, most int64) ([]byte, wire.Entry, error) {
+	text, now, err := l.coreServer.Whole(ctx, at, most)
+	<-l.answer
+	return text, now, err
+}

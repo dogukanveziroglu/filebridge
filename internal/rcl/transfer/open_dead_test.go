@@ -3,6 +3,8 @@ package transfer
 import (
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -373,6 +375,195 @@ func TestStreamThatRestsWithoutAnAnswer(t *testing.T) {
 				t.Errorf("then: %+v, %v", list, err)
 			}
 		})
+	}
+}
+
+// After an error that says nothing about the connection, the server is asked whether it is still there before others get the connection. If
+// it is silent just then, the connection is cut, and nobody waits for long.
+func TestServerIsSilentWhenAConnectionGoesBack(t *testing.T) {
+	t.Parallel()
+	for name, place := range map[string]func(t *testing.T, waits func()) (at *target, open func(files *Files, seen wire.Entry) error){
+		"sftp": func(t *testing.T, waits func()) (*target, func(files *Files, seen wire.Entry) error) {
+			at := trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
+				const realPath = 16
+				if packet[4] == realPath {
+					waits()
+				}
+				return testssh.Fate{}
+			}})
+			return at, func(files *Files, seen wire.Entry) error {
+				s := openAt(t, files, at.at("film"), seen, 0)
+				at.write("film", "another one")
+				_, err := readAll(s)
+				return err
+			}
+		},
+		"ftp": func(t *testing.T, waits func()) (*target, func(files *Files, seen wire.Entry) error) {
+			at := ftpServer(t, ftpConfig{hasSizes: true, before: func(command, _ string) string {
+				if command == "NOOP" {
+					waits()
+				}
+				return ""
+			}})
+			return at, func(files *Files, seen wire.Entry) error {
+				if err := os.Remove(filepath.Join(at.root, "film")); err != nil {
+					t.Fatal(err)
+				}
+				_, _, err := files.Open(t.Context(), at.at("film"), seen, 0)
+				return err
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			thaw := make(chan struct{})
+			var isSilent atomic.Bool
+			var held atomic.Int32
+			at, open := place(t, func() {
+				if isSilent.CompareAndSwap(true, false) { // the next connection works
+					held.Add(1)
+					<-thaw
+				}
+			})
+			defer close(thaw)
+			limitTo(t, at, "2")
+			at.write("film", numbered(2*volume.FirstPart))
+			files := patient()
+			seen := look(t, files, at.at("film"))
+			isSilent.Store(true)
+			start := time.Now()
+			if err := open(files, seen); err == nil {
+				t.Error("the file is still the same one")
+			}
+			if took := time.Since(start); took > 20*time.Second {
+				t.Errorf("the error came after %v", took)
+			}
+			if held.Load() != 1 {
+				t.Error("nobody has asked the server, so this proves nothing")
+			}
+			for range 3 { // more often than there are connections
+				if list, err := files.List(t.Context(), at.at("")); err != nil {
+					t.Errorf("then: %+v, %v", list, err)
+				}
+			}
+		})
+	}
+}
+
+// The questions about one name on an FTP server give their connection back too.
+func TestQuestionsAboutADeadNameOverFTP(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		config ftpConfig
+		dead   string
+		ask    func(ctx context.Context, b *rcl.Backend) error
+	}{
+		"time": {ftpConfig{hasSizes: true}, "MDTM", func(ctx context.Context, b *rcl.Backend) error {
+			_, err := b.TimeOnFTP(ctx, "film")
+			return err
+		}},
+		"kind": {ftpKinds["proftpd"], "MLST", func(ctx context.Context, b *rcl.Backend) error {
+			_, err := b.KindOnFTP(ctx, "film")
+			return err
+		}},
+		"sure kind": {ftpKinds["proftpd"], "MLST", func(ctx context.Context, b *rcl.Backend) error {
+			_, err := b.SureKindOnFTP(ctx, "film")
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			thaw := make(chan struct{})
+			var isFrozen atomic.Bool
+			held := make(chan struct{}, 1)
+			test.config.before = func(command, _ string) string {
+				if isFrozen.Load() && command == test.dead {
+					held <- struct{}{}
+					<-thaw
+				}
+				return ""
+			}
+			at := ftpServer(t, test.config)
+			defer close(thaw)
+			at.write("film", "film")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if err := runtime.UseSoon(ctx, at.id, test.ask); err != nil {
+				t.Fatal(err)
+			}
+			isFrozen.Store(true)
+			asked := make(chan error, 1)
+			go func() { asked <- runtime.UseSoon(ctx, at.id, test.ask) }()
+			<-held
+			cancel()
+			if err := <-asked; err == nil {
+				t.Error("the server has answered")
+			}
+			eventually(t, "the connection is cut", func() bool { return runtime.Left(at.id) == 0 })
+		})
+	}
+}
+
+// Others use the only connection while somebody reads a file there. If its disk is dead, nobody gets anything any more, and the connection
+// must not stay for as long as that lasts. But as long as the server answers others, it stays theirs.
+func TestDeadFileOverTheOnlyConnection(t *testing.T) {
+	t.Parallel()
+	at, server := sftpServer(t, testssh.Config{})
+	limitTo(t, at, "1")
+	server.Mkdir("/dead")
+	server.Mkdir("/good")
+	at.write("dead/film", numbered(8<<20))
+	at.write("good/a", "A")
+	files := patient()
+	small := look(t, files, at.at("good/a"))
+	s := openAt(t, files, at.at("dead/film"), look(t, files, at.at("dead/film")), 0)
+	if _, err := io.ReadFull(s, make([]byte, volume.FirstPart+10)); err != nil {
+		t.Fatal(err)
+	}
+	server.FreezeFolder("/dead")
+	defer server.UnfreezeFolder("/dead")
+	ended := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, struct{ io.Reader }{s})
+		ended <- err
+	}()
+	eventually(t, "the stream waits", func() bool { return server.Held() > 0 })
+	_ = s.Close()
+	if err := <-ended; err == nil {
+		t.Error("the film has ended")
+	}
+	for start := time.Now(); server.OpenConnections() > 0; time.Sleep(100 * time.Millisecond) {
+		if time.Since(start) > 40*time.Second {
+			t.Fatal("the connection is still there")
+		}
+	}
+	if got, err := readAll(openAt(t, files, at.at("good/a"), small, 0)); err != nil || got != "A" {
+		t.Errorf("then: %q, %v", got, err)
+	}
+}
+
+func TestSharedConnectionStaysForOthers(t *testing.T) {
+	t.Parallel()
+	at, server := sftpServer(t, testssh.Config{})
+	limitTo(t, at, "1")
+	at.write("film", "film")
+	if err := runtime.UseSoon(t.Context(), at.id, func(ctx context.Context, b *rcl.Backend) error {
+		life, stop := context.WithCancel(ctx)
+		defer stop()
+		file, err := b.OpenOnSFTP(life, "film")
+		if err != nil {
+			return err
+		}
+		stop() // and the file is still open, as if the server was busy with it alone
+		time.Sleep(22 * time.Second)
+		_, err = file.ReadAt(make([]byte, 4), 0)
+		file.Done(err)
+		return err
+	}); err != nil {
+		t.Errorf("the connection was cut: %v", err)
+	}
+	if n := server.OpenConnections(); n != 1 {
+		t.Errorf("%d connections", n)
 	}
 }
 

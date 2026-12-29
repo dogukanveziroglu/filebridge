@@ -486,7 +486,7 @@ func TestNewFolder(t *testing.T) {
 
 // vagueServer is a server that does not tell everything, like one for FTP.
 type vagueServer struct {
-	queue.Files
+	servers
 	names   queue.Names
 	listing wire.Listing
 	listErr error

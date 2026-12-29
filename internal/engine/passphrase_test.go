@@ -39,7 +39,7 @@ func startWith(t *testing.T, connection store.Connection, trusted ...store.Trust
 		}
 	}
 	c, err := startCore(rcl.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir(), Store: connections, Redactor: redact.New(),
-		Logger: slog.New(slog.NewTextHandler(t.Output(), nil))}, t.TempDir(), func() []string { return nil })
+		Logger: slog.New(slog.NewTextHandler(t.Output(), nil))}, t.TempDir(), "", func() []string { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

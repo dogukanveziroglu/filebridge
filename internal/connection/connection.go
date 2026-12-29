@@ -67,6 +67,9 @@ type Queue interface {
 
 // Service implements the connection routes of the API.
 type Service struct {
+	// MayOpen, if set, refuses the path of a key file, see rcl.Config.
+	MayOpen func(path string) error
+
 	store   store.Store
 	runtime Runtime
 	catalog Catalog
@@ -82,10 +85,12 @@ type Service struct {
 
 // New returns a Service.
 func New(s store.Store, r Runtime, c Catalog, q Queue) *Service {
-	return &Service{
-		store: s, runtime: r, catalog: c, queue: q, hasLocal: runtime.GOOS != "windows", readKey: readKeyFile,
+	service := &Service{
+		store: s, runtime: r, catalog: c, queue: q, hasLocal: runtime.GOOS != "windows",
 		drafts: drafts{limits: defaultDraftLimits, byID: make(map[string]*draft)},
 	}
+	service.readKey = service.readKeyFile
+	return service
 }
 
 // List returns the built-in connection first, then the stored ones.

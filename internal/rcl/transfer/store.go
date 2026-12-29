@@ -30,7 +30,7 @@ func (t *Files) Store(ctx context.Context, at wire.Location) (queue.Store, error
 		if !isHidden { // it gets a copy in the trash beside it
 			key = key[:strings.LastIndex(key, "/")+1] + queue.TrashName
 		}
-		store.Days, err = s.days(ctx, key, isHidden)
+		store.Days, store.Date, err = s.days(ctx, key, isHidden)
 		return err
 	})
 	if err != nil {

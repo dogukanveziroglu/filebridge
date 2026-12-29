@@ -489,3 +489,69 @@ func TestBetweenInBrowser(t *testing.T) {
 		t.Errorf("at home are %q", slices.Sorted(slices.Values(files)))
 	}
 }
+
+// A folder of a server becomes one of this computer; ui/e2e/volumes.spec.ts.
+func TestVolumeInBrowser(t *testing.T) {
+	testssh.NeedMounts(t)
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wrong = "not-the-password-4711"
+	s := startScreens(t, "HOME="+home)
+	s.secrets = append(s.secrets, wrong)
+	server := testssh.Start(t, testssh.Config{})
+	server.Mkdir("/photos")
+	server.WriteFile("/photos/a.jpg", "a picture")
+	server.Mkdir("/letters")
+	id := s.addTrusted(server)
+	label := (&place{engine: s.engine, connection: id}).label()
+	place := filepath.Join(home, "filebridge", "Pictures")
+	stands := exec.Command("sleep", "1000")
+	testssh.EndWithTests(stands)
+	s.browse("volumes", map[string]func() any{
+		"places": func() any {
+			return map[string]string{"label": label, "place": place, "password": testssh.Password}
+		},
+		"read": func() any {
+			out, _ := exec.Command("cat", filepath.Join(place, "a.jpg")).CombinedOutput()
+			return string(out)
+		},
+		"stand": func() any {
+			stands.Dir = place
+			if err := stands.Start(); err != nil {
+				t.Error(err)
+			}
+			return nil
+		},
+		"leave": func() any {
+			stands.Process.Kill()
+			stands.Wait()
+			return nil
+		},
+		"silence": func() any {
+			server.Freeze()
+			time.Sleep(6 * time.Second) // until the last list is old
+			look := exec.Command("ls", place)
+			testssh.EndWithTests(look)
+			if err := look.Start(); err != nil {
+				t.Error(err)
+			}
+			go look.Wait()
+			return nil
+		},
+		"answer": func() any { server.Unfreeze(); return nil },
+		"refuse": func() any {
+			if err := s.do(http.MethodPatch, "/v1/connections/"+id, wire.ConnectionChange{Options: map[string]string{"pass": wrong}}, nil); err != nil {
+				t.Error(err)
+			}
+			if out, err := exec.Command("ls", place).CombinedOutput(); err == nil {
+				t.Errorf("with a wrong password: %s", out)
+			}
+			return nil
+		},
+	})
+	if left := readTree(t, home); len(left) != 1 || len(s.volumes()) != 0 {
+		t.Errorf("left are %v and %+v", left, s.volumes())
+	}
+}

@@ -90,14 +90,17 @@ jobs:
         working-directory: ui
       - run: npm run e2e
         working-directory: ui
-      # Without the variable they would be skipped, and with a wrong name there would be none.
+      # One test shows a server as a folder of this computer.
+      - run: sudo apt-get install --yes --no-install-recommends fuse3
+      # Without the variables they would be skipped, and with a wrong name there would be none.
       # "shell: bash" also stops when go test fails.
       - env:
           FILEBRIDGE_BROWSER: "1"
+          FILEBRIDGE_TEST_MOUNTS: "1"
         shell: bash
         run: |
           go test -count=1 -v -timeout 25m -run 'InBrowser$' ./internal/acceptance | tee result.out
-          for name in WebScreens Copy Moves Between Trash Replace ManyTabs Killed; do grep "^--- PASS: Test${name}InBrowser " result.out; done
+          for name in WebScreens Copy Moves Between Trash Replace Volume ManyTabs Killed; do grep "^--- PASS: Test${name}InBrowser " result.out; done
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -153,8 +156,8 @@ jobs:
           path: ui/dist
       # Fails if there are none, and a test of the built screens would be skipped.
       - run: go generate ./internal/webui
-      # One test starts a process without a network, and others one with a disk of its own. Ubuntu
-      # forbids that by default. The files of the tests go to memory.
+      # One test starts a process without a network, and others one with a disk or mounts of its own.
+      # Ubuntu forbids that by default. The files of the tests go to memory.
       - if: runner.os == 'Linux'
         id: linux
         run: |

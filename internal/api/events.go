@@ -19,11 +19,11 @@ import (
 const (
 	// heartbeat is well below WriteLimit, which starts again with everything that is sent.
 	heartbeat = 15 * time.Second
-	// maxEvents is the number of transfers whose newest event is kept.
+	// maxEvents is the number of transfers and volumes whose newest event is kept.
 	maxEvents = 1000
 )
 
-// events numbers what happens to the transfers. It keeps only the newest event of each
+// events numbers what happens to the transfers and the volumes. It keeps only the newest event of each
 // one, because that says everything the older ones did. So a client that comes back gets
 // what it has missed, and one that reads slowly skips steps instead of filling the memory.
 type events struct {
@@ -37,25 +37,25 @@ type events struct {
 }
 
 type event struct {
-	number   uint64
-	transfer string
-	name     string
-	data     []byte
+	number uint64
+	about  string // the id of a transfer or a volume
+	name   string
+	data   []byte
 }
 
 func newEvents() *events {
 	return &events{run: rand.Text()[:8], news: make(chan struct{})}
 }
 
-// add records an event about a transfer.
-func (e *events) add(transfer, name string, data any) {
+// add records an event about a transfer or a volume.
+func (e *events) add(about, name string, data any) {
 	// The types in wire can always be encoded.
 	encoded, _ := json.Marshal(data)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.last++
-	e.kept = slices.DeleteFunc(e.kept, func(old event) bool { return old.transfer == transfer })
-	e.kept = append(e.kept, event{e.last, transfer, name, encoded})
+	e.kept = slices.DeleteFunc(e.kept, func(old event) bool { return old.about == about })
+	e.kept = append(e.kept, event{e.last, about, name, encoded})
 	if len(e.kept) > maxEvents {
 		e.forgotten = e.kept[0].number
 		e.kept = slices.Delete(e.kept, 0, 1)
@@ -94,7 +94,7 @@ func (e *events) number(id string) uint64 {
 }
 
 // stream sends events until the client goes away or the engine stops. A client that asks
-// for the transfers after the stream has begun misses nothing.
+// for the transfers and the volumes after the stream has begun misses nothing.
 func (s *server) stream(w http.ResponseWriter, r *http.Request) {
 	s.Logger.Debug("request", "method", r.Method, "route", r.Pattern, "status", http.StatusOK)
 	w.Header().Set("Content-Type", "text/event-stream")

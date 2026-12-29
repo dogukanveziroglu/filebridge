@@ -426,8 +426,6 @@ function FailedStep({
 function failedTitle(error: EngineError, name: string): string {
   if (refusesClient(error)) return errorTitle(error)
   if (error.code === 'remote_auth_failed') return `${name} did not let you in`
-  // Of the service, or of the user.
-  if (error.code === 'remote_timeout') return 'There was no answer in time'
   // Also if the service has answered that it is too busy.
   if (error.code === 'remote_unreachable') return `${name} cannot sign you in right now`
   // The normal title is about a connection or a file that is in use.

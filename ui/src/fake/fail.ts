@@ -8,10 +8,10 @@ const statuses: Record<number, Code[]> = {
   404: ['not_found', 'path_not_found'],
   409: ['trust_required', 'not_a_folder', 'store_uninitialised', 'in_use', 'exists', 'changed', 'not_copied'],
   421: ['bad_host'],
-  422: ['option_invalid', 'option_denied', 'setup_required', 'cannot_move', 'cannot_erase', 'password_required', 'file_invalid'],
+  422: ['option_invalid', 'option_denied', 'setup_required', 'cannot_move', 'cannot_erase', 'password_required', 'file_invalid', 'cannot_write'],
   423: ['store_locked', 'store_wrong_key'],
   502: ['remote_auth_failed', 'remote_denied', 'remote_error'],
-  503: ['remote_unreachable', 'engine_stopping'],
+  503: ['remote_unreachable', 'engine_stopping', 'mount_unavailable'],
   504: ['remote_timeout'],
 }
 const retryable: Code[] = ['remote_unreachable', 'remote_timeout', 'engine_stopping']

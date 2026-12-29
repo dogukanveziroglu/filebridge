@@ -1,0 +1,70 @@
+import { errorTitle } from '../../engine/errors'
+import { isOnlyAWay } from '../../engine/jump'
+import type { Connection, ErrorPayload, Volume } from '../../engine/types'
+import { sentence } from '../../lib/text'
+import { someOf } from './importWords'
+
+export const atStartLabel = 'Mount it whenever filebridge starts'
+
+/** Whether this computer can show the files of a connection as a folder. Some are here already, and some have none. */
+export function canBeFolder(connection: Pick<Connection, 'built_in' | 'type'>): boolean {
+  return !connection.built_in && connection.type !== 'local' && !isOnlyAWay(connection)
+}
+
+/** The volumes of a connection, by name. */
+export function volumesOf(id: string, all: readonly Volume[] | null): Volume[] {
+  return (all ?? []).filter(({ connection }) => connection === id).toSorted((a, b) => a.name.localeCompare(b.name, 'en'))
+}
+
+const states = { off: 'Off', starting: 'Starting…', on: 'On', waiting: 'Waiting', stopping: 'Stopping…' } as const
+
+/** What a volume does, and why, if there is a reason: "Waiting: the server does not answer". */
+export function stateText({ state, reason }: Pick<Volume, 'state' | 'reason'>, connections: readonly Connection[]): string {
+  const text = states[state]
+  if (reason === null) return text
+  if (state === 'off') return `${text}: ${sentence(reason.message)}`
+  return state === 'waiting' ? `${text}: ${waitsFor(reason, connections)}` : text
+}
+
+function waitsFor(reason: ErrorPayload, connections: readonly Connection[]): string {
+  const isSilent = ['remote_unreachable', 'remote_timeout'].includes(reason.code)
+  if (isSilent && reason.details?.connection === undefined) return 'the server does not answer'
+  const title = errorTitle(reason, connections)
+  return title.charAt(0).toLowerCase() + title.slice(1)
+}
+
+/** The first one that waits for something that only the user can do, such as a new password. */
+export function blockedOf(volumes: readonly Volume[]): ErrorPayload | null {
+  return volumes.find(({ state, reason }) => state === 'waiting' && reason?.retryable === false)?.reason ?? null
+}
+
+/** Why a folder cannot be unmounted, and what helps. Without a program, only the engine knows the reason. */
+export function inUseText({ message, details }: Pick<ErrorPayload, 'message' | 'details'>): string {
+  const names = [...new Set((details?.programs ?? []).map(({ name }) => name))]
+  if (names.length === 0) return sentence(message)
+  return `${someOf(names)} ${names.length === 1 ? 'uses this folder. Close it' : 'use this folder. Close them'} and try again.`
+}
+
+/**
+ * A name for a new volume, by the rules of the engine: that of the folder or of the connection, with a hyphen for each
+ * character that cannot be there, and a number if another one has it already.
+ */
+export function newName(path: string, label: string, volumes: readonly Volume[]): string {
+  const from = path.slice(path.lastIndexOf('/') + 1) || label
+  const name = from.trim().replaceAll(/[/\p{Cc}]|^\./gu, '-') || '-'
+  const taken = new Set(volumes.map((each) => sameName(each.name)))
+  let free = withEnd(name, '')
+  for (let n = 2; taken.has(sameName(free)); n++) free = withEnd(name, ` ${n}`)
+  return free
+}
+
+/** Two names count as one if only the case or the way in which their letters are written is different. */
+const sameName = (name: string) => name.normalize('NFC').toLowerCase()
+
+/** As much of a name as there is room for in front of its end: 100 characters, and the 255 bytes that a folder can have. */
+function withEnd(name: string, end: string): string {
+  const letters = Array.from(name).slice(0, 100 - end.length)
+  const bytes = new TextEncoder()
+  while (bytes.encode(letters.join('') + end).length > 255) letters.pop()
+  return letters.join('') + end
+}

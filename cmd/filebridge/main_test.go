@@ -61,12 +61,15 @@ type fakeEngine struct {
 	refused     map[string]error         // the answers of NewFolder, in the same way
 	forms       map[string]wire.Provider // more than sftp
 	queue       fakeQueue
+	volumes     fakeVolumes
 	fields      []wire.Field // more options of the provider
 	types       []string     // of more providers
 	summaries   []wire.ProviderSummary
-	noChange    error // the answer of Update, if set
-	noDelete    error // the answer of Delete, if set
-	noList      error // the answer of Files, if set
+	noChange    error            // the answer of Update, if set
+	noDelete    error            // the answer of Delete, if set
+	noList      error            // the answer of Files, if set
+	noLists     map[string]error // the same for single folders
+	asksAt      string           // the only folder of which the list needs an answer to challenge; empty for all
 	server      *httptest.Server
 	options     map[string]wire.OptionValue // of the saved connections
 	listed      []wire.Connection           // in place of all of that
@@ -153,9 +156,12 @@ func (f *fakeEngine) Check(ctx context.Context, id string) (wire.Check, error) {
 func (f *fakeEngine) Files(_ context.Context, _, path string) (wire.Listing, error) {
 	f.path = path
 	f.lists++
-	if f.challenge != nil {
+	if f.challenge != nil && (f.asksAt == "" || f.asksAt == path) {
 		return wire.Listing{}, &wire.Error{Code: wire.CodeTrustRequired, Message: "the server key is not trusted",
 			Details: &wire.Details{Challenge: f.challenge, Connection: f.between[f.challenge.ID]}}
+	}
+	if err := f.noLists[path]; err != nil {
+		return wire.Listing{}, err
 	}
 	return f.listing, f.noList
 }
@@ -210,6 +216,7 @@ func startFake(t *testing.T) *fakeEngine {
 	server.Config.Handler = api.New(api.Config{
 		Backend:     f,
 		Transfers:   &f.queue,
+		Volumes:     &f.volumes,
 		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: key}},
 		Address:     server.Listener.Addr().String(),
 		Logger:      slog.New(slog.DiscardHandler),
@@ -337,6 +344,14 @@ func TestExitCodes(t *testing.T) {
 		{"transfers t_1 t_2", 2},
 		{"transfers pause", 2},
 		{"transfers clear t_1", 2},
+		{"mount", 2},
+		{"mount :docs", 2},
+		{"mount c_1: a b", 2},
+		{"mount c_1: --read-write", 2},
+		{"mounts NAS", 2},
+		{"mounts rm", 2},
+		{"unmount", 2},
+		{"unmount a b", 2},
 	} {
 		r := f.run(t, "", strings.Fields(test.args)...)
 		if r.code != test.want {
@@ -393,7 +408,7 @@ func TestTypeThatIsNotThere(t *testing.T) {
 		"Google Drive": "unknown provider \"Google Drive\". Did you mean drive (Google Drive)? (not_found)",
 		"OneDrive":     "Did you mean onedrive (Microsoft OneDrive)?",
 		"Google":       "Did you mean drive (Google Drive) or 'google photos' (Google Photos)?",
-		"nextcloud":    "See all types with: filebridge --home " + f.home + " providers (not_found)",
+		"nextcloud":    "See all types with: filebridge --home " + f.home + " providers\n",
 	} {
 		for _, args := range [][]string{{"connections", "add", typ, "--label", "x", "--secret", "pass"}, {"providers", typ}} {
 			r := f.run(t, "secret\n", args...)
@@ -471,7 +486,7 @@ func TestConnections(t *testing.T) {
 		t.Errorf("rm --force: %+v, forced %t", r, f.forced)
 	}
 	f.noDelete = wire.Errorf(wire.CodeInUse, "something is in its trash.")
-	contains(t, "rm", f.run(t, "", "connections", "rm", "c_1").errOut, "in its trash. To remove", "use: filebridge --home "+f.home+" connections rm --force c_1 (in_use)\n")
+	contains(t, "rm", f.run(t, "", "connections", "rm", "c_1").errOut, "in its trash. To remove", "use: filebridge --home "+f.home+" connections rm --force c_1\n")
 	if r := f.run(t, "", "connections", "check", "c_1"); r.code != exitOK {
 		t.Errorf("check: %+v", r)
 	}

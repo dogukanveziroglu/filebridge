@@ -97,6 +97,128 @@ test('an old list does not hide an event that came before it', async () => {
   expect(store.getState().transfers.data?.[0]?.state).toBe('finished')
 })
 
+const wanted = { connection: 'c_k3v7m2q9ab4x', path: '', name: 'NAS', place: '', read_only: true, at_start: false }
+
+test('volumes that come, change and go are followed, whoever has done it', async () => {
+  const { fake, store } = await open()
+  const seen = () => store.getState().volumes.data?.map(({ name, state }) => `${name} ${state}`)
+  const { id } = await store.createVolume(wanted)
+  expect(seen()).toEqual(['NAS off'])
+  await store.mountVolume(id)
+  expect(seen()).toEqual(['NAS on'])
+  await expect(store.removeVolume(id)).rejects.toMatchObject({ code: 'in_use' })
+  expect(await store.changeVolume(id, { at_start: true })).toMatchObject({ name: 'NAS', at_start: true })
+
+  // Another program has a volume too, and unmounts this one.
+  const other = fake.volumes.create({ ...wanted, name: 'Work' })
+  fake.volumes.eject(id)
+  await vi.waitFor(() => expect(seen()).toEqual(['NAS off', 'Work off']))
+  expect(store.getState().volumes.data?.[0]?.reason?.message).toBe('Another program has unmounted this folder.')
+  fake.volumes.remove(other.id)
+  await vi.waitFor(() => expect(seen()).toEqual(['NAS off']))
+  await store.removeVolume(id)
+  expect(seen()).toEqual([])
+})
+
+test('with a volume of an unknown connection, the connections are read again, but not without end', async () => {
+  const { fake, store } = await open()
+  const isKnown = () => store.getState().connections.data?.some(({ id }) => id === wanted.connection)
+  const at = fake.connections.findIndex(({ id }) => id === wanted.connection)
+  const [other] = fake.connections.splice(at, 1)
+  if (!other) throw new Error(wanted.connection)
+  store.refresh()
+  await vi.waitFor(() => expect(isKnown()).toBe(false))
+  // Another program adds it and makes a folder from it.
+  fake.connections.push(other)
+  const { id } = fake.volumes.create(wanted)
+  await vi.waitFor(() => expect(isKnown()).toBe(true))
+
+  // One whose connection is gone stays unknown.
+  fake.connections.pop()
+  store.refresh()
+  await vi.waitFor(() => expect(isKnown()).toBe(false))
+  const read = vi.spyOn(store.client, 'connections')
+  fake.volumes.warn(id, 'something')
+  await vi.waitFor(() => expect(store.getState().volumes.data?.[0]?.warnings).toEqual(['something']))
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(read.mock.calls.length).toBeLessThan(4)
+})
+
+test.each(['an event', 'a list'])('a connection is gone only if a list that was asked for after its volume does not have it: %s', async (way) => {
+  // Without a stream, only the lists bring something new.
+  const { fake, store } = await open(way === 'a list' ? { place: async () => false, pollEvery: 100_000 } : {})
+  await vi.waitFor(() => expect(store.getState().volumes.data).toEqual([]))
+  const read = store.client.connections.bind(store.client)
+  let release = () => {}
+  const hold = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  // This answer was written before another program has made the connection.
+  store.client.connections = async (signal) => {
+    const answer = await read(signal)
+    await hold
+    return answer.filter(({ id }) => id !== wanted.connection)
+  }
+  store.refresh()
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  fake.volumes.create(wanted)
+  const reads = vi.fn<typeof read>(read)
+  store.client.connections = reads
+  if (way === 'a list') store.refresh()
+  release()
+  await vi.waitFor(() => expect(store.getState().volumes.data).toHaveLength(1))
+  await vi.waitFor(() => expect(reads).toHaveBeenCalled())
+  expect(store.getState().gone).toEqual(new Set())
+  await vi.waitFor(() => expect(store.getState().connections.data?.some(({ id }) => id === wanted.connection)).toBe(true))
+
+  fake.connections.splice(fake.connections.findIndex(({ id }) => id === wanted.connection), 1)
+  store.refresh()
+  await vi.waitFor(() => expect(store.getState().gone).toEqual(new Set([wanted.connection])))
+})
+
+test('the volumes of a connection go with it', async () => {
+  const { store } = await open({ place: async () => false, pollEvery: 100_000 })
+  await store.createVolume(wanted)
+  await store.deleteConnection(wanted.connection)
+  expect(store.getState().volumes.data).toEqual([])
+})
+
+test('a mount that takes long does not bring back what was before a break', async () => {
+  const fake = new FakeEngine()
+  let release = () => {}
+  const hold = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const store = new EngineStore({
+    session: memorySession(),
+    fetch: async (url, init) => {
+      const answer = await fake.fetch(url, init)
+      if (url.endsWith('/mount')) await hold
+      return answer
+    },
+    retryFirst: 5,
+    retryMost: 20,
+  })
+  stores.push(store)
+  await store.signIn(fake.ticket())
+  await vi.waitFor(() => expect(store.getState().volumes.data).toEqual([]))
+  await vi.waitFor(() => expect(store.getState().transfers.data).toEqual([]))
+  const { id } = await store.createVolume(wanted)
+  await store.startTransfer({ sources: [iso], target: usb })
+  const mounting = store.mountVolume(id)
+  await vi.waitFor(() => expect(store.getState().volumes.data?.[0]?.state).toBe('on'))
+  fake.transfers.step(1)
+  await vi.waitFor(() => expect(store.getState().transfers.data?.[0]?.bytes.done).toBeGreaterThan(0))
+
+  fake.offline = true
+  for (let n = 0; n < 6; n++) fake.transfers.step(1)
+  fake.offline = false
+  await vi.waitFor(() => expect(store.getState().transfers.data?.[0]?.state).toBe('finished'))
+  release()
+  await mounting
+  expect(store.getState().transfers.data?.[0]?.state).toBe('finished')
+})
+
 test('after a break it says so, comes back by itself and reads everything again', async () => {
   const { fake, store } = await open()
   fake.offline = true
@@ -196,7 +318,7 @@ test('a page that is loaded again asks for the proof first', async () => {
   await store.start(null)
   await vi.waitFor(() => expect(store.getState().transfers.data).toEqual([]))
   // One proof is enough for as long as the event stream is open.
-  expect(urls).toEqual(['/v1/hello', '/v1/events', '/v1/engine', '/v1/connections', '/v1/transfers'])
+  expect(urls).toEqual(['/v1/hello', '/v1/events', '/v1/engine', '/v1/connections', '/v1/transfers', '/v1/volumes'])
 })
 
 test('a used ticket from the history is not sent again, and costs no session', async () => {
@@ -350,7 +472,9 @@ test('a tab without an event stream does not ask the user again and again to unl
   await store.signIn(fake.ticket())
   await vi.waitFor(() => expect(store.getState().connections.error?.code).toBe('store_locked'))
   fake.transfers.create({ sources: [iso], target: usb })
+  fake.volumes.create(wanted)
   await vi.waitFor(() => expect(store.getState().transfers.data).toHaveLength(1))
+  await vi.waitFor(() => expect(store.getState().volumes.data).toHaveLength(1))
   await new Promise((resolve) => setTimeout(resolve, 30))
   expect(asked).toBe(1)
   fake.info.store = 'ready'

@@ -41,8 +41,8 @@ const (
 )
 
 // lookAtKey reads a file with a private key.
-func lookAtKey(path string) keyFile {
-	data, _, err := readUsual(path)
+func (c computer) lookAtKey(path string) keyFile {
+	data, _, err := c.readUsual(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return keyMissing
 	} else if errors.Is(err, errSilent) {
@@ -72,13 +72,13 @@ func whatKey(data []byte) keyFile {
 
 // publicHalf returns the public half of a key file, which can also stand beside it, or nil if nobody can tell it without the
 // passphrase.
-func publicHalf(path string) ssh.PublicKey {
-	if data, _, err := readUsual(path); err == nil {
+func (c computer) publicHalf(path string) ssh.PublicKey {
+	if data, _, err := c.readUsual(path); err == nil {
 		if half := halfIn(data); half != nil {
 			return half
 		}
 	}
-	data, _, err := readUsual(path + ".pub")
+	data, _, err := c.readUsual(path + ".pub")
 	if err != nil {
 		return nil
 	}
@@ -110,7 +110,7 @@ func (b *builder) lookAt(path string) keyFile {
 	at := b.computer.expand(path)
 	what, seen := b.keyFiles[at]
 	if !seen {
-		what = lookAtKey(at)
+		what = b.computer.lookAtKey(at)
 		b.keyFiles[at] = what
 	}
 	return what
@@ -120,7 +120,7 @@ func (b *builder) half(path string) ssh.PublicKey {
 	at := b.computer.expand(path)
 	half, seen := b.halves[at]
 	if !seen {
-		half = publicHalf(at)
+		half = b.computer.publicHalf(at)
 		if b.halves == nil {
 			b.halves = map[string]ssh.PublicKey{}
 		}
@@ -141,7 +141,7 @@ func (b *builder) checkSSH(e *entry, c found.Connection) {
 	if e.blocked() {
 		return // nobody needs the key, so its file is not even looked at
 	}
-	if path := e.options["pubkey_file"]; path != "" && !isFile(b.computer.expand(path)) {
+	if path := e.options["pubkey_file"]; path != "" && !b.computer.isFile(b.computer.expand(path)) {
 		delete(e.options, "pubkey_file")
 		e.view.Notes = slices.DeleteFunc(e.view.Notes, func(n wire.ImportNote) bool { return n.Field == "pubkey_file" })
 		e.note(found.LeftOut, "pubkey_file", "The certificate %s is left out: there is no such file on this computer.", path)
@@ -259,7 +259,7 @@ func (b *builder) chooseCertificate(e *entry, named []string) {
 	}
 	half, now := b.half(path), uint64(time.Now().Unix())
 	for _, at := range all {
-		certificate, err := readCertificate(b.computer.expand(at))
+		certificate, err := b.computer.readCertificate(b.computer.expand(at))
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			if at != beside {
@@ -329,7 +329,7 @@ func (t *taking) useAgent(e *entry, options map[string]string) error {
 	delete(options, "key_pem") // rclone would try to open it all the same
 	if path != "" {
 		// rclone needs the public half to find the other one, and takes the one beside the file.
-		beside := publicHalf(t.computer.expand(path) + ".pub")
+		beside := t.computer.publicHalf(t.computer.expand(path) + ".pub")
 		if !has || beside == nil || !sameKey(beside, half) {
 			delete(options, "key_file")
 		}
@@ -343,13 +343,13 @@ func (c computer) halfOf(options map[string]string) ssh.PublicKey {
 		return halfIn(connection.PEM(pem))
 	}
 	if path := options["key_file"]; path != "" {
-		return publicHalf(c.expand(path))
+		return c.publicHalf(c.expand(path))
 	}
 	return nil
 }
 
-func readCertificate(path string) (*ssh.Certificate, error) {
-	data, _, err := readUsual(path)
+func (c computer) readCertificate(path string) (*ssh.Certificate, error) {
+	data, _, err := c.readUsual(path)
 	if err != nil {
 		return nil, err
 	}
@@ -484,13 +484,14 @@ func (c computer) knownServers(warnings []string) (*servers, []string) {
 		first = filepath.Join(c.systemSSH, "ssh_known_hosts")
 		places = append(places, first, first+"2")
 	}
-	silent := "" // the folder of a list whose disk does not answer; one warning is enough for it
+	silent := "" // the folder of a list that nobody may read, or whose disk does not answer; one warning is enough for it
 	for _, path := range places {
-		data, info, err := readAtMost(path, maxKnown)
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errSilent) && filepath.Dir(path) == silent {
+		data, info, err := c.readAtMost(path, maxKnown)
+		lost := errors.Is(err, errSilent) || c.elsewhere(path) // with everything else in its folder
+		if errors.Is(err, fs.ErrNotExist) || lost && filepath.Dir(path) == silent {
 			continue
 		}
-		if errors.Is(err, errSilent) {
+		if lost {
 			silent = filepath.Dir(path)
 		}
 		why := ""

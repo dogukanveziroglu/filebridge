@@ -976,6 +976,30 @@ func TestVisitAnsweredQuestionIsNoReason(t *testing.T) {
 	})
 }
 
+// A question about a server key has expired, so the server is asked anew, and just then the user answers the old one. What the engine hears
+// after that is about the time before the answer. So the volume asks once more, or it would not show that there is another question.
+func TestVisitAnswerWhileTheServerIsAskedAnew(t *testing.T) {
+	ask := func(what string, limit time.Duration) error {
+		return &wire.Error{Code: wire.CodeTrustRequired, Message: what, Details: &wire.Details{Challenge: &wire.Challenge{ExpiresAt: time.Now().Add(limit)}}}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		b := newVisits(t)
+		defer b.Keep(at("c_1", ""))()
+		b.files.set(func() { b.takes = 3 * time.Second })
+		b.down(ask("the second key", time.Hour))
+		b.Past("c_1")(ask("the first key", 10*time.Second))
+		time.Sleep(11 * time.Second)
+		if n := b.count("folder c_1:"); n != 1 {
+			t.Fatalf("the server was asked %d times", n)
+		}
+		b.Recheck()
+		time.Sleep(time.Minute)
+		if reason := b.Shut(at("c_1", "")); reason == nil || reason.Message != "the second key" || b.count("folder c_1:") != 2 {
+			t.Errorf("after %d questions the volume shows %+v", b.count("folder c_1:"), reason)
+		}
+	})
+}
+
 // A volume shows a question that somebody has answered, although no program looks.
 func TestVisitGateOpensWithoutAProgram(t *testing.T) {
 	for code, act := range map[wire.Code]func(b *visits){

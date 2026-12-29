@@ -343,26 +343,26 @@ The Info window (permissions, metadata, bucket settings, CDN) is documented for 
 
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
-| M1 Online mode: read on demand, upload when the program finishes saving, keep nothing after disconnect | yes ([md-online]) | - | part: `mount/mount` (`cmd/mountlib/rc.go:49`). With no cache rclone cannot open a file for reading and writing at once (`vfs/vfs.md`), so a small disk cache is needed and must be cleared on disconnect | no | 2 |
+| M1 Online mode: read on demand, upload when the program finishes saving, keep nothing after disconnect | yes ([md-online]) | - | part: `mount/mount` (`cmd/mountlib/rc.go:49`). With no cache rclone cannot open a file for reading and writing at once (`vfs/vfs.md`), so a small disk cache is needed and must be cleared on disconnect | no: reading is built on Linux, and nothing of a file is kept on the disk (`TestVolume`), but the tests do not name the row yet. Missing: writing, macOS, Windows | 2 |
 | M2 Smart Synchronization mode: local cache, offline use, background upload, on a network volume | yes ([md-sync]) | - | part: `vfs_cache_mode=full` with write-back. Folder listings are kept in memory only, there is no offline pin and no conflict handling | no | 4 |
 | M3 Integrated mode on macOS (File Provider) | yes, version 5 ([md-integrated]) | - | nothing | no | 3 |
 | M4 Integrated mode on Windows (Cloud Files) | yes, version 5 ([md-integrated]) | - | nothing | no | 6 |
 | M5 Mode chosen per bookmark, with a default in the settings | yes ([md-ui]) | - | nothing | no | 4? |
 | M6 Clear message when the mode is changed: cached files are deleted and the folder moves | yes ([md-integrated], [md-prefs]) | - | nothing | no | 4? |
 | M7 Buffering switch: keep opened files until disconnect | yes ([md-prefs]) | - | full: `vfs_cache_mode` (`vfs/vfscommon/options.go:54`) | no | 2? |
-| M8 Several volumes at the same time | yes ([md-ui]) | - | full: `mount/listmounts` | no | 2 |
-| M9 Choose the mount folder (not in Integrated mode) | yes ([md-prefs]) | - | full: `mountPoint` | no | 2 |
-| M10 Volume named after the bookmark | yes ([md-ui]) | - | part: `volname`, Windows and macOS only (`cmd/mountlib/mount.go:132`); its effect on an NFS mount is unverified | no | 2 |
+| M8 Several volumes at the same time | yes ([md-ui]) | - | full: `mount/listmounts` | no: built on Linux (`TestVolumeAtStart`, `TestManyMountsAtOnce`), but the tests do not name the row yet. Missing: macOS, Windows | 2 |
+| M9 Choose the mount folder (not in Integrated mode) | yes ([md-prefs]) | - | full: `mountPoint` | no: built on Linux (`TestServicePlaces`), but the tests do not name the row yet. Missing: macOS, Windows | 2 |
+| M10 Volume named after the bookmark | yes ([md-ui]) | - | part: `volname`, Windows and macOS only (`cmd/mountlib/mount.go:132`); its effect on an NFS mount is unverified | no: built on Linux (`TestServiceNames`, `TestNameOfAVolumeIsNoOption`), but the tests do not name the row yet. Missing: macOS, Windows | 2 |
 | M160 Volume in the Finder sidebar, with an icon per service in Finder and Explorer | yes ([md-issues]); icons in 3.0.1 (changelog) | - | nothing | no | 2? |
 | M161 Choosing a connected bookmark in the menu shows its volume | yes ([md-ui]) | - | nothing | no | 2? |
 | M11 Fixed drive letter on Windows | yes ([md-ui]) | - | full: drive letter as mount point | no | 6 |
-| M12 Read-only volume | yes ([md-ui]) | - | full: `read_only` (`vfs/vfscommon/options.go:44`) | no | 2 |
-| M13 Reconnect volumes at sign-in (login item plus saved workspace) | yes ([md-prefs]) | - | nothing | no | 2 |
-| M14 Unmount or ask when the connection fails; option to stay mounted | yes ([md-online]) | - | nothing | no | 2? |
-| M162 Connect while the server cannot be reached and work with the cached files | yes ([md-compare]); fixes in 4.15.0 and 5.0.2 (changelog) | - | nothing: opening an `sftp` remote already needs the server (`backend/sftp/sftp.go:1638`), so the mount cannot start | no | 3 |
-| M15 Disconnect from the menu, from Finder or Explorer, or from the command line (`umount`, `net use`) | yes ([md-ui]) | - | part: `mount/unmount` covers our own menu; noticing an outside unmount is ours to test | no | 2 |
+| M12 Read-only volume | yes ([md-ui]) | - | full: `read_only` (`vfs/vfscommon/options.go:44`) | no: on Linux every volume is read-only so far (`TestVolume`). Missing: the choice, as soon as programs can write; macOS, Windows | 2 |
+| M13 Reconnect volumes at sign-in (login item plus saved workspace) | yes ([md-prefs]) | - | nothing | no: a volume can come back whenever the engine starts, also after a crash (`TestVolumeAtStart`, `TestVolumeOfAKilledEngine`). Missing: something that starts the engine at sign-in; macOS, Windows | 2 |
+| M14 Unmount or ask when the connection fails; option to stay mounted | yes ([md-online]) | - | nothing | no: on Linux a volume stays mounted, says what it waits for and goes on by itself (`TestVolumeOfAServerInTrouble`, `TestVolumeWithANewPassword`), but the tests do not name the row yet. Missing: the choice to unmount it; macOS, Windows | 2? |
+| M162 Connect while the server cannot be reached and work with the cached files | yes ([md-compare]); fixes in 4.15.0 and 5.0.2 (changelog) | - | nothing: opening an `sftp` remote already needs the server (`backend/sftp/sftp.go:1638`), so the mount cannot start | no: a volume can be mounted without its server (`TestVolumeAtStart`), but without the server there are no files | 3 |
+| M15 Disconnect from the menu, from Finder or Explorer, or from the command line (`umount`, `net use`) | yes ([md-ui]) | - | part: `mount/unmount` covers our own menu; noticing an outside unmount is ours to test | no: built on Linux, for the screens, the command line and other programs (`TestVolume`, `TestVolumeInBrowser`, `TestSomebodyElseUnmounts`), but the tests do not name the row yet. Missing: macOS, Windows, a menu | 2 |
 | M16 Connect by opening a bookmark file, also from a terminal | yes ([md-ui]) | yes | nothing | no | 5? |
-| M17 Quota shown as free disk space (SFTP, SMB, WebDAV, Nextcloud, ownCloud, Swift, Dropbox, Google Drive, OneDrive, SharePoint, DRACOON) | yes, server dependent ([features]) | - | full except DRACOON: `operations/about` and `Statfs` (`vfs/vfs.go:705`). SFTP uses `statvfs@openssh.com` or a shell command; the `space-available` extension is not used | no | 2 |
+| M17 Quota shown as free disk space (SFTP, SMB, WebDAV, Nextcloud, ownCloud, Swift, Dropbox, Google Drive, OneDrive, SharePoint, DRACOON) | yes, server dependent ([features]) | - | full except DRACOON: `operations/about` and `Statfs` (`vfs/vfs.go:705`). SFTP uses `statvfs@openssh.com` or a shell command; the `space-available` extension is not used | no: built on Linux and tried with SFTP and WebDAV (`TestSpace`), but the tests do not name the row yet. Missing: all others, macOS, Windows | 2 |
 | M18 Turn quota display off | yes ([md-connect]) | - | part: `vfs_disk_space_total_size` sets a fixed size | no | 2? |
 | M19 Warn and pause when less than 100 MB is free on the server | yes ([md-issues]) | - | nothing | no | 3? |
 | M20 Symbolic links on the server shown as links when the target is inside the volume | partial ([sftp]) | - | part: `vfs_links` stores links as `.rclonelink` files; it does not show real server links | no | 4? |
@@ -859,7 +859,7 @@ The engine is the same Go code everywhere. What differs is the shell around it.
 |---|---|---|---|---|---|
 | L10 Engine builds and runs, x86-64 and ARM64 | no | command line tool ([cli]) | full | no | 0 |
 | L11 Browser and transfer screens | no | no | nothing | no | 1 |
-| L12 Mount with FUSE | no | no | full: `mount/mount` with `mount` or `mount2` | no | 2 |
+| L12 Mount with FUSE | no | no | full: `mount/mount` with `mount` or `mount2` | no: built for reading, with a front of our own (`TestFilesAndFolders`, `TestVolume`), but the tests do not name the row yet. Missing: writing | 2 |
 | L13 Smart Synchronization mode | no | no | as in 2.1 | no | 4 |
 | L14 Integrated mode | no | no | nothing. Linux has no system function like File Provider that all desktops share; this file proposes to count Smart Synchronization as the answer on Linux | no | none: needs a decision |
 | L15 Badges and menu in GNOME Files, Dolphin and others | no | no | nothing | no | 4? |

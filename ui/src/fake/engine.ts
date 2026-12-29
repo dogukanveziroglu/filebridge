@@ -26,10 +26,12 @@ import type {
   NewFolder,
   NewImport,
   NewTransfer,
+  NewVolume,
   Provider,
   Session,
   Size,
   TrashFilter,
+  VolumeChange,
 } from '../engine/types'
 import type { HeldSession } from '../engine/session'
 import { fromHex, toHex } from '../lib/hex'
@@ -42,6 +44,7 @@ import { noFolder, sizeOf, wayOf } from './objects'
 import { FakeTransfers } from './transfers'
 import { FakeTrash } from './trash'
 import { type FakeNode, file, find, folder } from './tree'
+import { FakeVolumes } from './volumes'
 import { connections, type FakeConnection } from './world'
 
 const pageSize = 5_000
@@ -87,6 +90,7 @@ export class FakeEngine {
     warnings: [
       'The key that protects your connections is in a plain file. Anyone who can read that file can read your passwords.',
     ],
+    volumes: { problem: null, folder: '/home/user/filebridge' },
   }
   readonly connections: FakeConnection[] = connections()
   private readonly disk = {
@@ -120,6 +124,12 @@ export class FakeEngine {
     connections: () => this.connections,
     add: (entry, label, trusted) => this.addImported(entry, label, trusted),
   })
+  readonly volumes = new FakeVolumes({
+    connections: this.connections,
+    support: this.info.volumes,
+    reach: (connection) => this.reach(connection),
+    emit: (event, data) => this.emit(event, data),
+  })
   private readonly tickets = new Map<string, string | null>()
   private readonly sessions = new Map<string, Required<HeldSession>>() // by the token
   private readonly challenges = new Map<string, { challenge: Challenge; connection: FakeConnection }>()
@@ -151,9 +161,12 @@ export class FakeEngine {
     this.breakStreams()
   }
 
-  /** Lets the transfers go on by themselves. The result stops them. */
+  /** Lets the transfers go on by themselves, and tries the servers of the volumes. The result stops both. */
   run(): () => void {
-    const clock = setInterval(() => this.transfers.step(0.5), 500)
+    const clock = setInterval(() => {
+      this.transfers.step(0.5)
+      this.volumes.tell()
+    }, 500)
     return () => clearInterval(clock)
   }
 
@@ -289,6 +302,21 @@ export class FakeEngine {
       case 'POST /transfers/*/cancel':
       case 'POST /transfers/*/retry':
         return { status: 200, body: this.transfers.control(id, path[2] ?? '') }
+      case 'GET /volumes':
+        return { status: 200, body: this.volumes.list() }
+      case 'POST /volumes':
+        return { status: 201, body: this.addVolume(fields(body, 'connection', 'path', 'name', 'place', 'read_only', 'at_start') as Partial<NewVolume>) }
+      case 'GET /volumes/*':
+        return { status: 200, body: this.volumes.get(id) }
+      case 'PATCH /volumes/*':
+        return { status: 200, body: this.volumes.change(id, fields(body, 'name', 'place', 'at_start') as Partial<VolumeChange>) }
+      case 'DELETE /volumes/*':
+        this.volumes.remove(id)
+        return { status: 204 }
+      case 'POST /volumes/*/mount':
+        return { status: 200, body: await this.volumes.mount(id) }
+      case 'POST /volumes/*/unmount':
+        return { status: 200, body: await this.volumes.unmount(id, fields(body, 'force').force === true) }
       default:
     }
     throw new Failure('bad_request', 'no such route')
@@ -432,6 +460,7 @@ export class FakeEngine {
     if (options['client_id'] && options['client_id'] !== connection.options['client_id']?.value) delete connection.options['client_secret']
     for (const [name, value] of Object.entries(options)) connection.options[name] = isSecret(connection.type, name) ? { set: true } : { value }
     if (connection.fails?.[0] === 'remote_auth_failed') delete connection.fails
+    this.volumes.tell() // the engine tries at once after a new password
   }
 
   private remove(id: string, force: boolean): void {
@@ -441,12 +470,20 @@ export class FakeEngine {
       const names = dependents.map(({ label }) => `"${label}"`).join(', ')
       throw new Failure('in_use', `other connections are reached through this one: ${names}; delete them first`, { connections: dependents.map((each) => each.id) })
     }
+    const volumes = this.volumes.using(id)
+    if (volumes.length > 0) throw new Failure('in_use', 'this connection is used as a folder; unmount that first', { volumes })
     const transfer = this.transfers.using(id)
     if (transfer) throw new Failure('in_use', `the transfer ${transfer} uses this connection; cancel it or wait for its end`)
     const count = this.trash.countIn(id)
     if (count > 0 && !force) throw new Failure('in_use', `things that were deleted there are still in the trash: ${count}`)
     this.trash.forget(id)
+    this.volumes.forget(id)
     this.connections.splice(this.connections.indexOf(this.connection(id)), 1)
+  }
+
+  private addVolume(volume: Partial<NewVolume>): object {
+    checkPath(volume.path ?? '')
+    return this.volumes.create(volume)
   }
 
   private transfer(request: Record<string, unknown>): object {
@@ -595,6 +632,7 @@ export class FakeEngine {
     }
     this.challenges.delete(id)
     delete open.connection.key
+    this.volumes.tell()
   }
 
   private stream(signal: AbortSignal | null): ReadableStream<Uint8Array> {

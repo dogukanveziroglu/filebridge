@@ -49,6 +49,8 @@ func (b *Backend) EntryOf(ctx context.Context, o fs.Object, path string) wire.En
 // rightPart refuses the answer of a web server if it is another part of a file than somebody has asked for. rclone looks at that only
 // for webdav and onedrive. A server may also send the whole file at any time, for example because two servers have one address. Only
 // for a part from the start that is no error: whoever reads it sees whether it ends where it should.
+//
+// A length alone cannot say where a part begins. If the status and Content-Range disagree, read from the start instead.
 type rightPart struct{ next http.RoundTripper }
 
 func (p rightPart) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -57,16 +59,18 @@ func (p rightPart) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil || asked == "" {
 		return resp, err
 	}
-	switch resp.StatusCode {
-	case http.StatusPartialContent:
-	case http.StatusOK:
-		if strings.HasPrefix(asked, "bytes=0-") {
-			return resp, nil
-		}
-	default:
+	isPart := resp.StatusCode == http.StatusPartialContent
+	saysWhich := resp.Header.Get("Content-Range") != ""
+	switch {
+	case !isPart && resp.StatusCode != http.StatusOK:
 		return resp, nil
+	case isPart != saysWhich:
+		err = fs.ErrorRangeIgnored
+	case !isPart && strings.HasPrefix(asked, "bytes=0-"):
+		return resp, nil
+	default:
+		err = rest.CheckContentRange(resp, []fs.OpenOption{&fs.HTTPOption{Key: "Range", Value: asked}}, -1)
 	}
-	err = rest.CheckContentRange(resp, []fs.OpenOption{&fs.HTTPOption{Key: "Range", Value: asked}}, -1)
 	if err == nil {
 		return resp, nil
 	}

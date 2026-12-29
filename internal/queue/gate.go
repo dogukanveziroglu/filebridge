@@ -29,6 +29,8 @@ type gate struct {
 	next   time.Time
 	prober *run      // the step that tries at the moment
 	tried  time.Time // when the last one has begun with that
+	// An upload that began before the sign-in changed can still occupy the last connection.
+	oldProgress time.Time
 	// emptied is true if a transfer waits because nothing of it is at its target any more.
 	emptied bool
 	isRoom  bool // see roomAt
@@ -152,15 +154,16 @@ func (s *Service) ask(ctx context.Context, r *run, call func() error, connection
 	connections = slices.Compact(connections) // a copy within one connection
 	// An item needs several calls. Without this, each of those that are under way would send a
 	// wrong password with its next one.
-	for _, c := range connections {
-		if err := s.refused(r, c); err != nil {
-			s.mu.Lock()
-			r.stopped = s.gates[c]
-			s.mu.Unlock()
-			return held{err}
-		}
-	}
+	// Reserve the first try and record the sign-in it belongs to under the same lock. Otherwise a change in between
+	// can give another step the first try, and the old reply would count for the new password too.
 	s.mu.Lock()
+	if err := s.waitForTurn(ctx, r, connections); err != nil {
+		s.mu.Unlock()
+		if err == errInterrupted {
+			return err
+		}
+		return held{err}
+	}
 	began, isShared := s.rechecks, s.isShared(r, connections)
 	r.began = began
 	s.mu.Unlock()
@@ -193,6 +196,12 @@ func (s *Service) ask(ctx context.Context, r *run, call func() error, connection
 	if known := (*ConnectionError)(nil); !silent && errors.As(err, &known) {
 		at = known.Connection
 	} else if len(connections) > 1 || silent {
+		s.mu.Lock()
+		isOld := slices.ContainsFunc(connections, func(c string) bool { return s.isOutdated(began, c) })
+		s.mu.Unlock()
+		if isOld {
+			return held{err} // and whoever comes next finds out what is so now
+		}
 		// That can take long, and the user wants to know meanwhile.
 		s.stopFor(r, &gate{reason: s.payload(err)})
 		culprit, problem := s.culprit(ctx, r, connections, silent)
@@ -249,7 +258,7 @@ func (s *Service) culprit(ctx context.Context, r *run, connections []string, all
 	answers := make(chan answer, len(connections))
 	for _, c := range connections {
 		go func() {
-			err := s.refused(r, c)
+			err := s.refused(asking, r, c)
 			if err == nil {
 				_, err = s.files.List(asking, wire.Location{Connection: c})
 			}
@@ -276,16 +285,67 @@ func (s *Service) culprit(ctx context.Context, r *run, connections []string, all
 	return left[0], nil
 }
 
-// refused returns an error if another step has just found out that only the user can open a
-// connection. To ask once more could be one wrong password too many.
-func (s *Service) refused(r *run, connection string) error {
+// refused checks one extra request without changing the start of the main call.
+func (s *Service) refused(ctx context.Context, r *run, connection string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	g := s.gates[connection]
-	if g == nil || g.reason == nil || g.prober == r || !blocks(g.reason.Code) {
-		return nil
+	return s.waitForTurn(ctx, r, []string{connection})
+}
+
+// waitForTurn returns an error if another step has just found out that only the user can open one of these connections. To ask once more could be
+// one wrong password too many. And if the user has changed a connection while the step was at work, its next call can be the first one with
+// the new password. Then it tries that for all others, or waits for the one that is just doing so. If that one got no answer, the gate is shut
+// for a while, and as in closed nobody tries it before that is over. The caller holds the lock, which is released while waiting.
+func (s *Service) waitForTurn(ctx context.Context, r *run, connections []string) error {
+	for {
+		if ctx.Err() != nil {
+			return errInterrupted
+		}
+		turned, wait, now := s.turned.next, time.Duration(0), time.Now()
+		for _, c := range connections {
+			g := s.gates[c]
+			if g == nil || g.prober == r {
+				continue
+			}
+			if g.reason != nil && (blocks(g.reason.Code) || !s.answered[c] && g.prober == nil && now.Before(g.next)) {
+				r.stopped = g
+				return g.reason.AsError()
+			}
+			if g.prober != nil && !s.answered[c] {
+				wait = max(wait, quietLimit-now.Sub(g.prober.moved)) // as in closed
+			}
+		}
+		if wait <= 0 {
+			s.goesFirst(r, connections)
+			return nil
+		}
+		s.mu.Unlock()
+		select {
+		case <-turned:
+		case <-time.After(wait):
+		case <-ctx.Done():
+		}
+		s.mu.Lock()
 	}
-	return g.reason.AsError()
+}
+
+// goesFirst makes a step that is at work already the one that tries the connections where nobody has signed in yet as the user wants it now.
+// As in start, the others wait for it, also if the one before it was silent for too long. The caller holds the lock.
+func (s *Service) goesFirst(r *run, connections []string) {
+	now := time.Now()
+	for _, c := range connections {
+		if s.answered[c] {
+			continue
+		}
+		g := s.gates[c]
+		if g == nil {
+			g = &gate{next: now}
+			s.gates[c] = g
+		}
+		if g.prober != r {
+			g.prober, g.tried, r.moved = r, now, now
+		}
+	}
 }
 
 // open says that something works.
@@ -323,6 +383,24 @@ func (s *Service) worksSince(began uint64, connections ...string) {
 	}
 }
 
+// isOutdated reports whether the user has changed how a connection signs in since rechecks had this value. After a mount, that is still the
+// same. The caller holds the lock.
+func (s *Service) isOutdated(began uint64, connection string) bool {
+	return began < min(s.renewed[connection], s.rechecked[connection])
+}
+
+// advances is for the first thing that a step has done at its connections. A large file or folder is no reason to let the others wait until
+// it is done. If the step has signed in before the user has changed a connection or mounted something of it, somebody else has to try that
+// one. The caller holds the lock.
+func (s *Service) advances(r *run, alive []string) {
+	s.worksSince(r.began, r.gatesAt(alive)[1:]...)
+	for _, c := range alive {
+		if s.tries(r, c) && r.began < s.renewed[c] {
+			s.freed(s.gates[c])
+		}
+	}
+}
+
 // tries reports whether a step is the one that tries the gate of a connection. The caller holds the lock.
 func (s *Service) tries(r *run, connection string) bool {
 	g := s.gates[connection]
@@ -340,7 +418,11 @@ func (s *Service) freed(g *gate) {
 func (s *Service) showsLife(r *run, connections ...string) {
 	r.moved = time.Now()
 	for _, c := range connections {
-		s.heard[c] = r.moved
+		if !s.isOutdated(r.began, c) {
+			s.heard[c] = r.moved
+		} else if g := s.gates[c]; g != nil {
+			g.oldProgress = r.moved
+		}
 	}
 }
 
@@ -360,6 +442,9 @@ func (s *Service) shuts(r *run, connection string, err error, began uint64) bool
 		return false // it was opened since, and stays open
 	}
 	g := s.gates[connection]
+	if s.isOutdated(began, connection) || began < s.renewed[connection] && g != nil && g.prober != nil && g.prober != r {
+		return false // whoever comes next tries the sign-in of now, or somebody is just doing that
+	}
 	if g == nil {
 		g = &gate{isRoom: strings.HasPrefix(connection, roomAt)}
 		s.gates[connection] = g
@@ -374,9 +459,6 @@ func (s *Service) shuts(r *run, connection string, err error, began uint64) bool
 	isOnceMore := g.reason != nil && g.reason.Code == code && code == wire.CodeRemoteAuthFailed && last <= began
 	if g.reason != nil && g.prober != r && (g.next.IsZero() || !blocks(code)) && !isOnceMore {
 		return false // the step began before the gate was closed, so this is no news
-	}
-	if g.prober != nil && g.prober != r && began < s.renewed[connection] {
-		return false // it is about the sign-in from before the change, and somebody is just trying the new one
 	}
 	g.prober = nil
 	g.reason, g.since, g.rest = s.payload(err), time.Now(), 0
@@ -571,7 +653,7 @@ func (s *Service) Recheck() {
 		// What goes on from before has not signed in with the new key, see worksSince and Heard.
 		delete(s.answered, c)
 		s.renewed[c] = s.rechecks
-		if s.kept[c] > 0 && s.gates[c].prober == nil {
+		if s.kept[c] > 0 {
 			s.try(c, false) // for a volume, there may be no step that finds the next question
 		}
 	}
@@ -587,19 +669,19 @@ func (s *Service) Changed(connection string) {
 	delete(s.answered, connection)
 	s.recheck(connection)
 	s.renewed[connection] = s.rechecks
+	g := s.gates[connection]
+	if g != nil && g.prober != nil {
+		s.freed(g) // what it hears is about the sign-in from before, and an upload can go on for hours
+	}
 	if s.kept[connection] == 0 {
 		return
 	}
 	// A volume wants to know whether that is right. Its question is on its way when this returns, so whoever checks the connection right behind
-	// that finds it, see JustRefused. One from before the change has another answer, and nobody has to wait for it.
-	g := s.gates[connection]
+	// that finds it, see JustRefused.
 	if g == nil {
-		g = &gate{next: time.Now()}
-		s.gates[connection] = g
+		s.gates[connection] = &gate{next: time.Now()}
 	}
-	if g.prober == nil || g.prober.kind == visiting {
-		s.try(connection, false)
-	}
+	s.try(connection, false)
 }
 
 // recheck opens the gates of some connections for one try, because the user has done something about

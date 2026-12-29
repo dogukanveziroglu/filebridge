@@ -55,8 +55,8 @@ need() { # NAME TEST...
 	for test; do needed+=("$name $test"); done
 }
 
-# -count=1 because Go does not notice when a test that runs other programs has to run again.
-packages() { go test $RACE -count=1 -timeout 25m -v ${wrapper:+-exec "$wrapper"} "$@"; }
+# -count=1 because Go does not notice when a test that runs other programs has to run again. world is for the build too, see mounts.
+packages() { ${world:-} go test $RACE -count=1 -timeout 25m -v ${wrapper:+-exec "$wrapper"} "$@"; }
 
 # How long the longest tests need, in seconds of a processor for those of the queue. All others count as one or
 # two. This only decides who gets which test: if it is wrong, one computer is done later than the others.
@@ -97,11 +97,13 @@ TestEraseOnFTPFollowsNoLinkToTheTrash 20 TestTidyOnFTPGoesOn 20 TestEraseOnFTPWh
 '
 
 # share prints the tests of a folder that are for one of several computers, the longest first. Each test goes to
-# the computer that has the least to do so far. So every one goes somewhere, also if nobody has named it here.
+# the computer that has the least to do so far. So every one goes somewhere, also if nobody has named it here. The
+# programs with volumes are in the part "mounts".
 share() { # FOLDER NUMBER OF
-	local files
+	local files others='TestMain'
+	[ "$1" != internal/acceptance ] || others='TestMain|TestVolume.*'
 	files=$(go list -f '{{join .TestGoFiles " "}} {{join .XTestGoFiles " "}}' "./$1") || return 1
-	(cd "$1" && grep -hoE '^func Test([^a-z(][^(]*)?[(]' $files) | cut -c6- | tr -d '(' | grep -vx TestMain |
+	(cd "$1" && grep -hoE '^func Test([^a-z(][^(]*)?[(]' $files) | cut -c6- | tr -d '(' | grep -vxE "$others" |
 		SECONDS_OF=$seconds awk -v folder="$1:" '
 			BEGIN {
 				n = split(ENVIRON["SECONDS_OF"], word)
@@ -203,16 +205,53 @@ rcl_files() { # NUMBER OF
 	fi
 }
 
+# mounts has the tests that show a connection as a folder, first alone and then with the whole program. They mount only
+# where nobody else sees it: in a namespace of their own, in which they may do that without root and which leaves nothing
+# behind.
+#
+# In the CI they run a second time without it, because only there fusermount3 is a program with more rights, as for
+# people. AppArmor lets it mount below /tmp and not at every other place, so TEST_TMPDIR is not for them.
+mounts() {
+	local folder=./internal/volume/fusefront alone= world=
+	if linux && unshare -Urm true 2>/dev/null; then alone="unshare -Urm"; fi
+	if [ -n "${GITHUB_ACTIONS:-}" ]; then
+		# A world of its own begins with copies of all mounts, and as long as it has one, the mount does not end elsewhere. So these begin right
+		# now, before the tests of people below mount anything, and not when Go has built them.
+		world=$alone alone=
+	elif [ -n "$alone" ]; then
+		alone=${wrapper:+$wrapper }$alone
+	fi
+	wrapper=$alone start mounts packages $folder
+	linux || return 0
+	wrapper=$alone start mounts-programs packages -run '^TestVolume' ./internal/acceptance
+	local tests="TestFilesAndFolders TestNameOfAVolumeIsNoOption TestErrorsThatProgramsSee TestWhatTheKernelKeeps TestFolderOfWhichSomethingIsMissing \
+		TestEndedProgramIsGone TestProgramThatIsOnlyDisturbed TestProgramsThatCatchTheSignal TestProgramEndsWhileTheEngineIsStopped \
+		TestDeadEngine TestKilledWhileItMounts TestEngineThatAsksApart TestEngineStartsProgramsWithItsOwnFileOpen TestContentIsTheSame \
+		TestNobodyCanSayWhatIsMounted TestUnmountWhileProgramsUseTheFolder TestFolderBelowTheMount TestSomebodyElseUnmounts \
+		TestWeakFileWhileAnotherProgramReadsIt TestGitStartsNothing TestFolderWhileTheServerIsAway \
+		TestVolume TestVolumeFollowsTheServer TestVolumeOfAServerInTrouble TestVolumeOfAKilledEngine TestVolumeOfAnEngineKilledWhileItMounts \
+		TestVolumeWithANewPassword TestVolumeOfADeletedConnection TestVolumeAtStart TestVolumeInAMirror \
+		TestVolumeInABackup TestVolumeWithAMistakeInItsPath TestVolumeUnmountedFromInside"
+	need mounts $tests TestSomethingElseOnTop TestFolderOfAVolumeElsewhere TestAbortLeavesOthersAlone TestCleanUpLeavesOthersAlone \
+		TestContainerHasACopyOfTheMount TestSomethingElseAtThePlace TestCleanUpBelowAnotherMount TestProgramUsesTheVolumeAtItsSecondPlace
+	if [ -n "${GITHUB_ACTIONS:-}" ]; then
+		world='' wrapper='' FILEBRIDGE_TEST_MOUNTS=1 start people packages $folder
+		world='' wrapper='' FILEBRIDGE_TEST_MOUNTS=1 start people-programs packages -run '^TestVolume' ./internal/acceptance
+		need people $tests
+	fi
+}
+
 # others is everything that is in no other part, so a new package cannot be forgotten. That
 # includes the licence list (internal/licences).
 others() {
 	local all unformatted
 	unformatted=$(gofmt -l cmd internal) || exit 1
 	[ -z "$unformatted" ] || { echo "gofmt would change these files:" "$unformatted" >&2 && exit 1; }
-	all=$(go list ./... | grep -v -E '/(internal/(queue|state|acceptance|rcl)|cmd/filebridge)(/|$)') || exit 1
+	all=$(go list ./... | grep -v -E '/(internal/(queue|state|acceptance|rcl|volume/fusefront)|cmd/filebridge)(/|$)') || exit 1
 	start others packages $all
+	mounts
 	if linux; then
-		need others TestGnomeKeyring TestUnlock TestPlacesInTheWorldOfAnotherProgram TestPlacesThatAreMountedTwice
+		need others TestGnomeKeyring TestUnlock TestLogind TestPlacesInTheWorldOfAnotherProgram TestPlacesThatAreMountedTwice TestAnotherDiskAtThePlaceOfAVolume
 	elif [ -n "${FILEBRIDGE_TEST_KEYCHAIN:-}" ]; then
 		need others TestKeychain
 		# The program is built without cgo, the race detector needs it, and the calls into the
@@ -233,7 +272,7 @@ for part; do
 		"${name/-/_}" "$number" "$of"
 		;;
 	rcl) rcl_rest && rcl_files 1 1 ;;
-	state | rcl-rest | others) "${part/-/_}" ;;
+	state | rcl-rest | mounts | others) "${part/-/_}" ;;
 	*) echo "there is no part $part" >&2 && exit 2 ;;
 	esac
 done

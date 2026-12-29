@@ -1122,7 +1122,7 @@ func TestNewsFromBeforeAnUpdate(t *testing.T) {
 		b.finish(b.erase("a").ID)
 		b.prepare = func() {
 			b.prepare = nil
-			for _, statement := range slices.Concat(beforeObjects, beforeMoves, beforeNews, []string{"PRAGMA user_version = 4"}) {
+			for _, statement := range slices.Concat(beforeVolumes, beforeObjects, beforeMoves, beforeNews, []string{"PRAGMA user_version = 4"}) {
 				b.mustWrite(statement)
 			}
 			if err := b.db.Close(); err != nil {

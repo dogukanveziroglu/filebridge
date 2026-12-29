@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from '@playwright/test'
+import type { Transfer } from '../src/engine/types'
 import type { FakeNode } from '../src/fake/tree'
 
 // Copying, moving and deleting, with the fake engine. The unit tests know every case; these prove that a real browser
@@ -333,7 +334,7 @@ declare const fake: {
   delay: number
   transfers: {
     create: (request: unknown, bytesPerSecond?: number) => unknown
-    list: () => { id: string; operation: string }[]
+    list: () => Transfer[]
     restoreTrash: (ids: string[]) => { id: string }
     eraseTrash: (request: { ids: string[] }) => unknown
     control: (id: string, action: string) => unknown

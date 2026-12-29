@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"maps"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -39,6 +40,48 @@ func (b *bench) wantDoubt(id string) wire.TransferItem {
 		b.t.Errorf("got %+v, %+v", it, it.Error)
 	}
 	return it
+}
+
+// Nobody looks at the items of a cancelled transfer, so a warning says what nobody has found out. It is there too if somebody
+// cancels while the last try is under way.
+func TestCancelDuringTheLastTry(t *testing.T) {
+	for _, what := range []string{"move", "replace"} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t)
+				v := b.files.servers[there]
+				v.put("x", "old")
+				ids := make(chan string, 1)
+				cancel := sync.OnceFunc(func() {
+					if _, err := b.Cancel(t.Context(), <-ids); err != nil {
+						t.Error(err)
+					}
+				})
+				var id string
+				if what == "move" {
+					v.put("in/", "")
+					b.lose(1)
+					b.whenLogged("the end of a move is not known", cancel)
+					id = b.move(at(there, "in"), at(there, "x")).ID
+				} else {
+					b.files.servers[here].put("x", "new")
+					b.files.failing("second", 1000, errBadLuck)
+					b.files.before("look c_1:"+TrashName, func() error { cancel(); return nil }) // the last one, as both files are gone
+					id = b.create(wire.Replace, at(there, ""), at(here, "x")).ID
+					time.Sleep(time.Hour)
+					b.files.set(func() {
+						maps.DeleteFunc(v.files, func(_ string, d *data) bool { return d.text == "new" || d.text == "old" })
+					})
+				}
+				ids <- id
+				time.Sleep(time.Hour)
+				if tr := b.get(id); tr.State != wire.TransferCancelled || len(tr.Warnings) != 1 || !strings.HasPrefix(tr.Warnings[0], "Nobody knows whether") {
+					t.Errorf("it is %s, and says %q", tr.State, tr.Warnings)
+				}
+				b.wantDoubt(id)
+			})
+		})
+	}
 }
 
 // A program waits for new files in a folder and takes them away at once, and the next file has the old name

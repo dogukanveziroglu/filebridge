@@ -11,6 +11,7 @@ require (
 	github.com/ebitengine/purego v0.11.1
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/gofrs/flock v0.13.1
+	github.com/hanwen/go-fuse/v2 v2.11.0
 	github.com/internxt/rclone-adapter v0.2.0
 	github.com/jlaffaye/ftp v0.2.5-0.20261123020948-2ec04ba41be0
 	github.com/koofr/go-httpclient v0.0.0-20240520111329-e20f8f203988

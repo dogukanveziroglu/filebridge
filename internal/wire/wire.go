@@ -40,6 +40,8 @@ type Engine struct {
 	StartedAt     time.Time `json:"started_at"`
 	Store         string    `json:"store"`
 	Warnings      []string  `json:"warnings"`
+	// Volumes says whether this computer can show connections as folders.
+	Volumes VolumeSupport `json:"volumes"`
 }
 
 // ProviderSummary is one row of GET /v1/providers.

@@ -1,0 +1,429 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/api"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/store"
+	"github.com/dogukanveziroglu/filebridge/internal/volume"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// This file joins the volumes to the rest of the engine. See docs/design/volumes.md, section 6.
+
+var (
+	_ api.Volumes  = volumes{}
+	_ volume.Files = (*ownFiles)(nil)
+)
+
+func (c *realCore) openVolumes(logger *slog.Logger, mounts string) (*volume.Service, error) {
+	return volume.Open(context.Background(), volume.Config{
+		DB:     c.db,
+		Files:  c.files,
+		Gates:  c.queue,
+		Front:  c.front,
+		Logger: logger,
+		Folder: volumesFolder(),
+		Mounts: mounts,
+		Left:   c.left,
+		Shown:  rcl.PathToDisk,
+		Listed: rcl.PathFromDisk,
+		Label: func(id string) (string, error) {
+			connection, err := c.Get(id)
+			return connection.Label, err
+		},
+		MayUse: c.files.mayShow,
+		Shows:  c.shows,
+		Locked: c.locked,
+	})
+}
+
+// locked implements volume.Config.Locked.
+func (c *realCore) locked() error {
+	switch c.files.store.State() {
+	case store.Ready:
+		return nil
+	case store.Uninitialised:
+		return wire.Errorf(wire.CodeStoreUninitialised, "there is no store with the connections yet")
+	case store.Locked:
+		return wire.Errorf(wire.CodeStoreLocked, "the store with the connections is locked")
+	case store.WrongKey:
+		return wire.Errorf(wire.CodeStoreWrongKey, "the key does not fit the store with the connections")
+	default:
+		return wire.Errorf(wire.CodeStoreDamaged, "the store with the connections cannot be used")
+	}
+}
+
+// volumesFolder is where a volume is if nobody names another place, or "" if this user has no home folder.
+func volumesFolder() string {
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return ""
+	}
+	return filepath.Join(home, "filebridge")
+}
+
+// shows implements volume.Config.Shows. No connection can be built on a folder of this computer yet.
+func (c *realCore) shows(at wire.Location) (onDisk string, err error) {
+	if err := checkPath("path", at.Path); err != nil {
+		return "", err
+	}
+	if at.Path != "" && strings.Contains("/"+at.Path+"/", "//") {
+		return "", wire.Errorf(wire.CodeBadRequest, "the path must not contain empty names, or begin or end with /").WithField("path")
+	}
+	if at.Connection != wire.LocalID && c.files.store.State() != store.Ready {
+		return "", nil // to ask once more could be one more question for the user. Whoever looks into the folder hears of it.
+	}
+	connection, err := c.Get(at.Connection)
+	if err != nil {
+		return "", err
+	}
+	if connection.Type == "local" {
+		return "", wire.Errorf(wire.CodeBadRequest, "These files are on this computer already.").WithField("connection")
+	}
+	return "", checkFiles("connection", connection)
+}
+
+// volumes are those of the engine for the API.
+type volumes struct {
+	*volume.Service
+	core *realCore
+}
+
+// Volumes returns the volumes for the API.
+func (c *realCore) Volumes() api.Volumes { return volumes{c.volumes, c} }
+
+// Create implements api.Volumes. No connection is deleted while a volume begins to use it.
+func (v volumes) Create(ctx context.Context, n wire.NewVolume) (wire.Volume, error) {
+	v.core.using.RLock()
+	defer v.core.using.RUnlock()
+	if _, err := v.core.Get(n.Connection); err != nil {
+		return wire.Volume{}, err
+	}
+	return v.Service.Create(ctx, n)
+}
+
+// Mount implements api.Volumes, like Create.
+func (v volumes) Mount(ctx context.Context, id string) (wire.Volume, error) {
+	v.core.using.RLock()
+	defer v.core.using.RUnlock()
+	return v.Service.Mount(ctx, id)
+}
+
+// VolumeSupport says whether this computer can show volumes, and where they would be.
+func (c *realCore) VolumeSupport() wire.VolumeSupport {
+	support := wire.VolumeSupport{Folder: volumesFolder()}
+	if err := c.front.Problem(); err != nil {
+		support.Problem = refusal(err)
+	}
+	return support
+}
+
+// shown are the volumes of this engine. Nobody here may ask the system about something in one that is mounted: the engine would wait for
+// itself, and if it ended in that moment, nothing could end it. Before they are opened, there are none.
+type shown struct {
+	mu      sync.RWMutex // held while they are opened, because the first ones are mounted at once
+	volumes *volume.Service
+}
+
+func (s *shown) open(how func() (*volume.Service, error)) (all *volume.Service, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.volumes, err = how()
+	return s.volumes, err
+}
+
+func (s *shown) all() *volume.Service {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.volumes
+}
+
+// behind is volume.Service.Behind.
+func (s *shown) behind() func(path string) (v wire.Volume, at wire.Location, ok bool) {
+	if all := s.all(); all != nil {
+		return all.Behind()
+	}
+	return nil
+}
+
+// mayEnter returns a function for questions of one moment. It refuses a path of this computer that leads into a volume, with inVolume.
+func (s *shown) mayEnter() func(path string) error {
+	behind := s.behind()
+	return func(path string) error {
+		if behind == nil {
+			return nil
+		}
+		if v, _, ok := behind(path); ok {
+			return errInVolume(v)
+		}
+		return nil
+	}
+}
+
+// holds is volume.Service.Holds.
+func (s *shown) holds(folder string) (v wire.Volume, ok bool) {
+	if all := s.all(); all != nil {
+		return all.Holds(folder)
+	}
+	return wire.Volume{}, false
+}
+
+// mayOpen refuses a path of this computer that a connection would open, see rcl.Config.
+func (s *shown) mayOpen(path string) error {
+	behind := s.behind()
+	if behind == nil {
+		return nil
+	}
+	if full, err := filepath.Abs(path); err == nil { // rclone takes one that is not from the folder of the engine
+		path = full
+	}
+	if v, _, ok := behind(path); ok {
+		return wire.Errorf(wire.CodeBadRequest, "%s is in the folder that shows “%s”. A connection cannot use something there, because filebridge would wait for itself. Choose something on this computer.", path, v.Name)
+	}
+	return nil
+}
+
+// inVolume is the error of ownFiles for a path in a volume. Unlike the places of the engine, not even a look is allowed there.
+type inVolume struct{ err *wire.Error }
+
+func (e inVolume) Error() string { return e.err.Error() }
+func (e inVolume) Unwrap() error { return e.err }
+
+func isInVolume(err error) bool {
+	_, ok := errors.AsType[inVolume](err)
+	return ok
+}
+
+func errInVolume(v wire.Volume) error {
+	if v.State == wire.VolumeOff {
+		return inVolume{wire.Errorf(wire.CodeBadRequest, "This is the folder of “%s”, which is not mounted. Mount it, or use its connection.", v.Name)}
+	}
+	return inVolume{wire.Errorf(wire.CodeBadRequest, "“%s” is a server that filebridge shows here. Copy it from its connection.", v.Name)}
+}
+
+// turned is a path of this computer that is in a volume.
+type turned struct {
+	volume wire.Volume
+	at     wire.Location // at the server
+	isAll  bool          // the folder of the volume itself
+}
+
+// findShown looks which of some paths of a connection are in a volume. The others are not in the result, and neither is anything if the
+// connection does not lead to a disk of this computer. A path in one that is off is an error, inVolume.
+func (o *ownFiles) findShown(ctx context.Context, connection string, paths ...string) (map[string]turned, error) {
+	behind := o.shown.behind()
+	if behind == nil {
+		return nil, nil
+	}
+	type result struct {
+		all map[string]turned
+		error
+	}
+	found := make(chan result, 1)
+	err := o.named(ctx, connection, paths, func(_ context.Context, names []string) error {
+		all := map[string]turned{}
+		for i, name := range names {
+			v, at, ok := behind(name)
+			if !ok {
+				continue
+			}
+			if v.State == wire.VolumeOff {
+				found <- result{nil, errInVolume(v)}
+				return nil
+			}
+			at.Path = asListed(at.Path, len(v.Path), paths[i])
+			all[paths[i]] = turned{v, at, at.Path == v.Path}
+		}
+		found <- result{all, nil}
+		return nil
+	})
+	select {
+	case r := <-found:
+		return r.all, r.error
+	default:
+		return nil, err
+	}
+}
+
+// asListed returns a path of a server with the names of another path that leads to the same place, as far as both have the same names there.
+// On a disk, the character ／ and a slash in a name look alike, and a client has the name from the list of the server. The first names of
+// the path, up to a length, stay as they are.
+func asListed(path string, first int, other string) string {
+	names, others := strings.Split(path, "/"), strings.Split(other, "/")
+	for at := len(path); at > first && len(names) > 0 && len(others) > 0; names, others = names[:len(names)-1], others[:len(others)-1] {
+		name, listed := names[len(names)-1], others[len(others)-1]
+		if rcl.PathToDisk(name) != rcl.PathToDisk(listed) {
+			break
+		}
+		at -= len(name) + len("/")
+		start := max(at+len("/"), 0)
+		path = path[:start] + listed + path[start+len(name):]
+	}
+	return path
+}
+
+// outside returns an error if one of some paths of a connection is in a volume.
+func (o *ownFiles) outside(ctx context.Context, connection string, paths ...string) error {
+	found, err := o.findShown(ctx, connection, paths...)
+	for _, one := range found {
+		return errInVolume(one.volume)
+	}
+	return err
+}
+
+// mayShow refuses a place of the engine as that of a volume.
+func (o *ownFiles) mayShow(_ context.Context, place string) error {
+	now, err := o.look()
+	if err == nil {
+		err = now.mayUse(place)
+	}
+	for _, own := range o.places() { // one that is not there for now, such as a key file on a disk, would be looked for in the volume
+		if here, rest := follow(own, func(fs.FileInfo) {}); own != "" && isWithin(filepath.Join(here, rest), place) {
+			err = wire.Errorf(wire.CodeBadRequest, "above a place of the engine")
+		}
+	}
+	if wire.CodeOf(err) == wire.CodeBadRequest {
+		return wire.Errorf(wire.CodeBadRequest, "The engine of filebridge keeps its own files in or below %s, or this leads to another place than it says. Choose another folder.", place)
+	}
+	return err
+}
+
+// turn gives a transfer the places at the server for what it copies out of a volume, so nothing goes through the kernel, and the copy has
+// the proof and the speed of one from the connection. It refuses everything else in a volume. Without an answer of a disk, it leaves the
+// request as it is: ownFiles asks again before each step.
+func (c *realCore) turn(ctx context.Context, n *wire.NewTransfer) error {
+	onlyRead := func(field string, v wire.Volume) error {
+		connection := v.Name
+		if known, err := c.Get(v.Connection); err == nil {
+			connection = known.Label
+		}
+		return wire.Errorf(wire.CodeBadRequest, "This folder shows “%s”, and can only be read. Choose the connection “%s” instead.", v.Name, connection).WithField(field)
+	}
+	find := func(field, connection string, paths ...string) (map[string]turned, error) {
+		found, err := c.files.findShown(ctx, connection, paths...)
+		if off, ok := errors.AsType[inVolume](err); ok {
+			return nil, off.err.WithField(field)
+		}
+		// One more look into a locked store could be one more window that asks for a password.
+		if locked := c.locked(); locked != nil && wire.CodeOf(err) == wire.CodeOf(locked) {
+			return nil, err
+		}
+		return found, nil
+	}
+	if n.Target != nil {
+		found, err := find("target", n.Target.Connection, n.Target.Path)
+		if err != nil {
+			return err
+		}
+		if one, ok := found[n.Target.Path]; ok {
+			return onlyRead("target", one.volume)
+		}
+	}
+	paths := map[string][]string{} // by connection
+	for _, source := range n.Sources {
+		paths[source.Connection] = append(paths[source.Connection], source.Path)
+	}
+	sources := append([]wire.Source(nil), n.Sources...) // those of the caller stay as they are
+	for connection, all := range paths {
+		found, err := find("sources", connection, all...)
+		if err != nil {
+			return err
+		}
+		for i := range sources {
+			one, ok := found[sources[i].Path]
+			switch {
+			case !ok || n.Sources[i].Connection != connection:
+			case n.Operation == wire.OperationMove || n.Operation == wire.OperationDelete:
+				return onlyRead("sources", one.volume)
+			case one.isAll:
+				return wire.Errorf(wire.CodeBadRequest, "This is all of “%s”. Choose what you need in it.", one.volume.Name).WithField("sources")
+			default:
+				sources[i].Location = one.at
+			}
+		}
+	}
+	n.Sources = sources
+	return nil
+}
+
+// findSoon is ownFiles.findShown for a call for which somebody waits. A disk that does not answer has as much time as a server.
+func (c *realCore) findSoon(ctx context.Context, id, path string) (map[string]turned, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return c.files.findShown(ctx, id, path)
+}
+
+// Files implements api.Backend. The list of a folder in a volume comes from the server, with the paths of this computer.
+func (c *realCore) Files(ctx context.Context, id, path string) (wire.Listing, error) {
+	if checkPath("path", path) != nil { // which says the same to everybody
+		return c.listShown(ctx, id, path)
+	}
+	found, err := c.findSoon(ctx, id, path)
+	if err != nil {
+		return wire.Listing{}, err
+	}
+	one, ok := found[path]
+	if !ok {
+		return c.listShown(ctx, id, path)
+	}
+	listing, err := c.listShown(ctx, one.at.Connection, one.at.Path)
+	for i, entry := range listing.Entries {
+		name := entry.Path[strings.LastIndex(entry.Path, "/")+1:]
+		listing.Entries[i] = rcl.WithPath(entry, strings.TrimPrefix(path+"/"+name, "/"))
+	}
+	return listing, err
+}
+
+// notInVolume refuses a path at which somebody wants to change something. The error is about the field path.
+func (c *realCore) notInVolume(ctx context.Context, id, path string) error {
+	found, err := c.findSoon(ctx, id, path)
+	if one, ok := found[path]; ok {
+		return wire.Errorf(wire.CodeBadRequest, "This folder shows “%s”, and can only be read.", one.volume.Name).WithField("path")
+	}
+	return err
+}
+
+// Delete refuses while a transfer uses the connection, or a volume that is not off, also with force: programs can have files open there.
+func (c *realCore) Delete(id string, force bool) error {
+	// To wait for the lock would keep every new transfer waiting too, until the last mount is done. That can take long.
+	for !c.using.TryLock() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	defer c.using.Unlock()
+	if c.volumes == nil {
+		return c.Service.Delete(id, force)
+	}
+	all, err := c.volumes.Of(id)
+	if err != nil {
+		return err
+	}
+	var on []string
+	name := ""
+	for _, v := range all {
+		if v.State != wire.VolumeOff {
+			on, name = append(on, v.ID), v.Name
+		}
+	}
+	if len(on) > 0 {
+		inUse := wire.Errorf(wire.CodeInUse, "this connection is shown as the folder “%s”; unmount it first", name)
+		inUse.Details = &wire.Details{Volumes: on}
+		return inUse
+	}
+	if err := c.Service.Delete(id, force); err != nil {
+		return err
+	}
+	if err := c.volumes.Forget(context.Background(), id); err != nil {
+		return errors.Join(wire.Errorf(wire.CodeInternal, "the connection is deleted, but its folders on this computer are still in the list"), err)
+	}
+	return nil
+}

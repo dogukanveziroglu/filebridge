@@ -1,6 +1,6 @@
 import type { EngineClient } from '../../engine/client'
 import { toEngineError } from '../../engine/errors'
-import type { Size } from '../../engine/types'
+import type { Entry, Size } from '../../engine/types'
 import { formatBytes, formatCount, plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
 import type { Picked } from './requests'
@@ -36,7 +36,7 @@ const nothingBegins = new Set([
 ])
 
 /**
- * Adds up what a deletion or a move would mean, by asking the engine for each folder. Of the files it asks for one only,
+ * Adds up what a deletion or a move would mean, by asking the engine for each folder. Of the files it asks for a few only,
  * because the list has their sizes. If nothing is copied, that is the answer for all. What cannot be done is left to the
  * transfer, which says it for each thing. Only if nothing else is chosen, the reason is the answer. If the service does not
  * say how much something is, the user has to know that. The others would only wait for the same service.
@@ -51,16 +51,23 @@ export async function sizeOfAll(
   const good = rows.filter(({ problem }) => problem === null).map(({ entry }) => entry)
   const files = good.filter(({ kind }) => kind === 'file')
   const folders = good.filter(({ kind }) => kind === 'folder')
+  const answers: Size[] = [] // for files
   let sum: Size | null = null
+  let over = 0 // how many of the requests can be too many
   let refused: Size | null = null
+  let unknown: string | undefined
   const began = performance.now()
-  for (const { path, kind } of [...files, ...folders]) {
-    const isFile = kind === 'file'
-    if (isFile && sum !== null) continue // the first one stands for all
+  for (const { path, kind, size: listed } of [...inOrder(files), ...folders]) {
+    const known = kind === 'file' && listed !== null ? askedFor(answers, listed) : null
+    if (known !== null && listed !== null) {
+      sum = plus(sum, { ...nothing, objects: 1, bytes: listed, requests: known.most })
+      over += known.most - known.least
+      continue
+    }
     if (performance.now() - began > patience) {
       // What was refused so far says nothing about the others, for which nobody has asked yet.
-      if (sum === null) return { ...nothing, complete: false, unknown: 'counting it takes too long' }
-      sum = { ...sum, complete: false }
+      if (sum === null) unknown = 'counting it takes too long'
+      sum = plus(sum, { ...nothing, complete: false })
       break
     }
     let size: Size
@@ -69,7 +76,11 @@ export async function sizeOfAll(
     } catch (err) {
       const { code, message } = toEngineError(err)
       if (signal.aborted || nothingBegins.has(code)) throw err
-      if (code !== 'path_not_found') return { ...(sum ?? nothing), complete: false, unknown: message }
+      if (code !== 'path_not_found') {
+        unknown = message
+        sum = plus(sum, { ...nothing, complete: false })
+        break
+      }
       size = { ...nothing, refused: { code, message, retryable: false } }
     }
     if (size.refused !== null) {
@@ -77,21 +88,53 @@ export async function sizeOfAll(
       continue
     }
     if (size.way !== 'copy') return size
-    const before: Size = sum ?? { ...size, objects: 0, bytes: 0, requests: 0 }
-    sum = {
-      ...size,
-      objects: before.objects + (isFile ? files.length : size.objects),
-      bytes: before.bytes + (isFile ? files.reduce((all, each) => all + (each.size ?? 0), 0) : size.bytes),
-      requests: before.requests + size.requests * (isFile ? files.length : 1),
-      complete: before.complete && size.complete,
-    }
+    // Otherwise the list is old, or the service leaves out the sizes in it. Then all files have 0 bytes there, also the one
+    // that is really empty. So that one stands for others only after a list has said the size of another file.
+    if (kind === 'file' && size.bytes === listed && (size.bytes > 0 || answers.length > 0)) answers.push(size)
+    sum = plus(sum, size)
     onCounted(sum)
   }
-  return sum ?? refused ?? nothing
+  if (sum === null) return refused ?? nothing
+  // What was not counted to the end is "at least" that much, so nothing in it may be too much.
+  return { ...sum, requests: sum.complete ? sum.requests : sum.requests - over, ...(unknown !== undefined && { unknown }) }
 }
 
 /** Before anything was counted. */
 export const nothing: Size = { way: 'copy', objects: 0, bytes: 0, complete: true, requests: 0, refused: null }
+
+const plus = (sum: Size | null, { objects, bytes, complete, requests }: Size): Size => {
+  const before = sum ?? nothing
+  return {
+    ...before,
+    objects: before.objects + objects,
+    bytes: before.bytes + bytes,
+    complete: before.complete && complete,
+    requests: before.requests + requests,
+  }
+}
+
+/** The largest file, the smallest one, and then the others from the largest one on. So the engine is asked about the fewest of them. */
+function inOrder(files: readonly Entry[]): Entry[] {
+  const sorted = files.toSorted((a, b) => (b.size ?? Infinity) - (a.size ?? Infinity) || 0)
+  return [...sorted.slice(0, 1), ...sorted.slice(1).slice(-1), ...sorted.slice(1, -1)]
+}
+
+/**
+ * How many requests a file takes at most and at least by the answers for others, or null if the engine has to be asked. A
+ * large file is copied in parts, and each part is a request. So a larger file never takes fewer of them. Its number is good
+ * enough for all with at least half of its size, and if a smaller one takes as many, for all between the two.
+ */
+function askedFor(answers: readonly Size[], bytes: number): { most: number; least: number } | null {
+  let above: Size | null = null
+  let below: Size | null = null
+  for (const one of answers) {
+    if (one.bytes >= bytes && (above === null || one.bytes < above.bytes)) above = one
+    if (one.bytes <= bytes && (below === null || one.bytes > below.bytes)) below = one
+  }
+  const least = below?.requests ?? 0
+  if (above === null || (above.bytes / 2 > bytes && above.requests > least)) return null
+  return { most: Math.max(above.requests, least), least }
+}
 
 /** Whether the user has to say yes first. What nobody could count to the end can be as large as anything. */
 export function isMuch({ way, objects, requests, complete }: Size): boolean {

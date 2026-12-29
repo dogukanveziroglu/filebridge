@@ -44,6 +44,7 @@ type fake struct {
 	imports fakeImports
 	size    wire.Size
 	sized   []string // the arguments of the last Size
+	support wire.VolumeSupport
 	err     error
 }
 
@@ -57,7 +58,7 @@ func (f *fake) wait(ctx context.Context) error {
 }
 
 func (f *fake) Engine() wire.Engine {
-	return wire.Engine{API: 1, Warnings: []string{"cannot save " + password}}
+	return wire.Engine{API: 1, Warnings: []string{"cannot save " + password}, Volumes: f.support}
 }
 func (f *fake) Stop()                             { f.stopped = true }
 func (f *fake) Providers() []wire.ProviderSummary { return nil }
@@ -102,17 +103,19 @@ func (f *fake) Trust(ctx context.Context, challenge, decision string) error {
 type fixture struct {
 	*fake
 	queue   *fakeQueue
+	volumes *fakeVolumes
 	handler http.Handler
 	log     bytes.Buffer
 }
 
 func newFixture() *fixture {
-	f := &fixture{fake: &fake{}, queue: &fakeQueue{}}
+	f := &fixture{fake: &fake{}, queue: &fakeQueue{}, volumes: &fakeVolumes{}}
 	redactor := redact.New()
 	redactor.Add(password)
 	f.handler = New(Config{
 		Backend:     f.fake,
 		Transfers:   f.queue,
+		Volumes:     f.volumes,
 		Credentials: []Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: []byte("key")}},
 		Address:     address,
 		Logger:      slog.New(redactor.Handler(slog.NewTextHandler(&f.log, &slog.HandlerOptions{Level: slog.LevelDebug}))),

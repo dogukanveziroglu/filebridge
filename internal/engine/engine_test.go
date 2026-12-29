@@ -41,6 +41,10 @@ func (f *fakeCore) Warnings() []string { return f.warnings }
 
 func (f *fakeCore) Transfers() api.Transfers { return fakeTransfers{} }
 
+func (f *fakeCore) Volumes() api.Volumes { return fakeVolumes{} }
+
+func (f *fakeCore) VolumeSupport() wire.VolumeSupport { return wire.VolumeSupport{} }
+
 func (f *fakeCore) StoreOpened() {
 	if f.opened != nil {
 		close(f.opened)
@@ -84,7 +88,7 @@ func start(t *testing.T, ctx context.Context, opts Options, c *fakeCore) (wire.E
 	ready, done := make(chan wire.Engine, 1), make(chan error, 1)
 	opts.Ready = func(info wire.Engine) { ready <- info }
 	go func() {
-		done <- run(ctx, opts, func(cfg rcl.Config, _ string, _ func() []string) (core, error) {
+		done <- run(ctx, opts, func(cfg rcl.Config, _, _ string, _ func() []string) (core, error) {
 			c.store = cfg.Store
 			return c, nil
 		})
@@ -309,7 +313,7 @@ func TestSecondEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = run(t.Context(), Options{Dirs: dirs}, func(rcl.Config, string, func() []string) (core, error) {
+	err = run(t.Context(), Options{Dirs: dirs}, func(rcl.Config, string, string, func() []string) (core, error) {
 		t.Error("the second engine started rclone")
 		return &fakeCore{}, nil
 	})
@@ -334,7 +338,7 @@ func TestSecondEngineWithTheSameRuntimeFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = run(t.Context(), Options{Dirs: second}, func(rcl.Config, string, func() []string) (core, error) {
+	err = run(t.Context(), Options{Dirs: second}, func(rcl.Config, string, string, func() []string) (core, error) {
 		t.Error("the second engine started rclone")
 		return &fakeCore{}, nil
 	})
@@ -360,7 +364,7 @@ func TestSecondEngineWithAnotherRuntimeFolder(t *testing.T) {
 	if err := errors.Join(second.Create(), second.WriteRuntime(wire.RuntimeFile{API: 1, PID: 4711})); err != nil {
 		t.Fatal(err)
 	}
-	err := run(t.Context(), Options{Dirs: second}, func(rcl.Config, string, func() []string) (core, error) {
+	err := run(t.Context(), Options{Dirs: second}, func(rcl.Config, string, string, func() []string) (core, error) {
 		t.Error("the second engine started rclone")
 		return &fakeCore{}, nil
 	})
@@ -384,7 +388,7 @@ func TestSecondEngineWithTheSameStateFolder(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second) // or an engine that starts would run for ever
 	defer cancel()
-	err := run(ctx, Options{Dirs: second}, func(rcl.Config, string, func() []string) (core, error) {
+	err := run(ctx, Options{Dirs: second}, func(rcl.Config, string, string, func() []string) (core, error) {
 		t.Error("the second engine started rclone")
 		return &fakeCore{}, nil
 	})
@@ -404,7 +408,7 @@ func TestOneFolderForEverything(t *testing.T) {
 	dirs := tempDirs(t)
 	dirs.Runtime = dirs.Config
 	info, _ := start(t, t.Context(), Options{Dirs: dirs}, &fakeCore{})
-	err := run(t.Context(), Options{Dirs: dirs}, func(rcl.Config, string, func() []string) (core, error) {
+	err := run(t.Context(), Options{Dirs: dirs}, func(rcl.Config, string, string, func() []string) (core, error) {
 		t.Error("the second engine started rclone")
 		return &fakeCore{}, nil
 	})
@@ -484,7 +488,7 @@ func TestFailedStartLeavesNothingBehind(t *testing.T) {
 		t.Fatal(err)
 	}
 	failure := errors.New("broken")
-	err := run(t.Context(), Options{Dirs: dirs}, func(rcl.Config, string, func() []string) (core, error) { return nil, failure })
+	err := run(t.Context(), Options{Dirs: dirs}, func(rcl.Config, string, string, func() []string) (core, error) { return nil, failure })
 	if !errors.Is(err, failure) {
 		t.Errorf("got %v, want %v", err, failure)
 	}
@@ -637,5 +641,32 @@ func TestLockFilesArePrivate(t *testing.T) {
 		if mode := info.Mode().Perm(); mode&0o077 != 0 && os.PathSeparator == '/' {
 			t.Errorf("%s has mode %v", path, mode)
 		}
+	}
+}
+
+// An engine that was killed can be unable to end. The next one frees it, and only then.
+func TestLockAfterAnEngineThatCannotEnd(t *testing.T) {
+	dirs := tempDirs(t)
+	if err := dirs.Create(); err != nil {
+		t.Fatal(err)
+	}
+	last, err := lock(dirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lockSoon(t.Context(), dirs, func() bool { return false }); !errors.Is(err, ErrAlreadyRunning) {
+		t.Errorf("next to an engine that lives: %v", err)
+	}
+	unlock, err := lockSoon(t.Context(), dirs, func() bool {
+		time.AfterFunc(100*time.Millisecond, last)
+		return true
+	})
+	if err != nil {
+		t.Fatalf("after the end of the last one: %v", err)
+	}
+	defer unlock()
+	start := time.Now()
+	if _, err := lockSoon(t.Context(), dirs, func() bool { return true }); !errors.Is(err, ErrAlreadyRunning) || time.Since(start) < freeLimit {
+		t.Errorf("one that still does not end: %v after %v", err, time.Since(start))
 	}
 }

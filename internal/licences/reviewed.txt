@@ -106,6 +106,7 @@ github.com/google/uuid                                         BSD-3-Clause     
 github.com/googleapis/enterprise-certificate-proxy             Apache-2.0                                d6940caf235948dc
 github.com/googleapis/gax-go/v2                                BSD-3-Clause                              42b3768296760ffb
 github.com/gorilla/schema                                      BSD-3-Clause                              cf93eff78172ddd9
+github.com/hanwen/go-fuse/v2                                   BSD-3-Clause                              d28695e019745c6f
 github.com/hashicorp/go-cleanhttp                              MPL-2.0                                   d7f22ad0d9c77ba8
 github.com/hashicorp/go-retryablehttp                          MPL-2.0                                   ba4d77e1fd8da6a8
 github.com/hashicorp/go-uuid                                   MPL-2.0                                   42955fdbcc31a9b9

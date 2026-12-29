@@ -45,7 +45,7 @@ func TestImportFromTheFilesOfRcloneAndSSH(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "")
 	log, connections := &syncLog{}, store.NewMemory()
 	c, err := startCore(rcl.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir(), Store: connections, Redactor: redact.New(),
-		Logger: slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug}))}, t.TempDir(), func() []string { return nil })
+		Logger: slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug}))}, t.TempDir(), "", func() []string { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

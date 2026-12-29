@@ -442,7 +442,7 @@ func (b *builder) keep(e *entry, c raw) (pinned ssh.PublicKey) {
 // isGone reports whether a file is not on this computer, for a path that says exactly where it would be.
 func (c computer) isGone(path string) bool {
 	path = c.expand(path)
-	if !filepath.IsAbs(path) || elsewhere(path) {
+	if !filepath.IsAbs(path) || c.elsewhere(path) {
 		return false
 	}
 	_, err := stat(path)

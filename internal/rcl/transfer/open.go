@@ -348,7 +348,8 @@ type sftpFile struct {
 	*rcl.SFTPFile
 	b     *rcl.Backend
 	now   wire.Entry
-	first []byte // the last part
+	first []byte // the last part, which begins at from
+	from  int64
 }
 
 func (f *sftpFile) close(err error) { f.Done(err) }
@@ -372,9 +373,40 @@ func isLonger(now, seen wire.Entry) bool {
 		now.MTime != nil && seen.MTime != nil && !now.MTime.Before(*seen.MTime)
 }
 
-func (f *sftpFile) part(ctx context.Context, from, to int64) ([]byte, error) {
+// isStillThere returns nil if the file has not changed since the last look. If it has only become longer, the last part has to be the
+// same one too: most programs that write a file anew begin at its start.
+func (f *sftpFile) isStillThere(ctx context.Context) error {
+	was := f.now
+	now, err := f.look(was)
+	if err != nil {
+		return err
+	}
+	rcl.Progress(ctx)
+	if !isSame(f.b.Fs, now, was) {
+		return errIsAnother
+	}
+	if !isLonger(f.now, was) {
+		return nil
+	}
+	again, err := f.read(ctx, f.from, f.from+int64(len(f.first)))
+	if err == nil && !bytes.Equal(again, f.first) {
+		return errIsAnother
+	}
+	return err
+}
+
+func (f *sftpFile) read(ctx context.Context, from, to int64) ([]byte, error) {
 	defer rcl.Progress(ctx)
+	part := make([]byte, to-from)
+	if n, err := f.ReadAt(part, from); int64(n) < to-from {
+		return nil, endedEarly(to-from-int64(n), err)
+	}
+	return part, nil
+}
+
+func (f *sftpFile) part(ctx context.Context, from, to int64) ([]byte, error) {
 	if from == to {
+		defer rcl.Progress(ctx)
 		// Some systems have files that are made when somebody reads them, and say that these are empty.
 		if n, err := f.ReadAt(make([]byte, 1), from); n > 0 && from == 0 {
 			return nil, errTooLong
@@ -383,56 +415,52 @@ func (f *sftpFile) part(ctx context.Context, from, to int64) ([]byte, error) {
 		}
 		return nil, nil
 	}
-	part := make([]byte, to-from)
-	if n, err := f.ReadAt(part, from); int64(n) < to-from {
-		return nil, endedEarly(to-from-int64(n), err)
+	part, err := f.read(ctx, from, to)
+	if err != nil {
+		return nil, err
 	}
-	f.first = part
-	return part, nil
+	f.first, f.from = part, from
+	return part, f.isStillThere(ctx) // somebody can have written into it since it was opened
 }
 
 func (f *sftpFile) rest(ctx context.Context, from int64, to *inTurn) error {
 	// The first part can be from a moment ago, and most programs write into a file while it has its name.
-	first, was := f.first, f.now
-	f.first = nil
-	now, err := f.look(was)
-	if err != nil {
+	if err := f.isStillThere(ctx); err != nil {
 		return err
-	}
-	if !isSame(f.b.Fs, now, was) {
-		return errIsAnother
-	}
-	if isLonger(f.now, was) {
-		// Most programs that write a file anew begin at its start, and then this part is another one.
-		if again, err := f.part(ctx, from-int64(len(first)), from); err != nil {
-			return err
-		} else if !bytes.Equal(again, first) {
-			return errIsAnother
-		}
-		f.first = nil
 	}
 	if _, err := f.Seek(from, io.SeekStart); err != nil {
 		return err
 	}
-	_, err = f.WriteTo(toStream{ctx, to})
+	w := &toStream{ctx: ctx, to: to}
+	_, err := f.WriteTo(w)
 	switch {
-	case to.left == 0:
-		return nil
+	case w.last != nil:
+		if err := f.isStillThere(ctx); err != nil {
+			return err
+		}
+		_, err := to.Write(w.last)
+		return err
 	case errors.Is(err, volume.ErrRests):
 		return volume.ErrRests
 	}
 	return endedEarly(to.left, err)
 }
 
-// toStream is an inTurn for what has just come from the server.
+// toStream is an inTurn for what has just come from the server. It keeps the last bytes: they have to wait until somebody has seen that the
+// file is still the same one.
 type toStream struct {
-	ctx context.Context
-	to  *inTurn
+	ctx  context.Context
+	to   *inTurn
+	last []byte
 }
 
-func (w toStream) Write(p []byte) (int, error) {
+func (w *toStream) Write(p []byte) (int, error) {
 	rcl.Progress(w.ctx)
-	return w.to.Write(p)
+	if int64(len(p)) < w.to.left {
+		return w.to.Write(p)
+	}
+	w.last = bytes.Clone(p[:w.to.left])
+	return len(w.last), io.ErrShortWrite
 }
 
 // alive tells the runtime of everything that comes from the server.
@@ -471,6 +499,7 @@ type foundFile struct {
 type underLens struct {
 	fs.Object
 	file  *foundFile
+	size  int64        // before the first part: rclone takes the size of an answer for that of the file if the server does not say more
 	leave func() error // ends the last part
 }
 
@@ -485,6 +514,9 @@ func (o *underLens) Open(ctx context.Context, options ...fs.OpenOption) (io.Read
 		if err := o.file.isStillThere(ctx); err != nil {
 			return nil, err
 		}
+	}
+	if _, isPage := o.Object.(*http.Object); isPage {
+		fs.FixRangeOption(options, o.size) // a lens can leave the end of a part out, and then nobody knows how long the answer has to be
 	}
 	in, err := rcl.OpenAlone(ctx, o.Object, options...)
 	if err != nil {
@@ -522,7 +554,7 @@ func findFile(ctx context.Context, b *rcl.Backend, path string) (*foundFile, err
 		return nil, err
 	}
 	f.stamp, _, f.hasHash = stamp(ctx, b, o)
-	rcl.Below(o, func(o fs.Object) fs.Object { return &underLens{Object: o, file: f} })
+	rcl.Below(o, func(o fs.Object) fs.Object { return &underLens{Object: o, file: f, size: o.Size()} })
 	return f, nil
 }
 
@@ -654,6 +686,35 @@ func (f *foundFile) canJump(ctx context.Context) (bool, error) {
 // isSingle reports whether nothing can be asked while the server sends content.
 func (f *foundFile) isSingle() bool { return f.ftp != nil || f.b.IsSingle() }
 
+// readPart keeps errors that come with the last bytes. io.ReadFull would turn a clean EOF one byte short into the same error
+// that a broken HTTP response can return at exactly that point.
+func readPart(in io.Reader, p []byte) (n int, err error) {
+	for n < len(p) && err == nil {
+		var more int
+		more, err = in.Read(p[n:])
+		n += more
+	}
+	if err == io.EOF {
+		err = nil
+	}
+	return n, err
+}
+
+func checkEnd(in io.Reader, err error) error {
+	if err == nil {
+		var extra [1]byte
+		var n int
+		n, err = io.ReadFull(in, extra[:])
+		if n > 0 {
+			return errTooLong
+		}
+	}
+	if err == io.EOF {
+		return nil
+	}
+	return err
+}
+
 func (f *foundFile) part(ctx context.Context, from, to int64) (part []byte, err error) {
 	size := *f.now.Size
 	if from == size && from > 0 {
@@ -669,21 +730,24 @@ func (f *foundFile) part(ctx context.Context, from, to int64) (part []byte, err 
 	}
 	// Only a part that ends exactly at its end is certainly the right one: a server that ignores the range sends the whole file.
 	part = make([]byte, to-from+1)
-	n, err := io.ReadFull(alive{ctx, in}, part)
+	n, err := readPart(alive{ctx, in}, part)
 	switch {
-	case err == nil && isWhole:
+	case err != nil || int64(n) < to-from:
+		_ = in.Close()
+		if int64(n) < to-from {
+			return nil, endedEarly(to-from-int64(n), err)
+		}
+		return nil, err
+	case n == len(part) && isWhole:
 		_ = in.Close()
 		return nil, errTooLong
-	case err == nil && from == 0:
+	case n == len(part) && from == 0:
 		f.in = joined{io.MultiReader(bytes.NewReader(part[n-1:]), in), in}
-	case err == nil:
+	case n == len(part):
 		_ = in.Close()
 		return f.fromStart(ctx, from, to)
 	default:
 		closeErr := in.Close()
-		if int64(n) < to-from || !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-			return nil, endedEarly(to-from-int64(n), err)
-		}
 		if f.ftp != nil && closeErr != nil {
 			return nil, closeErr
 		}
@@ -721,8 +785,15 @@ func (f *foundFile) fromStart(ctx context.Context, from, to int64) ([]byte, erro
 		return nil, endedEarly(from-n, err)
 	}
 	part := make([]byte, to-from)
-	if n, err := io.ReadFull(alive{ctx, in}, part); err != nil {
+	if n, err := readPart(alive{ctx, in}, part); int64(n) < to-from {
 		return nil, endedEarly(to-from-int64(n), err)
+	} else if err != nil {
+		return nil, err
+	}
+	if to == *f.now.Size {
+		if err := checkEnd(in, nil); err != nil {
+			return nil, err
+		}
 	}
 	if f.isSingle() {
 		if to < *f.now.Size {
@@ -762,14 +833,19 @@ func (f *foundFile) rest(ctx context.Context, from int64, to *inTurn) error {
 	for to.left > 0 {
 		n, err := alive{ctx, f.in}.Read(block)
 		if int64(n) >= to.left {
-			// The last bytes have to wait until it is certain that they are the last ones.
-			if more, _ := io.ReadFull(f.in, make([]byte, 1)); more > 0 || int64(n) > to.left {
+			// The last bytes have to wait until it is certain that they are the last ones, and that nobody has written into the file
+			// since the server has begun to send.
+			if int64(n) > to.left {
 				return errTooLong
 			}
-			if err = nil; isSingle {
-				if err := errors.Join(f.stop(), f.isStillThere(ctx)); err != nil {
-					return err
-				}
+			if err = checkEnd(f.in, err); err != nil {
+				return err
+			}
+			if isSingle {
+				err = f.stop()
+			}
+			if err = errors.Join(err, f.isStillThere(ctx)); err != nil {
+				return err
 			}
 		}
 		if _, writeErr := to.Write(block[:n]); writeErr != nil {
@@ -794,6 +870,9 @@ func (f *foundFile) isStillThere(ctx context.Context) error {
 	}
 	switch f.b.Fs.(type) {
 	case *http.Fs:
+		if f.isRunning.Load() {
+			break // somebody can have written into it since that answer
+		}
 		// The answer with the content has described the file too.
 		if now := f.b.EntryOf(ctx, f.o, f.path); !isSame(f.b.Fs, now, f.now) {
 			return errIsAnother
