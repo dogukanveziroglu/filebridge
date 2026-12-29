@@ -128,7 +128,7 @@ func (f *front) mount(v volume.View, m volume.Mount) (_ *mounted, err error) {
 		},
 	})
 	if err != nil {
-		now.device.close()
+		now.device.close() // go-fuse has closed file itself, and its number can belong to somebody else by now
 		return nil, wire.Errorf(wire.CodeMountUnavailable, "This computer cannot show a server at %s: %s", m.Place, textOf(err, f.away(m.Place)))
 	}
 	apart(func() { err = askFirst(m.Place) })

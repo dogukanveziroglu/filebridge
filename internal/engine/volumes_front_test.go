@@ -242,6 +242,23 @@ func TestFilesOfAVolume(t *testing.T) {
 	}
 }
 
+// After a link, ".." leads to the folder above its target. A key file is followed as the system does it, and not as its path looks.
+func TestKeyFileBehindALink(t *testing.T) {
+	n := newShownNAS(t)
+	if err := errors.Join(os.Mkdir(n.home+"/a", 0o700), os.Symlink(n.home+"/filebridge", n.home+"/a/link")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(n.home + "/a")
+	const inVolume = "link/../filebridge/NAS/key"
+	for path, isRefused := range map[string]bool{
+		inVolume: true, n.home + "/a/" + inVolume: true, n.home + "/filebridge/NAS/key": true, "link/../key": false, "key": false,
+	} {
+		if err := n.Service.MayOpen(path); (wire.CodeOf(err) == wire.CodeBadRequest) != isRefused || !isRefused && err != nil {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+}
+
 // The user sees that the connection does not work. So nobody may say that its folder does, although no program has looked yet.
 func TestCheckShutsTheGate(t *testing.T) {
 	n := newShownNAS(t)

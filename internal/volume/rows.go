@@ -52,13 +52,14 @@ func readRows(ctx context.Context, db *state.DB, where string) (all []row, err e
 	return all, err
 }
 
-// save writes a new volume, or the new values of one. It leaves alone whether a volume is mounted, because that can change meanwhile.
-func (s *Service) save(r row) error {
+// save writes a new volume, or the new values of one. It leaves alone whether a volume is mounted, because that can change meanwhile, unless
+// alsoMounted says that this is known.
+func (s *Service) save(r row, alsoMounted bool) error {
 	return s.write(`INSERT INTO volumes (id, connection, path, name, name_key, place, ours, read_only, at_start, mounted, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET name = excluded.name, name_key = excluded.name_key, place = excluded.place, ours = excluded.ours,
-			at_start = excluded.at_start`,
-		r.id, r.connection, r.path, r.name, nameKey(r.name), r.place, r.isOurs, r.isReadOnly, r.atStart, r.mounted, r.createdAt.UnixMilli())
+			at_start = excluded.at_start, mounted = iif(?, excluded.mounted, mounted)`,
+		r.id, r.connection, r.path, r.name, nameKey(r.name), r.place, r.isOurs, r.isReadOnly, r.atStart, r.mounted, r.createdAt.UnixMilli(), alsoMounted)
 }
 
 // write does not end with a request: what has happened on the disk has to be written down, also if nobody waits for it any more.

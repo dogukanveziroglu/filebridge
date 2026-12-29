@@ -445,8 +445,15 @@ func (s *Setup) step(ctx context.Context, at position) (*fs.ConfigOut, error) {
 	if isNew {
 		params = maps.Clone(s.typed)
 	}
+	files := params
+	if !isNew { // what was typed at the beginning can be in a folder that is mounted since
+		files = rc.Params{}
+		for _, option := range s.provider.Options {
+			files[option.Name], _ = s.r.config.GetValue(s.section, option.Name)
+		}
+	}
 	err := s.r.ask(ctx, s.provider, func(ctx context.Context) (err error) {
-		if err := s.r.mayRead(s.provider, params); err != nil {
+		if err := s.r.mayRead(s.provider, files); err != nil {
 			return err
 		}
 		out, err = config.CreateRemote(ctx, s.section, s.provider.Name, params, config.UpdateRemoteOpt{

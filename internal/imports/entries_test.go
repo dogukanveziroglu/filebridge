@@ -2,6 +2,7 @@ package imports
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -291,6 +292,16 @@ func TestCertificateFile(t *testing.T) {
 	w.write(".ssh/id-cert.pub", "x")
 	if e := w.entry(wire.ImportSSH, c); e.Options["pubkey_file"].Value == "" {
 		t.Errorf("got %+v", e)
+	}
+	w.computer.mayOpen = func(path string) error {
+		if strings.HasSuffix(path, "-cert.pub") {
+			return errors.New("in a volume")
+		}
+		return nil
+	}
+	e = w.entry(wire.ImportSSH, c)
+	if _, there := e.Options["pubkey_file"]; there || len(e.Notes) != 1 || !strings.Contains(e.Notes[0].Message, "in a folder that shows one") {
+		t.Errorf("in a folder that shows a server: %+v", e)
 	}
 }
 

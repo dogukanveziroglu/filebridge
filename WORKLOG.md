@@ -976,3 +976,11 @@
 - **Checks** Linux FUSE and acceptance tests passed, including a killed engine, wrong password and a mirror. The UI built, type checks and lint passed, 1,468 UI tests, 69 browser tests with the fake engine and nine with the built engine passed. The SMB restart case passed ten times with the race detector.
 - **Platforms** Built for Linux and macOS on amd64 and arm64, and Windows on amd64. The mount was exercised on Linux only.
 - **Files** `internal/queue/{gate,gate_test,visit}.go` and the Linux mount changes above.
+
+## 2026-12-30 00:38 — Mounted folders: four small points of the review
+- **A key file behind a link:** after a link, ".." leads to the folder above its target. The engine looked at the path as it is written, so such a path could lead it into a folder that it shows itself. It follows the path as the system does now.
+- **A setup that takes a while:** the file with a key was only looked at when it was typed. If its folder is mounted before the next question, the engine would have read from itself. It looks each time now.
+- **Not at each start any more:** for a folder that had not come back after a crash, this was written down in two steps. After an error in the second one, the engine and its database said different things. It is one step now.
+- **An import** said "there is no such file" about a certificate in a mounted folder. It says now that filebridge uses no file from there.
+- **Result:** `TestKeyFileBehindALink`, `TestSetupWithAFileInAVolume`, `TestServiceTurnedOffAfterACrash` and `TestCertificateFile` fail without it.
+- **Files:** `internal/engine/volumes.go`, `internal/rcl/questions.go`, `internal/volume/{rows,service}.go`, `internal/imports/keys.go`

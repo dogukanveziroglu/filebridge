@@ -10,9 +10,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -253,6 +255,28 @@ func TestSignInsDoNotMix(t *testing.T) {
 		if got, want := u.Query().Get("scope"), "https://www.googleapis.com/auth/"+scope; got != want {
 			t.Errorf("%s asks for %s", scope, got)
 		}
+	}
+}
+
+// The file with a key was typed at the beginning. While the user answers the questions, its folder becomes one that the engine shows itself.
+func TestSetupWithAFileInAVolume(t *testing.T) {
+	testcloud.HoldPort(t)
+	cloud := useCloud(t)
+	r, _ := testRuntime(t, nil)
+	key := filepath.Join(t.TempDir(), "key.json")
+	var isShown atomic.Bool
+	r.mayOpen = func(path string) error {
+		if path == key && isShown.Load() {
+			return wire.Errorf(wire.CodeBadRequest, "in a volume")
+		}
+		return nil
+	}
+	s := begin(t, r, cloud, store.Connection{Type: "drive", Options: map[string]string{"service_account_file": key}}, false)
+	s.must(wire.DraftQuestion)
+	isShown.Store(true)
+	s.answer("true")
+	if e := wantCode(t, s.err, wire.CodeBadRequest); e.Details == nil || e.Details.Field != "service_account_file" {
+		t.Errorf("got %+v", e)
 	}
 }
 

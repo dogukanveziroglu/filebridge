@@ -144,7 +144,11 @@ func (b *builder) checkSSH(e *entry, c found.Connection) {
 	if path := e.options["pubkey_file"]; path != "" && !b.computer.isFile(b.computer.expand(path)) {
 		delete(e.options, "pubkey_file")
 		e.view.Notes = slices.DeleteFunc(e.view.Notes, func(n wire.ImportNote) bool { return n.Field == "pubkey_file" })
-		e.note(found.LeftOut, "pubkey_file", "The certificate %s is left out: there is no such file on this computer.", path)
+		why := "there is no such file on this computer"
+		if b.computer.elsewhere(b.computer.expand(path)) {
+			why = "filebridge uses no file that is on another computer, or in a folder that shows one"
+		}
+		e.note(found.LeftOut, "pubkey_file", "The certificate %s is left out: %s.", path, why)
 	}
 	b.chooseKey(e, c)
 	path, pem := e.options["key_file"], e.options["key_pem"]

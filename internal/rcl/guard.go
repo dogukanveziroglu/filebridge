@@ -365,7 +365,7 @@ func (r *Runtime) mayOpenFile(provider string, option fs.Option, value string) e
 	return wire.AboutField(r.mayOpen(path), option.Name)
 }
 
-// mayRead asks for all files of the options that somebody has just entered. Some providers read one before a backend is opened, and only
+// mayRead asks for all files of the options of a setup. Some providers read one before a backend is opened, and only
 // then the guard would come.
 func (r *Runtime) mayRead(provider *fs.RegInfo, typed map[string]any) error {
 	for _, option := range provider.Options {

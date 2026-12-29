@@ -395,7 +395,7 @@ func (s *Service) Create(ctx context.Context, n wire.NewVolume) (wire.Volume, er
 		return wire.Volume{}, err
 	}
 	// The row comes first: after a crash, the engine knows that the folder is its own.
-	if err := s.save(r); err != nil {
+	if err := s.save(r, true); err != nil {
 		return wire.Volume{}, err
 	}
 	if err := s.makeOwn(r); err != nil {
@@ -555,10 +555,12 @@ func (s *Service) Change(ctx context.Context, id string, c wire.VolumeChange) (w
 		}
 		s.removeOwn(old)
 	}
-	err = s.save(r)
+	givenUp := old.atStart && !r.atStart && old.mounted && state == wire.VolumeOff // it did not come back after a crash, see Unmount
+	r.mounted = old.mounted && !givenUp
+	err = s.save(r, givenUp)
 	if err == nil && isMoved {
 		if err = s.makeOwn(r); err != nil {
-			err = errors.Join(err, s.save(old))
+			err = errors.Join(err, s.save(old, givenUp))
 		}
 	}
 	if err != nil {
@@ -567,13 +569,11 @@ func (s *Service) Change(ctx context.Context, id string, c wire.VolumeChange) (w
 		}
 		return wire.Volume{}, err
 	}
-	if old.atStart && !r.atStart && old.mounted && state == wire.VolumeOff { // it did not come back after a crash, see Unmount
-		if err := s.setMounted(v, false); err != nil {
-			return wire.Volume{}, err
-		}
-	}
 	s.mu.Lock()
 	v.name, v.place, v.isOurs, v.atStart = r.name, r.place, r.isOurs, r.atStart
+	if givenUp {
+		v.mounted = false
+	}
 	if isMoved {
 		v.reason, v.isMissed = nil, false // they are about the old place
 	} else if old.atStart && !r.atStart {

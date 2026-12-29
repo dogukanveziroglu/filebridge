@@ -184,8 +184,10 @@ func (s *shown) mayOpen(path string) error {
 	if behind == nil {
 		return nil
 	}
-	if full, err := filepath.Abs(path); err == nil { // rclone takes one that is not from the folder of the engine
-		path = full
+	if !filepath.IsAbs(path) { // rclone takes it from the folder of the engine
+		if here, err := os.Getwd(); err == nil {
+			path = here + string(filepath.Separator) + path // as it stands: after a link, ".." leads somewhere else than it seems
+		}
 	}
 	if v, _, ok := behind(path); ok {
 		return wire.Errorf(wire.CodeBadRequest, "%s is in the folder that shows “%s”. A connection cannot use something there, because filebridge would wait for itself. Choose something on this computer.", path, v.Name)
