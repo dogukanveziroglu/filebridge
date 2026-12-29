@@ -829,12 +829,14 @@ func (x *relocation) each(n int, ask func(i int) (note func(), err error)) error
 // lookAgainAfter is how long the first pause is before a look at what has changed, or what the service does not show yet.
 var lookAgainAfter = time.Second
 
+func (x *relocation) pause(ctx context.Context, n int) error { return pause(ctx, x.s.stop, n) }
+
 // pause waits, each time twice as long as before.
-func (x *relocation) pause(ctx context.Context, n int) error {
+func pause(ctx context.Context, stop <-chan struct{}, n int) error {
 	select {
 	case <-time.After(lookAgainAfter << (n - 1)):
 		return nil
-	case <-x.s.stop:
+	case <-stop:
 		return errStopped
 	case <-ctx.Done():
 		return context.Cause(ctx)

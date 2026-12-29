@@ -154,6 +154,7 @@ const (
 	Hollow         // it gets 200 with an error inside, and nothing has happened; services do that with long copies
 	Late           // the connection ends without an answer, and it is done when somebody calls Deliver
 	Hangs          // nothing happens until the client gives up
+	OneBusy        // a DeleteObjects gets 200, and SlowDown for its first key, which stays; everything else is Busy then
 )
 
 // Server is a running server. All methods can be called at any time, also from the function of Fail.
@@ -171,6 +172,7 @@ type Server struct {
 	late     []func()                 // needs the lock
 	locked   map[string]chan struct{} // the keys of uploads, see LocksUploads; closed at the end
 	ended    chan struct{}
+	oneBusy  bool // the request that runs has this fault
 }
 
 // Start starts a server that ends with the test.

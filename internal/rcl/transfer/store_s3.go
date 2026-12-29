@@ -1137,7 +1137,15 @@ func (s *bucket) step(first stored) int {
 // others for now, and has answered. If it isOnItsWay, some can still go. refused has no name of which a version waits for its answer,
 // because it is about all versions of a name.
 func (s *bucket) remove(ctx context.Context, all []stored) (markers map[string]string, refused map[string]error, err error) {
-	markers, refused = map[string]string{}, map[string]error{}
+	markers, refused, _, err = s.hide(ctx, all)
+	return markers, refused, err
+}
+
+// hide is remove for those who have to know about each object whether it can have a marker, also if the answer names none.
+// touched has those to which something has happened, or can have, by key. Of all others the service has said that nothing has, or
+// no request was sent for them.
+func (s *bucket) hide(ctx context.Context, all []stored) (markers map[string]string, refused map[string]error, touched map[string]bool, err error) {
+	markers, refused, touched = map[string]string{}, map[string]error{}, map[string]bool{}
 	state := s.shared()
 	defer func() {
 		if len(markers) > 0 {
@@ -1156,7 +1164,10 @@ func (s *bucket) remove(ctx context.Context, all []stored) (markers map[string]s
 		}
 	}
 	if len(together) > 0 {
-		_, err := s.removeMany(ctx, together, markers, refused)
+		kept, err := s.removeMany(ctx, together, markers, refused)
+		for _, o := range together { // without kept, the answer is about the request as a whole
+			touched[o.key] = !kept[o.key] && (kept != nil || isOnItsWay(err))
+		}
 		switch {
 		case err == nil:
 		case isForbidden(err):
@@ -1166,8 +1177,8 @@ func (s *bucket) remove(ctx context.Context, all []stored) (markers map[string]s
 		case isUnknown(err):
 			// Perhaps the server only knows them one by one. The first one tells, before all others get the same answer.
 			first := together[0]
-			if err := s.removeEach(ctx, together[:1], markers, refused); err != nil {
-				return markers, refused, err
+			if err := s.removeEach(ctx, together[:1], markers, refused, touched); err != nil {
+				return markers, refused, touched, err
 			}
 			if why := refused[first.key]; isUnknown(why) {
 				for _, o := range together {
@@ -1178,15 +1189,16 @@ func (s *bucket) remove(ctx context.Context, all []stored) (markers map[string]s
 				alone = append(alone, together[1:]...)
 			}
 		case outcomeOf(err) != isBusy || len(alone) == 0:
-			return markers, refused, err
+			return markers, refused, touched, err
 		default:
-			return markers, refused, cmp.Or(s.removeEach(ctx, alone, markers, refused), err)
+			return markers, refused, touched, cmp.Or(s.removeEach(ctx, alone, markers, refused, touched), err)
 		}
 	}
-	return markers, refused, s.removeEach(ctx, alone, markers, refused)
+	return markers, refused, touched, s.removeEach(ctx, alone, markers, refused, touched)
 }
 
-// removeMany also returns which objects the service has kept. Without an ETag there is no condition.
+// removeMany also returns which objects the service has certainly kept, or nil if it has not said anything about each of them.
+// Without an ETag there is no condition.
 func (s *bucket) removeMany(ctx context.Context, all []stored, markers map[string]string, refused map[string]error) (kept map[string]bool, err error) {
 	list, isByVersion := make([]types.ObjectIdentifier, len(all)), map[string]bool{}
 	for i, o := range all {
@@ -1213,7 +1225,7 @@ func (s *bucket) removeMany(ctx context.Context, all []stored, markers map[strin
 	open := map[string]bool{}
 	for _, e := range out.Errors {
 		key, code := aws.ToString(e.Key), aws.ToString(e.Code)
-		kept[key] = true
+		kept[key] = !slices.Contains([]string{"", "InternalError", "UnknownError"}, code) // which can also come after the deletion
 		switch outcomeOfCode(0, code) {
 		case isRefused:
 			refused[key] = rcl.Said(&smithy.GenericAPIError{Code: code, Message: aws.ToString(e.Message)})
@@ -1226,8 +1238,8 @@ func (s *bucket) removeMany(ctx context.Context, all []stored, markers map[strin
 }
 
 // removeEach is removeMany with a request for each object. Where nobody knows that the server looks at the condition, each one
-// goes right after a look.
-func (s *bucket) removeEach(ctx context.Context, all []stored, markers map[string]string, refused map[string]error) error {
+// goes right after a look. For touched see hide.
+func (s *bucket) removeEach(ctx context.Context, all []stored, markers map[string]string, refused map[string]error, touched map[string]bool) error {
 	var mu sync.Mutex
 	var failed error
 	open := map[string]int{} // how many versions of a name have no answer that counts
@@ -1241,13 +1253,16 @@ func (s *bucket) removeEach(ctx context.Context, all []stored, markers map[strin
 			for o := range next {
 				marker, err := s.removeOne(ctx, o)
 				mu.Lock()
-				if !isPassing(err) {
+				isAnother := errors.Is(err, errAnother) // the next list shows it
+				if isAnother || !isPassing(err) {
 					open[o.key]--
 				}
+				touched[o.key] = err == nil || isOnItsWay(err) && !isAnother
 				switch f := outcomeOf(err); {
+				case isAnother:
 				case f == isDone && marker != "":
 					markers[o.key] = marker
-				case f == isRefused && !errors.Is(err, errAnother):
+				case f == isRefused:
 					refused[o.key] = err
 				case isPassing(err) && (failed == nil || isOnItsWay(err) && !isOnItsWay(failed)): // the caller has to hear of that one
 					failed = err
@@ -1274,7 +1289,7 @@ func (s *bucket) removeEach(ctx context.Context, all []stored, markers map[strin
 	return failed
 }
 
-// removeOne returns the id of the marker that it has set, if any.
+// removeOne returns the id of the marker that it has set, if any, and errAnother if that object is not there any more.
 func (s *bucket) removeOne(ctx context.Context, o stored) (marker string, err error) {
 	leave, err := s.takeTurn(ctx)
 	if err != nil {
@@ -1294,7 +1309,7 @@ func (s *bucket) removeOne(ctx context.Context, o stored) (marker string, err er
 	for {
 		if _, err := s.look(ctx, o); err != nil {
 			if errors.Is(err, errAnother) || outcomeOf(err) == isMissing {
-				return "", nil // the next list shows it
+				return "", errAnother
 			}
 			if outcomeOf(err) == isUnclear && ctx.Err() == nil { // only the question was lost
 				return "", noTime{err}

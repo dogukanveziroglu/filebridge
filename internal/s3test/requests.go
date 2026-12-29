@@ -101,6 +101,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if fail != nil {
 		fault = fail(request) // without the lock, so that it can change something
 	}
+	if fault == OneBusy && name != "DeleteObjects" {
+		fault = Busy
+	}
 	switch fault {
 	case Busy:
 		refuse(w, http.StatusServiceUnavailable, "SlowDown")
@@ -143,6 +146,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.mu.Lock()
+		s.oneBusy = fault == OneBusy
 		if do := func() { s.do(out, r, name, key, string(body)) }; fault == Late {
 			s.late = append(s.late, do)
 		} else {
@@ -575,8 +579,12 @@ func (s *Server) deleteMany(w http.ResponseWriter, r *http.Request, body string)
 			fmt.Fprintf(&b, "<%s>%s</%[1]s>", name, escaped(value))
 		}
 	}
-	for _, o := range wanted.Object {
-		if why := s.stays(o.Key, o.VersionId, o.ETag); why != "" {
+	for i, o := range wanted.Object {
+		why := s.stays(o.Key, o.VersionId, o.ETag)
+		if i == 0 && s.oneBusy {
+			why = "SlowDown"
+		}
+		if why != "" {
 			b.WriteString("<Error>")
 			element("Key", o.Key)
 			element("VersionId", o.VersionId)

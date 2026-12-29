@@ -3,6 +3,7 @@ package transfer
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -31,7 +32,12 @@ func (w *erasing) inStore(ctx context.Context, bucketOf func(path string) (versi
 	last := w.files.reserved(w.Folder.Connection, w.folder)
 	s, folder, err := bucketOf(w.folder)
 	if errors.As(err, new(refusal)) { // by an option of the connection
-		return wire.Errorf(wire.CodeCannotErase, "%s", textOf(err))
+		if w.Ask { // nobody has asked the server anything yet, and only its answer begins the time to wait
+			if asked := w.askStore(ctx); asked != nil && (statusOf(asked) == 0 || w.b.CodeOf(asked) == wire.CodeRemoteAuthFailed) {
+				return asked
+			}
+		}
+		err = wire.Errorf(wire.CodeCannotErase, "%s", textOf(err))
 	}
 	if err != nil {
 		return w.orAtWork(last, err)
@@ -66,6 +72,19 @@ func (w *erasing) inStore(ctx context.Context, bucketOf func(path string) (versi
 	return x.run(ctx)
 }
 
+// askStore asks for something small. That works with every option.
+func (w *erasing) askStore(ctx context.Context) error {
+	server, err := w.b.S3()
+	if err == nil {
+		server.Client, err = w.b.Locate(ctx, w.folder)
+	}
+	if err != nil {
+		return err
+	}
+	name, key := server.Key(w.folder)
+	return (&bucket{s3: server, name: name}).list(ctx, key, 1, func(stored) error { return nil })
+}
+
 // orAtWork returns ErrAtWork instead of an error of a call that only asks, as long as the last request can still arrive: that
 // the service refuses a list, or cannot make one now, says nothing about that. Without an answer the error stays, because the
 // time to wait begins with the first one. So does that for a wrong key, or the service would get the key again and again.
@@ -84,7 +103,7 @@ type storeErasing struct {
 	last   *item  // knows of the requests without an answer
 	things []*storeThing
 	// isBlind says that nobody can list the versions, so a deletion can turn out to be only a marker. isProven says that
-	// one has not, and onlyHides that one has.
+	// one has not, and onlyHides that one has, or that nobody knows it. Then nothing else goes.
 	isBlind, isProven, onlyHides bool
 	// refused has the reason for each version that the service does not delete, by versionID. Nobody asks for it again.
 	refused map[string]error
@@ -103,6 +122,7 @@ type storeThing struct {
 	first   stored  // of that
 	next    []going // what goes now
 	isOther bool    // something else is at the place
+	waits   bool    // something else has to go, for which next has no room
 	hasGone bool    // a part of the thing is not there any more, so nobody can put all of it back
 	// For WayVersions, shown are the objects that can be seen, and others those that are hidden or gone. canGo says that the
 	// deletion can still hide one, unless hasWaited.
@@ -174,6 +194,8 @@ func (x *storeErasing) run(ctx context.Context) error {
 			case len(t.next) > 0 && !x.Ask:
 				all = append(all, t.next...)
 				there += t.there
+			case t.waits && !x.Ask:
+				there += t.there
 			case !x.Ask && t.canGo && !t.hasWaited:
 				if err := x.files.awaitDeletion(ctx, x.Folder.Connection, t.Hidden.Path, goesOn); err != nil {
 					late = err
@@ -236,6 +258,9 @@ func (x *storeErasing) reason(ctx context.Context, t *storeThing) error {
 	case t.isOther:
 		return errOther(t.Name)
 	case x.onlyHides && (t.there > 0 || t.hasMarker):
+		if x.isProven && t.hasGone {
+			return afterAChange(wire.CodeCannotErase, cannotSee+", so nobody knows whether what has gone was deleted for good; the rest stays")
+		}
 		return x.errKeeps(nil)
 	case t.there == 0 && t.hidesNewer:
 		return wire.Errorf(wire.CodeChanged, "%q was changed while it was deleted, and nobody has seen that; put it back, and then delete it again", t.Name)
@@ -295,12 +320,13 @@ func (x *storeErasing) look(ctx context.Context) error {
 // forget comes before a look.
 func (t *storeThing) forget() {
 	t.there, t.next, t.isOther, t.hasGone, t.shown, t.others, t.missing = 0, nil, false, false, 0, 0, 0
-	t.canGo, t.hidesNewer = false, false
+	t.canGo, t.hidesNewer, t.waits = false, false, false
 }
 
 // lookBelow reads the folder of the operation. Nobody else knows its name, so all of it is what the engine has put there.
 func (x *storeErasing) lookBelow(ctx context.Context, places map[string]*storeThing) error {
 	isEmpty := true
+	goes := 0 // how much is in memory
 	each := func(all []stored) error {
 		isEmpty = false
 		if ctx.Err() != nil {
@@ -309,7 +335,7 @@ func (x *storeErasing) lookBelow(ctx context.Context, places map[string]*storeTh
 		name, _, isInFolder := strings.Cut(strings.TrimPrefix(all[0].key, x.folder), "/")
 		t := places[x.folder+name]
 		switch {
-		case t == nil:
+		case t == nil || t.isOther:
 			return nil
 		case t.isBegun: // it was the right one
 		case t.Kind != "" && isInFolder == (t.Kind == wire.File), !isInFolder && !hasSize(t.Erased, all):
@@ -318,7 +344,12 @@ func (x *storeErasing) lookBelow(ctx context.Context, places map[string]*storeTh
 		}
 		for i, v := range all {
 			t.has(v)
-			if x.refused[versionID(v)] == nil && !x.onlyHides {
+			switch {
+			case x.refused[versionID(v)] != nil || x.onlyHides:
+			case goes == mostObjects:
+				t.waits = true // for the next look
+			default:
+				goes++
 				t.next = append(t.next, going{v, t, i == 0 && !v.isMarker})
 			}
 		}
@@ -338,9 +369,9 @@ func (x *storeErasing) lookBelow(ctx context.Context, places map[string]*storeTh
 				return x.errKeeps(err)
 			}
 			for _, t := range places {
-				t.there, t.next, t.isOther = 0, nil, false
+				t.there, t.next, t.isOther, t.waits = 0, nil, false, false
 			}
-			x.isBlind = true
+			x.isBlind, goes = true, 0
 		}
 	}
 	if !x.isBlind && isEmpty {
@@ -358,7 +389,7 @@ func (x *storeErasing) lookBelow(ctx context.Context, places map[string]*storeTh
 	rcl.Progress(ctx)
 	for _, t := range places {
 		if t.isOther {
-			t.there, t.next = 0, nil
+			t.there, t.next, t.waits = 0, nil, false
 		}
 		t.most = max(t.most, t.there)
 		t.hasGone = t.there < t.most
@@ -373,9 +404,11 @@ func hasSize(t queue.Erased, all []stored) bool {
 		!slices.ContainsFunc(all, func(v stored) bool { return !v.isMarker })
 }
 
+const cannotSee = "the bucket keeps what is deleted, and this key may not see old versions (s3:GetBucketVersioning, s3:ListBucketVersions, s3:DeleteObjectVersion)"
+
 // errKeeps is for a bucket where a deletion only hides. Its owner can give the key these rights.
 func (x *storeErasing) errKeeps(err error) error {
-	const text = "the bucket keeps what is deleted, and this key may not see old versions (s3:GetBucketVersioning, s3:ListBucketVersions, s3:DeleteObjectVersion), so nothing was deleted for good"
+	const text = cannotSee + ", so nothing was deleted for good"
 	if err != nil {
 		return afterAChange(wire.CodeCannotErase, text+": %s", x.files.plain(err))
 	}
@@ -445,12 +478,14 @@ func (x *storeErasing) listBehind(ctx context.Context, t *storeThing) error {
 }
 
 func (x *storeErasing) lookBehindOne(t *storeThing, o queue.Object, all []stored) {
-	own, marker := behind(o, all)
+	own, marker := behind(o, all, x.s.hidesOthers())
 	if marker >= 0 && (o.Marker != "" && all[marker].version != o.Marker || o.Marker == "" && o.Parts != isOpen) {
 		marker = -1 // that is of a later deletion, and perhaps another entry has it
 	}
-	if marker >= 0 && own > marker+1 {
-		// Somebody has deleted it right before our request, so that marker is right above it. Perhaps another entry has that.
+	isNewer := own >= 0 && o.Version != "" && all[own].version != o.Version
+	if marker >= 0 && (own > marker+1 || isNewer) {
+		// Somebody has deleted it right before our request, so that marker is right above it. Perhaps another entry has that. Or
+		// he has written it anew then, and our marker hides that.
 		t.shown, t.hidesNewer = t.shown+1, true
 		return
 	}
@@ -470,8 +505,9 @@ func (x *storeErasing) lookBehindOne(t *storeThing, o queue.Object, all []stored
 	if marker < 0 {
 		return // if it was not brought back, the last call was done with it
 	}
-	if o.Marker == "" { // so that it goes too, when nothing is left below it
-		o.Marker = all[marker].version
+	if own >= 0 && (o.Marker == "" || o.Parts != "") {
+		// So the marker goes too, when nothing is left below it, and once ours has gone, what is still there is older.
+		o.Marker, o.Parts = all[marker].version, ""
 		t.rows[o.Name] = o
 	}
 	below := all[marker+1:]
@@ -533,14 +569,16 @@ func (x *storeErasing) remove(ctx context.Context, all []going) (busy, err error
 				files++
 			}
 		}
+		if x.isBlind && len(markers) > 0 {
+			if err := x.show(ctx, markers); err != nil || x.onlyHides {
+				return nil, err
+			}
+		}
 		if isPassing(err) {
 			busy = err
 			continue
 		}
 		isAny = true
-		if x.isBlind && len(markers) > 0 {
-			return nil, x.show(ctx, markers)
-		}
 		x.wentAway(ctx, files)
 		x.isProven = x.isProven || err == nil && len(refused) == 0
 	}
@@ -581,15 +619,15 @@ func (x *storeErasing) mayGo(ctx context.Context, some []going) ([]going, error)
 	return rest, nil
 }
 
-// show is for a key that cannot list versions, and has only hidden something. It takes the markers away, if the key may do
-// that, and then nothing else goes.
+// show is for a key that cannot list versions, and has perhaps only hidden something. It takes the markers away, if the key may
+// do that. A marker without an id of its own has replaced what had none either, so only what can be seen again was hidden.
 func (x *storeErasing) show(ctx context.Context, markers map[string]string) error {
 	x.onlyHides = true
-	list := []stored{}
+	list, isHidden := []stored{}, false
 	for key, id := range markers {
-		list = append(list, stored{key: key, version: id, isMarker: true})
+		list, isHidden = append(list, stored{key: key, version: id, isMarker: true}), isHidden || id != noVersion
 	}
-	_, refused, err := x.s.remove(ctx, list)
+	refused, err := x.takeAway(ctx, list)
 	for _, t := range x.things {
 		t.hasMarker = t.hasMarker || slices.ContainsFunc(list, func(v stored) bool {
 			return (v.key == t.key || strings.HasPrefix(v.key, t.key+"/")) && (err != nil || refused[v.key] != nil)
@@ -598,5 +636,51 @@ func (x *storeErasing) show(ctx context.Context, markers map[string]string) erro
 	if isOnItsWay(err) {
 		return err
 	}
-	return nil
+	if err != nil || len(refused) > 0 {
+		x.isProven = x.isProven || !isHidden // perhaps, see reason
+		return nil
+	}
+	if isHidden {
+		return nil
+	}
+	x.onlyHides, err = x.canSee(ctx, markers)
+	return err
+}
+
+// takeAway deletes markers. If one stays, no list of this key shows what is behind it, also not to the next call. So as long as
+// the service answers that it has no time, it is asked again. Nothing else gets the id of a marker in the trash.
+func (x *storeErasing) takeAway(ctx context.Context, markers []stored) (refused map[string]error, err error) {
+	refused = map[string]error{}
+	for try := 1; ; try++ {
+		var more map[string]error
+		_, more, err = x.s.remove(ctx, markers)
+		maps.Copy(refused, more)
+		markers = slices.DeleteFunc(slices.Clone(markers), func(v stored) bool { return refused[v.key] != nil })
+		if !isPassing(err) || errors.Is(err, errSilent) || try > mostChanges || len(markers) == 0 {
+			return refused, err
+		}
+		if pause(ctx, nil, try) != nil {
+			return refused, err
+		}
+	}
+}
+
+// canSee reports whether something has one of these names. The list ends behind the last one, and what was before the first one
+// is mostly gone by now, so it is short.
+func (x *storeErasing) canSee(ctx context.Context, names map[string]string) (isAny bool, err error) {
+	keys := slices.Sorted(maps.Keys(names))
+	first, last, n := keys[0], keys[len(keys)-1], 0
+	for n < min(len(first), len(last)) && first[n] == last[n] {
+		n++
+	}
+	err = x.s.list(ctx, first[:strings.LastIndex(first[:n], "/")+1], 0, func(o stored) error {
+		if _, isAny = names[o.key]; isAny || o.key > last {
+			return errEnough
+		}
+		return nil
+	})
+	if errors.Is(err, errEnough) {
+		err = nil
+	}
+	return isAny, err
 }

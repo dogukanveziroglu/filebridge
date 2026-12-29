@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -26,6 +27,7 @@ type versioned interface {
 	versions(ctx context.Context, prefix string, each func(all []stored) error) error
 	copy(ctx context.Context, from stored, to string, saved func(parts string) error) (stored, error)
 	remove(ctx context.Context, all []stored) (markers map[string]string, refused map[string]error, err error)
+	hide(ctx context.Context, all []stored) (markers map[string]string, refused map[string]error, touched map[string]bool, err error)
 	isSame(ctx context.Context, one, other stored) (bool, error)
 	keepsVersions(ctx context.Context) (bool, error)
 	putFolder(ctx context.Context, key string) error
@@ -38,10 +40,10 @@ type versioned interface {
 var _ versioned = (*bucket)(nil)
 
 // hidesOthers reports whether a deletion can hide something else than what its ETag names. As long as nobody has tried that
-// out here, it can.
+// out here, or in the way in which objects go here by now, it can.
 func (s *bucket) hidesOthers() bool {
 	state := s.shared()
-	return s.ignores || state.get(&state.ignores) || !state.get(&state.isTried)
+	return s.ignores || state.ignoresSome() || !state.get(&state.isTried)
 }
 
 // hideRounds is how often one call looks and sends again what was not done.
@@ -116,7 +118,8 @@ type hidden struct {
 
 	// For the way back: the markers to take away, or if that does not show it, the version to copy and what has its old
 	// name, or is above it there. isCopied says that this call has made that copy, and newName that it is beside the old name.
-	// isSeen says that it was there to see again in a list of this call. For canGo see canHide.
+	// isSeen says that it was there to see again in a list of this call. For canGo see canHide. instead is what comes back in the
+	// place of its version, see behind, and isOther says that its version is gone and had another content.
 	markers  []stored
 	from     stored
 	top      stored
@@ -124,6 +127,8 @@ type hidden struct {
 	newName  string
 	isSeen   bool
 	canGo    bool
+	instead  stored
+	isOther  bool
 }
 
 type hiddenState int
@@ -160,15 +165,15 @@ func find(o queue.Object, all []stored) (own, marker int) {
 }
 
 // behind is find for what is in the trash: what the marker of the deletion hides. That can be a version which somebody has
-// written in the last moment, if the deletion was given up before it saw that. Then ours is further down. If ours is gone,
-// what is below the marker is older, and nobody has deleted that.
-func behind(o queue.Object, all []stored) (own, marker int) {
+// written in the last moment, if the deletion was given up before it saw that. Then ours is further down, or gone by now. If a
+// list has shown ours behind the marker, and ours is gone, what is below the marker is older, and nobody has deleted that.
+func behind(o queue.Object, all []stored, hidesOthers bool) (own, marker int) {
 	n := slices.IndexFunc(all, func(v stored) bool { return v.isMarker && v.version == o.Marker })
 	own, marker = find(o, all)
 	switch {
 	case n < 0 || o.Marker == noVersion: // that could be the marker of somebody else by now
 		return own, marker
-	case n+1 < len(all) && !all[n+1].isMarker && (own > n || o.Version == ""):
+	case n+1 < len(all) && !all[n+1].isMarker && (own > n || o.Version == "" || own < 0 && canHaveHidden(o, all[n+1], hidesOthers)):
 		return n + 1, n
 	case own > n: // the marker of somebody else is between them
 		return own, n
@@ -176,12 +181,17 @@ func behind(o queue.Object, all []stored) (own, marker int) {
 	return -1, n
 }
 
+// canHaveHidden reports whether a request of the deletion can have hidden another version than the one that it was about, and no
+// list has shown yet what became of it. Where the server looks at the ETag, that can only be the same content. See hidesOthers.
+func canHaveHidden(o queue.Object, other stored, hidesOthers bool) bool {
+	return o.Parts == isOpen && (hidesOthers || isTag(other.etag, o.ETag))
+}
+
 // hidesNewer reports whether a marker is on top that no answer has named, and right below it something newer than what the
-// deletion was about, and a request of the deletion can have done that. Then it would be in no list. Where the server looks
-// at the ETag, that can only be the same content. See hidesOthers.
+// deletion was about, and a request of the deletion can have done that. Then it would be in no list. If ours is gone, nothing
+// says that this marker is younger than the deletion, and another entry can have it.
 func hidesNewer(o queue.Object, own, marker int, all []stored, hidesOthers bool) bool {
-	return o.Marker == "" && o.Parts == isOpen && own > 0 && marker < 0 && all[0].isMarker &&
-		(hidesOthers || isTag(all[firstVersion(all)].etag, o.ETag))
+	return o.Marker == "" && own > 0 && marker < 0 && all[0].isMarker && canHaveHidden(o, all[firstVersion(all)], hidesOthers)
 }
 
 // firstVersion returns where the newest version is that is no marker, or -1.
@@ -248,7 +258,7 @@ func (c *cover) find(ctx context.Context, s versioned, kind wire.EntryKind) erro
 			return err
 		}
 		if isFile {
-			return errCovered(path)
+			return errCovered(cmp.Or(path, s.shown(key))) // it can be above the root of the connection
 		}
 	}
 	return nil
@@ -355,7 +365,7 @@ func (h *hiding) send(ctx context.Context, ready []*hidden) (ends string, err er
 		if err := h.save(); err != nil {
 			return "", err
 		}
-		markers, refused, sent := h.s.remove(ctx, list)
+		markers, refused, touched, sent := h.s.hide(ctx, list)
 		isLost := isOnItsWay(sent)
 		if isLost {
 			h.files.isLost(h.item)
@@ -366,10 +376,8 @@ func (h *hiding) send(ctx context.Context, ready []*hidden) (ends string, err er
 			}
 		}
 		isAway := isLost || rcl.WasNotSent(sent) // so nobody would answer the next one either
-		// The service has done nothing but what it names.
-		hasDoneNothing := sent != nil && !isAway && !errors.As(sent, new(noTime))
-		isUnclear := false // whether the service has said nothing about one of them
-		isKept := false    // whether a marker has an id of its own
+		isUnclear := false                       // whether the service has said nothing about one of them
+		isKept := false                          // whether a marker has an id of its own
 		for i, o := range now {
 			why, id := refused[list[i].key], markers[list[i].key]
 			switch {
@@ -378,7 +386,7 @@ func (h *hiding) send(ctx context.Context, ready []*hidden) (ends string, err er
 				isKept = isKept || id != noVersion
 			case why != nil:
 				o.Parts, h.refused[o.Name] = "", why
-			case hasDoneNothing:
+			case !touched[list[i].key]:
 				o.Parts = ""
 			}
 			o.isAsked = o.Parts == isOpen
@@ -452,8 +460,11 @@ func (h *hiding) isGone(left int, first string, ends string) error {
 		}
 		return wire.Errorf(code, format, args...)
 	}
-	if ends != "" && gone > 0 { // the error does not name these
+	if gone > 0 && (hides > 0 || stays > 0 || ends != "") { // no error names these
 		h.on.Warn(h.goneText(gone, firstGone) + ".")
+	}
+	if left > 0 && hides > 0 {
+		h.on.Warn(stillThere(h.path, "deleted", left, h.shown(first)))
 	}
 	switch {
 	case ends != "":
@@ -469,12 +480,6 @@ func (h *hiding) isGone(left int, first string, ends string) error {
 		return end(wire.CodeChanged, "%q was deleted in another way meanwhile, so nothing was left to delete here", h.shown(firstNew))
 	case hides == 0:
 		return end(wire.CodeChanged, "%q was changed meanwhile, so it was not deleted", h.shown(firstNew))
-	}
-	if gone > 0 {
-		h.on.Warn(h.goneText(gone, firstGone) + ".")
-	}
-	if left > 0 {
-		h.on.Warn(stillThere(h.path, "deleted", left, h.shown(first)))
 	}
 	return nil
 }
@@ -494,12 +499,8 @@ func (h *hiding) goneText(gone int, first string) string {
 func (h *hiding) isAway(o *hidden, all []stored) {
 	own, marker := find(o.Object, all)
 	ours := slices.IndexFunc(all[:max(own, 0)], func(v stored) bool { return v.isMarker && v.version == o.Marker })
-	newer := -1 // what our request has hidden, if that is something newer
-	switch {
-	case own <= 0 || marker >= 0:
-	case ours >= 0 && !all[ours+1].isMarker:
-		newer = ours + 1
-	case hidesNewer(o.Object, own, marker, all, h.s.hidesOthers()):
+	newer, _ := behind(o.Object, all, h.s.hidesOthers()) // what our request has hidden, if that is something newer
+	if hidesNewer(o.Object, own, marker, all, h.s.hidesOthers()) {
 		newer = firstVersion(all)
 	}
 	// Another deletion has hidden it, and perhaps another entry has it.
@@ -515,15 +516,18 @@ func (h *hiding) isAway(o *hidden, all []stored) {
 		if o.state = stateNewer; len(all) > 0 && !all[0].isMarker && all[0].etag == o.ETag {
 			o.state, o.Version = stateTodo, all[0].version
 		}
-	case marker >= 0 && !isLater:
-		o.state, o.Marker = stateDone, all[marker].version
-	case own == 0:
-		o.state, o.Marker = stateTodo, ""
-	case newer > 0:
+	case newer > 0 && newer != own:
 		// Somebody has written it anew right before the request. That is what the trash has, or it would be in no list.
 		o.Object = queue.Object{Name: o.Name, Size: all[newer].size, ETag: all[newer].etag, Version: all[newer].version, Marker: all[newer-1].version}
 		o.state = stateDone
 		h.on.Warn(fmt.Sprintf("%q was changed while it was deleted, and the new version is in the trash.", h.shown(o.Name)))
+	case marker >= 0 && !isLater:
+		// If the answer has named ours, and that is gone, somebody has taken it away, and another entry can have this one.
+		if o.state = stateDone; ours >= 0 || o.Marker == "" {
+			o.Marker = all[marker].version
+		}
+	case own == 0:
+		o.state, o.Marker = stateTodo, ""
 	case own > 0: // nobody has asked to delete what is on top, or a later deletion has hidden it
 		o.forget()
 		o.state, o.isLater = stateNewer, all[0].isMarker
@@ -738,7 +742,9 @@ func (h *hiding) load() error {
 			if o.Name == "" {
 				h.kind = wire.File
 			}
-			h.add(o)
+			if h.r.To == "" || !isNothing(o) || isFolderMark(o) { // what was not hidden cannot come back
+				h.add(o)
+			}
 		}
 	}
 }
@@ -841,6 +847,9 @@ func (h *hiding) back(ctx context.Context) error {
 	if err := h.load(); err != nil {
 		return err
 	}
+	if len(h.all) == 0 {
+		return refuseForGood(wire.CodePathNotFound, "%q is not in the trash, because its deletion has hidden nothing; you can take it off the list", h.path)
+	}
 	isOver := false // whether the deletion can hide nothing more
 	for round, last := 0, len(h.all)+1; ; round++ {
 		if _, _, err := h.classify(ctx, h.isBack); err != nil {
@@ -848,7 +857,7 @@ func (h *hiding) back(ctx context.Context) error {
 		}
 		gone, first := h.count(stateLost)
 		if !h.r.Begun {
-			if gone == len(h.all) {
+			if gone > 0 && gone == len(h.all) {
 				return refuseForGood(wire.CodePathNotFound, "%s", h.goneText(gone, first))
 			}
 			if err := h.on.Counted(queue.Counted{Kind: h.kind, Objects: int64(len(h.all)), Bytes: h.bytes}); err != nil {
@@ -906,9 +915,24 @@ func (t *Files) awaitDeletion(ctx context.Context, connection, path, meanwhile s
 }
 
 // isShown ends the way back.
-func (h *hiding) isShown(gone int, first string) error {
+func (h *hiding) isShown(gone int, firstGone string) error {
 	there, _ := h.count(stateDone)
-	if stays, first := h.count(stateTodo); stays > 0 {
+	stays, first := h.count(stateTodo)
+	if gone > 0 && (there > 0 || stays > 0) { // no error names these
+		h.on.Warn(h.goneText(gone, firstGone) + ".")
+	}
+	others, firstOther := 0, ""
+	for _, o := range h.all {
+		if o.isOther && o.state == stateDone {
+			if others++; others == 1 {
+				firstOther = o.Name
+			}
+		}
+	}
+	if others > 0 {
+		h.on.Warn(fmt.Sprintf("%s of %q came back in another version, because the one that was deleted is not in the bucket any more. The first one is %q.", some(others, "", ""), h.path, h.shown(firstOther)))
+	}
+	if stays > 0 {
 		o, why := h.at[first], h.refused[first]
 		code, text := wire.CodeRemoteError, fmt.Sprintf("%q stays in the trash, and nothing is lost", h.shown(first))
 		switch {
@@ -932,20 +956,25 @@ func (h *hiding) isShown(gone int, first string) error {
 		}
 		return wire.Errorf(code, "%s: %s", text, h.files.plain(why))
 	}
-	switch {
-	case gone > 0 && there == 0:
-		return wire.Errorf(wire.CodeChanged, "%s", h.goneText(gone, first))
-	case gone > 0:
-		h.on.Warn(h.goneText(gone, first) + ".")
+	if gone > 0 && there == 0 {
+		return wire.Errorf(wire.CodeChanged, "%s", h.goneText(gone, firstGone))
 	}
 	return nil
 }
 
 // isBack finds out what brings an object back.
 func (h *hiding) isBack(o *hidden, all []stored) {
-	own, marker := behind(o.Object, all)
-	if hidesNewer(o.Object, own, marker, all, h.s.hidesOthers()) {
+	ours := o.Object
+	if o.instead.key != "" { // once its marker is gone, nothing else tells
+		ours.Version, ours.ETag = o.instead.version, o.instead.etag
+	}
+	own, marker := behind(ours, all, h.s.hidesOthers())
+	if hidesNewer(ours, own, marker, all, h.s.hidesOthers()) {
 		own = firstVersion(all)
+	}
+	if own >= 0 && all[own].version != ours.Version {
+		at, _ := find(ours, all)
+		o.instead, o.isOther = all[own], at < 0 && ours.Version != "" && !isTag(all[own].etag, ours.ETag)
 	}
 	canBeSeen := len(all) > 0 && !all[0].isMarker
 	wasHidden := o.Marker != "" || o.from.key != ""
@@ -959,8 +988,6 @@ func (h *hiding) isBack(o *hidden, all []stored) {
 		o.state = stateDone
 	case isFolderMark(o.Object) && own < 0:
 		o.state = stateTodo // it is made again
-	case isNothing(o.Object): // the deletion has not hidden it
-		o.state = stateDone
 	case own < 0 && canBeSeen && isTag(all[0].etag, o.ETag): // somebody has written the same anew
 		o.state = stateDone
 	case own < 0:

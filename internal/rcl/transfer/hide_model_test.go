@@ -20,8 +20,8 @@ import (
 )
 
 // Things are deleted by versions, put back and deleted for good by chance, and a deletion that has failed is tried again,
-// while requests fail or come late, the engine ends, and somebody else writes, deletes and takes markers away. Another test
-// begins at FILEBRIDGE_MODEL_FIRST.
+// while requests fail or come late, somebody pauses, the engine ends, and somebody else writes, deletes and takes markers away.
+// Another test begins at FILEBRIDGE_MODEL_FIRST.
 func TestVersionsModel(t *testing.T) {
 	runs, err := strconv.Atoi(cmp.Or(os.Getenv("FILEBRIDGE_MODEL_RUNS"), "60"))
 	if err != nil {
@@ -36,7 +36,7 @@ func TestVersionsModel(t *testing.T) {
 		seed += first
 		t.Run(fmt.Sprint("seed=", seed), func(t *testing.T) {
 			t.Parallel()
-			m := &versionsModel{T: t, to: to, server: keeping(t), files: New(runtime), rand: rand.New(rand.NewPCG(seed, 1)), luck: rand.New(rand.NewPCG(seed, 2)),
+			m := &versionsModel{T: t, to: to, server: keeping(t), files: New(runtime), rand: rand.New(rand.NewPCG(seed, 1)), luck: rand.New(rand.NewPCG(seed, 2)), pauses: rand.New(rand.NewPCG(seed, 3)),
 				failed: map[*shelf]bool{}, mayGo: map[string]bool{}, touched: map[string]bool{}, shown: map[string]bool{}}
 			m.run()
 		})
@@ -57,11 +57,16 @@ type versionsModel struct {
 
 	mu       sync.Mutex // of what requests use
 	luck     *rand.Rand
+	pauses   *rand.Rand
+	stop     chan struct{} // of the call, or nil
 	written  int
 	trouble  int // one of so many requests has some; 0 for none
 	cancel   func()
 	isKilled bool
-	erasing  []*shelf
+	// isUnclear says that something was wrong since the last deletion has begun after which nobody knows what has happened, and
+	// isSilent that no answer names a marker.
+	isUnclear, isSilent bool
+	erasing             []*shelf
 	// hasSeen says that an erase has begun to read a list. If somebody else brings a file back between that and the request
 	// that deletes it for good, or before that arrives, it goes all the same: S3 has no condition for that.
 	hasSeen  bool
@@ -90,6 +95,8 @@ func (m *versionsModel) run() {
 	m.server.Set(func(w *s3test.Switches) {
 		w.Page, w.IgnoresDeleted, w.NoFolderVersions = m.rand.IntN(4), m.rand.IntN(3) == 0, m.rand.IntN(2) == 0
 		m.ignores = w.IgnoresDeleted
+		w.RefusesMany, w.SilentMarkers = m.pauses.IntN(4) == 0, m.pauses.IntN(4) == 0
+		m.isSilent = w.SilentMarkers
 	})
 	m.trouble = []int{0, 4, 15}[m.rand.IntN(3)]
 	// Where the markers come first, nobody can say what was between them and a file from the same second without versions.
@@ -185,6 +192,10 @@ func (m *versionsModel) somebody() {
 		m.server.Delete(key)
 	case n == 1 && len(all) > 0 && all[0].IsMarker && !m.hasSeen:
 		m.server.DeleteVersion(key, all[0].ID)
+	case n == 2 && len(all) > 1 && all[0].IsMarker && !all[1].IsMarker: // like a rule of the bucket
+		v := all[1+m.luck.IntN(len(all)-1)]
+		m.mayGo[v.Content] = true
+		m.server.DeleteVersion(key, v.ID)
 	case strings.HasSuffix(key, "/"):
 		m.server.Put(key, "")
 	default:
@@ -223,16 +234,29 @@ func (m *versionsModel) request(r s3test.Request) s3test.Fault {
 						continue
 					}
 				}
+				own := slices.IndexFunc(versions, func(v s3test.Version) bool { return v.ID == o.Version })
+				if o.Marker != "" && (own > n+1 && !versions[n+1].IsMarker || own < 0 && o.Parts == isOpen && m.ignores) {
+					continue // the marker has hidden something newer, or perhaps it has, and nobody has seen that
+				}
 				for n++; n > 0 && n < len(versions) && !versions[n].IsMarker; n++ {
 					m.mayGo[versions[n].Content] = true
 				}
 			}
 		}
 	}
-	if m.trouble == 0 || m.luck.IntN(m.trouble) > 0 {
+	if m.trouble == 0 {
 		return s3test.None
 	}
-	fault := []s3test.Fault{s3test.Busy, s3test.Lost, s3test.Broken, s3test.Late, s3test.Conflict, s3test.Hangs}[m.luck.IntN(6)]
+	if m.stop != nil && m.pauses.IntN(4*m.trouble) == 0 {
+		m.say("somebody pauses before %s", r.Operation)
+		close(m.stop)
+		m.stop = nil
+	}
+	if m.luck.IntN(m.trouble) > 0 {
+		return s3test.None
+	}
+	fault := []s3test.Fault{s3test.Busy, s3test.Lost, s3test.Broken, s3test.Late, s3test.Conflict, s3test.Hangs, s3test.OneBusy}[m.luck.IntN(7)]
+	m.isUnclear = m.isUnclear || !slices.Contains([]s3test.Fault{s3test.Busy, s3test.Conflict, s3test.OneBusy}, fault)
 	if fault == s3test.Hangs || fault == s3test.Late && m.luck.IntN(2) == 0 {
 		m.isKilled = true
 		m.cancel()
@@ -289,9 +313,25 @@ func isGivenUp(entries []*shelf, key string) bool {
 	})
 }
 
+// call is a call of hide that somebody can pause.
+func (m *versionsModel) call(ctx context.Context, h *shelf) error {
+	stop := make(chan struct{})
+	h.files, h.stop, h.s.(*bucket).stop = m.files, stop, stop
+	m.setStop(stop)
+	defer m.setStop(nil)
+	return h.call(ctx)
+}
+
+func (m *versionsModel) setStop(stop chan struct{}) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stop = stop
+}
+
 func (m *versionsModel) delete(h *shelf, before map[string]string) {
-	isOf := map[string]bool{} // what another entry has, and this one does not have for certain
-	for _, other := range m.entries {
+	m.entries = slices.DeleteFunc(m.entries, func(other *shelf) bool { return other == h })
+	isOf := map[string]bool{}                                  // what another entry has, and this one does not have for certain
+	for _, other := range append(slices.Clone(m.entries), h) { // if this one has it too, the other one has taken that from it
 		for _, part := range other.parts {
 			for _, o := range part {
 				isOf[other.key+o.Name+" "+o.Marker] = other != h && o.Marker != "" && o.Marker != noVersion && !isGivenUp([]*shelf{h}, other.key+o.Name)
@@ -300,11 +340,12 @@ func (m *versionsModel) delete(h *shelf, before map[string]string) {
 	}
 	isAgain := h.begun
 	h.isBack = false
-	m.entries = slices.DeleteFunc(m.entries, func(other *shelf) bool { return other == h })
+	m.mu.Lock()
+	m.isUnclear = m.isUnclear && isAgain
+	m.mu.Unlock()
 	givesUp := m.rand.IntN(4) == 0
 	err := m.until("delete "+h.key, func(ctx context.Context) error {
-		h.files = m.files
-		err := h.call(ctx)
+		err := m.call(ctx, h)
 		if err != nil && h.begun && givesUp { // like the queue after its last attempt, also if a request can still arrive
 			return wire.Errorf(wire.CodeRemoteDenied, "%w", err)
 		}
@@ -333,6 +374,9 @@ func (m *versionsModel) delete(h *shelf, before map[string]string) {
 			if isOf[h.key+o.Name+" "+o.Marker] {
 				m.Errorf("%s has the marker %s of another entry", h.key+o.Name, o.Marker)
 			}
+			if o.Marker == "" && o.Parts == isOpen && !isFolderMark(o) && !isAgain && !m.isUnclear && !m.isSilent {
+				m.Errorf("nobody has written down that nothing has happened to %s", h.key+o.Name)
+			}
 		}
 	}
 	after := m.server.Objects()
@@ -359,7 +403,7 @@ func (m *versionsModel) putBack(n int) {
 	h := m.entries[n]
 	h.isBack, h.begun = true, false
 	before, versions := m.server.Objects(), m.server.Versions()
-	err := m.until("put back "+h.key, func(ctx context.Context) error { h.files = m.files; return h.call(ctx) })
+	err := m.until("put back "+h.key, func(ctx context.Context) error { return m.call(ctx, h) })
 	// Nobody waits for a late request to take a marker away. If it came after the next erase of what is above that marker, an
 	// old version could be seen again.
 	m.server.Deliver()
@@ -397,7 +441,8 @@ func (m *versionsModel) putBack(n int) {
 			if n < 1 || m.canVanish(key) || !all[n-1].IsMarker && !all[0].IsMarker || o.Marker == "" && (m.touched[key] || !all[n-1].IsMarker) {
 				continue
 			}
-			if content := all[n].Content; content != "" && !m.shown[content] {
+			isGone := !slices.ContainsFunc(m.server.Versions()[key], func(v s3test.Version) bool { return v.ID == all[n].ID }) // by a rule
+			if content := all[n].Content; content != "" && !m.shown[content] && !isGone {
 				m.Errorf("%s with %s has not come back", key, content)
 			}
 		}

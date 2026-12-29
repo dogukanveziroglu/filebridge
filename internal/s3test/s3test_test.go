@@ -192,6 +192,16 @@ func TestConditions(t *testing.T) {
 	if got := s.Objects(); !maps.Equal(got, map[string]string{"c": "1"}) {
 		t.Errorf("got %q", got)
 	}
+
+	s.Put("a", "1")
+	s.Fail(func(Request) Fault { return OneBusy })
+	out, err = c.DeleteObjects(t.Context(), &s3.DeleteObjectsInput{Bucket: bucket, Delete: &types.Delete{Objects: []types.ObjectIdentifier{{Key: aws.String("a")}, {Key: aws.String("c")}}}})
+	if err != nil || len(out.Deleted) != 1 || len(out.Errors) != 1 || *out.Errors[0].Key != "a" || *out.Errors[0].Code != "SlowDown" {
+		t.Errorf("DeleteObjects without time for one: got %+v, %v", out, err)
+	}
+	if got := s.Objects(); !maps.Equal(got, map[string]string{"a": "1"}) {
+		t.Errorf("got %q", got)
+	}
 }
 
 func TestVersions(t *testing.T) {
