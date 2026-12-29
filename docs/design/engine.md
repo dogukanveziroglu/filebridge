@@ -58,7 +58,7 @@ Start order: clean the environment (section 4), take the locks, delete a runtime
 | `internal/redact` | log handler and error filter that remove known secrets | 0 |
 | `internal/api`, `internal/client` | HTTP server and Go client; neither imports rclone | 0 |
 | `internal/webui` | serves the built web screens, which are embedded in the program | 1 |
-| `internal/testssh`, `internal/testcloud`, `internal/s3test`, `internal/acceptance`, `internal/licences` | tests only: SSH server, a fake of the online services, S3 server, acceptance criteria with the real program and a real browser, licence list | 0 |
+| `internal/testssh`, `internal/testcloud`, `internal/s3test`, `internal/teststate`, `internal/acceptance`, `internal/licences` | tests only: SSH server, a fake of the online services, S3 server, databases, acceptance criteria with the real program and a real browser, licence list | 0 |
 | `internal/state` | the database `state.db`: tables, versions, damage | 1 |
 | `internal/queue` | what was asked, what is done and what comes next; plans, schedules and retries; does not import rclone | 1 |
 | `internal/rcl/transfer` | copies, proves, renames and discards one file, and in an object store gives a thing with all of its objects another place | 1 |

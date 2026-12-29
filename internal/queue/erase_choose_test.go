@@ -10,7 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/dogukanveziroglu/filebridge/internal/state"
+	"github.com/dogukanveziroglu/filebridge/internal/teststate"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -1129,7 +1129,7 @@ func TestNewsFromBeforeAnUpdate(t *testing.T) {
 				t.Fatal(err)
 			}
 			var err error
-			if b.db, err = state.Open(b.dir); err != nil {
+			if b.db, err = teststate.Open(b.dir); err != nil {
 				t.Fatal(err)
 			}
 		}

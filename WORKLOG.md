@@ -761,3 +761,16 @@
 - **In the tests:** those with real servers ask again if a server has no time for their own look. Versity says 500 while files are deleted that it lists.
 - **Result:** each correction has a test that fails without it, but two that only the time could show. 1,373 tests of the screens pass. The engine was killed again on MinIO and Versity, and nothing was lost.
 - **Files:** `internal/queue/{relocate,move,copy,room}.go`, `cmd/filebridge/{size,erase,transfers}.go`, `internal/engine/folder.go`, `ui/src/screens/{transfers,files,trash}`
+
+## 2026-12-29 08:25 — The tests of the queue need half the time
+- **Found:** at GitHub, one test of the queue was cut off after 25 minutes on a slow computer. Half of its time went into making the tables of a new database for each of its 476 cases, and into comparing them with those of another new one. With each feature there are more tables.
+- **Done:** a process makes the tables once, and each test gets a copy (`internal/teststate`). What a new database has is remembered too.
+- **Result:** the tests from A to D need 190 seconds in place of 392, with the race detector on eight processors.
+- **In the CI:** the files on servers have two shares, because on macOS they took 22 minutes, longer than everything else. The queue has four in place of six. Both shares together ran each of the 741 tests once.
+- **Also found, for later:** the queue prepares each of its questions to the database anew, which is more than a third of its own time.
+- **Files:** `internal/teststate`, `internal/state/state.go`, `internal/queue/*_test.go`, `scripts/test.sh`, `.github/workflows/ci.yml`
+
+## 2026-12-29 14:08 — An empty folder that stayed in the trash
+- **Found** by a test that failed once in some thousand runs: two steps that ended at the same moment had used the same folder in the trash. Each of them saw the other one at work there, and none took the empty folder away.
+- **Done:** a step gives the folder up before it looks who else uses it, so the last one sees nobody. `TestTwoStepsLeaveAFolder` fails without that each time.
+- **Files:** `internal/queue/trash.go`

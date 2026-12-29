@@ -425,8 +425,8 @@ func TestStoreSaysThatItWaitsForRoom(t *testing.T) {
 			v := b.bucketed(wire.WayCopy)
 			ids := map[string]string{}
 			for _, path := range []string{"one", "two"} {
-				v.putMany(path, 60)
-				b.hold(call + " c_1:" + path + "/030") // until the crash
+				b.files.set(func() { v.putMany(path, 60) }) // the other one is on its way already
+				b.hold(call + " c_1:" + path + "/030")      // until the crash
 				ids[path] = b.renameTo(path, path+" b", "").ID
 			}
 			time.Sleep(time.Minute)
@@ -547,7 +547,7 @@ func TestStoreForgetsThatItHasWaited(t *testing.T) {
 		id := b.renameTo("b/photos", "new", "").ID
 		<-crashed
 		b.crash()
-		time.Sleep(time.Minute)
+		time.Sleep(time.Minute + time.Second/2) // the queue tries it again at each half minute
 		if it := one(t, b.items(id, "")); it.State != wire.ItemQueued || it.Error == nil || it.Error.Code != wire.CodeRemoteTimeout {
 			t.Errorf("after the crash: got %+v, %+v", it, it.Error)
 		}

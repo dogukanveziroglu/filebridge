@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/state"
+	"github.com/dogukanveziroglu/filebridge/internal/teststate"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -47,7 +48,7 @@ func newBench(t *testing.T, connections ...string) *bench {
 
 func (b *bench) open() {
 	b.t.Helper()
-	db, err := state.Open(b.dir)
+	db, err := teststate.Open(b.dir)
 	if err != nil {
 		b.t.Fatal(err)
 	}

@@ -155,21 +155,11 @@ func (db *DB) prepare(migrations []string) error {
 // checkSchema compares the text of all tables, indexes and triggers with that of a new database. The
 // check of SQLite does not read it, and with one wrong letter in a trigger no change would succeed.
 func (db *DB) checkSchema(migrations []string) error {
-	fresh, err := sql.Open("sqlite", ":memory:")
+	want, err := partsOf(strings.Join(migrations, "\n"))
 	if err != nil {
 		return err
 	}
-	defer fresh.Close()
-	fresh.SetMaxOpenConns(1) // every connection has a memory of its own
-	if _, err := fresh.Exec(strings.Join(migrations, "\n")); err != nil {
-		return err
-	}
-	const parts = "SELECT coalesce(sql, name) FROM sqlite_schema"
-	want, err := texts(fresh, parts)
-	if err != nil {
-		return err
-	}
-	got, err := texts(db.write, parts)
+	got, err := texts(db.write, allParts)
 	if err != nil {
 		return err
 	}
@@ -179,6 +169,31 @@ func (db *DB) checkSchema(migrations []string) error {
 		}
 	}
 	return nil
+}
+
+const allParts = "SELECT coalesce(sql, name) FROM sqlite_schema"
+
+// made has the parts of new databases, by the statements that make them. An engine needs them once, and tests open thousands of databases.
+var made sync.Map
+
+func partsOf(statements string) ([]string, error) {
+	if parts, isKnown := made.Load(statements); isKnown {
+		return parts.([]string), nil
+	}
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1) // every connection has a memory of its own
+	if _, err := db.Exec(statements); err != nil {
+		return nil, err
+	}
+	parts, err := texts(db, allParts)
+	if err == nil {
+		made.Store(statements, parts)
+	}
+	return parts, err
 }
 
 func texts(db *sql.DB, query string) (all []string, err error) {

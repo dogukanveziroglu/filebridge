@@ -31,6 +31,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/state"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
+	"github.com/dogukanveziroglu/filebridge/internal/teststate"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -241,7 +242,7 @@ func openQueue(t *testing.T, runtime *rcl.Runtime) real {
 
 func openQueueWith(t *testing.T, files queue.Files) real {
 	t.Helper()
-	db, err := state.Open(t.TempDir())
+	db, err := teststate.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
