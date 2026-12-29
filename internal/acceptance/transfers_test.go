@@ -51,12 +51,16 @@ func (e *engine) transfer(method, id, action string) wire.Transfer {
 
 func (e *engine) await(id, what string, ok func(wire.Transfer) bool) wire.Transfer {
 	e.t.Helper()
-	// Far more than it needs: a computer of the CI with few cores runs many copies at once. And if the
-	// system does not say that a connection has ended, rclone waits for five minutes.
-	for deadline := time.Now().Add(8 * time.Minute); ; time.Sleep(5 * time.Millisecond) {
+	// It can take as long as something goes on, because a computer of the CI with few cores runs many copies at once. If the system does not
+	// say that a connection has ended, rclone waits for five minutes.
+	var last string
+	for deadline := time.Now(); ; time.Sleep(5 * time.Millisecond) {
 		t := e.transfer(http.MethodGet, id, "")
 		if ok(t) {
 			return t
+		}
+		if now := fmt.Sprint(t.State, t.Files, t.Bytes, t.Reason != nil); now != last {
+			last, deadline = now, time.Now().Add(8*time.Minute)
 		}
 		if time.Now().After(deadline) {
 			for _, it := range e.items(id, "") {

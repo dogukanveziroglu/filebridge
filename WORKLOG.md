@@ -641,3 +641,16 @@
 - **Found:** one point, and it is right. A server on the way that has got the password can repeat it in its next question. The text of the error was filtered, but not the question beside it (`details.asked`), which clients show and the queue writes down.
 - **Done:** the engine and the API filter that one too, and shorten it only afterwards, because half a password would not be found any more.
 - **Files:** `internal/wire/error.go`, `internal/rcl/{do,jump}.go`, `internal/api/{server,routes}.go`
+
+## 2026-12-29 05:57 — The requests to an object store, read once more before the review
+- **Found:** three readers went through this part line by line, and hostile ones through the corrections: 28 points and 15 doubts, most of them right. Five could lose files:
+  - Another try of a failed deletion took the marker of a later one. Deleting the first entry for good then took what the second one had.
+  - After a restart, the late deletion of an outdated copy could take the new copy, when the original had gone already (MinIO, Garage).
+  - An erase could take a newer file that our marker had hidden and that nobody had seen.
+  - Ceph up to version 18 and Swift do not encode the name for the next page, so a list left files out.
+  - Where a `HeadObject` names no size, a new folder replaced a file, and good copies counted as wrong ones.
+- **Also:** a sign-in that ends in the middle of a move is no refusal of a file any more, so everything goes on after it. After one refused list, everything can still be moved. Warnings go through the filter for secrets.
+- **Left:** what needs a server that nobody knows, or two rare things at the same moment. The design says what remains under "Accepted risks".
+- **At GitHub:** a test of 6,000 copies was cut off after eight minutes on a slow computer, while it still went on. It waits now as long as something happens.
+- **Result:** each correction has a test that fails without it. `TestVersionsModel` and `TestRelocateModel` lose nothing in thousands of random rounds with all of them together.
+- **Files:** `internal/rcl/{s3,kept_names}.go`, `internal/rcl/transfer/{hide,relocate,erase_store,store_s3,store_trial}.go`, `internal/s3test`, `docs/design/objects.md`
