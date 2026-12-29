@@ -177,6 +177,8 @@ func (s *erasingOnSFTP) hasNoLink(at string) bool {
 // checkFolders returns an error unless the folders of the trash are there and are no links. Somebody who may
 // write beside them could lead the engine somewhere else with one.
 func (s *erasingOnSFTP) checkFolders() error {
+	// Before the looks, because closeTrash can change the rights of the folder while an answer with the old ones is on its way.
+	trash := s.trash.Load()
 	ways := s.ways()
 	errs := make([]error, len(ways))
 	var looks sync.WaitGroup
@@ -190,7 +192,7 @@ func (s *erasingOnSFTP) checkFolders() error {
 				errs[i] = wire.Errorf(wire.CodePathNotFound, "%q does not exist", path)
 			case !found.isFolder():
 				errs[i] = wire.Errorf(wire.CodeChanged, "%q is a link or something else, and not the folder of these things", path)
-			case path == s.folder && s.isExchanged(found):
+			case path == s.folder && trash != nil && found.isOther(trash):
 				errs[i] = wire.Errorf(wire.CodeChanged, "somebody has put another folder in the place of %q", path)
 			}
 		})
@@ -230,11 +232,10 @@ func (s *erasingOnSFTP) closeTrash() error {
 
 var errOpen = wire.Errorf(wire.CodeRemoteDenied, "other accounts may change what is in the trash here, and the server does not let filebridge forbid that; so a link could turn up where a folder was, and filebridge deletes no folder for good here; do it with another program")
 
-// isExchanged reports whether this is another folder than the one that closeTrash has seen. Nobody else can make
-// one with the same owner that is closed.
-func (s *erasingOnSFTP) isExchanged(found *onServer) bool {
-	trash := s.trash.Load()
-	return trash != nil && (found.owner != trash.owner || found.mode != trash.mode)
+// isOther reports whether this is another folder than the one that closeTrash has seen. Nobody else can make one with
+// the same owner that is closed.
+func (o *onServer) isOther(trash *onServer) bool {
+	return o.owner != trash.owner || o.mode != trash.mode
 }
 
 // canOthersWrite reports whether another account may change names in the trash or beside it.

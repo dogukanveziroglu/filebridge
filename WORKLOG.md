@@ -872,3 +872,9 @@
 - **Done:** that step looks again at its end if somebody has left the folder to it.
 - **Result:** `TestFolderOfAStepThatIsAboutToEnd` fails without it. All tests of the queue pass.
 - **Files:** `internal/queue/{schedule,trash}.go`
+
+## 2026-12-29 23:16 — Deleting for good over SFTP that stopped in the middle
+- **Found:** `TestCancelledWhileTheServerIsDeleting` failed now and then. Before the engine deletes something for good over SFTP, it takes the rights of others away from the folder in the trash. If a look at that folder was on its way at this moment, its answer had the old rights and was taken for a folder that somebody had exchanged. The whole deletion stopped, and what it had not touched could not be put back.
+- **Done:** an answer is compared only with what was known before the question.
+- **Result:** `TestEraseLooksWhileTheTrashIsClosed` failed 5 of 5 times and passes 100 of 100 times. It also shows that a folder that is really exchanged at this moment is still found.
+- **Files:** `internal/rcl/transfer/erase_sftp.go`

@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -225,6 +226,89 @@ func TestEraseInATrashOfSomebodyElse(t *testing.T) {
 		}
 		if left != 2 {
 			t.Errorf("rest %t: %d of 2 files are left", isRest, left)
+		}
+	}
+}
+
+// One thing closes the folder of the operation while the answer to a look of another one at it is still on its way. That
+// has the old rights, and is no sign of another folder. One that somebody really puts there at this moment, with just
+// these rights, is noticed all the same.
+func TestEraseLooksWhileTheTrashIsClosed(t *testing.T) {
+	t.Parallel()
+	needsLinks(t)
+	for _, isExchanged := range []bool{false, true} {
+		const lstat, mkdir, open = 7, 14, 0o755 // SSH_FXP_LSTAT, SSH_FXP_MKDIR
+		var to *target
+		var at string
+		var mu sync.Mutex
+		var hasBegun, isDone bool
+		var late, held []byte // the id of the look whose answer is late, and that answer
+		to = trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
+			mu.Lock()
+			defer mu.Unlock()
+			switch at := string(packet); {
+			case packet[4] != lstat:
+			case strings.HasSuffix(at, inTrash+"/one"), strings.HasSuffix(at, inTrash+"/two"):
+				hasBegun = true
+			case hasBegun && late == nil && strings.HasSuffix(at, "/"+inTrash): // for one of the two, before it deletes anything
+				late = packet[5:9]
+			}
+			return testssh.Fate{}
+		}, OnAnswer: func(request byte, packet []byte) []byte {
+			mu.Lock()
+			defer mu.Unlock()
+			rights := func() os.FileMode {
+				info, err := os.Stat(at)
+				if err != nil {
+					t.Error(err)
+					return 0
+				}
+				return info.Mode().Perm()
+			}
+			switch {
+			case request == lstat && held == nil && late != nil && bytes.Equal(packet[5:9], late):
+				if held = packet; rights() != open {
+					t.Error("the trash was closed before the look")
+				}
+				return nil
+			case request == mkdir && held != nil && !isDone: // the other thing makes its folder, so it has closed the trash
+				if isDone = true; rights() != 0o700 {
+					t.Error("the trash is still open")
+				}
+				if isExchanged {
+					if err := errors.Join(os.Rename(at, at+"-away"), os.Rename(filepath.Join(to.root, "his"), at)); err != nil {
+						t.Error(err)
+					}
+				}
+				return append(packet, held...)
+			}
+			return packet
+		}})
+		at = filepath.Join(to.root, inTrash)
+		for _, name := range []string{"one", "two"} {
+			to.write(inTrash+"/"+name+"/a", "A")
+			to.write("his/"+name+"/x", "precious")
+		}
+		for _, path := range []string{at, filepath.Join(to.root, "his")} {
+			if err := os.Chmod(path, open); err != nil {
+				t.Fatal(err)
+			}
+		}
+		n, err := to.erase(t, to.things(t, "one", "two"))
+		mu.Lock()
+		if !isDone {
+			t.Error("no answer was late")
+		}
+		mu.Unlock()
+		if !isExchanged {
+			n.wantGone(t, err, "one", "two")
+			continue
+		}
+		if err == nil || len(n.ended) != 0 || !strings.Contains(err.Error(), "another folder in the place") {
+			t.Errorf("exchanged: %v, %v", err, n.ended)
+		}
+		for _, name := range []string{"one", "two"} {
+			to.wantFile(t, inTrash+"/"+name+"/x", "precious")
 		}
 	}
 }
