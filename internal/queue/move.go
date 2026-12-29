@@ -248,11 +248,11 @@ func (s *Service) lookBack(r *run, u *upload) (found wire.Entry, err error) {
 	return s.lookAt(s.ctx, r, u.Source)
 }
 
-// alive notes that a server has answered a step for a move.
+// alive notes that a step goes on. Which server has answered, ask has noted: the other one of the step can be silent meanwhile.
 func (s *Service) alive(r *run) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.showsLife(r, r.connections...)
+	s.showsLife(r)
 }
 
 // lookAt asks what is at a path. The error is path_not_found only if there is certainly nothing.

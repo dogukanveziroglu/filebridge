@@ -105,7 +105,7 @@ The version of a file is a text made of its size and time. The core promises: tw
 | Call | Longest wait | Then |
 |---|---|---|
 | look, list, open | until the list or the request that it needs is 30 seconds old, whoever has begun it | the error, as below. The list goes on |
-| read | 30 seconds without a byte | "Input/output error" |
+| read | 30 seconds in which the server says nothing: no answer to the request for the file, and no byte of it | "Input/output error" |
 | each of them, in the line for a place | as long as others get the places of calls that had an answer; 30 seconds if nobody does | the same. Nothing was sent, so nothing is remembered as silent |
 | space (`df`) | 2 seconds | the last known value, if the connection was not changed since |
 | the folder of the volume itself | never asks | so `ls ~/filebridge` always works |

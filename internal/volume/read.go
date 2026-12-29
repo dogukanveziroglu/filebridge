@@ -593,7 +593,7 @@ func (g *pull) fill() (n int, err error) {
 			} else if err != nil {
 				return 0, g.learns(err)
 			}
-			isNew = true
+			isNew, quiet = true, time.Now() // the server has answered, perhaps after almost all of the time
 		} else {
 			c.holds(&g.job, g.stream.place)
 		}

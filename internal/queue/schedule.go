@@ -72,12 +72,15 @@ type run struct {
 // gates are the names of the gates that a step goes through. A transfer has one of its own, for
 // its target folder. Its id is empty if it was removed, and that is the name of the database. A program can read also while
 // the disk of this computer is full.
-func (r *run) gates() []string {
+func (r *run) gates() []string { return r.gatesAt(r.connections) }
+
+// gatesAt are its gates without those of its other connections.
+func (r *run) gatesAt(connections []string) []string {
 	if r.kind == visiting {
-		return withStore(r.connections)
+		return withStore(connections)
 	}
-	names := append([]string{database, r.id}, withStore(r.connections)...)
-	for _, c := range r.connections {
+	names := append([]string{database, r.id}, withStore(connections)...)
+	for _, c := range connections {
 		names = append(names, roomAt+c)
 	}
 	return names

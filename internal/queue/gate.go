@@ -323,6 +323,19 @@ func (s *Service) worksSince(began uint64, connections ...string) {
 	}
 }
 
+// tries reports whether a step is the one that tries the gate of a connection. The caller holds the lock.
+func (s *Service) tries(r *run, connection string) bool {
+	g := s.gates[connection]
+	return g != nil && g.prober == r
+}
+
+// freed lets somebody else try a gate. The caller holds the lock.
+func (s *Service) freed(g *gate) {
+	g.prober = nil
+	s.turned.ring()
+	s.nudge()
+}
+
 // showsLife notes that some connections of a step have done something for it. The caller holds the lock.
 func (s *Service) showsLife(r *run, connections ...string) {
 	r.moved = time.Now()

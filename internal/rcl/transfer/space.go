@@ -3,6 +3,7 @@ package transfer
 import (
 	"context"
 	"errors"
+	"math"
 
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -65,11 +66,20 @@ func spaceOnSFTP(ctx context.Context, b *rcl.Backend, path string, space *wire.S
 		} else if err != nil {
 			return err
 		}
-		total, free := int64(disk.Frsize*disk.Blocks), int64(disk.Frsize*disk.Bavail)
-		if total >= 0 && free >= 0 { // the server can send any numbers
-			*space = wire.Space{Total: &total, Free: &free}
+		total, free := bytesIn(disk.Blocks, disk.Frsize), bytesIn(disk.Bavail, disk.Frsize)
+		if total != nil && free != nil {
+			*space = wire.Space{Total: total, Free: free}
 		}
 		return nil
 	})
 	return isKnown, err
+}
+
+// bytesIn returns nil if the blocks have no size, or if they are more bytes than fit into the number: a server can send anything.
+func bytesIn(blocks, size uint64) *int64 {
+	if size == 0 || blocks > math.MaxInt64/size {
+		return nil
+	}
+	bytes := int64(blocks * size)
+	return &bytes
 }

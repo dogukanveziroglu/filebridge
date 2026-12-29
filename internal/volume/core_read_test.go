@@ -874,6 +874,44 @@ func TestCoreSecondTryHasNoLimitOfItsOwn(t *testing.T) {
 	})
 }
 
+// An open has its answer after 29 seconds. The content comes two seconds later, or never: then the program has its error 30 seconds after
+// the last thing that the server has said.
+func TestCoreContentAfterASlowOpen(t *testing.T) {
+	for what, test := range map[string]struct {
+		stream coreLie
+		text   string
+		code   wire.Code
+		took   time.Duration
+	}{
+		"it comes":    {coreLie{text: "abcdef", after: 2 * time.Second}, "abcdef", wire.CodeOf(nil), 31 * time.Second},
+		"it does not": {coreLie{silent: true}, "", wire.CodeRemoteTimeout, 59 * time.Second},
+	} {
+		t.Run(what, inBubble(func(t *testing.T) {
+			b := newCoreBench(t, "")
+			b.put("a", "abcdef")
+			b.common.files = coreLiar{b.coreServer, coreLie{err: errCoreDown}}
+			r := b.open("a")
+			b.common.files = coreSlow{coreLiar{b.coreServer, test.stream}, 29 * time.Second}
+			before := time.Now()
+			got, err := b.part(r, 0, 6)
+			if took := time.Since(before) - lostPause; got != test.text || wire.CodeOf(err) != test.code || took != test.took {
+				t.Errorf("got %q, %v after %v", got, err, took)
+			}
+		}))
+	}
+}
+
+// coreSlow needs some time for each open.
+type coreSlow struct {
+	Files
+	opens time.Duration
+}
+
+func (s coreSlow) Open(ctx context.Context, at wire.Location, seen wire.Entry, from int64) (Stream, wire.Entry, error) {
+	time.Sleep(s.opens)
+	return s.Files.Open(ctx, at, seen, from)
+}
+
 type coreLiar struct {
 	Files
 	stream coreLie
@@ -899,7 +937,11 @@ func (l *coreLie) Read(p []byte) (int, error) {
 		<-l.closed
 		return 0, io.ErrClosedPipe
 	}
-	time.Sleep(l.after)
+	select {
+	case <-l.closed:
+		return 0, io.ErrClosedPipe
+	case <-time.After(l.after):
+	}
 	if n := copy(p, l.text); n > 0 {
 		l.text = l.text[n:]
 		return n, nil

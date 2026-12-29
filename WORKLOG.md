@@ -845,3 +845,11 @@
 - **Done:** a folder that is locked is asked for again for up to 2 seconds. Nothing has happened with this answer, so that is safe. It is so for renames, uploads and new folders.
 - **Result:** `TestDeletedAtOnceOverWebDAV` fails without it, with the same message.
 - **Files:** `internal/rcl/lost.go`
+
+## 2026-12-29 21:04 — What counts as a sign of life of a server
+- **Found** in the review of the reading of mounted folders. A server that is silent was taken for one that works, so its gate stayed open and every program waited for 30 seconds: if a step for two servers got its answers from the other one, or if a copy was found at its target, of which nobody asks the source.
+- **Done:** a step says only that it goes on. Which server has answered is noted where it was asked. A copy that is being compared opens the gates of its target only, and if it was to go first at its source, somebody else does that.
+- **An open that is answered late** left almost no time for the first byte: after 29 seconds, the program got an error one second later. The 30 seconds now begin with the last thing that the server has said.
+- **Free space over SFTP:** numbers that are too large for the product were shown as a small disk. Now nothing is shown.
+- **Result:** `TestVisitFrozenSourceOfACopy`, `TestVisitFrozenServerOfAStepAtTwo`, `TestVisitFoundCopyDoesNotHoldItsSource`, `TestCoreContentAfterASlowOpen` and `TestSpace` fail without it.
+- **Files:** `internal/queue/copy.go`, `move.go`, `schedule.go`, `internal/volume/read.go`, `internal/rcl/transfer/space.go`

@@ -556,8 +556,14 @@ func TestVisitNewServerKeyBesideAFilm(t *testing.T) {
 }
 
 // While a copy is compared at its target, its source says nothing. So that is no sign of life of the source, whose programs would all wait
-// for 30 seconds.
+// for 30 seconds. The same is true for a copy that is found at the target, of which all bytes are there with the first news.
 func TestVisitFrozenSourceOfACopy(t *testing.T) {
+	size := int64(4)
+	t.Run("read back", func(t *testing.T) { frozenSourceOfACopy(t, "after upload c_2:large", nil, 0) })
+	t.Run("found", func(t *testing.T) { frozenSourceOfACopy(t, "upload c_2:large", &size, 10*time.Second) })
+}
+
+func frozenSourceOfACopy(t *testing.T, when string, size *int64, after time.Duration) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newVisits(t)
 		b.files.servers["c_1"].put("large", "text")
@@ -568,7 +574,7 @@ func TestVisitFrozenSourceOfACopy(t *testing.T) {
 		hook := b.files.hook
 		b.files.set(func() {
 			b.files.hook = func(ctx context.Context, call string) error {
-				if call == "after upload c_2:large" { // as if somebody read the copy back
+				if call == when { // as if somebody read the copy back
 					b.Service.mu.Lock()
 					var r *run
 					for is := range b.runs {
@@ -577,8 +583,9 @@ func TestVisitFrozenSourceOfACopy(t *testing.T) {
 						}
 					}
 					b.Service.mu.Unlock()
+					time.Sleep(after)
 					for range 100 {
-						b.progress(r, nil, Progress{State: wire.ItemVerifying})
+						b.progress(r, size, Progress{State: wire.ItemVerifying})
 						time.Sleep(time.Second)
 					}
 				}
@@ -602,6 +609,83 @@ func TestVisitFrozenSourceOfACopy(t *testing.T) {
 		}
 		b.comesBack()
 		b.finish(tr.ID)
+	})
+}
+
+// After a start, the first step at a server goes first there, and all others wait for it. If its copy is found at the target, nobody asks the
+// source, and somebody else has to go first there.
+func TestVisitFoundCopyDoesNotHoldItsSource(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newVisits(t)
+		b.files.servers["c_1"].put("large", "text")
+		b.freeze("upload c_2:large")
+		tr := b.create("", at("c_2", ""), at("c_1", "large"))
+		for b.count("upload c_2:") == 0 {
+			time.Sleep(time.Second)
+		}
+		b.close()
+		b.comesBack()
+		size, hook := int64(4), b.files.hook
+		b.files.set(func() {
+			b.files.calls = nil
+			b.files.hook = func(ctx context.Context, call string) error {
+				if call == "upload c_2:large" { // as if somebody read the copy back
+					b.Service.mu.Lock()
+					var r *run
+					for is := range b.runs {
+						if is.kind == uploading {
+							r = is
+						}
+					}
+					b.Service.mu.Unlock()
+					for range 100 {
+						b.progress(r, &size, Progress{State: wire.ItemVerifying})
+						time.Sleep(time.Second)
+					}
+				}
+				return hook(ctx, call)
+			}
+		})
+		b.open()
+		b.mount()
+		for b.count("upload c_2:") == 0 {
+			time.Sleep(time.Second)
+		}
+		if err := b.within(5*time.Second, "a program at the source", func() error { return b.ls("") }); err != nil {
+			t.Error(err)
+		}
+		b.finish(tr.ID)
+	})
+}
+
+// A step for two servers goes on at one of them, and that is no sign of life of the other one either.
+func TestVisitFrozenServerOfAStepAtTwo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newVisits(t)
+		b.files.servers["c_1"].put("d/a", "text")
+		b.files.servers["c_2"].put("a", "text")
+		if err := b.ls(""); err != nil {
+			t.Fatal(err)
+		}
+		b.freeze(allCalls...)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			r := &run{kind: leaving, connections: []string{"c_2", "c_1"}}
+			for ctx.Err() == nil {
+				if _, err := b.lookAt(ctx, r, at("c_2", "a")); err != nil && ctx.Err() == nil {
+					t.Error(err)
+				}
+				time.Sleep(time.Second)
+			}
+		}()
+		if err := b.within(30*time.Second, "the first program", func() error { return b.ls("d") }); wire.CodeOf(err) != wire.CodeRemoteTimeout {
+			t.Error(err)
+		}
+		if !b.isShut() || b.Shut(at("c_2", "")) != nil {
+			t.Error("the wrong gate is shut")
+		}
+		b.comesBack()
 	})
 }
 

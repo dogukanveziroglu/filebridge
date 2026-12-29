@@ -44,15 +44,33 @@ func TestSpace(t *testing.T) {
 		t.Error("a folder that is not there has room")
 	}
 
+	var size, blocks, available uint64
 	strange := trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnAnswer: func(request byte, packet []byte) []byte {
 		const extended, reply = 200, 201
 		if request == extended && packet[4] == reply {
-			binary.BigEndian.PutUint64(packet[9+16:], 1<<63/4096) // the number of blocks, after two sizes of 8 bytes
+			numbers := packet[9:] // the size of a block, that of a part of one in which the server counts, and how many there are, free and available
+			binary.BigEndian.PutUint64(numbers[8:], size)
+			binary.BigEndian.PutUint64(numbers[16:], blocks)
+			binary.BigEndian.PutUint64(numbers[32:], available)
 		}
 		return packet
 	}})
-	if total, free := space(strange.at("")); total != -1 || free != -1 {
-		t.Errorf("a disk that is too large for a number: got %d and %d", total, free)
+	for name, test := range map[string]struct {
+		size, blocks, available uint64
+		total, free             int64
+	}{
+		"a usual disk":           {4096, 100, 7, 409600, 7 * 4096},
+		"a full one":             {4096, 100, 0, 409600, 0},
+		"the largest one":        {1, 1<<63 - 1, 1<<63 - 1, 1<<63 - 1, 1<<63 - 1},
+		"too large for a number": {4096, 1 << 63 / 4096, 1, -1, -1},
+		"far too large":          {4096, 1<<64/4096 + 1, 1, -1, -1},
+		"with too much room":     {4096, 100, 1<<64/4096 + 1, -1, -1},
+		"blocks without a size":  {0, 100, 7, -1, -1},
+	} {
+		size, blocks, available = test.size, test.blocks, test.available
+		if total, free := space(strange.at("")); total != test.total || free != test.free {
+			t.Errorf("%s: got %d and %d", name, total, free)
+		}
 	}
 
 	quota := ""
