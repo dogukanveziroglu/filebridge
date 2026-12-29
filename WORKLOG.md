@@ -1061,3 +1061,8 @@
   - After a restart, a version that was sent already could stay on the disk of this computer until the next one.
 - **Done:** each is corrected and has a small test of its own that fails without it.
 - **Files:** `internal/queue/{move,volumes}.go`, `internal/volume/{list,overlay,writable,writer}.go`, `internal/rcl/sftp.go`
+
+## 2026-12-30 01:23 — Two tests that depended on how fast the computer is
+- **Found** at GitHub: `TestAnotherDiskAtThePlaceOfAVolume` was skipped once on Linux, because the pretended front said that a mount had gone before it had put the folder below it back. On macOS, a new test changed the level of the log for the whole process, while what an earlier test had left of a `cache` connection was reading it. The engine sets that level once, before there is a connection.
+- **Done:** the folder comes first, as with a real mount, and all tests of `internal/rcl` start with the same level. Both old states fail when the computer is made slow at that point, and the new ones pass.
+- **Files:** `internal/engine/volumes_front_test.go`, `internal/rcl/{helpers,spool,questions,oauth_errors}_test.go`

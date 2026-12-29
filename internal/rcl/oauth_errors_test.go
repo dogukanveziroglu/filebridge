@@ -331,9 +331,6 @@ func TestAnswerThatIsNoJSON(t *testing.T) {
 func TestKeysInAddressesStayOut(t *testing.T) {
 	var log lockedBuffer
 	r, s := runtimeWithLog(t, &log, nil)
-	ci := fs.GetConfig(context.Background())
-	defer func(l fs.LogLevel) { ci.LogLevel = l }(ci.LogLevel)
-	ci.LogLevel = fs.LogLevelDebug
 	serveAll(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		switch path := r.URL.Path; {

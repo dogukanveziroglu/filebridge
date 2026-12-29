@@ -544,9 +544,6 @@ func TestSignInStaysOutOfTheLog(t *testing.T) {
 	cloud := useCloud(t)
 	var log lockedBuffer
 	r, _ := runtimeWithLog(t, &log, nil)
-	ci := fs.GetConfig(context.Background())
-	defer func(l fs.LogLevel) { ci.LogLevel = l }(ci.LogLevel)
-	ci.LogLevel = fs.LogLevelDebug
 
 	for way, comeBack := range map[string]func(s *setup, last string) error{
 		"pasted": func(s *setup, last string) error { return s.Paste(last) },

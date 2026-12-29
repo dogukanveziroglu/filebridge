@@ -96,6 +96,13 @@ func testRuntime(t *testing.T, change func(*limits)) (*Runtime, *fakeStore) {
 // time, so nobody may exchange it later.
 func runtimeWithLog(t *testing.T, log io.Writer, change func(*limits)) (*Runtime, *fakeStore) {
 	t.Helper()
+	return runtimeWithSpool(t, "", log, change)
+}
+
+// runtimeWithSpool starts every Runtime of these tests that runs in this process. The level of the log is always the same: it is a variable of
+// rclone for the whole process, and what a backend of an earlier test has left reads it at any time.
+func runtimeWithSpool(t *testing.T, spool string, log io.Writer, change func(*limits)) (*Runtime, *fakeStore) {
+	t.Helper()
 	for _, name := range []string{"HOME", "USERPROFILE"} {
 		old := os.Getenv(name)
 		_ = os.Setenv(name, t.TempDir()) // t.Setenv would forbid parallel subtests
@@ -112,6 +119,7 @@ func runtimeWithLog(t *testing.T, log io.Writer, change func(*limits)) (*Runtime
 		Store:     s,
 		Logger:    slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Redactor:  redact.New(),
+		Spool:     spool,
 	}, l)
 	if err != nil {
 		t.Fatal(err)

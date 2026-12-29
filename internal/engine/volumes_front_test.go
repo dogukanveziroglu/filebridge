@@ -87,9 +87,10 @@ func (m *trapMount) Unmount(force bool) error {
 	m.front.mu.Lock()
 	defer m.front.mu.Unlock()
 	delete(m.front.table, m.number)
+	err := errors.Join(os.RemoveAll(m.place), os.Mkdir(m.place, volume.Closed)) // as with a real one, the folder below is there at once
 	close(m.gone)
 	close(m.ended)
-	return errors.Join(os.RemoveAll(m.place), os.Mkdir(m.place, volume.Closed))
+	return err
 }
 func (m *trapMount) Gone() <-chan struct{}  { return m.gone }
 func (m *trapMount) Ended() <-chan struct{} { return m.ended }

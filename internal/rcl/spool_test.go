@@ -2,12 +2,10 @@ package rcl
 
 import (
 	"context"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/dogukanveziroglu/filebridge/internal/redact"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/fs"
@@ -26,13 +24,8 @@ func TestSpool(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(folder, "7"), []byte("saved"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s := newFakeStore()
-	r, err := start(Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir(), Store: s, Logger: slog.New(slog.DiscardHandler), Redactor: redact.New(), Spool: folder}, defaultLimits)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close(context.Background())
-	err = r.Use(t.Context(), []string{wire.SpoolID}, func(ctx context.Context, b []*Backend) error {
+	r, s := runtimeWithSpool(t, folder, t.Output(), nil)
+	err := r.Use(t.Context(), []string{wire.SpoolID}, func(ctx context.Context, b []*Backend) error {
 		_, entry, err := b[0].Find(ctx, "7")
 		if err == nil && (entry.Size == nil || *entry.Size != 5) {
 			t.Errorf("found %+v", entry)
