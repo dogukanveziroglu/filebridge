@@ -509,9 +509,9 @@ type madeFolder struct {
 	path string        // empty as long as nobody has made it; guarded by the lock of the service
 }
 
-// folderFor returns the folder that a transfer has made or seen for the things of another one, and calls ask
-// if there is none yet.
-func (s *Service) folderFor(ctx context.Context, transfer int64, things wire.Location, ask func() (string, error)) (string, error) {
+// folderFor returns the folder that a transfer has made or seen for the things of another one, and calls ask if there is none yet. uses hears
+// of it before the next one has its turn, and must not take the lock.
+func (s *Service) folderFor(ctx context.Context, transfer int64, things wire.Location, uses func(path string), ask func() (string, error)) (string, error) {
 	s.mu.Lock()
 	m := s.memory[transfer]
 	if m == nil {
@@ -534,6 +534,9 @@ func (s *Service) folderFor(ctx context.Context, transfer int64, things wire.Loc
 	}
 	s.mu.Lock()
 	path := f.path
+	if path != "" {
+		uses(path)
+	}
 	s.mu.Unlock()
 	if path != "" {
 		return path, nil
@@ -545,6 +548,7 @@ func (s *Service) folderFor(ctx context.Context, transfer int64, things wire.Loc
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f.path = path
+	uses(path)
 	return path, nil
 }
 
@@ -563,7 +567,8 @@ func (s *Service) forgetFolder(t transfer, it item, u upload) {
 
 // trashFolder returns the folder in the trash for what a transfer deletes in one folder.
 func (s *Service) trashFolder(ctx context.Context, r *run, t transfer, folder wire.Location) (string, error) {
-	path, err := s.folderFor(ctx, t.n, folder, func() (path string, err error) {
+	uses := func(path string) { r.folder = wire.Location{Connection: folder.Connection, Path: path} } // see tidyFolder
+	path, err := s.folderFor(ctx, t.n, folder, uses, func() (path string, err error) {
 		// Not even a pause interrupts it, because then nobody would know the folder and remove it again.
 		err = s.ask(s.ctx, r, func() (err error) {
 			path, err = s.files.TrashFolder(s.ctx, folder, t.operationName())
@@ -581,9 +586,6 @@ func (s *Service) trashFolder(ctx context.Context, r *run, t transfer, folder wi
 		}
 		return "", soon(err)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r.folder = wire.Location{Connection: folder.Connection, Path: path} // see tidy
 	return path, nil
 }
 
@@ -592,7 +594,7 @@ func (s *Service) folderAgain(ctx context.Context, r *run, t transfer, folder wi
 	if folder.Path == "" {
 		return nil
 	}
-	_, err := s.folderFor(ctx, t.n, folder, func() (string, error) {
+	_, err := s.folderFor(ctx, t.n, folder, func(string) {}, func() (string, error) {
 		err := s.ask(ctx, r, func() error { return s.files.MakeFolder(ctx, folder) }, folder.Connection)
 		s.alive(r)
 		return folder.Path, err
@@ -620,6 +622,9 @@ func (s *Service) tidyFolder(r *run, folder wire.Location) {
 	s.mu.Lock()
 	if r.folder == folder { // or of two steps that end at the same moment, each would leave it to the other one
 		r.folder = wire.Location{}
+	}
+	if r.emptied == folder { // this is the look for it, and another step can use the folder anew after that
+		r.emptied = wire.Location{}
 	}
 	// The transfer may just use the folder for the next thing.
 	var made *madeFolder

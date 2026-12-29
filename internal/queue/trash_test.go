@@ -649,6 +649,57 @@ func TestFolderOfAStepThatIsAboutToEnd(t *testing.T) {
 	})
 }
 
+// The same, but the step takes the folder away before its end, and the next one of its transfer makes it again.
+func TestFolderThatIsMadeAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		folder := at(there, "d/.filebridge-trash/2026-12-23_140322_k3v9qx2m7abc")
+		b.files.servers[there].put(folder.Path+"/", "")
+		ends, erases := &run{folder: folder}, &run{}
+		b.mu.Lock()
+		b.runs[ends], b.runs[erases] = true, true
+		b.mu.Unlock()
+		b.tidyFolder(erases, folder)
+		b.end(erases)
+		b.tidyFolder(ends, folder)
+		b.files.servers[there].put(folder.Path+"/", "")
+		b.end(ends)
+		b.wantTree(there, map[string]string{"d/": "", "d/.filebridge-trash/": "", folder.Path + "/": ""})
+	})
+}
+
+// Whoever wants to take a folder out of the trash waits for its turn there, and then looks who uses it. So a step has to say that it does before
+// it gives its turn away, also if it finds the folder there.
+func TestFolderIsUsedBeforeTheNextTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		synctest.Wait() // or the queue could forget the memory of a transfer that it does not know
+		things, folder := at(there, "d"), "d/.filebridge-trash/2026-12-23_140322_k3v9qx2m7abc"
+		for what, known := range map[string]string{"it is there": folder, "it has to be made": ""} {
+			made, used := &madeFolder{path: known, turn: make(chan struct{}, 1)}, ""
+			b.mu.Lock()
+			b.memory[1] = &memory{made: map[wire.Location]*madeFolder{things: made}}
+			b.mu.Unlock()
+			uses := func(path string) {
+				if used = path; len(made.turn) == 0 {
+					t.Errorf("%s: the next one has its turn already", what)
+				}
+			}
+			path, err := b.folderFor(t.Context(), 1, things, uses, func() (string, error) { return folder, nil })
+			if err != nil || path != folder || used != folder || len(made.turn) != 0 {
+				t.Errorf("%s: got %q, %v, and %q is in use", what, path, err, used)
+			}
+		}
+		r := &run{}
+		b.mu.Lock()
+		b.memory[1] = &memory{made: map[wire.Location]*madeFolder{things: {path: folder, turn: make(chan struct{}, 1)}}}
+		b.mu.Unlock()
+		if _, err := b.trashFolder(t.Context(), r, transfer{n: 1}, things); err != nil || r.folder != at(there, folder) {
+			t.Errorf("a step uses %+v, %v", r.folder, err)
+		}
+	})
+}
+
 // Two steps that end at the same moment have used one folder in the trash. The last one takes it away, also if the first one is still on the list.
 func TestTwoStepsLeaveAFolder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

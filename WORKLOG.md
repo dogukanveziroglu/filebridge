@@ -884,3 +884,9 @@
 - **Done:** if the trash was closed during a look, the engine looks again.
 - **Result:** `TestEraseLooksWhileTheTrashIsClosed` has this case too, and the file is lost without it.
 - **Files:** `internal/rcl/transfer/erase_sftp.go`
+
+## 2026-12-29 23:50 — The empty folder in the trash, once more
+- **Found** in the review: a step to which the empty folder was left looked for it twice, if it had taken the folder away before its end. Between the two, the next step of the same transfer could have made the folder again, and then lost it.
+- **Done:** a step looks once. And whoever gets a folder in the trash says that it uses the folder before the next one has its turn there. There was a moment in which nobody seemed to use it.
+- **Result:** `TestFolderThatIsMadeAgain` and `TestFolderIsUsedBeforeTheNextTurn` fail without it. All tests of the queue pass.
+- **Files:** `internal/queue/trash.go`
