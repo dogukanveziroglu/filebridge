@@ -198,16 +198,22 @@ lists everything that is there, and puts it back.
 ### Renaming and deleting in S3
 
 S3 and the services that speak it have no folders and no way to rename. A new name is a copy and a deletion
-for each file. The service does that by itself, so nothing goes through your computer, but a large folder
-can take hours, and the service can charge for the requests.
+for each file. The service does that by itself, so the files do not go through your computer, but a large
+folder can take hours, and the service can charge for the requests. Only if nothing that the service says
+proves a copy, filebridge reads both files and compares them.
 
 - First all copies are made and proven, and only then the first original goes. Until then, *Cancel* takes the
   copies back. After that, filebridge finishes, and there is no *Cancel* any more. You can put everything back
   when it has ended.
-- From 1,000 files or 10,000 requests on, you are asked before it begins, with both numbers. A file that you
-  choose by itself takes about 15 requests, and one in a folder about one. At a service that does not protect
-  files (see below) it takes about four, and the first question there says too few, because filebridge finds
-  that out only when it begins. You are asked too if the service does not say how much it is.
+- Before you rename, move or delete something in S3, the screens ask you if 1,000 files or more have to be
+  copied for that, or if it takes 10,000 requests or more, and say both numbers. You are asked too if the
+  service does not say how much it is. A command asks the same if its input is a terminal. If that is a file, a
+  pipe or nothing, as for a scheduled job, and with `--json` or `--yes`, it begins without a question.
+- Putting something back copies as much as deleting it did, and nobody asks you before that.
+- A file that you choose by itself takes about 15 requests, and one in a folder about one. A very large one is
+  copied in parts, and each part is one more. At a service that does not protect files (see below) a file in a
+  folder takes about four, and the first question there says too few, because filebridge finds that out only
+  when it begins.
 - `filebridge mv` moves something into a folder that is there. For a new name, use `filebridge rename`.
 - A folder goes with the last thing in it. Only one that was made as a folder stays when it is empty, for example
   with *New folder* or `filebridge mkdir`. So before you move something back into a folder that has gone, make it again.

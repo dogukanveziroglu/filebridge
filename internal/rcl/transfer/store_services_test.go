@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -294,6 +296,25 @@ func TestPartsOfAStore(t *testing.T) {
 		each, count := s.partsOf(test.size)
 		if each != test.each || count != test.count {
 			t.Errorf("%d bytes with at most %d parts: got %d of %d bytes, want %d of %d", test.size, test.most, count, each, test.count, test.each)
+		}
+	}
+	// Commands and screens ask for the requests of a few files only, and go by this: a larger one never takes fewer parts.
+	for _, from := range []int64{5 << 20, 200 << 20, 5 * gib, 6000 * gib} {
+		for _, most := range []int64{0, 1000, 10_000} {
+			s, before := &bucket{s3: &rcl.S3{PartsFrom: from, MostParts: most}}, int64(0)
+			limit := cmp.Or(most, 10_000) * min(from, gib/2) // from there on, the parts are larger
+			sizes := []int64{limit - 1, limit, limit + 1, limit + 2}
+			for size := from; size < 50_000*gib; size += size/9 + 1 {
+				sizes = append(sizes, size)
+			}
+			slices.Sort(sizes)
+			for _, size := range sizes {
+				_, count := s.partsOf(size)
+				if count < before {
+					t.Errorf("parts from %d bytes on, at most %d: %d bytes have %d, and a smaller object has %d", from, most, size, count, before)
+				}
+				before = count
+			}
 		}
 	}
 	g, server := objectStore(t, map[string]string{"copy_cutoff": "5B", "max_upload_parts": "3"})

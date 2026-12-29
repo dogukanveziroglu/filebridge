@@ -30,8 +30,9 @@ another disk, everything stays where it is.
 
 An object store such as S3 cannot do that. There the service copies every file itself, and when all copies
 are proven, the originals go. It can charge for each request, so from 1,000 files or 10,000 requests
-on the command says how many there are, and asks first. A folder goes there with the last thing in it. To
-move that back, make the folder again first, with "filebridge mkdir".
+on the command says how many there are, and asks first. If its input is no terminal, or with --json, it
+begins without a question. A folder goes there with the last thing in it. To move that back, make the
+folder again first, with "filebridge mkdir".
 
 To another connection, everything is copied, and every copy is verified. Then the originals go to the
 trash beside them, a folder as a whole. This frees no space before they are deleted for good, and
@@ -128,7 +129,8 @@ good, with "filebridge trash empty" or "filebridge trash delete".
 
 An S3 bucket that keeps versions only hides the things, for as long as its rules say. In any other bucket,
 the service copies every file to the trash, and then the original goes. It can charge for each request, so
-from 1,000 files or 10,000 requests on the command says how many there are, and asks first.
+from 1,000 files or 10,000 requests on the command says how many there are, and asks first. If its input
+is no terminal, or with --json, it begins without a question.
 
 Paths are written as for "filebridge cp". A folder goes there with everything that is in it, and
 a symbolic link as a link. At the end, the command says how to put the things back; "filebridge

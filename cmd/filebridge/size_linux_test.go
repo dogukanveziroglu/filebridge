@@ -5,7 +5,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -181,6 +183,114 @@ func TestCountingManyFiles(t *testing.T) {
 	contains(t, "the question", r.errOut, "602 things have 1,101 files, 1.6 MiB.", "That is about 5,919 requests, ")
 	if want := []string{"x/docs folder delete", "x/both  delete", "x/0 file delete"}; r.code != exitOK || !slices.Equal(f.sized, want) || f.lists != 1 {
 		t.Errorf("code %d, asked for %q and read %d lists, want %q", r.code, f.sized, f.lists, want)
+	}
+}
+
+// asked returns the number of requests in a question.
+func asked(t *testing.T, r result) (requests int64) {
+	t.Helper()
+	_, number, _ := strings.Cut(r.errOut, "That is ")
+	number = strings.TrimPrefix(strings.TrimPrefix(number, "about "), "at least ")
+	number, _, isThere := strings.Cut(number, " requests")
+	requests, err := strconv.ParseInt(strings.ReplaceAll(number, ",", ""), 10, 64)
+	if !isThere || err != nil {
+		t.Errorf("no number of requests: %+v", r)
+	}
+	return requests
+}
+
+// A large file is copied in parts, and each part is a request. So one file does not stand for all others, but the engine is not
+// asked about each of them either.
+func TestCountingLargeFiles(t *testing.T) {
+	const gib = 1 << 30
+	copied := func(bytes int64) wire.Size { // as the engine counts it, with parts of 512 MiB from 5 GiB on
+		size := wire.Size{Way: wire.WayCopy, Objects: 1, Bytes: bytes, Complete: true, Requests: 15}
+		if bytes >= 5*gib {
+			size.Requests += 5 + (bytes-1)/(gib/2) + 1
+		}
+		return size
+	}
+	several := func(n int, bytes func(i int) int64) (all []int64) {
+		for i := range n {
+			all = append(all, bytes(i))
+		}
+		return all
+	}
+	for name, test := range map[string]struct {
+		files   []int64
+		most    int  // how many of them the engine is asked about
+		isExact bool // whether the number is that of the engine
+	}{
+		"a small one first":         {append([]int64{1024}, several(10, func(int) int64 { return 512 * gib })...), 2, true},
+		"a small one at the end":    {append(several(10, func(int) int64 { return 512 * gib }), 1024), 2, true},
+		"one large among small":     {append(several(999, func(i int) int64 { return int64(i) * 1e6 }), 5000*gib), 3, true},
+		"many that are large":       {several(1000, func(i int) int64 { return (5 + int64(i)%46) * gib }), 6, false},
+		"of every size":             {several(3000, func(i int) int64 { return 1 << (i % 43) }), 16, false},
+		"only small ones":           {several(1000, func(i int) int64 { return int64(i) * 1024 }), 2, true},
+		"many that are empty":       {append(several(1000, func(int) int64 { return 0 }), 1024), 2, true},
+		"none of the sizes is said": {append(several(9, func(int) int64 { return -1000 * gib }), several(3, func(int) int64 { return -5000 * gib })...), 12, true},
+		// The list has 0 for the empty one too, but there that is true.
+		"none is said, and the first is empty": {append([]int64{0}, several(11, func(int) int64 { return -1000 * gib })...), 12, true},
+		"none is said, and the last is empty":  {append(several(11, func(int) int64 { return -1000 * gib }), 0), 12, true},
+	} {
+		f := startFake(t)
+		f.counts, f.sizes = true, map[string]wire.Size{}
+		args, want := []string{"rm"}, int64(0)
+		for i, bytes := range test.files {
+			path, listed := fmt.Sprint("x/", i), max(0, bytes) // in the lists of some services, there is no size
+			args = append(args, "c_1:"+path)
+			f.listing.Entries = append(f.listing.Entries, wire.Entry{Path: path, Kind: wire.File, Size: &listed})
+			f.sizes[path] = copied(max(bytes, -bytes))
+			want += f.sizes[path].Requests
+		}
+		f.queue.set(transferIn(wire.TransferFinished, 10))
+		r := f.at(t, "n\n", args...)
+		if got := asked(t, r); got < want || got > 2*want || test.isExact && got != want {
+			t.Errorf("%s: the question is about %d requests, want %d", name, got, want)
+		}
+		if len(f.sized) > test.most {
+			t.Errorf("%s: the engine was asked about %d files", name, len(f.sized))
+		}
+
+		// What is "at least" is not too much either.
+		f.sizes["y/docs"], f.sized = wire.Size{Way: wire.WayCopy, Objects: 5}, nil
+		if got := asked(t, f.at(t, "n\n", append(args, "c_1:y/docs")...)); got > want {
+			t.Errorf("%s: the question is about at least %d requests, and there are %d", name, got, want)
+		}
+	}
+}
+
+// An answer that nobody can read does not say that nothing is copied.
+func TestCountingWithoutAnAnswer(t *testing.T) {
+	for _, route := range []string{"/connections/c_1", "/connections/c_1/size"} {
+		for command, isKnown := range map[string]bool{"rm c_1:photos": false, "mv c_1:a c_1:photos c_1:new": false, "rename c_1:photos new": false, "rm --yes c_1:photos": true} {
+			f := startFake(t)
+			f.counts, f.sizes = true, map[string]wire.Size{"photos": {Way: wire.WayCopy, Objects: 5000, Complete: true}}
+			f.queue.set(transferIn(wire.TransferFinished, 10))
+			engine := f.server.Config.Handler
+			f.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, route) {
+					w.Header().Set("Content-Length", "100") // and then it ends
+				}
+				engine.ServeHTTP(w, r)
+			})
+			r := f.at(t, "", strings.Fields(command)...)
+			if isKnown != (r.code == exitOK) || isKnown != (f.queue.created != nil) || isKnown == strings.Contains(r.errOut, "answer is incomplete") {
+				t.Errorf("%s, without %s: got %+v, sent %+v", command, route, r, f.queue.created)
+			}
+		}
+	}
+
+	// Nothing is copied from a connection that is not there, and the transfer says so.
+	f := startFake(t)
+	f.lost = wire.Errorf(wire.CodeNotFound, "no such connection")
+	f.queue.set(transferIn(wire.TransferFinished, 10))
+	if r := f.at(t, "", "rm", "c_1:photos"); r.code != exitOK || f.queue.created == nil {
+		t.Errorf("without a connection: got %+v", r)
+	}
+	f.lost, f.queue.created = wire.Errorf(wire.CodeInternal, "the list of connections cannot be read"), nil
+	if r := f.at(t, "", "rm", "c_1:photos"); r.code != exitError || f.queue.created != nil {
+		t.Errorf("without a list: got %+v, sent %+v", r, f.queue.created)
 	}
 }
 
