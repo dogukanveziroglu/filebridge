@@ -81,6 +81,10 @@ func TestMapError(t *testing.T) {
 		{"not found by the system", os.ErrNotExist, wire.CodeRemoteError},
 		{"anything else", io.EOF, wire.CodeRemoteError},
 	}
+	aboutServer := []string{
+		"closed port", "unknown host", "server that is off", "firewall", "ssh cut at its start", "webdav 429", "webdav 503", "internxt 429",
+		"ftp server that is full", "ProFTPD that is full", "ProFTPD that is full for everybody", "ftp server with too many users",
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			wrapped := fmt.Errorf("List: %w", tt.err)
@@ -94,6 +98,9 @@ func TestMapError(t *testing.T) {
 			}
 			if !errors.Is(got, tt.err) {
 				t.Error("the cause is lost")
+			}
+			if errors.As(got, new(wire.AboutServer)) != slices.Contains(aboutServer, tt.name) {
+				t.Error("whether it is about the server alone is wrong")
 			}
 		})
 	}

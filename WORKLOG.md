@@ -743,3 +743,21 @@
 - **Done:** the servers that the acceptance tests start get another password each time, because some of them show everything that the user of the tests can see to whoever knows it. vsftpd asks for one now too, so the test of a wrong password covers it.
 - **Found** at GitHub on macOS: `TestStoreCrashAtEveryPoint` failed once. The stand-in for the servers asked the queue something right after the crash of the engine, and took the error for a broken promise. With a pause at that point it failed six times, and with the correction never. The queue was right.
 - **Files:** `internal/acceptance/{realservers,guardedservers_linux}_test.go`, `internal/queue/fake_store_test.go`
+
+## 2026-12-29 05:07 — A server with few connections took files for broken
+- **Found** at GitHub: a copy to an FTP server that lets one computer have two connections at a time ended with seven of eight files. The eighth had found no connection six times, while the others had them. Each second time that costs one of three attempts, as if the file were the reason.
+- **Done:** an error that says nothing about the file, because nobody could reach the server or it had no connection or no time, costs no attempt while another step is at work there. If the step is alone, it counts, so that a transfer always ends.
+- **Result:** with a stand-in that has two connections and slow files, 2 of 12 files were copied before, and all that can be now.
+- **Files:** `internal/queue/gate.go`, `internal/rcl/errors.go`, `internal/wire/error.go`
+
+## 2026-12-29 06:10 — Moving and deleting in object stores, read once more before the review
+- **Found:** three readers went through the queue, the commands and the screens line by line, and hostile ones through the corrections. The heaviest:
+  - `rm` and `mv` began with 100,000 copies without the question, if the time for counting was over before anything was counted.
+  - A move waited for ever if an old answer came after the user had unlocked the store or given a new password.
+  - After a pause or a restart at the last moment of a way back, what was inside of a folder came back before the folder itself, and a copy was left that no list had.
+  - After a cancellation, the screens said that the originals were not touched while everything went to the trash.
+  - While a large folder came back, everything that was deleted inside of it before was tried again each second.
+- **Also:** what waits for a large folder says so, and why. The question before many copies counts nothing twice. If a folder is missing, the advice names the disk that is perhaps not mounted, or the retry could move the only copy below its place.
+- **In the tests:** those with real servers ask again if a server has no time for their own look. Versity says 500 while files are deleted that it lists.
+- **Result:** each correction has a test that fails without it, but two that only the time could show. 1,373 tests of the screens pass. The engine was killed again on MinIO and Versity, and nothing was lost.
+- **Files:** `internal/queue/{relocate,move,copy,room}.go`, `cmd/filebridge/{size,erase,transfers}.go`, `internal/engine/folder.go`, `ui/src/screens/{transfers,files,trash}`

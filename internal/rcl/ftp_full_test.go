@@ -2,6 +2,7 @@ package rcl
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -47,8 +48,8 @@ func TestFTPServerIsFull(t *testing.T) {
 			"host": host, "port": port, "user": "u", "pass": obscure.MustObscure("ftp-pass-1"), server.option: "true",
 		})
 		_, err = r.List(t.Context(), id, "")
-		if e := wantCode(t, err, wire.CodeRemoteUnreachable); !strings.Contains(e.Message, server.says) {
-			t.Errorf("%s: the message is %q", server.option, e.Message)
+		if e := wantCode(t, err, wire.CodeRemoteUnreachable); !strings.Contains(e.Message, server.says) || !errors.As(err, new(wire.AboutServer)) {
+			t.Errorf("%s: the message is %q, and the cause %#v", server.option, e.Message, errors.Unwrap(e))
 		}
 		if server.option == "explicit_tls" && encrypted.Load() {
 			t.Error("TLS has begun before the server has agreed to it")
