@@ -158,6 +158,32 @@ func TestChangeOfAFileWithACopy(t *testing.T) {
 	}
 	copied.Close()
 	f.Close()
+
+	// The same if it becomes shorter, and two others have each byte of it too.
+	s, _ = newRoom(t, 250, 0, true)
+	f = made(t, s, 1, 200)
+	for n := int64(2); n < 4; n++ {
+		if copied, err = s.Copy(context.Background(), n, 1); err != nil {
+			t.Fatal(err)
+		}
+		defer copied.Close()
+	}
+	if err := f.Truncate(100); !errors.Is(err, ErrFull) || f.Size() != 200 || s.used > s.Most {
+		t.Errorf("a cut for which the two copies need 100 more: %v, and the file has %d bytes", err, f.Size())
+	}
+	if err := f.Truncate(160); err != nil {
+		t.Errorf("a cut for which they need 40: %v", err)
+	}
+	if likes := s.files[1].likes; likes != 2 {
+		t.Errorf("%d files are like it, want 2", likes)
+	}
+	for n := int64(2); n < 4; n++ {
+		if err := s.Delete(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copied.Close()
+	f.Close()
 }
 
 // A file that is saved again and again is a copy of the one before it each time. Those that are gone need no memory any more.
@@ -179,6 +205,17 @@ func TestCopyOfACopy(t *testing.T) {
 		if s.files[n].like != nil {
 			t.Errorf("version %d still knows the one before it, which is gone", n)
 		}
+	}
+	last, err := s.Copy(context.Background(), 6, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last.Close()
+	if err := s.Delete(6); err != nil {
+		t.Fatal(err)
+	}
+	if likes := s.files[5].likes; likes != 0 {
+		t.Errorf("each write to the last one still looks for %d copies that are gone", likes)
 	}
 	s.wantRoom(t, "with the last one", 900)
 }

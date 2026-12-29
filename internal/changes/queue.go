@@ -251,27 +251,36 @@ func Moved(tx *sql.Tx, from, to wire.Location, ignoreCase bool, last int64, now 
 	return forgetNeighbour(tx, from)
 }
 
-// Follow is Moved for a change whose file at the server is gone, so that only the change gets another place. In its own folder, somebody has to say
-// that this is the right one, see New.Neighbours. But in another folder that file has never been, so the change is a new file there: to has the
-// place and what is beside it.
+// Follow gives a change another place whose file at the server is gone, so nothing changes there. In its own folder, somebody has to say that this is
+// the right one, see New.Neighbours. But in another folder that file has never been, so the change is a new file there: to has the place and what is
+// beside it. exists: another change has the place. ErrSending: the queue is at it.
 func Follow(tx *sql.Tx, change int64, to New, now time.Time) error {
 	c, err := Get(tx, change)
 	if err != nil {
 		return err
 	}
-	was, _ := split(c.At.Path)
-	last, err := Last(tx)
-	if err == nil {
-		err = Moved(tx, c.At, to.At, to.IgnoreCase, last, now)
+	if isBusy, err := isAtWork(tx, c.N); err != nil || isBusy {
+		return orSending(err)
 	}
-	if err == nil {
-		c, err = Get(tx, change)
-	}
-	if folder, _ := split(to.At.Path); err != nil || c.At != to.At || folder == was {
+	if err := isFree(tx, to.At, to.IgnoreCase, c.N); err != nil {
 		return err
 	}
-	c.Base, c.Neighbours = nil, to.Neighbours
-	return save(tx, c)
+	from := c.At
+	was, _ := split(from.Path)
+	if folder, _ := split(to.At.Path); folder != was {
+		c.Base, c.Neighbours = nil, to.Neighbours
+	}
+	c.At, c.IgnoreCase = to.At, to.IgnoreCase
+	if c.State == wire.ChangeQueued { // its item has the old place
+		if err := forgetItem(tx, c.N); err != nil {
+			return err
+		}
+		c.waits(now)
+	}
+	if err := save(tx, c); err != nil {
+		return err
+	}
+	return forgetNeighbour(tx, from)
 }
 
 // Removed follows a deletion at the server, as Moved does for a rename. item is the deletion.

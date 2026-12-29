@@ -1081,3 +1081,9 @@
 - **Not changed:** two spellings of one name (a volume refuses the second one before), a deletion by a program whose view was lost (it goes to the trash, see the design), a missing disk for `Recover` (its caller says so), and the search for neighbours (1.3 ms for each deletion beside 10,000 files that wait). A folder that two computers make at once is a gap, and the design says so.
 - **Result:** each correction has a test that fails without it. All tests of the changed packages and 3,592 new random scenarios pass, and the random test now also notices half a version at the server.
 - **Files:** `internal/{changes,queue,volume}/`, `internal/rcl/{rights,rights_unix,sftp,erase_linux,erase_darwin}.go`, `docs/design/volumes.md`
+
+## 2026-12-30 02:52 — What the second review and the random test of saving have found
+- **From the random test:** a program opens a new file in the moment in which the disk fails for the one that has written it. Nobody noted what it had seen, so its next save took the place of what somebody else had put there. It is a conflict now, as in every other case. The test itself takes an open for seen now, as the design says, also if the file cannot be read then.
+- **From the review:** `Follow` moves only the change, refuses a place that is taken, and leaves the list of what the server has alone. A cut of a file with several copies counts what these need, and a write looks for copies only if there are any. A folder that has another name now, or is gone, is no longer the own one of the program that has made it. `internal/rcl` builds on other systems with Unix again.
+- **Result:** changes 40, volume 311, spool 49, queue 821 and fusefront 109 tests pass, and 10,000 new random scenarios. Each correction has a test that fails without it.
+- **Files:** `internal/changes/queue.go`, `internal/spool/{content,folder}.go`, `internal/volume/{links,writable}.go`, `internal/rcl/erase_other.go`

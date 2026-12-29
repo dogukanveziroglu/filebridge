@@ -138,6 +138,14 @@ func TestWriteOwnFilesBehindALink(t *testing.T) {
 		b.put("site/photos/tmp_objdir/x", "somebody else has made it")
 		time.Sleep(time.Minute)
 		b.isLink("a folder with the name of one that it has deleted", b.RemoveFolder(t.Context(), photos, "tmp_objdir", git))
+		if _, err := b.Writable.MakeFolder(t.Context(), photos, "first", 0o755, git); err != nil {
+			t.Fatal(err)
+		}
+		b.renames(git, "site/photos/first", "site/photos/second", "")
+		if _, err := b.Writable.MakeFolder(t.Context(), photos, "first", 0o755, vim); err != nil {
+			t.Fatal(err)
+		}
+		b.isLink("a folder with the name that its own one had", b.RemoveFolder(t.Context(), photos, "first", git))
 		b.set(func() {
 			delete(b.server.files, "site/photos/tmp_objdir/x")
 			delete(b.server.files, "site/photos/tmp_objdir")

@@ -9,6 +9,8 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
+func chmodItself(string, uint32) error { return errors.ErrUnsupported }
+
 // TrashOnDisk does not exist here: nobody has looked at how this system tells links and disks from folders.
 type TrashOnDisk struct{}
 

@@ -475,7 +475,7 @@ func (s *folder) Frees(n int64) int64 {
 		_ = f.Close()
 	}
 	for _, other := range s.files {
-		if c.isLike && other.like == c {
+		if other.like == c {
 			room -= other.shared // from then on, that one counts for these bytes
 		}
 	}

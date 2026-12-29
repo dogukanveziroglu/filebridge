@@ -5,11 +5,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -86,6 +88,37 @@ func TestWriteOfAnOlderProgramStaysPrivate(t *testing.T) {
 		}
 		b.is("a.key", b.at("a.key"), "theirs")
 		b.is("b.key", b.at("b.key"), "theirs")
+	})
+}
+
+// A program opens a new file while the one that has written it closes it, and in that moment the disk of this computer fails. So the first one has seen a
+// file that is nowhere any more, and what it saves takes the place of nothing that somebody else has put there since.
+func TestWriteAfterAnOpenOfWhatIsLost(t *testing.T) {
+	writeTest(t, func(t *testing.T, b *writeBench) {
+		f := b.mustOpen(program(1), "a.txt", toSave)
+		b.writes(f, "never sent", 0)
+		b.spool.Set(func(s *testspool.Spool) {
+			s.Slow = func(int64) { time.Sleep(5 * time.Second) }
+			s.Fail = func(call string, _ int64) error {
+				if call == "sync" {
+					return errors.New("the disk is broken")
+				}
+				return nil
+			}
+		})
+		var closes sync.WaitGroup
+		closes.Go(func() { f.Close() }) // the disk is asked twice, and while it is the second time, whoever opens the file waits
+		time.Sleep(7 * time.Second)
+		p := program(5)
+		b.is("what the other program has read", b.readsAs(p, "a.txt"), "never sent")
+		closes.Wait()
+		b.spool.Set(func(s *testspool.Spool) { s.Slow, s.Fail = nil, nil })
+		b.put("a.txt", "theirs")
+		time.Sleep(time.Minute)
+		b.saves(p, "a.txt", "mine")
+		time.Sleep(changes.Settle)
+		b.send()
+		b.is("a.txt", b.at("a.txt"), "theirs")
 	})
 }
 

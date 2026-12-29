@@ -335,12 +335,14 @@ func (w *writable) joins(ctx context.Context, e *edit, h *handle) (bool, error) 
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !h.how.Write && e.isPlaced {
-		if is := (pair{base: changes.Base{Version: e.current()}}); e.isShown() {
-			c.pairs.sees(h.by, h.at, is)
-		} else if e.base != nil {
-			c.pairs.sees(h.by, h.at, pair{base: *e.base, seen: entryOf(*e.base)})
-		}
+	switch is := (pair{base: changes.Base{Version: e.current()}}); {
+	case h.how.Write:
+	case e.isShown():
+		c.pairs.sees(h.by, h.at, is)
+	case e.base != nil:
+		c.pairs.sees(h.by, h.at, pair{base: *e.base, seen: entryOf(*e.base)})
+	case !e.isPlaced: // the version has lost its place since, as after an error of the disk, and what is there now is another file
+		c.pairs.sees(h.by, h.at, is)
 	}
 	return true, nil
 }
@@ -1306,7 +1308,7 @@ func (w *writable) RemoveFolder(ctx context.Context, folder Node, name string, b
 		return err
 	}
 	c.mu.Lock()
-	delete(c.made, c.madeBy(by, at))
+	c.unmakes(at)
 	c.mu.Unlock()
 	c.isDeleted(is)
 	return nil
@@ -1639,6 +1641,7 @@ func (w *writable) moves(ctx context.Context, folder Node, name string, from, to
 	if is.node.Kind == wire.Folder {
 		c.movesFolder(is.At, to)
 		c.pairs.follows(is.At, to)
+		c.unmakes(is.At)
 	} else {
 		// Some programs keep the old file under another name while they save, and delete it afterwards. If nobody knows whether this one has
 		// seen what is in it, the deletion must say so.

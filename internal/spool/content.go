@@ -48,7 +48,7 @@ type content struct {
 	// another file, like. The two are its size.
 	room, shared int64
 	like         *content
-	isLike       bool    // another one is, or was, like this one
+	likes        int     // how many others are like this one
 	copies       []*late // that need this one
 	empty        []span  // where nobody has written anything yet, because the file was only made longer, in their order
 }
@@ -294,6 +294,7 @@ func (c *content) unused() (f diskFile) {
 		c.spool.owed -= length(c.empty)
 		c.spool.frees(c.rooms(), rooms{})
 		c.room, c.empty = 0, nil
+		c.leaves()
 	}
 	f, c.file = c.file, nil
 	return f
@@ -373,11 +374,12 @@ func (s *folder) takes(c *content, over, size int64) error {
 	if c.broken != nil {
 		return c.broken
 	}
+	changes := over + max(c.room+c.shared-size, 0)
 	more := size - c.room - c.shared + min(c.shared, over)
-	if c.isLike { // see lends
+	if c.likes > 0 { // see lends
 		for _, other := range s.files {
 			if other.like == c {
-				more += min(other.shared, over)
+				more += min(other.shared, changes)
 			}
 		}
 	}
@@ -389,7 +391,7 @@ func (s *folder) takes(c *content, over, size int64) error {
 		return &FullError{Missing: missing}
 	}
 	c.isWritten = true
-	s.lends(c, over+max(c.room+c.shared-size, 0))
+	s.lends(c, changes)
 	s.counts(c, size, min(c.shared-min(c.shared, over), size))
 	return nil
 }
@@ -442,13 +444,14 @@ func (s *folder) took(c *content, size int64, broken error) {
 func (s *folder) shares(c, with *content, size int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c.like, with.isLike = with, true
+	c.like = with
+	with.likes++
 	s.counts(c, size, size)
 }
 
 // lends lets those that are like a file count for as many bytes more as change in it. What it had together with them is only theirs then.
 func (s *folder) lends(c *content, changed int64) {
-	if !c.isLike {
+	if c.likes == 0 {
 		return
 	}
 	for _, other := range s.files {
@@ -462,10 +465,19 @@ func (s *folder) lends(c *content, changed int64) {
 func (s *folder) counts(c *content, size, shared int64) {
 	more := size - shared - c.room
 	if c.room, c.shared = size-shared, shared; shared == 0 {
-		c.like = nil // or a file that is copied again and again would keep all that were there before it in memory
+		c.leaves()
 	}
 	s.used += more
 	s.free -= max(more, 0)
+}
+
+// leaves is for a file that has nothing together with another one any more. Otherwise a file that is copied again and again would keep all in memory
+// that were there before it, and each write would look for copies that are gone.
+func (c *content) leaves() {
+	if c.like != nil {
+		c.like.likes--
+		c.like = nil
+	}
 }
 
 // begins is the first step of a Sync. isDone says that there is nothing to do, or that something is broken.

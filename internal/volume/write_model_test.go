@@ -122,6 +122,20 @@ func (m *modelWorld) means(path string, since time.Time) {
 	}
 }
 
+// hasOpened notes what a program has opened that cannot read it then. That counts all the same: the kernel answers reads from its cache, and nobody
+// hears of them.
+func (m *modelWorld) hasOpened(path string) {
+	m.mu.Lock()
+	last := ""
+	for _, look := range m.looks {
+		if look.path == path {
+			last = look.text
+		}
+	}
+	m.mu.Unlock()
+	m.sees(path, last)
+}
+
 // works lets the server answer again.
 func (m *modelWorld) works() {
 	m.server.set(func() {
@@ -489,6 +503,7 @@ func (p *modelProgram) reads(path string) error {
 	defer f.Close()
 	text, err := modelRead(p.ctx, f)
 	if err != nil {
+		p.hasOpened(path)
 		return err
 	}
 	p.sees(path, text)

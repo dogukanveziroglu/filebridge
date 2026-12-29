@@ -1287,6 +1287,49 @@ func TestCaseThatWasChanged(test *testing.T) {
 	}
 }
 
+// The file of a change is gone at the server, and its program gives it another name. Only the change goes there, and only if the place is free.
+func TestFollow(test *testing.T) {
+	t := newTable(test)
+	saves := func(path string, base *Base) (c Change) {
+		t.do(func(tx *sql.Tx) (err error) {
+			c, err = Begin(tx, New{Volume: "v_1", At: place(path), File: path, Base: base, Neighbours: []string{"beside"}, Empty: true})
+			return err
+		})
+		t.files[c.Next] = true
+		t.whole(c, c.Next)
+		return c
+	}
+	other := saves("docs/taken", nil)
+	c := saves("docs/a", &Base{Size: 1})
+	follows := func(path string) error {
+		return t.try(func(tx *sql.Tx) error {
+			return Follow(tx, c.N, New{At: place(path), Neighbours: []string{"there"}}, t.now)
+		})
+	}
+	if err := follows("docs/taken"); wire.CodeOf(err) != wire.CodeExists || t.get(c).At.Path != "docs/a" || t.get(c).Base == nil || t.get(other).At.Path != "docs/taken" {
+		t.Errorf("to a place that another change has: %v, and it is %+v", err, t.get(c))
+	}
+	if err := follows("docs/b"); err != nil {
+		t.Fatal(err)
+	}
+	if is := t.get(c); is.At.Path != "docs/b" || is.Base == nil || !slices.Equal(is.Neighbours, []string{"beside"}) {
+		t.Errorf("in its own folder, it has forgotten that a file was there: %+v", is)
+	}
+	t.now = t.now.Add(Settle)
+	t.takes()
+	if err := follows("new/b"); err != nil {
+		t.Fatal(err)
+	}
+	if is := t.get(c); is.At.Path != "new/b" || is.Base != nil || !slices.Equal(is.Neighbours, []string{"there"}) || is.State != wire.ChangeSettling {
+		t.Errorf("in another folder, it is not a new file: %+v", is)
+	}
+	t.now = t.now.Add(Settle)
+	t.uploads(t.takes()[c.N])
+	if err := follows("docs/c"); err != ErrSending {
+		t.Errorf("while it is sent: %v", err)
+	}
+}
+
 // A file that has got another folder has others beside it there. With its folder, those beside it come along.
 func TestNeighboursOfAMovedFile(test *testing.T) {
 	for _, one := range []struct {

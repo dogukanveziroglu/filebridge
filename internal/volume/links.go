@@ -3,6 +3,7 @@ package volume
 import (
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -138,6 +139,13 @@ func (w *writes) hasMade(by Program, at wire.Location, kind wire.EntryKind) {
 	if by != (Program{}) {
 		w.made[w.madeBy(by, at)] = kind == wire.File
 	}
+}
+
+// unmakes forgets who has made what was at a place or below it: it is gone, and what comes there now is something else. The caller holds the lock.
+func (w *writes) unmakes(at wire.Location) {
+	maps.DeleteFunc(w.made, func(key pairKey, _ bool) bool {
+		return key.at.Connection == at.Connection && isIn(key.at.Path, at.Path)
+	})
 }
 
 // madeBy is the key of made. The caller holds the lock.
