@@ -1137,14 +1137,14 @@ func (s *bucket) step(first stored) int {
 // others for now, and has answered. If it isOnItsWay, some can still go. refused has no name of which a version waits for its answer,
 // because it is about all versions of a name.
 func (s *bucket) remove(ctx context.Context, all []stored) (markers map[string]string, refused map[string]error, err error) {
-	markers, refused, _, err = s.hide(ctx, all)
+	markers, refused, _, err = s.removeTouched(ctx, all)
 	return markers, refused, err
 }
 
-// hide is remove for those who have to know about each object whether it can have a marker, also if the answer names none.
+// removeTouched is remove for those who have to know about each object whether it can have a marker, also if the answer names none.
 // touched has those to which something has happened, or can have, by key. Of all others the service has said that nothing has, or
 // no request was sent for them.
-func (s *bucket) hide(ctx context.Context, all []stored) (markers map[string]string, refused map[string]error, touched map[string]bool, err error) {
+func (s *bucket) removeTouched(ctx context.Context, all []stored) (markers map[string]string, refused map[string]error, touched map[string]bool, err error) {
 	markers, refused, touched = map[string]string{}, map[string]error{}, map[string]bool{}
 	state := s.shared()
 	defer func() {
@@ -1238,7 +1238,7 @@ func (s *bucket) removeMany(ctx context.Context, all []stored, markers map[strin
 }
 
 // removeEach is removeMany with a request for each object. Where nobody knows that the server looks at the condition, each one
-// goes right after a look. For touched see hide.
+// goes right after a look. For touched see removeTouched.
 func (s *bucket) removeEach(ctx context.Context, all []stored, markers map[string]string, refused map[string]error, touched map[string]bool) error {
 	var mu sync.Mutex
 	var failed error

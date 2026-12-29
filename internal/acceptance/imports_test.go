@@ -108,7 +108,7 @@ func TestOnlyKnownFunctionsOfRclone(t *testing.T) {
 var deleting = []string{
 	"CleanUp", "Delete", "DeleteObject", "DeleteObjects", "DirMove", "Move", "PosixRename", "Purge", "Remove", "RemoveAll", "RemoveDirectory", "Rename",
 	"RenamexNp", "Renameat", "Renameat2", "MoveFileEx", "Rmdir", "Unlink", "Unlinkat",
-	"DeleteOnDAV", "MethodDelete", "RemoveOnSFTP", "RenameOnSFTP", "RenameOnSMB", "remove", "removeFile", "removeIf", "removeMany", "removeOnce", "setInfo", "unlinkAt",
+	"DeleteOnDAV", "MethodDelete", "RemoveOnSFTP", "RenameOnSFTP", "RenameOnSMB", "remove", "removeFile", "removeIf", "removeMany", "removeOnce", "removeTouched", "setInfo", "unlinkAt",
 }
 
 // deletingFTP are the commands of FTP that do the same. They are sent as texts.
@@ -180,7 +180,7 @@ var whereItIsSafe = map[string]string{
 	"transfer/erase_smb.go run":              "the empty file and folder of this call, and those of an earlier one that have the name of a thing",
 	"transfer/erase_store.go remove":         "versions right below our markers and what has a place in the trash, each by its id or its ETag, after a list has just shown them there",
 	"transfer/erase_store.go run":            "only hands on what the last list has shown of the chosen things",
-	"transfer/erase_store.go show":           "markers that the request before has just set, by their ids",
+	"transfer/erase_store.go takeAway":       "markers that the request before has just set, by their ids",
 	"transfer/hide.go outside of a function": "only describes what a bucket can do",
 	"transfer/hide.go send":                  "sets markers, and asks right before that whether the bucket still keeps versions",
 	"transfer/hide.go show":                  "the markers of a deletion, by their ids, so that what is below them can be seen again",
@@ -201,6 +201,7 @@ var whereItIsSafe = map[string]string{
 	"transfer/store_s3.go removeIf":          "one request; only the try-out sends it without an id or an ETag, or removeOne to a server that knows no condition, after a look",
 	"transfer/store_s3.go removeMany":        "one request with an id or an ETag for each object; only the try-out sends it without both",
 	"transfer/store_s3.go removeOne":         "one request by an id or an ETag; its callers know what it is, and look before if the server ignores the ETag",
+	"transfer/store_s3.go removeTouched":     "only hands objects on, each with its id or its ETag, and none without both",
 	"transfer/store_trial.go clear":          "the empty files of the try-out, without a condition, because nobody else knows their random names",
 	"transfer/store_trial.go end":            "the empty files that the try-out has just written, by their ids or ETags",
 	"transfer/store_trial.go keeps":          "a random name that nobody has, or an empty file that the try-out has just written",

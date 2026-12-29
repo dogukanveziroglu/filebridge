@@ -27,7 +27,7 @@ type versioned interface {
 	versions(ctx context.Context, prefix string, each func(all []stored) error) error
 	copy(ctx context.Context, from stored, to string, saved func(parts string) error) (stored, error)
 	remove(ctx context.Context, all []stored) (markers map[string]string, refused map[string]error, err error)
-	hide(ctx context.Context, all []stored) (markers map[string]string, refused map[string]error, touched map[string]bool, err error)
+	removeTouched(ctx context.Context, all []stored) (markers map[string]string, refused map[string]error, touched map[string]bool, err error)
 	isSame(ctx context.Context, one, other stored) (bool, error)
 	keepsVersions(ctx context.Context) (bool, error)
 	putFolder(ctx context.Context, key string) error
@@ -365,7 +365,7 @@ func (h *hiding) send(ctx context.Context, ready []*hidden) (ends string, err er
 		if err := h.save(); err != nil {
 			return "", err
 		}
-		markers, refused, touched, sent := h.s.hide(ctx, list)
+		markers, refused, touched, sent := h.s.removeTouched(ctx, list)
 		isLost := isOnItsWay(sent)
 		if isLost {
 			h.files.isLost(h.item)

@@ -2049,8 +2049,8 @@ func TestHideTheSameContentTwice(t *testing.T) {
 // otherIDs is a bucket whose answers name a marker in another way than its lists.
 type otherIDs struct{ versioned }
 
-func (b otherIDs) hide(ctx context.Context, all []stored) (map[string]string, map[string]error, map[string]bool, error) {
-	markers, refused, touched, err := b.versioned.hide(ctx, all)
+func (b otherIDs) removeTouched(ctx context.Context, all []stored) (map[string]string, map[string]error, map[string]bool, error) {
+	markers, refused, touched, err := b.versioned.removeTouched(ctx, all)
 	for key, id := range markers {
 		markers[key] = "marker-" + id
 	}
