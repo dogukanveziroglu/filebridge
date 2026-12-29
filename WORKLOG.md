@@ -672,3 +672,9 @@
 - **Large folders:** where a service does not name its markers, 10,000 files need 188 pages of lists in place of 2,454. The versions and the reasons why something stays have a limit in memory.
 - **Result:** each correction has a test that fails without it. All parts of `scripts/test.sh` pass with the race detector and real file servers, and so do 5,000 rounds of each of the two random tests. Deleting for good was also tried by hand on MinIO and Versity.
 - **Files:** `internal/rcl/transfer/{hide,erase_store,relocate,store_s3,store,disk}.go`, `internal/rcl/s3.go`, `internal/queue/{erase,original}.go`, `docs/design/objects.md`
+
+## 2026-12-29 18:47 — What is perhaps only hidden, when something else is wrong with it too
+- **Found** by the review of the entry above: the note that a bucket has perhaps only hidden a file got lost as soon as something else was written about it, for example that it is missing in a folder that goes too. The next deletion took the empty list for a proof, said "gone for good", and the file left the trash although the bucket still has it.
+- **Done:** every change of a problem keeps that note now, also in three other places that had the same fault. Before one file is deleted in a bucket with versions, filebridge says 7 requests and not 6, because the last correction has added a list.
+- **Result:** `TestHiddenOriginalStaysHidden` and the longer `TestEraseWhatWasHiddenBeforeARefusal` fail without each part of it. `TestSizeCountsTheRequests` compares the number with what is really sent.
+- **Files:** `internal/queue/{original,doubts}.go`, `internal/rcl/transfer/store.go`

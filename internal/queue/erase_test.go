@@ -874,6 +874,15 @@ func TestEraseWhatWasHiddenBeforeARefusal(t *testing.T) {
 				t.Fatalf("got %+v, and the list has %q, although the server has only hidden it", tr.Files, b.inTrash())
 			}
 		}
+		b.files.set(func() { v.hides = false; v.put(b.placeOf("k"), "something else") })
+		b.finish(b.erase("k").ID)
+		if e := b.entry("k"); e.Problem == nil || e.Problem.Code != wire.CodeChanged {
+			t.Errorf("k has the problem %+v, although something else is there", e.Problem)
+		}
+		b.files.set(func() { v.hides = true; delete(v.files, b.placeOf("k")) })
+		if tr := b.finish(b.erase("k").ID); tr.Files.Failed != 1 || len(b.trash("")) != 3 {
+			t.Errorf("after something else was there: got %+v, and the list has %q", tr.Files, b.inTrash())
+		}
 		b.clean(t)
 	})
 }

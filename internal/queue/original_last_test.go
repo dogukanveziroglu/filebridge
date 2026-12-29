@@ -237,6 +237,36 @@ func TestHiddenOriginalInsideIsNamedOnce(t *testing.T) {
 	}
 }
 
+// A key that may not see old versions has only hidden the original of a move. Whatever else is wrong with its entry afterwards, the next
+// erase finds nothing there, and that is no proof that it has gone for good.
+func TestHiddenOriginalStaysHidden(t *testing.T) {
+	const path = "docs/a"
+	for name, meanwhile := range map[string]func(t *testing.T, b *bench, v *server){
+		"it is missing in a folder that goes too": func(t *testing.T, b *bench, _ *server) {
+			b.finish(b.remove(at(there, "docs")).ID)
+			wantReason(t, "the folder", b.eraseOne(b.entry("docs").ID), wire.CodeChanged, "nobody can say whether something was written into it")
+		},
+		"for a while, something else is at its place": func(t *testing.T, b *bench, v *server) {
+			place := b.entry(path).Place
+			b.files.set(func() { v.put(place, "something else") })
+			wantReason(t, "something else", b.eraseOne(b.entry(path).ID), wire.CodeChanged, "may have been written after it was copied")
+			b.files.set(func() { delete(v.files, place) })
+		},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			b, v, _ := newBetween(t)
+			b.finish(b.take(path).ID)
+			b.files.set(func() { v.hides = true })
+			wantReason(t, name, b.eraseOne(b.entry(path).ID), wire.CodeCannotErase, "")
+			meanwhile(t, b, v)
+			if it := b.eraseOne(b.entry(path).ID); it.State != wire.ItemFailed || it.Error.Code != wire.CodeCannotErase {
+				t.Errorf("%s: got %s, %+v, and the list has %q, although the server has only hidden it", name, it.State, it.Error, b.inTrash())
+			}
+			b.clean(t)
+		})
+	}
+}
+
 // Where nothing can be deleted, a single look that finds nothing does not say that something has gone.
 func TestHiddenWhereNothingCanBeDeleted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

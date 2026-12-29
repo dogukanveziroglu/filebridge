@@ -1329,16 +1329,19 @@ const canBeHidden = "problem ->> '$.hidden'"
 // asHidden is a reason, which is an expression, for an entry that canBeHidden.
 func asHidden(reason string) string { return "json_set(" + reason + ", '$.hidden', json('true'))" }
 
+// theProblem is a reason, which is an expression, for an entry that has perhaps another one already. What canBeHidden stays so, whatever
+// else is wrong with it by now. So everything that writes a problem over another one goes through this.
+func theProblem(reason string) string {
+	return "json_patch(" + reason + ", iif(" + canBeHidden + ", '{\"hidden\":true}', '{}'))"
+}
+
 // newProblem is the change of an entry after a try that has failed for a reason, which is an expression. That nothing is
 // at its place is news also for an original that was not proven: its seal says that from then on, if it comes back. And if
-// nothing can be deleted there, somebody has looked at it by then and has chosen it again, so he needs to know what to do. What
-// canBeHidden stays so also then.
+// nothing can be deleted there, somebody has looked at it by then and has chosen it again, so he needs to know what to do.
 func newProblem(reason string) string {
 	return fmt.Sprintf(`seal = iif(%[1]s ->> '$.code' = 'path_not_found' AND %[2]s IS NOT NULL AND (%[3]s) IS NOT TRUE, '', seal),
-		problem = CASE WHEN %[1]s ->> '$.code' = 'cannot_erase' AND %[3]s THEN %[4]s
-			WHEN %[1]s ->> '$.code' IN ('changed', 'cannot_erase') OR %[1]s ->> '$.code' = 'path_not_found' AND (%[3]s) IS NOT TRUE THEN %[1]s
-			ELSE coalesce(%[2]s, %[1]s) END`,
-		reason, lastingProblem, canBeHidden, asHidden(reason))
+		problem = iif(%[1]s ->> '$.code' IN ('changed', 'cannot_erase') OR %[1]s ->> '$.code' = 'path_not_found' AND (%[3]s) IS NOT TRUE, %[4]s, coalesce(%[2]s, %[1]s))`,
+		reason, lastingProblem, canBeHidden, theProblem(reason))
 }
 
 // isUnproven reports whether an entry is the original of a move to another connection that was not found in the trash as
@@ -1560,7 +1563,7 @@ func (th *thing) compareSeals(tx *sql.Tx, seals map[int64]sealed, payload func(e
 			reason := wire.Errorf(wire.CodeChanged, "%q is inside of %q, and is not at its place there, so nobody can say whether something was written into it, and nothing was deleted; look for it, and choose %[2]q again if you do not need that",
 				name, shown(th.was()))
 			why = cmp.Or(why, error(reason))
-			if err := exec(tx, sqlf("UPDATE trash SET problem = ?, refused = refused + 1 WHERE n = ?", packReason(payload(reason)), e.n), keepNews("n = ?", e.n)); err != nil {
+			if err := exec(tx, sqlf("UPDATE trash SET problem = "+theProblem("?")+", refused = refused + 1 WHERE n = ?", packReason(payload(reason)), e.n), keepNews("n = ?", e.n)); err != nil {
 				return nil, err
 			}
 			continue
@@ -1578,7 +1581,7 @@ func (th *thing) compareSeals(tx *sql.Tx, seals map[int64]sealed, payload func(e
 		}
 		why = cmp.Or(why, error(reason))
 		// Whoever has counted the trash before has not seen this.
-		if err := exec(tx, sqlf("UPDATE trash SET seal = ?, kind = iif(? = 'unknown', kind, ?), size = ?, mtime = ?, problem = ?, refused = refused + 1, created_at = max(?, "+afterAll+") WHERE n = ?",
+		if err := exec(tx, sqlf("UPDATE trash SET seal = ?, kind = iif(? = 'unknown', kind, ?), size = ?, mtime = ?, problem = "+theProblem("?")+", refused = refused + 1, created_at = max(?, "+afterAll+") WHERE n = ?",
 			now.seal, now.kind, now.kind, packSize(now.size), packTime(now.mtime), packReason(payload(reason)), time.Now().UnixMilli(), e.n), keepNews("n = ?", e.n)); err != nil {
 			return nil, err
 		}

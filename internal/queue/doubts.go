@@ -635,7 +635,7 @@ func (a *answer) settle(tx *sql.Tx, changed *places) (from []string, err error) 
 	case errors.Is(a.err, errApart):
 		if a.isMissing { // the entry of the other place, if there is one, was certain before
 			reason := wire.Errorf(wire.CodePathNotFound, "nothing can be seen at its place in the trash; another program can have taken it away, or it has never got there")
-			err = exec(tx, sqlf("UPDATE trash SET problem = ? WHERE connection = ? AND place IN (?, ?) AND n <= ?",
+			err = exec(tx, sqlf("UPDATE trash SET problem = "+theProblem("?")+" WHERE connection = ? AND place IN (?, ?) AND n <= ?",
 				packReason(&wire.ErrorPayload{Code: reason.Code, Message: reason.Message}), a.source.Connection, a.source.Path, a.target.Path, a.last))
 		}
 		return nil, err

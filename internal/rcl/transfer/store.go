@@ -90,7 +90,7 @@ func (t *Files) Size(ctx context.Context, at wire.Location, kind wire.EntryKind,
 				return err
 			}
 			if size.Way == wire.WayVersions {
-				size.Complete, size.Requests = true, 6 // of a file; for each 1,000 of a folder there are three more
+				size.Complete, size.Requests = true, 7 // of a file; for each 1,000 of a folder there are three more
 				return nil
 			}
 		}

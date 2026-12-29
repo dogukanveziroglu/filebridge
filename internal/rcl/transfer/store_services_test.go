@@ -441,8 +441,15 @@ func TestSizeCountsTheRequests(t *testing.T) {
 		t.Errorf("one file takes %d requests", n)
 	}
 	server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
-	if n := size(wire.OperationDelete); n != 6 {
-		t.Errorf("one file with versions takes %d requests", n)
+	said, sent := size(wire.OperationDelete), int64(0)
+	server.Requests()
+	h := shelfFor(t, server, "a", wire.File)
+	h.mustDelete()
+	for _, n := range server.Requests() {
+		sent += int64(n)
+	}
+	if more := said - sent; more < 0 || more > 2 { // what the queue asks before that counts too
+		t.Errorf("%d requests have hidden one file with versions, and Size has said %d", sent, said)
 	}
 }
 
