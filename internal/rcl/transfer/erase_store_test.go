@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/s3test"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
 )
 
@@ -354,6 +357,100 @@ func TestEraseWhatIsLocked(t *testing.T) {
 		t.Error("it said that a part is gone")
 	}
 	wantVersions(t, server, before)
+}
+
+// One version of a file is locked, and the service has no time for another one. That is no refusal of the second one.
+func TestEraseBesideWhatIsLocked(t *testing.T) {
+	to, f := storeWithFront(t, nil)
+	f.server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
+	key := inTrash + "/copied"
+	f.server.Put(key, "locked")
+	f.server.Change(key, func(v *s3test.Version) { v.LockedUntil = time.Now().AddDate(1, 0, 0) })
+	id := f.server.Put(key, "x").ID
+	isFirst := true
+	f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+		if !about(r, "delete") || !isFirst {
+			return false
+		}
+		isFirst = false
+		body, _ := io.ReadAll(r.Body)
+		one := "<Object><Key>" + key + "</Key><VersionId>" + id + "</VersionId></Object>"
+		if !strings.Contains(string(body), one) {
+			t.Errorf("got %s", body)
+		}
+		r.Body, r.Header = io.NopCloser(strings.NewReader(strings.Replace(string(body), one, "", 1))), http.Header{}
+		out := httptest.NewRecorder()
+		f.server.ServeHTTP(out, r)
+		_, _ = io.WriteString(w, strings.Replace(out.Body.String(), "</DeleteResult>", "<Error><Key>"+key+"</Key><VersionId>"+id+"</VersionId><Code>SlowDown</Code></Error></DeleteResult>", 1))
+		return true
+	})
+	s := bucketFor(t, f.server).(*bucket)
+	s.s3.Client = s3.New(s.s3.Client.Options(), func(o *s3.Options) { o.BaseEndpoint = &f.url })
+	n, err := eraseWith(t.Context(), t, to, s, New(runtime), queue.Erase{Things: []queue.Erased{{ID: "1", Name: "copied"}}})
+	if err != nil {
+		t.Error(err)
+	}
+	n.wantStays(t, "copied", wire.CodeCannotErase)
+	if left := f.server.Versions()[key]; isFirst || len(left) != 1 || left[0].Content != "locked" {
+		t.Errorf("got the versions %+v", left)
+	}
+}
+
+// A locked file is beside one with which the service has trouble each time. That does not keep back why the first one stays.
+func TestEraseBesideTrouble(t *testing.T) {
+	to, f := storeWithFront(t, nil)
+	f.server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
+	for _, name := range []string{"locked", "broken"} {
+		f.server.Put(inTrash+"/"+name, "x")
+	}
+	f.server.Change(inTrash+"/locked", func(v *s3test.Version) { v.LockedUntil = time.Now().AddDate(1, 0, 0) })
+	id := f.server.Versions()[inTrash+"/broken"][0].ID
+	f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+		if !about(r, "delete") {
+			return false
+		}
+		body, _ := io.ReadAll(r.Body)
+		one := "<Object><Key>" + inTrash + "/broken</Key><VersionId>" + id + "</VersionId></Object>"
+		answer := "<DeleteResult></DeleteResult>"
+		if rest := strings.Replace(string(body), one, "", 1); strings.Contains(rest, "<Object>") {
+			r.Body, r.Header = io.NopCloser(strings.NewReader(rest)), http.Header{}
+			out := httptest.NewRecorder()
+			f.server.ServeHTTP(out, r)
+			answer = out.Body.String()
+		}
+		_, _ = io.WriteString(w, strings.Replace(answer, "</DeleteResult>", "<Error><Key>"+inTrash+"/broken</Key><VersionId>"+id+"</VersionId><Code>InternalError</Code></Error></DeleteResult>", 1))
+		return true
+	})
+	s := bucketFor(t, f.server).(*bucket)
+	s.s3.Client = s3.New(s.s3.Client.Options(), func(o *s3.Options) { o.BaseEndpoint = &f.url })
+	n, err := eraseWith(t.Context(), t, to, s, New(runtime), queue.Erase{Things: []queue.Erased{{ID: "1", Name: "locked"}, {ID: "2", Name: "broken"}}})
+	wantCode(t, err, wire.CodeRemoteUnreachable)
+	n.wantStays(t, "locked", wire.CodeCannotErase)
+	if _, isOver := n.ended["broken"]; isOver || len(n.ended) != 1 {
+		t.Errorf("got the ends %v", n.ended)
+	}
+}
+
+// The same with a request for each version: a refusal counts for a name only if every version of it has an answer.
+func TestRefusalsOfOneByOne(t *testing.T) {
+	server := s3test.Start(t)
+	server.Set(func(w *s3test.Switches) { w.Versions, w.RefusesMany = s3test.Enabled, true })
+	all := []stored{}
+	for _, key := range []string{"a", "b", "b"} {
+		v := server.Put(key, "x")
+		server.Change(key, func(v *s3test.Version) { v.LockedUntil = time.Now().AddDate(1, 0, 0) })
+		all = append(all, stored{key: key, version: v.ID})
+	}
+	server.Fail(func(r s3test.Request) s3test.Fault {
+		if r.HTTP.URL.Query().Get("versionId") == all[2].version {
+			return s3test.Busy
+		}
+		return s3test.None
+	})
+	_, refused, err := bucketFor(t, server).remove(t.Context(), all)
+	if outcomeOf(err) != isBusy || refused["a"] == nil || len(refused) != 1 {
+		t.Errorf("got the refusals %v, %v", refused, err)
+	}
 }
 
 // Only what is right below the marker of an entry goes, and every name shows what it has shown before.

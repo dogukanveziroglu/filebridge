@@ -6,8 +6,12 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
+	"reflect"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -546,4 +550,299 @@ func TestRequestsWithMD5(t *testing.T) {
 	if err := New(runtime).NewFolder(t.Context(), g.at("new")); err != nil {
 		t.Error(err)
 	}
+}
+
+// Ceph up to version 18 and Swift do not encode the name with which the next page goes on, although the answer says that all names
+// are. Whoever decodes it leaves files out, or gets some of them twice.
+func TestNextPageWithARawName(t *testing.T) {
+	files := map[string]string{}
+	for i, name := range []string{"1", "100% wool", "100%41", "100%50", "100%60", "C++ notes", "D", "zz"} {
+		files["d/"+name] = fmt.Sprint(i)
+	}
+	raw := func(page int) func(*s3test.Switches) {
+		return func(w *s3test.Switches) { w.RawNext, w.Page = true, page }
+	}
+	// What such a list leaves out can be the last version of something.
+	g, server := objectStore(t, nil)
+	fill(server, map[string]string{"e/1": "", "e/100%41": ""})
+	hiddenOld(server, "e/100%50")
+	server.Delete("e/1")
+	server.Delete("e/100%41")
+	server.Put("d/100%50", "new")
+	suspend(server)
+	server.Set(raw(4))
+	err := relocates(t, g, server, "d", "e", "").call(t.Context())
+	wantHiddenOld(t, server, "e/100%50")
+	wantCode(t, err, wire.CodeCannotMove)
+
+	for _, provider := range []string{"Minio", "Other"} { // the second one gets lists in the first form
+		for page := 1; page < 5; page++ {
+			g, server := objectStore(t, map[string]string{"provider": provider})
+			fill(server, files)
+			server.Set(raw(page))
+			if err := relocates(t, g, server, "d", "e", wire.Folder).call(t.Context()); err != nil {
+				t.Fatalf("%s, %d on a page: %v", provider, page, err)
+			}
+			wantObjects(t, server, movedTo(files, "d/", "e/"))
+			server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
+			if err := hides(t, g, server, "e", wire.Folder).call(t.Context()); err != nil {
+				t.Fatalf("%s, %d on a page: %v", provider, page, err)
+			}
+			wantObjects(t, server, nil)
+		}
+	}
+}
+
+// The engine says itself what is in the way, and asks nobody. Then the server can still be as silent as before, with a deletion of the
+// last engine in its hands. So the time for which everybody waits has not begun.
+func TestOwnAnswersAreNotThoseOfTheServer(t *testing.T) {
+	g, server := objectStore(t, nil)
+	inTheWay := connectAgain(t, g, server, map[string]string{"versions": "true"})
+	server.Requests()
+	files := New(runtime)
+	for _, at := range []wire.Location{g.at(""), inTheWay.at("a")} {
+		if size, err := files.Size(t.Context(), at, "", wire.OperationMove); err != nil || size.Refused == nil || size.Way != wire.WayNone || !size.Complete {
+			t.Errorf("Size: got %+v, %v", size, err)
+		}
+		if found, err := files.HasFolder(t.Context(), at); err != nil || !found {
+			t.Errorf("HasFolder: got %t, %v", found, err)
+		}
+	}
+	// With this option, rclone says that every bucket is there.
+	unchecked := connectAgain(t, g, server, map[string]string{"no_check_bucket": "true"})
+	for _, path := range []string{"", "a"} {
+		if err := files.MakeFolder(t.Context(), unchecked.at(path)); err != nil {
+			t.Errorf("MakeFolder: %v", err)
+		}
+	}
+	if n := server.Requests(); len(n) > 0 || len(files.heard) > 0 {
+		t.Errorf("after the requests %v, the engine has heard of %v", n, files.heard)
+	}
+}
+
+// During an upload, MinIO has once refused the list that says whether the name is still free. So uploads go without the condition from
+// then on. Copies and the markers of folders do not need such a list.
+func TestMoveAfterAnUploadWithoutAList(t *testing.T) {
+	from := localDisk(t)
+	from.write("a", strings.Repeat("x", 200_000))
+	g, server := objectStore(t, nil)
+	server.Set(func(w *s3test.Switches) { w.LocksUploads = true })
+	fill(server, map[string]string{"d/a": "of a"})
+	q := relocates(t, g, server, "d", "e", wire.Folder)
+	if err := q.call(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var refused atomic.Int64
+	server.Fail(func(r s3test.Request) s3test.Fault {
+		if r.Operation == "ListObjects" && r.HTTP.URL.Query().Get("prefix") == "up" {
+			refused.Add(1)
+			return s3test.Denied
+		}
+		return s3test.None
+	})
+	copyTo(t, q.files, from.at("a"), g.at("up"))
+	server.Fail(nil)
+	if refused.Load() == 0 {
+		t.Fatal("nobody has asked for a list, so this test is about something else")
+	}
+	back := relocates(t, g, server, "e", "f", wire.Folder)
+	back.files = q.files
+	if err := back.call(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if got := server.Objects(); got["f/a"] != "of a" || len(got) != 2 {
+		t.Errorf("got %d objects, and %q", len(got), got["f/a"])
+	}
+	// Somebody else makes the folder after the look whether it is there.
+	server.Fail(func(r s3test.Request) s3test.Fault {
+		if r.Operation == "PutObject" && server.Objects()["new/"] == "" {
+			server.Put("new/", "of somebody else")
+		}
+		return s3test.None
+	})
+	if err := q.files.NewFolder(t.Context(), g.at("new")); !errors.Is(err, queue.ErrExists) {
+		t.Errorf("NewFolder: got %v", err)
+	}
+	if got := server.Objects()["new/"]; got != "of somebody else" {
+		t.Errorf("the folder has become %q", got)
+	}
+}
+
+// rclone does not sign the question for tags with an old signature (v2_auth), so the service refuses it like one with a wrong key. And
+// some say with 404 that there are none. With every other signature, a refusal says nothing about the tags, so the file stays.
+func TestCopyInPartsWithoutAnAnswerAboutTags(t *testing.T) {
+	for _, test := range []struct {
+		code       string
+		status     int
+		signature  string
+		wantObject string
+	}{{"SignatureDoesNotMatch", 403, "true", "b"}, {"SignatureDoesNotMatch", 403, "false", "a"}, {"NoSuchTagSet", 404, "false", "b"}} {
+		g, f := storeWithFront(t, map[string]string{"copy_cutoff": "5B", "v2_auth": test.signature})
+		f.server.Put("a", "a large file")
+		f.answering(saysAll(func(r *http.Request) bool { return about(r, "tagging") }, test.status, test.code))
+		if err := relocates(t, g, f.server, "a", "b", wire.File).call(t.Context()); (err != nil) != (test.wantObject == "a") {
+			t.Errorf("%s, v2_auth %s: got %v", test.code, test.signature, err)
+		}
+		wantObjects(t, f.server, map[string]string{test.wantObject: "a large file"})
+	}
+}
+
+// A connection can say that files are copied in parts from a size on that no service takes for a part.
+func TestCopyInPartsOfTheSmallestSize(t *testing.T) {
+	smallestPart = 5
+	defer func() { smallestPart = 1 }()
+	g, server := objectStore(t, map[string]string{"copy_cutoff": "2B"})
+	server.Set(func(w *s3test.Switches) { w.SmallestPart = 5 })
+	files := map[string]string{"d/a": "1234", "d/b": "12345", "d/c": "123456", "d/d": "12345678901"}
+	fill(server, files)
+	if err := relocates(t, g, server, "d", "e", wire.Folder).call(t.Context()); err != nil {
+		t.Error(err)
+	}
+	wantObjects(t, server, movedTo(files, "d/", "e/"))
+	if n := server.Requests()["UploadPartCopy"]; n != 6 {
+		t.Errorf("there were %d parts", n)
+	}
+}
+
+// For trouble without a name, Ceph says UnknownError with the status 500. In the answer about many files there is no status.
+func TestRemoveWithAnUnknownError(t *testing.T) {
+	g, f := storeWithFront(t, nil)
+	fill(f.server, map[string]string{"d/a": "of a", "d/b": "of b"})
+	q := relocates(t, g, f.server, "d", "e", "")
+	q.stopsAtSeal()
+	f.answering(keepsEach("<Key>", "UnknownError"))
+	wantCode(t, q.call(t.Context()), wire.CodeRemoteUnreachable)
+	f.answering(nil)
+	if err := q.call(t.Context()); err != nil {
+		t.Error(err)
+	}
+	wantObjects(t, f.server, map[string]string{"e/a": "of a", "e/b": "of b"})
+}
+
+// noWay ends some requests before they leave this computer, as if the network had just gone.
+type noWay struct {
+	next http.RoundTripper
+	is   func(r *http.Request) bool
+}
+
+func (n noWay) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !n.is(r) {
+		return n.next.RoundTrip(r)
+	}
+	if r.Body != nil {
+		_ = r.Body.Close()
+	}
+	return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ENETUNREACH}
+}
+
+// Nobody waits for a request that the service has never got.
+func TestNobodyWaitsForWhatWasNotSent(t *testing.T) {
+	begin := func(options map[string]string, name string, is func(r *http.Request) bool) (g *target, server *s3test.Server, isAway *atomic.Bool) {
+		g, server = objectStore(t, options)
+		fill(server, map[string]string{"d/a": "of a", "d/b": "of b"})
+		isAway = new(atomic.Bool)
+		if err := runtime.Use(t.Context(), []string{g.id}, func(_ context.Context, b []*rcl.Backend) error {
+			client := (*http.Client)(reflect.ValueOf(b[0].Fs).Elem().FieldByName("srv").UnsafePointer())
+			client.Transport = noWay{client.Transport, func(r *http.Request) bool {
+				return is(r) && strings.Contains(r.URL.Path+r.Header.Get("X-Amz-Copy-Source"), name) && isAway.Load()
+			}}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return g, server, isAway
+	}
+	calls := func(what string, isAway *atomic.Bool, call func() error) {
+		t.Helper()
+		isAway.Store(true)
+		if err := call(); wire.CodeOf(err) != wire.CodeRemoteUnreachable {
+			t.Errorf("%s: got %v", what, err)
+		}
+		isAway.Store(false)
+		if err := call(); err != nil {
+			t.Errorf("%s, and then once more: %v", what, err)
+		}
+	}
+	isDeletion := func(r *http.Request) bool { return about(r, "delete") }
+	moved := map[string]string{"e/a": "of a", "e/b": "of b"}
+
+	g, server, isAway := begin(nil, "", isDeletion)
+	q := relocates(t, g, server, "d", "e", "")
+	q.stopsAtSeal()
+	calls("a deletion of originals", isAway, func() error { return q.call(t.Context()) })
+	wantObjects(t, server, moved)
+
+	for what, test := range map[string]struct {
+		options map[string]string
+		is      func(r *http.Request) bool
+	}{
+		"a copy":                     {nil, func(r *http.Request) bool { return r.Method == http.MethodPut }},
+		"the end of a copy in parts": {map[string]string{"copy_cutoff": "1B"}, func(r *http.Request) bool { return r.Method == http.MethodPost && about(r, "uploadId") }},
+	} {
+		g, server, isAway := begin(test.options, "/a", test.is)
+		server.Set(func(w *s3test.Switches) { w.IgnoresNew = true })
+		q := relocates(t, g, server, "d", "e", "")
+		calls(what, isAway, func() error { return q.call(t.Context()) })
+		wantObjects(t, server, moved)
+	}
+
+	// These need two requests, and nobody sends the second one after the first.
+	tries := 0
+	isTry := func(r *http.Request) bool {
+		if isAway.Load() && isDeletion(r) {
+			tries++
+		}
+		return isDeletion(r)
+	}
+	wantOne := func(what string) {
+		t.Helper()
+		if tries != 1 {
+			t.Errorf("%s: %d tries", what, tries)
+		}
+		tries = 0
+	}
+	g, server, isAway = begin(nil, "", isTry)
+	server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
+	for i := range manyKeys {
+		server.Put(fmt.Sprintf("d/%d", i), "x")
+	}
+	all := server.Objects()
+	h := hides(t, g, server, "d", "")
+	h.before = func(what string) error { // after the try-out, which deletes something too
+		if what == "Counted" {
+			isAway.Store(true)
+		}
+		return nil
+	}
+	if err := h.call(t.Context()); wire.CodeOf(err) != wire.CodeRemoteUnreachable {
+		t.Errorf("a deletion by versions: got %v", err)
+	}
+	wantOne("a deletion by versions")
+	h.before = func(string) error { return nil }
+	isAway.Store(false)
+	if err := h.call(t.Context()); err != nil {
+		t.Errorf("a deletion by versions once more: %v", err)
+	}
+	wantObjects(t, server, nil)
+	calls("a way back", isAway, func() error { return h.show(t.Context()) })
+	wantOne("a way back")
+	wantObjects(t, server, all)
+
+	for key := range all {
+		server.Put(inTrash+"/copied"+key[1:], "x")
+	}
+	s := bucketFor(t, server).(*bucket)
+	s.s3.Client = s3.New(s.s3.Client.Options(), func(o *s3.Options) {
+		o.HTTPClient = &http.Client{Transport: noWay{http.DefaultTransport, func(r *http.Request) bool { return isTry(r) && isAway.Load() }}}
+	})
+	files, things := New(runtime), []queue.Erased{{ID: "1", Name: "copied"}}
+	calls("an erase", isAway, func() error {
+		_, err := eraseWith(t.Context(), t, g, s, files, queue.Erase{Things: things})
+		if _, asked := eraseWith(t.Context(), t, g, s, files, queue.Erase{Things: things, Ask: true}); asked != nil {
+			t.Errorf("a question after the erase: %v", asked)
+		}
+		return err
+	})
+	wantOne("an erase")
+	wantObjects(t, server, all)
 }

@@ -35,15 +35,14 @@ func (t *Files) HasFolder(ctx context.Context, at wire.Location) (bool, error) {
 	found := false
 	err := t.useSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) error {
 		s, key, err := t.bucketOf(ctx, b, at.Path)
-		if errors.As(err, new(refusal)) { // the bucket itself is there, and Relocate says what is in the way
-			found = true
-			return nil
-		}
 		if err == nil {
 			found, err = s.hasFolder(ctx, key)
 		}
 		return err
 	})
+	if errors.As(err, new(refusal)) { // the bucket itself is there, and Relocate says what is in the way
+		return true, nil
+	}
 	if err != nil {
 		return false, err // fn may still be running
 	}

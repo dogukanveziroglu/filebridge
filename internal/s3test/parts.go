@@ -100,7 +100,7 @@ func (s *Server) complete(w http.ResponseWriter, r *http.Request, id string, u *
 	}
 	var content strings.Builder
 	sums, last := md5.New(), 0
-	for _, p := range wanted.Part {
+	for i, p := range wanted.Part {
 		part, isThere := u.parts[p.PartNumber]
 		if !isThere || !isTag(&Version{ETag: etagOf(part)}, p.ETag) {
 			refuse(w, http.StatusBadRequest, "InvalidPart")
@@ -108,6 +108,10 @@ func (s *Server) complete(w http.ResponseWriter, r *http.Request, id string, u *
 		}
 		if p.PartNumber <= last {
 			refuse(w, http.StatusBadRequest, "InvalidPartOrder")
+			return
+		}
+		if i < len(wanted.Part)-1 && len(part) < s.switches.SmallestPart {
+			refuse(w, http.StatusBadRequest, "EntityTooSmall")
 			return
 		}
 		last = p.PartNumber

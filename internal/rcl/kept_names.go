@@ -100,7 +100,7 @@ func (k *keptNames) RoundTrip(req *http.Request) (*http.Response, error) {
 		resp, err := k.look(req, address)
 		look.note(address, resp, err)
 		return resp, err
-	case req.Method == http.MethodPut && req.Header.Get("If-None-Match") == "*":
+	case req.Method == http.MethodPut && req.Header.Get("If-None-Match") == "*" && req.Context().Value(newNameKey{}) != nil: // copies and folders need no list
 		if k.noLists.Load() {
 			return refuse(req, http.StatusNotImplemented), nil
 		}

@@ -4,7 +4,7 @@
 //
 // It knows what filebridge sends: lists in both forms and of versions, objects with their headers, metadata, class and
 // tags, copies, also in parts, and deletions, also of many at once. What it does not know, it refuses with 501, so that no
-// test believes something that nobody has built. It asks for no key, checks no signature, and parts can have any size.
+// test believes something that nobody has built. It asks for no key and checks no signature.
 //
 // The rules are those in the documents of AWS. Where these say nothing, a comment does.
 package s3test
@@ -89,10 +89,12 @@ type Switches struct {
 	WantsMD5          bool // DeleteObjects without Content-MD5: 400
 	IsFull            bool // everything that writes something new: 507
 	MostParts         int  // parts with a higher number: 400; 0 means 10,000
+	SmallestPart      int  // the end of an object with a smaller part that is not the last one: 400, as everywhere from 5 MiB on
 	// What is wrong with its lists.
 	NoNextPage  bool // a page that is not the last one does not say how to go on
 	OnlyFirst   bool // the second form is answered like the first one
 	NoEncoding  bool // names are never encoded, and the answer does not say that they are
+	RawNext     bool // like Ceph up to version 18: the name for the next page is in each list with names, and never encoded
 	OldestFirst bool // the versions of a key come in the wrong order
 	NoVersions  bool // a list of versions is answered with one of what can be seen, as if nobody had asked for versions
 

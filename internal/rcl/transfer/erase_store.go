@@ -518,6 +518,8 @@ func (x *storeErasing) remove(ctx context.Context, all []going) (busy, err error
 		markers, refused, err := x.s.remove(ctx, list)
 		if isOnItsWay(err) {
 			x.files.isLost(x.last)
+		}
+		if isOnItsWay(err) || rcl.WasNotSent(err) {
 			return nil, err
 		}
 		files := int64(0)
@@ -527,7 +529,7 @@ func (x *storeErasing) remove(ctx context.Context, all []going) (busy, err error
 				x.refused[versionID(v.stored)] = err
 			case why != nil:
 				x.refused[versionID(v.stored)] = why
-			case err == nil && v.isFile:
+			case why == nil && err == nil && v.isFile:
 				files++
 			}
 		}

@@ -463,6 +463,9 @@ func TestParts(t *testing.T) {
 	s.Put("copy", "somebody else")
 	want(t, "a name that is taken", end(id, one, two), "PreconditionFailed")
 	s.Delete("copy")
+	s.Set(func(w *Switches) { w.SmallestPart = 8 })
+	want(t, "a first part of 7 bytes", end(id, one, two), "EntityTooSmall")
+	s.Set(func(w *Switches) { w.SmallestPart = 7 })
 	if got := s.Unfinished(); !slices.Equal(got, []string{"copy"}) {
 		t.Errorf("got %q", got)
 	}

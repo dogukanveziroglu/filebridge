@@ -75,7 +75,6 @@ func (t *Files) Size(ctx context.Context, at wire.Location, kind wire.EntryKind,
 		s, key, err := t.bucketOf(ctx, b, at.Path)
 		if errors.As(err, new(refusal)) {
 			size = wire.Size{Way: wire.WayNone, Complete: true, Refused: payloadOf(err)}
-			return nil
 		}
 		if err != nil {
 			return err
@@ -122,6 +121,9 @@ func (t *Files) Size(ctx context.Context, at wire.Location, kind wire.EntryKind,
 		size.Objects, size.Bytes, size.Requests = int64(len(c.found)), c.bytes, c.requests()
 		return nil
 	})
+	if errors.As(err, new(refusal)) && size.Way == wire.WayNone { // which is no answer of the server, see useSoon
+		return size, nil
+	}
 	if err != nil {
 		return wire.Size{}, err // fn may still be running
 	}

@@ -193,11 +193,14 @@ func TestLastLookWithoutAUsableList(t *testing.T) {
 					if got := send(LastLook(t.Context()), http.MethodHead, "a%25", "X-Other"); got != want {
 						t.Errorf("the look gets %d, want %d", got, want)
 					}
-					if got := send(t.Context(), http.MethodPut, "b", "If-None-Match"); got != want {
+					if got := send(NewName(t.Context()), http.MethodPut, "b", "If-None-Match"); got != want {
 						t.Errorf("the next upload with the condition gets %d, want %d", got, want)
 					}
-					if got := send(t.Context(), http.MethodPut, "b", "X-Other"); got != http.StatusOK {
+					if got := send(NewName(t.Context()), http.MethodPut, "b", "X-Other"); got != http.StatusOK {
 						t.Errorf("the next upload without it gets %d", got)
+					}
+					if got := send(t.Context(), http.MethodPut, "b/", "If-None-Match"); got != http.StatusOK {
+						t.Errorf("the marker of a folder gets %d", got) // for which nobody asks for a list
 					}
 				})
 			})
@@ -295,7 +298,7 @@ func TestLastLookThatIsNotKnown(t *testing.T) {
 		if _, err := f.NewObject(look, "a"); err == nil || errors.Is(err, fs.ErrorObjectNotFound) || httpStatus(err) != 0 || Unanswered(look) == nil {
 			t.Errorf("got %v", err) // with that status, the file would be sent again without the condition
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, "https://store.example/bucket/b", http.NoBody)
+		req, err := http.NewRequestWithContext(NewName(ctx), http.MethodPut, "https://store.example/bucket/b", http.NoBody)
 		if err != nil {
 			t.Fatal(err)
 		}

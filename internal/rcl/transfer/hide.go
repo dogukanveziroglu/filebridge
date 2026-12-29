@@ -365,9 +365,11 @@ func (h *hiding) send(ctx context.Context, ready []*hidden) (ends string, err er
 				leave()
 			}
 		}
-		isUnclear := false                                                        // whether the service has said nothing about one of them
-		hasDoneNothing := sent != nil && !isLost && !errors.As(sent, new(noTime)) // the service has done nothing but what it names
-		isKept := false                                                           // whether a marker has an id of its own
+		isAway := isLost || rcl.WasNotSent(sent) // so nobody would answer the next one either
+		// The service has done nothing but what it names.
+		hasDoneNothing := sent != nil && !isAway && !errors.As(sent, new(noTime))
+		isUnclear := false // whether the service has said nothing about one of them
+		isKept := false    // whether a marker has an id of its own
 		for i, o := range now {
 			why, id := refused[list[i].key], markers[list[i].key]
 			switch {
@@ -391,7 +393,7 @@ func (h *hiding) send(ctx context.Context, ready []*hidden) (ends string, err er
 		}
 		h.tell(ctx)
 		switch {
-		case isLost:
+		case isAway:
 			return "", isGone(sent)
 		case sent != nil:
 			busy = sent
@@ -989,7 +991,7 @@ func (h *hiding) show(ctx context.Context, ready []*hidden) error {
 			isAny = true
 		case errors.Is(err, errNoCopy): // the others can have more luck
 			h.refused[o.Name] = err
-		case errors.Is(err, errStopped), isOnItsWay(err) && wire.CodeOf(err) != wire.CodeCannotMove:
+		case errors.Is(err, errStopped), rcl.WasNotSent(err), isOnItsWay(err) && wire.CodeOf(err) != wire.CodeCannotMove:
 			return err
 		case o == nil || isPassing(err) && wire.CodeOf(err) != wire.CodeCannotMove:
 			busy = err

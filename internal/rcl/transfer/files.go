@@ -313,7 +313,8 @@ func (t *Files) Names(ctx context.Context, connection string) (queue.Names, erro
 // the bucket of an object store: a missing root can be a disk that is not mounted, and the
 // files would go to the disk below it.
 func (t *Files) MakeFolder(ctx context.Context, at wire.Location) error {
-	return t.useSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) error {
+	hasAsked := false
+	err := t.runtime.UseSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) error {
 		if at.Path != "" {
 			path, err := b.Path(at.Path)
 			if err != nil {
@@ -322,8 +323,9 @@ func (t *Files) MakeFolder(ctx context.Context, at wire.Location) error {
 			at.Path = path
 		}
 		if hasVirtualFolders(b) {
-			return operations.Mkdir(ctx, b.Fs, at.Path)
+			return operations.Mkdir(ctx, b.Fs, at.Path) // rclone often says yes without asking the server
 		}
+		hasAsked = true
 		if at.Path == "" {
 			return b.CheckFolder(ctx, "")
 		}
@@ -357,6 +359,10 @@ func (t *Files) MakeFolder(ctx context.Context, at wire.Location) error {
 		}
 		return b.Flush(folderOf(at.Path))
 	})
+	if err == nil && hasAsked { // after an error, fn may still be running
+		t.hasAnswered(at.Connection)
+	}
+	return err
 }
 
 // hasVirtualFolders is true for object stores, where a folder is only a part of the names of

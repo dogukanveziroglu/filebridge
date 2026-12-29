@@ -17,9 +17,9 @@ func when(v Version) string { return v.Time.Format(time.RFC3339) }
 // restoredUntil is when a restored object goes back to the archive.
 var restoredUntil = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// page returns how many entries fit on a page, and a function that writes a name as the request wants it. With
-// encoding-type=url a list can have names that XML cannot.
-func (s *Server) page(q url.Values) (most int, name func(string) string, encoding string) {
+// page returns how many entries fit on a page, and functions that write a name, and that for the next page, as the request wants
+// it. With encoding-type=url a list can have names that XML cannot.
+func (s *Server) page(q url.Values) (most int, name, nextName func(string) string, encoding string) {
 	most = 1000
 	if n, err := strconv.Atoi(q.Get("max-keys")); err == nil {
 		most = min(most, n)
@@ -28,15 +28,20 @@ func (s *Server) page(q url.Values) (most int, name func(string) string, encodin
 		most = min(most, s.switches.Page)
 	}
 	if q.Get("encoding-type") == "url" && !s.switches.NoEncoding {
-		return most, url.QueryEscape, "<EncodingType>url</EncodingType>"
+		name, nextName, encoding = url.QueryEscape, url.QueryEscape, "<EncodingType>url</EncodingType>"
+	} else {
+		name, nextName = escaped, escaped
 	}
-	return most, escaped, ""
+	if s.switches.RawNext {
+		nextName = escaped
+	}
+	return most, name, nextName, encoding
 }
 
 // list answers both forms of a list of what can be seen.
 func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	most, name, encoding := s.page(q)
+	most, name, nextName, encoding := s.page(q)
 	isV2 := q.Get("list-type") == "2" && !s.switches.OnlyFirst
 	prefix, delimiter, after := q.Get("prefix"), q.Get("delimiter"), q.Get("marker")
 	if isV2 {
@@ -81,8 +86,8 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	case s.switches.NoNextPage:
 	case isCut && isV2:
 		next = "<NextContinuationToken>" + hex.EncodeToString([]byte(last)) + "</NextContinuationToken>"
-	case isCut && delimiter != "": // without one, the last key is the next marker
-		next = "<NextMarker>" + name(last) + "</NextMarker>"
+	case isCut && (delimiter != "" || s.switches.RawNext): // otherwise the last key is the next marker
+		next = "<NextMarker>" + nextName(last) + "</NextMarker>"
 	}
 	answer(w, "<ListBucketResult><Name>%s</Name><Prefix>%s</Prefix>%s<KeyCount>%d</KeyCount><IsTruncated>%v</IsTruncated>%s%s</ListBucketResult>",
 		Bucket, name(prefix), encoding, n, isCut, next, b.String())
@@ -113,7 +118,7 @@ func (s *Server) listVersions(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusNotImplemented, "NotImplemented")
 		return
 	}
-	most, name, encoding := s.page(q)
+	most, name, nextName, encoding := s.page(q)
 	prefix, after, afterID := q.Get("prefix"), q.Get("key-marker"), q.Get("version-id-marker")
 	var b, markers strings.Builder
 	n, isCut, key, id := 0, false, "", ""
@@ -157,7 +162,7 @@ func (s *Server) listVersions(w http.ResponseWriter, r *http.Request) {
 	}
 	next := ""
 	if isCut && !s.switches.NoNextPage {
-		next = fmt.Sprintf("<NextKeyMarker>%s</NextKeyMarker><NextVersionIdMarker>%s</NextVersionIdMarker>", name(key), id)
+		next = fmt.Sprintf("<NextKeyMarker>%s</NextKeyMarker><NextVersionIdMarker>%s</NextVersionIdMarker>", nextName(key), id)
 	}
 	answer(w, "<ListVersionsResult><Name>%s</Name><Prefix>%s</Prefix>%s<IsTruncated>%v</IsTruncated>%s%s</ListVersionsResult>",
 		Bucket, name(prefix), encoding, isCut, next, markers.String()+b.String())

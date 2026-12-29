@@ -253,8 +253,16 @@ func TestOtherLists(t *testing.T) {
 	if out, err = c.ListObjectVersions(ctx, in); err != nil || len(out.Versions) != 1 || *out.Versions[0].VersionId != "v000003" || !*out.Versions[0].IsLatest {
 		t.Errorf("got %+v, %v", out, err)
 	}
-	s.Set(func(w *Switches) { w.NoNextPage = true })
+	s.Set(func(w *Switches) { w.NoEncoding, w.RawNext = false, true })
 	in.KeyMarker, in.VersionIdMarker = nil, nil
+	if out, err := c.ListObjectVersions(ctx, in); err != nil || out.EncodingType != types.EncodingTypeUrl || *out.Versions[0].Key != "a+b" || *out.NextKeyMarker != "a b" {
+		t.Errorf("got %+v, %v", out, err)
+	}
+	s.Put("d", "x")
+	if out, err := c.ListObjects(ctx, &s3.ListObjectsInput{Bucket: bucket, EncodingType: types.EncodingTypeUrl, MaxKeys: aws.Int32(1)}); err != nil || *out.Contents[0].Key != "a+b" || *out.NextMarker != "a b" {
+		t.Errorf("got %+v, %v", out, err)
+	}
+	s.Set(func(w *Switches) { w.NoNextPage = true })
 	if out, err := c.ListObjectVersions(ctx, in); err != nil || !*out.IsTruncated || out.NextKeyMarker != nil {
 		t.Errorf("got %+v, %v", out, err)
 	}

@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"reflect"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -15,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	rclone "github.com/rclone/rclone/backend/s3"
 	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/accounting"
 	bucketpath "github.com/rclone/rclone/lib/bucket"
 	"github.com/rclone/rclone/lib/encoder"
 )
@@ -22,7 +26,7 @@ import (
 // S3 is an S3 server for the requests that filebridge sends itself, through the client that rclone has opened, with its
 // keys, region, address and transport.
 type S3 struct {
-	Client *s3.Client
+	Client *s3.Client // from Locate
 	// Connection is the id of the connection.
 	Connection string
 	// ID is another one after somebody has changed the connection.
@@ -34,6 +38,8 @@ type S3 struct {
 	PartsFrom, MostParts int64
 	// FirstLists says that the server perhaps knows only the first form of lists, ListObjects.
 	FirstLists bool
+	// OldSignature is the option v2_auth.
+	OldSignature bool
 	// What the connection says about new objects and about each request.
 	ACL        types.ObjectCannedACL
 	Encryption types.ServerSideEncryption
@@ -42,24 +48,37 @@ type S3 struct {
 
 	root  string
 	names encoder.MultiEncoder
+	// canMove says that rclone looks for the region of the bucket if it hears that this is another one. It does so only for a bucket that
+	// is the root, and at Amazon.
+	canMove bool
 }
 
-// S3 returns the server of a backend. The error is errors.ErrUnsupported for everything that is not S3 itself, also for a
-// wrapper over it.
+// S3 returns the server of a backend, but for its client. The error is errors.ErrUnsupported for everything that is not S3 itself,
+// also for a wrapper over it.
 func (b *Backend) S3() (*S3, error) {
-	f, ok := b.Fs.(*rclone.Fs)
-	if !ok {
+	if b.s3 == nil {
 		return nil, errors.ErrUnsupported
+	}
+	s := *b.s3
+	return &s, nil
+}
+
+// optionsOfS3 has to come before the first request, because rclone changes the options when it finds the region of the bucket. It returns
+// nil for everything that S3 refuses.
+func optionsOfS3(o *opening, of fs.Fs) *S3 {
+	f, ok := of.(*rclone.Fs)
+	if !ok {
+		return nil
 	}
 	client, opt := s3Client(f)
 	if client == nil {
-		return nil, errors.ErrUnsupported
+		return nil
 	}
 	s := &S3{
-		Client: client, Connection: b.opening.id, ID: fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%s %#v", f.Root(), *opt))),
+		Connection: o.id, ID: fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%s %#v", f.Root(), *opt))),
 		ACL: types.ObjectCannedACL(opt.ACL), Encryption: types.ServerSideEncryption(opt.ServerSideEncryption), KMSKey: opt.SSEKMSKeyID,
-		MostParts: int64(opt.MaxUploadParts), FirstLists: opt.ListVersion == 1,
-		root: f.Root(), names: opt.Enc,
+		MostParts: int64(opt.MaxUploadParts), FirstLists: opt.ListVersion == 1, OldSignature: opt.V2Auth,
+		root: f.Root(), names: opt.Enc, canMove: f.Root() != "" && opt.Endpoint == "",
 	}
 	if opt.RequesterPays {
 		s.Payer = types.RequestPayerRequester
@@ -75,7 +94,7 @@ func (b *Backend) S3() (*S3, error) {
 			s.InTheWay = max(s.InTheWay, name) // always the same one
 		}
 	}
-	return s, nil
+	return s
 }
 
 // s3Client returns the client and the options of an s3 backend. See httpClient. rclone makes another client when it has
@@ -88,20 +107,65 @@ func s3Client(f *rclone.Fs) (*s3.Client, *rclone.Options) {
 	return (*s3.Client)(client.UnsafePointer()), (*rclone.Options)(opt.Addr().UnsafePointer())
 }
 
-// Locate lets rclone find the region of the bucket that has a path. Only an answer to rclone itself makes it look for that
-// (backend/s3/s3.go:1291), so this lists a folder that nobody has. It does that once for each bucket. A key that may not
-// list that one gets an answer too.
-func (b *Backend) Locate(ctx context.Context, path string) error {
-	bucket, _, _ := strings.Cut(bucketpath.Join(b.Fs.Root(), path), "/")
-	if _, isDone := b.located.Load(bucket); isDone {
-		return nil
+// Locate returns the client for the bucket that has a path. rclone makes another one when it has found the region of that.
+func (b *Backend) Locate(ctx context.Context, path string) (*s3.Client, error) {
+	f, ok := b.Fs.(*rclone.Fs)
+	if !ok || b.s3 == nil {
+		return nil, errors.ErrUnsupported
 	}
+	bucket, _, _ := strings.Cut(bucketpath.Join(b.Fs.Root(), path), "/")
+	if _, isDone := b.located.Load(bucket); !isDone {
+		if err := b.locate(ctx, bucket); err != nil {
+			return nil, err
+		}
+	}
+	client, _ := s3Client(f)
+	return client, nil
+}
+
+// Tests use other times.
+var (
+	// locatesWithin is how long the question for the region of a bucket waits for its answer.
+	locatesWithin = 30 * time.Second
+	// turnWithin is how long the others wait for the one that asks first. Its question can have been lost, and theirs not.
+	turnWithin = 5 * time.Second
+)
+
+// locate lets rclone find the region of a bucket. Only an answer to rclone itself makes it look for that (backend/s3/s3.go:1291),
+// so this lists a folder that nobody has. A key that may not list that one gets an answer too.
+func (b *Backend) locate(ctx context.Context, bucket string) error {
+	if b.s3.canMove {
+		select {
+		case b.locating <- struct{}{}:
+			leave := sync.OnceFunc(func() { <-b.locating })
+			defer leave()
+			defer time.AfterFunc(turnWithin, leave).Stop()
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
+		if _, isDone := b.located.Load(bucket); isDone {
+			return nil
+		}
+	}
+	ctx, cancel := context.WithTimeoutCause(ctx, locatesWithin, wire.Errorf(wire.CodeRemoteTimeout, "the service has not answered in time"))
+	defer cancel()
 	folder := "fb-nothing"
 	if b.Fs.Root() == "" {
 		folder = bucket + "/" + folder
 	}
-	if _, err := b.Fs.List(b.opening.mark(ctx), folder); err != nil && !errors.Is(err, fs.ErrorDirNotFound) && b.CodeOf(err) != wire.CodeRemoteDenied {
+	stats := accounting.Stats(ctx)
+	before := stats.GetErrors()
+	_, err := b.Fs.List(b.opening.mark(ctx), folder)
+	if httpStatus(err) == http.StatusMovedPermanently { // rclone has just changed the region for somebody else
+		_, err = b.Fs.List(b.opening.mark(ctx), folder)
+	}
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return context.Cause(ctx)
+	case err != nil && !errors.Is(err, fs.ErrorDirNotFound) && b.CodeOf(err) != wire.CodeRemoteDenied:
 		return err
+	case stats.GetErrors() > before && errors.Is(stats.GetLastError(), errOtherRegion): // which rclone hides below the list of all buckets
+		return errOtherRegion
 	}
 	progress(ctx)
 	b.located.Store(bucket, true)

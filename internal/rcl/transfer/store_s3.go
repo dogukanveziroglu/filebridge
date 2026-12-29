@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -54,6 +55,9 @@ const (
 	// gets the same id.
 	noVersion = "null"
 )
+
+// smallestPart is what a service takes for every part but the last one. Tests use less.
+var smallestPart int64 = 5 << 20
 
 // bucket sends the requests of filebridge itself to one bucket. Each one is sent once. It belongs to one call.
 type bucket struct {
@@ -173,11 +177,11 @@ func (t *Files) bucketOf(ctx context.Context, b *rcl.Backend, path string) (s *b
 	if path == "" || key == "" {
 		return nil, "", refuseForGood(wire.CodeBadRequest, "%q is the bucket or the root of the connection itself, and filebridge only changes what is in it", cmp.Or(path, name))
 	}
-	if err := b.Locate(ctx, path); err != nil {
+	if server.Client, err = b.Locate(ctx, path); err != nil {
 		return nil, "", err
 	}
-	if server, err = b.S3(); err != nil { // the client can be another one by now
-		return nil, "", err
+	if server.PartsFrom > 0 {
+		server.PartsFrom = max(server.PartsFrom, smallestPart)
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -261,6 +265,8 @@ func send[I, O any](ctx context.Context, limit time.Duration, request func(conte
 		}
 	case err != nil && own.Err() != nil:
 		err = errSilent
+	case rcl.WasNotSent(err):
+		err = notSent{rcl.Said(err)}
 	default:
 		rcl.Progress(ctx)
 	}
@@ -343,7 +349,7 @@ func outcomeOfCode(status int, code string) outcome {
 		return isMissing
 	case status == http.StatusNotImplemented, status == http.StatusInsufficientStorage, status/100 == 4 && status != http.StatusConflict && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests:
 		return isRefused
-	case status == 0 && code != "":
+	case status == 0 && code != "" && code != "UnknownError": // which Ceph says with the status 500, and that is not there for one of many
 		return isRefused
 	}
 	return isUnclear
@@ -367,7 +373,7 @@ func isNoAnswer(err error) bool {
 // nothing has happened. A gateway that has given up says 500, 502 or 504, and the server behind it can still be at work.
 func isOnItsWay(err error) bool {
 	status := statusOf(err)
-	return err != nil && !errors.Is(err, errStopped) && outcomeOf(err) != isRefused && status/100 != 4 && status != http.StatusServiceUnavailable
+	return err != nil && !errors.Is(err, errStopped) && !rcl.WasNotSent(err) && outcomeOf(err) != isRefused && status/100 != 4 && status != http.StatusServiceUnavailable
 }
 
 // isForbidden reports whether the key may not do something. A wrong key is another matter.
@@ -451,13 +457,11 @@ func (s *bucket) list(ctx context.Context, prefix string, most int, each func(st
 		if err != nil {
 			return err
 		}
-		last := ""
 		for _, o := range page.objects {
 			key, err := nameIn(aws.ToString(o.Key), page.encoding, prefix)
 			if err != nil {
 				return err
 			}
-			last = key
 			entry := stored{key: key, etag: aws.ToString(o.ETag), class: string(o.StorageClass), size: aws.ToInt64(o.Size)}
 			entry.isRestored = o.RestoreStatus != nil && !aws.ToBool(o.RestoreStatus.IsRestoreInProgress) && o.RestoreStatus.RestoreExpiryDate != nil
 			if err := each(entry); err != nil {
@@ -469,9 +473,6 @@ func (s *bucket) list(ctx context.Context, prefix string, most int, each func(st
 		}
 		if page.isLast {
 			return nil
-		}
-		if page.next == "" && s.s3.FirstLists { // only a list of folders names the next page there
-			page.next = last
 		}
 		if page.next == "" || page.next == after {
 			return s.errOnePage(prefix)
@@ -496,7 +497,12 @@ func (s *bucket) page(ctx context.Context, prefix, after string, size int32, abo
 		if err != nil {
 			return page{}, err
 		}
-		next, err := nameIn(aws.ToString(out.NextMarker), string(out.EncodingType), "")
+		// Only a list of folders has to name the next page, and Ceph up to version 18 does not encode that name as it says.
+		next := aws.ToString(out.NextMarker)
+		if n := len(out.Contents); n > 0 {
+			next = aws.ToString(out.Contents[n-1].Key)
+		}
+		next, err = nameIn(next, string(out.EncodingType), "")
 		return page{out.Contents, string(out.EncodingType), !aws.ToBool(out.IsTruncated), next}, err
 	}
 	out, err := send(ctx, answersWithin, s.s3.Client.ListObjectsV2, &s3.ListObjectsV2Input{
@@ -582,13 +588,15 @@ func (s *bucket) versions(ctx context.Context, prefix string, each func(all []st
 			return wire.Errorf(wire.CodeRemoteError, "nobody can read the list of versions: %w", err)
 		}
 		encoding := string(out.EncodingType)
-		next, err := nameIn(aws.ToString(out.NextKeyMarker), encoding, "")
-		if err != nil {
-			return err
-		}
 		entries := slices.DeleteFunc(page.Entries, func(e versionEntry) bool { return !e.isMarker() && e.XMLName.Local != "Version" })
 		for i := range entries {
 			if entries[i].Key, err = nameIn(entries[i].Key, encoding, prefix); err != nil {
+				return err
+			}
+		}
+		next := aws.ToString(out.NextKeyMarker)
+		if n := len(entries); n == 0 || entries[n-1].Key != next { // Ceph up to version 18 and Swift do not encode this one
+			if next, err = nameIn(next, encoding, ""); err != nil {
 				return err
 			}
 		}
@@ -855,7 +863,7 @@ func (s *bucket) isFree(ctx context.Context, to string) error {
 	}
 }
 
-// notSent is about a question before a request, so that the request itself was not sent.
+// notSent is about a question before a request, or about the way to the service, so that the request itself was not sent.
 type notSent struct{ error }
 
 func (n notSent) Unwrap() error { return n.error }
@@ -962,7 +970,8 @@ func (s *bucket) leavesParts() {
 // tags returns the tags of an object as a request for a new one wants them.
 func (s *bucket) tags(ctx context.Context, of stored) (*string, error) {
 	out, err := send(ctx, answersWithin, s.s3.Client.GetObjectTagging, &s3.GetObjectTaggingInput{Bucket: &s.name, Key: &of.key, VersionId: optional(of.version), RequestPayer: s.s3.Payer})
-	if isUnknown(err) { // so it has none
+	// So it has none. rclone leaves this question out of an old signature, and the service calls that a wrong one then.
+	if code := serviceCode(err); isUnknown(err) || code == "NoSuchTagSet" || code == "SignatureDoesNotMatch" && s.s3.OldSignature {
 		return nil, nil
 	}
 	if err != nil || len(out.TagSet) == 0 {
@@ -1076,7 +1085,8 @@ func (s *bucket) step(first stored) int {
 // remove takes up to 1,000 objects away, by their version if they have one here, and otherwise by their ETag, which can
 // also set a marker. markers has the ids of those by key, and refused why the service has kept one and will do so again.
 // One that has changed is in neither: the next list shows it. If the error is isBusy, the service has kept some of the
-// others for now, and has answered. If it isOnItsWay, some can still go.
+// others for now, and has answered. If it isOnItsWay, some can still go. refused has no name of which a version waits for its answer,
+// because it is about all versions of a name.
 func (s *bucket) remove(ctx context.Context, all []stored) (markers map[string]string, refused map[string]error, err error) {
 	markers, refused = map[string]string{}, map[string]error{}
 	state := s.shared()
@@ -1151,6 +1161,7 @@ func (s *bucket) removeMany(ctx context.Context, all []stored, markers map[strin
 	}
 	kept = map[string]bool{}
 	var busy error
+	open := map[string]bool{}
 	for _, e := range out.Errors {
 		key, code := aws.ToString(e.Key), aws.ToString(e.Code)
 		kept[key] = true
@@ -1158,9 +1169,10 @@ func (s *bucket) removeMany(ctx context.Context, all []stored, markers map[strin
 		case isRefused:
 			refused[key] = rcl.Said(&smithy.GenericAPIError{Code: code, Message: aws.ToString(e.Message)})
 		case isBusy, isUnclear: // it has answered, so nothing of it is still on its way
-			busy = noTime{errors.New(cmp.Or(aws.ToString(e.Message), code))}
+			busy, open[key] = noTime{errors.New(cmp.Or(aws.ToString(e.Message), code))}, true
 		}
 	}
+	maps.DeleteFunc(refused, func(key string, _ error) bool { return open[key] })
 	return kept, busy
 }
 
@@ -1169,6 +1181,10 @@ func (s *bucket) removeMany(ctx context.Context, all []stored, markers map[strin
 func (s *bucket) removeEach(ctx context.Context, all []stored, markers map[string]string, refused map[string]error) error {
 	var mu sync.Mutex
 	var failed error
+	open := map[string]int{} // how many versions of a name have no answer that counts
+	for _, o := range all {
+		open[o.key]++
+	}
 	var wait sync.WaitGroup
 	next := make(chan stored)
 	for range min(atOnce, len(all)) {
@@ -1176,6 +1192,9 @@ func (s *bucket) removeEach(ctx context.Context, all []stored, markers map[strin
 			for o := range next {
 				marker, err := s.removeOne(ctx, o)
 				mu.Lock()
+				if !isPassing(err) {
+					open[o.key]--
+				}
 				switch f := outcomeOf(err); {
 				case f == isDone && marker != "":
 					markers[o.key] = marker
@@ -1202,6 +1221,7 @@ func (s *bucket) removeEach(ctx context.Context, all []stored, markers map[strin
 	}
 	close(next)
 	wait.Wait()
+	maps.DeleteFunc(refused, func(key string, _ error) bool { return open[key] > 0 })
 	return failed
 }
 
