@@ -905,3 +905,9 @@
 - **Done** Joined the sign-in corrections with the copy and move changes. Reserving a connection and recording its current sign-in now share a lock. Cancelled steps stop before the request. Late answers and listings belong to the old connection.
 - **Result** Tests for cancelled calls and an old upload hiding a new timeout both failed before the fix. They passed with the focused password, retry, visit and folder tests under the race detector.
 - **Files** `internal/queue`, `internal/volume/list.go`, `internal/connection/jump.go`, `internal/engine/size_test.go`, `docs/design/engine.md`.
+
+## 2026-12-29 22:11 — Checking the offset, the last bytes and shared connections
+- **Done** Joined the pending FTP, SFTP and stream changes with the short read and WebDAV lock fixes. A response of the requested length can still start at the wrong place. The reader starts over when the status and range disagree and propagates errors at the end of the response.
+- **Done** A closed reader cannot cut a shared SFTP connection later. Only one outstanding check per shared connection can be waiting for the server.
+- **Result** The new wrong-offset and broken-response cases failed before the fixes. The focused HTTP and stream tests passed. Both shared SFTP tests failed before and passed with the race detector in 30 repetitions after.
+- **Files** `internal/rcl`, `internal/rcl/transfer`, `docs/design/volumes.md`.

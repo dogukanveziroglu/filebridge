@@ -438,6 +438,301 @@ func TestStoreThatSendsAnotherPart(t *testing.T) {
 	wantCode(t, err, wire.CodeRemoteError)
 }
 
+// A part without a position can have the right length and the wrong bytes. Ask again from the start.
+func TestServerThatDoesNotSayWhichPartItSends(t *testing.T) {
+	t.Parallel()
+	content, changed := numbered(4*volume.FirstPart), time.Now().Add(-time.Hour)
+	crypt := func(remote string) string {
+		return connect(t, "crypt", "", map[string]string{"remote": remote, "password": obscure.MustObscure("crypt-pass-1"), "filename_encryption": "off", "suffix": "none"})
+	}
+	disk := localDisk(t)
+	throughRclone(t, crypt(disk.id+":"+disk.root)).write("file", content)
+	secret, _ := disk.read("file")
+	for kind, place := range map[string]func(t *testing.T, answer func(w http.ResponseWriter, r *http.Request) bool) wire.Location{
+		"http": func(t *testing.T, answer func(w http.ResponseWriter, r *http.Request) bool) wire.Location {
+			return pageWith(t, func() (string, time.Time) { return content, changed }, answer)
+		},
+		"crypt over http": func(t *testing.T, answer func(w http.ResponseWriter, r *http.Request) bool) wire.Location {
+			at := pageWith(t, func() (string, time.Time) { return secret, changed }, answer)
+			return wire.Location{Connection: crypt(at.Connection + ":"), Path: "file"}
+		},
+		"webdav": func(t *testing.T, answer func(w http.ResponseWriter, r *http.Request) bool) wire.Location {
+			at := webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool { return answer(w, r) })
+			at.write("file", content)
+			return at.at("file")
+		},
+		"s3": func(t *testing.T, answer func(w http.ResponseWriter, r *http.Request) bool) wire.Location {
+			at := s3Bucket(t, nil, func(_ string, next http.Handler, w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.Header.Get("Range") != "" {
+					said := httptest.NewRecorder()
+					next.ServeHTTP(said, r)
+					for _, name := range []string{"Etag", "Last-Modified"} {
+						w.Header().Set(name, said.Header().Get(name))
+					}
+				}
+				if !answer(w, r) {
+					next.ServeHTTP(w, r)
+				}
+			})
+			at.write("file", content)
+			return at.at("file")
+		},
+	} {
+		for name, test := range map[string]struct{ isRight, hasLength bool }{
+			"the right one": {isRight: true, hasLength: true}, "the right one, without its length": {isRight: true},
+			"the whole file": {hasLength: true}, "the whole file, without its length": {},
+		} {
+			t.Run(kind+", "+name, func(t *testing.T) {
+				t.Parallel()
+				var parts, whole atomic.Int32
+				served := content
+				if strings.HasPrefix(kind, "crypt") {
+					served = secret
+				}
+				at := place(t, func(w http.ResponseWriter, r *http.Request) bool {
+					var from, last int
+					if r.Method != http.MethodGet {
+						return false
+					} else if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &from, &last); err != nil {
+						whole.Add(1)
+						return false
+					}
+					if w.Header().Get("Last-Modified") == "" {
+						w.Header().Set("Last-Modified", changed.UTC().Format(http.TimeFormat))
+					}
+					part := served[from : last+1]
+					switch {
+					case test.isRight:
+					case parts.Add(1) == 1:
+						w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, last, len(served)))
+					default:
+						part = served
+					}
+					if test.hasLength {
+						w.Header().Set("Content-Length", fmt.Sprint(len(part)))
+					}
+					w.WriteHeader(http.StatusPartialContent)
+					w.(http.Flusher).Flush()
+					_, _ = io.WriteString(w, part)
+					return true
+				})
+				files := patient()
+				seen := look(t, files, at)
+				for _, from := range []int{0, 1, volume.FirstPart, len(content) - 10} {
+					parts.Store(0)
+					whole.Store(0)
+					if got, err := readAll(openAt(t, files, at, seen, int64(from))); err != nil || got != content[from:] {
+						t.Errorf("from %d: %d bytes, right: %v, %v", from, len(got), strings.HasPrefix(content[from:], got), err)
+					}
+					if test.isRight && whole.Load() == 0 {
+						t.Errorf("from %d: the server never sent the whole file", from)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A server sends as many bytes as requested, but takes them from the wrong end.
+func TestWrongPartOfTheRightLength(t *testing.T) {
+	t.Parallel()
+	content := numbered(3 * volume.FirstPart)
+	for _, status := range []int{http.StatusPartialContent, http.StatusOK} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			at := webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool {
+				var first, last int
+				if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &first, &last); err != nil {
+					return false
+				}
+				size, start := last-first+1, 0
+				if first == 0 {
+					start = len(content) - size
+				}
+				if status == http.StatusOK {
+					w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, start+size-1, len(content)))
+				}
+				w.Header().Set("Content-Length", strconv.Itoa(size))
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, content[start:start+size])
+				return true
+			})
+			at.write("file", content)
+			files := patient()
+			seen := look(t, files, at.at("file"))
+			for _, from := range []int64{0, volume.FirstPart, int64(len(content)) - 10} {
+				got, err := readAll(openAt(t, files, at.at("file"), seen, from))
+				if err != nil || got != content[from:] {
+					t.Errorf("from %d: wrong part or error %v", from, err)
+				}
+			}
+		})
+	}
+}
+
+// A connection breaks at exactly the size of the file. The response still has a byte outstanding.
+func TestReadFailsAtTheLastByte(t *testing.T) {
+	t.Parallel()
+	for _, size := range []int{12, volume.FirstPart + 300} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			content := numbered(size)
+			at := webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != http.MethodGet {
+					return false
+				}
+				w.Header().Set("Content-Length", strconv.Itoa(size+1))
+				_, _ = io.WriteString(w, content)
+				return true
+			})
+			at.write("file", content)
+			files := patient()
+			seen := look(t, files, at.at("file"))
+			for _, from := range []int64{0, 3} {
+				s, _, err := files.Open(t.Context(), at.at("file"), seen, from)
+				got := ""
+				if err == nil {
+					got, err = readAll(s)
+					_ = s.Close()
+				}
+				if err == nil || len(got) >= size-int(from) {
+					t.Errorf("from %d: got %d bytes, %v", from, len(got), err)
+				}
+			}
+		})
+	}
+}
+
+// A server that sends only whole files sends more than it says that the file has. Also whoever reads its end has to hear that.
+func TestServerThatIgnoresRangesAndSendsMore(t *testing.T) {
+	t.Parallel()
+	dav := webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, "ABCD-EXTRA")
+		}
+		return r.Method == http.MethodGet
+	})
+	dav.write("file", "ABCD")
+	ftp := ftpServer(t, ftpConfig{hasSizes: true, before: func(command, _ string) string {
+		return map[string]string{"SIZE": "213 4", "REST": "350 from there"}[command]
+	}})
+	ftp.write("file", "ABCD-EXTRA")
+	for name, at := range map[string]*target{"webdav": dav, "ftp": ftp} {
+		files := patient()
+		seen := look(t, files, at.at("file"))
+		seen.Size = new(int64(4))
+		s, _, err := files.Open(t.Context(), at.at("file"), seen, 1)
+		if err == nil {
+			got, readErr := readAll(s)
+			t.Errorf("%s: a program gets %q, %v", name, got, readErr)
+		} else if code := wire.CodeOf(err); code != wire.CodeRemoteError && code != wire.CodeChanged { // the list has the other size
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Somebody writes into a file after it was opened. Whoever reads it meanwhile must not get a mix of both versions, or the new one for the old
+// one, without an error.
+func TestFileIsWrittenWhileItIsReadOverSFTP(t *testing.T) {
+	t.Parallel()
+	const size = 4 * volume.FirstPart
+	old, other := strings.Repeat("old\n", size/4), strings.Repeat("NEW\n", size/4)
+	for name, test := range map[string]struct {
+		size, from int
+		place      uint64 // the server is asked for the file from there on when that happens
+		content    string
+	}{
+		"a small one": {size: 100, content: other[:100]}, "the first part": {size: size, content: other},
+		"a part from the middle":     {size: size, from: volume.FirstPart, place: volume.FirstPart, content: other},
+		"the rest":                   {size: size, place: size - volume.FirstPart, content: other},
+		"the rest, and it is longer": {size: size, place: size - volume.FirstPart, content: other + "more"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			var isArmed atomic.Bool
+			at := trusted(t, testssh.Config{Dir: root, Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
+				const read = 5
+				if packet[4] == read && binary.BigEndian.Uint64(packet[len(packet)-12:]) >= test.place && isArmed.CompareAndSwap(true, false) {
+					if err := os.WriteFile(filepath.Join(root, "file"), []byte(test.content), 0o600); err != nil {
+						t.Error(err)
+					}
+				}
+				return testssh.Fate{}
+			}})
+			at.write("file", old[:test.size])
+			before := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(filepath.Join(root, "file"), before, before); err != nil {
+				t.Fatal(err)
+			}
+			files := patient()
+			seen := look(t, files, at.at("file"))
+			isArmed.Store(true)
+			s, _, err := files.Open(t.Context(), at.at("file"), seen, int64(test.from))
+			got := ""
+			if err == nil {
+				got, err = readAll(s)
+			}
+			if isArmed.Load() {
+				t.Fatal("nobody has written into the file")
+			}
+			wantCode(t, err, wire.CodeChanged)
+			if len(got) >= test.size-test.from || int(test.place) == test.from && got != "" { // of a long file, the last bytes are missing
+				t.Errorf("a program has got %d bytes", len(got))
+			}
+		})
+	}
+}
+
+// The same on every other server that sends a file while somebody can write into it. The program has a part of the old version by then, and
+// hears at the end that the rest is not of the same one.
+func TestFileIsWrittenWhileItsEndIsRead(t *testing.T) {
+	t.Parallel()
+	const size = 8 << 20
+	old, other := strings.Repeat("old\n", size/4), strings.Repeat("NEW\n", size/4)
+	for name, place := range map[string]func(t testing.TB) *target{
+		"disk": localDisk, "webdav": func(t testing.TB) *target { return webDAV(t, nil) }, "smb": func(t testing.TB) *target { return smbShare(t, "data", nil) },
+		"combine over sftp": func(t testing.TB) *target {
+			at := openSSH(t, nil)
+			return onDisk(t, lensesOn(t, at)["combine"], at.root)
+		},
+		"http": func(t testing.TB) *target {
+			root := t.TempDir()
+			server := httptest.NewServer(http.FileServer(http.Dir(root)))
+			t.Cleanup(server.Close)
+			return onDisk(t, connect(t, "http", "", map[string]string{"url": server.URL}), root)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			at, files := place(t), patient()
+			at.write("file", old)
+			onServer, before := filepath.Join(at.root, "file"), time.Now().Add(-time.Hour)
+			if err := os.Chtimes(onServer, before, before); err != nil {
+				t.Fatal(err)
+			}
+			s := openAt(t, files, at.at("file"), look(t, files, at.at("file")), 0)
+			begin := make([]byte, volume.FirstPart+1000)
+			if _, err := io.ReadFull(s, begin); err != nil || string(begin) != old[:len(begin)] {
+				t.Fatalf("the beginning is another one, or %v", err)
+			}
+			file, err := os.OpenFile(onServer, os.O_WRONLY, 0) // and never empty, or the stream could end early
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(file, other); err != nil {
+				t.Fatal(err)
+			}
+			if err := file.Close(); err != nil {
+				t.Fatal(err)
+			}
+			got, err := readAll(s)
+			wantCode(t, err, wire.CodeChanged)
+			if len(begin)+len(got) >= size {
+				t.Error("a program has got the last bytes")
+			}
+		})
+	}
+}
+
 // A file with the size 0 that has content is one of those that a system makes when somebody reads them.
 func TestFileThatSaysItIsEmpty(t *testing.T) {
 	t.Parallel()

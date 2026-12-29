@@ -45,6 +45,9 @@ func spaceOf(ctx context.Context, b *rcl.Backend, path string) (space wire.Space
 		}
 		return space, err
 	}
+	if usage.Total != nil && *usage.Total < 0 {
+		usage.Total = nil // webdav adds two numbers of the server, and one that has no limit can send the largest that there is
+	}
 	space = wire.Space{Total: usage.Total, Free: usage.Free}
 	if space.Free == nil && usage.Total != nil && usage.Used != nil {
 		free := max(0, *usage.Total-*usage.Used) // a quota can have become smaller

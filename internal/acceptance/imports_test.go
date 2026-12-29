@@ -139,6 +139,7 @@ var whereItIsSafe = map[string]string{
 	"rights_unix.go makeOnDisk":              "the empty file that it has just made itself, and in which nothing was written yet",
 	"sessions.go forgetICloudServers":        "one small file in the cache folder of the engine, which only rclone writes; it asks iCloud for the content again",
 	"sftp.go RemoveOnSFTP":                   "one request, for which no server that somebody has read follows a link",
+	"sftp.go cutIfSilent":                    "only takes a connection out of a list in memory",
 	"smb_rename.go CheckLink":                "a question that goes the way of a rename from a name to the same name; keepWhatLinksLeadTo ends it before anything is sent",
 	"smb_rename.go RenameOnSMB":              "one request, which the server refuses if something has the new name, after it has said that it moves the thing itself",
 	"smb_rename.go keepWhatLinksLeadTo":      "gives the backend below a wrapper a DirMove that asks first whether the server follows a link",

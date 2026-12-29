@@ -84,8 +84,9 @@ func TestSpace(t *testing.T) {
 		return true
 	})
 	for text, want := range map[string][2]int64{
-		"<d:quota-available-bytes>70</d:quota-available-bytes><d:quota-used-bytes>30</d:quota-used-bytes>": {100, 70},
-		"<d:quota-available-bytes>-3</d:quota-available-bytes><d:quota-used-bytes>30</d:quota-used-bytes>": {-1, -1},
+		"<d:quota-available-bytes>70</d:quota-available-bytes><d:quota-used-bytes>30</d:quota-used-bytes>":                  {100, 70},
+		"<d:quota-available-bytes>-3</d:quota-available-bytes><d:quota-used-bytes>30</d:quota-used-bytes>":                  {-1, -1},
+		"<d:quota-available-bytes>9223372036854775807</d:quota-available-bytes><d:quota-used-bytes>30</d:quota-used-bytes>": {-1, 1<<63 - 1},
 		"": {-1, -1},
 	} {
 		quota = text
