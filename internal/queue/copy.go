@@ -159,12 +159,16 @@ func (s *Service) progress(r *run, size *int64, p Progress) {
 		return
 	}
 	bytes, alive := p.Bytes, r.connections
-	if p.State == wire.ItemVerifying {
-		r.state, alive = p.State, alive[len(alive)-1:] // nobody asks the source any more
-		s.showsLife(r, alive...)
-		if source := r.connections[0]; source != alive[0] && s.tries(r, source) {
-			s.freed(s.gates[source])
+	if source := r.connections[0]; s.tries(r, source) {
+		if r.began < s.renewed[source] {
+			s.freed(s.gates[source]) // this call cannot try the new sign-in
+		} else if p.State == wire.ItemCopying {
+			s.worksSince(r.began, source)
 		}
+	}
+	if p.State == wire.ItemVerifying {
+		r.state, alive = p.State, alive[len(alive)-1:] // the final check of the source is still to come
+		s.showsLife(r, alive...)
 		if size != nil {
 			bytes = *size
 		}

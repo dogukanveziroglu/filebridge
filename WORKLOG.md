@@ -853,3 +853,10 @@
 - **Free space over SFTP:** numbers that are too large for the product were shown as a small disk. Now nothing is shown.
 - **Result:** `TestVisitFrozenSourceOfACopy`, `TestVisitFrozenServerOfAStepAtTwo`, `TestVisitFoundCopyDoesNotHoldItsSource`, `TestCoreContentAfterASlowOpen` and `TestSpace` fail without it.
 - **Files:** `internal/queue/copy.go`, `move.go`, `schedule.go`, `internal/volume/read.go`, `internal/rcl/transfer/space.go`
+
+## 2026-12-29 22:06 — Checking a short read and the source of a copy
+- **Found** during review of #30. A second file of the same size could be returned with the time of the first. Comparing a copy at the target also let another step try the source before it was clear who had answered.
+- **Done** Check the file after a whole read as well. Report the successful lookup at the source even when the target already has the copy. Only that answer or actual copying can confirm the source sign-in. Verification still checks the source again at the end.
+- **Result** The new cases failed before the corrections. All 39 tests of opening files passed. The focused queue, upload and WebDAV tests passed with the race detector. Go vet passed.
+- **Files** `internal/queue/{copy,files,visit_test,fake_test}.go`, `internal/rcl/transfer/{open,open_test,upload,direct_test}.go`.
+- **Next** Test the Linux mount with the updated queue and reader. A provider may need one more request to check a short file.

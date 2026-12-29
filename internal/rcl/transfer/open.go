@@ -449,8 +449,7 @@ func (a alive) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// foundFile is a file of any backend. Each part is a new request for a name, so the file is looked at once more after each, unless
-// it was read as a whole.
+// foundFile is a file of any backend. Each request uses the name, so even a whole file can be another one by the time it arrives.
 type foundFile struct {
 	b    *rcl.Backend
 	path string
@@ -688,9 +687,6 @@ func (f *foundFile) part(ctx context.Context, from, to int64) (part []byte, err 
 		if f.ftp != nil && closeErr != nil {
 			return nil, closeErr
 		}
-	}
-	if isWhole {
-		return part[:to], nil // from one request, and it has the right size
 	}
 	return part[:to-from], f.isStillThere(ctx)
 }

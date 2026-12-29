@@ -612,8 +612,30 @@ func frozenSourceOfACopy(t *testing.T, when string, size *int64, after time.Dura
 	})
 }
 
-// After a start, the first step at a server goes first there, and all others wait for it. If its copy is found at the target, nobody asks the
-// source, and somebody else has to go first there.
+// A comparison at the target alone says nothing about the sign-in at the source. The upload can still ask the source for its stamp.
+func TestVerificationDoesNotGiveUpTheSourceProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t, "c_1", "c_2")
+		r := &run{kind: uploading, state: wire.ItemCopying, connections: []string{"c_1", "c_2"}, moved: time.Now()}
+		b.Service.mu.Lock()
+		b.runs[r] = true
+		b.gates["c_1"] = &gate{prober: r, next: time.Now()}
+		b.Service.mu.Unlock()
+		defer b.end(r)
+
+		b.progress(r, nil, Progress{State: wire.ItemVerifying, Bytes: 4})
+		b.Service.mu.Lock()
+		defer b.Service.mu.Unlock()
+		if !b.tries(r, "c_1") || b.answered["c_1"] || !b.heard["c_1"].IsZero() {
+			t.Error("an answer from the target changed the probe at the source")
+		}
+		if !b.answered["c_2"] {
+			t.Error("the target has answered")
+		}
+	})
+}
+
+// An upload checks its source even when it finds the copy at the target. Other programs can use that sign-in while the target is read back.
 func TestVisitFoundCopyDoesNotHoldItsSource(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newVisits(t)
@@ -638,6 +660,7 @@ func TestVisitFoundCopyDoesNotHoldItsSource(t *testing.T) {
 						}
 					}
 					b.Service.mu.Unlock()
+					b.progress(r, &size, Progress{State: wire.ItemCopying})
 					for range 100 {
 						b.progress(r, &size, Progress{State: wire.ItemVerifying})
 						time.Sleep(time.Second)

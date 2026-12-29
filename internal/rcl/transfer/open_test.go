@@ -963,25 +963,33 @@ func TestFileThatIsHeld(t *testing.T) {
 	}
 }
 
-// Another file gets the name between the look at the file and the request for its content. A program must not get the beginning of a
-// longer file as a whole one.
+// Another file gets the name between the look at the file and the request for its content. Even when it has the same size, the
+// program must not get the new content with the old time.
 func TestFileThatChangesWhileItIsOpened(t *testing.T) {
 	t.Parallel()
-	var hasChanged atomic.Bool
-	at := webDAV(t, func(root string, _ http.ResponseWriter, r *http.Request) bool {
-		if r.Method == http.MethodGet && hasChanged.CompareAndSwap(false, true) {
-			if err := os.WriteFile(filepath.Join(root, "file"), []byte("a longer text"), 0o600); err != nil {
-				t.Error(err)
+	for name, next := range map[string]string{"longer": "a longer text", "same size": "b text"} {
+		t.Run(name, func(t *testing.T) {
+			var hasChanged atomic.Bool
+			at := webDAV(t, func(root string, _ http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodGet && hasChanged.CompareAndSwap(false, true) {
+					if err := os.WriteFile(filepath.Join(root, "file"), []byte(next), 0o600); err != nil {
+						t.Error(err)
+					}
+				}
+				return false
+			})
+			at.write("file", "a text")
+			before := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(filepath.Join(at.root, "file"), before, before); err != nil {
+				t.Fatal(err)
 			}
-		}
-		return false
-	})
-	at.write("file", "a text")
-	files := patient()
-	_, now, err := files.Open(t.Context(), at.at("file"), look(t, files, at.at("file")), 0)
-	wantCode(t, err, wire.CodeChanged)
-	if got, err := readAll(openAt(t, files, at.at("file"), now, 0)); err != nil || got != "a longer text" {
-		t.Errorf("got %q, %v", got, err)
+			files := patient()
+			_, now, err := files.Open(t.Context(), at.at("file"), look(t, files, at.at("file")), 0)
+			wantCode(t, err, wire.CodeChanged)
+			if got, err := readAll(openAt(t, files, at.at("file"), now, 0)); err != nil || got != next {
+				t.Errorf("got %q, %v", got, err)
+			}
+		})
 	}
 }
 

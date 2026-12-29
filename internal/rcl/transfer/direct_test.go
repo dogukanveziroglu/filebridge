@@ -199,8 +199,12 @@ func TestInterruptedDirectUpload(t *testing.T) {
 			t.Error(err)
 		}
 		mem.wantFile(t, "a", content)
-		if r, err := New(runtime).Upload(t.Context(), u, ignore); err != nil || !r.Committed || r.Verified != "readback" {
+		var steps []queue.Progress
+		if r, err := New(runtime).Upload(t.Context(), u, func(p queue.Progress) { steps = append(steps, p) }); err != nil || !r.Committed || r.Verified != "readback" {
 			t.Errorf("%+v, %v", r, err)
+		}
+		if len(steps) < 2 || steps[0].State != wire.ItemCopying || steps[len(steps)-1].State != wire.ItemVerifying {
+			t.Errorf("no answer from the source before the comparison: %+v", steps)
 		}
 		mem.write("a", other)
 		if _, err := New(runtime).Upload(t.Context(), u, ignore); err != queue.ErrExists {

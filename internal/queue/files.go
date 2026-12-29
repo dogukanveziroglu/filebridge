@@ -392,7 +392,8 @@ type Kept struct {
 	Warning string
 }
 
-// Progress is how far an upload has come.
+// Progress is how far an upload has come. The first ItemCopying says the source has answered, even when the target already
+// has the file. ItemVerifying reports only on the target. The upload still checks the source again at the end.
 type Progress struct {
 	State wire.ItemState // ItemCopying or ItemVerifying
 	Bytes int64          // of the file, while copying
