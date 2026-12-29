@@ -361,7 +361,7 @@ func (s *server) reason(e *wire.ErrorPayload) *wire.ErrorPayload {
 		return nil
 	}
 	clean := *e
-	clean.Message = s.clean(e.Message)
+	clean.Message, clean.Details = s.clean(e.Message), e.Details.Cleaned(s.clean)
 	return &clean
 }
 

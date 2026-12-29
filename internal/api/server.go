@@ -299,7 +299,7 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		Code:      e.Code,
 		Message:   s.clean(e.Message),
 		Retryable: e.Code.Retryable(),
-		Details:   e.Details,
+		Details:   e.Details.Cleaned(s.clean),
 	}})
 }
 

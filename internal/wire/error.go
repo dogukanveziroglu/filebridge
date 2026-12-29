@@ -119,6 +119,16 @@ func Errorf(code Code, format string, args ...any) *Error {
 	return &Error{Code: code, Message: err.Error(), cause: errors.Unwrap(err)}
 }
 
+// Cleaned returns the details with clean for what a server has said in them. It does not change d, because errors can be shared.
+func (d *Details) Cleaned(clean func(text string) string) *Details {
+	if d == nil || d.Asked == "" {
+		return d
+	}
+	cleaned := *d
+	cleaned.Asked = clean(d.Asked)
+	return &cleaned
+}
+
 // WithField names the option or parameter the error is about.
 func (e *Error) WithField(name string) *Error {
 	e.Details = &Details{Field: name}

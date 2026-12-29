@@ -188,19 +188,20 @@ func (r *Runtime) hasOthers(o *opening) bool {
 	return g != nil && (len(g.abandoned) > 0 || g.stuck > 0)
 }
 
-// Clean makes a wire.Error of an error, without any secret that a server repeats in its text. Use does
-// that with the error that it returns. All others that get to the queue need it too.
+// Clean makes a wire.Error of an error, without any secret that a server repeats in its text or in its
+// question. Use does that with the error that it returns. All others that get to the queue need it too.
 func (r *Runtime) Clean(err error) error {
 	err = mapError(err)
 	var known *wire.Error
-	if errors.As(err, &known) {
-		if text := wire.Shorten(r.redactor.String(known.Message)); text != known.Message {
-			clean := *known
-			clean.Message = text
-			return &clean
-		}
+	if !errors.As(err, &known) {
+		return err
 	}
-	return err
+	clean, filter := *known, func(text string) string { return wire.Shorten(r.redactor.String(text)) }
+	clean.Message, clean.Details = filter(known.Message), known.Details.Cleaned(filter)
+	if clean.Message == known.Message && clean.Details == known.Details {
+		return err
+	}
+	return &clean
 }
 
 // lostFTP gives a lost connection to an FTP server its own code. The library says no more about it than

@@ -269,7 +269,7 @@ func wayError(failed *way.Error) error {
 			e = wire.Errorf(e.Code, "cannot sign in to the jump server %s: %w", name, reworded{known, e.Message})
 		} else if failed.Asked != "" && failed.Refused && !triedPassword(failed.Err) {
 			e = wire.Errorf(code, "the jump server %s refused the sign-in; it has asked %q, which filebridge cannot answer yet: %w", name, failed.Asked, failed.Err)
-			asked = wire.Shorten(failed.Asked) // the queue writes it down with each transfer that waits
+			asked = failed.Asked // Clean removes secrets from it, and shortens it only then
 		} else if failed.Asked != "" && failed.Refused {
 			e = wire.Errorf(code, "the jump server %s refused the sign-in; it has asked %q, and filebridge can only answer with the password: %w", name, failed.Asked, failed.Err)
 		} else if code == wire.CodeRemoteAuthFailed {

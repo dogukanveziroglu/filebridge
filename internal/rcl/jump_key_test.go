@@ -313,6 +313,30 @@ func TestLongQuestionOnTheWay(t *testing.T) {
 	}
 }
 
+// A server can repeat a password in its question, also so often that a part of it would be left where a long text is cut. Clients show the
+// question, and the queue writes it down.
+func TestSecretInAQuestionOnTheWay(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	key := newUserKey(t)
+	first := gate(t, s, "c_first", testssh.Config{AuthorizedKey: key.signer.PublicKey(), AsksMore: strings.Repeat(testssh.Password+" ", 1000) + "Code: "})
+	behind(t, s, "c_target", "c_first", first) // this one has the password
+	c, _ := s.Connection("c_first")
+	options := maps.Clone(c.Options)
+	delete(options, "pass")
+	options["key_file"] = key.file(t, "")
+	s.add("c_first", onlyAWay, options)
+	_, err := listNames(t, r, "c_target")
+	e := wantCode(t, err, wire.CodeRemoteAuthFailed)
+	if e.Details == nil || !strings.HasSuffix(e.Details.Asked, "[redacted] Code:") {
+		t.Fatalf("got %+v", e.Details)
+	}
+	for _, text := range []string{e.Message, e.Details.Asked} {
+		if strings.Contains(text, testssh.Password[:5]) || strings.Contains(text, testssh.Password[len(testssh.Password)-5:]) {
+			t.Errorf("the password is in %s", text)
+		}
+	}
+}
+
 // An SSH agent waits for somebody who is not there. Whoever cannot wait any longer gets to know that, also after several others, and
 // the engine ends all the same.
 func TestAgentThatWaitsOnTheWay(t *testing.T) {

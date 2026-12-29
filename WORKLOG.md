@@ -601,3 +601,8 @@
 - **At GitHub:** the disk of one computer stood still for 14 seconds in the middle of the browser tests, because the builds before them were written to it only then. They are written before the tests begin now.
 - **Result:** each correction has a test that fails without it; 1,274 tests of the screens pass, 53 in a real browser, and those of the commands, the import, the connections and `internal/rcl`.
 - **Files:** `cmd/filebridge/import.go`, `internal/imports`, `internal/connection/jump.go`, `internal/rcl/{jump,open,guard}.go`, `internal/rcl/way`, `ui/src/screens/connections`, `ui/src/components/TrustDialog.tsx`, `ui/src/engine/signin.ts`
+
+## 2026-12-29 03:06 — The look of Kody at the servers behind others
+- **Found:** one point, and it is right. A server on the way that has got the password can repeat it in its next question. The text of the error was filtered, but not the question beside it (`details.asked`), which clients show and the queue writes down.
+- **Done:** the engine and the API filter that one too, and shorten it only afterwards, because half a password would not be found any more.
+- **Files:** `internal/wire/error.go`, `internal/rcl/{do,jump}.go`, `internal/api/{server,routes}.go`

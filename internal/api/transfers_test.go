@@ -158,7 +158,7 @@ func secretive() wire.Transfer {
 	return wire.Transfer{ID: "t_1", State: wire.TransferWaiting,
 		Warnings: []string{"warning " + password},
 		Reason: &wire.ErrorPayload{Code: wire.CodeTrustRequired, Message: "reason " + password,
-			Details: &wire.Details{Challenge: &wire.Challenge{ID: "ch"}}}}
+			Details: &wire.Details{Challenge: &wire.Challenge{ID: "ch"}, Asked: "was it " + password}}}
 }
 
 func TestSecretsInTransfers(t *testing.T) {
@@ -176,10 +176,10 @@ func TestSecretsInTransfers(t *testing.T) {
 			t.Errorf("%s: got %d %s, want %q in it", path, w.Code, body, want)
 		}
 	}
-	if w := f.do(http.MethodGet, "/v1/transfers/t_1", "", nil); !strings.Contains(w.Body.String(), `"challenge":{"id":"ch"`) {
-		t.Errorf("the challenge is missing: %s", w.Body)
+	if w := f.do(http.MethodGet, "/v1/transfers/t_1", "", nil); !strings.Contains(w.Body.String(), `"challenge":{"id":"ch"`) || !strings.Contains(w.Body.String(), `"asked":"was it [redacted]"`) {
+		t.Errorf("the challenge or the question is missing: %s", w.Body)
 	}
-	if !strings.Contains(f.queue.transfer.Reason.Message, password) || !strings.Contains(f.queue.transfer.Warnings[0], password) {
+	if !strings.Contains(f.queue.transfer.Reason.Message, password) || !strings.Contains(f.queue.transfer.Reason.Details.Asked, password) || !strings.Contains(f.queue.transfer.Warnings[0], password) {
 		t.Error("the values of the queue were changed")
 	}
 }
