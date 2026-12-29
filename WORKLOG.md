@@ -900,3 +900,8 @@
 - **Left:** if a service says the sizes of some files and leaves out those of others, an empty file can still stand for one of those.
 - **Result:** each correction of the program has a test that fails without it.
 - **Files:** `cmd/filebridge/{size,mv}.go`, `internal/queue/{relocate,replace,plan,trash}.go`, `internal/rcl/transfer/store_s3.go`, `ui/src/screens/files/sizes.ts`, `README.md`
+
+## 2026-12-29 22:10 — One first attempt after a connection changes
+- **Done** Joined the sign-in corrections with the copy and move changes. Reserving a connection and recording its current sign-in now share a lock. Cancelled steps stop before the request. Late answers and listings belong to the old connection.
+- **Result** Tests for cancelled calls and an old upload hiding a new timeout both failed before the fix. They passed with the focused password, retry, visit and folder tests under the race detector.
+- **Files** `internal/queue`, `internal/volume/list.go`, `internal/connection/jump.go`, `internal/engine/size_test.go`, `docs/design/engine.md`.

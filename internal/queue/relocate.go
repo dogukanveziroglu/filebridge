@@ -78,7 +78,7 @@ func (s *Service) askStore(ctx context.Context, r *run, at wire.Location, how st
 		}
 		return answer
 	}
-	if s.refused(r, at.Connection) == nil && errors.Is(ask(), errors.ErrUnsupported) {
+	if s.refused(ctx, r, at.Connection) == nil && errors.Is(ask(), errors.ErrUnsupported) {
 		return store, answer
 	}
 	if err = s.ask(ctx, r, ask, at.Connection); err == nil && m != nil {
@@ -623,8 +623,8 @@ func (c *relocating) moved(p wire.ObjectProgress) {
 	s, r := c.Service, c.r
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if r.objects == nil { // a large folder is no reason to let the others wait until it is done
-		s.worksSince(r.began, r.gates()[1:]...)
+	if r.objects == nil || s.tries(r, c.u.Source.Connection) { // a step can make two of these calls, see relocateItem
+		s.advances(r, r.connections)
 	}
 	if p.Phase == wire.ObjectsCounting && c.u.objects == nil {
 		c.needsRoom(max(r.holds, p.Total)) // it can have waited for more, and get there soon

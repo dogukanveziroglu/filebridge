@@ -174,8 +174,7 @@ func (s *Service) progress(r *run, size *int64, p Progress) {
 		}
 	}
 	if r.bytes == 0 && bytes > 0 {
-		// A large file is no reason to let the others wait until it is done.
-		s.worksSince(r.began, r.gatesAt(alive)[1:]...)
+		s.advances(r, alive)
 	}
 	if bytes > r.bytes {
 		if m := s.memory[r.transfer]; m != nil {

@@ -7,6 +7,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -775,4 +777,325 @@ func TestOtherServerIsLost(t *testing.T) {
 			t.Errorf("when the large one is done: %+v, %+v", got, got.Reason)
 		}
 	})
+}
+
+// The user types a new password while calls with the old one are on their way, and the server lets the new one in. It refuses the old one only
+// afterwards. That is no news about the new one, so nobody has to wait, and the user is not asked for a password once more. But if the
+// server refuses a call from after the change, that counts, and nobody sends the same password again.
+func TestLateRefusalOfTheOldPassword(t *testing.T) {
+	wrong := wire.Errorf(wire.CodeRemoteAuthFailed, "wrong password")
+	for _, test := range []struct{ isStep, isKept, isTrying bool }{
+		{false, false, false}, {false, true, false}, {false, true, true},
+		{true, false, false}, {true, true, false}, {true, true, true}, // the last one also refuses while the volume tries the new password
+	} {
+		t.Run(fmt.Sprintf("%+v", test), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newVisits(t)
+				b.files.servers["c_1"].put("old/a", "text")
+				b.files.servers["c_1"].put("new/a", "text")
+				if err := b.ls("new"); err != nil {
+					t.Fatal(err)
+				}
+				if test.isKept {
+					defer b.Keep(at("c_1", ""))()
+					if err := b.ls("new"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				answer, isOld := make(chan struct{}), atomic.Bool{}
+				isOld.Store(true)
+				b.files.set(func() {
+					b.files.hook = func(_ context.Context, call string) error {
+						if call == "list c_1:old" && isOld.CompareAndSwap(true, false) {
+							<-answer
+							return wrong
+						}
+						if strings.Contains(call, " c_1:") {
+							time.Sleep(3 * time.Second)
+						}
+						return nil
+					}
+				})
+				var tr wire.Transfer
+				if test.isStep {
+					tr = b.create("", at("c_2", ""), at("c_1", "old"))
+				} else {
+					go func() { _ = b.ls("old") }()
+				}
+				for isOld.Load() {
+					time.Sleep(time.Second)
+				}
+				b.Changed("c_1")
+				b.common.Forget("c_1")
+				if !test.isTrying {
+					if err := b.ls("new"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				close(answer)
+				time.Sleep(100 * time.Millisecond)
+				if reason := b.Shut(at("c_1", "")); reason != nil {
+					t.Errorf("the gate says %+v", reason)
+				}
+				b.common.Forget("c_1")
+				if err := b.ls("new"); err != nil {
+					t.Errorf("a program gets %v", err)
+				}
+				if test.isStep {
+					if tr = b.finish(tr.ID); tr.Files.Done != 1 {
+						t.Errorf("got %+v", tr.Files)
+					}
+				}
+
+				b.down(wrong)
+				b.common.Forget("c_1")
+				if err := b.ls("new"); wire.CodeOf(err) != wire.CodeRemoteAuthFailed {
+					t.Errorf("a program gets %v", err)
+				}
+				before := b.count("")
+				time.Sleep(time.Hour)
+				if reason := b.Shut(at("c_1", "")); reason == nil || reason.Code != wire.CodeRemoteAuthFailed || b.count("") != before {
+					t.Errorf("after a refusal, the gate says %+v, and the server was asked %d times more", reason, b.count("")-before)
+				}
+			})
+		})
+	}
+}
+
+// A copy from a server that was away tries its gate. Before its first bytes have come, the user types a new password or mounts something.
+// What the copy hears from then on is about the time before that, so somebody else has to try, and nobody waits until the copy is done.
+func TestNewSignInBesideALongCopy(t *testing.T) {
+	for _, change := range []string{"a new password", "a new password, with a volume", "a mount"} {
+		for _, isSilent := range []bool{false, true} { // the copy: its first bytes come only after everything else
+			if isSilent && change == "a mount" {
+				continue // which is no reason to send the same password beside that of the copy
+			}
+			t.Run(fmt.Sprintf("%s, silent %v", change, isSilent), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					b := newBench(t)
+					b.files.servers[there].put("film", strings.Repeat("text", 1000))
+					b.files.servers[there].put("a", "text")
+					isDown, isBack, isTrying, goesOn := atomic.Bool{}, atomic.Bool{}, atomic.Bool{}, make(chan struct{})
+					goOn := sync.OnceFunc(func() { close(goesOn) })
+					defer goOn()
+					b.files.set(func() {
+						b.files.hook = func(ctx context.Context, call string) error {
+							if strings.HasPrefix(call, "upload "+here+":film") {
+								if isTrying.Store(isBack.Load()); isBack.Load() && isSilent {
+									<-goesOn
+								}
+								select {
+								case <-ctx.Done():
+								case <-time.After(time.Second):
+								}
+							}
+							if isDown.Load() && (strings.HasPrefix(call, "upload ") || strings.Contains(call, there)) {
+								return errUnreachable
+							}
+							return nil
+						}
+					})
+					root := at(there, "")
+					if strings.HasSuffix(change, "volume") {
+						defer b.Keep(root)()
+					}
+					film := b.create("", at(here, ""), at(there, "film"))
+					time.Sleep(10 * time.Second)
+					isDown.Store(true)
+					time.Sleep(10 * time.Second)
+					if b.Shut(root) == nil {
+						t.Fatal("the gate is open")
+					}
+					isBack.Store(true)
+					isDown.Store(false)
+					for !isTrying.Load() {
+						time.Sleep(100 * time.Millisecond)
+					}
+					b.mu.Lock()
+					if g := b.gates[there]; g == nil || g.prober == nil || g.prober.kind != uploading {
+						t.Errorf("the copy does not try the gate: %+v", g)
+					}
+					b.mu.Unlock()
+					if change == "a mount" {
+						defer b.Keep(root)()
+					} else {
+						b.Changed(there)
+					}
+					began := time.Now()
+					small := b.create("", at(here, ""), at(there, "a"))
+					time.Sleep(5 * time.Second)
+					list := func(ctx context.Context) error { _, err := b.files.List(ctx, root); return err }
+					if err := b.Ask(t.Context(), root, list); err != nil || time.Since(began) > 6*time.Second {
+						t.Errorf("a program gets %v after %v", err, time.Since(began))
+					}
+					if small = b.finish(small.ID); small.Files.Done != 1 || time.Since(began) > 10*time.Second {
+						t.Errorf("another file: %+v after %v", small.Files, time.Since(began))
+					}
+					if film = b.get(film.ID); film.State == wire.TransferFinished {
+						t.Error("the copy is over, so this says nothing")
+					}
+					goOn()
+					if film = b.finish(film.ID); film.Files.Done != 1 {
+						t.Errorf("the copy: %+v", film.Files)
+					}
+				})
+			})
+		}
+	}
+}
+
+// Some uploads are at work when the user types a new password, and it is wrong. All of them need the server once more at the same moment, for
+// the final name or because the server is gone, and another file waits. The first one of them all sends the new password, and nobody else. If
+// it hears nothing, one of the others tries it next, and not all of them at once.
+func TestNewPasswordWhileFilesAreOnTheirWay(t *testing.T) {
+	for _, test := range []struct {
+		ends, first string // how the uploads end, and what comes of the first try
+		sent        int
+	}{
+		{"with their last bytes", "a refusal", 1},
+		{"without an answer", "a refusal", 1},
+		{"with their last bytes", "no connection", 1}, // so this one has sent nothing
+		{"with their last bytes", "a late refusal", 2},
+	} {
+		for _, isKept := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, %s, with a volume %v", test.ends, test.first, isKept), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					b := newBench(t)
+					for i := range 6 { // more than can be on their way at a time
+						b.files.servers[here].put(fmt.Sprintf("d/%d", i), "text")
+					}
+					goesOn, isNew, isFirst, sent := make(chan struct{}), atomic.Bool{}, true, []string{}
+					signedIn := map[string]bool{} // the files that go over a connection from before
+					b.files.set(func() {
+						b.files.hook = func(_ context.Context, call string) error {
+							name, path, _ := strings.Cut(call, " ")
+							if !strings.HasPrefix(path, there) {
+								return nil
+							}
+							if name == "upload" && !isNew.Load() {
+								<-goesOn
+								if test.ends == "without an answer" {
+									return errUnreachable
+								}
+								b.files.set(func() { signedIn[path] = true })
+								return nil
+							}
+							b.files.mu.Lock()
+							isOld := !isNew.Load() || signedIn[path] && (name == "upload" || name == "put")
+							isLost, takes := false, 3*time.Second
+							if !isOld {
+								if isLost = isFirst && test.first == "no connection"; !isLost {
+									sent = append(sent, call)
+								}
+								if isFirst && test.first == "a late refusal" {
+									takes = quietLimit + 5*time.Second
+								}
+								isFirst = false
+							}
+							b.files.mu.Unlock()
+							if isOld {
+								return nil
+							}
+							time.Sleep(takes)
+							if isLost {
+								return errUnreachable
+							}
+							return wire.Errorf(wire.CodeRemoteAuthFailed, "wrong password")
+						}
+					})
+					if isKept {
+						defer b.Keep(at(there, ""))()
+					}
+					tr := b.create("", at(there, ""), at(here, "d"))
+					time.Sleep(time.Minute)
+					isNew.Store(true)
+					b.Changed(there)
+					close(goesOn)
+					time.Sleep(time.Hour)
+					if len(sent) != test.sent {
+						t.Errorf("the new password was sent with %q", sent)
+					}
+					if tr = b.get(tr.ID); tr.State != wire.TransferWaiting || tr.Reason.Code != wire.CodeRemoteAuthFailed {
+						t.Errorf("got %+v, %+v", tr, tr.Reason)
+					}
+					b.files.set(func() { b.files.hook = nil })
+					b.Changed(there)
+					if tr = b.finish(tr.ID); tr.Files.Done != 6 || b.files.temporary() != nil {
+						t.Errorf("with the right one: %+v", tr.Files)
+					}
+				})
+			})
+		}
+	}
+}
+
+// A step has just heard a question about a server key, and has not ended yet when the user answers it.
+func TestAnswerBeforeTheStepHasEnded(t *testing.T) {
+	b := newBench(t)
+	b.mu.Lock()
+	r := &run{kind: uploading, transfer: 1, connections: []string{there}, stopped: &gate{reason: &wire.ErrorPayload{Code: wire.CodeTrustRequired}}}
+	b.gates[there], b.runs[r] = r.stopped, true
+	b.mu.Unlock()
+	b.Recheck()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	p := pass{Service: b.Service, now: time.Now(), held: map[int64]*gate{}}
+	if p.explain(nil); p.held[1] != nil {
+		t.Errorf("the transfer waits for %+v", p.held[1])
+	}
+	delete(b.runs, r)
+}
+
+// The search for the connection that is out of order is over, and so is its step, when one of its questions gets its turn. It must not become
+// the one that tries the gate, because nobody would take it away again.
+func TestStepThatIsOverTriesNothing(t *testing.T) {
+	b := newBench(t)
+	b.Changed(there)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	r := &run{connections: []string{there}}
+	if b.refused(ctx, r, there) != errInterrupted || b.tries(r, there) {
+		t.Error("the step tries the connection")
+	}
+	if err := b.ask(ctx, r, func() error {
+		t.Error("a cancelled step called the server")
+		return nil
+	}, there); err != errInterrupted {
+		t.Errorf("got %v, want interrupted", err)
+	}
+}
+
+// The previous connection can still transfer bytes while the new one is silent.
+func TestOldProgressDoesNotHideTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		old := &run{kind: uploading, connections: []string{there}}
+		b.Changed(there)
+		v := &visit{run: &run{kind: visiting, connections: []string{there}}, isTry: true, since: time.Now(), rechecks: b.Renewed(there)}
+		time.Sleep(time.Second)
+		b.mu.Lock()
+		b.gates[there] = &gate{prober: v.run, tried: v.since, next: v.since}
+		b.showsLife(old, there)
+		b.mu.Unlock()
+		b.learn(v, errNoAnswer)
+		if reason := b.Shut(at(there, "")); reason == nil || reason.Code != wire.CodeRemoteTimeout {
+			t.Errorf("the old transfer hid the timeout of the new connection: %+v", reason)
+		}
+	})
+}
+
+// The name was taken, so a step copies a folder within an object store for the second time. If the user has changed the connection in between,
+// this call tries it, and nobody waits until the folder is done.
+func TestNewSignInBetweenTwoRelocations(t *testing.T) {
+	b := newBench(t)
+	b.Changed(there)
+	r := &run{kind: moving, connections: []string{there}, objects: &wire.ObjectProgress{Done: 5}}
+	if err := b.refused(t.Context(), r, there); err != nil || !b.tries(r, there) {
+		t.Fatalf("the step does not try the connection: %v", err)
+	}
+	r.began = b.rechecks
+	(&relocating{Service: b.Service, r: r, u: &upload{Upload: Upload{Source: at(there, "a")}}}).moved(wire.ObjectProgress{Phase: wire.ObjectsCopying, Done: 1})
+	if g := b.gates[there]; g != nil {
+		t.Errorf("the gate is still there: %+v", g)
+	}
 }

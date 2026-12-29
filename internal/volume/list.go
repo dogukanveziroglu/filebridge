@@ -296,7 +296,7 @@ func (v *view) ask(ctx context.Context, l *folder, dir Node) error {
 			}
 		}
 		c.mu.Unlock()
-		is = v.read(l.key, dir, listing, before, began)
+		is = v.read(l, dir, listing, before, began)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -391,11 +391,15 @@ func (v *view) confirms(path string, now wire.Entry, said time.Time) {
 }
 
 // finds puts what a server has said about one file into the place of its line in the list. If that is nothing, or a link that leads nowhere
-// any more, the list has to be read anew. seen is the version that somebody was shown before, and said when the server was asked.
+// any more, the list has to be read anew. seen is the version that somebody was shown before, and said when the server was asked. If the
+// connection has changed since, that was another server, or another folder of it.
 func (v *view) finds(path, seen string, now wire.Entry, said time.Time, isGone bool) {
 	c := v.common
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if is := c.outages[v.at.Connection]; is != nil && said.Before(is.changed) {
+		return
+	}
 	dir, name := split(path)
 	for _, only := range []string{"", name} {
 		l := c.lists[listKey{v, dir, only}]
@@ -481,8 +485,8 @@ func (c *Common) remove(l *folder) {
 	}
 }
 
-// read turns a listing into what programs see of it. before are the last lines of the folder, or nil.
-func (v *view) read(key listKey, dir Node, listing wire.Listing, before *lines, began time.Time) *lines {
+// read turns the listing of a folder into what programs see of it. before are its last lines, or nil.
+func (v *view) read(of *folder, dir Node, listing wire.Listing, before *lines, began time.Time) *lines {
 	l := &lines{began: began, ended: time.Now(), lost: listing.Lost}
 	dead := slices.Clone(listing.Dead)
 	entries := slices.DeleteFunc(slices.Clone(listing.Entries), func(e wire.Entry) bool {
@@ -491,8 +495,8 @@ func (v *view) read(key listKey, dir Node, listing wire.Listing, before *lines, 
 		}
 		return isHidden(dir.Path, e.Name, e.Kind)
 	})
-	if key.name == "" {
-		l.leadsBack = v.leadsBack(dir, entries)
+	if of.key.name == "" {
+		l.leadsBack = v.leadsBack(dir, entries, of.epoch)
 	}
 	loses := func(format, name string) {
 		if l.lost == "" {
@@ -578,12 +582,17 @@ type print struct {
 	spot  *list.Element
 }
 
-// leadsBack reports whether a folder has the content of one above it, and remembers its own.
-func (v *view) leadsBack(dir Node, entries []wire.Entry) bool {
+// leadsBack reports whether a folder has the content of one above it, and remembers its own. A list from before everything was forgotten
+// can be that of another server, so it is compared with nothing, and nothing is remembered of it.
+func (v *view) leadsBack(dir Node, entries []wire.Entry, epoch int) bool {
 	own := &print{key: printKey{v, dir.Path}, print: names.PrintOf(entries), mtime: dir.MTime}
 	c := v.common
 	var way []names.Step
 	c.mu.Lock()
+	if c.epoch != epoch {
+		c.mu.Unlock()
+		return false
+	}
 	if old := c.prints[own.key]; old != nil {
 		c.oldest.Remove(old.spot)
 	}

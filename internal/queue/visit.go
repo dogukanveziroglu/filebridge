@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -231,11 +232,15 @@ func (s *Service) learn(v *visit, err error) {
 		return
 	}
 	v.isOver = true
+	g := s.gates[connection]
 	switch {
 	case noStore(code):
 		s.shuts(v.run, connectionStore, err, v.rechecks)
 	case blocks(code):
 		s.shuts(v.run, connection, err, v.rechecks)
+	case v.isTry && code == wire.CodeRemoteUnreachable && g != nil && g.oldProgress.After(v.since) && errors.As(err, new(wire.AboutServer)):
+		// An old transfer can still occupy the server. Retry at the usual interval without accepting that transfer as
+		// proof of the new sign-in or ignoring a timeout at the new connection.
 	case s.heard[connection].After(v.since):
 		// The server works, so it is this file or folder that is silent. Or the line is full, and then it would be wrong to stop a
 		// large upload because a list waits behind it.

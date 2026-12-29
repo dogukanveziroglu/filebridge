@@ -395,6 +395,39 @@ func TestCheckWithoutObjects(t *testing.T) {
 	}
 }
 
+// lockedStore is the store of the connections as long as nobody can open it.
+type lockedStore struct {
+	store.Store
+	asked int
+}
+
+func (s *lockedStore) Connection(string) (store.Connection, error) {
+	s.asked++
+	return store.Connection{}, wire.Errorf(wire.CodeStoreLocked, "the store is locked")
+}
+
+func (s *lockedStore) Connections() ([]store.Connection, error) {
+	_, err := s.Connection("")
+	return nil, err
+}
+
+// This computer is there also while the store of the connections is locked, and nobody looks into that for it: each look can be a window that
+// asks for a password.
+func TestCheckOfThisComputerWithALockedStore(t *testing.T) {
+	d := newDisk(t)
+	locked := &lockedStore{Store: d.connections}
+	c, _, _ := d.core()
+	c.Service = connection.New(locked, runtimeOf{d.runtime}, catalog.Catalog{}, quiet{})
+	d.files.files = transfer.New(d.runtime)
+	c.queue = d.idleQueue(t)
+	if check, err := c.Check(t.Context(), wire.LocalID); err != nil || !check.Complete || check.Trash != wire.WayFolder || locked.asked != 0 {
+		t.Errorf("got %+v, %v after %d looks into the store", check, err, locked.asked)
+	}
+	if _, err := c.Check(t.Context(), "c_home"); wire.CodeOf(err) != wire.CodeStoreLocked || locked.asked != 1 {
+		t.Errorf("a connection of the store: got %v after %d looks", err, locked.asked)
+	}
+}
+
 // A disk that is mounted in one folder says nothing about the way of the others.
 func TestSizeOfSomethingInUse(t *testing.T) {
 	d := newDisk(t)

@@ -1,7 +1,6 @@
 package queue
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -603,7 +602,12 @@ func (p *pass) explain(jobs []job) {
 	for name, g := range p.gates {
 		lost[name] = g.reason != nil && waits(g.reason.Code)
 	}
-	trying := func(r *run) *gate { return cmp.Or(r.stopped, p.probed(r)) }
+	trying := func(r *run) *gate {
+		if r.stopped != nil && r.stopped.reason != nil { // or the user has answered its question since
+			return r.stopped
+		}
+		return p.probed(r)
+	}
 	for r := range p.runs {
 		hasRuns[r.transfer] = true
 		if g := trying(r); g != nil {
