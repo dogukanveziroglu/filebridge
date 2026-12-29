@@ -29,18 +29,27 @@ func (s *Service) TakeOver(ctx context.Context, id string, c wire.ImportChoice) 
 	if err := s.unchanged(ctx, p); err != nil {
 		return wire.Imported{}, err
 	}
-	t := taking{Service: s, preview: p, now: time.Now().UTC(), askAgent: sync.OnceValues(s.computer.askAgent),
-		opened: map[[sha256.Size]byte]openedKey{}, keys: map[string]store.TrustedKey{}}
+	saved, err := s.Store.Connections()
+	if err != nil {
+		return wire.Imported{}, err
+	}
+	t := taking{Service: s, preview: p, now: time.Now().UTC(), saved: saved, ids: map[*entry]string{}, along: map[*entry]bool{},
+		askAgent: sync.OnceValues(s.computer.askAgent), opened: map[[sha256.Size]byte]openedKey{}, keys: map[string]store.TrustedKey{}}
 	for _, one := range c.Entries {
 		if err := ctx.Err(); err != nil {
 			return wire.Imported{}, err
 		}
-		if err := t.add(one); err != nil {
-			e, ok := errors.AsType[*wire.Error](err)
-			if !ok {
+		if _, err := t.add(one); err != nil {
+			return wire.Imported{}, err
+		}
+	}
+	for i := 0; i < len(t.all); i++ { // each server on the way that comes along can need another one
+		if through := t.from[i].through; through != nil {
+			id, err := t.way(through)
+			if err != nil {
 				return wire.Imported{}, err
 			}
-			return wire.Imported{}, e.WithEntry(one.Key)
+			t.all[i].Options[jumpOption] = id
 		}
 	}
 	made, err := t.save(ctx)
@@ -79,7 +88,7 @@ func (t *taking) save(ctx context.Context) ([]wire.Connection, error) {
 	labels := labelsOf(saved)
 	for i := range t.all {
 		if c := &t.all[i]; c.Label == "" {
-			c.Label = labels.free(t.taken[i].view.Label) // an entry that is there already has no number yet
+			c.Label = labels.free(t.from[i].view.Label) // an entry that is there already has no number yet
 		} else {
 			labels[c.Label] = true
 		}
@@ -109,20 +118,29 @@ func (t *taking) lookAgain() error {
 }
 
 // compareAgain returns an error if a chosen entry has come into the store since the preview: from another window, from a script, or by
-// an import whose answer was lost. Only of what the preview has shown as known can the user want one more.
+// an import whose answer was lost. Only of what the preview has shown as known can the user want one more. A server on the way that
+// nobody has chosen must not come if another connection leads there by now, and one that is there already has to be there still.
 func (t *taking) compareAgain(saved []store.Connection) error {
-	b := &builder{Service: t.Service, forms: map[string]form{}}
+	b := &builder{Service: t.Service, saved: saved, forms: map[string]form{}, ways: map[string]place{}}
 	var come []string
-	for _, e := range t.taken {
-		if e.view.State == wire.ImportKnown {
+	for _, e := range t.from {
+		if e.view.State == wire.ImportKnown && !t.along[e] {
 			continue
 		}
-		if a := b.lookUp(e, saved); a.same != nil || a.named != nil || a.changed != nil && a.changed.ID != e.like {
+		a := b.lookUp(e)
+		if a.same != nil || a.named != nil || a.changed != nil && a.changed.ID != e.like || t.along[e] && b.leadsThere(e, a) != "" {
 			come = append(come, "“"+e.name+"”")
 		}
 	}
 	if len(come) > 0 {
 		return wire.Errorf(wire.CodeChanged, "this was added since the file was read: %s; read it again", sshconfig.Few(come))
+	}
+	for i, e := range t.from {
+		id := t.all[i].Options[jumpOption]
+		if e.through == nil || t.ids[e.through] == id || slices.ContainsFunc(saved, func(c store.Connection) bool { return c.ID == id }) {
+			continue
+		}
+		return wire.Errorf(wire.CodeChanged, "the connection over which “%s” is reached was deleted since the file was read; read it again", e.name)
 	}
 	return nil
 }
@@ -152,8 +170,11 @@ type taking struct {
 	*Service
 	*preview
 	now    time.Time
-	taken  []*entry
+	saved  []store.Connection          // at the beginning
+	from   []*entry                    // the entries that are taken
 	trusts []*entry                    // those of which the user trusts the key of the server
+	ids    map[*entry]string           // of their connections
+	along  map[*entry]bool             // those that nobody has chosen: servers on the way to others
 	all    []store.Connection          // of the entries; one without a label gets that of the preview
 	keys   map[string]store.TrustedKey // by address
 	// askAgent asks the SSH agent only once. It can have other keys than at the time of the preview, or be gone.
@@ -161,31 +182,59 @@ type taking struct {
 	opened   map[[sha256.Size]byte]openedKey // by key and passphrase; finding out whether they fit takes long on purpose
 }
 
-// add checks one choice and what was typed for it.
-func (t *taking) add(one wire.ChosenEntry) error {
+// way returns the id of the connection over which others are reached: the one that is there already, the one that is chosen, or one
+// that comes along. If the user takes one that is there once more, that one counts.
+func (t *taking) way(e *entry) (string, error) {
+	chosen := t.ids[e]
+	isThere := slices.ContainsFunc(t.saved, func(c store.Connection) bool { return c.ID == e.leads })
+	switch {
+	case isThere && (chosen == "" || e.view.State != wire.ImportKnown):
+		return e.leads, nil
+	case chosen != "":
+		return chosen, nil
+	}
+	t.along[e] = true
+	return t.add(wire.ChosenEntry{Key: e.view.Key})
+}
+
+// add takes one entry with what was typed for it, and returns the id of its connection. An error about it names the entry.
+func (t *taking) add(one wire.ChosenEntry) (id string, err error) {
+	c, err := t.connection(one)
+	if e, ok := errors.AsType[*wire.Error](err); ok {
+		return "", e.WithEntry(one.Key)
+	} else if err != nil {
+		return "", err
+	}
+	e := t.entries[one.Key]
+	t.from, t.ids[e], t.all = append(t.from, e), c.ID, append(t.all, c)
+	return c.ID, nil
+}
+
+// connection checks one choice and what was typed for it.
+func (t *taking) connection(one wire.ChosenEntry) (store.Connection, error) {
+	none := store.Connection{}
 	e := t.entries[one.Key]
 	switch {
 	case e == nil:
-		return wire.Errorf(wire.CodeBadRequest, "the file has no such entry").WithField("key")
-	case slices.Contains(t.taken, e):
-		return wire.Errorf(wire.CodeBadRequest, "the entry is chosen twice").WithField("key")
+		return none, wire.Errorf(wire.CodeBadRequest, "the file has no such entry").WithField("key")
+	case t.ids[e] != "":
+		return none, wire.Errorf(wire.CodeBadRequest, "the entry is chosen twice").WithField("key")
 	case e.blocked():
-		return wire.Errorf(wire.CodeOptionDenied, "%s cannot be taken over", e.view.Label)
+		return none, wire.Errorf(wire.CodeOptionDenied, "%s cannot be taken over", e.view.Label)
 	}
-	t.taken = append(t.taken, e)
 	label := one.Label
 	if label != "" {
 		var err error
 		if label, err = connection.CleanLabel(label); err != nil {
-			return err
+			return none, err
 		}
 	}
 	options, err := t.complete(e, one)
 	if err != nil {
-		return err
+		return none, err
 	}
 	if err := t.Catalog.Validate(e.view.Type, options); err != nil {
-		return err
+		return none, err
 	}
 	if one.Trust && e.key != nil {
 		key := *e.key // all entries for this server have the same one, see settleKeys
@@ -193,10 +242,7 @@ func (t *taking) add(one wire.ChosenEntry) error {
 		t.keys[key.Address] = key
 		t.trusts = append(t.trusts, e)
 	}
-	t.all = append(t.all, store.Connection{
-		ID: connection.NewID(), Label: label, Type: e.view.Type, Root: e.view.Root, Options: options, CreatedAt: t.now,
-	})
-	return nil
+	return store.Connection{ID: connection.NewID(), Label: label, Type: e.view.Type, Root: e.view.Root, Options: options, CreatedAt: t.now}, nil
 }
 
 // complete returns the options of an entry with what was missing.

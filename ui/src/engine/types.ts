@@ -50,6 +50,7 @@ export interface Field {
   provider?: string
   choices?: Choice[]
   only_choices: boolean
+  accepts?: string[]
 }
 
 export interface Choice {
@@ -121,6 +122,13 @@ export interface Challenge {
   fingerprint: string
   old_fingerprint?: string
   expires_at: string
+  via?: Hop[]
+}
+
+export interface Hop {
+  connection: string
+  label: string
+  address: string
 }
 
 export interface TrustDecision {
@@ -432,6 +440,10 @@ export interface Details {
   challenge?: Challenge
   /** The transfer that is in the way, for `in_use`. */
   transfer?: string
+  connection?: string
+  connections?: string[]
+  /** A question of the server that nobody can answer here, for `remote_auth_failed`. A new password does not help then. */
+  asked?: string
   /** The one that an import cannot take over. */
   entry?: string
   /** The number of the line that nobody can read. */
@@ -591,6 +603,8 @@ export interface ImportEntry {
   same_as: string
   /** The other entries on which this one is built. */
   leads_to: string[]
+  /** Stands for the servers over which it is reached and the user at each, also if saved connections lead there. Or "". */
+  way: string
   /** The key by which SSH knows the server already. */
   server_key: ImportKey | null
   notes: ImportNote[]

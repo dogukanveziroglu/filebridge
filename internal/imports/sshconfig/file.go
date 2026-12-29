@@ -28,6 +28,12 @@ type reader struct {
 	blocks   int  // Host and Match lines
 	refused  bool // ssh would refuse a line
 	strange  int  // the first such line in the file itself
+
+	hosts  map[hop]*host
+	all    []found.Connection
+	taken  map[string]bool // the keys of all
+	byHop  map[hop]string  // their keys again
+	onWays []hop           // the servers in byHop that have no name in the file
 }
 
 type line struct {
@@ -54,7 +60,7 @@ type condition struct {
 var used = words(`bindaddress bindinterface canonicaldomains canonicalizehostname canonicalizemaxdots
 	canonicalizepermittedcnames certificatefile ciphers globalknownhostsfile gssapiauthentication hostkeyalgorithms hostkeyalias
 	hostname identitiesonly identityagent identityfile kexalgorithms knownhostscommand macs pkcs11provider port
-	preferredauthentications proxycommand proxyjump pubkeyacceptedalgorithms pubkeyauthentication revokedhostkeys
+	preferredauthentications proxycommand proxyjump proxyusefdpass pubkeyacceptedalgorithms pubkeyauthentication revokedhostkeys
 	securitykeyprovider stricthostkeychecking user userknownhostsfile`)
 
 // lists are those with several values, which nobody sees.
@@ -72,7 +78,7 @@ var known = words(`addkeystoagent addressfamily afstokenpassing applemultipath b
 	ignoreunknown include ipqos kbdinteractiveauthentication kbdinteractivedevices keepalive kerberosauthentication
 	kerberostgtpassing localcommand localforward loglevel logverbose nohostauthenticationforlocalhost
 	nohostauthenticationforproxycommand numberofpasswordprompts obscurekeystroketiming passwordauthentication
-	permitlocalcommand permitremoteopen protocol protocolkeepalives proxyusefdpass refuseconnection rekeylimit remotecommand
+	permitlocalcommand permitremoteopen protocol protocolkeepalives refuseconnection rekeylimit remotecommand
 	remoteforward requesttty requiredrsasize rhostsauthentication rhostsrsaauthentication rsaauthentication sendenv
 	serveralivecountmax serveraliveinterval sessiontype setenv setuptimeout skeyauthentication stdinnull streamlocalbindmask
 	streamlocalbindunlink syslogfacility tag tcpkeepalive tisauthentication tunnel tunneldevice updatehostkeys
@@ -98,7 +104,7 @@ func words(list string) map[string]bool {
 }
 
 func read(data []byte, c Config) (*reader, error) {
-	r := &reader{Config: c, steps: maxSteps, there: map[string]bool{}}
+	r := &reader{Config: c, steps: maxSteps, there: map[string]bool{}, hosts: map[hop]*host{}, taken: map[string]bool{}, byHop: map[hop]string{}}
 	lines, err := r.read(data, "", 0)
 	if err != nil {
 		return nil, err
@@ -186,6 +192,9 @@ func (r *reader) read(data []byte, file string, depth int) ([]line, error) {
 		}
 		args, ok := split(rest)
 		switch {
+		case (!ok || len(args) == 0) && (l.key == "proxyjump" || l.key == "proxycommand"):
+			r.mark(l)
+			l.args = []string{","} // nobody can read that, so it blocks. Without it, the connection would go another way.
 		case !ok:
 			r.refuse(l, "has a quote that does not end")
 		case len(args) == 0:
@@ -198,7 +207,16 @@ func (r *reader) read(data []byte, file string, depth int) ([]line, error) {
 			continue
 		case !used[l.key], r.inSystem && notForAll[l.key]:
 			continue
-		case l.key == "proxyjump" || l.key == "proxycommand" || l.key == "knownhostscommand":
+		case l.key == "proxyjump":
+			// ssh reads quotes as a part of the name here.
+			rest, _, _ = strings.Cut(rest, "#")
+			l.args = []string{strings.TrimRight(rest, " \t")}
+			if !isJump(l.args[0]) {
+				r.mark(l)
+			}
+		case l.key == "proxycommand":
+			l.args = []string{rest} // for a shell, with its quotes
+		case l.key == "knownhostscommand":
 			l.args = []string{strings.Join(args, " ")} // a whole line, which nobody sees
 		case lists[l.key]:
 			l.args = []string{strings.Join(args, "\n")}

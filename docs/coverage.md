@@ -246,7 +246,7 @@ A provider is only covered when its users can sign in the way they do today.
 | P117 Kerberos (GSSAPI), with a realm per bookmark | yes, documented for version 6 ([sftp-kerberos]) | yes, 9.7 (see section 7) | nothing in the built-in SSH client | no | 4? |
 | P118 One-time code as a second question (2FA) | yes ([sftp]) | yes | nothing usable: the built-in client answers every question with the same password (`backend/sftp/sftp.go:1532-1560`) | no | 1? |
 | P119 `~/.ssh/config`: `HostName`, `Port`, `User`, `IdentityFile`, `IdentitiesOnly`, `PreferredAuthentications`, `Include`, `Match`, tokens such as `%h`, `SecurityKeyProvider`, `PKCS11Provider` | yes ([sftp]); tokens since 5.5.0 (changelog) | yes; tokens since 9.7.0 (changelog) | nothing: the built-in client does not read the file | no | 1 |
-| P120 `ProxyJump` and `ProxyCommand` (bastion hosts) | yes ([sftp]) | yes | part: `ssh` option runs the system `ssh`, which reads the user's config (`backend/sftp/sftp.go:558`); it cannot ask for a password | no | 1? |
+| P120 `ProxyJump` and `ProxyCommand` (bastion hosts) | yes ([sftp]) | yes | part: `ssh` option runs the system `ssh`, which reads the user's config (`backend/sftp/sftp.go:558`); it cannot ask for a password. So filebridge goes there itself (`design/engine.md`, section 5); one-time codes, and other kinds of servers behind one, are missing | no | 1 |
 | P121 Post-quantum key exchange, choice of algorithms | yes ([sftp]) | yes | full: `key_exchange`, `ciphers`, `macs`; the Go SSH library has `mlkem768x25519-sha256` | no | 1 |
 | P167 Host certificates (`@cert-authority`) in `known_hosts` | yes, 4.8.0 (changelog) | yes, 8.0.0 (changelog) | full with `known_hosts_file`; `pin_host_key` refuses certificates (`backend/sftp/sftp.go:1146`) | no | 1 |
 | P168 Try the usual keys in `~/.ssh` when none is chosen | expert setting ([sftp]) | expert setting | nothing: without a key or password rclone only asks the agent (`backend/sftp/sftp.go:1393`) | no | 1? |
@@ -741,7 +741,7 @@ CloudFront streaming (RTMP) is still described in the documentation but Amazon e
 
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
-| T98 Import from `~/.ssh/config` | reads it live ([sftp]) | reads it live | nothing: a reader of our own (`design/engine.md`, section 5); jump hosts are missing | no | 1 |
+| T98 Import from `~/.ssh/config` | reads it live ([sftp]) | reads it live | nothing: a reader of our own (`design/engine.md`, section 5) | no | 1 |
 | T99 Import from `rclone.conf`, also when it is encrypted | - | no | full: rclone reads its own file; `config/unlock` for an encrypted one. Import a copy, never edit the user's file. A reader of our own does it (`design/engine.md`, section 5); wrappers are missing | no | 1 |
 | T100 Import from Cyberduck and Mountain Duck (`.duck`) | shared folder ([md-ui]) | drag the file in ([cd-bookmarks]) | nothing | no | 5 |
 | T101 Import from FileZilla | - | yes ([cd-bookmarks]) | nothing | no | 5 |

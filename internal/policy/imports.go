@@ -27,7 +27,7 @@ func ImportOption(class Class, provider, name, value string) Import {
 	switch class {
 	case Reference:
 		return Block
-	case Managed, Denied:
+	case Managed, Denied, Through: // no other program knows our connections
 		return LeaveOut
 	case Exec:
 		if !harmless(name, value) {

@@ -30,6 +30,27 @@ type gate struct {
 	emptied bool
 }
 
+// server returns the connection that a gate waits for. That can be another one than its own, if a server on the way there is out
+// of order.
+func (g *gate) server(connection string) string {
+	if g.reason != nil && g.reason.Details != nil && g.reason.Details.Connection != "" {
+		return g.reason.Details.Connection
+	}
+	return connection
+}
+
+// sameServer returns the other gates that wait for the same server as the one of a connection, and that nobody tries at the
+// moment, by their connections. The caller holds the lock.
+func (s *Service) sameServer(connection string, g *gate) map[string]*gate {
+	same := map[string]*gate{}
+	for name, other := range s.gates {
+		if other != g && other.prober == nil && other.server(name) == g.server(connection) {
+			same[name] = other
+		}
+	}
+	return same
+}
+
 // The gates of something else than a connection. No connection has such a name.
 const (
 	// database closes when the database cannot be written. It opens when a step was written down
@@ -215,6 +236,9 @@ func (s *Service) works(connections ...string) {
 		// While only the user can open a gate, a step that began before still can succeed.
 		if g := s.gates[c]; g != nil && !g.next.IsZero() {
 			delete(s.gates, c)
+			for _, other := range s.sameServer(c, g) {
+				other.pause, other.next = 0, time.Now()
+			}
 			s.nudge()
 		}
 	}
@@ -248,6 +272,24 @@ func (s *Service) shut(r *run, connection string, err error, began uint64) {
 		// Asking for a new one sends no password.
 		if d := g.reason.Details; d != nil && d.Challenge != nil {
 			g.next = d.Challenge.ExpiresAt
+		}
+		// Each of the others would send the server on the way the same wrong password. An error of that server itself does not
+		// name it, but the others have to: they wait for another server than their own.
+		if code == wire.CodeRemoteAuthFailed {
+			reason, details := *g.reason, wire.Details{}
+			if g.reason.Details != nil {
+				details = *g.reason.Details
+			}
+			if details.Connection == "" {
+				reason.Message = "a server on the way there says: " + reason.Message
+			}
+			details.Connection = g.server(connection)
+			reason.Details = &details
+			for name, other := range s.sameServer(connection, g) {
+				if s.rechecked[name] <= began { // or the user has done something for that one since
+					other.reason, other.pause, other.next = &reason, 0, time.Time{}
+				}
+			}
 		}
 	} else {
 		g.pause = min(max(2*g.pause, firstPause), longestPause)

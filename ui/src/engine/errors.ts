@@ -1,5 +1,6 @@
+import { visibleText } from '../lib/text'
 import { refusesClient } from './signin'
-import type { Code, Details, ErrorPayload } from './types'
+import type { Code, Connection, Details, ErrorPayload } from './types'
 
 /** Codes that this page makes up itself, when no engine has answered. */
 export type LocalCode = 'engine_unreachable' | 'bad_answer' | 'not_the_engine'
@@ -27,6 +28,17 @@ export function isAbort(err: unknown): boolean {
 /** True if the engine can have done it all the same, because only its answer is missing. */
 export function isUnsure({ code }: EngineError): boolean {
   return code === 'engine_unreachable' || code === 'bad_answer'
+}
+
+/** Words of internal/rcl/errors.go, which a test compares. */
+export const noFilesText = 'gives no files over SFTP'
+
+/**
+ * Whether a server has taken the sign-in, but has no SFTP. Many that only lead to others are like that, and still do. The engine
+ * has no code for it, so this is the one place that goes by the text. With another text, it is shown like any other error.
+ */
+export function givesNoFiles({ code, message, details }: { code: string; message: string; details?: Details | undefined }): boolean {
+  return code === 'remote_error' && details?.connection === undefined && message.includes(noFilesText)
 }
 
 /** Any thrown value as an EngineError, so that a screen has one kind of error to show. */
@@ -79,10 +91,24 @@ const titles: Record<Code | LocalCode, string> = {
   not_the_engine: 'Another program answers in place of the engine',
 }
 
-/** A short headline for an error. The engine adds codes over time, so an unknown one is normal. */
-export function errorTitle(error: { code: string; details?: Details | undefined }): string {
+/**
+ * A short headline for an error. The engine adds codes over time, so an unknown one is normal. With the connections, it has
+ * the name of a server on the way that the error is about.
+ */
+export function errorTitle(error: { code: string; details?: Details | undefined }, connections?: readonly Connection[] | null): string {
   // A server that is new to filebridge is normal. One with another key than before is not.
-  if (error.details?.challenge?.old_fingerprint !== undefined) return 'The key of this server has changed'
+  const isChanged = error.details?.challenge?.old_fingerprint !== undefined
+  const between = error.details?.connection
+  if (between !== undefined) {
+    const label = connections?.find(({ id }) => id === between)?.label
+    const server = `jump server${label === undefined ? '' : ` “${visibleText(label)}”`}`
+    if (isChanged) return `The key of the ${server} has changed`
+    if (error.code === 'trust_required') return `The key of the ${server} needs your approval`
+    if (error.code === 'remote_auth_failed') return `The ${server} refused the sign-in`
+    // It can be away, forbid it, or not reach the next one. The message says which.
+    if (error.code.startsWith('remote_')) return `The way through the ${server} does not work`
+  }
+  if (isChanged) return 'The key of this server has changed'
   if (refusesClient(error)) return 'The service does not accept the client id'
   return (titles as Record<string, string>)[error.code] ?? 'Something went wrong'
 }

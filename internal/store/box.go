@@ -14,8 +14,11 @@ import (
 )
 
 const (
-	formatName    = "filebridge-store"
-	formatVersion = 1
+	formatName = "filebridge-store"
+	// The versions differ in one thing: in withJumps, a connection can lead through another one. An engine that does not know
+	// that would connect directly, so it must not open such a file. One without a jump stays open to it.
+	withoutJumps = 1
+	withJumps    = 2
 )
 
 // header is line 1 of the file. Everybody can read it, and nobody can change it without the
@@ -36,7 +39,7 @@ type slot struct {
 	Key    []byte `json:"key"`
 }
 
-// payload is the secret part of the file. A new field needs a new formatVersion, because an
+// payload is the secret part of the file. A new field needs a new version, because an
 // older engine would drop it with its next save.
 type payload struct {
 	Connections []Connection `json:"connections"`
@@ -100,7 +103,7 @@ func (b box) seal(content *Memory) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := header{Format: formatName, Version: formatVersion, Nonce: random(chacha20poly1305.NonceSizeX), Slots: b.slots}
+	h := header{Format: formatName, Version: content.version(), Nonce: random(chacha20poly1305.NonceSizeX), Slots: b.slots}
 	line, err := jsonv2.Marshal(h)
 	if err != nil {
 		return nil, err
@@ -133,7 +136,7 @@ func parse(file []byte) (sealedFile, error) {
 	if err := json.Unmarshal(line, &v); err != nil || v.Format != formatName || v.Version < 1 {
 		return sealedFile{}, errors.New("it does not begin like a store of filebridge")
 	}
-	if v.Version > formatVersion {
+	if v.Version > withJumps {
 		return sealedFile{}, errNewer
 	}
 	f := sealedFile{line: line, sealed: sealed}

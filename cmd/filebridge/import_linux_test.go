@@ -143,6 +143,61 @@ func TestImportOfNamedEntriesWithoutAPassword(t *testing.T) {
 	}
 }
 
+// Whoever names a server is asked about those on the way too. Without one of them, nothing behind it is taken.
+func TestImportOfServersBehindOthersAtTheTerminal(t *testing.T) {
+	const which = "for the 4 that are ready. Only Enter imports nothing: "
+	for typed, want := range map[string][]string{"secret\n": {"inner", "home", "gate2", "gate"}, "\n": {"home"}} {
+		f, i := importBehind(t)
+		user, program := openTerminal(t)
+		j := f.background(t, program, "import", "rclone")
+		converse(t, j, user, program, []turn{{question: which, typed: "inner, home\n"},
+			{question: "\ngate needs the password.\nIt is on the way to: inner, gate2\nValue (only Enter leaves this out): ", typed: typed, hidden: true}})
+		if code := j.wait(t); code != exitOK || len(i.choices) != 1 || !slices.Equal(chosenKeys(i.choices[0]), want) {
+			t.Errorf("%q: exit code %d, chosen %+v, want %q", typed, code, i.choices, want)
+		}
+		if typed == "\n" {
+			contains(t, "output", j.errOut.String(), "Left out: gate, inner, gate2\n")
+		}
+	}
+}
+
+// The servers on the way to a server that is left out are only taken if somebody has named them, or if they lead to another one
+// that is taken. Nobody is asked for what the others lack.
+func TestImportLeavesTheWayOut(t *testing.T) {
+	for _, test := range []struct {
+		typed string
+		need  string // the server on the way that lacks its password too
+		want  []string
+	}{
+		{typed: "inner"},
+		{typed: "inner", need: "gate"},
+		{typed: "inner, gate2", want: []string{"gate2", "gate"}},
+		{typed: "inner, home", need: "gate2", want: []string{"home"}},
+	} {
+		f, i := importBehind(t)
+		for n := range i.preview.Entries {
+			switch e := &i.preview.Entries[n]; e.Key {
+			case "inner", test.need:
+				e.State, e.Needs = wire.ImportNeeds, []string{"pass"}
+			case "gate":
+				e.State, e.Needs = wire.ImportReady, nil
+			}
+		}
+		user, program := openTerminal(t)
+		j := f.background(t, program, "import", "rclone")
+		converse(t, j, user, program, []turn{{question: "Only Enter imports nothing: ", typed: test.typed + "\n"}, {question: "\ninner needs the password.\nValue (only Enter leaves this out): ", typed: "\n", hidden: true}})
+		code := j.wait(t)
+		var got []string
+		for _, c := range i.choices {
+			got = append(got, chosenKeys(c)...)
+		}
+		if code != exitOK || !slices.Equal(got, test.want) {
+			t.Errorf("%q: exit code %d, chosen %q, want %q\n%s", test.typed, code, got, test.want, j.errOut.String())
+		}
+		contains(t, "output", j.errOut.String(), "Left out: inner\n", "!gate needs", "!gate2 needs")
+	}
+}
+
 // Whoever takes something a second time has to sign in there too, and hears it when it is saved.
 func TestImportTwiceWithoutASignIn(t *testing.T) {
 	f, i := startImport(t)

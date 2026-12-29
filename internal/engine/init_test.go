@@ -1,13 +1,17 @@
 package engine
 
 import (
+	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/redact"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/vault"
 )
@@ -102,14 +106,21 @@ func TestInitRefusesAKeyThatOthersCanRead(t *testing.T) {
 
 // What the backup copy keeps of a deleted connection.
 func TestWithoutSecrets(t *testing.T) {
+	// Only then the forms are complete, as in an engine that somebody asks to delete something.
+	runtime, err := rcl.Start(rcl.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir(), Store: store.NewMemory(),
+		Logger: slog.New(slog.DiscardHandler), Redactor: redact.New()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close(context.Background())
 	for _, test := range []struct {
 		typ           string
 		options, want map[string]string
 	}{
 		{
-			"sftp",
-			map[string]string{"host": "nas.example.com", "user": "me", "key_file": "/keys/id", "pass": "p", "key_pem": "k"},
-			map[string]string{"host": "nas.example.com", "user": "me", "key_file": "/keys/id"},
+			"sftp", // without the jump, it would be another server
+			map[string]string{"host": "nas.example.com", "user": "me", "key_file": "/keys/id", "pass": "p", "key_pem": "k", "jump": "c_2"},
+			map[string]string{"host": "nas.example.com", "user": "me", "key_file": "/keys/id", "jump": "c_2"},
 		},
 		{
 			"http",

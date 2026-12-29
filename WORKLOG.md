@@ -494,6 +494,26 @@
 - **Open:** over SFTP, a private new file and its folder are closed by their names, so a link that somebody puts there in that moment is followed. That waits for a branch that replaces this code.
 - **Files:** `internal/rcl/transfer/{upload,verify,replace}.go`, `internal/queue/{copy,erase,replace,service,trash}.go`, `internal/state/schema.go`, `internal/home/home.go`, `cmd/filebridge/erase.go`, `ui/src/screens/trash/news.ts`, `ui/src/lib/focus.ts`
 
+## 2026-12-28 14:45 — Servers behind another SSH server: the engine and the commands
+- **Done:** an SSH connection can name another one in `jump`, as with `ProxyJump` in SSH, also several in a row. The engine signs in to each server on the way itself and gives rclone a SOCKS server on this computer. A server that only leads to others is of the new type `ssh`.
+- **Rules:** the key of each server is asked for, from the outside in, and no server gets a password before. An error names the server that it is about. A server that others need cannot be deleted before them.
+- **Safe with older versions:** as soon as a connection has a `jump`, the file of the connections has version 2, so an older engine cannot connect directly by mistake.
+- **After a review:** nothing waits without an end for an SSH agent, a hanging disk or a frozen server, and nobody is asked twice. A server that wants a one-time code is named, and what it has refused is remembered for 30 seconds.
+- **Result:** tested with real OpenSSH servers, also with one that is killed or frozen during a copy and during a rename.
+- **Open:** one-time codes at a server on the way; FTP, WebDAV, S3 and SMB behind one.
+- **Files:** `internal/rcl/way/`, `internal/rcl/jump.go`, `internal/connection/`, `internal/queue/gate.go`
+
+## 2026-12-28 14:45 — Servers behind another SSH server: taking them over from `~/.ssh/config`
+- **Done:** `ProxyJump`, and a `ProxyCommand` with `ssh -W` or `nc`, are read as ssh reads them. The servers on the way come over too, all or none, or a saved connection is used for them.
+- **Rule:** a word that filebridge does not know blocks the entry and everything behind it. No program is started.
+- **Result:** random files give the same ways as `ssh -G`.
+- **Files:** `internal/imports/`, `internal/imports/sshconfig/jump.go`, `cmd/filebridge/import.go`
+
+## 2026-12-28 14:45 — Servers behind another SSH server: the screens
+- **Done:** the form has *Reach it through*, and can add the other server without being left. The keys on the way are asked for one after the other, and each question says which server it is about.
+- **Also:** a password that is wrong at a server on the way is corrected there, and not at the connection that somebody has just opened.
+- **Files:** `ui/src/screens/connections/Through.tsx`, `ui/src/engine/jump.ts`, `ui/e2e/fake.jump.spec.ts`
+
 ## 2026-12-28 15:42 — What the reviewers of the screens for replacing files found
 - **Found:** thirteen points of CodeRabbit and five of Kody on #21, all of them small. While a copy replaced files, the page Trash read both of its lists again every second. An old version that was selected went out of the list when more than a thousand new ones came between two readings. *Open the trash* could lead to the list that did not have what an erase had left.
 - **Done:** each list is read again only for what concerns it, and a held row is looked for in the next 10,000. What an erase has left is looked for in both lists. An update whose folders were not all read is not called up to date. The same message is there once and keeps the focus, but two with different buttons are both there.
@@ -565,3 +585,24 @@
 - **Not taken:** to read standard input also if nothing is missing. A script whose input stays open, such as one over ssh, would wait for ever. The manual says now when the lines are not read.
 - **Result:** each correction has a test that fails without it; 1,224 tests of the screens pass, and all of the import with the race detector.
 - **Files:** `internal/imports/{keys,takeover}.go`, `internal/imports/sshconfig/sshconfig.go`, `ui/src/engine/store.ts`
+
+## 2026-12-29 01:52 — Servers behind others, on top of the import as it was merged
+- **Done:** the passwords of a script go by the names after `--only` here too. A server on the way that lacks one has to be named, because the file could lead over another server the next time, and that one would get the password.
+- **Found by the tests on macOS:** a link on this computer was sometimes refused when the file that it leads to moved at the same moment. The engine looks twice where a path leads, and the file went in between. It says that both looks differ only if they do so each time.
+- **Also:** a marker of a copy that goes while it is looked at counts as gone, and not as an error.
+- **Result:** 1,264 tests of the screens pass, also 53 in a real browser, and those of the engine, the commands and the import. The test for the link fails without the correction.
+- **Files:** `cmd/filebridge/import.go`, `internal/engine/own.go`, `internal/rcl/transfer/mark.go`
+
+## 2026-12-29 02:57 — What the reviews of the servers behind others found
+- **Found:** CodeRabbit had 14 notes on #27, and 13 of them were right. An own look at the joined parts found four more, and two readers of the corrections nine. The heaviest: the passwords of a script were told apart only by the number of lines, so with two changes in the file at once one could still go to another server. And a password typed on the import page stayed although the file led over another server by then, if a saved connection stood for the server on the way.
+- **Done:** a script says for whom each line is (`--secret NAME:OPTION`, `--file-password`), so nothing goes by the order any more. Each entry of a preview says over which servers it is reached. Two names for a server on the way are one only if ssh does the same for both, and the full name of a server behind another one is looked for only as ssh does. A saved way has at most ten servers, as in an import.
+- **In the web screens:** the question about a key names each server on the way with its address. A server without files counts as a working way only if somebody has got through it. A check that was on its way when the password changed is done again. A late answer leaves the focus where somebody types.
+- **Not taken:** to call a server broken if it just ends the session for files. A bastion with `ForceCommand /bin/false` does exactly that.
+- **At GitHub:** the disk of one computer stood still for 14 seconds in the middle of the browser tests, because the builds before them were written to it only then. They are written before the tests begin now.
+- **Result:** each correction has a test that fails without it; 1,274 tests of the screens pass, 53 in a real browser, and those of the commands, the import, the connections and `internal/rcl`.
+- **Files:** `cmd/filebridge/import.go`, `internal/imports`, `internal/connection/jump.go`, `internal/rcl/{jump,open,guard}.go`, `internal/rcl/way`, `ui/src/screens/connections`, `ui/src/components/TrustDialog.tsx`, `ui/src/engine/signin.ts`
+
+## 2026-12-29 03:06 — The look of Kody at the servers behind others
+- **Found:** one point, and it is right. A server on the way that has got the password can repeat it in its next question. The text of the error was filtered, but not the question beside it (`details.asked`), which clients show and the queue writes down.
+- **Done:** the engine and the API filter that one too, and shorten it only afterwards, because half a password would not be found any more.
+- **Files:** `internal/wire/error.go`, `internal/rcl/{do,jump}.go`, `internal/api/{server,routes}.go`

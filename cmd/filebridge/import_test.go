@@ -25,7 +25,8 @@ type fakeImports struct {
 	preview  wire.Import
 	password string // of the file
 	refuse   func(wire.ImportChoice) error
-	reading  func() // called while the file is read, if set
+	reading  func()            // called while the file is read, if set
+	along    []wire.Connection // that are saved too, although nobody has chosen them
 
 	asked   []wire.NewImport
 	open    bool // the preview lives
@@ -65,6 +66,7 @@ func (f *fakeImports) TakeOver(_ context.Context, id string, c wire.ImportChoice
 	for _, e := range c.Entries {
 		done.Connections = append(done.Connections, wire.Connection{ID: "c_" + e.Key, Label: e.Key})
 	}
+	done.Connections = append(done.Connections, f.along...)
 	return done, nil
 }
 
@@ -233,17 +235,22 @@ func TestImportInScripts(t *testing.T) {
 		{name: "without the keys", args: []string{"--all", "--no-server-keys"}, want: []wire.ChosenEntry{{Key: "nas"}, drive}},
 		{name: "one", args: []string{"--only", "nas"}, want: []wire.ChosenEntry{nas},
 			shown: []string{"Imported 1 connection:\n", "SHA256:nas", "Ciphers are left out", "!built on another", "!box1"}},
-		// The order is that of the names and not that of the file, and both keys are one question.
-		{name: "with secrets", input: password + "\r\n" + passphrase, args: []string{"--only", "ftp-old", "--only", "box2,box1"},
-			want: []wire.ChosenEntry{ftp, box2, box1}, shown: []string{"!passphrase, 1", "!ftp: password"}},
-		{name: "with the agent", input: "\n", args: []string{"--only", "box2"}, want: []wire.ChosenEntry{{Key: "box2", UseAgent: true}}},
-		{name: "without the agent", input: "\n", args: []string{"--only", "box2"}, noAgent: true, code: exitError,
-			shown: []string{"the line for the passphrase of the key /home/me/.ssh/id_all on standard input is empty. Nothing was imported"}},
-		{name: "a password cannot be empty", input: "\n", args: []string{"--only", "ftp-old"}, code: exitError,
-			shown: []string{"the line for the password of ftp-old on standard input is empty"}},
-		{name: "a line is missing", input: passphrase + "\n", args: []string{"--only", "box1", "--only", "ftp-old"}, code: exitError,
-			shown: []string{"no value for the password of ftp-old on standard input. Nothing was imported"}},
-		{name: "a password that is no text", input: "hunter\xff2\n", args: []string{"--only", "ftp-old"}, code: exitError,
+		// The order is that of --secret and not that of the file, and the line for one key is for all who have it.
+		{name: "with secrets", input: password + "\r\n" + passphrase,
+			args: []string{"--only", "box2,box1", "--only", "ftp-old", "--secret", "ftp-old:pass", "--secret", "box1:key_file_pass"},
+			want: []wire.ChosenEntry{box2, box1, ftp}, shown: []string{"!passphrase, 1", "!ftp: password"}},
+		{name: "with the agent", input: "\n", args: []string{"--only", "box2", "--secret", "box2:key_file_pass"}, want: []wire.ChosenEntry{{Key: "box2", UseAgent: true}}},
+		{name: "without the agent", input: "\n", args: []string{"--only", "box2", "--secret", "box2:key_file_pass"}, noAgent: true, code: exitError,
+			shown: []string{"the line for --secret box2:key_file_pass is empty. Nothing was imported"}},
+		{name: "a password cannot be empty", input: "\n", args: []string{"--only", "ftp-old", "--secret", "ftp-old:pass"}, code: exitError,
+			shown: []string{"the line for --secret ftp-old:pass is empty. Nothing was imported"}},
+		{name: "a line is missing", input: passphrase + "\n", args: []string{"--only", "box1,ftp-old", "--secret", "box1:key_file_pass", "--secret", "ftp-old:pass"}, code: exitError,
+			shown: []string{"standard input has no line for --secret ftp-old:pass. Nothing was imported"}},
+		{name: "nobody has said that there is a line", input: password + "\n", args: []string{"--only", "ftp-old"}, code: exitError,
+			shown: []string{"ftp-old needs the password. Give it as a line of standard input, and say so with: --secret ftp-old:pass. Nothing was imported"}},
+		{name: "a line for nobody", input: password + "\n", args: []string{"--only", "nas", "--secret", "ftp old:pass"}, code: exitError,
+			shown: []string{`there is no "ftp old" in the file, which is in --secret 'ftp old:pass'. Nothing was imported`}},
+		{name: "a password that is no text", input: "hunter\xff2\n", args: []string{"--only", "ftp-old", "--secret", "ftp-old:pass"}, code: exitError,
 			shown: []string{"cannot send this as JSON", "!hunter", "!\\xff"}},
 		{name: "there already", args: []string{"--only", "home"}, code: exitOK, shown: []string{"already there as", "because it is there already: home\n", "Nothing was imported.\n"}},
 		{name: "one is there already", args: []string{"--only", "home", "--only", "nas"}, want: []wire.ChosenEntry{nas}},
@@ -287,86 +294,84 @@ func TestImportInScripts(t *testing.T) {
 	}
 }
 
-// The lines of a script have only their order. Between two runs, a connection can have been saved, or the file or the SSH agent has
-// what was missing. The password of one server must not go to another one then.
+// Between two runs of a script, a connection can have been saved, or the file or the SSH agent has what was missing, or it lacks something
+// else. The password of one server must not go to another one then, and no passphrase of a key to any.
 func TestImportInScriptsKeepsPasswordsApart(t *testing.T) {
-	with := func(key, field, secret string) wire.ChosenEntry {
-		return wire.ChosenEntry{Key: key, Secrets: map[string]string{field: secret}}
+	const pass, key = "pass", "key_file_pass"
+	with := func(name, field, secret string) wire.ChosenEntry {
+		return wire.ChosenEntry{Key: name, Secrets: map[string]string{field: secret}}
 	}
-	const left = "standard input has more lines than passwords are missing"
-	const needsLine = "There has to be a line for this too, although it is there already: "
 	for _, test := range []struct {
-		name, input string
-		file        string   // the entries in their order; "" for ab
-		known       string   // the entries that are there already
-		complete    string   // the entries that lack nothing
-		key         []string // the entries that lack the passphrase of the same key, and not a password
-		want        []wire.ChosenEntry
-		code        int
-		shown       string
+		name    string
+		secrets string   // of the script; "" for the passwords of a and b
+		file    string   // the entries in their order; "" for ab
+		known   string   // the entries that are there already
+		lacks   []string // what a and b lack; nil for a password each. Whoever lacks a passphrase has the same key
+		want    []wire.ChosenEntry
+		shown   string // nothing is saved
 	}{
-		{name: "both", input: "for a\nfor b\n", want: []wire.ChosenEntry{with("a", "pass", "for a"), with("b", "pass", "for b")}},
-		{name: "another order in the file", input: "for a\nfor b\n", file: "ba", want: []wire.ChosenEntry{with("a", "pass", "for a"), with("b", "pass", "for b")}},
-		{name: "no Enter at the end", input: "for a\nfor b", want: []wire.ChosenEntry{with("a", "pass", "for a"), with("b", "pass", "for b")}},
-		{name: "an empty line at the end", input: "for a\nfor b\n\n", code: exitError, shown: left},
-		{name: "the second from the agent", input: "for a\n\n", want: []wire.ChosenEntry{with("a", "pass", "for a"), {Key: "b", UseAgent: true}}},
-		{name: "the second from the agent, and the first lacks nothing any more", input: "for a\n\n", complete: "a", code: exitError, shown: left},
-		{name: "the first is there", input: "for a\nfor b\n", known: "a", want: []wire.ChosenEntry{with("b", "pass", "for b")}},
-		{name: "the second is there", input: "for a\nfor b\n", known: "b", want: []wire.ChosenEntry{with("a", "pass", "for a")}},
-		{name: "the second is there and has no line", input: "for a\n", known: "b", code: exitError, shown: "standard input has too few lines. Nothing was imported. " + needsLine + "b\n"},
-		{name: "the second is there and its line is empty", input: "for a\n\n", known: "b", want: []wire.ChosenEntry{with("a", "pass", "for a")}},
-		{name: "both are there", input: "for a\nfor b\n", known: "ab"},
-		{name: "the first is there and has no line", input: "for b\n", known: "a", code: exitError, shown: "no value for the password of b on standard input. Nothing was imported. " + needsLine + "a\n"},
-		{name: "the first is there and lacks nothing", input: "for a\nfor b\n", known: "a", complete: "a", code: exitError, shown: left},
-		{name: "the first lacks nothing any more", input: "for a\nfor b\n", complete: "a", code: exitError, shown: left},
-		{name: "one key, and the first is there", input: "for the key\n", known: "a", key: []string{"a", "b"}, want: []wire.ChosenEntry{with("b", "key_file_pass", "for the key")}},
+		{name: "both", want: []wire.ChosenEntry{with("a", pass, "for a:pass"), with("b", pass, "for b:pass")}},
+		{name: "another order in the file", file: "ba", want: []wire.ChosenEntry{with("a", pass, "for a:pass"), with("b", pass, "for b:pass")}},
+		{name: "the first is there", known: "a", want: []wire.ChosenEntry{with("b", pass, "for b:pass")}},
+		{name: "both are there", known: "ab"},
+		{name: "the first lacks nothing any more", lacks: []string{"", pass}, want: []wire.ChosenEntry{{Key: "a"}, with("b", pass, "for b:pass")}},
+		{name: "a key has moved from one to the other", secrets: "a:pass", lacks: []string{"", pass}, shown: "b needs the password. Give it as a line of standard input, and say so with: --secret b:pass."},
+		{name: "a passphrase is no password", secrets: "a:key_file_pass b:pass", shown: "a needs the password. "},
+		{name: "a password is no passphrase", lacks: []string{key, pass}, shown: "a needs the passphrase of its key. "},
+		{name: "one key for both", secrets: "b:key_file_pass", lacks: []string{key, key}, want: []wire.ChosenEntry{with("a", key, "for b:key_file_pass"), with("b", key, "for b:key_file_pass")}},
+		{name: "one key, and the first is there", secrets: "a:key_file_pass", known: "a", lacks: []string{key, key}, shown: "b needs the passphrase of its key. "},
 	} {
 		f, i := startImport(t)
 		i.preview.Agent, i.preview.Entries = true, nil
-		for _, key := range strings.Split(cmp.Or(test.file, "ab"), "") {
-			e := wire.ImportEntry{Key: key, Label: key, Type: "sftp", State: wire.ImportNeeds, Needs: []string{"pass"}, Options: options("host", key+".example")}
-			if slices.Contains(test.key, key) {
-				e.Needs, e.Options["key_file"] = []string{"key_file_pass"}, wire.OptionValue{Value: "/id"}
+		for _, name := range strings.Split(cmp.Or(test.file, "ab"), "") {
+			e := wire.ImportEntry{Key: name, Label: name, Type: "sftp", State: wire.ImportNeeds, Needs: []string{pass}, Options: options("host", name+".example")}
+			if test.lacks != nil {
+				switch lacks := test.lacks[strings.Index("ab", name)]; lacks {
+				case key:
+					e.Needs, e.Options["key_file"] = []string{key}, wire.OptionValue{Value: "/id"}
+				case "":
+					e.State, e.Needs = wire.ImportReady, nil
+				}
 			}
-			if strings.Contains(test.complete, key) {
-				e.State, e.Needs = wire.ImportReady, nil
-			}
-			if strings.Contains(test.known, key) {
+			if strings.Contains(test.known, name) {
 				e.State, e.SameAs = wire.ImportKnown, "c_1"
 			}
 			i.preview.Entries = append(i.preview.Entries, e)
 		}
-		r := f.run(t, test.input, "import", "ssh", "--only", "a", "--only", "b")
+		args, input := []string{"import", "ssh", "--only", "a", "--only", "b"}, ""
+		for _, secret := range strings.Fields(cmp.Or(test.secrets, "a:pass b:pass")) {
+			args, input = append(args, "--secret", secret), input+"for "+secret+"\n"
+		}
+		r := f.run(t, input, args...)
 		var got []wire.ChosenEntry
 		for _, c := range i.choices {
 			got = append(got, c.Entries...)
 		}
-		if r.code != test.code || !reflect.DeepEqual(got, test.want) {
+		if (r.code == exitOK) != (test.shown == "") || !reflect.DeepEqual(got, test.want) {
 			t.Errorf("%s: exit code %d, chosen %+v, want %+v", test.name, r.code, got, test.want)
 		}
-		contains(t, test.name, r.out+r.errOut, test.shown, "!for a", "!for b", "!for the key")
+		contains(t, test.name, r.out+r.errOut, test.shown, "!for a:", "!for b:")
 	}
 
 	// The first line was for the file, which has no password any more.
 	f, i := startImport(t)
-	r := f.run(t, "open sesame\nfor ftp-old\n", "import", "rclone", "--only", "ftp-old")
-	if r.code != exitError || len(i.choices) != 0 {
+	r := f.run(t, "open sesame\nfor ftp-old\n", "import", "rclone", "--only", "ftp-old", "--file-password", "--secret", "ftp-old:pass")
+	if r.code != exitOK || len(i.choices) != 1 || i.choices[0].Entries[0].Secrets[pass] != "for ftp-old" {
 		t.Errorf("a file without its password: %+v, chosen %+v", r, i.choices)
 	}
 
-	// Such as from yes '', which never ends.
+	// Whoever started the script can keep its input open, such as ssh.
 	in, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer in.Close()
 	defer w.Close()
-	if _, err := io.WriteString(w, "\n\n"); err != nil {
+	if _, err := io.WriteString(w, "for ftp-old\n"); err != nil {
 		t.Fatal(err)
 	}
-	i.preview.Agent = true
-	r = runWith(t, in, "--home", f.home, "import", "ssh", "--only", "ftp-old")
-	if r.code != exitError || !strings.Contains(r.errOut, left) || len(i.choices) != 0 {
+	r = runWith(t, in, "--home", f.home, "import", "ssh", "--only", "ftp-old", "--secret", "ftp-old:pass")
+	if r.code != exitOK || len(i.choices) != 2 {
 		t.Errorf("an input without an end: %+v, chosen %+v", r, i.choices)
 	}
 }
@@ -374,7 +379,8 @@ func TestImportInScriptsKeepsPasswordsApart(t *testing.T) {
 func TestImportUsage(t *testing.T) {
 	f, i := startImport(t)
 	for _, args := range []string{"nothing", "rclone", "ssh", "rclone --json", "rclone a b", "rclone --all --only nas", "rclone --preview --all",
-		"rclone --preview --only nas", "rclone --only", "rclone --password x"} {
+		"rclone --preview --only nas", "rclone --only", "rclone --password x", "rclone --all --secret nas:pass", "rclone --only nas --secret nas",
+		"rclone --only nas --secret :pass", "rclone --only nas --secret nas:", "rclone --only nas --secret nas:pass --secret nas:pass", "ssh --only nas --file-password"} {
 		if r := f.run(t, "nas\n", append([]string{"import"}, strings.Fields(args)...)...); r.code != exitUsage {
 			t.Errorf("%q: %+v", args, r)
 		}
@@ -470,10 +476,11 @@ func TestImportOfAProtectedFile(t *testing.T) {
 		// The first line is for the file, the second one for what is missing in it.
 		{"right", "open sesame \npass\n", exitOK, 2, "Imported 1 connection"},
 		{"wrong", "sesame\npass\n", exitError, 2, "the file needs a password (password_required)"},
-		{"none", "", exitError, 1, "the file needs a password, and none was given"},
+		{"empty", "\npass\n", exitError, 1, "the file is protected with a password, and the line for --file-password is empty"},
+		{"none", "", exitError, 0, "standard input has no line for --file-password. Nothing was imported"},
 	} {
 		i.asked = nil
-		r := f.run(t, test.input, "import", "rclone", "--only", "ftp-old")
+		r := f.run(t, test.input, "import", "rclone", "--only", "ftp-old", "--file-password", "--secret", "ftp-old:pass")
 		if r.code != test.code || len(i.asked) != test.tries {
 			t.Errorf("%s: %+v after %d requests", test.name, r, len(i.asked))
 		}
@@ -482,6 +489,8 @@ func TestImportOfAProtectedFile(t *testing.T) {
 	if len(i.choices) != 1 || i.choices[0].Entries[0].Secrets["pass"] != "pass" {
 		t.Errorf("chosen %+v", i.choices)
 	}
+	r := f.run(t, "open sesame \n", "import", "rclone", "--all")
+	contains(t, "without the flag", r.errOut, "the file is protected with a password. Give it as the first line of standard input, and say so with: --file-password")
 }
 
 func TestImportErrors(t *testing.T) {
@@ -516,7 +525,7 @@ func TestImportInScriptsAsksOnce(t *testing.T) {
 	i.refuse = func(wire.ImportChoice) error {
 		return &wire.Error{Code: wire.CodeOptionInvalid, Message: "this passphrase does not open the key", Details: &wire.Details{Entry: "box2", Field: "key_file_pass"}}
 	}
-	r := f.run(t, "wrong\n", "import", "ssh", "--only", "box2")
+	r := f.run(t, "wrong\n", "import", "ssh", "--only", "box2", "--secret", "box2:key_file_pass")
 	if r.code != exitError || len(i.choices) != 1 || i.open {
 		t.Errorf("%+v, chosen %+v, the preview lives: %t", r, i.choices, i.open)
 	}
@@ -708,15 +717,16 @@ func TestImportLeadsTo(t *testing.T) {
 func TestImportWithoutTheAgent(t *testing.T) {
 	const text = "The SSH agent cannot be used: the engine was started without it.\n"
 	for _, test := range []struct {
-		source, only string
-		agent        bool
-		want         int
+		source, only, lacks string
+		agent               bool
+		want                int
 	}{
-		{"rclone", "box1", false, 1}, {"rclone", "box1", true, 0}, {"rclone", "ftp-old", false, 0}, {"ssh", "ftp-old", false, 1}, {"ssh", "nas", false, 0},
+		{"rclone", "box1", "key_file_pass", false, 1}, {"rclone", "box1", "key_file_pass", true, 0}, {"rclone", "ftp-old", "pass", false, 0},
+		{"ssh", "ftp-old", "pass", false, 1}, {"ssh", "nas", "pass", false, 0},
 	} {
 		f, i := startImport(t)
 		i.preview.Agent = test.agent
-		r := f.run(t, "x\n", "import", test.source, "--only", test.only)
+		r := f.run(t, "x\n", "import", test.source, "--only", test.only, "--secret", test.only+":"+test.lacks)
 		if n := strings.Count(r.errOut, text); n != test.want || r.code != exitOK {
 			t.Errorf("%+v: said %d times, %+v", test, n, r)
 		}

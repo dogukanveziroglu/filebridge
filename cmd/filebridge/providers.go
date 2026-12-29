@@ -59,6 +59,9 @@ func (a *app) showProvider(cmd *cobra.Command, typ string) error {
 		if f.Provider != "" {
 			notes = append(notes, "only for "+f.Provider)
 		}
+		if len(f.Accepts) > 0 {
+			notes = append(notes, "of type "+strings.Join(f.Accepts, " or "))
+		}
 		if f.Default != "" {
 			notes = append(notes, "default "+f.Default)
 		}

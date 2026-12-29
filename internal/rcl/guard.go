@@ -75,15 +75,17 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 	}
 	isFirst, ok := o.saw(remote, provider)
 	if !ok {
-		refused := wire.Errorf(wire.CodeOptionInvalid, "the connection is built on more than %d others, or they lead to each other in a circle", maxNested)
-		o.refuse(refused)
-		return nil, refused
+		o.refuse(errNested)
+		return nil, errNested
 	}
 	isTop := isFirst && isOurs
 	access := r.config.newAccess(remote)
 	access.provider = provider
 	o.addAccess(access)
 	managed, err := r.check(ctx, o, provider, options, m)
+	if err == nil && provider == onlyAWay {
+		_, _, err = r.signInOver(ctx, o, remote)
+	}
 	if err != nil {
 		o.refuse(err)
 		return nil, err
@@ -107,7 +109,8 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 			}
 		}()
 	}
-	open := func(managed configmap.Simple) (f fs.Fs, err error) {
+	var f fs.Fs
+	open := func(managed configmap.Simple) (err error) {
 		// Union and combine open their members in new goroutines, where a fatal error would
 		// end the process. A job of its own for each backend turns it into an error.
 		err = runNestedJob(ctx, func(ctx context.Context) (err error) {
@@ -130,13 +133,15 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 			}
 			return err
 		})
-		return f, err
+		return err
 	}
-	var f fs.Fs
-	if certificate := usedCertificate(provider, managedMapper{m, managed, access}); certificate != "" {
-		f, err = r.openWithKey(o, certificate, managed, open)
-	} else {
-		f, err = open(managed)
+	certificate := ""
+	if provider == "sftp" {
+		certificate = usedCertificate(managedMapper{m, managed, access})
+	}
+	shows, err := r.signInWith(certificate, managed, open)
+	if shows && err == nil {
+		o.showCertificate()
 	}
 	if token, _ := m.Get("auth_token"); provider == "seafile" && token != "" && errors.Is(err, fs.ErrorPermissionDenied) {
 		// rclone makes the same error of 401 and 403. These are the first requests with a token that can be old. A password has been
@@ -147,6 +152,9 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 		return nil, err
 	}
 	o.add(f)
+	if provider == "sftp" {
+		r.ways.Forgive(remote) // whoever has repaired the sign-in at the server itself has not changed the connection
+	}
 	if provider == "compress" && newBackend(o, f).IsDirect() {
 		// If an upload fails because somebody else has just taken the name, this backend deletes
 		// the object under the name, which is not its own (backend/compress/compress.go:704,
@@ -158,15 +166,48 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 	return f, err
 }
 
-// usedCertificate returns the server, the user and the certificate that an SSH connection shows in place of its key, or "" if it
-// shows none.
+// signInWith opens a connection to an SSH server, and once more if the server refuses the certificate of its key. shows says
+// whether it was opened with the certificate.
 //
 // ssh offers the key itself too, and rclone only the certificate, so a server that knows nothing but the key would refuse the
-// sign-in. See openWithKey.
-func usedCertificate(provider string, m managedMapper) string {
-	if provider != "sftp" {
-		return ""
+// sign-in. This tries one after the other. It begins with what the server has taken the last time, because some servers shut a
+// computer out for a while after a few refusals. For the same reason only one opening tries at a time: a union opens all its folders
+// at once, and each would show a certificate that is refused.
+//
+// certificate is the one of usedCertificate, and managed are the options that the engine sets, also those for the key alone.
+func (r *Runtime) signInWith(certificate string, managed configmap.Simple, open func(managed configmap.Simple) error) (shows bool, err error) {
+	if certificate == "" {
+		return false, open(managed)
 	}
+	found, _ := r.certificateTries.LoadOrStore(certificate, make(chan struct{}, 1))
+	turn := found.(chan struct{})
+	select {
+	case turn <- struct{}{}:
+		defer func() { <-turn }()
+	case <-time.After(r.limits.certificate):
+		r.certificateTries.CompareAndDelete(certificate, found) // or every opening would wait until rclone gives up the one that hangs
+	}
+	isRefused, _ := r.refusedCertificates.Load(certificate)
+	shows = isRefused != true
+	with := map[bool]configmap.Simple{true: managed, false: withoutCertificate(managed)}
+	err = open(with[shows])
+	if !isAboutKey(err) {
+		return shows, err
+	}
+	again := open(withoutPassword(with[!shows], err)) // and never a third time
+	if again == nil || again == fs.ErrorIsFile {
+		r.refusedCertificates.Store(certificate, shows)
+		shows = !shows
+	}
+	if again == nil || !isSignInFailure(again) {
+		return shows, again
+	}
+	return shows, err
+}
+
+// usedCertificate returns the server, the user and the certificate that an SSH connection shows in place of its key, or "" if it
+// shows none.
+func usedCertificate(m configmap.Getter) string {
 	get := func(name string) string {
 		value, _ := m.Get(name)
 		return value
@@ -177,41 +218,7 @@ func usedCertificate(provider string, m managedMapper) string {
 	if !hasKey || certificate == "" {
 		return "" // rclone does not look at it then
 	}
-	return strings.Join([]string{get("host"), get("port"), get("user"), certificate}, "\n")
-}
-
-// openWithKey opens an SSH connection that has a certificate for its key: with the certificate, or with the key alone. It begins with
-// what the server has taken the last time, because some servers shut a computer out for a while after a few refusals. For the same
-// reason only one opening tries at a time: a union opens all its folders at once, and each would show a certificate that is refused.
-func (r *Runtime) openWithKey(o *opening, certificate string, managed configmap.Simple, open func(configmap.Simple) (fs.Fs, error)) (fs.Fs, error) {
-	found, _ := r.certificateTries.LoadOrStore(certificate, make(chan struct{}, 1))
-	turn := found.(chan struct{})
-	select {
-	case turn <- struct{}{}:
-		defer func() { <-turn }()
-	case <-time.After(r.limits.certificate):
-		r.certificateTries.CompareAndDelete(certificate, found) // or every opening would wait until rclone gives up the one that hangs
-	}
-	last, _ := r.refusedCertificates.Load(certificate)
-	shows := last != true
-	with := map[bool]configmap.Simple{true: managed, false: withoutCertificate(managed)}
-	f, err := open(with[shows])
-	if isAboutKey(err) { // one more try, and never a third
-		again, err2 := open(withoutPassword(with[!shows], err))
-		if err2 == nil || !isSignInFailure(err2) {
-			f, err = again, err2
-		}
-		if err2 == nil || err2 == fs.ErrorIsFile {
-			shows = !shows
-			r.refusedCertificates.Store(certificate, !shows)
-		}
-	}
-	if shows && err == nil {
-		o.mu.Lock()
-		o.showsCertificate = true
-		o.mu.Unlock()
-	}
-	return f, err
+	return strings.Join([]string{get(jumpOption), get("host"), get("port"), get("user"), certificate}, "\n")
 }
 
 func withoutCertificate(managed configmap.Simple) configmap.Simple {
@@ -420,11 +427,20 @@ func keepInside(value string, separators encoder.MultiEncoder) (string, error) {
 	return (encoding | separators).String(), nil
 }
 
-// checkSSH makes sure that the user trusts the server, and pins its key.
+// checkSSH makes sure that the user trusts the server, and pins its key. If others lead there, it signs in to them first.
 func (r *Runtime) checkSSH(ctx context.Context, o *opening, m configmap.Mapper) (configmap.Simple, error) {
 	server, err := newSSHServer(m)
 	if err != nil {
 		return nil, err
+	}
+	proxy := server.SocksProxy
+	if jump, _ := m.Get(jumpOption); jump != "" {
+		if err := r.lead(ctx, o, &server, jump); err != nil {
+			return nil, err
+		}
+		if proxy, err = server.before.Proxy(); err != nil {
+			return nil, err
+		}
 	}
 	o.addServer(server)
 	key, err := r.keys.trusted(ctx, server)
@@ -432,6 +448,7 @@ func (r *Runtime) checkSSH(ctx context.Context, o *opening, m configmap.Mapper) 
 		return nil, err
 	}
 	return configmap.Simple{
+		"socks_proxy":         proxy,
 		"host":                server.Host,
 		"host_keys":           key.Type + " " + key.Key,
 		"known_hosts_file":    "",

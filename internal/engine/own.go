@@ -487,18 +487,21 @@ func (p *places) mayUse(name string) error {
 // /proc/<pid>/root leads into the world of another program, in which every folder can have another path.
 // macOS knows paths that are no folders, such as /.vol/<disk>/<number>.
 func meansWhatItSays(name string) error {
-	// What does not exist yet will be in the folder above it.
-	found, err := os.Stat(name)
-	for above := filepath.Dir(name); err != nil && above != name; above = filepath.Dir(name) {
-		name = above
-		found, err = os.Stat(name)
-	}
-	if err != nil {
-		return err
-	}
-	if here, rest := follow(name, func(fs.FileInfo) {}); rest == "" && !strings.HasPrefix(here, "/.vol/") {
-		if info, err := os.Stat(here); err == nil && os.SameFile(info, found) {
-			return nil
+	// Somebody can move what a link leads to between the two looks, so once is not enough to say that they differ.
+	for range 50 {
+		// What does not exist yet will be in the folder above it.
+		found, err := os.Stat(name)
+		for above := filepath.Dir(name); err != nil && above != name; above = filepath.Dir(name) {
+			name = above
+			found, err = os.Stat(name)
+		}
+		if err != nil {
+			return err
+		}
+		if here, rest := follow(name, func(fs.FileInfo) {}); rest == "" && !strings.HasPrefix(here, "/.vol/") {
+			if info, err := os.Stat(here); err == nil && os.SameFile(info, found) {
+				return nil
+			}
 		}
 	}
 	return wire.Errorf(wire.CodeBadRequest, "%q leads to another place than it says; nothing is copied, moved or deleted there", name)

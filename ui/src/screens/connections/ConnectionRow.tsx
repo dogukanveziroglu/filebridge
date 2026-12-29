@@ -3,20 +3,24 @@ import { Badge } from '../../components/Badge'
 import { Button, IconButton } from '../../components/Button'
 import { ErrorPanel } from '../../components/ErrorPanel'
 import { Name } from '../../components/Name'
-import { canSignInAgain, hasPassword, lacksSignIn, needsOtherClient } from '../../engine/signin'
+import { askedServer, isOnlyAWay, type Ways } from '../../engine/jump'
+import { canSignInAgain, hasKey, hasOnlyPassword, hasPassword, lacksSignIn, needsOtherClient, repairOf } from '../../engine/signin'
 import type { Connection } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { formatTime } from '../../lib/format'
-import { visibleText } from '../../lib/text'
-import { challengeIn, type Checked } from './checks'
+import { sentence, visibleText } from '../../lib/text'
+import { challengeIn, type Checked, isStillAWay } from './checks'
 import styles from './ConnectionRow.module.css'
+import { someOf } from './importWords'
 import { labelOf, serverOf, shownValue } from './texts'
 
 /** One connection: what it is, whether it works, and what can be done with it. */
 export function ConnectionRow({
   connection,
+  ways,
   provider,
   checked,
+  reached,
   arrived,
   fresh = false,
   onSeen,
@@ -29,9 +33,13 @@ export function ConnectionRow({
   onChange,
 }: {
   connection: Connection
+  /** Those on the way to it, and those that are reached through it. */
+  ways: Ways
   /** The name of its provider. */
   provider: string
   checked: Checked | undefined
+  /** Those whose last check has shown that this one leads to them. */
+  reached: readonly Connection[]
   /** It was added just now, so the user is taken to it. `onSeen` ends that. */
   arrived: boolean
   /** It has just come from another program. */
@@ -44,8 +52,8 @@ export function ConnectionRow({
   onDelete: () => void
   /** Signs in again, for a service that has asked for that before. With `client`, it needs another client id for that. */
   onSignIn: (client: boolean) => void
-  /** Enters a new password. */
-  onPassword: () => void
+  /** Enters a new password, also for a connection on the way to this one. */
+  onPassword: (of: Connection) => void
   /** Enters the settings again. Only for a connection that has never worked. */
   onChange: (() => void) | undefined
 }) {
@@ -66,8 +74,16 @@ export function ConnectionRow({
   const lacking = lacksSignIn(connection)
   // Google Cloud Storage can work with the sign-in of this computer.
   const unsigned = lacking && checked?.state !== 'works'
-  const refused = !builtIn && checked?.state === 'failed' && checked.error.code === 'remote_auth_failed'
-  const client = refused && needsOtherClient(checked.error, connection)
+  const { way } = ways
+  const dependents = ways.dependents.map(quoted)
+  const onlyAWay = isOnlyAWay(connection)
+  // Who has refused the sign-in: this one, or a server on the way.
+  const { code, details } = (checked?.state === 'failed' && checked.error) || {}
+  const refusing = code === 'remote_auth_failed' && details?.asked === undefined ? (details?.connection ?? connection.id) : null
+  const refused = !builtIn && refusing === connection.id
+  const between = way.find(({ id }) => id === refusing)
+  const stillAWay = isStillAWay(checked, ways)
+  const client = refused && checked?.state === 'failed' && needsOtherClient(checked.error, connection)
   return (
     <li ref={row} tabIndex={-1} aria-label={name} className={styles['row']}>
       <Icon name={builtIn ? 'computer' : 'server'} />
@@ -75,28 +91,32 @@ export function ConnectionRow({
         <h2>
           <Name>{label}</Name>
           {fresh && <Badge tone="accent">New</Badge>}
+          {onlyAWay && <Badge>Only a way</Badge>}
         </h2>
         <div className={styles['where']}>
           {!builtIn && <span>{provider}</span>}
           {server && <Name>{server}</Name>}
           {root && <Name>{root}</Name>}
+          {way.length > 0 && <Name>{`through ${way.map((hop) => hop.label).join(', then ')}`}</Name>}
         </div>
       </div>
       <div className={styles['state']} aria-live="polite">
-        <LastCheck checked={checked} />
+        <LastCheck checked={checked} stillAWay={stillAWay} />
       </div>
       <div className={styles['actions']}>
-        <Button icon="folder" onClick={onOpen} aria-label={`Open ${name} in Files`}>
-          Open
-        </Button>
+        {!onlyAWay && (
+          <Button icon="folder" onClick={onOpen} aria-label={`Open ${name} in Files`}>
+            Open
+          </Button>
+        )}
         <IconButton icon="refresh" label={`Check ${name}`} busy={checked?.state === 'checking'} onClick={onCheck} />
         {again && <IconButton icon="key" label={`${lacking ? 'Sign in' : 'Sign in again'} to ${name}`} onClick={() => onSignIn(false)} />}
-        {!builtIn && password && <IconButton icon="edit" label={`Change the sign-in of ${name}`} onClick={onPassword} />}
+        {!builtIn && password && <IconButton icon="edit" label={`Change the sign-in of ${name}`} onClick={() => onPassword(connection)} />}
         {!builtIn && <IconButton icon="trash" label={`Delete ${name}`} onClick={onDelete} />}
       </div>
       <div className={styles['more']}>
-        <Outcome checked={checked} onCheck={onCheck} onAsk={onAsk} />
-        {(unsigned || refused || onChange) && (
+        <Outcome checked={checked} way={way} stillAWay={stillAWay} onCheck={onCheck} onAsk={onAsk} />
+        {(unsigned || refused || between || onChange) && (
           <div className={styles['again']}>
             {(unsigned || (refused && again)) && (
               <Button icon="key" onClick={() => onSignIn(client)}>
@@ -104,8 +124,13 @@ export function ConnectionRow({
               </Button>
             )}
             {refused && password && (
-              <Button icon="edit" onClick={onPassword}>
-                Enter a new password
+              <Button icon="edit" onClick={() => onPassword(connection)}>
+                {hasOnlyPassword(connection) ? 'Enter a new password' : 'Change the sign-in'}
+              </Button>
+            )}
+            {between && (
+              <Button icon="edit" onClick={() => onPassword(between)}>
+                {repairOf(between)}
               </Button>
             )}
             {onChange && (
@@ -118,21 +143,46 @@ export function ConnectionRow({
                 ? 'The connection stays the same, and transfers that wait for it go on afterwards.'
                 : unsigned
                   ? 'Nobody has signed in to this connection yet.'
-                  : onChange
-                    ? 'This connection has not worked yet.'
-                    : again
-                      ? 'The service has ended the sign-in, or somebody has withdrawn it.'
-                      : 'For example if it was changed at the server.'}
+                  : between
+                    ? 'Afterwards, everything that goes through it goes on.'
+                    : onChange
+                      ? 'This connection has not worked yet.'
+                      : again
+                        ? 'The service has ended the sign-in, or somebody has withdrawn it.'
+                        : hasKey(connection)
+                          ? 'The passphrase of its key can be entered there too.'
+                          : 'For example if it was changed at the server.'}
             </span>
           </div>
         )}
-        {!builtIn && <Settings connection={connection} provider={provider} />}
+        {(onlyAWay || dependents.length > 0) && (
+          <p className={styles['muted']}>
+            {stillAWay
+              ? leading(reached.map(quoted), ways.dependents.filter((each) => !reached.includes(each)).map(quoted))
+              : dependents.length > 0
+                ? `${someOf(dependents)} ${dependents.length === 1 ? 'is' : 'are'} reached through it.`
+                : 'No other connection goes through it yet. Choose it in the form of a new SFTP connection.'}
+          </p>
+        )}
+        {!builtIn && <Settings connection={connection} way={way} provider={provider} />}
       </div>
     </li>
   )
 }
 
-function LastCheck({ checked }: { checked: Checked | undefined }) {
+const quoted = ({ label }: Connection) => `“${label}”`
+
+/** What a server without files is still good for: one can lead to some servers and not to others. */
+function leading(reached: readonly string[], open: readonly string[]): string {
+  return [
+    reached.length > 0 && `${someOf(reached)} can still be reached through it.`,
+    open.length > 0 && `${someOf(open)} ${open.length === 1 ? 'goes' : 'go'} through it${reached.length > 0 ? ' too' : ''}, but no check shows yet that this still works.`,
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
+function LastCheck({ checked, stillAWay }: { checked: Checked | undefined; stillAWay: boolean }) {
   if (!checked) return <span className={styles['muted']}>Not checked yet</span>
   if (checked.state === 'checking') return <Badge tone="accent">Checking…</Badge>
   const challenge = challengeIn(checked)
@@ -152,6 +202,10 @@ function LastCheck({ checked }: { checked: Checked | undefined }) {
         <Badge tone="warn" icon="key">
           Server not approved
         </Badge>
+      ) : stillAWay ? (
+        <Badge tone="warn" icon="warning">
+          Gives no files
+        </Badge>
       ) : (
         <Badge tone="danger" icon={challenge ? 'warning' : 'error'}>
           {challenge ? 'Server key has changed' : 'Does not work'}
@@ -165,10 +219,16 @@ function LastCheck({ checked }: { checked: Checked | undefined }) {
 /** What the last check has to say beyond its state. */
 function Outcome({
   checked,
+  way,
+  stillAWay,
   onCheck,
   onAsk,
 }: {
   checked: Checked | undefined
+  /** The connections through which this one is reached. */
+  way: readonly Connection[]
+  /** It gives no files, but others are reached through it. */
+  stillAWay: boolean
   onCheck: () => void
   onAsk: () => void
 }) {
@@ -185,19 +245,33 @@ function Outcome({
   }
   if (checked?.state !== 'failed') return null
   const challenge = challengeIn(checked)
+  if (stillAWay) {
+    return (
+      <Notice tone="warn" title="This server gives no files">
+        <p className="server-text">{sentence(checked.error.message)}</p>
+      </Notice>
+    )
+  }
   // ErrorPanel would ask about the key as well, but with the same question for both cases.
   if (!challenge) return <ErrorPanel error={checked.error} onRetry={onCheck} />
-  const address = visibleText(challenge.address)
+  const address = visibleText(askedServer(challenge))
+  // The servers are asked one after the other, and this one is still on the way.
+  const isBetween = (challenge.via?.length ?? 0) < way.length
   return challenge.old_fingerprint === undefined ? (
     <Notice tone="warn" title={`filebridge does not know ${address} yet`}>
-      <p>Compare the key of the server before you sign in for the first time.</p>
+      <p>
+        {isBetween && 'This server is on the way to the connection. '}Compare the key of the server before you sign in for the first time.
+      </p>
       <Button icon="key" onClick={onAsk}>
         Review the key
       </Button>
     </Notice>
   ) : (
     <Notice tone="danger" title={`${address} shows another key than before`}>
-      <p>Somebody may be between you and the server. filebridge does not connect until you have decided.</p>
+      <p>
+        {isBetween && 'This server is on the way to the connection. '}Somebody may be between you and the server. filebridge does not
+        connect until you have decided.
+      </p>
       <Button icon="warning" onClick={onAsk}>
         Review the change
       </Button>
@@ -214,7 +288,7 @@ function Notice({ tone, title, children }: { tone: 'warn' | 'danger'; title: str
   )
 }
 
-function Settings({ connection, provider }: { connection: Connection; provider: string }) {
+function Settings({ connection, way, provider }: { connection: Connection; way: readonly Connection[]; provider: string }) {
   const options = Object.entries(connection.options).toSorted(([a], [b]) => a.localeCompare(b, 'en'))
   return (
     <details className={styles['settings']}>
@@ -222,12 +296,16 @@ function Settings({ connection, provider }: { connection: Connection; provider: 
       <dl>
         <dt>Type</dt>
         <dd>{provider}</dd>
-        <dt>Folder</dt>
-        <dd>{visibleText(connection.root) || 'The start that the provider sets'}</dd>
+        {!isOnlyAWay(connection) && (
+          <>
+            <dt>Folder</dt>
+            <dd>{visibleText(connection.root) || 'The start that the provider sets'}</dd>
+          </>
+        )}
         {options.map(([name, option]) => (
           <div key={name}>
             <dt>{labelOf(name)}</dt>
-            <dd>{visibleText(shownValue(option))}</dd>
+            <dd>{visibleText((name === 'jump' && way.at(-1)?.label) || shownValue(option))}</dd>
           </div>
         ))}
         <dt>Added</dt>

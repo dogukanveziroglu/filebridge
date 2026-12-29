@@ -48,7 +48,8 @@ test('nobody is told to leave a field of a saved connection blank, because that 
 
 test('providers are found by what people call them', () => {
   const found = (search: string) => searchProviders(providers, search).map((each) => each.type)
-  expect(found('ssh')).toEqual(['sftp'])
+  expect(found('ssh')).toEqual(['sftp', 'ssh'])
+  expect(found('jump server')).toEqual(['ssh'])
   expect(found('nextcloud')).toEqual(['webdav'])
   expect(found('MinIO')).toEqual(['s3'])
   expect(found('google drive')[0]).toBe('drive')

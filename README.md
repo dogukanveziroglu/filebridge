@@ -32,7 +32,8 @@ What it can do now:
   browser is on another computer,
 - keep connections, their passwords and sign-ins in an encrypted file,
 - take over connections that rclone and SSH know already,
-- ask before it trusts an SSH server, and stop when the key of the server has changed.
+- ask before it trusts an SSH server, and stop when the key of the server has changed,
+- reach a server through one or more other SSH servers, as with `ProxyJump` in SSH.
 
 Nothing is replaced unless you ask for it, and then the old version goes to the trash. Nothing is
 deleted for good before you ask for that there. The few cases in which a server or a disk does not
@@ -44,6 +45,8 @@ What it cannot do yet:
   servers that it does not know: there, what is in the trash still takes up space,
 - rename or delete in object stores such as S3, which have no real folders, or move something out of
   them,
+- reach FTP, WebDAV, S3 and SMB servers through an SSH server, and enter a one-time code at an SSH server that
+  leads to another one,
 - open or preview a file,
 - mount a connection as a disk or folder,
 - change the settings of a connection, except the user name, passwords, other secrets and the client ID:
@@ -91,6 +94,9 @@ instead:
 
 1. **Add a server.** Under *Connections*, choose *Add connection* and then *SFTP*. Give it a
    name, enter the server, your user name and the password, and press *Save and check*.
+   If a server can only be reached through another one, choose that one under *Reach it through*.
+   *Another server…* adds it without leaving the form. A server that only leads to others, such as a
+   bastion, needs no files for that.
 2. **Approve its key.** The first time, filebridge shows the fingerprint of the server's key
    and sends nothing before you have answered. Compare it with the one that the
    administrator of the server gives you, then press *Trust this key*. If the key is another
@@ -211,8 +217,11 @@ and why. filebridge never changes these files, and later changes in them do not 
   it, or filebridge takes the key from the SSH agent. A key with a certificate needs its passphrase.
 - **Keys of servers** that SSH knows are trusted by filebridge too, if you agree. You see their
   fingerprints first.
+- **Servers behind another one** (`ProxyJump`, or a `ProxyCommand` with `ssh -W` or `nc`) come over
+  together with the server that leads to them. If that one is saved already, filebridge uses it. If it
+  needs a password, you are asked for it.
 - **Left out** are settings that make a connection less safe, such as `no_check_certificate`.
-- **Not possible yet:** servers behind a `ProxyJump` or `ProxyCommand`, unencrypted servers, everything
+- **Not possible yet:** servers that SSH reaches through any other program, unencrypted servers, everything
   that starts a program on this computer, and connections of rclone that are built on others, such as `crypt`
   and `union`.
 
@@ -237,12 +246,20 @@ If other settings have changed in the file, such as `chunk_size`, `--all` names 
 `--all` also leaves out what makes no sense, such as the same server under a second name. `--only` takes
 whatever you name. So it saves a server with other settings once more, as a second connection.
 
-Passwords are read from standard input then, one line for each: first the one of the file, if it has one,
-then what is missing, in the order in which `--only` names the connections. What is there already keeps its
-line, so the same input works each time. If there are more or fewer lines than that, also empty ones, nothing
-is saved, because a password could go to the wrong server. If nothing that is still to be saved lacks one, the lines
-are not read. `--only` and `--all` also take over the server keys;
-`--no-server-keys` leaves them out.
+Passwords are read from standard input then. Each `--secret` says for whom one line of it is, and what, so a
+password never goes to another server, whatever has changed in the file:
+
+```
+printf '%s\n' "$NAS" "$KEY" | ./filebridge import ssh --only nas --only web --secret nas:pass --secret web:key_file_pass
+```
+
+`pass` is the password of a server, and `key_file_pass` the passphrase of its key, which counts for all servers
+with that key. An empty line takes the key from the SSH agent. If something is missing and has no `--secret`,
+nothing is saved, and the command says which one to add. A connection that is there already, or lacks nothing any
+more, does not use its line, so the same command works each time. If `rclone.conf` itself has a password, that is
+the first line, and `--file-password` says so.
+
+`--only` and `--all` also take over the server keys; `--no-server-keys` leaves them out.
 
 ## The same on the command line
 
@@ -258,6 +275,20 @@ itself. It follows the copy to its end and prints what was not copied and why. T
 everything was copied, 4 if something was only skipped, and 1 if something has failed. Ctrl+C
 pauses the copy. Files that are only half copied at a pause, or when the engine stops, begin
 again from the start.
+
+If you can reach a server only through another SSH server, add that one first: with the type `ssh` if it
+only leads to others, or with `sftp` if you want its files too. Then name its ID:
+
+```
+./filebridge connections add ssh --label Gate -o host=gate.example.com -o user=me -o key_file=~/.ssh/id_ed25519
+./filebridge connections add sftp --label Inner -o host=inner -o user=me --secret pass -o jump=c_abcdefghijkl
+```
+
+filebridge signs in there itself and starts no `ssh`. It asks for the key of each server on the way, one after
+the other, and signs in to none before you have answered. The key of a server behind another one comes through
+that one, so compare it with what the owner of the server itself says. A connection through which others lead
+can only be removed after those. As soon as a connection leads through another one, an older version of
+filebridge cannot open your connections any more: it says so and changes nothing.
 
 ```
 ./filebridge cp c_abcdefghijkl:backup/report.pdf .

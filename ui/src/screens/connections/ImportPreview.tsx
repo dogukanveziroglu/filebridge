@@ -7,7 +7,7 @@ import { type EngineError, isUnsure, toEngineError } from '../../engine/errors'
 import { useConnections, useEngine } from '../../engine/hooks'
 import type { Connection, Import, ImportState } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
-import { useFocusInSight } from '../../lib/focus'
+import { isElsewhere, useFocusInSight } from '../../lib/focus'
 import { formatCount, plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
 import styles from './Import.module.css'
@@ -17,6 +17,7 @@ import {
   canComeFromAgent,
   choiceOf,
   type Choices,
+  choose,
   chosenOf,
   isAsked,
   isChosen,
@@ -101,8 +102,9 @@ export function ImportPreview({
 
   // After a try to save, and not after every change of a field.
   const [tries, setTries] = useState(0)
+  const mayMove = useRef(true)
   useLayoutEffect(() => {
-    if (tries > 0) element.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
+    if (tries > 0 && mayMove.current) element.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
   }, [tries])
 
   // An error makes the bar higher. In a low window, that pushes the button with the focus out of sight.
@@ -133,13 +135,16 @@ export function ImportPreview({
   const unseen = chosen.filter((entry) => !found.has(entry)).length
   const program = programName(source)
 
-  const refuse = (what: Problems) => {
+  /** Leads to the first problem. After an answer, `from` is what had the focus when the engine was asked. */
+  const refuse = (what: Problems, from = document.activeElement) => {
+    mayMove.current = !isElsewhere(from)
     setProblems(what)
     setTyped('') // the place of a problem must be in sight
     setTries((n) => n + 1)
   }
   const save = async () => {
     if (busy || reading) return
+    const from = document.activeElement
     setError(null)
     onSave()
     const missing = problemsOf(preview, choices)
@@ -154,7 +159,8 @@ export function ImportPreview({
       // Perhaps it was saved, by a try before this one or in another window.
       if (isUnsure(failure) || failure.code === 'not_found' || failure.code === 'changed') engine.refresh()
       const place = placeOfError(preview, failure)
-      if (place) refuse(place)
+      // It can also be about a server on the way that nobody has chosen, because it was there when the file was read.
+      if (place && chosen.some(({ key }) => key === failure.details?.entry)) refuse(place, from)
       else setError(failure)
     }
   }
@@ -236,9 +242,7 @@ export function ImportPreview({
                     title={title}
                     chosen={shown.filter((entry) => isChosen(preview, entry, choices)).length}
                     of={shown.length}
-                    onChange={(on) =>
-                      onChoices((last) => ({ ...last, chosen: new Map([...last.chosen, ...shown.map(({ key }) => [key, on] as const)]) }))
-                    }
+                    onChange={(on) => onChoices((last) => choose(preview, last, shown, on))}
                   />
                 )
               }
@@ -442,6 +446,12 @@ function wordsFor(error: EngineError): [title: string, text: string] | [null] {
   if (error.code === 'changed') {
     // The file, or the saved connections. The engine says which.
     return ['Nothing was imported, because something has changed', `${plain(error.message)} What you have typed stays.`]
+  }
+  if (error.details?.entry !== undefined) {
+    return [
+      `The connection for “${visibleText(error.details.entry)}” was deleted meanwhile`,
+      'Others are reached through it, so nothing was imported. Read the file again, and it comes along with them. What you have typed stays.',
+    ]
   }
   if (error.code === 'not_found') return [overTitle, `${overText} What you have typed stays.`]
   if (isUnsure(error)) {

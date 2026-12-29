@@ -107,7 +107,7 @@ func TestImportOfAKeyForAPassword(t *testing.T) {
 	if r := f.follow(t, "", command[1]); r.code != exitOK {
 		t.Errorf("%+v", r)
 	}
-	if r := f.run(t, "open sesame\n", "import", "ssh", conf, "--only", "nas"); r.code != exitOK {
+	if r := f.run(t, "open sesame\n", "import", "ssh", conf, "--only", "nas", "--secret", "nas:key_file_pass"); r.code != exitOK {
 		t.Errorf("%+v", r)
 	}
 	if after := f.connections(t); len(after) != 1 || after[0] == before[0] {

@@ -188,15 +188,22 @@ func TestInterruptedUpload(t *testing.T) {
 	source := localDisk(t)
 	content := text(3 << 20)
 	source.write("a", content)
-	to, server, h := hookedSFTP(t, true)
+	direct, directServer, directHooks := hookedSFTP(t, true)
+	behind, behindServer, behindHooks := hookedSFTP(t, true)
+	gate := putBehind(t, behind.id)
 	full := errors.New("no space left on device")
 	for name, test := range map[string]struct {
 		fail func() error
 		code wire.Code
 	}{
-		"full disk": {func() error { return full }, wire.CodeRemoteError},
-		"cut off":   {func() error { server.DropConnections(); return full }, wire.CodeRemoteUnreachable},
+		"full disk":          {func() error { return full }, wire.CodeRemoteError},
+		"cut off":            {func() error { directServer.DropConnections(); return full }, wire.CodeRemoteUnreachable},
+		"cut off on the way": {func() error { gate.DropConnections(); return full }, wire.CodeRemoteUnreachable},
 	} {
+		to, server, h := direct, directServer, directHooks
+		if strings.HasSuffix(name, "on the way") {
+			to, server, h = behind, behindServer, behindHooks
+		}
 		for _, at := range []int64{0, 1 << 20, 3<<20 - 1} {
 			files := New(runtime)
 			u := newUpload(t, files, source.at("a"), to.at("a"))

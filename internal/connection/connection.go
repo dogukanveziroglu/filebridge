@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -35,7 +36,9 @@ type Runtime interface {
 	// SetupAgain begins a new sign-in of a connection from the store. typed has the new values that somebody has entered.
 	SetupAgain(ctx context.Context, c store.Connection, typed map[string]string) (Setup, error)
 	List(ctx context.Context, id, path string) (wire.Listing, error)
+	// Invalidate closes what is open of a connection, and of all that lead through it, and forgets a refused sign-in.
 	Invalidate(id string)
+	// Replace saves new options, and does the same.
 	Replace(id string, options map[string]string) error
 	Answer(ctx context.Context, challengeID string, replace bool) error
 }
@@ -73,6 +76,8 @@ type Service struct {
 	hasLocal bool
 	readKey  func(path string) ([]byte, error) // of an SSH key; tests replace it
 	drafts   drafts
+	// saving is held while a connection is added or deleted, so that none is saved whose way is just being deleted.
+	saving sync.Mutex
 }
 
 // New returns a Service.
@@ -122,10 +127,20 @@ func (s *Service) Create(ctx context.Context, n wire.NewConnection) (wire.Connec
 	if c.Options, err = s.runtime.Prepare(ctx, c); err != nil {
 		return wire.Connection{}, err
 	}
-	if err := s.store.Add(c); err != nil {
+	if err := s.add(c); err != nil {
 		return wire.Connection{}, err
 	}
 	return s.view(c), nil
+}
+
+// add saves a new connection. Preparing it can have taken minutes, so its way has to be there still.
+func (s *Service) add(c store.Connection) error {
+	s.saving.Lock()
+	defer s.saving.Unlock()
+	if err := s.checkWay(c); err != nil {
+		return err
+	}
+	return s.store.Add(c)
 }
 
 // checked returns a new connection without an id, once everything that nobody has to be asked for is right.
@@ -137,6 +152,9 @@ func (s *Service) checked(n wire.NewConnection) (store.Connection, error) {
 	if strings.ContainsRune(n.Root, 0) {
 		return store.Connection{}, wire.Errorf(wire.CodeBadRequest, "the root path contains a NUL character").WithField("root")
 	}
+	if n.Root != "" && n.Type == onlyAWay {
+		return store.Connection{}, wire.Errorf(wire.CodeBadRequest, "this connection has no folders, because it only leads to other servers; leave the root out").WithField("root")
+	}
 	if err := s.catalog.Validate(n.Type, n.Options); err != nil {
 		return store.Connection{}, err
 	}
@@ -145,7 +163,8 @@ func (s *Service) checked(n wire.NewConnection) (store.Connection, error) {
 	if _, err := s.store.Connections(); err != nil {
 		return store.Connection{}, err
 	}
-	return store.Connection{Label: label, Type: n.Type, Root: n.Root, Options: n.Options}, nil
+	c := store.Connection{Label: label, Type: n.Type, Root: n.Root, Options: n.Options}
+	return c, s.checkWay(c)
 }
 
 // Update gives a connection new values for the user name and for secrets, such as a password that
@@ -167,6 +186,9 @@ func (s *Service) Update(ctx context.Context, id string, change wire.ConnectionC
 		return wire.Connection{}, err
 	}
 	losesPassphrase := c.Options[keyPassphrase] != "" && whole[keyPassphrase] == ""
+	if err := s.checkWay(c); err != nil {
+		return wire.Connection{}, err
+	}
 	// The saved passwords are obscured already, and Prepare would do it once more.
 	classes := s.classes(c.Type)
 	maps.DeleteFunc(whole, func(name, _ string) bool { return classes[name] == policy.Secret && change.Options[name] == "" })
@@ -186,6 +208,7 @@ func (s *Service) Update(ctx context.Context, id string, change wire.ConnectionC
 	if err := s.runtime.Replace(id, prepared); err != nil {
 		return wire.Connection{}, err
 	}
+	s.signsInAnew(id)
 	return s.Get(id)
 }
 
@@ -303,8 +326,8 @@ func saysWho(typ, name string) bool {
 	return false
 }
 
-// Delete removes a connection. The built-in one cannot be deleted, and neither can one that
-// an unfinished transfer uses. Without the connection, nobody could delete a half-copied file
+// Delete removes a connection. The built-in one cannot be deleted, and neither can one through which others
+// lead, or that an unfinished transfer uses. Without the connection, nobody could delete a half-copied file
 // at the server any more, or put back what is in the trash there, so only force leaves them behind.
 func (s *Service) Delete(id string, force bool) error {
 	if s.isLocal(id) {
@@ -314,10 +337,7 @@ func (s *Service) Delete(id string, force bool) error {
 	if _, err := s.store.Connection(id); err != nil {
 		return err
 	}
-	if err := s.unused(id, force); err != nil {
-		return err
-	}
-	if err := s.store.Delete(id); err != nil {
+	if err := s.remove(id, force); err != nil {
 		return err
 	}
 	s.runtime.Invalidate(id)
@@ -326,6 +346,19 @@ func (s *Service) Delete(id string, force bool) error {
 		return errors.Join(wire.Errorf(wire.CodeInternal, "the connection is deleted, but the list of the trash still names what was deleted there"), err)
 	}
 	return nil
+}
+
+// remove deletes a connection from the store, if nothing needs it.
+func (s *Service) remove(id string, force bool) error {
+	s.saving.Lock()
+	defer s.saving.Unlock()
+	if err := s.leadsNowhere(id); err != nil {
+		return err
+	}
+	if err := s.unused(id, force); err != nil {
+		return err
+	}
+	return s.store.Delete(id)
 }
 
 // unused returns in_use if a transfer still needs the connection, or, without force, if something
@@ -378,7 +411,11 @@ func (s *Service) Check(ctx context.Context, id string) (wire.Check, error) {
 func (s *Service) Files(ctx context.Context, id, path string) (wire.Listing, error) {
 	// Only ids of existing connections may reach rclone.
 	if !s.isLocal(id) {
-		if _, err := s.store.Connection(id); err != nil {
+		c, err := s.store.Connection(id)
+		if err == nil {
+			err = HasFiles(c.Label, c.Type)
+		}
+		if err != nil {
 			return wire.Listing{}, err
 		}
 	}
@@ -462,7 +499,7 @@ func (s *Service) classes(typ string) map[string]policy.Class {
 // also store values that no form mentions, such as session keys.
 func maskValue(class policy.Class, name, value string) wire.OptionValue {
 	switch class {
-	case policy.Plain, policy.File:
+	case policy.Plain, policy.File, policy.Through:
 		return wire.OptionValue{Value: value}
 	case policy.URL:
 		if policy.CheckLogin(name, value) != nil {

@@ -227,7 +227,7 @@ func TestCriterion5WrongKeyAndDamage(t *testing.T) {
 		{"truncated header", func() { write(t, e.sealed(), good[:header/2]) }, store.Damaged, wire.CodeStoreDamaged, e.copyOfSealed()},
 		{"empty", func() { write(t, e.sealed(), nil) }, store.Damaged, wire.CodeStoreDamaged, e.copyOfSealed()},
 		{"newer version", func() {
-			write(t, e.sealed(), bytes.Replace(good, []byte(`"version":1`), []byte(`"version":2`), 1))
+			write(t, e.sealed(), bytes.Replace(good, []byte(`"version":1`), []byte(`"version":3`), 1))
 		}, store.Damaged, wire.CodeStoreDamaged, "a newer version of filebridge"},
 	} {
 		reset()

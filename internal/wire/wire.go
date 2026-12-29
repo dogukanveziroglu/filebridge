@@ -89,6 +89,8 @@ type Field struct {
 	Provider    string   `json:"provider,omitempty"`
 	Choices     []Choice `json:"choices,omitempty"`
 	OnlyChoices bool     `json:"only_choices"`
+	// Accepts are the types of connections that a KindConnectionRef takes, if it does not take all.
+	Accepts []string `json:"accepts,omitempty"`
 }
 
 // Choice is a suggested or allowed value of a field.
@@ -182,6 +184,16 @@ type Challenge struct {
 	Fingerprint    string    `json:"fingerprint"`
 	OldFingerprint string    `json:"old_fingerprint,omitempty"`
 	ExpiresAt      time.Time `json:"expires_at"`
+	// Via are the servers on the way to this one, from the outside in. The user has approved their keys, and the engine has
+	// signed in to them.
+	Via []Hop `json:"via,omitempty"`
+}
+
+// Hop is a server on the way to another one.
+type Hop struct {
+	Connection string `json:"connection"`
+	Label      string `json:"label"`
+	Address    string `json:"address"`
 }
 
 // The decisions a client can send for a challenge.

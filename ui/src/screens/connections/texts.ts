@@ -15,6 +15,7 @@ export const common: readonly { type: string; name: string; about: string }[] = 
 // What people type when they look for a provider whose title does not say it.
 const keywords: Record<string, string> = {
   sftp: 'ssh scp linux server nas',
+  ssh: 'jump bastion gateway proxyjump tunnel',
   s3: 'aws minio wasabi cloudflare r2 digitalocean spaces ceph garage hetzner scaleway linode ovh backblaze seaweedfs bucket',
   webdav: 'nextcloud owncloud sharepoint fastmail infinitescale nas http dav',
   smb: 'windows share samba cifs nas network drive',
@@ -30,6 +31,7 @@ const keywords: Record<string, string> = {
 
 /** The name of a provider in a list, where rclone's titles are often a whole sentence. */
 export function providerName(type: string, providers: readonly ProviderSummary[] | null): string {
+  if (type === 'ssh') return 'SSH'
   return common.find((each) => each.type === type)?.name ?? providers?.find((each) => each.type === type)?.title ?? type
 }
 
@@ -74,6 +76,7 @@ const labels: Record<string, string> = {
   pubkey_file: 'Public certificate file',
   tls: 'TLS from the start (implicit)',
   explicit_tls: 'TLS on the normal port (explicit)',
+  jump: 'Reach it through',
   '2fa': 'Second factor (2FA)',
 }
 

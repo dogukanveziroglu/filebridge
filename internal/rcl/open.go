@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/way"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/backend/ftp"
@@ -29,6 +30,8 @@ const maxStuck = 2
 // maxNested is how many backends one opening may open. References that lead to each other in a
 // circle would go on for ever and fill the memory: rclone sees only an alias of itself.
 const maxNested = 100
+
+var errNested = wire.Errorf(wire.CodeOptionInvalid, "the connection is built on more than %d others, or they lead to each other in a circle", maxNested)
 
 // maxUsers is how many calls may use one backend at a time. Calls that wait for a frozen
 // server or a dead network mount cannot be cancelled, and each keeps a goroutine or even
@@ -89,7 +92,8 @@ type opening struct {
 	gaps        []string // why a listing can miss entries without an error
 	refused     error
 	slash       string // see Backend.Slash
-	// showsCertificate says that an SSH connection was opened with the certificate of its key, see Runtime.openWithKey.
+	ways        []*way.Way
+	// showsCertificate says that an SSH connection was opened with the certificate of its key, see Runtime.signInWith.
 	showsCertificate bool
 	hasReadKeys      bool // see readsKeys
 }
@@ -133,7 +137,11 @@ func (r *Runtime) acquire(ctx context.Context, id string, asked time.Time, limit
 		}
 		if g.opening == nil {
 			if len(g.abandoned) >= maxAbandoned {
+				abandoned := slices.Clone(g.abandoned)
 				r.mu.Unlock()
+				if err := r.waitsForAgent(abandoned...); err != nil {
+					return nil, err
+				}
 				return nil, wire.Errorf(wire.CodeRemoteTimeout, "the server has not answered several earlier attempts, which are still running")
 			}
 			o := &opening{id: id, started: time.Now(), done: make(chan struct{})}
@@ -159,6 +167,9 @@ func (r *Runtime) acquire(ctx context.Context, id string, asked time.Time, limit
 					g.forget()
 				}
 				r.mu.Unlock()
+				if err := r.waitsForAgent(o); err != nil {
+					return nil, err
+				}
 			}
 			return nil, endError(ctx)
 		}
@@ -182,9 +193,13 @@ func (r *Runtime) release(c *call, answered bool) {
 	if len(b.calls) > 0 {
 		return
 	}
-	if b.retired {
+	switch _, hasNone := b.fs.(*noFiles); {
+	case b.retired:
 		r.close(b)
-	} else {
+	case hasNone: // opening it is all that anybody can want, so each use has to do that again
+		r.retire(b.generation)
+		r.tidy(b.generation)
+	default:
 		b.unused.Reset(r.limits.unused)
 	}
 }
@@ -317,11 +332,11 @@ func (r *Runtime) newFs(o *opening) (fs.Fs, error) {
 	switch refused := o.refusal(); {
 	case refused != nil:
 		// Also when a wrapper got along without the refused part or hid the reason.
-		return nil, refused
+		return nil, r.Clean(notAbout(refused, o.id)) // a server on the way can have said something
 	case errors.Is(err, fs.ErrorIsFile):
 		return nil, wire.Errorf(wire.CodeNotAFolder, "the root of the connection is a file")
 	case err != nil:
-		return nil, r.explain(ctx, err, o)
+		return nil, r.explain(context.WithValue(ctx, startedKey{}, o.started), err, o)
 	}
 	o.keepWhatLinksLeadTo(f)
 	return f, nil
@@ -437,6 +452,12 @@ func (o *opening) readsKeys() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.hasReadKeys
+}
+
+func (o *opening) showCertificate() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.showsCertificate = true
 }
 
 func (o *opening) hasCertificate() bool {
@@ -577,6 +598,7 @@ func (o *opening) shutdown() {
 	o.mu.Unlock()
 	slices.Reverse(opened)
 	shutdown(opened)
+	o.releaseWays() // not earlier, because the backends say good-bye to their servers
 }
 
 // shutdownLeftovers closes the backends that wrappers opened only to see whether a path

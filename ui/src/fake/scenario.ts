@@ -13,6 +13,7 @@ const webServer = 'c_a6n3g5z2wq7t'
 const nas = 'c_z3m5x7c2h6fq'
 const team = 'c_7yq4d2xj5mce'
 const work = 'c_d4s8n2k6v9xr'
+const customers = 'c_f3s6w8b5h2kp' // behind a server that refuses the sign-in
 
 /** Gives the fake engine one transfer in every state that the screens have to show. */
 export function addTransfers({ transfers, trash, connections }: FakeEngine): void {
@@ -143,10 +144,12 @@ export function addTransfers({ transfers, trash, connections }: FakeEngine): voi
     target: { connection: nas, path: '' },
   })
   const signedOut = transfers.create({ sources: [local(`${documents}/Budget 2026 (2).xlsx`)], target: { connection: work, path: 'Offers' } })
+  const behind = transfers.create({ sources: [local(`${documents}/Budget 2026.xlsx`)], target: { connection: customers, path: 'Orders' } })
   transfers.step(1)
   started(blocked.id, 0.02)
   started(offline.id, 0.015)
   started(signedOut.id, 0.014)
+  started(behind.id, 0.013)
 
   const running = transfers.create({
     sources: [

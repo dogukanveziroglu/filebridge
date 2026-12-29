@@ -223,6 +223,8 @@ func leadsTo(e wire.ImportEntry, form wire.Provider) []string {
 	}
 	if place == "" {
 		place = strings.Join(e.LeadsTo, ", ")
+	} else if len(e.LeadsTo) > 0 {
+		more = slices.Insert(more, 0, "through: "+strings.Join(e.LeadsTo, ", "))
 	}
 	if e.Root != "" {
 		more = append(more, "folder: "+e.Root)

@@ -591,6 +591,27 @@ func TestAnswersWithoutBody(t *testing.T) {
 	}
 }
 
+// An error can be about a server on the way, and name those that are behind it.
+func TestErrorsNameOtherConnections(t *testing.T) {
+	for _, test := range []struct {
+		method, path string
+		err          *wire.Error
+		status       int
+		want         string
+	}{
+		{http.MethodDelete, "/v1/connections/c_1?force=true", &wire.Error{Code: wire.CodeInUse, Details: &wire.Details{Connections: []string{"c_2", "c_3"}}},
+			http.StatusConflict, `"details":{"connections":["c_2","c_3"]}`},
+		{http.MethodPost, "/v1/connections/c_2/check", &wire.Error{Code: wire.CodeRemoteAuthFailed, Details: &wire.Details{Connection: "c_1"}},
+			http.StatusBadGateway, `"details":{"connection":"c_1"}`},
+	} {
+		f := newFixture()
+		f.err = test.err
+		if w := f.do(test.method, test.path, "", nil); w.Code != test.status || !strings.Contains(w.Body.String(), test.want) {
+			t.Errorf("%s %s: got %d %s, want %d with %s", test.method, test.path, w.Code, w.Body, test.status, test.want)
+		}
+	}
+}
+
 // No answer and no log line holds a stored password, in whatever form the text of a
 // server repeats it.
 func TestSecretsStayInside(t *testing.T) {

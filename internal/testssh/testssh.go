@@ -19,12 +19,15 @@ import (
 	"errors"
 	"hash"
 	"io"
+	"maps"
 	"math"
 	"net"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -46,6 +49,8 @@ type Config struct {
 	// Without it the server keeps its files in memory, below "/", so that names a
 	// local file system would merge or refuse can be tested.
 	Dir string
+	// EndsSession is asked when a client wants files. If it returns true, that session ends at once and without a word.
+	EndsSession func() bool
 	// Program serves the files in Dir in place of this package. It is a real SFTP server that speaks
 	// on its standard input and output, such as the one of OpenSSH; see OpenSSH.
 	Program string
@@ -101,6 +106,17 @@ type Config struct {
 	// IgnoresTimes makes the server say yes to a client that sets the time of a file in memory, and keep
 	// the time of the last write all the same, as some servers do.
 	IgnoresTimes bool
+	// Forward makes the server lead to others. It gets the address that a client asks for, as host:port, and returns the one to
+	// connect to, which a server that lies can choose. With ErrForbidden, the server says that it does not allow the connection,
+	// and with any other error that it cannot reach the address.
+	Forward func(address string) (string, error)
+	// OnlyForwards makes the server refuse sessions, as some that only lead to others do.
+	OnlyForwards bool
+	// Asks makes the server ask this question, and take the password as the answer to it and in no other way.
+	Asks string
+	// AsksMore makes the server ask this question after AuthorizedKey, as those that want a one-time code too. It takes the password
+	// as the answer.
+	AsksMore string
 }
 
 // Fate is what becomes of a request to Program. The zero value lets it through. In all other cases the
@@ -114,6 +130,12 @@ type Fate struct {
 	Done func()
 }
 
+// ErrForbidden is for Config.Forward.
+var ErrForbidden = errors.New("administratively prohibited")
+
+// Anywhere is the usual Config.Forward.
+func Anywhere(address string) (string, error) { return address, nil }
+
 // Server is a running server. It is closed when the test ends.
 type Server struct {
 	t        testing.TB
@@ -126,8 +148,9 @@ type Server struct {
 	mu       sync.Mutex
 	hostKeys []ssh.Signer
 	conns    map[*conn]bool
-	thawed   chan struct{} // open while the server is frozen, else nil
-	silence  int           // how many new connections to ignore
+	sessions map[ssh.Channel]bool // those with files
+	thawed   chan struct{}        // open while the server is frozen, else nil
+	silence  int                  // how many new connections to ignore
 	accepted int
 	logins   int
 	keys     int // how often SetHostKeys was called
@@ -155,6 +178,7 @@ func Start(t testing.TB, cfg Config) *Server {
 		memory:   steadyMemory(cfg.IgnoresTimes),
 		hostKeys: cfg.HostKeys,
 		conns:    make(map[*conn]bool),
+		sessions: make(map[ssh.Channel]bool),
 	}
 	s.files = s.memory
 	if cfg.Links != NoHabit {
@@ -240,6 +264,16 @@ func (s *Server) DropConnections() {
 	defer s.mu.Unlock()
 	for c := range s.conns {
 		_ = c.Close()
+	}
+}
+
+// EndSessions ends all sessions in which clients use files, as if the program that serves them was killed. The connections stay open.
+func (s *Server) EndSessions() {
+	s.mu.Lock()
+	sessions := slices.Collect(maps.Keys(s.sessions))
+	s.mu.Unlock()
+	for _, channel := range sessions {
+		_ = channel.Close() // without the lock, because it writes to the connection
 	}
 }
 
@@ -439,9 +473,22 @@ func (s *Server) accept() {
 	}
 }
 
+var errRefused = errors.New("login refused")
+
+// takesPassword asks a question, and takes the password as the answer.
+func takesPassword(question string) func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+	return func(meta ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+		answers, err := ask("", "", []string{question}, []bool{false})
+		if err == nil && (meta.User() != User || len(answers) != 1 || answers[0] != Password) {
+			err = errRefused
+		}
+		return nil, err
+	}
+}
+
 // sshConfig is called with the lock held.
 func (s *Server) sshConfig() *ssh.ServerConfig {
-	errRefused, keys, allowed := errors.New("login refused"), s.keys, s.cfg.AuthorizedKey
+	keys, allowed := s.keys, s.cfg.AuthorizedKey
 	config := &ssh.ServerConfig{
 		PasswordCallback: func(meta ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 			if s.cfg.OnLogin != nil {
@@ -454,6 +501,9 @@ func (s *Server) sshConfig() *ssh.ServerConfig {
 		},
 		PublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 			if meta.User() == User && allowed != nil && bytes.Equal(key.Marshal(), allowed.Marshal()) {
+				if s.cfg.AsksMore != "" {
+					return nil, &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{KeyboardInteractiveCallback: takesPassword(s.cfg.AsksMore)}}
+				}
 				return nil, nil
 			}
 			return nil, errRefused
@@ -474,6 +524,10 @@ func (s *Server) sshConfig() *ssh.ServerConfig {
 			}
 		},
 	}
+	if s.cfg.Asks != "" {
+		config.PasswordCallback = nil
+		config.KeyboardInteractiveCallback = takesPassword(s.cfg.Asks)
+	}
 	for _, key := range s.hostKeys {
 		config.AddHostKey(key)
 	}
@@ -493,7 +547,11 @@ func (s *Server) serve(c *conn, config *ssh.ServerConfig) {
 	}
 	s.wg.Go(func() { ssh.DiscardRequests(requests) })
 	for newChannel := range channels {
-		if newChannel.ChannelType() != "session" {
+		if newChannel.ChannelType() == "direct-tcpip" && s.cfg.Forward != nil {
+			s.wg.Go(func() { s.forward(c, newChannel) })
+			continue
+		}
+		if newChannel.ChannelType() != "session" || s.cfg.OnlyForwards {
 			_ = newChannel.Reject(ssh.UnknownChannelType, "only sessions")
 			continue
 		}
@@ -505,14 +563,71 @@ func (s *Server) serve(c *conn, config *ssh.ServerConfig) {
 	}
 }
 
+// forward connects a client to another server.
+func (s *Server) forward(c *conn, asked ssh.NewChannel) {
+	var to struct { // RFC 4254, section 7.2
+		Host       string
+		Port       uint32
+		Origin     string
+		OriginPort uint32
+	}
+	err := ssh.Unmarshal(asked.ExtraData(), &to)
+	address := net.JoinHostPort(to.Host, strconv.Itoa(int(to.Port)))
+	if err == nil {
+		address, err = s.cfg.Forward(address)
+	}
+	if errors.Is(err, ErrForbidden) {
+		_ = asked.Reject(ssh.Prohibited, err.Error())
+		return
+	}
+	var far net.Conn
+	if err == nil {
+		far, err = net.Dial("tcp", address)
+	}
+	if err != nil {
+		_ = asked.Reject(ssh.ConnectionFailed, err.Error())
+		return
+	}
+	defer func() { _ = far.Close() }()
+	channel, requests, err := asked.Accept()
+	if err != nil {
+		return
+	}
+	defer func() { _ = channel.Close() }()
+	s.wg.Go(func() { ssh.DiscardRequests(requests) })
+	s.wg.Go(func() {
+		_, _ = io.Copy(far, channel)
+		_ = far.(*net.TCPConn).CloseWrite()
+	})
+	ended := make(chan struct{})
+	defer close(ended)
+	s.wg.Go(func() {
+		select {
+		case <-c.done:
+			_ = far.Close()
+		case <-ended:
+		}
+	})
+	_, _ = io.Copy(channel, far)
+}
+
 func (s *Server) session(channel ssh.Channel, requests <-chan *ssh.Request) {
 	defer func() { _ = channel.Close() }()
 	for req := range requests {
 		switch {
 		case req.Type == "subsystem" && bytes.HasSuffix(req.Payload, []byte("sftp")):
+			if s.cfg.EndsSession != nil && s.cfg.EndsSession() {
+				return
+			}
 			_ = req.Reply(true, nil)
 			s.wg.Go(func() { ssh.DiscardRequests(requests) })
+			s.mu.Lock()
+			s.sessions[channel] = true
+			s.mu.Unlock()
 			s.serveSFTP(channel)
+			s.mu.Lock()
+			delete(s.sessions, channel)
+			s.mu.Unlock()
 			return
 		case req.Type == "exec":
 			_ = req.Reply(true, nil)

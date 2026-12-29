@@ -102,6 +102,12 @@ type Details struct {
 	Challenge *Challenge `json:"challenge,omitempty"`
 	// Transfer is the id of the transfer that is in the way, for in_use.
 	Transfer string `json:"transfer,omitempty"`
+	// Connection is the id of the one that the error is about, if it is not the one that somebody has asked for: a server on the
+	// way there. Connections are those that need this one, for in_use.
+	Connection  string   `json:"connection,omitempty"`
+	Connections []string `json:"connections,omitempty"`
+	// Asked is a question of the server that nobody can answer here, for remote_auth_failed. A new password does not help then.
+	Asked string `json:"asked,omitempty"`
 	// Entry is the key of the one that an import cannot take over, and Line the number of the line that nobody can read.
 	Entry string `json:"entry,omitempty"`
 	Line  int    `json:"line,omitempty"`
@@ -111,6 +117,16 @@ type Details struct {
 func Errorf(code Code, format string, args ...any) *Error {
 	err := fmt.Errorf(format, args...)
 	return &Error{Code: code, Message: err.Error(), cause: errors.Unwrap(err)}
+}
+
+// Cleaned returns the details with clean for what a server has said in them. It does not change d, because errors can be shared.
+func (d *Details) Cleaned(clean func(text string) string) *Details {
+	if d == nil || d.Asked == "" {
+		return d
+	}
+	cleaned := *d
+	cleaned.Asked = clean(d.Asked)
+	return &cleaned
 }
 
 // WithField names the option or parameter the error is about.

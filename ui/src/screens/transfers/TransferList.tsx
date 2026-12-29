@@ -27,7 +27,7 @@ const TransferRow = memo(function TransferRow({ transfer, connections }: { trans
   const ended = hasEnded(transfer)
   const show = ended && failedOf(transfer) > 0 ? 'failed' : null
   // The most important first, because the end can be cut off.
-  const reason = reasonOf(transfer)?.title
+  const reason = reasonOf(transfer, connections)?.title
   const facts = [
     <StatusText key="status" status={statusOf(transfer)} />,
     ...(reason ? [reason] : []),

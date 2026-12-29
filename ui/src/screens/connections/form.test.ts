@@ -77,12 +77,15 @@ test('provider filters work like those of rclone', () => {
 test('required fields come first, and nothing gets lost', () => {
   const sftp = form('sftp')
   const { main, advanced, refused: closed } = sectionsOf(sftp, {})
-  expect(names(main).slice(0, 4)).toEqual(['host', 'user', 'port', 'pass'])
+  // The way to a server stands next to its address, wherever the provider has put it.
+  expect(names(main).slice(0, 5)).toEqual(['host', 'user', 'port', 'jump', 'pass'])
   expect(advanced.every((each) => each.advanced)).toBe(true)
   expect([...main, ...advanced, ...closed].toSorted(byName)).toEqual(sftp.fields.toSorted(byName))
 
   const late = { type: 'x', title: 'X', fields: [made('a'), made('b', { required: true }), made('c', { required: true, advanced: true })] }
   expect(names(sectionsOf(late, {}).main)).toEqual(['b', 'c', 'a'])
+  const without = { ...late, fields: [made('way', { class: 'through' }), ...late.fields] }
+  expect(names(sectionsOf(without, {}).main)).toEqual(['b', 'c', 'a', 'way'])
 })
 
 const byName = (a: Field, b: Field) => a.name.localeCompare(b.name)
@@ -354,6 +357,15 @@ test('it knows whether questions follow, as far as the form says it', () => {
   expect(willAsk(of('pikpak'), {})).toBe(false)
 })
 
+test.each(['ssh', 'sftp'])('the passphrase of a key file can be entered afterwards (%s)', (type) => {
+  const key = { key_file: { value: '/home/me/.ssh/id_ed25519' } }
+  const set = { set: true }
+  for (const options of [key, { ...key, key_file_pass: set }, { ...key, pass: set }]) {
+    // It comes first: whoever types it at once must not send it to the server as a password.
+    expect(names(signInFields(form(type), { options }))).toEqual(['user', 'key_file_pass', 'pass'])
+  }
+})
+
 test('only who signs in and the secrets of a saved connection can be entered again', () => {
   const nas: Connection = {
     id: 'c_a',
@@ -365,11 +377,14 @@ test('only who signs in and the secrets of a saved connection can be entered aga
     created_at: null,
   }
   const sftp = form('sftp')
-  // The password too, although this connection has none yet.
-  expect(names(signInFields(sftp, nas)).toSorted()).toEqual(['key_pem', 'pass', 'user'])
+  // The password and the passphrase too, although this connection has none yet.
+  expect(names(signInFields(sftp, nas)).toSorted()).toEqual(['key_file_pass', 'key_pem', 'pass', 'user'])
   const typed = { user: ' me ', pass: ' secret ', key_pem: '', host: 'evil.example' }
   expect(changesOf(signInFields(sftp, nas), nas, typed)).toEqual({ pass: ' secret ' })
   expect(changesOf(signInFields(sftp, nas), nas, { user: 'you' })).toEqual({ user: 'you' })
+
+  // Without a key, there is nothing that a passphrase could open.
+  expect(names(signInFields(sftp, { options: { user: { value: 'me' }, pass: { set: true } } }))).toEqual(['user', 'pass'])
 
   // The account of B2 is the id of its key. For Azure, the server is named after it.
   const fields = [made('account'), made('key', { class: 'secret' })]

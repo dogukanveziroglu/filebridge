@@ -205,7 +205,7 @@ func field(provider string, o *fs.Option) wire.Field {
 	f := wire.Field{
 		Name:        o.Name,
 		Kind:        kind(provider, o, class),
-		Help:        o.Help,
+		Help:        strings.Replace(o.Help, oldKeysOnly, "", 1),
 		Default:     defaultValue(o),
 		Required:    required(provider, o),
 		Advanced:    o.Advanced || o.Hide&fs.OptionHideConfigurator != 0,
@@ -219,6 +219,9 @@ func field(provider string, o *fs.Option) wire.Field {
 	for _, e := range o.Examples {
 		f.Choices = append(f.Choices, wire.Choice{Value: e.Value, Help: e.Help, Provider: e.Provider})
 	}
+	if class == policy.Through {
+		f.Accepts = []string{"sftp", "ssh"}
+	}
 	switch f.Kind {
 	case wire.KindChoice:
 		f.OnlyChoices = true
@@ -229,9 +232,16 @@ func field(provider string, o *fs.Option) wire.Field {
 	return f
 }
 
+// oldKeysOnly is in rclone's help for the passphrase of an SSH key. It is wrong: the library opens both formats, and ssh-keygen
+// writes the new one.
+const oldKeysOnly = `
+
+Only PEM encrypted key files (old OpenSSH format) are supported. Encrypted keys
+in the new OpenSSH format can't be used.`
+
 // kind maps rclone's option types. Everything secret is masked, not only passwords.
 func kind(provider string, o *fs.Option, class policy.Class) wire.Kind {
-	if class == policy.Reference {
+	if class == policy.Reference || class == policy.Through {
 		return wire.KindConnectionRef
 	}
 	switch o.Default.(type) {

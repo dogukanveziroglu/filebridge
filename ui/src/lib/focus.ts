@@ -7,6 +7,19 @@ export function focusTitle(box: HTMLElement | null): void {
 }
 
 /**
+ * Whether somebody works elsewhere by now than at `place`. A late answer must not take the focus from there, or the rest of what
+ * is typed ends up in another field. The title has the focus only because what had it before has gone away.
+ */
+export function isElsewhere(place: Element | null | undefined): boolean {
+  const focused = document.activeElement
+  return !isNowhere(focused) && (isNowhere(place) || !place.contains(focused))
+}
+
+function isNowhere(element: Element | null | undefined): element is null | undefined {
+  return !element || element === document.body || element.tagName === 'H1'
+}
+
+/**
  * Finds a new place for the focus when the element that has it goes away. It would fall to the
  * page as a whole otherwise, and whoever works with the keys would have to start from the top.
  * `next` gets the element that is now where the old one was.

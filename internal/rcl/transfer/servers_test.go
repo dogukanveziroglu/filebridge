@@ -59,6 +59,37 @@ func trusted(t testing.TB, config testssh.Config) *target {
 	return onDisk(t, connect(t, "sftp", config.Dir, options), config.Dir)
 }
 
+// openSSHBehind is the same server behind another one.
+func openSSHBehind(t testing.TB) *target {
+	t.Helper()
+	to := openSSH(t, nil)
+	putBehind(t, to.id)
+	return to
+}
+
+// putBehind makes the way to an SFTP server lead over another server, which it returns.
+func putBehind(t testing.TB, id string) *testssh.Server {
+	t.Helper()
+	key := testssh.NewKey(t, ssh.KeyAlgoED25519)
+	gate := testssh.Start(t, testssh.Config{Forward: testssh.Anywhere, OnlyForwards: true, HostKeys: []ssh.Signer{key}})
+	options := gate.Options()
+	options["pass"] = obscure.MustObscure(options["pass"])
+	c, err := connections.Connection(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := net.JoinHostPort(c.Options["host"], c.Options["port"])
+	trusted, _, err := connections.TrustedKey(address)
+	trusted.Address = address + " via " + gate.Addr()
+	if err := errors.Join(err, connections.Trust(trusted), connections.Trust(store.TrustedKey{
+		Address: gate.Addr(), Type: key.PublicKey().Type(),
+		Key: base64.StdEncoding.EncodeToString(key.PublicKey().Marshal()),
+	}), connections.SetOption(id, "jump", connect(t, "ssh", "", options))); err != nil {
+		t.Fatal(err)
+	}
+	return gate
+}
+
 // smbd is one Samba server for all tests, with the shares data, veto and clean. The second one refuses
 // names that start with a dot. The third one hides some names, and deletes a folder together with what
 // it hides in it.

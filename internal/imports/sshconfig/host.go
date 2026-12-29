@@ -14,6 +14,7 @@ type host struct {
 	name         string
 	lower        string            // the name in lower case
 	address      string            // "" if only ssh could tell it
+	user         string            // the same
 	port         string            // "" if it is none
 	values       map[string]string // of each setting, the first one that fits
 	keys         []string          // all of them count, as they stand there
@@ -23,6 +24,7 @@ type host struct {
 	second       bool     // this is the second pass
 	full         []string // in the second pass, what ssh can have found as the full name, beside the address
 	anyName      bool     // it can also have found any other name
+	way          way
 }
 
 // block says whether the lines after a Host or Match line count.
@@ -39,8 +41,21 @@ const (
 	yes
 )
 
-func (r *reader) resolve(name string) *host {
-	h := &host{name: name, lower: strings.ToLower(name), values: map[string]string{}}
+// resolve returns the same host for the same question: many servers can stand behind one.
+func (r *reader) resolve(to hop) *host {
+	if h := r.hosts[to]; h != nil {
+		return h
+	}
+	h := &host{name: to.name, lower: strings.ToLower(to.name), values: map[string]string{}}
+	r.hosts[to] = h
+	for key, value := range map[string]string{"user": strings.ReplaceAll(to.user, "%", "%%"), "port": to.port, "proxyjump": to.jump} {
+		if value != "" {
+			h.values[key] = value
+		}
+	}
+	if to.key != "" {
+		h.keys = []string{to.key}
+	}
 	h.address = r.address(h)
 	all := func() {
 		r.apply(h, r.lines, block{answer: yes})
@@ -53,12 +68,15 @@ func (r *reader) resolve(name string) *host {
 		// ssh reads everything once more, with the address in the place of the name, also for Host. What it has already stays.
 		h.values["hostname"] = strings.ReplaceAll(h.address, "%", "%%")
 		h.second = true
-		if looks {
+		// Behind another server or a program, ssh looks for the full name only if somebody wants that in any case.
+		if isDirect := !set(h.values["proxyjump"]) && !set(h.values["proxycommand"]); looks && (isDirect || strings.EqualFold(canonical, "always")) {
 			h.findNames()
 		}
 		all()
 	}
 	h.port = port(h.values["port"])
+	h.user, _ = r.fill(cmp.Or(h.values["user"], strings.ReplaceAll(r.User, "%", "%%")), h, "r")
+	h.way = r.way(h)
 	return h
 }
 

@@ -25,6 +25,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/config/configmap"
 	"github.com/rclone/rclone/fs/config/obscure"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -53,6 +54,14 @@ func newUserKey(t *testing.T) userKey {
 func (k userKey) file(t *testing.T, passphrase string) string {
 	t.Helper()
 	block, err := ssh.MarshalPrivateKey(k.private, "")
+	if keygen, lookErr := exec.LookPath("ssh-keygen"); lookErr == nil && err == nil && passphrase != "" {
+		// The library makes a key that takes a second to open with the race detector, and longer if there are many at the same time.
+		path := keyFile(t, pem.EncodeToMemory(block), ssh.MarshalAuthorizedKey(k.signer.PublicKey()))
+		if out, err := exec.Command(keygen, "-q", "-p", "-a", "1", "-P", "", "-N", passphrase, "-f", path).CombinedOutput(); err != nil {
+			t.Fatalf("ssh-keygen: %v, %s", err, out)
+		}
+		return path
+	}
 	if passphrase != "" {
 		block, err = ssh.MarshalPrivateKeyWithPassphrase(k.private, "", []byte(passphrase))
 	}
@@ -242,6 +251,14 @@ func TestKeyWithoutItsCertificate(t *testing.T) {
 				t.Errorf("%d attempts at the server, want %d", n, one.logins)
 			}
 		})
+	}
+
+	// The same address behind another server is another one.
+	options := configmap.Simple{"host": "nas.example", "key_file": id, "pubkey_file": certFile}
+	direct := usedCertificate(options)
+	options[jumpOption] = "c_gate"
+	if direct == "" || direct == usedCertificate(options) {
+		t.Errorf("what a server takes counts for another one too: %q", direct)
 	}
 
 	// Some servers shut a computer out after a few refusals, so the same one does not come again and again.
@@ -439,7 +456,7 @@ func TestRefusalWhileOthersWork(t *testing.T) {
 	}
 }
 
-// The same with the server of OpenSSH.
+// The same with the server of OpenSSH, for a connection with files and for the way to another server.
 func TestCertificateAtOpenSSH(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("elsewhere, sshd wants to be started by the system")
@@ -480,8 +497,8 @@ func TestCertificateAtOpenSSH(t *testing.T) {
 		{"one-try-for-each-connection", keys + "MaxAuthTries 1\n", true, 1},
 		{"too-many-tries", "AuthorizedKeysFile none\nMaxAuthTries 1\n", false, 2},
 	} {
-		t.Run(one.name, func(t *testing.T) {
-			r, s := testRuntime(t, nil)
+		check := func(t *testing.T, typ string) {
+			r, s := testRuntime(t, func(l *limits) { l.ways.Unused = time.Millisecond }) // the log ends with the last connection
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
@@ -514,7 +531,7 @@ func TestCertificateAtOpenSSH(t *testing.T) {
 				return err == nil
 			})
 			_ = s.Trust(store.TrustedKey{Address: address, Type: host.signer.PublicKey().Type(), Key: base64.StdEncoding.EncodeToString(host.signer.PublicKey().Marshal())})
-			_, err = r.List(t.Context(), s.add("c_nas", "sftp", map[string]string{"host": "127.0.0.1", "port": port, "user": me.Username, "key_file": id, "pubkey_file": certFile}), "")
+			err = openOnly(r, s.add("c_nas", typ, map[string]string{"host": "127.0.0.1", "port": port, "user": me.Username, "key_file": id, "pubkey_file": certFile}))
 			r.Invalidate("c_nas")
 			if one.works && err != nil {
 				t.Errorf("refused: %v", err)
@@ -527,6 +544,8 @@ func TestCertificateAtOpenSSH(t *testing.T) {
 			if n := strings.Count(log.String(), "Failed publickey for "); n != one.refused {
 				t.Errorf("the server has refused %d times, want %d:\n%s", n, one.refused, log)
 			}
-		})
+		}
+		t.Run(one.name, func(t *testing.T) { check(t, "sftp") })
+		t.Run(one.name+"-on-the-way", func(t *testing.T) { check(t, onlyAWay) })
 	}
 }

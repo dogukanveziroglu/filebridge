@@ -479,7 +479,7 @@ export function waitsForTarget({ state, reason, target }: Transfer): boolean {
 }
 
 /** Why a transfer waits. Null if it does not wait. */
-export function reasonOf(transfer: Transfer): Reason | null {
+export function reasonOf(transfer: Transfer, connections: Connections = null): Reason | null {
   const { state, reason } = transfer
   if (state !== 'waiting') return null
   if (reason === null) return { title: 'The engine gave no reason', message: '', next: '' }
@@ -492,7 +492,7 @@ export function reasonOf(transfer: Transfer): Reason | null {
     const stay = unsettledOf(transfer) === null ? ': originals that have not gone yet stay where they are.' : '. The warning says where to look for an original that is on its way.'
     return { title, message, next: `${back} If it does not come back, do what the reason says, or cancel the move${stay}` }
   }
-  return { title: errorTitle(reason), message, next: nextStep(reason) }
+  return { title: errorTitle(reason, connections), message, next: nextStep(reason) }
 }
 
 function nextStep(reason: ErrorPayload): string {
@@ -503,6 +503,10 @@ function nextStep(reason: ErrorPayload): string {
     case 'trust_required':
       return 'Look at the server key and decide whether you trust it.'
     case 'remote_auth_failed':
+      if (reason.details?.asked !== undefined) return 'filebridge cannot answer such a question yet. It goes on after a sign-in without one, for example with another user name.'
+      if (reason.details?.connection !== undefined) {
+        return 'Correct its sign-in, for example if its password was changed or its key has a passphrase. Then the transfer goes on by itself, and so does everything else that goes through this server.'
+      }
       return 'If the password was changed at the server, enter the new one under Connections. If a service has ended the sign-in, sign in again there. Then the transfer goes on by itself.'
     case 'store_locked':
     case 'store_wrong_key':

@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '../../components/Button'
-import { ErrorPanel } from '../../components/ErrorPanel'
 import { Checkbox, TextField } from '../../components/Field'
 import { toast } from '../../components/Toast'
-import { type EngineError, errorTitle, fromPayload, isUnsure, toEngineError } from '../../engine/errors'
+import { type EngineError, errorTitle, fromPayload, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
+import { isOnlyAWay } from '../../engine/jump'
 import { takesClient, usesBrowser } from '../../engine/signin'
 import type { Connection, Draft, Field, NewDraft, Provider } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
+import { isElsewhere } from '../../lib/focus'
 import { plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
 import styles from './ConnectionForm.module.css'
@@ -17,6 +18,7 @@ import {
   emptyDraft,
   isChanged,
   isRequired,
+  isWay,
   keyOf,
   lacksClientSecret,
   needsConnection,
@@ -34,8 +36,10 @@ import {
   willAsk,
   withValue,
 } from './form'
+import { SaveError } from './SaveError'
 import { SignInSteps } from './SignInSteps'
 import { labelOf, refusedBecause, shortName } from './texts'
+import { Through } from './Through'
 import { type DraftKeeper, unseen } from './useDraftKeeper'
 
 // What an empty "Folder" means differs, and a wrong guess ends in a confusing error.
@@ -57,6 +61,7 @@ export function ConnectionForm({
   replaced,
   drafts,
   onCreated,
+  onAdded,
   onDone,
   onCancel,
 }: {
@@ -69,6 +74,8 @@ export function ConnectionForm({
   drafts: DraftKeeper
   /** At once, also when the user has left the page meanwhile. */
   onCreated: (id: string) => void
+  /** A server on the way to this one was saved. The page stays. */
+  onAdded: (id: string) => void
   /** Leaves the page. */
   onDone: () => void
   onCancel: () => void
@@ -110,11 +117,14 @@ export function ConnectionForm({
 
   // Not after every change of a field, so only when there are new problems from a try to save.
   const [tries, setTries] = useState(0)
+  const mayMove = useRef(true)
   useLayoutEffect(() => {
-    if (tries > 0) element.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
+    if (tries > 0 && mayMove.current) element.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
   }, [tries])
 
-  const refuse = (found: Problems) => {
+  /** Leads to the first problem. After an answer, `from` is what had the focus when the engine was asked. */
+  const refuse = (found: Problems, from = document.activeElement) => {
+    mayMove.current = !isElsewhere(from)
     setProblems(found)
     setTries((n) => n + 1)
   }
@@ -157,6 +167,7 @@ export function ConnectionForm({
 
   const save = async () => {
     if (busy) return
+    const from = document.activeElement
     setError(null)
     const found = problemsOf(form, { label, root, values }, shared)
     const told = problems['client_secret'] === secretIsMissing
@@ -181,7 +192,7 @@ export function ConnectionForm({
       const failure = toEngineError(err)
       const place = placeOf(failure, form, values)
       if (place === null) setError(failure)
-      else refuse({ [place]: problemText(failure) })
+      else refuse({ [place]: problemText(failure) }, from)
       return
     }
     if (draft.state === 'done' && draft.connection !== null) {
@@ -235,19 +246,23 @@ export function ConnectionForm({
     )
   }
 
-  const control = (field: Field) => (
-    <FieldControl
-      key={keyOf(field)}
-      field={field}
-      variant={variant}
-      onlyChoices={field === variantField(form)}
-      required={isRequired(form, field)}
-      value={values[keyOf(field)]}
-      problem={problems[keyOf(field)]}
-      note={secrets.includes(field) && !values[keyOf(field)] ? 'Enter it again.' : undefined}
-      onChange={change}
-    />
-  )
+  const control = (field: Field) => {
+    const common = { field, value: values[keyOf(field)], problem: problems[keyOf(field)], onChange: change }
+    if (isWay(field)) {
+      return <Through key={keyOf(field)} {...common} host={values['host']} except={replaces?.id} onAdded={onAdded} />
+    }
+    return (
+      <FieldControl
+        key={keyOf(field)}
+        {...common}
+        variant={variant}
+        onlyChoices={field === variantField(form)}
+        required={isRequired(form, field)}
+        note={secrets.includes(field) && !values[keyOf(field)] ? 'Enter it again.' : undefined}
+      />
+    )
+  }
+  const onlyAWay = isOnlyAWay(form)
   const asks = willAsk(form, values)
   return (
     <form
@@ -263,6 +278,12 @@ export function ConnectionForm({
         <Notice title="Google Photos only gives back what filebridge has put there">
           Google does not let other programs read the rest of your photos. What you upload is kept in full size and counts
           towards the storage of your Google account.
+        </Notice>
+      )}
+      {onlyAWay && (
+        <Notice title="This server only leads to others">
+          filebridge signs in there and goes on to your other servers from there. To see the files of the server itself, add it as SFTP:
+          that can lead to others too.
         </Notice>
       )}
       {replaces && (
@@ -288,16 +309,18 @@ export function ConnectionForm({
       />
       {ownClient && <OwnClient form={form} shared={shared} onShared={setShared} control={control} />}
       {main.map(control)}
-      <TextField
-        label="Folder"
-        hint={rootHints[form.type] ?? 'Where the connection begins. Empty for the start that the provider sets.'}
-        value={root}
-        error={problems['root']}
-        onChange={(value) => {
-          setRoot(value)
-          setProblems((all) => without(all, 'root'))
-        }}
-      />
+      {!onlyAWay && (
+        <TextField
+          label="Folder"
+          hint={rootHints[form.type] ?? 'Where the connection begins. Empty for the start that the provider sets.'}
+          value={root}
+          error={problems['root']}
+          onChange={(value) => {
+            setRoot(value)
+            setProblems((all) => without(all, 'root'))
+          }}
+        />
+      )}
       <Advanced
         fields={advanced}
         refused={refused}
@@ -460,24 +483,6 @@ function without(problems: Problems, key: string): Problems {
 function problemText(error: EngineError): string {
   const text = sentence(error.message)
   return error.code === 'option_denied' ? `${text} Nothing was saved.` : text
-}
-
-function SaveError({ error }: { error: EngineError }) {
-  return (
-    <div ref={show} className={styles['failure']}>
-      <ErrorPanel error={error} title={error.code === 'in_use' ? 'The sign-in cannot begin' : undefined} />
-      <p className={styles['muted']}>
-        {isUnsure(error)
-          ? 'It is not certain whether the connection was saved. Look at the list before you try again.'
-          : 'Nothing was saved, and what you have entered is still here.'}
-      </p>
-    </div>
-  )
-}
-
-/** A long form can be scrolled so far that the answer to the button would be out of sight. */
-function show(element: HTMLElement | null) {
-  element?.scrollIntoView({ block: 'nearest' })
 }
 
 function Notice({ title, children }: { title: string; children: React.ReactNode }) {

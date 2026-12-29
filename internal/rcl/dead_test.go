@@ -1,24 +1,32 @@
 package rcl
 
 import (
+	"context"
 	"net"
 	"os"
 	"reflect"
+	"sync"
 	"syscall"
 	"testing"
 
+	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/backend/ftp"
 	"github.com/rclone/rclone/backend/local"
+	"github.com/rclone/rclone/backend/sftp"
 	"github.com/rclone/rclone/backend/smb"
 	"github.com/rclone/rclone/fs"
 )
 
-// setPool gives an FTP or an SMB backend as many connections that nobody uses. Nothing can be sent on them.
+// setPool gives an FTP, SFTP or SMB backend as many connections that nobody uses. Nothing can be sent on them.
 func setPool(f fs.Fs, connections int) {
 	pool := reflect.ValueOf(f).Elem().FieldByName("pool")
-	reflect.NewAt(pool.Type(), pool.Addr().UnsafePointer()).Elem().Set(reflect.MakeSlice(pool.Type(), connections, connections))
+	content := reflect.MakeSlice(pool.Type(), connections, connections)
+	for i := range connections {
+		content.Index(i).Set(reflect.New(pool.Type().Elem().Elem()))
+	}
+	reflect.NewAt(pool.Type(), pool.Addr().UnsafePointer()).Elem().Set(content)
 }
 
 func TestAskAgain(t *testing.T) {
@@ -39,7 +47,7 @@ func TestAskAgain(t *testing.T) {
 	} {
 		// The second one is as below crypt, and the third as with combine.
 		for kind, backends := range map[string][]fs.Fs{
-			"ftp": {&ftp.Fs{}}, "smb below another": {&smb.Fs{}, &local.Fs{}}, "two": {&ftp.Fs{}, &smb.Fs{}},
+			"ftp": {&ftp.Fs{}}, "sftp": {&sftp.Fs{}}, "smb below another": {&smb.Fs{}, &local.Fs{}}, "two": {&ftp.Fs{}, &smb.Fs{}},
 		} {
 			o, asked := &opening{opened: backends}, 0
 			set := func() {
@@ -64,5 +72,70 @@ func TestAskAgain(t *testing.T) {
 				t.Errorf("%s, %s: the server was asked %d times, want %d", name, kind, asked, test.asked)
 			}
 		}
+	}
+}
+
+// The files of an SSH server end before its connection does, for good or only for a moment. Until rclone knows of it, it gives out what is
+// left of the connection. A question is asked again then, and work that can change something is not.
+func TestFilesEndBeforeTheConnection(t *testing.T) {
+	const lists = 3
+	r, s := testRuntime(t, nil)
+	var together sync.WaitGroup // so that each list needs a connection of its own
+	together.Add(lists)
+	arrive := make(chan struct{}, lists)
+	server := trustedServer(t, s, "c_1", testssh.Config{OnList: func(string) {
+		select {
+		case arrive <- struct{}{}:
+			together.Done()
+			together.Wait()
+		default: // a later one
+		}
+	}})
+	server.WriteFile("/hello.txt", "hello")
+	var wg sync.WaitGroup
+	for range lists {
+		wg.Go(func() {
+			if _, err := r.List(t.Context(), "c_1", ""); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := server.Connections(); n != lists || server.OpenConnections() != lists {
+		t.Fatalf("%d connections for %d lists", n, lists)
+	}
+	server.EndSessions()
+	asked := 0
+	err := r.Use(t.Context(), []string{"c_1"}, func(ctx context.Context, b []*Backend) error {
+		asked++
+		return b[0].Fs.Mkdir(ctx, "new")
+	})
+	if wantCode(t, err, wire.CodeRemoteUnreachable); asked != 1 {
+		t.Errorf("work that changes something was done %d times", asked)
+	}
+	wantFile(t, r, "c_1") // over the two that are left
+	if n := server.Connections(); n != lists+1 {
+		t.Errorf("%d new connections for one list", n-lists)
+	}
+}
+
+// If rclone knows of the end of a connection, the next question opens another one at once. What comes of that is the answer, and nobody
+// waits for a second try.
+func TestKnownEndOfAConnection(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	server := trustedServer(t, s, "c_1", testssh.Config{})
+	server.WriteFile("/hello.txt", "hello")
+	wantFile(t, r, "c_1")
+	r.mu.Lock()
+	o := r.generations["c_1"].current.opening
+	r.mu.Unlock()
+	if n := inPool(o); n != 1 {
+		t.Fatalf("%d connections after the first list", n)
+	}
+	server.DropConnections()
+	eventually(t, "rclone to notice the end", func() bool { return inPool(o) == 0 })
+	wantFile(t, r, "c_1")
+	if n := server.Connections(); n != 2 || inPool(o) != 1 {
+		t.Errorf("%d connections for two lists, %d in the pool", n, inPool(o))
 	}
 }

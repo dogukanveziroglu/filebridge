@@ -93,10 +93,11 @@ func TestTakeOverFromRcloneAndSSH(t *testing.T) {
 	step("", filepath.Join(settings, ".ssh", "config"), 0, "", "import")
 	step("", conf, 0, "", "import", "rclone", "--preview")
 	step("", ssh.FingerprintSHA256(host.PublicKey()), 0, "", "import", "ssh", "--preview")
-	step("wrong\n", "does not open the key", 1, "", "import", "ssh", "--only", "nas")
-	step(passphrase+"\n", "nas", 0, "nas", "import", "ssh", "--only", "nas")
+	step(passphrase+"\n", "nas needs the passphrase of its key. ", 1, "", "import", "ssh", "--only", "nas")
+	step("wrong\n", "does not open the key", 1, "", "import", "ssh", "--only", "nas", "--secret", "nas:key_file_pass")
+	step(passphrase+"\n", "nas", 0, "nas", "import", "ssh", "--only", "nas", "--secret", "nas:key_file_pass")
 	step("", "a.txt", 0, "nas", "ls", ids["nas"]+":folder") // without a question about the key of the server
-	step(testssh.Password+"\n", "box", 0, "box nas", "import", "rclone", "--only", "box")
+	step(testssh.Password+"\n", "box", 0, "box nas", "import", "rclone", "--only", "box", "--secret", "box:pass")
 	step("", "", 0, "box nas", "import", "ssh", "--only", "nas")
 
 	e.process.Process.Signal(syscall.SIGKILL)

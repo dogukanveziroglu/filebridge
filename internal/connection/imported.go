@@ -26,8 +26,15 @@ func (s *Service) Show(typ string, options map[string]string) map[string]wire.Op
 }
 
 // AddAll saves connections whose options are in the form of the store already, and the server keys that
-// the user trusts with them. All of them are there afterwards, or none.
+// the user trusts with them. All of them are there afterwards, or none. One can lead through another one of them.
 func (s *Service) AddAll(all []store.Connection, keys []store.TrustedKey) ([]wire.Connection, error) {
+	s.saving.Lock()
+	defer s.saving.Unlock()
+	for _, c := range all {
+		if err := s.checkWay(c, all...); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.store.AddAll(all, keys); err != nil {
 		return nil, err
 	}

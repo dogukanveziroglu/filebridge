@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useRef } from 'react'
 import { linkTo, navigate } from '../../app/router'
 import { Name } from '../../components/Name'
 import { Tabs } from '../../components/Tabs'
-import { canSignInAgain, hasPassword, needsOtherClient } from '../../engine/signin'
+import { canSignInAgain, hasPassword, needsOtherClient, repairOf } from '../../engine/signin'
 import type { Connection, Transfer } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { useKeptFocus } from '../../lib/focus'
@@ -32,7 +32,7 @@ export function TransferDetail({
   useEffect(() => heading.current?.focus(), [])
 
   const { id, scanned, warnings, created_at, finished_at, on_conflict } = transfer
-  const reason = reasonOf(transfer)
+  const reason = reasonOf(transfer, connections)
   return (
     <div ref={box} className={styles['detail']}>
       <header>
@@ -62,7 +62,7 @@ export function TransferDetail({
             <h2>{reason.title}</h2>
             {reason.message && <p className="server-text">{reason.message}</p>}
             {reason.next && <p>{reason.next}</p>}
-            {transfer.reason?.code === 'remote_auth_failed' && <SignInLinks transfer={transfer} connections={connections} />}
+            {transfer.reason?.code === 'remote_auth_failed' && transfer.reason.details?.asked === undefined && <SignInLinks transfer={transfer} connections={connections} />}
           </div>
         )}
         {transfer.state === 'paused' && pauseNote(transfer) && <p>{pauseNote(transfer)}</p>}
@@ -102,10 +102,18 @@ export function TransferDetail({
 }
 
 /**
- * Where the user can sign in. Which connection was refused does not stand in the transfer, so each one that can sign in
+ * Where the user can sign in. The reason names only a server on the way to a connection. Otherwise each one that can sign in
  * again has a link, and the page with all of them is for passwords.
  */
 function SignInLinks({ transfer, connections }: { transfer: Transfer; connections: readonly Connection[] | null }) {
+  const between = connections?.find(({ id }) => id === transfer.reason?.details?.connection)
+  if (between) {
+    return (
+      <p className={styles['links']}>
+        <a {...linkTo('connections', { password: between.id })}>{repairOf(between)}</a>
+      </p>
+    )
+  }
   const used = connectionsOf(transfer)
   const others = connections?.filter(({ id, built_in: builtIn }) => used.has(id) && !builtIn) ?? []
   const again = others.filter(canSignInAgain)

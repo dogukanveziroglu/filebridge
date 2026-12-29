@@ -8,7 +8,7 @@ import { keyTypeName } from '../../lib/fingerprint'
 import { plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
 import styles from './Import.module.css'
-import { canChoose, canUseAgent, type Choices, hasCertificate, lockedKeyOf, ownNeedsOf, serverKeyOf, withEntry, withMember, worthSeeing } from './imports'
+import { canChoose, canUseAgent, choose, type Choices, hasCertificate, isServer, lockedKeyOf, ownNeedsOf, serverKeyOf, withEntry, withMember, worthSeeing } from './imports'
 import { fileName, hintOf, notesOf, plain, sameText, someOf } from './importWords'
 import { labelOf, serverOf, shownValue } from './texts'
 
@@ -54,7 +54,8 @@ export const ImportRow = memo(function ImportRow({
   const change = (update: (all: Choices) => Choices) => onChange({ entry: key }, update)
   const name = visibleText(label?.trim() || entry.label)
   const server = serverOf(entry)
-  const leads = entry.leads_to.length > 0 ? `leads to ${someOf(entry.leads_to)}` : ''
+  // For a server on the way, there is a note.
+  const leads = entry.leads_to.length > 0 && !isServer(type) ? `leads to ${someOf(entry.leads_to)}` : ''
   const where = [type && provider, server, root].filter(Boolean).map(visibleText).concat(leads || [])
   const file = lockedKeyOf(entry)
   const wrong = problems?.['']
@@ -80,7 +81,7 @@ export const ImportRow = memo(function ImportRow({
           checked={chosen}
           aria-invalid={wrong ? true : undefined}
           aria-errormessage={wrong ? message : undefined}
-          onChange={(on) => change((all) => ({ ...all, chosen: withEntry(all.chosen, key, on) }))}
+          onChange={(on) => change((all) => choose(preview, all, [entry], on))}
         />
       ) : (
         <div className={styles['blocked']}>

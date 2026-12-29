@@ -7,7 +7,7 @@
   border-bottom: 1px solid var(--line);
 }
 
-/* It only gets the focus after it was added; its buttons show their own. */
+/* It only gets the focus after it was added, or when a button in it is gone; its buttons show their own. */
 .row:focus {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -94,6 +94,12 @@
   color: var(--text-muted);
 }
 
+/* The name of a connection can be in it. */
+.again button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .settings summary {
   width: fit-content;
   color: var(--text-muted);
@@ -130,6 +136,12 @@
 
   .what {
     grid-column: 2 / -1;
+  }
+
+  /* On one line, there would be nothing left of the folder and of the way. */
+  .where {
+    flex-wrap: wrap;
+    row-gap: 0;
   }
 
   .state {

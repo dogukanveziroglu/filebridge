@@ -50,7 +50,9 @@ type fakeEngine struct {
 	forced      bool   // by the last Delete
 	path        string // of the last listing
 	listing     wire.Listing
-	challenge   *wire.Challenge // open, until Trust answers it
+	challenge   *wire.Challenge   // open, until Trust answers it
+	challenges  []*wire.Challenge // that come one after the other when that one is answered
+	between     map[string]string // the connections that challenges are about, by their ids, if it is a server on the way
 	decision    string
 	noScreens   bool
 	typ         string                   // of every connection; empty is sftp
@@ -67,6 +69,7 @@ type fakeEngine struct {
 	noList      error // the answer of Files, if set
 	server      *httptest.Server
 	options     map[string]wire.OptionValue // of the saved connections
+	listed      []wire.Connection           // in place of all of that
 }
 
 func (f *fakeEngine) Engine() wire.Engine {
@@ -97,10 +100,18 @@ func (f *fakeEngine) Provider(typ string) (wire.Provider, error) {
 }
 
 func (f *fakeEngine) List() ([]wire.Connection, error) {
+	if f.listed != nil {
+		return f.listed, nil
+	}
 	return []wire.Connection{{ID: "c_1", Label: "evil\x1b[2J\u202e", Type: "sftp", Root: "/srv"}}, nil
 }
 
 func (f *fakeEngine) Get(id string) (wire.Connection, error) {
+	for _, c := range f.listed {
+		if c.ID == id {
+			return c, nil
+		}
+	}
 	return wire.Connection{ID: id, Label: "NAS", Type: cmp.Or(f.typ, "sftp"), Options: f.options}, f.lost
 }
 
@@ -134,7 +145,7 @@ func (f *fakeEngine) Files(_ context.Context, _, path string) (wire.Listing, err
 	f.path = path
 	if f.challenge != nil {
 		return wire.Listing{}, &wire.Error{Code: wire.CodeTrustRequired, Message: "the server key is not trusted",
-			Details: &wire.Details{Challenge: f.challenge}}
+			Details: &wire.Details{Challenge: f.challenge, Connection: f.between[f.challenge.ID]}}
 	}
 	return f.listing, f.noList
 }
@@ -160,6 +171,9 @@ func (f *fakeEngine) Trust(_ context.Context, id, decision string) error {
 			Details: &wire.Details{Challenge: f.challenge}}
 	}
 	f.challenge = nil
+	if len(f.challenges) > 0 {
+		f.challenge, f.challenges = f.challenges[0], f.challenges[1:]
+	}
 	return nil
 }
 

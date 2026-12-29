@@ -3,6 +3,7 @@ import { navigate, useQuery } from '../../app/router'
 import type { Sort } from '../../components/VirtualList'
 import { type Folder, type FolderView, useFolder } from '../../engine/folder'
 import { useConnections, useEngineState, useTransfers } from '../../engine/hooks'
+import { isOnlyAWay } from '../../engine/jump'
 import type { Connection, Location, Transfer } from '../../engine/types'
 import { isWithin } from '../../lib/paths'
 import { copiesFiles, unsettledOf } from '../transfers/words'
@@ -70,7 +71,7 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
   const [selection, setSelection] = useState({ place: '', keys: nothing, all: false })
 
   // The address says where the pane is. Without it, the pane is where it was before.
-  const first = side === 'left' ? connections?.[0] : (connections?.find((each) => !each.built_in) ?? connections?.[0])
+  const first = side === 'left' ? connections?.[0] : (connections?.find((each) => !each.built_in && !isOnlyAWay(each)) ?? connections?.[0])
   const asked = readPlace(query.get(side)) ?? placeAt(trail) ?? (first ? startOf(first) : null)
   const here = asked && placeText(asked)
   // The same object as long as it is the same place.

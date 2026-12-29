@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -101,6 +102,7 @@ func newDisk(t *testing.T) *disk {
 		os.Symlink("nowhere", filepath.Join(d.folder, "dead link")),
 		d.connections.Add(store.Connection{ID: "c_home", Type: "local", Root: d.home}),
 		d.connections.Add(store.Connection{ID: "c_server", Type: "sftp", Root: "/"}),
+		d.connections.Add(store.Connection{ID: "c_way", Label: "gate", Type: "ssh"}),
 		d.connections.Add(store.Connection{ID: "c_shares", Type: "smb"}),
 		d.connections.Add(store.Connection{ID: "c_share", Type: "smb", Root: "/music/"}),
 	); err != nil {
@@ -511,6 +513,38 @@ func TestEraseLeavesPlaces(t *testing.T) {
 	if ended, err = d.erase(t, r, at(bin), ".local", "docs"); err != nil || ended[".local"] == nil || ended["docs"] != nil {
 		t.Errorf("a link to the home folder: %v, %v", ended, err)
 	}
+}
+
+// One transfer can move a link and the file that it leads to at the same moment.
+func TestLinkWhoseEndMoves(t *testing.T) {
+	folder := t.TempDir()
+	end, other, link := filepath.Join(folder, "a.txt"), filepath.Join(folder, "b.txt"), filepath.Join(folder, "link")
+	if err := errors.Join(os.WriteFile(end, nil, 0o600), os.Symlink("a.txt", link)); err != nil {
+		t.Fatal(err)
+	}
+	over := make(chan struct{})
+	var moving sync.WaitGroup
+	moving.Go(func() {
+		for {
+			select {
+			case <-over:
+				return
+			default:
+				if err := errors.Join(os.Rename(end, other), os.Rename(other, end)); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}
+	})
+	for range 3000 {
+		if err := meansWhatItSays(link); err != nil {
+			t.Error(err)
+			break
+		}
+	}
+	close(over)
+	moving.Wait()
 }
 
 func TestOtherPaths(t *testing.T) {

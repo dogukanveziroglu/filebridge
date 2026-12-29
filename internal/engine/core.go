@@ -99,20 +99,20 @@ func withoutSecrets(c store.Connection) map[string]string {
 	return options
 }
 
+// Check signs in to a server that only leads to others, because it has no folder that could be listed.
+func (c *realCore) Check(ctx context.Context, id string) (wire.Check, error) {
+	if known, err := c.Get(id); err == nil && connection.HasFiles(known.Label, known.Type) != nil {
+		err := c.runtime.UseSoon(ctx, id, func(context.Context, *rcl.Backend) error { return nil })
+		return wire.Check{Complete: err == nil}, err
+	}
+	return c.Service.Check(ctx, id)
+}
+
 // Delete refuses while a transfer uses the connection.
 func (c *realCore) Delete(id string, force bool) error {
 	c.using.Lock()
 	defer c.using.Unlock()
 	return c.Service.Delete(id, force)
-}
-
-// Update also lets transfers go on that wait for the right password.
-func (c *realCore) Update(ctx context.Context, id string, change wire.ConnectionChange) (wire.Connection, error) {
-	changed, err := c.Service.Update(ctx, id, change)
-	if err == nil {
-		c.queue.Changed(id)
-	}
-	return changed, err
 }
 
 // Trust also lets transfers go on that wait for the answer.
@@ -155,7 +155,7 @@ type behind interface {
 	ForgetEntries(ctx context.Context, f wire.ForgetTrash) (wire.ForgottenTrash, error)
 }
 
-// Create refuses paths that no server can have, connections that do not exist, and what must not be
+// Create refuses paths that no server can have, connections that do not exist or have no files, and what must not be
 // moved, replaced or deleted. It asks no server, and does not wait long for a disk, so the lock is short. With a
 // locked store or a silent disk it can take a few seconds.
 func (t *transfers) Create(ctx context.Context, n wire.NewTransfer) (wire.Transfer, error) {
@@ -175,19 +175,21 @@ func (t *transfers) Create(ctx context.Context, n wire.NewTransfer) (wire.Transf
 	t.core.using.RLock()
 	defer t.core.using.RUnlock()
 	connections := map[string]wire.Connection{}
-	know := func(id string) (err error) {
+	know := func(field, id string) (err error) {
 		if _, known := connections[id]; !known {
-			connections[id], err = t.core.Get(id)
+			if connections[id], err = t.core.Get(id); err == nil {
+				err = checkFiles(field, connections[id])
+			}
 		}
 		return err
 	}
 	for _, source := range n.Sources {
-		if err := know(source.Connection); err != nil {
+		if err := know("sources", source.Connection); err != nil {
 			return wire.Transfer{}, err
 		}
 	}
 	if n.Target != nil {
-		if err := know(n.Target.Connection); err != nil {
+		if err := know("target", n.Target.Connection); err != nil {
 			return wire.Transfer{}, err
 		}
 	}

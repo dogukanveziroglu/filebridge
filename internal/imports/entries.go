@@ -2,6 +2,8 @@ package imports
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -47,6 +49,13 @@ const (
 	hasVariable   = "path_has_variable" // the path can lead to another place here
 )
 
+const (
+	jumpOption = "jump" // has the id of the connection over which another one goes
+	onlyAWay   = "ssh"  // the type of a server that only leads to others
+)
+
+func isSSH(typ string) bool { return typ == "sftp" || typ == onlyAWay }
+
 // maxUnknown is how many settings that nobody knows get a note of their own.
 const maxUnknown = 20
 
@@ -64,6 +73,34 @@ type entry struct {
 	keyFiles  []string
 	asksAgent bool
 	clean     func(string) string
+
+	through *entry // the server over which this one is reached, or nil
+	leads   string // the id of a saved connection that leads to the servers behind this one, or ""
+	twin    *entry // the same connection above in the file, or nil
+	at      place  // for SSH
+}
+
+// place is where an SSH server is.
+type place struct {
+	address string // as the store has it with the key of the server
+	account string // the same with the names of the users, also on the way there
+}
+
+// nowhere is the way over a connection that is not there. No other one is the same.
+var nowhere = place{account: "?"}
+
+// way returns the place over which an entry is reached.
+func (e *entry) way() place {
+	if e.through == nil {
+		return place{}
+	}
+	return e.through.at
+}
+
+// comes reports whether everything on the way to an entry is there or can be taken over as it is.
+func (e *entry) comes() bool {
+	way := e.through
+	return way == nil || way.leads != "" || way.view.State == wire.ImportReady && way.comes()
 }
 
 func (e *entry) note(code, field, format string, args ...any) {
@@ -97,7 +134,10 @@ type builder struct {
 	keyFiles map[string]keyFile // many entries share one
 	forms    map[string]form    // by type; to compare many entries with many connections needs them often
 	clean    func(string) string
-	entries  []*entry // so far, in the order of the file
+	raws     map[string]raw    // by their keys
+	made     map[string]*entry // the same, with nil for one that is not ready yet
+	entries  []*entry          // so far, in the order of the file, but each one behind those over which it is reached
+	ways     map[string]place  // of saved connections, by their ids
 }
 
 // form is what the rules need to know about the options of a provider.
@@ -161,7 +201,8 @@ func (b *builder) raw(c found.Connection, secrets *redact.Redactor) raw {
 	maps.Copy(r.options, c.Hidden)
 	delete(r.options, "type")
 	maps.DeleteFunc(r.options, func(_, value string) bool { return value == "" }) // to rclone it is the same as none
-	if typ, ok := b.Catalog.Named(c.Type); ok {
+	// rclone does not have the type for a server that only leads to others.
+	if typ, ok := b.Catalog.Named(c.Type); ok && (typ != onlyAWay || b.source == wire.ImportSSH) {
 		r.typ = typ
 		if typ == "koofr" && r.options["provider"] == "" && r.options["endpoint"] == "" {
 			r.options["provider"] = "koofr" // as rclone reads an entry from before it had the option
@@ -171,9 +212,35 @@ func (b *builder) raw(c found.Connection, secrets *redact.Redactor) raw {
 	return r
 }
 
-// entry decides what becomes of a connection of the other program. Its error is one of the store.
-func (b *builder) entry(c raw) (*entry, error) {
-	e := &entry{options: map[string]string{}, clean: b.clean, view: wire.ImportEntry{
+// add makes the entry for a connection of the other program, after those for the servers on the way there. Its error is one of
+// the store.
+func (b *builder) add(key string) (*entry, error) {
+	if e, ok := b.made[key]; ok {
+		return e, nil
+	}
+	c, ok := b.raws[key]
+	if !ok {
+		return nil, nil
+	}
+	b.made[key] = nil // a reader that leads us in a circle would be wrong
+	var through *entry
+	if c.Through != "" {
+		var err error
+		if through, err = b.add(c.Through); err != nil {
+			return nil, err
+		}
+		for through != nil && through.twin != nil {
+			through = through.twin
+		}
+	}
+	e, err := b.entry(c, through)
+	b.made[key] = e
+	return e, err
+}
+
+// entry decides what becomes of a connection of the other program.
+func (b *builder) entry(c raw, through *entry) (*entry, error) {
+	e := &entry{options: map[string]string{}, clean: b.clean, through: through, view: wire.ImportEntry{
 		Key:     c.Key,
 		Type:    c.typ,
 		Label:   cleaned(c.Name),
@@ -183,6 +250,15 @@ func (b *builder) entry(c raw) (*entry, error) {
 		LeadsTo: slices.Clone(c.LeadsTo),
 	}}
 	e.name = e.view.Label
+	if way := e.way().account; way != "" {
+		// In a small file, a thousand entries can go the same way over ten servers with very long names.
+		sum := sha256.Sum256([]byte(way))
+		e.view.Way = hex.EncodeToString(sum[:])
+	}
+	// Clients take the servers on the way along. One that is not saved itself must not come if another connection leads there.
+	if through != nil && (through.leads == "" || through.view.State == wire.ImportKnown) {
+		e.view.LeadsTo = append(e.view.LeadsTo, through.view.Key)
+	}
 	if err := b.fill(e, c); err != nil {
 		return nil, err
 	}
@@ -192,7 +268,7 @@ func (b *builder) entry(c raw) (*entry, error) {
 	} else if len(e.view.Needs) > 0 && e.view.State == wire.ImportReady {
 		e.view.State = wire.ImportNeeds
 	}
-	e.view.Suggested = e.view.State == wire.ImportReady && !e.has(sameEntry) && !e.has(otherSettings) && !e.has(gitServer)
+	e.view.Suggested = e.view.State == wire.ImportReady && !e.has(sameEntry) && !e.has(otherSettings) && !e.has(gitServer) && e.comes()
 	b.entries = append(b.entries, e)
 	return e, nil
 }
@@ -208,6 +284,9 @@ func (b *builder) fill(e *entry, c raw) error {
 		} else {
 			e.note(n.Code, n.Field, "%s", n.Message)
 		}
+	}
+	if c.Through != "" {
+		b.checkWay(e, c.Through)
 	}
 	switch {
 	case c.Type == "" && !e.blocked():
@@ -226,14 +305,15 @@ func (b *builder) fill(e *entry, c raw) error {
 
 	pinned := b.keep(e, c)
 	b.checkSignIn(e)
-	if c.typ == "sftp" {
+	if isSSH(c.typ) {
+		e.at = b.placeOf(c.typ, e.options, e.way())
 		b.checkSSH(e, c.Connection)
 		if !c.OwnList && !b.computer.hasOwnList(c.options["known_hosts_file"]) {
 			if err := b.findServerKey(e, c.KnownAs, pinned); err != nil {
 				return err
 			}
 		}
-		if e.options["user"] == "git" {
+		if c.typ != onlyAWay && e.options["user"] == "git" {
 			e.note(gitServer, "user", "Servers with the user git keep source code, and most of them list no files.")
 		}
 	}
@@ -244,6 +324,53 @@ func (b *builder) fill(e *entry, c raw) error {
 	}
 	e.view.Options = b.Connections.Show(c.typ, e.options)
 	return nil
+}
+
+// checkWay says what becomes of the server over which an entry is reached.
+func (b *builder) checkWay(e *entry, key string) {
+	switch way := e.through; {
+	case way == nil:
+		e.block(found.Jump, jumpOption, "It is reached through “%s”, which is not in the file.", key)
+	case way.blocked():
+		e.block(found.Jump, jumpOption, "It is reached through “%s”, which cannot be taken over.", way.view.Label)
+	case way.leads != "":
+		saved := b.saved[slices.IndexFunc(b.saved, func(c store.Connection) bool { return c.ID == way.leads })]
+		e.note(found.Jump, jumpOption, "It is reached through “%s”, which is there already.", saved.Label)
+	default:
+		e.note(found.Jump, jumpOption, "It is reached through “%s”, which comes along with it.", way.view.Label)
+	}
+}
+
+// placeOf returns where the options of an SSH connection lead, over a way or directly.
+func (b *builder) placeOf(typ string, options map[string]string, way place) place {
+	address, err := b.Runtime.ServerAddress(options)
+	if err != nil {
+		return nowhere // checkRest says what is wrong
+	}
+	at := place{address, cmp.Or(options["user"], b.form(typ).defaults["user"]) + "@" + address}
+	if way != (place{}) {
+		at.address += " via " + way.address
+		at.account += " via " + way.account
+	}
+	return at
+}
+
+// savedWay returns the place over which a saved connection goes.
+func (b *builder) savedWay(options map[string]string) place {
+	id := options[jumpOption]
+	if id == "" {
+		return place{}
+	}
+	way, ok := b.ways[id]
+	if !ok {
+		way = nowhere // also if it leads in a circle
+		b.ways[id] = way
+		if i := slices.IndexFunc(b.saved, func(c store.Connection) bool { return c.ID == id }); i >= 0 {
+			way = b.placeOf(b.saved[i].Type, b.saved[i].Options, b.savedWay(b.saved[i].Options))
+			b.ways[id] = way
+		}
+	}
+	return way
 }
 
 // keep takes over the options that may come, and notes what happens to the others. It returns the key
@@ -333,6 +460,8 @@ func whyLeftOut(class policy.Class, name, value string) string {
 		return name + " is left out: it makes the connection less secure. If the server needs it, the connection will not work."
 	case policy.Denied:
 		return name + " is left out: it changes settings outside of the connection."
+	case policy.Through:
+		return name + " is left out: only filebridge has this setting, and it names a connection of filebridge."
 	default:
 		return fmt.Sprintf("%s is left out: the server would run this command: %s", name, value)
 	}
@@ -444,10 +573,10 @@ type alike struct {
 
 // lookUp looks for the saved connections that are like an entry. A connection does not know where it comes from: another field in
 // the store would make its file unreadable for older versions.
-func (b *builder) lookUp(e *entry, saved []store.Connection) (a alike) {
-	for i := range saved {
-		c := &saved[i]
-		differ, elsewhere := b.difference(e, c.Type, c.Root, c.Options)
+func (b *builder) lookUp(e *entry) (a alike) {
+	for i := range b.saved {
+		c := &b.saved[i]
+		differ, elsewhere := b.difference(e, c.Type, c.Root, c.Options, b.savedWay(c.Options))
 		switch {
 		case elsewhere:
 		case len(differ) > 0:
@@ -467,9 +596,26 @@ func (b *builder) lookUp(e *entry, saved []store.Connection) (a alike) {
 	return a
 }
 
+// leadsThere returns the id of a saved connection that leads to the servers behind an entry, or "".
+func (b *builder) leadsThere(e *entry, a alike) string {
+	if one := cmp.Or(a.same, a.named); one != nil {
+		return one.ID
+	}
+	if isSSH(e.view.Type) {
+		// For the servers behind it, its folder and its settings for files do not matter, and it can have no files at all.
+		way := *e
+		way.view.Type, way.view.Root = onlyAWay, ""
+		if a := b.lookUp(&way); a.same != nil || a.named != nil {
+			return cmp.Or(a.same, a.named).ID
+		}
+	}
+	return ""
+}
+
 // compare says which saved connection an entry is, or which one above it in the file.
 func (b *builder) compare(e *entry) {
-	a := b.lookUp(e, b.saved)
+	a := b.lookUp(e)
+	e.leads = b.leadsThere(e, a)
 	switch {
 	case a.same != nil:
 		e.view.State, e.view.SameAs = wire.ImportKnown, a.same.ID
@@ -502,7 +648,8 @@ func (b *builder) compare(e *entry) {
 		if other.blocked() || len(other.view.Needs) > len(e.view.Needs) {
 			continue
 		}
-		if differ, elsewhere := b.difference(e, other.view.Type, other.view.Root, other.options); !elsewhere && len(differ) == 0 && b.sameAccount(e, other.whole()) {
+		if differ, elsewhere := b.difference(e, other.view.Type, other.view.Root, other.options, other.way()); !elsewhere && len(differ) == 0 && b.sameAccount(e, other.whole()) {
+			e.twin = other
 			e.note(sameEntry, "", "It is the same as “%s” above.", other.view.Label)
 			break
 		}
@@ -522,7 +669,7 @@ func (b *builder) compare(e *entry) {
 // sameAccount reports whether an entry has the same password or sign-in as other options for the same place.
 func (b *builder) sameAccount(e *entry, options map[string]string) bool {
 	typ := e.view.Type
-	if typ == "sftp" {
+	if isSSH(typ) {
 		typedByHand := slices.ContainsFunc(e.view.Notes, func(n wire.ImportNote) bool { return n.Code == found.OwnPassword && n.Field == "pass" })
 		key, password := usesKey(e.options), e.options["pass"] != "" || typedByHand
 		otherKey, otherPassword := usesKey(options), options["pass"] != ""
@@ -544,7 +691,7 @@ func (b *builder) otherSecrets(e *entry, options map[string]string) []string {
 			differ = append(differ, name)
 		}
 	}
-	if len(differ) > 0 || typ == "sftp" { // for which sameAccount has a rule of its own
+	if len(differ) > 0 || isSSH(typ) { // for which sameAccount has a rule of its own
 		return differ
 	}
 	signIn, _ := policy.SignInOf(typ)
@@ -565,7 +712,7 @@ func (b *builder) otherSecrets(e *entry, options map[string]string) []string {
 // another sign-in.
 func (b *builder) hasOtherSecret(e *entry, options map[string]string) bool {
 	typ := e.view.Type
-	if typ == "sftp" {
+	if isSSH(typ) {
 		return !b.sameAccount(e, options)
 	}
 	return slices.ContainsFunc(b.otherSecrets(e, options), func(name string) bool { return !isRenewed(typ, name, options) })
@@ -585,9 +732,12 @@ func usesKey(options map[string]string) bool {
 }
 
 // difference compares all options that are no secrets. It returns the settings that differ, or that the two do not lead to
-// the same place.
-func (b *builder) difference(e *entry, typ, root string, options map[string]string) (settings []string, elsewhere bool) {
-	if typ != e.view.Type || root != e.view.Root {
+// the same place. way is the one of the other options: two ids say nothing, but where they lead does.
+func (b *builder) difference(e *entry, typ, root string, options map[string]string, way place) (settings []string, elsewhere bool) {
+	if e.view.Type == onlyAWay && isSSH(typ) {
+		typ, root = onlyAWay, "" // a server with files leads to others too, and whoever only leads to others has no folder
+	}
+	if typ != e.view.Type || root != e.view.Root || way.account != e.way().account {
 		return nil, true
 	}
 	// A sign-in can end with the choice of a folder, so an entry without one does not lead elsewhere because of that.
@@ -619,7 +769,7 @@ func (b *builder) sameValue(typ, name, one, other string) bool {
 	form := b.form(typ)
 	class := form.classes[name]
 	one, other = form.oneWord(name, one), form.oneWord(name, other)
-	if one == other || class == "" || class == policy.Secret || name == "description" || policy.RunsOnServer(typ, name) {
+	if one == other || class == "" || class == policy.Secret || class == policy.Through || name == "description" || policy.RunsOnServer(typ, name) {
 		return true
 	}
 	if signIn, _ := policy.SignInOf(typ); signIn.Browser && name == "client_id" { // it says which program asks
@@ -634,7 +784,7 @@ func (b *builder) sameValue(typ, name, one, other string) bool {
 			return true
 		}
 	}
-	if typ == "sftp" {
+	if isSSH(typ) {
 		switch name {
 		case "key_use_agent": // the user can have chosen it in an earlier import
 			return true
@@ -666,17 +816,18 @@ func (e *entry) lacks(name string) bool {
 // findServerKey looks for the key of the server among those that the user has approved for the other
 // program or for ssh. A key that filebridge trusts already stays.
 func (b *builder) findServerKey(e *entry, knownAs string, pinned ssh.PublicKey) error {
-	address, err := b.Runtime.ServerAddress(e.options)
-	if e.blocked() || err != nil {
+	if e.blocked() || e.at.address == "" {
 		return nil // checkRest says what is wrong
 	}
-	accepts := pinned
+	address, accepts := e.at.address, pinned
 	if !b.own { // in a file from a stranger, both could make another server pass for one of the user
 		knownAs, accepts = "", nil
 	}
 	host, port := "", ""
-	// With a proxy, the address has more parts, and behind that the same name can be another server.
-	if h, p, err := net.SplitHostPort(address); err == nil {
+	// With a proxy, the address has more parts, and behind that the same name can be another server. ssh does not tell them apart
+	// behind a server either. But in the user's own file it is the same server as for ssh, which has checked its key there.
+	itself, _, _ := strings.Cut(address, " via ")
+	if h, p, err := net.SplitHostPort(itself); err == nil && (itself == address || e.through != nil && b.own) {
 		if host, port = h, p; knownAs != "" {
 			host, port = strings.ToLower(knownAs), "22" // ssh looks for such a name without the port
 		}

@@ -1,6 +1,9 @@
 import { useCallback, useRef, useState } from 'react'
-import { type EngineError, toEngineError } from '../../engine/errors'
+import { type EngineError, givesNoFiles, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
+import type { Ways } from '../../engine/jump'
+import { hasKey } from '../../engine/signin'
+import type { Connection } from '../../engine/types'
 
 /** The outcome of the last check of a connection. The engine keeps none, so it lasts as long as the page. */
 export type Checked =
@@ -16,12 +19,15 @@ export interface Checks {
    * has changed, so a check that is on its way says nothing any more.
    */
   run: (id: string, anew?: boolean) => Promise<Checked>
+  /** How the check ends that is on its way, or how the last one has ended, also if the page does not show it yet. */
+  outcome: (id: string) => Promise<Checked | undefined>
 }
 
 export function useChecks(): Checks {
   const engine = useEngine()
   const [last, setLast] = useState<Checks['last']>({})
   const running = useRef(new Map<string, Promise<Checked>>())
+  const ended = useRef(new Map<string, Checked>())
 
   const run = useCallback(
     (id: string, anew = false) => {
@@ -34,6 +40,7 @@ export function useChecks(): Checks {
         )
         if (running.current.get(id) !== promise) return result
         running.current.delete(id)
+        ended.current.set(id, result)
         setLast((all) => ({ ...all, [id]: result }))
         // Another program has deleted it, so the list is old.
         if (result.state === 'failed' && result.error.code === 'not_found') engine.refresh()
@@ -46,7 +53,8 @@ export function useChecks(): Checks {
     },
     [engine],
   )
-  return { last, run }
+  const outcome = useCallback(async (id: string) => running.current.get(id) ?? ended.current.get(id), [])
+  return { last, run, outcome }
 }
 
 /**
@@ -75,4 +83,24 @@ const now = () => new Date().toISOString()
 export function challengeIn(checked: Checked | undefined) {
   if (checked?.state !== 'failed' || checked.error.code !== 'trust_required') return null
   return checked.error.details?.challenge ?? null
+}
+
+/** Whether a server that others are reached through only has no files to give. That can be as it should, so it must not look broken. */
+export function isStillAWay(checked: Checked | undefined, ways: Ways | undefined): boolean {
+  return checked?.state === 'failed' && Boolean(ways?.dependents.length) && givesNoFiles(checked.error)
+}
+
+/**
+ * Those that are known to be reached through a server. Its own check signs in there and goes no further, so only theirs show it: one
+ * that works, or that has failed because of what the server at its end has said. Without the right passphrase or the file of a
+ * key, no server was asked, and the error has the same code as one of the server.
+ */
+export function reachedOf(ways: Ways | undefined, last: Checks['last']): Connection[] {
+  return (ways?.dependents ?? []).filter((each) => {
+    const checked = last[each.id]
+    if (checked?.state !== 'failed') return checked?.state === 'works'
+    const { code, details } = checked.error
+    if (details?.connection !== undefined) return false // it came only as far as that one
+    return challengeIn(checked) !== null || givesNoFiles(checked.error) || (code === 'remote_auth_failed' && !hasKey(each))
+  })
 }

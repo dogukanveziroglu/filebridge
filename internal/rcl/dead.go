@@ -9,13 +9,16 @@ import (
 	"sync"
 
 	"github.com/rclone/rclone/backend/ftp"
+	"github.com/rclone/rclone/backend/sftp"
 	"github.com/rclone/rclone/backend/smb"
 	"github.com/rclone/rclone/fs"
 )
 
 // askAgain asks a question that changes nothing, and asks it again if it has met a connection that had ended before. rclone keeps those
-// to FTP and SMB servers for a minute. If such a server was restarted meanwhile, or ends what nobody uses, only the next question on
-// each of them finds that out, and then rclone throws that one away. Without this, a user would see an error for each.
+// to FTP, SFTP and SMB servers for a minute. If such a server was restarted meanwhile, or ends what nobody uses, only the next question on
+// each of them finds that out, and then rclone throws that one away. Without this, a user would see an error for each. rclone looks by
+// itself whether an SSH connection has ended, but it gets to know that a moment after whoever was using the connection. And if only the
+// program that serves the files has ended, the SSH connection is still there.
 //
 // Questions that are asked at the same time share these connections. One that finds none opens its own, and what comes of that is the
 // answer. If the server is off or full, asking on would only keep the user waiting, and hide the reason behind the time limit. If
@@ -30,14 +33,15 @@ func askAgain(ctx context.Context, o *opening, ask func() error) error {
 	}
 }
 
-// hasEnded reports whether an FTP or an SMB server has ended a connection. FTP servers can say so before they do it.
+// hasEnded reports whether an FTP, SFTP or SMB server has ended a connection. FTP servers can say so before they do it.
 func hasEnded(err error) bool {
 	var said *textproto.Error
 	return isUnreachable(err) || errors.Is(err, io.EOF) || errors.As(err, &said) && said.Code == closing
 }
 
-// inPool returns how many connections to FTP and SMB servers an open connection has that nobody uses at the moment. A wrapper such as
-// crypt has those of what is below it.
+// inPool returns how many connections to FTP, SFTP and SMB servers an open connection has that nobody uses at the moment. A wrapper such as
+// crypt has those of what is below it. An SSH connection of which rclone knows that it has ended does not count: the next question opens
+// another one in its place.
 func inPool(o *opening) (n int) {
 	o.any(func(f fs.Fs) bool {
 		n += inPoolOf(f)
@@ -46,9 +50,9 @@ func inPool(o *opening) (n int) {
 	return n
 }
 
-func inPoolOf(f fs.Fs) int {
+func inPoolOf(f fs.Fs) (n int) {
 	switch f.(type) {
-	case *ftp.Fs, *smb.Fs:
+	case *ftp.Fs, *sftp.Fs, *smb.Fs:
 	default:
 		return 0
 	}
@@ -56,5 +60,14 @@ func inPoolOf(f fs.Fs) int {
 	mu := (*sync.Mutex)(value.FieldByName("poolMu").Addr().UnsafePointer())
 	mu.Lock()
 	defer mu.Unlock()
-	return value.FieldByName("pool").Len()
+	pool := value.FieldByName("pool")
+	if _, ok := f.(*sftp.Fs); !ok {
+		return pool.Len()
+	}
+	for i := range pool.Len() {
+		if pool.Index(i).Elem().FieldByName("err").Len() == 0 { // the channel in which rclone finds the end
+			n++
+		}
+	}
+	return n
 }

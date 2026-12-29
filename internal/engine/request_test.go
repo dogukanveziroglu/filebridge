@@ -158,6 +158,8 @@ func TestCreateChecksTheRequest(t *testing.T) {
 		"a share, to a server":           {move(server("b"), share("c_shares", "music")), "sources", "share"},
 		"from a server to the shares":    {move(share("c_shares", ""), server("a")), "target", "shares"},
 		"from a server into a share":     {move(share("c_shares", "music"), server("a")), "", ""},
+		"from a server without files":    {move(server(""), server("a"), share("c_way", "a")), "sources", `"gate" only leads to other servers`},
+		"to a server without files":      {move(share("c_way", "a"), server("a")), "target", `"gate" only leads to other servers`},
 
 		"a new name":             {named("b.txt", move(server(""), server("a.txt"))), "", ""},
 		"a name of every kind":   {named(`‛a␊ş:"*?`, move(server(""), server("a.txt"))), "", ""},
@@ -453,6 +455,7 @@ func TestNewFolder(t *testing.T) {
 		{"the trash, for Windows", wire.LocalID, docs[1:] + `/x\.filebridge-trash`, true, wire.CodeBadRequest, "uses itself"},
 		{"a temporary name behind a look-alike", wire.LocalID, docs[1:] + "/x／fb-x.partial", true, wire.CodeBadRequest, "uses itself"},
 		{"a temporary name", wire.LocalID, docs[1:] + "/fb-x.partial", false, wire.CodeBadRequest, "uses itself"},
+		{"a server without files", "c_way", "x", true, wire.CodeBadRequest, `"gate" only leads to other servers`},
 		{"a bucket", "c_objects", "bucket", true, wire.CodeBadRequest, "at the server itself"},
 		{"in a bucket", "c_objects", "bucket/a", true, wire.CodeBadRequest, "This storage has no empty folders. A folder appears with the first file in it."},
 	} {

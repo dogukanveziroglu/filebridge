@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import policy from '../../../internal/policy/signin.go?raw'
-import { askingTypes, canSignInAgain, hasPassword, isGiven, needsOtherClient, usesBrowser } from './signin'
+import { askingTypes, canSignInAgain, hasPassword, isGiven, needsOtherClient, repairOf, usesBrowser } from './signin'
 
 const set = { set: true }
 
@@ -52,4 +52,12 @@ test('only some of them do it in the browser, and some have a password too', () 
   expect(usesBrowser('sftp')).toBe(false)
   expect(hasPassword({ options: { token: set, pass: set } })).toBe(true)
   expect(hasPassword({ options: { token: set } })).toBe(false)
+})
+
+test('only what signs in with a password alone asks for a password', () => {
+  const [pass, file] = [{ pass: { set: true } }, { key_file: { value: '/id' } }]
+  expect(repairOf({ label: 'A', options: pass })).toBe('Enter the password of “A”')
+  for (const options of [file, { ...pass, ...file }, { ...pass, key_pem: { set: true } }, {}]) {
+    expect(repairOf({ label: 'A', options })).toBe('Change the sign-in of “A”')
+  }
 })

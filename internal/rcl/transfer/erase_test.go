@@ -35,8 +35,9 @@ func everyEraser(t *testing.T, test func(t *testing.T, to *target)) {
 		t.Skip("nothing can be deleted for good here yet")
 	}
 	for name, make := range map[string]func(t *testing.T) *target{
-		"local":   func(t *testing.T) *target { return localDisk(t) },
-		"openssh": func(t *testing.T) *target { return openSSH(t, nil) },
+		"local":          func(t *testing.T) *target { return localDisk(t) },
+		"openssh":        func(t *testing.T) *target { return openSSH(t, nil) },
+		"openssh-behind": func(t *testing.T) *target { return openSSHBehind(t) },
 		"package sftp": func(t *testing.T) *target {
 			to, _ := sftpOn(t, testssh.Config{})
 			return to

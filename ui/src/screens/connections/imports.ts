@@ -90,9 +90,9 @@ const certifiedKeys = new WeakMap<Import, { chosen: Choices['chosen']; files: Re
 function certifiedKeysOf(preview: Import, chosen: Choices['chosen']): ReadonlySet<string | null> {
   const last = certifiedKeys.get(preview)
   if (last?.chosen === chosen) return last.files
-  const canCome = preview.entries.filter((entry) => canChoose(entry) && (chosen.get(entry.key) ?? !isAside(entry)))
-  const helped = new Set(canCome.filter((entry) => !hasCertificate(entry)).map(lockedKeyOf))
-  const certified = canCome.filter(hasCertificate)
+  const possible = preview.entries.filter((entry) => canChoose(entry) && (chosen.get(entry.key) ?? !isAside(entry)))
+  const helped = new Set(possible.filter((entry) => !hasCertificate(entry)).map(lockedKeyOf))
+  const certified = possible.filter(hasCertificate)
   const files = new Set(certified.filter((entry) => chosen.get(entry.key) || !helped.has(lockedKeyOf(entry))).map(lockedKeyOf))
   certifiedKeys.set(preview, { chosen, files })
   return files
@@ -131,6 +131,49 @@ export function canChoose({ state }: ImportEntry): boolean {
   return state !== 'blocked'
 }
 
+/** The entry through which another one is reached, unless the engine has a connection for it already. */
+function wayOf(preview: Import, entry: ImportEntry): ImportEntry | undefined {
+  return waysIn(preview).way.get(entry.key)
+}
+
+/** Whether an entry can only lead to another one as a way. For all others, it is what they are built on. */
+export function isServer(type: string): boolean {
+  return ['sftp', 'ssh'].includes(type)
+}
+
+/** Those that are reached through an entry. */
+function behind(preview: Import, { key }: ImportEntry): readonly ImportEntry[] {
+  return waysIn(preview).behind.get(key) ?? []
+}
+
+/** The server on the way to each entry, and those behind each server, by the key. */
+interface WaysIn {
+  way: ReadonlyMap<string, ImportEntry>
+  behind: ReadonlyMap<string, readonly ImportEntry[]>
+}
+
+// A file can have thousands of entries, and each one asks for its way and for those behind it.
+const allWays = new WeakMap<Import, WaysIn>()
+
+function waysIn(preview: Import): WaysIn {
+  const known = allWays.get(preview)
+  if (known) return known
+  const open = new Map(preview.entries.filter(({ state }) => state !== 'known').map((each) => [each.key, each]))
+  const way = new Map<string, ImportEntry>()
+  const followers = new Map<string, ImportEntry[]>()
+  for (const each of preview.entries) {
+    const through = isServer(each.type) ? each.leads_to.map((key) => open.get(key)).find(Boolean) : undefined
+    if (!through) continue
+    way.set(each.key, through)
+    const others = followers.get(through.key)
+    if (others) others.push(each)
+    else followers.set(through.key, [each])
+  }
+  const ways = { way, behind: followers }
+  allWays.set(preview, ways)
+  return ways
+}
+
 /**
  * Whether an entry only comes if the user says so: it is there already, also with other settings, or it is the same as
  * another one or a server for source code. A passphrase that opens the key of many must not bring it along.
@@ -141,12 +184,32 @@ function isAside({ state, notes }: ImportEntry): boolean {
 
 /**
  * Whether an entry comes. Without a word of the user, that is what the engine suggests, and one that lacks
- * something as soon as it is there.
+ * something as soon as it is there. A server comes along with those that are reached through it.
  */
 export function isChosen(preview: Import, entry: ImportEntry, choices: Choices): boolean {
   if (!canChoose(entry)) return false
-  const { state, key, suggested } = entry
-  return choices.chosen.get(key) ?? (suggested || (state === 'needs' && !isAside(entry) && isComplete(preview, entry, choices)))
+  const wanted = choices.chosen.get(entry.key) ?? (entry.suggested || (lacksSomething(preview, entry) && !isAside(entry) && canCome(preview, entry, choices)))
+  return wanted || behind(preview, entry).some((each) => isChosen(preview, each, choices))
+}
+
+/** Whether something is missing in an entry or on the way to it. */
+function lacksSomething(preview: Import, entry: ImportEntry): boolean {
+  const way = wayOf(preview, entry)
+  return entry.state === 'needs' || (way !== undefined && lacksSomething(preview, way))
+}
+
+/** Whether nothing is missing any more, also on the way. */
+function canCome(preview: Import, entry: ImportEntry, choices: Choices): boolean {
+  const way = wayOf(preview, entry)
+  return isComplete(preview, entry, choices) && (way === undefined || canCome(preview, way, choices))
+}
+
+/** The choices with a word of the user about some entries. Without a server, those that are reached through it cannot come. */
+export function choose(preview: Import, choices: Choices, entries: readonly ImportEntry[], on: boolean): Choices {
+  const all = new Set(entries)
+  // It grows here.
+  if (!on) for (const each of all) for (const other of behind(preview, each)) all.add(other)
+  return { ...choices, chosen: new Map([...choices.chosen, ...[...all].map(({ key }) => [key, on] as const)]) }
 }
 
 /** Whether to ask for what the entry lacks. Nobody has to answer for one that does not come. */
@@ -302,12 +365,12 @@ export const writtenByUse = new Set([
   'web_token',
 ])
 
-/** Everything that says where an entry leads and what goes there, as one text. */
-function placeOf({ type, root, options }: ImportEntry): string {
+/** Everything that says where an entry leads and what goes there, as one text. The same address behind another server is another place. */
+function placeOf({ type, root, options, way }: ImportEntry): string {
   const sorted = Object.entries(options)
     .filter(([name]) => !writtenByUse.has(name))
     .toSorted(([a], [b]) => (a < b ? -1 : 1))
-  return JSON.stringify([type, root, sorted.map(([name, { value, set }]) => [name, value, set])])
+  return JSON.stringify([type, root, sorted.map(([name, { value, set }]) => [name, value, set]), way])
 }
 
 /** The entries that have every word of a search in their name, service or address. */

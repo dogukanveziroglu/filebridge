@@ -62,6 +62,10 @@ it includes. Of any other FILE, only the file itself is read.`))
 
 func (a *app) importFromCommand(source, short, long string) *cobra.Command {
 	r := &importRun{app: a, source: source}
+	ofFileToo := ""
+	if source == wire.ImportRclone {
+		ofFileToo = " If the\nfile itself has a password, it is the first line, and --file-password says so."
+	}
 	c := &cobra.Command{
 		Use:   source + " [FILE]",
 		Short: short,
@@ -75,6 +79,8 @@ Scripts say with --only or --all what to take. What leads to the same place as a
 taken again then, and that is no error. If the address or the user name in the file has changed, it is
 another connection, and the old one stays.
 
+A server that SSH reaches through another one comes together with that one.
+
 The exit code is 1 if something that --only names cannot be taken, or is there already, but with another
 password than in the file. Nothing is saved then, and the command says how to give the saved connection
 the new one. With --all, it says that too, but takes the others and ends with 0. So it does if only the
@@ -83,21 +89,22 @@ sign-in at a service is another one, which can be normal: many services renew it
 --all leaves out what makes no sense, such as the same server under a second name, or a saved connection
 that has a few other settings in the file. --only takes whatever you name, so it saves these a second time.
 
-Passwords are never given as arguments. The command asks for them on the terminal, or reads one line
-for each from standard input: first the password of the file, if it has one, then what is missing, in
-the order in which --only names the connections. The passphrase of a key file counts once, also if
-several servers use it. An empty line in its place takes the key from the SSH agent, if the engine can
-use that and the key has no certificate. What is there already keeps its line, so a script can run again
-with the same input. Standard input has to end after these lines. If there are more or fewer of them,
-also empty ones, nothing is saved, because a password could go to the wrong server. If nothing that is
-still to be saved lacks one, standard input is not read.
+Passwords are never given as arguments. At a terminal, the command asks for what is missing. A script
+gives one line of standard input for each --secret, in the same order. Each --secret says for whom its
+line is, and what: --secret nas:pass for the password of nas, and --secret nas:key_file_pass for the
+passphrase of its key, which counts for all servers with that key. So a password never goes to another
+server, whatever has changed in the file. An empty line takes the key from the SSH agent, if the engine
+can use that and the key has no certificate. If a connection is there already or lacks nothing any more,
+its line is not used, and a script can run each time with the same input. If something is missing and has
+no --secret, nothing is saved, and the command says which one to add.` + ofFileToo + `
 
 If SSH or rclone know the key of a server already, filebridge can trust the same key. The preview shows
 its fingerprint. The command asks for that at the terminal, and does it with --only and --all. With
 --no-server-keys, filebridge asks at the first contact instead.`,
 		Example: fmt.Sprintf(`  filebridge import %[1]s
   filebridge import %[1]s --preview
-  filebridge import %[1]s --only nas --only backup`, source),
+  filebridge import %[1]s --only nas --only backup
+  filebridge import %[1]s --only nas --secret nas:pass <password.txt`, source),
 		Args: usage(cobra.MaximumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
@@ -110,6 +117,10 @@ its fingerprint. The command asks for that at the terminal, and does it with --o
 		},
 	}
 	c.Flags().StringArrayVar(&r.only, "only", nil, "take the connection with this `name`, without a question; can be repeated")
+	c.Flags().StringArrayVar(&r.secrets, "secret", nil, "read what a connection lacks from a line of standard input, as `NAME:OPTION`; can be repeated")
+	if source == wire.ImportRclone {
+		c.Flags().BoolVar(&r.filePassword, "file-password", false, "the first line of standard input is the password of the file, if it has one")
+	}
 	c.Flags().BoolVar(&r.all, "all", false, "take everything that is ready and makes sense, without a question")
 	c.Flags().BoolVar(&r.preview, "preview", false, "only show what is there")
 	c.Flags().BoolVar(&r.noKeys, "no-server-keys", false, "do not take over the server keys that are known already")
@@ -160,15 +171,23 @@ type importRun struct {
 	// preview is true if nothing shall be taken over.
 	preview bool
 	noKeys  bool
+	// secrets and filePassword say for whom the lines of standard input are. At a terminal, the command asks instead.
+	secrets      []string // each one as NAME:OPTION
+	filePassword bool
 
 	forms map[string]wire.Provider
-	named []wire.ImportEntry // by --only, also what is there already
+	lines map[string]string  // what a script has given, by its flags, see readLines
 	taken []wire.ImportEntry // what the engine was asked to save, in that order
 }
 
 func (r *importRun) run(ctx context.Context) error {
 	if err := r.checkFlags(); err != nil {
 		return err
+	}
+	if !r.atTerminal() {
+		if err := r.readLines(ctx); err != nil {
+			return err
+		}
 	}
 	request, err := r.read(ctx)
 	if err != nil {
@@ -212,15 +231,21 @@ func (r *importRun) sayDone(done wire.Imported) {
 	for _, c := range done.Connections {
 		say(r.out, "  %s  %s\n", c.ID, c.Label)
 	}
-	var ready, later []wire.Connection
+	var ready, ways, later []wire.Connection
 	for i, c := range done.Connections {
-		if hasNote(r.taken[i], signInLater) {
+		switch {
+		case i >= len(r.taken): // servers on the way that were saved when the preview was made, and are gone
+			ways = append(ways, c)
+		case hasNote(r.taken[i], signInLater):
 			later = append(later, c)
-		} else {
+		case slices.ContainsFunc(r.taken, func(e wire.ImportEntry) bool { return slices.Contains(e.LeadsTo, r.taken[i].Key) }):
+			ways = append(ways, c)
+		default:
 			ready = append(ready, c)
 		}
 	}
-	if len(ready) > 0 {
+	// A server on the way can lead to others and have no files, and a test of the one behind it tests both.
+	if ready = append(ready, ways...); len(ready) > 0 {
 		say(r.out, "They were not tested. Test one with: %s\n", r.command("connections", "check", ready[0].ID))
 	}
 	for _, c := range later {
@@ -236,12 +261,30 @@ func (r *importRun) checkFlags() error {
 		return usageError{errors.New("use either --only or --all")}
 	case r.preview && (r.all || len(r.only) > 0):
 		return usageError{errors.New("--preview takes nothing over, so it does not go with --only or --all")}
+	case len(r.secrets) > 0 && len(r.only) == 0:
+		return usageError{errors.New("--secret goes only with --only, because nothing else takes a connection that lacks something")}
+	}
+	for i, secret := range r.secrets {
+		if name, option := cutSecret(secret); name == "" || option == "" {
+			return usageError{fmt.Errorf("--secret needs a name and an option, such as --secret nas:pass; %q is something else", secret)}
+		}
+		if slices.Contains(r.secrets[:i], secret) {
+			return usageError{fmt.Errorf("%s is there twice", flagOf(secret))}
+		}
+	}
+	switch {
 	case r.preview || r.all || len(r.only) > 0:
 		return nil
 	case r.json || !r.atTerminal():
 		return usageError{errors.New("this command asks what to take; without a terminal or with --json, use --only, --all or --preview")}
 	}
 	return nil
+}
+
+// cutSecret takes a value of --secret apart. A name can have the sign in it, and an option has none.
+func cutSecret(secret string) (name, option string) {
+	at := strings.LastIndexByte(secret, ':')
+	return secret[:max(at, 0)], secret[at+1:]
 }
 
 // isBlank reports whether a text for pick has no name in it.
@@ -323,12 +366,21 @@ func (r *importRun) open(ctx context.Context, request wire.NewImport) (preview w
 		if wire.CodeOf(err) != wire.CodePasswordRequired || try > 0 && !r.atTerminal() || try == 3 {
 			return preview, answer, err
 		}
-		if r.atTerminal() {
-			if try == 0 {
-				say(r.errOut, "This file is protected with a password. filebridge needs it once and does not keep it.\n")
-			} else {
-				say(r.errOut, "This password does not open the file.\n")
+		if !r.atTerminal() {
+			password, isThere := r.lines[ofFile]
+			switch {
+			case !isThere:
+				return preview, nil, fmt.Errorf("the file is protected with a password. Give it as the first line of standard input, and say so with: %s", flagOf(ofFile))
+			case password == "":
+				return preview, nil, fmt.Errorf("the file is protected with a password, and the line for %s is empty", flagOf(ofFile))
 			}
+			request.Password = password
+			continue
+		}
+		if try == 0 {
+			say(r.errOut, "This file is protected with a password. filebridge needs it once and does not keep it.\n")
+		} else {
+			say(r.errOut, "This password does not open the file.\n")
 		}
 		request.Password, err = r.readSecret(ctx, "Password of the file")
 		if errors.Is(err, io.EOF) || err == nil && request.Password == "" {
@@ -354,6 +406,10 @@ func (r *importRun) explain(err error) error {
 	e, ok := errors.AsType[*wire.Error](err)
 	if !ok {
 		return err
+	}
+	if d := e.Details; d != nil && d.Entry != "" && !hasEntry(r.taken, d.Entry) {
+		// It was there at the time of the preview, so nobody was asked for what it lacks. The engine wanted to save it once more.
+		e = wire.Errorf(wire.CodeChanged, "the connection for %s was deleted meanwhile, and others are reached through it", d.Entry)
 	}
 	args := []string{"import", r.source}
 	hint := ""
@@ -433,7 +489,13 @@ func (r *importRun) chooseOnly(ctx context.Context, preview wire.Import) ([]wire
 		sayWarnings(r.errOut, preview) // one of them can say why a name is not there
 		return nil, fmt.Errorf("%w. Nothing was imported", err)
 	}
-	if err := r.sayBefore(ctx, preview, chosen); err != nil {
+	for _, secret := range r.secrets {
+		if name, _ := cutSecret(secret); !hasEntry(preview.Entries, name) {
+			sayWarnings(r.errOut, preview)
+			return nil, fmt.Errorf("there is no %q in the file, which is in %s. Nothing was imported", name, flagOf(secret))
+		}
+	}
+	if err := r.sayBefore(ctx, preview, withAllWays(preview.Entries, chosen)); err != nil {
 		return nil, err
 	}
 	// The caller must not take that for a connection that works. Another sign-in is no error: many services renew it, and after a
@@ -441,16 +503,64 @@ func (r *importRun) chooseOnly(ctx context.Context, preview wire.Import) ([]wire
 	if other := knownWith(chosen, otherSecret); len(other) > 0 {
 		return nil, fmt.Errorf("there already, but with another password: %s. Nothing was imported", names(other))
 	}
-	r.named = chosen
 	if known := withState(chosen, wire.ImportKnown); len(known) > 0 && !r.json {
 		say(r.errOut, "\nNot taken again, because it is there already: %s\n", names(known))
 	}
 	return withState(chosen, wire.ImportReady, wire.ImportNeeds), nil
 }
 
-// suggested returns what a user gets who names nothing.
+// suggested returns what a user gets who names nothing. The engine suggests nothing that leads through a server that needs an
+// answer.
 func suggested(entries []wire.ImportEntry) []wire.ImportEntry {
-	return slices.DeleteFunc(withState(entries, wire.ImportReady), func(e wire.ImportEntry) bool { return !e.Suggested })
+	return withWays(entries, slices.DeleteFunc(withState(entries, wire.ImportReady), func(e wire.ImportEntry) bool { return !e.Suggested }))
+}
+
+// waysOf returns the servers through which an entry leads, but for those that are saved already.
+func waysOf(entries []wire.ImportEntry, e wire.ImportEntry) (ways []wire.ImportEntry) {
+	return waysWith(entries, e, func(e wire.ImportEntry) bool { return e.State == wire.ImportReady || e.State == wire.ImportNeeds })
+}
+
+func waysWith(entries []wire.ImportEntry, e wire.ImportEntry, possible func(wire.ImportEntry) bool) (ways []wire.ImportEntry) {
+	for next := []wire.ImportEntry{e}; len(next) > 0; next = next[1:] {
+		for _, key := range next[0].LeadsTo {
+			at := slices.IndexFunc(entries, func(e wire.ImportEntry) bool { return e.Key == key && possible(e) })
+			if at >= 0 && !hasEntry(ways, key) {
+				ways, next = append(ways, entries[at]), append(next, entries[at])
+			}
+		}
+	}
+	return ways
+}
+
+// withWays adds the servers through which the chosen ones lead, after them.
+func withWays(entries, chosen []wire.ImportEntry) []wire.ImportEntry {
+	all := slices.Clone(chosen)
+	for _, e := range chosen {
+		for _, way := range waysOf(entries, e) {
+			if !hasEntry(all, way.Key) {
+				all = append(all, way)
+			}
+		}
+	}
+	return all
+}
+
+// withAllWays also has the servers on the way that are saved already. The file can have another password for them by now, and whoever
+// takes what is behind them has to hear of that.
+func withAllWays(entries, chosen []wire.ImportEntry) []wire.ImportEntry {
+	all := withWays(entries, chosen)
+	for _, e := range chosen {
+		for _, way := range waysWith(entries, e, func(e wire.ImportEntry) bool { return e.State != wire.ImportBlocked }) {
+			if !hasEntry(all, way.Key) {
+				all = append(all, way)
+			}
+		}
+	}
+	return all
+}
+
+func hasEntry(entries []wire.ImportEntry, key string) bool {
+	return slices.ContainsFunc(entries, func(e wire.ImportEntry) bool { return e.Key == key })
 }
 
 // knownWith returns what is there already and has a note with this code.
@@ -482,9 +592,8 @@ func withState(entries []wire.ImportEntry, states ...wire.ImportState) (found []
 	return found
 }
 
-// pick returns the entries with these names, in the order in which they are named: the passwords of a script have the same one,
-// and that of the file can change. A text can hold several names, with commas or spaces between them, and the word for all entries
-// in ready, if there are any.
+// pick returns the entries with these names, in the order in which they are named. A text can hold several names, with commas or spaces
+// between them, and the word for all entries in ready, if there are any.
 func pick(entries, ready []wire.ImportEntry, texts ...string) (found []wire.ImportEntry, err error) {
 	take := func(some ...wire.ImportEntry) error {
 		for _, e := range some {
@@ -560,6 +669,7 @@ type missing struct {
 	field   string
 	file    string // the key file, or ""
 	entries []wire.ImportEntry
+	behind  []wire.ImportEntry // others that lead through one of these
 
 	value   string
 	agent   bool // the SSH agent has the key
@@ -568,9 +678,7 @@ type missing struct {
 }
 
 // has reports whether the question is about an entry.
-func (m *missing) has(key string) bool {
-	return slices.ContainsFunc(m.entries, func(e wire.ImportEntry) bool { return e.Key == key })
-}
+func (m *missing) has(key string) bool { return hasEntry(m.entries, key) }
 
 func missingIn(entries []wire.ImportEntry) (all []*missing) {
 	for _, e := range entries {
@@ -586,39 +694,46 @@ func missingIn(entries []wire.ImportEntry) (all []*missing) {
 			all[i].entries = append(all[i].entries, e)
 		}
 	}
-	return all
-}
-
-// takeOver asks for what is missing and saves the entries, all or none.
-func (r *importRun) takeOver(ctx context.Context, preview wire.Import, entries []wire.ImportEntry) (done wire.Imported, answer []byte, err error) {
-	questions := missingIn(entries)
-	if len(questions) > 0 && !r.atTerminal() {
-		questions = missingIn(r.named)
-		if err := r.readAnswers(ctx, questions, preview.Agent); err != nil {
-			return done, nil, err
-		}
-	} else {
-		for _, m := range questions {
-			if !slices.ContainsFunc(m.entries, func(e wire.ImportEntry) bool { return !isOut(questions, e) }) {
-				continue
-			}
-			if err := r.askMissing(ctx, m, preview.Agent); err != nil {
-				return done, nil, err
+	for _, e := range entries {
+		ways := waysOf(entries, e)
+		for _, m := range all {
+			if !m.has(e.Key) && slices.ContainsFunc(ways, func(way wire.ImportEntry) bool { return m.has(way.Key) }) {
+				m.behind = append(m.behind, e)
 			}
 		}
 	}
-	trust, err := r.askKeys(ctx, slices.DeleteFunc(slices.Clone(entries), func(e wire.ImportEntry) bool { return isOut(questions, e) }))
+	return all
+}
+
+// takeOver asks for what is missing and saves the chosen entries with the servers on their way, all or none.
+func (r *importRun) takeOver(ctx context.Context, preview wire.Import, chosen []wire.ImportEntry) (done wire.Imported, answer []byte, err error) {
+	questions := missingIn(withWays(preview.Entries, chosen))
+	// A server that only comes as the way to others is left out together with them.
+	left := func() []wire.ImportEntry {
+		return withWays(preview.Entries, slices.DeleteFunc(slices.Clone(chosen), func(e wire.ImportEntry) bool { return isOut(questions, e) }))
+	}
+	for _, m := range questions {
+		if entries := left(); !slices.ContainsFunc(m.entries, func(e wire.ImportEntry) bool { return hasEntry(entries, e.Key) }) {
+			continue
+		}
+		if r.atTerminal() {
+			err = r.askMissing(ctx, m, preview.Agent)
+		} else {
+			err = r.answer(m, preview.Agent)
+		}
+		if err != nil {
+			return done, nil, err
+		}
+	}
+	trust, err := r.askKeys(ctx, left())
 	if err != nil {
 		return done, nil, err
 	}
 	for {
 		choice := wire.ImportChoice{Entries: []wire.ChosenEntry{}}
-		r.taken = nil
-		for _, e := range entries {
-			if !isOut(questions, e) {
-				choice.Entries = append(choice.Entries, chosenEntry(e, questions, trust))
-				r.taken = append(r.taken, e)
-			}
+		r.taken = left()
+		for _, e := range r.taken {
+			choice.Entries = append(choice.Entries, chosenEntry(e, questions, trust))
 		}
 		if len(choice.Entries) == 0 {
 			return done, []byte(`{"connections":[]}`), nil
@@ -634,42 +749,66 @@ func (r *importRun) takeOver(ctx context.Context, preview wire.Import, entries [
 	}
 }
 
-// readAnswers reads the lines of a script. Nothing in them says which server a password is for, only their order. So what is there
-// already needs its line too, and nothing may be left over: the file can have changed since somebody wrote the script. An empty
-// line counts like any other, because it can be the answer that takes the key from the SSH agent.
-func (r *importRun) readAnswers(ctx context.Context, questions []*missing, agent bool) error {
-	var known []wire.ImportEntry
-	answer := func(m *missing) error {
-		if len(withState(m.entries, wire.ImportKnown)) < len(m.entries) {
-			return r.askMissing(ctx, m, agent)
-		}
-		known = append(known, m.entries...)
-		_, err := r.readLine(ctx)
-		if errors.Is(err, io.EOF) {
-			return errors.New("standard input has too few lines. Nothing was imported")
-		}
-		return err
+// readLines reads what a script gives: one line for each of its flags, in their order. The flags say for whom a line is, and not what is
+// missing in the file: that can have changed since somebody wrote the script, and a password must not go to another server then.
+func (r *importRun) readLines(ctx context.Context) error {
+	flags := make([]string, 0, len(r.secrets)+1)
+	if r.filePassword {
+		flags = append(flags, ofFile)
 	}
-	for _, m := range questions {
-		if err := answer(m); err != nil {
-			if len(known) > 0 && ctx.Err() == nil {
-				return fmt.Errorf("%w. There has to be a line for this too, although it is there already: %s", err, names(known))
-			}
+	r.lines = map[string]string{}
+	for _, flag := range append(flags, r.secrets...) {
+		line, err := r.readLine(ctx)
+		if errors.Is(err, io.EOF) {
+			return fmt.Errorf("standard input has no line for %s. Nothing was imported", flagOf(flag))
+		} else if err != nil {
 			return err
 		}
+		r.lines[flag] = line
 	}
-	switch _, err := r.readLine(ctx); {
-	case errors.Is(err, io.EOF):
+	return nil
+}
+
+// ofFile stands for the password of the file among the lines. No entry has such a name with an option behind it.
+const ofFile = ""
+
+// flagOf returns the flag that a line belongs to, as somebody would type it.
+func flagOf(secret string) string {
+	if secret == ofFile {
+		return "--file-password"
+	}
+	return "--secret " + quote(secret)
+}
+
+// answer takes the line of a script that is for one of the entries. Without one, the command ends, because nobody can be asked.
+func (r *importRun) answer(m *missing, agent bool) error {
+	for _, e := range m.entries {
+		secret := e.Key + ":" + m.field
+		value, isThere := r.lines[secret]
+		if !isThere {
+			continue
+		}
+		m.value, m.agent = value, value == "" && r.canUseAgent(m, agent)
+		if value == "" && !m.agent {
+			return fmt.Errorf("the line for %s is empty. Nothing was imported", flagOf(secret))
+		}
 		return nil
-	case err != nil:
-		return err
 	}
-	return errors.New("standard input has more lines than passwords are missing, and an empty line counts too. " +
-		"So a password could go to the wrong server. Nothing was imported")
+	behind := ""
+	if len(m.behind) > 0 {
+		behind = ", and is on the way to " + names(m.behind)
+	}
+	return fmt.Errorf("%s needs %s%s. Give it as a line of standard input, and say so with: %s. Nothing was imported",
+		names(m.entries), needWords(m.field), behind, flagOf(m.entries[0].Key+":"+m.field))
+}
+
+// canUseAgent reports whether the SSH agent can stand in for what is missing.
+func (r *importRun) canUseAgent(m *missing, agent bool) bool {
+	return agent && !m.noAgent && r.agentHelps(m.field) && !slices.ContainsFunc(m.entries, hasCertificate)
 }
 
 func isOut(questions []*missing, e wire.ImportEntry) bool {
-	return slices.ContainsFunc(questions, func(m *missing) bool { return m.out && m.has(e.Key) })
+	return slices.ContainsFunc(questions, func(m *missing) bool { return m.out && (m.has(e.Key) || hasEntry(m.behind, e.Key)) })
 }
 
 func chosenEntry(e wire.ImportEntry, questions []*missing, trust bool) wire.ChosenEntry {
@@ -721,10 +860,10 @@ func (r *importRun) wrong(err error, questions []*missing) *missing {
 	return nil
 }
 
-// askMissing asks one question. Only Enter takes the key from the SSH agent, or leaves the entries out. What --only names is
-// never left out: the script around this command would take it for saved.
+// askMissing asks one question at the terminal. Only Enter takes the key from the SSH agent, or leaves the entries out. What --only
+// names is never left out: the script around this command would take it for saved.
 func (r *importRun) askMissing(ctx context.Context, m *missing, agent bool) error {
-	agent = agent && !m.noAgent && r.agentHelps(m.field) && !slices.ContainsFunc(m.entries, hasCertificate)
+	agent = r.canUseAgent(m, agent)
 	what, prompt := needWords(m.field)+" of "+names(m.entries), "Value"
 	if m.field == keyPassphrase {
 		what, prompt = "the passphrase of the key of "+names(m.entries), "Passphrase"
@@ -732,47 +871,42 @@ func (r *importRun) askMissing(ctx context.Context, m *missing, agent bool) erro
 			what = "the passphrase of the key " + m.file
 		}
 	}
-	if r.atTerminal() {
-		if m.file != "" {
-			say(r.errOut, "\nThe key %s has a passphrase. It is for: %s\n", m.file, names(m.entries))
-			if agent {
-				sayAboutAgent(r.errOut, m)
-			}
-		} else {
-			say(r.errOut, "\n%s needs %s.\n", names(m.entries), needWords(m.field))
-			for _, n := range m.entries[0].Notes {
-				if n.Field == m.field {
-					say(r.errOut, "%s\n", n.Message)
-				}
-			}
+	if m.file != "" {
+		say(r.errOut, "\nThe key %s has a passphrase. It is for: %s\n", m.file, names(m.entries))
+		if agent {
+			sayAboutAgent(r.errOut, m)
 		}
-		switch {
-		case agent:
-			prompt += " (only Enter takes the key from the SSH agent)"
-		case len(r.only) > 0:
-			prompt += " (only Enter ends this, and nothing is imported)"
-		default:
-			prompt += " (only Enter leaves this out)"
+	} else {
+		say(r.errOut, "\n%s needs %s.\n", names(m.entries), needWords(m.field))
+		for _, n := range m.entries[0].Notes {
+			if n.Field == m.field {
+				say(r.errOut, "%s\n", n.Message)
+			}
 		}
 	}
-	value, err := r.readSecret(ctx, prompt)
+	if len(m.behind) > 0 {
+		say(r.errOut, "It is on the way to: %s\n", names(m.behind))
+	}
 	switch {
-	case errors.Is(err, io.EOF):
-		return fmt.Errorf("no value for %s on standard input. Nothing was imported", what)
-	case err != nil:
+	case agent:
+		prompt += " (only Enter takes the key from the SSH agent)"
+	case len(r.only) > 0:
+		prompt += " (only Enter ends this, and nothing is imported)"
+	default:
+		prompt += " (only Enter leaves this out)"
+	}
+	value, err := r.readSecret(ctx, prompt)
+	if err != nil {
 		return err
 	}
 	m.value, m.agent, m.out = value, value == "" && agent, value == "" && !agent
 	if !m.out {
 		return nil
 	}
-	if !r.atTerminal() {
-		return fmt.Errorf("the line for %s on standard input is empty. Nothing was imported", what)
-	}
 	if len(r.only) > 0 {
 		return fmt.Errorf("no value for %s. Nothing was imported", what)
 	}
-	say(r.errOut, "Left out: %s\n", names(m.entries))
+	say(r.errOut, "Left out: %s\n", names(slices.Concat(m.entries, m.behind)))
 	return nil
 }
 

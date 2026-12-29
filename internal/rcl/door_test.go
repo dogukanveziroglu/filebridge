@@ -64,26 +64,14 @@ func TestUse(t *testing.T) {
 
 // The time limit of a transfer is another one than that of an API call.
 func TestUseTimeLimit(t *testing.T) {
-	const (
-		limit   = time.Second
-		tooLate = 30 * time.Second // then the limit has not worked
-	)
+	const limit = time.Second
 	r, s := testRuntime(t, func(l *limits) { l.call, l.transfer = limit/10, limit })
 	trustedServer(t, s, "c_1", testssh.Config{})
-	// The first call opens the connection, which can take longer than the short limit. Then the
-	// attempt goes on without a caller, and a later call finds it.
-	for begin := time.Now(); ; time.Sleep(10 * time.Millisecond) {
-		err := r.Use(t.Context(), []string{"c_1"}, func(context.Context, []*Backend) error { return nil })
-		if err == nil {
-			break
-		}
-		if time.Since(begin) > time.Minute {
-			t.Fatal(err)
-		}
-	}
+	openInTime(t, r, "c_1")
 	// lasts returns after how long a call with these signs of life ends, and its error.
 	lasts := func(fn func(ctx context.Context)) (time.Duration, error) {
-		ctx, cancel := context.WithTimeout(t.Context(), tooLate)
+		// If the limit does not work, this ends the call, with another error.
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
 		begin := time.Now() // before the clock of Use, which the function can come after
 		err := r.Use(ctx, []string{"c_1"}, func(ctx context.Context, _ []*Backend) error {
@@ -100,27 +88,50 @@ func TestUseTimeLimit(t *testing.T) {
 	}{
 		"silent": {func(context.Context) {}, limit},
 		"busy": {func(ctx context.Context) {
-			for range 5 {
-				time.Sleep(limit / 4)
+			for begin, last := time.Now(), time.Now(); time.Since(begin) < 2*limit; {
+				time.Sleep(limit / 100)
+				if ctx.Err() != nil {
+					// On a very slow computer, that can be right.
+					if silent := time.Since(last); silent < limit {
+						t.Errorf("busy: ended %v after a sign of life", silent)
+					}
+					return
+				}
+				last = time.Now()
 				Progress(ctx)
 			}
-		}, 9 * limit / 4},
+		}, limit},
 		"patient":           {func(ctx context.Context) { Patience(ctx, 2*limit) }, 3 * limit},
 		"no longer patient": {func(ctx context.Context) { Patience(ctx, time.Hour); Progress(ctx) }, limit},
 	} {
 		wg.Go(func() {
 			d, err := lasts(test.fn)
-			if wire.CodeOf(err) != wire.CodeRemoteTimeout {
+			if err != errNoProgress {
 				t.Errorf("%s: %v", name, err)
 			}
-			if d < test.least || d >= tooLate {
-				t.Errorf("%s: ended after %v, want at least %v and less than %v", name, d, test.least, tooLate)
+			if d < test.least {
+				t.Errorf("%s: ended after %v, want at least %v", name, d, test.least)
 			}
 		})
 	}
 	wg.Wait()
 	Progress(t.Context()) // outside of Use, both do nothing
 	Patience(t.Context(), time.Hour)
+}
+
+// openInTime opens a connection, which can take longer than the short limit of a test. Then the attempt goes on without a caller, and a
+// later call finds it.
+func openInTime(t *testing.T, r *Runtime, id string) {
+	t.Helper()
+	for begin := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+		err := openOnly(r, id)
+		if err == nil {
+			return
+		}
+		if time.Since(begin) > time.Minute {
+			t.Fatal(err)
+		}
+	}
 }
 
 // A server may be silent for longer while it lists a folder for the queue, but not for the user.
@@ -130,13 +141,7 @@ func TestFolderThatTakesLong(t *testing.T) {
 	server := trustedServer(t, s, "c_1", testssh.Config{OnList: func(string) { time.Sleep(3 * limit) }})
 	server.Mkdir("/big")
 	server.WriteFile("/big/a", "A")
-	for begin := time.Now(); ; time.Sleep(10 * time.Millisecond) { // see TestUseTimeLimit
-		if _, err := r.Stat(t.Context(), "c_1", ""); err == nil {
-			break
-		} else if time.Since(begin) > time.Minute {
-			t.Fatal(err)
-		}
-	}
+	openInTime(t, r, "c_1")
 	_, err := r.List(t.Context(), "c_1", "big")
 	wantCode(t, err, wire.CodeRemoteTimeout)
 	if listing, err := r.List(Unhurried(t.Context()), "c_1", "big"); err != nil || len(listing.Entries) != 1 {
@@ -164,6 +169,7 @@ func TestFolderThatTakesLong(t *testing.T) {
 func TestSilentTransferIsNotStuck(t *testing.T) {
 	r, s := testRuntime(t, nil)
 	server := trustedServer(t, s, "c_1", testssh.Config{})
+	openInTime(t, r, "c_1")
 	err := r.Use(t.Context(), []string{"c_1"}, func(context.Context, []*Backend) error {
 		r.mu.Lock()
 		for c := range r.generations["c_1"].current.calls {

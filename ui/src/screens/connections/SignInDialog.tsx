@@ -11,6 +11,7 @@ import { visibleText } from '../../lib/text'
 import { FieldControl } from './FieldControl'
 import { changesOf, type Draft, isSecret, keyOf, signInFields, variantOf } from './form'
 import { useRead } from './read'
+import { serverOf } from './texts'
 
 /**
  * Takes a new password, another secret or a new user name for a connection that stays the same
@@ -37,6 +38,7 @@ export function SignInDialog({
   const start = useRef<HTMLParagraphElement>(null)
   const enter = useCallback((field: Field, value: string) => setValues((all) => ({ ...all, [keyOf(field)]: value })), [])
 
+  const server = serverOf(connection)
   const options = form ? changesOf(signInFields(form, connection), connection, values) : {}
   const save = async () => {
     if (busy || Object.keys(options).length === 0) return
@@ -69,6 +71,8 @@ export function SignInDialog({
     >
       {/* It has the focus until the fields are there. On a button, whoever types at once and presses Enter would close the dialog. */}
       <p ref={start} tabIndex={-1} data-autofocus>
+        {/* Two connections can have the same name, and a password must not go to the wrong server. */}
+        {server && `This is about ${visibleText(server)}. `}
         {form && signInFields(form, connection).length === 0
           ? 'filebridge has no password or secret of this connection. If its key is in a file, put the new one there, and then check the connection.'
           : 'What you leave empty stays as it is. Transfers that wait for this connection go on by themselves afterwards.'}

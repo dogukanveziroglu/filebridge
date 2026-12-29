@@ -163,6 +163,25 @@ func TestTrustAtTheTerminal(t *testing.T) {
 	}
 }
 
+// Each server on the way is a question of its own. Whoever says no to one is not asked about those behind it.
+func TestTrustServersOnTheWayAtTheTerminal(t *testing.T) {
+	for typed, asked := range map[string]int{"yes\nyes\nyes\n": 3, "yes\nno\n": 2} {
+		f := startBehind(t)
+		threeQuestions(f)
+		user, program := openTerminal(t)
+		if _, err := user.WriteString(typed); err != nil {
+			t.Fatal(err)
+		}
+		r := runWith(t, program, "--home", f.home, "connections", "check", "c_inner")
+		if n := strings.Count(r.errOut, "To trust this key"); n != asked || (r.code == exitOK) != (asked == 3) {
+			t.Errorf("%q: asked %d times, want %d: %+v", typed, n, asked, r)
+		}
+		if asked == 2 {
+			contains(t, "refused", r.errOut, "the server is not trusted, so no login was attempted there\n", "!ch3")
+		}
+	}
+}
+
 // The question says what goes, and only the right word is a yes.
 func TestEraseAtTheTerminal(t *testing.T) {
 	size := int64(2048)

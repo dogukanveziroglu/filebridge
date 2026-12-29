@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -89,7 +90,10 @@ func Read(data []byte, c Config) (all []found.Connection, warnings []string, err
 		names = names[:maxConnections]
 	}
 	for _, name := range names {
-		all = append(all, r.connection(name))
+		r.byHop[hop{name: name}], r.taken[name] = name, true
+	}
+	for _, name := range names {
+		r.server(name)
 		if r.steps < 0 {
 			return nil, nil, ErrTooLarge
 		}
@@ -97,13 +101,31 @@ func Read(data []byte, c Config) (all []found.Connection, warnings []string, err
 	if r.unsaid > 0 {
 		r.warnings = append(r.warnings, fmt.Sprintf("There are %d more lines like these.", r.unsaid))
 	}
-	return all, r.warnings, nil
+	return r.all, r.warnings, nil
 }
 
-// connection returns what ssh would use for a name.
-func (r *reader) connection(name string) found.Connection {
-	h := r.resolve(name)
-	c := found.Connection{Key: name, Name: name, Type: "sftp", Options: map[string]string{}, KnownAs: h.values["hostkeyalias"]}
+// server adds the connection for a name, and those for the servers on the way there.
+func (r *reader) server(name string) {
+	to := hop{name: name}
+	chain, word, problem := r.chain(to)
+	next := ""
+	if problem == "" {
+		var ok bool
+		if next, ok = r.through(chain[1:]); !ok {
+			word, problem = r.resolve(to).way.word, "Too many servers in this file stand only in a way to others."
+		}
+	}
+	c := r.connection(to, name, "sftp", next)
+	if problem != "" {
+		c.Notes = append(c.Notes, found.Note{Code: found.Jump, Field: word, Message: problem, Blocks: true})
+	}
+	r.all = append(r.all, c)
+}
+
+// connection returns what ssh would use for a server. through is the key of the connection over which it goes there.
+func (r *reader) connection(to hop, key, typ, through string) found.Connection {
+	h := r.resolve(to)
+	c := found.Connection{Key: key, Name: key, Type: typ, Options: map[string]string{}, KnownAs: h.values["hostkeyalias"], Through: through}
 	note := func(code, field, format string, args ...any) {
 		c.Notes = append(c.Notes, found.Note{Code: code, Field: field, Message: fmt.Sprintf(format, args...)})
 	}
@@ -116,10 +138,10 @@ func (r *reader) connection(name string) found.Connection {
 	} else {
 		c.Options["host"] = h.address
 	}
-	if user, ok := r.fill(cmp.Or(h.values["user"], strings.ReplaceAll(r.User, "%", "%%")), h, "r"); !ok {
+	if h.user != "" {
+		c.Options["user"] = h.user
+	} else if h.values["user"] != "" {
 		block(found.BadValue, "user", "The name of the user has something in it that only ssh can fill in, or it is too long.")
-	} else if user != "" {
-		c.Options["user"] = user
 	}
 	if h.port == "" {
 		block(found.BadValue, "port", "The port is not a number between 1 and 65535.")
@@ -127,11 +149,9 @@ func (r *reader) connection(name string) found.Connection {
 		c.Options["port"] = h.port
 	}
 
-	if set(h.values["proxyjump"]) {
-		block(found.Jump, "ProxyJump", "ssh reaches this server through another computer (ProxyJump), which filebridge cannot do yet.")
-	}
-	if set(h.values["proxycommand"]) {
-		block(found.Jump, "ProxyCommand", "ssh reaches this server through a program (ProxyCommand), which filebridge does not start.")
+	maps.Copy(c.Options, h.way.options)
+	if h.way.asksNC && through != "" {
+		note(found.Jump, h.way.word, "ssh starts a program on “%s” that connects to this server. filebridge asks “%s” itself for the connection, which its owner has to allow (AllowTcpForwarding).", through, through)
 	}
 	if len(h.open) > 0 {
 		note(found.NotDecided, "", "ssh may use other settings for this server. The file has conditions that only ssh can decide: %s.", Few(h.open))
@@ -366,7 +386,7 @@ func (r *reader) token(c byte, h *host) (string, bool) {
 	case 'p':
 		return h.port, h.port != ""
 	case 'r':
-		return r.fill(cmp.Or(h.values["user"], strings.ReplaceAll(r.User, "%", "%%")), h, "r")
+		return h.user, h.user != ""
 	}
 	return "", false
 }
@@ -396,7 +416,7 @@ func (r *reader) names() []string {
 			}
 			seen[p] = true
 			// ssh takes "me@server" and "ssh://server" apart, and "-x" for an option.
-			if strings.ContainsAny(p, "@/ \t") || p[0] == '-' || len(p) > maxName || !found.Readable(p) {
+			if !isName(p) {
 				r.warn("%s has a name with which nobody can call ssh. The name was left out.", l)
 				continue
 			}

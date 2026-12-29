@@ -30,6 +30,7 @@ function entry(key: string, { options = {}, notes = [], ...rest }: Rough): Impor
     needs: [],
     same_as: '',
     leads_to: [],
+    way: '',
     server_key: null,
     ...rest,
     options: Object.fromEntries(Object.entries(options).map(([name, value]) => [name, typeof value === 'string' ? option(value) : value])),
@@ -211,10 +212,27 @@ const fromSSH = () => {
       state: 'known',
       same_as: 'c_a6n3g5z2wq7t',
     }),
+    entry('bastion', {
+      type: 'ssh',
+      options: { host: 'bastion.example.com', user: 'me' },
+      state: 'needs',
+      needs: ['pass'],
+      server_key: known('bastion.example.com:22', 4),
+      notes: [['missing', 'pass', 'Enter a password, or use the SSH agent.']],
+    }),
     entry('behind', {
-      options: { host: 'inside.example.com', user: 'me' },
+      options: { host: 'inside.example.com', user: 'me', key_file: '/home/user/.ssh/id_ci' },
+      leads_to: ['bastion'],
+      way: 'over bastion',
+      notes: [
+        ['jump', 'jump', 'It is reached through “bastion”, which comes along with it.'],
+        ['reads_file', 'key_file', 'It uses the file /home/user/.ssh/id_ci on this computer.'],
+      ],
+    }),
+    entry('tunnel', {
+      options: { host: 'tunnel.example.com', user: 'me' },
       state: 'blocked',
-      notes: [['jump', 'ProxyJump', 'ssh reaches this server through another computer (ProxyJump), which filebridge cannot do yet.']],
+      notes: [['jump', 'ProxyCommand', 'ssh reaches this server through a program, and filebridge starts none.']],
     }),
   ]
 }
@@ -279,7 +297,12 @@ export class FakeImports {
       expires_at: new Date(Date.now() + minutes * 60_000).toISOString(),
       agent: this.agent,
       warnings: source === 'ssh' ? ['line 12 of config has a word that filebridge does not know, and was left out'] : [],
-      entries: all.map((each) => this.compared(each)).map((each) => ({ ...each, suggested: each.state === 'ready' && !isDoubtful(each) })),
+      entries: all
+        .map((each) => this.compared(each))
+        .map((each, _, seen) => {
+          const waits = seen.some(({ key, state }) => each.leads_to.includes(key) && state === 'needs')
+          return { ...each, suggested: each.state === 'ready' && !isDoubtful(each) && !waits }
+        }),
     }
     // The oldest one makes room.
     const [oldest] = this.open.keys()
@@ -302,9 +325,30 @@ export class FakeImports {
     const { preview, changed } = this.find(id)
     if (changed) throw new Failure('changed', 'the file has changed since the preview was made')
     if (entries.length === 0) throw new Failure('bad_request', 'nothing was chosen', { field: 'entries' })
-    const chosen = entries.map((each) => ({ each, entry: this.checked(preview, each) }))
+    const chosen = entries.map((each) => ({ each, from: this.checked(preview, each) }))
+    const wayOf = (from: ImportEntry) => preview.entries.find(({ key }) => from.leads_to.includes(key))
+    // What the way to a server needs comes along, also if nobody has chosen it. The list grows here.
+    for (const { from } of chosen) {
+      const way = wayOf(from)
+      const isThere = this.around.connections().some(({ id: each }) => each === way?.same_as)
+      if (!way || isThere || chosen.some((other) => other.from === way)) continue
+      chosen.push({ each: { key: way.key }, from: this.checked(preview, { key: way.key }) })
+    }
     this.open.delete(id)
-    return chosen.map(({ each, entry: from }) => this.around.add(from, each.label ?? from.label, each.trust === true && from.server_key !== null))
+    const made = new Map<ImportEntry, Connection>()
+    const save = ({ each, from }: (typeof chosen)[number]): string => {
+      const done = made.get(from)
+      if (done) return done.id
+      const way = wayOf(from)
+      const next = chosen.find((other) => other.from === way)
+      const jump = next ? save(next) : way?.same_as
+      const whole = jump ? { ...from, options: { ...from.options, jump: option(jump) } } : from
+      const connection = this.around.add(whole, each.label ?? from.label, each.trust === true && from.server_key !== null)
+      made.set(from, connection)
+      return connection.id
+    }
+    for (const each of chosen) save(each)
+    return [...made.values()]
   }
 
   private checked({ entries, agent }: Import, { key, label, secrets = {}, use_agent: useAgent = false }: ChosenEntry): ImportEntry {

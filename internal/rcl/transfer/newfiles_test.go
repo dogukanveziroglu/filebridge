@@ -1012,30 +1012,44 @@ func TestMarkerThatSomebodyChanges(t *testing.T) {
 	t.Parallel()
 	const remove, extended = 13, 200
 	theirs := strings.Repeat("x", len(markText))
-	var marker atomic.Pointer[string]
-	to := trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
-		if packet[4] == remove {
-			packet[4] = extended
-			if name := marker.Load(); name != nil {
-				if err := os.WriteFile(*name, []byte(theirs), 0o600); err != nil {
-					t.Error(err)
+	for what, change := range map[string]func(name string) error{
+		"is something else": func(name string) error { return os.WriteFile(name, []byte(theirs), 0o600) },
+		"is gone":           os.Remove,
+	} {
+		var marker atomic.Pointer[string]
+		to := trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
+			if packet[4] == remove {
+				packet[4] = extended
+				if name := marker.Swap(nil); name != nil {
+					if err := change(*name); err != nil {
+						t.Error(err)
+					}
 				}
 			}
+			changeNothing(packet)
+			return testssh.Fate{}
+		}})
+		files, u := New(runtime), queue.Upload{Item: "changed", Target: to.at("")}
+		u.Target.Path = partial(u)
+		if err := files.Mark(t.Context(), u); err != nil {
+			t.Fatal(err)
 		}
-		changeNothing(packet)
-		return testssh.Fate{}
-	}})
-	files, u := New(runtime), queue.Upload{Item: "changed", Target: to.at("")}
-	u.Target.Path = partial(u)
-	if err := files.Mark(t.Context(), u); err != nil {
-		t.Fatal(err)
+		name := filepath.Join(to.root, u.Target.Path)
+		marker.Store(&name)
+		err := files.Mark(t.Context(), u)
+		switch what {
+		case "is something else":
+			if err == nil {
+				t.Error("something else counts as a marker")
+			}
+			to.wantFile(t, u.Target.Path, theirs)
+		case "is gone":
+			if err != nil {
+				t.Error(err)
+			}
+			to.wantFile(t, u.Target.Path, markText)
+		}
 	}
-	name := filepath.Join(to.root, u.Target.Path)
-	marker.Store(&name)
-	if err := files.Mark(t.Context(), u); err == nil {
-		t.Error("something else counts as a marker")
-	}
-	to.wantFile(t, u.Target.Path, theirs)
 }
 
 // The engine has ended between the two renames, and a private file has got the temporary name. It stays private: only what is proven

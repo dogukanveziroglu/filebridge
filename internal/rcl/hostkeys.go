@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/way"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -29,7 +31,10 @@ import (
 // sshServer is a server and the way to it, as the sftp backend sees them.
 type sshServer struct {
 	sshOptions
-	address string // as in store.TrustedKey
+	address string     // as in store.TrustedKey
+	before  *way.Way   // the way to it over other servers, or nil
+	via     []wire.Hop // these servers, from the outside in
+	leads   string     // the id of its connection if it leads to the one that somebody has asked for, or ""
 }
 
 // sshOptions are the options of the sftp backend that matter before the login. The
@@ -75,6 +80,29 @@ func proxyAddress(proxy string) string {
 	return strings.ToLower(proxy[strings.LastIndex(proxy, "@")+1:])
 }
 
+// dial connects to the server like the sftp backend does: over another one, through a proxy or directly.
+func (s sshServer) dial(ctx context.Context) (net.Conn, error) {
+	address := s.Host + ":" + s.Port
+	if s.before != nil {
+		return s.before.Dial(ctx, address)
+	}
+	ctx, ci := fs.AddConfig(ctx)
+	ci.Timeout = 0 // else rclone moves our deadline with every byte
+	dialer := &boundDialer{ctx: ctx, dialer: fshttp.NewDialer(ctx), release: func() {}}
+	defer func() { dialer.release() }()
+	switch {
+	case s.SocksProxy != "":
+		return proxy.SOCKS5Dial("tcp", address, s.SocksProxy, dialer)
+	case s.HTTPProxy != "":
+		proxyURL, err := url.Parse(s.HTTPProxy)
+		if err != nil {
+			return nil, err
+		}
+		return proxy.HTTPConnectDial("tcp", address, proxyURL, dialer)
+	}
+	return dialer.Dial("tcp", address)
+}
+
 // hostKeys decides which SSH servers are trusted. It asks a server for its key when
 // necessary, and keeps the challenges that wait for the user's answer.
 type hostKeys struct {
@@ -95,10 +123,12 @@ type serverKey struct {
 
 // probe is one connection to a server to read its key.
 type probe struct {
+	server  sshServer
 	started time.Time
 	done    chan struct{} // closed when the rest is set
 	key     ssh.PublicKey
 	err     error
+	reached bool // there was a connection to the server itself
 	counts  bool // the server has answered in some way
 }
 
@@ -121,7 +151,7 @@ func (k *hostKeys) trusted(ctx context.Context, server sshServer) (store.Trusted
 	if err != nil {
 		return key, err
 	}
-	if err := k.ask(server.address, offered); err != nil {
+	if err := k.ask(server, offered); err != nil {
 		return key, err
 	}
 	// The user has approved the key meanwhile, through another request.
@@ -144,7 +174,7 @@ func (k *hostKeys) changed(ctx context.Context, server sshServer) error {
 	if err != nil {
 		return nil
 	}
-	return k.ask(server.address, offered)
+	return k.ask(server, offered)
 }
 
 // openChallenge returns the open challenge of an address as an error, or nil.
@@ -163,7 +193,8 @@ func (s *serverKey) isOpen() bool {
 
 // ask returns a challenge for the offered key as an error, or nil if the key is the
 // approved one. Only one challenge per address is open at a time.
-func (k *hostKeys) ask(address string, offered ssh.PublicKey) error {
+func (k *hostKeys) ask(server sshServer, offered ssh.PublicKey) error {
+	address := server.address
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	s := k.servers[address]
@@ -190,6 +221,7 @@ func (k *hostKeys) ask(address string, offered ssh.PublicKey) error {
 		KeyType:     offered.Type(),
 		Fingerprint: ssh.FingerprintSHA256(offered),
 		ExpiresAt:   time.Now().Add(k.limits.challenge).UTC().Truncate(time.Second),
+		Via:         server.via,
 	}
 	if found {
 		s.challenge.OldFingerprint = fingerprint(old)
@@ -283,36 +315,46 @@ func fingerprint(key store.TrustedKey) string {
 // leave without logging in. The first caller gets no answer before the probe has ended,
 // even if its context ends. Do does not wait for that.
 func (k *hostKeys) offered(ctx context.Context, server sshServer, firstType string) (ssh.PublicKey, error) {
-	k.mu.Lock()
-	s := k.servers[server.address]
-	if s == nil {
-		s = &serverKey{}
-		k.servers[server.address] = s
-	}
-	p := s.probe
-	if p == nil || p.isOld(k.limits.reprobe) {
-		p = &probe{started: time.Now(), done: make(chan struct{})}
-		s.probe = p
-		k.mu.Unlock()
-		// Not with ctx: the others must not depend on how long this caller waits.
-		key, reached, err := readKey(k.running, server, firstType, k.limits.probe)
-		if err != nil {
-			p.err = mapError(err)
+	for {
+		k.mu.Lock()
+		s := k.servers[server.address]
+		if s == nil {
+			s = &serverKey{}
+			k.servers[server.address] = s
 		}
-		// A server that was down or silent, or a proxy that was, may be asked again at once,
-		// so that a short hiccup stays short.
-		var network net.Error
-		p.key, p.counts = key, reached && !(errors.As(err, &network) && network.Timeout())
-		close(p.done)
-		return p.key, p.err
+		p := s.probe
+		if p == nil || p.isOld(k.limits.reprobe) {
+			p = &probe{server: server, started: time.Now(), done: make(chan struct{})}
+			s.probe = p
+			k.mu.Unlock()
+			// Not with ctx: the others must not depend on how long this caller waits.
+			key, reached, err := readKey(k.running, server, firstType, k.limits.probe)
+			if err != nil {
+				p.err = mapError(err)
+			}
+			// A server that was down or silent, or a proxy that was, may be asked again at once,
+			// so that a short hiccup stays short.
+			var network net.Error
+			p.key, p.reached, p.counts = key, reached, reached && !(errors.As(err, &network) && network.Timeout())
+			close(p.done)
+			return p.key, p.err
+		}
+		k.mu.Unlock()
+		select {
+		case <-p.done:
+			// Somebody else can have another account at the proxy or at the server on the way, and only that one has failed.
+			if p.err == nil || p.reached || p.server.goesLike(server) || ctx.Err() != nil {
+				return p.key, p.err
+			}
+		case <-ctx.Done():
+			return nil, endError(ctx)
+		}
 	}
-	k.mu.Unlock()
-	select {
-	case <-p.done:
-		return p.key, p.err
-	case <-ctx.Done():
-		return nil, endError(ctx)
-	}
+}
+
+// goesLike reports whether two servers with the same address are also reached with the same accounts.
+func (s sshServer) goesLike(other sshServer) bool {
+	return s.before == other.before && s.SocksProxy == other.SocksProxy && s.HTTPProxy == other.HTTPProxy
 }
 
 // isOld reports whether a new probe is allowed.
@@ -329,42 +371,35 @@ var errSeen = errors.New("key seen")
 
 // readKey connects to a server like the sftp backend does, reads its key and leaves
 // before the login. reached says whether there was a connection to the server itself, and
-// not only to a proxy.
+// not only to a proxy or to a server on the way there.
 func readKey(ctx context.Context, server sshServer, firstType string, limit time.Duration) (key ssh.PublicKey, reached bool, err error) {
+	if server.before != nil { // the servers on the way have limits of their own
+		if err := server.before.Open(ctx); err != nil {
+			return nil, false, err
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	ctx, ci := fs.AddConfig(ctx)
-	ci.Timeout = 0 // else rclone moves our deadline with every byte
-	dialer := probeDialer{ctx, fshttp.NewDialer(ctx)}
-	address := server.Host + ":" + server.Port
-
-	var conn net.Conn
-	switch {
-	case server.SocksProxy != "":
-		conn, err = proxy.SOCKS5Dial("tcp", address, server.SocksProxy, dialer)
-	case server.HTTPProxy != "":
-		var proxyURL *url.URL
-		if proxyURL, err = url.Parse(server.HTTPProxy); err == nil {
-			conn, err = proxy.HTTPConnectDial("tcp", address, proxyURL, dialer)
-		}
-	default:
-		conn, err = dialer.Dial("tcp", address)
-	}
+	conn, err := server.dial(ctx)
 	if err != nil {
 		return nil, false, fmt.Errorf("cannot connect to %s: %w", server.address, err)
 	}
 	defer func() { _ = conn.Close() }()
+	defer endWith(ctx, conn)()
 
 	config := &ssh.ClientConfig{
-		ClientVersion:     "SSH-2.0-" + ci.UserAgent,
+		ClientVersion:     sshVersion(ctx),
 		HostKeyAlgorithms: hostKeyAlgorithms(firstType),
 		HostKeyCallback: func(_ string, _ net.Addr, seen ssh.PublicKey) error {
 			key = seen
 			return errSeen // before the login
 		},
 	}
-	_, _, _, err = ssh.NewClientConn(conn, address, config)
+	_, _, _, err = ssh.NewClientConn(conn, server.Host+":"+server.Port, config)
 	if key == nil {
+		if server.before != nil && ctx.Err() != nil {
+			err = os.ErrDeadlineExceeded // a connection over another server only says that it is closed
+		}
 		return nil, true, fmt.Errorf("cannot read the key of the server %s: %w", server.address, err)
 	}
 	return key, true, nil
@@ -395,19 +430,33 @@ func hostKeyAlgorithms(firstType string) []string {
 	return algorithms
 }
 
-// probeDialer ends its connections with ctx, also during the talk with a proxy.
-type probeDialer struct {
-	ctx    context.Context
-	dialer *fshttp.Dialer
+// sshVersion is what we say to be when we connect ourselves, as the sftp backend does.
+func sshVersion(ctx context.Context) string { return "SSH-2.0-" + fs.GetConfig(ctx).UserAgent }
+
+// boundDialer ends its connection with ctx, also during the talk with a proxy, until release is called.
+type boundDialer struct {
+	ctx     context.Context
+	dialer  *fshttp.Dialer
+	release func()
 }
 
-func (d probeDialer) Dial(network, address string) (net.Conn, error) {
+func (d *boundDialer) Dial(network, address string) (net.Conn, error) {
 	conn, err := d.dialer.DialContext(d.ctx, network, address)
 	if err != nil {
 		return nil, err
 	}
-	context.AfterFunc(d.ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+	d.release = endWith(d.ctx, conn)
 	return conn, nil
+}
+
+// endWith ends everything that waits for a connection when ctx ends, until release is called.
+func endWith(ctx context.Context, conn net.Conn) (release func()) {
+	stop := context.AfterFunc(ctx, func() {
+		if conn.SetDeadline(time.Unix(1, 0)) != nil {
+			_ = conn.Close() // one that leads over another server has no deadlines
+		}
+	})
+	return func() { stop() }
 }
 
 // isHandshakeError reports whether an SSH connection failed before the login. rclone

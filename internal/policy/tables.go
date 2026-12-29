@@ -85,24 +85,9 @@ var classes = map[string]map[string]Class{
 		"no_head":        Managed,
 		"no_head_object": Managed,
 	},
-	"seafile": {"url": URL},
-	"sftp": {
-		"ssh":         Exec,
-		"key_file":    File,
-		"pubkey_file": File,
-		// The lists replace the safe defaults and can name broken algorithms.
-		"use_insecure_cipher": Weakens,
-		"ciphers":             Weakens,
-		"key_exchange":        Weakens,
-		"macs":                Weakens,
-		"host_keys":           Managed,
-		"known_hosts_file":    Managed,
-		"pin_host_key":        Managed,
-		"host_key_algorithms": Managed,
-		"ask_password":        Managed, // reads standard input
-		"socks_proxy":         URL,
-		"http_proxy":          URL,
-	},
+	"seafile":   {"url": URL},
+	"sftp":      sshServer,
+	"ssh":       sshServer, // internal/rcl adds this one to those of rclone
 	"shade":     {"endpoint": URL},
 	"sharefile": {"endpoint": URL},
 	"sia":       {"api_url": URL},
@@ -115,6 +100,25 @@ var classes = map[string]map[string]Class{
 		// Sends the password to any server the first one points to.
 		"auth_redirect": Weakens,
 	},
+}
+
+var sshServer = map[string]Class{
+	"ssh":         Exec,
+	"key_file":    File,
+	"pubkey_file": File,
+	// The lists replace the safe defaults and can name broken algorithms.
+	"use_insecure_cipher": Weakens,
+	"ciphers":             Weakens,
+	"key_exchange":        Weakens,
+	"macs":                Weakens,
+	"host_keys":           Managed,
+	"known_hosts_file":    Managed,
+	"pin_host_key":        Managed,
+	"host_key_algorithms": Managed,
+	"ask_password":        Managed, // reads standard input
+	"socks_proxy":         URL,
+	"http_proxy":          URL,
+	"jump":                Through,
 }
 
 var azure = map[string]Class{

@@ -131,6 +131,18 @@ func TestCommandsForTheServerHaveAWarning(t *testing.T) {
 	}
 }
 
+// Whoever believes that filebridge cannot use the format of ssh-keygen makes another key for nothing.
+func TestHelpOfThePassphrase(t *testing.T) {
+	p, err := Catalog{}.Provider("sftp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(p.Fields, func(f wire.Field) bool { return f.Name == "key_file_pass" })
+	if want := "The passphrase to decrypt the PEM-encoded private key file."; i < 0 || p.Fields[i].Help != want {
+		t.Errorf("got field %d, want the help %q in %+v", i, want, p.Fields)
+	}
+}
+
 func TestFields(t *testing.T) {
 	find := func(typ, name string) []wire.Field {
 		p, err := Catalog{}.Provider(typ)
