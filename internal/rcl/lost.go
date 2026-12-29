@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -137,7 +138,7 @@ func hiddenByLocal(f fs.Fs, path string) error {
 
 // watchLists puts a check below a backend that sees the lists of the server before the
 // backend does. It counts what the backend will leave out as an error of the call, and
-// refuses an answer that is no list. For webdav, it also puts keepTarget, deleteOnce and tellDigest there, and for http and s3
+// refuses an answer that is no list. For webdav, it also puts keepTarget, deleteOnce, tellDigest and waitForFolder there, and for http and s3
 // rightPart.
 func watchLists(provider string, f fs.Fs) error {
 	var client *http.Client
@@ -147,7 +148,7 @@ func watchLists(provider string, f fs.Fs) error {
 		client = httpClient(f.(*webdav.Fs), "srv", "c")
 		watcher = listWatcher{isList: isPropfind, check: checkMembers}
 		if client != nil {
-			client.Transport = tellDigest{deleteOnce{keepTarget{client.Transport}}}
+			client.Transport = tellDigest{deleteOnce{keepTarget{waitForFolder{client.Transport}}}}
 		}
 	case "http":
 		if client = httpClient(f.(*httpbackend.Fs), "httpClient"); client != nil {
@@ -235,6 +236,29 @@ func (k keepTarget) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	_ = resp.Body.Close()
 	return nil, fserrors.NoLowLevelRetryError(&davapi.Error{Status: resp.Status, StatusCode: resp.StatusCode})
+}
+
+// waitForFolder asks a WebDAV server for a folder again if it has said that the name is locked. rclone makes the folder of each new name once
+// more before a MOVE (backend/webdav/webdav.go:1075), and when two steps do that at the same moment, some servers refuse the second one. With
+// this status nothing has happened, so it is safe. rclone tries it again too, but with the few tries that filebridge gives it, only for 70 ms.
+type waitForFolder struct{ next http.RoundTripper }
+
+// lockedPause is how long the first pause is. After the third one, somebody has locked the folder for longer.
+var lockedPause = 100 * time.Millisecond
+
+func (w waitForFolder) RoundTrip(req *http.Request) (*http.Response, error) {
+	for n := 0; ; n++ {
+		resp, err := w.next.RoundTrip(req)
+		if err != nil || req.Method != "MKCOL" || resp.StatusCode != http.StatusLocked || n == 3 {
+			return resp, err
+		}
+		select {
+		case <-time.After(lockedPause << n):
+			_ = resp.Body.Close()
+		case <-req.Context().Done():
+			return resp, nil
+		}
+	}
 }
 
 // isUnclear reports whether nobody knows what a WebDAV server has done if it answers a MOVE with this

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
@@ -178,6 +179,57 @@ func TestTrashWithoutADot(t *testing.T) {
 	}
 	if !hides.Load() {
 		t.Error("nobody has looked whether the server shows it")
+	}
+}
+
+// Things that are deleted together go into one folder at the same moment, and before each rename, rclone asks for that folder once more. Some
+// servers say that it is locked while they are at the first of these requests.
+func TestDeletedAtOnceOverWebDAV(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	atWork, refused := map[string]bool{}, 0
+	at := webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != "MKCOL" {
+			return false
+		}
+		mu.Lock()
+		if atWork[r.URL.Path] {
+			refused++
+			mu.Unlock()
+			w.WriteHeader(http.StatusLocked)
+			return true
+		}
+		atWork[r.URL.Path] = true
+		mu.Unlock()
+		time.Sleep(200 * time.Millisecond)
+		mu.Lock()
+		delete(atWork, r.URL.Path)
+		mu.Unlock()
+		return false
+	})
+	at.write("docs/a", "content")
+	at.write("docs/folder/x", "content")
+	files := New(runtime)
+	folder, err := files.TrashFolder(t.Context(), at.at("docs"), "op1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all sync.WaitGroup
+	for name, kind := range map[string]wire.EntryKind{"a": wire.File, "folder": wire.Folder} { // with more of them, rclone waits for longer by itself
+		all.Go(func() {
+			if err := files.Move(t.Context(), newMove(at, "docs/"+name, folder+"/"+name, kind)); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		})
+	}
+	all.Wait()
+	for name, content := range tree(t, at.root) {
+		if content != "" && !strings.HasPrefix(name, folder+"/") {
+			t.Errorf("%s is still at its place", name)
+		}
+	}
+	if refused == 0 {
+		t.Error("the server has refused nothing, so this proves nothing")
 	}
 }
 

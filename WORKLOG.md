@@ -839,3 +839,9 @@
 - **Done:** if a question has found out nothing, the next one for a waiting program comes after 5 seconds, also if nobody has signed in since the change.
 - **Result:** `TestVisitOfAFullServerAfterAChange` fails without it. Before a mounted folder can be made, nothing uses this.
 - **Files:** `internal/queue/visit.go`
+
+## 2026-12-29 20:46 — Two things deleted at once over WebDAV
+- **Found** at GitHub on macOS: of two things that were deleted together, one stayed with the error "423 Locked". Before each rename, rclone asks the server for the folder of the new name, and some servers lock it for a moment, so the second one is refused. It was tried again for 70 ms only.
+- **Done:** a folder that is locked is asked for again for up to 2 seconds. Nothing has happened with this answer, so that is safe. It is so for renames, uploads and new folders.
+- **Result:** `TestDeletedAtOnceOverWebDAV` fails without it, with the same message.
+- **Files:** `internal/rcl/lost.go`
