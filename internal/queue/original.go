@@ -1318,15 +1318,30 @@ func (s *sealer) String() string { return hex.EncodeToString(s.hash.Sum(nil)) }
 
 // lastingProblem is the problem of an entry that stays when another transfer works with it, also if that fails for another
 // reason. Every other one is about the last try. But if the problem of an original that is not proven went, an erase of
-// everything would take it, see isUnproven. The items of the other transfer have its own reason.
-const lastingProblem = "iif(moved_to IS NOT NULL AND erased = 0 AND problem ->> '$.code' = 'changed', problem, NULL)"
+// everything would take it, see isUnproven. And if that of something that canBeHidden went, the next erase would find nothing,
+// and take that for a proof. The items of the other transfer have its own reason.
+const lastingProblem = "iif(moved_to IS NOT NULL AND erased = 0 AND problem ->> '$.code' = 'changed' OR " + canBeHidden + ", problem, NULL)"
+
+// canBeHidden is true for an entry that the server has perhaps only hidden, see Erased.CanBeHidden, and otherwise NULL. An erase
+// writes that into the problem, see writeEnd: the code and the text can also be those of a server that hides nothing.
+const canBeHidden = "problem ->> '$.hidden'"
+
+// asHidden is a reason, which is an expression, for an entry that canBeHidden.
+func asHidden(reason string) string { return "json_set(" + reason + ", '$.hidden', json('true'))" }
+
+// theProblem is a reason, which is an expression, for an entry that has perhaps another one already. What canBeHidden stays so, whatever
+// else is wrong with it by now. So everything that writes a problem over another one goes through this.
+func theProblem(reason string) string {
+	return "json_patch(" + reason + ", iif(" + canBeHidden + ", '{\"hidden\":true}', '{}'))"
+}
 
 // newProblem is the change of an entry after a try that has failed for a reason, which is an expression. That nothing is
 // at its place is news also for an original that was not proven: its seal says that from then on, if it comes back. And if
 // nothing can be deleted there, somebody has looked at it by then and has chosen it again, so he needs to know what to do.
 func newProblem(reason string) string {
-	return fmt.Sprintf(`seal = iif(%[1]s ->> '$.code' = 'path_not_found' AND %[2]s IS NOT NULL, '', seal),
-		problem = iif(%[1]s ->> '$.code' IN ('changed', 'path_not_found', 'cannot_erase'), %[1]s, coalesce(%[2]s, %[1]s))`, reason, lastingProblem)
+	return fmt.Sprintf(`seal = iif(%[1]s ->> '$.code' = 'path_not_found' AND %[2]s IS NOT NULL AND (%[3]s) IS NOT TRUE, '', seal),
+		problem = iif(%[1]s ->> '$.code' IN ('changed', 'cannot_erase') OR %[1]s ->> '$.code' = 'path_not_found' AND (%[3]s) IS NOT TRUE, %[4]s, coalesce(%[2]s, %[1]s))`,
+		reason, lastingProblem, canBeHidden, theProblem(reason))
 }
 
 // isUnproven reports whether an entry is the original of a move to another connection that was not found in the trash as
@@ -1415,6 +1430,7 @@ func findStep(tx *sql.Tx, transfer int64, folder wire.Location, item int64) (gro
 // sealed is what an erase has found at the place of an entry with a seal.
 type sealed struct {
 	isMissing bool
+	asks      bool // of a thing: nobody can see it, so the step only asks whether it is gone, see eraseFolder
 	seal      sql.NullString
 	kind      string
 	size      *int64
@@ -1468,6 +1484,12 @@ func (s *Service) readSeals(ctx context.Context, r *run, g group) (map[int64]sea
 			if isMissing(err) {
 				seals[th.n] = sealed{isMissing: true}
 			}
+		}
+		// Nobody can see a file that canBeHidden either, and a question does not say what has become of it. An erase does, and it
+		// compares what is there with the entry. A folder of which a part can be gone is not in the seals at all.
+		if now := seals[th.n]; now.isMissing && !(th.canBeHidden && th.kind == file) {
+			now.asks = true
+			seals[th.n] = now
 		}
 	}
 	return seals, nil
@@ -1523,7 +1545,7 @@ func (th *thing) isUnread(seals map[int64]sealed) bool {
 // compareSeals returns an error if something was written into a thing since it was copied. Then the thing stays, and its
 // entry has what is there by now: whoever chooses it again deletes that.
 func (th *thing) compareSeals(tx *sql.Tx, seals map[int64]sealed, payload func(error) *wire.ErrorPayload) (why, err error) {
-	if seals[th.n].isMissing { // the step only asks whether it is gone, see eraseFolder
+	if seals[th.n].asks {
 		return nil, nil
 	}
 	for _, e := range append([]trashRow{th.trashRow}, th.inside...) {
@@ -1541,7 +1563,7 @@ func (th *thing) compareSeals(tx *sql.Tx, seals map[int64]sealed, payload func(e
 			reason := wire.Errorf(wire.CodeChanged, "%q is inside of %q, and is not at its place there, so nobody can say whether something was written into it, and nothing was deleted; look for it, and choose %[2]q again if you do not need that",
 				name, shown(th.was()))
 			why = cmp.Or(why, error(reason))
-			if err := exec(tx, sqlf("UPDATE trash SET problem = ?, refused = refused + 1 WHERE n = ?", packReason(payload(reason)), e.n), keepNews("n = ?", e.n)); err != nil {
+			if err := exec(tx, sqlf("UPDATE trash SET problem = "+theProblem("?")+", refused = refused + 1 WHERE n = ?", packReason(payload(reason)), e.n), keepNews("n = ?", e.n)); err != nil {
 				return nil, err
 			}
 			continue
@@ -1559,7 +1581,7 @@ func (th *thing) compareSeals(tx *sql.Tx, seals map[int64]sealed, payload func(e
 		}
 		why = cmp.Or(why, error(reason))
 		// Whoever has counted the trash before has not seen this.
-		if err := exec(tx, sqlf("UPDATE trash SET seal = ?, kind = iif(? = 'unknown', kind, ?), size = ?, mtime = ?, problem = ?, refused = refused + 1, created_at = max(?, "+afterAll+") WHERE n = ?",
+		if err := exec(tx, sqlf("UPDATE trash SET seal = ?, kind = iif(? = 'unknown', kind, ?), size = ?, mtime = ?, problem = "+theProblem("?")+", refused = refused + 1, created_at = max(?, "+afterAll+") WHERE n = ?",
 			now.seal, now.kind, now.kind, packSize(now.size), packTime(now.mtime), packReason(payload(reason)), time.Now().UnixMilli(), e.n), keepNews("n = ?", e.n)); err != nil {
 			return nil, err
 		}

@@ -204,6 +204,18 @@ type Erased struct {
 	// "a/.filebridge-trash/<operation>". These entries go with it, except for what is behind a link, see
 	// Erasing.
 	Holds []string
+	// CanBeHidden says that a call has ended with cannot_erase for it, or for something in it or around it, because nobody may see
+	// what the server keeps of it. So if nothing is there to see, that does not prove yet that it is gone.
+	CanBeHidden bool
+	// Hidden is only set for WayVersions. Then nothing is in the folder of the operation: what is right below these markers
+	// goes, down to the next marker, and then the markers. Ended can say partly for a file too, if its own version is gone.
+	Hidden *Hidden
+}
+
+// Hidden is what markers hide in a bucket that keeps versions.
+type Hidden struct {
+	Path  string
+	Known func(part int) ([]Object, error) // see Relocating
 }
 
 // Erasing gets the news of an Erase, one call at a time.
@@ -218,7 +230,9 @@ type Erasing struct {
 	//
 	// If the call was only interrupted, because ctx has ended, the connection was lost or an earlier call is
 	// still at work, Ended is also called with that error for each thing that this call has certainly not
-	// touched, and will not touch any more. What an earlier one has begun with is another matter.
+	// touched, and will not touch any more. What an earlier one has begun with is another matter. And if the
+	// server has only hidden a thing, or a part of it, that gets cannot_erase and partly then too, because no
+	// later call could find it out.
 	Ended func(name string, partly bool, err error)
 	// Link is called for each symbolic link on the way to one of the Holds of a thing, before anything of
 	// the thing is deleted or gets another name. path is that of the link from the thing, and "" if the

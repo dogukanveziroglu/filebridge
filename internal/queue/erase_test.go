@@ -790,6 +790,222 @@ func TestEraseOnADiskThatGoesAway(t *testing.T) {
 	})
 }
 
+// A server has only hidden the things, and says that nobody can see whether they are gone. If the next erase did not tell it, that
+// would find nothing and take them off the list. So the entries remember it, whatever happens to them in between.
+func TestEraseWhatCanBeHidden(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		for _, path := range []string{"d/a", "d/in", "k"} {
+			v.put(path, path)
+		}
+		b.finish(b.remove(at(there, "d/in")).ID)
+		b.finish(b.remove(at(there, "d"), at(there, "k")).ID)
+		b.files.set(func() { v.hides = true })
+		wantStays := func(what string, tr wire.Transfer, code wire.Code, paths ...string) {
+			t.Helper()
+			for _, it := range b.items(b.finish(tr.ID).ID, wire.ItemFailed) {
+				if it.Error.Code != code {
+					t.Errorf("%s: got %+v", what, it.Error)
+				}
+			}
+			if len(b.trash("")) != 3 {
+				t.Fatalf("%s: only %+v is in the trash", what, b.trash(""))
+			}
+			for _, path := range paths {
+				if e := b.entry(path); e.Problem == nil || e.Problem.Code != wire.CodeCannotErase {
+					t.Errorf("%s: %s has the problem %+v", what, path, e.Problem)
+				}
+			}
+		}
+		first := b.erase("d", "k")
+		wantStays("the first one", first, wire.CodeCannotErase, "d", "k")
+		wantStays("another one", b.erase("d", "k"), wire.CodeCannotErase, "d", "k")
+		wantStays("the one inside", b.erase("d/in"), wire.CodeCannotErase, "d", "d/in", "k")
+		wantStays("the way back", b.restoreOne("k"), wire.CodePathNotFound, "k")
+		wantStays("after the way back", b.erase("k"), wire.CodeCannotErase, "k")
+
+		b.files.failing("erase", 4, errBadLuck)
+		wantStays("without luck", b.erase("d", "k"), wire.CodeRemoteError, "d", "k")
+		wantStays("after bad luck", b.erase("d", "k"), wire.CodeCannotErase, "d", "k")
+
+		if _, err := b.Retry(t.Context(), first.ID); err != nil {
+			t.Fatal(err)
+		}
+		wantStays("another try of the first one", first, wire.CodeCannotErase, "d", "k")
+
+		// The engine ends in the middle of one. The next engine only asks first.
+		tr := b.erase("k")
+		b.files.waiting("erase")
+		b.crash()
+		wantStays("after a crash", tr, wire.CodeCannotErase, "k")
+
+		b.files.set(func() { v.hides = false })
+		if tr := b.finish(b.empty().ID); tr.Files.Failed != 0 || len(b.trash("")) != 0 {
+			t.Errorf("with the right: %+v, and in the trash %+v", tr.Files, b.trash(""))
+		}
+		b.clean(t)
+	})
+}
+
+// After the server has hidden a thing, an erase is refused for another reason, such as an option of the connection. The list shows that
+// one, and when it is over, an empty list still proves nothing.
+func TestEraseWhatWasHiddenBeforeARefusal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		v.put("d/in", "in")
+		v.put("k", "k")
+		b.finish(b.remove(at(there, "d/in")).ID)
+		b.finish(b.remove(at(there, "d"), at(there, "k")).ID)
+		b.files.set(func() { v.hides = true })
+		b.finish(b.erase("d", "k").ID)
+		for _, cannotYet := range []bool{false, true} {
+			b.files.set(func() { v.cannotErase, v.cannotYet = !cannotYet, cannotYet })
+			b.finish(b.erase("d", "k").ID)
+			want := map[bool]string{false: "not over this connection", true: "not with these rights"}[cannotYet]
+			for _, path := range []string{"d", "k"} {
+				if e := b.entry(path); e.Problem == nil || e.Problem.Code != wire.CodeCannotErase || e.Problem.Message != want {
+					t.Errorf("%s has the problem %+v, want %q", path, e.Problem, want)
+				}
+			}
+			b.files.set(func() { v.cannotErase, v.cannotYet = false, false })
+			if tr := b.finish(b.erase("d", "k").ID); tr.Files.Failed != 2 || len(b.trash("")) != 3 {
+				t.Fatalf("got %+v, and the list has %q, although the server has only hidden it", tr.Files, b.inTrash())
+			}
+		}
+		b.files.set(func() { v.hides = false; v.put(b.placeOf("k"), "something else") })
+		b.finish(b.erase("k").ID)
+		if e := b.entry("k"); e.Problem == nil || e.Problem.Code != wire.CodeChanged {
+			t.Errorf("k has the problem %+v, although something else is there", e.Problem)
+		}
+		b.files.set(func() { v.hides = true; delete(v.files, b.placeOf("k")) })
+		if tr := b.finish(b.erase("k").ID); tr.Files.Failed != 1 || len(b.trash("")) != 3 {
+			t.Errorf("after something else was there: got %+v, and the list has %q", tr.Files, b.inTrash())
+		}
+		b.clean(t)
+	})
+}
+
+// A server that hides nothing refuses everything until somebody changes something. The list goes on to show the last reason, so that it
+// can also lose what is missing.
+func TestEraseWhatIsRefusedAndThenMissing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		v.put("d/a", "a")
+		v.put("k", "k")
+		b.finish(b.remove(at(there, "d"), at(there, "k")).ID)
+		b.files.set(func() { v.cannotYet = true })
+		b.finish(b.erase("d", "k").ID)
+		b.files.set(func() { v.cannotYet = false; delete(v.files, b.placeOf("k")) })
+		b.finish(b.restoreOne("k").ID)
+		if e := b.entry("k"); e.Problem == nil || e.Problem.Code != wire.CodePathNotFound {
+			t.Errorf("k has the problem %+v", e.Problem)
+		}
+		if got, err := b.ForgetEntries(t.Context(), wire.ForgetTrash{Missing: true}); err != nil || got.Removed != 1 {
+			t.Errorf("%+v was taken off the list, %v", got, err)
+		}
+		b.files.failing("erase", 4, errBadLuck)
+		b.finish(b.erase("d").ID)
+		if e := b.entry("d"); e.Problem == nil || e.Problem.Code != wire.CodeRemoteError {
+			t.Errorf("d has the problem %+v", e.Problem)
+		}
+		b.clean(t)
+	})
+}
+
+// Somebody stops the transfer when the server has hidden the thing already, but before the end of the call.
+func TestEraseWhatWasHiddenBeforeAPause(t *testing.T) {
+	for _, cancels := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t)
+			v := b.files.servers[there]
+			v.put("k", "k")
+			b.finish(b.remove(at(there, "k")).ID)
+			b.files.set(func() { v.hides = true })
+			b.files.waiting("show")
+			tr := b.erase("k")
+			time.Sleep(500 * time.Millisecond)
+			stop := b.Pause
+			if cancels {
+				stop = b.Cancel
+			}
+			if _, err := stop(t.Context(), tr.ID); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(10 * time.Minute)
+			if !cancels {
+				if _, err := b.Resume(t.Context(), tr.ID); err != nil {
+					t.Fatal(err)
+				}
+				if tr = b.finish(tr.ID); tr.Files.Failed != 1 {
+					t.Errorf("after the pause: %+v", tr.Files)
+				}
+			}
+			for range 2 {
+				if e := one(t, b.trash("")); e.Problem == nil || e.Problem.Code != wire.CodeCannotErase {
+					t.Errorf("cancelled %t: the entry is %+v", cancels, e)
+				}
+				b.finish(b.erase("k").ID)
+			}
+			b.clean(t)
+		})
+	}
+}
+
+// The server has hidden a folder with everything in it, and then the user takes the folder off the list. What was in it has an entry
+// of its own, which stays, and still knows about it.
+func TestEraseWhatWasHiddenWithItsFolder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		v := b.files.servers[there]
+		v.put("d/a", "a")
+		v.put("d/in", "in")
+		b.finish(b.remove(at(there, "d/in")).ID)
+		b.finish(b.remove(at(there, "d")).ID)
+		b.files.set(func() { v.hides = true })
+		b.finish(b.erase("d").ID)
+		if _, err := b.ForgetEntries(t.Context(), wire.ForgetTrash{IDs: []string{b.entry("d").ID}}); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if e := one(t, b.trash("")); e.Path != "d/in" || e.Problem == nil || e.Problem.Code != wire.CodeCannotErase {
+				t.Errorf("the entry is %+v", e)
+			}
+			b.finish(b.erase("d/in").ID)
+		}
+		b.clean(t)
+	})
+}
+
+// The original of a move to another connection is looked at before it goes for good. A file that the server has only hidden is not
+// there to see, but a mere question would never say what has become of it.
+func TestEraseAnOriginalThatIsHidden(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, v, _ := newBetween(t)
+		b.finish(b.take("x", "docs").ID)
+		b.files.set(func() { v.hides = true })
+		for i := range 3 {
+			start := time.Now()
+			tr := b.finish(b.erase("x", "docs").ID)
+			for _, it := range b.items(tr.ID, "") {
+				if it.Error == nil || it.Error.Code != wire.CodeCannotErase || time.Since(start) > 10*time.Second {
+					t.Errorf("erase %d, after %v: got %+v", i+1, time.Since(start), it)
+				}
+			}
+		}
+		// With the rights, a request to delete it goes out, and not only a question.
+		b.files.set(func() { v.hides = false })
+		before := b.files.count("erase")
+		if tr := b.finish(b.erase("x").ID); tr.Files.Failed != 0 || b.files.count("erase") == before {
+			t.Errorf("with the right: %+v after %d requests", tr.Files, b.files.count("erase")-before)
+		}
+		b.finish(b.erase("docs").ID)
+		b.clean(t)
+	})
+}
+
 // A program goes on writing into a deleted file. That is seen once, and the list shows it. Whoever chooses
 // it again deletes it.
 func TestEraseChanged(t *testing.T) {

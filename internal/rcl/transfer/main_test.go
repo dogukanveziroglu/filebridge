@@ -28,6 +28,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/redact"
+	"github.com/dogukanveziroglu/filebridge/internal/s3test"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -94,6 +95,7 @@ func run(m *testing.M) int {
 	if err != nil {
 		panic(err)
 	}
+	lookAgainAfter, smallestPart = time.Millisecond, 1
 	code := m.Run()
 	stopS3()
 	defer stopSMB()
@@ -348,6 +350,19 @@ func s3Bucket(t testing.TB, options map[string]string, before func(root string, 
 	}
 	maps.Copy(all, options)
 	return onDisk(t, connect(t, "s3", bucket, all), root)
+}
+
+// objectStore is a bucket on the server of s3test, which keeps versions if a test says so. options are more of the
+// connection.
+func objectStore(t testing.TB, options map[string]string) (*target, *s3test.Server) {
+	t.Helper()
+	server := s3test.Start(t)
+	all := server.Options()
+	maps.Copy(all, options)
+	return &target{id: connect(t, "s3", s3test.Bucket, all),
+		read:  func(path string) (string, bool) { content, found := server.Objects()[path]; return content, found },
+		write: func(path, content string) { server.Put(path, content) },
+	}, server
 }
 
 // throughRclone looks at a target with the backend itself, for those that have no other way.

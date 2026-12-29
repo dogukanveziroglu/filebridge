@@ -308,6 +308,13 @@
 - **Next:** signing in to online services, and importing connections from rclone and SSH.
 - **Files:** `ui/src/screens/files/`, `transfers/`, `trash/`, `ui/src/fake/originals.ts`, `ui/e2e/between.spec.ts`
 
+## 2026-12-26 19:38 — Design: object stores, S3 first
+- **Done:** `docs/design/objects.md` says how S3 buckets get what connections with folders have: delete, put back, delete for good, rename, move, new folders. It has the contract for the queue, the tables (version 6), the errors, the tests and a plan for five parts that are built side by side.
+- **Decisions:** where a bucket keeps versions, a deletion only hides, and copies nothing. Everywhere else each object is copied, and no original goes before all copies are proven. A list of the service decides what has happened, never an answer.
+- **Result:** the types and the migration were built and run in a copy. Trials with a small server: the order of versions can be read, and 200,000 random rounds of hiding, putting back and erasing lost nothing.
+- **Next / open issue:** nobody has asked a real service or MinIO yet, and the check of a connection cannot say beforehand whether a server keeps conditions.
+- **Files:** `docs/design/objects.md`, `docs/design/engine.md`
+
 ## 2026-12-26 19:55 — A disk that goes in the first moment of a move
 - **Found (a test that failed once in about twenty runs on a busy computer; also in `main`):** if the disk of the target went away while the first files of a move were at work, up to eight of them failed with "does not exist", and only the others waited for the disk.
 - **Reason:** the place of the disk is written down when a move is made, but only for the built-in connection. For a connection that the user has made for a folder of this computer, which is the only kind on Windows, the first file wrote it down, and seven others had begun before.
@@ -315,6 +322,13 @@
 - **Done:** the queue asks whether a connection leads to a disk of this computer, and not whether it is the built-in one. For servers, a step that finds no folder looks whether another one has seen it.
 - **Result:** both new tests fail without the correction. 210 repeated runs of the old one pass on four processors, where it had failed in one of twenty.
 - **Files:** `internal/queue/move.go`, `target.go`, `internal/rcl/open.go`
+
+## 2026-12-26 20:02 — Design: object stores, corrected after three reviews
+- **Done:** three reviews tried to break the design, and `docs/design/objects.md` has the corrections. Another try after the seal goes on with the same relocation, and a new one has a name of its own in the trash. After a deletion without an answer every server gets two minutes. Only copies that this engine has sent count as its own. Every bucket is tried out before the first change.
+- **Decisions:** refused with a clear text: moves into another bucket, and deletions by versions if the key could not take a marker away again. Accepted and written down: a bucket whose versions are suspended later, and what a copy on the server loses.
+- **Result:** a model of the corrected rules lost and hid nothing in 20,000 random rounds for each of four settings; without the wait, or with the old place in the trash, it does. The contract and the migration were built in a copy.
+- **Next / open issue:** nobody has asked a real service or MinIO yet. Two computers that rename the same folder at once can still lose files if one of them ends at the wrong moment.
+- **Files:** `docs/design/objects.md`
 
 ## 2026-12-26 22:27 — A file that grows right after it was sent
 - **Found (a test that failed once under load; also in `main`):** if somebody wrote into a file just after its last byte was read, and the target was an object store, the upload ended with an error although the store had the whole old version. Nobody knew that it was there.
@@ -336,6 +350,13 @@
 - **Result:** the test asks in both orders now, and the second one fails each time without the correction.
 - **Files:** `internal/rcl/transfer/files.go`, `upload.go`
 
+## 2026-12-26 23:03 — Object stores: deleting by versions, putting back, and deleting for good
+- **Done:** where a bucket keeps versions, a deletion sets a marker on each object, and the way back takes it away or copies the version beside what is newer. Deleting for good works for both ways: for what markers hide, and for what was copied into the trash. The S3 server for the tests can behave like other servers: exceptions from the versions, missing rights, locks, archives, poor lists, and requests that hang or come late.
+- **Decision:** other than the design says, a question about an erase waits until a request without an answer cannot arrive any more, two minutes at most after the server answers again. A version keeps its id when it is put back, so a late request would delete for good what the user has just got back.
+- **Result:** a random test with faults, crashes and other writers. It and some attacks by hand have found five errors in the first version, which are corrected and have tests of their own.
+- **Next / open issue:** it works on a stand-in for the bucket until the parts are joined. If another program brings a file back between the list and the request that deletes it for good, it goes all the same, because S3 has no condition for that. The S3 library can cut off the answer of a very fast server; the stand-in goes around that, and the real requests need the same.
+- **Files:** `internal/rcl/transfer/hide.go`, `erase_store.go`, `erase.go`, `internal/s3test/`
+
 ## 2026-12-26 23:12 — What two reviewers have found in the replacing of files
 - **Folders:** with strange `XDG` variables, the folder for temporary files could have the connections in it, and the engine empties that folder when it starts. It refuses to start now. Two engines with different settings could also share one state folder, with one list of transfers. That folder has a lock of its own.
 - **Permissions over SFTP:** the new version of a private file was open for a moment before it was closed for others, and whoever opened it then could read what came later. It is made in a folder that only the user can enter now. Changes go to the open file and not to its name, because somebody could put a link there that leads to a private file. If a server says yes to a change of the group and does nothing, that is seen.
@@ -345,6 +366,14 @@
 - **Not done:** one request in place of a list for each file over FTP. That is about speed, and in the plan.
 - **Result:** each correction has a test that fails without it.
 - **Files:** `internal/rcl/rights.go`, `replace.go`, `ftp_connection.go`, `internal/rcl/transfer/`, `internal/engine/engine.go`, `internal/home/home.go`
+
+## 2026-12-26 23:21 — Object stores: another place by copying
+- **Done:** `Relocate` renames, moves, deletes and puts back in S3 by copying each object, and `Store`, `Size`, `NewFolder` and `Conditions` answer. The requests are our own, go through the client of rclone, and each one is sent once. A try-out finds out before the first change what a server ignores and what the key may not do.
+- **Found with the tests:** where versions are suspended, every new object has the id `null`, so a late deletion by that id could take the next copy. An old copy goes by its ETag there. And the id of a copy in parts was forgotten when the service had no time to end it.
+- **Decisions:** a server that refuses a condition counts as one that ignores it. A round of copies ends after 32 requests in a row without an answer. A copy without an answer makes the call wait on every server that ignores conditions, also for the trash.
+- **Result:** in thousands of random rounds, others wrote and deleted, requests were lost or late and the engine ended, and nothing was lost. The S3 server of rclone works too.
+- **Next / open issue:** nobody has asked a real service or MinIO yet, and nothing has tried a bucket in another region. rclone ends a request after five minutes without an answer, so a copy cannot be silent for longer.
+- **Files:** `internal/rcl/s3.go`, `internal/rcl/transfer/store.go`, `store_s3.go`, `relocate.go`
 
 ## 2026-12-26 23:26 — Four tests that knew only Linux
 - **Found (the CI of #18, on macOS):** the port that a closed test server keeps refuses a client at once on Linux. On macOS it gives no answer at all, so the client waited for its whole time limit, and two tests failed. Two new tests needed a disk that tells `a.txt` and `A.TXT` apart, and a system where a file does not always have the group of its folder.
@@ -485,6 +514,12 @@
 - **Corrected:** the test that edits originals during a move has one that is edited exactly when its rename comes; the one about somebody else's file during an upload lets that file appear at once, also if the same request comes twice; the one of `filebridge ui` waits for what it says after it has started the browser; questions in the browser tests are answered with a key, and the fake engine stands still at a step that somebody wants to look at.
 - **Files:** `internal/acceptance/betweenfaults_test.go`, `internal/rcl/transfer/direct_test.go`, `cmd/filebridge/terminal_linux_test.go`, `ui/e2e`
 
+## 2026-12-27 23:53 — Object stores: a copy that comes when everything was taken back
+- **Found** by a random run of `TestTroubleInAnObjectStore` (seed 11023983673819660248, 4 of 16 runs): if the answer to a copy was lost and the move was given up, the copy could still come, stayed as one more file, and nobody said so. No file was lost.
+- **Now** a warning says it: `"new" can still get a copy of "z" in the next minutes, because the service has not answered.` (`TestUndoSaysWhatCanStillCome`, which fails without it.)
+- **Also:** the acceptance test knows what a failed deletion has left in the trash and says so, and a slow computer may have counted only a part of a large folder after ten seconds.
+- **Files:** `internal/rcl/transfer/relocate.go`, `internal/acceptance/objectfaults_test.go`, `docs/design/objects.md`
+
 ## 2026-12-28 04:59 — What the reviewers of #11 to #19 were still right about
 - **Found:** every note on the merged pull requests that still looked open was checked again, and 17 of them are corrected here. The worst one: rclone sends a lost question again by itself, so a server that was away between the proof of a copy and its last rename only seemed to be slow. If it had lost a part of the file, the copy still counted as verified, on every kind of server.
 - **Done for copies:** if more than ten seconds have passed since the proof when the last rename has ended, the file is read once more under its name. If it is not the copy any more, the item is `failed` with `changed`, and the file stays for the user to look at, whatever the rule is. Another try of an update or of a copy with `--skip-existing` leaves it as it is, because it would count as unchanged or as a file that exists already. The same is so if nobody can look whether the copy has its name, or read it there, or if the connection cannot be opened any more. If the server says that the copy has its name but does not show it, or only a part, nothing is copied a second time before the next look, and after the last one it is `changed` too.
@@ -606,3 +641,45 @@
 - **Found:** one point, and it is right. A server on the way that has got the password can repeat it in its next question. The text of the error was filtered, but not the question beside it (`details.asked`), which clients show and the queue writes down.
 - **Done:** the engine and the API filter that one too, and shorten it only afterwards, because half a password would not be found any more.
 - **Files:** `internal/wire/error.go`, `internal/rcl/{do,jump}.go`, `internal/api/{server,routes}.go`
+
+## 2026-12-29 05:57 — The requests to an object store, read once more before the review
+- **Found:** three readers went through this part line by line, and hostile ones through the corrections: 28 points and 15 doubts, most of them right. Five could lose files:
+  - Another try of a failed deletion took the marker of a later one. Deleting the first entry for good then took what the second one had.
+  - After a restart, the late deletion of an outdated copy could take the new copy, when the original had gone already (MinIO, Garage).
+  - An erase could take a newer file that our marker had hidden and that nobody had seen.
+  - Ceph up to version 18 and Swift do not encode the name for the next page, so a list left files out.
+  - Where a `HeadObject` names no size, a new folder replaced a file, and good copies counted as wrong ones.
+- **Also:** a sign-in that ends in the middle of a move is no refusal of a file any more, so everything goes on after it. After one refused list, everything can still be moved. Warnings go through the filter for secrets.
+- **Left:** what needs a server that nobody knows, or two rare things at the same moment. The design says what remains under "Accepted risks".
+- **At GitHub:** a test of 6,000 copies was cut off after eight minutes on a slow computer, while it still went on. It waits now as long as something happens.
+- **Result:** each correction has a test that fails without it. `TestVersionsModel` and `TestRelocateModel` lose nothing in thousands of random rounds with all of them together.
+- **Files:** `internal/rcl/{s3,kept_names}.go`, `internal/rcl/transfer/{hide,relocate,erase_store,store_s3,store_trial}.go`, `internal/s3test`, `docs/design/objects.md`
+
+## 2026-12-29 18:36 — What the reviews of the requests to object stores found
+- **Notes:** 16 of the two reviewers. 15 were right and are corrected. One was wrong: an answer that is no list never gets as far as the code that it was about, and a test says so now.
+- **What could have lost files or said something untrue:**
+  - A new folder replaced what somebody had just written under its name, on a server that refuses conditions.
+  - A second deletion without an answer was not waited for, so it could have hit a later copy.
+  - After a clean-up that was refused, the next call said "gone for good" of a file that was only hidden. The queue remembers that now.
+  - An error about the sign-in counted as a refusal of each file, so an entry failed for good because of an expired token.
+- **Found while the corrections were attacked,** and older than them:
+  - If a bucket stops keeping versions while a folder is hidden in it, and the answer says so, the rest of the folder was deleted for good. Now the first such answer ends it.
+  - If a list was late, files were hidden without being in any entry of the trash.
+  - A file whose earlier version is locked went, and only the old version stayed. Now it stays as a whole.
+  - An answer that only looks like an empty list of versions, for example from a gateway, counted as a proof that everything is gone. So the trash forgot files that were only hidden. Now the service is asked about one of these versions first.
+  - An answer that proves nothing, such as the one about the marker of a folder on MinIO, let up to 1,000 files go with one request before anybody knew whether the bucket only hides them.
+  - In a bucket that has stopped keeping versions, MinIO does not name the id of its marker (tried with a real one). So the marker stayed, and nobody could see the file any more.
+- **Large folders:** where a service does not name its markers, 10,000 files need 188 pages of lists in place of 2,454. The versions and the reasons why something stays have a limit in memory.
+- **Result:** each correction has a test that fails without it. All parts of `scripts/test.sh` pass with the race detector and real file servers, and so do 5,000 rounds of each of the two random tests. Deleting for good was also tried by hand on MinIO and Versity.
+- **Files:** `internal/rcl/transfer/{hide,erase_store,relocate,store_s3,store,disk}.go`, `internal/rcl/s3.go`, `internal/queue/{erase,original}.go`, `docs/design/objects.md`
+
+## 2026-12-29 18:47 — What is perhaps only hidden, when something else is wrong with it too
+- **Found** by the review of the entry above: the note that a bucket has perhaps only hidden a file got lost as soon as something else was written about it, for example that it is missing in a folder that goes too. The next deletion took the empty list for a proof, said "gone for good", and the file left the trash although the bucket still has it.
+- **Done:** every change of a problem keeps that note now, also in three other places that had the same fault. Before one file is deleted in a bucket with versions, filebridge says 7 requests and not 6, because the last correction has added a list.
+- **Result:** `TestHiddenOriginalStaysHidden` and the longer `TestEraseWhatWasHiddenBeforeARefusal` fail without each part of it. `TestSizeCountsTheRequests` compares the number with what is really sent.
+- **Files:** `internal/queue/{original,doubts}.go`, `internal/rcl/transfer/store.go`
+
+## 2026-12-29 19:01 — What is perhaps only hidden is not missing
+- **Found** by the review of the entry above: whoever takes everything off the list that is missing goes by the last problem alone. If a file that is perhaps only hidden ever got that problem, it would leave the list although the bucket still has it. No step writes that today.
+- **Done:** such an entry stays, whatever its last problem says. `TestHiddenFileIsNotMissing` fails without that.
+- **Files:** `internal/queue/erase.go`

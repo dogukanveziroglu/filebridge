@@ -2,8 +2,8 @@
 // place in their connection. It implements queue.Files. See docs/design/engine.md, section 8.
 //
 // It never replaces a file at the target and never deletes one at the source. All it ever deletes is
-// what its own uploads have written, empty folders that it has made for the trash, and with Erase what is in
-// the trash.
+// what its own uploads have written, empty folders that it has made for the trash, with Erase what is in
+// the trash, and with Relocate the originals in an object store whose copies it has just seen.
 package transfer
 
 import (
@@ -35,13 +35,15 @@ type Files struct {
 	mu    sync.Mutex
 	items map[string]*item     // the uploads and moves that calls work on, and those that isNeeded
 	heard map[string]time.Time // when the server of a connection has first answered this engine, see hear
+	// stores has what is known about the buckets of a connection.
+	stores map[string]*storeState
 }
 
 var _ queue.Files = (*Files)(nil)
 
 // New returns the files of all connections of r.
 func New(r *rcl.Runtime) *Files {
-	return &Files{runtime: r, items: make(map[string]*item), heard: make(map[string]time.Time)}
+	return &Files{runtime: r, items: make(map[string]*item), heard: make(map[string]time.Time), stores: make(map[string]*storeState)}
 }
 
 // item is what this process knows about an upload or a move. For a name (see reserve) it only lets one
@@ -66,7 +68,7 @@ type item struct {
 	// to look for. A server cannot always say so.
 	unused bool
 	// isKnown says that this process has made the upload, so it has sent every request for it. For the folder of an Erase, it
-	// says the same about every request to delete something there that can still be at work.
+	// says the same about every request to delete something there that can still be at work, and so it does for a Relocate.
 	isKnown bool
 	// isNamed says that Commit or Replace has sent the rename to the final name, and that no look has shown since that it has come to
 	// nothing. So what has that name can be the copy.
@@ -97,6 +99,11 @@ type item struct {
 	// says what it could not get.
 	rights, before *rcl.Rights
 	warning        string
+	// isRelocating says that a Relocate has not come to its end, so the next call has to know what this one has sent for it.
+	isRelocating bool
+	// said is when an object store has last said to a Relocate that something is at the new place, and unclear is when it has last
+	// not answered to a copy, which can still come then.
+	said, unclear time.Time
 	// newMode is what the temporary file needs to get the permissions of a new file, if it replaces none after
 	// all. It is 0 if it has them.
 	newMode iofs.FileMode
@@ -114,7 +121,7 @@ func (i *item) isThere(place string) bool { return i.isSaid && i.sentTo == place
 // isNeeded reports whether a later call has to know what this one has learned.
 func (i *item) isNeeded() bool {
 	return i.wrote != "" || i.suspect || !i.proven.IsZero() || i.unused || i.isUnheard || i.isErasing ||
-		i.late.isOpen() && !i.late.isOver(goesOnFor) || i.mayDelete()
+		i.late.isOpen() && !i.late.isOver(goesOnFor) || i.mayDelete() || i.isRelocating
 }
 
 // mayDelete reports whether the server can still be at work on a request of this engine to delete one of these files,
@@ -305,7 +312,8 @@ func (t *Files) Names(ctx context.Context, connection string) (queue.Names, erro
 // the bucket of an object store: a missing root can be a disk that is not mounted, and the
 // files would go to the disk below it.
 func (t *Files) MakeFolder(ctx context.Context, at wire.Location) error {
-	return t.useSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) error {
+	hasAsked := false
+	err := t.runtime.UseSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) error {
 		if at.Path != "" {
 			path, err := b.Path(at.Path)
 			if err != nil {
@@ -314,8 +322,9 @@ func (t *Files) MakeFolder(ctx context.Context, at wire.Location) error {
 			at.Path = path
 		}
 		if hasVirtualFolders(b) {
-			return operations.Mkdir(ctx, b.Fs, at.Path)
+			return operations.Mkdir(ctx, b.Fs, at.Path) // rclone often says yes without asking the server
 		}
+		hasAsked = true
 		if at.Path == "" {
 			return b.CheckFolder(ctx, "")
 		}
@@ -349,6 +358,10 @@ func (t *Files) MakeFolder(ctx context.Context, at wire.Location) error {
 		}
 		return b.Flush(folderOf(at.Path))
 	})
+	if err == nil && hasAsked { // after an error, fn may still be running
+		t.hasAnswered(at.Connection)
+	}
+	return err
 }
 
 // hasVirtualFolders is true for object stores, where a folder is only a part of the names of

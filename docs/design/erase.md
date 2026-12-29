@@ -80,6 +80,10 @@ No request tells a folder from a link to one, many servers show a link as what i
 - An answer that begins with a 4 means "not now" (*tested*). To a question or a list, the call ends with `remote_unreachable` and is tried again. If it was only the question whether there is a link in one thing, or for the time of a file, the other things go before that. To a deletion, or to the folder that is needed for it, only this thing stays, with the same code. Only `RNTO` is always refused for good, because Pure-FTPd says 451 there for every reason.
 - Up to 32 commands are sent before the first answer, and the results come after every 100 things, or after a tenth of very many. A chosen file is compared with a list that can be so many deletions old. What an earlier call has left goes after the chosen things, because that can take hours. 10,000 files in 550 folders took between 73 and 84 seconds with 20 ms of delay on the control connection. *Rejected:* rclone's `Purge`, which empties folders that a link leads to (*tested*).
 
+## S3
+
+An object store has no links and no disks, so nothing leads out of the folder of the operation. What can go wrong is something else: a deletion that only hides, a version that keeps its id when it is put back, and an answer that never comes. [objects.md](objects.md), "Deleting for good", has all of it.
+
 ## Everything else
 
-The online services and all wrappers get `cannot_erase`: some of them have shortcuts to folders of other people, and rclone knows the one of OneDrive only by the id of the original, so a request to delete the shortcut would delete that. Others have a trash of their own. Nobody has looked at them closely enough yet.
+The online services, the other object stores and all wrappers get `cannot_erase`: some of them have shortcuts to folders of other people, and rclone knows the one of OneDrive only by the id of the original, so a request to delete the shortcut would delete that. Others have a trash of their own. Nobody has looked at them closely enough yet.

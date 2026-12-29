@@ -31,10 +31,15 @@ type Backend struct {
 	Fs      fs.Fs
 	opening *opening
 	hashes  func() hash.Set
+	s3      *S3      // without the client, see S3
+	located sync.Map // the buckets that Locate is done with
+	// locating has room for the one that looks for the region of the bucket, see S3.canMove. If several hear at the same time that it is
+	// another one, rclone only helps the first.
+	locating chan struct{}
 }
 
 func newBackend(o *opening, f fs.Fs) *Backend {
-	return &Backend{Fs: f, opening: o, hashes: sync.OnceValue(f.Hashes)}
+	return &Backend{Fs: f, opening: o, hashes: sync.OnceValue(f.Hashes), s3: optionsOfS3(o, f), locating: make(chan struct{}, 1)}
 }
 
 // Use runs fn on the open backends of one or more connections, in the order of ids. It

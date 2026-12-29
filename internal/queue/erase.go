@@ -494,6 +494,7 @@ type thing struct {
 	// part of it can be gone, and untouched that nothing of it is, although it has no end.
 	hasEnded, partly, untouched bool
 	isFound                     bool // the server has something else at its place
+	canBeHidden                 bool // see Erased
 	err                         error
 }
 
@@ -575,6 +576,9 @@ func (e *erasure) read(tx *sql.Tx, which string) (missing []*thing, err error) {
 			th.inside = append(th.inside, row)
 		}
 	}
+	for _, th := range e.things {
+		th.canBeHidden = slices.ContainsFunc(append([]trashRow{th.trashRow}, th.inside...), func(row trashRow) bool { return row.isHidden })
+	}
 	return slices.Collect(maps.Values(items)), nil
 }
 
@@ -613,7 +617,7 @@ func (s *Service) eraseFolder(ctx context.Context, r *run) {
 	if err == nil {
 		// What nobody can look at must not go, also if it is there again a moment later. So the server is only asked
 		// whether it is gone.
-		e.asks = seals[it.trash].isMissing
+		e.asks = seals[it.trash].asks
 		err = s.beginErase(r, it, &e, answers, seals)
 	}
 	if err != nil {
@@ -688,7 +692,7 @@ func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer, seal
 		// A step is about the things that nobody can see, or about the others. What cannot be seen says nothing about those.
 		hidden := []int64{}
 		for n, now := range seals {
-			if now.isMissing {
+			if now.asks {
 				hidden = append(hidden, n)
 			}
 		}
@@ -915,7 +919,7 @@ func (s *Service) erase(ctx context.Context, r *run, e *erasure) error {
 	call := Erase{Folder: e.folder, Operation: operationIn(e.folder.Path), Whole: e.whole, Ask: e.asks}
 	for _, th := range e.things {
 		_, name := split(th.place)
-		one := Erased{ID: th.id, Name: name, Size: th.fileSize(), MTime: th.mtime}
+		one := Erased{ID: th.id, Name: name, Size: th.fileSize(), MTime: th.mtime, CanBeHidden: th.canBeHidden}
 		if kind := shownKind(th.kind); kind != nil {
 			one.Kind = *kind
 		}
@@ -1005,8 +1009,9 @@ func (s *Service) ended(ctx context.Context, r *run, e *erasure, th *thing, part
 	switch {
 	case th.hasEnded || e.asks && err != nil:
 		return
-	case err != nil && (ctx.Err() != nil || saysNothing(err) || errors.Is(err, ErrAtWork)):
-		// That is mostly not about the thing: the whole call comes to nothing.
+	case err != nil && (ctx.Err() != nil && !(partly && wire.CodeOf(err) == wire.CodeCannotErase) || saysNothing(err) || errors.Is(err, ErrAtWork)):
+		// That is mostly not about the thing: the whole call comes to nothing. But if the server has only hidden the thing, no
+		// later call could find that out.
 		th.untouched, th.err = !partly, err
 		return
 	}
@@ -1111,7 +1116,8 @@ func (s *Service) writeEnd(tx *sql.Tx, th *thing, gone map[int64]bool) error {
 		}
 		return exec(tx, changes...)
 	}
-	state, attempts, reason := failed, 1, packReason(s.payload(th.err))
+	why := s.payload(th.err)
+	state, attempts, reason := failed, 1, packReason(why)
 	if errors.As(th.err, new(leftOut)) {
 		state, attempts = skipped, 0
 	}
@@ -1120,10 +1126,18 @@ func (s *Service) writeEnd(tx *sql.Tx, th *thing, gone map[int64]bool) error {
 			return err
 		}
 	}
+	entries, problem := []int64{th.n}, "?1"
+	if th.partly && why.Code == wire.CodeCannotErase && why.Retryable { // the server has only hidden it, see Erasing
+		problem = asHidden(problem)
+		// So is what is inside, and the folder can leave the list before that.
+		for _, e := range th.inside {
+			entries = append(entries, e.n)
+		}
+	}
 	// Nothing tries it again by itself: what could not be deleted once is looked at by the user.
 	return exec(tx,
 		sqlf("UPDATE items SET state = ?, attempts = attempts + ?, error = ?, not_before = 0, starts = 0 WHERE n = ?", state, attempts, reason, th.item),
-		sqlf("UPDATE trash SET "+newProblem("?1")+" WHERE n = ?2", reason, th.n))
+		sqlf("UPDATE trash SET "+newProblem(problem)+" WHERE n IN (SELECT value FROM json_each(?2))", reason, packJSON(entries)))
 }
 
 // keepNews writes down that an erase has found something else at the place of some entries, if their problem says that. This comes
@@ -1332,8 +1346,10 @@ func forgettable(tx *sql.Tx, f wire.ForgetTrash) ([]trashRow, error) {
 		return nil, err
 	}
 	if f.Missing {
-		// What can also be at another place is not missing.
-		rows = slices.DeleteFunc(rows, func(e trashRow) bool { return e.problem.Code != wire.CodePathNotFound || doubts.about(e) != nil })
+		// What can also be at another place is not missing, and nor is what the server has perhaps only hidden.
+		rows = slices.DeleteFunc(rows, func(e trashRow) bool {
+			return e.problem.Code != wire.CodePathNotFound || e.isHidden || doubts.about(e) != nil
+		})
 	}
 	askers, err := findAskers(tx, rows)
 	if err != nil {

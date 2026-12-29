@@ -637,6 +637,14 @@ func TestBucketInAnotherRegion(t *testing.T) {
 			t.Errorf("%s: %v", path, e)
 		}
 	}
+	withS3(t, r, "c_s3", func(ctx context.Context, b *Backend) {
+		if _, err := b.Locate(ctx, "far/a"); err != errOtherRegion {
+			t.Errorf("a file: %v", err)
+		}
+		if _, err := b.Locate(ctx, "near/a"); err != nil {
+			t.Errorf("a file beside it: %v", err)
+		}
+	})
 	// The same on the second page.
 	if l, err := r.List(t.Context(), "c_s3", "moved"); err != nil || l.Complete || !slices.Equal(names(l), []string{"a.txt"}) {
 		t.Errorf("moved: %+v, %v", l, err)
