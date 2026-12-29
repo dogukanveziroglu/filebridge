@@ -74,7 +74,7 @@ func (t *Files) Size(ctx context.Context, at wire.Location, kind wire.EntryKind,
 	err := t.useSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) error {
 		s, key, err := t.bucketOf(ctx, b, at.Path)
 		if errors.As(err, new(refusal)) {
-			size = wire.Size{Way: wire.WayNone, Complete: true, Refused: payloadOf(err)}
+			size = wire.Size{Way: wire.WayNone, Complete: true, Refused: t.payloadOf(err)}
 		}
 		if err != nil {
 			return err
@@ -96,7 +96,7 @@ func (t *Files) Size(ctx context.Context, at wire.Location, kind wire.EntryKind,
 		}
 		kind, err := s.kindOf(ctx, key, at.Path, kind)
 		if errors.As(err, new(refusal)) && wire.CodeOf(err) == wire.CodeChanged {
-			size.Refused = payloadOf(err)
+			size.Refused = t.payloadOf(err)
 			return nil
 		}
 		if errors.Is(err, errEnough) {
@@ -112,7 +112,7 @@ func (t *Files) Size(ctx context.Context, at wire.Location, kind wire.EntryKind,
 			return errSilent
 		case errors.Is(err, errEnough):
 		case errors.As(err, new(refusal)):
-			size.Refused = payloadOf(err)
+			size.Refused = t.payloadOf(err)
 		case err != nil:
 			return err
 		default:
@@ -130,8 +130,9 @@ func (t *Files) Size(ctx context.Context, at wire.Location, kind wire.EntryKind,
 	return size, nil
 }
 
-func payloadOf(err error) *wire.ErrorPayload {
-	return &wire.ErrorPayload{Code: wire.CodeOf(err), Message: textOf(err)}
+// payloadOf is for an error that is a part of an answer. Nobody else takes the secrets out of that one.
+func (t *Files) payloadOf(err error) *wire.ErrorPayload {
+	return &wire.ErrorPayload{Code: wire.CodeOf(err), Message: textOf(t.runtime.Clean(err))}
 }
 
 // kindOf finds out whether a file or a folder has a name, unless somebody has said it.
@@ -224,7 +225,7 @@ func (c *counting) run(ctx context.Context) error {
 	if isFile {
 		most = 1
 	}
-	err := c.s.list(ctx, c.prefix, most, func(o stored) error {
+	err := c.s.sized(ctx, c.prefix, most, func(o stored) error {
 		if isFile && o.key != c.prefix {
 			return nil
 		}
@@ -236,6 +237,9 @@ func (c *counting) run(ctx context.Context) error {
 		if from := c.s.s3.PartsFrom; from > 0 && o.size >= from {
 			_, parts := c.s.partsOf(o.size)
 			c.parts += parts + 5 // with those before the first one and after the last one
+		}
+		if o.isUnsized { // so both places are asked for the size, see measure
+			c.parts += 2
 		}
 		if len(c.found)%manyKeys == 0 && c.moved != nil {
 			c.moved(int64(len(c.found)), c.bytes)

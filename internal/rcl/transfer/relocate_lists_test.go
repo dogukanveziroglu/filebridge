@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/s3test"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -363,6 +364,254 @@ func TestRelocateWithoutALength(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A service does not say in its lists how large the originals are, or anything at all. What the user has chosen is from such a list too.
+func TestRelocateWithoutSizes(t *testing.T) {
+	for _, way := range lateWays {
+		for _, isAll := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, all %t", way.name, isAll), func(t *testing.T) {
+				g, f := storeWithFront(t, map[string]string{"copy_cutoff": "6B"})
+				f.server.Set(func(w *s3test.Switches) {
+					if w.Unsized = []string{way.from}; isAll {
+						w.Unsized = []string{""}
+					}
+				})
+				before := thingAt(way.from, way.kind)
+				fill(f.server, before)
+				q := relocates(t, g, f.server, way.from, way.to, way.kind)
+				if way.kind == wire.File {
+					q.r.Size = new(int64)
+				}
+				if err := q.finish(); err != nil {
+					t.Fatal(err)
+				}
+				wantObjects(t, f.server, thingAt(way.to, way.kind))
+				bytes := int64(0)
+				for key, content := range before {
+					if strings.HasPrefix(key, way.from) {
+						bytes += int64(len(content))
+					}
+				}
+				if q.counted.Bytes != bytes {
+					t.Errorf("counted %d bytes, want %d", q.counted.Bytes, bytes)
+				}
+				if n := f.server.Requests(); n["UploadPartCopy"] == 0 {
+					t.Errorf("nothing was copied in parts: %v", n)
+				}
+				if len(q.warnings) > 0 {
+					t.Errorf("got the warnings %q", q.warnings)
+				}
+			})
+		}
+	}
+}
+
+// The sign-in ends right when somebody asks for a size, and works again for the next request. That does not say that nobody knows it.
+func TestRelocateWithoutSizesWhileTheSignInEnds(t *testing.T) {
+	for _, how := range []mishap{answersDenied, signInEnds} {
+		g, f := storeWithFront(t, map[string]string{"copy_cutoff": "6B"})
+		f.server.Set(func(w *s3test.Switches) { w.Unsized = []string{""} })
+		f.server.Put("d/a", "a large file")
+		isOver := false
+		f.set(func(r *http.Request) mishap {
+			if r.Method == http.MethodHead && strings.HasSuffix(r.URL.Path, "/d/a") && !isOver {
+				isOver = true
+				return how
+			}
+			return noMishap
+		})
+		q := relocates(t, g, f.server, "d", "e", wire.Folder)
+		if err := q.finish(); err != nil {
+			t.Error(err)
+		}
+		if n := f.server.Requests()["UploadPartCopy"]; n == 0 || q.counted.Bytes != 12 {
+			t.Errorf("%v: %d bytes were counted, and %d parts copied", how, q.counted.Bytes, n)
+		}
+	}
+}
+
+// Nobody says how large something is before somebody reads it, no ETag says anything about the content, and the answer to a copy is
+// lost. The next look knows that copy again all the same.
+func TestRelocateWithoutAnySize(t *testing.T) {
+	for _, way := range lateWays {
+		t.Run(way.name, func(t *testing.T) {
+			g, f := storeWithFront(t, nil)
+			f.server.Set(func(w *s3test.Switches) { w.Unsized, w.RandomETags, w.NoChecksums = []string{""}, true, true })
+			fill(f.server, thingAt(way.from, way.kind))
+			f.answering(withoutLength(f.server))
+			isLost, copies := false, map[string]int{}
+			f.set(func(r *http.Request) mishap {
+				if r.Header.Get("X-Amz-Copy-Source") == "" || isTrial(r.URL.Path) {
+					return noMishap
+				}
+				if copies[r.URL.Path]++; isLost {
+					return noMishap
+				}
+				isLost = true
+				return answerLost
+			})
+			if err := relocates(t, g, f.server, way.from, way.to, way.kind).finish(); err != nil {
+				t.Error(err)
+			}
+			wantObjects(t, f.server, thingAt(way.to, way.kind))
+			for path, n := range copies {
+				if n > 1 {
+					t.Errorf("%s was copied %d times", path, n)
+				}
+			}
+		})
+	}
+}
+
+// The same on the way back beside something newer: each call finds the copy of the one before.
+func TestBackWithoutAnySize(t *testing.T) {
+	g, f := storeWithFront(t, nil)
+	f.server.Set(func(w *s3test.Switches) {
+		w.Versions, w.Unsized, w.RandomETags, w.NoChecksums = s3test.Enabled, []string{""}, true, true
+	})
+	f.server.Put("d/a", "old")
+	f.answering(withoutLength(f.server))
+	q := hides(t, g, f.server, "d", wire.Folder)
+	if err := q.finish(); err != nil {
+		t.Fatal(err)
+	}
+	f.server.Put("d/a", "new")
+	for range 3 {
+		back := relocates(t, g, f.server, "", "d", "")
+		back.r.Way, back.r.Phase, back.r.Begun, back.parts, back.files = wire.WayVersions, queue.PhaseRemove, true, q.parts, q.files
+		if err := back.finish(); err != nil {
+			t.Error(err)
+		}
+	}
+	wantObjects(t, f.server, map[string]string{"d/a": "new", "d/a (2)": "old"})
+}
+
+// The key may ask for the sizes at the old place, and not at the new one. Then only the ETags say what is the same.
+func TestRelocateWithSizesOfOnePlace(t *testing.T) {
+	g, f := storeWithFront(t, nil)
+	f.server.Set(func(w *s3test.Switches) { w.Unsized = []string{""} })
+	fill(f.server, map[string]string{"d/a": "of a", "d/b": "of b"})
+	f.answering(saysAll(func(r *http.Request) bool {
+		return r.Method == http.MethodHead && strings.HasPrefix(r.URL.Path, "/"+s3test.Bucket+"/e/") && !isTrial(r.URL.Path)
+	}, http.StatusForbidden, "AccessDenied"))
+	q := relocates(t, g, f.server, "d", "e", wire.Folder)
+	if err := q.finish(); err != nil || len(q.warnings) > 0 {
+		t.Errorf("got %v and the warnings %q", err, q.warnings)
+	}
+	wantObjects(t, f.server, map[string]string{"e/a": "of a", "e/b": "of b"})
+}
+
+// A name with a slash at its end is only the marker of a folder if nothing is in it, and here nobody says how much it is. The bucket keeps
+// no versions of such names, so what is in this one would be gone for good.
+func TestHideContentWithoutASize(t *testing.T) {
+	g, f := storeWithFront(t, nil)
+	f.server.Set(func(w *s3test.Switches) {
+		w.Versions, w.NoFolderVersions, w.Unsized = s3test.Enabled, true, []string{""}
+	})
+	f.answering(withoutLength(f.server))
+	before := map[string]string{"d/": "", "d/a": "a", "d/x/": "of somebody"}
+	fill(f.server, before)
+	wantRefusal(t, hides(t, g, f.server, "d", wire.Folder).finish(), wire.CodeCannotMove, `"d/x/" is a file with a slash at the end of its name`)
+	wantObjects(t, f.server, before)
+	f.server.Put("d/x/", "") // whose ETag says that nothing is in it
+	if err := hides(t, g, f.server, "d", wire.Folder).finish(); err != nil {
+		t.Error(err)
+	}
+	wantObjects(t, f.server, map[string]string{})
+}
+
+// The same for what was deleted before, and what a copy would replace in a bucket that keeps no versions any more.
+func TestBackSparesContentWithoutASize(t *testing.T) {
+	g, f := storeWithFront(t, nil)
+	hiddenOld(f.server, "photos/")
+	f.server.Set(func(w *s3test.Switches) { w.Versions, w.Unsized = s3test.Suspended, []string{""} })
+	f.answering(withoutLength(f.server))
+	before := map[string]string{trashedPhotos + "/": "", trashedPhotos + "/a": "of a"}
+	fill(f.server, before)
+	err := relocates(t, g, f.server, trashedPhotos, "photos", wire.Folder).finish()
+	wantRefusal(t, err, wire.CodeCannotMove, `the bucket still has an older "photos", which was deleted, and would lose that for good`)
+	wantHiddenOld(t, f.server, "photos/")
+	wantObjects(t, f.server, before)
+}
+
+// Nobody asks for the size of a file that only has a name like the one that goes, and so none of them can be in the way. Neither can an
+// older version, because its size is only shown.
+func TestDeleteBesideAFileWithoutAnAnswer(t *testing.T) {
+	g, f := storeWithFront(t, nil)
+	f.server.Set(func(w *s3test.Switches) { w.Versions, w.Unsized = s3test.Enabled, []string{""} })
+	others := map[string]string{}
+	for i := range 40 {
+		others[fmt.Sprintf("letter-%02d", i)] = "of somebody else"
+	}
+	fill(f.server, others)
+	f.server.Put("letter", "an older one")
+	older := f.server.Versions()["letter"][0].ID
+	f.server.Put("letter", "a letter")
+	asked := 0
+	f.set(func(r *http.Request) mishap {
+		if r.Method == http.MethodHead && !isTrial(r.URL.Path) {
+			if asked++; !strings.HasSuffix(r.URL.Path, "/letter") || r.URL.Query().Get("versionId") == older {
+				return answersError
+			}
+		}
+		return noMishap
+	})
+	q := hides(t, g, f.server, "letter", wire.File)
+	if err := q.finish(); err != nil || asked != 2 || q.counted.Bytes != 8 || q.counted.Earlier != 1 {
+		t.Errorf("got %v and %+v after %d questions for sizes, want 2", err, q.counted, asked)
+	}
+	wantObjects(t, f.server, others)
+}
+
+// What comes back beside a newer file is copied, and a large one in parts.
+func TestBackInPartsWithoutSizes(t *testing.T) {
+	g, f := storeWithFront(t, map[string]string{"copy_cutoff": "6B"})
+	f.server.Set(func(w *s3test.Switches) { w.Versions, w.Unsized = s3test.Enabled, []string{""} })
+	f.server.Put("d/a", "a large file")
+	q := hides(t, g, f.server, "d", wire.Folder)
+	if err := q.finish(); err != nil {
+		t.Fatal(err)
+	}
+	f.server.Put("d/a", "new")
+	f.server.Requests()
+	back := relocates(t, g, f.server, "", "d", "")
+	back.r.Way, back.r.Phase, back.r.Begun, back.parts, back.files = wire.WayVersions, queue.PhaseRemove, true, q.parts, q.files
+	if err := back.finish(); err != nil {
+		t.Fatal(err)
+	}
+	wantObjects(t, f.server, map[string]string{"d/a": "new", "d/a (2)": "a large file"})
+	if n := f.server.Requests(); n["UploadPartCopy"] == 0 {
+		t.Errorf("nothing was copied in parts: %v", n)
+	}
+}
+
+// The same where a marker hides a file, and where a file goes from the trash for good.
+func TestDeleteWithoutSizes(t *testing.T) {
+	g, server := objectStore(t, nil)
+	server.Set(func(w *s3test.Switches) { w.Versions, w.Unsized = s3test.Enabled, []string{""} })
+	fill(server, map[string]string{"letter": "a letter", inTrash + "/letter": "a letter"})
+	q := hides(t, g, server, "letter", wire.File)
+	q.r.Size = new(int64)
+	if err := q.finish(); err != nil || q.counted.Bytes != 8 {
+		t.Errorf("got %v after %d bytes", err, q.counted.Bytes)
+	}
+	wantObjects(t, server, map[string]string{inTrash + "/letter": "a letter"})
+	n, err := eraseIn(t.Context(), t, g, server, New(runtime), queue.Erase{Things: []queue.Erased{{ID: "1", Name: "letter", Kind: wire.File, Size: new(int64)}}})
+	n.wantGone(t, err, "letter")
+	wantObjects(t, server, map[string]string{})
+	server.Put(inTrash+"/letter", "of somebody else")
+	if _, err = eraseIn(t.Context(), t, g, server, New(runtime), queue.Erase{Things: []queue.Erased{{ID: "2", Name: "letter", Kind: wire.File, Size: sizeOf("a letter")}}}); err != nil {
+		t.Error(err)
+	}
+	wantObjects(t, server, map[string]string{inTrash + "/letter": "of somebody else"})
+	server.Put(inTrash+"/photos/a", "of a")
+	server.Requests()
+	n, err = eraseIn(t.Context(), t, g, server, New(runtime), queue.Erase{Things: []queue.Erased{{ID: "3", Name: "photos", Kind: wire.Folder}}})
+	n.wantGone(t, err, "photos")
+	if asked := server.Requests()["HeadObject"]; asked > 0 {
+		t.Errorf("%d questions for sizes that nobody needs", asked)
 	}
 }
 

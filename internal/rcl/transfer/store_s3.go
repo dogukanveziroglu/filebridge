@@ -67,6 +67,7 @@ type bucket struct {
 	ignores, noWayBack bool
 	// partsStay says that the service refuses to take away the parts of a copy that has not come to its end. No list shows them.
 	partsStay *atomic.Bool
+	sizes     *sizes // some tests have none
 
 	state *bucketState    // what all calls for this bucket share
 	turns chan struct{}   // has room for the requests that run at a time, or is nil
@@ -137,11 +138,29 @@ type stored struct {
 	version          string // only in a list of versions, or if the service has just said it
 	isMarker         bool
 	isRestored       bool // from an archive, for some days
+	isUnsized        bool // the list has left the size out
+	isUnsaid         bool // and nobody has said it since then either, so it is 0; see measure
 }
 
 // isArchived reports whether nobody can read or copy an object before somebody has restored it.
 func (o stored) isArchived() bool {
 	return !o.isRestored && (o.class == string(types.StorageClassGlacier) || o.class == string(types.StorageClassDeepArchive))
+}
+
+// fits reports whether an object can have the size that somebody has seen before, if that is known. rclone takes 0 for one that a
+// list has left out.
+func (o stored) fits(size *int64) bool {
+	return size == nil || *size == o.size || *size == 0 && o.isUnsized
+}
+
+// canBeAsLarge reports whether two objects can have the same size, as far as somebody has said it.
+func (o stored) canBeAsLarge(as stored) bool {
+	return o.size == as.size || o.isUnsaid || as.isUnsaid
+}
+
+// isMark is isFolderMark for an object of a list.
+func (o stored) isMark() bool {
+	return isFolderMark(queue.Object{Name: o.key, Size: o.size, ETag: o.etag, Unsized: o.isUnsaid})
 }
 
 // isTag reports whether two ETags are the same. Some answers have them without quotes. An empty one says nothing.
@@ -194,7 +213,7 @@ func (t *Files) bucketOf(ctx context.Context, b *rcl.Backend, path string) (s *b
 	if store.buckets[place] == nil {
 		store.buckets[place] = newBucketState()
 	}
-	return &bucket{s3: server, name: name, state: store.buckets[place], turns: store.turns, partsStay: new(atomic.Bool)}, key, nil
+	return &bucket{s3: server, name: name, state: store.buckets[place], turns: store.turns, partsStay: new(atomic.Bool), sizes: new(sizes)}, key, nil
 }
 
 // place returns the key of storeState.buckets for a path.
@@ -444,8 +463,42 @@ const maxAnswer = 64 << 20
 func (r *recorder) use(o *s3.Options) { r.next, o.HTTPClient = o.HTTPClient, r }
 
 // list calls each for every object whose key begins with prefix, in the order of the keys, and for no more than most if
-// that is not 0.
+// that is not 0. The service can leave the sizes out, see sized.
 func (s *bucket) list(ctx context.Context, prefix string, most int, each func(stored) error) error {
+	return s.pages(ctx, prefix, most, func(all []stored) error {
+		for _, o := range all {
+			if err := each(o); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// sized is list for those who need the sizes too, see measure. The prefix is that of a file or of a folder.
+func (s *bucket) sized(ctx context.Context, prefix string, most int, each func(stored) error) error {
+	return s.pages(ctx, prefix, most, func(all []stored) error {
+		ours := all
+		if !strings.HasSuffix(prefix, "/") { // all others only begin like the file, and come after it
+			ours = all[:min(1, len(all))]
+			if len(ours) > 0 && ours[0].key != prefix {
+				ours = nil
+			}
+		}
+		if err := s.measure(ctx, ours); err != nil {
+			return err
+		}
+		for _, o := range all {
+			if err := each(o); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// pages is list with everything of a page at once.
+func (s *bucket) pages(ctx context.Context, prefix string, most int, each func(all []stored) error) error {
 	about := []types.OptionalObjectAttributes{types.OptionalObjectAttributesRestoreStatus}
 	state := s.shared()
 	if state.get(&state.noRestored) {
@@ -470,21 +523,22 @@ func (s *bucket) list(ctx context.Context, prefix string, most int, each func(st
 		if err != nil {
 			return err
 		}
-		for _, o := range page.objects {
+		if most > 0 { // not every server keeps to that
+			page.objects = page.objects[:min(most-n, len(page.objects))]
+		}
+		entries := make([]stored, len(page.objects))
+		for i, o := range page.objects {
 			key, err := nameIn(aws.ToString(o.Key), page.encoding, prefix)
 			if err != nil {
 				return err
 			}
-			entry := stored{key: key, etag: aws.ToString(o.ETag), class: string(o.StorageClass), size: aws.ToInt64(o.Size)}
-			entry.isRestored = o.RestoreStatus != nil && !aws.ToBool(o.RestoreStatus.IsRestoreInProgress) && o.RestoreStatus.RestoreExpiryDate != nil
-			if err := each(entry); err != nil {
-				return err
-			}
-			if n++; n == most {
-				return nil
-			}
+			entries[i] = stored{key: key, etag: aws.ToString(o.ETag), class: string(o.StorageClass), size: aws.ToInt64(o.Size), isUnsized: o.Size == nil, isUnsaid: o.Size == nil}
+			entries[i].isRestored = o.RestoreStatus != nil && !aws.ToBool(o.RestoreStatus.IsRestoreInProgress) && o.RestoreStatus.RestoreExpiryDate != nil
 		}
-		if page.isLast {
+		if err := each(entries); err != nil {
+			return err
+		}
+		if n += len(entries); page.isLast || most > 0 && n == most {
 			return nil
 		}
 		if page.next == "" || page.next == after {
@@ -494,7 +548,131 @@ func (s *bucket) list(ctx context.Context, prefix string, most int, each func(st
 	}
 }
 
-// page is one answer to a list.
+// measure asks for each size that a list has left out. The lists do not do that themselves: most of those who read one do not need
+// the sizes, and nobody who has a turn may ask, because each question takes one. If the service does not say a size here either, it
+// isUnsaid, and only the ETags say what is the same. As long as somebody gets an answer, the others are asked for again, with fewer at
+// a time.
+func (s *bucket) measure(ctx context.Context, all []stored) error {
+	var open []*stored
+	for i := range all {
+		if o := &all[i]; o.isUnsaid && !s.sizes.know(o) {
+			open = append(open, o)
+		}
+	}
+	for most, lost := atOnce, 0; len(open) > 0; most = max(1, most/2) {
+		var silent atomic.Int64 // how many in a row have got no answer
+		var isAny, ends atomic.Bool
+		errs := make([]error, len(open))
+		sideBySide(len(open), most, func(i int) {
+			if errs[i] = errNotAsked; ends.Load() || silent.Load() >= 2*atOnce || s.isStopped() || ctx.Err() != nil {
+				return
+			}
+			switch errs[i] = s.askSize(ctx, open[i]); {
+			case errs[i] == nil:
+				isAny.Store(true)
+				silent.Store(0)
+			case isPassing(errs[i]):
+				silent.Add(1)
+			default:
+				ends.Store(true)
+			}
+		})
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		} else if s.isStopped() {
+			return errStopped
+		}
+		var last error
+		left := open[:0]
+		for i, err := range errs {
+			switch {
+			case err == nil:
+				continue
+			case err == errNotAsked:
+			case !isPassing(err):
+				return err
+			default:
+				last = err
+			}
+			left = append(left, open[i])
+		}
+		if lost++; isAny.Load() {
+			lost = 0
+		}
+		if lost == mostChanges || lost > 0 && outcomeOf(last) != isBusy {
+			return last
+		}
+		if open = left; len(open) > 0 {
+			if err := pause(ctx, s.stop, lost+1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+var errNotAsked = errors.New("nobody has asked for this one yet")
+
+// askSize is measure for one object. If that is another one by now, or has gone, the next list says so.
+func (s *bucket) askSize(ctx context.Context, o *stored) error {
+	leave, err := s.takeTurn(ctx)
+	if err != nil {
+		return err
+	}
+	defer leave()
+	now, err := s.about(ctx, o.key, o.version)
+	if isNoAnswer(err) {
+		return err
+	}
+	if outcomeOf(err) == isMissing || err == nil && !isTag(now.etag, o.etag) {
+		return nil
+	}
+	if err == nil && now.size >= 0 {
+		o.size, o.isUnsaid = now.size, false
+	}
+	s.sizes.keep(*o)
+	return nil
+}
+
+// sizes is what one call has heard from measure, because it reads each place several times. As long as an ETag is the same, the size
+// is too.
+type sizes struct {
+	mu  sync.Mutex
+	all map[sizeKey]int64 // -1 is for one that the service does not say
+}
+
+type sizeKey struct{ key, etag, version string }
+
+func (s *sizes) know(o *stored) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	size, isKnown := s.all[sizeKey{o.key, o.etag, o.version}]
+	if isKnown {
+		o.size, o.isUnsaid = max(0, size), size < 0
+	}
+	return isKnown
+}
+
+func (s *sizes) keep(o stored) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.all == nil {
+		s.all = map[sizeKey]int64{}
+	}
+	if o.isUnsaid {
+		o.size = -1
+	}
+	s.all[sizeKey{o.key, o.etag, o.version}] = o.size
+}
+
+// page is one answer to a list. One that is no list, such as an empty body or the page of a proxy, never gets here, because the client
+// has refused it (checkKeys in rcl). Here it would look like an empty list, and so prove that everything is gone.
 type page struct {
 	objects  []types.Object
 	encoding string
@@ -555,16 +733,22 @@ type unknownThere struct{ error }
 
 func (unknownThere) HTTPStatusCode() int { return http.StatusNotImplemented }
 
-// versions calls each once for every such key, with its versions and markers, the newest first.
+// versions calls each once for every such key, with its versions and markers, the newest first. The service can leave the sizes out,
+// see measure.
 func (s *bucket) versions(ctx context.Context, prefix string, each func(all []stored) error) error {
+	return s.versionsAfter(ctx, prefix, "", each)
+}
+
+// versionsAfter is versions without what is in the list up to the key after, unless the server does not look at that.
+func (s *bucket) versionsAfter(ctx context.Context, prefix, after string, each func(all []stored) error) error {
 	state := s.shared()
 	if state.get(&state.noMarkers) {
 		return errNoMarkers
 	}
-	in := &s3.ListObjectVersionsInput{Bucket: &s.name, Prefix: &prefix, EncodingType: types.EncodingTypeUrl, MaxKeys: aws.Int32(manyKeys), RequestPayer: s.s3.Payer}
+	in := &s3.ListObjectVersionsInput{Bucket: &s.name, Prefix: &prefix, KeyMarker: optional(after), EncodingType: types.EncodingTypeUrl, MaxKeys: aws.Int32(manyKeys), RequestPayer: s.s3.Payer}
 	var all []stored // of the last key, in the order of the service
 	latest := -1     // the one that it calls the latest
-	before := ""     // the key before that one
+	before := after  // the key before that one
 	repeats := 0     // in a row, without getting to another key
 	end := func() error {
 		if len(all) == 0 {
@@ -636,7 +820,8 @@ func (s *bucket) versions(ctx context.Context, prefix string, each func(all []st
 			if e.IsLatest {
 				latest = len(all)
 			}
-			all = append(all, stored{key: key, etag: e.ETag, class: e.StorageClass, size: e.Size, version: e.VersionId, isMarker: e.isMarker()})
+			isUnsized := e.Size == nil && !e.isMarker()
+			all = append(all, stored{key: key, etag: e.ETag, class: e.StorageClass, size: aws.ToInt64(e.Size), isUnsized: isUnsized, isUnsaid: isUnsized, version: e.VersionId, isMarker: e.isMarker()})
 		}
 		if unknown == nil && !isTwice && !aws.ToBool(out.IsTruncated) {
 			err := end()
@@ -728,7 +913,10 @@ func isInTrash(path string) bool {
 // head asks for everything about an object but its content. The error says so if it is another one by now. See whyRefused.
 func (s *bucket) head(ctx context.Context, o stored) (*s3.HeadObjectOutput, error) {
 	out, err := s.look(ctx, o)
-	return out, s.whyRefused(ctx, o.key, err)
+	if err = s.whyRefused(ctx, o.key, err); outcomeOf(err) == isRefused && !isNoAnswer(err) { // the sign-in can work again by now
+		out, err = s.look(ctx, o)
+	}
+	return out, err
 }
 
 // whyRefused returns the error of a HeadObject, or a better one if perhaps only the sign-in is over: the answer to a HeadObject
@@ -748,7 +936,7 @@ func (s *bucket) about(ctx context.Context, key, version string) (stored, error)
 		return send(ctx, answersWithin, s.s3.Client.HeadObject, &s3.HeadObjectInput{Bucket: &s.name, Key: &key, VersionId: optional(version), RequestPayer: s.s3.Payer})
 	}
 	out, err := ask()
-	if err = s.whyRefused(ctx, key, err); outcomeOf(err) == isRefused && !isNoAnswer(err) { // the sign-in can work again by now
+	if err = s.whyRefused(ctx, key, err); outcomeOf(err) == isRefused && !isNoAnswer(err) { // see head
 		out, err = ask()
 	}
 	if err != nil {
@@ -828,13 +1016,13 @@ func (s *bucket) copyAtOnce(ctx context.Context, from stored, to string) (stored
 	if outcomeOf(err) == isUnmet {
 		return stored{}, queue.ErrExists
 	}
-	if outcomeOf(err) == isMissing && from.size == 0 && strings.HasSuffix(from.key, "/") {
+	if outcomeOf(err) == isMissing && from.isMark() {
 		return s.copyFolder(ctx, from, to)
 	}
 	if err != nil {
 		return stored{}, err
 	}
-	copied := stored{key: to, size: from.size, class: from.class, version: s.versionOf(out.VersionId)}
+	copied := stored{key: to, size: from.size, isUnsaid: from.isUnsaid, class: from.class, version: s.versionOf(out.VersionId)}
 	if out.CopyObjectResult != nil {
 		copied.etag = aws.ToString(out.CopyObjectResult.ETag)
 	}
@@ -860,31 +1048,46 @@ func (s *bucket) copyFolder(ctx context.Context, from stored, to string) (stored
 }
 
 // putNewFolder makes a marker, but does not replace one that is there: queue.ErrExists. To SeaweedFS the name of a folder is
-// also taken if only something is in it, or was. So a list decides, and then the marker comes without a condition. It can
-// only replace something without content.
+// also taken if only something is in it, or was. Other servers refuse the condition. So then a look decides, and the marker
+// comes without a condition. Where conditions are not kept, there is a look before the first request too.
 func (s *bucket) putNewFolder(ctx context.Context, key, kind string, metadata map[string]string) (stored, error) {
+	if (s.ignores || s.shared().ignoresSome()) && !s.isHidden(key) {
+		if err := s.hasNoMarker(ctx, key, false); err != nil {
+			return stored{}, err
+		}
+	}
 	made, err := s.put(ctx, key, kind, metadata, true)
-	if outcomeOf(err) == isUnmet {
-		isThere := false
-		if err := s.list(ctx, key, 1, func(o stored) error { isThere = o.key == key; return nil }); err != nil {
-			return stored{}, notSent{err}
-		}
-		if !isThere { // but perhaps the list is late
-			o, err := s.about(ctx, key, "")
-			if err != nil && outcomeOf(err) != isMissing {
-				return stored{}, notSent{err}
-			}
-			isThere = err == nil && o.size != 0
-		}
-		if isThere {
-			return stored{}, queue.ErrExists
-		}
-		return s.put(ctx, key, kind, metadata, false)
+	if outcomeOf(err) != isUnmet && !isUnknown(err) {
+		return made, err
 	}
-	if isUnknown(err) { // some servers refuse the condition
-		return s.put(ctx, key, kind, metadata, false)
+	if err := s.hasNoMarker(ctx, key, outcomeOf(err) == isUnmet); err != nil {
+		return stored{}, err
 	}
-	return made, err
+	return s.put(ctx, key, kind, metadata, false)
+}
+
+// hasNoMarker returns queue.ErrExists if a folder has a marker, or if something with content has that name and no list shows it.
+// Something without content that no list shows does not count: nothing is lost if the new marker replaces it. A key that may not
+// read gets no answer about one name. Then the list has to do, unless the service itself has said that something is there.
+func (s *bucket) hasNoMarker(ctx context.Context, key string, isTaken bool) error {
+	isThere := false
+	if err := s.list(ctx, key, 1, func(o stored) error { isThere = o.key == key; return nil }); err != nil {
+		return notSent{err}
+	}
+	if !isThere { // but perhaps the list is late
+		o, err := s.about(ctx, key, "")
+		if isForbidden(err) && isTaken {
+			err = wire.Errorf(wire.CodeRemoteDenied, "the service says that something has the name %q already, and this key may not look at it (s3:GetObject), so nothing was made there: %w", s.shown(key), err)
+		}
+		if err != nil && outcomeOf(err) != isMissing && (isTaken || !isForbidden(err)) {
+			return notSent{err}
+		}
+		isThere = err == nil && o.size != 0
+	}
+	if isThere {
+		return queue.ErrExists
+	}
+	return nil
 }
 
 // isStill looks whether an original is still the one that was copied: queue.ErrExists. If somebody has changed it and then
@@ -1342,7 +1545,7 @@ func (s *bucket) removeIf(ctx context.Context, o stored, ifMatch *string) (marke
 // isSame reports whether two objects have the same content. It asks the service for checksums, and reads both if there
 // are none.
 func (s *bucket) isSame(ctx context.Context, one, other stored) (bool, error) {
-	if one.size != other.size {
+	if !one.canBeAsLarge(other) {
 		return false, nil
 	}
 	leave, err := s.takeTurn(ctx)
@@ -1351,16 +1554,19 @@ func (s *bucket) isSame(ctx context.Context, one, other stored) (bool, error) {
 	}
 	defer leave()
 	var sums [2][]string
-	for i, o := range []stored{one, other} {
-		about, err := s.head(ctx, o)
+	for i, o := range []*stored{&one, &other} {
+		about, err := s.head(ctx, *o)
 		if errors.Is(err, errAnother) || outcomeOf(err) == isMissing {
 			return false, nil
 		}
 		if err != nil {
 			return false, err
 		}
-		if about.ContentLength != nil && *about.ContentLength != o.size { // nobody has asked for that of a new copy, see copy
-			return false, nil
+		if size := about.ContentLength; size != nil {
+			if !o.isUnsaid && *size != o.size { // nobody has asked for that of a new copy, see copy
+				return false, nil
+			}
+			o.size, o.isUnsaid = *size, false
 		}
 		kind := string(about.ChecksumType) // one of all parts together, or of the sums of the parts
 		for name, sum := range map[string]*string{"sha256": about.ChecksumSHA256, "crc64": about.ChecksumCRC64NVME, "sha1": about.ChecksumSHA1, "crc32c": about.ChecksumCRC32C, "crc32": about.ChecksumCRC32} {
@@ -1368,6 +1574,12 @@ func (s *bucket) isSame(ctx context.Context, one, other stored) (bool, error) {
 				sums[i] = append(sums[i], name+" "+kind+" "+*sum)
 			}
 		}
+	}
+	if !one.canBeAsLarge(other) {
+		return false, nil
+	}
+	if one.isUnsaid { // then both have to end where the other one does
+		one.size = other.size
 	}
 	if slices.ContainsFunc(sums[0], func(sum string) bool { return slices.Contains(sums[1], sum) }) {
 		return true, nil
@@ -1389,6 +1601,9 @@ func (s *bucket) readBoth(ctx context.Context, one, other stored) (bool, error) 
 			return false, rcl.Said(err)
 		}
 		defer out.Body.Close()
+		if one.isUnsaid && out.ContentLength != nil { // neither a list nor a HeadObject has said it, of both
+			one.size, one.isUnsaid = *out.ContentLength, false
+		}
 		if !isTag(aws.ToString(out.ETag), o.etag) || out.ContentLength != nil && *out.ContentLength != one.size { // see isSame
 			return false, nil
 		}

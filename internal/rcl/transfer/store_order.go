@@ -13,7 +13,7 @@ type versionEntry struct {
 	XMLName                                          xml.Name
 	Key, VersionId, ETag, StorageClass, LastModified string
 	IsLatest                                         bool
-	Size                                             int64
+	Size                                             *int64
 }
 
 func (e versionEntry) isMarker() bool { return e.XMLName.Local == "DeleteMarker" }

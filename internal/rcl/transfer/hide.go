@@ -24,7 +24,10 @@ import (
 // versioned is what this way needs of a bucket. Tests can put something in front of it.
 type versioned interface {
 	list(ctx context.Context, prefix string, most int, each func(stored) error) error
+	measure(ctx context.Context, all []stored) error
+	about(ctx context.Context, key, version string) (stored, error)
 	versions(ctx context.Context, prefix string, each func(all []stored) error) error
+	versionsAfter(ctx context.Context, prefix, after string, each func(all []stored) error) error
 	copy(ctx context.Context, from stored, to string, saved func(parts string) error) (stored, error)
 	remove(ctx context.Context, all []stored) (markers map[string]string, refused map[string]error, err error)
 	removeTouched(ctx context.Context, all []stored) (markers map[string]string, refused map[string]error, touched map[string]bool, err error)
@@ -67,6 +70,9 @@ func (t *Files) hideIn(ctx context.Context, s versioned, key, path string, r que
 	}
 	defer leave()
 	h := &hiding{files: t, s: s, r: r, on: on, item: item, key: key, path: path, at: map[string]*hidden{}, over: newCover(key, path), changed: map[int]bool{}, refused: map[string]error{}, told: wire.ObjectProgress{Phase: wire.ObjectsCounting}}
+	if r.Begun { // what the calls before have done is known only after a list, and until then it must not look like nothing
+		h.told.Phase = wire.ObjectsChecking
+	}
 	if r.To != "" {
 		return h.back(ctx)
 	}
@@ -100,6 +106,8 @@ type hiding struct {
 	bytes   int64
 	changed map[int]bool // the parts that have to be written down
 	told    wire.ObjectProgress
+	// done and bytesDone are what is done, as the last list and the answers since then have said it. See tell.
+	done, bytesDone int64
 	// refused has the reason for each name that the service does not touch. Nobody asks for it again in this call.
 	refused map[string]error
 	// keeps says that the bucket keeps versions, as the way back has last heard. See replaces.
@@ -111,10 +119,13 @@ type hidden struct {
 	queue.Object
 	number int // in all
 	state  hiddenState
-	// isAsked says that this call has perhaps hidden it, and wasLost that a list was without its version before.
-	isAsked bool
-	wasLost bool
-	isLater bool // a later deletion hides what is newer
+	// isAsked says that this call has perhaps hidden it, and wasLost that a list was without its version before. wasOnTop says that
+	// one has still shown it after the last request, and wasGone that the service has called it deleted, without naming the marker.
+	isAsked  bool
+	wasLost  bool
+	wasOnTop bool
+	wasGone  bool
+	isLater  bool // a later deletion hides what is newer
 
 	// For the way back: the markers to take away, or if that does not show it, the version to copy and what has its old
 	// name, or is above it there. isCopied says that this call has made that copy, and newName that it is beside the old name.
@@ -129,6 +140,9 @@ type hidden struct {
 	canGo    bool
 	instead  stored
 	isOther  bool
+	missing  string // the version that a copy has not found
+	// isTaken says that a folder has its name, and hadFolder that the deletion has found both, so they belong together.
+	isTaken, hadFolder bool
 }
 
 type hiddenState int
@@ -234,8 +248,10 @@ func (c *cover) shows(name string) {
 }
 
 // find returns a covered error if such a file can be the reason why the last list was without something of the thing. That
-// list does not show the name of the thing itself and of the folders above it, so the service is asked about these.
-func (c *cover) find(ctx context.Context, s versioned, kind wire.EntryKind) error {
+// list does not show the name of the thing itself and of the folders above it, so the service is asked about these. And some
+// answers only look like a list without versions, for example those of a gateway that does not know the question. So if nothing
+// of the thing is in it, a question about missing, which is one of its versions, has to say the same.
+func (c *cover) find(ctx context.Context, s versioned, kind wire.EntryKind, missing stored) error {
 	switch {
 	case c.showsBoth:
 		return nil
@@ -261,6 +277,15 @@ func (c *cover) find(ctx context.Context, s versioned, kind wire.EntryKind) erro
 			return errCovered(cmp.Or(path, s.shown(key))) // it can be above the root of the connection
 		}
 	}
+	if missing.version == "" {
+		return nil
+	}
+	switch now, err := s.about(ctx, missing.key, missing.version); {
+	case isNoAnswer(err):
+		return err
+	case err == nil && isTag(now.etag, missing.etag):
+		return wire.Errorf(wire.CodeRemoteError, "the service still has old versions of %q and does not list them, so nobody can see what has become of it; nothing is lost", c.path)
+	}
 	return nil
 }
 
@@ -284,7 +309,6 @@ func (h *hiding) away(ctx context.Context) error {
 	} else if err := h.waits(ctx); err != nil {
 		return err
 	}
-	h.told.Phase = wire.ObjectsRemoving
 	ends := "" // why nothing else is hidden
 	for round, last := 0, len(h.all)+1; ; round++ {
 		left, first, err := 0, "", error(nil)
@@ -314,6 +338,7 @@ func (h *hiding) away(ctx context.Context) error {
 			ends = fmt.Sprintf("the bucket has stopped to keep versions just now, %s; nothing else of %q was deleted after that; the first one is %q", why, h.path, h.shown(first))
 		}
 		if len(ready) == 0 || ends != "" {
+			h.tellEnd(ctx)
 			return h.isGone(left, first, ends)
 		}
 		if len(ready) < last {
@@ -343,8 +368,11 @@ func (h *hiding) ready() []*hidden {
 // bucket does not keep versions any more.
 func (h *hiding) send(ctx context.Context, ready []*hidden) (ends string, err error) {
 	var busy error
-	isAny := false // whether anything was hidden
+	isAny := false      // whether anything was hidden, or is gone
+	isReplaced := false // whether a marker has no id of its own, so that the bucket does not keep versions any more
+	left := len(ready)
 	for now := range slices.Chunk(ready, h.s.step(stored{})) {
+		left -= len(now)
 		if err := h.halted(ctx); err != nil {
 			return "", err
 		}
@@ -357,15 +385,16 @@ func (h *hiding) send(ctx context.Context, ready []*hidden) (ends string, err er
 		if err := h.halted(ctx); err != nil {
 			return "", err
 		}
-		list := []stored{}
+		list, before := []stored{}, []queue.Object{} // what is known from earlier requests
 		for _, o := range now {
-			o.Parts, h.changed[o.number/manyKeys] = isOpen, true
+			before = append(before, o.Object)
+			o.Marker, o.Parts, o.wasOnTop, h.changed[o.number/manyKeys] = "", isOpen, false, true
 			list = append(list, stored{key: h.key + o.Name, etag: o.ETag, size: o.Size})
 		}
 		if err := h.save(); err != nil {
 			return "", err
 		}
-		markers, refused, touched, sent := h.s.removeTouched(ctx, list)
+		markers, refused, touched, sent := h.remove(ctx, list)
 		isLost := isOnItsWay(sent)
 		if isLost {
 			h.files.isLost(h.item)
@@ -376,21 +405,24 @@ func (h *hiding) send(ctx context.Context, ready []*hidden) (ends string, err er
 			}
 		}
 		isAway := isLost || rcl.WasNotSent(sent) // so nobody would answer the next one either
-		isUnclear := false                       // whether the service has said nothing about one of them
+		isUnclear := false                       // whether one of them can have gone, and no answer names its marker
 		isKept := false                          // whether a marker has an id of its own
 		for i, o := range now {
 			why, id := refused[list[i].key], markers[list[i].key]
 			switch {
 			case id != "":
-				o.Marker, o.state, isAny = id, stateDone, true
-				isKept = isKept || id != noVersion
+				h.markDone(o)
+				o.Marker, isAny = id, true
+				isKept, isReplaced = isKept || id != noVersion, isReplaced || id == noVersion
 			case why != nil:
-				o.Parts, h.refused[o.Name] = "", why
+				o.Object, h.refused[o.Name] = before[i], why
 			case !touched[list[i].key]:
-				o.Parts = ""
+				o.Object = before[i]
+			default:
+				o.wasGone = o.wasGone || sent == nil
 			}
 			o.isAsked = o.Parts == isOpen
-			isUnclear = isUnclear || id == "" && why == nil && !isFolderMark(o.Object)
+			isUnclear = isUnclear || o.isUnclear()
 			h.changed[o.number/manyKeys] = true
 		}
 		for _, o := range now { // if the bucket keeps versions, what has no marker and is gone was deleted by somebody else
@@ -405,16 +437,111 @@ func (h *hiding) send(ctx context.Context, ready []*hidden) (ends string, err er
 			return "", isGone(sent)
 		case sent != nil:
 			busy = sent
-		case isUnclear:
-			return "", nil // the list says what has become of it, before anything else goes
 		default:
 			isAny = true
+		}
+		if isReplaced { // the whole list says what that has done
+			return "", nil
+		}
+		if left == 0 || !isUnclear || sent != nil && isKept { // after the last one, the whole list comes anyway
+			continue
+		}
+		// Before anything else goes, a list says what has become of these.
+		isKept, hasGone, err := h.hasKept(ctx, now, sent != nil)
+		if err != nil {
+			return "", err
+		}
+		if isAny = isAny || hasGone; !isKept {
+			break
 		}
 	}
 	if isAny {
 		return "", nil
 	}
 	return "", busy
+}
+
+// isUnclear reports whether an object can have gone, and no answer names its marker. For that of a folder it does no harm.
+func (o *hidden) isUnclear() bool {
+	return o.Parts == isOpen && o.Marker == "" && !isFolderMark(o.Object)
+}
+
+// hasKept reports whether a list shows the unclear objects of the last request behind a marker, or behind something newer, so that
+// the bucket still keeps versions. If one is missing there, or still on top because the list is late, only the whole list can say
+// what that means. But if the answer hadError, that can be about the ones on top, and the others have to do. hasGone says that not
+// all of them are still on top. After each request the whole list would take far too long, so this one has only the names from the
+// first of these objects to the last one.
+func (h *hiding) hasKept(ctx context.Context, asked []*hidden, hadError bool) (isKept, hasGone bool, err error) {
+	open := map[string]*hidden{} // those that the list has not shown so far
+	for _, o := range asked {
+		if o.isUnclear() {
+			open[o.Name] = o
+		}
+	}
+	after, last := "", asked[len(asked)-1].number
+	if n := asked[0].number; n > 0 {
+		after = h.key + h.all[n-1].Name
+	}
+	isBehind := false // whether it has shown one behind something
+	err = h.read(ctx, h.kind, after, func(all []stored) error {
+		name := all[0].key[len(h.key):]
+		if o := open[name]; o != nil {
+			switch own, _ := find(o.Object, all); {
+			case own < 0, own == 0 && !hadError:
+				return errEnough
+			case own > 0:
+				isBehind = true
+				if h.note(o, all, h.isAway); o.state == stateDone {
+					h.markDone(o)
+				}
+				if o.Marker == noVersion { // the bucket has stopped to keep them
+					return errEnough
+				}
+			}
+			delete(open, name)
+		}
+		if o := h.at[name]; len(open) == 0 || o != nil && o.number > last {
+			return errEnough
+		}
+		return nil
+	})
+	if err != nil && !isUnknown(err) { // a server that does not know such a list gets a question for the whole one
+		return false, false, h.mayList(err)
+	}
+	h.tell(ctx)
+	return isBehind && len(open) == 0, isBehind || len(open) > 0, h.save()
+}
+
+// remove is removeTouched, but refused has no errors about the sign-in. They say nothing about an object, so they are in err.
+func (h *hiding) remove(ctx context.Context, all []stored) (markers map[string]string, refused map[string]error, touched map[string]bool, err error) {
+	markers, refused, touched, err = h.s.removeTouched(ctx, all)
+	again := slices.DeleteFunc(slices.Clone(all), func(o stored) bool { return !errors.As(refused[o.key], new(notSent)) })
+	if len(again) > 0 && (err == nil || outcomeOf(err) == isBusy) {
+		// The answer to the look before a deletion has no text for that, and the one to this question has. If the sign-in works by
+		// now, each one gets a second try.
+		for _, o := range again {
+			delete(refused, o.key)
+		}
+		keeps, why := h.s.keepsVersions(ctx)
+		if isOnItsWay(why) { // that is only the question
+			why = noTime{why}
+		}
+		if err = cmp.Or(why, err); keeps && why == nil {
+			moreMarkers, moreRefused, moreTouched, last := h.s.removeTouched(ctx, again)
+			maps.Copy(markers, moreMarkers)
+			maps.Copy(refused, moreRefused)
+			maps.Copy(touched, moreTouched)
+			err = cmp.Or(last, err)
+		}
+	}
+	return markers, refused, touched, cmp.Or(err, withoutSignIn(refused))
+}
+
+// withoutSignIn takes the errors about the sign-in away and returns one of them, if there are any.
+func withoutSignIn(refused map[string]error) error {
+	err := signInOf(refused)
+	maps.DeleteFunc(refused, func(_ string, why error) bool { return isAboutSignIn(why) })
+	return err
 }
 
 func (h *hiding) stopped() string {
@@ -506,7 +633,8 @@ func (h *hiding) isAway(o *hidden, all []stored) {
 	// Another deletion has hidden it, and perhaps another entry has it.
 	isLater := marker >= 0 && ours < 0 && o.Parts != isOpen
 	defer func() {
-		if o.state != stateLost { // another list can still have it
+		// Another list can still have what is lost, or our marker above what is on top.
+		if isLate := o.state == stateTodo && (o.wasGone || !o.wasOnTop); o.state != stateLost && !isLate {
 			o.Parts = "" // nothing of ours can arrive any more, see waits
 		}
 	}()
@@ -518,7 +646,7 @@ func (h *hiding) isAway(o *hidden, all []stored) {
 		}
 	case newer > 0 && newer != own:
 		// Somebody has written it anew right before the request. That is what the trash has, or it would be in no list.
-		o.Object = queue.Object{Name: o.Name, Size: all[newer].size, ETag: all[newer].etag, Version: all[newer].version, Marker: all[newer-1].version}
+		o.Object = queue.Object{Name: o.Name, Size: all[newer].size, Unsized: all[newer].isUnsaid, ETag: all[newer].etag, Beside: o.Beside, Version: all[newer].version, Marker: all[newer-1].version}
 		o.state = stateDone
 		h.on.Warn(fmt.Sprintf("%q was changed while it was deleted, and the new version is in the trash.", h.shown(o.Name)))
 	case marker >= 0 && !isLater:
@@ -527,7 +655,8 @@ func (h *hiding) isAway(o *hidden, all []stored) {
 			o.Marker = all[marker].version
 		}
 	case own == 0:
-		o.state, o.Marker = stateTodo, ""
+		// If an answer or a list has named our marker, that stays known: perhaps this list is late, and the next one has it.
+		o.state = stateTodo
 	case own > 0: // nobody has asked to delete what is on top, or a later deletion has hidden it
 		o.forget()
 		o.state, o.isLater = stateNewer, all[0].isMarker
@@ -545,6 +674,17 @@ func (h *hiding) isAway(o *hidden, all []stored) {
 // look reads what the thing is, before anything is changed.
 func (h *hiding) look(ctx context.Context) error {
 	var earlier wire.Versions
+	var found, older []stored // what can be seen, and some of what is behind that
+	count := func() error {
+		err := h.s.measure(ctx, older)
+		for _, v := range older {
+			earlier.Bytes += v.size
+		}
+		if older = older[:0]; isPassing(err) { // only the user sees that number, so nothing has to wait for it
+			return nil
+		}
+		return err
+	}
 	add := func(all []stored) error {
 		if all[0].isMarker {
 			return nil
@@ -553,46 +693,62 @@ func (h *hiding) look(ctx context.Context) error {
 		if err := h.check(name); err != nil {
 			return err
 		}
-		if strings.HasSuffix(name, "/") && all[0].size > 0 && all[0].version == noVersion {
-			// Perhaps the bucket keeps no versions of such names, and then a deletion is for good. Nothing else would tell.
-			return refuseForGood(wire.CodeCannotMove, "%q is a file with a slash at the end of its name, and perhaps the bucket keeps no versions of such files, so %q stays; rename or delete that file with another program first", h.shown(name), h.path)
-		}
-		if len(h.all) == mostObjects {
+		if len(found) == mostObjects {
 			return errTooMany(h.path)
 		}
-		h.add(queue.Object{Name: name, Size: all[0].size, ETag: all[0].etag, Version: all[0].version})
-		h.at[name].state = stateTodo
+		found = append(found, all[0])
 		for _, v := range all[1:] {
 			if v.isMarker {
 				break
 			}
 			earlier.Count++
-			earlier.Bytes += v.size
+			older = append(older, v)
+		}
+		if len(older) >= manyKeys {
+			return count()
 		}
 		return nil
 	}
 	h.kind = h.r.Kind
 	if h.kind != wire.Folder {
-		if err := h.read(ctx, wire.File, add); err != nil {
+		if err := h.read(ctx, wire.File, "", add); err != nil {
 			return h.mayList(err)
 		}
 	}
-	isFile := len(h.all) > 0
+	isFile := len(found) > 0
 	if h.kind != wire.File {
-		if err := h.read(ctx, wire.Folder, add); err != nil {
+		if err := h.read(ctx, wire.Folder, "", add); err != nil {
 			return h.mayList(err)
 		}
+	}
+	if err := count(); err != nil {
+		return err
+	}
+	if err := h.s.measure(ctx, found); err != nil {
+		return err
+	}
+	for _, o := range found {
+		name := o.key[len(h.key):]
+		if strings.HasSuffix(name, "/") && !o.isMark() && o.version == noVersion {
+			// Perhaps the bucket keeps no versions of such names, and then a deletion is for good. Nothing else would tell.
+			return refuseForGood(wire.CodeCannotMove, "%q is a file with a slash at the end of its name, and perhaps the bucket keeps no versions of such files, so %q stays; rename or delete that file with another program first", h.shown(name), h.path)
+		}
+		h.add(queue.Object{Name: name, Size: o.size, Unsized: o.isUnsaid, ETag: o.etag, Version: o.version})
+		h.at[name].state = stateTodo
 	}
 	switch {
 	case len(h.all) == 0:
 		return refuseForGood(wire.CodePathNotFound, "%q does not exist", h.path)
 	case h.kind == "" && isFile && len(h.all) > 1:
 		return errTwoKinds(h.path)
-	case isFile && h.r.Size != nil && *h.r.Size != h.all[0].Size:
+	case isFile && !found[0].fits(h.r.Size):
 		return refuseForGood(wire.CodeChanged, "%q was changed since it was chosen, so it was not deleted", h.path)
 	}
 	if h.kind = wire.Folder; isFile {
 		h.kind = wire.File
+		if err := h.s.list(ctx, h.key+"/", 1, func(stored) error { h.all[0].Beside = true; return nil }); err != nil {
+			return err
+		}
 	}
 	if err := h.halted(ctx); err != nil {
 		return err
@@ -631,13 +787,13 @@ func (h *hiding) check(name string) error {
 	return checkKey(h.key+name, h.path+name, h.path)
 }
 
-// read calls each for the file, or for everything in the folder.
-func (h *hiding) read(ctx context.Context, kind wire.EntryKind, each func(all []stored) error) error {
+// read calls each for the file, or for everything in the folder. For after see versionsAfter.
+func (h *hiding) read(ctx context.Context, kind wire.EntryKind, after string, each func(all []stored) error) error {
 	n, prefix := 0, h.key
 	if kind == wire.Folder {
 		prefix += "/"
 	}
-	err := h.s.versions(ctx, prefix, func(all []stored) error {
+	err := h.s.versionsAfter(ctx, prefix, after, func(all []stored) error {
 		if n++; n%manyKeys == 0 {
 			h.goesOn(ctx)
 		}
@@ -661,12 +817,14 @@ func (h *hiding) classify(ctx context.Context, look func(o *hidden, all []stored
 		o.state = stateUnseen
 	}
 	h.over.begins()
-	err = h.read(ctx, h.kind, func(all []stored) error {
+	err = h.read(ctx, h.kind, "", func(all []stored) error {
 		name := all[0].key[len(h.key):]
 		h.over.shows(name)
 		o := h.at[name]
 		if o != nil {
 			h.note(o, all, look)
+		} else if !all[0].isMarker {
+			h.above(name, func(o *hidden) { o.isTaken = !o.hadFolder })
 		}
 		if !all[0].isMarker && (o == nil || o.state != stateTodo) {
 			if left++; left == 1 {
@@ -679,21 +837,30 @@ func (h *hiding) classify(ctx context.Context, look func(o *hidden, all []stored
 		return 0, "", h.mayList(err)
 	}
 	isNew := false
+	h.done, h.bytesDone = 0, 0
 	for _, o := range h.all {
 		if o.state == stateUnseen {
 			h.note(o, nil, look)
 		}
-		if o.state == stateLost && !o.wasLost {
+		if o.state == stateDone {
+			h.markDone(o)
+		}
+		switch {
+		case o.state == stateLost && !o.wasLost:
 			o.wasLost, isNew = true, true
+		case h.r.To == "" && o.state == stateTodo && o.Parts == isOpen && !o.wasOnTop:
+			o.wasOnTop, isNew = true, true
 		}
 	}
 	if isNew {
 		// If somebody deletes the version with which a page of the list has ended, the next one can leave out the older ones of
-		// that name. So one list is not enough to call something gone for good.
+		// that name. So one list is not enough to call something gone for good. It can also be late, so it is not enough to say that a
+		// request has hidden nothing. Our marker in the next one would then look like that of a later deletion.
 		return h.classify(ctx, look)
 	}
-	if lost, _ := h.count(stateLost); lost > 0 {
-		if err := h.over.find(ctx, h.s, h.kind); err != nil {
+	if lost, first := h.count(stateLost); lost > 0 {
+		o := h.at[first]
+		if err := h.over.find(ctx, h.s, h.kind, stored{key: h.key + first, etag: o.ETag, version: o.Version}); err != nil {
 			return 0, "", h.mayList(h.isCovered(err))
 		}
 	}
@@ -745,12 +912,22 @@ func (h *hiding) load() error {
 			if h.r.To == "" || !isNothing(o) || isFolderMark(o) { // what was not hidden cannot come back
 				h.add(o)
 			}
+			h.above(o.Name, func(o *hidden) { o.hadFolder = true })
+		}
+	}
+}
+
+// above calls each for the files of the thing that have the name of a folder in which something is. They come first in a list.
+func (h *hiding) above(name string, each func(o *hidden)) {
+	for dir := folderOf(name); dir != ""; dir = folderOf(dir) {
+		if o := h.at[dir]; o != nil && !strings.HasSuffix(dir, "/") {
+			each(o)
 		}
 	}
 }
 
 func (h *hiding) add(o queue.Object) {
-	one := &hidden{Object: o, number: len(h.all)}
+	one := &hidden{Object: o, number: len(h.all), hadFolder: o.Beside}
 	h.all, h.at[o.Name], h.bytes = append(h.all, one), one, h.bytes+o.Size
 	h.over.has(o.Name)
 }
@@ -822,22 +999,33 @@ func (t *Files) canArrive(connection string, i *item) bool {
 // shown is the name of an object for the user, from the chosen thing on.
 func (h *hiding) shown(name string) string { return h.path + h.s.shown(name) }
 
-// tell says how far the call is.
+// markDone notes that an object is done, and counts it: with many objects, nobody can go through all of them after each request.
+func (h *hiding) markDone(o *hidden) {
+	o.state = stateDone
+	h.done++
+	h.bytesDone += o.Size
+}
+
+// tell says how far the call is. A list can show less than the answers before it have said, because it is late, or because
+// somebody has taken a marker away. The numbers of the user do not go back for that before the end, see tellEnd.
 func (h *hiding) tell(ctx context.Context) {
-	h.told.Done, h.told.BytesDone = 0, 0
-	for _, o := range h.all {
-		if o.state == stateDone {
-			h.told.Done++
-			h.told.BytesDone += o.Size
-		}
+	if h.r.Begun {
+		h.told.Phase = wire.ObjectsRemoving
 	}
+	h.told.Done, h.told.BytesDone = max(h.told.Done, h.done), max(h.told.BytesDone, h.bytesDone)
 	h.goesOn(ctx)
+}
+
+// tellEnd says what the last list has shown.
+func (h *hiding) tellEnd(ctx context.Context) {
+	h.told.Done, h.told.BytesDone = 0, 0
+	h.tell(ctx)
 }
 
 // goesOn says in the middle of a list that the service answers. What is done is known only at its end.
 func (h *hiding) goesOn(ctx context.Context) {
 	rcl.Progress(ctx)
-	h.told.Total, h.told.BytesTotal = int64(len(h.all)), h.bytes
+	h.told.Total, h.told.BytesTotal, h.told.BytesDone = int64(len(h.all)), h.bytes, min(h.told.BytesDone, h.bytes)
 	h.on.Moved(h.told)
 }
 
@@ -863,8 +1051,9 @@ func (h *hiding) back(ctx context.Context) error {
 			if err := h.on.Counted(queue.Counted{Kind: h.kind, Objects: int64(len(h.all)), Bytes: h.bytes}); err != nil {
 				return err
 			}
-			h.r.Begun, h.told.Phase = true, wire.ObjectsRemoving
+			h.r.Begun = true
 		}
+		h.told.Phase = wire.ObjectsRemoving
 		ready := h.ready()
 		if len(ready) == 0 && !isOver && slices.ContainsFunc(h.all, func(o *hidden) bool { return o.canGo }) {
 			if err := h.files.awaitDeletion(ctx, h.r.Connection, h.path, "nothing is lost: all that can come back is there already"); err != nil {
@@ -874,6 +1063,7 @@ func (h *hiding) back(ctx context.Context) error {
 			continue
 		}
 		if len(ready) == 0 {
+			h.tellEnd(ctx)
 			return h.isShown(gone, first)
 		}
 		if len(ready) < last {
@@ -941,7 +1131,7 @@ func (h *hiding) isShown(gone int, firstGone string) error {
 		case isForbidden(why):
 			right := "s3:DeleteObjectVersion"
 			switch {
-			case len(o.markers) > 0:
+			case len(o.markers) > 0 && !o.isTaken:
 			case o.from.key == "":
 				right = "s3:PutObject"
 			default:
@@ -950,6 +1140,9 @@ func (h *hiding) isShown(gone int, firstGone string) error {
 			code, text = wire.CodeRemoteDenied, fmt.Sprintf("the bucket does not let this key bring %q back (%s); it stays in the trash, and nothing is lost", h.shown(first), right)
 		case wire.CodeOf(why) == wire.CodeCannotMove:
 			code = wire.CodeCannotMove
+		}
+		if o.isTaken && o.top.isMarker {
+			text += "; a folder has this name by now, so it needs a copy; give that folder another name, and it comes back without one"
 		}
 		if there == 0 && !errors.Is(why, errNoCopy) {
 			return refuseForGood(code, "%s: %s", text, h.files.plain(why))
@@ -982,6 +1175,7 @@ func (h *hiding) isBack(o *hidden, all []stored) {
 		o.isSeen = true
 	}
 	o.markers, o.from, o.top = nil, stored{}, stored{}
+	o.isTaken = o.isTaken && o.Name == "" // which show finds out
 	o.canGo = canHide(o.Object, all)
 	switch {
 	case o.newName != "", canBeSeen && (o.isCopied || isFolderMark(o.Object)):
@@ -1014,8 +1208,12 @@ func (h *hiding) show(ctx context.Context, ready []*hidden) error {
 	// answered keeps an error for the end, unless it says that nobody knows what has happened.
 	answered := func(o *hidden, err error) error {
 		switch {
-		case err == nil || errors.Is(err, queue.ErrExists): // then the next list says what has the name
+		case err == nil || errors.Is(err, queue.ErrExists): // then the next list says what is there
 			isAny = true
+		case o != nil && outcomeOf(err) == isMissing && o.missing != o.from.version: // the same, unless that has shown it once more
+			o.missing, isAny = o.from.version, true
+		case isAboutSignIn(err): // that says nothing about the object
+			return err
 		case errors.Is(err, errNoCopy): // the others can have more luck
 			h.refused[o.Name] = err
 		case errors.Is(err, errStopped), rcl.WasNotSent(err), isOnItsWay(err) && wire.CodeOf(err) != wire.CodeCannotMove:
@@ -1029,14 +1227,23 @@ func (h *hiding) show(ctx context.Context, ready []*hidden) error {
 	}
 	markers := []stored{}
 	last := map[string]*hidden{} // by the versionID of the last marker that is above it
-	var old, others []*hidden    // those that get their old name back, and those beside which something newer is
+	var old, others []*hidden    // those that get their old name back, and those whose name is taken
 	for _, o := range ready {
+		if o.Name == "" && o.top.isMarker && !o.hadFolder { // the list was only about the file
+			o.isTaken = false
+			if err := h.s.list(ctx, h.key+"/", 1, func(stored) error { o.isTaken = true; return nil }); err != nil {
+				return err
+			}
+		}
+		if o.isTaken && o.top.isMarker {
+			o.markers = nil // they stay, and it gets another name
+		}
 		if n := len(o.markers); n > 0 {
 			last[versionID(o.markers[n-1])] = o
 		}
 		switch markers = append(markers, o.markers...); {
 		case len(o.markers) > 0:
-		case o.from.key == "" || o.top.isMarker:
+		case o.from.key == "" || o.top.isMarker && !o.isTaken:
 			old = append(old, o)
 		default:
 			others = append(others, o)
@@ -1051,12 +1258,13 @@ func (h *hiding) show(ctx context.Context, ready []*hidden) error {
 			return err
 		}
 		_, refused, err := h.s.remove(ctx, now)
+		err = cmp.Or(err, withoutSignIn(refused))
 		for key, why := range refused {
 			h.refused[key[len(h.key):]] = why
 		}
 		for _, m := range now {
 			if o := last[versionID(m)]; o != nil && err == nil && h.refused[o.Name] == nil {
-				o.state = stateDone // for the number, until the next list says how it is
+				h.markDone(o) // for the number, until the next list says how it is
 			}
 		}
 		if err := answered(nil, err); err != nil {
@@ -1081,7 +1289,11 @@ func (h *hiding) show(ctx context.Context, ready []*hidden) error {
 				if err := answered(o, errs[i]); err != nil {
 					lost = err
 				} else if errs[i] == nil {
-					if o.state = stateDone; o.newName != "" {
+					switch h.markDone(o); {
+					case o.newName == "":
+					case o.top.isMarker:
+						h.on.Warn(fmt.Sprintf("A folder has the name %q, so the file came back as %q.", h.shown(o.Name), o.newName))
+					default:
 						h.on.Warn(fmt.Sprintf("%q exists again, so the old one came back as %q.", h.shown(o.Name), o.newName))
 					}
 				}
@@ -1098,14 +1310,20 @@ func (h *hiding) show(ctx context.Context, ready []*hidden) error {
 	return busy
 }
 
-// bring brings back an object whose marker is not on top any more, or that has none.
+// bring brings back an object whose marker is not on top any more, or that has none, or whose name a folder has.
 func (h *hiding) bring(ctx context.Context, o *hidden) error {
 	key := h.key + o.Name
+	from := []stored{o.from}
+	if err := h.s.measure(ctx, from); err != nil { // the size decides how it is copied
+		return err
+	}
+	o.from = from[0]
 	switch {
 	case o.from.key == "":
 		return h.s.putFolder(ctx, key)
 	case o.top.isMarker && o.isCopied:
 		return errNoCopy
+	case o.isTaken && o.top.isMarker:
 	case o.top.isMarker: // nothing is there to see, so it gets its old name
 		if replaces, err := h.replaces(ctx, key, o.from); err != nil {
 			return err
@@ -1115,10 +1333,10 @@ func (h *hiding) bring(ctx context.Context, o *hidden) error {
 		_, err := h.copy(ctx, o, key)
 		o.isCopied = err == nil
 		return err
-	}
-	// Something has the name. It can be the copy that the last call has made.
-	if isSame, err := h.isSame(ctx, o, o.top); err != nil || isSame {
-		return err
+	default: // something has the name, and that can be the copy that the last call has made
+		if isSame, err := h.isSame(ctx, o, o.top); err != nil || isSame {
+			return err
+		}
 	}
 	for n := 2; ; n++ {
 		name, made := numberedKey(key, n), stored{}
@@ -1189,7 +1407,7 @@ func (h *hiding) copy(ctx context.Context, o *hidden, to string) (stored, error)
 }
 
 func (h *hiding) isSame(ctx context.Context, o *hidden, other stored) (bool, error) {
-	if other.size != o.from.size {
+	if !other.canBeAsLarge(o.from) {
 		return false, nil
 	}
 	isSame, err := h.s.isSame(ctx, o.from, other)

@@ -49,6 +49,7 @@ type versionsModel struct {
 	server  *s3test.Server
 	files   *Files
 	ignores bool // the server does not look which version it deletes
+	step    int  // how many objects go with one request
 	rand    *rand.Rand
 	entries []*shelf        // the list of the trash
 	failed  map[*shelf]bool // those of a deletion that has not come to its end
@@ -98,10 +99,13 @@ func (m *versionsModel) run() {
 		w.RefusesMany, w.SilentMarkers = m.pauses.IntN(4) == 0, m.pauses.IntN(4) == 0
 		m.isSilent = w.SilentMarkers
 	})
-	m.trouble = []int{0, 4, 15}[m.rand.IntN(3)]
+	m.trouble, m.step = []int{0, 4, 15}[m.rand.IntN(3)], 1+m.rand.IntN(4)
 	// Where the markers come first, nobody can say what was between them and a file from the same second without versions.
 	isMixed := m.rand.IntN(3) > 0
 	m.server.Set(func(w *s3test.Switches) { w.MarkersFirst = !isMixed })
+	if m.pauses.IntN(4) == 0 {
+		m.server.Set(func(w *s3test.Switches) { w.Unsized = []string{""} })
+	}
 	if m.rand.IntN(2) == 0 && isMixed { // some files are from a time without versions
 		m.server.Set(func(w *s3test.Switches) { w.Versions = s3test.Never })
 		for _, key := range []string{"d/a", "e"} {
@@ -315,8 +319,10 @@ func isGivenUp(entries []*shelf, key string) bool {
 
 // call is a call of hide that somebody can pause.
 func (m *versionsModel) call(ctx context.Context, h *shelf) error {
-	stop := make(chan struct{})
-	h.files, h.stop, h.s.(*bucket).stop = m.files, stop, stop
+	stop, s := make(chan struct{}), h.s.(*bucket)
+	h.files, h.stop, s.stop = m.files, stop, stop
+	h.s = inSteps{versioned: s, n: m.step}
+	defer func() { h.s = s }()
 	m.setStop(stop)
 	defer m.setStop(nil)
 	return h.call(ctx)

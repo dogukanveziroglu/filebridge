@@ -18,6 +18,9 @@ type deleting struct {
 	cannotErase bool
 	// cannotYet says the same until somebody changes something on the server.
 	cannotYet bool
+	// hides says the same after a request that has only hidden the thing, like a bucket of which nobody may see the old versions. So
+	// it is not there any more, and only the queue knows about it.
+	hides bool
 	// byItself says that one request deletes a whole thing, and that the server goes on with it when nobody
 	// waits for the answer any more, also after a crash of the engine. Otherwise the engine deletes one
 	// file after the other.
@@ -93,7 +96,7 @@ func (f *fakeFiles) Erase(ctx context.Context, e Erase, on Erasing) error {
 	switch {
 	case v.busy[folder]: // since the last start of the engine, or before
 		err = wire.Errorf(wire.CodeRemoteTimeout, "%w", ErrAtWork)
-	case !v.folders[folder]:
+	case !v.folders[folder] && !v.hides: // which has names and no folders
 		err = missing(folder)
 	case v.cannotErase:
 		err = wire.Errorf(wire.CodeCannotErase, "not over this connection")
@@ -171,7 +174,13 @@ func (f *fakeFiles) eraseThing(ctx context.Context, v *server, at wire.Location,
 	f.mu.Lock()
 	all := v.inside(path)
 	var refused error
+	isHidden := v.hides && (isThere || thing.CanBeHidden)
 	switch {
+	case isHidden && !e.Ask:
+		for _, path := range all {
+			f.unlink(v, path)
+		}
+		refused = wire.Errorf(wire.CodeCannotErase, "%w", AfterAChange{errors.New("nobody can see whether it is gone")})
 	case !isThere || e.Ask:
 	case isLink && !v.names.ListsLinks:
 	case thing.Kind != "" && thing.Kind != found.Kind,
@@ -197,9 +206,13 @@ func (f *fakeFiles) eraseThing(ctx context.Context, v *server, at wire.Location,
 	f.mu.Unlock()
 	switch {
 	case refused != nil:
-		on.Ended(thing.Name, false, refused)
-		return nil
-	case e.Ask && isThere:
+		var err error
+		if isHidden { // somebody can stop the transfer while the engine tries to show the thing again, and hears of it all the same
+			err = f.pass(ctx, "show "+call)
+		}
+		on.Ended(thing.Name, isHidden, refused)
+		return err
+	case e.Ask && (isThere || isHidden):
 		return nil
 	}
 
@@ -227,7 +240,7 @@ func (f *fakeFiles) eraseThing(ctx context.Context, v *server, at wire.Location,
 	hasFolder := v.folders[at.Path]
 	f.mu.Unlock()
 	switch {
-	case !hasFolder:
+	case !hasFolder && !v.hides:
 		return missing(at.Path)
 	case isStillThere:
 		return wire.Errorf(wire.CodeRemoteError, "it is still there")

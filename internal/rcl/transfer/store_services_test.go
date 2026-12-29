@@ -529,6 +529,22 @@ func TestSizeInAStore(t *testing.T) {
 	}
 }
 
+// A refusal is a part of the answer and not its error, so nothing else takes the secrets out of it.
+func TestSizeWithoutSecrets(t *testing.T) {
+	const secret = "a-very-long-secret-of-this-connection"
+	_, server := objectStore(t, nil)
+	fill(server, map[string]string{"d/" + secret + "/../x": "", secret: "", secret + "/x": ""})
+	options := server.Options()
+	options["secret_access_key"] = secret
+	whole := connect(t, "s3", "", options)
+	for path, code := range map[string]wire.Code{secret: wire.CodeBadRequest, s3test.Bucket + "/" + secret: wire.CodeChanged, s3test.Bucket + "/d": wire.CodeCannotMove} {
+		size, err := New(runtime).Size(t.Context(), wire.Location{Connection: whole, Path: path}, "", wire.OperationMove)
+		if err != nil || size.Refused == nil || size.Refused.Code != code || strings.Contains(size.Refused.Message, secret) || !strings.Contains(size.Refused.Message, "[redacted]") {
+			t.Errorf("%s: got %+v, %v", code, size.Refused, err)
+		}
+	}
+}
+
 // Buckets with locks want an MD5 for each new object, and older servers for a deletion of many.
 func TestRequestsWithMD5(t *testing.T) {
 	g, f := storeWithFront(t, nil)
@@ -624,7 +640,7 @@ func TestOwnAnswersAreNotThoseOfTheServer(t *testing.T) {
 // then on. Copies and the markers of folders do not need such a list.
 func TestMoveAfterAnUploadWithoutAList(t *testing.T) {
 	from := localDisk(t)
-	from.write("a", strings.Repeat("x", 200_000))
+	from.write("a", strings.Repeat("x", 32<<20)) // more than a connection holds, or the last look can come before the server knows of the upload
 	g, server := objectStore(t, nil)
 	server.Set(func(w *s3test.Switches) { w.LocksUploads = true })
 	fill(server, map[string]string{"d/a": "of a"})

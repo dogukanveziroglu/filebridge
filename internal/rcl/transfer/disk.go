@@ -37,10 +37,20 @@ func (t *Files) HasFolder(ctx context.Context, at wire.Location) (bool, error) {
 		s, key, err := t.bucketOf(ctx, b, at.Path)
 		if err == nil {
 			found, err = s.hasFolder(ctx, key)
+		} else if wire.CodeOf(err) == wire.CodeBadRequest && at.Path != "" { // a bucket, or the name of none
+			if s, _, err = t.bucketOf(ctx, b, at.Path+"/x"); err == nil {
+				err = s.list(ctx, "", 1, func(stored) error { return nil })
+			}
+			if found = err == nil || isForbidden(err); found {
+				err = nil
+			}
+		}
+		if serviceCode(err) == "NoSuchBucket" { // every other 404 can be of a gateway whose service is away
+			err = nil
 		}
 		return err
 	})
-	if errors.As(err, new(refusal)) { // the bucket itself is there, and Relocate says what is in the way
+	if errors.As(err, new(refusal)) { // the root of the connection is there, and Relocate says what is in the way
 		return true, nil
 	}
 	if err != nil {

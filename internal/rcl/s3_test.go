@@ -3,6 +3,7 @@ package rcl
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -106,6 +107,26 @@ func TestLocate(t *testing.T) {
 		status = http.StatusUnauthorized
 		if _, err := b.Locate(ctx, "other/a"); b.CodeOf(err) != wire.CodeRemoteAuthFailed {
 			t.Errorf("a wrong key: got %v", err)
+		}
+	})
+}
+
+// Somebody has the folder with the name that nobody should have, and a lot is in it.
+func TestLocateReadsOnePage(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	server := s3test.Start(t)
+	server.Set(func(w *s3test.Switches) { w.Page = 100 }) // as many as rclone hands on at a time
+	for i := range 500 {
+		server.Put(fmt.Sprint("fb-nothing/", i), "")
+	}
+	s.add("c_s3", "s3", server.Options())
+	withS3(t, r, "c_s3", func(ctx context.Context, b *Backend) {
+		server.Requests()
+		if _, err := b.Locate(ctx, s3test.Bucket+"/a"); err != nil {
+			t.Error(err)
+		}
+		if n := server.Requests(); n["ListObjectsV2"] != 1 || len(n) != 1 {
+			t.Errorf("got the requests %v, want one list", n)
 		}
 	})
 }

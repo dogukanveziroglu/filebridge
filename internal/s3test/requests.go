@@ -146,8 +146,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.mu.Lock()
-		s.oneBusy = fault == OneBusy
-		if do := func() { s.do(out, r, name, key, string(body)) }; fault == Late {
+		do := func() {
+			s.oneBusy = fault == OneBusy // and not that of a later request, if this one is Late
+			s.do(out, r, name, key, string(body))
+		}
+		if fault == Late {
 			s.late = append(s.late, do)
 		} else {
 			do()
@@ -215,7 +218,10 @@ func rights(r *http.Request, name string) []string {
 	case "HeadObject", "GetObject":
 		return []string{ofVersion("GetObject", id)}
 	case "GetObjectTagging", "PutObjectTagging":
-		return []string{ofVersion(name, id)}
+		if id != "" {
+			name = strings.Replace(name, "Object", "ObjectVersion", 1)
+		}
+		return []string{"s3:" + name}
 	case "DeleteObject":
 		return []string{ofVersion("DeleteObject", id)}
 	case "CopyObject", "UploadPartCopy":

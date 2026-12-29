@@ -59,9 +59,27 @@ func TestHasFolder(t *testing.T) {
 	if _, err := files.HasFolder(t.Context(), localDisk(t).at("a")); !errors.Is(err, errors.ErrUnsupported) {
 		t.Errorf("on a disk: %v", err)
 	}
+	whole := connect(t, "s3", "", server.Options())
+	for path, want := range map[string]bool{"": true, s3test.Bucket: true, s3test.Bucket + "/docs": true, s3test.Bucket + "/gone": false, "no-bucket": false, "no-bucket/docs": false} {
+		if got, err := files.HasFolder(t.Context(), wire.Location{Connection: whole, Path: path}); err != nil || got != want {
+			t.Errorf("%q above the buckets: %t, %v", path, got, err)
+		}
+	}
 	server.Set(func(w *s3test.Switches) { w.Denies = []string{"s3:ListBucket"} })
 	if found, err := files.HasFolder(t.Context(), g.at("docs")); found || err == nil {
 		t.Errorf("without an answer: %t, %v", found, err)
+	}
+	if found, err := files.HasFolder(t.Context(), wire.Location{Connection: whole, Path: s3test.Bucket}); err != nil || !found {
+		t.Errorf("a bucket that this key may not list: %t, %v", found, err)
+	}
+	g, f := storeWithFront(t, nil)
+	f.server.Put("docs/a", "")
+	f.answering(func(w http.ResponseWriter, r *http.Request) bool { // a gateway, while the service behind it begins again
+		http.Error(w, "404 page not found", http.StatusNotFound)
+		return true
+	})
+	if found, err := files.HasFolder(t.Context(), g.at("docs")); found || err == nil {
+		t.Errorf("from a gateway without a service: %t, %v", found, err)
 	}
 }
 

@@ -29,7 +29,8 @@ type ObjectProgress struct {
 // ObjectPhase is what happens to the objects.
 type ObjectPhase string
 
-// The phases, in this order. Where nothing is copied, there is only counting and removing.
+// The phases, in this order. Where nothing is copied, there is only counting and removing, and checking when it goes on
+// after a break.
 const (
 	ObjectsCounting ObjectPhase = "counting"
 	ObjectsCopying  ObjectPhase = "copying"

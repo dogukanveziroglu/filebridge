@@ -76,6 +76,9 @@ func (m *storeModel) run() {
 	g, f := storeWithFront(t, setting.options)
 	m.f = f
 	f.server.Set(setting.set)
+	f.server.Set(func(w *s3test.Switches) {
+		w.Unsized = [][]string{nil, {""}, {"photos"}, {"pictures"}, {trashedPhotos}}[m.random.IntN(5)]
+	})
 	names := []string{"", "a", "b", "c/d", "e", "f"}
 	way := []struct{ from, to string }{{"photos", "pictures"}, {"photos", trashedPhotos}, {trashedPhotos, "photos"}}[m.random.IntN(3)]
 	m.note("%s, from %s to %s", setting.name, way.from, way.to)

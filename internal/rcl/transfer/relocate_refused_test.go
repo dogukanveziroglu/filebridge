@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -134,7 +135,7 @@ func TestRelocateBackWhenAQuestionIsRefused(t *testing.T) {
 	suspend(f.server)
 	var asked atomic.Int32
 	f.answering(func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodHead || !about(r, "versionId") || asked.Add(1) != 1 {
+		if r.Method != http.MethodHead || !about(r, "versionId") || asked.Add(1) > 2 { // the second time is right after the first one
 			return false
 		}
 		say(w, 400, "ExpiredToken")
@@ -692,6 +693,61 @@ func TestRelocateWaitsAfterAnAnswerOfAGateway(t *testing.T) {
 			t.Error(err)
 		}
 		wantObjects(t, f.server, map[string]string{"e/a": "of a", "e/b": "of b"})
+	}
+}
+
+// The look before a deletion was refused once, so that gets a second try, and this one has no answer. Another copy goes only behind a
+// marker, and there the service has no time for the next request. Everybody has to wait for the lost one all the same.
+func TestUndoWaitsForTheSecondTry(t *testing.T) {
+	for busy, isNext := range map[string]func(r *http.Request) bool{
+		"the versions": func(r *http.Request) bool { return about(r, "versioning") },
+		"the marker":   func(r *http.Request) bool { return r.Method == http.MethodDelete },
+	} {
+		g, f := storeWithFront(t, nil)
+		f.server.Set(func(w *s3test.Switches) {
+			w.Versions, w.IgnoresDeleted, w.LockedUntil = s3test.Enabled, true, time.Now().Add(time.Hour)
+		})
+		fill(f.server, map[string]string{"d/a": "of a", "d/b": "of b"})
+		f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("X-Amz-Copy-Source") == "" || !strings.HasSuffix(r.URL.Path, "/e/a") {
+				return false
+			}
+			got := httptest.NewRecorder() // which does not name the version, so this copy goes by its ETag
+			f.server.ServeHTTP(got, r)
+			got.Header().Del("X-Amz-Version-Id")
+			maps.Copy(w.Header(), got.Header())
+			_, _ = w.Write(got.Body.Bytes())
+			return true
+		})
+		q := relocates(t, g, f.server, "d", "e", wire.Folder)
+		q.stopsAtSeal()
+		q.arrive = f.arrive
+		isRefused := false
+		var isLate atomic.Bool
+		f.set(func(r *http.Request) mishap {
+			switch isCopy := strings.HasSuffix(r.URL.Path, "/e/a"); {
+			case isCopy && r.Method == http.MethodHead && !isRefused:
+				isRefused = true
+				return answersDenied
+			case isCopy && r.Method == http.MethodDelete && isLate.CompareAndSwap(false, true):
+				return comesLater
+			case isLate.Load() && isNext(r):
+				return answersBusy
+			}
+			return noMishap
+		})
+		q.r.Phase = queue.PhaseUndo
+		if err := q.call(t.Context()); err == nil || errors.Is(err, queue.ErrAtWork) || !isLate.Load() {
+			t.Fatalf("no time for %s: got %v, late: %t", busy, err, isLate.Load())
+		}
+		f.set(nil)
+		if err := q.call(t.Context()); !errors.Is(err, queue.ErrAtWork) {
+			t.Errorf("no time for %s: got %v, want ErrAtWork", busy, err)
+		}
+		if err := q.finish(); err != nil {
+			t.Error(err)
+		}
+		wantObjects(t, f.server, map[string]string{"d/a": "of a", "d/b": "of b"})
 	}
 }
 

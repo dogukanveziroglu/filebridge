@@ -450,7 +450,7 @@ func (x *relocation) look(ctx context.Context) error {
 	switch {
 	case len(c.found) == 0:
 		return refuse(wire.CodePathNotFound, "%q does not exist", x.From)
-	case x.isFile() && x.Size != nil && *x.Size != c.bytes:
+	case x.isFile() && !c.found[0].fits(x.Size):
 		return refuseForGood(wire.CodeChanged, "%q was changed since it was chosen, so it was not %s", x.path, x.done())
 	}
 	x.src, x.dst, x.isFresh = make(map[string]stored, len(c.found)), map[string]stored{}, true
@@ -555,16 +555,26 @@ func (x *relocation) spare(ctx context.Context, phase queue.Phase) error {
 		if place.isTrash || phase == place.not {
 			continue
 		}
+		var marks []stored // or something with content that has such a name, see isMark
+		note := func(old stored) error {
+			name := old.key[len(place.prefix):]
+			if place.isNew {
+				x.spared[name] = old
+			} else if x.isTwin(name) || phase == queue.PhaseCopy && x.isAtOldPlace(name) { // everything else stays
+				return x.errLost(x.From, name)
+			}
+			return nil
+		}
 		err := x.s.versions(ctx, place.prefix, func(all []stored) error {
 			key := all[0].key
-			name := key[len(place.prefix):]
 			hidden := slices.IndexFunc(all, func(v stored) bool { return v.version == noVersion })
-			isInDanger := hidden > 0 && !all[hidden].isMarker && all[hidden-1].isMarker && !x.kept.hides(key) &&
-				!isFolderMark(queue.Object{Name: key, Size: all[hidden].size})
-			if isInDanger && place.isNew {
-				x.spared[name] = all[hidden]
-			} else if isInDanger && (x.isTwin(name) || phase == queue.PhaseCopy && x.isAtOldPlace(name)) { // everything else stays
-				return x.errLost(x.From, name)
+			isInDanger := hidden > 0 && !all[hidden].isMarker && all[hidden-1].isMarker && !x.kept.hides(key)
+			if isInDanger && all[hidden].isUnsaid && strings.HasSuffix(key, "/") {
+				marks = append(marks, all[hidden])
+			} else if isInDanger && !all[hidden].isMark() {
+				if err := note(all[hidden]); err != nil {
+					return err
+				}
 			}
 			if x.isFile() {
 				return errEnough // all others only begin like it
@@ -576,6 +586,17 @@ func (x *relocation) spare(ctx context.Context, phase queue.Phase) error {
 		isNone := isUnknown(err) && x.kept.Status == "" || errors.Is(err, errNoMarkers)
 		if err != nil && !errors.Is(err, errEnough) && !isForbidden(err) && !isNone {
 			return isGone(err)
+		}
+		if err := x.s.measure(ctx, marks); err != nil {
+			return isGone(err)
+		}
+		for _, old := range marks {
+			if old.isMark() {
+				continue
+			}
+			if err := note(old); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -595,7 +616,7 @@ func (x *relocation) mayWrite(ctx context.Context, names []string) error {
 		case !isSpared:
 		case x.fromTrash && isTag(old.etag, o.etag):
 			delete(x.spared, name)
-		case x.fromTrash && old.size == o.size:
+		case x.fromTrash && old.canBeAsLarge(o):
 			some = append(some, [2]stored{old, o})
 		default:
 			return x.errLost(x.To, name)
@@ -669,6 +690,9 @@ func (x *relocation) read(ctx context.Context, prefix string, isTrash bool, each
 			})
 			switch isRead := err == nil || errors.Is(err, errEnough); {
 			case isRead && len(found) > 0:
+				if err := x.s.measure(ctx, found); err != nil {
+					return err
+				}
 				for _, o := range found {
 					each(o)
 				}
@@ -685,7 +709,7 @@ func (x *relocation) read(ctx context.Context, prefix string, isTrash bool, each
 	if x.isFile() {
 		most = 1
 	}
-	return x.s.list(ctx, prefix, most, func(o stored) error {
+	return x.s.sized(ctx, prefix, most, func(o stored) error {
 		if !x.isFile() || o.key == prefix {
 			each(o)
 		}
@@ -740,7 +764,7 @@ func (x *relocation) together(n int, work func(i int, tell func(func())), goesOn
 // isTwin reports whether the last lists show an object at both places with the same content, as far as somebody has proven.
 func (x *relocation) isTwin(name string) bool {
 	o, c, k := x.src[name], x.dst[name], x.records[name]
-	if c.key == "" || o.key == "" || o.size != c.size {
+	if c.key == "" || o.key == "" || !o.canBeAsLarge(c) {
 		return false
 	}
 	compared, isCompared := x.same[name]
@@ -858,7 +882,7 @@ func (x *relocation) prove(ctx context.Context, wants func(name string) bool) er
 	var all []question
 	for _, name := range x.names {
 		o, c := x.src[name], x.dst[name]
-		if c.key != "" && o.size == c.size && !x.isTwin(name) && !x.isOutdated(name) && x.unlike[name] != (pair{o.etag, c.etag}) && wants(name) {
+		if c.key != "" && o.canBeAsLarge(c) && !x.isTwin(name) && !x.isOutdated(name) && x.unlike[name] != (pair{o.etag, c.etag}) && wants(name) {
 			all = append(all, question{name, o, c})
 		}
 	}
@@ -1028,7 +1052,7 @@ func (x *relocation) stays(name string) bool {
 // delete a version, a marker hides it.
 func (x *relocation) takeAway(ctx context.Context, all []stored) (map[string]error, error) {
 	x.isAsked = false
-	_, refused, err := x.s.remove(ctx, all)
+	refused, err := x.removeOrLose(ctx, all)
 	var rest []stored
 	if len(refused) > 0 && (err == nil || outcomeOf(err) == isBusy) {
 		// A list tells whether that is about these objects, or about the key.
@@ -1043,8 +1067,10 @@ func (x *relocation) takeAway(ctx context.Context, all []stored) (map[string]err
 			for _, o := range again {
 				delete(refused, o.key)
 			}
-			_, more, last := x.s.remove(ctx, again)
-			maps.Copy(refused, more)
+			more, last := x.removeOrLose(ctx, again)
+			if maps.Copy(refused, more); isOnItsWay(last) { // then the call sends nothing more
+				return refused, last
+			}
 			err = cmp.Or(last, err)
 		}
 		for _, o := range all {
@@ -1072,15 +1098,21 @@ func (x *relocation) takeAway(ctx context.Context, all []stored) (map[string]err
 			x.onlyHides = true
 			x.on.Warn(fmt.Sprintf("The service refuses to delete some of the copies of %q for good, for example because the bucket locks new files, so filebridge can only hide them. They stay in the bucket as old versions and can cost money until its rules delete them, or somebody does that with the console of the service.", x.path))
 		}
-		_, more, last := x.s.remove(ctx, rest)
+		more, last := x.removeOrLose(ctx, rest)
 		maps.Copy(refused, more)
-		all, err = rest, cmp.Or(last, err)
+		err = cmp.Or(last, err)
 	}
-	// Nothing gets the id of a version again, so nobody has to wait for such a request.
+	return refused, cmp.Or(err, signInOf(refused))
+}
+
+// removeOrLose removes objects, and notes at once if one of the requests can still arrive, because every question after that can
+// end the call. Nothing gets the id of a version again, so nobody has to wait for the deletion of one.
+func (x *relocation) removeOrLose(ctx context.Context, all []stored) (map[string]error, error) {
+	_, refused, err := x.s.remove(ctx, all)
 	if isOnItsWay(err) && slices.ContainsFunc(all, func(o stored) bool { return o.version == "" }) {
 		x.lose()
 	}
-	return refused, cmp.Or(err, signInOf(refused))
+	return refused, err
 }
 
 // signInOf returns an error that is about the sign-in, if there is one: it says nothing about the object that has got it.
@@ -1596,5 +1628,11 @@ func (x *relocation) endParts(ctx context.Context) error {
 	return nil
 }
 
-// isFolderMark reports whether an object is only the marker of a folder. MinIO keeps no versions of these.
-func isFolderMark(o queue.Object) bool { return strings.HasSuffix(o.Name, "/") && o.Size == 0 }
+// isFolderMark reports whether an object is only the marker of a folder. MinIO keeps no versions of these. If nobody knows how large it
+// is, it can have content, unless its ETag is that of nothing.
+func isFolderMark(o queue.Object) bool {
+	return strings.HasSuffix(o.Name, "/") && o.Size == 0 && (!o.Unsized || isTag(o.ETag, ofNothing))
+}
+
+// ofNothing is the MD5 of no content, which is the ETag of most empty objects.
+const ofNothing = "d41d8cd98f00b204e9800998ecf8427e"

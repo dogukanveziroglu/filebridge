@@ -79,7 +79,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintf(&b, "<CommonPrefixes><Prefix>%s</Prefix></CommonPrefixes>", name(entry))
 			continue
 		}
-		fmt.Fprintf(&b, "<Contents><Key>%s</Key>%s</Contents>", name(key), s.about(*v, r))
+		fmt.Fprintf(&b, "<Contents><Key>%s</Key>%s</Contents>", name(key), s.about(key, *v, r))
 	}
 	next := ""
 	switch {
@@ -94,7 +94,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 }
 
 // about is what a list says of a version besides its name. Whether it is restored is only there for those who ask.
-func (s *Server) about(v Version, r *http.Request) string {
+func (s *Server) about(key string, v Version, r *http.Request) string {
 	etag := v.ETag
 	if s.switches.NoETags || s.switches.NoListETags {
 		etag = ""
@@ -107,7 +107,11 @@ func (s *Server) about(v Version, r *http.Request) string {
 	if v.Restored && r.Header.Get("X-Amz-Optional-Object-Attributes") == "RestoreStatus" {
 		restored = "<RestoreStatus><IsRestoreInProgress>false</IsRestoreInProgress><RestoreExpiryDate>" + restoredUntil.Format(time.RFC3339) + "</RestoreExpiryDate></RestoreStatus>"
 	}
-	return fmt.Sprintf("<LastModified>%s</LastModified><ETag>%s</ETag><Size>%d</Size><StorageClass>%s</StorageClass>%s", when(v), escaped(etag), len(v.Content), escaped(class), restored)
+	size := fmt.Sprintf("<Size>%d</Size>", len(v.Content))
+	if slices.ContainsFunc(s.switches.Unsized, func(prefix string) bool { return strings.HasPrefix(key, prefix) }) {
+		size = ""
+	}
+	return fmt.Sprintf("<LastModified>%s</LastModified><ETag>%s</ETag>%s<StorageClass>%s</StorageClass>%s", when(v), escaped(etag), size, escaped(class), restored)
 }
 
 // listVersions lists all versions and markers. In the answer they are mixed, and only their order says what is on top of
@@ -153,7 +157,7 @@ func (s *Server) listVersions(w http.ResponseWriter, r *http.Request) {
 				}
 				fmt.Fprintf(to, "<DeleteMarker>%s<LastModified>%s</LastModified></DeleteMarker>", head, when(v))
 			} else {
-				fmt.Fprintf(&b, "<Version>%s%s</Version>", head, s.about(v, r))
+				fmt.Fprintf(&b, "<Version>%s%s</Version>", head, s.about(k, v, r))
 			}
 		}
 		if isCut {

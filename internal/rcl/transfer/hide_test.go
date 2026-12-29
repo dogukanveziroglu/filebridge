@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"slices"
@@ -36,6 +37,7 @@ type shelf struct {
 	warned  []string
 	stop    chan struct{}
 	last    wire.ObjectProgress
+	isLess  bool    // the last number was less than the one before; only the end of a call can say that
 	steps   []int64 // how many were done, each time that the call has said so
 	// before is called at the beginning of each function of the queue that writes, and its error is that of the function.
 	before func(what string) error
@@ -58,7 +60,7 @@ func (h *shelf) call(ctx context.Context) error {
 	if !h.isBack && !h.begun {
 		h.parts = nil
 	}
-	h.last, h.steps = wire.ObjectProgress{}, nil
+	h.last, h.isLess, h.steps = wire.ObjectProgress{}, false, nil
 	err := h.files.hideIn(ctx, h.s, h.key, cmp.Or(h.path, h.key), r, queue.Relocating{
 		Stop: h.stop,
 		Counted: func(c queue.Counted) error {
@@ -92,9 +94,10 @@ func (h *shelf) call(ctx context.Context) error {
 		},
 		Seal: func() error { h.t.Error("nothing is sealed here"); return nil },
 		Moved: func(p wire.ObjectProgress) {
-			if p.Done > p.Total || p.BytesDone > p.BytesTotal || p.Phase == wire.ObjectsCounting && h.last.Phase == wire.ObjectsRemoving {
+			if p.Done > p.Total || p.BytesDone > p.BytesTotal || (p.Phase == wire.ObjectsCounting) == h.begun || h.isLess {
 				h.t.Errorf("after %+v came %+v", h.last, p)
 			}
+			h.isLess = p.Done < h.last.Done || p.BytesDone < min(h.last.BytesDone, p.BytesTotal)
 			h.last = p
 			if p.Phase == wire.ObjectsRemoving {
 				h.steps = append(h.steps, p.Done)
@@ -282,8 +285,10 @@ func TestHideAFile(t *testing.T) {
 		t.Errorf("got %+v, want %+v", h.counted, want)
 	}
 	wantVisible(t, server, "a/b", "x", "ab", "x")
-	h.mustComeBack()
-	wantVisible(t, server, "a", "22", "a/b", "x", "ab", "x")
+	server.Put("a/c", "new")
+	h.mustComeBack() // beside the folder, where it has been before
+	h.wantWarnings()
+	wantVisible(t, server, "a", "22", "a/b", "x", "a/c", "new", "ab", "x")
 }
 
 // The promise of the design for large folders, and that a pause stops in the middle of it.
@@ -515,6 +520,82 @@ func TestBackBelowWhatCameFirst(t *testing.T) {
 	h.mustComeBack()
 	h.wantWarnings(`"d/a.txt" exists again, so the old one came back as "d/a (2).txt".`)
 	wantVisible(t, server, "d/a.txt", "new", "d/a (2).txt", "old", "d/b.txt", "of b")
+}
+
+// A folder has got the name of a deleted file. That has the name then, as everywhere, so the file comes back beside it.
+func TestBackBesideANewFolder(t *testing.T) {
+	server := keeping(t)
+	server.Put("report.txt", "old")
+	h := shelfFor(t, server, "report.txt", wire.File)
+	h.mustDelete()
+	server.Put("report.txt/notes", "new")
+	server.Put("report (2).txt/x", "a folder too")
+	h.isBack, h.begun = true, false
+	for range 2 { // the second call does not know how the first one has ended
+		if err := h.call(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		h.wantWarnings(`A folder has the name "report.txt", so the file came back as "report (3).txt".`)
+		wantVisible(t, server, "report.txt/notes", "new", "report (2).txt/x", "a folder too", "report (3).txt", "old")
+	}
+
+	server = keeping(t)
+	for _, key := range []string{"d/a", "d/b", "d/c", "d/c/x", "d/e", "d/e/x", "d/f/", "d/f/x", "d/g/h"} {
+		server.Put(key, strings.TrimSuffix("old "+key, "old d/f/"))
+	}
+	server.Set(func(w *s3test.Switches) { w.Protected = []string{"d/e/x"} }) // so it stays, and the file beside it goes
+	h = shelfFor(t, server, "d", wire.Folder)
+	wantsPart(t, h.call(t.Context()), wire.CodeRemoteDenied, `"d/e/x"`)
+	server.Put("d/a/x", "new")
+	server.Put("d/b/", "")     // a folder with nothing in it
+	server.Put("d/c/y", "new") // this folder and the file were deleted together
+	server.Put("d/f//y", "new")
+	server.Put("d/g/x", "new")
+	server.Put("d/g/h/x", "new, and deleted again")
+	server.Delete("d/g/h/x")
+	h.mustComeBack()
+	h.wantWarnings(`A folder has the name "d/a", so the file came back as "d/a (2)".`, `A folder has the name "d/b", so the file came back as "d/b (2)".`)
+	wantVisible(t, server, "d/a/x", "new", "d/a (2)", "old d/a", "d/b/", "", "d/b (2)", "old d/b", "d/c", "old d/c", "d/c/x", "old d/c/x", "d/c/y", "new",
+		"d/e", "old d/e", "d/e/x", "old d/e/x", "d/f/", "", "d/f/x", "old d/f/x", "d/f//y", "new", "d/g/h", "old d/g/h", "d/g/x", "new")
+}
+
+// The file needs a copy only because of the folder. So if there can be none, the user reads what stands in the way.
+func TestBackBesideANewFolderWithoutACopy(t *testing.T) {
+	const advice = `; a folder has this name by now, so it needs a copy; give that folder another name, and it comes back without one`
+	for name, c := range map[string]struct {
+		denies string
+		code   wire.Code
+		text   string
+	}{
+		"nobody may read it":  {"s3:GetObjectVersion", wire.CodeRemoteDenied, `(s3:GetObjectVersion, s3:PutObject); it stays in the trash, and nothing is lost`},
+		"nobody may write it": {"s3:PutObject", wire.CodeRemoteDenied, `(s3:GetObjectVersion, s3:PutObject); it stays in the trash, and nothing is lost`},
+		"it is archived":      {"", wire.CodeCannotMove, `is archived and cannot be copied, so it stays in the trash; restore it first with the console of the service`},
+	} {
+		for _, kind := range []wire.EntryKind{wire.File, wire.Folder} {
+			t.Run(name+", "+string(kind), func(t *testing.T) {
+				server := keeping(t)
+				server.Put("d/report", "old")
+				if c.denies == "" {
+					server.Change("d/report", func(v *s3test.Version) { v.IsAsleep = true })
+				}
+				h := shelfFor(t, server, map[wire.EntryKind]string{wire.File: "d/report", wire.Folder: "d"}[kind], kind)
+				h.mustDelete()
+				server.Put("d/report/notes", "new")
+				server.Set(func(w *s3test.Switches) { w.Denies = []string{c.denies} })
+				h.isBack, h.begun = true, false
+				err := h.call(t.Context())
+				wantsNothing(t, err, c.code, c.text+advice)
+				wantsNothing(t, err, c.code, `"d/report"`)
+				wantVisible(t, server, "d/report/notes", "new")
+
+				server.Put("d/other/notes", "new")
+				server.Delete("d/report/notes")
+				h.mustComeBack()
+				h.wantWarnings()
+				wantVisible(t, server, "d/report", "old", "d/other/notes", "new")
+			})
+		}
+	}
 }
 
 // What this call has shown again belongs to everybody. If somebody changes it before the end, nobody misses the old one.
@@ -1263,6 +1344,614 @@ func TestHideOneByOneWithSilentMarkers(t *testing.T) {
 	}
 }
 
+// inSteps is a bucket that takes only n objects with each request.
+type inSteps struct {
+	versioned
+	n int
+	// ignoresAfter says that its lists of versions begin with the first name, whatever somebody asks for, and refusesAfter that
+	// there are no others.
+	ignoresAfter, refusesAfter bool
+}
+
+func (b inSteps) step(stored) int { return b.n }
+
+func (b inSteps) versionsAfter(ctx context.Context, prefix, after string, each func([]stored) error) error {
+	if b.refusesAfter && after != "" {
+		return unknownThere{errors.New("not here")}
+	}
+	if b.ignoresAfter {
+		after = ""
+	}
+	return b.versioned.versionsAfter(ctx, prefix, after, each)
+}
+
+// wholeLists counts the lists of versions that begin with the first name.
+func wholeLists(server *s3test.Server, more func(r s3test.Request) s3test.Fault) *atomic.Int32 {
+	n := new(atomic.Int32)
+	server.Fail(func(r s3test.Request) s3test.Fault {
+		if r.Operation == "ListObjectVersions" && r.HTTP.URL.Query().Get("key-marker") == "" {
+			n.Add(1)
+		}
+		return more(r)
+	})
+	return n
+}
+
+// The answers name no marker, so after each request a list has to say what has become of its objects. With the whole one, a large
+// folder would never come to its end.
+func TestHideInStepsWithSilentMarkers(t *testing.T) {
+	for _, step := range []int{1, 5} {
+		for _, page := range []int{0, 3} {
+			for _, after := range []string{"known", "ignored", "refused"} {
+				t.Run(fmt.Sprint(step, page, after), func(t *testing.T) {
+					server := keeping(t, func(w *s3test.Switches) { w.Page, w.SilentMarkers = page, true })
+					for _, key := range []string{"in/photos", "in/photos-2", "in/photos.jpg", "in/photos0"} {
+						server.Put(key, "of "+key)
+					}
+					for i, end := range strangeEnds {
+						server.Put("in/photos"+end, "old")
+						server.Put("in/photos"+end, strings.Repeat("x", i))
+						server.Put("in/photos"+end+" gone", "gone long ago")
+						server.Delete("in/photos" + end + " gone")
+					}
+					before, versions := server.Objects(), server.Versions()
+					h := shelfFor(t, server, "in/photos", wire.Folder)
+					h.s = inSteps{h.s, step, after == "ignored", after == "refused"}
+					lists := wholeLists(server, func(s3test.Request) s3test.Fault { return s3test.None })
+					h.mustDelete()
+					if n := lists.Load(); n > 3 && after == "known" { // before the first request, after it, and at the end
+						t.Errorf("%d lists have begun with the first name, want 3", n)
+					}
+					if n := len(slices.Compact(h.steps)); n < len(strangeEnds)/step {
+						t.Errorf("the steps are %v", h.steps)
+					}
+					if n := len(server.Objects()); n != 4 {
+						t.Errorf("%d files are there, want 4", n)
+					}
+					h.mustComeBack()
+					h.wantWarnings()
+					if got := server.Objects(); !maps.Equal(got, before) {
+						t.Errorf("got %q, want %q", got, before)
+					}
+					wantVersions(t, server, versions)
+				})
+			}
+		}
+	}
+}
+
+// Somebody writes one file of each request right before it goes. The service says that nothing has happened to it, so nobody has to
+// look at once.
+func TestHideInStepsWhatIsNewer(t *testing.T) {
+	server := keeping(t)
+	for i := range 12 {
+		server.Put(fmt.Sprintf("d/%02d", i), "old")
+	}
+	h, sent := shelfFor(t, server, "d", wire.Folder).triedOut(false), 0
+	h.s = inSteps{versioned: h.s, n: 3}
+	lists := wholeLists(server, func(r s3test.Request) s3test.Fault {
+		if r.Operation == "DeleteObjects" {
+			server.Put(fmt.Sprintf("d/%02d", 3*sent), "newer")
+			sent++
+		}
+		return s3test.None
+	})
+	h.mustDelete()
+	h.wantWarnings(`"d" was deleted, but 4 files are still at the old place, because somebody has added or changed something meanwhile.`)
+	wantVisible(t, server, "d/00", "newer", "d/03", "newer", "d/06", "newer", "d/09", "newer")
+	if n := lists.Load(); n != 2 || sent != 4 {
+		t.Errorf("%d lists have begun with the first name, and %d deletions were sent, want 2 and 4", n, sent)
+	}
+}
+
+// A bucket stops to keep versions right before one of many requests, and the answer to the question before it is out of date. That
+// one can delete for good, and nothing else goes after it, whether its answer names markers without an id or none at all, and also
+// if the service has had no time for one of its objects.
+func TestHideInStepsUntilTheVersionsEnd(t *testing.T) {
+	for _, state := range []s3test.Versioning{s3test.Never, s3test.Suspended, "Suspended, and the files have versions"} {
+		for _, fault := range []s3test.Fault{s3test.None, s3test.OneBusy} {
+			for _, isSilent := range []bool{true, false} {
+				for last := 1; last <= 3; last++ {
+					t.Run(fmt.Sprintf("%q, fault %d, silent: %t, request %d", state, fault, isSilent, last), func(t *testing.T) {
+						gone := map[s3test.Fault]string{s3test.None: "2 files", s3test.OneBusy: "1 file"}[fault]
+						text := "has deleted something for good at the same moment, so " + gone
+						if state == s3test.Suspended && !isSilent {
+							text = "the bucket has stopped to keep versions just now, so " + gone
+						}
+						server := s3test.Start(t)
+						if state != s3test.Never && state != s3test.Suspended {
+							state, text = s3test.Suspended, `the bucket does not keep versions any more, so nothing else of "d" was deleted`
+							server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
+						}
+						for i := range 10 { // without versions, a marker takes the place of each one
+							server.Put(fmt.Sprintf("d/%d", i), "x")
+						}
+						server.Set(func(w *s3test.Switches) { w.Versions, w.SilentMarkers = s3test.Enabled, isSilent })
+						h, sent := shelfFor(t, server, "d", wire.Folder).triedOut(false), 0
+						h.s = inSteps{versioned: h.s, n: 2}
+						server.Fail(func(r s3test.Request) s3test.Fault {
+							if r.Operation != "DeleteObjects" {
+								server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
+								return s3test.None
+							}
+							if sent++; sent >= last {
+								server.Set(func(w *s3test.Switches) { w.Versions = state })
+							}
+							return fault
+						})
+						if err := h.call(t.Context()); wire.CodeOf(err) != wire.CodeChanged || !strings.Contains(err.Error(), text) {
+							t.Errorf("got %v, want %q", err, text)
+						}
+						if sent != last {
+							t.Errorf("%d deletions were sent, want %d", sent, last)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// lateVersions is a bucket of which some lists of the versions are late. They show it as the first one did.
+type lateVersions struct {
+	versioned
+	isLate func(n int) bool // n counts the lists from 1 on
+	n      int
+	first  [][]stored
+	fails  bool // each answer to a request that has hidden something is an InternalError
+}
+
+func (b *lateVersions) removeTouched(ctx context.Context, all []stored) (map[string]string, map[string]error, map[string]bool, error) {
+	markers, refused, touched, err := b.versioned.removeTouched(ctx, all)
+	if b.fails && err == nil && slices.Contains(slices.Collect(maps.Values(touched)), true) {
+		return map[string]string{}, refused, touched, noTime{errors.New("InternalError")}
+	}
+	return markers, refused, touched, err
+}
+
+func (b *lateVersions) versionsAfter(ctx context.Context, prefix, after string, each func([]stored) error) error {
+	if b.n++; b.n == 1 || !b.isLate(b.n) {
+		return b.versioned.versionsAfter(ctx, prefix, after, func(all []stored) error {
+			if b.n == 1 {
+				b.first = append(b.first, slices.Clone(all))
+			}
+			return each(all)
+		})
+	}
+	for _, all := range b.first {
+		if all[0].key > after {
+			if err := each(slices.Clone(all)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// A list is late, and the next request finds nothing any more. What the first one has hidden is in the entry all the same, and
+// nobody takes it for that of a later deletion. Several such lists in a row do no harm either, unless the service has answered with
+// an error: then nobody knows whether it has hidden anything.
+func TestHideWithLateLists(t *testing.T) {
+	for _, answer := range []string{"with a marker", "silent", "an error"} {
+		for _, ignores := range []bool{false, true} {
+			for _, inARow := range []int{1, 2, 5} {
+				if answer == "an error" && inARow > 1 {
+					continue
+				}
+				for first := 2; ; first++ {
+					server := keeping(t, func(w *s3test.Switches) { w.SilentMarkers, w.IgnoresDeleted = answer == "silent", ignores })
+					files := []string{"d/0", "0", "d/1", "1", "d/2", "2", "d/3", "3"}
+					for i := 0; i < len(files); i += 2 {
+						server.Put(files[i], files[i+1])
+					}
+					h := shelfFor(t, server, "d", wire.Folder).triedOut(ignores)
+					s := &lateVersions{versioned: h.s, isLate: func(n int) bool { return n >= first && n < first+inARow }, fails: answer == "an error"}
+					h.s = inSteps{versioned: s, n: 2}
+					what := fmt.Sprintf("%s, ignores: %t, late from list %d on: %d", answer, ignores, first, inARow)
+					err := h.call(t.Context())
+					for try := 0; s.fails && isPassing(err) && try < 5; try++ {
+						err = h.call(t.Context())
+					}
+					if err != nil {
+						t.Fatalf("%s: %v", what, err)
+					}
+					if s.n < first {
+						break
+					}
+					h.s = s.versioned
+					h.mustComeBack()
+					h.wantWarnings()
+					if wantVisible(t, server, files...); t.Failed() {
+						t.Fatal(what)
+					}
+				}
+			}
+		}
+	}
+}
+
+// The answer names markers without an id, and all lists after it are late. So nothing says what has become of the files, and
+// nothing else goes.
+func TestHideEndsBehindLateLists(t *testing.T) {
+	server := s3test.Start(t)
+	for i := range 6 {
+		server.Put(fmt.Sprintf("d/%d", i), "x")
+	}
+	server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
+	h, sent := shelfFor(t, server, "d", wire.Folder).triedOut(false), 0
+	h.s = inSteps{versioned: &lateVersions{versioned: h.s, isLate: func(int) bool { return true }}, n: 2}
+	server.Fail(func(r s3test.Request) s3test.Fault {
+		state := s3test.Enabled
+		if r.Operation == "DeleteObjects" {
+			sent, state = sent+1, s3test.Suspended
+		}
+		server.Set(func(w *s3test.Switches) { w.Versions = state })
+		return s3test.None
+	})
+	wantsNothing(t, h.call(t.Context()), wire.CodeChanged, `the bucket does not keep versions any more, so nothing else of "d" was deleted`)
+	if n := len(server.Objects()); sent != 1 || n != 4 {
+		t.Errorf("%d deletions were sent, and %d files are there, want 1 and 4", sent, n)
+	}
+}
+
+// The service has an error of its own for all objects of the first request, and nothing has happened to them. The next call goes on.
+func TestHideInStepsAfterAnErrorOfTheService(t *testing.T) {
+	server := keeping(t)
+	server.Put("d/a", "of a")
+	server.Put("d/b", "of b")
+	f, sent := inFront(t, server), 0
+	f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost {
+			return false
+		}
+		sent++
+		_, _ = fmt.Fprint(w, "<DeleteResult><Error><Key>d/a</Key><Code>InternalError</Code></Error></DeleteResult>")
+		return true
+	})
+	h := shelfFor(t, &s3test.Server{URL: f.url}, "d", wire.Folder).triedOut(false)
+	h.s = inSteps{versioned: h.s, n: 1}
+	if err := h.call(t.Context()); !isPassing(err) || sent != 1 {
+		t.Errorf("got %v after %d deletions", err, sent)
+	}
+	f.answering(nil)
+	h.mustDelete()
+	h.wantWarnings()
+	wantVisible(t, server)
+	h.mustComeBack()
+	wantVisible(t, server, "d/a", "of a", "d/b", "of b")
+}
+
+// It has such an error for one object of each request, and names the markers of the others. So the bucket still keeps versions, and
+// the first ones get another try after all others.
+func TestHideInStepsWithAnErrorInEach(t *testing.T) {
+	server := keeping(t)
+	for i := range 9 {
+		server.Put(fmt.Sprintf("d/%d", i), "x")
+	}
+	lists := wholeLists(server, func(s3test.Request) s3test.Fault { return s3test.None })
+	f, sent := inFront(t, server), 0
+	f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost || sent == 3 {
+			return false
+		}
+		text := fmt.Sprintf("<Error><Key>d/%d</Key><Code>InternalError</Code></Error>", 3*sent)
+		for i := 3*sent + 1; i < 3*sent+3; i++ {
+			key := fmt.Sprintf("d/%d", i)
+			server.Delete(key)
+			text += "<Deleted><Key>" + key + "</Key><DeleteMarker>true</DeleteMarker><DeleteMarkerVersionId>" + server.Versions()[key][0].ID + "</DeleteMarkerVersionId></Deleted>"
+		}
+		sent++
+		_, _ = fmt.Fprintf(w, "<DeleteResult>%s</DeleteResult>", text)
+		return true
+	})
+	h := shelfFor(t, &s3test.Server{URL: f.url}, "d", wire.Folder).triedOut(false)
+	h.s = inSteps{versioned: h.s, n: 3}
+	h.mustDelete()
+	h.wantWarnings()
+	wantVisible(t, server)
+	if n := lists.Load(); n != 4 || sent != 3 { // before the first request, two after the first try of all, and at the end
+		t.Errorf("%d lists have begun with the first name, and %d requests had an error, want 4 and 3", n, sent)
+	}
+}
+
+// It has such an error for the first object of each request, and names no markers. Those of the others are in the list, and that is
+// enough to go on: one bad object does not end each call after one request. If the others are gone for good, nothing else goes.
+func TestHideInStepsAroundABadObject(t *testing.T) {
+	for _, isKept := range []bool{true, false} {
+		server := keeping(t)
+		for i := range 9 {
+			server.Put(fmt.Sprintf("d/%d", i), "x")
+		}
+		lists := wholeLists(server, func(s3test.Request) s3test.Fault { return s3test.None })
+		f, sent := inFront(t, server), 0
+		f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodPost {
+				return false
+			}
+			sent++
+			body, _ := io.ReadAll(r.Body)
+			text := ""
+			for i, part := range strings.Split(string(body), "<Key>")[1:] {
+				switch key, _, _ := strings.Cut(part, "</Key>"); {
+				case i == 0:
+					text += "<Error><Key>" + key + "</Key><Code>InternalError</Code></Error>"
+				case isKept:
+					server.Delete(key)
+				default:
+					server.DeleteVersion(key, server.Versions()[key][0].ID)
+				}
+			}
+			_, _ = fmt.Fprintf(w, "<DeleteResult>%s</DeleteResult>", text)
+			return true
+		})
+		h := shelfFor(t, &s3test.Server{URL: f.url}, "d", wire.Folder).triedOut(false)
+		h.s = inSteps{versioned: h.s, n: 3}
+		if err := h.call(t.Context()); !isKept {
+			if wire.CodeOf(err) != wire.CodeChanged || sent != 1 || len(server.Objects()) != 7 {
+				t.Errorf("got %v after %d deletions, and %d files are there, want 1 and 7", err, sent, len(server.Objects()))
+			}
+			continue
+		} else if n := lists.Load(); !isPassing(err) || sent != 4 || n != 4 {
+			// One list comes before the first request and one after it, and two after the third one. The last request is for those
+			// that had the error.
+			t.Errorf("got %v after %d deletions, want 4, and %d lists have begun with the first name, want 4", err, sent, n)
+		}
+		wantVisible(t, server, "d/0", "x")
+		f.answering(nil)
+		h.mustDelete()
+		h.wantWarnings()
+		wantVisible(t, server)
+		h.mustComeBack()
+		if n := len(server.Objects()); n != 9 {
+			t.Errorf("%d files have come back, want 9", n)
+		}
+	}
+}
+
+// The sign-in ends at any request, and works again with the next one or with the next call. That is no refusal of what the request
+// was about: the call says so, and another one does the rest.
+func TestHideWhileTheSignInEnds(t *testing.T) {
+	for name, change := range map[string]func(w *s3test.Switches){
+		"many at once":             func(*s3test.Switches) {},
+		"one by one":               func(w *s3test.Switches) { w.RefusesMany = true },
+		"silent":                   func(w *s3test.Switches) { w.SilentMarkers = true },
+		"the ETag is ignored":      func(w *s3test.Switches) { w.IgnoresDeleted = true },
+		"ignored, one by one, too": func(w *s3test.Switches) { w.IgnoresDeleted, w.RefusesMany, w.SilentMarkers = true, true, true },
+	} {
+		for _, isOnce := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, once: %t", name, isOnce), func(t *testing.T) {
+				t.Parallel()
+				for n := int32(1); !t.Failed(); n++ {
+					server := keeping(t, change, func(w *s3test.Switches) { w.NoFolderVersions = true })
+					for _, key := range []string{"d/", "d/a", "d/b", "d/c"} {
+						server.Put(key, strings.TrimPrefix(key, "d/"))
+					}
+					f := inFront(t, server)
+					h := shelfFor(t, &s3test.Server{URL: f.url}, "d", wire.Folder).triedOut(strings.Contains(name, "ignored"))
+					h.s = inSteps{versioned: h.s, n: 2}
+					var number atomic.Int32
+					f.answering(func(w http.ResponseWriter, _ *http.Request) bool {
+						if i := number.Add(1); i < n || isOnce && i > n {
+							return false
+						}
+						say(w, http.StatusBadRequest, "ExpiredToken")
+						return true
+					})
+					until := func() {
+						t.Helper()
+						for try := 0; ; try++ {
+							err := h.call(t.Context())
+							if err == nil {
+								return
+							}
+							if !isAboutSignIn(err) || errors.As(err, new(refusal)) || try == 1 {
+								t.Fatalf("request %d: on the way back %t, got %v", n, h.isBack, err)
+							}
+							f.answering(nil)
+						}
+					}
+					until()
+					wantVisible(t, server)
+					server.Put("d/b", "B")
+					h.isBack, h.begun = true, false
+					until()
+					h.warned = slices.Compact(h.warned) // each call has it
+					h.wantWarnings(`"d/b" exists again, so the old one came back as "d/b (2)".`)
+					wantVisible(t, server, "d/", "", "d/a", "a", "d/b", "B", "d/b (2)", "b", "d/c", "c")
+					if number.Load() < n {
+						return
+					}
+				}
+			})
+		}
+	}
+}
+
+// The same for one of several objects in one answer. What has gone with the same request counts.
+func TestHideWithOneRefusedBySignIn(t *testing.T) {
+	for _, isBack := range []bool{false, true} {
+		server := keeping(t)
+		server.Put("d/a", "of a")
+		server.Put("d/b", "of b")
+		f := inFront(t, server)
+		h := shelfFor(t, &s3test.Server{URL: f.url}, "d", wire.Folder).triedOut(false)
+		if isBack {
+			h.mustDelete()
+			h.isBack, h.begun = true, false
+		}
+		f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method != http.MethodPost {
+				return false
+			}
+			done := ""
+			if _, isThere := server.Objects()["d/b"]; isThere && !isBack {
+				server.Delete("d/b")
+				done = "<Deleted><Key>d/b</Key><DeleteMarker>true</DeleteMarker><DeleteMarkerVersionId>" + server.Versions()["d/b"][0].ID + "</DeleteMarkerVersionId></Deleted>"
+			} else if !isThere && isBack {
+				server.DeleteVersion("d/b", server.Versions()["d/b"][0].ID)
+				done = "<Deleted><Key>d/b</Key></Deleted>"
+			}
+			_, _ = fmt.Fprintf(w, "<DeleteResult><Error><Key>d/a</Key><Code>ExpiredToken</Code></Error>%s</DeleteResult>", done)
+			return true
+		})
+		if err := h.call(t.Context()); !isAboutSignIn(err) || errors.As(err, new(refusal)) {
+			t.Errorf("on the way back %t: got %v", isBack, err)
+		}
+		if !isBack && (h.last.Done != 1 || h.parts[0][1].Marker == "" || h.parts[0][0].Parts != "") {
+			t.Errorf("it says %+v, and has written down %+v", h.last, h.parts)
+		}
+		f.answering(nil)
+		if err := h.call(t.Context()); err != nil {
+			t.Error(err)
+		}
+		if h.wantWarnings(); isBack {
+			wantVisible(t, server, "d/a", "of a", "d/b", "of b")
+		} else {
+			wantVisible(t, server)
+		}
+	}
+}
+
+// Somebody takes a marker away right after the request that has set it, or hides a file again that has just come back. The number
+// that the user sees does not go back for that. If a file is gone for good, the last number says so.
+func TestVersionsCountOnlyForward(t *testing.T) {
+	for _, what := range []string{"away", "back", "gone"} {
+		server := keeping(t)
+		for _, name := range []string{"a", "b", "c"} {
+			server.Put("d/"+name, "x")
+		}
+		h := shelfFor(t, server, "d", wire.Folder).triedOut(false)
+		if what == "back" {
+			h.mustDelete()
+			h.isBack, h.begun = true, false
+		}
+		isSent := false
+		server.Fail(func(r s3test.Request) s3test.Fault {
+			if all := server.Versions()["d/a"]; isSent {
+				isSent = false
+				server.Fail(nil)
+				switch what {
+				case "away":
+					server.DeleteVersion("d/a", all[0].ID)
+				case "back":
+					server.Delete("d/a")
+				case "gone":
+					server.DeleteVersion("d/a", all[1].ID)
+				}
+			}
+			isSent = r.Operation == "DeleteObjects"
+			return s3test.None
+		})
+		if err := h.call(t.Context()); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if want := map[string]int64{"away": 3, "back": 3, "gone": 2}[what]; h.last.Done != want || slices.Max(h.steps) != 3 {
+			t.Errorf("%s: it says %v and then %+v, want %d at the end", what, h.steps, h.last, want)
+		}
+	}
+}
+
+// The rules of the bucket delete a version right before it is copied. That is no refusal either, and nobody may read then that the
+// file is still in the trash. The marker of a folder is made again.
+func TestBackOfWhatHasJustGone(t *testing.T) {
+	for _, key := range []string{"d/a", "d/"} {
+		server := keeping(t)
+		server.Put(key, "")
+		h := shelfFor(t, server, "d", wire.Folder).triedOut(false)
+		h.mustDelete()
+		server.Put(key, "")
+		server.Delete(key) // so it comes back as a copy
+		server.DeleteVersion(key, h.parts[0][0].Marker)
+		server.Fail(func(r s3test.Request) s3test.Fault {
+			if r.Operation == "CopyObject" {
+				server.DeleteVersion(key, h.parts[0][0].Version)
+			}
+			return s3test.None
+		})
+		h.isBack, h.begun = true, false
+		if err := h.call(t.Context()); key == "d/a" {
+			wantsPart(t, err, wire.CodeChanged, `"d/a" is not in the bucket any more`)
+			wantVisible(t, server)
+		} else if wantVisible(t, server, "d/", ""); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// The service says of each copy that it does not find something, and the list still has the version. One more try is enough then, and
+// the user reads the reason.
+func TestBackOfWhatNoCopyFinds(t *testing.T) {
+	for _, code := range []string{"NoSuchKey", "NoSuchUpload"} {
+		server := keeping(t)
+		server.Put("d/a", "a")
+		f, copies := inFront(t, server), 0
+		h := shelfFor(t, &s3test.Server{URL: f.url}, "d", wire.Folder).triedOut(false)
+		h.mustDelete()
+		server.Put("d/a", "")
+		server.Delete("d/a") // so it comes back as a copy
+		server.DeleteVersion("d/a", h.parts[0][0].Marker)
+		f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("X-Amz-Copy-Source") == "" {
+				return false
+			}
+			copies++
+			say(w, http.StatusNotFound, code)
+			return true
+		})
+		h.isBack, h.begun = true, false
+		wantsNothing(t, h.call(t.Context()), wire.CodeRemoteError, `"d/a" stays in the trash, and nothing is lost: the server says "the server says `+code+`"`)
+		if copies != 2 {
+			t.Errorf("%s: %d copies, want 2", code, copies)
+		}
+	}
+}
+
+// After a pause, a call begins with what the last one has done, and nobody counts that anew.
+func TestVersionsGoOnAfterAPause(t *testing.T) {
+	for _, isBack := range []bool{false, true} {
+		server := keeping(t)
+		for i := range 2_500 {
+			server.Put(fmt.Sprintf("d/%04d", i), "x")
+		}
+		h := shelfFor(t, server, "d", wire.Folder)
+		if isBack {
+			h.mustDelete()
+			h.isBack, h.begun = true, false
+		}
+		h.stop = make(chan struct{})
+		var n atomic.Int32
+		server.Fail(func(r s3test.Request) s3test.Fault {
+			if r.Operation == "DeleteObjects" && n.Add(1) == 2 {
+				close(h.stop)
+			}
+			return s3test.None
+		})
+		if err := h.call(t.Context()); !errors.Is(err, context.Canceled) || h.last.Phase != wire.ObjectsRemoving {
+			t.Fatalf("on the way back: %t, got %v after %+v", isBack, err, h.last)
+		}
+		h.stop = nil
+		// If the next engine does nothing, a smaller number before the same one would look like progress to the queue.
+		h.files = New(runtime)
+		h.runsForLong()
+		server.Fail(func(r s3test.Request) s3test.Fault {
+			if r.Operation == "DeleteObjects" {
+				return s3test.Busy
+			}
+			return s3test.None
+		})
+		if err := h.call(t.Context()); err == nil || len(h.steps) == 0 || slices.ContainsFunc(h.steps, func(n int64) bool { return n != 2_000 }) {
+			t.Errorf("on the way back: %t, it says %v and then %v", isBack, h.steps, err)
+		}
+		server.Fail(nil)
+		if err := h.call(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if h.last.Phase != wire.ObjectsRemoving || h.last.Done != 2_500 || slices.Min(h.steps) != 2_000 {
+			t.Errorf("on the way back: %t, it says %v and then %+v", isBack, h.steps, h.last)
+		}
+	}
+}
+
 // A marker from a time without versions has no id of its own. A new file gets the same one, so nobody may take that away.
 func TestBackFromBehindAMarkerWithoutAnID(t *testing.T) {
 	server := keeping(t)
@@ -1521,8 +2210,12 @@ type afterEachLook struct {
 }
 
 func (a afterEachLook) versions(ctx context.Context, prefix string, each func([]stored) error) error {
+	return a.versionsAfter(ctx, prefix, "", each)
+}
+
+func (a afterEachLook) versionsAfter(ctx context.Context, prefix, after string, each func([]stored) error) error {
 	defer a.happens()
-	return a.versioned.versions(ctx, prefix, each)
+	return a.versioned.versionsAfter(ctx, prefix, after, each)
 }
 
 // After each interruption at each point, another call ends what was begun, and nothing is missing or twice.
@@ -2129,7 +2822,11 @@ type belowFiles struct {
 }
 
 func (b belowFiles) versions(ctx context.Context, prefix string, each func([]stored) error) error {
-	return b.versioned.versions(ctx, prefix, func(all []stored) error {
+	return b.versionsAfter(ctx, prefix, "", each)
+}
+
+func (b belowFiles) versionsAfter(ctx context.Context, prefix, after string, each func([]stored) error) error {
+	return b.versioned.versionsAfter(ctx, prefix, after, func(all []stored) error {
 		there := b.server.Versions()
 		for dir := folderOf(all[0].key); dir != ""; dir = folderOf(dir) {
 			if len(there[dir]) > 0 {
@@ -2343,4 +3040,59 @@ func TestHideWithVersionsBehindAllMarkers(t *testing.T) {
 		wantVisible(t, server, "d/a", "a3", "d/b", "b2", "d/sub/c", "c")
 		wantVersions(t, server, before)
 	}
+}
+
+// The service answers a list of versions with one of what can be seen, or with nothing, after it has shown all of them before. That does
+// not prove that somebody has deleted something for good.
+func TestVersionsThatNoListHas(t *testing.T) {
+	const text = "still has old versions"
+	start := func() (*s3test.Server, *shelf) {
+		server := keeping(t)
+		fill(server, map[string]string{"d/a": "a", "d/b": "b", "other": "o"})
+		return server, shelfFor(t, server, "d", wire.Folder).triedOut(false)
+	}
+	setLists := func(server *s3test.Server, areThere bool) {
+		server.Set(func(w *s3test.Switches) { w.NoVersions = !areThere })
+	}
+	for fault, codes := range map[s3test.Fault][]wire.Code{
+		s3test.None: {wire.CodeRemoteError, wire.CodeRemoteError},
+		s3test.Lost: {wire.CodeRemoteUnreachable, wire.CodeRemoteTimeout, wire.CodeRemoteError}, // the second one waits for the first
+	} {
+		server, h := start()
+		server.Fail(func(r s3test.Request) s3test.Fault {
+			if r.Operation != "DeleteObjects" {
+				return s3test.None
+			}
+			setLists(server, false)
+			return fault
+		})
+		for _, code := range codes {
+			err := h.call(t.Context())
+			if wantCode(t, err, code); code == wire.CodeRemoteError {
+				wantsPart(t, err, code, text)
+			}
+			later(h.files, server)
+		}
+		server.Fail(nil)
+		setLists(server, true)
+		h.mustDelete()
+		h.mustComeBack()
+		wantVisible(t, server, "d/a", "a", "d/b", "b", "other", "o")
+	}
+
+	server, h := start()
+	h.mustDelete()
+	setLists(server, false)
+	h.isBack, h.begun = true, false
+	wantsPart(t, h.call(t.Context()), wire.CodeRemoteError, text)
+	to, _ := objectStore(t, nil)
+	e := queue.Erase{Things: []queue.Erased{h.fromShelf()}}
+	n, err := eraseIn(t.Context(), t, to, server, New(runtime), e)
+	if wantsPart(t, err, wire.CodeRemoteError, text); len(n.ended) > 0 {
+		t.Errorf("it has ended with %v", n.ended)
+	}
+	setLists(server, true)
+	n, err = eraseIn(t.Context(), t, to, server, New(runtime), e)
+	n.wantGone(t, err, "d")
+	wantVisible(t, server, "other", "o")
 }

@@ -654,3 +654,21 @@
 - **At GitHub:** a test of 6,000 copies was cut off after eight minutes on a slow computer, while it still went on. It waits now as long as something happens.
 - **Result:** each correction has a test that fails without it. `TestVersionsModel` and `TestRelocateModel` lose nothing in thousands of random rounds with all of them together.
 - **Files:** `internal/rcl/{s3,kept_names}.go`, `internal/rcl/transfer/{hide,relocate,erase_store,store_s3,store_trial}.go`, `internal/s3test`, `docs/design/objects.md`
+
+## 2026-12-29 18:36 — What the reviews of the requests to object stores found
+- **Notes:** 16 of the two reviewers. 15 were right and are corrected. One was wrong: an answer that is no list never gets as far as the code that it was about, and a test says so now.
+- **What could have lost files or said something untrue:**
+  - A new folder replaced what somebody had just written under its name, on a server that refuses conditions.
+  - A second deletion without an answer was not waited for, so it could have hit a later copy.
+  - After a clean-up that was refused, the next call said "gone for good" of a file that was only hidden. The queue remembers that now.
+  - An error about the sign-in counted as a refusal of each file, so an entry failed for good because of an expired token.
+- **Found while the corrections were attacked,** and older than them:
+  - If a bucket stops keeping versions while a folder is hidden in it, and the answer says so, the rest of the folder was deleted for good. Now the first such answer ends it.
+  - If a list was late, files were hidden without being in any entry of the trash.
+  - A file whose earlier version is locked went, and only the old version stayed. Now it stays as a whole.
+  - An answer that only looks like an empty list of versions, for example from a gateway, counted as a proof that everything is gone. So the trash forgot files that were only hidden. Now the service is asked about one of these versions first.
+  - An answer that proves nothing, such as the one about the marker of a folder on MinIO, let up to 1,000 files go with one request before anybody knew whether the bucket only hides them.
+  - In a bucket that has stopped keeping versions, MinIO does not name the id of its marker (tried with a real one). So the marker stayed, and nobody could see the file any more.
+- **Large folders:** where a service does not name its markers, 10,000 files need 188 pages of lists in place of 2,454. The versions and the reasons why something stays have a limit in memory.
+- **Result:** each correction has a test that fails without it. All parts of `scripts/test.sh` pass with the race detector and real file servers, and so do 5,000 rounds of each of the two random tests. Deleting for good was also tried by hand on MinIO and Versity.
+- **Files:** `internal/rcl/transfer/{hide,erase_store,relocate,store_s3,store,disk}.go`, `internal/rcl/s3.go`, `internal/queue/{erase,original}.go`, `docs/design/objects.md`

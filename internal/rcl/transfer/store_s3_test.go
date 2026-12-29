@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
@@ -144,6 +146,174 @@ func TestPoorListsOfAStore(t *testing.T) {
 			}
 		}
 	})
+}
+
+// An empty body or the page of a proxy has the status 200 too, and says nothing about what is there. The client refuses it for the
+// requests of filebridge itself too.
+func TestAnswersThatAreNoList(t *testing.T) {
+	for _, options := range []map[string]string{nil, {"list_version": "1"}} {
+		g, f := storeWithFront(t, options)
+		fill(f.server, map[string]string{"d/a": "of a", "d/b": "of b"})
+		q := relocates(t, g, f.server, "d", "e", wire.Folder)
+		q.stopsAtSeal()
+		q.r.Phase = queue.PhaseRemove
+		body := ""
+		answers := func(w http.ResponseWriter, r *http.Request) bool {
+			if r.Method == http.MethodGet && (about(r, "prefix") || about(r, "versions")) {
+				_, _ = io.WriteString(w, body)
+				return true
+			}
+			return false
+		}
+		f.answering(answers)
+		for _, body = range []string{"", "maintenance", "<html><body>maintenance</body></html>", "<html><br>maintenance</html>", "<html>", "<Error><Code>SlowDown</Code></Error>"} {
+			withBucket(t, q.files, g.id, func(ctx context.Context, s *bucket) {
+				list, versions := s.list(ctx, "d/", 0, func(stored) error { return nil }), s.versions(ctx, "d/", func([]stored) error { return nil })
+				if !isNoAnswer(list) || !isNoAnswer(versions) {
+					t.Errorf("%v, the answer %q: got %v and %v", options, body, list, versions)
+				}
+			})
+			if err := q.call(t.Context()); err == nil || len(f.server.Objects()) != 4 { // and not that all originals are gone
+				t.Errorf("%v, the answer %q: got %v", options, body, err)
+			}
+		}
+		// Those of other servers have other names, and nothing in them that is not needed.
+		for _, body = range []string{"<ListBucketResult/>", "<ListVersionsResult/>", "<ListBucketVersionsResult/>"} {
+			withBucket(t, q.files, g.id, func(ctx context.Context, s *bucket) {
+				if err := cmp.Or(s.list(ctx, "d/", 0, func(stored) error { return nil }), s.versions(ctx, "d/", func([]stored) error { return nil })); err != nil {
+					t.Errorf("%s: %v", body, err)
+				}
+			})
+		}
+		f.answering(nil)
+		if err := q.finish(); err != nil {
+			t.Error(err)
+		}
+		wantObjects(t, f.server, map[string]string{"e/a": "of a", "e/b": "of b"})
+	}
+}
+
+// What a list does not say about the size of an object is no 0. Only who needs it asks, and once.
+func TestListsWithoutSizes(t *testing.T) {
+	g, f := storeWithFront(t, nil)
+	f.server.Set(func(w *s3test.Switches) { w.Versions, w.Unsized, w.Page = s3test.Enabled, []string{"d/"}, 2 })
+	fill(f.server, map[string]string{"d/a": "1", "d/b": "22", "d/c": "", "d/d": "4444", "da": "55555"})
+	fill(f.server, map[string]string{"d/a": "333"})
+	f.server.Delete("d/d")
+	withBucket(t, New(runtime), g.id, func(ctx context.Context, s *bucket) {
+		read := func() (listed, versions string, err error) {
+			say := func(o stored) string {
+				if o.isUnsaid {
+					return "? "
+				}
+				return fmt.Sprint(o.size, " ")
+			}
+			err = s.sized(ctx, "d/", 0, func(o stored) error { listed += say(o); return nil })
+			return listed, versions, cmp.Or(err, s.versions(ctx, "d", func(all []stored) error {
+				err := s.measure(ctx, all)
+				for _, v := range all {
+					versions += say(v)
+				}
+				return err
+			}))
+		}
+		heads := func(r *http.Request) bool { return r.Method == http.MethodHead }
+		f.server.Requests()
+		for range 2 {
+			if listed, versions, err := read(); listed != "3 2 0 " || versions != "3 1 2 0 0 4 5 " || err != nil {
+				t.Errorf("got %s and %s, %v", listed, versions, err)
+			}
+		}
+		if n := f.server.Requests()["HeadObject"]; n != 8 { // three that can be seen, and five versions
+			t.Errorf("got %d requests for the sizes, want 8", n)
+		}
+		if err := cmp.Or(s.list(ctx, "d", 0, func(stored) error { return nil }), s.versions(ctx, "d", func([]stored) error { return nil })); err != nil || f.server.Requests()["HeadObject"] > 0 {
+			t.Errorf("a list has asked for sizes, %v", err)
+		}
+		s.sizes = new(sizes)
+		f.answering(saysAll(heads, http.StatusForbidden, "AccessDenied")) // then only the ETags say what is the same
+		if listed, versions, err := read(); listed != "? ? ? " || versions != "? ? ? ? 0 ? 5 " || err != nil {
+			t.Errorf("without the right to ask: got %s and %s, %v", listed, versions, err)
+		}
+		s.sizes = new(sizes)
+		f.answering(saysAll(heads, http.StatusServiceUnavailable, "SlowDown"))
+		if listed, _, err := read(); err == nil {
+			t.Errorf("without an answer: got %s", listed)
+		}
+		f.answering(func(w http.ResponseWriter, r *http.Request) bool { // the answer to a HeadObject has no text that says so
+			isOver := heads(r) || r.URL.Query().Get("prefix") == "d/a"
+			if isOver {
+				say(w, http.StatusBadRequest, "ExpiredToken")
+			}
+			return isOver
+		})
+		if listed, _, err := read(); !isAboutSignIn(err) {
+			t.Errorf("when the sign-in is over: got %s, %v", listed, err)
+		}
+	})
+}
+
+// Some of the questions for sizes get no answer because the service has no time. Those are asked again, and a move does not begin anew.
+func TestSizesFromABusyService(t *testing.T) {
+	g, f := storeWithFront(t, nil)
+	f.server.Set(func(w *s3test.Switches) { w.Unsized = []string{""} })
+	before, after := map[string]string{}, map[string]string{}
+	for i := range 200 {
+		before[fmt.Sprintf("d/%03d", i)], after[fmt.Sprintf("e/%03d", i)] = fmt.Sprint(i), fmt.Sprint(i)
+	}
+	fill(f.server, before)
+	asked := 0
+	f.set(func(r *http.Request) mishap {
+		if r.Method == http.MethodHead {
+			if asked++; asked%20 == 0 {
+				return answersBusy
+			}
+		}
+		return noMishap
+	})
+	q := relocates(t, g, f.server, "d", "e", wire.Folder)
+	if err := q.call(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wantObjects(t, f.server, after)
+	if asked > 450 { // one for each file at each place, and those that were asked again
+		t.Errorf("%d questions for the sizes of 200 files", asked)
+	}
+}
+
+// All questions for sizes together take no more turns than a connection has.
+func TestSizesTakeTurns(t *testing.T) {
+	const files, folders = 60, 8
+	g, f := storeWithFront(t, nil)
+	f.server.Set(func(w *s3test.Switches) { w.Unsized = []string{""} })
+	for i := range files * folders {
+		f.server.Put(fmt.Sprintf("d%d/%d", i%folders, i), "x")
+	}
+	running, most := 0, 0
+	f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodHead {
+			return false
+		}
+		f.mu.Lock()
+		running++
+		most = max(most, running)
+		f.mu.Unlock()
+		time.Sleep(time.Millisecond)
+		f.mu.Lock()
+		running--
+		f.mu.Unlock()
+		return false
+	})
+	all := New(runtime)
+	sideBySide(folders, folders, func(i int) {
+		size, err := all.Size(t.Context(), g.at(fmt.Sprint("d", i)), wire.Folder, wire.OperationMove)
+		if err != nil || size.Bytes != files || size.Requests != 3*files+14 { // two more for each file than with sizes
+			t.Errorf("got %+v, %v", size, err)
+		}
+	})
+	if most > atOnce {
+		t.Errorf("%d requests at a time, want at most %d", most, atOnce)
+	}
 }
 
 // write puts an object with everything that a copy has to keep.

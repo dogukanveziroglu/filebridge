@@ -202,6 +202,14 @@ func TestConditions(t *testing.T) {
 	if got := s.Objects(); !maps.Equal(got, map[string]string{"a": "1"}) {
 		t.Errorf("got %q", got)
 	}
+	// That is not the fault of a request before it that comes late.
+	for _, fault := range []Fault{Late, OneBusy} {
+		s.Fail(func(Request) Fault { return fault })
+		_, _ = removeMany(t.Context(), c, []types.ObjectIdentifier{{Key: aws.String("a")}})
+	}
+	if n := s.Deliver(); n != 1 || len(s.Objects()) > 0 {
+		t.Errorf("%d requests came late, and then there was %q", n, s.Objects())
+	}
 }
 
 func TestVersions(t *testing.T) {

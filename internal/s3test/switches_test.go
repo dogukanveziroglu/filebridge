@@ -90,6 +90,18 @@ func TestRights(t *testing.T) {
 			_, err := c.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: bucket, Key: aws.String("other"), VersionId: aws.String("v000009")})
 			return err
 		},
+		"s3:GetObjectTagging": func() error {
+			_, err := c.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: bucket, Key: key})
+			return err
+		},
+		"s3:GetObjectVersionTagging": func() error {
+			_, err := c.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: bucket, Key: key, VersionId: &v.ID})
+			return err
+		},
+		"s3:PutObjectVersionTagging": func() error {
+			_, err := c.PutObjectTagging(ctx, &s3.PutObjectTaggingInput{Bucket: bucket, Key: key, VersionId: &v.ID, Tagging: &types.Tagging{TagSet: []types.Tag{}}})
+			return err
+		},
 	} {
 		s.Set(func(w *Switches) { w.Denies = []string{right} })
 		want(t, right, send(), "AccessDenied")
@@ -258,7 +270,14 @@ func TestOtherLists(t *testing.T) {
 	if out, err := c.ListObjectVersions(ctx, in); err != nil || out.EncodingType != types.EncodingTypeUrl || *out.Versions[0].Key != "a+b" || *out.NextKeyMarker != "a b" {
 		t.Errorf("got %+v, %v", out, err)
 	}
+	s.Set(func(w *Switches) { w.Unsized = []string{"a"} })
+	if out, err := c.ListObjectVersions(ctx, in); err != nil || out.Versions[0].Size != nil {
+		t.Errorf("got %+v, %v", out, err)
+	}
 	s.Put("d", "x")
+	if out, err := c.ListObjects(ctx, &s3.ListObjectsInput{Bucket: bucket}); err != nil || out.Contents[0].Size != nil || *out.Contents[1].Size != 1 {
+		t.Errorf("got %+v, %v", out, err)
+	}
 	if out, err := c.ListObjects(ctx, &s3.ListObjectsInput{Bucket: bucket, EncodingType: types.EncodingTypeUrl, MaxKeys: aws.Int32(1)}); err != nil || *out.Contents[0].Key != "a+b" || *out.NextMarker != "a b" {
 		t.Errorf("got %+v, %v", out, err)
 	}

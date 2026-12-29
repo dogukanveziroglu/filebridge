@@ -115,7 +115,7 @@ func (b *Backend) Locate(ctx context.Context, path string) (*s3.Client, error) {
 	}
 	bucket, _, _ := strings.Cut(bucketpath.Join(b.Fs.Root(), path), "/")
 	if _, isDone := b.located.Load(bucket); !isDone {
-		if err := b.locate(ctx, bucket); err != nil {
+		if err := b.locate(ctx, f, bucket); err != nil {
 			return nil, err
 		}
 	}
@@ -132,8 +132,9 @@ var (
 )
 
 // locate lets rclone find the region of a bucket. Only an answer to rclone itself makes it look for that (backend/s3/s3.go:1291),
-// so this lists a folder that nobody has. A key that may not list that one gets an answer too.
-func (b *Backend) locate(ctx context.Context, bucket string) error {
+// so this lists a folder that nobody has, and no more than the first page if somebody has it all the same. A key that may not list
+// that one gets an answer too.
+func (b *Backend) locate(ctx context.Context, f *rclone.Fs, bucket string) error {
 	if b.s3.canMove {
 		select {
 		case b.locating <- struct{}{}:
@@ -150,14 +151,21 @@ func (b *Backend) locate(ctx context.Context, bucket string) error {
 	ctx, cancel := context.WithTimeoutCause(ctx, locatesWithin, wire.Errorf(wire.CodeRemoteTimeout, "the service has not answered in time"))
 	defer cancel()
 	folder := "fb-nothing"
-	if b.Fs.Root() == "" {
+	if f.Root() == "" {
 		folder = bucket + "/" + folder
+	}
+	ask := func() error {
+		err := f.ListP(b.opening.mark(ctx), folder, func(fs.DirEntries) error { return errAnswered })
+		if errors.Is(err, errAnswered) {
+			return nil
+		}
+		return err
 	}
 	stats := accounting.Stats(ctx)
 	before := stats.GetErrors()
-	_, err := b.Fs.List(b.opening.mark(ctx), folder)
+	err := ask()
 	if httpStatus(err) == http.StatusMovedPermanently { // rclone has just changed the region for somebody else
-		_, err = b.Fs.List(b.opening.mark(ctx), folder)
+		err = ask()
 	}
 	switch {
 	case err != nil && ctx.Err() != nil:
@@ -171,6 +179,9 @@ func (b *Backend) locate(ctx context.Context, bucket string) error {
 	b.located.Store(bucket, true)
 	return nil
 }
+
+// errAnswered ends a list of which nobody needs the rest.
+var errAnswered = errors.New("the service has answered")
 
 // Key returns the bucket and the key of a path, as rclone writes them (backend/s3/s3.go:1321). The key is empty for the
 // bucket itself.

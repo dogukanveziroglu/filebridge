@@ -52,9 +52,10 @@ type trashRow struct {
 	// more is how many others there are. It is empty if there is none.
 	forgotten string
 	more      int
+	isHidden  bool // see canBeHidden
 }
 
-const trashColumns = "n, id, transfer, transfer_id, connection, path, place, kind, size, mtime, created_at, upload, restore, erased, problem, news, news_at, news_after, behind, replaced, moved_to, seal, refused, forgotten, more"
+const trashColumns = "n, id, transfer, transfer_id, connection, path, place, kind, size, mtime, created_at, upload, restore, erased, problem, news, news_at, news_after, behind, replaced, moved_to, seal, refused, forgotten, more, coalesce(" + canBeHidden + ", 0)"
 
 func scanTrash(row scanner) (trashRow, error) {
 	var e trashRow
@@ -62,7 +63,7 @@ func scanTrash(row scanner) (trashRow, error) {
 	var mtime, problem, news, movedTo sql.NullString
 	var createdAt, newsAt int64
 	err := row.Scan(&e.n, &e.id, &e.transfer, &e.transferID, &e.connection, &e.path, &e.place, &e.kind, &size, &mtime, &createdAt, &e.upload, &e.restore,
-		&e.erased, &problem, &news, &newsAt, &e.newsAfter, &e.behind, &e.replaced, &movedTo, &e.seal, &e.refused, &e.forgotten, &e.more)
+		&e.erased, &problem, &news, &newsAt, &e.newsAfter, &e.behind, &e.replaced, &movedTo, &e.seal, &e.refused, &e.forgotten, &e.more, &e.isHidden)
 	if err != nil {
 		return trashRow{}, err
 	}

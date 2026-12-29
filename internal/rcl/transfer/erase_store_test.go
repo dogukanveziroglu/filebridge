@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -50,6 +52,13 @@ func eraseWith(ctx context.Context, t testing.TB, to *target, s versioned, files
 	}
 	wantReadable(t, err)
 	return n, err
+}
+
+// bucketBehind is bucketFor with a front before the server.
+func bucketBehind(t testing.TB, f *front) versioned {
+	s := bucketFor(t, f.server).(*bucket)
+	s.s3.Client = s3.New(s.s3.Client.Options(), func(o *s3.Options) { o.BaseEndpoint = &f.url })
+	return s
 }
 
 // fromShelf is an entry of the trash that a deletion by versions has made.
@@ -197,21 +206,350 @@ func TestEraseWithoutSeeingVersions(t *testing.T) {
 	}
 }
 
+// A deletion has only hidden a thing, and nobody may take the marker away. No list shows that afterwards, so the queue has to say
+// it to the next call, which must not take an empty list for a proof.
+func TestEraseWhatAnEarlierCallHasHidden(t *testing.T) {
+	for _, c := range []struct {
+		thing queue.Erased
+		keys  []string
+	}{
+		{queue.Erased{ID: "1", Name: "a.txt", Kind: wire.File, Size: sizeOf("x")}, []string{"/a.txt"}},
+		{queue.Erased{ID: "1", Name: "a", Kind: wire.Folder}, []string{"/a/1", "/a/2"}},
+	} {
+		t.Run(c.thing.Name, func(t *testing.T) {
+			to, server := objectStore(t, nil)
+			denied := []string{"s3:ListBucketVersions", "s3:GetBucketVersioning", "s3:DeleteObjectVersion"}
+			server.Set(func(w *s3test.Switches) { w.Versions, w.Denies = s3test.Enabled, denied })
+			for _, key := range c.keys {
+				server.Put(inTrash+key, "x")
+			}
+			e := queue.Erase{Things: []queue.Erased{c.thing}}
+			erase := func(why string) {
+				t.Helper()
+				n, err := eraseIn(t.Context(), t, to, server, New(runtime), e)
+				if n.wantReason(t, c.thing.Name, wire.CodeCannotErase, why); err != nil || !n.parts[c.thing.Name] || !errors.As(n.ended[c.thing.Name], new(queue.AfterAChange)) {
+					t.Errorf("got %v and %v, and only a part is there: %t", err, n.ended, n.parts[c.thing.Name])
+				}
+			}
+			for range c.keys { // each call hides one, and then goes no further
+				erase("so nothing was deleted for good")
+				e.Things[0].CanBeHidden = true
+			}
+			wantVisible(t, server)
+			for range 2 {
+				erase(fmt.Sprintf("so nobody knows whether %q was deleted for good", c.thing.Name))
+			}
+			if n := server.Requests()["DeleteObjects"]; n != 2*len(c.keys) {
+				t.Errorf("%d deletions were sent, want %d", n, 2*len(c.keys))
+			}
+			ask, files := e, New(runtime)
+			ask.Ask = true
+			_, _ = eraseIn(t.Context(), t, to, server, files, ask)
+			later(files, server)
+			if n, err := eraseIn(t.Context(), t, to, server, files, ask); err != nil || len(n.ended) > 0 {
+				t.Errorf("a question has ended with %v and %v", err, n.ended)
+			}
+
+			// With the rights, a list shows it.
+			server.Set(func(w *s3test.Switches) { w.Denies = nil })
+			n, err := eraseIn(t.Context(), t, to, server, New(runtime), e)
+			if n.wantGone(t, err, c.thing.Name); len(server.Versions()) > 0 {
+				t.Errorf("%v is left", server.Versions())
+			}
+		})
+	}
+
+	// Somebody has brought the file back meanwhile, and the bucket keeps nothing. So what the queue knows is out of date.
+	to, server := objectStore(t, nil)
+	server.Set(func(w *s3test.Switches) { w.Denies = []string{"s3:ListBucketVersions", "s3:GetBucketVersioning"} })
+	server.Put(inTrash+"/a.txt", "x")
+	n, err := eraseIn(t.Context(), t, to, server, New(runtime), queue.Erase{Things: []queue.Erased{{ID: "1", Name: "a.txt", Kind: wire.File, CanBeHidden: true}}})
+	n.wantGone(t, err, "a.txt")
+}
+
+// The connection is lost right after the service has refused to take a marker away. The queue hears of that all the same, because
+// no later call could find it out.
+func TestEraseSaysAtOnceWhatIsHidden(t *testing.T) {
+	to, server := objectStore(t, nil)
+	server.Set(func(w *s3test.Switches) {
+		w.Versions, w.Denies = s3test.Enabled, []string{"s3:ListBucketVersions", "s3:GetBucketVersioning", "s3:DeleteObjectVersion"}
+	})
+	server.Put(inTrash+"/a.txt", "x")
+	server.Put(inTrash+"/b.txt", "x")
+	deletions := 0
+	server.Fail(func(r s3test.Request) s3test.Fault {
+		if r.Operation == "DeleteObjects" {
+			deletions++
+		} else if deletions == 2 { // the second one is about the marker
+			return s3test.Busy
+		}
+		return s3test.None
+	})
+	n, err := eraseIn(t.Context(), t, to, server, New(runtime), queue.Erase{Things: []queue.Erased{{ID: "1", Name: "a.txt", Kind: wire.File}, {ID: "2", Name: "b.txt", Kind: wire.File}}})
+	if n.wantReason(t, "a.txt", wire.CodeCannotErase, "so nothing was deleted for good"); wire.CodeOf(err) != wire.CodeRemoteUnreachable || !n.parts["a.txt"] {
+		t.Errorf("got %v and %v, and only a part is there: %t", err, n.ended, n.parts["a.txt"])
+	}
+
+	// The request that takes the marker away has no answer, or somebody pauses or cancels while it is sent again and again. An answer
+	// has named the marker before that.
+	for name, c := range map[string]struct {
+		fault s3test.Fault
+		stops bool
+	}{"lost": {s3test.Lost, false}, "late": {s3test.Late, false}, "broken": {s3test.Broken, false}, "stopped while it waits": {s3test.Hangs, true}, "stopped while the service is busy": {s3test.Busy, true}} {
+		t.Run(name, func(t *testing.T) {
+			to, server := objectStore(t, nil)
+			server.Set(func(w *s3test.Switches) {
+				w.Versions, w.Denies = s3test.Enabled, []string{"s3:ListBucketVersions", "s3:GetBucketVersioning", "s3:DeleteObjectVersion"}
+			})
+			server.Put(inTrash+"/a.txt", "x")
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			deletions := 0
+			server.Fail(func(r s3test.Request) s3test.Fault {
+				if r.Operation != "DeleteObjects" {
+					return s3test.None
+				}
+				if deletions++; deletions == 1 {
+					return s3test.None
+				}
+				if c.stops {
+					stop()
+				}
+				return c.fault
+			})
+			n, err := eraseIn(ctx, t, to, server, New(runtime), queue.Erase{Things: []queue.Erased{{ID: "1", Name: "a.txt", Kind: wire.File}}})
+			if n.wantReason(t, "a.txt", wire.CodeCannotErase, "so nothing was deleted for good"); err == nil || !n.parts["a.txt"] || !errors.As(n.ended["a.txt"], new(queue.AfterAChange)) {
+				t.Errorf("got %v and %v, and only a part is there: %t", err, n.ended, n.parts["a.txt"])
+			}
+		})
+	}
+}
+
+// The server answers a list of versions with one of what can be seen. As soon as everything is hidden, both are empty, and that proves
+// nothing. Where the server lists versions, an empty list does.
+func TestEraseWhereNobodyListsVersions(t *testing.T) {
+	to, server := objectStore(t, nil)
+	server.Put(inTrash+"/a.txt", "x")
+	server.Put("other", "x")
+	e := queue.Erase{Things: []queue.Erased{{ID: "1", Name: "a.txt", Kind: wire.File}}}
+	for _, isSilent := range []bool{true, false} { // the bucket says that it keeps versions, so nothing goes
+		server.Set(func(w *s3test.Switches) {
+			w.Versions, w.NoVersions, w.SilentMarkers, w.Denies = s3test.Enabled, true, isSilent, []string{"s3:DeleteObjectVersion"}
+		})
+		n, err := eraseIn(t.Context(), t, to, server, New(runtime), e)
+		if n.wantReason(t, "a.txt", wire.CodeCannotErase, "nothing was deleted for good"); err != nil || n.parts["a.txt"] {
+			t.Errorf("got %v, and only a part is there: %t", err, n.parts["a.txt"])
+		}
+		wantVisible(t, server, inTrash+"/a.txt", "x", "other", "x")
+	}
+	server.Set(func(w *s3test.Switches) { w.Denies = append(w.Denies, "s3:GetBucketVersioning") })
+	for range 3 {
+		n, err := eraseIn(t.Context(), t, to, server, New(runtime), e)
+		if n.wantReason(t, "a.txt", wire.CodeCannotErase, cannotSee); err != nil || !n.parts["a.txt"] {
+			t.Errorf("got %v and %v, and only a part is there: %t", err, n.ended, n.parts["a.txt"])
+		}
+		e.Things[0].CanBeHidden = true
+	}
+	files, ask := New(runtime), e
+	ask.Ask = true
+	_, _ = eraseIn(t.Context(), t, to, server, files, ask)
+	later(files, server)
+	if n, err := eraseIn(t.Context(), t, to, server, files, ask); err != nil || len(n.ended) > 0 {
+		t.Errorf("a question has ended with %v and %v", err, n.ended)
+	}
+
+	server.Set(func(w *s3test.Switches) { w.NoVersions, w.Denies = false, nil })
+	for range 2 { // the second time, only the rest of the bucket shows that there are such lists
+		n, err := eraseIn(t.Context(), t, to, server, New(runtime), e)
+		n.wantGone(t, err, "a.txt")
+		if all := server.Versions(); len(all) != 1 || len(all["other"]) != 1 {
+			t.Errorf("%v is left", all)
+		}
+	}
+}
+
+// All versions have gone, and the list of what can be seen still has the file. That is no server without lists of versions.
+func TestEraseWithALateListOfWhatCanBeSeen(t *testing.T) {
+	for _, hasLeft := range []bool{false, true} { // the second one is about a call that comes when all has gone
+		to, f := storeWithFront(t, nil)
+		f.server.Set(func(w *s3test.Switches) { w.Versions, w.IgnoresDeleted = s3test.Enabled, true })
+		f.server.Put(inTrash+"/a", "x")
+		f.server.Put("other", "x")
+		lists := listsLate(f.server, 100, false)
+		lists.shown[inTrash+"/"] = lists.below(inTrash + "/")
+		f.answering(lists.answer)
+		if hasLeft {
+			f.server.DeleteVersion(inTrash+"/a", f.server.Versions()[inTrash+"/a"][0].ID)
+		}
+		f.server.Requests()
+		n, err := eraseWith(t.Context(), t, to, bucketBehind(t, f), New(runtime), queue.Erase{Things: []queue.Erased{{ID: "1", Name: "a", Kind: wire.File}}})
+		n.wantGone(t, err, "a")
+		if want := map[bool]int{false: 1}[hasLeft]; n.gone != int64(want) || f.server.Requests()["DeleteObjects"] != want || len(f.server.Versions()) != 1 {
+			t.Errorf("it had left before: %t; it said that %d are gone, and %v is left", hasLeft, n.gone, f.server.Versions())
+		}
+	}
+}
+
+// The server has no lists of versions, and shows a folder that it does not know when somebody asks for it. What is in it is still there.
+func TestEraseInAFolderThatNoQuestionFinds(t *testing.T) {
+	to, f := storeWithFront(t, nil)
+	f.server.Set(func(w *s3test.Switches) { w.NoVersions = true })
+	f.server.Put(inTrash+"/a/", "")
+	f.server.Put(inTrash+"/a/1", "x")
+	f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+		isFolder := r.Method == http.MethodHead && strings.HasSuffix(r.URL.Path, "/")
+		if isFolder {
+			w.WriteHeader(http.StatusNotFound)
+		}
+		return isFolder
+	})
+	n, err := eraseWith(t.Context(), t, to, bucketBehind(t, f), New(runtime), queue.Erase{Things: []queue.Erased{{ID: "1", Name: "a", Kind: wire.Folder}}})
+	n.wantGone(t, err, "a")
+	wantVisible(t, f.server)
+}
+
+// Before many files go with one request, the answer about one has to show that a deletion does not only hide. But these answers do
+// not: MinIO deletes the marker of a folder for good everywhere, nothing happens to a file that is another one by then, and a version
+// goes for good, also if the key may not see them right after that.
+func TestEraseWhatProvesNothing(t *testing.T) {
+	denied := []string{"s3:ListBucketVersions", "s3:GetBucketVersioning", "s3:DeleteObjectVersion"}
+	for name, c := range map[string]struct {
+		change func(server *s3test.Server)
+		before func(server *s3test.Server, deletion int)
+		gone   int64
+		text   string
+	}{
+		"the marker of a folder": {change: func(server *s3test.Server) {
+			server.Put(inTrash+"/a/", "")
+			server.Set(func(w *s3test.Switches) { w.NoFolderVersions, w.Denies = true, denied })
+		}, gone: 1, text: "nothing was deleted for good"},
+		"another file": {change: func(server *s3test.Server) {
+			server.Set(func(w *s3test.Switches) { w.Denies = denied })
+		}, before: func(server *s3test.Server, deletion int) {
+			if deletion == 1 {
+				server.Put(inTrash+"/a/1", "y")
+			}
+		}, text: "nothing was deleted for good"},
+		"a version": {change: func(server *s3test.Server) {
+			for i := range 5 { // the older ones go first
+				server.Put(fmt.Sprint(inTrash, "/a/", i+1), "newer")
+			}
+		}, before: func(server *s3test.Server, deletion int) {
+			server.Set(func(w *s3test.Switches) { w.Denies = denied[:min(deletion+1, 3)] })
+		}, text: "nobody knows whether what has gone was deleted for good"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			to, server := objectStore(t, nil)
+			server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
+			for i := range 5 {
+				server.Put(fmt.Sprint(inTrash, "/a/", i+1), "x")
+			}
+			c.change(server)
+			deletions := 0
+			server.Fail(func(r s3test.Request) s3test.Fault {
+				if r.Operation == "DeleteObjects" {
+					if deletions++; c.before != nil {
+						c.before(server, deletions)
+					}
+				}
+				return s3test.None
+			})
+			n, err := eraseIn(t.Context(), t, to, server, New(runtime), queue.Erase{Things: []queue.Erased{{ID: "1", Name: "a", Kind: wire.Folder}}})
+			if n.wantReason(t, "a", wire.CodeCannotErase, c.text); err != nil || n.gone != c.gone {
+				t.Errorf("got %v, and it said that %d are gone, want %d", err, n.gone, c.gone)
+			}
+			files := 0
+			for key := range server.Objects() {
+				if !strings.HasSuffix(key, "/") {
+					files++
+				}
+			}
+			if files != 4 {
+				t.Errorf("%d of 5 files can be seen, want 4: %v", files, server.Versions())
+			}
+		})
+	}
+}
+
+// The files go one by one, some of them at a time. The answer about a part of one thing names a marker, and the one about another thing
+// is lost. No later call could find out that the first one is only hidden.
+func TestEraseNamesAMarkerBesideALostAnswer(t *testing.T) {
+	to, server := objectStore(t, nil)
+	server.Set(func(w *s3test.Switches) { w.Versions = s3test.Suspended })
+	server.Put(inTrash+"/a/1", "x") // a marker replaces this one, so deletions seem to be for good
+	server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
+	server.Put(inTrash+"/a/2", "x")
+	server.Put(inTrash+"/b", "x")
+	server.Set(func(w *s3test.Switches) {
+		w.Versions, w.RefusesMany, w.Denies = s3test.Suspended, true, []string{"s3:ListBucketVersions", "s3:GetBucketVersioning"}
+	})
+	server.Fail(func(r s3test.Request) s3test.Fault {
+		if r.Operation == "DeleteObject" && r.Key == inTrash+"/b" {
+			return s3test.Lost
+		}
+		return s3test.None
+	})
+	n, err := eraseIn(t.Context(), t, to, server, New(runtime), queue.Erase{Things: []queue.Erased{{ID: "1", Name: "a", Kind: wire.Folder}, {ID: "2", Name: "b", Kind: wire.File}}})
+	if n.wantReason(t, "a", wire.CodeCannotErase, `so nobody knows whether "a" was deleted for good`); wire.CodeOf(err) != wire.CodeRemoteUnreachable || !n.parts["a"] {
+		t.Errorf("got %v and %v, and only a part is there: %t", err, n.ended, n.parts["a"])
+	}
+	if _, hasEnded := n.ended["b"]; hasEnded {
+		t.Errorf("nobody knows what has become of b, and it has ended with %v", n.ended["b"])
+	}
+}
+
+// The service has no time for one of the files in a request, or an error that says nothing about it. All of them are counted, and each
+// one only once.
+func TestEraseCountsWhatGoesBesideAnError(t *testing.T) {
+	for _, code := range []string{"SlowDown", "InternalError"} {
+		to, f := storeWithFront(t, nil)
+		for i := range 4 {
+			f.server.Put(fmt.Sprint(inTrash, "/a/", i), "x")
+		}
+		isOver := false
+		f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+			if !about(r, "delete") || isOver {
+				return false
+			}
+			isOver = true
+			keepsOne(f, w, r, code)
+			return true
+		})
+		n, err := eraseWith(t.Context(), t, to, bucketBehind(t, f), New(runtime), queue.Erase{Things: []queue.Erased{{ID: "1", Name: "a"}}})
+		if n.wantGone(t, err, "a"); n.gone != 4 {
+			t.Errorf("%s: it said that %d are gone, want 4", code, n.gone)
+		}
+	}
+}
+
 // The same where the bucket has stopped to keep versions. A marker replaces what is from that time, for good, and hides what is
 // from the time before.
 func TestEraseWhereVersionsAreSuspended(t *testing.T) {
 	for name, c := range map[string]struct {
-		old, denied bool // a/2 is from the time before, and nobody may take a marker away
-		text        string
-		left        int // how many files can be seen afterwards
+		old, denied         bool // a/2 is from the time before, and nobody may take a marker away
+		isUnnamed, isSecret bool // the answers leave out the id "null", like those of MinIO, and the key may not ask about the bucket
+		text                string
+		left                int // how many files can be seen afterwards
 	}{
 		"all go":            {},
+		"without names":     {isUnnamed: true},
+		"nobody can tell":   {isUnnamed: true, isSecret: true, text: "so nobody knows whether what has gone was deleted for good; the rest stays", left: 3},
 		"one is older":      {old: true, text: "so nobody knows whether what has gone was deleted for good; the rest stays", left: 1},
 		"a marker stays":    {denied: true, text: "so nobody knows whether what has gone was deleted for good; the rest stays", left: 3},
 		"both of the above": {old: true, denied: true, text: "so nobody knows whether what has gone was deleted for good; the rest stays", left: 3},
 	} {
 		t.Run(name, func(t *testing.T) {
-			to, server := objectStore(t, nil)
+			to, f := storeWithFront(t, nil)
+			server := f.server
+			f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+				isOurs := c.isUnnamed && about(r, "delete")
+				if isOurs {
+					got := httptest.NewRecorder()
+					server.ServeHTTP(got, r)
+					_, _ = io.WriteString(w, strings.ReplaceAll(got.Body.String(), "<DeleteMarkerVersionId>null</DeleteMarkerVersionId>", ""))
+				}
+				return isOurs
+			})
 			for _, end := range []string{"/a/1", "/a/2", "/a/3", "/b"} {
 				server.Set(func(w *s3test.Switches) {
 					if w.Versions = s3test.Suspended; c.old && end == "/a/2" {
@@ -224,9 +562,12 @@ func TestEraseWhereVersionsAreSuspended(t *testing.T) {
 				if w.Versions, w.Denies = s3test.Suspended, []string{"s3:ListBucketVersions"}; c.denied {
 					w.Denies = append(w.Denies, "s3:DeleteObjectVersion")
 				}
+				if c.isSecret {
+					w.Denies = append(w.Denies, "s3:GetBucketVersioning")
+				}
 			})
 			e := queue.Erase{Things: []queue.Erased{{ID: "1", Name: "a"}, {ID: "2", Name: "b"}}}
-			n, err := eraseIn(t.Context(), t, to, server, New(runtime), e)
+			n, err := eraseWith(t.Context(), t, to, bucketBehind(t, f), New(runtime), e)
 			if c.text == "" {
 				n.wantGone(t, err, "a", "b")
 				if n.gone != 4 || len(server.Versions()) > 0 {
@@ -499,7 +840,9 @@ func TestEraseWhatIsLocked(t *testing.T) {
 	h.mustDelete()
 	server.Set(func(w *s3test.Switches) { w.Denies = []string{"s3:DeleteObjectVersion", "s3:GetObjectRetention"} })
 	before := server.Versions()
-	n, _ = eraseIn(t.Context(), t, to, server, New(runtime), queue.Erase{Things: []queue.Erased{h.fromShelf()}})
+	thing := h.fromShelf()
+	thing.CanBeHidden = true // an earlier call was not allowed to list the versions, and that says nothing about this one
+	n, _ = eraseIn(t.Context(), t, to, server, New(runtime), queue.Erase{Things: []queue.Erased{thing}})
 	n.wantStays(t, "e", wire.CodeRemoteDenied)
 	if n.parts["e"] {
 		t.Error("it said that a part is gone")
@@ -507,7 +850,8 @@ func TestEraseWhatIsLocked(t *testing.T) {
 	wantVersions(t, server, before)
 }
 
-// One version of a file is locked, and the service has no time for another one. That is no refusal of the second one.
+// One earlier version of a file is locked, and the service has no time for another one. That is no refusal of the second one. The
+// file itself stays with the locked one, so that the next call finds it.
 func TestEraseBesideWhatIsLocked(t *testing.T) {
 	to, f := storeWithFront(t, nil)
 	f.server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
@@ -515,6 +859,7 @@ func TestEraseBesideWhatIsLocked(t *testing.T) {
 	f.server.Put(key, "locked")
 	f.server.Change(key, func(v *s3test.Version) { v.LockedUntil = time.Now().AddDate(1, 0, 0) })
 	id := f.server.Put(key, "x").ID
+	f.server.Put(key, "the file")
 	isFirst := true
 	f.answering(func(w http.ResponseWriter, r *http.Request) bool {
 		if !about(r, "delete") || !isFirst {
@@ -532,14 +877,12 @@ func TestEraseBesideWhatIsLocked(t *testing.T) {
 		_, _ = io.WriteString(w, strings.Replace(out.Body.String(), "</DeleteResult>", "<Error><Key>"+key+"</Key><VersionId>"+id+"</VersionId><Code>SlowDown</Code></Error></DeleteResult>", 1))
 		return true
 	})
-	s := bucketFor(t, f.server).(*bucket)
-	s.s3.Client = s3.New(s.s3.Client.Options(), func(o *s3.Options) { o.BaseEndpoint = &f.url })
-	n, err := eraseWith(t.Context(), t, to, s, New(runtime), queue.Erase{Things: []queue.Erased{{ID: "1", Name: "copied"}}})
+	n, err := eraseWith(t.Context(), t, to, bucketBehind(t, f), New(runtime), queue.Erase{Things: []queue.Erased{{ID: "1", Name: "copied"}}})
 	if err != nil {
 		t.Error(err)
 	}
 	n.wantStays(t, "copied", wire.CodeCannotErase)
-	if left := f.server.Versions()[key]; isFirst || len(left) != 1 || left[0].Content != "locked" {
+	if left := f.server.Versions()[key]; isFirst || len(left) != 2 || left[0].Content != "the file" || left[1].Content != "locked" {
 		t.Errorf("got the versions %+v", left)
 	}
 }
@@ -569,13 +912,297 @@ func TestEraseBesideTrouble(t *testing.T) {
 		_, _ = io.WriteString(w, strings.Replace(answer, "</DeleteResult>", "<Error><Key>"+inTrash+"/broken</Key><VersionId>"+id+"</VersionId><Code>InternalError</Code></Error></DeleteResult>", 1))
 		return true
 	})
-	s := bucketFor(t, f.server).(*bucket)
-	s.s3.Client = s3.New(s.s3.Client.Options(), func(o *s3.Options) { o.BaseEndpoint = &f.url })
-	n, err := eraseWith(t.Context(), t, to, s, New(runtime), queue.Erase{Things: []queue.Erased{{ID: "1", Name: "locked"}, {ID: "2", Name: "broken"}}})
+	n, err := eraseWith(t.Context(), t, to, bucketBehind(t, f), New(runtime), queue.Erase{Things: []queue.Erased{{ID: "1", Name: "locked"}, {ID: "2", Name: "broken"}}})
 	wantCode(t, err, wire.CodeRemoteUnreachable)
 	n.wantStays(t, "locked", wire.CodeCannotErase)
 	if _, isOver := n.ended["broken"]; isOver || len(n.ended) != 1 {
 		t.Errorf("got the ends %v", n.ended)
+	}
+}
+
+// The sign-in ends right before a deletion, or the service says so only about one of many files, and later it works again. That is
+// no refusal of these files. If the key works at once, the one gets a second try, and otherwise the call ends with that error, and
+// the next one goes on.
+func TestEraseWhileTheSignInEnds(t *testing.T) {
+	for name, c := range map[string]struct {
+		isAlone, isOne bool // whether the server takes only one at a time, and whether the answer is about one of many
+		comesBack      bool
+		gone           int64
+	}{
+		"the whole request":             {},
+		"one of many":                   {isOne: true, gone: 3},
+		"one of many, and it is back":   {isOne: true, comesBack: true, gone: 4},
+		"one by one":                    {isAlone: true, gone: 3},
+		"one by one, and it works soon": {isAlone: true, comesBack: true, gone: 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			to, f := storeWithFront(t, nil)
+			f.server.Set(func(w *s3test.Switches) { w.Versions, w.RefusesMany = s3test.Enabled, c.isAlone })
+			for _, key := range []string{"d/a", "d/b", inTrash + "/copied/a", inTrash + "/copied/b"} {
+				f.server.Put(key, "x")
+			}
+			h := shelfFor(t, f.server, "d", wire.Folder)
+			h.mustDelete()
+			var isOver atomic.Bool
+			f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+				isDeletion := about(r, "delete") && !c.isAlone || r.Method == http.MethodDelete
+				isList := r.Method == http.MethodGet && isOver.Load() && !c.comesBack
+				if !isList && (!isDeletion || isOver.Swap(true)) {
+					return false
+				}
+				if isDeletion && c.isOne {
+					keepsOne(f, w, r, "ExpiredToken")
+				} else {
+					say(w, http.StatusBadRequest, "ExpiredToken")
+				}
+				return true
+			})
+			files, e := New(runtime), queue.Erase{Things: []queue.Erased{h.fromShelf(), {ID: "2", Name: "copied"}}}
+			n, err := eraseWith(t.Context(), t, to, bucketBehind(t, f), files, e)
+			if n.gone != c.gone {
+				t.Errorf("%d files are gone, want %d", n.gone, c.gone)
+			}
+			if !c.comesBack {
+				if wantCode(t, err, wire.CodeRemoteAuthFailed); len(n.ended) > 0 {
+					t.Errorf("got the ends %v", n.ended)
+				}
+				f.answering(nil)
+				if n, err = eraseWith(t.Context(), t, to, bucketBehind(t, f), files, e); n.gone != 4-c.gone {
+					t.Errorf("then %d files are gone, want %d", n.gone, 4-c.gone)
+				}
+			}
+			n.wantGone(t, err, "d", "copied")
+			wantVersions(t, f.server, nil)
+		})
+	}
+}
+
+// The service says each time about the deletion of one file that something is wrong with the sign-in, for example because a proxy
+// changes its name on the way. Everything else works. So that is a refusal of this file, and the queue does not wait for the user.
+func TestEraseWithOneSignatureThatIsWrong(t *testing.T) {
+	for _, isAlone := range []bool{false, true} {
+		to, f := storeWithFront(t, nil)
+		f.server.Set(func(w *s3test.Switches) { w.RefusesMany = isAlone })
+		for _, name := range []string{"a/odd", "a/x", "b"} {
+			f.server.Put(inTrash+"/"+name, "x")
+		}
+		var asked atomic.Int64
+		f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+			isOdd := r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/odd")
+			if about(r, "delete") && !isAlone {
+				body, _ := io.ReadAll(r.Body)
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				if isOdd = bytes.Contains(body, []byte("/odd</Key>")); isOdd {
+					keepsOne(f, w, r, "SignatureDoesNotMatch") // the first one of the list is this one
+				}
+			} else if isOdd {
+				say(w, http.StatusForbidden, "SignatureDoesNotMatch")
+			}
+			if isOdd {
+				asked.Add(1)
+			}
+			return isOdd
+		})
+		n, err := eraseWith(t.Context(), t, to, bucketBehind(t, f), New(runtime), queue.Erase{Things: []queue.Erased{{ID: "1", Name: "a"}, {ID: "2", Name: "b"}}})
+		n.wantReason(t, "a", wire.CodeRemoteDenied, `to delete "a/odd" for good, although this key works otherwise, so it stays: the server says "SignatureDoesNotMatch"`)
+		if err != nil || n.ended["b"] != nil || len(n.ended) != 2 || !n.parts["a"] || n.gone != 2 || asked.Load() != 2 {
+			t.Errorf("one by one: %t: got %v and %v after %d requests, and %d files are gone", isAlone, err, n.ended, asked.Load(), n.gone)
+		}
+		wantObjects(t, f.server, map[string]string{inTrash + "/a/odd": "x"})
+	}
+}
+
+// The service deletes some of the versions of one request, and keeps an earlier one: it has no time for that, the sign-in ends, or
+// that one is locked. Then the call ends. The next one finds all that is left, also if the queue does not know the marker, because
+// the deletion was given up before, or if only the size says that a file is ours. It never says that the thing is gone, or
+// that something else is there.
+func TestEraseKeepsTheFileUntilItsEarlierVersionsHaveGone(t *testing.T) {
+	for _, code := range []string{"SlowDown", "ExpiredToken", "AccessDenied"} {
+		t.Run(code, func(t *testing.T) {
+			to, f := storeWithFront(t, nil)
+			f.server.Set(func(w *s3test.Switches) {
+				w.Versions, w.IgnoresDeleted, w.SilentMarkers = s3test.Enabled, true, true
+			})
+			oldest := map[string]string{} // the id, by the key
+			for _, key := range []string{"d/a", inTrash + "/f"} {
+				if oldest[key] = f.server.Put(key, "the first").ID; code == "AccessDenied" {
+					f.server.Change(key, func(v *s3test.Version) { v.LockedUntil = time.Now().AddDate(1, 0, 0) })
+				}
+				f.server.Put(key, "the second")
+				f.server.Put(key, "x")
+			}
+			h, isSent := shelfFor(t, f.server, "d", wire.Folder), false
+			f.server.Fail(func(r s3test.Request) s3test.Fault {
+				if isSent {
+					return s3test.Denied
+				}
+				isSent = r.Operation == "DeleteObjects"
+				return s3test.None
+			})
+			if err := h.call(t.Context()); err == nil {
+				t.Fatal("the deletion has come to its end")
+			}
+			f.server.Fail(nil)
+			e := queue.Erase{Things: []queue.Erased{h.fromShelf(), {ID: "2", Name: "f", Kind: wire.File, Size: sizeOf("x")}}}
+			if code == "AccessDenied" {
+				for range 2 {
+					n, err := eraseWith(t.Context(), t, to, bucketBehind(t, f), New(runtime), e)
+					n.wantReason(t, "d", wire.CodeCannotErase, `"d/a" is locked by the bucket until`)
+					n.wantReason(t, "f", wire.CodeCannotErase, `"f" is locked by the bucket until`)
+					if err != nil || n.gone > 0 {
+						t.Errorf("got %v, and %d files are gone", err, n.gone)
+					}
+				}
+				return
+			}
+			deletions := 0
+			f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+				isDeletion := about(r, "delete")
+				if isDeletion {
+					deletions++
+				}
+				if isDeletion && deletions == 1 {
+					keeps(f, w, r, code, func(object string) bool {
+						return strings.Contains(object, oldest["d/a"]) || strings.Contains(object, oldest[inTrash+"/f"])
+					})
+				} else if deletions > 0 {
+					say(w, http.StatusBadRequest, "ExpiredToken")
+				}
+				return deletions > 0
+			})
+			n, err := eraseWith(t.Context(), t, to, bucketBehind(t, f), New(runtime), e)
+			if wantCode(t, err, wire.CodeRemoteAuthFailed); len(n.ended) > 0 || deletions == 0 {
+				t.Errorf("got the ends %v after %d requests", n.ended, deletions)
+			}
+			f.answering(nil)
+			n, err = eraseWith(t.Context(), t, to, bucketBehind(t, f), New(runtime), e)
+			if n.wantGone(t, err, "d", "f"); n.gone != 2 {
+				t.Errorf("%d files are gone", n.gone)
+			}
+			wantVersions(t, f.server, nil)
+		})
+	}
+}
+
+// keepsOne answers a DeleteObjects as the server does, but the first object stays, with this code.
+func keepsOne(f *front, w http.ResponseWriter, r *http.Request, code string) {
+	isFirst := true
+	keeps(f, w, r, code, func(string) bool { defer func() { isFirst = false }(); return isFirst })
+}
+
+// keeps is keepsOne for some of the objects. stays gets what the request says about each one.
+func keeps(f *front, w http.ResponseWriter, r *http.Request, code string, stays func(object string) bool) {
+	body, _ := io.ReadAll(r.Body)
+	kept, isAny := "", false
+	rest := regexp.MustCompile("<Object>.*?</Object>").ReplaceAllStringFunc(string(body), func(object string) string {
+		if !stays(object) {
+			isAny = true
+			return object
+		}
+		kept += "<Error>" + strings.TrimSuffix(strings.TrimPrefix(object, "<Object>"), "</Object>") + "<Code>" + code + "</Code></Error>"
+		return ""
+	})
+	answer := "<DeleteResult></DeleteResult>"
+	if isAny {
+		r.Body, r.Header = io.NopCloser(strings.NewReader(rest)), http.Header{}
+		out := httptest.NewRecorder()
+		f.server.ServeHTTP(out, r)
+		answer = out.Body.String()
+	}
+	_, _ = io.WriteString(w, strings.Replace(answer, "</DeleteResult>", kept+"</DeleteResult>", 1))
+}
+
+// A server without versions takes only one deletion at a time. The answer to the look before each of them has no text that could
+// say that only the sign-in is over, so a list tells.
+func TestEraseOneByOneWhileTheSignInEnds(t *testing.T) {
+	for _, comesBack := range []bool{false, true} {
+		to, f := storeWithFront(t, nil)
+		f.server.Set(func(w *s3test.Switches) { w.NoVersions, w.RefusesMany = true, true })
+		for i := range 5 {
+			f.server.Put(fmt.Sprint(inTrash, "/copied/", i), "x")
+		}
+		var looks atomic.Int64 // the first one is about the whole folder, see lookBelow
+		f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+			isOver := looks.Load() > 2 && !comesBack
+			if r.Method == http.MethodHead {
+				isOver = looks.Add(1) == 3 || isOver
+			}
+			if isOver {
+				say(w, http.StatusForbidden, "ExpiredToken")
+			}
+			return isOver
+		})
+		e := queue.Erase{Things: []queue.Erased{{ID: "1", Name: "copied"}}}
+		n, err := eraseWith(t.Context(), t, to, bucketBehind(t, f), New(runtime), e)
+		if comesBack {
+			n.wantGone(t, err, "copied")
+			continue
+		}
+		if wantCode(t, err, wire.CodeRemoteAuthFailed); len(n.ended) > 0 || n.gone != 1 {
+			t.Errorf("got the ends %v, and %d files are gone", n.ended, n.gone)
+		}
+		f.answering(nil)
+		n, err = eraseWith(t.Context(), t, to, bucketBehind(t, f), New(runtime), e)
+		n.wantGone(t, err, "copied")
+	}
+}
+
+// The deletion has only hidden a file, and the request that shall take the marker away gets an error or no answer. If the service
+// works again soon, the marker goes, and nothing has happened. Otherwise no list shows the file any more, so this call says that it
+// was not deleted for good, and not the next one that it is gone.
+func TestEraseHidesSomethingInTrouble(t *testing.T) {
+	for name, c := range map[string]struct {
+		says func(w http.ResponseWriter)
+		code wire.Code // of the call, if the trouble does not end
+	}{
+		"the sign-in ends": {func(w http.ResponseWriter) { say(w, http.StatusBadRequest, "ExpiredToken") }, wire.CodeRemoteAuthFailed},
+		"a gateway":        {func(w http.ResponseWriter) { say(w, http.StatusBadGateway, "BadGateway") }, wire.CodeRemoteError},
+		"no answer":        {func(http.ResponseWriter) { panic(http.ErrAbortHandler) }, wire.CodeRemoteUnreachable},
+	} {
+		for _, comesBack := range []bool{false, true} {
+			for _, versions := range []s3test.Versioning{s3test.Enabled, s3test.Suspended} {
+				t.Run(fmt.Sprintf("%s, %v, it works again: %t", name, versions, comesBack), func(t *testing.T) {
+					to, f := storeWithFront(t, nil)
+					f.server.Set(func(w *s3test.Switches) {
+						w.Versions, w.Denies = versions, []string{"s3:ListBucketVersions", "s3:GetBucketVersioning"}
+					})
+					f.server.Put(inTrash+"/a", "x")
+					f.server.Put(inTrash+"/b", "x")
+					before, deletions, isOver := f.server.Versions(), 0, false
+					f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+						if about(r, "delete") {
+							deletions++
+							isOver = deletions == 2 || isOver && !comesBack
+						}
+						if isOver {
+							c.says(w)
+						}
+						return isOver
+					})
+					n, err := eraseWith(t.Context(), t, to, bucketBehind(t, f), New(runtime), queue.Erase{Things: []queue.Erased{{ID: "1", Name: "a"}, {ID: "2", Name: "b"}}})
+					switch {
+					case comesBack && versions == s3test.Suspended: // the marker has replaced the file
+						n.wantGone(t, err, "a", "b")
+						return
+					case comesBack:
+						n.wantStays(t, "b", wire.CodeCannotErase)
+						wantVersions(t, f.server, before)
+					default:
+						wantCode(t, err, c.code)
+						if _, isOver := n.ended["b"]; isOver != (c.code == wire.CodeRemoteUnreachable) { // see queue.Erasing
+							t.Errorf("got the ends %v", n.ended)
+						}
+					}
+					text := "so nothing was deleted for good"
+					if versions == s3test.Suspended {
+						text = "so nobody knows whether what has gone was deleted for good"
+					}
+					if n.wantReason(t, "a", wire.CodeCannotErase, text); n.parts["a"] == comesBack || n.gone > 0 {
+						t.Errorf("only a part is there: %t, and %d files are gone", n.parts["a"], n.gone)
+					}
+				})
+			}
+		}
 	}
 }
 
@@ -1231,6 +1858,17 @@ func TestEraseAfterTheLargeRequestsHaveEnded(t *testing.T) {
 	}
 }
 
+// afterEachRequest is a bucket that says what it was asked to delete.
+type afterEachRequest struct {
+	versioned
+	says func(all []stored)
+}
+
+func (b afterEachRequest) removeTouched(ctx context.Context, all []stored) (map[string]string, map[string]error, map[string]bool, error) {
+	defer b.says(all)
+	return b.versioned.removeTouched(ctx, all)
+}
+
 // The list of the copies is in memory too, and nobody knows before it how long it is.
 func TestEraseManyCopies(t *testing.T) {
 	most := mostObjects
@@ -1268,11 +1906,11 @@ type smallRequests struct {
 	t testing.TB
 }
 
-func (b smallRequests) remove(ctx context.Context, all []stored) (map[string]string, map[string]error, error) {
+func (b smallRequests) removeTouched(ctx context.Context, all []stored) (map[string]string, map[string]error, map[string]bool, error) {
 	if len(all) > mostObjects {
 		b.t.Errorf("%d objects are in memory", len(all))
 	}
-	return b.versioned.remove(ctx, all)
+	return b.versioned.removeTouched(ctx, all)
 }
 
 // The lists of all things of a call are in memory. So the next ones are only read when there is room for them.
@@ -1321,4 +1959,184 @@ func TestEraseLargeThingsOneAfterTheOther(t *testing.T) {
 		t.Errorf("%d files are gone, want 10", n.gone)
 	}
 	wantVersions(t, server, nil)
+}
+
+// Files with many earlier versions, by both ways. What goes at once has a limit for all things together. Each call ends early, so
+// the next one begins again with what the queue has. No marker goes before what is below it, or it would be there to see again,
+// and the file itself goes after its earlier versions: until then it can be put back, and the next call finds it.
+func TestEraseManyVersions(t *testing.T) {
+	most := mostObjects
+	defer func() { mostObjects = most }()
+	for name, isGivenUp := range map[string]bool{"the deletion has ended": false, "it was given up": true} {
+		for _, endsEarly := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, each call ends early: %t", name, endsEarly), func(t *testing.T) {
+				mostObjects = 5
+				to, server := objectStore(t, nil)
+				server.Set(func(w *s3test.Switches) {
+					w.Versions, w.IgnoresDeleted, w.SilentMarkers = s3test.Enabled, true, isGivenUp
+				})
+				e, last := queue.Erase{}, map[string]string{} // the file itself, by its key
+				for i := range 4 {
+					folder := fmt.Sprint("d", i)
+					for n := range 2 {
+						for _, key := range []string{fmt.Sprint(folder, "/", n), fmt.Sprint(inTrash, "/copied", i, "/", n), fmt.Sprint(inTrash, "/file", i)} {
+							for v := range 4 {
+								last[key] = server.Put(key, strings.Repeat("x", 4*n+v)).ID
+							}
+						}
+					}
+					h, isSent := shelfFor(t, server, folder, wire.Folder), false
+					if isGivenUp {
+						server.Fail(func(r s3test.Request) s3test.Fault {
+							if isSent {
+								return s3test.Denied
+							}
+							isSent = r.Operation == "DeleteObjects"
+							return s3test.None
+						})
+						if err := h.call(t.Context()); err == nil {
+							t.Fatal("the deletion has come to its end")
+						}
+						server.Fail(nil)
+					} else {
+						h.mustDelete()
+					}
+					e.Things = append(e.Things, h.fromShelf(), queue.Erased{ID: "c" + folder, Name: fmt.Sprint("copied", i), Kind: wire.Folder},
+						queue.Erased{ID: "f" + folder, Name: fmt.Sprint("file", i), Kind: wire.File, Size: sizeOf(strings.Repeat("x", 7))})
+				}
+				server.Put("other", "x")
+				isSent := false
+				server.Fail(func(r s3test.Request) s3test.Fault {
+					switch {
+					case r.Operation == "DeleteObjects":
+						isSent = true
+					case endsEarly && isSent:
+						return s3test.Denied
+					}
+					return s3test.None
+				})
+				gone, ended := int64(0), []string{}
+				for call := 0; len(e.Things) > 0; call++ {
+					if call == 200 {
+						t.Fatal("it never ends")
+					}
+					isSent = false
+					n, err := eraseWith(t.Context(), t, to, smallRequests{bucketFor(t, server), t}, New(runtime), e)
+					if endsEarly == (err == nil) && len(n.ended) == 0 {
+						t.Fatalf("got %v", err)
+					}
+					gone += n.gone
+					for name, why := range n.ended {
+						if why != nil {
+							t.Fatalf("%s has ended with %v", name, why)
+						}
+						ended = append(ended, name)
+					}
+					e.Things = slices.DeleteFunc(e.Things, func(e queue.Erased) bool { return slices.Contains(ended, e.Name) })
+					for key, all := range server.Versions() {
+						if want := last[key]; want != "" && !slices.ContainsFunc(all, func(v s3test.Version) bool { return v.ID == want }) && len(all) > 1 {
+							t.Fatalf("%s has gone before its earlier versions: %+v", key, all)
+						}
+						if !strings.HasPrefix(key, inTrash) && key != "other" && !all[0].IsMarker {
+							t.Fatalf("%s is there to see again: %+v", key, all)
+						}
+					}
+				}
+				if gone != 4*5 || len(ended) != 12 {
+					t.Errorf("%d files are gone, want 20, and %q have ended", gone, ended)
+				}
+				wantVisible(t, server, "other", "x")
+				for key, all := range server.Versions() {
+					// If nobody has seen whose marker it is, and nothing is below it any more, the next call cannot know it either.
+					isNobodys := isGivenUp && endsEarly && len(all) == 1 && all[0].IsMarker
+					if key != "other" && !isNobodys {
+						t.Errorf("%+v of %s is left", all, key)
+					}
+				}
+			})
+		}
+	}
+}
+
+// Something else is at the place of a thing, and has taken all the room before anybody has seen that. The others get it then.
+func TestEraseAfterSomethingElseHadAllTheRoom(t *testing.T) {
+	most := mostObjects
+	defer func() { mostObjects = most }()
+	mostObjects = 3
+	to, server := objectStore(t, nil)
+	server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
+	for range 3 {
+		server.Put(inTrash+"/both", "x")
+	}
+	server.Put(inTrash+"/both/x", "x")
+	server.Put(inTrash+"/other", "x")
+	n, err := eraseIn(t.Context(), t, to, server, New(runtime), queue.Erase{Things: []queue.Erased{{ID: "1", Name: "both", Kind: wire.File}, {ID: "2", Name: "other"}}})
+	if n.wantStays(t, "both", wire.CodeChanged); err != nil || n.ended["other"] != nil || len(n.ended) != 2 || n.gone != 1 {
+		t.Errorf("got %v and %v, and %d files are gone", err, n.ended, n.gone)
+	}
+}
+
+// The service keeps very many versions, and the reasons are in memory too. So nobody asks for all of them, and everything else
+// goes all the same, also of a thing of which only a part stays.
+func TestEraseManyVersionsThatStay(t *testing.T) {
+	most := mostObjects
+	defer func() { mostObjects = most }()
+	mostObjects = 4
+	to, server := objectStore(t, nil)
+	server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
+	for i := range 12 {
+		for _, key := range []string{"kept/a", "goes/a", "later/a", "later/b"} {
+			server.Put(key, "x")
+			if key == "later/a" && (i == 0 || i == 5) {
+				server.Change(key, func(v *s3test.Version) { v.LockedUntil = time.Now().AddDate(1, 0, 0) })
+			}
+		}
+	}
+	e, kept := queue.Erase{}, shelfFor(t, server, "kept", wire.Folder)
+	for _, h := range []*shelf{kept, shelfFor(t, server, "goes", wire.Folder), shelfFor(t, server, "later", wire.Folder)} {
+		h.mustDelete()
+		e.Things = append(e.Things, h.fromShelf())
+	}
+	server.Set(func(w *s3test.Switches) { w.Protected = []string{"kept/"} })
+	asked := 0 // for how many versions that stay
+	s := afterEachRequest{bucketFor(t, server), func(all []stored) {
+		for _, v := range all {
+			if strings.HasPrefix(v.key, "kept/") {
+				asked++
+			}
+		}
+	}}
+	n, err := eraseWith(t.Context(), t, to, s, New(runtime), e)
+	n.wantStays(t, "kept", wire.CodeRemoteDenied)
+	n.wantStays(t, "later", wire.CodeCannotErase)
+	if err != nil || n.ended["goes"] != nil || len(n.ended) != 3 || n.gone != 2 {
+		t.Errorf("got %v and %v, and %d files are gone", err, n.ended, n.gone)
+	}
+	if asked > 2*mostObjects {
+		t.Errorf("it has asked for %d versions that stay", asked)
+	}
+	left := map[string]int{}
+	for key, all := range server.Versions() {
+		left[key] = len(all)
+	}
+	if want := map[string]int{"kept/a": 13, "later/a": 4}; !maps.Equal(left, want) {
+		t.Errorf("got so many versions and markers: %v, want %v", left, want)
+	}
+	server.Set(func(w *s3test.Switches) { w.Protected = nil })
+	kept.mustComeBack()
+
+	// By copy. One thing has almost all of the reasons, and as soon as it has ended, there is room for those of the other.
+	server.Set(func(w *s3test.Switches) { w.Protected = []string{inTrash + "/all/", inTrash + "/part/0"} })
+	for i := range 9 {
+		if i < 3 {
+			server.Put(fmt.Sprint(inTrash, "/all/", i), "x")
+		}
+		server.Put(fmt.Sprint(inTrash, "/part/", i), "x")
+	}
+	n, err = eraseIn(t.Context(), t, to, server, New(runtime), queue.Erase{Things: []queue.Erased{{ID: "1", Name: "all"}, {ID: "2", Name: "part"}}})
+	n.wantStays(t, "all", wire.CodeRemoteDenied)
+	n.wantStays(t, "part", wire.CodeRemoteDenied)
+	if err != nil || n.gone != 8 {
+		t.Errorf("got %v, and %d files are gone, want 8", err, n.gone)
+	}
 }

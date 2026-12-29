@@ -77,6 +77,8 @@ type Object struct {
 	Name string `json:"n"` // what comes in its key after that of the chosen thing, byte by byte; "" for a file
 	Size int64  `json:"s"`
 	ETag string `json:"e"` // of the original
+	// Unsized says that nobody knows the size, because the service does not say it. For a deletion with WayVersions only.
+	Unsized bool `json:"u,omitempty"`
 	// Copy is the ETag from the answer to a copy, and empty if it was perhaps sent. Parts is the id of one that is made in
 	// parts and has not ended. For a deletion with WayVersions it is "open" from right before a request to hide the object until
 	// somebody knows what has become of it.
@@ -87,4 +89,7 @@ type Object struct {
 	// it is the one right above.
 	Version string `json:"v,omitempty"`
 	Marker  string `json:"m,omitempty"`
+	// Beside says that a deletion with WayVersions was only about a file, and that a folder had the same name. So the file can
+	// have that again.
+	Beside bool `json:"f,omitempty"`
 }

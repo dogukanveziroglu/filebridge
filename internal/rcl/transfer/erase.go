@@ -78,11 +78,12 @@ type erasing struct {
 	mu     sync.Mutex
 	on     queue.Erasing
 	gone   int64
-	told   int64           // of gone
-	isLate bool            // say comes soon
-	said   time.Time       // when
-	isOver bool            // for the caller; a server can still answer
-	begun  map[string]bool // the things that something can have happened to, or that have ended
+	told   int64            // of gone
+	isLate bool             // say comes soon
+	said   time.Time        // when
+	isOver bool             // for the caller; a server can still answer
+	begun  map[string]bool  // the things that something can have happened to, or that have ended
+	hidden map[string]error // see hides
 }
 
 func (w *erasing) run(ctx context.Context) error {
@@ -125,11 +126,29 @@ func (w *erasing) rests(name string) {
 	}
 }
 
+// hides notes that a thing is hidden and not gone, unless the last request of the call changes that. No later call could find that
+// out. So if somebody ends this one before the answer, the thing ends with err. nil takes that back.
+func (w *erasing) hides(name string, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err == nil {
+		delete(w.hidden, name)
+		return
+	}
+	if w.hidden == nil {
+		w.hidden = map[string]error{}
+	}
+	w.hidden[name] = w.files.runtime.Clean(err)
+}
+
 // stop ends the reports. If the call was only interrupted, what it has not begun with ends with the same error.
 func (w *erasing) stop(ctx context.Context, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.isOver = true
+	for name, why := range w.hidden {
+		w.on.Ended(name, true, why)
+	}
 	if err == nil || w.Ask {
 		return
 	}
@@ -208,6 +227,7 @@ func (w *erasing) ended(name string, partly bool, err error) {
 	defer w.mu.Unlock()
 	if !w.isOver {
 		w.begun[name] = true
+		delete(w.hidden, name)
 		w.on.Ended(name, partly, err)
 	}
 }

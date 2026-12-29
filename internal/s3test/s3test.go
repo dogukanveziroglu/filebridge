@@ -97,6 +97,8 @@ type Switches struct {
 	RawNext     bool // like Ceph up to version 18: the name for the next page is in each list with names, and never encoded
 	OldestFirst bool // the versions of a key come in the wrong order
 	NoVersions  bool // a list of versions is answered with one of what can be seen, as if nobody had asked for versions
+	// Unsized are the beginnings of keys for which no list says how large something is.
+	Unsized []string
 
 	// Denies are the rights that the key does not have, by their names in the documents, such as "s3:DeleteObject".
 	Denies []string

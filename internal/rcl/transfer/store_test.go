@@ -228,6 +228,73 @@ func TestNewFolderInAStore(t *testing.T) {
 	}
 }
 
+// A server does not keep the condition that nothing has the name: it refuses it, or the try-out has found that it does not look at
+// it. Somebody makes an object with the name of the folder after the last look, or no list shows the one that is there. It stays.
+func TestNewFolderWithoutTheCondition(t *testing.T) {
+	for name, c := range map[string]struct{ isKnown, isLate bool }{"refused": {}, "refused, and the list is late": {isLate: true}, "known": {isKnown: true, isLate: true}} {
+		t.Run(name, func(t *testing.T) {
+			g, f := storeWithFront(t, nil)
+			f.server.Set(func(w *s3test.Switches) { w.IgnoresNew = c.isKnown })
+			if c.isKnown {
+				f.server.Put("new/", "of somebody else")
+			}
+			f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Header.Get("If-None-Match") != "" && !c.isKnown {
+					f.server.Put("new/", "of somebody else")
+					say(w, http.StatusNotImplemented, "NotImplemented")
+					return true
+				}
+				isList := c.isLate && r.URL.Query().Has("list-type")
+				if isList {
+					_, _ = io.WriteString(w, `<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>`)
+				}
+				return isList
+			})
+			files := New(runtime)
+			withBucket(t, files, g.id, func(_ context.Context, s *bucket) { s.shared().ignores = c.isKnown })
+			wantExists(t, files.NewFolder(t.Context(), g.at("new")))
+			wantObjects(t, f.server, map[string]string{"new/": "of somebody else"})
+		})
+	}
+}
+
+// A key that may write and list, but not read, gets no answer about one name. It can make a folder all the same, also if the
+// server refuses the condition. Only if the service says that something has the name, and no list shows it, nobody knows what it is.
+func TestNewFolderWithoutTheRightToRead(t *testing.T) {
+	for _, isKnown := range []bool{false, true} { // that the server does not keep conditions
+		g, f := storeWithFront(t, nil)
+		f.server.Set(func(w *s3test.Switches) { w.Denies = []string{"s3:GetObject"} })
+		f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+			isRefused := r.Header.Get("If-None-Match") != ""
+			if isRefused {
+				say(w, http.StatusNotImplemented, "NotImplemented")
+			}
+			return isRefused
+		})
+		files := New(runtime)
+		withBucket(t, files, g.id, func(_ context.Context, s *bucket) { s.shared().ignores = isKnown })
+		if err := files.NewFolder(t.Context(), g.at("new")); err != nil {
+			t.Error(err)
+		}
+		wantExists(t, files.NewFolder(t.Context(), g.at("new")))
+		f.answering(nil)
+
+		lists := listsLate(f.server, 30, false)
+		f.set(func(r *http.Request) mishap {
+			if r.Method == http.MethodPut {
+				f.server.Put("late/", "of somebody else")
+			}
+			return noMishap
+		})
+		f.answering(lists.answer)
+		err := files.NewFolder(t.Context(), g.at("late"))
+		if wantCode(t, err, wire.CodeRemoteDenied); !strings.Contains(fmt.Sprint(err), `something has the name "late/" already, and this key may not look at it (s3:GetObject)`) {
+			t.Errorf("got %v", err)
+		}
+		wantObjects(t, f.server, map[string]string{"new/": "", "late/": "of somebody else"})
+	}
+}
+
 // Somebody makes an object with the name of the folder in the last moment. No list shows it yet, and the answer about it does not
 // say how large it is.
 func TestNewFolderWhereSomethingOfUnknownSizeIs(t *testing.T) {
