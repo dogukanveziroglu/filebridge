@@ -1432,3 +1432,23 @@
 - **Corrected:** a folder that was made with "New folder" lost its size in the trash and in the transfer when it was deleted or renamed in an encrypted folder.
 - **Result:** `TestBackBesideANewFolderInAVault` and `TestSizeOfADeletedFolderInAVault` fail without it. All tests of the engine, the queue and the transfers pass.
 - **Files:** `internal/rcl/transfer/hide.go`, `internal/engine/through.go`, `internal/rcl/lens/place.go`
+
+## 2026-12-30 00:16 — Saving in encrypted folders, step by step at random
+- **Done:** the random test of saving (`TestVolumeModel`) now also runs in an encrypted folder, and in a part of a joined connection whose other part is at another server. Somebody without the password leaves plain files there and damages others.
+- **Found and corrected,** each with a small test of its own. All but the fourth can happen without an encrypted folder too:
+  - If a deletion or a rename got no answer, the next try could take away what somebody else had saved there meanwhile.
+  - A program could be in conflict with itself: its file got the name of a conflict although nobody else had changed anything.
+  - A file that a program had made private looked public again after another program had read it.
+  - One plain file in an encrypted folder could make the whole folder unreadable for programs.
+  - Two different files could have one number, and then programs take them for one file.
+  - After a restart, a version that was sent already could stay on the disk of this computer until the next one.
+- **Result:** 2,016 new scenarios in an encrypted folder are clean, and 2,355 in a row in a joined connection. The 1,000 old ones are clean too, and all tests of the queue, the volumes and the engine pass.
+- **Open:** in scenario 92583 (encrypted), what a program writes after a late deletion gets the name of a conflict; nothing is lost. In 110546 (joined), one row of a table stays until the next start.
+- **Files:** `internal/queue/{move,volumes}.go`, `internal/volume/{list,overlay,writable,writer}.go`, `internal/rcl/sftp.go`, `internal/queue/volume_lens_test.go`
+
+## 2026-12-30 17:18 — Encrypted folders on the newest state, once more
+- **Done:** the branch stands on the file actions, links and addresses with all corrections of 30 December. Its fourteen commits are eleven now, because three only corrected others of the same branch. Each builds for Linux, macOS and Windows.
+- **Corrected:** if the only file in an encrypted folder was damaged, as after a power failure, and the engine was started anew, an update could not replace it: "Nothing in the folder opens with its password any more". A name that opens is enough now to know that a settled password is right. Where the names are readable, the message says to delete the damaged files first.
+- **Tests:** `TestUpdateReplacesADamagedFile` depended on how fast the computer is, and starts the engine anew each time now. One test of the way back in a bucket goes on as people do. The random test of saving took a file that a crash had cut off for one that was renamed.
+- **Result:** 3,690 new random scenarios of saving pass, 2,450 of them in an encrypted folder or a part of a joined connection, and 750 of the queue through such connections.
+- **Files:** `internal/rcl/{look,search}.go`, `internal/queue/volume_model_test.go`, `internal/acceptance/encrypted_test.go`, `internal/rcl/transfer/hide_test.go`

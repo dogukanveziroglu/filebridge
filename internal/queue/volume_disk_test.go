@@ -60,13 +60,14 @@ type modelVersion struct {
 // modelHandle is an open file of a program.
 type modelHandle struct {
 	volume.File
-	n     int
-	thing *modelThing
-	user  *modelUser
-	view  int // through which it was opened
-	how   volume.Access
-	path  string // where its program knows it; after something else has replaced the file, that is another one
-	names int    // modelThing.names when it was opened
+	n      int
+	thing  *modelThing
+	user   *modelUser
+	view   int // through which it was opened
+	how    volume.Access
+	path   string // where its program knows it; after something else has replaced the file, that is another one
+	names  int    // modelThing.names when it was opened
+	number string // its Node.File then
 	// weakly is what it has read first, if the server had just got that: with the same size and the same time it can be another content a moment
 	// later, so nobody can say that it is what a program changes then, and whoever has only read it goes on with it.
 	weakly   string
@@ -223,7 +224,7 @@ func (t *modelThing) hasMode(is fs.FileMode) bool {
 }
 
 // hasSize reports whether programs may see a size.
-func (t *modelThing) hasSize(is int64) bool { return is == int64(len(t.text)) || t.noSize && is == 0 }
+func (t *modelThing) hasSize(is int64) bool { return is == plainSize(t.text) || t.noSize && is == 0 }
 
 // replaces says that it takes the place of another file.
 func (t *modelThing) replaces(other *modelThing) {

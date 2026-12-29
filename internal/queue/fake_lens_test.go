@@ -350,7 +350,14 @@ func (l *layer) IsLink(ctx context.Context, at wire.Location, child string) (boo
 	if err != nil {
 		return false, err
 	}
-	is, err := l.fakeFiles.IsLink(ctx, p.Location, "")
+	if child != "" {
+		in, err := l.place(wire.Location{Connection: at.Connection, Path: join(at.Path, child)}, "")
+		if err != nil {
+			return false, err
+		}
+		_, child = split(in.Path)
+	}
+	is, err := l.fakeFiles.IsLink(ctx, p.Location, child)
 	return is, p.Error(err)
 }
 
@@ -359,15 +366,15 @@ func (l *layer) SHA256(ctx context.Context, at wire.Location, seen wire.Entry) (
 	if err != nil {
 		return "", err
 	}
-	stored, err := l.fakeFiles.SHA256(ctx, p.Location, *p.Turned(&seen))
+	stored, err := l.contentAt(ctx, p.Location, *p.Turned(&seen))
 	if err != nil {
 		return "", p.Error(err)
 	}
 	plain, err := unseal(p, stored)
 	if err != nil {
-		err = Unreadable{err}
+		return "", Unreadable{err}
 	}
-	return plain, err
+	return l.hash(plain), nil
 }
 
 func (l *layer) Names(ctx context.Context, at wire.Location) (Names, error) {

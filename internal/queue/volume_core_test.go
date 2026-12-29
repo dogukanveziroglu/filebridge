@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -142,29 +143,146 @@ func TestVolumeRenamesWhatGetsItsName(t *testing.T) {
 
 // coreBench is a volume over the real queue.
 func coreBench(t *testing.T) (*bench, volume.Writable) {
-	return coreBenchWith(t, false, func(f shownFiles) volume.Files { return f })
+	return coreBenchWith(t, "", false, func(f volume.Files) volume.Files { return f })
 }
 
 // modeBench is coreBench with a server that keeps the permissions of files.
 func modeBench(t *testing.T) (*bench, volume.Writable) {
-	b, v := coreBenchWith(t, true, func(f shownFiles) volume.Files { return f })
+	b, v := coreBenchWith(t, "", true, func(f volume.Files) volume.Files { return f })
 	b.files.set(func() { b.files.servers[there].hasModes = true })
 	return b, v
 }
 
-func coreBenchWith(t *testing.T, knowsModes bool, over func(shownFiles) volume.Files) (*bench, volume.Writable) {
-	b := newBench(t, here, there, wire.SpoolID)
-	b.exec("INSERT INTO volumes (id, connection, path, name, name_key, place, ours, read_only, at_start, created_at) VALUES (?, ?, '', 'NAS', 'nas', '/nas', 1, 0, 1, 1)", theVolume, there)
+// throughLenses are the connections through which a volume can show the folder "in" of the server, see withLenses. The last one has an encrypted
+// folder beside another server, and a volume of all of it.
+var throughLenses = map[string][]string{
+	"v":        {"v crypt " + there + ":in"},
+	"readable": {"readable readable " + there + ":in"},
+	"both":     {"both combine p=" + there + ":in q=" + otherServer + ":"},
+	"sides":    {"v crypt " + there + ":in", "sides combine d=v: e=" + otherServer + ":"},
+}
+
+// topThrough is the folder that the volume shows then.
+func topThrough(through string) wire.Location {
+	switch through {
+	case "":
+		return at(there, "")
+	case "both":
+		return at(through, "p")
+	}
+	return at(through, "")
+}
+
+// coreBenchWith is coreBench for a volume of the server, or of one of throughLenses.
+func coreBenchWith(t *testing.T, through string, knowsModes bool, over func(volume.Files) volume.Files) (*bench, volume.Writable) {
+	var b *bench
+	var files volume.Files
+	top := topThrough(through)
+	if through == "" {
+		b = newBench(t, here, there, wire.SpoolID)
+		files = shownFiles{b.files}
+	} else {
+		b, _ = withLenses(t, []string{here, there, otherServer, wire.SpoolID}, throughLenses[through]...)
+		files = lensedFiles{b.layer, shownFiles{b.files}}
+	}
+	b.exec("INSERT INTO volumes (id, connection, path, name, name_key, place, ours, read_only, at_start, created_at) VALUES (?, ?, ?, 'NAS', 'nas', '/nas', 1, 0, 1, 1)", theVolume, top.Connection, top.Path)
 	b.files.set(func() { b.files.hashes, b.files.servers[there].timeStep = true, time.Nanosecond })
-	b.put(there, "d/", "")
-	b.put(there, "e/", "")
-	common := volume.NewCommon(over(shownFiles{b.files}), b.Service)
+	b.puts(through, "d/", "")
+	b.puts(through, "e/", "")
+	common := volume.NewCommon(over(files), b.Service)
 	t.Cleanup(func() {
 		common.Close()
 		time.Sleep(2 * time.Second)
 	})
 	return b, volume.NewWritable(common, &volume.Writing{DB: b.db, Spool: sharedSpool{testspool.New(), b.files, 0}, Steps: b.Steps(), MayWrite: func(wire.Location) error { return nil },
-		KnowsModes: func(wire.Location) bool { return knowsModes }, IsKept: func(string) bool { return false }}, theVolume, wire.Location{Connection: there}, func(name string) string { return name }, func(string) {})
+		KnowsModes: func(wire.Location) bool { return knowsModes }, IsKept: func(string) bool { return false }}, theVolume, top, func(name string) string { return name }, func(string) {})
+}
+
+// puts is put for the path that programs know in such a volume.
+func (b *bench) puts(through, path, text string) {
+	if through == "" {
+		b.put(there, path, text)
+		return
+	}
+	top, kind := topThrough(through), wire.File
+	name, isFolder := strings.CutSuffix(path, "/")
+	if isFolder {
+		kind = wire.Folder
+	}
+	p, err := b.layer.Below(context.Background(), at(top.Connection, inFolder(top.Path, name)), kind)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	switch {
+	case p.IsPart: // which is there
+		return
+	case isFolder:
+		p.Path += "/"
+	default:
+		text = seal(p, text)
+	}
+	b.put(p.Connection, p.Path, text)
+}
+
+// has returns what the server has there, with the paths and the contents that programs know, and "" for each folder. What is in a trash does not count.
+func (b *bench) has(through string) map[string]string {
+	all := map[string]string{}
+	if through != "" {
+		top := topThrough(through)
+		for path, text := range b.layer.at(b.t, top.Connection) {
+			if top.Path == "" {
+				all[path] = text
+			} else if path, isIn := strings.CutPrefix(path, top.Path+"/"); isIn && path != "" {
+				all[path] = text
+			}
+		}
+		return all
+	}
+	b.files.set(func() {
+		for path, d := range b.files.servers[there].files {
+			if !isInTrash(path) {
+				all[path] = d.text
+			}
+		}
+		for path := range b.files.servers[there].folders {
+			if path != "" && !isInTrash(path) {
+				all[path+"/"] = ""
+			}
+		}
+	})
+	return all
+}
+
+// A program gives a file another name whose old version somebody has deleted at the server. In another part of a connection, that is another server
+// with rules of its own.
+func TestVolumeFollowsIntoAnotherPart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, v := coreBenchWith(t, "sides", false, func(f volume.Files) volume.Files { return f })
+		b.files.set(func() { b.files.servers[otherServer].names.IgnoreCase = true })
+		b.puts("sides", "d/x", "old")
+		f := b.opens(v, "d", "x")
+		if _, _, err := f.Write(t.Context(), []byte("new"), 0); err != nil {
+			t.Fatal(err)
+		}
+		b.files.set(func() { clear(b.files.servers[there].files) })
+		time.Sleep(time.Minute) // until the last look is too old
+		if err := b.renames(v, "d", "e", "x"); err != nil {
+			t.Fatal(err)
+		}
+		var all []changes.Change
+		err := b.db.Read(t.Context(), func(tx *sql.Tx) (err error) { all, err = changes.All(tx); return err })
+		if err != nil || len(all) != 1 || all[0].At != at("sides", "e/x") || !all[0].IgnoreCase {
+			t.Errorf("after the rename: %+v, %v", all, err)
+		}
+		if err := f.Flush(); err != nil {
+			t.Error(err)
+		}
+		f.Close()
+		time.Sleep(time.Minute)
+		if is := b.has("sides"); is["e/x"] != "new" || len(is) != 3 {
+			t.Errorf("the servers have %q", is)
+		}
+	})
 }
 
 // contentOf reads all of a small file.
@@ -535,8 +653,22 @@ func TestVolumeKnowsItsFileAfterALateRename(t *testing.T) {
 
 // A program has a file open or has read it, and people put another one in its place that has the same size and the same time, as two files from an archive
 // have them. Nothing at the server tells the two apart, and what the program saves then replaces the new one not without a word. But if people have only
-// given the file another name and then its own again, or have put it back from the trash, the program goes on with it.
+// given the file another name and then its own again, or have put it back from the trash, the program goes on with it. So it is too if people do that through
+// another connection than the program.
 func TestVolumeReplacesNothingThatPeopleHaveBrought(t *testing.T) {
+	for _, way := range []struct {
+		of               string // onePlace
+		people, programs int    // of its connections
+	}{{"itself", 0, 0}, {"plain", 0, 2}, {"hidden names", 2, 0}, {"in another one", 0, 1}} {
+		tops := onePlace[way.of].tops
+		volumeReplacesNothing(t, fmt.Sprintf("%s, people in %s, programs in %s", way.of, tops[way.people].Connection, tops[way.programs].Connection), func(t *testing.T) (*placesBench, volume.Writable, wire.Location) {
+			b := newPlaces(t, way.of)
+			return b, b.views[way.programs], tops[way.people]
+		})
+	}
+}
+
+func volumeReplacesNothing(t *testing.T, way string, bench func(t *testing.T) (b *placesBench, v volume.Writable, people wire.Location)) {
 	packed := time.Date(1999, 1, 2, 3, 4, 5, 0, time.UTC)
 	for _, program := range []string{
 		"has it open", "has saved it and has it open", "has saved it", "has read it", "has read it in the last engine", "writes meanwhile",
@@ -547,17 +679,15 @@ func TestVolumeReplacesNothingThatPeopleHaveBrought(t *testing.T) {
 			if hasRead := strings.HasPrefix(program, "has read it"); !isOther && hasRead != (people == "put it back") {
 				continue // nobody has compared what a program has only read, so in doubt it is another one, and an open file that was deleted has no name
 			}
-			t.Run(program+", people "+people, func(t *testing.T) {
+			t.Run(way+", a program "+program+", people "+people, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					b, v := coreBench(t)
+					b, v, top := bench(t)
 					time.Sleep(time.Hour)
-					puts := func(connection, path, text string) {
-						b.put(connection, path, text)
-						b.files.set(func() { b.files.servers[connection].files[path].mtime = packed })
-					}
-					puts(there, "e/a", "mine")
-					puts(there, "d/a", "new!")
-					puts(here, "a", "new!")
+					b.puts("e/a", "mine")
+					b.puts("d/a", "new!")
+					b.put(here, "a", "new!")
+					b.files.set(func() { b.files.servers[here].files["a"].mtime = packed })
+					in := func(path string) wire.Location { return at(top.Connection, join(top.Path, path)) }
 					by := volume.Program{PID: 7, Start: time.Now()}
 					opens := func(how volume.Access) volume.File {
 						f, err := v.OpenFor(t.Context(), b.looks(v, "e", "a"), how, by)
@@ -580,7 +710,8 @@ func TestVolumeReplacesNothingThatPeopleHaveBrought(t *testing.T) {
 						}
 						f.Close()
 					case "has read it in the last engine":
-						seen := []changes.Seen{{PID: by.PID, Start: by.Start, At: at(there, "e/a"), Base: &changes.Base{Size: 4, MTime: &packed}}}
+						seenAt := b.placeIn(v, "e/a")
+						seen := []changes.Seen{{PID: by.PID, Start: by.Start, At: seenAt, Base: &changes.Base{Size: 4, MTime: &packed}}}
 						if err := b.db.WriteTogether(func(tx *sql.Tx) error { return changes.SaveSeen(tx, seen) }); err != nil {
 							t.Fatal(err)
 						}
@@ -605,24 +736,24 @@ func TestVolumeReplacesNothingThatPeopleHaveBrought(t *testing.T) {
 					time.Sleep(time.Minute)
 					moves := func(from, to string) {
 						if program == "writes meanwhile" && to == "e" {
-							b.once("after move "+there+":"+from, func() { writes(f, "+", 4) })
+							b.once("after move "+b.stored(from), func() { writes(f, "+", 4) })
 						}
-						b.finish(b.move(at(there, to), at(there, from)).ID)
+						b.finish(b.move(in(to), in(from)).ID)
 					}
 					switch people {
 					case "replace it":
 						if program == "writes meanwhile" {
-							b.once("after replace "+there+":e/a", func() { writes(f, "+", 4) })
+							b.once("after replace "+b.stored("e/a"), func() { writes(f, "+", 4) })
 						}
-						b.finish(b.create(wire.Replace, at(there, "e"), at(here, "a")).ID)
+						b.finish(b.create(wire.Replace, in("e"), at(here, "a")).ID)
 					case "copy another one there": // after somebody else has deleted it
-						b.files.set(func() { delete(b.files.servers[there].files, "e/a") })
+						b.files.set(func() { delete(b.files.servers[there].files, strings.TrimPrefix(b.stored("e/a"), there+":")) })
 						if program == "writes meanwhile" {
-							b.once("after upload "+there+":e/a", func() { writes(f, "+", 4) })
+							b.once("after upload "+b.stored("e/a"), func() { writes(f, "+", 4) })
 						}
-						b.finish(b.create(wire.KeepBoth, at(there, "e"), at(here, "a")).ID)
+						b.finish(b.create(wire.KeepBoth, in("e"), at(here, "a")).ID)
 					case "move it away and back":
-						b.finish(b.remove(at(there, "d/a")).ID)
+						b.finish(b.remove(in("d/a")).ID)
 						moves("e/a", "d")
 						moves("d/a", "e")
 					case "put it back": // from the trash, after another program has deleted it
@@ -633,14 +764,14 @@ func TestVolumeReplacesNothingThatPeopleHaveBrought(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						b.finish(b.restoreOne("e/a").ID)
+						b.finish(b.restoreOne(b.placeIn(v, "e/a").Path).ID)
 					default:
-						b.finish(b.remove(at(there, "e/a")).ID)
+						b.finish(b.remove(in("e/a")).ID)
 						moves("d/a", "e")
 					}
 					switch program {
 					case "writes meanwhile":
-						if all := b.atServer("e"); len(all) != 1 {
+						if all := b.now("e/"); len(all) != 1 {
 							t.Errorf("the server has %q", all)
 						}
 					case "has read it", "has read it in the last engine", "has saved it":
@@ -651,7 +782,7 @@ func TestVolumeReplacesNothingThatPeopleHaveBrought(t *testing.T) {
 					}
 					f.Close()
 					time.Sleep(time.Hour)
-					all := b.atServer("e")
+					all := b.now("e/")
 					switch {
 					case !isOther && (len(all) != 1 || all["a"] != "mine+"):
 						t.Errorf("the server has %q, and nobody has changed the file", all)

@@ -350,6 +350,15 @@ func (f *fakeFiles) hash(text string) string {
 
 // SHA256 implements Files.
 func (f *fakeFiles) SHA256(ctx context.Context, at wire.Location, seen wire.Entry) (string, error) {
+	text, err := f.contentAt(ctx, at, seen)
+	if err != nil {
+		return "", err
+	}
+	return f.hash(text), nil
+}
+
+// contentAt reads all of a file for its hash.
+func (f *fakeFiles) contentAt(ctx context.Context, at wire.Location, seen wire.Entry) (string, error) {
 	at = f.real(at)
 	v, err := f.begin(ctx, "sha256", at)
 	if err != nil {
@@ -363,7 +372,7 @@ func (f *fakeFiles) SHA256(ctx context.Context, at wire.Location, seen wire.Entr
 	case e.Kind != wire.File, seen.Size == nil || *seen.Size != *e.Size, seen.MTime != nil && e.MTime != nil && !seen.MTime.Equal(*e.MTime):
 		err = wire.Errorf(wire.CodeChanged, "it is not what was seen")
 	default:
-		text = f.hash(v.files[path].text)
+		text = v.files[path].text
 	}
 	f.mu.Unlock()
 	return text, cmp.Or(err, f.pass(ctx, "after sha256 "+at.Connection+":"+at.Path))

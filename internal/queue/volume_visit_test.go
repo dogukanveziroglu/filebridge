@@ -89,11 +89,12 @@ func (m *volumeModel) visits() {
 		}
 		m.files.set(func() {
 			s.mayGo = m.paused["first "+there+":"+path] > 0
-			v := m.files.servers[there]
+			v := m.server()
 			d := v.files[path]
+			m.damages(s.is, t, d)
 			// With the same size and the same time, nobody can tell two versions from each other.
-			for t != nil && (len(s.is.text) == len(t.text) || t.whole != nil && len(s.is.text) == len(t.whole.text)) || d != nil && len(s.is.text) == len(d.text) {
-				s.is.text = "{" + s.is.text
+			for size := plainSize(s.is.text); t != nil && (size == plainSize(t.text) || t.whole != nil && size == plainSize(t.whole.text)) || d != nil && size == plainSize(d.text); size++ {
+				s.is.text = s.is.text[:1] + s.is.text
 			}
 			if m.remembers(); d != nil {
 				if s.had, s.isThere = d.text, true; t != nil && d.upload != "" && s.isSending { // the queue has sent it and has not said so yet
@@ -104,7 +105,7 @@ func (m *volumeModel) visits() {
 			}
 			s.is.time = time.Now().Add(-time.Duration(max(m.random.IntN(2), hidden)*(2000+m.texts)) * time.Hour).Truncate(v.timeStep)
 			s.is.mode = []fs.FileMode{newMode, newMode, secret}[m.random.IntN(3)]
-			v.files[path] = &data{text: s.is.text, mtime: s.is.time, mode: s.is.mode}
+			m.puts(path, &data{text: s.is.text, mtime: s.is.time, mode: s.is.mode})
 			m.remembers()
 		})
 		for _, other := range m.inFlux(path) { // a rename can have happened already, and its program has not heard of it
@@ -201,6 +202,12 @@ func (v *modelVisit) allows(m *volumeModel, nodes map[string]volume.Node, path, 
 	}
 	other := m.other(nodes, place, t)
 	n, isThere := nodes[path]
+	if with := n; path == place && isThere && t != nil && n.Mode == v.is.mode {
+		// A list that was on its way has the permissions of theirs already, and all else is what a step of ours has left there meanwhile.
+		if with.Mode = t.mode; m.isAt(map[string]volume.Node{path: with}, path, t) {
+			return true
+		}
+	}
 	// Between the two renames of a sending, and after a deletion, nothing is there.
 	canBeEmpty := !v.isThere || v.isSending || v.mayBeGone
 	switch isWaiting := t != nil && !v.mayBeGone && !v.replaces(t); {
@@ -242,7 +249,7 @@ func (m *volumeModel) isOver(s *modelStep) bool {
 	defer m.isChecking.Store(false)
 	isSeen, isOurs, isAway, other := true, v.mayGo, (v.mayVanish || v.mayGo) && (t == nil || v.mayBeGone), ""
 	m.files.set(func() { // what programs see can be older
-		d := m.files.servers[there].files[place]
+		d := m.server().files[place]
 		isOurs, isAway = isOurs && d != nil && t != nil && d.text == t.text, isAway && d == nil
 	})
 	var why string

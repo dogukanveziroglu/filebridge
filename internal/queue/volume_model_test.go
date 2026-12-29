@@ -34,6 +34,11 @@ import (
 // requests at the same file.
 func TestVolumeModel(t *testing.T) {
 	t.Parallel()
+	runVolumeModels(t, "")
+}
+
+// runVolumeModels is TestVolumeModel for volumes that show the server itself, or one of the connections that are built on it, see benchFor.
+func runVolumeModels(t *testing.T, through string) {
 	runs, err := strconv.Atoi(cmp.Or(os.Getenv("FILEBRIDGE_MODEL_RUNS"), "24"))
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +53,7 @@ func TestVolumeModel(t *testing.T) {
 		seed += first
 		t.Run(fmt.Sprint("seed=", seed), func(t *testing.T) {
 			t.Parallel()
-			synctest.Test(t, func(t *testing.T) { newVolumeModel(t, seed, met).run() })
+			synctest.Test(t, func(t *testing.T) { newVolumeModel(t, seed, met, through).run() })
 		})
 	}
 }
@@ -78,6 +83,7 @@ type volumeModel struct {
 	random *rand.Rand // for the steps
 	seed   uint64
 	met    *modelMoments
+	lens   *modelLens // through which the volumes show the server, or nil
 
 	spool  *testspool.Spool
 	common *volume.Common
@@ -181,28 +187,30 @@ func (s *modelStep) shows(d modelDisk) modelDisk {
 	return d
 }
 
-func newVolumeModel(t *testing.T, seed uint64, met *modelMoments) *volumeModel {
+func newVolumeModel(t *testing.T, seed uint64, met *modelMoments, through string) *volumeModel {
 	m := &volumeModel{random: rand.New(rand.NewPCG(seed, 1)), seed: seed, met: met, asked: map[string]int{}, mustBe: map[string]string{}, spoiled: map[string]bool{}, tops: []string{"", "docs"},
 		disk: modelDisk{}, numbers: map[string]*modelThing{}, reached: make(chan string), texts: 10, paused: map[string]int{}, hasHad: map[string]bool{}, hadAt: map[string]map[int64]time.Time{}, start: time.Now()}
 	if seed%2 == 1 {
 		m.tops = []string{"", ""}
 	}
-	m.programs = &programs{bench: newBench(t, here, there, wire.SpoolID), open: map[int64]bool{}, saved: map[int64]string{}}
-	m.exec("INSERT INTO volumes (id, connection, path, name, name_key, place, ours, read_only, at_start, created_at) VALUES (?, ?, '', 'NAS', 'nas', '/nas', 1, 0, 1, 1)", theVolume, there)
+	m.programs = &programs{bench: m.benchFor(t, through), open: map[int64]bool{}, saved: map[int64]string{}}
+	m.exec("INSERT INTO volumes (id, connection, path, name, name_key, place, ours, read_only, at_start, created_at) VALUES (?, ?, ?, 'NAS', 'nas', '/nas', 1, 0, 1, 1)",
+		theVolume, m.place("").Connection, m.place("").Path)
 	m.files.set(func() {
 		v := m.files.servers[there]
 		v.timeStep = time.Nanosecond
 		for i, path := range []string{"docs/", "docs/sub/", "a", "docs/a", "docs/b", "docs/sub/a"} {
-			if v.put(path, fmt.Sprintf("{%d of somebody}", i)); v.files[path] != nil { // a time of 1970 says nothing, see nodeOf in internal/volume
+			path, text := m.stored(path, fmt.Sprintf("{%d of somebody}", i))
+			if v.put(path, text); v.files[path] != nil { // a time of 1970 says nothing, see nodeOf in internal/volume
 				v.files[path].mtime = time.Now().Add(-time.Duration(1000+i) * time.Hour)
 			}
 		}
-		for path := range v.folders {
+		for path := range m.server().folders {
 			if path != "" {
 				m.disk[path] = &modelThing{kind: wire.Folder}
 			}
 		}
-		for path, d := range v.files {
+		for path, d := range m.server().files {
 			m.disk[path] = &modelThing{kind: wire.File, text: d.text, time: d.mtime, mode: newMode, writers: map[*modelHandle]bool{}, whole: &modelVersion{text: d.text, time: d.mtime}}
 		}
 		m.slow = []float64{0.05, 0.3, 0.6}[m.random.IntN(3)]
@@ -213,7 +221,7 @@ func newVolumeModel(t *testing.T, seed uint64, met *modelMoments) *volumeModel {
 			v.names.IgnoreCase = true
 		}
 		m.hasModes = m.random.IntN(2) == 0
-		if m.hidesSizes = m.random.IntN(5) == 0; m.hidesSizes {
+		if m.hidesSizes = m.random.IntN(5) == 0 && !m.isSealed(); m.hidesSizes { // in an encrypted folder, that is a damaged file
 			m.hasModes = false // no server that keeps permissions hides sizes
 		}
 		v.hasModes, v.hidesSizes = m.hasModes, m.hidesSizes
@@ -244,16 +252,16 @@ func newVolumeModel(t *testing.T, seed uint64, met *modelMoments) *volumeModel {
 
 // begins starts the core of an engine.
 func (m *volumeModel) begins() {
-	m.common = volume.NewCommon(modelFiles{shownFiles{m.files}, m}, m.Service)
-	with := &volume.Writing{DB: m.db, Spool: sharedSpool{m.spool, m.files, m.files.era}, Steps: m.Service.Steps(), MayWrite: func(wire.Location) error { return nil },
+	m.common = volume.NewCommon(modelFiles{m.shown(), m}, m.Service)
+	with := &volume.Writing{DB: m.db, Spool: sharedSpool{m.spool, m.files, m.files.era}, Steps: m.stepsOf(m.Service), MayWrite: m.mayWrite,
 		KnowsModes: func(wire.Location) bool { return m.hasModes }, IsKept: func(string) bool { return false }}
 	m.views, m.nodes, m.users, m.numbers = nil, nil, nil, map[string]*modelThing{}
 	for range 3 {
 		m.pid++
 		m.users = append(m.users, &modelUser{Program: volume.Program{PID: m.pid, Start: time.Now()}, seen: map[string]modelSeen{}})
 	}
-	for _, top := range m.tops {
-		m.views = append(m.views, volume.NewWritable(m.common, with, theVolume, at(there, top), func(name string) string { return name }, func(string) {}))
+	for i := range m.tops {
+		m.views = append(m.views, volume.NewWritable(m.common, with, theVolume, m.topOf(i), func(name string) string { return name }, func(string) {}))
 		m.nodes = append(m.nodes, map[*modelThing]volume.Node{})
 	}
 }
@@ -303,6 +311,7 @@ func (m *volumeModel) restarts(isCrash bool) {
 	if err := m.Close(context.Background()); err != nil {
 		m.t.Fatal(err)
 	}
+	isDeleted := map[*modelThing]bool{} // before the end, and as it was then
 	for _, s := range slices.Clone(m.steps) {
 		if s.isUnknown {
 			continue
@@ -311,6 +320,9 @@ func (m *volumeModel) restarts(isCrash bool) {
 			m.say("the end of “%s”: %v", s.what, err)
 			m.hasDone(s, true)
 		} else {
+			if t := m.disk[s.paths[0]]; err == nil && t != nil && t.count == s.count {
+				isDeleted[t] = true
+			}
 			s.done <- err
 		}
 	}
@@ -325,7 +337,7 @@ func (m *volumeModel) restarts(isCrash bool) {
 		for _, is := range t.writers {
 			hasClosed = hasClosed && is
 		}
-		if hasClosed && isCrash {
+		if hasClosed && isCrash && !isDeleted[t] {
 			m.keeps(t.text, "was closed before a crash, at "+path)
 		}
 		if t.number = ""; len(t.writers) == 0 {
@@ -343,10 +355,22 @@ func (m *volumeModel) restarts(isCrash bool) {
 // cutsOff takes the version away that programs were just writing at a path. What was whole before is there again.
 func (m *volumeModel) cutsOff(path string, t *modelThing) {
 	clear(t.writers)
+	lost := append(slices.Clip(t.also), t.mode)
+	// saysMode is for the version of the server. Until the next list, the one that was cut off can still say who may use the file.
+	saysMode := func(is *modelThing, d *data) {
+		if is.mode, is.also = 0, nil; m.hasModes {
+			is.mode, is.also = cmp.Or(d.mode, newMode), lost
+		}
+	}
 	t.mode, t.also, t.isSecret = 0, nil, false // what a program has said for the version that was cut off goes with that
 	if t.whole != nil {
 		t.text, t.time, t.isOurs = t.whole.text, t.whole.time, t.whole.isOurs
 		t.count++
+		m.files.set(func() {
+			if d := m.server().files[path]; d != nil && d.text == t.text {
+				saysMode(t, d)
+			}
+		})
 		for _, s := range m.steps {
 			if s.visit != nil && s.paths[0] == path && s.visit.isThere && s.visit.had == t.text {
 				s.visit.count = t.count // that is what the server had
@@ -355,34 +379,45 @@ func (m *volumeModel) cutsOff(path string, t *modelThing) {
 		return
 	}
 	m.disk = m.disk.without(path) // but a program can have given it the name of another file
-	if i := slices.IndexFunc(m.steps, func(s *modelStep) bool { return s.visit != nil && s.paths[0] == path }); i >= 0 {
-		if s := m.steps[i]; s.visit.count == -1 { // as in a dispute: without what the program was writing, that of somebody else has the place
-			s.visit.is.number = ""
-			m.disk, m.steps = m.disk.with(path, s.visit.is), slices.Delete(m.steps, i, i+1)
-		}
-		return // and what somebody else has saved is known already
+	visit := slices.IndexFunc(m.steps, func(s *modelStep) bool { return s.visit != nil && s.paths[0] == path })
+	if visit >= 0 && m.steps[visit].visit.count == -1 { // as in a dispute: without what the program was writing, that of somebody else has the place
+		s := m.steps[visit]
+		s.visit.is.number = ""
+		m.disk, m.steps = m.disk.with(path, s.visit.is), slices.Delete(m.steps, visit, visit+1)
+		return
 	}
 	m.files.set(func() {
-		d := m.files.servers[there].files[path]
+		files := m.server().files
+		d := files[path]
 		for _, s := range m.inFlux(path) { // the server can have done a rename already of which nobody has heard, or a deletion
 			if len(s.paths) == 2 && d == nil && m.disk[s.paths[1]] == nil {
-				d = m.files.servers[there].files[s.paths[1]+strings.TrimPrefix(path, s.paths[0])]
+				d = files[s.paths[1]+strings.TrimPrefix(path, s.paths[0])]
 			}
 			if d == nil && s.had != nil { // as during every deletion, programs find the file of the server until its answer is there
 				d = s.had
 				m.met.meets("a file is there once more until its deletion is over")
 			}
 		}
+		isOurs := d != nil && !strings.HasSuffix(d.text, "somebody}")
+		if visit >= 0 && !(isOurs && m.steps[visit].visit.mayGo) {
+			return // what somebody else has saved is known already, unless a version that was sent before has taken its place
+		}
 		if d != nil {
-			isOurs := !strings.HasSuffix(d.text, "somebody}")
-			m.disk[path] = &modelThing{kind: wire.File, text: d.text, isOurs: isOurs, writers: map[*modelHandle]bool{}, whole: &modelVersion{text: d.text, isOurs: isOurs}}
+			if i := slices.IndexFunc(m.open, func(h *modelHandle) bool {
+				return h.thing.lost == "replaced" && h.thing.was == path && h.thing.text == d.text && !slices.ContainsFunc(m.open, func(other *modelHandle) bool { return other.thing == h.thing && other.how.Write })
+			}); i >= 0 { // a program has it open and only reads it, and it is the same file again
+				m.disk[path], m.open[i].thing.lost = m.open[i].thing, ""
+			} else {
+				m.disk[path] = &modelThing{kind: wire.File, text: d.text, isOurs: isOurs, writers: map[*modelHandle]bool{}, whole: &modelVersion{text: d.text, isOurs: isOurs}}
+			}
+			saysMode(m.disk[path], d)
 		}
 	})
 }
 
 // modelFiles are the servers as the core asks them. While the test compares, they answer at once.
 type modelFiles struct {
-	shownFiles
+	volume.Files
 	model *volumeModel
 }
 
@@ -396,17 +431,17 @@ func (f modelFiles) context(ctx context.Context) context.Context {
 }
 
 func (f modelFiles) List(ctx context.Context, at wire.Location) (wire.Listing, error) {
-	return f.shownFiles.List(f.context(ctx), at)
+	return f.Files.List(f.context(ctx), at)
 }
 
 func (f modelFiles) Look(ctx context.Context, at wire.Location) (wire.Entry, error) {
-	return f.shownFiles.Look(f.context(ctx), at)
+	return f.Files.Look(f.context(ctx), at)
 }
 
 // Open is the beginning of a stream. What it says can be from before a change by the time it arrives.
 func (f modelFiles) Open(ctx context.Context, at wire.Location, seen wire.Entry, from int64) (s volume.Stream, e wire.Entry, err error) {
 	err = f.reads(ctx, "open", at, func() error {
-		s, e, err = f.shownFiles.Open(ctx, at, seen, from)
+		s, e, err = f.Files.Open(ctx, at, seen, from)
 		return err
 	})
 	if err != nil {
@@ -417,14 +452,14 @@ func (f modelFiles) Open(ctx context.Context, at wire.Location, seen wire.Entry,
 
 func (f modelFiles) Whole(ctx context.Context, at wire.Location, most int64) (text []byte, e wire.Entry, err error) {
 	err = f.reads(ctx, "whole", at, func() error {
-		text, e, err = f.shownFiles.Whole(ctx, at, most)
+		text, e, err = f.Files.Whole(ctx, at, most)
 		return err
 	})
 	return text, e, err
 }
 
 func (f modelFiles) reads(ctx context.Context, what string, at wire.Location, do func() error) error {
-	ctx, call := f.context(ctx), fmt.Sprintf("%s %s:%s", what, at.Connection, at.Path)
+	ctx, call := f.context(ctx), fmt.Sprintf("%s %s:%s", what, there, f.model.pathAt(at))
 	if err := f.model.request(ctx, call); err != nil {
 		return err
 	}
@@ -449,6 +484,10 @@ var between = []string{"after trash", "replace", "first", "after first", "second
 // request is the hook of the server. Many requests take a while, so that programs do something meanwhile, and some have no answer: those with
 // "after" in front have done their work all the same.
 func (m *volumeModel) request(ctx context.Context, call string) error {
+	call, isOurs := m.asKnown(call)
+	if !isOurs {
+		return nil
+	}
 	if strings.HasPrefix(call, "mode ") { // the clock stands still otherwise, and nobody could say what was first
 		time.Sleep(time.Millisecond)
 	}
@@ -521,7 +560,7 @@ func (m *volumeModel) tells() {
 
 // remembers notes what the server has. The caller holds the lock of the files.
 func (m *volumeModel) remembers() {
-	for path, d := range m.files.servers[there].files {
+	for path, d := range m.server().files {
 		if m.hasModes && cmp.Or(d.mode, newMode) != secret && m.secrets[d.text] {
 			m.wrong("everybody can read %q at the server, at %s", d.text, path)
 		}
@@ -534,7 +573,7 @@ func (m *volumeModel) remembers() {
 		if m.hidesSizes && d.upload == "" {
 			m.hadAt[path][0] = time.Now()
 		}
-		if m.hadAt[path][int64(len(d.text))] = time.Now(); d.text != "" {
+		if m.hadAt[path][plainSize(d.text)] = time.Now(); d.text != "" {
 			m.hasHad[d.text] = true
 		}
 	}
@@ -577,7 +616,7 @@ func (m *volumeModel) run() {
 			m.t.Logf("the last steps:\n%s", strings.Join(m.log[max(0, len(m.log)-last):], "\n"))
 		}
 	}()
-	v := m.files.servers[there]
+	v := m.server()
 	m.say("%.2f of all requests take up to %v, and %.2f have no answer; the server keeps %v, and ignores case: %v", m.slow, m.longest, m.bad, v.timeStep, v.names.IgnoreCase)
 	m.checks()
 	for range 60 {
@@ -586,6 +625,9 @@ func (m *volumeModel) run() {
 		}
 		if m.random.IntN(m.endOnceIn) == 0 && m.canEnd {
 			m.restarts(m.random.IntN(3) > 0)
+		}
+		if m.lens != nil && m.random.IntN(6) == 0 {
+			m.visitsBeside()
 		}
 		if m.random.IntN(m.often) == 0 && m.isOpen {
 			m.visits()
@@ -652,6 +694,9 @@ func (m *volumeModel) ends() {
 			m.trouble = time.Now()
 		}
 		m.bad, m.files.servers[there].down = 0, nil
+		if v := m.files.servers[otherServer]; v != nil {
+			v.down = nil
+		}
 	})
 	for len(m.steps) > 0 && !m.t.Failed() { // the end of one can be the beginning of a dispute
 		m.hears(true)
@@ -673,7 +718,7 @@ func (m *volumeModel) ends() {
 	isTold := map[string]bool{} // the rests of uploads that nobody could delete, and somebody was told so
 	var partial []string
 	m.files.set(func() {
-		for path := range m.files.servers[there].files {
+		for path := range m.server().files {
 			if strings.Contains(path, ".partial") {
 				partial = append(partial, path)
 			}
@@ -685,7 +730,7 @@ func (m *volumeModel) ends() {
 	}
 	m.files.set(func() {
 		m.remembers()
-		v, kept := m.files.servers[there], map[string]bool{}
+		v, kept := m.server(), map[string]bool{}
 		for path, d := range v.files {
 			if kept[d.text] = true; strings.Contains(path, ".partial") {
 				if isTold[path] {
@@ -720,7 +765,7 @@ func (m *volumeModel) ends() {
 	})
 	texts := map[string]bool{}
 	m.files.set(func() {
-		for _, d := range m.files.servers[there].files {
+		for _, d := range m.server().files {
 			texts[d.text] = true
 		}
 	})
@@ -738,6 +783,7 @@ func (m *volumeModel) ends() {
 			m.wrong("nobody was told that a version is called %q now", name)
 		}
 	}
+	m.isBesideThere()
 	m.clean(m.t)
 	if n := m.spool.Opened(); n != 0 && !m.hasCrashed {
 		m.wrong("%d files of the spool are still open", n)
@@ -854,7 +900,7 @@ func (m *volumeModel) hasTwins() bool {
 
 // hasTrouble reports whether a request had no answer since a moment, or in the last minutes before it.
 func (m *volumeModel) hasTrouble(since time.Time) (has bool) {
-	if m.Shut(at(there, "")) != nil {
+	if m.Shut(m.place("")) != nil {
 		return true
 	}
 	// After a step has waited in vain, the core leaves the folder alone, also before this test has heard of the end.
@@ -881,7 +927,7 @@ func (m *volumeModel) begin(s *modelStep, call func(ctx context.Context) error) 
 
 // isSending reports whether the queue is at work with a version for a path.
 func (m *volumeModel) isSending(path string) bool {
-	return m.count("SELECT count(*) FROM uploads WHERE target_path = ?", path) != 0
+	return m.count("SELECT count(*) FROM uploads WHERE target_path = ?", m.place(path).Path) != 0
 }
 
 // meets counts the requests about a file that are on their way while a program does something with it.
@@ -1001,10 +1047,19 @@ func (m *volumeModel) findsOut(s *modelStep) bool {
 		}
 	}
 	switch {
+	case len(before) == 0 && len(after) == 0 && len(s.paths) == 2 && m.disk[s.paths[0]] == nil:
+		// A crash has cut off what was being written there, so it says nothing that it is gone. What is at the new place was there before.
+		m.say("“%s” had nothing to rename any more", s.what)
+		m.hasDone(s, false)
 	case len(before) == 0 && len(after) == 0: // another step is at work there too, so only the server can say it
-		isThere := m.count("SELECT count(*) FROM changes WHERE path = ? AND state IN ('open', 'settling', 'queued', 'failed')", s.paths[0]) > 0
+		isThere := m.count("SELECT count(*) FROM changes WHERE path = ? AND state IN ('open', 'settling', 'queued', 'failed')", m.place(s.paths[0]).Path) > 0
 		m.files.set(func() {
-			_, isAtServer := m.files.servers[there].entry(s.paths[0])
+			_, isAtServer := m.entryAt(s.paths[0])
+			for _, other := range m.inFlux(s.paths[0]) { // what somebody has saved there after the rename says nothing about it
+				if d := m.server().files[s.paths[0]]; other.visit != nil && !other.visit.isThere && other.paths[0] == s.paths[0] && d != nil && d.text == other.visit.is.text {
+					isAtServer = false
+				}
+			}
 			isThere = isThere || isAtServer
 		})
 		m.say("“%s” has left something at its place: %v", s.what, isThere)
@@ -1016,6 +1071,9 @@ func (m *volumeModel) findsOut(s *modelStep) bool {
 	case len(after) == 0:
 		m.say("“%s” has happened", s.what)
 		m.hasDone(s, true)
+	case m.isTakenAgain(s):
+		m.say("“%s” has happened, and a version has got that name since", s.what)
+		m.hasDone(s, true)
 	case m.staysBehind(s):
 	default:
 		m.wrong("“%s” has happened in part: %q, or %q", s.what, before, after)
@@ -1024,15 +1082,29 @@ func (m *volumeModel) findsOut(s *modelStep) bool {
 	return true
 }
 
-// keepsOnlyTheNew is for a file that programs still find after a deletion without an answer. What they have written since the beginning can be all that is
-// left of it, so a crash does not bring back the version before that.
+// isTakenAgain is for the deletion of a file with the name of a conflict. As soon as it has happened, the next version for which somebody else is in the
+// way can get that name.
+func (m *volumeModel) isTakenAgain(s *modelStep) (is bool) {
+	for _, other := range m.steps {
+		if t := m.disk[other.paths[0]]; len(s.paths) == 1 && other.visit != nil && isBeside(s.paths[0], other.paths[0]) && t != nil {
+			m.files.set(func() {
+				d := m.server().files[s.paths[0]]
+				is = is || d != nil && d.text == t.text && m.disk[s.paths[0]] != nil && m.disk[s.paths[0]].text != d.text
+			})
+		}
+	}
+	return is
+}
+
+// keepsOnlyTheNew is for a file that programs still find after a deletion or a rename without an answer. What they have written since the beginning
+// can be all that is left of it, so a crash does not bring back the version before that.
 func (m *volumeModel) keepsOnlyTheNew(path string) {
 	t := m.disk[path]
 	if c, _ := m.changeAt(path); t == nil || t.kind != wire.File || t.whole == nil || c.Whole != 0 {
 		return
 	}
 	m.files.set(func() {
-		if d := m.files.servers[there].files[path]; d == nil || d.text != t.whole.text {
+		if d := m.server().files[path]; d == nil || d.text != t.whole.text {
 			t.whole = nil
 		}
 	})
@@ -1045,7 +1117,7 @@ func (m *volumeModel) staysBehind(s *modelStep) (is bool) {
 		return false
 	}
 	var d *data
-	m.files.set(func() { d = m.files.servers[there].files[s.paths[1]] })
+	m.files.set(func() { d = m.server().files[s.paths[1]] })
 	if d == nil {
 		return false
 	}
@@ -1057,6 +1129,7 @@ func (m *volumeModel) staysBehind(s *modelStep) (is bool) {
 	m.met.meets("what was written after a rename without an answer has the old name")
 	m.steps = slices.DeleteFunc(m.steps, func(other *modelStep) bool { return other == s })
 	m.disk = now
+	m.keepsOnlyTheNew(s.paths[0])
 	return true
 }
 
@@ -1115,6 +1188,7 @@ func (m *volumeModel) differences(d modelDisk, s *modelStep) (all []string) {
 // shows returns everything that a volume lists, and what it says to a question about each name. The paths are those of the server.
 func (m *volumeModel) shows(i int, d modelDisk) (listed, looked map[string]volume.Node, err error) {
 	for range 5 { // one of the questions can wait for a list that is on its way already, and then the answers before it are older than those after it
+		synctest.Wait() // a rename that has waited for the same list can go on right now, and half of it would be here and the other half there
 		began := time.Now()
 		if listed, looked, err = m.showsAtOnce(i, d); err != nil {
 			break
@@ -1141,22 +1215,22 @@ func (m *volumeModel) shows(i int, d modelDisk) (listed, looked map[string]volum
 func (m *volumeModel) showsAtOnce(i int, d modelDisk) (listed, looked map[string]volume.Node, err error) {
 	listed, looked = map[string]volume.Node{}, map[string]volume.Node{}
 	var folders func(n volume.Node) error
-	v, top := m.views[i], m.tops[i]
+	v := m.views[i]
 	folders = func(n volume.Node) error {
 		all, err := v.List(m.t.Context(), n)
-		if wire.CodeOf(err) == wire.CodePathNotFound && len(m.inFlux(join(top, n.Path))) > 0 {
+		if wire.CodeOf(err) == wire.CodePathNotFound && len(m.inFlux(m.outOfView(i, n.Path))) > 0 {
 			return nil // a list from before still has it
 		} else if err != nil {
 			return fmt.Errorf("the list of %q: %w", n.Path, err)
 		}
 		names := map[string]bool{}
 		for path := range d {
-			if dir, name := split(path); dir == strings.TrimSuffix(join(top, n.Path), "/") {
+			if dir, name := split(path); dir == strings.TrimSuffix(m.outOfView(i, n.Path), "/") {
 				names[name] = true
 			}
 		}
 		for _, one := range all {
-			path := join(top, one.Path)
+			path := m.outOfView(i, one.Path)
 			if _, isTwice := listed[path]; isTwice {
 				return fmt.Errorf("%s is in the list twice", path)
 			}
@@ -1169,7 +1243,7 @@ func (m *volumeModel) showsAtOnce(i int, d modelDisk) (listed, looked map[string
 			} else if err != nil {
 				return fmt.Errorf("a look at %q in %q: %w", name, n.Path, err)
 			}
-			looked[join(top, is.Path)] = is
+			looked[m.outOfView(i, is.Path)] = is
 		}
 		for _, one := range all {
 			if one.Kind == wire.Folder {
@@ -1180,7 +1254,11 @@ func (m *volumeModel) showsAtOnce(i int, d modelDisk) (listed, looked map[string
 		}
 		return nil
 	}
-	return listed, looked, folders(v.Root())
+	root, err := m.root(i)
+	if err != nil {
+		return nil, nil, err
+	}
+	return listed, looked, folders(root)
 }
 
 // isIn reports whether a volume shows a path.
@@ -1221,7 +1299,7 @@ func (m *volumeModel) checks() {
 	for i, v := range m.views { // before anybody asks for a list, because the kernel asks for this without one
 		for path, t := range m.disk {
 			if n, isKnown := m.nodes[i][t]; isKnown && t.kind == wire.File && m.isIn(i, path) && len(m.inFlux(path)) == 0 {
-				n.Path = strings.TrimPrefix(strings.TrimPrefix(path, m.tops[i]), "/")
+				n.Path = m.inView(i, path)
 				if now := v.Now(n); !t.hasSize(now.Size) || now.MTime == nil || !now.MTime.Equal(t.time) {
 					m.wrong("Now says %d bytes and %v for %s, and the disk has %v", now.Size, now.MTime, path, t)
 				}
@@ -1230,7 +1308,7 @@ func (m *volumeModel) checks() {
 	}
 	for _, h := range m.open {
 		if n := h.Node(); h.how.Write && n.Size != int64(len(h.thing.text)) {
-			m.wrong("an open file has %d bytes, and on the disk it has %v", n.Size, h.thing)
+			m.wrong("%v has %d bytes open, and on the disk it has %v", h, n.Size, h.thing)
 		}
 	}
 	for i := range m.views {
@@ -1292,7 +1370,9 @@ func (m *volumeModel) checks() {
 			}
 			m.numbers[n.File] = t
 			if t.kind == wire.File && (path == m.last || m.random.IntN(4) == 0) {
-				if text, err := m.content(i, n); m.allows(err, time.Now()) {
+				if text, err := m.content(i, n); t.isDamaged() && err != nil && wire.CodeOf(err) == wire.CodeRemoteError {
+					m.met.meets("nobody can read a damaged file")
+				} else if m.allows(err, time.Now()) {
 					m.met.meets("nobody can look")
 				} else if err != nil || text != t.text {
 					m.wrong("volume %d: %s has %q (%v), and the disk has %v", i, path, text, err, t)
@@ -1316,7 +1396,7 @@ func (m *volumeModel) isArriving(path string, n volume.Node) (is bool) {
 		return false
 	}
 	m.files.set(func() {
-		e, isThere := m.files.servers[there].entry(path)
+		e, isThere := m.entryAt(path)
 		is = isThere && e.Kind == n.Kind && (e.Kind == wire.Folder || e.Size == nil || *e.Size == n.Size)
 	})
 	if is {
@@ -1327,7 +1407,7 @@ func (m *volumeModel) isArriving(path string, n volume.Node) (is bool) {
 
 // content reads a file, for a program that nobody can name. After changed it looks once more, as the kernel does.
 func (m *volumeModel) content(i int, n volume.Node) (string, error) {
-	path := join(m.tops[i], n.Path)
+	path := m.outOfView(i, n.Path)
 	f, err := m.views[i].Open(m.t.Context(), n)
 	for tries := 1; wire.CodeOf(err) == wire.CodeChanged && err != nil && tries < 3; tries++ {
 		if tries == 2 {
@@ -1357,7 +1437,7 @@ func (m *volumeModel) content(i int, n volume.Node) (string, error) {
 func (m *volumeModel) changeAt(path string) (c changes.Change, isThere bool) {
 	m.t.Helper()
 	m.do(func(tx *sql.Tx) (err error) {
-		c, isThere, err = changes.At(tx, at(there, path))
+		c, isThere, err = changes.At(tx, m.place(path))
 		return err
 	})
 	return c, isThere && c.Newest() != 0
