@@ -1346,8 +1346,10 @@ func forgettable(tx *sql.Tx, f wire.ForgetTrash) ([]trashRow, error) {
 		return nil, err
 	}
 	if f.Missing {
-		// What can also be at another place is not missing.
-		rows = slices.DeleteFunc(rows, func(e trashRow) bool { return e.problem.Code != wire.CodePathNotFound || doubts.about(e) != nil })
+		// What can also be at another place is not missing, and nor is what the server has perhaps only hidden.
+		rows = slices.DeleteFunc(rows, func(e trashRow) bool {
+			return e.problem.Code != wire.CodePathNotFound || e.isHidden || doubts.about(e) != nil
+		})
 	}
 	askers, err := findAskers(tx, rows)
 	if err != nil {

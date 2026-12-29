@@ -678,3 +678,8 @@
 - **Done:** every change of a problem keeps that note now, also in three other places that had the same fault. Before one file is deleted in a bucket with versions, filebridge says 7 requests and not 6, because the last correction has added a list.
 - **Result:** `TestHiddenOriginalStaysHidden` and the longer `TestEraseWhatWasHiddenBeforeARefusal` fail without each part of it. `TestSizeCountsTheRequests` compares the number with what is really sent.
 - **Files:** `internal/queue/{original,doubts}.go`, `internal/rcl/transfer/store.go`
+
+## 2026-12-29 19:01 — What is perhaps only hidden is not missing
+- **Found** by the review of the entry above: whoever takes everything off the list that is missing goes by the last problem alone. If a file that is perhaps only hidden ever got that problem, it would leave the list although the bucket still has it. No step writes that today.
+- **Done:** such an entry stays, whatever its last problem says. `TestHiddenFileIsNotMissing` fails without that.
+- **Files:** `internal/queue/erase.go`
