@@ -266,7 +266,7 @@ func (s *Service) needNamedFolder(ctx context.Context, r *run, t transfer) error
 	if t.target.Path == "" {
 		return nil
 	}
-	_, err := s.folderFor(ctx, t.n, t.target, func() (string, error) {
+	_, err := s.folderFor(ctx, t.n, t.target, func(string) {}, func() (string, error) {
 		isThere, err := s.hasFolder(ctx, r, t.target)
 		if err == nil && !isThere {
 			err = aboutTarget(wire.Errorf(wire.CodePathNotFound, "%s, so make it first", message(NoFolder(t.target.Path))))

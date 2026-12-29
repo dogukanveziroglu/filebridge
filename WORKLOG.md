@@ -860,3 +860,33 @@
 - **Result** The new cases failed before the corrections. All 39 tests of opening files passed. The focused queue, upload and WebDAV tests passed with the race detector. Go vet passed.
 - **Files** `internal/queue/{copy,files,visit_test,fake_test}.go`, `internal/rcl/transfer/{open,open_test,upload,direct_test}.go`.
 - **Next** Test the Linux mount with the updated queue and reader. A provider may need one more request to check a short file.
+
+## 2026-12-29 23:04 — An error after a server was restarted
+- **Found:** `TestReadAfterARestart/smb` failed once on a busy computer with "connection error: EOF". After a restart of a server, each of the connections that rclone keeps turns out to be dead with the next question. A question went on for as many times as there were connections at its beginning. But a stream that has just ended can put one more back after that, and then the user saw an error although the server was there.
+- **Done:** the question goes on until it has opened a connection of its own, for at most 20 dead ones.
+- **Result:** `TestAskAgain` has the case and fails without it. The test with the restart passes 8 times.
+- **Files:** `internal/rcl/dead.go`
+
+## 2026-12-29 23:07 — One more empty folder that stayed in the trash
+- **Found:** `TestDeleteWhileTheTrashIsEmptied` failed once on a busy computer. For the user, a deletion is over as soon as that is written down, and its step is still on the list for a moment. If the thing was deleted for good just then, the empty folder was left to that step, which never looked again.
+- **Done:** that step looks again at its end if somebody has left the folder to it.
+- **Result:** `TestFolderOfAStepThatIsAboutToEnd` fails without it. All tests of the queue pass.
+- **Files:** `internal/queue/{schedule,trash}.go`
+
+## 2026-12-29 23:16 — Deleting for good over SFTP that stopped in the middle
+- **Found:** `TestCancelledWhileTheServerIsDeleting` failed now and then. Before the engine deletes something for good over SFTP, it takes the rights of others away from the folder in the trash. If a look at that folder was on its way at this moment, its answer had the old rights and was taken for a folder that somebody had exchanged. The whole deletion stopped, and what it had not touched could not be put back.
+- **Done:** an answer is compared only with what was known before the question.
+- **Result:** `TestEraseLooksWhileTheTrashIsClosed` failed 5 of 5 times and passes 100 of 100 times. It also shows that a folder that is really exchanged at this moment is still found.
+- **Files:** `internal/rcl/transfer/erase_sftp.go`
+
+## 2026-12-29 23:35 — The look at the trash, once more
+- **Found** in the review: with the correction above, a look that began before the trash was closed was compared with nothing. If somebody put another folder in its place in just that moment, a single file of the same name could be deleted there.
+- **Done:** if the trash was closed during a look, the engine looks again.
+- **Result:** `TestEraseLooksWhileTheTrashIsClosed` has this case too, and the file is lost without it.
+- **Files:** `internal/rcl/transfer/erase_sftp.go`
+
+## 2026-12-29 23:50 — The empty folder in the trash, once more
+- **Found** in the review: a step to which the empty folder was left looked for it twice, if it had taken the folder away before its end. Between the two, the next step of the same transfer could have made the folder again, and then lost it.
+- **Done:** a step looks once. And whoever gets a folder in the trash says that it uses the folder before the next one has its turn there. There was a moment in which nobody seemed to use it.
+- **Result:** `TestFolderThatIsMadeAgain` and `TestFolderIsUsedBeforeTheNextTurn` fail without it. All tests of the queue pass.
+- **Files:** `internal/queue/trash.go`

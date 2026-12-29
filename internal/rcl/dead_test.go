@@ -41,7 +41,8 @@ func TestAskAgain(t *testing.T) {
 		"it is off":                      {[]int{3, 2, 1, 0}, []error{ended}, 4},
 		"it is off, and others ask too":  {[]int{8, 4, 0, 0, 0, 0, 0, 0, 0}, []error{ended}, 3},
 		"it is back, and others ask too": {[]int{8, 0}, []error{ended, nil}, 2},
-		"others leave theirs":            {[]int{2, 2, 2, 2}, []error{ended}, 3},
+		"others leave theirs":            {[]int{2, 2, 2, 2}, []error{ended}, maxDead + 1},
+		"some come back late":            {[]int{1, 3, 2, 1, 0}, []error{ended, ended, ended, ended, nil}, 5},
 		"no old connection":              {[]int{0, 0}, []error{ended}, 1},
 		"an answer":                      {[]int{3, 3}, []error{refused}, 1},
 	} {

@@ -22,12 +22,13 @@ import (
 //
 // Questions that are asked at the same time share these connections. One that finds none opens its own, and what comes of that is the
 // answer. If the server is off or full, asking on would only keep the user waiting, and hide the reason behind the time limit. If
-// another question takes the last connection right after this one has looked, this one asks once more than it should. How many there
-// were at the beginning is the end of that.
+// another question takes the last connection right after this one has looked, this one asks once more than it should. And whoever has used a
+// connection until now, such as a stream that has just ended, can still put it back meanwhile. So how many there were at the beginning says
+// nothing about the end: it comes after maxDead.
 func askAgain(ctx context.Context, o *opening, ask func() error) error {
-	for old := inPool(o); ; old-- {
+	for dead := 0; ; dead++ {
 		opensOne := inPool(o) == 0
-		if err := ask(); err == nil || ctx.Err() != nil || old <= 0 || opensOne || !hasEnded(err) {
+		if err := ask(); err == nil || ctx.Err() != nil || dead == maxDead || opensOne || !hasEnded(err) {
 			return err
 		}
 	}
