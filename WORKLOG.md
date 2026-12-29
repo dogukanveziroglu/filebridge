@@ -860,3 +860,9 @@
 - **Result** The new cases failed before the corrections. All 39 tests of opening files passed. The focused queue, upload and WebDAV tests passed with the race detector. Go vet passed.
 - **Files** `internal/queue/{copy,files,visit_test,fake_test}.go`, `internal/rcl/transfer/{open,open_test,upload,direct_test}.go`.
 - **Next** Test the Linux mount with the updated queue and reader. A provider may need one more request to check a short file.
+
+## 2026-12-29 23:04 — An error after a server was restarted
+- **Found:** `TestReadAfterARestart/smb` failed once on a busy computer with "connection error: EOF". After a restart of a server, each of the connections that rclone keeps turns out to be dead with the next question. A question went on for as many times as there were connections at its beginning. But a stream that has just ended can put one more back after that, and then the user saw an error although the server was there.
+- **Done:** the question goes on until it has opened a connection of its own, for at most 20 dead ones.
+- **Result:** `TestAskAgain` has the case and fails without it. The test with the restart passes 8 times.
+- **Files:** `internal/rcl/dead.go`
