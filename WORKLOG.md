@@ -890,3 +890,13 @@
 - **Done:** a step looks once. And whoever gets a folder in the trash says that it uses the folder before the next one has its turn there. There was a moment in which nobody seemed to use it.
 - **Result:** `TestFolderThatIsMadeAgain` and `TestFolderIsUsedBeforeTheNextTurn` fail without it. All tests of the queue pass.
 - **Files:** `internal/queue/trash.go`
+## 2026-12-29 20:37 — What the second reviewer found in moving and deleting in object stores
+- **Notes:** eight, and all were right. The ones that matter most:
+  - If the answer of the engine broke off while it counted, a command took that for "nothing is copied" and began without the question.
+  - The number of requests for the first file was taken for all others, although each part of a large file is a request: ten files of 512 GiB behind a small one counted as 165 requests and not as 10,455, so nobody was asked.
+  - How long a bucket keeps something was counted from the end of a deletion. For a folder that takes two days, the trash showed a day that was two days too late. It counts from the first file now, and a rule with a fixed date is no longer rounded up.
+  - If somebody cancelled at the moment of the last error, the reason was written nowhere.
+- **The manual** says now who asks before many copies: the screens, and a command that can ask. A script gets no question, and neither does putting something back.
+- **Left:** if a service says the sizes of some files and leaves out those of others, an empty file can still stand for one of those.
+- **Result:** each correction of the program has a test that fails without it.
+- **Files:** `cmd/filebridge/{size,mv}.go`, `internal/queue/{relocate,replace,plan,trash}.go`, `internal/rcl/transfer/store_s3.go`, `ui/src/screens/files/sizes.ts`, `README.md`

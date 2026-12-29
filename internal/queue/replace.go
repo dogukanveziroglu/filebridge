@@ -705,8 +705,10 @@ func (s *Service) doubtful(tx *sql.Tx, t transfer, u upload, row trashRow, err e
 		rest = takeBack(u)
 	}
 	s.log.Warn("nobody knows whether a file was replaced", "transfer", t.id, "target", u.Target.Path, "old", row.place, "error", err)
-	if t.state == cancelled { // whose files nobody looks at any more
-		if err := warn(tx, t.n, mostWarnings, "Nobody knows "+where+"."); err != nil {
+	if isUnseen, err := nobodyLooks(tx, u.transfer); err != nil {
+		return err
+	} else if isUnseen {
+		if err := warn(tx, u.transfer, mostWarnings, "Nobody knows "+where+"."); err != nil {
 			return err
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"math"
 	"strings"
 	"time"
 
@@ -181,8 +182,14 @@ func (c *realCore) Check(ctx context.Context, id string) (wire.Check, error) {
 		check.Warnings = append(check.Warnings, refusal(err).Message)
 	case err == nil && !listsBuckets(known): // where each bucket can have another way
 		check.Trash, check.Conditions = store.Way, c.objects.Conditions(id, anyName)
-		if store.Way == wire.WayVersions || store.Days != nil && *store.Days > 0 {
-			check.Days = store.Days
+		days := store.Days
+		if !store.Date.IsZero() {
+			if left := max(1, int(math.Ceil(time.Until(store.Date).Hours()/24))); days == nil || *days == 0 || left < *days {
+				days = &left
+			}
+		}
+		if store.Way == wire.WayVersions || days != nil && *days > 0 {
+			check.Days = days
 		}
 		if store.Way == wire.WayCopy && store.Days == nil { // which is not the same as no rule
 			check.Warnings = append(check.Warnings, "The rules of the bucket may delete what is in the trash, and nobody could read them (s3:GetLifecycleConfiguration).")

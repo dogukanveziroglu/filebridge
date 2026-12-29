@@ -295,6 +295,7 @@ func TestCheckSaysHowThingsAreDeleted(t *testing.T) {
 	c.Service = connection.New(d.connections, servers, catalog.Catalog{}, quiet{})
 	c.queue = d.idleQueue(t)
 	thirty, never, no := 30, 0, false
+	soon := time.Now().Add(6*24*time.Hour + 12*time.Hour)
 	option := &queue.Refused{Err: wire.Errorf(wire.CodeCannotMove, "an option is in the way")}
 	for name, test := range map[string]struct {
 		connection string
@@ -302,11 +303,15 @@ func TestCheckSaysHowThingsAreDeleted(t *testing.T) {
 		err        error
 		want       wire.Check
 	}{
-		"for some time":       {"c_bucket", queue.Store{Way: wire.WayVersions, Days: &thirty}, nil, wire.Check{Trash: wire.WayVersions, Days: &thirty}},
-		"without an end":      {"c_bucket", queue.Store{Way: wire.WayVersions, Days: &never}, nil, wire.Check{Trash: wire.WayVersions, Days: &never}},
-		"with secret rules":   {"c_bucket", queue.Store{Way: wire.WayVersions}, nil, wire.Check{Trash: wire.WayVersions}},
-		"by copy, with rules": {"c_bucket", queue.Store{Way: wire.WayCopy, Days: &thirty}, nil, wire.Check{Trash: wire.WayCopy, Days: &thirty}},
-		"by copy":             {"c_bucket", queue.Store{Way: wire.WayCopy, Days: &never}, nil, wire.Check{Trash: wire.WayCopy}},
+		"for some time":               {"c_bucket", queue.Store{Way: wire.WayVersions, Days: &thirty}, nil, wire.Check{Trash: wire.WayVersions, Days: &thirty}},
+		"without an end":              {"c_bucket", queue.Store{Way: wire.WayVersions, Days: &never}, nil, wire.Check{Trash: wire.WayVersions, Days: &never}},
+		"with secret rules":           {"c_bucket", queue.Store{Way: wire.WayVersions}, nil, wire.Check{Trash: wire.WayVersions}},
+		"by copy, with rules":         {"c_bucket", queue.Store{Way: wire.WayCopy, Days: &thirty}, nil, wire.Check{Trash: wire.WayCopy, Days: &thirty}},
+		"by copy, until a day":        {"c_bucket", queue.Store{Way: wire.WayCopy, Days: &never, Date: soon}, nil, wire.Check{Trash: wire.WayCopy, Days: new(7)}},
+		"by copy, and a day is first": {"c_bucket", queue.Store{Way: wire.WayCopy, Days: &thirty, Date: soon}, nil, wire.Check{Trash: wire.WayCopy, Days: new(7)}},
+		"by copy, and a day is later": {"c_bucket", queue.Store{Way: wire.WayCopy, Days: new(3), Date: soon}, nil, wire.Check{Trash: wire.WayCopy, Days: new(3)}},
+		"by copy, since a day":        {"c_bucket", queue.Store{Way: wire.WayCopy, Days: &never, Date: time.Unix(1, 0)}, nil, wire.Check{Trash: wire.WayCopy, Days: new(1)}},
+		"by copy":                     {"c_bucket", queue.Store{Way: wire.WayCopy, Days: &never}, nil, wire.Check{Trash: wire.WayCopy}},
 		"by copy, with secret rules": {"c_bucket", queue.Store{Way: wire.WayCopy}, nil, wire.Check{Trash: wire.WayCopy, Warnings: []string{"slow",
 			"The rules of the bucket may delete what is in the trash, and nobody could read them (s3:GetLifecycleConfiguration)."}}},
 		"an option": {"c_bucket", queue.Store{}, option, wire.Check{Trash: wire.WayNone, Warnings: []string{"slow", "an option is in the way"}}},

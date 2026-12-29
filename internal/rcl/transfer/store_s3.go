@@ -1712,7 +1712,7 @@ type rule struct {
 		Prefix string
 		And    struct{ Prefix string }
 	}
-	// Expiration is of what can be seen. After its Date, that goes within a day.
+	// Expiration is of what can be seen. After its Date, that goes within a day, also what comes later.
 	Expiration struct {
 		Days int
 		Date time.Time
@@ -1723,9 +1723,9 @@ type rule struct {
 }
 
 // days returns after how many days the rules can delete what is at a key, or below it: 0 if they never do, and nil if nobody
-// knows them. isHidden says that it is behind a marker there. An answer of the service counts for an hour, also that this key
-// may not read them, but not an error.
-func (s *bucket) days(ctx context.Context, key string, isHidden bool) (*int, error) {
+// knows them. date is from when on others delete all of that, see queue.Store. isHidden says that it is behind a
+// marker there. An answer of the service counts for an hour, also that this key may not read them, but not an error.
+func (s *bucket) days(ctx context.Context, key string, isHidden bool) (days *int, date time.Time, err error) {
 	state := s.shared()
 	state.mu.Lock()
 	rules, isDenied, isOld := state.rules, state.isRulesDenied, !state.hasRules || time.Since(state.rulesRead) > time.Hour
@@ -1735,7 +1735,7 @@ func (s *bucket) days(ctx context.Context, key string, isHidden bool) (*int, err
 		_, err := send(ctx, answersWithin, s.s3.Client.GetBucketLifecycleConfiguration, &s3.GetBucketLifecycleConfigurationInput{Bucket: &s.name}, answer.use)
 		// By copy, nobody waits for a server that has no good answer to this.
 		if isPassing(err) && (isHidden || ctx.Err() != nil) {
-			return nil, err
+			return nil, date, err
 		}
 		var all struct {
 			XMLName xml.Name `xml:"LifecycleConfiguration"`
@@ -1746,7 +1746,7 @@ func (s *bucket) days(ctx context.Context, key string, isHidden bool) (*int, err
 		}
 		isDenied = isForbidden(err)
 		if err != nil && !isDenied && outcomeOf(err) != isMissing && !isUnknown(err) {
-			return nil, nil
+			return nil, date, nil
 		}
 		rules = all.Rule
 		state.mu.Lock()
@@ -1754,7 +1754,7 @@ func (s *bucket) days(ctx context.Context, key string, isHidden bool) (*int, err
 		state.mu.Unlock()
 	}
 	if isDenied {
-		return nil, nil
+		return nil, date, nil
 	}
 	shortest := 0
 	for _, r := range rules {
@@ -1763,11 +1763,10 @@ func (s *bucket) days(ctx context.Context, key string, isHidden bool) (*int, err
 			continue
 		}
 		after := []int{r.Expiration.Days}
-		switch {
-		case isHidden:
+		if from := r.Expiration.Date; isHidden {
 			after = []int{r.NoncurrentVersionExpiration.NoncurrentDays, r.DelMarkerExpiration.Days}
-		case !r.Expiration.Date.IsZero():
-			after = append(after, max(1, int(time.Until(r.Expiration.Date)/(24*time.Hour))+1))
+		} else if !from.IsZero() && (date.IsZero() || from.Before(date)) {
+			date = from
 		}
 		for _, days := range after {
 			if days > 0 && (shortest == 0 || days < shortest) {
@@ -1775,7 +1774,7 @@ func (s *bucket) days(ctx context.Context, key string, isHidden bool) (*int, err
 			}
 		}
 	}
-	return &shortest, nil
+	return &shortest, date, nil
 }
 
 // putFolder makes the marker of a folder. The error is queue.ErrExists if it is there already.

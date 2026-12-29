@@ -1314,8 +1314,10 @@ func (s *Service) giveUp(r *run, t transfer, it item, u upload, err error, more 
 		if err := tx.QueryRow("SELECT coalesce(max(n), -1) FROM trash").Scan(&it.seen.Last); err != nil {
 			return err
 		}
-		if t.state == cancelled { // whose files nobody looks at any more
-			if err := warn(tx, t.n, mostWarnings, fmt.Sprintf("Nobody knows whether %q was moved. Look for it %s.", shown(u.Source), u.whereToLook())); err != nil {
+		if isUnseen, err := nobodyLooks(tx, u.transfer); err != nil {
+			return err
+		} else if isUnseen {
+			if err := warn(tx, u.transfer, mostWarnings, fmt.Sprintf("Nobody knows whether %q was moved. Look for it %s.", shown(u.Source), u.whereToLook())); err != nil {
 				return err
 			}
 		}

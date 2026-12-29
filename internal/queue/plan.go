@@ -935,6 +935,13 @@ func warn(tx *sql.Tx, transfer int64, most int, warning string) error {
 	return exec(tx, sqlf("UPDATE transfers SET warnings = ? WHERE n = ?", packJSON(append(t.warnings, warning)), transfer))
 }
 
+// nobodyLooks reports whether nobody looks at the items of a transfer any more, because it was cancelled or removed. That can
+// have happened since the step has read the transfer.
+func nobodyLooks(tx *sql.Tx, transfer int64) (bool, error) {
+	isSeen, err := has(tx, "SELECT 1 FROM transfers WHERE n = ? AND state <> 'cancelled'", transfer)
+	return !isSeen, err
+}
+
 // unwarn takes back a warning that is not true any more. One that is not in the list was only counted.
 func unwarn(tx *sql.Tx, transfer int64, warning string) error {
 	t, err := transferByNumber(tx, transfer)

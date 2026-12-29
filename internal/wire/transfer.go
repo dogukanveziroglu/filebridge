@@ -226,8 +226,8 @@ type TrashEntry struct {
 	Size       *int64     `json:"size"` // of a file, or of all files in a thing that was counted: the original of a move to another connection, or a folder of an object store
 	DeletedAt  time.Time  `json:"deleted_at"`
 	Transfer   string     `json:"transfer"` // the id of the transfer that has put it there, or ""
-	// Until is when the rules of the bucket can delete it for good. It is null if there is no such rule, or, with
-	// UntilUnknown, if nobody may read them.
+	// Until is when the rules of the bucket can delete it for good, or the first file of a folder. It is null if there is no
+	// such rule, or, with UntilUnknown, if nobody may read them.
 	Until        *time.Time `json:"until"`
 	UntilUnknown bool       `json:"until_unknown"`
 	// Objects is how many there are in a thing of an object store. It is null, like Size, if nobody knows how much of the

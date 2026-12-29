@@ -310,7 +310,7 @@ type upload struct {
 	phase   Phase
 	kind    string
 	objects *int64
-	days    *int // as in Store, for a deletion; not in the database
+	rules   Store // for a deletion, see rulesOf; not in the database
 	// last is the highest number in the table trash when the move was given up, or 0 if that has never happened. If it has,
 	// what is at the old place now need not have gone along, see namesakes. doubt is the number of the doubt about it.
 	last, doubt int64

@@ -6,10 +6,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -994,6 +996,94 @@ func TestStoreSaysWhatStaysAfterACancellation(t *testing.T) {
 	})
 }
 
+// Somebody can also cancel, and take the transfer off the list, right before a step writes down that it has given up.
+func TestStoreSaysWhatStaysIfSomebodyCancelsJustThen(t *testing.T) {
+	for _, what := range []string{"delete", "rename", "put back"} {
+		for _, isRemoved := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s removed=%t", what, isRemoved), func(t *testing.T) {
+				eachWay(t, func(b *bench, v *server, way wire.Way) {
+					album(v)
+					v.kept["b/photos/a.jpg"] = what != "put back"
+					ids, done := make(chan string, 1), make(chan error, 1)
+					b.whenLogged("not all of it is gone from its old place", func() {
+						id := <-ids
+						_, err := b.Cancel(b.t.Context(), id)
+						if err == nil && isRemoved {
+							err = b.Remove(b.t.Context(), id)
+						}
+						done <- err
+					})
+					var id string
+					switch what {
+					case "delete":
+						id = b.remove(at(there, "b/photos")).ID
+					case "rename":
+						id = b.renameTo("b/photos", "pictures", "").ID
+					default:
+						deleted := b.finish(b.remove(at(there, "b/photos")).ID)
+						b.files.set(func() { v.kept["b/photos/a.jpg"], v.kept[b.entryPlace("b/photos")+"/a.jpg"] = true, true })
+						id = b.putBack(deleted.ID).ID
+					}
+					ids <- id
+					if err := <-done; err != nil {
+						b.t.Fatal(err)
+					}
+					time.Sleep(time.Hour)
+					if what != "rename" {
+						if e := b.entry("b/photos"); e.Problem == nil {
+							b.t.Errorf("got %+v", e)
+						}
+					}
+					if what != "delete" && !isRemoved { // or nobody is left who could read it
+						want := "All of "
+						if what == "put back" && way == wire.WayVersions {
+							want = "The bucket does not let this key bring "
+						}
+						if got := b.get(id).Warnings; len(got) != 1 || !strings.HasPrefix(got[0], want) {
+							b.t.Errorf("got %q, want %q", got, want)
+						}
+					}
+					b.wantNoRest("cancelled")
+				})
+			})
+		}
+	}
+}
+
+// Or the connection is deleted then, and with it all of its trash goes off the list. The deletion ends all the same.
+func TestStoreEndsWithoutItsEntry(t *testing.T) {
+	eachWay(t, func(b *bench, v *server, _ wire.Way) {
+		album(v)
+		v.kept["b/photos/a.jpg"] = true
+		b.whenLogged("not all of it is gone from its old place", func() {
+			if err := b.ForgetTrash(b.t.Context(), there); err != nil {
+				b.t.Error(err)
+			}
+		})
+		if tr := b.finish(b.remove(at(there, "b/photos")).ID); tr.Files.Failed != 1 || len(b.trash("")) != 0 {
+			b.t.Errorf("got %+v, %+v", tr.Files, b.trash(""))
+		}
+		b.wantNoRest("without the entry")
+	})
+}
+
+// whenLogged calls do as soon as there is a line with a text in the log. That comes right before a step writes the same down.
+func (b *bench) whenLogged(text string, do func()) {
+	b.log = slog.New(slog.NewTextHandler(lineWith{text, sync.OnceFunc(do)}, nil))
+}
+
+type lineWith struct {
+	text string
+	do   func()
+}
+
+func (l lineWith) Write(line []byte) (int, error) {
+	if strings.Contains(string(line), l.text) {
+		l.do()
+	}
+	return len(line), nil
+}
+
 var errRollback = errors.New("so that nothing changes")
 
 // Two things can have one place in the list: one was copied there, and the other is only behind its marker.
@@ -1132,6 +1222,147 @@ func TestStoreUntilAfterAnotherWay(t *testing.T) {
 				time.Sleep(time.Hour)
 				if e := b.entry("b/one.txt"); e.Way != wire.WayCopy || !e.UntilUnknown {
 					t.Errorf("got %+v", e)
+				}
+			})
+		})
+	}
+}
+
+// The days of a rule count for each object from the moment in which it got to the trash, and a large folder can take days. So
+// the list has the time of the first one. Another rule can have a fixed date, and that stays the same. The entry itself is as
+// old as its end: before that, nobody has seen it.
+func TestStoreUntilOfTheFirstObject(t *testing.T) {
+	const day, long = 24 * time.Hour, 2 * time.Hour
+	for _, test := range []struct {
+		name string
+		days *int // what the bucket says before another try, if there is one
+		then func(b *bench, id string)
+	}{
+		{"slow", nil, nil},
+		{"a crash", nil, func(b *bench, _ string) { b.crash() }},
+		{"cancelled", nil, func(b *bench, id string) {
+			if _, err := b.Cancel(b.t.Context(), id); err != nil {
+				b.t.Error(err)
+			}
+		}},
+		{"another try", new(7), nil},
+		{"another try, and a crash", new(7), func(b *bench, _ string) { b.crash() }},
+		{"another try with a shorter rule", new(30), nil},
+		{"another try with the first rule", new(0), nil},
+	} {
+		check := func(b *bench, v *server, way wire.Way, date time.Duration) {
+			t := b.t
+			album(v)
+			began, first := time.Now(), time.Time{}
+			if date != 0 {
+				v.date = began.Add(date)
+			}
+			b.files.before("after "+map[wire.Way]string{wire.WayCopy: "copy", wire.WayVersions: "hide"}[way]+" c_1:b/photos/", func() error {
+				b.files.set(func() {
+					if first.IsZero() {
+						first = time.Now()
+					}
+				})
+				return nil
+			})
+			v.days = new(7)
+			if test.days != nil {
+				v.days = test.days
+				v.kept["b/photos/f.jpg"] = true
+			}
+			release := b.hold(tooLate[way] + " c_1:b/photos/f.jpg")
+			id := b.remove(at(there, "b/photos")).ID
+			time.Sleep(long)
+			if test.days != nil {
+				release()
+				time.Sleep(time.Hour)
+				if it := one(t, b.items(id, "")); it.State != wire.ItemFailed {
+					t.Fatalf("got %+v", it)
+				}
+				b.files.set(func() { v.days = new(7); clear(v.kept) })
+				release = b.hold(tooLate[way] + " c_1:b/photos/f.jpg")
+				if _, err := b.Retry(t.Context(), id); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(long)
+			}
+			if test.then != nil {
+				test.then(b, id)
+			}
+			release()
+			ended := time.Now()
+			time.Sleep(time.Hour)
+			e := b.entry("b/photos")
+			b.files.set(func() {
+				from, to := began.Add(7*day), first.Add(7*day)
+				switch {
+				case date < 0: // such a rule deletes at once
+					from, to = began, first
+				case date > 0 && date < 7*day:
+					from, to = v.date, v.date
+				}
+				if e.Problem != nil || e.Until == nil || e.Until.Before(from.Truncate(time.Millisecond)) || e.Until.After(to) {
+					t.Errorf("the first object got there at %v, and the list says until %v, %+v, want %v to %v", first, e.Until, e.Problem, from, to)
+				}
+			})
+			if e.DeletedAt.Before(ended.Add(-time.Second)) {
+				t.Errorf("it was there at %v, and the list says %v", ended, e.DeletedAt)
+			}
+		}
+		t.Run(test.name, func(t *testing.T) {
+			eachWay(t, func(b *bench, v *server, way wire.Way) { check(b, v, way, 0) })
+			for name, date := range map[string]time.Duration{"a date since long": -100 * day, "a date meanwhile": long / 2, "a date before": 4*day + long/2, "a date after": 30 * day} {
+				t.Run(name, func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						b := newBench(t)
+						check(b, b.bucketed(wire.WayCopy), wire.WayCopy, date)
+					})
+				})
+			}
+		})
+	}
+}
+
+// If the first try has hidden nothing, everything gets to the trash with the next one, perhaps weeks later. But if an answer was
+// lost, nobody knows that.
+func TestStoreUntilAfterATryInVain(t *testing.T) {
+	const day = 24 * time.Hour
+	for _, test := range []struct {
+		call string
+		err  error
+		want time.Duration // after the first try, how much later the days begin
+	}{
+		{"hide", wire.Errorf(wire.CodeRemoteUnreachable, "no route"), 2 * day},
+		{"hide", errBadLuck, 2 * day},
+		{"after hide", wire.Errorf(wire.CodeRemoteTimeout, "no answer"), 0},
+	} {
+		t.Run(test.call+" "+string(wire.CodeOf(test.err)), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t)
+				v := b.bucketed(wire.WayVersions)
+				album(v)
+				v.days = new(7)
+				isOver := false
+				b.files.before(test.call+" c_1:b/photos/a.jpg", func() error {
+					if b.files.is(func() bool { return isOver }) {
+						return nil
+					}
+					return test.err
+				})
+				began := time.Now()
+				id := b.remove(at(there, "b/photos")).ID
+				time.Sleep(2 * day)
+				if it := one(t, b.items(id, "")); it.State != wire.ItemFailed {
+					t.Fatalf("got %+v", it)
+				}
+				b.files.set(func() { isOver = true })
+				if _, err := b.Retry(t.Context(), id); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(time.Hour)
+				e, from := b.entry("b/photos"), began.Add(test.want+7*day)
+				if e.Problem != nil || e.Until == nil || e.Until.Before(from.Truncate(time.Millisecond)) || e.Until.After(from.Add(time.Minute)) {
+					t.Errorf("the list says until %v, %+v, want %v", e.Until, e.Problem, from)
 				}
 			})
 		})
