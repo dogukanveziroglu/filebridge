@@ -85,8 +85,13 @@ jobs:
           path: internal/webui/dist
       - run: npm ci --ignore-scripts
         working-directory: ui
-      # The version of the browser belongs to that of Playwright in package-lock.json.
-      - run: npx playwright install --with-deps --only-shell chromium
+      # The version of the browser belongs to that of Playwright in package-lock.json. A server of Ubuntu has once said nothing for half an hour.
+      - run: |
+          for try in 1 2 3; do
+            timeout --kill-after=20s 5m npx playwright install --with-deps --only-shell chromium && exit 0
+            sleep 20
+          done
+          exit 1
         working-directory: ui
       - run: npm run e2e
         working-directory: ui

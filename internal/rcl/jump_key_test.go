@@ -442,7 +442,7 @@ func gateOfPerson(t *testing.T, s *fakeStore) (*person, *testssh.Server) {
 // The way is lost while something behind it is open, and the new sign-in waits for somebody at the SSH agent. Every call says so,
 // also the first one, and the engine ends all the same.
 func TestAgentThatWaitsForALostWay(t *testing.T) {
-	r, s := testRuntime(t, func(l *limits) { l.call = 300 * time.Millisecond })
+	r, s := testRuntime(t, func(l *limits) { l.call = time.Second }) // a slow computer needs a part of it to get to the agent
 	p, first := gateOfPerson(t, s)
 	behind(t, s, "c_target", "c_first", first)
 	openInTime(t, r, "c_target")
@@ -465,7 +465,7 @@ func TestAgentThatWaitsForALostWay(t *testing.T) {
 // Somebody at the SSH agent answers after several calls have given up. The server behind gets its password from the call that still
 // waits, and not from each of them: a few wrong ones at once can lock an account.
 func TestAgentThatAnswersLate(t *testing.T) {
-	r, s := testRuntime(t, func(l *limits) { l.call = 300 * time.Millisecond })
+	r, s := testRuntime(t, func(l *limits) { l.call = time.Second })
 	p, first := gateOfPerson(t, s)
 	target := behind(t, s, "c_target", "c_first", first)
 	_ = s.SetOption("c_target", "pass", obscure.MustObscure("wrong"))

@@ -1087,3 +1087,8 @@
 - **From the review:** `Follow` moves only the change, refuses a place that is taken, and leaves the list of what the server has alone. A cut of a file with several copies counts what these need, and a write looks for copies only if there are any. A folder that has another name now, or is gone, is no longer the own one of the program that has made it. `internal/rcl` builds on other systems with Unix again.
 - **Result:** changes 40, volume 311, spool 49, queue 821 and fusefront 109 tests pass, and 10,000 new random scenarios. Each correction has a test that fails without it.
 - **Files:** `internal/changes/queue.go`, `internal/spool/{content,folder}.go`, `internal/volume/{links,writable}.go`, `internal/rcl/erase_other.go`
+
+## 2026-12-30 02:52 — More time for two tests and for an installation
+- **Found** at GitHub: on a slow Mac, a call of 0.3 seconds had no time left to get to the SSH agent, so its error was another one. A server of Ubuntu said nothing for half an hour while the browser for the tests was installed.
+- **Done:** these calls have a second, and the installation begins anew after five minutes, three times. The CI notices if the new test of an open folder is skipped.
+- **Files:** `internal/rcl/jump_key_test.go`, `.github/workflows/ci.yml`, `scripts/test.sh`
