@@ -78,6 +78,8 @@ export interface Connection {
   root: string
   options: Record<string, OptionValue>
   built_in: boolean
+  /** For an object store: before something there is moved or deleted, ask for its Size. */
+  counts: boolean
   /** The folder to show first. Only this computer has one. */
   home?: string
   created_at: string | null
@@ -113,6 +115,12 @@ export interface Listing {
 export interface Check {
   complete: boolean
   warnings: string[]
+  /** How things are deleted there, or "" if nobody knows. */
+  trash: Way | ''
+  /** How long a bucket keeps what is deleted: 0 if there is no end, and null if nobody may read its rules. */
+  days: number | null
+  /** False if the server replaces files although it was asked not to, and null as long as nobody knows. */
+  conditions: boolean | null
 }
 
 export interface Challenge {
@@ -196,6 +204,8 @@ export interface Transfer {
   bytes: ByteCounts
   /** Null for everything but a move to another connection. There, `files` and `bytes` count only the copy. */
   originals: Originals | null
+  /** Null unless something gets another place in an object store right now. */
+  objects: ObjectProgress | null
   speed: number
   eta: number | null
   warnings: string[]
@@ -272,18 +282,27 @@ export interface TransferItems {
   next: string | null
 }
 
-/** Something in the trash. `path` is where it was, and `place` is where it is now. */
+/** Something in the trash. `path` is where it was, and `place` is where it is now: with the way `versions`, the same. */
 export interface TrashEntry {
   id: string
   connection: string
   path: string
   place: string
+  way: Way
   kind: EntryKind | null
-  /** Of a file, or of all files in the original of a move to another connection. */
+  /** Of a file, or of all files in the original of a move to another connection or in a folder of an object store. */
   size: number | null
   deleted_at: string
   /** The transfer that has put it there, or "". It can be gone from the list. */
   transfer: string
+  /** When the rules of the bucket can delete it for good. Null if there is no such rule. */
+  until: string | null
+  /** Nobody may read the rules of the bucket, so they may delete it at any time. */
+  until_unknown: boolean
+  /** How many files there are in a thing of an object store. */
+  objects: number | null
+  /** They go with it if it is deleted for good. */
+  earlier: Versions
   /** How many other entries are inside of it. They go with it. */
   holds: number
   /** It is the old version of a file whose name a copy has got. Otherwise somebody has deleted it. */
@@ -333,6 +352,8 @@ export interface TrashTotals {
   left: number
   /** How many entries do not match and are inside of one that does. They go with it. */
   holds: number
+  /** The earlier versions of files that go with them. */
+  earlier: Versions
   /** Stands for exactly these entries. An erase of all of them has to send it. */
   seen: string
 }
@@ -359,10 +380,10 @@ export interface ObjectProgress {
   bytes_done: number
 }
 
-/** In this order. Where nothing is copied, there is only counting and removing. */
+/** In this order. Where nothing is copied, there is only counting and removing, and checking when it goes on after a break. */
 export type ObjectPhase = 'counting' | 'copying' | 'checking' | 'removing' | 'undoing'
 
-/** What it would mean to delete or to move something. It is asked for before that. */
+/** What it would mean to delete or to move something. It is asked for before that, if the connection `counts`. */
 export interface Size {
   /** Nothing was counted unless this is `copy`. */
   way: Way

@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -290,6 +291,48 @@ func TestFileThatNeverArrives(t *testing.T) {
 			b.wantTree(there, map[string]string{"d/": "", "d/good": "good"})
 		})
 	}
+}
+
+// A server that has only two connections for this computer. The files that find none wait for those that have one, however often they hear
+// that. If one hears it also when it is alone, the transfer must end.
+func TestServerIsFull(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		for i := range 12 {
+			b.files.servers[here].put(fmt.Sprintf("d/%02d", i), "text")
+		}
+		var mu sync.Mutex
+		connected, refused := map[string]bool{}, map[string]int{}
+		b.files.hook = func(_ context.Context, call string) error {
+			file, isUpload := strings.CutPrefix(call, "upload c_1:d/")
+			if done, isDone := strings.CutPrefix(call, "after upload c_1:d/"); isDone {
+				mu.Lock()
+				delete(connected, done)
+				mu.Unlock()
+			}
+			if !isUpload {
+				return nil
+			}
+			mu.Lock()
+			if !connected[file] && (len(connected) == 2 || file == "00") {
+				refused[file]++
+				mu.Unlock()
+				return wire.Errorf(wire.CodeRemoteUnreachable, "%w", wire.AboutServer{Err: errors.New("421 too many connections")})
+			}
+			connected[file] = true
+			mu.Unlock()
+			time.Sleep(20 * time.Second)
+			return nil
+		}
+		begin := time.Now()
+		tr := b.finish(b.create("", at(there, ""), at(here, "d")).ID)
+		if tr.Files != (wire.FileCounts{Total: 12, Done: 11, Failed: 1}) || time.Since(begin) > 20*time.Minute {
+			t.Errorf("after %v: %+v, refused %v", time.Since(begin), tr.Files, refused)
+		}
+		if it := one(t, b.items(tr.ID, wire.ItemFailed)); it.Source.Path != "d/00" || slices.ContainsFunc(b.items(tr.ID, wire.ItemDone), func(i wire.TransferItem) bool { return i.Attempts > 0 }) {
+			t.Errorf("%+v has failed, and the others are %+v", it, b.items(tr.ID, wire.ItemDone))
+		}
+	})
 }
 
 // The same with a step that has no item to remember it: the rename of a complete copy.
@@ -998,6 +1041,51 @@ func TestTwoTransfersToOneName(t *testing.T) {
 			t.Errorf("%d uploads to one name at the same time", n)
 		}
 	})
+}
+
+// If the first one needs long, whoever waits for its name says so, and does not ask all the time.
+func TestLongWaitForAName(t *testing.T) {
+	for name, make := range map[string]func(b *bench) wire.Transfer{
+		"copy":   func(b *bench) wire.Transfer { return b.create("", at(there, ""), at(here, "y/a")) },
+		"rename": func(b *bench) wire.Transfer { return b.renameTo("old", "a", wire.KeepBoth) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t)
+				b.files.servers[here].put("x/a", "x")
+				b.files.servers[here].put("y/a", "y")
+				b.files.servers[there].put("old", "y")
+				release := b.hold("upload c_1:a")
+				first := b.create("", at(there, ""), at(here, "x/a"))
+				time.Sleep(time.Second)
+				second := make(b)
+				time.Sleep(time.Hour)
+				tr := b.get(second.ID)
+				if tr.State != wire.TransferWaiting || tr.Reason.Code != wire.CodeInUse || !strings.Contains(tr.Reason.Message, `waits, because something else is on its way to the name "a"`) {
+					t.Errorf("got %+v, %+v", tr, tr.Reason)
+				}
+				b.mu.Lock()
+				served := b.served
+				b.mu.Unlock()
+				if served > 4*60 {
+					t.Errorf("there were %d steps in an hour", served)
+				}
+				call := map[string]string{"copy": "upload c_1:a (2)", "rename": "move c_1:old"}[name]
+				works := b.hold(call)
+				release()
+				b.finish(first.ID)
+				time.Sleep(2 * time.Minute)
+				if it := one(t, b.items(second.ID, "")); it.State != wire.ItemCopying && it.State != wire.ItemMoving || it.Error != nil {
+					t.Errorf("at work: got %+v, %+v", it, it.Error)
+				}
+				works()
+				b.finish(second.ID)
+				if it := one(t, b.items(second.ID, "")); it.State != wire.ItemDone || it.Target.Path != "a (2)" || it.Error != nil || it.Attempts != 0 {
+					t.Errorf("got %+v, %+v", it, it.Error)
+				}
+			})
+		})
+	}
 }
 
 // A copy that was started twice. The second one finds every name taken, and must not list the

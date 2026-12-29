@@ -938,6 +938,26 @@ func TestCheckAndFiles(t *testing.T) {
 	}
 }
 
+// Only where a move is a copy of every file, a client asks how many there are.
+func TestCounts(t *testing.T) {
+	s, f := newService()
+	for _, typ := range []string{"s3", "sftp", "crypt", "b2"} {
+		if err := f.Store.Add(store.Connection{ID: "c_" + typ, Type: typ}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := s.List()
+	if err != nil || len(all) != 5 {
+		t.Fatalf("List() = %+v, %v", all, err)
+	}
+	for _, c := range all {
+		one, err := s.Get(c.ID)
+		if want := c.Type == "s3"; err != nil || c.Counts != want || one.Counts != want {
+			t.Errorf("%s: got %t and %t, %v, want %t", c.ID, c.Counts, one.Counts, err, want)
+		}
+	}
+}
+
 // Nothing but the id of an existing connection may reach rclone.
 func TestFilesRefusesUnknownIDs(t *testing.T) {
 	s, f := newService()

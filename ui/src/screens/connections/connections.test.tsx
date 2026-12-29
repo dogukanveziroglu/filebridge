@@ -125,6 +125,43 @@ test('a check tells works, incomplete and broken apart', async () => {
   expect(within(broken).queryByRole('button', { name: 'Change the settings' })).toBeNull()
 })
 
+test('the check of an object store says how it keeps what is deleted, and what it does not protect', async () => {
+  const named = (label: string) => {
+    const found = fake.connections.find((each) => each.label === label)
+    if (!found) throw new Error('no such connection')
+    return found
+  }
+  await show()
+  const check = async (label: string) => {
+    await user.click(button(`Check ${label}`))
+    return screen.findByText(/^(What is deleted|The bucket itself|filebridge can neither)/)
+  }
+  expect((await check('Website bucket')).textContent).toBe('The bucket itself keeps what is deleted for 30 days.')
+  expect(screen.queryByText('This server does not protect files that somebody writes meanwhile')).toBeNull()
+  named('Website bucket').versions = { days: null }
+  named('Website bucket').conditions = false
+  await user.click(button('Check Website bucket'))
+  await screen.findByText(/^The bucket itself keeps what is deleted\. Its rules may delete that for good, and nobody could read them/)
+  expect(await screen.findByText('This server does not protect files that somebody writes meanwhile')).toBeTruthy()
+  expect(screen.getByText(/do not write to the old or the new place of that with another program\.$/)).toBeTruthy()
+})
+
+test('a check that works shows its warnings too, because they say what somebody can do', async () => {
+  const warning = 'this connection has the option sse_customer_key on, and with that filebridge cannot move or delete anything; make a connection without it'
+  await show()
+  const server = await row('Website bucket')
+  const check = vi.spyOn(store.client, 'check')
+  check.mockResolvedValueOnce({ complete: true, warnings: [warning], trash: 'none', days: null, conditions: null })
+  await user.click(button('Check Website bucket'))
+  await within(server).findByText('Works')
+  const notice = within(server).getByRole('alert')
+  expect(notice.textContent).toBe(`What you should know about this connection${warning}`)
+  check.mockResolvedValueOnce({ complete: true, warnings: [], trash: 'versions', days: 30, conditions: null })
+  await user.click(button('Check Website bucket'))
+  await within(server).findByText('The bucket itself keeps what is deleted for 30 days.')
+  expect(within(server).queryByRole('alert')).toBeNull()
+})
+
 test('a connection opens in Files', async () => {
   await show()
   await user.click(button('Open Backup server in Files'))
@@ -243,8 +280,12 @@ test('what a transfer works with can be deleted or replaced, and the question do
 })
 
 test('where nothing can be deleted for good, the question does not send anybody to the trash for that', async () => {
+  const media = fake.connections.find(({ label }) => label === 'Media archive')
+  if (media) media.type = 'drive'
+  store.refresh()
+  await waitFor(() => expect(store.getState().connections.data?.some(({ type }) => type === 'drive')).toBe(true))
   await show()
-  fake.trash.put('c_w5t2hn6p3rzd', 'masters/flyer.pdf', file(5), daysAgo(3)) // S3
+  fake.trash.put('c_w5t2hn6p3rzd', 'masters/flyer.pdf', file(5), daysAgo(3))
   await user.click(button('Delete Media archive'))
   const dialog = await screen.findByRole('dialog')
   await within(dialog).findByText(/cannot delete things for good on this kind of server yet\. If you do not need it, delete these folders with another program\./)

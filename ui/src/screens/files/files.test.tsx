@@ -269,8 +269,19 @@ test('nothing is copied to a pane whose folder could not be read', async () => {
   show(documents, `${backup}:private`)
   await user.click(await row('Left', 'empty.txt'))
   await pane('Right').findByText('Access was refused')
-  await user.click(copyButton('Left'))
+  for (const button of [copyButton('Left'), pane('Left').getByRole('button', { name: /^Move to/ })]) {
+    await waitFor(() => expect(button.getAttribute('aria-disabled')).toBe('true'))
+    expect(button.getAttribute('aria-description')).toBe('The other pane has no folder that could be read. Open one there first')
+    await user.click(button)
+  }
+  expect(screen.queryByText(/^The other pane has no folder/)).toBeNull()
+  // A key has no other place to say it.
+  await user.click(await row('Left', 'empty.txt'))
+  await user.keyboard('{Control>}{Enter}{/Control}')
   expect(await screen.findByText(/^The other pane has no folder/)).toBeTruthy()
+  await user.pointer({ keys: '[MouseRight]', target: await row('Left', 'empty.txt') })
+  const items = (await screen.findAllByRole('menuitem')).filter((each) => each.getAttribute('aria-disabled') === 'true').map((each) => each.textContent)
+  expect(items).toEqual([expect.stringMatching(/^Copy to/), expect.stringMatching(/^Move to/)])
   expect(fake.transfers.list()).toEqual([])
 })
 

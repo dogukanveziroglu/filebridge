@@ -105,7 +105,8 @@ export function mayLeave(node: FakeNode, asked: Source, { type, tree }: FakeConn
   checkFile(node, path, path)
 }
 
-function whyItStays(node: FakeNode): FakeFolder['trouble']['stays'] {
+/** Why something in a thing cannot be taken away from its place, or undefined. */
+export function whyItStays(node: FakeNode): FakeFolder['trouble']['stays'] {
   if (node.kind !== 'folder') return undefined
   return node.trouble.stays ?? [...node.children.values()].map(whyItStays).find((why) => why !== undefined)
 }

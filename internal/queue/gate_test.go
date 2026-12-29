@@ -353,6 +353,36 @@ func TestStoreOpensAtTheLastMoment(t *testing.T) {
 	})
 }
 
+// The same at the question how a server keeps what is deleted, which comes before every move and deletion.
+func TestStoreOpensBeforeAnOldAnswer(t *testing.T) {
+	for _, code := range []wire.Code{wire.CodeStoreLocked, wire.CodeRemoteAuthFailed} {
+		t.Run(string(code), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t)
+				album(b.bucketed(wire.WayCopy))
+				asked := false
+				b.files.before("store ", func() error {
+					if asked {
+						return nil
+					}
+					asked = true
+					if code == wire.CodeStoreLocked {
+						b.StoreOpened()
+					} else {
+						b.Changed(there)
+					}
+					return wire.Errorf(code, "the old answer")
+				})
+				begin := time.Now()
+				b.finish(b.remove(at(there, "b/one.txt")).ID)
+				if took := time.Since(begin); took > 2*firstPause {
+					t.Errorf("it took %v", took)
+				}
+			})
+		})
+	}
+}
+
 // There is no room for the content of a large folder, but for small changes there still is.
 func TestNoRoomForLargeFolder(t *testing.T) {
 	t.Parallel()

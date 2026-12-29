@@ -17,7 +17,7 @@ import { formatCount, plural } from '../../lib/format'
 import { useMediaQuery } from '../../lib/media'
 import { stepsTo } from '../files/place'
 import { openQuestion } from './question'
-import { cancelText, connectionsOf, countOf, failedOf, hasEnded, isOnlyLate, needsALook, oldVersionsOf, pauseNote, unsettledOf } from './words'
+import { cancelText, connectionsOf, countOf, failedOf, hasEnded, isBeingFinished, isOnlyLate, isTooEarly, needsALook, oldVersionsOf, pauseNote, unsettledOf } from './words'
 
 type ActionName = 'pause' | 'resume' | 'cancel' | 'retry' | 'open' | 'remove' | 'solve' | 'restore'
 
@@ -54,9 +54,10 @@ export function Actions({
   const failed = failedOf(transfer)
   const isLate = useIsLate(transfer)
   const narrow = useMediaQuery('(max-width: 719px)')
-  // The transfer can end while the question is open, and then there is nothing to cancel. The
-  // question must not come back by itself either, when failed files are tried again.
-  if (asking !== null && (asking === 'remove') !== ended) setAsking(null)
+  const isTooLate = isBeingFinished(transfer)
+  // The transfer can end while the question is open, or get so far that nothing goes back, and then there is nothing to
+  // cancel. The question must not come back by itself either, when failed files are tried again.
+  if (asking !== null && ((asking === 'remove') !== ended || (asking === 'cancel' && isTooLate))) setAsking(null)
 
   const run = (name: ActionName, action: () => Promise<unknown>) => {
     setBusy(name)
@@ -129,7 +130,7 @@ export function Actions({
             ))}
       {/* A copy cannot be undone as a whole: the old files would come back beside the new ones. */}
       {ended && files.replaced > 0 && button('open', 'right', 'Old versions', () => navigate('trash', oldVersionsOf(transfer)), oldVersionsTip)}
-      {ended && inTrash > 0 && button('restore', 'putBack', transfer.originals === null ? 'Put back' : 'Put the originals back', () => run('restore', putBack))}
+      {ended && inTrash > 0 && !isTooEarly(transfer) && button('restore', 'putBack', transfer.originals === null ? 'Put back' : 'Put the originals back', () => run('restore', putBack))}
       {!ended &&
         (state === 'paused'
           ? button('resume', 'play', 'Resume', () => run('resume', () => store.resumeTransfer(id)))
@@ -139,7 +140,7 @@ export function Actions({
             if (failed > 0 || needsALook(transfer)) setAsking('remove')
             else run('remove', remove)
           })
-        : button('cancel', 'stop', 'Cancel', () => setAsking('cancel'))}
+        : !isTooLate && button('cancel', 'stop', 'Cancel', () => setAsking('cancel'))}
 
       {asking === 'cancel' && (
         <ConfirmDialog

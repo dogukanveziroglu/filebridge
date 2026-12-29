@@ -3,12 +3,12 @@ import { type EngineError, givesNoFiles, toEngineError } from '../../engine/erro
 import { useEngine } from '../../engine/hooks'
 import type { Ways } from '../../engine/jump'
 import { hasKey } from '../../engine/signin'
-import type { Connection } from '../../engine/types'
+import type { Check, Connection } from '../../engine/types'
 
 /** The outcome of the last check of a connection. The engine keeps none, so it lasts as long as the page. */
 export type Checked =
   | { state: 'checking' }
-  | { state: 'works'; at: string; complete: boolean; warnings: string[] }
+  | ({ state: 'works'; at: string } & Check)
   | { state: 'failed'; at: string; error: EngineError }
 
 export interface Checks {
@@ -35,7 +35,7 @@ export function useChecks(): Checks {
       if (known && !anew) return known
       const check = async (): Promise<Checked> => {
         const result = await engine.client.check(id).then(
-          ({ complete, warnings }): Checked => ({ state: 'works', at: now(), complete, warnings }),
+          (found): Checked => ({ ...found, state: 'works', at: now() }),
           (err: unknown): Checked => ({ state: 'failed', at: now(), error: toEngineError(err) }),
         )
         if (running.current.get(id) !== promise) return result

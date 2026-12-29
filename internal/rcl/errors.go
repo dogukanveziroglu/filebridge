@@ -64,6 +64,9 @@ func mapError(err error, openings ...*opening) error {
 	var aws awsError
 	isAWS := errors.As(err, &aws)
 	err = Said(err)
+	if isAboutServer(err) {
+		err = wire.AboutServer{Err: err}
+	}
 	switch {
 	case said(err, "couldn't initialise SFTP") != "" && (code == wire.CodeRemoteError || errors.Is(err, io.EOF)):
 		// Some servers just end the session, for example with "ForceCommand /bin/false". A connection that is lost there looks like
@@ -260,12 +263,7 @@ func errorCode(err error) wire.Code {
 // isUnreachable is true if there was no connection, if it was lost, or if the server says
 // that it has no time now. The same request can work later.
 func isUnreachable(err error) bool {
-	var dns *net.DNSError
-	if errors.As(err, &dns) {
-		return true
-	}
-	var op *net.OpError
-	if errors.As(err, &op) && (op.Op == "dial" || op.Op == "socks connect") {
+	if isUnconnected(err) || hasNoTime(err) {
 		return true
 	}
 	for _, lost := range []error{
@@ -280,22 +278,37 @@ func isUnreachable(err error) bool {
 	if errors.As(err, new(*smb2.TransportError)) { // it does not say what has happened
 		return true
 	}
-	// The connection has ended while SSH was still agreeing on its keys. Many servers do that when too
-	// many begin at the same time.
-	if isHandshakeError(err) && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
-		return true
-	}
 	// The server has closed the connection before its answer.
 	var request *url.Error
 	if errors.As(err, &request) && (errors.Is(request, io.EOF) || errors.Is(request, io.ErrUnexpectedEOF)) {
 		return true
 	}
-	// Not 502 and 504: a gateway can also give up on the same large file each time.
-	if status := httpStatus(err); status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
-		return true
-	}
 	// The SFTP library has no type for a request that it could not send.
 	return errors.Is(err, io.EOF) && strings.Contains(err.Error(), "failed to send packet")
+}
+
+// isUnconnected reports whether there was not even a connection.
+func isUnconnected(err error) bool {
+	if errors.As(err, new(*net.DNSError)) {
+		return true
+	}
+	if op := (*net.OpError)(nil); errors.As(err, &op) && (op.Op == "dial" || op.Op == "socks connect") {
+		return true
+	}
+	// It has ended while SSH was still agreeing on its keys. Many servers do that when too many begin at the same time.
+	return isHandshakeError(err) && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF))
+}
+
+// hasNoTime reports whether an answer over HTTP says that the server has no time now, or gets too many requests. 502 and 504 are not among
+// them: a gateway can also give up on the same large file each time.
+func hasNoTime(err error) bool {
+	status := httpStatus(err)
+	return status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable
+}
+
+// isAboutServer reports whether an error says nothing about the file or folder, see wire.AboutServer.
+func isAboutServer(err error) bool {
+	return isUnconnected(err) || hasNoTime(err) || isBusy(err) || isFull(err)
 }
 
 // fullTexts are what FTP servers say if they take no more connections. They name what there is too much of, because a text about too many

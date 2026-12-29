@@ -3,17 +3,23 @@ import type { Code, TrashEntry } from '../../engine/types'
 import { formatTime } from '../../lib/format'
 import { aMoveAway } from '../transfers/samples'
 import { unsettledOf } from '../transfers/words'
-import { emptyTitle, hasToBeSeen, isAboutName, limitsFor, limitsText, movesOf, noteOf, numbersOf, questionFor, whatGoes, whatIsEmptied, warningsOf, whereTheyWere, whyToLook } from './words'
+import { canComeBack, emptyTitle, hasToBeSeen, isAboutName, keptBy, limitsFor, limitsText, movesOf, noteOf, numbersOf, questionFor, warningsOf, whatCanStay, whatGoes, whatIsEmptied, whatIsSaid, whereTheyWere, whyToLook } from './words'
 
+const none = { count: 0, bytes: 0 }
 const entry = (place: string, change: Partial<TrashEntry> = {}): TrashEntry => ({
   id: place,
   connection: 'c_1',
   path: place,
   place,
+  way: 'folder',
   kind: 'file',
   size: 1000,
   deleted_at: '2026-01-02T03:04:05Z',
   transfer: '',
+  until: null,
+  until_unknown: false,
+  objects: null,
+  earlier: none,
   holds: 0,
   replaced: false,
   moved_to: null,
@@ -26,7 +32,7 @@ const entry = (place: string, change: Partial<TrashEntry> = {}): TrashEntry => (
   mark: '',
   ...change,
 })
-const aConnection = { type: 'sftp', root: '', options: {}, built_in: false, created_at: null }
+const aConnection = { type: 'sftp', root: '', options: {}, built_in: false, counts: false, created_at: null }
 const folder = (place: string, holds = 0) => entry(place, { kind: 'folder', size: null, holds })
 const problem = (code: Code) => ({ code, message: 'why', retryable: false })
 
@@ -43,6 +49,40 @@ test('the most important note of an entry comes first', () => {
   expect(text({ holds: 2 })).toBe('2 other entries inside')
   expect(text({ holds: 1 })).toBe('1 other entry inside')
   expect(noteOf(entry('a'), null)).toBeNull()
+})
+
+test('what a bucket keeps says how, and until when', () => {
+  const versions = { way: 'versions' } as const
+  // Noon, so that it is the same day everywhere.
+  const until = '2027-01-25T12:00:00Z'
+  const kept = (change: Partial<TrashEntry>) => keptBy(entry('a', change))
+  expect(kept({ ...versions, until })).toEqual({ text: 'kept by the bucket until 25 January 2027', rules: 'After that, the rules of the bucket can delete it for good' })
+  expect(kept(versions)).toEqual({ text: 'kept by the bucket', rules: 'It stays there until it is deleted for good' })
+  const unknown = 'The rules of the bucket may delete it, and nobody could read them (s3:GetLifecycleConfiguration)'
+  expect(kept({ ...versions, until_unknown: true })).toEqual({ text: 'kept by the bucket', rules: unknown })
+  // Rules can also be about the folder of filebridge.
+  expect(kept({ way: 'copy', until })?.text).toBe('until 25 January 2027')
+  expect(kept({ way: 'copy', until_unknown: true })).toEqual({ text: 'for an unknown time', rules: unknown })
+  expect([kept({}), kept({ way: 'copy' })]).toEqual([null, null])
+
+  const note = (change: Partial<TrashEntry>) => noteOf(entry('a', { ...versions, until, ...change }), null)
+  expect(note({})).toMatchObject({ tone: 'neutral', text: 'kept by the bucket until 25 January 2027', tip: 'After that, the rules of the bucket can delete it for good' })
+  // Whatever is wrong with it comes first.
+  expect(note({ problem: problem('cannot_erase') })?.text).toBe('It cannot be deleted for good here')
+  expect(note({ problem: problem('path_not_found') })?.tip).toBe('The rules of the bucket or another program have deleted it, or somebody has brought it back')
+  expect(note({ restoring: true })?.text).toBe('being put back')
+})
+
+test('what a bucket hides is inside of nothing, although it has a path', () => {
+  const hidden = (place: string, change: Partial<TrashEntry> = {}) => entry(place, { way: 'versions', earlier: { count: 3, bytes: 300 }, ...change })
+  // The folder was deleted later, and has its own versions. Nobody may subtract one from the other.
+  const both = numbersOf([hidden('photos', { kind: 'folder', size: 5000 }), hidden('photos/a.jpg')])
+  expect(both).toMatchObject({ things: 2, bytes: 6000, holds: 0, earlier: { count: 6, bytes: 600 } })
+  expect(whatGoes(both)).toEqual(['The files have 6.00 kB.', 'With them go 6 earlier versions, 600 B.', 'Nobody can bring them back.'])
+  expect(whatGoes(numbersOf([hidden('a', { earlier: { count: 1, bytes: 10 } })]))[1]).toBe('With it goes 1 earlier version, 10 B.')
+  // If that number changes while the question is open, it is another question.
+  expect(whatIsSaid(hidden('a'))).toBe(whatIsSaid(hidden('a', { until_unknown: true })))
+  expect(whatIsSaid(hidden('a', { earlier: { count: 4, bytes: 400 } }))).not.toBe(whatIsSaid(hidden('a')))
 })
 
 test('the question names what nobody could compare, or what is something else than before', () => {
@@ -94,7 +134,7 @@ test('before a try, only what is known of the server says that filebridge cannot
 
 test('the numbers of some entries count what goes with them once, and only if it was not chosen', () => {
   const [outer, inner, inmost] = [folder('t/1/a', 3), folder('t/1/a/t/2/b', 1), entry('t/1/a/t/2/b/t/3/c')]
-  expect(numbersOf([entry('t/1/x'), folder('t/1/y')])).toEqual({ things: 2, bytes: 1000, unsized: 1, left: 0, holds: 0, replaced: 0 })
+  expect(numbersOf([entry('t/1/x'), folder('t/1/y')])).toEqual({ things: 2, bytes: 1000, unsized: 1, left: 0, holds: 0, replaced: 0, earlier: none })
   expect(numbersOf([entry('t/1/x', { replaced: true }), folder('t/1/y')]).replaced).toBe(1)
   expect(numbersOf([entry('t/1/link', { kind: 'link', size: null }), folder('t/1/link/t/2/b', 5)]).holds).toBe(5)
   // The original of a move has a size, also if it is a folder.
@@ -109,15 +149,15 @@ test('the numbers of some entries count what goes with them once, and only if it
 })
 
 test('the question says what goes, what stays, and what nobody knows', () => {
-  const numbers = { things: 50_003, replaced: 0, bytes: 48_200_000_000, unsized: 0, left: 0, holds: 0 }
+  const numbers = { things: 50_003, replaced: 0, bytes: 48_200_000_000, unsized: 0, left: 0, holds: 0, earlier: none }
   expect(whatGoes(numbers)).toEqual(['The files have 48.2 GB.', 'Nobody can bring them back.'])
-  expect(whatGoes({ ...numbers, unsized: 2, left: 5, holds: 12 })).toEqual([
+  expect(whatGoes({ ...numbers, unsized: 2, left: 5, holds: 12, earlier: none })).toEqual([
     'The files have 48.2 GB. Nobody has counted the other 2, such as folders.',
     '12 more things of the trash, such as old versions of files, are inside of them and go too. Put them back first if you want to keep them.',
     'This does not touch 5 other things, because another transfer works with them, nobody knows whether all of it is there, or you have to look at it first.',
     'Nobody can bring them back.',
   ])
-  expect(whatGoes({ things: 1, replaced: 0, bytes: 0, unsized: 1, left: 1, holds: 1 })).toEqual([
+  expect(whatGoes({ things: 1, replaced: 0, bytes: 0, unsized: 1, left: 1, holds: 1, earlier: none })).toEqual([
     'Nobody has counted how large it is.',
     '1 more thing of the trash, such as an old version of a file, is inside of it and goes too. Put it back first if you want to keep it.',
     'This does not touch 1 other thing, because another transfer works with it, nobody knows whether all of it is there, or you have to look at it first.',
@@ -145,7 +185,7 @@ test('the question about old versions does not sound as if the new files would g
 test('the question says which one of many things with the same name it is about', () => {
   const [may, july] = ['2026-05-15T03:00:00Z', '2026-07-23T11:42:10Z']
   const version = (time: string, path = 'srv/Budget.xlsx') => entry(path, { id: time, connection: 'local', replaced: true, deleted_at: time })
-  const connections = [{ id: 'local', label: 'This computer', type: 'local', root: '/', options: {}, built_in: true, created_at: null }]
+  const connections = [{ id: 'local', label: 'This computer', type: 'local', root: '/', options: {}, built_in: true, counts: false, created_at: null }]
   const question = questionFor(numbersOf([version(july)]), version(july))
   expect(question).toBe(`Delete the old version of "Budget.xlsx" from ${formatTime(july)} for good?`)
   expect(questionFor(numbersOf([version(may)]), version(may))).not.toBe(question)
@@ -193,6 +233,10 @@ test('the warnings of a move are known in the words of the engine: where an orig
 
   const here = aMoveAway({ sources: ['home/a', 'home/b'].map((path) => ({ connection: 'local', path })), warnings: [along('/home/a'), along('/home/b')] })
   expect(warningsOf([here], [entry('home/b', { connection: 'local' })])).toEqual([along('/home/b')])
+
+  // The engine writes a code for the narrow space in the names of screenshots.
+  const shots = aMoveAway({ sources: ['Shot 1\u202fAM', 'Shot 2\u202fAM'].map((path) => ({ connection: 'c_1', path })), warnings: [1, 2].map((n) => along(String.raw`Shot ${n}\u202fAM`)) })
+  expect(warningsOf([shots], [entry('Shot 2\u202fAM')])).toEqual([along(String.raw`Shot 2\u202fAM`)])
 })
 
 test('a button at the top says what it leaves', () => {
@@ -215,4 +259,16 @@ test('the trash is only called empty if neither list has anything', () => {
   expect(emptyTitle('deleted', 'NAS', 3)).toBe('Nothing that was deleted from "NAS" is in the trash')
   expect(emptyTitle('replaced', null, 3)).toBe('No old versions are in the trash')
   expect(emptyTitle('replaced', 'NAS', 0)).toBe('No old versions from "NAS" are in the trash')
+})
+
+test('what is left of something that a bucket hides can come back, and nothing else after a part of it has gone', () => {
+  const [part, hidden] = [entry('a', { incomplete: true }), entry('a', { incomplete: true, way: 'versions' })]
+  expect([part, hidden, entry('a')].map(canComeBack)).toEqual([false, true, true])
+  expect(noteOf(part, null)?.tip).toBe('It cannot be put back any more, only deleted for good')
+  expect(noteOf(hidden, null)?.tip).toBe('What is left can still be put back')
+})
+
+test('what an object store has copied to the trash can have older versions, and nobody deletes those', () => {
+  expect(whatCanStay([entry('a'), entry('b', { way: 'copy' })])).toBe('If the bucket keeps versions, or has kept some before, older ones can stay in it under the old names.')
+  expect(whatCanStay([entry('a'), entry('b', { way: 'versions' })])).toBeUndefined()
 })

@@ -122,6 +122,8 @@ type Connection struct {
 	Root    string                 `json:"root"`
 	Options map[string]OptionValue `json:"options"`
 	BuiltIn bool                   `json:"built_in"`
+	// Counts is true for an object store: before a client moves or deletes something there, it asks for the Size.
+	Counts bool `json:"counts"`
 	// Home is the folder that a client shows first, as a path relative to the root. Only the
 	// built-in connection has one.
 	Home      string     `json:"home,omitempty"`
@@ -174,6 +176,15 @@ type Listing struct {
 type Check struct {
 	Complete bool     `json:"complete"`
 	Warnings []string `json:"warnings"`
+	// Trash is how things are deleted there, or "" if nobody knows.
+	Trash Way `json:"trash"`
+	// Days is how long a bucket keeps what is deleted, with WayVersions: 0 if there is no end, and null if nobody may
+	// read its rules. With WayCopy, it is after how many days its rules delete what is in the trash, and null if there is no
+	// such rule or nobody knows. In the second case a warning says so.
+	Days *int `json:"days"`
+	// Conditions is false if the server ignores one of the conditions that keep it from replacing files. It is null as long
+	// as this engine has not moved or deleted anything there, because a check changes nothing at the server.
+	Conditions *bool `json:"conditions"`
 }
 
 // Challenge asks the user to approve an SSH server key.

@@ -129,6 +129,13 @@ func (d *Details) Cleaned(clean func(text string) string) *Details {
 	return &cleaned
 }
 
+// AboutServer is the cause of an error that says nothing about the file or folder: nobody could even reach the server, or it takes no more
+// connections or requests at the moment.
+type AboutServer struct{ Err error }
+
+func (e AboutServer) Error() string { return e.Err.Error() }
+func (e AboutServer) Unwrap() error { return e.Err }
+
 // WithField names the option or parameter the error is about.
 func (e *Error) WithField(name string) *Error {
 	e.Details = &Details{Field: name}

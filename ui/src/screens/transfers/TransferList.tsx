@@ -5,7 +5,7 @@ import type { Connection, Transfer } from '../../engine/types'
 import { Actions } from './Actions'
 import { Dotted, problemTexts, StatusText, TransferBar } from './Parts'
 import styles from './TransferList.module.css'
-import { failedOf, hasEnded, numbersOf, reasonOf, routeOf, statusOf, timeOf, titleOf } from './words'
+import { beingFinished, failedOf, goesOnAnyway, hasEnded, numbersOf, reasonOf, routeOf, statusOf, timeOf, titleOf } from './words'
 
 type Connections = readonly Connection[] | null
 
@@ -31,6 +31,7 @@ const TransferRow = memo(function TransferRow({ transfer, connections }: { trans
   const facts = [
     <StatusText key="status" status={statusOf(transfer)} />,
     ...(reason ? [reason] : []),
+    ...(goesOnAnyway(transfer) ? [beingFinished] : []),
     ...problemTexts(transfer),
     ...numbersOf(transfer),
     ...(ended ? [timeOf(transfer)] : []),

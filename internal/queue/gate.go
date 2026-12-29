@@ -71,8 +71,8 @@ func withStore(connections []string) []string {
 	return connections
 }
 
-// held marks an error that has closed a gate. It is not the fault of the item, so it costs
-// no attempt.
+// held marks an error that has closed a gate, or that says that a relocation has to wait for room. It is not the fault of
+// the item, so it costs no attempt.
 type held struct{ error }
 
 func (h held) Unwrap() error { return h.error }
@@ -124,7 +124,7 @@ func (s *Service) ask(ctx context.Context, r *run, call func() error, connection
 		}
 	}
 	s.mu.Lock()
-	began := s.rechecks
+	began, isShared := s.rechecks, s.isShared(r, connections)
 	s.mu.Unlock()
 	err := call()
 	switch {
@@ -140,8 +140,14 @@ func (s *Service) ask(ctx context.Context, r *run, call func() error, connection
 	// The error of an upload often does not say which of the two connections it is about. And if a
 	// step gets no answer again, or loses the connection again, the reason can be a single file or
 	// folder, such as a dead mount on a healthy server or a file that is too large for it. If the
-	// connections answer otherwise, this costs an attempt: the transfer would never end.
+	// connections answer otherwise, this costs an attempt: the transfer would never end. But if the server had no connection or
+	// no time for the step, the other steps there can be why, and it waits until it is alone.
 	silent := waits(wire.CodeOf(err)) && r.silent
+	if silent && errors.As(err, new(wire.AboutServer)) {
+		s.mu.Lock()
+		silent = !isShared && !s.isShared(r, connections)
+		s.mu.Unlock()
+	}
 	at := connections[0]
 	if known := (*ConnectionError)(nil); !silent && errors.As(err, &known) {
 		at = known.Connection
@@ -162,6 +168,16 @@ func (s *Service) ask(ctx context.Context, r *run, call func() error, connection
 	}
 	s.shut(r, at, err, began)
 	return held{err}
+}
+
+// isShared reports whether another step is at work at one of these connections. The caller holds the lock.
+func (s *Service) isShared(r *run, connections []string) bool {
+	for other := range s.runs {
+		if other != r && slices.ContainsFunc(connections, func(c string) bool { return c != wire.LocalID && slices.Contains(other.connections, c) }) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) stopFor(r *run, g *gate) {

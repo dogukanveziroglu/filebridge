@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -41,6 +42,8 @@ type fake struct {
 	files   func(ctx context.Context, id, path string) (wire.Listing, error)
 	check   wire.Check
 	imports fakeImports
+	size    wire.Size
+	sized   []string // the arguments of the last Size
 	err     error
 }
 
@@ -77,6 +80,10 @@ func (f *fake) Files(ctx context.Context, id, path string) (wire.Listing, error)
 		return wire.Listing{}, err
 	}
 	return f.files(ctx, id, path)
+}
+func (f *fake) Size(_ context.Context, id, path string, kind wire.EntryKind, operation wire.Operation) (wire.Size, error) {
+	f.sized = []string{id, path, string(kind), string(operation)}
+	return f.size, f.err
 }
 func (f *fake) NewFolder(_ context.Context, id string, n wire.NewFolder) (wire.Entry, error) {
 	f.folder = n
@@ -543,6 +550,29 @@ func TestFiles(t *testing.T) {
 	}
 }
 
+func TestSize(t *testing.T) {
+	f := newFixture()
+	f.size = wire.Size{Way: wire.WayCopy, Objects: 34000, Bytes: 5, Requests: 34200, Refused: &wire.ErrorPayload{Code: wire.CodeCannotMove, Message: "cannot read " + password}}
+	want := `{"way":"copy","objects":34000,"bytes":5,"complete":false,"requests":34200,"refused":{"code":"cannot_move","message":"cannot read [redacted]","retryable":false}}`
+	for query, asked := range map[string][]string{
+		"path=a+b%2F%C3%BC&kind=folder&for=delete": {"c_1", "a b/ü", "folder", "delete"},
+		"path=a&kind=file&for=move":                {"c_1", "a", "file", "move"},
+		"path=a&for=move":                          {"c_1", "a", "", "move"},
+	} {
+		w := f.do(http.MethodGet, "/v1/connections/c_1/size?"+query, "", nil)
+		if w.Code != http.StatusOK || w.Body.String() != want || !slices.Equal(f.sized, asked) {
+			t.Errorf("%s: got %d %s for %q", query, w.Code, w.Body, f.sized)
+		}
+	}
+	f.sized = nil
+	for _, query := range []string{"path=a", "path=a&for=copy", "path=a&for=", "path=a&for=move&kind=link", "path=a&for=move&way=copy"} {
+		wantError(t, f.do(http.MethodGet, "/v1/connections/c_1/size?"+query, "", nil), wire.CodeBadRequest)
+	}
+	if f.sized != nil {
+		t.Errorf("the engine was asked for %q", f.sized)
+	}
+}
+
 func TestEmptyListsAreNotNull(t *testing.T) {
 	f := newFixture()
 	f.files = func(context.Context, string, string) (wire.Listing, error) { return wire.Listing{Complete: true}, nil }
@@ -551,7 +581,7 @@ func TestEmptyListsAreNotNull(t *testing.T) {
 		"GET /v1/providers":              `[]`,
 		"GET /v1/connections":            `[]`,
 		"GET /v1/connections/c/files":    `{"entries":[],"complete":true,"warnings":[],"next":null}`,
-		"POST /v1/connections/c_1/check": `{"complete":true,"warnings":[]}`,
+		"POST /v1/connections/c_1/check": `{"complete":true,"warnings":[],"trash":"","days":null,"conditions":null}`,
 		"GET /v1/transfers":              `[]`,
 		"GET /v1/transfers/t_1/items":    `{"items":[],"next":null}`,
 		"GET /v1/trash":                  `{"entries":[],"next":null,"totals":null}`,

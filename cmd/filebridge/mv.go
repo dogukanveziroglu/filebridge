@@ -17,7 +17,7 @@ import (
 )
 
 func (a *app) mvCommand() *cobra.Command {
-	var detach, skip bool
+	var detach, skip, yes bool
 	c := &cobra.Command{
 		Use:   "mv SOURCE... TARGET",
 		Short: "Move files and folders into another folder, also of another connection",
@@ -27,6 +27,11 @@ func (a *app) mvCommand() *cobra.Command {
 If the target is in the same connection, the server only gives the things another place, a folder as a
 whole, and nothing is copied. If the server cannot do that, for example because the target is on
 another disk, everything stays where it is.
+
+An object store such as S3 cannot do that. There the service copies every file itself, and when all copies
+are proven, the originals go. It can charge for each request, so from 1,000 files or 10,000 requests
+on the command says how many there are, and asks first. A folder goes there with the last thing in it. To
+move that back, make the folder again first, with "filebridge mkdir".
 
 To another connection, everything is copied, and every copy is verified. Then the originals go to the
 trash beside them, a folder as a whole. This frees no space before they are deleted for good, and
@@ -39,9 +44,9 @@ to delete there. Do not delete them before that: a program can have written into
 An original stays where it is if a part of it was not copied, or if it was changed meanwhile. Nothing is
 copied of a folder with symbolic links in it, or if filebridge can see before that you may not delete it.
 An SFTP server shows a link as what it leads to, so there the content is copied, and only a link that
-leads nowhere stops the folder. From an FTP server only single files can be moved, and from an object
-store such as S3 nothing: use "filebridge cp" there. Permissions, owners and other attributes are not
-copied. Only the original has them.
+leads nowhere stops the folder. From an FTP server only single files can be moved to another connection,
+and from an object store such as S3 nothing: use "filebridge cp" there. Permissions, owners and other
+attributes are not copied. Only the original has them.
 
 Nothing is ever replaced. If a name exists already at the target, the moved thing gets a new
 one, such as "name (2).ext". To give something a new name, use "filebridge rename".
@@ -69,22 +74,26 @@ that of "filebridge transfers ID --json".`,
 				return err
 			}
 			n.Sources, n.Target = wire.Sources(sources...), &target
-			return a.transfer(cmd.Context(), n.Operation, "/v1/transfers", n, detach)
+			return a.takeAway(cmd.Context(), n, yes, detach)
 		},
 	}
 	c.Flags().BoolVar(&skip, "skip-existing", false, "leave out what has a name that exists already at the target; it stays where it is")
+	yesFlag(c, &yes)
 	detachFlag(c, &detach)
 	return c
 }
 
 func (a *app) renameCommand() *cobra.Command {
-	var detach bool
+	var detach, yes bool
 	c := &cobra.Command{
 		Use:   "rename PATH NAME",
 		Short: "Give a file or a folder a new name",
 		Long: `Give a file or a folder a new name in the folder that it is in. PATH is written as for
 "filebridge cp". NAME is only the name, without a folder. If something else has it already,
-nothing happens, and the exit code is 1.`,
+nothing happens, and the exit code is 1.
+
+An object store such as S3 cannot rename, so there the service copies every file. Before very many
+copies the command asks first, as "filebridge mv" does.`,
 		Example: `  filebridge rename c_abcdefghijkl:docs/a.txt b.txt`,
 		Args:    usage(cobra.ExactArgs(2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -99,15 +108,16 @@ nothing happens, and the exit code is 1.`,
 			folder := at
 			folder.Path = at.Path[:max(0, strings.LastIndex(at.Path, "/"))]
 			n := wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(at), Target: &folder, Name: name, OnConflict: wire.Fail}
-			return a.transfer(cmd.Context(), n.Operation, "/v1/transfers", n, detach)
+			return a.takeAway(cmd.Context(), n, yes, detach)
 		},
 	}
+	yesFlag(c, &yes)
 	detachFlag(c, &detach)
 	return c
 }
 
 func (a *app) rmCommand() *cobra.Command {
-	var detach bool
+	var detach, yes bool
 	c := &cobra.Command{
 		Use:   "rm PATH...",
 		Short: "Move files and folders to the trash",
@@ -115,6 +125,10 @@ func (a *app) rmCommand() *cobra.Command {
 filebridge-trash. If that folder belongs to somebody else, its name goes on with the time. Whoever can
 read a file on a server can still read it there. This frees no space before the things are deleted for
 good, with "filebridge trash empty" or "filebridge trash delete".
+
+An S3 bucket that keeps versions only hides the things, for as long as its rules say. In any other bucket,
+the service copies every file to the trash, and then the original goes. It can charge for each request, so
+from 1,000 files or 10,000 requests on the command says how many there are, and asks first.
 
 Paths are written as for "filebridge cp". A folder goes there with everything that is in it, and
 a symbolic link as a link. At the end, the command says how to put the things back; "filebridge
@@ -130,9 +144,10 @@ output at the end is that of "filebridge transfers ID --json".`,
 				return err
 			}
 			n := wire.NewTransfer{Operation: wire.OperationDelete, Sources: wire.Sources(things...)}
-			return a.transfer(cmd.Context(), n.Operation, "/v1/transfers", n, detach)
+			return a.takeAway(cmd.Context(), n, yes, detach)
 		},
 	}
+	yesFlag(c, &yes)
 	detachFlag(c, &detach)
 	return c
 }
@@ -202,15 +217,15 @@ func parseName(connection, name string) (string, error) {
 	return name, nil
 }
 
-// showOutcome prints what a transfer that is no copy has done at its end.
-func (a *app) showOutcome(ctx context.Context, id string) (wire.Transfer, error) {
-	t, failed, err := a.showProblems(ctx, id)
+// showOutcome prints what a transfer that is no copy has done at its end. It also returns what has failed.
+func (a *app) showOutcome(ctx context.Context, id string) (t wire.Transfer, failed []wire.TransferItem, err error) {
+	t, failed, err = a.showProblems(ctx, id)
 	if err != nil || a.json {
-		return t, err
+		return t, failed, err
 	}
 	a.warn(t.Warnings)
 	if err := a.sayNewNames(ctx, t); err != nil {
-		return t, err
+		return t, failed, err
 	}
 	if t.State != wire.TransferFinished {
 		say(a.out, "%s: %s\n", t.ID, describeTransfer(t))
@@ -228,29 +243,37 @@ func (a *app) showOutcome(ctx context.Context, id string) (wire.Transfer, error)
 	case t.Operation == wire.OperationDelete:
 		say(a.out, "Moved to the trash: %d\n", t.Files.Done)
 		if err := a.printTrashed(ctx, id); err != nil {
-			return t, err
+			return t, failed, err
 		}
 	case t.Operation == wire.OperationRestore:
 		say(a.out, "Put back: %d\n", t.Files.Done)
 	case t.Operation == wire.OperationErase:
 		say(a.out, "Deleted for good: %d\n", t.Files.Done)
 	}
+	if t.State == wire.TransferCancelled { // by another client; whoever has paused it here has read that already
+		a.sayIfTooLate(t)
+	}
 	if err := a.sayWhatNext(ctx, t, failed); err != nil {
-		return t, err
+		return t, failed, err
 	}
 	if t.Operation == wire.OperationErase {
 		if err := a.sayHowToForget(ctx, id, failed); err != nil {
-			return t, err
+			return t, failed, err
 		}
 	}
-	noFolder := func(item wire.TransferItem) bool {
-		e := item.Error
-		return e != nil && (e.Code == wire.CodePathNotFound || e.Code == wire.CodeNotAFolder) && e.Details != nil && e.Details.Field == "target"
+	isNoFolder := func(item wire.TransferItem) bool {
+		return isAboutTarget(item, wire.CodePathNotFound, wire.CodeNotAFolder)
 	}
-	if t.Operation == wire.OperationMove && t.Originals == nil && t.Name == "" && len(t.Sources) == 1 && slices.ContainsFunc(failed, noFolder) {
+	if t.Operation == wire.OperationMove && t.Originals == nil && t.Name == "" && len(t.Sources) == 1 && slices.ContainsFunc(failed, isNoFolder) {
 		say(a.errOut, "The target of mv is a folder that exists. To give something a new name, use: %s\n", a.command("rename", "PATH", "NAME"))
 	}
-	return t, nil
+	return t, failed, nil
+}
+
+// isAboutTarget reports whether something has failed with one of these codes because of the target folder.
+func isAboutTarget(item wire.TransferItem, codes ...wire.Code) bool {
+	e := item.Error
+	return e != nil && slices.Contains(codes, e.Code) && e.Details != nil && e.Details.Field == "target"
 }
 
 // mostTrashFolders is how many folders printTrashed names. There is one for each folder in which
@@ -265,8 +288,13 @@ func (a *app) printTrashed(ctx context.Context, id string) error {
 		return err
 	}
 	var places []wire.Location
+	isHidden := false
 	for _, item := range page.Items {
 		if item.Trashed == nil {
+			continue
+		}
+		if *item.Trashed == item.Source { // a bucket that keeps versions gives it no other place
+			isHidden = true
 			continue
 		}
 		at := *item.Trashed
@@ -276,6 +304,9 @@ func (a *app) printTrashed(ctx context.Context, id string) error {
 		if !slices.Contains(places, at) {
 			places = append(places, at)
 		}
+	}
+	if isHidden {
+		say(a.out, "The bucket keeps what was deleted, and only hides it. See: %s\n", a.command("trash"))
 	}
 	a.sayPlaces(places, a.command("trash"))
 	switch {
@@ -428,7 +459,7 @@ const (
 // more about a server. hasFolder says whether a folder is among the things.
 func canErase(typ string, hasFolder bool) erasing {
 	switch {
-	case typ == "local", typ == "sftp", typ == "smb":
+	case typ == "local", typ == "sftp", typ == "smb", typ == "s3":
 		return erases
 	case typ == "", typ == "ftp", typ == "webdav" && !hasFolder:
 		return mayErase
@@ -442,9 +473,5 @@ func (a *app) typeOf(ctx context.Context, connection string) string {
 	if connection == wire.LocalID {
 		return "local"
 	}
-	var c wire.Connection
-	if _, err := a.call(ctx, http.MethodGet, connectionPath(connection, ""), nil, &c); err != nil {
-		return ""
-	}
-	return c.Type
+	return a.connectionOf(ctx, connection).Type
 }

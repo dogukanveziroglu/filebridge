@@ -14,8 +14,9 @@ import type {
 } from '../engine/types'
 import { canErase, isInTrash } from '../engine/trash'
 import { Failure, payload } from './fail'
-import { freeName, isWithin, join, makeFolder, nameOf, parentOf } from './moves'
-import { sealOf } from './originals'
+import { dropEmpty, freeName, isWithin, join, makeFolder, nameOf, parentOf } from './moves'
+import { contents, noFolder, wayOf } from './objects'
+import { sealOf, whyItStays } from './originals'
 import { type FakeFolder, type FakeNode, find, remove } from './tree'
 import type { FakeConnection } from './world'
 
@@ -29,8 +30,10 @@ interface Server {
 
 /** What the fake engine keeps of an entry. The rest comes from the transfers and from the other entries. */
 export interface Kept extends Omit<TrashEntry, 'holds' | 'restoring' | 'erasing' | 'mark' | 'unproven'> {
-  /** The size of all files in the original of a move to another connection. Of other folders, nobody has counted it. */
+  /** The size of all files in the original of a move to another connection, or in a folder of an object store. Of others, nobody has counted it. */
   held: number | null
+  /** With the way "versions" nothing is at `place`: the bucket has this. */
+  hidden: FakeNode | null
   /**
    * For such an original: "" as long as nobody has found it here as it was copied, and then all that is in it. An
    * erase compares that before it begins.
@@ -96,6 +99,10 @@ export class FakeTrash {
       unsized: things.filter((entry) => sizeOf(entry) === null).length,
       left: all.length - things.length,
       holds: others.size,
+      earlier: {
+        count: things.reduce((sum, { earlier }) => sum + earlier.count, 0),
+        bytes: things.reduce((sum, { earlier }) => sum + earlier.bytes, 0),
+      },
       // The newest of these things, how many they are, and which ones before it are not among them.
       seen: [newest, things.length, ...stay.map(numberOf)].join('-'),
     }
@@ -143,7 +150,7 @@ export class FakeTrash {
 
   /** What a transfer has deleted and can put back. Old versions come back only one by one. */
   of(transfer: string): Kept[] {
-    return [...this.entries.values()].filter((entry) => entry.transfer === transfer && !entry.arriving && !entry.incomplete && !entry.replaced).toReversed()
+    return [...this.entries.values()].filter((entry) => entry.transfer === transfer && !entry.arriving && (!entry.incomplete || entry.way === 'versions') && !entry.replaced).toReversed()
   }
 
   /** The places of everything that a transfer has put here, also of what is still arriving. For tests. */
@@ -257,7 +264,7 @@ export class FakeTrash {
   put(connection: string, path: string, node: FakeNode, at: string, replaced = false): string {
     const { tree } = this.server.connection(connection)
     const place = this.placeFor({ connection, path }, at, 'aaaaaaaaaaaa')
-    makeFolder(tree, parentOf(place)).children.set(nameOf(place), node)
+    if (wayOf(this.server.connection(connection), 'delete') !== 'versions') makeFolder(tree, parentOf(place)).children.set(nameOf(place), node)
     return this.add({ connection, path }, place, node, at, '', replaced)
   }
 
@@ -285,8 +292,22 @@ export class FakeTrash {
     const id = `x_${++this.count}`
     const { kind } = node
     const size = node.kind === 'file' ? node.size : null
-    const fine = { moved_to: null, incomplete: false, unclear: false, problem: null, held: null, seal: null, refusals: 0, arriving: false, forgotten: null }
-    this.entries.set(id, { id, connection, path, place, kind, size, deleted_at: at, transfer, replaced, ...fine })
+    const server = this.server.connection(connection)
+    const way = wayOf(server, 'delete')
+    const { objects, bytes, earlier } = contents(node)
+    const isHidden = way === 'versions'
+    const days = isHidden ? server.versions?.days : 0
+    const kept = {
+      way,
+      until: days ? new Date(Date.parse(at) + days * 86_400_000).toISOString() : null,
+      until_unknown: days === null,
+      objects: server.type === 's3' ? objects : null,
+      earlier: isHidden ? earlier : { count: 0, bytes: 0 },
+      held: server.type === 's3' && kind === 'folder' ? bytes : null,
+      hidden: isHidden ? node : null,
+    }
+    const fine = { moved_to: null, incomplete: false, unclear: false, problem: null, seal: null, refusals: 0, arriving: false, forgotten: null }
+    this.entries.set(id, { id, connection, path, place, kind, size, deleted_at: at, transfer, replaced, ...kept, ...fine })
     return id
   }
 
@@ -361,6 +382,12 @@ export class FakeTrash {
     }
     const { type, tree } = this.server.connection(connection)
     const kept = this.entries.get(id)
+    if (kept?.hidden) {
+      const locked = lockIn(kept.hidden)
+      if (locked) return { gone: 0, end: fail(payload('cannot_erase', `"${nameOf(path)}" is locked by the bucket until ${locked}, so it stays`)) }
+      this.entries.delete(id)
+      return { gone: Math.min(most, (kept.objects ?? 0) + kept.earlier.count), end: { state: 'done' } }
+    }
     // This comes first on every server. Where filebridge cannot delete, the user does it himself after that.
     const written = kept && !kept.unclear && find(tree, path) ? this.whatIsWritten(kept) : null
     if (written !== null) return { gone: 0, end: fail(payload('changed', written)) }
@@ -399,6 +426,7 @@ export class FakeTrash {
         if (each.connection === connection && isWithin(path, each.place)) this.entries.delete(each.id)
       }
       tidy(tree, parentOf(path), true)
+      this.left(connection, parentOf(path))
       return { gone, end: { state: 'done' } }
     }
     if (gone > 0) {
@@ -409,29 +437,57 @@ export class FakeTrash {
     return { gone, end: fail(payload('remote_denied', `${what}: permission denied. The rest is gone.`)) }
   }
 
-  /** One step of a move, a delete or a restore. It says what becomes of the item. */
-  step(transfer: Transfer, item: TransferItem, seen: Source | undefined): Partial<TransferItem> {
+  /** One step of a move, a delete or a restore. It says what becomes of the item. `id` is that of an entry that comes back. */
+  step(transfer: Transfer, item: TransferItem, seen: Source | undefined, id?: string): Partial<TransferItem> {
     try {
-      return this.act(transfer, item, seen)
+      return this.act(transfer, item, seen, this.entries.get(id ?? ''))
     } catch (err) {
       if (!(err instanceof Failure)) throw err
       return { state: 'failed', error: err.payload, attempts: item.attempts + 1 }
     }
   }
 
-  private act(transfer: Transfer, item: TransferItem, seen: Source | undefined): Partial<TransferItem> {
+  /** What an object store has to work with for an item, or null if there is nothing to do. Throws if that cannot be, before anything is copied. */
+  look(transfer: Transfer, { source, target }: TransferItem, seen: Source | undefined, id?: string): FakeNode | null {
+    const hidden = this.entries.get(id ?? '')?.hidden
+    if (hidden) return hidden
+    const node = this.server.open(source)
+    if (seen && isChanged(node, seen)) throw notTheSame(source.path)
+    const { tree } = this.server.connection(source.connection)
+    if (transfer.operation === 'move' && target !== null && !find(tree, parentOf(target.path))) {
+      const text = `the target cannot be used: ${noFolder(parentOf(target.path))}, so make it first`
+      throw new Failure('path_not_found', text, { field: 'target' })
+    }
+    const isTaken = target !== null && target.path !== source.path && find(tree, target.path) !== null
+    if (target?.path === source.path || (isTaken && transfer.on_conflict === 'skip')) return null
+    if (isTaken && transfer.on_conflict === 'fail') throw new Failure('exists', `"${nameOf(target.path)}" exists already at the target`)
+    const stays = whyItStays(node)
+    if (stays && !(transfer.operation === 'delete' && this.isHiding(source.connection))) throw new Failure(...stays)
+    return node
+  }
+
+  private isHiding(connection: string): boolean {
+    return wayOf(this.server.connection(connection), 'delete') === 'versions'
+  }
+
+  private act(transfer: Transfer, item: TransferItem, seen: Source | undefined, hiding: Kept | undefined): Partial<TransferItem> {
     const { connection, path } = item.source
     const { type, tree } = this.server.connection(connection)
+    if (hiding?.hidden) return this.show(hiding, hiding.hidden)
     const node = this.server.open(item.source)
-    if (seen && isChanged(node, seen)) {
-      throw new Failure('changed', `"${nameOf(path)}" is not the same any more as when it was chosen, so nothing was done with it; look at it and choose it again`)
-    }
-    if (type === 's3') throw new Failure('cannot_move', 'things in an object store cannot be moved or deleted yet')
+    if (seen && isChanged(node, seen)) throw notTheSame(path)
     const from = find(tree, parentOf(path))
     if (from?.kind !== 'folder') throw new Failure('path_not_found', `there is no "${parentOf(path)}"`)
-    const known = { kind: node.kind, size: node.kind === 'file' ? node.size : null }
-    const done = (change: Partial<TransferItem>) => ({ ...known, state: 'done' as ItemState, verified: 'moved', ...change })
+    const isStore = type === 's3'
+    const known = { kind: node.kind, size: node.kind === 'file' ? node.size : isStore ? contents(node).bytes : null }
+    const done = (change: Partial<TransferItem>) => ({ ...known, state: 'done' as ItemState, verified: isStore ? 'server' : 'moved', ...change })
 
+    if (transfer.operation === 'delete' && this.isHiding(connection)) {
+      from.children.delete(nameOf(path))
+      this.left(connection, parentOf(path))
+      this.add(item.source, this.placeFor(item.source, transfer.created_at, transfer.id.slice(2)), node, transfer.created_at, transfer.id)
+      return done({ trashed: item.source })
+    }
     if (transfer.operation === 'delete') {
       const place = this.placeFor(item.source, transfer.created_at, transfer.id.slice(2))
       this.rename(connection, path, place, makeFolder(tree, parentOf(place)))
@@ -439,9 +495,12 @@ export class FakeTrash {
       return done({ trashed: { connection, path: place } })
     }
 
-    // What is brought back gets its folder again, and a move needs one that is there.
+    // What is brought back gets its folder again, and a move needs one that is there. In an object store, that was asked
+    // before the first copy, and the copies have made it again if it has gone meanwhile.
     const wanted = item.target?.path ?? path
-    const into = transfer.operation === 'restore' ? makeFolder(tree, parentOf(wanted)) : find(tree, parentOf(wanted))
+    const folder = parentOf(wanted)
+    const there = transfer.operation === 'restore' ? null : find(tree, folder)
+    const into = transfer.operation === 'restore' || (isStore && !there) ? makeFolder(tree, folder) : there
     if (into?.kind !== 'folder') throw new Failure('path_not_found', `there is no "${parentOf(wanted)}"`)
     if (wanted === path) return done({})
     const name = nameOf(wanted)
@@ -461,6 +520,28 @@ export class FakeTrash {
     return done({ target: { connection, path: place } })
   }
 
+  /** Takes the markers away from what a bucket has hidden. If something has its name by now, both stay. */
+  private show({ id, connection, path }: Kept, node: FakeNode): Partial<TransferItem> {
+    const into = makeFolder(this.server.connection(connection).tree, parentOf(path))
+    const name = nameOf(path)
+    const there = into.children.get(name)
+    this.entries.delete(id)
+    const known = { kind: node.kind, size: contents(node).bytes, state: 'done' as const, verified: 'server' }
+    if (there?.kind === 'folder' && node.kind === 'folder') {
+      joinFolders(there, node)
+      return { ...known, target: { connection, path } }
+    }
+    const free = freeName(name, into, node.kind === 'folder')
+    into.children.set(free, node)
+    return { ...known, target: { connection, path: join(parentOf(path), free) } }
+  }
+
+  /** Something has left a folder. */
+  private left(connection: string, path: string): void {
+    const { type, tree } = this.server.connection(connection)
+    if (type === 's3') dropEmpty(tree, path)
+  }
+
   /** Gives something another place, and everything of the trash that is inside of it goes along. */
   private rename(connection: string, from: string, to: string, into: FakeFolder): void {
     const { tree } = this.server.connection(connection)
@@ -469,9 +550,11 @@ export class FakeTrash {
     if (old?.kind !== 'folder' || !node) return
     old.children.delete(nameOf(from))
     into.children.set(nameOf(to), node)
+    this.left(connection, parentOf(from))
     const along = (path: string) => (isWithin(from, path) ? to + path.slice(from.length) : path)
     this.edit((entry) => {
-      if (entry.connection !== connection || !isWithin(from, entry.place)) return {}
+      // What the versions of a bucket keep stays under its old name.
+      if (entry.connection !== connection || entry.hidden || !isWithin(from, entry.place)) return {}
       // While a folder is in the trash, the way back of what was in it before stays the same.
       return { place: along(entry.place), ...(!isInTrash(from) && !isInTrash(to) && { path: along(entry.path) }) }
     })
@@ -480,7 +563,7 @@ export class FakeTrash {
 
 /** What a client sees of an entry with which no transfer works. */
 function show(entry: Kept): TrashEntry {
-  const { held: _held, seal: _seal, refusals: _refusals, arriving: _arriving, forgotten, ...shown } = entry
+  const { held: _held, hidden: _hidden, seal: _seal, refusals: _refusals, arriving: _arriving, forgotten, ...shown } = entry
   const unproven = isUnproven(entry)
   const text =
     forgotten === null
@@ -489,7 +572,29 @@ function show(entry: Kept): TrashEntry {
   const problem = entry.problem ?? (unproven && !entry.unclear ? payload('changed', text) : null)
   const size = sizeOf(entry)
   const mark = problem?.code === 'changed' ? [entry.kind, size, entry.refusals, problem.message].join(' ') : ''
-  return { ...shown, problem, mark, size, unproven, holds: 0, restoring: false, erasing: false }
+  return { ...shown, place: shownPlace(entry), problem, mark, size, unproven, holds: 0, restoring: false, erasing: false }
+}
+
+/** Where a client reads that an entry is. What a bucket keeps is nowhere else than before. */
+export const shownPlace = ({ hidden, path, place }: Kept) => (hidden ? path : place)
+
+function notTheSame(path: string): Failure {
+  return new Failure('changed', `"${nameOf(path)}" is not the same any more as when it was chosen, so nothing was done with it; look at it and choose it again`)
+}
+
+/** Until when something in a thing is locked, or undefined. */
+function lockIn(node: FakeNode): string | undefined {
+  if (node.kind === 'file') return node.locked
+  return node.kind === 'folder' ? [...node.children.values()].map(lockIn).find((lock) => lock !== undefined) : undefined
+}
+
+/** Puts everything of one folder into another one. Nothing is replaced. */
+function joinFolders(into: FakeFolder, from: FakeFolder): void {
+  for (const [name, child] of from.children) {
+    const there = into.children.get(name)
+    if (there?.kind === 'folder' && child.kind === 'folder') joinFolders(there, child)
+    else into.children.set(freeName(name, into, child.kind === 'folder'), child)
+  }
 }
 
 /**

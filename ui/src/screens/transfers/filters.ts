@@ -1,5 +1,5 @@
 import type { ItemState, Transfer } from '../../engine/types'
-import { copiesFiles, failedOf, fileWordsFor, hasEnded, upToDate } from './words'
+import { beingFinished, copiesFiles, failedOf, fileWordsFor, goesOnAnyway, hasEnded, isBeingFinished, upToDate } from './words'
 
 export type FilterName = 'all' | 'failed' | 'skipped' | 'copied' | 'running' | 'queued' | 'cancelled'
 
@@ -19,7 +19,14 @@ export const filters: Record<FilterName, Filter> = {
   copied: { label: (transfer) => fileWordsFor(transfer).done, states: ['done'], count: ({ files }) => files.done },
   running: { label: () => 'Running', states: ['copying', 'verifying', 'committing', 'moving', 'erasing'] },
   queued: { label: () => 'Queued', states: ['queued'] },
-  cancelled: { label: (transfer) => fileWordsFor(transfer).left, states: ['cancelled'] },
+  // What the server was asked for before the cancellation can take a while, and there is no other filter for it then.
+  cancelled: { label: whatIsLeft, states: ['cancelled', 'moving', 'erasing'] },
+}
+
+/** The engine calls everything cancelled that is not done, also what it is still finishing. */
+function whatIsLeft(transfer: Transfer): string {
+  if (!goesOnAnyway(transfer)) return fileWordsFor(transfer).left
+  return isBeingFinished(transfer) ? beingFinished : 'Cancelled'
 }
 
 const names: readonly FilterName[] = ['all', 'failed', 'skipped', 'copied', 'running', 'queued', 'cancelled']

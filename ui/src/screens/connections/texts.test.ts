@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
-import type { Field, OptionValue } from '../../engine/types'
+import type { Check, Field, OptionValue } from '../../engine/types'
 import { providers } from '../../fake/providers'
-import { helpOf, labelOf, searchProviders, serverOf, shownValue } from './texts'
+import { helpOf, keepsText, labelOf, searchProviders, serverOf, shownValue } from './texts'
 
 test('labels are words, and what they stand for keeps its capitals', () => {
   expect(['pass', 'secret_access_key', 'sse_kms_key_id', 'disable_tls13', '_auth_session'].map(labelOf)).toEqual([
@@ -79,4 +79,16 @@ test('a secret is only said to be there', () => {
   expect(shownValue({ value: '22' })).toBe('22')
   expect(shownValue({ value: 'https://me@example.com', set: true })).toMatch(/^https:\/\/me@example\.com \(the password/)
   expect(shownValue({})).toBe('Not set')
+})
+
+test('how a connection keeps what is deleted, and nothing where the trash says it', () => {
+  const text = (trash: Check['trash'], days: number | null = null) => keepsText({ trash, days })
+  expect(text('copy')).not.toContain('rules')
+  expect(text('copy', 7)).toMatch(/it can charge for it\. The rules of the bucket delete what is there after 7 days\.$/)
+  expect([text(''), text('folder', 0)]).toEqual([null, null])
+  expect(text('versions', 1)).toBe('The bucket itself keeps what is deleted for 1 day.')
+  expect(text('versions', 0)).toBe('The bucket itself keeps what is deleted, until you delete it for good.')
+  expect(text('versions')).toContain('nobody could read them (s3:GetLifecycleConfiguration)')
+  expect(text('copy')).toContain('it copies every file for that')
+  expect(text('none')).toBe('filebridge can neither delete nor rename anything there.')
 })

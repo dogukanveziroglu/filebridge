@@ -24,7 +24,7 @@ import (
 // after a list has shown its twin. What has happened is never known from an answer alone, always from a list. So each step
 // can begin again after any interruption.
 
-// Relocate does what a queue.Relocation says, and writes that down with the functions of a queue.Relocating.
+// Relocate implements queue.Files.
 func (t *Files) Relocate(ctx context.Context, r queue.Relocation, on queue.Relocating) error {
 	if !itemID.MatchString(r.ID) {
 		return wire.Errorf(wire.CodeInternal, "%q cannot be the id of a relocation", r.ID)

@@ -70,6 +70,13 @@ type fakeEngine struct {
 	server      *httptest.Server
 	options     map[string]wire.OptionValue // of the saved connections
 	listed      []wire.Connection           // in place of all of that
+	counts      bool                        // whether every connection leads to an object store
+	sizes       map[string]wire.Size
+	sized       []string        // the path, the kind and the operation of each call of Size
+	sizeErr     error           // the answer for everything that sizes does not have
+	sizing      <-chan struct{} // Size waits for its end, if set
+	kept        wire.Check      // what Check says about deleted things
+	lists       int             // how many calls of Files there were
 }
 
 func (f *fakeEngine) Engine() wire.Engine {
@@ -112,7 +119,7 @@ func (f *fakeEngine) Get(id string) (wire.Connection, error) {
 			return c, nil
 		}
 	}
-	return wire.Connection{ID: id, Label: "NAS", Type: cmp.Or(f.typ, "sftp"), Options: f.options}, f.lost
+	return wire.Connection{ID: id, Label: "NAS", Type: cmp.Or(f.typ, "sftp"), Options: f.options, Counts: f.counts}, f.lost
 }
 
 func (f *fakeEngine) Update(_ context.Context, id string, c wire.ConnectionChange) (wire.Connection, error) {
@@ -138,16 +145,30 @@ func (f *fakeEngine) Delete(id string, force bool) error {
 
 func (f *fakeEngine) Check(ctx context.Context, id string) (wire.Check, error) {
 	l, err := f.Files(ctx, id, "")
-	return wire.Check{Complete: l.Complete, Warnings: l.Warnings}, err
+	check := f.kept
+	check.Complete, check.Warnings = l.Complete, l.Warnings
+	return check, err
 }
 
 func (f *fakeEngine) Files(_ context.Context, _, path string) (wire.Listing, error) {
 	f.path = path
+	f.lists++
 	if f.challenge != nil {
 		return wire.Listing{}, &wire.Error{Code: wire.CodeTrustRequired, Message: "the server key is not trusted",
 			Details: &wire.Details{Challenge: f.challenge, Connection: f.between[f.challenge.ID]}}
 	}
 	return f.listing, f.noList
+}
+
+func (f *fakeEngine) Size(_ context.Context, _, path string, kind wire.EntryKind, operation wire.Operation) (wire.Size, error) {
+	f.sized = append(f.sized, path+" "+string(kind)+" "+string(operation))
+	if f.sizing != nil {
+		<-f.sizing
+	}
+	if size, found := f.sizes[path]; found {
+		return size, nil
+	}
+	return wire.Size{Way: wire.WayFolder, Complete: true}, f.sizeErr
 }
 
 func (f *fakeEngine) NewFolder(_ context.Context, id string, n wire.NewFolder) (wire.Entry, error) {

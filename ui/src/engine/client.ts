@@ -9,6 +9,7 @@ import type {
   DraftAnswer,
   Engine,
   Entry,
+  EntryKind,
   EraseTrash,
   ErrorBody,
   ForgetTrash,
@@ -30,6 +31,7 @@ import type {
   ProviderSummary,
   RestoreTrash,
   Session,
+  Size,
   Transfer,
   TransferItems,
   Trash,
@@ -164,6 +166,11 @@ export class EngineClient {
   files(id: string, folder: string, cursor: string | null, signal?: AbortSignal): Promise<Listing> {
     const query = { path: folder || null, cursor }
     return this.json('GET', path`/v1/connections/${id}/files`, { query, signal })
+  }
+
+  /** What it would mean to delete or to move something. It can take ten seconds, and changes nothing. */
+  size(id: string, what: { path: string; kind: EntryKind; for: 'delete' | 'move' }, signal?: AbortSignal): Promise<Size> {
+    return this.json('GET', path`/v1/connections/${id}/size`, { query: { ...what }, signal })
   }
 
   /** Makes a folder and returns it as a listing shows it. */

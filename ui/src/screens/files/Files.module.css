@@ -384,6 +384,12 @@
   width: 96px;
 }
 
+.counting {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
 /* Two lines, whether they are needed now or not, so that the panes do not move with the numbers. */
 @media (max-width: 719px) {
   .last {

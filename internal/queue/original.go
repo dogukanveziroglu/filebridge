@@ -290,7 +290,7 @@ func (s *Service) takeAway(ctx context.Context, r *run) {
 	if err == nil && !isTried {
 		u = upload{}
 		if err = s.prepareOriginal(ctx, r, t, &it, &u); errors.Is(err, errWaits) {
-			err = s.wait(r, it)
+			err = s.wait(r, it, 0, nil)
 		}
 	}
 	if err == nil {

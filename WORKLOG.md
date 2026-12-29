@@ -683,3 +683,101 @@
 - **Found** by the review of the entry above: whoever takes everything off the list that is missing goes by the last problem alone. If a file that is perhaps only hidden ever got that problem, it would leave the list although the bucket still has it. No step writes that today.
 - **Done:** such an entry stays, whatever its last problem says. `TestHiddenFileIsNotMissing` fails without that.
 - **Files:** `internal/queue/erase.go`
+
+## 2026-12-26 20:20 — Object stores: the contract and a server for the tests
+- **Done:** everything that the five parts need that are built at the same time: the types for the queue, the API and the screens, the route `GET /v1/connections/{id}/size`, the database version 6, and the functions of the two ways in the files of those who fill them. What is not built yet returns `errors.ErrUnsupported`, and an object store is refused as before.
+- **For the tests:** `internal/s3test` is an S3 server in memory, with versions, markers, all conditions, copies in parts, tags and pages of any length. It can ignore conditions, be busy, or lose an answer. The S3 client of the Go library and rclone both work with it.
+- **Decision:** `size` answers for connections with folders too: the server renames, so nothing is counted, and if that certainly cannot work, the answer has the reason.
+- **Update:** the database gets a new version by itself. An older filebridge cannot open it any more.
+- **Result:** all tests of the packages that were touched pass, 933 of the screens, 22 in a browser with the fake engine, and a selection with the built program.
+- **Next / open issue:** the queue, the requests to S3, the commands and the screens. Nobody has asked a real service or MinIO yet. `TestMoveToADiskThatGoesAway` can fail on a very busy computer, also without this change: the fake server answers "too late" in the moment of a crash, and that counts as an attempt.
+- **Files:** `internal/queue/files.go`, `internal/wire/objects.go`, `internal/state/schema.go`, `internal/rcl/transfer/store*.go`, `relocate.go`, `hide.go`, `internal/s3test/`, `ui/src/engine/types.ts`
+
+## 2026-12-26 22:34 — Object stores: the screens and their fake engine
+- **Done:** before a deletion, a move or a new name in an object store, the screens ask the engine for the size, and from 1,000 files on the user has to agree. They show how far the files are, what a cancellation still does, what a bucket keeps and until when, and how many earlier versions go with a deletion for good. The check of a connection says how it keeps what is deleted. New folders work there too.
+- **Fake engine:** it has a bucket with versions and one without, and does everything step by step, with cancellations before and after the last copy.
+- **Decisions:** what cannot be done does not hold up the other things that were chosen; the transfer says why it has stayed. If nobody could count, nothing starts. What is put back is not asked about.
+- **Result:** the unit tests and the browser tests with the fake engine pass. Nothing was tried with the real engine, because its part is built at the same time.
+- **Next / open issue:** the screens know a cancelled transfer that still removes something by the words of its warnings, so the queue has to use those of `docs/design/objects.md`.
+- **Files:** `ui/src/screens/files/sizes.ts`, `SizeQuestion.tsx`, `ui/src/screens/transfers/words.ts`, `ui/src/screens/trash/`, `ui/src/fake/objects.ts`
+
+## 2026-12-26 23:22 — Object stores: the queue
+- **Done:** rename, move, delete, put back and erase go through the queue for object stores too (`relocate.go`). One item stands for the chosen thing, and its row says how far it is. Before the seal everything can be taken back, afterwards it only goes on, also after a crash, a cancellation or with another try. Clients see how far the objects are.
+- **Decisions:** a request that is still at work closes no gate, so nobody else waits for it. After the seal only the thing itself changes in the list of the trash, because something else can have been deleted at the old place meanwhile. An entry has only what was certainly hidden.
+- **Result:** the tests of the queue pass. A random model with failures, crashes, pauses and cancellations lost nothing in 90 runs. A trial together with the unfinished requests for S3 renamed, deleted, brought back and erased in buckets with and without versions.
+- **Next / open issue:** joining the parts. Two deletions of one folder, of which the service has refused a part of the first one, can both have the same versions in the list.
+- **Files:** `internal/queue/relocate*.go`, `move.go`, `trash.go`, `erase.go`, `schedule.go`, `service.go`, `rows.go`, `copy.go`
+
+## 2026-12-27 00:04 — Object stores: the documents, and the same words everywhere
+- **Done:** `docs/design/objects.md` says what was built and no longer what somebody has to build, `engine.md`, `erase.md`, `coverage.md` and both READMEs say what works in S3 and what does not. Helpers that existed twice are one, and all errors about S3 have the form of the others.
+- **Found on the way:** a file that came back beside a newer one was named wrongly in the warning; a pause between single deletions made the next call wait two minutes for nothing; a lost answer could hide behind another error, and then nobody waited for it; copies that could not be taken back were shown as still being removed; a lock was not named if the service says 400 for it.
+- **Result:** tests of the engine, the queue, the commands and the screens pass, and each new rule has a test that fails without it.
+- **Open:** no MinIO and no real service was asked. If the size of something cannot be read, the commands go on without a question, and the screens begin nothing.
+- **Files:** `docs/`, `README.md`, `ui/README.md`, `internal/rcl/transfer/{store,store_s3,relocate,hide,erase_store}.go`, `internal/queue/relocate.go`
+
+## 2026-12-27 00:36 — Object stores, used as a whole for the first time
+- **Done:** tests with the built program and ten kinds of buckets (`internal/s3test`), and once with the S3 server of rclone. A new name, a move, a deletion, the way back, deleting for good and new folders, with the commands and with the API. The engine is killed at random requests, single requests fail, get lost, hang or are done late, the server is away, somebody pauses or cancels, several transfers want the same names, and another program writes at both places.
+- **Found and corrected:** in a bucket with versions, an erase named a place in the trash where nothing is, and its command did not say how to take a missing thing off the list. After another try, an entry had only the number and size of the first one. A cancellation during the try-out left its empty files in the folder on servers without `DeleteObjects` or without conditions. While originals went, the total size was 0, and a finished transfer could still have a progress. `TestDeletingIsExplained` had failed since the parts were joined, because nobody had said in its table why the deletions in object stores are safe.
+- **Measured:** 20,000 small files take 20,150 requests, 5 to 32 seconds on this computer (it was busy) and 45 MB more memory; with versions, a deletion takes 102 requests and 2 to 11 seconds.
+- **Open:** a copy without an answer can stay at a visible place, with a warning. If somebody has taken the transfer off the list by then, nobody reads it. No test uses the web screens with a bucket, and no real service was asked.
+- **Files:** `internal/acceptance/objects_test.go`, `objectfaults_test.go`, `objects_linux_test.go`, `internal/queue/`, `internal/rcl/transfer/relocate.go`, `store_s3.go`, `scripts/test.sh`
+
+## 2026-12-27 05:05 — Object stores after two rounds of attacks
+- **Done:** four reviews have looked for ways to lose files in object stores, and two more at the corrections. About sixty things were found, each with a proof, and all are corrected or named as an accepted risk in the design.
+- **What could be lost:** old versions that a bucket only hides, if somebody switches its versions off in the middle of a move, or if the key may not ask whether the bucket keeps versions; an entry of the trash, if the same content had come to its place and was taken back; and originals, if the storage was full or the key ended at the wrong moment.
+- **Rules:** the engine asks again before each request that takes something away. What it cannot know, it takes for the worse case. A service that only says that it has done something does not count as progress, so nothing repeats without an end.
+- **What people see:** a folder without a marker goes with the last thing in it, and filebridge says so everywhere. Nothing offers a cancellation or a way back that does not work yet, and the numbers go on while things come back.
+- **Result:** all tests pass with the race detector. A model with versions that are switched, missing rights, crashes and other programs lost nothing in 21,000 random runs; the code before the last round did in 14 of 300.
+- **Open:** no real service and no MinIO was asked yet.
+- **Files:** `internal/rcl/transfer/{relocate,store,store_s3,hide,erase_store}.go`, `internal/queue/relocate.go`, `internal/queue/room.go`, `internal/s3test/`, `docs/design/objects.md`
+
+## 2026-12-27 17:22 — Object stores, read line by line before the pull requests
+- **Done:** five reviews, side by side, went through this part line by line and found 33 things, each with a proof. All of them are corrected.
+- **Several could lose a file:** after a request that a server refuses as a whole, nobody had tried whether the next kind of request keeps the condition, so a file that somebody had just written could be deleted; a large file could be copied half from another version, and the original was then deleted; a question about versions that was refused counted as "there are none"; and a deletion that was tried again took what a later one had hidden.
+- **Others:** copies, parts and markers that the service does not let anybody take away are named; a name that cannot be sent is refused before anything happens; servers that lack single conditions can be used all the same; after a cancellation the page says what stays.
+- **Rule for all of it:** a question that was refused, or that nobody has asked, proves nothing.
+- **Result:** each correction has a test that fails without it. Never tried again with the real servers since.
+- **Files:** `internal/rcl/transfer/store_s3.go`, `relocate.go`, `hide.go`, `erase_store.go`, `internal/queue/relocate.go`, `ui/src/screens/{files,transfers,trash}/`, `docs/design/objects.md`
+
+## 2026-12-29 02:49 — Object stores: another password for the real servers, and a stand-in that was wrong about a crash
+- **Done:** the servers that the acceptance tests start get another password each time, because some of them show everything that the user of the tests can see to whoever knows it. vsftpd asks for one now too, so the test of a wrong password covers it.
+- **Found** at GitHub on macOS: `TestStoreCrashAtEveryPoint` failed once. The stand-in for the servers asked the queue something right after the crash of the engine, and took the error for a broken promise. With a pause at that point it failed six times, and with the correction never. The queue was right.
+- **Files:** `internal/acceptance/{realservers,guardedservers_linux}_test.go`, `internal/queue/fake_store_test.go`
+
+## 2026-12-29 05:07 — A server with few connections took files for broken
+- **Found** at GitHub: a copy to an FTP server that lets one computer have two connections at a time ended with seven of eight files. The eighth had found no connection six times, while the others had them. Each second time that costs one of three attempts, as if the file were the reason.
+- **Done:** an error that says nothing about the file, because nobody could reach the server or it had no connection or no time, costs no attempt while another step is at work there. If the step is alone, it counts, so that a transfer always ends.
+- **Result:** with a stand-in that has two connections and slow files, 2 of 12 files were copied before, and all that can be now.
+- **Files:** `internal/queue/gate.go`, `internal/rcl/errors.go`, `internal/wire/error.go`
+
+## 2026-12-29 06:10 — Moving and deleting in object stores, read once more before the review
+- **Found:** three readers went through the queue, the commands and the screens line by line, and hostile ones through the corrections. The heaviest:
+  - `rm` and `mv` began with 100,000 copies without the question, if the time for counting was over before anything was counted.
+  - A move waited for ever if an old answer came after the user had unlocked the store or given a new password.
+  - After a pause or a restart at the last moment of a way back, what was inside of a folder came back before the folder itself, and a copy was left that no list had.
+  - After a cancellation, the screens said that the originals were not touched while everything went to the trash.
+  - While a large folder came back, everything that was deleted inside of it before was tried again each second.
+- **Also:** what waits for a large folder says so, and why. The question before many copies counts nothing twice. If a folder is missing, the advice names the disk that is perhaps not mounted, or the retry could move the only copy below its place.
+- **In the tests:** those with real servers ask again if a server has no time for their own look. Versity says 500 while files are deleted that it lists.
+- **Result:** each correction has a test that fails without it, but two that only the time could show. 1,373 tests of the screens pass. The engine was killed again on MinIO and Versity, and nothing was lost.
+- **Files:** `internal/queue/{relocate,move,copy,room}.go`, `cmd/filebridge/{size,erase,transfers}.go`, `internal/engine/folder.go`, `ui/src/screens/{transfers,files,trash}`
+
+## 2026-12-29 08:25 — The tests of the queue need half the time
+- **Found:** at GitHub, one test of the queue was cut off after 25 minutes on a slow computer. Half of its time went into making the tables of a new database for each of its 476 cases, and into comparing them with those of another new one. With each feature there are more tables.
+- **Done:** a process makes the tables once, and each test gets a copy (`internal/teststate`). What a new database has is remembered too.
+- **Result:** the tests from A to D need 190 seconds in place of 392, with the race detector on eight processors.
+- **In the CI:** the files on servers have two shares, because on macOS they took 22 minutes, longer than everything else. The queue has four in place of six. Both shares together ran each of the 741 tests once.
+- **Also found, for later:** the queue prepares each of its questions to the database anew, which is more than a third of its own time.
+- **Files:** `internal/teststate`, `internal/state/state.go`, `internal/queue/*_test.go`, `scripts/test.sh`, `.github/workflows/ci.yml`
+
+## 2026-12-29 14:08 — An empty folder that stayed in the trash
+- **Found** by a test that failed once in some thousand runs: two steps that ended at the same moment had used the same folder in the trash. Each of them saw the other one at work there, and none took the empty folder away.
+- **Done:** a step gives the folder up before it looks who else uses it, so the last one sees nobody. `TestTwoStepsLeaveAFolder` fails without that each time.
+- **Files:** `internal/queue/trash.go`
+
+## 2026-12-29 19:35 — What waits for room, after it was cancelled
+- **Found** by the review: a large folder in an object store that waits until others have given their room in memory back, and is cancelled meanwhile, counted as waiting until the engine ended. Each one made the queue read one more item of every transfer, whenever it looked for work.
+- **Done:** it is forgotten with the cancellation, and as soon as it gets its turn.
+- **Left as it is:** before everything in the trash is deleted for good, the command reads the whole list, also with `--yes`, because what it has to say can be about the oldest entry. For 50,000 entries that took one second.
+- **Result:** `TestStoreCancelWithoutRoom` fails without it.
+- **Files:** `internal/queue/{room,schedule,service}.go`

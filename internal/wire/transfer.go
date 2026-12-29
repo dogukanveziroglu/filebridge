@@ -108,12 +108,14 @@ type Transfer struct {
 	Bytes   ByteCounts `json:"bytes"`
 	// Originals is null for everything but a move to another connection. There, Files and Bytes count only
 	// the copy, and what was chosen goes to the trash when nothing is left to copy.
-	Originals  *Originals `json:"originals"`
-	Speed      int64      `json:"speed"` // bytes per second, 0 when unknown
-	ETA        *int64     `json:"eta"`   // seconds
-	Warnings   []string   `json:"warnings"`
-	CreatedAt  time.Time  `json:"created_at"`
-	FinishedAt *time.Time `json:"finished_at"`
+	Originals *Originals `json:"originals"`
+	// Objects is null unless something gets another place in an object store right now.
+	Objects    *ObjectProgress `json:"objects"`
+	Speed      int64           `json:"speed"` // bytes per second, 0 when unknown
+	ETA        *int64          `json:"eta"`   // seconds
+	Warnings   []string        `json:"warnings"`
+	CreatedAt  time.Time       `json:"created_at"`
+	FinishedAt *time.Time      `json:"finished_at"`
 }
 
 // FileCounts add up the items of a transfer. A folder that is moved as a whole counts as one.
@@ -178,7 +180,7 @@ const (
 type TransferItem struct {
 	ID     string     `json:"id"`
 	Kind   *EntryKind `json:"kind"`   // null as long as nobody has looked
-	Source Location   `json:"source"` // for a restore and an erase, the place in the trash
+	Source Location   `json:"source"` // for a restore and an erase, the place in the trash as in TrashEntry
 	Target *Location  `json:"target"` // null for a delete and an erase
 	// Trashed is where a deleted thing is now. It is null when the thing is not in the trash, or
 	// not any more.
@@ -187,7 +189,8 @@ type TransferItem struct {
 	Size    *int64    `json:"size"`
 	Bytes   int64     `json:"bytes"`
 	// Verified says how the copy was proven: "hash:<type>" or "readback". "moved" means that the
-	// server has renamed it, so there was nothing to prove. It is empty until the item is done.
+	// server has renamed it, so there was nothing to prove. "server" means that an object store has copied
+	// everything itself, and each copy was proven there. It is empty until the item is done.
 	Verified string        `json:"verified"`
 	Error    *ErrorPayload `json:"error"`
 	// Attempts counts those that have failed. Waiting for a server is none.
@@ -213,14 +216,25 @@ const (
 // transfer is removed.
 type TrashEntry struct {
 	ID string `json:"id"`
-	// Path is where the thing was, and Place is where it is now, both in the same connection.
+	// Path is where the thing was, and Place is where it is now, both in the same connection. With WayVersions, the two
+	// are the same.
 	Connection string     `json:"connection"`
 	Path       string     `json:"path"`
 	Place      string     `json:"place"`
+	Way        Way        `json:"way"`  // how it was deleted
 	Kind       *EntryKind `json:"kind"` // null if nobody knows
-	Size       *int64     `json:"size"` // of a file, or of all files in the original of a move to another connection
+	Size       *int64     `json:"size"` // of a file, or of all files in a thing that was counted: the original of a move to another connection, or a folder of an object store
 	DeletedAt  time.Time  `json:"deleted_at"`
 	Transfer   string     `json:"transfer"` // the id of the transfer that has put it there, or ""
+	// Until is when the rules of the bucket can delete it for good. It is null if there is no such rule, or, with
+	// UntilUnknown, if nobody may read them.
+	Until        *time.Time `json:"until"`
+	UntilUnknown bool       `json:"until_unknown"`
+	// Objects is how many there are in a thing of an object store. It is null, like Size, if nobody knows how much of the
+	// thing is there.
+	Objects *int64 `json:"objects"`
+	// Earlier are the versions from before that go with it if it is deleted for good.
+	Earlier Versions `json:"earlier"`
 	// Holds is how many other entries are inside of it. They go with it.
 	Holds int64 `json:"holds"`
 	// Replaced is true for the old version of a file whose name a copy has got. Otherwise somebody
@@ -234,7 +248,8 @@ type TrashEntry struct {
 	Erasing   bool `json:"erasing"`
 	// Incomplete is true for a folder of which a part can be gone, because an erase has begun with it
 	// and not come to its end, and for everything inside of it. It cannot be put back any more, only
-	// deleted for good.
+	// deleted for good. With WayVersions, that can be a file too, and what is left of it can still be put back.
+	// Nobody knows how much that is, so Size and Objects are null, and Earlier is empty.
 	Incomplete bool `json:"incomplete"`
 	// Unclear is true if nobody knows whether it has got here, and whether all of it has.
 	Unclear bool `json:"unclear"`
@@ -275,6 +290,8 @@ type TrashTotals struct {
 	Left int64 `json:"left"`
 	// Holds is how many entries do not match and are inside of one that does. They go with it.
 	Holds int64 `json:"holds"`
+	// Earlier are the earlier versions of files that go with them, in buckets that keep versions.
+	Earlier Versions `json:"earlier"`
 	// Seen stands for exactly these entries. An erase of all of them has to send it.
 	Seen string `json:"seen"`
 }

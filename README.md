@@ -23,10 +23,10 @@ What it can do now:
 - replace files that exist already at the target, or only those that were changed since; the old
   versions go to the trash,
 - rename things, make folders, and delete things into a trash, from which they can be put back at
-  any time,
+  any time, also in object stores that speak S3,
 - move things to another folder, also of another connection: then everything is copied and verified,
   and the originals go to the trash,
-- delete for good what is in the trash, on this computer and over SFTP and SMB, and in part over
+- delete for good what is in the trash, on this computer, over SFTP and SMB and in S3, and in part over
   FTP and WebDAV,
 - sign in to online services such as OneDrive, Dropbox and Google Drive in the browser, also if the
   browser is on another computer,
@@ -43,8 +43,8 @@ What it cannot do yet:
 
 - delete anything for good at an online service, folders over WebDAV, and anything on FTP and WebDAV
   servers that it does not know: there, what is in the trash still takes up space,
-- rename or delete in object stores such as S3, which have no real folders, or move something out of
-  them,
+- rename or delete in other object stores than S3, such as Azure or Google Cloud Storage; and in S3,
+  replace files or move something into another bucket or to another connection,
 - reach FTP, WebDAV, S3 and SMB servers through an SSH server, and enter a one-time code at an SSH server that
   leads to another one,
 - open or preview a file,
@@ -57,7 +57,7 @@ What it cannot do yet:
 
 The tests run on Linux and macOS, with servers that are made for them and with real ones:
 OpenSSH, Samba, Apache, vsftpd and ProFTPD. Nothing has been tried with real cloud services yet: the
-sign-in is tested with a program that stands for them.
+sign-in and S3 are tested with programs that stand for them. Try S3 with files first that you can lose.
 
 ## Build
 
@@ -187,12 +187,49 @@ lists everything that is there, and puts it back.
   good with that folder. *Empty the trash* leaves the folder if there can be something new in it.
 - A folder in which a disk is mounted stays completely. If only a part of a folder can be deleted, the
   rest of it stays in the list, with the reason, and cannot be put back any more.
+- In S3 it is different, see the next part.
 - If the folder belongs to somebody else, yours has a longer name: `.filebridge-trash-` and the time.
 - When you copy a folder, what is in its trash is not copied with it.
 - Whoever can read a file on a server can still read it in the trash. That includes a web server that
   shows the folder.
 - If you remove a connection, filebridge forgets what is in its trash. The files stay on the server, so
   empty its trash first.
+
+### Renaming and deleting in S3
+
+S3 and the services that speak it have no folders and no way to rename. A new name is a copy and a deletion
+for each file. The service does that by itself, so nothing goes through your computer, but a large folder
+can take hours, and the service can charge for the requests.
+
+- First all copies are made and proven, and only then the first original goes. Until then, *Cancel* takes the
+  copies back. After that, filebridge finishes, and there is no *Cancel* any more. You can put everything back
+  when it has ended.
+- From 1,000 files or 10,000 requests on, you are asked before it begins, with both numbers. A file that you
+  choose by itself takes about 15 requests, and one in a folder about one. At a service that does not protect
+  files (see below) it takes about four, and the first question there says too few, because filebridge finds
+  that out only when it begins. You are asked too if the service does not say how much it is.
+- `filebridge mv` moves something into a folder that is there. For a new name, use `filebridge rename`.
+- A folder goes with the last thing in it. Only one that was made as a folder stays when it is empty, for example
+  with *New folder* or `filebridge mkdir`. So before you move something back into a folder that has gone, make it again.
+- **If the bucket keeps versions,** deleting copies nothing. The files are only hidden, which takes a few
+  requests, and *Trash* brings them back exactly as they were. The list says until when the rules of the bucket
+  keep them. Deleting for good takes their earlier versions along, and the question says how many there are.
+- **If it does not,** what you delete is copied into the folder `.filebridge-trash` beside it, as everywhere.
+- While a folder is on its way, other programs see it at both places. What somebody adds or changes there
+  meanwhile stays, and a warning says so.
+- A copy does not keep everything: access rights and locks of single files, an encryption key of their own, and
+  a storage class that filebridge does not know are lost. The
+  [coverage list](docs/coverage.md#11-mountain-duck-and-cyberduck-protocols) names all of it.
+  Archived files (Glacier) have to be restored first, with the console of the service.
+- filebridge needs the rights to list, read, write and delete, and for buckets with versions also
+  `s3:GetBucketVersioning`, `s3:ListBucketVersions` and `s3:DeleteObjectVersion`. Without one of the last two,
+  it deletes nothing there and says which one is missing. Without the first one, it cannot know that the bucket
+  keeps versions, so it copies what you delete, as in other buckets. A new name needs none of the three.
+  *Check* next to the connection says how deleted things are kept.
+- If a service does not answer to a deletion, that can still arrive. So filebridge waits for about two minutes
+  before it goes on, and says so. Nothing is lost meanwhile.
+- Some services do not protect a file that somebody writes in the same moment. filebridge finds that out before
+  it begins, looks before each step, and warns you: do not write to the old or the new place meanwhile.
 
 ### Taking over what rclone and SSH know already
 

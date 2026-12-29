@@ -12,7 +12,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-// takenPause is how long a file waits when another transfer copies to the same name.
+// takenPause is how long something waits at least when something else has to go first.
 const takenPause = time.Second
 
 // copyFile copies one file, from queued to done.
@@ -100,7 +100,7 @@ func (s *Service) beginUpload(ctx context.Context, r *run) (t transfer, it item,
 		}
 		return t, it, u, err
 	}
-	busy := false
+	var first upload // see waitForName
 	err = s.begun(r, s.write(r, func(tx *sql.Tx) error {
 		var err error
 		if it, err = r.begin(tx, queued); err != nil {
@@ -115,12 +115,8 @@ func (s *Service) beginUpload(ctx context.Context, r *run) (t transfer, it item,
 			Seen:   entry(it.source.Path, it.size, it.mtime),
 		}}
 		name := key(it.targetPath, rules.IgnoreCase)
-		busy, err = has(tx, "SELECT 1 FROM uploads WHERE target_connection = ? AND target_key = ?", u.Target.Connection, name)
-		if err != nil {
+		if first, err = onItsWayTo(tx, u.Target.Connection, name); err != nil || first.n != 0 {
 			return err
-		}
-		if busy {
-			return exec(tx, sqlf("UPDATE items SET starts = 0, not_before = ? WHERE n = ?", time.Now().Add(takenPause).UnixMilli(), it.n))
 		}
 		it.state = copying
 		err = tx.QueryRow(`INSERT INTO uploads (id, transfer, item, source_connection, source_path, size, mtime, target_connection, target_path, target_key)
@@ -130,10 +126,10 @@ func (s *Service) beginUpload(ctx context.Context, r *run) (t transfer, it item,
 		if err != nil {
 			return err
 		}
-		return exec(tx, sqlf("UPDATE items SET state = 'copying' WHERE n = ?", it.n))
+		return exec(tx, sqlf("UPDATE items SET state = 'copying', error = ? WHERE n = ?", packReason(it.lastError()), it.n))
 	}))
-	if err == nil && busy {
-		err = errStale
+	if err == nil && first.n != 0 {
+		err = s.waitForName(r, t, it, u, first)
 	}
 	if err == nil {
 		s.show(r, wire.ItemCopying)
@@ -292,6 +288,9 @@ func (s *Service) settle(ctx context.Context, r *run) {
 	switch {
 	case u.step == toErase:
 		s.settleErase(r, it, u)
+		return
+	case u.way != "":
+		s.settleRelocation(r, t, it, u)
 		return
 	case it.isOriginal():
 		s.settleOriginal(ctx, r, t, it, u)
@@ -592,7 +591,7 @@ func (s *Service) newName(ctx context.Context, r *run, it item, u upload, wanted
 			return "", err
 		}
 		listing, err := s.list(ctx, r, wire.Location{Connection: u.Target.Connection, Path: parent})
-		if err != nil {
+		if err != nil && !(u.way != "" && isMissing(err)) { // in an object store, an empty folder is none
 			return "", err
 		}
 		names := &folder{ignoreCase: rules.IgnoreCase}
@@ -611,6 +610,9 @@ func (s *Service) newName(ctx context.Context, r *run, it item, u upload, wanted
 			path = join(parent, near.names.free(wanted, kind))
 			uploadKey := key(path, near.names.ignoreCase)
 			busy, err := has(tx, "SELECT 1 FROM uploads WHERE target_connection = ? AND target_key = ?", u.Target.Connection, uploadKey)
+			if err == nil && !busy { // no list shows what only has a place there by its name, see relocate.go
+				busy, err = has(tx, "SELECT 1 FROM trash WHERE connection = ? AND place_key = ? AND way = 'versions'", u.Target.Connection, key(path, true))
+			}
 			if err != nil {
 				return err
 			}

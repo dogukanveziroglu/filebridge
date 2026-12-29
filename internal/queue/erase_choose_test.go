@@ -10,7 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/dogukanveziroglu/filebridge/internal/state"
+	"github.com/dogukanveziroglu/filebridge/internal/teststate"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -1122,14 +1122,14 @@ func TestNewsFromBeforeAnUpdate(t *testing.T) {
 		b.finish(b.erase("a").ID)
 		b.prepare = func() {
 			b.prepare = nil
-			for _, statement := range slices.Concat(beforeMoves, beforeNews, []string{"PRAGMA user_version = 4"}) {
+			for _, statement := range slices.Concat(beforeObjects, beforeMoves, beforeNews, []string{"PRAGMA user_version = 4"}) {
 				b.mustWrite(statement)
 			}
 			if err := b.db.Close(); err != nil {
 				t.Fatal(err)
 			}
 			var err error
-			if b.db, err = state.Open(b.dir); err != nil {
+			if b.db, err = teststate.Open(b.dir); err != nil {
 				t.Fatal(err)
 			}
 		}

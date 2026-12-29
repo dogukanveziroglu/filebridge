@@ -29,6 +29,7 @@ export function aTransfer(change: Partial<Transfer> = {}): Transfer {
     files: counts(2, 2),
     bytes: { total: 3_000_000, done: 3_000_000 },
     originals: null,
+    objects: null,
     speed: 0,
     eta: null,
     warnings: [],

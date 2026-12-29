@@ -3,6 +3,7 @@
 package acceptance
 
 import (
+	secret "crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -20,12 +21,18 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
 // These tests use the servers that people have, as far as they are installed. All of them run without the rights of root here, and
 // have their files in a folder of the test.
+
+// realPassword is the one of all these servers, and another one each time: some of them show everything that the user of the tests can see to
+// whoever knows it, also to other people on this computer.
+var realPassword = secret.Text()
 
 // realServer is a way to start a server on a folder, and to connect to it.
 type realServer struct {
@@ -71,7 +78,9 @@ func vsftpd(more ...string) command {
 		me := currentUser().Username
 		return []string{write("conf", strings.Join(append([]string{
 			"listen=YES", "listen_address=127.0.0.1", "listen_port=" + port, "background=NO", "run_as_launching_user=YES",
-			"anonymous_enable=YES", "no_anon_password=YES", "anon_root=" + root, "write_enable=YES", "anon_upload_enable=YES",
+			// Users with a name of their own need the rights of root.
+			"anonymous_enable=YES", "secure_email_list_enable=YES", "email_password_file=" + write("passwords", realPassword+"\n"),
+			"anon_root=" + root, "write_enable=YES", "anon_upload_enable=YES",
 			"anon_mkdir_write_enable=YES", "anon_other_write_enable=YES", "anon_world_readable_only=NO", "anon_umask=077",
 			"seccomp_sandbox=NO", "secure_chroot_dir=" + own, "ftp_username=" + me, "nopriv_user=" + me, "",
 		}, more...), "\n"))}
@@ -85,8 +94,11 @@ func proftpd(more ...string) command {
 		if err != nil {
 			panic(err)
 		}
-		const password = "$1$filebrid$DQWcjMXJGZND9eTUchnRE1" // real-pass-1
-		users := write("users", fmt.Sprintf("nobody-here:%s:%s:%s::%s:/bin/sh\n", password, me.Uid, me.Gid, root))
+		kept, err := bcrypt.GenerateFromPassword([]byte(realPassword), bcrypt.MinCost)
+		if err != nil {
+			panic(err)
+		}
+		users := write("users", fmt.Sprintf("nobody-here:%s:%s:%s::%s:/bin/sh\n", kept, me.Uid, me.Gid, root))
 		return []string{"-n", "-q", "-c", write("conf", strings.Join(append([]string{
 			"<IfModule mod_dso.c>", "ModulePath " + modulesOf("proftpd", "../lib/proftpd"),
 			"LoadModule mod_ls.c", "LoadModule mod_xfer.c", "</IfModule>",
@@ -154,7 +166,7 @@ func (s realServer) startBehind(e *engine, through *cable) (*place, *realProcess
 		if !r.start() { // perhaps somebody else has the port
 			continue
 		}
-		options := map[string]string{"user": "nobody-here", "pass": "real-pass-1"}
+		options := map[string]string{"user": "nobody-here", "pass": realPassword}
 		if s.typ != "webdav" {
 			options["host"], options["port"] = host, r.port
 		}
@@ -199,6 +211,8 @@ type realProcess struct {
 	t       *testing.T
 	program string
 	args    []string
+	env     []string // instead of that of the tests
+	out     io.Writer
 	port    string
 	command *exec.Cmd
 	input   io.Closer
@@ -209,6 +223,8 @@ type realProcess struct {
 func (r *realProcess) start() bool {
 	r.t.Helper()
 	r.command = exec.Command(r.program, r.args...)
+	r.command.Env, r.command.Stdout, r.command.Stderr = r.env, r.out, r.out
+	testssh.InheritNothing(r.command)
 	testssh.EndWithTests(r.command) // Samba and vsftpd would end by themselves, and others would not
 	var err error
 	if r.input, err = r.command.StdinPipe(); err == nil { // Samba ends when this does
@@ -266,6 +282,20 @@ func (p *place) thingInTrash(old string) (entry wire.TrashEntry, info os.FileInf
 		}
 	}
 	return entry, info
+}
+
+// A check finds out how things are deleted without deleting one, and each server says in its own way that nothing has the
+// name that it asks about.
+func TestCheckOfRealServers(t *testing.T) {
+	atEveryRealServer(t, func(t *testing.T, p *place, _ realServer) {
+		var check wire.Check
+		if err := p.do(http.MethodPost, "/v1/connections/"+p.connection+"/check", nil, &check); err != nil || check.Trash != wire.WayFolder {
+			t.Errorf("got %+v, %v", check, err)
+		}
+		if left := inventory(t, p.root); len(left) != 0 {
+			t.Errorf("the check has left %v", left)
+		}
+	})
 }
 
 // A link is in the place of a file that is to be replaced. If the server shows it as one, it stays. Otherwise it goes to

@@ -3,6 +3,7 @@ package queue_test
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -30,6 +31,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/state"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
+	"github.com/dogukanveziroglu/filebridge/internal/teststate"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -227,17 +229,20 @@ func connectServer(t *testing.T, runtime *rcl.Runtime, connections *store.Memory
 // real is a queue with real backends and one transfer.
 type real struct {
 	*queue.Service
+	db *state.DB
 	id string
 }
 
-func openQueue(t *testing.T, runtime *rcl.Runtime) *queue.Service {
+func (r real) of(tr wire.Transfer) real { return real{r.Service, r.db, tr.ID} }
+
+func openQueue(t *testing.T, runtime *rcl.Runtime) real {
 	t.Helper()
 	return openQueueWith(t, transfer.New(runtime))
 }
 
-func openQueueWith(t *testing.T, files queue.Files) *queue.Service {
+func openQueueWith(t *testing.T, files queue.Files) real {
 	t.Helper()
-	db, err := state.Open(t.TempDir())
+	db, err := teststate.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +252,7 @@ func openQueueWith(t *testing.T, files queue.Files) *queue.Service {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = q.Close(context.Background()) })
-	return q
+	return real{q, db, ""}
 }
 
 // startCopy copies everything in the folder source to usb/backup.
@@ -266,7 +271,7 @@ func startCopy(t *testing.T, runtime *rcl.Runtime, connection, source, onConflic
 	if err != nil {
 		t.Fatal(err)
 	}
-	return real{q, tr.ID}
+	return q.of(tr)
 }
 
 // moveOverFTP moves a file and loses the answer. Such a server never says for certain that something is
@@ -281,7 +286,7 @@ func moveOverFTP(t *testing.T, runtime *rcl.Runtime, disk string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tr = (real{q, tr.ID}).until(t, "finished", isFinished); tr.Files.Done != 1 {
+	if tr = q.of(tr).until(t, "finished", isFinished); tr.Files.Done != 1 {
 		page, err := q.Items(t.Context(), tr.ID, "", "")
 		t.Errorf("got %+v, %v", page, err)
 	}
@@ -307,7 +312,7 @@ func moveBetween(t *testing.T, runtime *rcl.Runtime, connection, kind, disk stri
 		if err != nil {
 			t.Fatal(err)
 		}
-		return real{q, tr.ID}.until(t, "finished", isFinished)
+		return q.of(tr).until(t, "finished", isFinished)
 	}
 	has := func(what, folder string, want map[string]string) {
 		t.Helper()
@@ -398,7 +403,7 @@ func replaceByALink(t *testing.T, runtime *rcl.Runtime, connections *store.Memor
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr = real{q, tr.ID}.until(t, "finished", isFinished)
+	tr = q.of(tr).until(t, "finished", isFinished)
 	page, err := q.Items(t.Context(), tr.ID, wire.ItemFailed, "")
 	if err != nil || len(page.Items) != 1 || page.Items[0].Error.Code != wire.CodeChanged {
 		t.Errorf("got %+v, %v", tr.Originals, errors.Join(err, reasons(page)))
@@ -416,12 +421,15 @@ func reasons(page wire.TransferItems) (all error) {
 	return all
 }
 
-// until waits as long as the transfer goes on: hundreds of tests share the computer and its disk.
+// until waits as long as the transfer goes on: hundreds of tests share the computer and its disk. No number of the transfer
+// changes while a hundred folders are chosen, read and made one after the other, so it goes by the items. And if some parts ask
+// without a pause, a busy computer has nothing left for the copies. So as long as no file is there, it asks only a tenth of
+// the time. After that a test wants to act before the last file is there.
 func (r real) until(t *testing.T, what string, ok func(wire.Transfer) bool) wire.Transfer {
 	t.Helper()
-	var last wire.FileCounts
-	begin := time.Now()
-	for moved := begin; ; time.Sleep(2 * time.Millisecond) {
+	last, moved, looked := "", time.Now(), time.Time{}
+	for {
+		began := time.Now()
 		tr, err := r.Get(t.Context(), r.id)
 		if err != nil {
 			t.Fatal(err)
@@ -429,13 +437,36 @@ func (r real) until(t *testing.T, what string, ok func(wire.Transfer) bool) wire
 		if ok(tr) {
 			return tr
 		}
-		if tr.Files != last {
-			last, moved = tr.Files, time.Now()
+		if time.Since(looked) > time.Second {
+			looked = time.Now()
+			if now := r.progress(t); now != last {
+				last, moved = now, looked
+			}
 		}
-		if time.Since(moved) > 90*time.Second || time.Since(begin) > 5*time.Minute {
-			t.Fatalf("it is never %s: %+v, %+v", what, tr, tr.Reason)
+		if time.Since(moved) > 90*time.Second {
+			t.Fatalf("for 90 seconds nothing has happened, and it is not %s: %s, %+v, everything read: %t, %+v, warnings %q\nitems:%s", what, tr.State, tr.Reason, tr.Scanned, tr.Files, tr.Warnings, last)
 		}
+		pause := 20 * time.Millisecond
+		if tr.Files.Done == 0 {
+			pause = 100 * time.Millisecond
+		}
+		time.Sleep(2*time.Millisecond + min(pause, 9*time.Since(began)))
 	}
+}
+
+// progress is what the items wait for: how many there are of each kind in each state, how often their steps have begun and
+// failed, and why.
+func (r real) progress(t *testing.T) (all string) {
+	t.Helper()
+	err := r.db.Read(t.Context(), func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT coalesce(group_concat(line, ''), '') FROM (
+			SELECT format('%s%d %s in %s, %d begun, %d failed attempts, %s', char(10), count(*), iif(kind = '', 'unknown', kind), state, sum(starts), sum(attempts), coalesce(max(error), 'no error')) AS line
+			FROM items GROUP BY kind, state ORDER BY kind, state)`).Scan(&all)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return all
 }
 
 func isFinished(tr wire.Transfer) bool { return tr.State == wire.TransferFinished }

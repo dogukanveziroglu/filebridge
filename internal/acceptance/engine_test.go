@@ -10,7 +10,8 @@
 // erasefaults_test.go and erasemounts_linux_test.go; those about replacing files are in replace_test.go,
 // replacefaults_test.go and replace_linux_test.go; those about moves to another connection are in
 // between_test.go, betweenfaults_test.go and betweenmounts_linux_test.go; those about servers behind others
-// are in jump_linux_test.go. Those in browser_test.go use the web screens in a real browser.
+// are in jump_linux_test.go; those about object stores are in objects_test.go, objectfaults_test.go and
+// objects_linux_test.go. Those in browser_test.go use the web screens in a real browser.
 //
 // Wrappers and the config adapter cannot be reached through the API yet, so a part of the
 // criteria 1, 9, 14 and 17 is tested in internal/rcl. Criterion 18 is a manual one.
@@ -409,5 +410,14 @@ func wantNames(t *testing.T, l wire.Listing, names ...string) {
 	}
 	if len(l.Entries) != len(names) || !l.Complete {
 		t.Errorf("got %+v, want %q", l, names)
+	}
+}
+
+func wantTexts(t *testing.T, what, got string, texts ...string) {
+	t.Helper()
+	for _, text := range texts {
+		if !strings.Contains(got, text) {
+			t.Errorf("%s: %q is missing in\n%s", what, text, got)
+		}
 	}
 }

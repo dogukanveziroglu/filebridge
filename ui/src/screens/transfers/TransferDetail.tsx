@@ -13,7 +13,23 @@ import { Files } from './Files'
 import { type FilterName, filters, filtersFor } from './filters'
 import { Dotted, problemTexts, StatusText, TransferBar } from './Parts'
 import styles from './TransferDetail.module.css'
-import { connectionsOf, conflictText, copiesFiles, hasEnded, numbersOf, pauseNote, reasonOf, routeOf, statusOf, theTrash, titleOf } from './words'
+import {
+  beingFinished,
+  connectionsOf,
+  conflictText,
+  copiesFiles,
+  goesOnAnyway,
+  hasEnded,
+  numbersOf,
+  pauseNote,
+  reasonOf,
+  routeOf,
+  shownWarnings,
+  statusOf,
+  theTrash,
+  titleOf,
+  tooLateText,
+} from './words'
 
 /** One transfer with its files. */
 export function TransferDetail({
@@ -31,8 +47,15 @@ export function TransferDetail({
   // The link in the list had the focus and is gone now.
   useEffect(() => heading.current?.focus(), [])
 
-  const { id, scanned, warnings, created_at, finished_at, on_conflict } = transfer
+  const { id, scanned, created_at, finished_at, on_conflict } = transfer
   const reason = reasonOf(transfer, connections)
+  const tooLate = tooLateText(transfer)
+  const facts = [
+    <StatusText key="status" status={statusOf(transfer)} />,
+    ...(goesOnAnyway(transfer) ? [beingFinished] : []),
+    ...problemTexts(transfer),
+    ...numbersOf(transfer),
+  ]
   return (
     <div ref={box} className={styles['detail']}>
       <header>
@@ -55,7 +78,7 @@ export function TransferDetail({
       <section aria-label="State" className={styles['state']}>
         <TransferBar transfer={transfer} />
         <p>
-          <Dotted>{[<StatusText key="status" status={statusOf(transfer)} />, ...problemTexts(transfer), ...numbersOf(transfer)]}</Dotted>
+          <Dotted>{facts}</Dotted>
         </p>
         {reason && (
           <div role="status" className={styles['reason']}>
@@ -65,11 +88,12 @@ export function TransferDetail({
             {transfer.reason?.code === 'remote_auth_failed' && transfer.reason.details?.asked === undefined && <SignInLinks transfer={transfer} connections={connections} />}
           </div>
         )}
+        {tooLate && <p>{tooLate}</p>}
         {transfer.state === 'paused' && pauseNote(transfer) && <p>{pauseNote(transfer)}</p>}
         <Warnings>
           {[
             ...(hasEnded(transfer) && !scanned ? ['Not every folder was read, so there can be files that are not in this list.'] : []),
-            ...warnings,
+            ...shownWarnings(transfer),
           ]}
         </Warnings>
         <dl>

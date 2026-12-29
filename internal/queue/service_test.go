@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/state"
+	"github.com/dogukanveziroglu/filebridge/internal/teststate"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -29,6 +31,7 @@ type bench struct {
 	files *fakeFiles
 	// prepare is called before the queue opens the database again.
 	prepare func()
+	room    int64    // see Service.room; it counts from the next crash on
 	told    []string // what the user has read about the copies that stay, see accounts
 }
 
@@ -45,7 +48,7 @@ func newBench(t *testing.T, connections ...string) *bench {
 
 func (b *bench) open() {
 	b.t.Helper()
-	db, err := state.Open(b.dir)
+	db, err := teststate.Open(b.dir)
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -53,7 +56,7 @@ func (b *bench) open() {
 	if b.prepare != nil {
 		b.prepare()
 	}
-	b.Service, err = Open(b.db, b.files, slog.New(slog.DiscardHandler))
+	b.Service, err = open(b.db, b.files, slog.New(slog.DiscardHandler), cmp.Or(b.room, MostObjects))
 	if err != nil {
 		b.t.Fatal(err)
 	}

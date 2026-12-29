@@ -3,7 +3,7 @@
 #
 #	scripts/test.sh               all of them at the same time, for a computer with many cores
 #	scripts/test.sh queue rcl     only these; in the CI, every part has a computer of its own
-#	scripts/test.sh queue-2-of-4  the share of the second one of four computers; "programs" has shares too
+#	scripts/test.sh queue-2-of-4  the share of the second one of four computers; "programs" and "rcl-files" have shares too
 #
 # RACE= switches the race detector off, which makes SQLite many times slower. The logs go to $LOGS.
 #
@@ -67,6 +67,7 @@ TestMoveCrashAtEveryPoint 129 TestMoveModel 118 TestDoubtModel 110 TestEraseCanc
 TestEraseLostAnswerAtEveryPoint 33 TestEraseCrashAtEveryPoint 31 TestModel 51 TestLostAnswer 37 TestDeleteManyFiles 33 TestSameCopySeveralTimes 25 TestInTheWay 23 TestManyFilesOfOneFolder 21
 TestPauseAndCancelMoves 16 TestManyInTheWay 13 TestMoveWithoutTheDatabase 13 TestReasonBetweenTwoTries 11
 TestUnmountBeforeTheRename 10 TestDamagedList 10 TestStopAtEveryPointOfTheSecondHalf 65 TestOriginalsModel 30 TestMoveAwayInTheWay 20
+TestStoreCrashAtEveryPoint 470 TestStoreCancelAtEveryPoint 165 TestStoreModel 75
 
 internal/acceptance:
 TestUploadsBreakOffOnGuardedServers 40 TestRoundTripOnGuardedServers 21 TestServersWithFewConnections 16
@@ -82,6 +83,17 @@ TestMoveOfAFolderWithATrash 20 TestMoveToANameThatIsTakenElsewhere 20
 TestAnswerAboutAnOriginalIsLost 218 TestSourceIsEditedDuringAMove 140 TestKilledDuringAMoveToAnotherConnection 111
 TestAllTroubleAtOnceDuringAMove 105 TestConnectionBreaksAtTheSameRequest 83 TestFrozenTargetWhileTheOriginalsGo 66
 TestNoSpaceAtTheTargetOfAMove 38 TestCutConnectionsDuringAMoveBetweenServers 30
+TestTroubleInAnObjectStore 1200 TestSilentObjectStore 500 TestKilledInAnObjectStore 350 TestCancelledInAnObjectStore 110
+TestKilledOnRealServers 250 TestObjectStoreOnRealServers 60 TestLockedFilesOnRealServers 5 TestRealObjectStoresAndAnotherConnection 10
+TestManyFilesInAnObjectStore 90 TestObjectStoreIsAway 60 TestPauseAndCancelInAnObjectStore 50 TestCancelledDuringTheTryOut 20
+
+internal/rcl/transfer:
+TestRelocateWhileTheSignInEnds 200 TestRelocateInTrouble 130 TestUploadWritesOnlyIntoItsFile 85 TestReplaceWithOthers 50
+TestEraseWaitsBehindAnError 50 TestReplaceThatCannotReadTheName 35 TestReplaceFromEveryState 35 TestEraseWaitsForASlowAnswerOnSMB 30
+TestCommitWhileTheServerIsAway 30 TestEraseLosesTheConnection 30 TestUploadToDiskWritesOnlyIntoItsFile 30 TestEraseOnFTPWithDisks 25
+TestReplaceWithAFault 25 TestTryOutLeavesNothingAfterAFault 25 TestReplaceWhenTheDiskComesBack 25
+TestEraseOnFTPTellsOfLinksThatCannotBeOpened 25 TestEraseOnFTPWithAClosedFolderOnTheWay 25 TestReadBackOfPartsWhileTheServerIsAway 25
+TestEraseOnFTPFollowsNoLinkToTheTrash 20 TestTidyOnFTPGoesOn 20 TestEraseOnFTPWhileTheTrashBecomesALink 20 TestReplaceOnASlowServer 20
 '
 
 # share prints the tests of a folder that are for one of several computers, the longest first. Each test goes to
@@ -101,12 +113,13 @@ share() { # FOLDER NUMBER OF
 			  sum[least] += $1; if (least == number) print $2; else print $2 >>elsewhere }'
 }
 
-# all_shares fails if the workflow has not all of them. Nobody would miss the tests of the others.
+# all_shares fails if the workflow has not all of them for this system. Nobody would miss the tests of the others.
 all_shares() { # NAME NUMBER OF
-	local number
+	local number system=macos-latest race=
+	if linux; then system=ubuntu-latest race='race: -race'; fi
 	[ "$2" -le "$3" ] || { echo "there is no $1-$2-of-$3" >&2 && exit 2; }
 	for number in $(seq "$3"); do
-		grep -qE "^ *- [{] os: ubuntu-latest, parts: [^,}]*$1-$number-of-$3[ ,].*race: -race" .github/workflows/ci.yml ||
+		grep -qE "^ *- [{] os: $system, parts: [^,}]*$1-$number-of-$3[ ,].*$race" .github/workflows/ci.yml ||
 			{ echo "no computer has $1-$number-of-$3" >&2 && exit 2; }
 	done
 }
@@ -130,13 +143,13 @@ queue() { # NUMBER OF
 
 state() { start state packages ./internal/state; }
 
-acceptance_tests() { # NUMBER OF
+tests_of() { # FOLDER NUMBER OF
 	local tests
-	tests=$(share internal/acceptance "$1" "$2") && packages -run "^($(echo $tests | tr ' ' '|'))\$" ./internal/acceptance
+	tests=$(share "$1" "$2" "$3") && packages -run "^($(echo $tests | tr ' ' '|'))\$" "./$1"
 }
 
 programs() { # NUMBER OF
-	start "programs-$1-of-$2" acceptance_tests "$1" "$2"
+	start "programs-$1-of-$2" tests_of internal/acceptance "$1" "$2"
 	[ "$1" != "$2" ] || start commands packages ./cmd/filebridge
 	if linux; then
 		need programs TestServerBehindABastion TestBastionThatLeadsSomewhereElse TestServerBehindTwoOthers \
@@ -151,28 +164,39 @@ programs() { # NUMBER OF
 			TestMoveBetweenConnections TestNothingIsCopiedOfWhatCannotGo TestCopyIsGoneBeforeItsOriginal TestExitCodesOfMovesBetweenConnections \
 			TestEmptyTheTrashOfOneMove TestWrittenIntoAnOriginalInTheTrash TestMovesBetweenConnectionsInTheWay \
 			TestOriginalsThatChangeMeanwhileStay TestMoveBetweenTwoWaysToOneFolder TestLinksOnAServerGoWithoutWhatTheyLeadTo \
-			TestMoveBetweenConnectionsWithAMountedDisk TestMoveFromRealServers TestMoveToRealServers
+			TestMoveBetweenConnectionsWithAMountedDisk TestQuestionBeforeManyCopiesInAnObjectStore TestQuestionWithoutASizeInAnObjectStore \
+			TestMoveFromRealServers TestMoveToRealServers
+		local server
+		for server in MinIO Versity; do
+			need programs TestObjectStoreOnRealServers/$server TestKilledOnRealServers/$server TestRealObjectStoresAndAnotherConnection/$server \
+				TestLockedFilesOnRealServers/$server
+		done
 	fi
 }
 
 # rcl has two halves, which a slow computer does not run at the same time: what filebridge makes of rclone, and
 # the work with files on the disk and on servers.
-rcl() { # [HALF]
-	[ "${1:-}" = files ] || start rcl-rest packages $(go list ./internal/rcl/... | grep -v '/transfer$')
-	[ "${1:-}" = rest ] || start rcl-files packages ./internal/rcl/transfer
-	if linux && [ $# = 0 ]; then
-		need rcl TestCertificateAtOpenSSH TestOpenSSHOnTheWay TestOpenSSHWithoutFiles TestOpenSSHEndsOnTheWay \
-			TestOpenSSHFreezesBehindAnother TestUploadToFTPWithTLS TestNoServerIsNoSuccess TestMoveOnSMB TestMoveRefusedByOpenSSH TestLookAtLinksOnSMB TestMoveWithDisks \
-			TestMoveWithADiskThatHasAnotherPath TestEraseLeavesDisksAlone TestEraseWithoutStatx TestEraseWhereNobodyKnowsTheDisks \
-			TestEraseBelowADisk TestEraseWithDisks TestEraseWithADiskThatHasAnotherPath TestEraseWhileDisksAreMounted \
+rcl_rest() {
+	start rcl-rest packages $(go list ./internal/rcl/... | grep -v '/transfer$')
+	if linux; then
+		need rcl-rest TestCertificateAtOpenSSH TestOpenSSHOnTheWay TestOpenSSHWithoutFiles TestOpenSSHEndsOnTheWay \
+			TestOpenSSHFreezesBehindAnother TestNoServerIsNoSuccess TestEraseLeavesDisksAlone TestEraseWithoutStatx \
+			TestEraseWhereNobodyKnowsTheDisks TestEraseBelowADisk TestDeadNames
+	fi
+}
+
+rcl_files() { # NUMBER OF
+	start "rcl-files-$1-of-$2" tests_of internal/rcl/transfer "$1" "$2"
+	if linux; then
+		need rcl-files TestUploadToFTPWithTLS TestMoveOnSMB TestMoveRefusedByOpenSSH TestLookAtLinksOnSMB TestMoveWithDisks \
+			TestMoveWithADiskThatHasAnotherPath TestEraseWithDisks TestEraseWithADiskThatHasAnotherPath TestEraseWhileDisksAreMounted \
 			TestEraseWhenADiskComesAlong TestEraseOnAFullDisk TestEraseOnSMB TestEraseWithADiskOnSMB \
 			TestEraseOnAFullDiskOverSMB TestEraseWithDisksOnWebDAV TestEraseOnRealApache \
 			TestEraseOnFTP/real_vsftpd TestEraseOnFTP/real_proftpd \
-			TestReplaceWithAFault TestReplaceAnOpenFile TestReplaceKeepsTheAccessList TestReplaceOnProFTPDOverSFTP \
-			TestDeadNames
+			TestReplaceWithAFault TestReplaceAnOpenFile TestReplaceKeepsTheAccessList TestReplaceOnProFTPDOverSFTP
 		local server
 		for server in openssh samba apache vsftpd proftpd; do
-			need rcl TestOriginalsLookTheSameInTheTrash/$server TestTrashOnlyToFindOut/$server TestTrashInAClosedFolder/$server
+			need rcl-files TestOriginalsLookTheSameInTheTrash/$server TestTrashOnlyToFindOut/$server TestTrashInAClosedFolder/$server
 		done
 	fi
 }
@@ -199,14 +223,15 @@ others() {
 [ $# -gt 0 ] || set -- queue state programs rcl others
 for part; do
 	case $part in
-	queue | programs) $part 1 1 ;;
-	queue-[1-9]-of-[1-9] | programs-[1-9]-of-[1-9])
-		number=${part#*-}
-		all_shares "${part%%-*}" "${number%%-*}" "${part##*-}"
-		"${part%%-*}" "${number%%-*}" "${part##*-}"
+	queue | programs | rcl-files) "${part/-/_}" 1 1 ;;
+	queue-[1-9]-of-[1-9] | programs-[1-9]-of-[1-9] | rcl-files-[1-9]-of-[1-9])
+		name=${part%-?-of-?} of=${part##*-}
+		number=${part%-of-?} number=${number##*-}
+		all_shares "$name" "$number" "$of"
+		"${name/-/_}" "$number" "$of"
 		;;
-	rcl-files | rcl-rest) rcl "${part#rcl-}" ;;
-	state | rcl | others) $part ;;
+	rcl) rcl_rest && rcl_files 1 1 ;;
+	state | rcl-rest | others) "${part/-/_}" ;;
 	*) echo "there is no part $part" >&2 && exit 2 ;;
 	esac
 done

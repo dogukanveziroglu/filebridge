@@ -3,9 +3,9 @@ import { errorTitle } from '../../engine/errors'
 import { canErase } from '../../engine/trash'
 import type { Connection, Location, Transfer, TrashEntry, TrashTotals } from '../../engine/types'
 import type { IconName } from '../../icons/Icon'
-import { formatBytes, formatCount, formatTime, plural } from '../../lib/format'
+import { formatBytes, formatCount, formatDay, formatTime, plural } from '../../lib/format'
 import { isWithin } from '../../lib/paths'
-import { sentence, visibleText } from '../../lib/text'
+import { quoted, sentence, visibleText } from '../../lib/text'
 import { baseName, parentOf, placeName } from '../transfers/words'
 import { hasNews } from './news'
 import type { Tab } from './useTrash'
@@ -33,7 +33,7 @@ export const tabWords: Record<Tab, TabWords> = {
     empty: 'Empty the trash',
     nothing: 'Nothing that was deleted is in the trash',
     about:
-      'What was deleted, or moved to another connection, is in a folder of filebridge beside its old place, and takes up space there until it is deleted for good.',
+      'What was deleted, or moved to another connection, is in a folder of filebridge beside its old place, or its bucket keeps it. It takes up space there until it is deleted for good.',
     source: 'What you delete in Files comes here first, and can be put back.',
   },
   replaced: {
@@ -62,16 +62,35 @@ export interface Note {
   tip: string
 }
 
+/**
+ * How a bucket keeps something that it only hides, and until when, or null for what is in a folder of filebridge. The
+ * rules of a bucket can delete both.
+ */
+export function keptBy({ way, until, until_unknown: isUnknown }: TrashEntry): { text: string; rules: string } | null {
+  const kept = way === 'versions' ? 'kept by the bucket' : null
+  if (until !== null) {
+    const time = `until ${formatDay(until)}`
+    return { text: kept === null ? time : `${kept} ${time}`, rules: 'After that, the rules of the bucket can delete it for good' }
+  }
+  if (isUnknown) {
+    const rules = 'The rules of the bucket may delete it, and nobody could read them (s3:GetLifecycleConfiguration)'
+    return { text: kept ?? 'for an unknown time', rules }
+  }
+  return kept === null ? null : { text: kept, rules: 'It stays there until it is deleted for good' }
+}
+
 /** What the user should know about an entry before anything else, or null. */
 export function noteOf(entry: TrashEntry, connections: readonly Connection[] | null): Note | null {
-  const { erasing, restoring, incomplete, unclear, unproven, problem, holds, moved_to: movedTo } = entry
+  const { erasing, restoring, incomplete, unclear, unproven, problem, holds, way, moved_to: movedTo } = entry
   if (erasing) return { tone: 'danger', icon: 'trash', text: 'being deleted for good', tip: 'Nobody can bring it back' }
   if (restoring) return { tone: 'neutral', icon: 'waiting', text: 'being put back', tip: 'This is being put back' }
   if (incomplete) {
-    return { tone: 'danger', icon: 'warning', text: 'A part of it may be gone', tip: 'It cannot be put back any more, only deleted for good' }
+    const tip = canComeBack(entry) ? 'What is left can still be put back' : 'It cannot be put back any more, only deleted for good'
+    return { tone: 'danger', icon: 'warning', text: 'A part of it may be gone', tip }
   }
   if (isMissing({ problem })) {
-    return { tone: 'danger', icon: 'error', text: 'Not found at its place', tip: 'Its disk may be away, or another program has deleted it' }
+    const tip = way === 'folder' ? 'Its disk may be away, or another program has deleted it' : 'The rules of the bucket or another program have deleted it, or somebody has brought it back'
+    return { tone: 'danger', icon: 'error', text: 'Not found at its place', tip }
   }
   if (unproven) return { tone: 'danger', icon: 'warning', text: lookFirst, tip: whyUnproven(entry).replace(/\.$/, '') }
   if (problem) return { tone: 'danger', icon: 'error', text: errorTitle(problem), tip: 'This is why the last try has failed' }
@@ -83,6 +102,8 @@ export function noteOf(entry: TrashEntry, connections: readonly Connection[] | n
     const tip = `Its copy went to "${visibleText(placeName(movedTo, connections))}"${holds > 0 ? `. ${text}` : ''}`
     return { tone: 'neutral', icon: 'info', text: 'moved', tip }
   }
+  const kept = keptBy(entry)
+  if (kept) return { tone: 'neutral', icon: 'waiting', text: kept.text, tip: `${kept.rules}${holds > 0 ? `. ${text}` : ''}` }
   if (holds > 0) {
     return { tone: 'neutral', icon: 'info', text, tip: 'What is inside of this folder and in this list too goes with it' }
   }
@@ -118,8 +139,8 @@ export function whyToLook(entry: TrashEntry, name = baseName(entry.path)): strin
 
 /** What the questions say of an entry, as a text to compare. If that is another one, the user has to be asked again. */
 export function whatIsSaid(entry: TrashEntry): string {
-  const { path, place, kind, size, holds, mark } = entry
-  return JSON.stringify([path, place, kind, size, holds, mark, isMissing(entry), hasToBeRead(entry) && whyToLook(entry)])
+  const { path, place, kind, size, holds, mark, earlier } = entry
+  return JSON.stringify([path, place, kind, size, holds, mark, earlier.count, earlier.bytes, isMissing(entry), hasToBeRead(entry) && whyToLook(entry)])
 }
 
 /** What filebridge cannot delete for good on a server, as far as that is known before it tries. */
@@ -143,6 +164,15 @@ export function limitsText(limits: Limits): string | undefined {
   if (limits === 'none') return undefined
   const what = limits === 'folders' ? 'folders' : 'anything'
   return `On this server, filebridge cannot delete ${what} for good. It looks at the originals once more, and then says what to delete on the server itself.`
+}
+
+/**
+ * What stays when copies go for good that an object store has made, or undefined. Nobody has asked for older versions. With
+ * `more`, there can be such a copy among those that are not read yet.
+ */
+export function whatCanStay(entries: readonly TrashEntry[], more = false): string | undefined {
+  if (!more && !entries.some(({ way }) => way === 'copy')) return undefined
+  return 'If the bucket keeps versions, or has kept some before, older ones can stay in it under the old names.'
 }
 
 /** What is said of a copy whose name was taken. Nothing is missing then. */
@@ -173,7 +203,7 @@ export function warningsOf(moves: readonly Transfer[], chosen?: readonly TrashEn
     const others = chosen
       ? sources.filter((source) => !chosen.some((entry) => entry.path === source.path || goesAlong(source, move, entry)))
       : []
-    return warnings.filter((warning) => !namesCopy.test(warning) && !others.some((other) => warning.startsWith(`"${written(other)}" `)))
+    return warnings.filter((warning) => !namesCopy.test(warning) && !others.some((other) => warning.startsWith(`${quoted(written(other))} `)))
   })
   return [...new Set(all)].map(sentence)
 }
@@ -188,6 +218,17 @@ export function shortened(texts: readonly string[], where: string, most = 3): st
 export function isMissing({ problem }: Pick<TrashEntry, 'problem'>): boolean {
   return problem?.code === 'path_not_found'
 }
+
+/**
+ * Whether something can be put back. After somebody has begun to delete it for good, a part of it can be gone. What a bucket
+ * hides comes back file by file, each as it was, and of everything else nobody knows what is left.
+ */
+export function canComeBack({ incomplete, way }: Pick<TrashEntry, 'incomplete' | 'way'>): boolean {
+  return !incomplete || way === 'versions'
+}
+
+/** Why something cannot be put back that a deletion has brought here which is not at its end. */
+export const tooEarly = 'The rest of this deletion is still on its way to the trash. You can put it back when that has ended. If it is paused, resume it first'
 
 /** Whether a transfer works with it already, so that nobody can ask for anything else. */
 export function isBusy({ restoring, erasing }: TrashEntry): boolean {
@@ -208,11 +249,15 @@ export type Numbers = Omit<TrashTotals, 'seen'>
 
 const placeOf = ({ connection }: TrashEntry, path: string) => `${connection}:${path}`
 
+/** What a bucket hides is in no folder of the trash. Its `place` is the old one, where other things can have been deleted too. */
+const isHidden = ({ way }: TrashEntry) => way === 'versions'
+
 /** The numbers of some entries. What is inside of one of them, and is none of them, goes with it. A link holds nothing. */
 export function numbersOf(entries: readonly TrashEntry[]): Numbers {
-  const holders = entries.filter(({ kind }) => kind === null || kind === 'folder')
+  const holders = entries.filter((entry) => (entry.kind === null || entry.kind === 'folder') && !isHidden(entry))
   const places = new Set(holders.map((entry) => placeOf(entry, entry.place)))
   const isInside = (entry: TrashEntry) => {
+    if (isHidden(entry)) return false
     const parts = entry.place.split('/')
     return parts.some((_, n) => n > 0 && places.has(placeOf(entry, parts.slice(0, n).join('/'))))
   }
@@ -224,6 +269,10 @@ export function numbersOf(entries: readonly TrashEntry[]): Numbers {
     unsized: entries.filter(({ size }) => size === null).length,
     left: 0,
     holds: outer.reduce((sum, { holds }) => sum + holds, 0) - (entries.length - outer.length),
+    earlier: {
+      count: entries.reduce((sum, { earlier }) => sum + earlier.count, 0),
+      bytes: entries.reduce((sum, { earlier }) => sum + earlier.bytes, 0),
+    },
   }
 }
 
@@ -266,12 +315,14 @@ export function whatIsEmptied(tab: Tab, place: string, others: number | null, ho
 
 /** What goes and what stays, for the question before it. Nothing is said to be known that nobody has counted. */
 export function whatGoes(numbers: Numbers): string[] {
-  const { things, bytes, unsized, left, holds } = numbers
+  const { things, bytes, unsized, left, holds, earlier } = numbers
   const one = things === 1
   return [
     unsized === things
       ? `Nobody has counted how large ${one ? 'it is' : 'they are'}.`
       : `${one ? 'It has' : 'The files have'} ${formatBytes(bytes)}.${unsized > 0 ? ` Nobody has counted the other ${formatCount(unsized)}, such as folders.` : ''}`,
+    earlier.count > 0 &&
+      `With ${one ? 'it' : 'them'} ${earlier.count === 1 ? 'goes' : 'go'} ${plural(earlier.count, 'earlier version')}, ${formatBytes(earlier.bytes)}.`,
     holds > 0 &&
       // Old versions are among them, which are in the other list.
       `${plural(holds, 'more thing')} of the trash, such as ${holds === 1 ? 'an old version of a file, is' : 'old versions of files, are'} inside of ${one ? 'it' : 'them'} and ${holds === 1 ? 'goes' : 'go'} too. ` +

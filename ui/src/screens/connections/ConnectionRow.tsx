@@ -12,7 +12,7 @@ import { sentence, visibleText } from '../../lib/text'
 import { challengeIn, type Checked, isStillAWay } from './checks'
 import styles from './ConnectionRow.module.css'
 import { someOf } from './importWords'
-import { labelOf, serverOf, shownValue } from './texts'
+import { ignoresConditions, keepsText, labelOf, serverOf, shownValue } from './texts'
 
 /** One connection: what it is, whether it works, and what can be done with it. */
 export function ConnectionRow({
@@ -116,6 +116,12 @@ export function ConnectionRow({
       </div>
       <div className={styles['more']}>
         <Outcome checked={checked} way={way} stillAWay={stillAWay} onCheck={onCheck} onAsk={onAsk} />
+        {checked?.state === 'works' && keepsText(checked) !== null && <p className={styles['muted']}>{keepsText(checked)}</p>}
+        {checked?.state === 'works' && checked.conditions === false && (
+          <Notice tone="warn" title="This server does not protect files that somebody writes meanwhile">
+            <p>{ignoresConditions}</p>
+          </Notice>
+        )}
         {(unsigned || refused || between || onChange) && (
           <div className={styles['again']}>
             {(unsigned || (refused && again)) && (
@@ -232,9 +238,9 @@ function Outcome({
   onCheck: () => void
   onAsk: () => void
 }) {
-  if (checked?.state === 'works' && !checked.complete) {
+  if (checked?.state === 'works' && (!checked.complete || checked.warnings.length > 0)) {
     return (
-      <Notice tone="warn" title="The first folder could not be read completely">
+      <Notice tone="warn" title={checked.complete ? 'What you should know about this connection' : 'The first folder could not be read completely'}>
         <ul>
           {[...new Set(checked.warnings)].map((warning) => (
             <li key={warning}>{visibleText(warning)}</li>

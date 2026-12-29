@@ -76,7 +76,11 @@ export function NameDialog({
       onClose(isOpen.current)
     } catch (err) {
       setBusy(false)
-      if (isAbort(err)) return
+      if (isAbort(err)) {
+        // The user has said no to a question. What was typed is still here.
+        field.current?.focus()
+        return
+      }
       const failure = toEngineError(err)
       if (!isOpen.current) {
         toast({ text: `${title}: ${errorTitle(failure)}. ${sentence(failure.message)}`, tone: 'danger' })

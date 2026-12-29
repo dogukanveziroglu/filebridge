@@ -91,11 +91,16 @@ const titles: Record<Code | LocalCode, string> = {
   not_the_engine: 'Another program answers in place of the engine',
 }
 
+/** How the engine begins when it only waits for a request that can still arrive. A test compares it with internal/rcl/transfer/relocate.go. */
+export const waitsText = 'filebridge waits for about '
+/** What it says of a folder in an object store that waits until others give their place in the memory back, see internal/queue/room.go. */
+export const roomText = ' waits until other large folders are done, because '
+
 /**
  * A short headline for an error. The engine adds codes over time, so an unknown one is normal. With the connections, it has
  * the name of a server on the way that the error is about.
  */
-export function errorTitle(error: { code: string; details?: Details | undefined }, connections?: readonly Connection[] | null): string {
+export function errorTitle(error: { code: string; message?: string; details?: Details | undefined }, connections?: readonly Connection[] | null): string {
   // A server that is new to filebridge is normal. One with another key than before is not.
   const isChanged = error.details?.challenge?.old_fingerprint !== undefined
   const between = error.details?.connection
@@ -109,6 +114,9 @@ export function errorTitle(error: { code: string; details?: Details | undefined 
     if (error.code.startsWith('remote_')) return `The way through the ${server} does not work`
   }
   if (isChanged) return 'The key of this server has changed'
+  // The server can have answered everything else, for example when the engine has begun anew.
+  if (error.message?.startsWith(waitsText)) return 'Waiting for the last request'
+  if (error.code === 'in_use' && error.message?.includes(roomText)) return 'Waiting for other large folders'
   if (refusesClient(error)) return 'The service does not accept the client id'
   return (titles as Record<string, string>)[error.code] ?? 'Something went wrong'
 }

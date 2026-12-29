@@ -239,11 +239,19 @@ func describeTransfer(t wire.Transfer) string {
 	if t.State == wire.TransferWaiting && t.Reason != nil {
 		parts[0] += ": " + t.Reason.Message
 	}
+	if going, _ := goingOn(t); going > 0 && t.State == wire.TransferCancelled {
+		parts = append(parts, "being finished")
+	}
 	if isAtOriginals(t) {
 		return describeOriginals(parts[0], t)
 	}
 	if !copiesFiles(t) { // the server does the work, and nobody sees how many bytes are done
-		parts = append(parts, fmt.Sprintf("%d of %d %s", t.Files.Done, t.Files.Total, wordsFor(t).count))
+		if t.Objects == nil || t.Files.Total != 1 {
+			parts = append(parts, fmt.Sprintf("%d of %d %s", t.Files.Done, t.Files.Total, wordsFor(t).count))
+		}
+		if t.Objects != nil {
+			parts = append(parts, describeObjects(t))
+		}
 		if t.Erased > 0 { // nobody knows how many there are inside of the folders
 			parts = append(parts, fmt.Sprintf("%d files and folders gone so far", t.Erased))
 		}

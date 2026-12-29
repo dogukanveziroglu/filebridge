@@ -38,7 +38,7 @@ func moves(t transfer, sources []wire.Source) []item {
 		it.targetPath = join(t.target.Path, t.nameOf(source.Location))
 		if t.operation == wire.OperationDelete || t.takesAway() {
 			// It keeps its name there, so that anybody can see what it was. If two names differ only in case
-			// or in their Unicode form, the second one waits a moment for the first, see beginMove.
+			// or in their Unicode form, the second one waits for the first, see beginMove.
 			it.how = toTrash
 			_, it.targetPath = split(source.Path)
 		}
@@ -52,6 +52,9 @@ func moves(t transfer, sources []wire.Source) []item {
 
 // byServer is what a moved item has for the proof of a copy.
 const byServer = "moved"
+
+// onServer is what it has if an object store has copied everything itself, and each copy was proven there.
+const onServer = "server"
 
 const noteLimit = 3 * time.Second
 
@@ -142,7 +145,8 @@ func foldersOf(t transfer, sources []wire.Location) []wire.Location {
 }
 
 // move shares the places for moves between the transfers, in the way of upload. A step that has made no
-// progress for some time waits for a frozen server, and counts only for its own transfer.
+// progress for some time waits for a frozen server, and counts only for its own transfer. So does one in an object store,
+// because eight large folders would hold up every rename for hours.
 func (p *pass) move(jobs []job) {
 	running, total := map[int64]int{}, 0
 	for r := range p.runs {
@@ -150,7 +154,7 @@ func (p *pass) move(jobs []job) {
 			continue
 		}
 		running[r.transfer]++
-		if left := quietLimit - p.now.Sub(r.moved); left > 0 {
+		if left := quietLimit - p.now.Sub(r.moved); left > 0 && !r.relocates {
 			total++
 			p.wait = min(p.wait, left)
 		}
@@ -182,17 +186,31 @@ func (p *pass) move(jobs []job) {
 func (s *Service) moveItem(ctx context.Context, r *run) {
 	var t transfer
 	var it item
+	var begun upload // in an object store
 	err := s.begun(r, s.write(r, func(tx *sql.Tx) (err error) {
 		if it, err = r.begin(tx, queued); err != nil {
 			return err
 		}
-		t, err = transferByNumber(tx, it.transfer)
+		if t, err = transferByNumber(tx, it.transfer); err != nil {
+			return err
+		}
+		begun, err = relocationOf(tx, it)
 		return err
 	}))
 	if err != nil {
 		return
 	}
 	s.show(r, wire.ItemMoving)
+	if it.trash != 0 && begun.n == 0 {
+		// It can have to wait for something around it for hours, and nobody has to be asked for that.
+		if _, err := s.nextFromTrash(r, t, &it); errors.Is(err, errWaits) {
+			return
+		}
+	}
+	if store, err := s.askStore(ctx, r, it.source, it.how); begun.n != 0 || !errors.Is(err, errors.ErrUnsupported) {
+		s.relocateItem(ctx, r, t, it, begun, store, err)
+		return
+	}
 	u, isTried, err := s.triedMove(ctx, r, t, &it)
 	isTried = isTried && s.goesOn(r, &it, u)
 	if err == nil && !isTried {
@@ -426,15 +444,13 @@ func (s *Service) prepareMove(ctx context.Context, r *run, t transfer, it *item)
 	if isMissing(err) && it.trash != 0 {
 		switch stays, err := s.hasNeverLeft(ctx, r, row); {
 		case errors.Is(err, errWaits): // it has got there a moment ago
-			return u, s.wait(r, *it)
+			return u, s.wait(r, *it, 0, nil)
 		case err != nil:
 			return u, err
 		case stays:
 			return upload{Upload: Upload{Item: row.id, Source: row.was(), Target: row.at()}}, errNeverLeft
 		}
-		return u, wire.Errorf(wire.CodePathNotFound,
-			"%q is not at its place in the trash, which is %q; perhaps the trash was emptied, another program has renamed a folder above it, or its disk is not mounted",
-			shown(wire.Location{Connection: row.connection, Path: row.path}), shown(it.source))
+		return u, errNotInTrash(it.source, row.was())
 	}
 	hasShownTarget := false // the list of a server has: what the link led to can have gone a moment ago, with the same transfer
 	if err == nil && found.Kind == wire.Link {
@@ -478,6 +494,12 @@ func (s *Service) prepareMove(ctx context.Context, r *run, t transfer, it *item)
 		}
 	}
 	return u, s.needTarget(ctx, r, t)
+}
+
+func errNotInTrash(place, was wire.Location) error {
+	return wire.Errorf(wire.CodePathNotFound,
+		"%q is not at its place in the trash, which is %q; perhaps the trash was emptied, another program has renamed a folder above it, or its disk is not mounted",
+		shown(was), shown(place))
 }
 
 // besideTheNew finds another name for the old version of a file if its name is taken, which is nearly always so: by the
@@ -574,7 +596,12 @@ func (n Names) isBareLink(found wire.Entry) bool { return found.Kind == wire.Lin
 // there. The list of the trash has that part under the name that it has.
 func (s *Service) otherPlace(ctx context.Context, r *run, it *item, u *upload) (err error) {
 	_, name := split(it.source.Path)
-	u.Target.Path, err = s.newName(ctx, r, *it, *u, name, it.kind, []string{it.targetPath}, true, func(tx *sql.Tx, path, _ string) error {
+	used, names := []string{it.targetPath}, &folder{} // also by the tries before the last one, whose things can be somewhere else since
+	for one := name; one != it.targetPath && len(used) < 100; one = names.free(name, it.kind) {
+		used = append(used, one)
+		names.add(taken{name: one})
+	}
+	u.Target.Path, err = s.newName(ctx, r, *it, *u, name, it.kind, used, true, func(tx *sql.Tx, path, _ string) error {
 		_, it.targetPath = split(path)
 		it.seen.Left = false
 		return exec(tx, sqlf("UPDATE items SET target_path = ?, seen = ? WHERE n = ?", it.targetPath, packSeen(it.seen), it.n))
@@ -623,24 +650,24 @@ func (s *Service) beginMove(r *run, t transfer, it *item, u *upload) error {
 	if err != nil {
 		return err
 	}
-	busy := false
+	var first upload // see waitForName
 	err = s.write(r, func(tx *sql.Tx) (err error) {
 		name := key(u.Target.Path, rules.IgnoreCase)
-		if busy, err = has(tx, "SELECT 1 FROM uploads WHERE target_connection = ? AND target_key = ?", u.Target.Connection, name); err != nil || busy {
+		if first, err = onItsWayTo(tx, u.Target.Connection, name); err != nil || first.n != 0 {
 			return err
 		}
-		err = expectOne(tx.Exec(`UPDATE items SET state = 'copying', kind = ?, source_path = ?, size = ?, mtime = ? WHERE n = ? AND state = 'queued' AND `+transferIsActive,
-			it.kind, it.source.Path, packSize(it.size), packTime(it.mtime), it.n))
+		err = expectOne(tx.Exec(`UPDATE items SET state = 'copying', error = ?, kind = ?, source_path = ?, size = ?, mtime = ? WHERE n = ? AND state = 'queued' AND `+transferIsActive,
+			packReason(it.lastError()), it.kind, it.source.Path, packSize(it.size), packTime(it.mtime), it.n))
 		if err != nil {
 			return err
 		}
 		if u.Item == "" {
 			u.Item = strings.ToLower(rand.Text())
 		}
-		err = tx.QueryRow(`INSERT INTO uploads (id, transfer, item, step, source_connection, source_path, size, mtime, target_connection, target_path, target_key)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`,
+		err = tx.QueryRow(`INSERT INTO uploads (id, transfer, item, step, source_connection, source_path, size, mtime, target_connection, target_path, target_key, way, phase, kind, objects)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`,
 			u.Item, u.transfer, u.item, u.step, u.Source.Connection, u.Source.Path, packSize(it.size), packTime(it.mtime),
-			u.Target.Connection, u.Target.Path, name).Scan(&u.n)
+			u.Target.Connection, u.Target.Path, name, u.way, u.phase, u.kind, packSize(u.objects)).Scan(&u.n)
 		if err != nil || u.step != toTrash {
 			return err
 		}
@@ -649,8 +676,8 @@ func (s *Service) beginMove(r *run, t transfer, it *item, u *upload) error {
 	switch {
 	case err != nil:
 		return err
-	case busy:
-		return s.wait(r, *it)
+	case first.n != 0:
+		return s.waitForName(r, t, *it, *u, first)
 	}
 	it.state = copying
 	return nil
@@ -659,15 +686,81 @@ func (s *Service) beginMove(r *run, t transfer, it *item, u *upload) error {
 // errWaits means that something else has to happen first, and that the item has a time for its next try.
 var errWaits = errors.New("something else has to happen first")
 
-// wait gives an item that time and returns errWaits.
-func (s *Service) wait(r *run, it item) error {
+// wait gives an item that time and returns errWaits. first is the item that has to go first, or 0. In an object store that can
+// take hours, and thousands of things can wait for it. So the longer somebody is at it, the longer is the pause. It is a long
+// one too if nobody is, because then it is paused, has to wait itself, or is asked for again later because a server has not said
+// how its rename has ended. During a long one, the user can read why, unless that is nil.
+func (s *Service) wait(r *run, it item, first int64, why error) error {
+	const longest = time.Minute
+	s.mu.Lock()
+	pause := takenPause
+	if s.tooLarge[first].objects > 0 {
+		pause = longest
+	}
+	for other := range s.runs {
+		if other.item == first {
+			pause = max(pause, time.Since(other.since))
+		}
+	}
+	s.mu.Unlock()
 	err := s.write(r, func(tx *sql.Tx) error {
-		return exec(tx, sqlf("UPDATE items SET starts = 0, not_before = ? WHERE n = ?", time.Now().Add(takenPause).UnixMilli(), it.n))
+		// The rows without an item are about the target of a transfer.
+		isIdle, err := has(tx, "SELECT 1 FROM uploads WHERE item = nullif(?1, 0) AND (not_before > ?2 OR way <> '' AND (SELECT state FROM items WHERE n = ?1) = 'queued')", first, time.Now().UnixMilli())
+		if err != nil {
+			return err
+		}
+		if isIdle {
+			pause = longest
+		}
+		var reason *wire.ErrorPayload
+		if why != nil && pause >= longest/2 {
+			reason = s.payload(why)
+		}
+		return exec(tx, sqlf("UPDATE items SET starts = 0, not_before = ?, error = coalesce(?, error) WHERE n = ? AND state = 'queued'", time.Now().Add(min(pause, longest)).UnixMilli(), packReason(reason), it.n))
 	})
 	if err != nil {
 		return err
 	}
 	return errWaits
+}
+
+// lastError returns why the last try of an item has failed, and forgets it if the item only had to wait, for something else or
+// for its server: as soon as the work begins, that is over.
+func (it *item) lastError() *wire.ErrorPayload {
+	if it.reason != nil && (it.reason.Code == wire.CodeInUse || it.attempts == 0 && waits(it.reason.Code)) {
+		it.reason = nil
+	}
+	return it.reason
+}
+
+// onItsWayTo returns what is about to get a name, with the key of that. Its number is 0 if there is nothing.
+func onItsWayTo(tx *sql.Tx, connection, key string) (first upload, err error) {
+	err = tx.QueryRow("SELECT n, item FROM uploads WHERE target_connection = ? AND target_key = ?", connection, key).Scan(&first.n, &first.item)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return first, err
+}
+
+// waitForName is wait for something whose new name something else is about to get.
+func (s *Service) waitForName(r *run, t transfer, it item, u, first upload) error {
+	_, name := split(u.Target.Path)
+	why := fmt.Sprintf("something else is on its way to the name %q", name)
+	switch {
+	case u.step == toTrash:
+		why = "something else is on its way to the same place in the trash"
+	case t.name != "":
+		why += "; wait until that has ended, or cancel this and choose another name"
+	}
+	return s.wait(r, it, first.item, wire.Errorf(wire.CodeInUse, "%q waits, because %s", shown(u.known()), why))
+}
+
+// known is the place of something that the user knows, if it comes from the trash.
+func (u upload) known() wire.Location {
+	if isInTrash(u.Source.Path) {
+		return u.Target
+	}
+	return u.Source
 }
 
 // finishMove has the server give a thing its new place, and writes down what has become of it. Neither a
@@ -1052,7 +1145,7 @@ func notShownText(u upload) string {
 
 // moved writes down that a thing is at its new place.
 func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
-	if u.step == toTrash && it.isOriginal() && u.receipt == nil {
+	if u.step == toTrash && it.isOriginal() && u.receipt == nil && u.way == "" { // a relocation has notes of its own
 		// The looks can take long, and a program can make the folder again meanwhile. Without this note, nobody would know
 		// then that the server has said yes. The tries so far were for the rename, and not for a look.
 		err := s.write(r, func(tx *sql.Tx) error {
@@ -1063,7 +1156,13 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 		}
 		u.receipt, u.tries = &Receipt{}, 0
 	}
-	rules, err := s.rules(s.ctx, r, u.Source.Connection)
+	var rules Names
+	var err error
+	verified := onServer
+	if u.way == "" { // in an object store, a name is exactly what it is
+		verified = byServer
+		rules, err = s.rules(s.ctx, r, u.Source.Connection)
+	}
 	if err != nil {
 		s.unclear(r, t, it, u, err)
 		return
@@ -1072,6 +1171,9 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 		u.last = it.seen.Last
 	}
 	others, err := s.namesakes(r, u, it, rules.IgnoreCase)
+	if err != nil && u.way != "" {
+		return // the row is still there, see settleRelocation
+	}
 	if err != nil {
 		s.unclear(r, t, it, u, err)
 		return
@@ -1098,7 +1200,7 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 			}
 		}
 		err = exec(tx,
-			sqlf("UPDATE items SET state = 'done', verified = ?, error = NULL, not_before = 0, starts = 0, seen = NULL WHERE n = ?", byServer, u.item),
+			sqlf("UPDATE items SET state = 'done', verified = ?, error = NULL, not_before = 0, starts = 0, seen = ? WHERE n = ?", verified, packSeen(seen{Hidden: it.seen.Hidden}), u.item),
 			sqlf("DELETE FROM uploads WHERE n = ?", u.n))
 		isLeft := warning != "" && isInTrash(u.Source.Path) // it may still be there
 		switch {
@@ -1110,10 +1212,15 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 		if err == nil && u.step == toTrash {
 			err = arrived(tx, u)
 		}
+		if err == nil && u.step == toTrash && u.way == wire.WayVersions {
+			if err = u.countHidden(tx); err == nil {
+				err = exec(tx, sqlf("UPDATE items SET size = (SELECT size FROM trash WHERE id = ?) WHERE n = ?", u.Item, u.item))
+			}
+		}
 		if err == nil && last.isAbout {
 			err = s.writeProof(tx, u, last, goesAlong(u, rules.IgnoreCase, others))
 		}
-		if err == nil && !isLeft {
+		if err == nil && !isLeft && !(u.way == wire.WayVersions && u.step == toTrash) { // which stays where it is, behind its markers
 			from, err = moveTrash(tx, u, it, rules.IgnoreCase, others, &changed)
 		}
 		if err == nil && (len(from) > 0 || it.seen.Last != 0) { // which it has as soon as it was given up once
@@ -1134,7 +1241,7 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 	for _, id := range from {
 		s.changed(id)
 	}
-	if u.step == byMove && isInTrash(u.Source.Path) {
+	if u.step == byMove && u.way == "" && isInTrash(u.Source.Path) {
 		s.tidy(r, u.Source)
 	}
 }
@@ -1145,13 +1252,11 @@ func (s *Service) notMoved(r *run, t transfer, it item, u upload, err error, mor
 	if err == nil {
 		err = errInterrupted
 	}
-	it.seen.Tried = ""
-	changes := []statement{
-		sqlf("DELETE FROM uploads WHERE n = ?", u.n),
-		sqlf("DELETE FROM trash WHERE id = ? AND upload = ?", u.Item, u.n),
+	it.seen.Tried, it.seen.Rest = "", nil
+	changes := append(u.forget(),
 		sqlf("UPDATE items SET seen = ? WHERE n = ?", packSeen(it.seen), it.n),
 		s.outcome(it, queued, err),
-	}
+	)
 	changes = append(append(changes, it.tellTrash()...), more...)
 	_ = s.write(r, func(tx *sql.Tx) error {
 		changed := u.places()
@@ -1164,8 +1269,16 @@ func (s *Service) notMoved(r *run, t transfer, it item, u upload, err error, mor
 		}
 		return dropDoubts(tx, changed)
 	})
-	if u.step == toTrash {
+	if u.step == toTrash && u.way == "" {
 		s.tidy(r, u.Target)
+	}
+}
+
+// forget are the changes after which nobody knows about a move any more that has not happened.
+func (u upload) forget() []statement {
+	return []statement{
+		sqlf("DELETE FROM uploads WHERE n = ?", u.n),
+		sqlf("DELETE FROM trash WHERE id = ? AND upload = ?", u.Item, u.n),
 	}
 }
 
@@ -1279,7 +1392,19 @@ func (s *Service) nameInUse(r *run, t transfer, it *item, u *upload, taken []str
 	if len(taken) > mostNames {
 		return errNoName(*u)
 	}
-	path, err := s.newName(s.ctx, r, *it, *u, wanted, it.kind, taken, len(taken) > 1, func(tx *sql.Tx, path, targetKey string) error {
+	kind := it.kind
+	if u.way != "" && shownKind(kind) == nil {
+		// Only a file keeps its ending. The item does not get this kind: if a folder has the name too, nobody has said which one
+		// is meant.
+		isFolder, err := s.hasFolder(s.ctx, r, it.source)
+		if err != nil {
+			return err
+		}
+		if !isFolder {
+			kind = file
+		}
+	}
+	path, err := s.newName(s.ctx, r, *it, *u, wanted, kind, taken, len(taken) > 1, func(tx *sql.Tx, path, targetKey string) error {
 		_, given := split(path)
 		target := path
 		if it.how == toTrash {
@@ -1294,7 +1419,8 @@ func (s *Service) nameInUse(r *run, t transfer, it *item, u *upload, taken []str
 		if err := expectOne(tx.Exec("UPDATE items SET target_path = ?, seen = ? WHERE n = ? AND "+transferIsActive, target, packSeen(it.seen), it.n)); err != nil {
 			return err
 		}
-		return exec(tx, sqlf("UPDATE uploads SET target_path = ?, target_key = ? WHERE n = ?", path, targetKey, u.n))
+		// In an object store, somebody has to find out whether that is free too.
+		return exec(tx, sqlf("UPDATE uploads SET target_path = ?, target_key = ?, objects = NULL WHERE n = ?", path, targetKey, u.n))
 	})
 	if err != nil {
 		return err

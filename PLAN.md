@@ -4,8 +4,9 @@
 Durum (2026-12-28): Aşama 1 sürüyor. Motor, komut satırı ve web ekranları Linux ile macOS'ta kopyalıyor, taşıyor
 (iki bağlantı arasında da), çöpe atıyor, çöpü kalıcı boşaltıyor ve dosya değiştiriyor (eskisi çöpe gider). Bulut
 servislerine tarayıcıda oturum açılıyor, rclone ve SSH ayarları içe aktarılıyor, başka bir SSH sunucusunun
-arkasındaki sunuculara ulaşılıyor. Sırada: S3 gibi nesne depolarında taşıma ve silme, disk olarak bağlama, şifreli
-klasörler, eşitleme. Aşama 0'dan File Provider denemesi duruyor, çünkü Xcode ister.
+arkasındaki sunuculara ulaşılıyor. S3'te de yeniden adlandırılıyor, taşınıyor ve siliniyor. Sırada: disk olarak
+bağlama, diğer nesne depoları, şifreli klasörler, eşitleme. Aşama 0'dan File Provider denemesi duruyor, çünkü Xcode
+ister.
 
 ## Verilen kararlar
 

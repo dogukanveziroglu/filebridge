@@ -148,11 +148,15 @@ func (it item) goal(t transfer) wire.Location {
 // refused before the copy has no kind, and does not count.
 const openItems = `SELECT transfers.id, transfers.created_at, items.how, items.source_connection, items.source_path,
 	iif(items.how = 'copy', transfers.target_connection, items.source_connection), items.target_path,
-	` + isReplacing + `, '', ` + isTaking + `
+	` + isReplacing + `, '', ` + isTaking + `, items.n IN (SELECT item FROM uploads WHERE ` + goesForward + `)
 	FROM transfers CROSS JOIN items INDEXED BY items_by_place ON items.transfer = transfers.n AND items.place = 0
 	WHERE transfers.state IN ('active', 'paused') AND transfers.n <> ? AND items.parent = 0
 		AND (items.state IN ('scan', 'make', 'queued', 'copying', 'committing') OR items.how = 'copy' AND items.kind = 'folder'
 			OR items.state = 'done' AND ` + isTaking + `)`
+
+// goesForward is true for a relocation in an object store that gets to its end whatever anybody does: its originals go, or a
+// bucket is hiding them or showing them again.
+const goesForward = "(uploads.way <> '' AND uploads.phase = 'remove' AND uploads.objects IS NOT NULL)"
 
 // isTaking is true for the copy of something that goes to another connection.
 const isTaking = "(transfers.operation = 'move' AND items.how = 'copy')"
@@ -164,12 +168,12 @@ const isReplacing = "(transfers.operation = 'copy' AND transfers.on_conflict IN 
 // removed. A marker is only a place at its target. An upload that replaces a file has the place of that in
 // the trash, as long as it is on its way there.
 const openUploads = `SELECT coalesce((SELECT id FROM transfers WHERE n = uploads.transfer), ''), 0, step, source_connection, source_path, target_connection, target_path,
-	coalesce(trash.replaced, 0), coalesce(trash.place, ''), 0
+	coalesce(trash.replaced, 0), coalesce(trash.place, ''), 0, ` + goesForward + `
 	FROM uploads LEFT JOIN trash ON trash.upload = uploads.n AND trash.upload <> 0 AND trash.replaced = 1 WHERE uploads.transfer <> ?`
 
 // openTrash is what the transfers that have not ended have put into the trash. They still use the folders
 // there.
-const openTrash = `SELECT transfers.id, 0, 'trash', '', '', trash.connection, trash.place, 0, '', 0
+const openTrash = `SELECT transfers.id, 0, 'trash', '', '', trash.connection, trash.place, 0, '', 0, 0
 	FROM transfers CROSS JOIN trash INDEXED BY trash_by_transfer ON trash.transfer = transfers.n
 	WHERE transfers.state IN ('active', 'paused') AND transfers.n <> ?`
 
@@ -181,6 +185,7 @@ type work struct {
 	goals    []wire.Location // where it goes, or can go
 	replaces bool            // whether something can go away from the first of them
 	takes    bool            // whether it is a copy after which the source goes away
+	goesOn   bool            // see goesForward
 }
 
 // others calls fn for everything that the other transfers do, as far as it can be in the way of the
@@ -224,7 +229,7 @@ func (q *request) refuse(tx *sql.Tx) error {
 			return err
 		}
 		if len(others) > 0 {
-			return errInTheWay(others[0], at, true)
+			return work{id: others[0]}.errInTheWay(at, true)
 		}
 	}
 	return nil
@@ -237,7 +242,7 @@ func eachWork(rows *sql.Rows, fn func(work) error) error {
 		var createdAt int64
 		var target wire.Location
 		var place string
-		if err := rows.Scan(&w.id, &createdAt, &w.how, &w.source.Connection, &w.source.Path, &target.Connection, &target.Path, &w.replaces, &place, &w.takes); err != nil {
+		if err := rows.Scan(&w.id, &createdAt, &w.how, &w.source.Connection, &w.source.Path, &target.Connection, &target.Path, &w.replaces, &place, &w.takes, &w.goesOn); err != nil {
 			return err
 		}
 		w.goals = []wire.Location{target}
@@ -294,31 +299,46 @@ func (q *request) compare(w work) error {
 	}
 	for _, at := range w.places() {
 		if mine, found := takes.meet(at); found && !(q.erases() && w.isBesideErase(at)) {
-			return errInTheWay(w.id, mine, true)
+			return w.errInTheWay(q.asShown(mine), true)
 		}
 	}
 	if q.replaces() && q.id != "" && w.how == toErase {
 		// Tried again, it puts more into the folders in the trash that it has used before.
 		for _, at := range w.goals {
 			if operationIn(at.Path) == q.operationName() {
-				return errInTheWay(w.id, at, false)
+				return w.errInTheWay(at, false)
 			}
 		}
 	}
 	for _, at := range w.goes() {
 		if mine, found := touches.meet(at); found && !(q.erases() && w.isBesideErase(at)) {
-			return errInTheWay(w.id, mine, false)
+			return w.errInTheWay(q.asShown(mine), false)
 		}
 	}
 	return nil
 }
 
-func errInTheWay(transfer string, at wire.Location, takes bool) error {
-	const help = "; wait until that has ended, or cancel it. If it was cancelled already, its warnings say what is left to do"
-	if takes {
-		return inUse(transfer, "%q cannot be taken away or replaced now, because another transfer still works with it"+help, shown(at))
+// asShown returns the place of something as the user knows it. If a bucket only hides it, nothing is at its place in the
+// trash.
+func (q *request) asShown(at wire.Location) wire.Location {
+	for _, it := range q.items {
+		if it.seen.Hidden != "" && it.source.Connection == at.Connection && isIn(it.source.Path, at.Path) {
+			at.Path = it.seen.Hidden
+			break
+		}
 	}
-	return inUse(transfer, "%q is in the way of another transfer that is moving, replacing or deleting something"+help, shown(at))
+	return at
+}
+
+func (w work) errInTheWay(at wire.Location, takes bool) error {
+	why, help := "is in the way of another transfer that is moving, replacing or deleting something", "or cancel it. If it was cancelled already, its warnings say what is left to do"
+	if takes {
+		why = "cannot be taken away or replaced now, because another transfer still works with it"
+	}
+	if w.goesOn {
+		help = "or resume it if it is paused"
+	}
+	return inUse(w.id, "%q %s; wait until that has ended, %s", shown(at), why, help)
 }
 
 // inUse is an error that names the transfer that is in the way, if it is still in the list.

@@ -109,6 +109,8 @@ export interface PaneProps {
   isBusy: (operation: Operation) => boolean
   /** What the user has to know before a copy, if it can replace files. */
   copyNote: string | undefined
+  /** Why nothing can go to the other pane, if that is so. */
+  off: string | undefined
   onCopy: () => void
   onMove: () => void
   onDelete: () => void
@@ -131,6 +133,7 @@ export function Pane({
   moveNote,
   isBusy,
   copyNote,
+  off,
   onCopy,
   onMove,
   onDelete,
@@ -372,6 +375,7 @@ export function Pane({
           <Button
             disabled={chosen.length === 0}
             busy={isBusy('move')}
+            off={off}
             aria-label={`Move to ${visibleText(targetName)}`}
             data-tip={[`Move to ${visibleText(targetName)}`, moveNote].filter(Boolean).join('. ')}
             aria-description={moveNote}
@@ -384,6 +388,7 @@ export function Pane({
             {...(active && chosen.length > 0 && { variant: 'primary' as const })}
             disabled={chosen.length === 0}
             busy={isBusy('copy')}
+            off={off}
             data-tip={['Ctrl+Enter', copyNote].filter(Boolean).join('. ')}
             aria-description={copyNote}
             className={styles['copy']}
@@ -399,6 +404,7 @@ export function Pane({
           {...menu}
           pane={pane}
           targetName={targetName}
+          canBring={off === undefined}
           canRename={named !== null}
           canAdd={canAdd}
           onOpen={open}
@@ -461,6 +467,7 @@ function RowMenu({
   at,
   pane: { place, list, chosen, selectAll, view },
   targetName,
+  canBring,
   canRename,
   canAdd,
   onOpen,
@@ -475,6 +482,8 @@ function RowMenu({
   at: Point
   pane: PaneState
   targetName: string
+  /** Whether something can go to the other pane. */
+  canBring: boolean
   canRename: boolean
   canAdd: boolean
   onOpen: (row: Row) => void
@@ -488,8 +497,8 @@ function RowMenu({
   const nothing = !row || chosen.length === 0
   const target = visibleText(targetName)
   const items: MenuItem[] = [
-    { label: `Copy to ${target}`, icon: 'copy', shortcut: 'Ctrl+Enter', disabled: nothing, onSelect: onCopy },
-    { label: `Move to ${target}`, icon: 'moveTo', disabled: nothing, onSelect: onMove },
+    { label: `Copy to ${target}`, icon: 'copy', shortcut: 'Ctrl+Enter', disabled: nothing || !canBring, onSelect: onCopy },
+    { label: `Move to ${target}`, icon: 'moveTo', disabled: nothing || !canBring, onSelect: onMove },
     'separator',
     { label: 'Rename', icon: 'edit', shortcut: 'F2', disabled: nothing || !canRename, onSelect: onRename },
     { label: 'Delete', icon: 'trash', shortcut: 'Del', disabled: nothing, onSelect: onDelete },

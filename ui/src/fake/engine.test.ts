@@ -20,6 +20,7 @@ test('there is a transfer in every state', async () => {
   addTransfers(fake)
   const transfers = await client.transfers()
   expect(transfers.map((t) => [t.state, t.scanned, t.reason?.code ?? null, t.files.failed])).toEqual([
+    ['active', true, null, 0], // a new name in an object store
     ['active', true, null, 0], // an erase
     ['active', false, null, 0],
     ['active', true, null, 0],
@@ -39,9 +40,9 @@ test('there is a transfer in every state', async () => {
     ['finished', true, null, 0], // a move to another connection
     ['finished', true, null, 0], // a move
   ])
-  expect(transfers[16]).toMatchObject({ files: { done: 92 }, originals: { total: 2, done: 1, failed: 1 }, in_trash: 1 })
-  expect(transfers[12]?.files).toEqual({ total: 12, done: 12, skipped: 0, failed: 0, replaced: 9, unchanged: 9_988 })
-  const partly = transfers[9]?.id ?? ''
+  expect(transfers[17]).toMatchObject({ files: { done: 92 }, originals: { total: 2, done: 1, failed: 1 }, in_trash: 1 })
+  expect(transfers[13]?.files).toEqual({ total: 12, done: 12, skipped: 0, failed: 0, replaced: 9, unchanged: 9_988 })
+  const partly = transfers[10]?.id ?? ''
   const failed = await client.transferItems(partly, { state: 'failed' })
   expect(failed.items).toHaveLength(5)
   expect(failed.items.every((item) => item.error && item.verified === '')).toBe(true)
@@ -103,7 +104,7 @@ test('a new server key has to be approved, a changed one replaced', async () => 
   expect(again).toMatchObject({ details: (asked as { details: object }).details })
   const id = (asked as { details: { challenge: { id: string } } }).details.challenge.id
   await client.trust(id, { decision: 'accept' })
-  expect(await client.check(server)).toEqual({ complete: true, warnings: [] })
+  expect(await client.check(server)).toEqual({ complete: true, warnings: [], trash: 'folder', days: null, conditions: null })
   await expect(client.trust(id, { decision: 'accept' })).rejects.toMatchObject({ code: 'not_found' })
 
   const other = await client.check(changed).catch((err: unknown) => err)

@@ -617,7 +617,7 @@ function InTrash({ id, type, onLeave }: { id: string; type: string; onLeave: () 
   return (
     <>
       <p>
-        {what} on the server, in folders with “filebridge-trash” in their name, but filebridge can neither put {it} back any more
+        {what} on the server, in folders with “filebridge-trash” in their name{type === 's3' && ' or as old versions in the bucket'}, but filebridge can neither put {it} back any more
         nor delete {it} for good.
       </p>
       {canErase(type) ? (

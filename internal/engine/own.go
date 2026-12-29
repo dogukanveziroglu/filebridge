@@ -61,6 +61,11 @@ func (o *ownFiles) List(ctx context.Context, at wire.Location) (wire.Listing, er
 	return o.files.List(ctx, at)
 }
 
+// HasFolder implements queue.Files.
+func (o *ownFiles) HasFolder(ctx context.Context, at wire.Location) (bool, error) {
+	return o.files.HasFolder(ctx, at)
+}
+
 // MakeFolder implements queue.Files.
 func (o *ownFiles) MakeFolder(ctx context.Context, at wire.Location) error {
 	if err := o.check(ctx, at); err != nil {
@@ -201,6 +206,16 @@ func interrupted(ctx context.Context, things []queue.Erased, on queue.Erasing, e
 		}
 	}
 	return err
+}
+
+// Store implements queue.Files.
+func (o *ownFiles) Store(ctx context.Context, at wire.Location) (queue.Store, error) {
+	return o.files.Store(ctx, at)
+}
+
+// Relocate implements queue.Files. It is only for object stores, and the engine has no place there.
+func (o *ownFiles) Relocate(ctx context.Context, r queue.Relocation, on queue.Relocating) error {
+	return o.files.Relocate(ctx, r, on)
 }
 
 // Stat implements queue.Files.

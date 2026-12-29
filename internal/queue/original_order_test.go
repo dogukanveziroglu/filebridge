@@ -274,11 +274,11 @@ func TestRetryWhileTheTransferEnds(t *testing.T) {
 			return err
 		})
 		b.Service.finish(&run{}, ending)
-		b.mu.Unlock()
-		b.nudge()
-		if err != nil || b.get(tr.ID).State == wire.TransferFinished {
+		if n := b.count("SELECT count(*) FROM transfers WHERE state = 'active'"); err != nil || n != 1 { // before the scheduler can go on
 			t.Errorf("it has ended, %v", err)
 		}
+		b.mu.Unlock()
+		b.nudge()
 		wantOriginals(t, "again", b.finish(tr.ID), 1, 1, 0)
 		b.clean(t)
 	})

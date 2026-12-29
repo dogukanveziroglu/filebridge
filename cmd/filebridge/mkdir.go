@@ -16,7 +16,10 @@ func (a *app) mkdirCommand() *cobra.Command {
 		Use:   "mkdir PATH...",
 		Short: "Make folders",
 		Long: `Make folders. Paths are written as for "filebridge cp". The folder above each one must exist,
-and the name must be free, or the exit code is 1. The folders after that are made all the same.`,
+and the name must be free, or the exit code is 1. The folders after that are made all the same.
+
+In an S3 bucket, a folder is only the beginning of names, so the one above it need not exist. A folder
+goes there with the last thing in it, except for one that was made with this command.`,
 		Example: `  filebridge mkdir c_abcdefghijkl:backup
   filebridge mkdir -p c_abcdefghijkl:backup/2026/december`,
 		Args: usage(cobra.MinimumNArgs(1)),

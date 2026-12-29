@@ -20,6 +20,7 @@ function transfer(change: Partial<Transfer>): Transfer {
     files: counts(0, 0),
     bytes: { total: 100, done: 50 },
     originals: null,
+    objects: null,
     speed: 10,
     eta: null,
     warnings: [],

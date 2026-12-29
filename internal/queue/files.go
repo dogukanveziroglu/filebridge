@@ -25,6 +25,10 @@ type Files interface {
 	// that has the path, also if the folder is missing. It tells a disk from the empty folder
 	// below its mount point, and is empty where nobody can do that, as on a server.
 	Folder(ctx context.Context, at wire.Location) (mount string, err error)
+	// HasFolder reports whether a folder is there in an object store: a marker, or anything below the name. Folder says yes
+	// to every free name there, because a copy can go to it. The error is errors.ErrUnsupported for everything else. A bucket
+	// itself is one.
+	HasFolder(ctx context.Context, at wire.Location) (bool, error)
 	// Has asks for one file or folder, with one request and without reading a folder. It is
 	// false only if the server says that there is no such item. The error is
 	// errors.ErrUnsupported, tested with errors.Is, if the backend has no such request: FTP,
@@ -169,6 +173,36 @@ type Files interface {
 	// the one before it begins with Ask, until the error is not ErrAtWork: a call without it says that no other
 	// engine has asked for something there that can still be at work.
 	Erase(ctx context.Context, e Erase, on Erasing) error
+
+	// Store says how an object store keeps what is deleted at a path. It changes nothing, and asks the service each
+	// time, because the owner of a bucket can change that. The error is errors.ErrUnsupported, tested with errors.Is, for
+	// everything that has no Relocate: folders, wrappers and the stores that filebridge cannot change yet. That costs no
+	// request. For a bucket itself, and if an option of the connection is in the way, the error is a Refused one.
+	Store(ctx context.Context, at wire.Location) (Store, error)
+	// Relocate gives a file, or everything below the name of a folder, another place in an object store: another name, the
+	// trash, or back from there. That can take hours. After it has ended at any point, it can be called again with the same
+	// ID, and finds out by looking how far it has come. Calls for one ID come one after the other. It never replaces an
+	// object, and one goes from its old place only if its twin was just seen at the new one. nil means that everything
+	// has got there, or in PhaseUndo that our copies are gone, except for what Relocating.Warn has named. The errors:
+	//
+	//   - path_not_found, only if nothing has Begun: there is nothing at the old place, or for the way back with
+	//     WayVersions, the bucket has deleted all of it for good.
+	//   - ErrExists: something has the new name. Nothing was copied.
+	//   - A Refused error: nothing has happened, or nothing of that is left, and the error says why. If something has Begun,
+	//     what is written down has to say the same, or the queue does not believe it: no part of a copy, and for a deletion
+	//     with WayVersions neither a version nor a marker, except for the marker of a folder.
+	//   - ErrAtWork: a deletion without an answer can still arrive, as for Move. That lasts for two minutes after the server
+	//     has answered again. The first call of an engine for an ID that has Begun starts with it, but not in PhaseCopy. On
+	//     the way back with WayVersions it can also come at the end, if a deletion was given up that can still arrive.
+	//   - The errors of Relocating, as they are.
+	//   - changed, in PhaseRemove: something is at the old place, but nothing at the new one any more. Or on the way back from
+	//     the trash, somebody has added or changed something there meanwhile. So the entry has to stay.
+	//   - Every other error: a part can be done. In PhaseCopy all originals are where they were, and a call
+	//     with PhaseUndo takes the copies away. In PhaseRemove, everything is at the new place, and some of it at the old one
+	//     too. remote_denied there and in PhaseUndo: only what the service refuses is left, and the text names it.
+	//
+	// If ctx ends, the engine ends, and Relocate waits for nothing. See Relocating.Stop for everything else.
+	Relocate(ctx context.Context, r Relocation, on Relocating) error
 }
 
 // Erase says what to delete for good.

@@ -39,7 +39,7 @@ const (
 	ObjectsUndoing  ObjectPhase = "undoing" // the copies are taken away again
 )
 
-// Size is what it would mean to delete or to move something, for a question before that.
+// Size answers GET /v1/connections/{id}/size?path=&kind=&for=, before somebody deletes or moves something.
 type Size struct {
 	Way Way `json:"way"` // how that would happen; nothing was counted unless it is WayCopy
 	// Objects and Bytes are what is at the path, or at least that if Complete is false: counting ends after ten seconds.

@@ -76,7 +76,7 @@ func (quiet) InTrash(context.Context, string) (int, error)       { return 0, nil
 func (quiet) ForgetTrash(context.Context, string) error          { return nil }
 
 func (d *disk) core() (*realCore, *transfers, *asked) {
-	c := &realCore{Service: connection.New(d.connections, runtimeOf{d.runtime}, catalog.Catalog{}, quiet{}), runtime: d.runtime, files: d.files}
+	c := &realCore{Service: connection.New(d.connections, runtimeOf{d.runtime}, catalog.Catalog{}, quiet{}), runtime: d.runtime, files: d.files, objects: transfer.New(d.runtime)}
 	a := &asked{during: func() {}}
 	return c, &transfers{core: c, behind: a}, a
 }

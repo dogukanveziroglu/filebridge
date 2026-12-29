@@ -69,7 +69,7 @@ func (s *Service) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Trans
 		for _, e := range rows {
 			q.items = append(q.items, item{
 				how: toErase, state: queued, kind: e.kind, size: e.fileSize(), mtime: e.mtime, trash: e.n,
-				source: e.at(), targetPath: above(e.at()).Path, inside: inside[e.at()],
+				source: e.at(), targetPath: above(e.at()).Path, inside: inside[e.at()], seen: inTrashAt(e),
 			})
 		}
 		return q, nil
@@ -265,11 +265,20 @@ func selectTrash(tx *sql.Tx, which wire.TrashFilter, seen *count) (all selection
 		return all, err
 	}
 	// Thousands of entries can be in one folder.
-	isBusy := perFolder(func(folder wire.Location) bool {
-		err := refuse(folder)
-		all.busy = cmp.Or(all.busy, err)
-		return err != nil
-	})
+	isInUse := perFolder(func(folder wire.Location) bool { return refuse(folder, folder) != nil })
+	isBusy := func(e trashRow) bool {
+		folder := above(e.at())
+		if !isInUse(folder) {
+			return false
+		}
+		if known := folder; all.busy == nil {
+			if e.way == wire.WayVersions { // a bucket only hides it, so there is no such folder
+				known = e.was()
+			}
+			all.busy = refuse(folder, known)
+		}
+		return true
+	}
 	matches := func(e trashRow) bool {
 		return (which.Before == nil || e.createdAt.UnixMilli() < which.Before.UnixMilli()) &&
 			(which.Replaced == nil || e.replaced == *which.Replaced) && (which.Transfer == nil || e.transferID == *which.Transfer) &&
@@ -278,7 +287,7 @@ func selectTrash(tx *sql.Tx, which wire.TrashFilter, seen *count) (all selection
 	isUnproven := unproven(rows)
 	isLeft := make([]bool, len(rows))
 	for i, e := range rows {
-		if isLeft[i] = e.upload != 0 || !matches(e) || isUnproven[e.at()] || doubts.about(e) != nil || isBusy(above(e.at())); !isLeft[i] {
+		if isLeft[i] = e.upload != 0 || !matches(e) || isUnproven[e.at()] || doubts.about(e) != nil || isBusy(e); !isLeft[i] {
 			all.rows = append(all.rows, e)
 		}
 	}
@@ -298,7 +307,7 @@ func selectTrash(tx *sql.Tx, which wire.TrashFilter, seen *count) (all selection
 		follows = isCounted
 	}
 	for _, e := range all.rows {
-		if size := e.shownSize(); size != nil {
+		if size := e.shownSize(); size != nil { // what a server calls the size of a folder is something else
 			all.totals.Bytes += *size
 		} else {
 			all.totals.Unsized++
@@ -306,16 +315,21 @@ func selectTrash(tx *sql.Tx, which wire.TrashFilter, seen *count) (all selection
 		if e.replaced {
 			all.totals.Replaced++
 		}
+		if e.erased == 0 { // see shownSize
+			all.totals.Earlier.Count += e.earlier.Count
+			all.totals.Earlier.Bytes += e.earlier.Bytes
+		}
 	}
 	now.things = int64(len(all.rows))
 	all.totals.Things, all.totals.Holds, all.totals.Seen = now.things, int64(len(all.held)), now.String()
 	return all, nil
 }
 
-// findBusy returns a function that refuses a place in the trash with which a transfer works.
-func findBusy(tx *sql.Tx) (refuse func(wire.Location) error, err error) {
+// findBusy returns a function that refuses a place in the trash with which a transfer works. The error names what the user
+// knows of it.
+func findBusy(tx *sql.Tx) (refuse func(at, known wire.Location) error, err error) {
 	var busy places
-	ids := map[wire.Location]string{}
+	works := map[wire.Location]work{}
 	q := request{transfer: transfer{operation: wire.OperationErase}}
 	err = q.others(tx, func(w work) error {
 		all := w.places()
@@ -323,16 +337,16 @@ func findBusy(tx *sql.Tx) (refuse func(wire.Location) error, err error) {
 			all = w.goals // the folder of the operation, in which all its things are
 		}
 		for _, at := range all {
-			if _, known := ids[at]; !known && !w.isBesideErase(at) {
+			if _, isKnown := works[at]; !isKnown && !w.isBesideErase(at) {
 				busy.add(at)
-				ids[at] = w.id
+				works[at] = w
 			}
 		}
 		return nil
 	})
-	return func(at wire.Location) error {
+	return func(at, known wire.Location) error {
 		if other, found := busy.meet(at); found {
-			return errInTheWay(ids[other], at, true)
+			return works[other].errInTheWay(known, true)
 		}
 		return nil
 	}, err
@@ -749,7 +763,7 @@ func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer, seal
 		e.upload, e.things, e.news = 0, nil, nil
 		return err
 	case busy, isNew:
-		return s.wait(r, it)
+		return s.wait(r, it, 0, nil)
 	case moved != nil:
 		return moved.errBusy()
 	}
@@ -772,6 +786,8 @@ func (th *thing) refuse(folder wire.Location, left doubts) error {
 		return some[0].refuse(th.trashRow)
 	case !th.isInItsOperation():
 		return wire.Errorf(wire.CodeChanged, "the folder %q is not the one for what was deleted together with %q, so nothing was deleted", shown(folder), shown(th.was()))
+	case th.isTwice && th.way != "": // the bucket was switched between the two, and only the list knows what the markers hide
+		return wire.Errorf(wire.CodeChanged, "the list has two things with the place %q, so nothing was deleted; put one of them back first, and then delete it again", shown(th.at()))
 	case th.isTwice: // earlier versions have written that down
 		return wire.Errorf(wire.CodeChanged, "the list has %q twice, so nothing was deleted; take one of them off the list", shown(th.at()))
 	case slices.ContainsFunc(th.inside, func(e trashRow) bool { return e.restore != th.restore }): // nobody could see before that it goes too
@@ -836,9 +852,10 @@ func operationIn(folder string) string {
 	return name
 }
 
-// mark notes in the entry of a folder, and in those inside of it, that a part can be gone.
+// mark notes in the entry of a folder, and in those inside of it, that a part can be gone. In a bucket that keeps versions,
+// a file has parts too: its versions.
 func (th *thing) mark(tx *sql.Tx) error {
-	if !canHold(th.kind) {
+	if !canHold(th.kind) && th.way != wire.WayVersions {
 		return nil
 	}
 	for _, e := range append([]trashRow{th.trashRow}, th.inside...) {
@@ -925,6 +942,9 @@ func (s *Service) erase(ctx context.Context, r *run, e *erasure) error {
 		}
 		for _, other := range th.inside {
 			one.Holds = append(one.Holds, strings.TrimPrefix(above(other.at()).Path, th.place+"/"))
+		}
+		if th.way == wire.WayVersions {
+			one.Hidden = &Hidden{Path: th.path, Known: func(part int) ([]Object, error) { return s.known(r, th.id, part) }}
 		}
 		slices.Sort(one.Holds)
 		one.Holds = slices.Compact(one.Holds)
@@ -1274,7 +1294,8 @@ func (s *Service) settleErase(r *run, it item, u upload) {
 	}
 	// Any other error says that no request is known to be at work, see Erase.Ask. It can be the same for ever, and
 	// then nothing in this folder could ever be put back. What a request can have been for keeps its mark in the
-	// trash, so nobody can put that back anyhow.
+	// trash, so nobody can put that back anyhow. Only what a bucket hides can come back all the same, see canComeBack.
+	// There Erase waits as long as the request can still arrive.
 	if err != nil && !isRefused(err) && s.postpone(r, u, err) {
 		// After a crash, the items are in the queue again. There they would hide those of other folders.
 		_ = s.writeNews(r, &e, nil, e.change("state = 'copying'", nil, "state = 'queued'"))
@@ -1361,7 +1382,7 @@ func forgettable(tx *sql.Tx, f wire.ForgetTrash) ([]trashRow, error) {
 	}
 	var free []trashRow
 	for _, e := range rows {
-		switch err := cmp.Or(askers.refuse(e), refuse(e.at())); {
+		switch err := cmp.Or(askers.refuse(e), refuse(e.at(), e.known())); {
 		case err != nil && !f.Missing:
 			return nil, err
 		case err != nil:

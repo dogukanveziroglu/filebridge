@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest'
 import {
   formatBytes,
   formatCount,
+  formatDay,
   formatDuration,
   formatPercent,
   formatSpeed,
@@ -28,6 +29,7 @@ test('an unknown value is never shown as zero', () => {
   expect(formatBytes(null)).toBe(unknown)
   expect(formatTime(null)).toBe(unknown)
   expect(formatTime('nonsense')).toBe(unknown)
+  expect(formatDay('nonsense')).toBe(unknown)
 })
 
 test.each([
@@ -56,4 +58,5 @@ test('counts, plurals, speeds and times', () => {
   expect(formatSpeed(82_000_000)).toBe('82.0 MB/s')
   const local = new Date(2026, 11, 23, 4, 5)
   expect(formatTime(local.toISOString())).toBe('2026-12-23 04:05')
+  expect(formatDay(local.toISOString())).toBe('23 December 2026')
 })

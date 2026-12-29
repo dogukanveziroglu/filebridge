@@ -53,8 +53,13 @@ type run struct {
 	// How far an upload is. Guarded by the lock of the service.
 	state wire.ItemState
 	bytes int64
+	since time.Time // its begin
 	moved time.Time // the last sign of progress
 	gone  int64     // how many files and folders the step has deleted for good
+	// relocates says that a move is in an object store, where it can take hours, and objects how far that is.
+	relocates bool
+	objects   *wire.ObjectProgress
+	holds     int64 // how many objects a relocation has in memory, see room.go
 	// looks is true while a settling step looks at an original once more. Then it has one of the places of the kind
 	// leaving, and a pause ends it. Guarded by the lock of the service.
 	looks bool
@@ -144,13 +149,16 @@ func (s *Service) startSteps() time.Duration {
 // findWork reads what comes next in every active transfer, and all uploads that are not
 // done.
 func (s *Service) findWork() (jobs []job, rests []step, err error) {
+	s.mu.Lock()
+	waiting := len(s.tooLarge)
+	s.mu.Unlock()
 	err = s.db.Read(s.ctx, func(tx *sql.Tx) error {
 		all, err := list(tx, scanTransfer, "SELECT "+transferColumns+" FROM transfers WHERE state = 'active' ORDER BY n")
 		if err != nil {
 			return err
 		}
 		for _, t := range all {
-			j, err := findNext(tx, t)
+			j, err := findNext(tx, t, waiting)
 			if err != nil {
 				return err
 			}
@@ -175,7 +183,7 @@ func (s *Service) findWork() (jobs []job, rests []step, err error) {
 			iif(step = 'erase', target_path, ''), not_before,
 			coalesce((SELECT id FROM transfers WHERE n = uploads.transfer), ''),
 			coalesce((SELECT error FROM items WHERE n = uploads.item), '') FROM uploads
-			WHERE item <> 0 OR coalesce((SELECT state FROM transfers WHERE n = uploads.transfer), 'cancelled') = 'cancelled'
+			WHERE item <> 0 AND (way = '' OR `+isRest+`) OR item = 0 AND coalesce((SELECT state FROM transfers WHERE n = uploads.transfer), 'cancelled') = 'cancelled'
 				AND NOT EXISTS (SELECT 1 FROM uploads AS other WHERE other.transfer = uploads.transfer AND other.item <> 0)
 			ORDER BY not_before, n`)
 		return err
@@ -205,7 +213,13 @@ func (t transfer) looks() []look {
 	return []look{{stateScan, ""}, {stateMake, ""}, {queued, ""}}
 }
 
-func findNext(tx *sql.Tx, t transfer) (job, error) {
+// isRest is true for a relocation that nobody goes on with. Otherwise its item finds it.
+const isRest = `(phase = 'undo' OR coalesce((SELECT state FROM transfers WHERE n = uploads.transfer), 'cancelled') = 'cancelled'
+	OR (SELECT state FROM items WHERE n = uploads.item) = 'copying')`
+
+// findNext returns what can come next in a transfer. waiting is how many relocations wait for room: they stay in front of
+// all that is to be tried again, and must not hide it.
+func findNext(tx *sql.Tx, t transfer, waiting int) (job, error) {
 	j := job{transfer: t}
 	// All folders are read before the target is touched, and all are made before the first
 	// file goes there. If a target lies inside of its source by a way that nobody can see, such
@@ -223,7 +237,7 @@ func findNext(tx *sql.Tx, t transfer) (job, error) {
 			case t.erases():
 				kind = erasing // which takes all items of one folder, and then others come first
 			default:
-				kind, most = moving, 2*mostMoves
+				kind, most = moving, 2*mostMoves+waiting
 			}
 		}
 		for _, connection := range t.connections {
@@ -391,18 +405,28 @@ func (p *pass) ready(st step) bool {
 	// If it is longer than any pause, somebody has set the clock back.
 	if d := st.notBefore.Sub(p.now); d > 0 && d <= longestPause {
 		p.wait = min(p.wait, d)
-		if p.retries[st.transfer] == "" {
-			p.retries[st.transfer] = st.reason
-		}
+		p.waitsAgain(st)
+		return false
+	}
+	if n := p.tooLarge[st.item]; n.objects > 0 && !p.fits(st.run, n.objects) { // the end of another step wakes the scheduler
+		p.waitsAgain(st)
 		return false
 	}
 	return true
 }
 
+// waitsAgain notes why a step waits for its next try.
+func (p *pass) waitsAgain(st step) {
+	if p.retries[st.transfer] == "" {
+		p.retries[st.transfer] = st.reason
+	}
+}
+
 // start does a step in the background.
 func (p *pass) start(r *run, do func(ctx context.Context)) {
 	ctx, cancel := context.WithCancel(p.ctx)
-	r.cancel, r.moved = cancel, p.now
+	r.cancel, r.since, r.moved, r.holds = cancel, p.now, p.now, p.tooLarge[r.item].objects
+	delete(p.tooLarge, r.item) // it says so again if there is still no room
 	p.runs[r] = true
 	for _, c := range r.connections {
 		if p.gates[c] == nil && !p.answered[c] {

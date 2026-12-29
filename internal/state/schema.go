@@ -2,7 +2,7 @@ package state
 
 // migrations bring the database from version i to version i+1. A released one is never
 // changed; a change of the tables is a new one at the end.
-var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables}
+var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables}
 
 // Times are milliseconds since 1970. Paths are stored as they are, also when they are not
 // valid UTF-8.
@@ -322,4 +322,37 @@ CREATE TRIGGER items_changed AFTER UPDATE OF kind, state, size, replaced ON item
 		bytes_done  = bytes_done + iif(new.state = 'done', new.bytes, 0) - iif(old.state = 'done', old.bytes, 0)
 	WHERE n = new.transfer;
 END;
+`
+
+// objectTables is for things that get another place in an object store, see docs/design/objects.md.
+const objectTables = `
+-- versions or copy, see wire.Way, or empty for everything else. A row with it is no doubt: a look at both places says
+-- how far it is.
+ALTER TABLE uploads ADD COLUMN way TEXT NOT NULL DEFAULT '';
+-- copy, remove or undo, see queue.Phase.
+ALTER TABLE uploads ADD COLUMN phase TEXT NOT NULL DEFAULT '';
+-- As in items, because the item can be gone.
+ALTER TABLE uploads ADD COLUMN kind TEXT NOT NULL DEFAULT '';
+-- How many there are. NULL until somebody has counted them and seen that the new name is free.
+ALTER TABLE uploads ADD COLUMN objects INTEGER;
+
+-- As in uploads. With versions nothing is at place: that is only the name that it would have by copy.
+ALTER TABLE trash ADD COLUMN way TEXT NOT NULL DEFAULT '';
+-- When the rules of the bucket can delete it for good. NULL if there is none about it, and 0 if nobody may read them.
+ALTER TABLE trash ADD COLUMN until INTEGER;
+ALTER TABLE trash ADD COLUMN objects INTEGER;
+-- The earlier versions that go with it if it is deleted for good.
+ALTER TABLE trash ADD COLUMN earlier INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE trash ADD COLUMN earlier_bytes INTEGER NOT NULL DEFAULT 0;
+
+-- What has to be known of each object, up to 1,000 in a part. The owner is the entry in the trash with versions, and
+-- otherwise the upload.
+CREATE TABLE objects (
+	owner             TEXT NOT NULL,
+	part              INTEGER NOT NULL,
+	list              BLOB NOT NULL, -- JSON, packed with gzip
+	UNIQUE (owner, part)
+) STRICT;
+CREATE TRIGGER uploads_gone AFTER DELETE ON uploads WHEN old.way = 'copy' BEGIN DELETE FROM objects WHERE owner = old.id; END;
+CREATE TRIGGER trash_gone AFTER DELETE ON trash WHEN old.way = 'versions' BEGIN DELETE FROM objects WHERE owner = old.id; END;
 `

@@ -5,8 +5,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha1"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/pem"
 	"fmt"
 	"io/fs"
@@ -25,6 +27,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/md4"
+
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -36,23 +40,32 @@ type guardedServer struct {
 	realServer
 	// hidden says that nobody on the way can read a file or its name, and signed that nobody can change them there.
 	hidden, signed bool
-	open           bool   // it asks for no password, because it would need the rights of root for that
 	without        string // what an FTP server says if a list or a file does not go on with the TLS session
 }
 
-const (
-	// The hash of real-pass-1 as Windows makes it.
-	sambaUser  = "%s:%s:XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX:0F9B01516FDD731F2F42B9896B0871B6:[U          ]:LCT-65000000:\n"
-	apacheUser = "nobody-here:{SHA}FnAon881oYdi0EDoZKzSaHl+NdY=\n"
-	// ports is how many an FTP server here has for the lists and the files.
-	ports = 40
-)
+// ports is how many an FTP server here has for the lists and the files.
+const ports = 40
+
+// sambaUser returns the line for a user of Samba with realPassword, in the way in which Windows keeps it.
+func sambaUser(name, id string) string {
+	h := md4.New()
+	for _, b := range []byte(realPassword) { // only letters and digits
+		h.Write([]byte{b, 0})
+	}
+	return fmt.Sprintf("%s:%s:%s:%X:[U          ]:LCT-65000000:\n", name, id, strings.Repeat("X", 32), h.Sum(nil))
+}
+
+// apacheUser is the same for Apache.
+func apacheUser() string {
+	sum := sha1.Sum([]byte(realPassword))
+	return "nobody-here:{SHA}" + base64.StdEncoding.EncodeToString(sum[:]) + "\n"
+}
 
 func guardedSamba(more string) realServer {
 	return realServer{program: "smbd", typ: "smb", path: "data", options: map[string]string{"user": currentUser().Username},
 		command: func(root, own, port string, write func(name, content string) string) []string {
 			me := currentUser()
-			users := write("users", fmt.Sprintf(sambaUser, me.Username, me.Uid))
+			users := write("users", sambaUser(me.Username, me.Uid))
 			return smbServer("passdb backend = smbpasswd:"+users+"\nmap to guest = Never\nrestrict anonymous = 2\n"+more, "guest ok = no\n")(root, own, port, write)
 		}}
 }
@@ -63,7 +76,7 @@ func guardedApache(scheme, more string) realServer {
 			modules := modulesOf("apache2", "../lib/apache2/modules")
 			makeCertificate(write)
 			return []string{"-X", "-f", write("conf", strings.NewReplacer("PORT", port, "OWN", own, "MODULES", modules, "ROOT", root,
-				"USERS", write("users", apacheUser)).Replace(apacheConfig+more))}
+				"USERS", write("users", apacheUser())).Replace(apacheConfig+more))}
 		}}
 }
 
@@ -103,10 +116,10 @@ func guardedFTP(program, encryption string, more ...string) guardedServer {
 	server, settings := proftpd, append(proftpdTLS, more...)
 	if s.needs, s.without = "../lib/proftpd/mod_tls.so", "Unable to build data connection"; program == "vsftpd" {
 		server, settings = vsftpd, append(vsftpdTLS, more...)
-		s.needs, s.without, s.open = "", "session reuse required", true
+		s.needs, s.without = "", "session reuse required"
 	}
 	s.program, s.typ, s.ports, s.options = program, "ftp", ports, map[string]string{encryption: "true"}
-	if s.open {
+	if program == "vsftpd" {
 		s.options["user"] = "anonymous"
 	}
 	s.command = func(root, own, port string, write func(name, content string) string) []string {
@@ -234,7 +247,7 @@ func startTrusting(t *testing.T) *engine {
 	public, _ := certificate()
 	write(t, filepath.Join(folder, "certificate.crt"), public)
 	e := start(t, "SSL_CERT_DIR="+folder)
-	e.secrets = append(e.secrets, "real-pass-1")
+	e.secrets = append(e.secrets, realPassword)
 	return e
 }
 
@@ -274,8 +287,8 @@ func contents(t *testing.T, root string) map[string]string {
 func TestRoundTripOnGuardedServers(t *testing.T) {
 	atEveryGuardedServer(t, func(t *testing.T, s guardedServer) {
 		p, _, c := s.connect(t)
-		const text, name, password = "nobody on the way may read this", "a-letter-to-somebody.txt", "real-pass-1"
-		spy := c.spy(text, name, password)
+		const text, name = "nobody on the way may read this", "a-letter-to-somebody.txt"
+		spy := c.spy(text, name, realPassword)
 		source := onThisComputer(p.engine, t.TempDir())
 		put(t, source.root, map[string]string{
 			"docs/" + name: text, "docs/empty": "", "docs/none/": "", "docs/Çalışma, İğdır/ş 100%25 #&+.txt": "a name",
@@ -362,7 +375,7 @@ func TestRoundTripOnGuardedServers(t *testing.T) {
 		found, signed, unsigned := spy.result()
 		if !s.hidden && !slices.Contains(found, text) {
 			t.Error("the test does not see what goes to the server")
-		} else if s.hidden && len(found) != 0 || s.typ == "smb" && slices.Contains(found, password) {
+		} else if s.hidden && len(found) != 0 || s.typ == "smb" && slices.Contains(found, realPassword) {
 			t.Errorf("everybody on the way can read %q", found)
 		}
 		if s.signed && (signed == 0 || unsigned != 0) {
@@ -491,7 +504,7 @@ func TestGuardsOfRealServers(t *testing.T) {
 		var options map[string]string
 		for _, c := range p.connections() {
 			if c.ID == p.connection {
-				options = map[string]string{"pass": "real-pass-1"}
+				options = map[string]string{"pass": realPassword}
 				for name, option := range c.Options {
 					if name != "pass" {
 						options[name] = option.Value
@@ -505,16 +518,14 @@ func TestGuardsOfRealServers(t *testing.T) {
 			_, err := p.list(p.add(s.typ, s.path, options), "")
 			return err
 		}
-		if !s.open {
-			wantCode(t, with("pass", "wrong-pass-1"), wire.CodeRemoteAuthFailed)
-		}
+		wantCode(t, with("pass", "wrong-pass-1"), wire.CodeRemoteAuthFailed)
 		if s.typ == "ftp" {
 			if err := with("tls_cache_size", "0"); err == nil || !strings.Contains(err.Error(), s.without) {
 				t.Errorf("a list on a connection with a TLS session of its own: %v", err)
 			}
 		}
 		if s.hidden && s.typ != "smb" {
-			spy := c.spy("real-pass-1")
+			spy := c.spy(realPassword)
 			stranger := start(t)
 			_, err := stranger.list(stranger.add(s.typ, s.path, options), "")
 			if wantCode(t, err, wire.CodeRemoteError); !strings.Contains(err.Error(), "failed to verify certificate") {

@@ -17,6 +17,10 @@ export interface FakeFile {
   kind: 'file'
   size: number | null
   mtime: string | null
+  /** How many earlier versions a bucket has of it. */
+  earlier?: number
+  /** Until when the bucket lets nobody delete it for good. */
+  locked?: string
 }
 
 export interface FakeFolder {
@@ -24,6 +28,8 @@ export interface FakeFolder {
   mtime: string | null
   children: Map<string, FakeNode>
   trouble: Trouble
+  /** Only in an object store: somebody has made this folder. Every other one goes with the last thing in it. */
+  marker: boolean
 }
 
 /** Something that the local disk shows, but that nobody can open or copy. */
@@ -50,6 +56,7 @@ export function other(kind: FakeOther['kind']): FakeOther {
   return { kind, size: null, mtime: null }
 }
 
+/** One in which nothing is can only be there because somebody has made it. */
 export function folder(
   children: Record<string, FakeNode> = {},
   trouble: Trouble = {},
@@ -60,6 +67,7 @@ export function folder(
     mtime: age === null ? null : daysAgo(age),
     children: new Map(Object.entries(children)),
     trouble,
+    marker: Object.keys(children).length === 0,
   }
 }
 
