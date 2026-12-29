@@ -1747,6 +1747,48 @@ func TestRefusedAfterTheStoreIsOpen(t *testing.T) {
 	}
 }
 
+// The same, but the user has just changed the connection, so nobody knows whether the server lets them in. A program waits for that, and
+// meanwhile the server is not asked again and again.
+func TestVisitOfAFullServerAfterAChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newVisits(t)
+		root := at("c_1", "")
+		list := func() error {
+			return b.Ask(t.Context(), root, func(ctx context.Context) error { _, err := b.files.List(ctx, root); return err })
+		}
+		if err := list(); err != nil {
+			t.Fatal(err)
+		}
+		full := &ConnectionError{Connection: "c_1", Err: wire.Errorf(wire.CodeRemoteUnreachable, "%w", wire.AboutServer{Err: errors.New("421 too many connections")})}
+		b.down(full)
+		b.files.set(func() { b.takes = 100 * time.Millisecond })
+		upload := time.NewTicker(50 * time.Millisecond) // which shows all the time that the server works
+		defer upload.Stop()
+		ends := make(chan struct{})
+		go func() {
+			for {
+				select {
+				case <-ends:
+					return
+				case <-upload.C:
+					b.mu.Lock()
+					b.showsLife(&run{}, "c_1")
+					b.mu.Unlock()
+				}
+			}
+		}()
+		b.Changed("c_1")
+		before := b.count("folder c_1:")
+		time.AfterFunc(20*time.Second, func() { b.down(nil) })
+		began := time.Now()
+		err := list()
+		if n, took := b.count("folder c_1:")-before, time.Since(began); err != nil || n > 10 || took > 21*time.Second+tryPause { // one try can be two calls, see twice
+			t.Errorf("a program gets %v after %v, and the server was asked %d times", err, took, n)
+		}
+		close(ends)
+	})
+}
+
 // An upload has the last connection of a server. As long as it runs, nobody learns whether the server is back. So Keep and programs ask only now
 // and then, and whoever needs something there after the upload does not wait for Keep.
 func TestVolumeBesideAnUploadToAFullServer(t *testing.T) {

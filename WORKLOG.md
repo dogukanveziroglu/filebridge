@@ -833,3 +833,9 @@
 - **Done:** an answer about the store from before it was opened shuts nothing any more. A question that says nothing about the server is asked again only after a pause, and the pauses grow to 5 minutes. Whoever needs the server does not wait for that.
 - **Result:** `TestRefusedAfterTheStoreIsOpen` and `TestVolumeBesideAnUploadToAFullServer` fail without it.
 - **Files:** `internal/queue/{gate,visit}.go`, `docs/design/volumes.md`
+
+## 2026-12-29 20:32 — A full server after a change of the connection
+- **Found** when the encrypted folders were joined with these gates: somebody changes a connection while an upload has the last free connection of the server, and a program looks into a mounted folder. Then the server was asked without a pause, 134 times in 20 seconds in the test.
+- **Done:** if a question has found out nothing, the next one for a waiting program comes after 5 seconds, also if nobody has signed in since the change.
+- **Result:** `TestVisitOfAFullServerAfterAChange` fails without it. Before a mounted folder can be made, nothing uses this.
+- **Files:** `internal/queue/visit.go`

@@ -170,6 +170,9 @@ func (s *Service) hinders(connection string) (reason *wire.ErrorPayload, wait ti
 			s.gates[connection] = g
 		}
 		if g.prober == nil {
+			if pause := tryPause - now.Sub(g.tried); g.rest > 0 && pause > 0 { // the last try has found out nothing, see rest
+				return nil, pause, false
+			}
 			s.try(connection, true)
 		}
 		return nil, quietLimit - now.Sub(g.prober.moved), false // as in closed
