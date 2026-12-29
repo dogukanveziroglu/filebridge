@@ -1022,3 +1022,42 @@
 - **Done:** what our own steps have done stays known until a newer list has it. The random model of the writing programs changes connections at any moment now.
 - **In the screens:** Files no longer says that a transfer is still at work with something that a program has saved and nobody has sent. It shows the file and what helps. The fake engine refuses what the real one refuses.
 - **Files:** `internal/volume/{common,overlay}.go`, `ui/src/screens/files/useTasks.ts`, `ui/src/fake/changes.ts`
+
+## 2026-12-29 03:03 — Saving in a mounted folder on a disk that stands still
+- **Found** at GitHub, where a disk stood still for 14 seconds: the two seconds after which a saved file is sent were over before the program had the answer to its `close`. So the server had the file when `rsync` wanted to give it its time, and `rsync` ended with an error.
+- **Done:** on a slow disk, the two seconds begin with the answer, and they stand still while a program waits to set the time (`Steps.Hold`). With seventeen `rsync` at once and a quarter of a second for each write to the database, 61 of them had failed, and none does now.
+- **Found on the same slow disk:** the queue can tell of a sending when a program has long renamed or deleted the file. The old name came back into the folder then, for some seconds. Each of these news has a time now, and older ones do not hide newer ones.
+- **Tested:** the random model of the volumes has such late news too, and looks for names that have gone after each of them. It finds the old fault in several of 100 rounds, and none in 400 now. Its stand-in for the queue was wrong in one case, which it found as well: a deletion left a file at the server that was sent in the same moment.
+- **Files:** `internal/volume/{writer,writing,writable}.go`, `internal/queue/{away,send,volumes}.go`, `internal/changes/news.go`, `docs/design/volumes.md`
+
+## 2026-12-29 10:55 — Saving in mounted folders, read line by line once more: the commands and the screens
+- **Found:**
+  - `connections rm` and `mounts rm` deleted the only copy of files that stay on this computer without a word. They name them first now, and remove nothing if nobody can say which ones there are.
+  - "Another place…" with the place unchanged sent half a file over the good one, and "Send it all the same" was lost if the queue was just trying the file.
+  - Late answers closed or replaced the question that was open by then. "Try all again" brought back what a program had deleted meanwhile.
+  - The warning about a missing disk came only once, and nobody said where the files are that were saved meanwhile.
+- **Result:** all tests pass, also with real mounts, and 76 in the browser with the fake engine.
+- **Files:** `cmd/filebridge/{unsent,connections,mount}.go`, `internal/engine/{changes,spool}.go`, `internal/volume/unsent.go`, `ui/src/screens/{unsent,connections}`, `README.md`
+
+## 2026-12-29 22:05 — Reading an open file after a rename
+- **Found** in the volume model, seed 92184. A timeout at the new name reached the program as a missing file at the old name.
+- **Done** The reader reports the error from the new name and can try again on the same open file. A late reply cannot replace a reader that has switched to a local edit.
+- **Result** The new timeout and recovery test failed before the fix. It passed afterwards, as did the rename, deletion and concurrent writer tests with the race detector. Seed 92184 passed three times with the detector and three times without it.
+- **Open** Seed 92870 still showed a different file number once in three runs without the race detector. All three runs with it passed.
+- **Files** `internal/volume/writable.go`, `internal/volume/write_edge_test.go`
+
+## 2026-12-29 22:14 — Keeping the original file number after a failed replacement
+- **Found** Seed 92870 reproduced an intermittent wrong file number when an editor replaced a file, the previous upload was reported late and the local write failed.
+- **Done** The sent file keeps its own number when another file inherits its base. The model compares a conflict at the precision of the server and repeats both observations when it sees a known concurrent rename.
+- **Result** A deterministic regression failed three times before the fix and passed ten times afterwards. Seed 92870 passed 50 repeats. All 2,000 model runs from 91000 through 92999 passed, including 92184 and 92870. The volume and changes packages and Go vet for queue and volume passed.
+- **Files** `internal/volume/{writer,write_away_test}.go`, `internal/queue/{volume_model_test,volume_visit_test}.go`.
+
+## 2026-12-30 00:21 — Saving, step by step at random once more
+- **Found** by the same random test when it ran in encrypted folders. These five can happen in every folder:
+  - If a deletion or a rename got no answer, the next try could take away what somebody else had saved there meanwhile.
+  - A program could be in conflict with itself: its file got the name of a conflict although nobody else had changed anything.
+  - A file that a program had made private looked public again after another program had read it.
+  - Two different files could have one number, and then programs take them for one file.
+  - After a restart, a version that was sent already could stay on the disk of this computer until the next one.
+- **Done:** each is corrected and has a small test of its own that fails without it.
+- **Files:** `internal/queue/{move,volumes}.go`, `internal/volume/{list,overlay,writable,writer}.go`, `internal/rcl/sftp.go`
