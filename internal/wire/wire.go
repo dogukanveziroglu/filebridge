@@ -158,6 +158,10 @@ type Entry struct {
 	Kind    EntryKind  `json:"kind"`
 	Size    *int64     `json:"size"`
 	MTime   *time.Time `json:"mtime"`
+	// Listed is the time that a list has of a file if its server says MTime only when it is asked for this file alone: when a store has
+	// got the object, or the minute of the last change in the list of an FTP server, in the time of that server. Volumes show it, or
+	// programs would see a file without a time. Only the engine itself needs that.
+	Listed *time.Time `json:"-"`
 }
 
 // Listing is one folder. Only a listing with Complete set may prove that
@@ -167,6 +171,9 @@ type Listing struct {
 	Complete bool     `json:"complete"`
 	Warnings []string `json:"warnings"`
 	Next     *string  `json:"next"`
+	// Lost says why something that could be shown is missing, or "". Then a program that mirrors the folder would delete too much. A
+	// list that nobody can prove, or in which only links that lead nowhere are missing, has none. Only the engine itself needs that.
+	Lost string `json:"-"`
 	// Dead are the names of links that lead nowhere and of special files, which Entries leaves out. It is only set if
 	// nothing else can be missing. Only the engine itself needs that.
 	Dead []string `json:"-"`

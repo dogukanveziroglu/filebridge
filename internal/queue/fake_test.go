@@ -525,6 +525,7 @@ func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress
 	if changed {
 		return Receipt{}, wire.Errorf(wire.CodeRemoteError, "the source file has changed")
 	}
+	progress(Progress{State: wire.ItemCopying})
 
 	to, err := f.goOn(ctx, call, u.Target)
 	if err != nil {
@@ -563,7 +564,9 @@ func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress
 		f.mu.Unlock()
 	}
 	for sent := 0; sent < len(text); {
-		progress(Progress{State: wire.ItemCopying, Bytes: int64(sent)})
+		if sent > 0 {
+			progress(Progress{State: wire.ItemCopying, Bytes: int64(sent)})
+		}
 		if to, err = f.goOn(ctx, call, u.Target); err != nil {
 			return Receipt{}, err
 		}

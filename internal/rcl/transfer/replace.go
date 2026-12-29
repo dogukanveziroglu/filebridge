@@ -674,7 +674,7 @@ func (x *replacing) lookAtName(ctx context.Context) (name *wire.Entry, err error
 // and either the server lists that in capital letters too, or not.
 func (x *replacing) tellsCase(ctx context.Context) (bool, error) {
 	hasOld := func(folder string) (bool, error) {
-		entries, err := x.b.Fs.List(ctx, folder)
+		entries, err := x.b.List(ctx, folder)
 		if errors.Is(err, fs.ErrorDirNotFound) {
 			return false, nil
 		}

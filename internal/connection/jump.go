@@ -96,6 +96,21 @@ func (s *Service) Dependents(id string) ([]string, error) {
 	return ids, err
 }
 
+// Before returns the ids of all connections through which this one leads, that of the nearest server first.
+func (s *Service) Before(id string) (ids []string, err error) {
+	all, err := s.store.Connections()
+	for at := id; ; {
+		i := slices.IndexFunc(all, func(c store.Connection) bool { return c.ID == at })
+		if i < 0 {
+			return ids, err
+		}
+		if at = all[i].Jump(); at == "" || at == id || slices.Contains(ids, at) {
+			return ids, err
+		}
+		ids = append(ids, at)
+	}
+}
+
 func (s *Service) behind(id string) ([]store.Connection, error) {
 	all, err := s.store.Connections()
 	if err != nil {

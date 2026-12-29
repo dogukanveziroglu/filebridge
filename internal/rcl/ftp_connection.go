@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/textproto"
 	"path"
 	"reflect"
@@ -262,6 +263,9 @@ type received struct {
 
 func (r *received) Write(part []byte) (int, error) {
 	progress(r.ctx)
+	if int64(r.Len()+len(part)) > maxList {
+		return 0, errEndless
+	}
 	return r.Buffer.Write(part)
 }
 
@@ -300,15 +304,19 @@ func (b *Backend) TimeOnFTP(ctx context.Context, name string) (*time.Time, error
 	if err != nil {
 		return nil, err
 	}
+	at, err := timeOnFTP(conn, b.FTPPath(name))
+	putFTPConnection(f, &conn, err)
+	return at, err
+}
+
+func timeOnFTP(conn *ftplib.ServerConn, path string) (*time.Time, error) {
 	if !conn.IsGetTimeSupported() { // the server has started again since rclone has asked what it can do
-		putFTPConnection(f, &conn, nil)
 		return nil, nil
 	}
-	at, err := conn.GetTime(b.FTPPath(name))
-	putFTPConnection(f, &conn, err)
+	at, err := conn.GetTime(path)
 	var refused *textproto.Error
 	switch {
-	case errors.As(err, &refused) && refused.Code >= 500, errors.As(err, new(*time.ParseError)), err == nil && at.Unix() == 0: // see modTime
+	case errors.As(err, &refused) && refused.Code >= 500, errors.As(err, new(*time.ParseError)):
 		return nil, nil
 	case err != nil:
 		return nil, err
@@ -316,6 +324,9 @@ func (b *Backend) TimeOnFTP(ctx context.Context, name string) (*time.Time, error
 	at = at.UTC()
 	return &at, nil
 }
+
+// hasExactTimes reports whether an FTP server describes one file alone, and the same in its lists.
+func hasExactTimes(f *ftp.Fs) bool { return reflect.ValueOf(f).Elem().FieldByName("fLstTime").Bool() }
 
 // KindOnFTP returns what has a name on an FTP server, or "" if it shows nothing with this name. rclone takes a link for a file
 // or for what it leads to. Here it is a link if the list of its folder says so, as those of vsftpd and ProFTPD do.
@@ -449,6 +460,52 @@ func CutFTPFacts(line string) (facts map[string]string, name string) {
 		facts[strings.ToLower(key)] = value
 	}
 	return facts, name
+}
+
+// lendFTP is lend for a connection to an FTP server.
+func lendFTP(ctx context.Context, f *ftp.Fs, conn *ftplib.ServerConn) (giveBack func(err error)) {
+	value := reflect.ValueOf(conn).Elem()
+	control := *(*net.Conn)(value.FieldByName("netConn").Addr().UnsafePointer())
+	dial := (*func(network, address string) (net.Conn, error))(value.FieldByName("options").Elem().FieldByName("dialFunc").Addr().UnsafePointer())
+	original := *dial
+	var mu sync.Mutex
+	var content net.Conn
+	isBack, isCut := false, false
+	// A list or a file comes over a second connection, which would stay open when the first one is cut.
+	*dial = func(network, address string) (net.Conn, error) {
+		opened, err := original(network, address)
+		mu.Lock()
+		defer mu.Unlock()
+		if content = opened; isCut && opened != nil {
+			_ = opened.Close()
+		}
+		return opened, err
+	}
+	unhook := context.AfterFunc(ctx, func() {
+		time.AfterFunc(endsWithin, func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if isBack {
+				return
+			}
+			isCut = true
+			_ = control.Close()
+			if content != nil {
+				_ = content.Close()
+			}
+		})
+	})
+	return func(err error) {
+		unhook()
+		mu.Lock()
+		isBack = true
+		if isCut && err == nil {
+			err = net.ErrClosed // or rclone would keep it
+		}
+		mu.Unlock()
+		*dial = original
+		putFTPConnection(f, &conn, err)
+	}
 }
 
 // These methods of rclone take a connection out of its pool and give it back, and find a name, as in backend/ftp/ftp.go.

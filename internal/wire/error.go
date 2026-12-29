@@ -206,3 +206,8 @@ type ErrorPayload struct {
 	Retryable bool     `json:"retryable"`
 	Details   *Details `json:"details,omitempty"`
 }
+
+// AsError is the error that a client has got, or that somebody has kept, for whoever has to hear it now.
+func (p *ErrorPayload) AsError() *Error {
+	return &Error{Code: p.Code, Message: p.Message, Details: p.Details}
+}

@@ -33,6 +33,8 @@ type realCore struct {
 	objects objects
 	// using makes sure that no connection is deleted while a new transfer begins to use it.
 	using sync.RWMutex
+	// closedRoots has the ids of connections whose last check could not list the root, while something waits for them, see hasRead.
+	closedRoots sync.Map
 }
 
 // imports is a name for the embedded field, because connection.Service has the same one.

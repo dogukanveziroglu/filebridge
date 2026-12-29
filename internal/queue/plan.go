@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -797,46 +798,33 @@ func (s *Service) readFolder(ctx context.Context, r *run, t transfer, m *memory,
 	return cmp.Or(refused, err)
 }
 
-// mostRepeats is how many folders above it a folder without files may look like.
-const mostRepeats = 2
-
-// leadsBack returns the folder above it that it seems to be, or nil. Most servers follow
-// symbolic links and do not tell. A link to a folder above itself could then be read deeper
-// and deeper, and with two of them that would never end.
-//
-// Folders of the same name inside each other are nothing special either, and in an unpacked
-// archive all of them can have the same time. So the names alone prove nothing: there have to be
-// files, all with the same size and time, or the same names again and again.
+// leadsBack returns the folder above it that it seems to be, or nil, see names.LeadsBack.
 func (s *Service) leadsBack(ctx context.Context, r *run, it item, listing wire.Listing) (found *item, err error) {
-	entries := make(map[string]wire.Entry, len(listing.Entries))
-	for _, e := range listing.Entries {
-		entries[e.Name] = e
-	}
 	err = s.read(r, func(tx *sql.Tx) error {
-		repeats := 0
-		for below := it; below.parent != 0 && found == nil; {
-			above, err := itemByNumber(tx, below.parent)
-			if err != nil {
-				return err
-			}
-			// If the two are the same folder, the way down is in both of them. This is quick
-			// to see, and hardly ever so for two that are not the same.
-			_, name := split(below.source.Path)
-			if e := entries[name]; e.Kind == wire.Folder && e.MTime != nil && below.mtime != nil && e.MTime.Equal(*below.mtime) {
-				sameNames, sameFiles, err := compare(tx, above, entries)
+		above, failed := []item{it}, error(nil)
+		steps := func(yield func(names.Step) bool) {
+			for below := it; below.parent != 0; below = above[len(above)-1] {
+				next, err := itemByNumber(tx, below.parent)
 				if err != nil {
-					return err
+					failed = err
+					return
 				}
-				if sameNames {
-					repeats++
-				}
-				if sameFiles || repeats > mostRepeats {
-					found = &above
+				above = append(above, next)
+				_, name := split(below.source.Path)
+				step := names.Step{Below: wire.Entry{Name: name, MTime: below.mtime}, Print: func() names.Print {
+					print, err := printOf(tx, next)
+					failed = err
+					return print
+				}}
+				if !yield(step) || failed != nil {
+					return
 				}
 			}
-			below = above
 		}
-		return nil
+		if n := names.LeadsBack(listing.Entries, steps); n > 0 {
+			found = &above[n]
+		}
+		return failed
 	})
 	if found == nil || err != nil {
 		return nil, err
@@ -848,28 +836,15 @@ func (s *Service) leadsBack(ctx context.Context, r *run, it item, listing wire.L
 	return found, nil
 }
 
-// compare reports whether a folder that was read has exactly these names, and whether it has
-// files too, all of them with the same size and time.
-func compare(tx *sql.Tx, folder item, entries map[string]wire.Entry) (sameNames, sameFiles bool, err error) {
+// printOf returns the fingerprint of a folder that was read.
+func printOf(tx *sql.Tx, folder item) (names.Print, error) {
 	content, err := list(tx, scanItem, "SELECT "+itemColumns+" FROM items WHERE transfer = ? AND place = ? AND parent = ?", folder.transfer, folder.contents(), folder.n)
-	if err != nil || len(content) != len(entries) {
-		return false, false, err
-	}
-	files, same := 0, 0
-	for _, it := range content {
+	entries := make([]wire.Entry, len(content))
+	for i, it := range content {
 		_, name := split(it.source.Path)
-		e, ok := entries[name]
-		if !ok || string(e.Kind) != it.kind {
-			return false, false, nil
-		}
-		if e.Kind == wire.File {
-			files++
-			if e.Size != nil && it.size != nil && *e.Size == *it.size && e.MTime != nil && it.mtime != nil && e.MTime.Equal(*it.mtime) {
-				same++
-			}
-		}
+		entries[i] = wire.Entry{Name: name, Kind: wire.EntryKind(it.kind), Size: it.size, MTime: it.mtime}
 	}
-	return true, files > 0 && same == files, nil
+	return names.PrintOf(entries), err
 }
 
 // namesIn returns what the target already has in the place of a folder.

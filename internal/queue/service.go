@@ -51,12 +51,21 @@ type Service struct {
 	// has to wait, by its item, see room.go.
 	room     int64
 	tooLarge map[int64]need
-	// answered has the connections that have worked since the engine was started.
+	// answered has the connections that have worked since the engine was started, and heard when they have last done so.
 	answered map[string]bool
+	heard    map[string]time.Time
+	// visited is when a program has last had something of a connection, through a volume.
+	visited map[string]time.Time
+	// kept counts the volumes whose gates the queue tries by itself, by connection.
+	kept map[string]int
+	// turned rings when a call for a program that waits at a gate has to look again, and changes when a gate was shut or opened.
+	turned, changes bell
 	// rechecks counts how often the user has done something that can open a gate. rechecked has its
-	// value when that was last done for a gate, and trusted when a server key was last approved.
+	// value when that was last done for a gate, renewed when the sign-in of a connection was last changed or something of it was last
+	// mounted, and trusted when a server key was last approved.
 	rechecks  uint64
 	rechecked map[string]uint64
+	renewed   map[string]uint64
 	trusted   uint64
 }
 
@@ -104,8 +113,9 @@ func open(db *state.DB, files Files, logger *slog.Logger, room int64) (*Service,
 		db: db, files: files, log: logger, ctx: ctx, stop: stop,
 		wake: make(chan struct{}, 1),
 		runs: map[*run]bool{}, gates: map[string]*gate{}, names: map[string]Names{}, memory: map[int64]*memory{},
-		stale: map[int64]int{}, answered: map[string]bool{}, rechecked: map[string]uint64{}, toRemove: map[string]int64{}, handled: map[string]map[int]int{},
+		stale: map[int64]int{}, answered: map[string]bool{}, rechecked: map[string]uint64{}, renewed: map[string]uint64{}, toRemove: map[string]int64{}, handled: map[string]map[int]int{},
 		room: room, tooLarge: map[int64]need{},
+		heard: map[string]time.Time{}, visited: map[string]time.Time{}, kept: map[string]int{}, turned: newBell(), changes: newBell(),
 	}
 	// After two crashes in the same step it may be the step that ends the engine. Then it has
 	// to wait, for longer each time, so that the engine can be used and the rest goes on.
@@ -134,7 +144,9 @@ func open(db *state.DB, files Files, logger *slog.Logger, room int64) (*Service,
 // Close stops all work and waits until it has ended, but not longer than ctx. Files that
 // were being copied begin again with the next Open.
 func (s *Service) Close(ctx context.Context) error {
+	s.mu.Lock() // see inBackground
 	s.stop()
+	s.mu.Unlock()
 	ended := make(chan struct{})
 	go func() {
 		s.working.Wait()

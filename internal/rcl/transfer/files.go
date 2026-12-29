@@ -37,13 +37,16 @@ type Files struct {
 	heard map[string]time.Time // when the server of a connection has first answered this engine, see hear
 	// stores has what is known about the buckets of a connection.
 	stores map[string]*storeState
+	held   map[wire.Location]held // the files that stay open for a moment, see hold
+	// restsAfter is how long a stream keeps its connection although nobody takes anything. Tests change it.
+	restsAfter time.Duration
 }
 
 var _ queue.Files = (*Files)(nil)
 
 // New returns the files of all connections of r.
 func New(r *rcl.Runtime) *Files {
-	return &Files{runtime: r, items: make(map[string]*item), heard: make(map[string]time.Time), stores: make(map[string]*storeState)}
+	return &Files{runtime: r, items: make(map[string]*item), heard: make(map[string]time.Time), stores: make(map[string]*storeState), held: make(map[wire.Location]held), restsAfter: 2 * time.Second}
 }
 
 // item is what this process knows about an upload or a move. For a name (see reserve) it only lets one
@@ -330,7 +333,7 @@ func (t *Files) MakeFolder(ctx context.Context, at wire.Location) error {
 		}
 		if isTop(b, at.Path) {
 			// rclone says that every share is there and that it can make one, without asking.
-			_, err := b.Fs.List(ctx, at.Path)
+			_, err := b.List(ctx, at.Path)
 			if err != nil && b.CodeOf(err) == wire.CodeRemoteError {
 				return wire.Errorf(wire.CodeBadRequest, "%q would be a share or another part of the connection itself, and cannot be made here: %w", at.Path, err)
 			}
@@ -409,7 +412,7 @@ func holder(ctx context.Context, b *rcl.Backend, path string) (fs.Object, error)
 		}
 		return nil, err
 	}
-	entries, err := b.Fs.List(ctx, folderOf(path))
+	entries, err := b.List(ctx, folderOf(path))
 	if errors.Is(err, fs.ErrorDirNotFound) {
 		return nil, nil
 	}

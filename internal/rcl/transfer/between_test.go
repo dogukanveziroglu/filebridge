@@ -281,10 +281,7 @@ func TestServerThatForgetsHowToSayATime(t *testing.T) {
 	}
 	hasStarted.Store(true)
 	ends.Store(true)
-	if _, err := files.Look(t.Context(), server.at("a")); wire.CodeOf(err) != wire.CodeRemoteUnreachable || ends.Load() {
-		t.Errorf("while the connection ends: %v", err)
-	}
-	if entry, err := files.Look(t.Context(), server.at("a")); err != nil || entry.Name != "a" || entry.MTime != nil {
+	if entry, err := files.Look(t.Context(), server.at("a")); err != nil || entry.Name != "a" || entry.MTime != nil || ends.Load() {
 		t.Errorf("after it: %+v, %v", entry, err)
 	}
 }

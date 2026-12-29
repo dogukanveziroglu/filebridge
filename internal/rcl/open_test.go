@@ -164,6 +164,50 @@ func TestLostConnectionIsReplaced(t *testing.T) {
 	}
 }
 
+// The same for the short questions of a transfer and of a volume. Only the copy of a file can wait for longer.
+func TestLostConnectionIsReplacedForATransfer(t *testing.T) {
+	r, s := testRuntime(t, func(l *limits) { l.call, l.transfer = 300*time.Millisecond, time.Minute })
+	server := trustedServer(t, s, "c_ssh", testssh.Config{})
+	_ = s.SetOption("c_ssh", "connections", "1")
+	server.WriteFile("/a", "A")
+	ask := func() error {
+		return r.UseSoon(t.Context(), "c_ssh", func(ctx context.Context, b *Backend) error { _, err := b.Has(ctx, "a"); return err })
+	}
+	if err := ask(); err != nil {
+		t.Fatal(err)
+	}
+	server.StallConnections()
+	wantCode(t, ask(), wire.CodeRemoteTimeout)
+	if err := ask(); err != nil {
+		t.Errorf("the next call: %v", err)
+	}
+
+	// A call that waits for something else than the server does not make the connection a lost one, and has no limit.
+	connections := server.Connections()
+	paused, goOn, ended := make(chan struct{}), make(chan struct{}), make(chan error)
+	go func() {
+		ended <- r.UseSoon(t.Context(), "c_ssh", func(ctx context.Context, b *Backend) error {
+			done := Pause(ctx)
+			close(paused)
+			<-goOn
+			done()
+			return ctx.Err()
+		})
+	}()
+	<-paused
+	time.Sleep(2 * r.limits.call)
+	if err := ask(); err != nil {
+		t.Error(err)
+	}
+	close(goOn)
+	if err := <-ended; err != nil {
+		t.Errorf("after the pause: %v", err)
+	}
+	if n := server.Connections() - connections; n != 0 {
+		t.Errorf("%d new connections", n)
+	}
+}
+
 func TestBackendsThatDoNotAnswerAreLimited(t *testing.T) {
 	r, s := testRuntime(t, nil)
 	server := trustedServer(t, s, "c_ssh", testssh.Config{})
@@ -212,6 +256,62 @@ func TestHangingFolderDoesNotBlockTheConnection(t *testing.T) {
 		if _, err := r.List(t.Context(), "c_ssh", "good"); err != nil {
 			t.Fatalf("another folder: %v", err)
 		}
+	}
+}
+
+// Whoever asks for a folder on a dead disk again and again does not leave one connection after the other at the server.
+func TestHangingFolderKeepsNoConnections(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	var lists atomic.Int32
+	server := trustedServer(t, s, "c_ssh", testssh.Config{OnList: func(string) { lists.Add(1) }})
+	server.Mkdir("/dead")
+	server.Mkdir("/good")
+	server.FreezeFolder("/dead")
+	for range 10 {
+		limited(r, 100*time.Millisecond, func() {
+			_, err := r.List(t.Context(), "c_ssh", "dead")
+			wantCode(t, err, wire.CodeRemoteTimeout)
+		})
+		if l, err := r.List(t.Context(), "c_ssh", "good"); err != nil || !l.Complete {
+			t.Fatalf("another folder: %+v, %v", l, err)
+		}
+	}
+	// The first ones wait until the folder is back, and there can be one for the good folder.
+	eventually(t, "the others do not wait any more", func() bool { return server.OpenConnections() <= 4 })
+	server.UnfreezeFolder("/dead")
+	eventually(t, "the folder is back", func() bool { _, err := r.List(t.Context(), "c_ssh", "dead"); return err == nil })
+	eventually(t, "each folder is read only once again", func() bool {
+		before := lists.Load()
+		_, err := r.List(t.Context(), "c_ssh", "good")
+		return err == nil && lists.Load() == before+1
+	})
+}
+
+// A slow server gets no less time than others because one of its disks is dead.
+func TestSlowServerWithADeadDisk(t *testing.T) {
+	const limit = 3 * time.Second // the server needs more than half of it, and the computer has the rest
+	r, s := testRuntime(t, func(l *limits) { l.call = limit })
+	server := trustedServer(t, s, "c_ssh", testssh.Config{OnList: func(path string) {
+		switch path {
+		case "/slow":
+			time.Sleep(limit * 6 / 10)
+		case "/large":
+			time.Sleep(limit * 12 / 10)
+		}
+	}})
+	server.Mkdir("/dead")
+	server.Mkdir("/slow")
+	server.Mkdir("/large")
+	server.FreezeFolder("/dead")
+	defer server.UnfreezeFolder("/dead")
+	_, err := r.List(t.Context(), "c_ssh", "dead")
+	wantCode(t, err, wire.CodeRemoteTimeout)
+	time.Sleep(limit)
+	if _, err := r.List(t.Context(), "c_ssh", "slow"); err != nil {
+		t.Errorf("for the user: %v", err)
+	}
+	if _, err := r.List(Unhurried(t.Context()), "c_ssh", "large"); err != nil {
+		t.Errorf("in the background: %v", err)
 	}
 }
 

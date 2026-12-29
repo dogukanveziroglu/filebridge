@@ -75,12 +75,20 @@ type ftpConfig struct {
 	// rest changes that: the connection ends at once, and then rest is called, which can wait. It returns what the server
 	// calls when it has done the rest. If that is nil, it does nothing more.
 	rest func() (done func())
+	// within is called once the server has said that a list or a file comes, and can wait.
+	within func(command, argument string)
 	// keepsWhole: it deletes a file whose upload has broken off.
 	keepsWhole bool
 	// tls: everything is encrypted from the beginning.
 	tls *tls.Config
 	// hasSizes: it says the size and the time of one file, as vsftpd does.
 	hasSizes bool
+	// hasMinutes: LIST has them, as for all files that are younger than half a year, and not only the day. The time is that of the
+	// server, zone before UTC.
+	hasMinutes bool
+	zone       time.Duration
+	// second is what it says after its answer to whoever does not want the rest of a file.
+	second string
 }
 
 // ftpServer serves a folder the way vsftpd does: it has no commands that describe one file,
@@ -123,6 +131,7 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 	command, argument := "", ""
 	isLost, isOver, done := false, false, func() {}
 	defer func() { done() }()
+	begin := int64(0) // where RETR begins
 	say := func(format string, args ...any) {
 		isEnd := config.after != nil && config.after(command, argument)
 		switch {
@@ -181,6 +190,9 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 				encrypted := tls.Server(conn, own)
 				conn, err = encrypted, encrypted.Handshake()
 			}
+			if config.within != nil {
+				config.within(command, argument)
+			}
 			if err == nil {
 				err = fn(conn)
 			}
@@ -190,7 +202,9 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 			if command == "STOR" && config.keepsWhole {
 				_ = os.Remove(onDisk(argument))
 			}
-			say("451 failed")
+			if say("451 failed"); command == "RETR" && config.second != "" {
+				say("%s", config.second)
+			}
 		} else {
 			say("226 done")
 		}
@@ -229,13 +243,17 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 		if err != nil {
 			return ""
 		}
-		kind := "file"
+		kind, modified := "file", info.ModTime() // that of a link itself, whatever else is about what it leads to
 		if info.Mode()&os.ModeSymlink != 0 {
 			target, err := os.Stat(at)
 			to, _ := os.Readlink(at)
 			switch {
-			case config.followsLinks && err == nil:
+			case config.followsLinks && err == nil && config.facts == "pure-ftpd":
 				info = target
+			case config.followsLinks && err == nil:
+				if target.IsDir() {
+					kind = "dir"
+				}
 			case config.facts == "pure-ftpd":
 				if kind = "OS.unix=slink:" + to; strings.ContainsAny(to, ";\r\n") {
 					kind = "OS.unix=symlink"
@@ -249,7 +267,7 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 		if info.IsDir() {
 			kind = "dir"
 		}
-		return fmt.Sprintf("type=%s;size=%d;modify=%s;%s %s", kind, info.Size(), info.ModTime().UTC().Format("20060102150405"), number(at), name)
+		return fmt.Sprintf("type=%s;size=%d;modify=%s;%s %s", kind, info.Size(), modified.UTC().Format("20060102150405"), number(at), name)
 	}
 	say("220 ready")
 	for lines := bufio.NewScanner(c); !isOver && lines.Scan(); {
@@ -264,7 +282,7 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 			}
 		}
 		if config.hasSizes && command == "FEAT" {
-			say("211-Features:\r\n MDTM\r\n SIZE\r\n211 End")
+			say("211-Features:\r\n MDTM\r\n REST STREAM\r\n SIZE\r\n211 End")
 			continue
 		}
 		if config.facts == "" && (command == "FEAT" || strings.HasPrefix(command, "MLS")) {
@@ -276,7 +294,7 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 		}
 		switch command {
 		case "FEAT":
-			say("211-Features:\r\n MLST type*;size*;modify*;unique*;\r\n211 End")
+			say("211-Features:\r\n MDTM\r\n MLST type*;size*;modify*;unique*;\r\n REST STREAM\r\n SIZE\r\n211 End")
 		case "STAT":
 			if config.facts == "" && !config.isUnknown {
 				say("211-FTP server status:\r\n     vsFTPd 3.0.5 - secure, fast, stable\r\n211 End of status")
@@ -294,14 +312,24 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 			result(err)
 		case "MLST":
 			at := onDisk(argument)
-			info, err := os.Lstat(at) // both servers say the mode of the link itself
-			if there, err := filepath.EvalSymlinks(at); err == nil && config.facts == "proftpd" {
-				at = there
+			info, err := os.Lstat(at)
+			if target, err := os.Stat(at); err == nil && config.followsLinks && config.facts == "pure-ftpd" {
+				info = target
 			}
 			facts := factsOf(at, real(argument))
 			if facts == "" || err != nil {
 				say("550 failed")
 				break
+			}
+			// Without followsLinks, both servers say the size, the time and the mode of a link itself, and only the first one the type of
+			// what it leads to.
+			if target, err := os.Stat(at); err == nil && config.facts == "proftpd" {
+				kind := "file"
+				if target.IsDir() {
+					kind = "dir"
+				}
+				_, others, _ := strings.Cut(facts, ";")
+				facts = "type=" + kind + ";" + others
 			}
 			say("250-Here it is:\r\n UNIX.mode=%04o;%s\r\n250 End", info.Mode().Perm(), facts)
 		case "USER":
@@ -443,7 +471,11 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 					if info.IsDir() {
 						kind = "d"
 					}
-					fmt.Fprintf(conn, "%srw-r--r--    1 0        0        %d %s %s\r\n", kind, info.Size(), info.ModTime().UTC().Format("Jan 02  2006"), name)
+					format := "Jan 02  2006"
+					if config.hasMinutes {
+						format = "Jan 02 15:04"
+					}
+					fmt.Fprintf(conn, "%srw-r--r--    1 0        0        %d %s %s\r\n", kind, info.Size(), info.ModTime().UTC().Add(config.zone).Format(format), name)
 				}
 				return nil
 			})
@@ -465,14 +497,18 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 				say("550 failed")
 				break
 			}
+			_, err = f.Seek(begin, io.SeekStart)
+			begin = 0
 			transfer(func(conn net.Conn) error {
-				_, err := io.Copy(conn, f)
+				if err == nil {
+					_, err = io.Copy(conn, f)
+				}
 				return errors.Join(err, f.Close())
 			})
 		case "SIZE", "MDTM":
 			info, err := os.Stat(onDisk(argument))
 			switch {
-			case config.facts != "" || !config.hasSizes:
+			case config.facts == "" && !config.hasSizes:
 				say("502 unknown")
 			case err != nil || !info.Mode().IsRegular():
 				say("550 failed")
@@ -481,6 +517,13 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 			default:
 				say("213 %s", info.ModTime().UTC().Format("20060102150405"))
 			}
+		case "REST":
+			begin, err = strconv.ParseInt(argument, 10, 64)
+			if err != nil {
+				say("501 failed")
+				break
+			}
+			say("350 from there")
 		case "QUIT":
 			say("221 bye")
 			return

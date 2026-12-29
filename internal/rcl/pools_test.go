@@ -16,7 +16,6 @@ import (
 	"unsafe"
 
 	"github.com/cloudsoda/go-smb2"
-	pkgsftp "github.com/pkg/sftp"
 	"github.com/rclone/rclone/backend/sftp"
 	"github.com/rclone/rclone/backend/smb"
 )
@@ -31,15 +30,7 @@ func TestConnectionsOfSMB(t *testing.T) {
 	if mu, _ := reflect.TypeFor[smb.Fs]().FieldByName("poolMu"); mu.Type != reflect.TypeFor[sync.Mutex]() {
 		t.Errorf("poolMu is %v", mu.Type)
 	}
-	theirs, ours := pool.Type.Elem().Elem(), reflect.TypeFor[smbConn]()
-	if theirs.NumField() != ours.NumField() {
-		t.Fatalf("%v has other fields than %v", theirs, ours)
-	}
-	for i := range ours.NumField() {
-		if a, b := theirs.Field(i), ours.Field(i); a.Name != b.Name || a.Type != b.Type || a.Offset != b.Offset {
-			t.Errorf("%v is not %v", a, b)
-		}
-	}
+	wantFields(t, pool.Type.Elem().Elem(), reflect.TypeFor[smbConn]())
 	if field, _ := reflect.TypeFor[smb2.File]().FieldByName("fileStat"); field.Type != reflect.TypeFor[*smb2.FileStat]() {
 		t.Errorf("the description of an open file is %v", field.Type)
 	}
@@ -60,6 +51,21 @@ func TestConnectionsOfSMB(t *testing.T) {
 	}
 }
 
+// wantFields fails unless a type of rclone has the same fields as ours.
+func wantFields(t *testing.T, theirs, ours reflect.Type) {
+	t.Helper()
+	if theirs.NumField() != ours.NumField() || theirs.Size() != ours.Size() {
+		t.Fatalf("%v has other fields than %v", theirs, ours)
+	}
+	for i := range ours.NumField() {
+		a, b := theirs.Field(i), ours.Field(i)
+		isInterface := a.Type.Kind() == reflect.Interface && a.Type.Size() == b.Type.Size() // one that is not looked at
+		if a.Name != b.Name || a.Type != b.Type && !isInterface || a.Offset != b.Offset {
+			t.Errorf("%v is not %v", a, b)
+		}
+	}
+}
+
 func TestConnectionsOfSFTP(t *testing.T) {
 	backend := reflect.TypeFor[sftp.Fs]()
 	want := func(in reflect.Type, name string, kind reflect.Type) {
@@ -73,7 +79,9 @@ func TestConnectionsOfSFTP(t *testing.T) {
 	want(backend, "sessions", reflect.TypeFor[atomic.Int32]())
 	want(backend, "pool", nil)
 	pool, _ := backend.FieldByName("pool")
-	want(pool.Type.Elem().Elem(), "sftpClient", reflect.TypeFor[*pkgsftp.Client]())
+	wantFields(t, pool.Type.Elem().Elem(), reflect.TypeFor[sftpConn]())
+	opt, _ := backend.FieldByName("opt")
+	want(opt.Type, "Connections", reflect.TypeFor[int]())
 	if client := openClient(&sftp.Fs{}); client != nil {
 		t.Error("there is a client without a connection")
 	}

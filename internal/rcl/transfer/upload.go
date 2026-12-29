@@ -156,6 +156,8 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 		return receipt, errChanged
 	}
 	stampBefore, _, _ := stamp(ctx, from, o)
+	// The source has answered, even if the copy is already at the target. Comparing it there can take a long time.
+	say(queue.Progress{State: wire.ItemCopying})
 	src := newSource(ctx, o, to, u.Item)
 
 	var uploaded fs.Object
@@ -175,7 +177,6 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 		}
 	}
 	if !found {
-		say(queue.Progress{State: wire.ItemCopying})
 		i.unused = false
 		old := ""
 		if replaces {

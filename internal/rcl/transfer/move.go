@@ -35,12 +35,14 @@ func (t *Files) Look(ctx context.Context, at wire.Location) (wire.Entry, error) 
 		return t.Stat(ctx, at)
 	}
 	var entry wire.Entry
-	err := t.useSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) (err error) {
-		entry, err = b.Look(ctx, at.Path)
-		if err == nil && entry.Kind == wire.File && entry.MTime == nil {
-			entry.MTime, err = b.TimeOnFTP(ctx, at.Path)
-		}
-		return err
+	err := t.useSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) error {
+		return b.AskAgain(ctx, func() (err error) {
+			entry, err = b.Look(ctx, at.Path)
+			if err == nil && entry.Kind == wire.File && entry.MTime == nil {
+				entry.MTime, err = b.TimeOnFTP(ctx, at.Path)
+			}
+			return err
+		})
 	})
 	if err != nil {
 		return wire.Entry{}, err // fn may still be running

@@ -1,5 +1,5 @@
 // Package testssh is an SSH server with the SFTP subsystem for tests. It listens on
-// 127.0.0.1 only, and it can misbehave on purpose: change its host key, freeze, stay
+// 127.0.0.1 only, and it can misbehave on purpose: change its host key, freeze as a whole or in one folder, stay
 // silent, or do whatever a test wants with the files it stores. It counts connections and
 // login attempts, which is how a test proves that no password was sent.
 package testssh
@@ -148,14 +148,17 @@ type Server struct {
 	mu       sync.Mutex
 	hostKeys []ssh.Signer
 	conns    map[*conn]bool
-	sessions map[ssh.Channel]bool // those with files
-	thawed   chan struct{}        // open while the server is frozen, else nil
-	silence  int                  // how many new connections to ignore
+	sessions map[ssh.Channel]bool     // those with files
+	thawed   chan struct{}            // open while the server is frozen, else nil
+	frozen   map[string]chan struct{} // the same for each frozen folder
+	held     int                      // how many requests wait for one of them
+	silence  int                      // how many new connections to ignore
 	accepted int
 	logins   int
 	keys     int // how often SetHostKeys was called
 	newKeys  int // the logins since then, on connections with these keys
 	wrong    int
+	password string // the right one
 	// refusedKeys also counts certificates.
 	refusedKeys int
 	closed      bool
@@ -177,8 +180,10 @@ func Start(t testing.TB, cfg Config) *Server {
 		listener: l,
 		memory:   steadyMemory(cfg.IgnoresTimes),
 		hostKeys: cfg.HostKeys,
+		password: Password,
 		conns:    make(map[*conn]bool),
 		sessions: make(map[ssh.Channel]bool),
+		frozen:   make(map[string]chan struct{}),
 	}
 	s.files = s.memory
 	if cfg.Links != NoHabit {
@@ -200,6 +205,7 @@ func Start(t testing.TB, cfg Config) *Server {
 	if cfg.OnCommand != nil {
 		s.files.FileCmd = watchedCommander{s.files.FileCmd, cfg.OnCommand}
 	}
+	s.files = partlyFrozen{s.files, s.waitFor}.handlers()
 	s.wg.Go(s.accept)
 	t.Cleanup(s.Close)
 	return s
@@ -256,6 +262,13 @@ func (s *Server) SetAuthorizedKey(key ssh.PublicKey) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cfg.AuthorizedKey = key
+}
+
+// SetPassword makes another password than Password the right one. Open connections stay.
+func (s *Server) SetPassword(password string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.password = password
 }
 
 // DropConnections closes all open connections, like a restart of the server.
@@ -438,6 +451,10 @@ func (s *Server) Close() {
 	s.mu.Lock()
 	isFirst := !s.closed
 	s.closed = true
+	for path, thawed := range s.frozen {
+		close(thawed)
+		delete(s.frozen, path)
+	}
 	s.mu.Unlock()
 	if isFirst { // each call keeps a socket open, see CloseForGood
 		CloseForGood(s.listener)
@@ -476,10 +493,10 @@ func (s *Server) accept() {
 var errRefused = errors.New("login refused")
 
 // takesPassword asks a question, and takes the password as the answer.
-func takesPassword(question string) func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
+func takesPassword(question, password string) func(ssh.ConnMetadata, ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
 	return func(meta ssh.ConnMetadata, ask ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
 		answers, err := ask("", "", []string{question}, []bool{false})
-		if err == nil && (meta.User() != User || len(answers) != 1 || answers[0] != Password) {
+		if err == nil && (meta.User() != User || len(answers) != 1 || answers[0] != password) {
 			err = errRefused
 		}
 		return nil, err
@@ -488,13 +505,13 @@ func takesPassword(question string) func(ssh.ConnMetadata, ssh.KeyboardInteracti
 
 // sshConfig is called with the lock held.
 func (s *Server) sshConfig() *ssh.ServerConfig {
-	keys, allowed := s.keys, s.cfg.AuthorizedKey
+	keys, allowed, right := s.keys, s.cfg.AuthorizedKey, s.password
 	config := &ssh.ServerConfig{
 		PasswordCallback: func(meta ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 			if s.cfg.OnLogin != nil {
 				s.cfg.OnLogin()
 			}
-			if meta.User() == User && string(password) == Password {
+			if meta.User() == User && string(password) == right {
 				return nil, nil
 			}
 			return nil, errRefused
@@ -502,7 +519,7 @@ func (s *Server) sshConfig() *ssh.ServerConfig {
 		PublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 			if meta.User() == User && allowed != nil && bytes.Equal(key.Marshal(), allowed.Marshal()) {
 				if s.cfg.AsksMore != "" {
-					return nil, &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{KeyboardInteractiveCallback: takesPassword(s.cfg.AsksMore)}}
+					return nil, &ssh.PartialSuccessError{Next: ssh.ServerAuthCallbacks{KeyboardInteractiveCallback: takesPassword(s.cfg.AsksMore, right)}}
 				}
 				return nil, nil
 			}
@@ -526,7 +543,7 @@ func (s *Server) sshConfig() *ssh.ServerConfig {
 	}
 	if s.cfg.Asks != "" {
 		config.PasswordCallback = nil
-		config.KeyboardInteractiveCallback = takesPassword(s.cfg.Asks)
+		config.KeyboardInteractiveCallback = takesPassword(s.cfg.Asks, right)
 	}
 	for _, key := range s.hostKeys {
 		config.AddHostKey(key)

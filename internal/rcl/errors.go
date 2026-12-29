@@ -336,12 +336,26 @@ func isFullBeforeTLS(err error) bool {
 // them, so this list is never complete.
 var signInTexts = []string{
 	"ssh: unable to authenticate",
-	"response error: The attempted logon is invalid", // smb
 	"HTTP Error: 401",
 	"pd api: authentication failed", // Pixeldrain
 	// Seafile
 	"Unable to login with provided credentials",
 	"Two factor auth token is",
+}
+
+// smbRefusals are parts of what an SMB server answers to a sign-in that it refuses, in the words of the library. With most of them the
+// password can be right. But to send it again by itself changes nothing, and can keep an account locked.
+var smbRefusals = []string{
+	"The attempted logon is invalid",
+	"some user account restriction has prevented successful authentication",
+	"The user account has time restrictions",
+	"may not be used to log on from the source workstation",
+	"The user account password has expired",
+	"The referenced account is currently disabled",
+	"The user account has expired",
+	"The user password must be changed",
+	"The user account has been automatically locked",
+	"A user has requested a type of logon",
 }
 
 // signInCodes are what S3 servers say about a wrong or an old key, with the status 403.
@@ -371,8 +385,9 @@ func isSignInFailure(err error) bool {
 	if e := (pixeldrain.APIError{}); errors.As(err, &e) {
 		return e.StatusCode == "authentication_required"
 	}
-	if refused := said(err, "invalid response error: expected status: "); strings.Contains(refused, "The attempted logon is invalid") {
-		return true // a Kerberos ticket, over SMB
+	smb := said(err, "response error: ", "invalid response error: expected status: ") // the second one is for a Kerberos ticket
+	if slices.ContainsFunc(smbRefusals, func(refusal string) bool { return strings.Contains(smb, refusal) }) {
+		return true
 	}
 	return said(err, signInTexts...) != ""
 }

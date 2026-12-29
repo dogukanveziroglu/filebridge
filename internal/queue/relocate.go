@@ -622,7 +622,7 @@ func (c *relocating) moved(p wire.ObjectProgress) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if r.objects == nil { // a large folder is no reason to let the others wait until it is done
-		s.works(r.gates()[1:]...)
+		s.worksSince(r.began, r.gates()[1:]...)
 	}
 	if p.Phase == wire.ObjectsCounting && c.u.objects == nil {
 		c.needsRoom(max(r.holds, p.Total)) // it can have waited for more, and get there soon
@@ -638,7 +638,8 @@ func (c *relocating) moved(p wire.ObjectProgress) {
 			c.hasCome = c.hasCome || isKnown || p.Done > 0 && !c.hadBegun
 		}
 	}
-	r.objects, r.moved = &p, time.Now()
+	r.objects = &p
+	s.showsLife(r, r.connections...)
 	s.announce(r.id)
 }
 

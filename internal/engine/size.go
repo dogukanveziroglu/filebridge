@@ -32,6 +32,7 @@ func listsBuckets(c wire.Connection) bool { return strings.Trim(c.Root, "/") == 
 // thing in it would look like one that is there. The queue does not list folders here: a copy can go to a new name.
 func (c *realCore) Files(ctx context.Context, id, path string) (wire.Listing, error) {
 	listing, err := c.Service.Files(ctx, id, path)
+	c.hasRead(id, err)
 	if err != nil || len(listing.Entries) > 0 || path == "" {
 		return listing, err
 	}
@@ -93,6 +94,19 @@ func refusal(err error) *wire.ErrorPayload {
 	return &wire.ErrorPayload{Code: wire.CodeCannotMove, Message: err.Error()}
 }
 
+// hasRead lets go on what waits for a connection, after a check could not list the root, but then somebody could read a folder. Many
+// servers let nobody list their root, and the page and the command look at a folder then. The error for the root alone is no proof that
+// the server has let the user in: a locked account can have the same one. And without a check before, a list proves nothing about the
+// password, because it can go over a connection from before that was changed at the server.
+func (c *realCore) hasRead(id string, err error) {
+	if err != nil && wire.CodeOf(err) != wire.CodePathNotFound && wire.CodeOf(err) != wire.CodeNotAFolder { // these two come from a list too
+		return
+	}
+	if _, isWaiting := c.closedRoots.LoadAndDelete(id); isWaiting && c.queue.Shut(wire.Location{Connection: id}) != nil {
+		c.queue.Changed(id)
+	}
+}
+
 // anyName is for questions about whatever can be in the root of a connection. Nothing has to have this name.
 const anyName = "filebridge-check"
 
@@ -103,18 +117,52 @@ const moreLimit = 15 * time.Second
 // connection that works does not fail because of that. To a server that only leads to others it signs in, because that has
 // no folder that could be listed.
 func (c *realCore) Check(ctx context.Context, id string) (wire.Check, error) {
-	known, getErr := c.Get(id)
-	if getErr == nil && connection.HasFiles(known.Label, known.Type) != nil {
+	known, err := c.Get(id)
+	if err != nil {
+		return wire.Check{}, err // each more look into a locked store could be one more window that asks for a password
+	}
+	hasFiles := connection.HasFiles(known.Label, known.Type) == nil
+	before, err := c.Before(id)
+	if err != nil {
+		return wire.Check{}, err
+	}
+	behind, err := c.Dependents(id)
+	if err != nil {
+		return wire.Check{}, err
+	}
+	// After a mount or a new password, the engine and the page ask at almost the same time.
+	if err := c.queue.JustRefused(ctx, id, before, behind); err != nil {
+		return wire.Check{}, err
+	}
+	if !hasFiles {
 		err := c.runtime.UseSoon(ctx, id, func(context.Context, *rcl.Backend) error { return nil })
 		return wire.Check{Complete: err == nil}, err
 	}
+	renewed, failed := c.queue.Renewed(id), c.queue.Past(id)
 	check, err := c.Service.Check(ctx, id)
-	if err != nil || getErr != nil {
+	at := wire.Location{Connection: id, Path: anyName}
+	if c.queue.Renewed(id) != renewed {
+		return check, err // it can be about the password from before, and each more question would send the new one
+	}
+	isShut := c.queue.Shut(at) != nil
+	c.closedRoots.Delete(id)
+	switch code := wire.CodeOf(err); {
+	case err == nil, code == wire.CodePathNotFound: // the second one is an answer to somebody who has signed in, as in hasRead
+		if isShut {
+			c.queue.Changed(id) // or what waits for this connection would go on waiting beside the news that it works
+		}
+	case code == wire.CodeRemoteDenied, code == wire.CodeRemoteError:
+		if isShut {
+			c.closedRoots.Store(id, true)
+		}
+	case ctx.Err() == nil, code == wire.CodeRemoteAuthFailed: // and not if the user did not wait for the answer
+		failed(err) // or what uses this connection would look as if it worked
+	}
+	if err != nil {
 		return check, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, moreLimit)
 	defer cancel()
-	at := wire.Location{Connection: id, Path: anyName}
 	switch store, err := c.files.Store(ctx, at); {
 	case errors.Is(err, errors.ErrUnsupported):
 		file, folder := c.files.CanMove(ctx, at, wire.File), c.files.CanMove(ctx, at, wire.Folder)

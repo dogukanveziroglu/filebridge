@@ -360,7 +360,7 @@ func TestSFTPLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	want = []string{"file.txt", "link.txt", "locked", "unmounted"}
-	if l, err := list(""); err != nil || l.Complete || !slices.Equal(names(l), want) || !strings.Contains(l.Warnings[0], "1 entries") {
+	if l, err := list(""); err != nil || l.Complete || l.Lost != "" || !slices.Equal(names(l), want) || !strings.Contains(l.Warnings[0], "1 entries") {
 		t.Errorf("with a dead link: %+v, %v", l, err)
 	}
 	for _, path := range []string{"usb", "usb/deep"} {
@@ -379,7 +379,7 @@ func TestSFTPLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(filepath.Join(root, "locked"), 0o700) })
-	if l, err := list(""); err != nil || l.Complete || !slices.Equal(names(l), want) {
+	if l, err := list(""); err != nil || l.Complete || l.Lost != "" || !slices.Equal(names(l), want) {
 		t.Errorf("with a link to a folder that cannot be opened: %+v, %v", l, err)
 	}
 	_, err := list("usb")
@@ -754,7 +754,7 @@ func TestUnusableNames(t *testing.T) {
 
 	entries = files("sub/ok", "sub", "sub/..", "sub/.", "../up", "elsewhere/x", "sub/a/b", "subway", "sub/", "sub/a\x00")
 	l, err := listFolder(ctx, f, "sub")
-	if err != nil || l.Complete || !slices.Equal(names(l), []string{"ok"}) {
+	if err != nil || l.Complete || l.Lost == "" || !slices.Equal(names(l), []string{"ok"}) {
 		t.Errorf("%+v, %v", l, err)
 	}
 	if len(l.Warnings) != 1 || !strings.Contains(l.Warnings[0], "8 entries") {

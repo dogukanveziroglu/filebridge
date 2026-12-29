@@ -6,9 +6,9 @@ package queue
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -318,24 +318,14 @@ type AfterAChange struct{ Err error }
 func (a AfterAChange) Error() string { return a.Err.Error() }
 func (a AfterAChange) Unwrap() error { return a.Err }
 
-// The names of the folders in which deleted things are, beside their old places.
+// The names of the folders in which deleted things are, beside their old places, see internal/names.
 const (
-	TrashName = ".filebridge-trash"
-	// VisibleTrashName is for servers that refuse a dot in front, or do not show such names.
-	VisibleTrashName = "filebridge-trash"
+	TrashName        = names.Trash
+	VisibleTrashName = names.VisibleTrash
 )
 
-// IsTrash reports whether a folder has the name of a trash. If nobody but its owner can write
-// into a TrashName, the others have folders of their own: TrashName, a hyphen and the operation.
-func IsTrash(name string) bool {
-	name = key(name, true)
-	for _, trash := range []string{TrashName, VisibleTrashName} {
-		if trash = key(trash, true); name == trash || strings.HasPrefix(name, trash+"-") {
-			return true
-		}
-	}
-	return false
-}
+// IsTrash reports whether a folder has the name of a trash.
+func IsTrash(name string) bool { return names.IsTrash(name) }
 
 // ErrExists means that the final name is taken by something else.
 var ErrExists = errors.New("the name exists already")
@@ -402,7 +392,8 @@ type Kept struct {
 	Warning string
 }
 
-// Progress is how far an upload has come.
+// Progress is how far an upload has come. The first ItemCopying says the source has answered, even when the target already
+// has the file. ItemVerifying reports only on the target. The upload still checks the source again at the end.
 type Progress struct {
 	State wire.ItemState // ItemCopying or ItemVerifying
 	Bytes int64          // of the file, while copying

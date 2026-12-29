@@ -369,6 +369,7 @@ func (r *Runtime) List(ctx context.Context, id, path string) (wire.Listing, erro
 	for i, warning := range listing.Warnings {
 		listing.Warnings[i] = wire.Shorten(r.redactor.String(warning)) // as in explain
 	}
+	listing.Lost = wire.Shorten(r.redactor.String(listing.Lost))
 	return listing, nil
 }
 

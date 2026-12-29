@@ -510,6 +510,12 @@ export interface Details {
   line?: number
 }
 
+/** How much room there is at the server, in bytes. Null is unknown. */
+export interface Space {
+  total: number | null
+  free: number | null
+}
+
 /** The answer to GET /v1/hello. `proof` shows who has answered; see proof.ts. */
 export interface Hello {
   product: string

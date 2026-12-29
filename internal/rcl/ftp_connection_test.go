@@ -36,6 +36,7 @@ func TestConnectionsOfFTP(t *testing.T) {
 	options := want(connection, "options", nil).Elem()
 	want(options, "debugOutput", reflect.TypeFor[io.Writer]())
 	want(options, "forceListHidden", reflect.TypeFor[bool]())
+	want(reflect.TypeFor[ftp.Object](), "info", reflect.TypeFor[*ftp.FileInfo]()) // see listedTime
 	if conn, _, err := takeFromPool(t.Context(), &ftp.Fs{}); conn != nil || err != nil {
 		t.Errorf("there is a connection in an empty pool, or an error: %v", err)
 	}

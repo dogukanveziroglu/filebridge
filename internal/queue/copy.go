@@ -158,22 +158,31 @@ func (s *Service) progress(r *run, size *int64, p Progress) {
 	if !s.runs[r] || r.state != wire.ItemCopying && r.state != wire.ItemVerifying {
 		return
 	}
-	bytes := p.Bytes
+	bytes, alive := p.Bytes, r.connections
+	if source := r.connections[0]; s.tries(r, source) {
+		if r.began < s.renewed[source] {
+			s.freed(s.gates[source]) // this call cannot try the new sign-in
+		} else if p.State == wire.ItemCopying {
+			s.worksSince(r.began, source)
+		}
+	}
 	if p.State == wire.ItemVerifying {
-		r.state, r.moved = p.State, time.Now()
+		r.state, alive = p.State, alive[len(alive)-1:] // the final check of the source is still to come
+		s.showsLife(r, alive...)
 		if size != nil {
 			bytes = *size
 		}
 	}
 	if r.bytes == 0 && bytes > 0 {
 		// A large file is no reason to let the others wait until it is done.
-		s.works(r.gates()[1:]...)
+		s.worksSince(r.began, r.gatesAt(alive)[1:]...)
 	}
 	if bytes > r.bytes {
 		if m := s.memory[r.transfer]; m != nil {
 			m.meter.add(bytes-r.bytes, time.Now())
 		}
-		r.bytes, r.moved = bytes, time.Now()
+		r.bytes = bytes
+		s.showsLife(r, alive...)
 	}
 	s.announce(r.id)
 }

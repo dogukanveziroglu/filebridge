@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,8 +33,11 @@ func withS3(t *testing.T, r *Runtime, id string, fn func(ctx context.Context, b 
 	}
 }
 
-// This fails when rclone gives another name to its client or its options.
+// This fails when rclone gives another name to its client or its options, or to what listedTime reads.
 func TestS3Options(t *testing.T) {
+	if field, _ := reflect.TypeFor[rclone.Object]().FieldByName("lastModified"); field.Type != reflect.TypeFor[time.Time]() {
+		t.Errorf("lastModified is %v", field.Type)
+	}
 	r, s := testRuntime(t, nil)
 	server := s3test.Start(t)
 	add := func(id string, more map[string]string) {

@@ -781,3 +781,82 @@
 - **Left as it is:** before everything in the trash is deleted for good, the command reads the whole list, also with `--yes`, because what it has to say can be about the oldest entry. For 50,000 entries that took one second.
 - **Result:** `TestStoreCancelWithoutRoom` fails without it.
 - **Files:** `internal/queue/{room,schedule,service}.go`
+
+## 2026-12-28 16:27 — Lists that say what they have lost, and connections that say nothing
+- **Done:** `Listing.Lost` says why something is certainly missing in a list. Lists over SFTP, FTP and SMB come in parts and have a limit.
+- **Done:** What is silent is given up earlier: a lost connection of a transfer after 30 seconds and not after 10 minutes, and a connection that waits for a dead folder of a healthy SFTP server a few seconds after its last user has gone.
+- **Result:** All tests of `internal/rcl` pass with the race detector, with real servers.
+- **Files:** `internal/rcl/{listing,parts,sftp,ftp_connection,door,do,open}.go`
+
+## 2026-12-28 16:27 — Design: a connection as a folder of this computer
+- **Done:** the design says how Linux shows a server as a folder: the model, the core, the front, a server that does not answer, the life of a mount, the API, commands and screens, the contract and the table. Its second part has the rules for writing, which comes later. `docs/design/volumes.md` begins with the rules and the streams, and grows with the code.
+- **Decisions:** reading only at first. A new version of a file is a new file for the kernel. A list with a known gap ends with an error, so that `rsync --delete` deletes nothing. Streams belong to the volume and not to an open file. One gate for volumes and transfers.
+- **Result:** a trial of the core and the front with the real kernel: 600 open files with 7 streams, and a frozen server costs only the first program its 30 seconds. rclone reads wrong bytes from web servers that ignore ranges, so each jump is proven.
+- **Next / open issue:** where the folders are, because backups of the home folder would read every server; nothing was tried with `fusermount3` outside of a namespace.
+- **Files:** `docs/design/volumes.md`
+
+## 2026-12-28 16:27 — Design: a connection as a folder, corrected after three reviews
+- **Done:** the design has the corrections. The engine never asks its own mounts, and the next start frees one that could not end. A mount is known by its number and not by its path. Streams and lists share their places by connection, and what resting streams keep has one limit. The queue tries the gate of a volume by itself. Programs that catch Ctrl-C end too.
+- **Decisions:** the folder of a volume stays closed while it is off, so that nobody writes there by mistake. The folder of a volume itself is no source of a copy. The name stays in the table of mounts, with its commas escaped. For writing: a version that was closed is never written to again, the base is what the program has read, and what was deleted before it was sent can be put back.
+- **Result:** the contract compiles beside the packages of today. Tried: a dying engine shows `KILL` as pending, and `fusermount3` takes escaped names.
+- **Next / open issue:** a real sleep of the computer and the gate in the real queue were not tried.
+- **Files:** `docs/design/volumes.md`
+
+## 2026-12-28 16:27 — Volumes: streams, room and space
+- **Done:** `Open`, `Whole`, `Room` and `Space` for all backends. A stream asks for 256 KiB first, proves each jump, compares the file with the one that was shown, and rests after 2 seconds. Over SFTP it has a connection for itself, and over FTP servers without `MLST` it needs no list of the folder.
+- **Result:** All tests of `internal/rcl` pass with the race detector, with real servers and through each wrapper. 38 of 39 changes that break a rule on purpose made a test fail; the last one changes nothing that can be seen.
+- **Files:** `internal/rcl/{reading,sftp,ftp_connection,lost,open}.go`, `internal/rcl/transfer/{open,stream,space}.go`
+- **Next / open issue:** What a lens, such as `crypt`, asks about one dead file still keeps its connection. A lens over FTP still reads the list of the folder for each stream.
+
+## 2026-12-28 16:27 — Volumes: the core and the gates
+- **Done:** `internal/volume` answers looks, lists, opens, reads and the space for a front, with what the design says about names, lists that are not complete, versions, memory, lines and streams. `internal/queue/visit.go` lets it ask through the gates of the transfers, and the queue tries the gate of a mounted volume by itself.
+- **Other than planned, and now in the design:** a try is the question about the root, also the first one after the start, and the call of a program only if that hangs. What was sent before an outage says nothing after it. A lost connection is tried again after 100 ms, because all of them can be lost at once. A time of a full minute is weak for a minute longer, because of FTP.
+- **Result:** every rule was taken out once, and a test failed each time. 2,000 random runs of the core and 250 with the queue found nothing in the end. Together with the streams in front of the SSH server of the tests, with 1,000 programs: a frozen folder and a frozen server cost a program 30 seconds and its place in the line, and nothing was left behind.
+- **Files:** `internal/volume/common.go`, `core.go`, `list.go`, `read.go`, `internal/queue/visit.go`, `gate.go`, `schedule.go`
+
+## 2026-12-29 10:39 — Reading through a volume, read line by line once more
+- **Found:** readers went through the streams, the core and the gates line by line, and hostile ones through the corrections. What could have cost files or their content:
+  - With a large `chunk_size`, a program got wrong bytes from an SFTP server that sends less than it was asked for, and `cp` said nothing.
+  - After two lists in a row that were not complete, names of the last complete one counted as deleted, so a mirror would delete its copies.
+  - Over FTP, a link kept its old content after the file behind it had changed, if its path was as long as the file.
+- **And what stopped programs or locked accounts:**
+  - After a restart of an FTP or SMB server, no file could be opened for 5 to 20 seconds. A file in a slow folder ended with an error while it was being read.
+  - After a new password, a new server key or a mount, a wrong password could go to the server several times. Now it goes once, whoever asks, and a check waits for that answer.
+  - A film with the last connection of a server let a copy fail after 42 seconds. Now only the steps wait, and the programs do not notice.
+- **Result:** each correction has a test that fails without it, and the random models know the new cases: late lists, lists that lack names, a second volume of an inner folder.
+- **Files:** `internal/rcl/{sftp,reading,dead,errors}.go`, `internal/rcl/transfer/{open,space}.go`, `internal/volume/{list,read,common}.go`, `internal/queue/{gate,visit,schedule}.go`
+
+## 2026-12-29 19:10 — A mounted folder that asked again and again
+- **Found** by readers of the encrypted folders, which use the same gates:
+  - If the server had another password by the time that somebody opened the store of the connections, and an answer from before said that the store is locked, the wrong password went to the server again and again without a pause. The test stopped at 100 times. Some servers lock an account after three.
+  - As long as an upload had the last connection of a server, and nobody knew whether the server is well, a mounted folder asked it without a pause, 1,000 times in five minutes.
+- **Done:** an answer about the store from before it was opened shuts nothing any more. A question that says nothing about the server is asked again only after a pause, and the pauses grow to 5 minutes. Whoever needs the server does not wait for that.
+- **Result:** `TestRefusedAfterTheStoreIsOpen` and `TestVolumeBesideAnUploadToAFullServer` fail without it.
+- **Files:** `internal/queue/{gate,visit}.go`, `docs/design/volumes.md`
+
+## 2026-12-29 20:32 — A full server after a change of the connection
+- **Found** when the encrypted folders were joined with these gates: somebody changes a connection while an upload has the last free connection of the server, and a program looks into a mounted folder. Then the server was asked without a pause, 134 times in 20 seconds in the test.
+- **Done:** if a question has found out nothing, the next one for a waiting program comes after 5 seconds, also if nobody has signed in since the change.
+- **Result:** `TestVisitOfAFullServerAfterAChange` fails without it. Before a mounted folder can be made, nothing uses this.
+- **Files:** `internal/queue/visit.go`
+
+## 2026-12-29 20:46 — Two things deleted at once over WebDAV
+- **Found** at GitHub on macOS: of two things that were deleted together, one stayed with the error "423 Locked". Before each rename, rclone asks the server for the folder of the new name, and some servers lock it for a moment, so the second one is refused. It was tried again for 70 ms only.
+- **Done:** a folder that is locked is asked for again for up to 2 seconds. Nothing has happened with this answer, so that is safe. It is so for renames, uploads and new folders.
+- **Result:** `TestDeletedAtOnceOverWebDAV` fails without it, with the same message.
+- **Files:** `internal/rcl/lost.go`
+
+## 2026-12-29 21:04 — What counts as a sign of life of a server
+- **Found** in the review of the reading of mounted folders. A server that is silent was taken for one that works, so its gate stayed open and every program waited for 30 seconds: if a step for two servers got its answers from the other one, or if a copy was found at its target, of which nobody asks the source.
+- **Done:** a step says only that it goes on. Which server has answered is noted where it was asked. A copy that is being compared opens the gates of its target only, and if it was to go first at its source, somebody else does that.
+- **An open that is answered late** left almost no time for the first byte: after 29 seconds, the program got an error one second later. The 30 seconds now begin with the last thing that the server has said.
+- **Free space over SFTP:** numbers that are too large for the product were shown as a small disk. Now nothing is shown.
+- **Result:** `TestVisitFrozenSourceOfACopy`, `TestVisitFrozenServerOfAStepAtTwo`, `TestVisitFoundCopyDoesNotHoldItsSource`, `TestCoreContentAfterASlowOpen` and `TestSpace` fail without it.
+- **Files:** `internal/queue/copy.go`, `move.go`, `schedule.go`, `internal/volume/read.go`, `internal/rcl/transfer/space.go`
+
+## 2026-12-29 22:06 — Checking a short read and the source of a copy
+- **Found** during review of #30. A second file of the same size could be returned with the time of the first. Comparing a copy at the target also let another step try the source before it was clear who had answered.
+- **Done** Check the file after a whole read as well. Report the successful lookup at the source even when the target already has the copy. Only that answer or actual copying can confirm the source sign-in. Verification still checks the source again at the end.
+- **Result** The new cases failed before the corrections. All 39 tests of opening files passed. The focused queue, upload and WebDAV tests passed with the race detector. Go vet passed.
+- **Files** `internal/queue/{copy,files,visit_test,fake_test}.go`, `internal/rcl/transfer/{open,open_test,upload,direct_test}.go`.
+- **Next** Test the Linux mount with the updated queue and reader. A provider may need one more request to check a short file.

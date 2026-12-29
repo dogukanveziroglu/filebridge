@@ -130,6 +130,7 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 				if watchErr := watchLists(provider, f); watchErr != nil {
 					return watchErr
 				}
+				listInParts(f)
 			}
 			return err
 		})
@@ -342,6 +343,10 @@ func (r *Runtime) checkOptions(provider string, options fs.Options, m configmap.
 	return values, nil
 }
 
+// largestPart is how much of a file fits into one packet of SFTP. Our library ends the connection when a larger packet than 256 KiB comes, and so
+// does OpenSSH. If OpenSSH is asked for more, it sends less, and most of what comes is in vain, see SFTPFile.WriteTo.
+const largestPart = 255 * fs.Kibi
+
 // check is checkOptions for a backend that is about to be opened. It returns the values that the
 // engine sets itself.
 func (r *Runtime) check(ctx context.Context, o *opening, provider string, options fs.Options, m configmap.Mapper) (configmap.Simple, error) {
@@ -368,7 +373,11 @@ func (r *Runtime) check(ctx context.Context, o *opening, provider string, option
 
 	switch provider {
 	case "sftp":
-		return r.checkSSH(ctx, o, m)
+		managed, err := r.checkSSH(ctx, o, m)
+		if part := fs.SizeSuffix(0); err == nil && part.Set(values["chunk_size"]) == nil && part > largestPart {
+			managed["chunk_size"] = largestPart.String()
+		}
+		return managed, err
 	case "ftp":
 		encoding, err := keepInside(values["encoding"], encoder.EncodeSlash|encoder.EncodeDot)
 		// It would read the password from the standard input of the engine.
