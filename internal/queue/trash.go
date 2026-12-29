@@ -646,7 +646,9 @@ func (s *Service) tidyFolder(r *run, folder wire.Location) {
 	})
 	s.mu.Lock()
 	for other := range s.runs {
-		isUsed = isUsed || other != r && other.folder == folder
+		if other != r && other.folder == folder && !isUsed {
+			other.emptied, isUsed = folder, true // it can have done its work already, and then it looks again at its end
+		}
 	}
 	if made != nil && !isUsed {
 		made.path = ""

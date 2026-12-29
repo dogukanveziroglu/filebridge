@@ -48,6 +48,8 @@ type run struct {
 	cancel      context.CancelFunc
 	// folder is the one in the trash that a move or an erase uses. Guarded by the lock of the service.
 	folder wire.Location
+	// emptied is that folder if somebody else has wanted to take it away meanwhile, and has left that to this step. Guarded by the lock too.
+	emptied wire.Location
 	// stopped is the gate that the step has found closed or has closed itself. All that is
 	// left for it is to write that down. Guarded by the lock of the service.
 	stopped *gate
@@ -463,6 +465,13 @@ func (p *pass) start(r *run, do func(ctx context.Context)) {
 func (s *Service) end(r *run) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for r.emptied != (wire.Location{}) {
+		folder := r.emptied
+		r.emptied = wire.Location{}
+		s.mu.Unlock()
+		s.tidyFolder(r, folder)
+		s.mu.Lock()
+	}
 	delete(s.runs, r)
 	s.leaves(r)
 	s.announce(r.id)

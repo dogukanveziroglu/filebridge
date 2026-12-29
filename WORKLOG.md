@@ -866,3 +866,9 @@
 - **Done:** the question goes on until it has opened a connection of its own, for at most 20 dead ones.
 - **Result:** `TestAskAgain` has the case and fails without it. The test with the restart passes 8 times.
 - **Files:** `internal/rcl/dead.go`
+
+## 2026-12-29 23:07 — One more empty folder that stayed in the trash
+- **Found:** `TestDeleteWhileTheTrashIsEmptied` failed once on a busy computer. For the user, a deletion is over as soon as that is written down, and its step is still on the list for a moment. If the thing was deleted for good just then, the empty folder was left to that step, which never looked again.
+- **Done:** that step looks again at its end if somebody has left the folder to it.
+- **Result:** `TestFolderOfAStepThatIsAboutToEnd` fails without it. All tests of the queue pass.
+- **Files:** `internal/queue/{schedule,trash}.go`

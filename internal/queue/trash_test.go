@@ -630,6 +630,25 @@ func TestPutBackTheRest(t *testing.T) {
 	})
 }
 
+// For the user, a deletion is over as soon as that is written down, and its step is still on the list for a moment. If the thing is deleted for
+// good just then, the folder is left to that step, which takes it away at its end.
+func TestFolderOfAStepThatIsAboutToEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		folder := at(there, "d/.filebridge-trash/2026-12-23_140322_k3v9qx2m7abc")
+		b.files.servers[there].put(folder.Path+"/", "")
+		ends, erases := &run{folder: folder}, &run{}
+		b.mu.Lock()
+		b.runs[ends], b.runs[erases] = true, true
+		b.mu.Unlock()
+		b.tidyFolder(erases, folder)
+		b.end(erases)
+		b.wantTree(there, map[string]string{"d/": "", "d/.filebridge-trash/": "", folder.Path + "/": ""})
+		b.end(ends)
+		b.wantTree(there, map[string]string{"d/": "", "d/.filebridge-trash/": ""})
+	})
+}
+
 // Two steps that end at the same moment have used one folder in the trash. The last one takes it away, also if the first one is still on the list.
 func TestTwoStepsLeaveAFolder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
