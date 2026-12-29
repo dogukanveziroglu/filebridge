@@ -1066,3 +1066,9 @@
 - **Found** at GitHub: `TestAnotherDiskAtThePlaceOfAVolume` was skipped once on Linux, because the pretended front said that a mount had gone before it had put the folder below it back. On macOS, a new test changed the level of the log for the whole process, while what an earlier test had left of a `cache` connection was reading it. The engine sets that level once, before there is a connection.
 - **Done:** the folder comes first, as with a real mount, and all tests of `internal/rcl` start with the same level. Both old states fail when the computer is made slow at that point, and the new ones pass.
 - **Files:** `internal/engine/volumes_front_test.go`, `internal/rcl/{helpers,spool,questions,oauth_errors}_test.go`
+
+## 2026-12-30 02:12 — The room of the spool, and a copy that has just begun
+- **Found** on macOS at GitHub: 403 of 1,600 writes were refused with "no room". Where nobody asks the disk for its room yet, it counted as the largest number there is, and became negative as soon as a file went.
+- **Done:** a disk without a limit counts as half of that. From the review: a file with very many holes keeps its room, a write to a file that shares its room with a copy counts what the copy needs then, a file that is copied again and again does not keep all that were before it in memory, and a `Sync` waits for the content of a copy that has just been made.
+- **Result:** 49 tests of the spool pass with the race detector. Each correction has a test that fails without it.
+- **Files:** `internal/spool/`

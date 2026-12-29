@@ -87,6 +87,102 @@ func TestRoom(t *testing.T) {
 	again.wantRoom(t, "for the next engine", 50)
 }
 
+// A disk can have no limit, or tell none, as on systems that nobody has asked yet. What goes from it must not make its room so large that it
+// is no number any more, or nothing could be saved for a moment.
+func TestDiskWithoutALimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, d := newRoom(t, 300, 0, false)
+		d.says = func(int64) (int64, error) { return mostFree, nil }
+		f := made(t, s, 1, 100)
+		time.Sleep(2 * often)
+		s.wantRoom(t, "after the disk was asked once more", 200) // it knows nothing of the file
+		f.Close()
+		if err := s.Delete(1); err != nil {
+			t.Error(err)
+		}
+		s.wantRoom(t, "after the file has gone", 300)
+	})
+	if room, err := free(t.TempDir()); err != nil || room <= 0 || room > mostFree {
+		t.Errorf("this disk has %d, %v", room, err)
+	}
+}
+
+// A program can write here and there into a file, as into the image of a disk. Then nobody remembers each part that is still missing, but the disk
+// does not give all of them to somebody else.
+func TestRoomOfAFileInManyParts(t *testing.T) {
+	s, d := newRoom(t, 1<<30, 0, false)
+	const size, step = 100_000, 40
+	d.size = 2 * size
+	f := made(t, s, 1, 1)
+	if err := f.Truncate(size); err != nil {
+		t.Fatal(err)
+	}
+	written := int64(1)
+	for at := int64(step); at < size; at += step { // more often than mostEmpty
+		if _, err := f.WriteAt([]byte("x"), at); err != nil {
+			t.Fatal(err)
+		}
+		written++
+	}
+	const left = size - int64(len("one"))
+	d.size, s.asked = 2*size+size-written, time.Time{} // the one in memory counts all of a file
+	if got := s.Room(); got > left || got < left-written {
+		t.Errorf("there is room for %d, want %d, or %d less at most", got, left, written)
+	}
+	if _, err := f.WriteAt(make([]byte, size), 0); err != nil { // all of it
+		t.Fatal(err)
+	}
+	d.size, s.asked = 2*size, time.Time{}
+	s.wantRoom(t, "when nothing is missing any more", left)
+	f.Close()
+}
+
+// A copy that shares its room with the file before it counts for what changes there: then it has that alone. This needs room too.
+func TestChangeOfAFileWithACopy(t *testing.T) {
+	s, _ := newRoom(t, 400, 0, true)
+	f := made(t, s, 1, 200)
+	copied, err := s.Copy(context.Background(), 2, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.wantRoom(t, "with a copy", 200)
+	if _, err := f.WriteAt(make([]byte, 150), 50); err != nil {
+		t.Fatal(err)
+	}
+	s.wantRoom(t, "when they have only the first 50 bytes together", 50)
+	if _, err := f.Append(make([]byte, 40)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt(make([]byte, 50), 0); !errors.Is(err, ErrFull) || s.used > s.Most {
+		t.Errorf("for the last 50 there is room for 10: %v, and %d of %d are used", err, s.used, s.Most)
+	}
+	copied.Close()
+	f.Close()
+}
+
+// A file that is saved again and again is a copy of the one before it each time. Those that are gone need no memory any more.
+func TestCopyOfACopy(t *testing.T) {
+	s, _ := newRoom(t, 1000, 0, true)
+	made(t, s, 1, 100).Close()
+	for n := int64(2); n < 6; n++ {
+		f, err := s.Copy(context.Background(), n, n-1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if like := s.files[n].like; like != s.files[n-1] {
+			t.Fatalf("version %d shares nothing with the one before it", n)
+		}
+		f.Close()
+		if err := s.Delete(n - 1); err != nil {
+			t.Fatal(err)
+		}
+		if s.files[n].like != nil {
+			t.Errorf("version %d still knows the one before it, which is gone", n)
+		}
+	}
+	s.wantRoom(t, "with the last one", 900)
+}
+
 // Whoever wants to make room knows how much is missing, and what each file gives back.
 func TestMissingRoom(t *testing.T) {
 	s, d := newRoom(t, 300, 100, true)

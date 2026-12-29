@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 	"os"
 	"syscall"
 	"time"
@@ -17,7 +18,11 @@ func free(folder string) (int64, error) {
 	if err := unix.Statfs(folder, &is); err != nil {
 		return 0, &os.PathError{Op: "statfs", Path: folder, Err: err}
 	}
-	return int64(is.Bavail) * int64(is.Frsize), nil
+	over, room := bits.Mul64(is.Bavail, uint64(is.Frsize))
+	if over != 0 || room > mostFree {
+		return mostFree, nil
+	}
+	return int64(room), nil
 }
 
 func room(f *os.File) (int64, error) {

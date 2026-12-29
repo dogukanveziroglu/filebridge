@@ -66,7 +66,7 @@ func (h *handle) follows(from *handle) error {
 	l.to = &handle{content: h.content, file: h.file}
 	from.copies = append(from.copies, l)
 	h.spool.mu.Unlock()
-	h.late, h.isAll = l, make(chan struct{})
+	h.late = l
 	go l.copies()
 	return nil
 }

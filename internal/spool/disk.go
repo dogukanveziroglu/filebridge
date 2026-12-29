@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"runtime"
 	"syscall"
@@ -21,8 +22,11 @@ type disk interface {
 	Open(path string, isNew bool) (diskFile, error)
 	// Sync makes the names in a folder last through a power failure.
 	Sync(folder string) error
-	Free(folder string) (int64, error) // in bytes
+	Free(folder string) (int64, error) // in bytes, and at most mostFree
 }
+
+// mostFree is the room of a disk that has no limit, or tells none. What goes from it is added to that, and the sum still has to be a number.
+const mostFree = math.MaxInt64 / 2
 
 type found struct {
 	size int64

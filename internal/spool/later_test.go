@@ -549,15 +549,15 @@ func TestMarkThatIsLost(t *testing.T) {
 	})
 }
 
-// Somebody can know the number of a copy before that has its content, and must not take it for an empty file.
+// Somebody can know the number of a copy before that has its content, and must not take it for an empty file, or for one that is on the disk.
 func TestCopyThatWasJustMade(t *testing.T) {
 	for _, isLarge := range []bool{false, true} {
-		s, _, was := newLate(t)
+		s, d, was := newLate(t)
 		from, err := s.open(1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		h, err := s.make(2)
+		h, err := s.make(2, true, isLarge)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -565,20 +565,32 @@ func TestCopyThatWasJustMade(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		size := make(chan int64, 1)
+		size, synced := make(chan int64, 1), make(chan error, 1)
 		go func() { size <- f.Size() }()
+		go func() { synced <- f.Sync() }()
 		select {
 		case n := <-size:
 			t.Fatalf("it has %d bytes", n)
+		case err := <-synced:
+			t.Fatalf("it is on the disk: %v", err)
 		case <-time.After(20 * time.Millisecond):
 		}
 		if isLarge {
+			goes := make(chan struct{})
+			d.reading = func() { <-goes }
 			err = h.follows(from)
+			select {
+			case err := <-synced:
+				t.Fatalf("it is on the disk (%v), and nothing was copied yet", err)
+			case <-time.After(20 * time.Millisecond):
+			}
+			close(goes)
 		} else {
 			err = h.fill(t.Context(), from)
+			close(h.isAll)
 		}
-		if n := <-size; err != nil || n != int64(len(was)) || f.Sync() != nil {
-			t.Errorf("then it has %d bytes: %v", n, err)
+		if n, syncErr := <-size, <-synced; err != nil || n != int64(len(was)) || syncErr != nil || contentOf(t, f) != was {
+			t.Errorf("then it has %d bytes: %v, %v", n, err, syncErr)
 		}
 	}
 }

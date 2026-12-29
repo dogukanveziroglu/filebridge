@@ -18,7 +18,9 @@ import (
 type content struct {
 	spool *folder
 	n     int64
-	isAll chan struct{} // closed when nothing of it is missing any more, or when that can never be; nil if it never was, see later.go
+	isAll chan struct{} // of a copy: closed when nothing of it is missing any more, or when that can never be
+	// canHaveMark says that it is a large copy, see later.go.
+	canHaveMark bool
 
 	// changing has one place, for whoever changes the content. Copy takes it too, so that it gets one moment. That can take long, but
 	// readers do not wait for it.
@@ -334,7 +336,7 @@ func (s *folder) cuts(c *content, was rooms) {
 }
 
 // mostEmpty is how many parts without content are remembered of a file. With more of them, as in the image of a disk, each write would need
-// long.
+// long, so they are joined.
 const mostEmpty = 1000
 
 // fills is for a write to a part, or for a new size, which begins one that has no end. What has no content then will still need its room, but
@@ -350,9 +352,18 @@ func (c *content) fills(from, to int64) {
 		c.empty = append(c.empty, span{c.size, from})
 	}
 	if len(c.empty) > mostEmpty {
-		c.empty = nil
+		c.empty = joined(c.empty)
 	}
 	c.spool.owed += length(c.empty) - was
+}
+
+// joined makes one part out of each two. What was written between them counts as if it was still missing, so there is rather too little room than too
+// much: the disk would give what is missing to somebody else.
+func joined(parts []span) (fewer []span) {
+	for i := 0; i < len(parts); i += 2 {
+		fewer = append(fewer, span{parts[i].from, parts[min(i+1, len(parts)-1)].to})
+	}
+	return fewer
 }
 
 // takes counts the room for a change before that comes.
@@ -363,6 +374,13 @@ func (s *folder) takes(c *content, over, size int64) error {
 		return c.broken
 	}
 	more := size - c.room - c.shared + min(c.shared, over)
+	if c.isLike { // see lends
+		for _, other := range s.files {
+			if other.like == c {
+				more += min(other.shared, over)
+			}
+		}
+	}
 	if left := s.left(); more > 0 && more > left {
 		missing := more - left
 		if missing < 0 { // the disk has less than it should keep, and more was close to the largest number
@@ -443,7 +461,9 @@ func (s *folder) lends(c *content, changed int64) {
 // counts sets what a file counts for. The caller holds mu.
 func (s *folder) counts(c *content, size, shared int64) {
 	more := size - shared - c.room
-	c.room, c.shared = size-shared, shared
+	if c.room, c.shared = size-shared, shared; shared == 0 {
+		c.like = nil // or a file that is copied again and again would keep all that were there before it in memory
+	}
 	s.used += more
 	s.free -= max(more, 0)
 }

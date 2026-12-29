@@ -337,7 +337,7 @@ func TestHalfOfACopyBesideForeignFiles(t *testing.T) {
 				if _, err := f.WriteAt([]byte("saved"), 0); err != nil {
 					t.Fatal(err)
 				}
-				if h, err := s.spool.make(2); err != nil || s.spool.mark(2) != nil {
+				if h, err := s.spool.make(2, true, true); err != nil || s.spool.mark(2) != nil {
 					t.Fatal(err)
 				} else {
 					h.whole.Unlock()

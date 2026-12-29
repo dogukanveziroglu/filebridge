@@ -290,7 +290,7 @@ func (s *folder) Tidy(rows []int64, last int64) (aside string, err error) {
 
 // Make implements Spool.
 func (s *folder) Make(n int64) (File, error) {
-	h, err := s.make(n)
+	h, err := s.make(n, false, false)
 	if err != nil {
 		return nil, err
 	}
@@ -298,8 +298,9 @@ func (s *folder) Make(n int64) (File, error) {
 	return h, nil
 }
 
-// make is Make for a file that others can open by its number, but whose lock whole the caller has: they wait until it has its content.
-func (s *folder) make(n int64) (*handle, error) {
+// make is Make for a file that others can open by its number, but whose lock whole the caller has: they wait until it has its content. A Sync
+// waits for isAll instead, because it waits for no write. So a copy has that from the beginning, and the caller closes it.
+func (s *folder) make(n int64, isCopy, isLarge bool) (*handle, error) {
 	if n <= 0 {
 		return nil, fmt.Errorf("no file of the spool can have the number %d", n)
 	}
@@ -312,7 +313,10 @@ func (s *folder) make(n int64) (*handle, error) {
 	if err != nil {
 		return nil, orFull(err, 1)
 	}
-	c := &content{spool: s, n: n, changing: make(chan struct{}, 1), file: f, open: 1, isWritten: true}
+	c := &content{spool: s, n: n, changing: make(chan struct{}, 1), file: f, open: 1, isWritten: true, canHaveMark: isLarge}
+	if isCopy {
+		c.isAll = make(chan struct{})
+	}
 	if _, c.at, err = f.Stat(); err != nil {
 		return nil, errors.Join(err, f.Close(), s.disk.Remove(s.path(n)))
 	}
@@ -381,7 +385,7 @@ func (s *folder) Copy(ctx context.Context, n, from int64) (File, error) {
 			return nil, err
 		}
 	}
-	h, err := s.make(n)
+	h, err := s.make(n, true, isLarge)
 	if err != nil {
 		if isLarge {
 			_ = s.unmark(n)
@@ -401,6 +405,11 @@ func (s *folder) Copy(ctx context.Context, n, from int64) (File, error) {
 	}
 	if err != nil {
 		_ = s.breaks(err, h.content)
+	}
+	if err != nil || !isLarge { // or late.copies says it
+		close(h.isAll)
+	}
+	if err != nil {
 		if s.Delete(n) == nil && isLarge { // if that fails too, the next start does it
 			_ = s.unmark(n)
 		}
@@ -432,8 +441,8 @@ func (s *folder) Delete(n int64) error {
 	return nil
 }
 
-// forget is for a file that has lost its name. isLate says that it can have a mark.
-func (s *folder) forget(n int64) (isLate bool) {
+// forget is for a file that has lost its name.
+func (s *folder) forget(n int64) (canHaveMark bool) {
 	s.mu.Lock()
 	c := s.files[n]
 	if c == nil {
@@ -447,7 +456,7 @@ func (s *folder) forget(n int64) (isLate bool) {
 	if unused != nil {
 		_ = unused.Close()
 	}
-	return c.isAll != nil
+	return c.canHaveMark
 }
 
 // Frees implements Spool.
