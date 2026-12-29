@@ -177,8 +177,19 @@ func (s *erasingOnSFTP) hasNoLink(at string) bool {
 // checkFolders returns an error unless the folders of the trash are there and are no links. Somebody who may
 // write beside them could lead the engine somewhere else with one.
 func (s *erasingOnSFTP) checkFolders() error {
-	// Before the looks, because closeTrash can change the rights of the folder while an answer with the old ones is on its way.
-	trash := s.trash.Load()
+	for {
+		trash := s.trash.Load()
+		err := s.lookAtFolders(trash)
+		if s.trash.Load() == trash {
+			return err
+		}
+		// closeTrash has changed the rights meanwhile, so an answer can have the old ones. Only a new look shows whether that is still the
+		// same folder.
+	}
+}
+
+// lookAtFolders is checkFolders with what closeTrash has seen before the looks, or nil.
+func (s *erasingOnSFTP) lookAtFolders(trash *onServer) error {
 	ways := s.ways()
 	errs := make([]error, len(ways))
 	var looks sync.WaitGroup

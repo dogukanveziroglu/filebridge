@@ -878,3 +878,9 @@
 - **Done:** an answer is compared only with what was known before the question.
 - **Result:** `TestEraseLooksWhileTheTrashIsClosed` failed 5 of 5 times and passes 100 of 100 times. It also shows that a folder that is really exchanged at this moment is still found.
 - **Files:** `internal/rcl/transfer/erase_sftp.go`
+
+## 2026-12-29 23:35 — The look at the trash, once more
+- **Found** in the review: with the correction above, a look that began before the trash was closed was compared with nothing. If somebody put another folder in its place in just that moment, a single file of the same name could be deleted there.
+- **Done:** if the trash was closed during a look, the engine looks again.
+- **Result:** `TestEraseLooksWhileTheTrashIsClosed` has this case too, and the file is lost without it.
+- **Files:** `internal/rcl/transfer/erase_sftp.go`

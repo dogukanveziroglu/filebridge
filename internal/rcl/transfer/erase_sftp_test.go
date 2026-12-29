@@ -236,18 +236,24 @@ func TestEraseInATrashOfSomebodyElse(t *testing.T) {
 func TestEraseLooksWhileTheTrashIsClosed(t *testing.T) {
 	t.Parallel()
 	needsLinks(t)
-	for _, isExchanged := range []bool{false, true} {
+	for _, test := range []struct{ isExchanged, isFile bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
+		isExchanged := test.isExchanged
 		const lstat, mkdir, open = 7, 14, 0o755 // SSH_FXP_LSTAT, SSH_FXP_MKDIR
 		var to *target
 		var at string
 		var mu sync.Mutex
 		var hasBegun, isDone bool
 		var late, held []byte // the id of the look whose answer is late, and that answer
+		var one, waits []byte // the same for the first look at the folder, which waits until the look for the file is on its way
 		to = trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
 			mu.Lock()
 			defer mu.Unlock()
 			switch at := string(packet); {
 			case packet[4] != lstat:
+			case test.isFile && strings.HasSuffix(at, inTrash+"/one"):
+				if one == nil {
+					one = packet[5:9]
+				}
 			case strings.HasSuffix(at, inTrash+"/one"), strings.HasSuffix(at, inTrash+"/two"):
 				hasBegun = true
 			case hasBegun && late == nil && strings.HasSuffix(at, "/"+inTrash): // for one of the two, before it deletes anything
@@ -270,6 +276,9 @@ func TestEraseLooksWhileTheTrashIsClosed(t *testing.T) {
 				if held = packet; rights() != open {
 					t.Error("the trash was closed before the look")
 				}
+				return waits
+			case request == lstat && held == nil && one != nil && bytes.Equal(packet[5:9], one):
+				waits = packet
 				return nil
 			case request == mkdir && held != nil && !isDone: // the other thing makes its folder, so it has closed the trash
 				if isDone = true; rights() != 0o700 {
@@ -285,9 +294,13 @@ func TestEraseLooksWhileTheTrashIsClosed(t *testing.T) {
 			return packet
 		}})
 		at = filepath.Join(to.root, inTrash)
-		for _, name := range []string{"one", "two"} {
-			to.write(inTrash+"/"+name+"/a", "A")
-			to.write("his/"+name+"/x", "precious")
+		mine, others := []string{"one/a", "two/a"}, []string{"one/x", "two/x"}
+		if test.isFile {
+			mine, others = []string{"one/a", "two"}, []string{"one/x", "two"}
+		}
+		for i := range mine {
+			to.write(inTrash+"/"+mine[i], "A")
+			to.write("his/"+others[i], "precious")
 		}
 		for _, path := range []string{at, filepath.Join(to.root, "his")} {
 			if err := os.Chmod(path, open); err != nil {
@@ -307,8 +320,8 @@ func TestEraseLooksWhileTheTrashIsClosed(t *testing.T) {
 		if err == nil || len(n.ended) != 0 || !strings.Contains(err.Error(), "another folder in the place") {
 			t.Errorf("exchanged: %v, %v", err, n.ended)
 		}
-		for _, name := range []string{"one", "two"} {
-			to.wantFile(t, inTrash+"/"+name+"/x", "precious")
+		for _, name := range others {
+			to.wantFile(t, inTrash+"/"+name, "precious")
 		}
 	}
 }
