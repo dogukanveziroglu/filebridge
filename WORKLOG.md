@@ -1338,3 +1338,9 @@
 - **Result:** `TestWriteModel` refuses every conflict with a version that was saved here: 253 in 600 scenarios before, none in 2,000. `TestVolumeWithProgramsThatTakeTurns` lets a shell, `sed`, `make`, `git` and Python take turns, and all six cases fail without the correction.
 - **Open:** a folder that gets the name of a deleted one, a rename without an answer, and a change that somebody gives up after a new start can still lead to such a conflict.
 - **Files:** `internal/volume/{pairs,writer,writable}.go`, `internal/acceptance/volumewriting_test.go`, `docs/design/{volumes,engine}.md`
+
+## 2026-12-30 22:22 — git in a mounted folder
+- **Found** at GitHub on a slow computer: `git commit -a` ended with "unable to write new index file". It writes `index.lock` first, and gives it the name of the index at its end. If the server has both by then, that is a rename of a file over another one at the server, which does not work yet. With an editor for the message it happens every time.
+- **Done:** the README says so and how to get around it, and `TestVolumeWithProgramsThatTakeTurns` uses `git add` and `git commit`.
+- **Next:** let programs rename a file over another one that the server has.
+- **Files:** `README.md`, `internal/acceptance/volumewriting_test.go`

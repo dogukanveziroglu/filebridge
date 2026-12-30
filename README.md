@@ -295,8 +295,9 @@ like one on your disk. To change that later, unmount the folder first.
   most editors save in another way), to set the time of a file at the server, and to make links. Owners are
   accepted and change nothing. `cp -a` and `cp -p` into a folder that is there already copy everything, and end
   with exit code 1 all the same, because the folder belongs to nobody. git needs `safe.directory` there also for
-  your own repositories. Many FTP servers do not show names that start with a dot. If something is there already
-  with such a name, what you save waits in the list.
+  your own repositories. If you write the message of `git commit -a` in an editor, git ends with "unable to write
+  new index file": use `git add` before it. Many FTP servers do not show names that start with a dot. If something
+  is there already with such a name, what you save waits in the list.
 - **In some folders programs can only read,** because filebridge could not keep the old versions: object
   stores such as S3, connections of the types union, chunker and compress, and encrypted folders on this
   computer or on an SFTP, SMB or FTP server.
