@@ -152,7 +152,7 @@ func versionNotes(found wire.FileVersions) (notes []string) {
 		notes = append(notes, "The service keeps no old versions of this file.")
 	case found.Kept == "":
 		notes = append(notes, "The service does not say whether it keeps old versions of this file.")
-	case !hasOld:
+	case !hasOld && found.Complete: // otherwise there can be some that are older than all of ours
 		notes = append(notes, "The service keeps old versions of this file, and there is none now.")
 	}
 	if found.Days != nil && *found.Days > 0 && (hasOld || found.Kept == wire.VersionsKept) {

@@ -229,6 +229,24 @@ test('with a key that ends soon, no choice is longer than its life', async () =>
   await promises(() => early)
 })
 
+test('a link that ends while the dialog is open does not work already', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+  user = userEvent.setup()
+  const link = (seconds: number) =>
+    fake.links.make(website, { path: 'index.html', kind: 'file', opens: 'anyone', ends: new Date(Date.now() + seconds * 1000).toISOString() })
+  link(60)
+  link(3_600)
+  show()
+  fireEvent.contextMenu(await row('index.html'))
+  await user.click(screen.getByRole('menuitem', { name: 'Share…' }))
+  await make()
+  expect(dialog().textContent).toContain('2 links to this file work already, the last one until')
+  act(() => void vi.advanceTimersByTime(65_000))
+  expect(dialog().textContent).toContain('A link to this file works already, until')
+  act(() => void vi.advanceTimersByTime(3_600_000))
+  expect(dialog().textContent).not.toContain('already')
+})
+
 test('the end goes on with the time, and a file with a name that means harm is shown as it is', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
   user = userEvent.setup()

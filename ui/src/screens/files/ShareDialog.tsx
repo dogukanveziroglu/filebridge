@@ -43,6 +43,7 @@ export function ShareDialog({ at, onClose }: { at: Location; onClose: () => void
   const refused = data?.offer.refused
   const offer = refused ? undefined : data?.offer
   const now = useNow()
+  const working = data?.links.filter(({ ends }) => ends === null || Date.parse(ends) > now) ?? []
   const [chosen, setChosen] = useState(usual)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<EngineError | null>(null)
@@ -152,11 +153,11 @@ export function ShareDialog({ at, onClose }: { at: Location; onClose: () => void
             </>
           ) : (
             <>
-              {data && data.links.length > 0 && (
+              {working.length > 0 && (
                 <p>
-                  {data.links.length === 1 ? 'A link to this file works' : `${plural(data.links.length, 'link')} to this file work`} already,{' '}
-                  {data.links.length > 1 && 'the last one '}
-                  {untilText(data.links)}. Nobody can show {data.links.length === 1 ? 'its address' : 'their addresses'} again.
+                  {working.length === 1 ? 'A link to this file works' : `${plural(working.length, 'link')} to this file work`} already,{' '}
+                  {working.length > 1 && 'the last one '}
+                  {untilText(working)}. Nobody can show {working.length === 1 ? 'its address' : 'their addresses'} again.
                 </p>
               )}
               <h3 id={question}>Works for</h3>

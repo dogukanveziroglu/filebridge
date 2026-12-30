@@ -229,6 +229,24 @@ test('a pane that comes to the folder while the version is on its way shows the 
   expect(await row('index \\(', 'Right')).toBeTruthy()
 })
 
+test('after a lost answer or a late stop, a pane shows what has arrived all the same', async () => {
+  show()
+  await versionsOf('index.html')
+  const save = store.client.saveVersion.bind(store.client)
+  const ends = [new EngineError({ code: 'engine_unreachable', message: 'the engine does not answer', retryable: true }), new DOMException('stopped', 'AbortError')]
+  for (const [n, end] of ends.entries()) {
+    vi.spyOn(store.client, 'saveVersion').mockImplementationOnce(async (...what) => {
+      await save(...what)
+      throw end
+    })
+    const line = lines()[n + 1] as HTMLElement
+    await user.click(saveIn(line))
+    await within(line).findByText(/all the same/)
+    const right = within(await pane('Right'))
+    await waitFor(() => expect(right.getAllByRole('row', { name: /^index \(/ })).toHaveLength(n + 1))
+  }
+})
+
 test('a server with another key is asked about, and then the version is saved', async () => {
   const connection = fake.connections.find(({ id }) => id === backup)
   const known = fake.connections.find(({ key }) => key?.old_fingerprint)?.key

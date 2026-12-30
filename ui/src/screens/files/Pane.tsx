@@ -169,7 +169,7 @@ export interface PaneProps {
   onForget: (clip: Clip) => void
   onOther: () => void
   /** An old version of a file is in this new file of this computer. */
-  onSaved: (file: string) => void
+  onSaved: (file: string | null) => void
   /** What is being dragged. `set` with null ends it, and takes the panes back that have only looked into folders. */
   drag: { get: () => Drag | null; set: (drag: Drag | null) => void }
   /** What a drop does otherwise than a copy with the button. The pointer carries it along. */

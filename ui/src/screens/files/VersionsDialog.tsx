@@ -24,8 +24,9 @@ const reveal = (element: HTMLElement | null) => element?.scrollIntoView({ block:
 /**
  * Lists what a service has kept of a file and what filebridge itself has replaced, and saves one at a time on this computer.
  * A save ends without a file as soon as nobody waits for its answer. So the dialog stays open until then, and has a button for it.
+ * onSaved gets null if a file can have come all the same, and nobody knows its name.
  */
-export function VersionsDialog({ at: { connection, path }, onSaved, onClose }: { at: Location; onSaved: (file: string) => void; onClose: () => void }) {
+export function VersionsDialog({ at: { connection, path }, onSaved, onClose }: { at: Location; onSaved: (file: string | null) => void; onClose: () => void }) {
   const store = useEngine()
   const { client } = store
   const { data: connections } = useConnections()
@@ -64,6 +65,7 @@ export function VersionsDialog({ at: { connection, path }, onSaved, onClose }: {
       onSaved(file)
     } catch (err) {
       end = isAbort(err) ? 'Stopped. If all of it was here already, the version is in the folder all the same.' : toEngineError(err)
+      if (typeof end === 'string' || isUnsure(end)) onSaved(null)
     }
     setSaving(null)
     setEnds((before) => new Map(before).set(id, end))

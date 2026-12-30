@@ -34,6 +34,17 @@
     ]
   },
   {
+    "name": "more than a list has, and nobody sees whether some are of the service",
+    "found": {"versions": [
+      {"id": "3", "trash": "", "size": 3, "time": "2026-12-28T10:30:00Z", "current": true, "deleted": false},
+      {"id": "i_1", "trash": "i_1", "size": 3, "time": "2026-12-27T10:30:00Z", "current": false, "deleted": false}
+    ], "complete": false, "kept": "yes", "days": null, "refused": null},
+    "what": ["Current", "Replaced by filebridge"],
+    "notes": [
+      "There are older ones, which are not in this list."
+    ]
+  },
+  {
     "name": "a bucket that keeps none",
     "found": {"versions": [
       {"id": "3", "trash": "", "size": 3, "time": "2026-12-28T10:30:00Z", "current": true, "deleted": false}

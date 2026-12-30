@@ -146,10 +146,11 @@ export function FilesScreen() {
     else toast({ text: `Nothing was pasted, because ${notHere}.`, tone: 'danger' })
   })
 
-  // No transfer tells the panes about an old version that has come to this computer. They can have gone on since it began.
-  const [saved, setSaved] = useState<{ file: string } | null>(null)
-  const showSaved = useEffectEvent((file: string) => {
-    for (const { connection, place, view } of [left, right]) if (connection?.built_in && place?.path === parentOf(file.slice(1))) view.reload()
+  // No transfer tells the panes about an old version that has come to this computer. They can have gone on since it began. Without a name,
+  // it can be in every folder.
+  const [saved, setSaved] = useState<{ file: string | null } | null>(null)
+  const showSaved = useEffectEvent((file: string | null) => {
+    for (const { connection, place, view } of [left, right]) if (connection?.built_in && (file === null || place?.path === parentOf(file.slice(1)))) view.reload()
   })
   useEffect(() => {
     if (saved) showSaved(saved.file)

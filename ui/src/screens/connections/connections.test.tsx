@@ -99,6 +99,16 @@ test('before a connection is deleted, it says that its links go on working, and 
   expect(await within(await ask('Media archive')).findByText(/^It is not known at the moment whether links/)).toBeTruthy()
 })
 
+test('before a connection is deleted, it says as long as nobody knows of its links and of what is in the trash', async () => {
+  vi.spyOn(store.client, 'links').mockReturnValue(new Promise(() => {}))
+  vi.spyOn(store.client, 'trash').mockReturnValue(new Promise(() => {}))
+  await show()
+  await askToDelete('Website bucket')
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(await dialog.findByText('Looking for links to its files, which would go on working…')).toBeTruthy()
+  expect(await dialog.findByText('Looking for what is still in its trash…')).toBeTruthy()
+})
+
 async function addServer() {
   await openForm('ssh')
   await fillIn('Name', 'Mail server')

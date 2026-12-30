@@ -934,7 +934,8 @@ function DeleteDialog({ connection: { id, label, type, note }, onClose }: { conn
 function StillShared({ id }: { id: string }) {
   const [{ data, error }] = useRead((client, signal) => client.links({ connection: id }, signal))
   if (error) return <p>It is not known at the moment whether links to files there still work. Those that do go on working.</p>
-  if (!data || data.length === 0) return null
+  if (!data) return <Loading>Looking for links to its files, which would go on working…</Loading>
+  if (data.length === 0) return null
   return (
     <p>
       {data.length === 1
@@ -948,7 +949,7 @@ function StillShared({ id }: { id: string }) {
 /** Says what becomes of the things that were deleted there. Without the connection, nobody can find them again. */
 function InTrash({ id, type, onLeave }: { id: string; type: string; onLeave: () => void }) {
   const [{ data, error }] = useRead((client, signal) => client.trash({ connection: id }, signal))
-  if (!data && !error) return null
+  if (!data && !error) return <Loading>Looking for what is still in its trash…</Loading>
   const count = data?.totals ? data.totals.things + data.totals.left : undefined
   if (count === 0) return null
   // The engine counts the old versions only among what can go now. What it leaves out can be of both kinds, and so
