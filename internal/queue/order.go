@@ -132,7 +132,7 @@ func (q *request) use() {
 		leaves := it.source // for the trash beside it
 		if it.how != toTrash {
 			goal := it.goal(q.transfer)
-			replaces := it.how == byCopy && q.replaces()
+			replaces := it.how == byCopy && q.replaces() || it.isOver()
 			q.add(goal, kindOf(it.kind), replaces || it.how == toErase)
 			switch {
 			case replaces:
@@ -226,7 +226,7 @@ const openItems = `SELECT transfers.id, transfers.created_at, items.how, items.s
 // nobody begins with the others, see nobodyWaits. What programs have saved is not in it: thousands of files can wait to be sent, and
 // each new one would read all of them. They are not in the way of each other, because one place has only one change, see internal/changes.
 const openSteps = `SELECT transfers.id, transfers.created_at, items.how, items.source_connection, items.source_path, items.source_connection, items.target_path,
-	0, '', 0, 0, 1 FROM json_each(?) AS awaited CROSS JOIN items ON items.n = awaited.value CROSS JOIN transfers ON transfers.n = items.transfer
+	items.how = 'move' AND coalesce(items.seen ->> '$.over.kind', '') <> '', '', 0, 0, 1 FROM json_each(?) AS awaited CROSS JOIN items ON items.n = awaited.value CROSS JOIN transfers ON transfers.n = items.transfer
 	WHERE items.state = 'queued'`
 
 // goesForward is true for a relocation in an object store that gets to its end whatever anybody does: its originals go, or a
@@ -377,6 +377,8 @@ func (w work) goes() []wire.Location {
 		return nil
 	case w.how == toErase:
 		return w.places()
+	case w.how == byMove && w.replaces:
+		return w.places()[:2]
 	}
 	return w.places()[:len(w.places())-len(w.goals)]
 }

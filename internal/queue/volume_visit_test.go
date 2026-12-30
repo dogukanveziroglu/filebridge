@@ -57,6 +57,15 @@ func (m *volumeModel) canVisit(path string) bool {
 	folder, _ := split(path)
 	m.files.set(func() {
 		isBusy = m.paused["move "+there+":"+path] > 0 || m.paused["trash "+there+":"+folder] > 0 || m.paused["after trash "+there+":"+folder] > 0
+		for _, s := range m.inFlux(path) { // the same for both places of a rename over a file, see over_test.go
+			if s.over == nil {
+				continue
+			}
+			isBusy = isBusy || m.server().files[s.paths[1]] == nil // between the two renames, also after an answer was lost
+			for _, call := range []string{"replace", "first", "after first", "second", "after second"} {
+				isBusy = isBusy || m.paused[call+" "+there+":"+s.paths[1]] > 0
+			}
+		}
 	})
 	return !slices.ContainsFunc(m.inFlux(path), func(s *modelStep) bool {
 		return isBusy || s.visit != nil || !s.isKnown || !slices.Contains(s.paths, path) || slices.ContainsFunc(m.open, func(h *modelHandle) bool { return h.how.Write && h.thing == m.disk[path] })
@@ -115,8 +124,18 @@ func (m *volumeModel) visits() {
 			m.remembers()
 		})
 		for _, other := range m.inFlux(path) { // a rename can have happened already, and its program has not heard of it
-			if is := other.after; is != nil && other.visit == nil && is(m.disk)[path] != nil && is(m.disk)[path] != t && is(m.disk)[path].text == s.had {
-				s.count = is(m.disk)[path].count
+			if other.after == nil || other.visit != nil {
+				continue
+			}
+			came := other.after(m.disk)[path]
+			if came == nil || came == t {
+				continue
+			}
+			if came.text == s.had {
+				s.count = came.count
+			}
+			if came.whole != nil && came.whole.text == s.had { // and a program can be writing to it
+				s.whole = came.whole
 			}
 		}
 		if s.mayGo && t != nil { // it takes the place of that one, and gets its permissions

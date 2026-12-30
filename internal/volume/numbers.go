@@ -144,6 +144,15 @@ func (w *writes) carries(from, to wire.Location, id, version string) {
 	w.touch(w.home(to), touch{turn: w.turn, id: id, version: version, when: now})
 }
 
+// staysAt returns what carries has noted at a place last, if that is a file: another change has its place, and at the server nothing is different. The caller
+// holds the lock.
+func (w *writes) staysAt(at wire.Location) (file, version string) {
+	if is := w.touches[w.home(at)]; is.version != "" {
+		return is.id, is.version
+	}
+	return "", ""
+}
+
 // takes says that nothing else gets a number that was made of a place, whatever comes there: the file has another place by now, or another content.
 // The caller holds the lock.
 func (w *writes) takes(file string, isRewritten bool) {
@@ -245,7 +254,7 @@ func (w *writes) touchesAfter(news *changes.News) {
 			}
 			if isNews(at) {
 				w.vacates(at, news.When)
-				w.goesAway(at)
+				w.goesAway(at, news.When)
 			}
 			// What is there now can look like what programs have seen or have open. What they save must not replace it without a word.
 			if !news.IsBack {

@@ -195,14 +195,15 @@ func (w *writes) whenKnown(ctx context.Context, do func() error) error {
 type leaving struct {
 	writes *writes
 	places []wire.Location
-	id     string // of a folder, see idOf: when the step is over, another one can have the place
+	id     string                        // of a folder, see idOf: when the step is over, another one can have the place
+	over   map[wire.Location]*wire.Entry // only for a rename over a file: what was at both places, see over.go
 }
 
 // leaves is for such a step. Whoever calls it says done when memory knows how the step has ended. Until then, nothing may begin at the places or below
 // them: a version that was to replace the file would wait for one that has gone, and one at the new place would be a conflict with nobody.
 func (w *writes) leaves(is thing, to ...wire.Location) (what changes.Thing, step *leaving) {
 	w.mu.Lock()
-	what, step = is.Thing, &leaving{w, append([]wire.Location{is.At}, to...), w.idOf(is.At)}
+	what, step = is.Thing, &leaving{w, append([]wire.Location{is.At}, to...), w.idOf(is.At), nil}
 	w.mu.Unlock()
 	hasBegun := false
 	what.Leaves = func() {
@@ -359,6 +360,13 @@ func (w *writes) at(folder wire.Location, l *lines, shown, name string) (is know
 	if o.modeAt.After(is.said) && o.entry.Kind == is.Kind {
 		is.Mode = o.entry.Mode
 	}
+	if was, _ := w.between(folder, name); was != nil && !(isThere && looksLike(is.Entry, *was)) {
+		mode := cmp.Or(was.Mode, is.Mode)
+		is.Entry, is.isWhole, isThere = *was, false, true
+		if is.Mode = mode; isKnown && is.said.Equal(o.at) { // that was the new file, and whoever begins with the old one has to hear of it, see hasChanged
+			is.said = o.at.Add(-1)
+		}
+	}
 	is.Name, is.Path = name, join(folder.Path, name)
 	return is, isThere
 }
@@ -412,6 +420,7 @@ func (w *writable) Look(ctx context.Context, folder Node, name string) (Node, er
 	if err := c.ready(ctx); err != nil {
 		return Node{}, err
 	}
+	c.passesBetween(ctx, dir, name)
 	c.mu.Lock()
 	own, _ := w.nameIn(dir, nil, name)
 	at := w.place(join(folder.Path, own))
@@ -420,8 +429,9 @@ func (w *writable) Look(ctx context.Context, folder Node, name string) (Node, er
 		return w.nodeOfEdit(e, ""), nil
 	}
 	// A step of ours has just been there, so the list has not to be read once more for this name. But if only a question has found nothing
-	// there, the list can know more, see isUnsure.
-	if is, isKnown := c.own[dir][own]; isKnown && is.isGone == is.isTaken && time.Since(is.at) <= shortestProof && c.sent[dir] != nil {
+	// there, the list can know more, see isUnsure. As long as the program of a rename over a file does not know its end, everybody finds what was there.
+	_, isBetween := c.between(dir, own)
+	if is, isKnown := c.own[dir][own]; !isBetween && isKnown && is.isGone == is.isTaken && time.Since(is.at) <= shortestProof && c.sent[dir] != nil {
 		defer c.mu.Unlock()
 		if is.isGone || isHidden(folder.Path, name, is.entry.Kind) {
 			return Node{}, missing(name)
@@ -453,6 +463,9 @@ func (w *writable) Look(ctx context.Context, folder Node, name string) (Node, er
 	case !isThere && l.died[name]: // as in View.Look
 		return Node{}, l.isUnsure(name)
 	case !isThere || isHidden(folder.Path, name, is.Kind):
+		if _, isBetween := c.between(dir, own); isBetween {
+			return Node{}, errTooBusy
+		}
 		return Node{}, missing(name)
 	}
 	return w.nodeAt(dir, folder.Path, is), nil
@@ -532,6 +545,7 @@ func (w *writable) List(ctx context.Context, folder Node) ([]Named, error) {
 	if err := c.ready(ctx); err != nil {
 		return nil, err
 	}
+	c.passesBetween(ctx, w.place(folder.Path), "")
 	for round := 1; ; round++ {
 		l, err := w.linesOf(ctx, folder, "", "")
 		if err != nil {
@@ -576,6 +590,9 @@ func (w *writable) overlaid(folder Node, l *lines) []Named {
 		more[name] = true
 	}
 	for name := range c.folders[at] {
+		more[name] = true
+	}
+	for _, name := range c.namesBetween(at) {
 		more[name] = true
 	}
 	for _, name := range slices.Sorted(maps.Keys(more)) {
@@ -650,6 +667,10 @@ func (w *writable) looks(ctx context.Context, path string) (is known, isThere bo
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if _, isBetween := c.between(folderOf(at), name); isBetween { // and what is there for this moment is no news
+		is, isThere = c.at(folderOf(at), l, w.shown(name), name)
+		return is, isThere, nil
+	}
 	i, isThere := l.by[w.shown(name)]
 	if is.isHidden = !isThere && l.hasOthers; isThere {
 		is.Entry = l.entries[i]

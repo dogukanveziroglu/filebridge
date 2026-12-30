@@ -559,6 +559,10 @@ func (w *writes) readsRows(ctx context.Context, news *changes.News, first func()
 	}
 	var deleted, others []*rowNow
 	for _, s := range now {
+		if e := w.edits[s.number]; news != nil && e != nil && len(news.Gone) > 0 && (!s.isThere || !s.HasPlace()) {
+			_, isReplaced := news.Came[e.row.At] // by a rename, also if its program has heard of an error
+			e.isReplaced = e.isReplaced || isReplaced
+		}
 		if news != nil && w.isAhead(news, s) {
 			continue
 		} else if !s.isThere && isDeleted(s) {
@@ -593,6 +597,9 @@ func (w *writes) isAhead(news *changes.News, s *rowNow) bool {
 // Nobody knows who is first, and on a slow disk the queue can come when programs are several steps further. rows are the changes by now. The caller
 // holds the lock.
 func (w *writes) takesPlace(news *changes.News, rows []*rowNow) {
+	for _, at := range news.Stayed {
+		w.hasStayed(at, news.When)
+	}
 	var ours []sentFile // what has gone, as far as we have sent it
 	for _, at := range news.Gone {
 		w.anotherAt(at, news.When)

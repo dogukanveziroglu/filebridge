@@ -1516,3 +1516,10 @@
 - **When it happened:** the source changes during its upload, and in the time of one request somebody saves the same name. Seen in 1 of 20 random worlds that change a file right before single requests; with the correction, 65 more worlds lost nothing.
 - **Result:** `TestDiscardLeavesWhatSomebodyHasJustSaved` fails without it with "a does not exist". A gateway that shows another ETag than it compares still lets its own copy be deleted, after a second look.
 - **Files:** `internal/rcl/transfer/{upload,store_s3}.go`, `docs/design/engine.md` ("Discard")
+
+## 2026-12-31 01:17 — A program can rename a file over another one that the server has too
+- **Done:** `git commit -a` with an editor, downloads, compilers and `mv new old` after a break ended with "File exists". Now the old file goes to the trash and the new one gets its name, with the rows and the call of a replacement (`Upload.Renames`), so a crash, a lost or late answer and a full disk are found out as for a copy. The file itself is in the place of the temporary copy: its size and time prove it, it keeps its permissions, and it is never sent again.
+- **Decided:** until the end is known, all volumes show both files as they were (`Steps.Between`), also after a crash. Whoever has the old file open goes on with it from the trash (`Steps.Kept`). A file that somebody else has changed since the program has seen it is not replaced ("Device or resource busy"). Still "File exists": over folders, with `RENAME_NOREPLACE`, without a trash, and if the server says no sizes.
+- **Found by a second reader, and corrected:** a rename over a file also counts if somebody else has used the old name again before the engine knew its end. There are tests for a version that was saved since, and for the two layers of the engine.
+- **Result:** the tests with programs fail on the code before. Real vsftpd, ProFTPD and Apache were not there and were skipped.
+- **Files:** `internal/{queue,volume,rcl/transfer}/over.go`, `docs/design/volumes.md` ("Rename over a file"), `README.md`

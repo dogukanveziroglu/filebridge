@@ -574,11 +574,7 @@ func (s *Service) nameOver(r *run, t transfer, it *item, u *upload) (isOver bool
 			settled = append(row.unclear(), sqlf("UPDATE items SET replaced = 1 WHERE n = ?", u.item))
 			kept.Warning = cmp.Or(kept.Warning, unseenOld(*u, row))
 		}
-		if old := kept.Old; old != nil && kept.Warning == "" && (old.Kind != wire.File || old.Size != nil && (it.seen.Size == nil || *old.Size != *it.seen.Size)) {
-			// No server compares and renames in one step. The time says nothing, because some change it with a rename.
-			kept.Warning = fmt.Sprintf("Somebody else has changed %q in the moment in which it was replaced. Their version is in the trash, at %q.",
-				shown(u.Target), shown(wire.Location{Connection: row.connection, Path: row.place}))
-		}
+		kept.Warning = cmp.Or(kept.Warning, tookOther(kept, it.seen, *u, row))
 		settle := func(more ...statement) bool {
 			return s.write(r, func(tx *sql.Tx) error { return exec(tx, append(settled, more...)...) }) == nil
 		}

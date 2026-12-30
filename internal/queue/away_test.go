@@ -1551,3 +1551,24 @@ func (p *programs) wantAfter(d time.Duration, want ...string) {
 	time.Sleep(d)
 	p.wantList("after "+d.String(), want...)
 }
+
+// A program deletes what only this computer has. That has its turn at the place like every other step, so whoever gives another file the name right after it
+// hears of its own end later. A refusal has none.
+func TestProgramDeletesAChangeInTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := withPrograms(t)
+		p.put(there, "docs/b", "b")
+		p.save("docs/new", "new", nil, "b")
+		turns := 0
+		w := p.thing("docs/new")
+		w.Leaves = func() { turns++ }
+		if err := p.steps.Trash(t.Context(), theVolume, w); err != nil || turns != 1 {
+			t.Errorf("%v, after %d turns", err, turns)
+		}
+		if err := p.steps.Trash(t.Context(), theVolume, w); err == nil || turns != 1 {
+			t.Errorf("once more: %v, after %d turns", err, turns)
+		}
+		p.settled()
+		p.tidyAtLast(t)
+	})
+}

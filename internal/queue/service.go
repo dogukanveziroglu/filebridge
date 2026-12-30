@@ -140,6 +140,10 @@ func open(db *state.DB, files Files, places Places, logger *slog.Logger, room in
 		stop()
 		return nil, fmt.Errorf("cannot open the list of transfers: %w", err)
 	}
+	if err := s.goesOnBetween(); err != nil {
+		stop()
+		return nil, fmt.Errorf("cannot open the list of transfers: %w", err)
+	}
 	s.working.Go(s.schedule)
 	return s, nil
 }

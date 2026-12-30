@@ -433,6 +433,44 @@ func TestNumbersWhenTheFirstOneIsBack(t *testing.T) {
 	}
 }
 
+// A program gives a new file the name of one that the server has, as editors do, and it is never sent: the disk refuses it, or the user gives it up. The file
+// of the server is there again under its number, also if two programs have done that, because whoever has it open has just this one. If the new one was sent,
+// what comes there next is another file.
+func TestNumbersBehindAChange(t *testing.T) {
+	for _, isSent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("it was sent: %t", isSent), func(t *testing.T) {
+			writeTest(t, func(t *testing.T, b *writeBench) {
+				b.putsOld(map[string]string{"a": "first"})
+				was := b.number("a")
+				f := b.mustOpen(program(2), "a", toRead)
+				for _, by := range []Program{program(3), program(4)} {
+					b.saves(by, "a.new", "other")
+					b.renames(by, "a.new", "a", "")
+					if now := b.number("a"); now == was {
+						t.Errorf("both have the number %q", now)
+					}
+				}
+				if isSent {
+					time.Sleep(changes.Settle)
+					b.send()
+					b.putsOld(map[string]string{"a": "third"})
+					time.Sleep(time.Hour)
+					if now := b.number("a"); now == was {
+						t.Errorf("another file has the number %q", now)
+					}
+				} else {
+					b.givesUp("a")
+					b.is("the number", b.number("a"), was)
+					b.is("the content", b.readsAs(program(5), "a"), "first")
+					b.is("whoever has it open", f.Node().File, was)
+				}
+				b.closes(f)
+				b.areOthers()
+			})
+		})
+	}
+}
+
 // People have deleted a file, and on a slow disk the volume hears of it only when a program has saved a new one there, which another one has open. That
 // is its own file, and not that of somebody else.
 func TestNumbersWithLateNewsOfPeople(t *testing.T) {

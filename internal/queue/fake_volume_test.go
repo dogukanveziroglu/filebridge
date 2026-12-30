@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
@@ -271,6 +272,7 @@ func (p *programs) wantList(what string, want ...string) {
 // tidy makes sure that nothing is left over: no file in the spool without a change, no temporary file at the server, no broken promise.
 func (p *programs) tidyAtLast(t *testing.T) {
 	t.Helper()
+	synctest.Wait() // what the last step has reported can still be on its way to the volumes, and they delete what nobody needs
 	p.clean(t)
 	if n := p.count(`SELECT count(*) FROM versions WHERE n NOT IN (SELECT fetched FROM changes UNION ALL SELECT whole FROM changes UNION ALL SELECT next FROM changes
 		UNION ALL SELECT version FROM uploads)`); n != 0 {

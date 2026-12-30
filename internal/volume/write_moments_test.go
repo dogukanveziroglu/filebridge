@@ -81,7 +81,11 @@ var momentFinds = []string{
 	"sent: save new, remove", "sent: editor new, remove", // a new file waited for its neighbour, which had just been deleted
 	"open: rename, append",                       // the kernel looked twice, and both times the file was still there
 	"sent: remove, other", "sent: rename, other", // a file had come to a place that another one had just left, and was missing in its folder
-	"sent: rename, back", // and one that had just got its name and gone again was still there
+	"sent: rename, back",         // and one that had just got its name and gone again was still there
+	"saved: remove, other",       // a change was deleted, and the file that got its name in that moment was missing in its folder
+	"open: rename over, save",    // the file was still there and could not be opened, until the program that gave it another name had its answer
+	"saved again: other, editor", // what had just been replaced was the base of the next one, so that was in conflict with nobody
+	"sent: other, chmod",         // the new file had the size of the old one
 }
 
 // momentStates are what d/a is before: a file at the server, one of a program here that was not sent, that beside the older one at the server, and one

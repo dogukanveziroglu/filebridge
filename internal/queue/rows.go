@@ -254,6 +254,10 @@ type seen struct {
 	Hidden string `json:"hidden,omitempty"`
 	// Sent is how many times the new name of something in an object store was taken after a copy was sent there.
 	Sent int `json:"sent,omitempty"`
+	// Over is the file whose name a program gives to this one, see over.go. It has no kind if the server has nothing there, and only a change goes.
+	Over *seen `json:"over,omitempty"`
+	// Mode is who may use the two files of such a rename, as programs have to find them until its end.
+	Mode uint32 `json:"mode,omitempty"`
 }
 
 // inTrashAt is what the item of something in the trash knows about it.

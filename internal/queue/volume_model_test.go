@@ -395,8 +395,15 @@ func (m *volumeModel) cutsOff(path string, t *modelThing) {
 		files := m.server().files
 		d := files[path]
 		for _, s := range m.inFlux(path) { // the server can have done a rename already of which nobody has heard, or a deletion
-			if len(s.paths) == 2 && d == nil && m.disk[s.paths[1]] == nil {
-				d = files[s.paths[1]+strings.TrimPrefix(path, s.paths[0])]
+			if len(s.paths) == 2 && d == nil {
+				over, came := m.disk[s.paths[1]], files[s.paths[1]+strings.TrimPrefix(path, s.paths[0])]
+				if over == nil {
+					d = came
+				} else if over == s.over && came != nil && came.text != over.text && (over.whole == nil || came.text != over.whole.text) {
+					if _, wasHere := m.hadAt[path][plainSize(came.text)]; wasHere { // and not an older version of what was to be replaced
+						d = came
+					}
+				}
 			}
 			if d == nil && s.had != nil { // as during every deletion, programs find the file of the server until its answer is there
 				d = s.had

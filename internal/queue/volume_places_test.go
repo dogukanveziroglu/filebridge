@@ -177,6 +177,16 @@ func (p *placesBench) renames(view int, from, to string, by volume.Program) bool
 	return false
 }
 
+// everything returns what the server has, also in its trash.
+func (p *placesBench) everything() (all []string) {
+	p.files.set(func() {
+		for _, d := range p.files.servers[there].files {
+			all = append(all, d.text)
+		}
+	})
+	return all
+}
+
 // A program knows a file in one volume, and in another one that shows the same folder through another connection, two files with one size and one time swap
 // their names, or two folders with such files do. What the first one writes, whenever that is, goes to the file that it knows, or gets a name of its own, and
 // never replaces the other one.
@@ -253,6 +263,9 @@ func TestVolumesSwapWhatIsKnown(t *testing.T) {
 						time.Sleep(10 * time.Minute)
 						now := p.now("")
 						all := slices.Collect(maps.Values(now))
+						if after == 1 { // the first one has made a file at the old name, and the second one has replaced that
+							all = p.everything()
+						}
 						if !slices.Contains(all, "91") || !slices.Contains(all, "90 more") || isSwapped != (now["a"+below] == "91") || !isSwapped && after != 1 {
 							t.Errorf("the server has %q", now)
 						}

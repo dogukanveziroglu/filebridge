@@ -40,7 +40,9 @@ type forVolumes struct {
 	rests   map[int64]time.Time
 	told    func(changes.News)
 	news    []changes.News
-	hasNews chan struct{} // has room for one
+	after   map[int]func() // what comes when so many of the news were told, see afterNews
+	hasNews chan struct{}  // has room for one
+	between halfway        // see over.go
 }
 
 func newForVolumes() forVolumes {
@@ -272,12 +274,15 @@ func (v *VolumeSteps) Tell(told func(changes.News)) {
 			case <-s.volumes.hasNews:
 			}
 			s.mu.Lock()
-			all := s.volumes.news
-			s.volumes.news = nil
+			all, after := s.volumes.news, s.volumes.after
+			s.volumes.news, s.volumes.after = nil, nil
 			s.mu.Unlock()
-			for _, news := range all {
-				if s.ctx.Err() == nil {
-					told(news)
+			for i := range len(all) + 1 {
+				if does := after[i]; does != nil {
+					does()
+				}
+				if i < len(all) && s.ctx.Err() == nil {
+					told(all[i])
 				}
 			}
 		}
@@ -298,6 +303,28 @@ func (s *Service) report(all ...changes.News) {
 		s.volumes.news = append(s.volumes.news, news)
 		poke(s.volumes.hasNews)
 	}
+}
+
+// afterNews does something when all has been told that was reported until now.
+func (s *Service) afterNews(do func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.volumes.told == nil {
+		do()
+		return
+	}
+	n := len(s.volumes.news)
+	if s.volumes.after == nil {
+		s.volumes.after = map[int]func(){}
+	}
+	last := s.volumes.after[n]
+	s.volumes.after[n] = func() {
+		if last != nil {
+			last()
+		}
+		do()
+	}
+	poke(s.volumes.hasNews)
 }
 
 // seenAt returns some places at which a step brings something or takes it away, with all others at which somebody can see the same. It can take a moment
@@ -449,7 +476,7 @@ func volumeTransfer(tx *sql.Tx, volume, connection string, now time.Time) (trans
 	if err := tx.QueryRow("SELECT name, path FROM volumes WHERE id = ?", volume).Scan(&name, &path); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return transfer{}, err
 	}
-	// Two versions of a file never have one name in a volume, so a rename over a file fails.
+	// Two versions of a file never have one name in a volume. What a rename replaces has a rule of its own, see over.go.
 	t, err = scanTransfer(tx.QueryRow(`INSERT INTO transfers (id, operation, connections, target_connection, target_path, name, on_conflict, state, created_at, volume)
 		VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?) RETURNING `+transferColumns,
 		"t_"+strings.ToLower(rand.Text()[:12]), wire.OperationVolume, packJSON([]string{wire.SpoolID, connection}), connection, path, name, wire.Fail, now.UnixMilli(), volume))
