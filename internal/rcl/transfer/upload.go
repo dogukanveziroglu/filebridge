@@ -16,6 +16,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
+	"github.com/rclone/rclone/backend/crypt"
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/s3"
 	"github.com/rclone/rclone/backend/sftp"
@@ -184,11 +185,17 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 			old = u.Target.Path
 		}
 		uploaded, err = put(ctx, to, src, name, old, forOthers&^u.Mode.Most(), direct, i, say)
+		if direct && errors.Is(err, queue.ErrExists) {
+			uploaded, err = arrived(ctx, to, name, src)
+			found = err == nil
+		}
 		if errors.Is(err, rcl.ErrTooOpen) {
 			return receipt, errOpenMeanwhile(to, u)
 		} else if err != nil {
 			return receipt, err
 		}
+	}
+	if !found {
 		defer func() {
 			// Under its final name, a bad copy is visible to everybody, so it does not wait for
 			// Discard. After any other error, the target may not even answer.
@@ -208,7 +215,7 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 	}
 	say(queue.Progress{State: wire.ItemVerifying, Bytes: copied.size})
 	verified, err := verify(ctx, to, uploaded, copied)
-	if found && errors.Is(err, errDiffers) {
+	if found && (errors.Is(err, errDiffers) || isNoCopy(err)) {
 		return receipt, queue.ErrExists
 	}
 	if err != nil {
@@ -250,6 +257,26 @@ func takeUp(ctx context.Context, o fs.Object, src *source, direct bool) error {
 	}
 	defer func() { _ = in.Close() }()
 	return drain(ctx, in, io.Discard)
+}
+
+// isNoCopy reports whether a file at a target that encrypts was not even written with that, so somebody else has put it there.
+func isNoCopy(err error) bool {
+	return errors.Is(err, crypt.ErrorEncryptedFileTooShort) || errors.Is(err, crypt.ErrorEncryptedBadMagic)
+}
+
+// arrived returns what has got the final name since an upload has begun, if it can be the copy of an earlier try: if the answer to that was lost, the
+// store can do it during the next one. Each try has an id of its own, so only the content says that, as for a file that was there before.
+func arrived(ctx context.Context, to *rcl.Backend, name string, src *source) (fs.Object, error) {
+	o, err := lookAt(ctx, to, name)
+	if err == nil && o == nil {
+		err = queue.ErrExists
+	}
+	if err != nil {
+		return nil, err
+	}
+	src.again()    // it was not read to its end
+	src.last = nil // nothing is sent, so it does not matter that the name is taken
+	return o, takeUp(ctx, o, src, true)
 }
 
 // put copies the source to a name at the target and returns the new file as the server

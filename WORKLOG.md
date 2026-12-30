@@ -1290,6 +1290,6 @@
 
 ## 2026-12-30 18:25 — An upload into an object store that arrives late
 - **Found:** the answer to an upload is lost, and the store does it while the next try sends the file. Its last look said "the name exists already" about our own copy, so a move kept both, as "b.txt" and "b (2).txt".
-- **Corrected:** the last look asks whose file it is, as the answer "the name is taken" did already, and then the source is read once more to prove it.
-- **Result:** `TestUploadThatArrivesLate` goes through every moment, with and without conditions at the store and with a new start of the engine. Without the correction, six of them fail.
+- **Corrected:** a file that has got the name since an upload has begun is compared by its content, as one that was there before. Each try has an id of its own, so the marker of the file cannot say that it is ours. A first correction asked for that, and did nothing in the program; a hostile reader has found it.
+- **Result:** `TestUploadThatArrivesLate` goes through every moment, with and without conditions at the store and with a new start of the engine, and gives each try a new id as the queue does. Without the correction, eight of them fail.
 - **Files:** `internal/rcl/transfer/upload.go`, `internal/rcl/transfer/meanwhile_store_test.go`
