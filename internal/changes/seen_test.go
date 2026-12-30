@@ -37,6 +37,52 @@ func TestSeen(t *testing.T) {
 	})
 }
 
+// People have put another file at a place, or in it. What programs have seen there in the last engine is in doubt, and nothing else. A program can write
+// before the core has heard of the step, and what it has seen is in doubt then, too.
+func TestTouched(t *testing.T) {
+	db := newTable(t)
+	base := func(change func(*Base)) *Base {
+		b := &Base{Size: 4, MTime: &db.now}
+		change(b)
+		return b
+	}
+	plain, same := base(func(*Base) {}), func(*Base) {}
+	hashed, ours := base(func(b *Base) { b.SHA256 = "ab" }), base(func(b *Base) { b.Version = 7 })
+	all := []Seen{
+		{PID: 1, At: place("docs"), Base: plain}, {PID: 2, At: place("docs/a%_"), Base: plain}, {PID: 3, At: place("Docs/a"), Base: hashed}, {PID: 4, At: place("docs/b"), Base: ours},
+		{PID: 5, At: place("docs2/a"), Base: plain}, {PID: 6, At: place("more/docs/a"), Base: plain}, {PID: 7, At: wire.Location{Connection: "c_2", Path: "docs/a"}, Base: plain}, {PID: 8},
+	}
+	unknown, weak := func(b *Base) { b.Unknown = true }, func(b *Base) { b.IsWeak = true }
+	for isBack, want := range map[bool][]func(*Base){true: {same, same, same, same, same, same, same}, false: {unknown, unknown, weak, same, same, same, same}} {
+		db.do(func(tx *sql.Tx) error { return SaveSeen(tx, all) })
+		db.do(func(tx *sql.Tx) error { _, err := Touched(tx, place("docs"), isBack); return err })
+		db.do(func(tx *sql.Tx) error {
+			got, _, err := ReadSeen(tx)
+			for i, change := range want {
+				is := *all[i].Base
+				if change(&is); !reflect.DeepEqual(*got[i].Base, is) {
+					t.Errorf("back %v: program %d has seen %+v, want %+v", isBack, all[i].PID, *got[i].Base, is)
+				}
+			}
+			if got[7].Base != nil {
+				t.Errorf("back %v: got %+v", isBack, got[7])
+			}
+			return err
+		})
+	}
+	for path, known := range map[string]*Base{"docs/c": plain, "docs/d": plain.InDoubt()} {
+		c := db.begin(path, plain, false)
+		db.do(func(tx *sql.Tx) error { _, err := Touched(tx, place("docs"), false); return err })
+		db.next(c, Beginning{Rebase: hashed, Known: known})
+		db.do(func(tx *sql.Tx) (err error) {
+			if c, err = Get(tx, c.N); c.Base.IsWeak != (path == "docs/c") || c.Base.Unknown {
+				t.Errorf("%s has the base %+v", path, c.Base)
+			}
+			return err
+		})
+	}
+}
+
 // A late NotBegun leaves alone what has begun since then.
 func TestNotBegunLater(t *testing.T) {
 	db := newTable(t)

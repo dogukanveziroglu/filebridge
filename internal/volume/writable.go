@@ -155,7 +155,7 @@ func (h *handle) looksElsewhere(ctx context.Context, was Reader) (Reader, error)
 	if err != nil {
 		return nil, err
 	}
-	r, err := w.view.Open(ctx, plain) // which looks whether it is the same one
+	r, err := w.view.open(ctx, plain, false) // which looks whether it is the same one
 	if err != nil {
 		return nil, err
 	}
@@ -452,7 +452,10 @@ func (w *writable) opensToRead(ctx context.Context, h *handle, file Node) error 
 		if err != nil {
 			return err
 		}
-		r, err := w.view.Open(ctx, plain)
+		if w.isStale(ctx, at, file) {
+			return errOtherFile
+		}
+		r, err := w.view.open(ctx, plain, false)
 		if err != nil {
 			return err
 		}
@@ -471,6 +474,17 @@ func (w *writable) opensToRead(ctx context.Context, h *handle, file Node) error 
 		return nil
 	}
 	return errTooBusy
+}
+
+// isStale reports whether a program has named a file that is not at its place any more, and what is there has the same size and the same time. For a moment, the
+// system can still believe in the name, and it would keep what is there now as the content of the other one.
+func (w *writable) isStale(ctx context.Context, at wire.Location, file Node) bool {
+	c := w.writes
+	_ = c.lockWith(ctx, folderOf(at))
+	defer c.mu.Unlock()
+	is, isThere := w.listedAt(at)
+	now := w.nodeAt(folderOf(at), "", is)
+	return isThere && now.Version == file.Version && now.File != file.File
 }
 
 // hasOpened notes which version of a file at the server a program has opened. The caller holds the lock.
@@ -1699,6 +1713,7 @@ func (w *writes) goAlong(from, to wire.Location) {
 func (w *writes) goesAway(at wire.Location) {
 	for h := range w.openAt(at) {
 		h.isGone, h.hasMoved = true, false
+		w.takes(h.node.File, false)
 	}
 }
 

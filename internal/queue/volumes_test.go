@@ -513,7 +513,7 @@ func TestStepAsksForLinks(t *testing.T) {
 }
 
 // People give a file another name in the window, delete it, or put another file in its place. The volumes hear where that was, and what is there now counts
-// as no file of ours any more: it can look like the one that a program has saved. Of a file with a new name nobody has to hear.
+// as no file of ours any more: it can look like the one that a program has saved. A file with a new name can look like one that somebody else has deleted.
 func TestVolumesHearOfStepsOfPeople(t *testing.T) {
 	for name, test := range map[string]struct {
 		does    func(p *programs) wire.Transfer
@@ -532,7 +532,7 @@ func TestVolumesHearOfStepsOfPeople(t *testing.T) {
 		}, []string{"docs/a"}, []string{"docs/b", "more/a"}},
 		"a new one": {func(p *programs) wire.Transfer {
 			return p.create(wire.Replace, at(there, "docs"), at(here, "new"))
-		}, nil, []string{"docs/a", "docs/b", "more/a"}},
+		}, []string{"docs/new"}, []string{"docs/a", "docs/b", "more/a"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -566,7 +566,7 @@ func TestVolumesHearOfStepsOfPeople(t *testing.T) {
 				defer p.mu.Unlock()
 				var touched []string
 				for _, is := range p.news {
-					if len(is.Gone) > 0 || len(is.Came) > 0 || len(is.Changes) > 0 || len(is.Touched) > 0 && is.When.Before(before) {
+					if len(is.Gone) > 0 || len(is.Came) > 0 || len(is.Changes) > 0 || len(is.Touched) > 0 && (is.When.Before(before) || is.IsNew != (name == "a new one")) {
 						t.Errorf("the volumes hear %+v", is)
 					}
 					for _, at := range is.Touched {

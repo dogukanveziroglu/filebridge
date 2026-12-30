@@ -31,5 +31,7 @@ type News struct {
 	// Touched are places where a step of people has put something else, or from which it has taken something. A server says only the size and the
 	// time of a file, so it can look like the one before.
 	Touched []wire.Location
+	IsBack  bool      // of Touched: it has come out of the trash, so it is the file that was there before, and what programs have seen of it is right
+	IsNew   bool      // of Touched: nothing was there, so it matters only if a program here has seen or has open what was there before
 	When    time.Time // for Gone, Came and Touched: after the step, and before anybody could know of it
 }

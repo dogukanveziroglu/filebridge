@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -42,8 +43,11 @@ type folder struct {
 	isInLine bool
 	sent     time.Time // zero as long as nobody was asked
 
-	*lines           // nil as long as there is no answer
-	before *lines    // the last ones, for what was found out about the files, and for what has gone since
+	*lines        // nil as long as there is no answer
+	before *lines // the last ones, for what was found out about the files, and for what has gone since
+	// others are names, as programs see them, under which people have put something else since the server was asked for the lines, and when. The lines say
+	// nothing about these. The lock of Common guards it.
+	others map[string]time.Time
 	err    error     // in place of the lines
 	until  time.Time // how long that counts
 
@@ -77,6 +81,29 @@ type lines struct {
 	keys      map[string]string // the names that programs see, by names.Key without case; nil until somebody asks, see spelled
 	// found is what an open has found out about a file, by the name that programs see.
 	found map[string]finding
+}
+
+// spelled returns the names that programs see by names.Key without case. The caller holds the lock of Common.
+func (l *lines) spelled() map[string]string {
+	if l.keys == nil {
+		l.keys = make(map[string]string, len(l.entries))
+		for i, e := range l.entries {
+			l.keys[names.Key(e.Name, true)] = l.shown[i]
+		}
+	}
+	return l.keys
+}
+
+// hasOther reports whether people have put something else under a name since the server was asked, or under any if it is empty. The caller holds the lock.
+func (l *folder) hasOther(name string) bool {
+	_, isOther := l.others[name]
+	return isOther || name == "" && len(l.others) > 0
+}
+
+// gets is for the lines that have come. The caller holds the lock.
+func (l *folder) gets(is *lines) {
+	l.lines = is
+	maps.DeleteFunc(l.others, func(_ string, when time.Time) bool { return when.Before(is.began) })
 }
 
 // isAfter reports whether the server was asked for these lines after it was asked for others. Both can be nil.
@@ -237,7 +264,7 @@ func (v *view) linesOf(ctx context.Context, dir Node, only, wanted string) (*lin
 	c, key := v.common, listKey{v, dir.Path, only}
 	c.mu.Lock()
 	l, now := c.lists[key], time.Now()
-	if l != nil && !l.isDone && l.before != nil && l.before.isGood(wanted, now) {
+	if l != nil && !l.isDone && l.before != nil && l.before.isGood(wanted, now) && !l.hasOther(wanted) {
 		// Somebody has asked for a name that is not in it, which is no reason to wait for everybody else.
 		is := l.before
 		c.mu.Unlock()
@@ -245,7 +272,7 @@ func (v *view) linesOf(ctx context.Context, dir Node, only, wanted string) (*lin
 	}
 	all := c.lists[listKey{v, dir.Path, ""}] // nil, l, or what it had before nobody might list it
 	if l != nil && l.isDone {
-		if l.err != nil && now.Before(l.until) || l.err == nil && l.isGood(wanted, now) && (all == nil || !all.known().isAfter(l.lines)) {
+		if l.err != nil && now.Before(l.until) || l.err == nil && l.isGood(wanted, now) && !l.hasOther(wanted) && (all == nil || !all.known().isAfter(l.lines)) {
 			c.recent.MoveToFront(l.spot)
 			c.mu.Unlock()
 			return l.result()
@@ -262,7 +289,7 @@ func (v *view) linesOf(ctx context.Context, dir Node, only, wanted string) (*lin
 	if l == nil || l.isDone || l.isInLine && l.isAlone || c.isLost(l.at, l.sent) {
 		next := &folder{job: newJob(), key: key, at: v.place(join(dir.Path, only)), epoch: c.epoch, isInLine: true}
 		if l != nil {
-			next.before = l.known()
+			next.before, next.others = l.known(), l.others
 			c.remove(l)
 		}
 		l = next
@@ -409,7 +436,7 @@ func (c *Common) arrives(l *folder, is *lines) {
 		if now != nil {
 			c.remove(now)
 		}
-		l = &folder{job: newJob(), key: l.key, at: l.at, epoch: l.epoch, before: l.known()}
+		l = &folder{job: newJob(), key: l.key, at: l.at, epoch: l.epoch, before: l.known(), others: l.others}
 		now = l
 	}
 	if l.before != nil {
@@ -420,7 +447,7 @@ func (c *Common) arrives(l *folder, is *lines) {
 		}
 		l.before = nil
 	}
-	l.lines = is
+	l.gets(is)
 	l.ends()
 	if now == l && c.epoch == l.epoch {
 		c.keep(l)

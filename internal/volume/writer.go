@@ -2,6 +2,7 @@ package volume
 
 import (
 	"cmp"
+	"container/list"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -11,6 +12,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -69,10 +71,14 @@ type writes struct {
 	ownSince time.Time
 	sent     map[wire.Location]map[string]sentFile
 	sendings int // how often something in sent has changed
-	// See numbers.go. touches are by the home of a place, order has these homes with the last one at the end, and turn is the highest one.
+	// See numbers.go. touches are by the home of a place, touched has these homes by their rank with the last one at the end, and turn is the highest one.
+	// taken are the numbers that nothing else gets, of files of a server that programs have given another name or have rewritten, and numbers has them in
+	// their order.
 	touches map[string]touch
-	order   []string
+	touched [2]*list.List
 	turn    int
+	taken   map[string]*list.Element
+	numbers *list.List
 	// forgotten has the folders whose lists do not count any more if they have begun before that.
 	forgotten []forgotten
 	leaving   []*leaving // what the queue is just deleting or giving another name, or was a moment ago, in the order in which it has begun, see hasLeft
@@ -97,7 +103,8 @@ func (c *Common) writing(with *Writing) *writes {
 		edits: map[int64]*edit{}, places: map[wire.Location]*edit{}, folders: map[wire.Location]map[string]bool{}, files: map[string]*edit{},
 		contents: map[int64]*edit{}, readers: map[string]map[*handle]bool{}, own: map[wire.Location]map[string]own{},
 		sent: map[wire.Location]map[string]sentFile{}, pairs: newPairs(), volumes: map[string]wire.Location{},
-		links: map[wire.Location]linkAnswer{}, made: map[pairKey]bool{}, touches: map[string]touch{},
+		links: map[wire.Location]linkAnswer{}, made: map[pairKey]bool{}, touches: map[string]touch{}, touched: [2]*list.List{list.New(), list.New()},
+		taken: map[string]*list.Element{}, numbers: list.New(),
 	}
 	w.stepping = newStepLock(w)
 	c.writes = w
@@ -201,6 +208,12 @@ func (e *edit) isShown() bool {
 // isOnlyHere reports whether the server has never had what programs find at the place of a change.
 func (e *edit) isOnlyHere() bool {
 	return e.isShown() && (e.row.Base == nil || e.row.State == wire.ChangeKept)
+}
+
+// isAsSent reports whether a server shows exactly what programs have open, because that was sent, and nothing else of it is left to send.
+func (e *edit) isAsSent(is wire.Entry) bool {
+	b := e.base
+	return !e.isShown() && b != nil && b.Version != 0 && !b.IsWeak && !b.Unknown && sentFile{SentFile: changes.SentFile{Base: *b}}.isIt(is)
 }
 
 // hasNoName reports whether a program has deleted the file. If one is just doing that and the row has gone, that is why, unless something else
@@ -352,9 +365,7 @@ func (w *writes) knows(all []*rowNow, isDeleted bool) {
 	for _, s := range all { // first all places become free, because one can have that of another by now
 		if e := w.edits[s.number]; e != nil && (!s.isThere || !s.HasPlace() || s.At != e.row.At) {
 			w.leavesPlace(e)
-			if s.isThere && s.HasPlace() {
-				w.takes(e.file, s.At)
-			} else {
+			if !s.isThere || !s.HasPlace() {
 				delete(w.edits, s.number)
 				e.isNameless = !e.isReplaced && (isDeleted || s.isThere && s.State == wire.ChangeDeleted)
 				if len(e.handles) == 0 { // its last program has left while the row went
@@ -453,25 +464,25 @@ func (w *writes) ready(ctx context.Context) error {
 		return nil
 	}
 	var now []*rowNow
-	var numbered []changes.Numbered
+	var numbers []string
 	var seen []changes.Seen
 	var unseen map[wire.Location]time.Time
 	err := w.with.DB.Read(ctx, func(tx *sql.Tx) (err error) {
 		if seen, unseen, err = changes.ReadSeen(tx); err != nil {
 			return err
 		}
-		if numbered, err = changes.Numbers(tx); err != nil {
+		if numbers, err = changes.Numbers(tx); err != nil {
 			return err
 		}
 		all, err := changes.All(tx)
 		if err != nil {
 			return err
 		}
-		numbers := make([]int64, len(all))
+		rows := make([]int64, len(all))
 		for i, c := range all {
-			numbers[i] = c.N
+			rows[i] = c.N
 		}
-		now, err = statesOf(tx, numbers)
+		now, err = statesOf(tx, rows)
 		return err
 	})
 	if err != nil {
@@ -480,7 +491,7 @@ func (w *writes) ready(ctx context.Context) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.pairs.loads(seen, unseen)
-	w.reserves(numbered)
+	w.reserves(numbers)
 	w.knows(now, false)
 	w.isReady.Store(true)
 	return nil
@@ -873,7 +884,9 @@ func (e *edit) write(ctx context.Context, h *handle, empties bool, do func(f spo
 		}
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		e.count++
+		if e.count++; !strings.HasPrefix(e.text, ours) {
+			w.rewrites(e.file)
+		}
 		e.isWeak = false
 		h.read, h.hasWritten = nil, true // from here on it goes by what it has written itself
 		e.size, e.at, e.text = e.f.Size(), new(e.f.Time()), fmt.Sprintf("%s.%d", textOf(e.n), e.count)
@@ -921,8 +934,8 @@ func (e *edit) begin(ctx context.Context, h *handle, empties, isDone bool) error
 			how.Rebase = &changes.Base{Size: e.base.Size, MTime: e.base.MTime, Unknown: true}
 		}
 	}
-	if e.row.Base != nil {
-		how.Sent = e.row.Base.Version
+	if how.Known = e.row.Base; how.Known != nil {
+		how.Sent = how.Known.Version
 	}
 	w.mu.Unlock()
 	var b changes.Begun

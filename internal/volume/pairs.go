@@ -72,6 +72,7 @@ type pair struct {
 	base changes.Base
 	// seen is what the server has said about it, if it is not ours. Its time can be only that of a list, see wire.Entry.Listed.
 	seen wire.Entry
+	when time.Time // when the program has opened or saved it
 }
 
 // isIt reports whether a program has seen the version that a server has.
@@ -114,7 +115,7 @@ func (p *pairs) sees(by Program, at wire.Location, is pair) {
 	if by == (Program{}) {
 		return
 	}
-	is.key = pairKey{p.keyOf(by), at}
+	is.key, is.when = pairKey{p.keyOf(by), at}, time.Now()
 	delete(p.warned, is.key)
 	delete(p.dropped, is.key)
 	if spot := p.known[is.key]; spot != nil {
@@ -167,6 +168,31 @@ func (p *pairs) forgets(by Program, at wire.Location) {
 	if spot := p.known[key]; spot != nil {
 		delete(p.known, key)
 		p.recent.Remove(spot)
+	}
+}
+
+// has reports whether a program has seen something at a place.
+func (p *pairs) has(at wire.Location) bool {
+	for spot := p.recent.Front(); spot != nil; spot = spot.Next() {
+		if spot.Value.(*pair).key.at == at {
+			return true
+		}
+	}
+	return false
+}
+
+// drops is for a place where something else can be since a moment that looks the same, or in it: nobody knows any more which of the two a program has
+// seen before. One of ours is known by its number.
+func (p *pairs) drops(at wire.Location, when time.Time) {
+	for spot := p.recent.Front(); spot != nil; {
+		is := spot.Value.(*pair)
+		here := spot
+		spot = spot.Next()
+		if is.key.at.Connection == at.Connection && isIn(is.key.at.Path, at.Path) && is.base.Version == 0 && is.when.Before(when) {
+			p.recent.Remove(here)
+			delete(p.known, is.key)
+			p.dropped[is.key] = true
+		}
 	}
 }
 

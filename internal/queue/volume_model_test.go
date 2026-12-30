@@ -354,7 +354,11 @@ func (m *volumeModel) cutsOff(path string, t *modelThing) {
 		return
 	}
 	m.disk = m.disk.without(path) // but a program can have given it the name of another file
-	if slices.ContainsFunc(m.steps, func(s *modelStep) bool { return s.visit != nil && s.paths[0] == path }) {
+	if i := slices.IndexFunc(m.steps, func(s *modelStep) bool { return s.visit != nil && s.paths[0] == path }); i >= 0 {
+		if s := m.steps[i]; s.visit.count == -1 { // as in a dispute: without what the program was writing, that of somebody else has the place
+			s.visit.is.number = ""
+			m.disk, m.steps = m.disk.with(path, s.visit.is), slices.Delete(m.steps, i, i+1)
+		}
 		return // and what somebody else has saved is known already
 	}
 	m.files.set(func() {

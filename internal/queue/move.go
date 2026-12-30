@@ -1285,7 +1285,7 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 				err = errStale
 			}
 		default:
-			news, err = byPeople(tx, u.Source, u.Target)
+			news, err = byPeople(tx, isInTrash(u.Source.Path), u.Source, u.Target)
 		}
 		return err
 	})

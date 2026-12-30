@@ -644,7 +644,7 @@ func (s *Service) replaced(r *run, u upload, kept Kept, settled []statement) {
 				return err
 			}
 		}
-		if news, err = byPeople(tx, u.Target); err != nil {
+		if news, err = byPeople(tx, false, u.Target); err != nil {
 			return err
 		}
 		return exec(tx, append(settled, named(u, *u.receipt)...)...)

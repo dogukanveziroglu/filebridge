@@ -431,7 +431,16 @@ func (r *reader) knows(now wire.Entry) {
 }
 
 // Open implements View.
-func (v *view) Open(ctx context.Context, file Node) (Reader, error) { return v.open(ctx, file, false) }
+func (v *view) Open(ctx context.Context, file Node) (Reader, error) {
+	c := v.common
+	c.mu.Lock()
+	isStale := v.numbered(file).File != file.File // see writable.isStale
+	c.mu.Unlock()
+	if isStale {
+		return nil, errOtherFile
+	}
+	return v.open(ctx, file, false)
+}
 
 // open is Open. With isAlone, everything comes from the server from now on, and not from a stream that somebody has begun before.
 func (v *view) open(ctx context.Context, file Node, isAlone bool) (opened Reader, err error) {

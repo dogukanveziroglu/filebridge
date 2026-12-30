@@ -830,14 +830,14 @@ func (p *changingPlaces) script(round int) string {
 	if p.random.IntN(2) == 0 {
 		say("cat %s", all)
 	}
-	isOpen := false
+	isOpen, isWriting := false, false
 	for number := range 8 {
 		if p.random.IntN(4) == 0 {
 			say("sleep 1.1") // the system has forgotten all names by then
 		}
 		one, two := p.names[p.random.IntN(len(p.names))], p.names[p.random.IntN(len(p.names))]
 		both := fmt.Sprintf("[ ! -e %s ] || [ %s = %s ]", one, one, two)
-		switch p.random.IntN(12) {
+		switch p.random.IntN(13) {
 		case 0, 1, 2:
 			say("%s || [ ! -e %s ] || { mv %s t; mv %s %s; mv t %s; }", both, two, one, two, one, two)
 		case 3:
@@ -857,6 +857,12 @@ func (p *changingPlaces) script(round int) string {
 				say("[ -e %s ] || sh -c 'echo new >%s'; exec 3<%s", one, one, one)
 			} else {
 				say("echo open; cat <&3; exec 3<&-")
+			}
+		case 10: // and writes to it when it can have another name, or none
+			if isWriting = !isWriting; isWriting {
+				say("[ -e %s ] || sh -c 'echo new >%s'; exec 4>>%s", one, one, one)
+			} else {
+				say("echo late %d >&4; exec 4>&-", number)
 			}
 		default:
 			say("cat %s %s", one, two)

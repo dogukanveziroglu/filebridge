@@ -87,6 +87,23 @@ type Base struct {
 	Mode fs.FileMode
 }
 
+// InDoubt is the base after a step of people at its place: what is there now can have the same size and the same time. If somebody has read the content,
+// that decides, and otherwise everything at the server is another version. b can be nil.
+func (b *Base) InDoubt() *Base {
+	if b == nil {
+		return nil
+	}
+	is := *b
+	if is.SHA256 != "" {
+		is.IsWeak = true
+	} else {
+		is.Unknown = true
+	}
+	return &is
+}
+
+func (b *Base) isInDoubt() bool { return b != nil && (b.IsWeak || b.Unknown) }
+
 // Version is a file in the spool.
 type Version struct {
 	N        int64
@@ -129,6 +146,8 @@ type Beginning struct {
 	// change since the caller has looked: the program goes on with that. Sent is as in Thing.
 	Rebase *Base
 	Sent   int64
+	// Known is the base of the change as the core knows it. If a step of people has put that in doubt since, Rebase is in doubt too.
+	Known *Base
 }
 
 // Begun is a version that begins. From is the one whose content it needs before the first write: 0 for none, and the same number if it
@@ -219,17 +238,9 @@ func ByID(tx *sql.Tx, id string) (Change, error) {
 // All returns every change, the oldest first, also those that no program has written to.
 func All(tx *sql.Tx) ([]Change, error) { return find(tx, "1 ORDER BY n") }
 
-// Numbered is a file that programs have changed, and its number.
-type Numbered struct {
-	At   wire.Location // nowhere if it has no place
-	File string
-}
-
-// Numbers returns the number of every change, and of every file that is remembered because the server has it from us.
-func Numbers(tx *sql.Tx) ([]Numbered, error) {
-	return list(tx, func(row scanner) (is Numbered, err error) {
-		return is, row.Scan(&is.At.Connection, &is.At.Path, &is.File)
-	}, "SELECT connection, path, file FROM sent UNION SELECT iif("+placed+", connection, ''), iif("+placed+", path, ''), file FROM changes")
+// Numbers returns the File of every change, and of every file that is remembered because the server has it from us.
+func Numbers(tx *sql.Tx) ([]string, error) {
+	return list(tx, func(row scanner) (file string, err error) { return file, row.Scan(&file) }, "SELECT file FROM sent UNION SELECT file FROM changes")
 }
 
 // At returns the change that has exactly this place.
@@ -435,7 +446,10 @@ func Next(tx *sql.Tx, change int64, how Beginning, now time.Time) (b Begun, err 
 		}
 	}
 	if how.Rebase != nil && c.Whole == 0 && !c.IsSentSince(how.Sent) {
-		c.Base = how.Rebase
+		isTouched := c.Base.isInDoubt() && !how.Known.isInDoubt()
+		if c.Base = how.Rebase; isTouched {
+			c.Base = c.Base.InDoubt()
+		}
 	}
 	unneeded := int64(0)
 	switch {

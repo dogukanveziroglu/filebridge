@@ -285,16 +285,17 @@ func (s *Service) report(news changes.News) {
 }
 
 // byPeople is for the end of a step that people wanted. It belongs into the transaction that writes that down, and the volumes hear of it after that.
-func byPeople(tx *sql.Tx, places ...wire.Location) (news changes.News, err error) {
-	news.When = time.Now()
+func byPeople(tx *sql.Tx, isBack bool, places ...wire.Location) (news changes.News, err error) {
+	news.IsBack, news.When = isBack, time.Now()
 	for _, at := range places {
 		if isInTrash(at.Path) { // which programs do not see
 			continue
 		}
-		if err := changes.Touched(tx, at); err != nil {
+		touched, err := changes.Touched(tx, at, isBack)
+		if err != nil {
 			return news, err
 		}
-		news.Touched = append(news.Touched, at)
+		news.Touched, news.Changes = append(news.Touched, at), append(news.Changes, touched...)
 	}
 	return news, nil
 }

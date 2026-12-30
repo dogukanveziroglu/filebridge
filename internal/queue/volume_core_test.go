@@ -3,9 +3,11 @@ package queue
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -529,6 +531,137 @@ func TestVolumeKnowsItsFileAfterALateRename(t *testing.T) {
 			t.Errorf("it is %+v, and before it was %+v", now, before)
 		}
 	})
+}
+
+// A program has a file open or has read it, and people put another one in its place that has the same size and the same time, as two files from an archive
+// have them. Nothing at the server tells the two apart, and what the program saves then replaces the new one not without a word. But if people have only
+// given the file another name and then its own again, or have put it back from the trash, the program goes on with it.
+func TestVolumeReplacesNothingThatPeopleHaveBrought(t *testing.T) {
+	packed := time.Date(1999, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, program := range []string{
+		"has it open", "has saved it and has it open", "has saved it", "has read it", "has read it in the last engine", "writes meanwhile",
+	} {
+		for people, isOther := range map[string]bool{
+			"replace it": true, "delete it, and bring another one": true, "copy another one there": true, "move it away and back": false, "put it back": false,
+		} {
+			if hasRead := strings.HasPrefix(program, "has read it"); !isOther && hasRead != (people == "put it back") {
+				continue // nobody has compared what a program has only read, so in doubt it is another one, and an open file that was deleted has no name
+			}
+			t.Run(program+", people "+people, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					b, v := coreBench(t)
+					time.Sleep(time.Hour)
+					puts := func(connection, path, text string) {
+						b.put(connection, path, text)
+						b.files.set(func() { b.files.servers[connection].files[path].mtime = packed })
+					}
+					puts(there, "e/a", "mine")
+					puts(there, "d/a", "new!")
+					puts(here, "a", "new!")
+					by := volume.Program{PID: 7, Start: time.Now()}
+					opens := func(how volume.Access) volume.File {
+						f, err := v.OpenFor(t.Context(), b.looks(v, "e", "a"), how, by)
+						if err != nil {
+							t.Fatal(err)
+						}
+						return f
+					}
+					writes := func(f volume.File, text string, at int64) {
+						if _, _, err := f.Write(t.Context(), []byte(text), at); err != nil {
+							t.Fatal(err)
+						}
+					}
+					var f volume.File
+					switch program {
+					case "has read it":
+						f = opens(volume.Access{})
+						if text, err := contentOf(t.Context(), f); err != nil || text != "mine" {
+							t.Fatalf("it reads %q, %v", text, err)
+						}
+						f.Close()
+					case "has read it in the last engine":
+						seen := []changes.Seen{{PID: by.PID, Start: by.Start, At: at(there, "e/a"), Base: &changes.Base{Size: 4, MTime: &packed}}}
+						if err := b.db.WriteTogether(func(tx *sql.Tx) error { return changes.SaveSeen(tx, seen) }); err != nil {
+							t.Fatal(err)
+						}
+					case "has saved it", "has saved it and has it open":
+						f = opens(volume.Access{Write: true, Empty: true})
+						writes(f, "mine", 0)
+						if err := f.SetTime(t.Context(), packed); err != nil {
+							t.Fatal(err)
+						}
+						f.Close()
+						if program == "has saved it" {
+							break
+						}
+						time.Sleep(time.Minute)
+						fallthrough
+					default:
+						f = opens(volume.Access{Write: true})
+						if text, err := contentOf(t.Context(), f); err != nil || text != "mine" {
+							t.Fatalf("it reads %q, %v", text, err)
+						}
+					}
+					time.Sleep(time.Minute)
+					moves := func(from, to string) {
+						if program == "writes meanwhile" && to == "e" {
+							b.once("after move "+there+":"+from, func() { writes(f, "+", 4) })
+						}
+						b.finish(b.move(at(there, to), at(there, from)).ID)
+					}
+					switch people {
+					case "replace it":
+						if program == "writes meanwhile" {
+							b.once("after replace "+there+":e/a", func() { writes(f, "+", 4) })
+						}
+						b.finish(b.create(wire.Replace, at(there, "e"), at(here, "a")).ID)
+					case "copy another one there": // after somebody else has deleted it
+						b.files.set(func() { delete(b.files.servers[there].files, "e/a") })
+						if program == "writes meanwhile" {
+							b.once("after upload "+there+":e/a", func() { writes(f, "+", 4) })
+						}
+						b.finish(b.create(wire.KeepBoth, at(there, "e"), at(here, "a")).ID)
+					case "move it away and back":
+						b.finish(b.remove(at(there, "d/a")).ID)
+						moves("e/a", "d")
+						moves("d/a", "e")
+					case "put it back": // from the trash, after another program has deleted it
+						folder, err := v.Look(t.Context(), v.Root(), "e")
+						if err == nil {
+							err = v.Remove(t.Context(), folder, "a", volume.Program{PID: 8, Start: time.Now()})
+						}
+						if err != nil {
+							t.Fatal(err)
+						}
+						b.finish(b.restoreOne("e/a").ID)
+					default:
+						b.finish(b.remove(at(there, "e/a")).ID)
+						moves("d/a", "e")
+					}
+					switch program {
+					case "writes meanwhile":
+						if all := b.atServer("e"); len(all) != 1 {
+							t.Errorf("the server has %q", all)
+						}
+					case "has read it", "has read it in the last engine", "has saved it":
+						f = opens(volume.Access{Write: true, Empty: true})
+						writes(f, "mine+", 0)
+					default:
+						writes(f, "+", 4)
+					}
+					f.Close()
+					time.Sleep(time.Hour)
+					all := b.atServer("e")
+					switch {
+					case !isOther && (len(all) != 1 || all["a"] != "mine+"):
+						t.Errorf("the server has %q, and nobody has changed the file", all)
+					case isOther && (len(all) != 2 || all["a"] != "new!" || !slices.Contains(slices.Collect(maps.Values(all)), "mine+")):
+						t.Errorf("the server has %q", all)
+					}
+				})
+			})
+		}
+	}
 }
 
 // looks returns a file in a folder of a volume.

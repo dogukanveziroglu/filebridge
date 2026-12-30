@@ -377,6 +377,10 @@ func (w *writable) nodeAt(folder wire.Location, dir string, is known) Node {
 		n.File, n.MTime, n.Version = f.File, new(f.Shown), f.text
 		return n
 	}
+	if e := c.places[at]; e != nil && e.isAsSent(is.Entry) { // the table has only the last ones, and a program can have one of those before open
+		n.File, n.MTime, n.Version = e.file, e.at, e.text
+		return n
+	}
 	n.File = c.numberOf(at, n.Version)
 	return n
 }
@@ -652,12 +656,6 @@ func (w *writable) spelled(folder Node, l *lines, name string, except string) st
 	c, at := w.writes, w.place(folder.Path)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if l != nil && l.keys == nil {
-		l.keys = make(map[string]string, len(l.entries))
-		for i, e := range l.entries {
-			l.keys[names.Key(e.Name, true)] = l.shown[i]
-		}
-	}
 	is := func(other string) bool { return other != name && other != except && names.Key(other, true) == key }
 	for other := range c.folders[at] {
 		if is(other) {
@@ -670,7 +668,7 @@ func (w *writable) spelled(folder Node, l *lines, name string, except string) st
 		}
 	}
 	if l != nil {
-		if shown, isThere := l.keys[key]; isThere {
+		if shown, isThere := l.spelled()[key]; isThere {
 			other := l.entries[l.by[shown]].Name
 			if _, isStill := c.at(at, l, shown, other); isStill && is(other) {
 				return other
