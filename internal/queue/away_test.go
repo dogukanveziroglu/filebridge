@@ -1300,9 +1300,11 @@ func TestProgramChangesTheModeOfAFileThatGoes(t *testing.T) {
 		var isLate atomic.Bool
 		isLate.Store(true)
 		p.files.set(func() {
-			p.files.hook = func(context.Context, string) error {
+			p.files.hook = func(_ context.Context, call string) error {
 				if isLate.Swap(false) {
 					time.Sleep(5 * time.Second)
+				} else if strings.HasPrefix(call, "upload ") {
+					time.Sleep(10 * time.Second) // or it could have come before the program has its answer
 				}
 				return nil
 			}

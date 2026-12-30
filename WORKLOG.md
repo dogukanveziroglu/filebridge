@@ -1166,3 +1166,15 @@
 - `TestVolumeOfAnEngineKilledWhileProgramsSave`: a program needed half a second to start, and the engine had unmounted the folder by then. With all rights, as in this test, it saved in the empty folder below for ever. Everybody else gets "Permission denied" there.
 - **Done:** the check allows one late copy in the trash, and the program ends if its folder is no mount. Both failures were made on purpose first, and are gone.
 - **Files:** `internal/acceptance/{objectfaults,volumewriting}_test.go`
+
+## 2026-12-30 14:22 — What the reviews of the changing connections have found
+- **Connections:**
+  - A new API key or passphrase of a Storj connection makes another access grant, and nobody was asked about what still waits there. The question comes now, as for a grant that somebody enters.
+  - Whoever was just opening a connection while a change of it was being saved could get "the server did not answer in time". Now they open it once more, as it is by then.
+  - The question before a connection leads elsewhere left out files that were deleted before they were sent, although people can put them back. An address with a password in it now needs the same `where` as a password.
+  - A sign-in whose connection was only found by its name deletes nothing any more: it says that the old connection is still there.
+- **In the screens:** a connection whose secret address changes counts as one that leads elsewhere. A dialog for another name closes then, and a question that is still open starts nothing at the new place.
+- **Mounted folders:** right after a rename of a folder, a second program that opened a file there to write to it could get a file of its own, so the first one did not see what it wrote. That was one run in 200 of `TestVolumeOpenFiles`, and none in 1,400 now.
+- **Tests:** in `TestProgramChangesTheModeOfAFileThatGoes`, the copy could be over before the program looked. It is on its way now for certain.
+- **Result:** each correction has a test that fails without it.
+- **Files:** `internal/connection/change.go`, `internal/rcl/{open,storage}.go`, `internal/engine/core.go`, `internal/volume/{writable,overlay}.go`, `cmd/filebridge/change.go`, `ui/src/screens/{connections,files}/`

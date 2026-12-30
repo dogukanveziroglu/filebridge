@@ -138,6 +138,41 @@ func TestWriteAppendAtOnce(t *testing.T) {
 	})
 }
 
+// The news of a rename make memory forget what we have sent into a folder. They can come between the look of a program and its open. The file is
+// still ours then, and stays one file for all who have it open.
+func TestWriteOpenWhenMemoryHasForgotten(t *testing.T) {
+	writeTest(t, func(t *testing.T, b *writeBench) {
+		b.put("docs/", "")
+		b.saves(program(1), "docs/a.txt", "one")
+		time.Sleep(changes.Settle)
+		b.is("sent", b.send(), []string{"docs/a.txt"})
+		w := b.common.writes
+		forgets := func() {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			w.forgetsBelow(wire.Location{Connection: "c_1", Path: "docs"}, true)
+		}
+		opens := func(by Program) File {
+			t.Helper()
+			forgets() // so the version is that of the table, which does not know how often a program has written
+			n := b.mustFind("docs/a.txt")
+			forgets()
+			f, err := b.OpenFor(t.Context(), n, toChange, by)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return f
+		}
+		first, second := opens(program(1)), opens(program(2))
+		b.writes(second, "two", 0)
+		if got, err := b.all(first); err != nil || got != "two" {
+			t.Errorf("the other program reads %q, %v", got, err)
+		}
+		b.closes(first)
+		b.closes(second)
+	})
+}
+
 // A program is killed in the middle of a file, and the disk is slow in the moment in which the half goes aside. Whoever opens the file just
 // then waits for that, and gets the good one and no error.
 func TestWriteOpenWhileHalfAFileGoesAside(t *testing.T) {
