@@ -16,6 +16,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/testaccess"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -44,7 +45,7 @@ func newFaultySceneIn(t testing.TB, to *target, f *faults, seals password) *scen
 	}
 	s := newSceneIn(t, to, seals)
 	f.closed = s.onDisk("")
-	t.Cleanup(func() { _ = os.Chmod(f.closed, 0o700) }) // or nobody could delete it
+	t.Cleanup(func() { _ = testaccess.Unshut(f.closed) }) // or nobody could delete it
 	return s
 }
 
@@ -731,7 +732,7 @@ func TestReplaceBesideAnotherSpelling(t *testing.T) {
 		"without a fault": {}, "first answer": {renames: map[int]fate{1: mute}}, "second answer": {renames: map[int]fate{2: mute}},
 		"second rename": {renames: map[int]fate{2: lost}}, "stopped": {isStopped: true}, "refused": {refuse: []int{2}},
 	} {
-		if system.GOOS == "darwin" {
+		if system.GOOS == "darwin" || system.GOOS == "windows" {
 			break // the disk cannot have both names
 		}
 		f := &faults{renames: test.renames, refuse: test.refuse}

@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -498,6 +499,9 @@ func TestPathOnDisk(t *testing.T) {
 		}
 		if err := hiddenByLocal(f, "a:c"); err != nil {
 			t.Error(err)
+		}
+		if runtime.GOOS == "windows" { // which says that nothing is below a file
+			return nil
 		}
 		err := hiddenByLocal(f, "file/below") // the system says neither yes nor no
 		if e := wantCode(t, err, wire.CodeRemoteError); !strings.Contains(e.Message, "cannot tell") {

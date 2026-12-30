@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -271,7 +272,7 @@ func TestTexts(t *testing.T) {
 			}
 		}
 		want := map[string]string{
-			"home":      `the folder "/home" could not be read completely: one file cannot be read`,
+			"home":      `the folder "` + names.OnThisComputer("home") + `" could not be read completely: one file cannot be read`,
 			"home/link": `"link" is a symbolic link, and only files and folders can be copied; to copy what it leads to, choose that itself, or write a / after the name of the link on the command line`,
 			"home/pipe": `"pipe" is neither a file nor a folder, and only files and folders can be copied`,
 		}
@@ -280,7 +281,7 @@ func TestTexts(t *testing.T) {
 		}
 		// Nobody knows yet that it is a file.
 		_, err := b.Create(t.Context(), wire.NewTransfer{Sources: wire.Sources(at(here, "home/a")), Target: new(at(here, "home/a"))})
-		if e := wantCode(t, err, wire.CodeBadRequest); e.Message != `"/home/a" cannot be copied into itself` {
+		if e := wantCode(t, err, wire.CodeBadRequest); e.Message != `"`+names.OnThisComputer("home/a")+`" cannot be copied into itself` {
 			t.Errorf("got %q", e.Message)
 		}
 		// The target is a file, so it is not called a folder.

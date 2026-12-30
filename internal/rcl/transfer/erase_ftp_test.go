@@ -204,6 +204,7 @@ func (n ftpNews) want(t testing.TB, gone int64, names ...string) {
 }
 
 func TestEraseOnFTP(t *testing.T) {
+	needsDiskOfUnix(t)
 	t.Parallel()
 	everyFTP(t, func(t *testing.T, to *target, _ string) {
 		files := New(runtime)
@@ -650,6 +651,7 @@ func TestEraseOnFTPBelowALink(t *testing.T) {
 // Entries of the list can seem to be inside of a thing although the way to them leads through a link. What is
 // behind that stays, so the caller hears of each link before anything of the thing is gone.
 func TestEraseOnFTPTellsOfLinks(t *testing.T) {
+	needsDiskOfUnix(t)
 	t.Parallel()
 	const trash = ".filebridge-trash/2026-12-24_100000_a"
 	test := func(t *testing.T, to *target, areAbsolute bool) {
@@ -713,6 +715,7 @@ func TestEraseOnFTPTellsOfLinks(t *testing.T) {
 // rclone shows a space at the end of a name that has another character on the server. So the place in Holds has to be
 // translated too, and the user hears the name that the list has.
 func TestEraseOnFTPTellsOfLinksBehindOddNames(t *testing.T) {
+	needsDiskOfUnix(t)
 	t.Parallel()
 	const trash = ".filebridge-trash/2026-12-24_100000_a"
 	everyFTP(t, func(t *testing.T, to *target, _ string) {
@@ -791,6 +794,7 @@ func TestEraseOnFTPTellsOfLinksThatCannotBeOpened(t *testing.T) {
 // The server does not open a folder on the way, but a list shows it. So a link can be in it, and nobody may say that there is
 // none.
 func TestEraseOnFTPWithAClosedFolderOnTheWay(t *testing.T) {
+	needsDiskOfUnix(t)
 	t.Parallel()
 	const trash = ".filebridge-trash/2026-12-24_100000_a"
 	fill := func(t *testing.T, to *target) queue.Erase {
@@ -1390,6 +1394,7 @@ func TestEraseOnFTPLooksForTheFolderLast(t *testing.T) {
 
 // Ask deletes nothing, and says only what is gone.
 func TestAskAboutAnEraseOnFTP(t *testing.T) {
+	needsDiskOfUnix(t)
 	t.Parallel()
 	everyFTP(t, func(t *testing.T, to *target, _ string) {
 		files := New(runtime)
@@ -1597,6 +1602,7 @@ func TestEraseOnFTPStops(t *testing.T) {
 
 // What cannot be deleted stays, the rest goes, and the reason names it. The next try goes on.
 func TestEraseOnFTPNamesWhatStays(t *testing.T) {
+	needsDiskOfUnix(t)
 	t.Parallel()
 	for name, config := range ftpKinds {
 		t.Run(name, func(t *testing.T) {
@@ -1713,6 +1719,7 @@ func TestEraseOnFTPKeepsLockedFolders(t *testing.T) {
 // Links are in the place of the folder in which a thing is deleted, or somebody makes one there right before
 // the engine does. What they lead to stays as it is, also its rights.
 func TestEraseOnFTPWorksInNoOtherFolder(t *testing.T) {
+	needsDiskOfUnix(t)
 	t.Parallel()
 	test := func(t *testing.T, to *target, prepare func(work string)) {
 		files := New(runtime)
@@ -1785,6 +1792,7 @@ func TestEraseOnRealProFTPDWithAHiddenLink(t *testing.T) {
 
 // Nobody else can put a link into the folder in which a thing is deleted.
 func TestEraseOnFTPInAFolderOfItsOwn(t *testing.T) {
+	needsDiskOfUnix(t)
 	t.Parallel()
 	for name, config := range ftpKinds {
 		t.Run(name, func(t *testing.T) {
@@ -2434,6 +2442,7 @@ func TestEraseOnFTPNotNow(t *testing.T) {
 
 // The byte 0xff cannot be sent, and is a letter in names from old computers. Only what has it stays.
 func TestEraseOnFTPWithNamesThatCannotBeSent(t *testing.T) {
+	needsDiskOfUnix(t)
 	if system.GOOS == "darwin" {
 		t.Skip("the disks of a Mac take only names in UTF-8")
 	}
@@ -2490,6 +2499,7 @@ func TestEraseOnFTPNamesWhatStaysHidden(t *testing.T) {
 
 // The arrow in the list of a link can be a part of its name. The one that is chosen goes, the other one stays.
 func TestEraseOnFTPWithArrows(t *testing.T) {
+	needsDiskOfUnix(t)
 	t.Parallel()
 	everyFTP(t, func(t *testing.T, to *target, _ string) {
 		files := New(runtime)
@@ -2522,6 +2532,7 @@ func TestEraseOnFTPWithArrows(t *testing.T) {
 
 // An empty folder that nobody may write into can be deleted, but not moved.
 func TestEraseOnFTPDeletesClosedEmptyFolders(t *testing.T) {
+	needsDiskOfUnix(t)
 	t.Parallel()
 	everyFTP(t, func(t *testing.T, to *target, _ string) {
 		opensFolders(t, to)
@@ -2730,6 +2741,7 @@ func TestEraseOnFTPAfterARestartOfTheServer(t *testing.T) {
 // The path of the trash has everything that a server could take for something else, and only one connection
 // is allowed.
 func TestEraseOnFTPInAnOddFolder(t *testing.T) {
+	needsDiskOfUnix(t)
 	t.Parallel()
 	for name, config := range ftpKinds {
 		t.Run(name, func(t *testing.T) {

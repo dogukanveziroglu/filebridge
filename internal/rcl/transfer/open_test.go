@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	system "runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -922,6 +923,7 @@ func TestFileFrom1970IsAnotherOne(t *testing.T) {
 
 // chunker and compress ask for the later parts of a file while somebody reads it, by a name that another file can have by then.
 func TestFileIsReplacedWhileItsPartsAreRead(t *testing.T) {
+	needsDiskOfUnix(t)
 	t.Parallel()
 	const size = 4 << 20
 	old, other := strings.Repeat("old\n", size/4), strings.Repeat("NEW\n", size/4)
@@ -1232,9 +1234,18 @@ func TestLongerFileThatIsNoLog(t *testing.T) {
 	wantCode(t, err, wire.CodeChanged)
 }
 
+// onlyWhereOpenFilesCanGo skips a test on Windows: its server is on this computer, where nobody can replace or delete a file that is open.
+func onlyWhereOpenFilesCanGo(t *testing.T) {
+	t.Helper()
+	if system.GOOS == "windows" {
+		t.Skip("nobody can replace or delete a file here that is open")
+	}
+}
+
 // Many servers look for the name once more when they are asked about an open file, such as all that are made with this package sftp. If somebody has just
 // replaced it, they describe the new file, and the open one is still the old one. Nobody may get its content for the new one.
 func TestFileThatIsReplacedWhileItIsOpened(t *testing.T) {
+	onlyWhereOpenFilesCanGo(t)
 	t.Parallel()
 	for _, before := range []int{100, 2*volume.FirstPart + 5} {
 		for name, after := range map[string]int{"longer": before + 7, "much longer": before + 3*volume.FirstPart, "shorter": before - 7, "same size": before, "empty": 0} {
@@ -1286,6 +1297,7 @@ func TestFileThatIsReplacedWhileItIsOpened(t *testing.T) {
 // The same if it is replaced twice in that moment. The second answer about the open file is about the third one then, which seems to be the second one with
 // something added.
 func TestFileThatIsReplacedTwiceWhileItIsOpened(t *testing.T) {
+	onlyWhereOpenFilesCanGo(t)
 	t.Parallel()
 	for _, sizes := range [][3]int{{500, 1, 700}, {500, 1, 300}, {500, 1, 500}, {200_000, 1, 300_000}, {200_000, 1, 100_000}, {500, 0, 700}, {30_000, 10_000, 20_000}} {
 		t.Run(fmt.Sprint(sizes), func(t *testing.T) {
@@ -1333,6 +1345,7 @@ func TestFileThatIsReplacedTwiceWhileItIsOpened(t *testing.T) {
 
 // A program saves a file by deleting it first, and the name is back a moment later. Whoever opens it in between hears that it is gone, or another one.
 func TestFileThatIsAwayForAMoment(t *testing.T) {
+	onlyWhereOpenFilesCanGo(t)
 	t.Parallel()
 	for _, size := range []int{100, 2 * volume.FirstPart} {
 		for away := 1; away <= 5; away++ { // looks at the file
@@ -1493,10 +1506,14 @@ func TestReadWhileOthersReplace(t *testing.T) {
 				texts.Store(text, true)
 				at.write("new", text)
 				// Without a time of their own, two of them could be one version for a server that only knows seconds.
-				if err := errors.Join(
-					os.Chtimes(filepath.Join(at.root, "new"), time.Time{}, time.Unix(begin+int64(number), 0)),
-					os.Rename(filepath.Join(at.root, "new"), filepath.Join(at.root, "file")),
-				); err != nil {
+				err := os.Chtimes(filepath.Join(at.root, "new"), time.Time{}, time.Unix(begin+int64(number), 0))
+				rename := func() error { return os.Rename(filepath.Join(at.root, "new"), filepath.Join(at.root, "file")) }
+				if err = errors.Join(err, rename()); system.GOOS == "windows" { // which refuses it as long as somebody has the old one open
+					for end := time.Now().Add(20 * time.Second); err != nil && time.Now().Before(end); err = rename() {
+						time.Sleep(time.Millisecond)
+					}
+				}
+				if err != nil {
 					t.Error(err)
 				}
 			}

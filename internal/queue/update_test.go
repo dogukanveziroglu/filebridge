@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -1131,7 +1132,7 @@ func TestChosenFileThatCannotBeRead(t *testing.T) {
 				}
 				return
 			}
-			if len(failed) != 2 || failed[""] != `"d/f" goes to the same place and comes first, but it could not be read, so "/f" was left out` {
+			if len(failed) != 2 || failed[""] != `"d/f" goes to the same place and comes first, but it could not be read, so "`+names.OnThisComputer("f")+`" was left out` {
 				t.Errorf("got %q", failed)
 			}
 			if _, err := b.Retry(t.Context(), tr.ID); err != nil {

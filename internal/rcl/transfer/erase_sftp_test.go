@@ -35,6 +35,15 @@ func needsLinks(t *testing.T) {
 	}
 }
 
+// needsDiskOfUnix skips a test of which the server has the disk of this computer, but would have that of a Unix elsewhere. On Windows, no name
+// can have a > or a ", a mode closes nothing, a link to a folder is deleted as a folder is, and nobody can rename what somebody has open.
+func needsDiskOfUnix(t *testing.T) {
+	t.Helper()
+	if system.GOOS == "windows" {
+		t.Skip("the server of this test needs the names, the modes and the links of a disk of Unix")
+	}
+}
+
 // wantReason fails unless a thing has ended with a code and with a part of a text.
 func (n *news) wantReason(t testing.TB, name string, code wire.Code, part string) {
 	t.Helper()

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -51,6 +52,9 @@ func diskOf(s *fakeStore, id string) string {
 
 // rclone finds what the reference means: with the root of the connection below, through lenses, and with names that look like something else.
 func TestWritten(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no name there can have a : or a quote, and TestUnionOnTwoDrives tries the rest")
+	}
 	r, s := testRuntime(t, nil)
 	home := os.Getenv("HOME")
 	root := t.TempDir()
@@ -70,7 +74,7 @@ func TestWritten(t *testing.T) {
 	}
 	s.lensOn("c_alias", "alias", on("c_nas", "a b"))
 	s.lensOn("c_combine", "combine", wire.Reference{Connection: "c_nas", Path: "say \"no\"", Name: "said it"}, wire.Reference{Connection: "c_home", Name: "home"})
-	s.lensOn("c_union", "union", on("c_nas", "two:ro"), on("c_disk", "x=y"), on("c_alias", ""), on("c_combine", "said it"), on(wire.LocalID, filepath.Join(home, "docs")[1:]),
+	s.lensOn("c_union", "union", on("c_nas", "two:ro"), on("c_disk", "x=y"), on("c_alias", ""), on("c_combine", "said it"), on(wire.LocalID, inBuiltIn(filepath.Join(home, "docs"))),
 		on("c_nas", "AC‛／DC"), on("c_none", "Guns ‛／ Roses"))
 	l, err := r.List(t.Context(), "c_union", "")
 	if err != nil || !l.Complete || listed(l) != "file a.txt, file b.txt, file c.txt, file d.txt, file f.txt, file g.txt, file home.txt" {
@@ -141,8 +145,8 @@ func TestUnionSaysWhatIsMissing(t *testing.T) {
 	if l, err := r.List(t.Context(), "c_small", ""); err != nil || !l.Complete || listed(l) != "file name, folder name" {
 		t.Errorf("both are shown: got %s, %+v, %v", listed(l), l, err)
 	}
-	if os.Geteuid() == 0 {
-		return // who can read everything
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		return // who can read everything, and on Windows a mode closes no folder
 	}
 	docs := filepath.Join(two, "docs")
 	if err := os.Chmod(docs, 0); err != nil {
@@ -364,12 +368,12 @@ func TestUnionOnALargeFolder(t *testing.T) {
 	defer close(isOver)
 	writeFile(t, filepath.Join(root, "docs", "a.txt"), "a")
 	trustedServer(t, s, "c_nas", testssh.Config{Dir: root, Links: testssh.Honest, AlsoLists: make([]string, 1000), OnNames: func(path string, offset int64) {
-		if strings.TrimSuffix(path, "/") == root && offset >= 300 {
+		if inBuiltIn(strings.TrimSuffix(path, "/")) == inBuiltIn(root) && offset >= 300 {
 			<-isOver
 		}
 	}})
 	s.addDisk(t, "c_disk", t.TempDir())
-	s.lensOn("c_union", "union", on("c_nas", root[1:]), on("c_disk", ""))
+	s.lensOn("c_union", "union", on("c_nas", inBuiltIn(root)), on("c_disk", ""))
 	if err := openOnly(r, "c_union"); err != nil {
 		t.Error(err)
 	}

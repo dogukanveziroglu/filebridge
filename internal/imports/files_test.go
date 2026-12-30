@@ -273,6 +273,9 @@ func TestDiskThatStopsAnswering(t *testing.T) {
 
 // A path in the settings can lead into a folder that the engine shows itself. Nothing may look at it there.
 func TestNothingFromAVolume(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("there are no volumes")
+	}
 	w := withSSH(t)
 	volume := filepath.Dir(w.write("NAS/id", newKey(t, "").private))
 	w.write("NAS/more.conf", "Host more\n")

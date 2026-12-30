@@ -59,7 +59,7 @@ func TestParsePlaceOnWindows(t *testing.T) {
 			t.Errorf("%q: got %+v, %v; want an error with %q", arg, got, err, text)
 		}
 	}
-	if got, err := a.parsePlace(t.Context(), "c_1:docs/x"); err != nil || got.Connection != "c_1" || got.Path != "docs/x" {
+	if got, err := a.parsePlace(t.Context(), "c_aaaaaaaaaaaa:docs/x"); err != nil || got.Connection != "c_aaaaaaaaaaaa" || got.Path != "docs/x" {
 		t.Errorf("a place of a connection: %+v, %v", got, err)
 	}
 	if got, err := a.parseTarget(t.Context(), drive+`\`); err != nil || got.Path != drive {

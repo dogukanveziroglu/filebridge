@@ -44,6 +44,14 @@ func encrypted(id, password string, on wire.Reference, options ...string) store.
 	return c
 }
 
+// onlyWhereItErases skips a test where nothing is deleted for good yet.
+func onlyWhereItErases(t *testing.T) {
+	t.Helper()
+	if names.HasDrives {
+		t.Skip("filebridge deletes nothing for good on a computer with Windows")
+	}
+}
+
 // withVaults adds encrypted folders on this computer: one, one in that one, and one with names that everybody can read.
 func (d *disk) withVaults(t *testing.T) *through {
 	t.Helper()
@@ -53,15 +61,15 @@ func (d *disk) withVaults(t *testing.T) *through {
 		}
 	}
 	for _, c := range []store.Connection{
-		encrypted("c_vault", "first", reference("", wire.LocalID, d.folder[1:]+"/vault")),
+		encrypted("c_vault", "first", reference("", wire.LocalID, inBuiltIn(d.folder)+"/vault")),
 		encrypted("c_inner", "second", reference("", "c_vault", "in here")),
-		encrypted("c_readable", "third", reference("", wire.LocalID, d.folder[1:]+"/readable"), "filename_encryption", "off", "directory_name_encryption", "false"),
+		encrypted("c_readable", "third", reference("", wire.LocalID, inBuiltIn(d.folder)+"/readable"), "filename_encryption", "off", "directory_name_encryption", "false"),
 	} {
 		if err := d.connections.Add(c); err != nil {
 			t.Fatal(err)
 		}
 	}
-	d.files.files = transfer.New(d.runtime)
+	d.files.files = withDrives(transfer.New(d.runtime), d.runtime)
 	l := d.through()
 	if err := l.MakeFolder(t.Context(), wire.Location{Connection: "c_vault", Path: "in here"}); err != nil {
 		t.Fatal(err)
@@ -135,7 +143,7 @@ func TestSealedFiles(t *testing.T) {
 		plain := textOf(size)
 		name := fmt.Sprintf("file %d.txt", size)
 		from := at(filepath.Join(d.folder, "docs", name))
-		if err := os.WriteFile("/"+from.Path, []byte(plain), 0o600); err != nil {
+		if err := os.WriteFile(fullPath(from.Path), []byte(plain), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		for _, id := range []string{"c_vault", "c_inner", "c_readable"} {
@@ -148,7 +156,7 @@ func TestSealedFiles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			stored, err := os.ReadFile("/" + below.Path)
+			stored, err := os.ReadFile(fullPath(below.Path))
 			if err != nil || len(stored) <= size || size > 100 && bytes.Contains(stored, []byte(plain[:50])) {
 				t.Errorf("%s: the server has %d bytes for %d, %v", id, len(stored), size, err)
 			}
@@ -183,7 +191,7 @@ func TestSealedFiles(t *testing.T) {
 				if _, err := copies(t, l, to, next); err != nil {
 					t.Errorf("%s: to %+v: %v", id, next, err)
 				}
-				if got, _ := os.ReadFile("/" + next.Path); i == 1 && string(got) != plain {
+				if got, _ := os.ReadFile(fullPath(next.Path)); i == 1 && string(got) != plain {
 					t.Errorf("%s: %d bytes came out as %d", id, size, len(got))
 				}
 			}
@@ -206,7 +214,7 @@ func TestNewSealedFile(t *testing.T) {
 			t.Errorf("%s: got %+v, %v", id, made, err)
 		}
 		below, _ := l.Below(t.Context(), to, wire.File)
-		if info, err := os.Stat("/" + below.Path); err != nil || info.Size() != below.Stored(0) || info.Size() == 0 {
+		if info, err := os.Stat(fullPath(below.Path)); err != nil || info.Size() != below.Stored(0) || info.Size() == 0 {
 			t.Errorf("%s: the server has %+v, %v", id, info, err)
 		}
 		if got, err := readFrom(t, l, to, made, 0); err != nil || got != "" {
@@ -412,8 +420,8 @@ func TestDamagedSealedFile(t *testing.T) {
 	}
 
 	// Everything that the queue asks for says the same.
-	d.files.files = transfer.New(d.runtime)
-	if err := os.WriteFile("/"+below.Path, broken, 0o600); err != nil {
+	d.files.files = withDrives(transfer.New(d.runtime), d.runtime)
+	if err := os.WriteFile(fullPath(below.Path), broken, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if seen, err = l.Stat(t.Context(), at); err != nil {
@@ -421,7 +429,7 @@ func TestDamagedSealedFile(t *testing.T) {
 	}
 	_, hash := l.SHA256(t.Context(), at, seen)
 	_, _, whole := l.Whole(t.Context(), at, 2_000_000)
-	target := wire.Location{Connection: wire.LocalID, Path: d.folder[1:] + "/docs/film.mkv"}
+	target := wire.Location{Connection: wire.LocalID, Path: inBuiltIn(d.folder) + "/docs/film.mkv"}
 	_, copied := copies(t, l, at, target)
 	for what, err := range map[string]error{"SHA256": hash, "Whole": whole, "Upload": copied} {
 		if wire.CodeOf(err) != wire.CodeRemoteError || err == nil || errors.As(err, new(*queue.ConnectionError)) || errors.As(err, new(queue.Unreadable)) != (what == "SHA256") {
@@ -492,7 +500,7 @@ func TestTextsAboutAFolderWithTheSameName(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(d.folder, "Photos"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := copies(t, l, at(wire.LocalID, d.folder[1:]+"/docs/a.txt"), at("c_photos", "good.txt")); err != nil { // which shows that the password is right
+	if _, err := copies(t, l, at(wire.LocalID, inBuiltIn(d.folder)+"/docs/a.txt"), at("c_photos", "good.txt")); err != nil { // which shows that the password is right
 		t.Fatal(err)
 	}
 	for _, folder := range []string{"Photos", "Other"} {
@@ -503,7 +511,7 @@ func TestTextsAboutAFolderWithTheSameName(t *testing.T) {
 		}
 		stored := sealedAt(t, p, "some text")
 		stored[len(stored)-1] ^= 1
-		target := at(wire.LocalID, d.folder[1:]+"/docs/copy.txt")
+		target := at(wire.LocalID, inBuiltIn(d.folder)+"/docs/copy.txt")
 		for what, content := range map[string][]byte{"changed": stored, "cut": stored[:40]} {
 			write(file, content)
 			seen, err := l.Stat(t.Context(), file)
@@ -740,7 +748,7 @@ type blind struct {
 }
 
 func (b blind) Look(ctx context.Context, at wire.Location) (wire.Entry, error) {
-	if _, err := os.Stat("/" + at.Path); err != nil {
+	if _, err := os.Stat(fullPath(at.Path)); err != nil {
 		return wire.Entry{}, b.missing(at.Path)
 	}
 	return b.servers.Look(ctx, at)
@@ -766,6 +774,7 @@ func (r refusing) Upload(context.Context, queue.Upload, func(queue.Progress)) (q
 // Somebody puts a folder where a file was in the trash, or the other way round. With readable names, both are there under another name than
 // the thing that shall be deleted for good. Nobody has asked to delete that, and nothing says that the thing has gone.
 func TestEraseWhereSomethingOfAnotherKindIs(t *testing.T) {
+	onlyWhereItErases(t)
 	d := newDisk(t)
 	l := d.withVaults(t)
 	ctx, old := t.Context(), time.Now().Add(-time.Hour)
@@ -862,8 +871,8 @@ func TestEraseEndsBeforeItBegins(t *testing.T) {
 		wire.CodeRemoteUnreachable, wire.CodeRemoteTimeout, wire.CodeEngineStopping, wire.CodeRemoteAuthFailed, wire.CodeTrustRequired, wire.CodeWrongPassword,
 		wire.CodeStoreLocked, wire.CodeStoreWrongKey, wire.CodeStoreDamaged, wire.CodeStoreUninitialised, wire.CodeStoreSaveFailed,
 	} {
-		ways["while it looks for the kinds, "+string(code)] = func() { d.files.files = unlisted{real, onDisk[1:], code} }
-		ways["while it looks whether all is ours, "+string(code)] = func() { d.files.files = unlisted{real, onDisk[1:] + "/photos", code} }
+		ways["while it looks for the kinds, "+string(code)] = func() { d.files.files = unlisted{real, inBuiltIn(onDisk), code} }
+		ways["while it looks whether all is ours, "+string(code)] = func() { d.files.files = unlisted{real, inBuiltIn(onDisk) + "/photos", code} }
 		ways["while it looks for the password, "+string(code)] = password(code)
 	}
 	for what, lose := range ways {
@@ -886,6 +895,7 @@ func TestEraseEndsBeforeItBegins(t *testing.T) {
 // A folder that somebody has deleted has a file of somebody else in it, which was shown in grey. It can be the only one, so the folder stays in
 // the trash, and all others go.
 func TestEraseLeavesWhatIsOfOthers(t *testing.T) {
+	onlyWhereItErases(t)
 	d := newDisk(t)
 	l := d.withVaults(t)
 	ctx := t.Context()
@@ -946,8 +956,8 @@ func TestEraseLeavesDeadLinksOfOthers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	folder := filepath.Dir("/" + ours.Path)
-	if err := errors.Join(os.Mkdir(folder, 0o700), os.Symlink("nowhere", "/"+ours.Path)); err != nil {
+	folder := filepath.Dir(fullPath(ours.Path))
+	if err := errors.Join(os.Mkdir(folder, 0o700), os.Symlink("nowhere", fullPath(ours.Path))); err != nil {
 		t.Fatal(err)
 	}
 	l.own.files = asOverSFTP{l.own.files}
@@ -988,6 +998,7 @@ func (silent) IsLink(context.Context, wire.Location, string) (bool, error) { ret
 // Most servers show a link as the folder to which it leads. Only the link goes, so nobody has to look at what is behind it. And with two that
 // lead back, a look at everything would never end. What nobody can look into stays, and the others go.
 func TestEraseLooksBehindNoLink(t *testing.T) {
+	onlyWhereItErases(t)
 	d := newDisk(t)
 	own := d.withVaults(t).own.files
 	isRoot := os.Getuid() == 0 // for whom no folder is closed, also in a namespace
@@ -1118,7 +1129,7 @@ func tree(t *testing.T, folder string) (all []string) {
 	t.Helper()
 	err := filepath.WalkDir(folder, func(path string, _ os.DirEntry, err error) error {
 		if path != folder {
-			all = append(all, strings.TrimPrefix(path, folder+"/"))
+			all = append(all, filepath.ToSlash(strings.TrimPrefix(path, folder+string(filepath.Separator))))
 		}
 		return err
 	})
@@ -1354,13 +1365,13 @@ func TestEraseOfWhatIsPerhapsHidden(t *testing.T) {
 // Only the password that stays may write something.
 func TestPasswordChangesBeforeTheFirstFile(t *testing.T) {
 	d := newDisk(t)
-	d.files.files = transfer.New(d.runtime)
+	d.files.files = withDrives(transfer.New(d.runtime), d.runtime)
 	l := d.through()
 	from := at(filepath.Join(d.folder, "docs", "a.txt"))
 	hidden, readable := filepath.Join(d.folder, "hidden"), filepath.Join(d.folder, "readable")
-	if err := errors.Join(os.WriteFile("/"+from.Path, []byte("some text"), 0o600), os.Mkdir(hidden, 0o700), os.Mkdir(readable, 0o700),
-		d.connections.Add(encrypted("c_hidden", "first", reference("", wire.LocalID, hidden[1:]))),
-		d.connections.Add(encrypted("c_readable", "first", reference("", wire.LocalID, readable[1:]), "filename_encryption", "off", "directory_name_encryption", "false"))); err != nil {
+	if err := errors.Join(os.WriteFile(fullPath(from.Path), []byte("some text"), 0o600), os.Mkdir(hidden, 0o700), os.Mkdir(readable, 0o700),
+		d.connections.Add(encrypted("c_hidden", "first", reference("", wire.LocalID, inBuiltIn(hidden)))),
+		d.connections.Add(encrypted("c_readable", "first", reference("", wire.LocalID, inBuiltIn(readable)), "filename_encryption", "off", "directory_name_encryption", "false"))); err != nil {
 		t.Fatal(err)
 	}
 	for i, id := range []string{"c_hidden", "c_readable"} {
@@ -1381,7 +1392,7 @@ func TestPasswordChangesBeforeTheFirstFile(t *testing.T) {
 		} {
 			l.looks = another{d.runtime, sync.OnceFunc(func() {
 				if enters(); name == "a marker" {
-					if p, err := l.Below(t.Context(), in(name), wire.Folder); err != nil || os.Mkdir("/"+p.Path, 0o700) != nil {
+					if p, err := l.Below(t.Context(), in(name), wire.Folder); err != nil || os.Mkdir(fullPath(p.Path), 0o700) != nil {
 						t.Fatalf("no folder %+v: %v", p, err)
 					}
 				}
@@ -1430,7 +1441,7 @@ func TestOwnFilesThroughAVault(t *testing.T) {
 	d := newDisk(t)
 	l := d.withVaults(t)
 	for _, c := range []store.Connection{
-		encrypted("c_open", "first", reference("", wire.LocalID, d.home[1:]), "filename_encryption", "off", "suffix", "none"),
+		encrypted("c_open", "first", reference("", wire.LocalID, inBuiltIn(d.home)), "filename_encryption", "off", "suffix", "none"),
 		{ID: "c_far", Label: "far", Type: "hasher", BuildsOn: []wire.Reference{reference("", "c_open", "")}},
 	} {
 		c.Settled = true // so nobody looks at the files there first
@@ -1468,7 +1479,7 @@ func TestRefusalInAVault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.places = append(d.places, "/"+p.Path+"/of the engine")
+	d.places = append(d.places, fullPath(p.Path)+"/of the engine")
 	err = l.refused(t.Context(), "sources", "c_vault", []string{"letter.txt", "papers"}, false)
 	wantField(t, "papers", err, wire.CodeBadRequest, "sources", `"papers" cannot be moved or deleted`)
 	if strings.Contains(fmt.Sprint(err), lastName(p.Path)) {
@@ -1483,7 +1494,7 @@ func TestVaultWithAWrongPassword(t *testing.T) {
 	l := d.withVaults(t)
 	ctx := t.Context()
 	from := at(filepath.Join(d.folder, "docs", "a.txt"))
-	if err := os.WriteFile("/"+from.Path, []byte("some text"), 0o600); err != nil {
+	if err := os.WriteFile(fullPath(from.Path), []byte("some text"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := l.MakeFolder(ctx, wire.Location{Connection: "c_vault", Path: "in"}); err != nil {
@@ -1494,7 +1505,7 @@ func TestVaultWithAWrongPassword(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, c := range []store.Connection{encrypted("c_wrong", "another one", reference("", wire.LocalID, d.folder[1:]+"/vault")), {ID: "c_behind", Label: "behind", Type: "alias", BuildsOn: []wire.Reference{reference("", "c_wrong", "")}}} {
+	for _, c := range []store.Connection{encrypted("c_wrong", "another one", reference("", wire.LocalID, inBuiltIn(d.folder)+"/vault")), {ID: "c_behind", Label: "behind", Type: "alias", BuildsOn: []wire.Reference{reference("", "c_wrong", "")}}} {
 		if err := d.connections.Add(c); err != nil {
 			t.Fatal(err)
 		}

@@ -826,6 +826,7 @@ func TestFTPIgnoresCase(t *testing.T) {
 
 // The lists of these servers say what is a link, and rclone does not pass it on.
 func TestKindOnFTP(t *testing.T) {
+	needsDiskOfUnix(t)
 	t.Parallel()
 	everyFTP(t, func(t *testing.T, to *target, _ string) {
 		for _, folder := range []string{"", "docs/"} {

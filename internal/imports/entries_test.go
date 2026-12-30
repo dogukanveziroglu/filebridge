@@ -250,6 +250,9 @@ func TestKeyFiles(t *testing.T) {
 		{"in the file itself", wire.ImportRclone, false, one("sftp", nas, pem), wire.ImportNeeds, []string{"key_file_pass"}, "missing key_file_pass", false, false},
 		{"a variable", wire.ImportRclone, false, one("sftp", nas, map[string]string{"key_file": "$KEYS/id_plain"}), wire.ImportReady, nil, "path_has_variable key_file", true, false},
 	} {
+		if tt.agent && !hasOwnAgent {
+			continue
+		}
 		w.env = map[string]string{"KEYS": w.computer.home + "/.ssh"}
 		if tt.agent {
 			w.startAgent(plain, locked)

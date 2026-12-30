@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -111,7 +112,7 @@ func TestNamesWithoutAnEnd(t *testing.T) {
 	}))
 	defer page.Close()
 	s.add("c_http", "http", map[string]string{"url": page.URL, "no_head": "true"})
-	for id, folder := range map[string]string{"c_sftp": strings.TrimPrefix(root, "/"), "c_ftp": "", "c_http": ""} {
+	for id, folder := range map[string]string{"c_sftp": strings.TrimPrefix(filepath.ToSlash(root), "/"), "c_ftp": "", "c_http": ""} {
 		lens := s.add(id+"_lens", "crypt", map[string]string{
 			"remote": id + ":", "directory_name_encryption": "false", "password": obscure.MustObscure("crypt-pass-1"), "filename_encryption": "off", "suffix": "none",
 		})
@@ -127,7 +128,7 @@ func TestNamesWithoutAnEnd(t *testing.T) {
 		}
 	}
 	maxNames = len(many)
-	if l, err := r.List(t.Context(), "c_sftp", strings.TrimPrefix(root, "/")); err != nil || len(l.Entries) != len(many) {
+	if l, err := r.List(t.Context(), "c_sftp", strings.TrimPrefix(filepath.ToSlash(root), "/")); err != nil || len(l.Entries) != len(many) {
 		t.Errorf("a large folder: got %d names of %d, %v", len(l.Entries), sent.Load(), err)
 	}
 }
@@ -152,13 +153,13 @@ func TestListThatBreaksOff(t *testing.T) {
 	})
 	for _, id := range []string{"c_sftp", lens} {
 		left.Store(1000)
-		if l, err := r.List(t.Context(), id, strings.TrimPrefix(root, "/")); err == nil || len(l.Entries) > 0 {
+		if l, err := r.List(t.Context(), id, strings.TrimPrefix(filepath.ToSlash(root), "/")); err == nil || len(l.Entries) > 0 {
 			t.Errorf("%s: got %d names, %v", id, len(l.Entries), err)
 		}
 		left.Store(1)
-		l, err := r.List(t.Context(), id, strings.TrimPrefix(root, "/"))
+		l, err := r.List(t.Context(), id, strings.TrimPrefix(filepath.ToSlash(root), "/"))
 		if err != nil { // it need not try again by itself
-			l, err = r.List(t.Context(), id, strings.TrimPrefix(root, "/"))
+			l, err = r.List(t.Context(), id, strings.TrimPrefix(filepath.ToSlash(root), "/"))
 		}
 		if err != nil || !l.Complete || !slices.Equal(names(l), many) {
 			t.Errorf("%s: got %d names, complete: %v, %v", id, len(l.Entries), l.Complete, err)

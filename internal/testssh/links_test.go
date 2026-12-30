@@ -16,7 +16,7 @@ import (
 // What each habit says about a link to an empty folder and does with it.
 func TestLinks(t *testing.T) {
 	made := "made \xff"
-	if runtime.GOOS == "darwin" {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 		made = "made" // its disks do not take the other one
 	}
 	for habit, want := range map[Links]struct {

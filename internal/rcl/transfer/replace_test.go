@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	system "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -410,7 +411,10 @@ func TestReplaceFromEveryState(t *testing.T) {
 				switch {
 				case place == "other" && state == "good free":
 					answer = changed
-				case place == "empty" && state == "good free" && withBackend(t, to.id, hasRights):
+				case place == "empty" && state == "good free" && withBackend(t, to.id, func(b *rcl.Backend) bool {
+					_, isLocal := b.Fs.(*local.Fs)
+					return hasRights(b) && !(isLocal && system.GOOS == "windows") // where the access list came with the upload
+				}):
 					answer = isDamaged // see openForAll
 				case place == "empty" && state == "bad free" && withBackend(t, to.id, hidesLinks):
 					answer = unknown // the old file can be there as a link

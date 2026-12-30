@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -284,6 +285,9 @@ func TestSealedSurvivesARestart(t *testing.T) {
 
 // All connections of an import are in one save, so a failure leaves nothing behind.
 func TestSealedAddsAllOrNone(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a mode closes no folder there, so the save would not fail")
+	}
 	s := newStore(t)
 	must(t, s.Add(Connection{ID: "c_0"}))
 	all := []Connection{{ID: "c_1"}, {ID: "c_2"}, {ID: "c_3"}}

@@ -1618,3 +1618,40 @@
 - **Done:** if nobody answers, the mount counts as one that is still there, and the file stays on this computer until somebody decides (`isAway`).
 - **Result:** `TestNobodyCanAskAMount` fails without it.
 - **Files:** `internal/volume/fusefront/{front,mount}_linux.go`, `docs/design/volumes.md`
+
+## 2026-12-30 22:45 — This computer and key files on Windows
+- **Done:**
+  - The built-in connection is there on Windows too. Its root is the list of the drives, and below it are usual paths such as `C:/Users/me`. For rclone each drive is a connection of its own inside of the engine, and the engine translates the places. A drive cannot be moved or deleted, nothing can be beside the drives, and the path of a shared folder is refused with a sentence that says what to do.
+  - Key files count on Windows if nobody but the user, the administrators and the system has a right to them in the access list.
+  - Names of devices (`CON`, `nul.txt`) are refused for everything new. Junctions count as links, also for the check that keeps the engine's own folders out of transfers, and a home folder that is one no longer stops the engine. A replaced file keeps its access list. A rename that Windows refuses has its reason.
+  - The commands and the screens take and show paths with a drive.
+- **Result:** the rules run on every system, and the engine was tried on Linux with two folders in place of drives. Nothing of it had run on Windows at this point.
+- **Open:** deleting for good on Windows, and its vault. `TestReadAfterARestart/smb` fails now and then with EOF, also without these changes.
+- **Files:** `internal/rcl/{drives,access,links,mount,door}*.go`, `internal/engine/{drives,own,request}.go`, `internal/names/{windows,real_windows}.go`, `internal/vault/{access,file_windows}.go`, `internal/rcl/transfer/{devices,verdict}.go`, `internal/connection/connection.go`, `cmd/filebridge/{cp,mv,details}.go`, `ui/src/screens/files/place.ts`, `docs/design/engine.md` (sections 5 and 7)
+
+## 2026-12-31 01:00 — The tests pass on Windows, and the CI runs them there
+- **Done:** a file from a server can no longer replace another one, or go into another folder, through a short name such as `LONGNA~1.TXT`. Lost connections are recognised on Windows. A file that may only be read can be replaced, a file that was just written has its time, and a replaced file may have a narrower access list than before. The commands print lines for cmd and PowerShell.
+- **Result:** 2,563 passed, 0 failed, 162 skipped on Windows.
+- **Open:** mounted folders, deleting for good and the vault on Windows.
+- **Files:** `internal/names/short.go`, `internal/rcl/{short_windows,access,errors,door,newfile}.go`, `internal/queue/plan.go`, `internal/drops/write.go`, `cmd/filebridge/text.go`, `scripts/test.sh`, `.github/workflows/ci.yml`
+
+## 2026-12-31 02:20 — Windows on top of the encrypted folders
+- **Done:** the work for Windows stands on the links, old versions, addresses and encrypted folders now. A place on this computer goes through three layers there: what is built on another connection, the check of the engine's own folders, and the drive. Lists and errors come back the same way.
+- **Found and corrected,** each with a test. On Linux two folders stand for drives, and in the CI the same tests run on real ones:
+  - Nothing that is built on a folder of a drive worked: an alias, a `combine`, a `union` and an encrypted folder ended with an internal error, and so did old versions and recovery sheets.
+  - Errors had the path without its drive, and of two drives with the same folders the wrong one. Windows writes `\\?\C:\Users\me` in its errors, and people see `C:/Users/me` now.
+  - On the way to an encrypted folder there can be a short name, such as `C:/Users/ANNAMA~1`. The engine did not see that this is the same folder, so nobody was told that a plain file goes into an encrypted one.
+  - With readable names, a file was not found if its name is the short one of a folder beside it. A name that is too long for an encrypted folder has its reason on Windows too.
+  - What cannot be done with a whole drive is refused at once through an alias of all drives too. An encrypted folder over the list of the drives is refused with a sentence that says what to choose.
+  - An import of rclone connections did not understand folders of Windows, nor a backslash in the path at a server. `C:\Users` typed as an address was taken for a connection with the name C.
+  - A new engine did not wait for the locks of one that was killed, because Windows says in another way that a process has ended.
+- **CI:** the macOS computers have more ports for the tests. A fast one had used up all 16,000.
+- **Result:** the parts of the CI with the engine, the connections, the import, the commands and the backends pass on Windows. Of the newer tests, three that delete for good, four that replace or delete what a server on the same computer has open, and one with names that Windows cannot have are skipped there. `TestLateReplace` could cancel a copy before it had begun, on a slow disk (seen once in three runs there), and waits for its beginning now. `TestSealedUploadThatArrivesLate` had a data race of its own, seen on macOS.
+- **Open:** mounted folders, deleting for good and the vault on Windows. `TestManyFilesInAnObjectStore` can take longer than its six minutes on a slow computer of the CI: the same 20,000 copies took 2 to 7 minutes in one run.
+- **Files:** `internal/engine/{drives,through,own,request,versions,process_windows}.go`, `internal/rcl/{drives,recovery,search,open,do}.go`, `internal/rcl/lens/{lens,place}.go`, `internal/names/{windows,short}.go`, `internal/connection/{find,encrypted}.go`, `internal/imports/`, `docs/design/{lenses,engine}.md`
+
+## 2026-12-31 03:11 — Windows, read by a hostile reader
+- **Done:** short names of Windows are recognised with letters such as Ö too, and on a drive that stands for a shared folder. An old version is not saved under the name of a device. A sentence about a short name has the names that people see in an encrypted folder. The CI fails on Windows if its tests for drives are skipped.
+- **Tried:** plain files into an encrypted folder, and the engine's own folder, the home folder and whole drives, by every way to write a path that came to mind: refused, or not found. 16 of 38 parts that no test noticed have one now.
+- **Result:** all tests of the engine pass on Linux.
+- **Files:** `internal/engine/{own,drives_answers_test}.go`, `internal/names/short.go`, `internal/rcl/lens/place.go`, `internal/rcl/transfer/versions.go`, `scripts/test.sh`

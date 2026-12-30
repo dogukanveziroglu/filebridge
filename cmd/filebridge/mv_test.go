@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -95,17 +96,17 @@ func TestMove(t *testing.T) {
 func TestRename(t *testing.T) {
 	f := startFake(t)
 	t.Chdir(t.TempDir())
-	here, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
+	here := ours(".")
 	for _, test := range []struct{ path, name, connection, source, target, sent, shown string }{
 		{"c_1:docs/a.txt", "b c.txt", "c_1", "docs/a.txt", "docs", "b c.txt", "b c.txt"},
 		{"c_1:a.txt", "c_2:b␊", "c_1", "a.txt", "", "c_2:b␊", "c_2:b␊"},
-		{"a.txt", "b\n␊", wire.LocalID, here[1:] + "/a.txt", here[1:], "b␊‛␊", `b\x0a␊`},
-		{"./a.txt/", "B.txt", wire.LocalID, here[1:] + "/a.txt", here[1:], "B.txt", "B.txt"},
-		{"/a.txt", "b", wire.LocalID, "a.txt", "", "b", "b"},
+		{"a.txt", "b\n␊", wire.LocalID, here + "/a.txt", here, "b␊‛␊", `b\x0a␊`},
+		{"./a.txt/", "B.txt", wire.LocalID, here + "/a.txt", here, "B.txt", "B.txt"},
+		{"/a.txt", "b", wire.LocalID, ours("/a.txt"), strings.TrimSuffix(ours("/"), "/"), "b", "b"},
 	} {
+		if onWindows && strings.Contains(test.name, "\n") {
+			continue // no name there can have one
+		}
 		end := taking(wire.OperationMove, wire.TransferFinished, 1)
 		end.Files.Total, end.Name, end.Target = 1, test.sent, &wire.Location{Connection: test.connection, Path: test.target}
 		f.queue.set(end)
@@ -207,10 +208,18 @@ func TestThings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	here, real = filepath.ToSlash(here), filepath.ToSlash(real)
+	up := filepath.ToSlash(filepath.Dir(real))
+	if onWindows {
+		up = here + "/deep" // the system takes a .. out before it looks at anything
+	}
 	for arg, want := range map[string]string{
 		"link": here + "/link", "dead": here + "/dead", "deep/": here + "/deep", "deep//": here + "/deep", "link/x": here + "/link/x",
-		"./deep/../deep": filepath.Dir(real), "c_1:docs": "c_1:docs", "...": here + "/...", "c_1:a/..b": "c_1:a/..b", "c_1:": "c_1:", "/": "/",
+		"./deep/../deep": up, "c_1:docs": "c_1:docs", "...": here + "/...", "c_1:a/..b": "c_1:a/..b", "c_1:": "c_1:", "/": onScreen("/"),
 	} {
+		if onWindows && arg == "..." {
+			continue // no name there can end with a dot, so this one is printed as it would be on the disk
+		}
 		f.queue.created = nil
 		if r := f.run(t, "", "rm", arg); r.code != exitOK || len(f.queue.created.Sources) != 1 || printPlace(f.queue.created.Sources[0].Location) != want {
 			t.Errorf("%q: got %+v, sent %+v; want %s", arg, r, f.queue.created, want)
@@ -218,7 +227,7 @@ func TestThings(t *testing.T) {
 	}
 	f.queue.created = nil
 	for arg, text := range map[string]string{
-		"link/": "write link for the link itself", "link//": real, "dead/": "write dead for the link itself",
+		"link/": "write link for the link itself", "link//": filepath.FromSlash(real), "dead/": "write dead for the link itself",
 		".": "name of the folder", "..": "name of the folder", "deep/.": "name of the folder", "deep/../": "name of the folder", "link/./": "name of the folder",
 		"c_1:docs/": "write c_1:docs", "c_1:docs/..": "name of the folder", "c_1:.": "name of the folder", "": "empty",
 	} {
@@ -289,7 +298,12 @@ func TestTrash(t *testing.T) {
 	entry := func(id, connection, path string, kind wire.EntryKind) wire.TrashEntry {
 		return wire.TrashEntry{ID: id, Connection: connection, Path: path, Place: "bin/" + path, Kind: &kind, DeletedAt: deleted}
 	}
-	folder, file, unknown := entry("e_3", "c_1", "docs", wire.Folder), entry("e_2", wire.LocalID, "srv/a\u202e", wire.File), entry("e_1", "c_1", "b", "")
+	own := "srv/a\u202e"
+	if onWindows {
+		own = "C:/s/a\u202e" // as long as the other one, because of the columns
+	}
+	folder, file, unknown := entry("e_3", "c_1", "docs", wire.Folder), entry("e_2", wire.LocalID, own, wire.File), entry("e_1", "c_1", "b", "")
+	file.Place = strings.Replace(own, "a", "bin/a", 1)
 	file.Size, file.Restoring, file.Replaced, unknown.Kind = ptr(int64(2048)), true, true, nil
 	f.queue.trash = map[string]wire.Trash{
 		"":        {Entries: []wire.TrashEntry{folder, file}, Next: ptr("+2")},
@@ -301,7 +315,7 @@ func TestTrash(t *testing.T) {
 	r := f.run(t, "", "trash")
 	if want := "ID   WHAT      SINCE                SIZE     WAS           IS NOW\n" +
 		"e_3  deleted   " + when + "  -        c_1:docs/     c_1:bin/docs\n" +
-		"e_2  replaced  " + when + "  2.0 KiB  /srv/a\\u202e  /bin/srv/a\\u202e (on its way back)\n" +
+		"e_2  replaced  " + when + "  2.0 KiB  " + escape(ourNames.OnThisComputer(own)) + "  " + escape(ourNames.OnThisComputer(file.Place)) + " (on its way back)\n" +
 		"e_1  deleted   " + when + "  -        c_1:b         c_1:bin/b\n"; r.code != exitOK || r.out != want {
 		t.Errorf("got %d\n%s\nwant\n%s", r.code, r.out, want)
 	}
@@ -471,12 +485,9 @@ func TestListOfAllOperations(t *testing.T) {
 func TestMakeFolders(t *testing.T) {
 	f := startFake(t)
 	t.Chdir(t.TempDir())
-	here, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
+	here := ours(".")
 	r := f.run(t, "", "mkdir", "c_1:new", "c_1:docs/a b//", "sub\n/")
-	want := []wire.NewFolder{{Path: "c_1:new"}, {Path: "c_1:docs/a b"}, {Path: "local:" + here[1:] + "/sub␊"}}
+	want := []wire.NewFolder{{Path: "c_1:new"}, {Path: "c_1:docs/a b"}, {Path: "local:" + here + "/sub␊"}}
 	if r.code != exitOK || r.out != "" || r.errOut != "" || !slices.Equal(f.folders, want) {
 		t.Errorf("got %+v, asked for %+v", r, f.folders)
 	}
@@ -516,12 +527,9 @@ func TestMakeFolders(t *testing.T) {
 func TestTouch(t *testing.T) {
 	f := startFake(t)
 	t.Chdir(t.TempDir())
-	here, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
+	here := ours(".")
 	r := f.run(t, "", "touch", "c_1:new", "c_1:docs/İki satır.txt", "sub\n")
-	want := []string{"c_1:new", "c_1:docs/İki satır.txt", "local:" + here[1:] + "/sub␊"}
+	want := []string{"c_1:new", "c_1:docs/İki satır.txt", "local:" + here + "/sub␊"}
 	if r.code != exitOK || r.out != "" || r.errOut != "" || !slices.Equal(f.files, want) || f.folders != nil {
 		t.Errorf("got %+v, asked for %q", r, f.files)
 	}

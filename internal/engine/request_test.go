@@ -76,7 +76,9 @@ func (quiet) Unfinished(context.Context, string) (string, error) { return "", ni
 func (quiet) InTrash(context.Context, string) (int, error)       { return 0, nil }
 func (quiet) ForgetTrash(context.Context, string) error          { return nil }
 
-func (d *disk) through() *through { return newThrough(d.files, transfer.New(d.runtime), d.runtime) }
+func (d *disk) through() *through {
+	return newThrough(d.files, withDrives(transfer.New(d.runtime), d.runtime), d.runtime)
+}
 
 func (d *disk) core() (*realCore, *transfers, *asked) {
 	c := &realCore{Service: connection.New(d.connections, runtimeOf{d.runtime}, catalog.Catalog{}, quiet{}), runtime: d.runtime, files: d.through(), uses: d.uses}
@@ -200,7 +202,7 @@ func TestCreateChecksTheRequest(t *testing.T) {
 			}
 			continue
 		}
-		wantField(t, name, err, wire.CodeBadRequest, test.field, test.text)
+		wantField(t, name, err, wire.CodeBadRequest, test.field, filepath.ToSlash(test.text))
 		if len(behind.created) > 0 {
 			t.Errorf("%s: the queue was asked", name)
 		}
@@ -262,7 +264,7 @@ func TestCreateChecksWhatIsReplaced(t *testing.T) {
 				}
 				continue
 			}
-			wantField(t, name+", "+rule, err, wire.CodeBadRequest, test.field, test.text)
+			wantField(t, name+", "+rule, err, wire.CodeBadRequest, test.field, filepath.ToSlash(test.text))
 			if len(behind.created) > 0 {
 				t.Errorf("%s, %s: the queue was asked", name, rule)
 			}
@@ -410,7 +412,7 @@ func TestWhatClearLeaves(t *testing.T) {
 
 func TestNewFolder(t *testing.T) {
 	d := newDisk(t)
-	d.files.files = transfer.New(d.runtime)
+	d.files.files = withDrives(transfer.New(d.runtime), d.runtime)
 	c, _, _ := d.core()
 	c.queue = d.idleQueue(t)
 	if err := errors.Join(
@@ -430,11 +432,11 @@ func TestNewFolder(t *testing.T) {
 		{docs + "/a/b␊c/d", true},
 		{docs + "/fb-notes", false},
 	} {
-		entry, err := c.NewFolder(t.Context(), wire.LocalID, wire.NewFolder{Path: test.path[1:], Parents: test.parents})
-		if err != nil || entry.Path != test.path[1:] || entry.Name != filepath.Base(test.path) || entry.Kind != wire.Folder || entry.MTime == nil {
+		entry, err := c.NewFolder(t.Context(), wire.LocalID, wire.NewFolder{Path: inBuiltIn(test.path), Parents: test.parents})
+		if err != nil || entry.Path != inBuiltIn(test.path) || entry.Name != filepath.Base(test.path) || entry.Kind != wire.Folder || entry.MTime == nil {
 			t.Errorf("%+v: got %+v, %v", test, entry, err)
 		}
-		if info, err := os.Stat(strings.ReplaceAll(test.path, "␊", "\n")); err != nil || !info.IsDir() {
+		if info, err := os.Stat(withLineBreaks(test.path)); err != nil || !info.IsDir() {
 			t.Errorf("%+v: %v", test, err)
 		}
 	}
@@ -444,21 +446,21 @@ func TestNewFolder(t *testing.T) {
 		code                   wire.Code
 		text                   string
 	}{
-		{"it exists", wire.LocalID, docs[1:] + "/new", false, wire.CodeExists, "new"},
-		{"a file", wire.LocalID, docs[1:] + "/a.txt", false, wire.CodeExists, "a.txt"},
-		{"a file, with the folders above", wire.LocalID, docs[1:] + "/a.txt", true, wire.CodeExists, "a.txt"},
-		{"the same characters in another form", wire.LocalID, docs[1:] + "/u\u0308", false, wire.CodeExists, "ü"},
-		{"a link to nowhere", wire.LocalID, d.folder[1:] + "/dead link", true, wire.CodeExists, "dead link"},
+		{"it exists", wire.LocalID, inBuiltIn(docs) + "/new", false, wire.CodeExists, "new"},
+		{"a file", wire.LocalID, inBuiltIn(docs) + "/a.txt", false, wire.CodeExists, "a.txt"},
+		{"a file, with the folders above", wire.LocalID, inBuiltIn(docs) + "/a.txt", true, wire.CodeExists, "a.txt"},
+		{"the same characters in another form", wire.LocalID, inBuiltIn(docs) + "/u\u0308", false, wire.CodeExists, "ü"},
+		{"a link to nowhere", wire.LocalID, inBuiltIn(d.folder) + "/dead link", true, wire.CodeExists, "dead link"},
 		{"the root", wire.LocalID, "", true, wire.CodeBadRequest, "name"},
 		{"a slash in front", wire.LocalID, docs, false, wire.CodeBadRequest, ""},
-		{"a slash at the end", wire.LocalID, docs[1:] + "/x/", false, wire.CodeBadRequest, ""},
-		{"an empty name", wire.LocalID, docs[1:] + "//x", true, wire.CodeBadRequest, ""},
-		{"the folder above", wire.LocalID, docs[1:] + "/../x", false, wire.CodeBadRequest, ".."},
-		{"the trash", wire.LocalID, docs[1:] + "/.filebridge-trash", false, wire.CodeBadRequest, "uses itself"},
-		{"in the trash", wire.LocalID, docs[1:] + "/filebridge-trash/x", true, wire.CodeBadRequest, "uses itself"},
-		{"the trash, for Windows", wire.LocalID, docs[1:] + `/x\.filebridge-trash`, true, wire.CodeBadRequest, "uses itself"},
-		{"a temporary name behind a look-alike", wire.LocalID, docs[1:] + "/x／fb-x.partial", true, wire.CodeBadRequest, "uses itself"},
-		{"a temporary name", wire.LocalID, docs[1:] + "/fb-x.partial", false, wire.CodeBadRequest, "uses itself"},
+		{"a slash at the end", wire.LocalID, inBuiltIn(docs) + "/x/", false, wire.CodeBadRequest, ""},
+		{"an empty name", wire.LocalID, inBuiltIn(docs) + "//x", true, wire.CodeBadRequest, ""},
+		{"the folder above", wire.LocalID, inBuiltIn(docs) + "/../x", false, wire.CodeBadRequest, ".."},
+		{"the trash", wire.LocalID, inBuiltIn(docs) + "/.filebridge-trash", false, wire.CodeBadRequest, "uses itself"},
+		{"in the trash", wire.LocalID, inBuiltIn(docs) + "/filebridge-trash/x", true, wire.CodeBadRequest, "uses itself"},
+		{"the trash, for Windows", wire.LocalID, inBuiltIn(docs) + `/x\.filebridge-trash`, true, wire.CodeBadRequest, "uses itself"},
+		{"a temporary name behind a look-alike", wire.LocalID, inBuiltIn(docs) + "/x／fb-x.partial", true, wire.CodeBadRequest, "uses itself"},
+		{"a temporary name", wire.LocalID, inBuiltIn(docs) + "/fb-x.partial", false, wire.CodeBadRequest, "uses itself"},
 		{"a server without files", "c_way", "x", true, wire.CodeBadRequest, `"gate" only leads to other servers`},
 		{"a bucket", "c_objects", "bucket", true, wire.CodeBadRequest, "at the server itself"},
 		{"in a bucket", "c_objects", "bucket/a", true, wire.CodeBadRequest, "This storage has no empty folders. A folder appears with the first file in it."},
@@ -471,11 +473,11 @@ func TestNewFolder(t *testing.T) {
 		parents                bool
 		code                   wire.Code
 	}{
-		{"the folder above is missing", wire.LocalID, docs[1:] + "/gone/x", false, wire.CodePathNotFound},
-		{"the folder above is a file", wire.LocalID, docs[1:] + "/a.txt/x", false, wire.CodeNotAFolder},
-		{"the folder above is a file, with parents", wire.LocalID, docs[1:] + "/a.txt/x", true, wire.CodeNotAFolder},
-		{"a place of the engine", wire.LocalID, d.places[1][1:] + "/x", false, wire.CodeBadRequest},
-		{"in one of them", wire.LocalID, d.places[1][1:] + "/x/y", true, wire.CodeBadRequest},
+		{"the folder above is missing", wire.LocalID, inBuiltIn(docs) + "/gone/x", false, wire.CodePathNotFound},
+		{"the folder above is a file", wire.LocalID, inBuiltIn(docs) + "/a.txt/x", false, wire.CodeNotAFolder},
+		{"the folder above is a file, with parents", wire.LocalID, inBuiltIn(docs) + "/a.txt/x", true, wire.CodeNotAFolder},
+		{"a place of the engine", wire.LocalID, inBuiltIn(d.places[1]) + "/x", false, wire.CodeBadRequest},
+		{"in one of them", wire.LocalID, inBuiltIn(d.places[1]) + "/x/y", true, wire.CodeBadRequest},
 		{"no connection", "c_gone", "x", false, wire.CodeNotFound},
 	} {
 		if _, err := c.NewFolder(t.Context(), test.connection, wire.NewFolder{Path: test.path, Parents: test.parents}); wire.CodeOf(err) != test.code {

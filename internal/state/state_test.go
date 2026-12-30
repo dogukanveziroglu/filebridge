@@ -60,7 +60,11 @@ func pragma(t *testing.T, db *sql.DB, name string) string {
 
 func TestOpen(t *testing.T) {
 	// Characters that mean something in the address of a database.
-	dir := filepath.Join(t.TempDir(), "a?b#c%20d e")
+	name := "a?b#c%20d e"
+	if runtime.GOOS == "windows" { // where no name can have a ?
+		name = "a&b#c%20d e"
+	}
+	dir := filepath.Join(t.TempDir(), name)
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}

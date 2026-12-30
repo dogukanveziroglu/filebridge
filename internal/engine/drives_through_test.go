@@ -397,16 +397,17 @@ func (d *onTwoDrives) recovered(path string) string {
 // A link on a drive can lead to the other one. A connection that is built behind it stays where it was when the link changes.
 func TestBuiltBehindALinkToAnotherDrive(t *testing.T) {
 	d := newOnTwoDrives(t)
-	d.write(t, 1, "real/a.txt", "a")
-	if err := os.Symlink(filepath.Join(d.disk[1], "real"), filepath.Join(d.disk[0], "link")); err != nil {
+	const real = "real␊one" // which has another name on some disks
+	d.write(t, 1, withLineBreaks(real)+"/a.txt", "a")
+	if err := os.Symlink(filepath.Join(d.disk[1], withLineBreaks(real)), filepath.Join(d.disk[0], "link")); err != nil {
 		if errors.Is(err, os.ErrPermission) || names.HasDrives {
 			t.Skipf("this user cannot make links: %v", err)
 		}
 		t.Fatal(err)
 	}
 	id := d.make(t, "behind", "alias", d.on(0, "link"))
-	if known, err := d.Get(id); err != nil || !strings.EqualFold(known.BuildsOn[0].Path, d.folder[1]+"/real") {
-		t.Errorf("it is built on %+v, %v; want %s", known.BuildsOn, err, d.folder[1]+"/real")
+	if known, err := d.Get(id); err != nil || !strings.EqualFold(known.BuildsOn[0].Path, d.folder[1]+"/"+real) {
+		t.Errorf("it is built on %+v, %v; want %s", known.BuildsOn, err, d.folder[1]+"/"+real)
 	}
 	d.shows(t, "behind the link", id, "", "a.txt")
 }

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
@@ -233,7 +234,7 @@ func (d *disk) withLenses(t *testing.T) *disk {
 	t.Helper()
 	for _, c := range []store.Connection{
 		{ID: "c_docs", Label: "docs", Type: "alias", BuildsOn: []wire.Reference{reference("", "c_server", "work/docs")}},
-		{ID: "c_side", Label: "side", Type: "combine", BuildsOn: []wire.Reference{reference("mine", "c_docs", "2026"), reference("music", "c_share", ""), reference("here", wire.LocalID, d.folder[1:])}},
+		{ID: "c_side", Label: "side", Type: "combine", BuildsOn: []wire.Reference{reference("mine", "c_docs", "2026"), reference("music", "c_share", ""), reference("here", wire.LocalID, inBuiltIn(d.folder))}},
 		{ID: "c_union", Label: "union", Type: "union", BuildsOn: []wire.Reference{reference("", "c_server", "a"), reference("", "c_share", "b")}},
 		{ID: "c_in", Label: "in the union", Type: "alias", BuildsOn: []wire.Reference{reference("", "c_union", "x")}},
 		{ID: "c_vault", Label: "Vault", Type: "crypt", BuildsOn: []wire.Reference{reference("", "c_server", "backup/vault")}},
@@ -609,7 +610,7 @@ func TestNothingIsWrittenThroughAUnion(t *testing.T) {
 func TestOwnFilesThroughLenses(t *testing.T) {
 	d := newDisk(t)
 	for _, c := range []store.Connection{
-		{ID: "c_me", Label: "me", Type: "alias", BuildsOn: []wire.Reference{reference("", wire.LocalID, d.home[1:])}},
+		{ID: "c_me", Label: "me", Type: "alias", BuildsOn: []wire.Reference{reference("", wire.LocalID, inBuiltIn(d.home))}},
 		{ID: "c_twice", Label: "twice", Type: "combine", BuildsOn: []wire.Reference{reference("me", "c_me", ""), reference("disk", "c_home", "")}},
 	} {
 		if err := d.connections.Add(c); err != nil {
@@ -648,10 +649,10 @@ func TestOwnFilesThroughLenses(t *testing.T) {
 func TestOwnFilesThroughAUnion(t *testing.T) {
 	d := newDisk(t)
 	for _, c := range []store.Connection{
-		{ID: "c_me", Label: "me", Type: "alias", BuildsOn: []wire.Reference{reference("", wire.LocalID, d.home[1:])}},
+		{ID: "c_me", Label: "me", Type: "alias", BuildsOn: []wire.Reference{reference("", wire.LocalID, inBuiltIn(d.home))}},
 		{ID: "c_union", Label: "union", Type: "union", BuildsOn: []wire.Reference{reference("", "c_home", "docs"), reference("", "c_me", "")}},
 		{ID: "c_chunks", Label: "chunks", Type: "chunker", BuildsOn: []wire.Reference{reference("", "c_union", "")}},
-		{ID: "c_small", Label: "small", Type: "compress", BuildsOn: []wire.Reference{reference("", wire.LocalID, d.home[1:])}},
+		{ID: "c_small", Label: "small", Type: "compress", BuildsOn: []wire.Reference{reference("", wire.LocalID, inBuiltIn(d.home))}},
 		{ID: "c_behind", Label: "behind", Type: "alias", BuildsOn: []wire.Reference{reference("", "c_small", "")}},
 	} {
 		if err := d.connections.Add(c); err != nil {
@@ -688,6 +689,10 @@ func TestOwnFilesUnderOtherNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, encoding := range []string{"", "None", "Raw"} {
+		music := "AC‛／DC"
+		if names.HasDrives && encoding == "" { // where such a sign stands for a slash, as rclone has it there
+			music = "AC／DC"
+		}
 		on := func(path string) []wire.Reference { return []wire.Reference{reference("", "c_disk"+encoding, path)} }
 		for _, c := range []store.Connection{
 			{ID: "c_disk" + encoding, Type: "local", Root: d.home, Options: map[string]string{"encoding": encoding}},
@@ -695,7 +700,7 @@ func TestOwnFilesUnderOtherNames(t *testing.T) {
 			{ID: "c_chunks" + encoding, Type: "chunker", BuildsOn: on("")},
 			{ID: "c_folder" + encoding, Type: "chunker", BuildsOn: on(".config／filebridge")},
 			{ID: "c_link" + encoding, Type: "chunker", BuildsOn: on("a‛‛‛／b")},
-			{ID: "c_music" + encoding, Type: "chunker", BuildsOn: on("AC‛／DC")},
+			{ID: "c_music" + encoding, Type: "chunker", BuildsOn: on(music)},
 			{ID: "c_root" + encoding, Type: "local", Root: filepath.Join(d.home, "c／d"), Options: map[string]string{"encoding": encoding}},
 			{ID: "c_onroot" + encoding, Type: "chunker", BuildsOn: []wire.Reference{reference("", "c_root"+encoding, "")}},
 		} {
@@ -765,9 +770,9 @@ func TestOwnFilesAsParts(t *testing.T) {
 // If somebody has moved the folder of a reference, everything in it is missing, and nothing new gets there.
 func TestFolderOfAReferenceIsGone(t *testing.T) {
 	d := newDisk(t)
-	d.files.files = transfer.New(d.runtime)
+	d.files.files = withDrives(transfer.New(d.runtime), d.runtime)
 	base := filepath.Join(d.folder, "docs")
-	if err := d.connections.Add(store.Connection{ID: "c_docs", Label: "docs", Type: "alias", BuildsOn: []wire.Reference{reference("", wire.LocalID, base[1:])}}); err != nil {
+	if err := d.connections.Add(store.Connection{ID: "c_docs", Label: "docs", Type: "alias", BuildsOn: []wire.Reference{reference("", wire.LocalID, inBuiltIn(base))}}); err != nil {
 		t.Fatal(err)
 	}
 	c, _, _ := d.core()

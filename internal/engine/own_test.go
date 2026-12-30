@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/redact"
@@ -68,15 +69,38 @@ type disk struct {
 }
 
 // at is a place in the connection that is always there.
-func at(path string) wire.Location { return wire.Location{Connection: wire.LocalID, Path: path[1:]} }
+func at(path string) wire.Location {
+	return wire.Location{Connection: wire.LocalID, Path: inBuiltIn(path)}
+}
+
+// inBuiltIn is a full path of this computer as that connection has it.
+func inBuiltIn(path string) string { return strings.TrimPrefix(filepath.ToSlash(path), "/") }
+
+// fullPath is the opposite of inBuiltIn.
+func fullPath(path string) string { return filepath.FromSlash(names.OnThisComputer(path)) }
+
+// withLineBreaks is a path on the disk. The engine writes ␊ for a line break in a name, and on a disk of Windows it is that too.
+func withLineBreaks(path string) string {
+	if os.PathSeparator == '\\' {
+		return path
+	}
+	return strings.ReplaceAll(path, "␊", "\n")
+}
+
+// notOnWindows skips a test of something that is otherwise there.
+func notOnWindows(t *testing.T, why string) {
+	t.Helper()
+	if os.PathSeparator == '\\' {
+		t.Skip(why)
+	}
+}
+
+const heldOpen = "nobody can move or delete a folder there as long as the engine holds it"
 
 // newDisk starts rclone. The four folders of the engine are the standard ones below the home folder, but
 // that for connections is a link into another folder, as programs for such files make it.
 func newDisk(t *testing.T) *disk {
 	t.Helper()
-	if os.PathSeparator != '/' {
-		t.Skip("there is no connection to the local disk here")
-	}
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -111,6 +135,7 @@ func newDisk(t *testing.T) *disk {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", d.home)
+	t.Setenv("USERPROFILE", d.home) // the name of the same on Windows
 	d.runtime, err = rcl.Start(rcl.Config{ConfigDir: config, CacheDir: d.places[2], Store: d.connections,
 		Logger: slog.New(slog.DiscardHandler), Redactor: redact.New()})
 	if err != nil {
@@ -134,6 +159,7 @@ func newDisk(t *testing.T) *disk {
 	})
 	d.files = newOwnFiles(d.passed, d.connections, d.runtime, func() []string { return d.places })
 	d.files.patience = time.Minute // a slow computer gives the same answers
+	t.Cleanup(d.files.close)       // or nobody could delete the folders on Windows
 	return d
 }
 
@@ -238,7 +264,7 @@ func TestOwnFiles(t *testing.T) {
 		{wire.Location{Connection: "c_home", Path: "link to other/run/engine.json"}, true},
 		{wire.Location{Connection: "c_home"}, false},
 		{wire.Location{Connection: "c_home", Path: "docs"}, false},
-		{wire.Location{Connection: "c_server", Path: config[1:]}, false},
+		{wire.Location{Connection: "c_server", Path: inBuiltIn(config)}, false},
 		{at(d.folder), false},
 		{at(filepath.Dir(config)), false},
 		{at(filepath.Join(d.folder, "dead link")), false},
@@ -323,7 +349,7 @@ func TestWhatHasToStay(t *testing.T) {
 		filepath.Join(d.home, "link to other/a"): false,
 	} {
 		d.calls()
-		err := d.files.Move(t.Context(), queue.Move{Connection: wire.LocalID, From: path[1:], To: filepath.Join(d.home, "docs", "x")[1:]})
+		err := d.files.Move(t.Context(), queue.Move{Connection: wire.LocalID, From: inBuiltIn(path), To: inBuiltIn(filepath.Join(d.home, "docs", "x"))})
 		if calls := d.calls(); stays {
 			wantRefused(t, path, err)
 			if len(calls) > 0 {
@@ -332,23 +358,24 @@ func TestWhatHasToStay(t *testing.T) {
 		} else if err != nil || !slices.Equal(calls, []string{"move"}) {
 			t.Errorf("%s: %v, %q", path, err, calls)
 		}
-		err = d.files.refused(t.Context(), "sources", wire.LocalID, []string{filepath.Join(d.folder, "docs")[1:], path[1:]}, false)
+		err = d.files.refused(t.Context(), "sources", wire.LocalID, []string{inBuiltIn(filepath.Join(d.folder, "docs")), inBuiltIn(path)}, false)
 		if e, ok := errors.AsType[*wire.Error](err); ok != stays || stays && (e.Code != wire.CodeBadRequest || e.Details.Field != "sources") {
 			t.Errorf("%s: refused at once with %v", path, err)
 		}
-		if err := d.files.CanMove(t.Context(), wire.Location{Connection: wire.LocalID, Path: path[1:]}, wire.Folder); stays != (wire.CodeOf(err) == wire.CodeBadRequest) || !stays && err != nil {
+		if err := d.files.CanMove(t.Context(), wire.Location{Connection: wire.LocalID, Path: inBuiltIn(path)}, wire.Folder); stays != (wire.CodeOf(err) == wire.CodeBadRequest) || !stays && err != nil {
 			t.Errorf("%s: whether it can move: %v", path, err)
 		}
 	}
 	// Through another connection to the same disk.
 	wantRefused(t, "c_home", d.files.Move(t.Context(), queue.Move{Connection: "c_home", From: ".config", To: "docs/x"}))
-	if err := d.files.Move(t.Context(), queue.Move{Connection: "c_server", From: d.home[1:], To: "x"}); err != nil {
+	if err := d.files.Move(t.Context(), queue.Move{Connection: "c_server", From: inBuiltIn(d.home), To: "x"}); err != nil {
 		t.Errorf("a server was refused: %v", err)
 	}
 }
 
 // Another program moves the places while the engine runs.
 func TestPlacesThatWereMoved(t *testing.T) {
+	notOnWindows(t, heldOpen)
 	d := newDisk(t)
 	away := filepath.Join(d.folder, "docs", "old")
 	key := filepath.Join(d.folder, "docs", "old key")
@@ -360,21 +387,21 @@ func TestPlacesThatWereMoved(t *testing.T) {
 		if _, err := d.files.List(t.Context(), at(path)); wire.CodeOf(err) != wire.CodeBadRequest {
 			t.Errorf("%s: %v", path, err)
 		}
-		wantRefused(t, path, d.files.Move(t.Context(), queue.Move{Connection: wire.LocalID, From: path[1:], To: fine[1:] + "x"}))
+		wantRefused(t, path, d.files.Move(t.Context(), queue.Move{Connection: wire.LocalID, From: inBuiltIn(path), To: inBuiltIn(fine) + "x"}))
 	}
 	// The next engine would take what is there for its own.
 	for _, path := range []string{
 		d.places[0], filepath.Join(d.places[0], "connections.sealed"),
 		filepath.Join(d.home, "dotfiles", "filebridge"), filepath.Join(d.home, "dotfiles", "FileBridge", "x"), d.keyFile,
 	} {
-		wantRefused(t, path, d.files.Move(t.Context(), queue.Move{Connection: wire.LocalID, From: fine[1:], To: path[1:]}))
+		wantRefused(t, path, d.files.Move(t.Context(), queue.Move{Connection: wire.LocalID, From: inBuiltIn(fine), To: inBuiltIn(path)}))
 	}
 	if err := errors.Join(os.Remove(filepath.Join(d.home, ".config", "filebridge")), os.Remove(filepath.Join(d.home, ".config"))); err != nil {
 		t.Fatal(err)
 	}
-	wantRefused(t, "the folder above", d.files.Move(t.Context(), queue.Move{Connection: wire.LocalID, From: fine[1:], To: filepath.Join(d.home, ".config")[1:]}))
+	wantRefused(t, "the folder above", d.files.Move(t.Context(), queue.Move{Connection: wire.LocalID, From: inBuiltIn(fine), To: inBuiltIn(filepath.Join(d.home, ".config"))}))
 	for _, path := range []string{filepath.Join(d.home, "dotfiles", "filebridge2"), filepath.Join(d.home, ".configs"), d.keyFile + ".txt"} {
-		if err := d.files.Move(t.Context(), queue.Move{Connection: wire.LocalID, From: fine[1:], To: path[1:]}); err != nil {
+		if err := d.files.Move(t.Context(), queue.Move{Connection: wire.LocalID, From: inBuiltIn(fine), To: inBuiltIn(path)}); err != nil {
 			t.Errorf("%s: %v", path, err)
 		}
 	}
@@ -408,7 +435,7 @@ func TestKeyFileThatComesLater(t *testing.T) {
 // After an answer that got lost, a refusal must not say that nothing has happened.
 func TestRefusalAfterALostAnswer(t *testing.T) {
 	d := newDisk(t)
-	own := queue.Move{Connection: wire.LocalID, From: d.home[1:], To: d.folder[1:] + "/x", Again: true}
+	own := queue.Move{Connection: wire.LocalID, From: inBuiltIn(d.home), To: inBuiltIn(d.folder) + "/x", Again: true}
 	for _, test := range []struct {
 		last    error
 		refused bool
@@ -498,6 +525,7 @@ func (d *disk) erase(t *testing.T, r *eraser, folder wire.Location, things ...st
 // Nothing brings back what is deleted for good, so a place of the engine stays wherever another program has
 // put it. The other things beside it go all the same.
 func TestEraseLeavesPlaces(t *testing.T) {
+	notOnWindows(t, heldOpen)
 	d := newDisk(t)
 	const operation = "2026-12-23_140322_x"
 	bin := filepath.Join(d.folder, ".filebridge-trash", operation)
@@ -574,7 +602,7 @@ func TestEraseLeavesPlaces(t *testing.T) {
 	if err := d.files.Erase(t.Context(), question, queue.Erasing{}); err != nil || len(r.asked) != 1 {
 		t.Errorf("a question: %v, asked %+v", err, r.asked)
 	}
-	if ended, err = d.erase(t, r, wire.Location{Connection: "c_server", Path: bin[1:]}, "dotfiles"); err != nil || len(ended) != 1 || len(r.erased) != 1 || !r.erased[0].Whole {
+	if ended, err = d.erase(t, r, wire.Location{Connection: "c_server", Path: inBuiltIn(bin)}, "dotfiles"); err != nil || len(ended) != 1 || len(r.erased) != 1 || !r.erased[0].Whole {
 		t.Errorf("a server: %v, %v", ended, err)
 	}
 	if ended, err = d.erase(t, r, wire.Location{Connection: "c_gone", Path: "x"}, "a"); wire.CodeOf(err) != wire.CodeNotFound || len(ended)+len(r.erased) > 0 {
@@ -623,6 +651,9 @@ func TestLinkWhoseEndMoves(t *testing.T) {
 }
 
 func TestOtherPaths(t *testing.T) {
+	if os.PathSeparator != '/' {
+		t.Skip("only Linux has a table of what is mounted")
+	}
 	base := t.TempDir()
 	in := func(name string) string { return filepath.Join(base, name) }
 	// A link stands for the second place of a disk.
@@ -666,7 +697,7 @@ func TestEraseLooksIntoFolders(t *testing.T) {
 		if err := now.mayLeave(test.folder); err != nil {
 			t.Errorf("%s: the folder itself is needed: %v", test.folder, err)
 		}
-		if err := now.mayErase(t.Context(), test.folder); wire.CodeOf(err) != wire.CodeBadRequest || !strings.Contains(err.Error(), test.reason) {
+		if err := now.mayErase(t.Context(), test.folder); wire.CodeOf(err) != wire.CodeBadRequest || !strings.Contains(err.Error(), filepath.ToSlash(test.reason)) {
 			t.Errorf("%s: %v", test.folder, err)
 		}
 		if err := now.mayErase(t.Context(), filepath.Join(d.folder, "docs")); err != nil {
@@ -701,6 +732,7 @@ func TestEraseEndsWhileItLooksForPlaces(t *testing.T) {
 
 // Something can be in a folder that nobody may look into. If it belongs to the user, an erase would open it.
 func TestEraseWithoutALook(t *testing.T) {
+	notOnWindows(t, "a mode closes no folder there")
 	if os.Getuid() == 0 {
 		t.Skip("for root there are no closed folders")
 	}
@@ -735,6 +767,7 @@ func TestEraseWithoutALook(t *testing.T) {
 // The user or another program empties ~/.cache while the engine runs. Many disks give the number of a deleted
 // folder to the next one, which can be any folder of the user.
 func TestFoldersAfterADeletedPlace(t *testing.T) {
+	notOnWindows(t, heldOpen)
 	d := newDisk(t)
 	bin := filepath.Join(d.folder, ".filebridge-trash", "2026-12-23_140322_x")
 	cache := d.places[2]

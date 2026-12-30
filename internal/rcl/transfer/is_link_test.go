@@ -84,7 +84,12 @@ func TestIsLink(t *testing.T) {
 		}})
 		check(t, to, withLinks(t, to))
 	})
-	everyFTP(t, func(t *testing.T, to *target, _ string) { check(t, to, withLinks(t, to)) })
+	everyFTP(t, func(t *testing.T, to *target, name string) {
+		if name == "proftpd" {
+			needsDiskOfUnix(t)
+		}
+		check(t, to, withLinks(t, to))
+	})
 	t.Run("proftpd that hides links", func(t *testing.T) {
 		to := realFTP(t, "proftpd", "ShowSymlinks off")
 		want := withLinks(t, to)

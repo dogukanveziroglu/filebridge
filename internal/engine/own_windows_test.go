@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/testaccess"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -64,7 +65,7 @@ func TestOwnFilesOnWindows(t *testing.T) {
 	}
 	whole, inside, fine := junction("to the folder", own), junction("into the folder", filepath.Join(own, "store")), junction("to docs", filepath.Join(home, "docs"))
 	t.Setenv("USERPROFILE", home)
-	files := newOwnFiles(nil, nil, nil, func() []string { return []string{own} })
+	files := newOwnFiles(nil, nil, &rcl.Runtime{}, func() []string { return []string{own} })
 	now, err := files.look()
 	if err != nil {
 		t.Fatal(err)

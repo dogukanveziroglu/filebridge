@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -81,10 +81,14 @@ func TestVersionsCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	kept := func(folder string) string { return "/" + strings.TrimSuffix(ours(folder), "/") } // as in wire.Connection.DownloadTo
 	for _, test := range []struct{ file, folder, name string }{
-		{"", "", ""}, {"old.txt", work, "old.txt"}, {"folder", work + "/folder", ""}, {"new/", work + "/new", ""},
-		{"folder/a\nb", work + "/folder", "a␊b"}, {"/x", "/", "x"}, {"a:b", work, "a:b"},
+		{"", "", ""}, {"old.txt", kept(work), "old.txt"}, {"folder", kept(work + "/folder"), ""}, {"new/", kept(work + "/new"), ""},
+		{"folder/a\nb", kept(work + "/folder"), "a␊b"}, {"/x", kept("/"), "x"}, {"a:b", kept(work), "a:b"},
 	} {
+		if onWindows && strings.ContainsAny(test.file, "\n:") {
+			continue // no name there can have one
+		}
 		f.services.asked = nil
 		args := []string{"versions", "save", "c_1:docs/a.txt", "2"}
 		if test.file != "" {
@@ -94,7 +98,7 @@ func TestVersionsCommand(t *testing.T) {
 		if want := fmt.Sprintf("save c_1:docs/a.txt 2 %q %q", test.folder, test.name); r.code != exitOK || !slices.Equal(f.services.asked, []string{want}) {
 			t.Errorf("%q: got %+v, asked %q, want %q", test.file, r, f.services.asked, want)
 		}
-		if want := string(filepath.Separator) + `in/a\x0ab.txt` + "\n"; r.out != want {
+		if want := escape(ourNames.OnThisComputer(toDisk("in/a␊b.txt"))) + "\n"; r.out != want {
 			t.Errorf("%q: printed %q, want %q", test.file, r.out, want)
 		}
 	}

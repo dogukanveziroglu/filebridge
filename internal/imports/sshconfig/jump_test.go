@@ -2,6 +2,7 @@ package sshconfig
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -17,8 +18,8 @@ func show(c found.Connection) string {
 			s += " " + name + "=" + c.Options[name]
 		}
 	}
-	if !slices.Equal(c.KeyFiles, []string{home + "/.ssh/id_rsa"}) {
-		s += " key " + strings.Join(c.KeyFiles, " ")
+	if keys := filepath.ToSlash(strings.Join(c.KeyFiles, " ")); keys != home+"/.ssh/id_rsa" {
+		s += " key " + keys
 	}
 	if c.Through != "" {
 		s += " through " + c.Through

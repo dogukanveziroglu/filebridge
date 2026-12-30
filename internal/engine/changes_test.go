@@ -58,7 +58,7 @@ func newWritten(t *testing.T) *written {
 	t.Helper()
 	w := &written{T: t, disk: newDisk(t), spool: testspool.New()}
 	w.core, _, _ = w.disk.core()
-	w.disk.files.files = transfer.New(w.disk.runtime)
+	w.disk.files.files = withDrives(transfer.New(w.disk.runtime), w.disk.runtime)
 	var err error
 	if w.db, err = state.Open(t.TempDir()); err != nil {
 		t.Fatal(err)
@@ -107,6 +107,7 @@ func (w *written) saves(connection, path, text string, at time.Time) (c changes.
 
 // A copy has a free name, the content and the time, and nothing that was there is touched.
 func TestSaveUnsentFile(t *testing.T) {
+	notOnWindows(t, "no program can save in a volume there yet, so nothing is unsent")
 	w := newWritten(t)
 	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	text := strings.Repeat("0123456789abcdef", 1<<17) // several parts
@@ -120,7 +121,7 @@ func TestSaveUnsentFile(t *testing.T) {
 		wire.Location
 		name string
 	}{
-		{wire.Location{Connection: wire.LocalID, Path: folder[1:]}, "report (2).odt"},
+		{wire.Location{Connection: wire.LocalID, Path: inBuiltIn(folder)}, "report (2).odt"},
 		{wire.Location{Connection: "c_home", Path: "docs"}, "report (3).odt"},
 	} {
 		entry, err := save(to.Location)
@@ -183,8 +184,8 @@ func TestSaveUnsentFile(t *testing.T) {
 		{wire.Location{Connection: wire.LocalID, Path: "../x"}, wire.CodeBadRequest, "path", ""},
 		{wire.Location{Connection: "c_home", Path: "nowhere"}, wire.CodePathNotFound, "path", "there is no folder"},
 		{wire.Location{Connection: "c_home", Path: "docs/report.odt"}, wire.CodeNotAFolder, "path", "not a folder"},
-		{wire.Location{Connection: wire.LocalID, Path: w.places[1][1:]}, wire.CodeBadRequest, "path", "belongs to the engine"},
-		{wire.Location{Connection: wire.LocalID, Path: filepath.Join(w.folder, "link to config")[1:]}, wire.CodeBadRequest, "path", "belongs to the engine"},
+		{wire.Location{Connection: wire.LocalID, Path: inBuiltIn(w.places[1])}, wire.CodeBadRequest, "path", "belongs to the engine"},
+		{wire.Location{Connection: wire.LocalID, Path: inBuiltIn(filepath.Join(w.folder, "link to config"))}, wire.CodeBadRequest, "path", "belongs to the engine"},
 		{wire.Location{Connection: "c_home", Path: "closed"}, wire.CodeBadRequest, "path", "may not write"},
 	} {
 		if test.to.Path == "closed" && os.Geteuid() == 0 {
@@ -199,7 +200,7 @@ func TestSaveUnsentFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = save(wire.Location{Connection: wire.LocalID, Path: v.Place[1:]})
+	_, err = save(wire.Location{Connection: wire.LocalID, Path: inBuiltIn(v.Place)})
 	wantField(t, "in the folder of a volume", err, wire.CodeBadRequest, "path", "choose another one")
 	w.leavesNothing()
 }
@@ -274,6 +275,7 @@ func TestSaveThatFails(t *testing.T) {
 // The disk fails as soon as the copy has its name. Nobody knows whether it would be there after a failure of the power, so it is no copy, and
 // the next try does not save a second one beside it. What somebody else has put there meanwhile stays.
 func TestSaveOnADiskThatFails(t *testing.T) {
+	notOnWindows(t, "no program can save in a volume there yet, so nothing is unsent")
 	w := newWritten(t)
 	c := w.saves("c_server", "a", "a", time.Now())
 	folder := filepath.Join(w.home, "docs")

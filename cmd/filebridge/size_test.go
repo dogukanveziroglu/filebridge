@@ -243,7 +243,7 @@ func TestTooLateToGiveUp(t *testing.T) {
 		back      string
 	}{
 		"a deletion":           {one(wire.OperationDelete, "\"docs\" is on its way to the trash."), true, "Afterwards, put it back with: filebridge"},
-		"a new name":           {renamed, true, " rename 'c_1:new docs' docs\n"},
+		"a new name":           {renamed, true, " rename " + quote("c_1:new docs") + " docs\n"},
 		"a name with a line":   {one(wire.OperationMove, "All of \"a\nb\" is at its new place, and originals can still be at the old one."), true, " mv SOURCE... TARGET\n"},
 		"a way back":           {one(wire.OperationRestore, "\"docs\" is on its way back from the trash."), true, "Afterwards, delete it again with: filebridge"},
 		"without a warning":    {byPhase, false, ""},
@@ -361,7 +361,7 @@ func TestWordsOfTheEngine(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return string(text)
+		return strings.ReplaceAll(string(text), "\r\n", "\n") // git can write them so on Windows
 	}
 	inQueue, inStore := read("queue/relocate.go"), read("rcl/transfer/relocate.go")
 	relocating := regexp.MustCompile(`(?s)func \(u upload\) relocating\(.*?\n}\n`).FindString(inQueue)
@@ -462,9 +462,9 @@ func TestMoveIntoAFolderThatHasGone(t *testing.T) {
 			for _, f.counts = range []bool{true, false} {
 				r := f.run(t, "", command...)
 				before, after, isSaid := strings.Cut(r.out, makeIt)
-				makes := " mkdir -p 'c_1:my docs'\nTry the failed entries again with: "
+				makes := " mkdir -p " + quote("c_1:my docs") + "\nTry the failed entries again with: "
 				if f.counts {
-					makes = " mkdir 'c_1:my docs'\nTry the failed entries again with: "
+					makes = " mkdir " + quote("c_1:my docs") + "\nTry the failed entries again with: "
 				}
 				if isSaid != test.canMake || strings.Contains(after, makes) != test.canMake || strings.HasSuffix(before, mount) != (test.canMake && !f.counts) {
 					t.Errorf("%s, object store %t: %s says %q", name, f.counts, command[0], r.out)

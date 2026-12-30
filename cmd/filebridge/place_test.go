@@ -127,17 +127,17 @@ func TestPlacesThatNameNoConnection(t *testing.T) {
 		{"nas.example:2222", exitError, []string{`no connection has the ID or the name "nas.example"`, "write sftp://"}},
 		{"anna:geheim@nas.example:x", exitError, []string{`the name "anna"`, "!geheim"}},
 		{"sftp://nowhere.example/x", exitError, []string{"the name of the server is not right", "option_invalid"}},
-		{"sftp://new.example/x y", exitError, []string{"no connection leads there; to add one, use: ", "connections add 'sftp://new.example/x y'\n"}},
+		{"sftp://new.example/x y", exitError, []string{"no connection leads there; to add one, use: ", "connections add " + quote("sftp://new.example/x y") + "\n"}},
 		{"sftp://nas.example/top", exitError, []string{"“NAS” leads to this server, but not to this folder", "connections copy " + nasID + " --label NAME --root /\n"}},
-		{"smb://nas.example/top", exitError, []string{"--root ''\n"}},
-		{"sftp://two.example/x", exitUsage, []string{"several connections lead there", otherID + ":x (two), '" + nasID + ":a b' (NAS)"}},
+		{"smb://nas.example/top", exitError, []string{"--root " + map[bool]string{false: "''", true: `""`}[onWindows] + "\n"}},
+		{"sftp://two.example/x", exitUsage, []string{"several connections lead there", otherID + ":x (two), " + quote(nasID+":a b") + " (NAS)"}},
 		{"sftp://nas.example/etc", exitError, []string{"“NAS” leads to this server", "connections copy " + nasID}}, // a copy of the other one would not do
 		{"sftp://inner.example/etc", exitError, []string{"no connection leads there; to add one"}},
 		{"https://nas.example/what?.md", exitUsage, []string{"it would mean another file", "write %3F for a ?"}},
 		{"sftp://nas.example/srv/x ", exitUsage, []string{"begins or ends with a space", "%20"}},
 		{" sftp://nas.example/srv/x", exitError, []string{"no connection has"}},
 		{"sftp://a:geheim@nas.example/\xff", exitUsage, []string{"the address is not valid UTF-8", "!geheim"}},
-		{"sftp://inner.example/x y", exitUsage, []string{"goes over another server, so from here the name can mean another one", "'" + gateID + ":x y' (Inner)"}},
+		{"sftp://inner.example/x y", exitUsage, []string{"goes over another server, so from here the name can mean another one", quote(gateID+":x y") + " (Inner)"}},
 		{"sftp://a:geheim@nas.example/", exitUsage, []string{"has a password in it", "!geheim"}},
 		{"s3://KEY@nas.example/", exitUsage, []string{"has a key in it", "!KEY"}},
 	} {
@@ -259,14 +259,16 @@ func TestAddressOfALink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	here = filepath.ToSlash(here)
+	address := "file:///" + strings.TrimPrefix(here, "/") // also in front of a drive
 	if err := errors.Join(os.Mkdir(here+"/real", 0o700), os.Symlink("real", here+"/link")); err != nil {
 		t.Fatal(err)
 	}
 	for end, want := range map[string]string{"/link": "/link", "/link/": "/real", "/link/.": "/real", "/real/": "/real", "/link%2f": "/real", "/link/%2E": "/real"} {
 		link, _, hasCode := strings.Cut(end, "%")
 		at := wire.Match{Connection: wire.LocalID, Path: toEngine(strings.TrimPrefix(here+strings.TrimRight(link, "/."), "/"))}
-		f.addresses["file://"+here+end] = wire.Address{Matches: []wire.Match{at}}
-		for _, place := range []string{here + end, "file://" + here + end} {
+		f.addresses[address+end] = wire.Address{Matches: []wire.Match{at}}
+		for _, place := range []string{here + end, address + end} {
 			if hasCode && !strings.HasPrefix(place, "file:") {
 				continue // only an address knows codes
 			}

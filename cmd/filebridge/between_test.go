@@ -285,10 +285,10 @@ func TestHowToDeleteOriginals(t *testing.T) {
 		t.Errorf("a connection that is gone: %+v", r)
 	}
 	f.lost = nil
-	here := movedAway("e_1", "docs", "a", wire.Folder)
+	here := movedAway("e_1", ours("/docs"), "a", wire.Folder)
 	here.Connection = wire.LocalID
 	f.queue.trash[" of t_1"] = wire.Trash{Entries: []wire.TrashEntry{here}}
-	if r := f.run(t, "", "mv", "/docs/a", "c_2:archive"); r.code != exitOK || !strings.Contains(r.out, "In the trash: /docs/"+movedBin+"\n"+takesUp+surely+empty) {
+	if r := f.run(t, "", "mv", "/docs/a", "c_2:archive"); r.code != exitOK || !strings.Contains(r.out, "In the trash: "+onScreen("/docs")+"/"+movedBin+"\n"+takesUp+surely+empty) {
 		t.Errorf("this computer: %+v", r)
 	}
 
@@ -308,7 +308,7 @@ func TestHowToDeleteOriginals(t *testing.T) {
 	contains(t, "eleven originals", r.out, "\n  c_1:9/"+movedBin+"/a\n  and 1 more, see: filebridge --home "+f.home+" trash --transfer t_1\n", "!c_1:10/", forget("ID...")+"The IDs are in: filebridge --home "+f.home+" trash --transfer t_1\n")
 	here.Problem = many[0].Problem
 	f.queue.trash[" of t_1"] = wire.Trash{Entries: []wire.TrashEntry{here}}
-	contains(t, "this computer, after a try", f.run(t, "", "transfers", "t_1").out, "Delete exactly this with another program, and nothing beside it:\n  /docs/"+movedBin+"/a\n", "!server")
+	contains(t, "this computer, after a try", f.run(t, "", "transfers", "t_1").out, "Delete exactly this with another program, and nothing beside it:\n  "+onScreen("/docs")+"/"+movedBin+"/a\n", "!server")
 
 	// Nobody has seen in the trash whether this one is what was copied. An erase of everything leaves it, and the
 	// advice to delete it by hand could take what only it has.
@@ -689,7 +689,7 @@ func TestOriginalsInTheTrash(t *testing.T) {
 	changed := &wire.ErrorPayload{Code: wire.CodeChanged, Message: `"a" went to the trash, but "a/x" was written at the last moment`}
 	for want, change := range map[string]func(e *wire.TrashEntry){
 		" (its copy went to c_2:archive/a)":                                     func(*wire.TrashEntry) {},
-		" (its copy went to /srv/a)":                                            func(e *wire.TrashEntry) { e.MovedTo = &wire.Location{Connection: wire.LocalID, Path: "srv/a"} },
+		" (its copy went to " + onScreen("/srv/a") + ")":                        func(e *wire.TrashEntry) { e.MovedTo = &wire.Location{Connection: wire.LocalID, Path: ours("/srv/a")} },
 		" (" + changed.Message + ")":                                            func(e *wire.TrashEntry) { e.Unproven, e.Problem = true, changed },
 		" (on its way back; its copy went to c_2:archive/a)":                    func(e *wire.TrashEntry) { e.Restoring = true },
 		" (1 more thing of this list is inside of it; " + changed.Message + ")": func(e *wire.TrashEntry) { e.Holds, e.Unproven, e.Problem = 1, true, changed },

@@ -379,7 +379,7 @@ func tree(t testing.TB, root string) map[string]string {
 			all[name+"/"] = ""
 		case entry.Type()&os.ModeSymlink != 0:
 			to, err := os.Readlink(path)
-			all[name] = "-> " + to
+			all[name] = "-> " + filepath.ToSlash(to)
 			return err
 		default:
 			content, err := os.ReadFile(path)

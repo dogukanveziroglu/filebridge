@@ -364,6 +364,7 @@ func served(names ...string) (paths []string) {
 }
 
 func TestEraseOnWebDAV(t *testing.T) {
+	needsDiskOfUnix(t)
 	t.Parallel()
 	everyDAV(t, func(t *testing.T, s *davServer) {
 		names := []string{"a.txt", "ü & 100% ?#.txt", "fb-e1.partial", " %2F;+"}

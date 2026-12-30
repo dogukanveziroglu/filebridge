@@ -407,7 +407,7 @@ func treeOf(t *testing.T, dir string) string {
 	var all strings.Builder
 	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err == nil {
-			info, _ := d.Info()
+			info, _ := os.Lstat(path) // d has what the folder says, which is older on Windows
 			fmt.Fprintln(&all, path, info.Size(), info.ModTime())
 		}
 		return nil

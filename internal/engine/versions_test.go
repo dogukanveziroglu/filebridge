@@ -24,7 +24,9 @@ import (
 // The list has what the service has kept and what filebridge has replaced, and both can be saved to this computer.
 func TestVersionsOfTheEngine(t *testing.T) {
 	home, own := t.TempDir(), t.TempDir()
+	said := "/" + inBuiltIn(home) // in an answer, see wire.Connection.DownloadTo
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // the name of the same on Windows
 	t.Setenv("XDG_CONFIG_HOME", "")
 	server := s3test.Start(t)
 	server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
@@ -74,7 +76,7 @@ func TestVersionsOfTheEngine(t *testing.T) {
 			t.Fatal(err)
 		}
 		transfer, err := core.Transfers().Create(t.Context(), wire.NewTransfer{Operation: wire.OperationCopy, OnConflict: wire.Replace,
-			Sources: wire.Sources(place(wire.LocalID, file[1:])), Target: new(place("c_docs", ""))})
+			Sources: wire.Sources(place(wire.LocalID, inBuiltIn(file))), Target: new(place("c_docs", ""))})
 		for end := time.Now().Add(20 * time.Second); err == nil && transfer.State != wire.TransferFinished; transfer, err = core.Transfers().Get(t.Context(), transfer.ID) {
 			if time.Now().After(end) {
 				t.Fatalf("the copy does not end: %+v", transfer)
@@ -99,7 +101,7 @@ func TestVersionsOfTheEngine(t *testing.T) {
 			t.Errorf("got %+v, want %q", v, want.content)
 		}
 		saved, err := s.SaveVersion(t.Context(), "c_docs", wire.SaveVersion{Path: "İş.txt", Version: v.ID, Folder: home + "/in"})
-		if content, _ := os.ReadFile(saved.File); err != nil || string(content) != want.content || saved.File != home+"/in/İş ("+want.time.Format("2006-01-02 15.04.05")+").txt" {
+		if content, _ := os.ReadFile(fullPath(strings.TrimPrefix(saved.File, "/"))); err != nil || string(content) != want.content || saved.File != said+"/in/İş ("+want.time.Format("2006-01-02 15.04.05")+").txt" {
 			t.Errorf("saved %+v with %q, %v", saved, content, err)
 		}
 	}
@@ -121,22 +123,22 @@ func TestVersionsOfTheEngine(t *testing.T) {
 		t.Fatalf("got %+v, %v", found, err)
 	}
 	old := wire.SaveVersion{Path: "docs/a.txt", Version: found.Versions[1].ID, Name: "a"}
-	if saved, err := s.SaveVersion(t.Context(), "c_s3", old); err != nil || saved.File != home+"/in/a" { // the folder of the connection
+	if saved, err := s.SaveVersion(t.Context(), "c_s3", old); err != nil || saved.File != said+"/in/a" { // the folder of the connection
 		t.Errorf("got %+v, %v", saved, err)
 	}
 	// Without one, that of this computer, whatever it is called there.
 	old.Path = s3test.Bucket + "/docs/a.txt"
 	_, err = s.SaveVersion(t.Context(), "c_all", old)
-	wantField(t, "no folder for downloads", err, wire.CodePathNotFound, "folder", home+"/Downloads", "choose another one")
+	wantField(t, "no folder for downloads", err, wire.CodePathNotFound, "folder", strings.TrimPrefix(said, "/")+"/Downloads", "choose another one")
 	downloads := home + "/İndirilen \"$1"
-	if runtime.GOOS == "darwin" { // where it always has this name, and only the desktop shows another one
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" { // where it always has this name, and only the desktop shows another one
 		downloads = home + "/Downloads"
 	}
 	if err := errors.Join(os.MkdirAll(home+"/.config", 0o700), os.MkdirAll(downloads, 0o700),
 		os.WriteFile(home+"/.config/user-dirs.dirs", []byte("# x\nXDG_DESKTOP_DIR=\"$HOME/D\"\nXDG_DOWNLOAD_DIR=\"$HOME/İndirilen \\\"\\$1\"\n"), 0o600)); err != nil {
 		t.Fatal(err)
 	}
-	if saved, err := s.SaveVersion(t.Context(), "c_all", old); err != nil || saved.File != downloads+"/a" {
+	if saved, err := s.SaveVersion(t.Context(), "c_all", old); err != nil || saved.File != "/"+inBuiltIn(downloads)+"/a" {
 		t.Errorf("got %+v, %v", saved, err)
 	}
 
@@ -199,7 +201,7 @@ func TestVersionsOfTheEngine(t *testing.T) {
 		t.Errorf("a full list: got %d versions, %t, %v", len(found.Versions), found.Complete, err)
 	}
 	saved, err := s.SaveVersion(t.Context(), "c_s3", wire.SaveVersion{Path: "docs/a.txt", Version: "i_many0", Name: "many"})
-	if content, _ := os.ReadFile(saved.File); err != nil || string(content) != "replaced first" {
+	if content, _ := os.ReadFile(fullPath(strings.TrimPrefix(saved.File, "/"))); err != nil || string(content) != "replaced first" {
 		t.Errorf("one of a full list: got %+v with %q, %v", saved, content, err)
 	}
 
@@ -266,6 +268,7 @@ func TestVersionsOfTheEngine(t *testing.T) {
 func TestVersionsThroughLenses(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // the name of the same on Windows
 	server := s3test.Start(t)
 	server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
 	server.Put("docs/a.txt", "one")
@@ -274,8 +277,8 @@ func TestVersionsThroughLenses(t *testing.T) {
 	for _, c := range []store.Connection{
 		{ID: "c_s3", Type: "s3", Root: s3test.Bucket, Options: server.Options()},
 		{ID: "c_cloud", Type: "alias", BuildsOn: []wire.Reference{{Connection: "c_s3", Path: "docs"}}},
-		{ID: "c_here", Type: "alias", BuildsOn: []wire.Reference{{Connection: wire.LocalID, Path: home[1:]}}},
-		{ID: "c_vault", Label: "Vault", Type: "crypt", BuildsOn: []wire.Reference{{Connection: wire.LocalID, Path: home[1:] + "/vault"}}},
+		{ID: "c_here", Type: "alias", BuildsOn: []wire.Reference{{Connection: wire.LocalID, Path: inBuiltIn(home)}}},
+		{ID: "c_vault", Label: "Vault", Type: "crypt", BuildsOn: []wire.Reference{{Connection: wire.LocalID, Path: inBuiltIn(home) + "/vault"}}},
 	} {
 		if err := connections.Add(c); err != nil {
 			t.Fatal(err)

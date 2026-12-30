@@ -72,7 +72,7 @@ What it cannot do yet:
 - keep the key of the connections in the vault of Windows (a key file does, with `filebridge init`), and delete
   anything on a computer with Windows for good. What is built for Windows has not been tried there by people yet.
 
-The tests run on Linux and macOS, with servers that are made for them and with real ones:
+The tests run on Linux and macOS, and most of them on Windows, with servers that are made for them and with real ones:
 OpenSSH, Samba, Apache, vsftpd and ProFTPD. Folders that show a server were tried with command line programs,
 and with no file manager or desktop program yet. Nothing has been tried with real cloud services yet: the
 sign-in and S3 are tested with programs that stand for them. Try S3 with files first that you can lose.

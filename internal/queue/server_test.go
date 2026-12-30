@@ -120,11 +120,22 @@ func TestRealBackend(t *testing.T) {
 	})
 }
 
+// ofBackends returns where the backends have a file of this computer. On Windows, that is a connection for each drive, which the engine puts
+// between them and the queue.
+func ofBackends(runtime *rcl.Runtime, full string) wire.Location {
+	at := wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(filepath.ToSlash(full), "/")}
+	place, err := runtime.OnDrive(at)
+	if err != nil {
+		return at // whoever uses it hears why
+	}
+	return place.Location
+}
+
 // commitDamaged asks the real backend for the error after which the queue copies a file again.
 func commitDamaged(t *testing.T, runtime *rcl.Runtime) {
 	files, disk := transfer.New(runtime), t.TempDir()
 	at := func(name string) wire.Location {
-		return wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(filepath.ToSlash(filepath.Join(disk, name)), "/")}
+		return ofBackends(runtime, filepath.Join(disk, name))
 	}
 	if err := os.WriteFile(filepath.Join(disk, "source"), []byte("content"), 0o600); err != nil {
 		t.Fatal(err)
@@ -270,7 +281,7 @@ func startCopy(t *testing.T, runtime *rcl.Runtime, connection, source, onConflic
 	}
 	var from []wire.Location
 	for _, entry := range entries {
-		from = append(from, wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(filepath.ToSlash(filepath.Join(source, entry.Name())), "/")})
+		from = append(from, ofBackends(runtime, filepath.Join(source, entry.Name())))
 	}
 	tr, err := q.Create(t.Context(), wire.NewTransfer{Sources: wire.Sources(from...), Target: &wire.Location{Connection: connection, Path: "usb/backup"}, OnConflict: onConflict})
 	if err != nil {
@@ -305,9 +316,13 @@ func moveOverFTP(t *testing.T, runtime *rcl.Runtime, disk string) {
 func moveBetween(t *testing.T, runtime *rcl.Runtime, connection, kind, disk string) {
 	q, local := openQueue(t, runtime), t.TempDir()
 	home := func(name string) wire.Location {
-		return wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(filepath.ToSlash(filepath.Join(local, name)), "/")}
+		return ofBackends(runtime, filepath.Join(local, name))
 	}
-	want := map[string]string{"docs/a.txt": "content of a", "docs/deep/er/b": "content of b", "docs/\u00e9 '\"": "c"}
+	odd := "docs/\u00e9 '\""
+	if os.PathSeparator == '\\' { // where no name can have a "
+		odd = "docs/\u00e9 '"
+	}
+	want := map[string]string{"docs/a.txt": "content of a", "docs/deep/er/b": "content of b", odd: "c"}
 	for path, text := range want {
 		write(t, filepath.Join(local, "from", path), text)
 	}
@@ -403,7 +418,7 @@ func replaceByALink(t *testing.T, runtime *rcl.Runtime, connections *store.Memor
 			t.Error(err)
 		}
 	}})
-	target := wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(filepath.ToSlash(t.TempDir()), "/")}
+	target := ofBackends(runtime, t.TempDir())
 	tr, err := q.Create(t.Context(), wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(wire.Location{Connection: "c_home", Path: "app"}), Target: &target})
 	if err != nil {
 		t.Fatal(err)
@@ -517,7 +532,11 @@ func copyAndUnmount(t *testing.T, runtime *rcl.Runtime, connection, disk string,
 	r.until(t, "begun", func(tr wire.Transfer) bool { return tr.Files.Done >= want })
 	rename := func(from, to string) {
 		t.Helper()
-		if err := os.Rename(from, to); err != nil {
+		err := os.Rename(from, to)
+		for end := time.Now().Add(20 * time.Second); err != nil && os.PathSeparator == '\\' && time.Now().Before(end); err = os.Rename(from, to) {
+			time.Sleep(time.Millisecond) // Windows refuses it as long as the server has a file open there
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 	}

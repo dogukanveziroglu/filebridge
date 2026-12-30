@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	system "runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -454,7 +455,10 @@ func TestUploadNeedsAnAnswerAboutItsName(t *testing.T) {
 // The name that the engine knows is not always the one that the server knows, and a list writes some in another way.
 func TestUploadFindsTheRightNameInAList(t *testing.T) {
 	t.Parallel()
-	const odd = "\u00fc a+b%41&c=\"d\"<e>?#;.txt"
+	odd := "\u00fc a+b%41&c=\"d\"<e>?#;.txt"
+	if system.GOOS == "windows" { // where no name can have all of them
+		odd = "\u00fc a+b%41&c='d'(e)!#;.txt"
+	}
 	password := map[string]string{"password": obscure.MustObscure("crypt-pass-1")}
 	for name, test := range map[string]struct {
 		typ     string

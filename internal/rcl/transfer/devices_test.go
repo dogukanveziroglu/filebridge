@@ -2,10 +2,12 @@ package transfer
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
+	"github.com/dogukanveziroglu/filebridge/internal/s3test"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -42,8 +44,23 @@ func TestNamesOfDevices(t *testing.T) { // not beside others, because it changes
 		}
 	}
 	to.wantFile(t, "folder/b.txt", "b")
+	// An old version comes from a service that takes every name.
+	g, server := objectStore(t, nil)
+	server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
+	server.Put("a.txt", "a")
+	found, err := files.Versions(t.Context(), g.at("a.txt"))
+	if err != nil || len(found.Versions) != 1 {
+		t.Fatalf("got %+v, %v", found, err)
+	}
+	folder := filepath.ToSlash(t.TempDir())
+	_, err = files.SaveVersion(t.Context(), Saving{At: g.at("a.txt"), Version: found.Versions[0].ID, Folder: inBuiltIn(folder), Name: "nul.txt"})
+	refused("an old version as nul.txt", err)
+	if e, ok := errors.AsType[*wire.Error](err); !ok || e.Details == nil || e.Details.Field != "name" {
+		t.Errorf("an old version as nul.txt: %+v, want the field of the name", e)
+	}
+	wantHere(t, "an old version as nul.txt", folder, map[string]string{})
 	// What was to go into a folder that nobody could make has the same reason, and not that its folder is gone. One that is there takes it.
-	_, err := files.Upload(t.Context(), newUpload(t, files, from.at("a.txt"), to.at("aux/deep/a.txt")), ignore)
+	_, err = files.Upload(t.Context(), newUpload(t, files, from.at("a.txt"), to.at("aux/deep/a.txt")), ignore)
 	refused("a copy into a folder that cannot be there", err)
 	to.write("aux/old.txt", "old")
 	copyTo(t, files, from.at("a.txt"), to.at("aux/a.txt"))

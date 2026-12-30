@@ -203,6 +203,54 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # Windows has no servers for the tests, no volumes yet, and no programs that start others there, so it runs fewer of them.
+  windows:
+    name: test (windows-latest, ${{ matrix.parts }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, parts: queue-1-of-3 state }
+          - { os: windows-latest, parts: queue-2-of-3 }
+          - { os: windows-latest, parts: queue-3-of-3 }
+          - { os: windows-latest, parts: rcl-files-1-of-2 }
+          - { os: windows-latest, parts: rcl-files-2-of-2 }
+          - { os: windows-latest, parts: rcl-rest others }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Otherwise git writes all files with the line ends of Windows, and gofmt would change them.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            ${{ contains(matrix.parts, 'rcl-files') && 'internal/rcl/transfer/main_test.go' || '' }}
+      # Each connection keeps its port for two minutes after its end, and Windows has only 16,000 of them by itself.
+      - run: netsh int ipv4 set dynamicport tcp start=10000 num=55000
+      # The database of the queue waits for the disk all the time, and the one of the system is slow. The other tests need the short names that
+      # only that one makes.
+      - if: contains(matrix.parts, 'queue')
+        run: printf '%s\n' "TEMP=$RUNNER_TEMP" "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - env:
+          RACE: ''
+          LOGS: ${{ runner.temp }}/logs
+        run: scripts/test.sh ${{ matrix.parts }}
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: failures ${{ matrix.os }} ${{ matrix.parts }}
+          path: ${{ runner.temp }}/logs/*.out
+          if-no-files-found: ignore
+          retention-days: 7
+
   build:
     needs: screens
     strategy:
@@ -252,7 +300,7 @@ jobs:
   all-checks:
     name: all checks
     if: always()
-    needs: [screens, screens-test, browser, test, build, vulnerabilities]
+    needs: [screens, screens-test, browser, test, windows, build, vulnerabilities]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

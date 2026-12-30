@@ -31,9 +31,20 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 )
 
+// hasOwnAgent says that a test can have an SSH agent of its own. On Windows there is one place for all, and the agent of the user can be there.
+const hasOwnAgent = runtime.GOOS != "windows"
+
+func skipWithoutAgent(t *testing.T) {
+	t.Helper()
+	if !hasOwnAgent {
+		t.Skip("the SSH agent of Windows has one place, which no test may take")
+	}
+}
+
 // startAgent starts an SSH agent with some keys, where the engine finds it. It counts how often somebody asks.
 func (w *world) startAgent(keys ...key) (asked *atomic.Int32) {
 	w.t.Helper()
+	skipWithoutAgent(w.t)
 	keyring := agent.NewKeyring()
 	for _, k := range keys {
 		if err := keyring.Add(agent.AddedKey{PrivateKey: k.raw}); err != nil {
@@ -122,6 +133,9 @@ func TestChoiceOfAKey(t *testing.T) {
 		{"more in the agent, which is not asked", []key{plain, inAgent}, false, []string{"plain"}, "plain", wire.ImportReady, nil, nil},
 		{"an empty agent", []key{}, true, []string{"plain"}, "plain", wire.ImportReady, nil, nil},
 	} {
+		if tt.agent != nil && !hasOwnAgent {
+			continue
+		}
 		w.env = map[string]string{}
 		if tt.agent != nil {
 			w.startAgent(tt.agent...)
