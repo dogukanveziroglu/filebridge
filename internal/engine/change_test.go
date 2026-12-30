@@ -31,6 +31,17 @@ func TestWhatDependsOnAConnection(t *testing.T) {
 	}
 	err = n.db.Write(t.Context(), func(tx *sql.Tx) error {
 		_, err := changes.Begin(tx, changes.New{Volume: "v_gone", At: wire.Location{Connection: "c_nas", Path: "docs/new.txt"}, File: "new.txt", Empty: true})
+		if err != nil {
+			return err
+		}
+		// People can put back what was deleted before it was sent, and then it goes to where the connection leads.
+		deleted, err := changes.Begin(tx, changes.New{Volume: "v_gone", At: wire.Location{Connection: "c_nas", Path: "docs/deleted.txt"}, File: "deleted.txt", Empty: true})
+		if err == nil {
+			_, err = changes.Whole(tx, deleted.N, changes.Version{N: deleted.Next, Size: 1, MTime: time.Now()}, time.Now().Add(-time.Hour))
+		}
+		if err == nil {
+			_, _, err = changes.Remove(tx, deleted.N, 0, time.Now())
+		}
 		return err
 	})
 	if err != nil {
@@ -39,7 +50,7 @@ func TestWhatDependsOnAConnection(t *testing.T) {
 	change := wire.ConnectionChange{Root: new("/")}
 	_, err = n.Update(t.Context(), "c_nas", change)
 	e, _ := err.(*wire.Error)
-	if e == nil || e.Code != wire.CodeInUse || !e.Details.SameFiles || *e.Details.Uses != (wire.Uses{InTrash: 1, Unsent: 1}) ||
+	if e == nil || e.Code != wire.CodeInUse || !e.Details.SameFiles || *e.Details.Uses != (wire.Uses{InTrash: 1, Unsent: 2}) ||
 		len(e.Details.Volumes) != 1 || e.Details.Volumes[0] != n.volume.ID || len(e.Details.Connections) != 1 || e.Details.Connections[0] != "c_behind" {
 		t.Fatalf("got %v, %+v", err, e)
 	}

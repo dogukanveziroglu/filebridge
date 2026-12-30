@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -606,6 +607,33 @@ func TestEditDuringAnOpening(t *testing.T) {
 		l, err := r.List(t.Context(), "c_disk", "")
 		if err != nil || !slices.Equal(names(l), []string{"new.txt"}) {
 			t.Errorf("%+v, %v", l, err)
+		}
+	}
+}
+
+// The opening can end when a change is saved, and Invalidate has not come yet. Nobody hears of a server without an answer then.
+func TestOpeningThatAChangeOvertakes(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	first := gate(t, s, "c_first", testssh.Config{})
+	behind(t, s, "c_target", "c_first", first)
+	for _, changed := range []string{"c_target", "c_first"} {
+		overtaken := 0
+		for n := 1; ; n += 40 { // each of them has more than 100 reads in a row at which it matters
+			r.Invalidate("c_first")
+			hasHappened := s.beforeRead(n, func() {
+				_ = r.config.edit(changed, nil, withOptions(map[string]string{"concurrency": strconv.Itoa(n)}))
+			})
+			_, err := listNames(t, r, "c_target")
+			if err != nil {
+				t.Errorf("a change of %s before read %d: %v", changed, n, err)
+			}
+			if !hasHappened() {
+				break
+			}
+			overtaken++
+		}
+		if overtaken < 3 {
+			t.Errorf("%s was changed only %d times during an opening", changed, overtaken)
 		}
 	}
 }

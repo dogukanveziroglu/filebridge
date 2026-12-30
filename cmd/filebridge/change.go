@@ -130,7 +130,10 @@ func (a *app) changeConnection(ctx context.Context, id string, change wire.Conne
 		n := wire.NewDraft{Connection: id, Options: whole.Options, Where: c.Where, SameFiles: change.SameFiles, MakePublic: change.MakePublic}
 		changed, err = a.setUp(ctx, n, flags)
 		if err == nil && !isEmpty(change) { // a sign-in takes only options
-			err = a.show(context.WithoutCancel(ctx), http.MethodPatch, connectionPath(id, ""), change, &changed)
+			if err = a.show(context.WithoutCancel(ctx), http.MethodPatch, connectionPath(id, ""), change, &changed); err != nil {
+				say(a.errOut, "The new sign-in is saved, and the rest is not. Change that by itself.\n")
+				return err
+			}
 		}
 	} else if err == nil {
 		a.sayUnused(answers, flags.secrets)

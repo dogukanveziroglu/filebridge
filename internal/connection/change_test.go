@@ -111,6 +111,12 @@ func TestSecretOfTheOldServer(t *testing.T) {
 	if e := wantCode(t, err, wire.CodeBadRequest); e.Details.Field != "where" {
 		t.Errorf("without the field: %+v", e.Details)
 	}
+	// An address can have a password in it, and other options say too where that goes.
+	inAddress := options{"url": "https://me:" + secret + "@old.example"}
+	_, err = s.Update(t.Context(), "c_1", wire.ConnectionChange{Options: inAddress, Where: seen})
+	wantCode(t, err, wire.CodeChanged)
+	_, err = s.Update(t.Context(), "c_1", wire.ConnectionChange{Options: inAddress})
+	wantCode(t, err, wire.CodeBadRequest)
 
 	// The other window is faster while this change is on its way.
 	prepare := f.prepare
@@ -308,6 +314,27 @@ func TestWhatDependsOnAConnection(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A new key or passphrase at Storj makes another access grant, which leads elsewhere like one that somebody enters.
+func TestAnotherGrantLeadsElsewhere(t *testing.T) {
+	for name, change := range map[string]options{
+		"a grant":      {"access_grant": "g2"},
+		"a key":        {"api_key": "k2", "passphrase": "p"},
+		"a passphrase": {"api_key": "k", "passphrase": "p2"},
+	} {
+		s, f := serviceWith(t, "storj", options{"provider": "new", "api_key": "obscured:k", "passphrase": "obscured:p", "access_grant": "g"})
+		f.uses = map[string]wire.Uses{"c_1": {InTrash: 1}}
+		asked := wire.ConnectionChange{Options: change, Where: whereIs(s, "c_1")}
+		_, err := s.Update(t.Context(), "c_1", asked)
+		if e := wantCode(t, err, wire.CodeInUse); !e.Details.SameFiles || slices.Contains(f.calls, "prepare") {
+			t.Errorf("%s: %+v, %q", name, e.Details, f.calls)
+		}
+		asked.SameFiles = true
+		if _, err := s.Update(t.Context(), "c_1", asked); err != nil {
+			t.Errorf("%s, with the same files: %v", name, err)
+		}
 	}
 }
 
@@ -583,7 +610,7 @@ func TestAddressAsItIsShown(t *testing.T) {
 		"https://nas.example/dav/me@home":   false,
 	} {
 		s, f := serviceWith(t, "test", old)
-		_, err := s.Update(t.Context(), "c_1", wire.ConnectionChange{Options: options{"url": address}})
+		_, err := s.Update(t.Context(), "c_1", wire.ConnectionChange{Options: options{"url": address}, Where: whereIs(s, "c_1")})
 		want := address
 		if isRefused {
 			want = old["url"]

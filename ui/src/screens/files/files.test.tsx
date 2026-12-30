@@ -158,12 +158,6 @@ test('once a connection leads somewhere else, nothing of the old one can be used
   const nas = fake.connections.find(({ id }) => id === backup)
   if (!nas) throw new Error('there is no such connection')
 
-  // After a new start of the engine, the mark is another one, and nothing has changed.
-  nas.where = 'w_5'
-  act(() => store.refresh())
-  await waitFor(() => expect(store.getState().connections.data?.find(({ id }) => id === backup)?.where).toBe('w_5'))
-  expect((await row('Right', 'daily')).getAttribute('aria-selected')).toBe('true')
-
   let answer = () => {}
   const isSlow = new Promise<void>((resolve) => (answer = resolve))
   const read = store.client.files.bind(store.client)

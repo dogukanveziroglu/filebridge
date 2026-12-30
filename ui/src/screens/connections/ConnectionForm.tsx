@@ -45,6 +45,9 @@ import { labelOf, leftText, refusedBecause, rootHint, shortName } from './texts'
 import { Through } from './Through'
 import { type DraftKeeper, unseen } from './useDraftKeeper'
 
+const stillThere = (label: string) =>
+  `The new connection was saved, and the old “${label}” is still there. Delete it if you do not need it any more.`
+
 /**
  * The second step of a new connection: the form that the engine describes for the provider, and then what the provider
  * itself wants to know. The engine saves the connection when nothing is open any more.
@@ -154,8 +157,11 @@ export function ConnectionForm({
     }
   }
 
-  /** Does what is left to do for the new connection, and for the one in whose place it comes. */
-  const complete = async (id: string, note: string) => {
+  /**
+   * Does what is left to do for the new connection, and for the one in whose place it comes. If that was only found by its name, it can be
+   * another one that somebody has added meanwhile, and nothing is deleted for it.
+   */
+  const complete = async (id: string, note: string, isFound = false) => {
     // The list says itself if it cannot be read.
     const created = await engine.draftSaved(id).catch(() => engine.refresh())
     onCreated(id)
@@ -176,7 +182,8 @@ export function ConnectionForm({
           ...(old.download_to !== '' && { download_to: old.download_to }),
         }
         if (Object.keys(kept).length > 0) await engine.changeConnection(id, kept)
-        await engine.deleteConnection(replaces.id)
+        if (isFound) toast({ text: stillThere(old.label), tone: 'danger' })
+        else await engine.deleteConnection(replaces.id)
       } catch (err) {
         const failure = toEngineError(err)
         if (failure.code !== 'not_found') {
@@ -187,10 +194,7 @@ export function ConnectionForm({
     } else {
       // The page was loaded again, so nobody knows here that the old one has never worked.
       const old = engine.getState().connections.data?.find((each) => each.id === replaced)
-      if (old) {
-        const text = `The new connection was saved, and the old “${old.label}” is still there. Delete it if you do not need it any more.`
-        toast({ text, tone: 'danger' })
-      }
+      if (old) toast({ text: stillThere(old.label), tone: 'danger' })
     }
   }
   const finish = async (id: string, note: string) => {
@@ -280,7 +284,7 @@ export function ConnectionForm({
             : undefined
         }
         onCancel={onCancel}
-        onFound={(id) => void complete(id, '')}
+        onFound={(id) => void complete(id, '', true)}
         onSaved={(id, note) => {
           drafts.closed()
           void finish(id, note)

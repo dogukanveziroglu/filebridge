@@ -10,6 +10,7 @@ import type { Entry, Location, Transfer } from '../../engine/types'
 import { formatCount } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
 import { hasEnded, isAtOriginals, isBeingFinished, isReplacing, isTooEarly, oldVersionsOf, unsettledOf } from '../transfers/words'
+import { mustBeSame } from './moved'
 import { pathIn, placeText } from './place'
 import { leftOutText, type Picked, refusal, requestsFor, sourceOf, type Task, verbs } from './requests'
 import type { Row } from './rows'
@@ -95,6 +96,14 @@ export function useTasks() {
     return turn
   }
 
+  /** The result throws if one of the connections leads somewhere else by then. */
+  const lookAt = (places: readonly (Location | null)[]): (() => void) => {
+    const { data: before } = engine.getState().connections
+    return () => {
+      for (const place of places) if (place) mustBeSame(place.connection, before, engine.getState().connections.data)
+    }
+  }
+
   /** Starts a copy, a move or a delete. The result is true if all of it has started. */
   const run = async (picked: Picked, task: Task): Promise<boolean> => {
     const refused = refusal(picked, task)
@@ -103,7 +112,9 @@ export function useTasks() {
       return false
     }
     const started: Transfer[] = []
-    const turn = inTurn(wishFor(picked, task), () => start(picked, task, started))
+    // It can wait for others or for an answer, and is only about what the user has seen.
+    const look = lookAt([picked.from, 'target' in task ? task.target : null])
+    const turn = inTurn(wishFor(picked, task), () => start(picked, task, started, look))
     if (turn === null) return false
     if (task.operation === 'delete') remember('delete', started, turn)
     else if (task.operation === 'move') remember(task.target.connection === picked.from.connection ? 'move' : 'away', started, turn)
@@ -112,11 +123,12 @@ export function useTasks() {
   }
 
   /** Adds the transfers to `started` as they come, and returns the error that has ended it. */
-  const start = async (picked: Picked, task: Task, started: Transfer[]): Promise<EngineError | null> => {
+  const start = async (picked: Picked, task: Task, started: Transfer[], look: () => void): Promise<EngineError | null> => {
     const { requests, leftOut: rows } = requestsFor(picked, task)
     const leftOut = leftOutText(rows, task.operation)
     const name = picked.rows.length === 1 ? picked.rows[0]?.entry.name : undefined
     try {
+      look()
       if (!(await mayBegin(picked, task))) return null
     } catch (err) {
       const why = toEngineError(err)
@@ -126,6 +138,7 @@ export function useTasks() {
     let error: EngineError | null = null
     try {
       for (const request of requests) {
+        look()
         // One after the other, because each of them can be the one that fails.
         started.push(await engine.startTransfer(request))
       }
@@ -152,7 +165,9 @@ export function useTasks() {
    */
   const rename = async (from: Location, row: Row, name: string, onRenamed: () => void): Promise<void> => {
     const { entry } = row
+    const look = lookAt([from])
     if (!(await ask({ from, rows: [row] }, 'rename'))) throw new DOMException('the user has said no', 'AbortError')
+    look()
     const started = await engine.startTransfer({
       operation: 'move',
       sources: [sourceOf(from, entry)],

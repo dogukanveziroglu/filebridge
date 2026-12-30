@@ -307,6 +307,32 @@ test('a new name asks after it was typed, and no leads back to it', async () => 
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
+test('nobody renames or deletes what a connection has under the same names once it leads somewhere else', async () => {
+  show(`${media}:`, 'local:srv')
+  const leads = (root: string) => act(() => store.changeConnection(media, { root, same_files: true }))
+  await user.click(await row('few'))
+  await user.keyboard('{F2}')
+  await user.type(screen.getByRole('textbox', { name: 'New name' }), ' ones')
+  await leads('archive')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  // The question is about the old place, and a yes cannot count for the new one.
+  for (const [key, name, yes] of [
+    ['{Delete}', 'Move "photos" to the trash?', 'Move to trash'],
+    ['{F2}', 'Rename "photos"?', 'Rename'],
+  ] as const) {
+    await user.click(await row('photos'))
+    await user.keyboard(key)
+    if (key === '{F2}') await user.type(screen.getByRole('textbox', { name: 'New name' }), ' 2{Enter}')
+    const dialog = await question(name)
+    await leads(`archive/${name.length}`)
+    fireEvent.click(within(dialog).getByRole('button', { name: yes }), { detail: 0 })
+    await screen.findByText(/leads somewhere else since you have begun/)
+    await nothingStarts()
+    await user.click(screen.getByRole('button', { name: 'Close this message' }))
+  }
+})
+
 test('a move within the store asks, and one to another connection does not', async () => {
   const size = vi.spyOn(store.client, 'size')
   put(media, 'archive', folder())

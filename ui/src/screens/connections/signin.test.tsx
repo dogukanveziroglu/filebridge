@@ -772,7 +772,7 @@ test('after a reload in the middle, the connection that did not work stays, and 
   expect(fake.connections.filter(({ label }) => label === 'My files')).toHaveLength(2)
 })
 
-test('a sign-in that was seen elsewhere and is forgotten still puts the new connection in the place of the old one', async () => {
+test('a sign-in that was seen elsewhere and is forgotten gives its connection the note of the old one, which stays', async () => {
   const check = vi.spyOn(store.client, 'check')
   check.mockRejectedValueOnce(new EngineError({ code: 'remote_error', message: 'no such folder', retryable: false }))
   await begin('dropbox')
@@ -792,15 +792,17 @@ test('a sign-in that was seen elsewhere and is forgotten still puts the new conn
   act(() => navigate('connections'))
   await heading('This sign-in is over')
   await screen.findByText('“My files” is saved. You find it in the list of your connections.')
-  const now = () => fake.connections.filter(({ label }) => label === 'My files')
-  await waitFor(() => expect(now()).toHaveLength(1))
-  expect(now()[0]).toMatchObject({ note: 'The door code', groups: ['Attic'] })
-  expect(now()[0]?.id).not.toBe(old.id)
+  // It has the same name and has come since, and that is no proof, so nothing is deleted for it.
+  await screen.findByText('The new connection was saved, and the old “My files” is still there. Delete it if you do not need it any more.')
+  const both = fake.connections.filter(({ label }) => label === 'My files')
+  const found = both.find(({ id }) => id !== old.id)
+  expect(both).toHaveLength(2)
+  expect(found).toMatchObject({ note: 'The door code', groups: ['Attic'] })
   // The page stays, and the new one is checked.
   expect(screen.getByRole('heading', { name: 'This sign-in is over' })).toBeDefined()
-  expect(check.mock.calls.map(([id]) => id)).toEqual([old.id, now()[0]?.id])
+  expect(check.mock.calls.map(([id]) => id)).toEqual([old.id, found?.id])
   await user.click(button('All connections'))
-  await saved('My files')
+  await waitFor(() => expect(screen.getAllByRole('listitem', { name: 'My files' })).toHaveLength(2))
 })
 
 test('a sign-in that is over when the page is loaded: only the settings can be entered again', async () => {

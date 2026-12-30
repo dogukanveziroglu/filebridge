@@ -337,6 +337,17 @@ func TestChangeWithASignIn(t *testing.T) {
 		contains(t, "without the ID", r.errOut, "add the one that belongs to the secret: -o client_id=ID")
 	}
 
+	// The label is saved after the sign-in. If that fails, nobody has to sign in once more.
+	f = startFake(t)
+	f.typ, f.fields = "onedrive", []wire.Field{{Name: "client_id", Class: "plain"}, {Name: "client_secret", Class: "secret"}}
+	f.noChange, f.noDetails = wire.Errorf(wire.CodeSetupRequired, "this needs a sign-in"), wire.Errorf(wire.CodeStoreSaveFailed, "the disk is full")
+	f.steps = []wire.Draft{signInStep(), done}
+	r = f.run(t, "hunter2\n"+lastAddress+"\n", "connections", "change", "c_1", "-o", "client_id=ID", "--secret", "client_secret", "--label", "Work")
+	if r.code == exitOK || f.begun == nil {
+		t.Errorf("without the label: %+v", r)
+	}
+	contains(t, "only the sign-in", r.errOut, "The new sign-in is saved, and the rest is not.", "the disk is full")
+
 	f = startFake(t)
 	r = f.run(t, "x\n", "connections", "change", "c_1", "--secret", "pass", "--answer", "config_a=1", "--secret", "config_2fa")
 	if r.code != exitOK {

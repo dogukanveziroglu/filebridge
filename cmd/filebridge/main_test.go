@@ -71,6 +71,7 @@ type fakeEngine struct {
 	copyOf      string
 	copyNotes   []wire.ImportNote
 	noChange    error            // the answer of Update, if set
+	noDetails   error            // the same for a change without options
 	noDelete    error            // the answer of Delete, if set
 	noList      error            // the answer of Files, if set
 	noLists     map[string]error // the same for single folders
@@ -134,6 +135,9 @@ func (f *fakeEngine) Update(_ context.Context, id string, c wire.ConnectionChang
 	f.changed, f.change = c.Options, c
 	if e, ok := errors.AsType[*wire.Error](f.noChange); ok && e.Code == wire.CodeSecretsRequired && c.Options[e.Details.Fields[0]] != "" {
 		return f.Get(id)
+	}
+	if err := f.noDetails; err != nil && len(c.Options) == 0 {
+		return wire.Connection{}, err
 	}
 	if f.noChange != nil {
 		return wire.Connection{}, f.noChange

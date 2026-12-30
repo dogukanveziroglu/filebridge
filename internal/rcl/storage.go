@@ -361,12 +361,15 @@ func (a *access) hasChanged() bool {
 	return a.edits.count != a.count
 }
 
+// errEdited is the cause of an error for nobody, see Runtime.open.
+var errEdited = errors.New("the connection was changed while it was opened")
+
 // fits is an error if the user has changed the connection since newAccess, so that what was read from it later can be about another server.
 func (a *access) fits() error {
 	a.edits.writing.RLock() // or the change could be in the store already, and not be counted yet
 	defer a.edits.writing.RUnlock()
 	if a.hasChanged() {
-		return errNoProgress // for nobody: the next use opens the connection as it is then
+		return wire.Errorf(wire.CodeRemoteTimeout, "%w", errEdited)
 	}
 	return nil
 }

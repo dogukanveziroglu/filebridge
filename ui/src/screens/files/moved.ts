@@ -43,10 +43,11 @@ export function mustBeSame(id: string, before: readonly Connection[] | null, now
   if (hasMoved(id, before, now ?? [])) throw movedError
 }
 
-/** Whether it leads somewhere else itself. `where` is another one also after a new start of the engine, when nothing has changed. */
+/**
+ * Whether it leads somewhere else itself. The address can be in a secret, of which nobody sees that it has changed, so `where` counts. After a
+ * new start of the engine that is another one too, but then the session is over, and nothing of before is on the screen.
+ */
 function leadsElsewhere(before: Connection, now: Connection | undefined): boolean {
   if (!now) return false
-  const isOther = (name: string) => before.options[name]?.value !== now.options[name]?.value
-  const names = Object.keys({ ...before.options, ...now.options })
-  return before.root !== now.root || isOther('encoding') || (before.where !== now.where && names.some(isOther))
+  return before.root !== now.root || before.where !== now.where || before.options['encoding']?.value !== now.options['encoding']?.value
 }

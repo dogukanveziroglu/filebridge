@@ -122,12 +122,8 @@ func (n news) Changed(connection string) {
 // Uses implements connection.Queue. What programs have saved is not in the queue.
 func (n news) Uses(ctx context.Context, connection string) (wire.Uses, error) {
 	uses, err := n.Service.Uses(ctx, connection)
-	if err != nil {
-		return uses, err
-	}
-	err = n.core.volumes.Unsent().ConnectionMayGo(ctx, connection, connection)
-	if e, ok := errors.AsType[*wire.Error](err); ok && e.Code == wire.CodeInUse && e.Details != nil {
-		uses.Unsent, err = len(e.Details.Changes), nil
+	if err == nil {
+		uses.Unsent, err = n.core.volumes.Unsent().Count(ctx, connection)
 	}
 	return uses, err
 }

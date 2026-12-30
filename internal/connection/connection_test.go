@@ -82,6 +82,15 @@ func (f *fake) Provider(typ string) (wire.Provider, error) {
 			{Name: "password", Class: string(policy.Secret)},
 		}}, nil
 	}
+	if typ == "storj" {
+		return wire.Provider{Type: typ, Fields: []wire.Field{
+			{Name: "provider", Class: string(policy.Plain)},
+			{Name: "satellite_address", Class: string(policy.Plain)},
+			{Name: "api_key", Class: string(policy.Secret)},
+			{Name: "passphrase", Class: string(policy.Secret)},
+			{Name: "access_grant", Class: string(policy.Secret)},
+		}}, nil
+	}
 	if typ != "test" && typ != onlyAWay && typ != "mega" { // rclone saves a session there
 		return wire.Provider{}, wire.Errorf(wire.CodeNotFound, "no provider %q", typ)
 	}

@@ -30,7 +30,7 @@ type plan struct {
 	moves  []string          // those of set that lead to another server
 	leads  bool              // its paths can mean other files then
 	user   bool              // somebody else signs in
-	secret bool              // one of set is a secret
+	secret bool              // one of set is a secret, or has one in it
 	signIn string            // one of set that counts only from the next sign-in in the browser on, or ""
 	turned bool              // a program signs in by itself, and people did before, or the other way round
 	again  []string          // secrets that are needed again, whatever the server is
@@ -68,7 +68,7 @@ func (s *Service) planOf(c store.Connection, change wire.ConnectionChange) (plan
 			return p, err
 		}
 		p.set[name] = value
-		p.secret = p.secret || class == policy.Secret
+		p.secret = p.secret || class == policy.Secret || hasPassword(class, value)
 		p.user = p.user || saysWho(c.Type, name)
 		turns := name == "client_credentials" && isProgram(old) != isProgram(value) // "false" says the same as nothing
 		p.turned = p.turned || turns
@@ -124,7 +124,7 @@ func (s *Service) IsSamePlace(before, now store.Connection) bool {
 }
 
 // grant is for Storj. An access grant says everything about a connection there. rclone makes one out of three other options, keeps it, and
-// does not look at them any more.
+// does not look at them any more. Nobody can see which project a grant opens, and with another passphrase each file has another name.
 func (p *plan) grant(c store.Connection) {
 	parts := []string{"satellite_address", "api_key", "passphrase"}
 	switch {
@@ -133,7 +133,7 @@ func (p *plan) grant(c store.Connection) {
 			p.set[name] = ""
 		}
 	case slices.ContainsFunc(parts, func(name string) bool { return p.set[name] != "" }):
-		p.set["access_grant"], p.set["provider"] = "", "new"
+		p.set["access_grant"], p.set["provider"], p.leads = "", "new", true
 		for _, name := range parts[1:] {
 			if p.set[name] == "" && (name == "api_key" || c.Options[name] != "") {
 				p.again = append(p.again, name)
