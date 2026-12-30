@@ -623,7 +623,7 @@ func TestFileThatIsTakenAtTheLastMoment(t *testing.T) {
 	}()
 	awaits(t, "the first one holds it", first.rests)
 	files.mu.Lock()
-	time.Sleep(heldFor + 100*time.Millisecond) // it waits for this lock by now
+	time.Sleep(files.holdsFor + 100*time.Millisecond) // it waits for this lock by now
 	mine, taken, other := newOpening(), files.held[at], held{comes: make(chan opening, 1)}
 	files.held[at] = other
 	files.mu.Unlock()

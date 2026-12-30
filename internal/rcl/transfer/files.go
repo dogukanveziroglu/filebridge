@@ -39,15 +39,16 @@ type Files struct {
 	// stores has what is known about the buckets of a connection.
 	stores map[string]*storeState
 	held   map[wire.Location]held // the files that stay open for a moment, see hold
-	// restsAfter is how long a stream keeps its connection although nobody takes anything. Tests change it.
-	restsAfter time.Duration
+	// restsAfter is how long a stream keeps its connection although nobody takes anything, and holdsFor how long a file in held stays open. Tests
+	// change them.
+	restsAfter, holdsFor time.Duration
 }
 
 var _ queue.Files = (*Files)(nil)
 
 // New returns the files of all connections of r.
 func New(r *rcl.Runtime) *Files {
-	return &Files{runtime: r, items: make(map[string]*item), heard: make(map[string]time.Time), stores: make(map[string]*storeState), held: make(map[wire.Location]held), restsAfter: 2 * time.Second}
+	return &Files{runtime: r, items: make(map[string]*item), heard: make(map[string]time.Time), stores: make(map[string]*storeState), held: make(map[wire.Location]held), restsAfter: 2 * time.Second, holdsFor: 2 * time.Second}
 }
 
 // item is what this process knows about an upload or a move. For a name (see reserve) it only lets one

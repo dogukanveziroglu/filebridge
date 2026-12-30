@@ -1202,7 +1202,7 @@ func TestFileThatIsHeld(t *testing.T) {
 	content := numbered(3 * volume.FirstPart)
 	at.write("file", content[:10])
 	files := patient()
-	changes := func() wire.Entry {
+	changes := func(files *Files) wire.Entry {
 		t.Helper()
 		seen := look(t, files, at.at("file"))
 		seen.Size = new(int64(1))
@@ -1210,21 +1210,22 @@ func TestFileThatIsHeld(t *testing.T) {
 		wantCode(t, err, wire.CodeChanged)
 		return now
 	}
-	isIdle := func() bool {
+	isEmpty := func(files *Files) bool {
 		files.mu.Lock()
 		defer files.mu.Unlock()
 		return len(files.held) == 0
 	}
+	isIdle := func() bool { return isEmpty(files) }
 	at.write("file", content)
-	changes()
+	changes(files)
 	if isIdle() {
 		t.Fatal("nothing is held")
 	}
-	changes() // the same version, which one call holds already
+	changes(files) // the same version, which one call holds already
 	eventually(t, "nobody has come", isIdle)
 
 	for name, leave := range map[string]func(s volume.Stream){"Close": func(s volume.Stream) { _ = s.Close() }, "Rest": volume.Stream.Rest} {
-		now := changes()
+		now := changes(files)
 		s := openAt(t, files, at.at("file"), now, 7)
 		if got := make([]byte, 10); !isIdle() {
 			t.Errorf("%s: another call has come", name)
@@ -1236,15 +1237,17 @@ func TestFileThatIsHeld(t *testing.T) {
 	}
 
 	// After a change of the connection, it can be the file of another server.
-	now := changes()
+	slow := patient()
+	slow.holdsFor = 8 * time.Second // a slow computer needs more than the usual time for the new connection and all of the content
+	now := changes(slow)
 	runtime.Invalidate(at.id)
-	if got, err := readAll(openAt(t, files, at.at("file"), now, 0)); err != nil || got != content || isIdle() {
-		t.Errorf("a changed connection: got %d bytes, %v; nobody waits any more: %v", len(got), err, isIdle())
+	if got, err := readAll(openAt(t, slow, at.at("file"), now, 0)); err != nil || got != content || isEmpty(slow) {
+		t.Errorf("a changed connection: got %d bytes, %v; nobody waits any more: %v", len(got), err, isEmpty(slow))
 	}
-	eventually(t, "nobody has come after the change", isIdle)
+	eventually(t, "nobody has come after the change", func() bool { return isEmpty(slow) })
 
 	// A server that is silent then ends the wait of the second one too.
-	now = changes()
+	now = changes(files)
 	server.Freeze()
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()

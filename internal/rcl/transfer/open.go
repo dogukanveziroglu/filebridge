@@ -132,9 +132,6 @@ func (t *Files) read(ctx context.Context, b *rcl.Backend, at wire.Location, o op
 	return whyNot(ctx, b, at.Path, o, err)
 }
 
-// heldFor is how long a file stays open for the program that has just heard that it is another one than in the list.
-const heldFor = 2 * time.Second
-
 // held is a file that is open, and where the next Open for it goes.
 type held struct {
 	b     *rcl.Backend
@@ -142,7 +139,7 @@ type held struct {
 	comes chan opening
 }
 
-// hold says that a file is another one than somebody was shown, and keeps it open for the next Open, which comes at once: the kernel looks
+// hold says that a file is another one than somebody was shown, and keeps it open for a moment for the next Open, which comes at once: the kernel looks
 // once more by itself. A log into which somebody writes all the time would be another one again by then. But the open file is the same one
 // for certain, and what has become longer still has the content that was promised.
 func (t *Files) hold(ctx context.Context, b *rcl.Backend, at wire.Location, now wire.Entry, o opening) (next opening, isNext bool) {
@@ -158,7 +155,7 @@ func (t *Files) hold(ctx context.Context, b *rcl.Backend, at wire.Location, now 
 		return next, false
 	}
 	defer rcl.Pause(ctx)()
-	timer := time.NewTimer(heldFor)
+	timer := time.NewTimer(t.holdsFor)
 	defer timer.Stop()
 	select {
 	case next = <-comes:

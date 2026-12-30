@@ -1107,3 +1107,8 @@
 - **Found** by the third review: `Follow` gave another place also to a change that had lost its own meanwhile, so people would have found a deleted file under a name that it never had.
 - **Done:** it stays where it was, and the program looks once more what is there. The test fails without that. The other note, about a sleep in a test, does not apply: these tests run on a clock of their own.
 - **Files:** `internal/changes/queue.go`, `internal/volume/writable.go`
+
+## 2026-12-30 09:11 — A test of a held file on a slow computer
+- **Found** on macOS at GitHub: `TestFileThatIsHeld` looks whether a file is still held after a new connection and a whole read. That took longer than the two seconds for which it is held.
+- **Done:** how long a file is held is a value of `Files` now, as for how long a stream rests, and this part of the test has eight seconds. For programs, nothing changes.
+- **Files:** `internal/rcl/transfer/{files,open}.go`, `internal/rcl/transfer/{open,open_dead}_test.go`
