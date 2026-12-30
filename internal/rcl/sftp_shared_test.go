@@ -28,13 +28,12 @@ func TestSharedSFTPLateTimeout(t *testing.T) {
 		counting, resume := make(chan struct{}), make(chan struct{})
 		c := &sharedTestConn{release: make(chan struct{})}
 		defer close(c.release)
-		first := true
+		counted := 0
 		c.answersSoFar = func() uint32 {
-			if !first {
+			if counted++; counted == 1+int(silentTogether/looksTogether) {
 				close(counting)
 				<-resume
 			}
-			first = false
 			return 0
 		}
 		ctx, cancel := context.WithCancel(t.Context())
@@ -83,6 +82,32 @@ func TestSharedSFTPSingleProbe(t *testing.T) {
 		synctest.Wait()
 		if got := c.cuts.Load(); got != 1 {
 			t.Errorf("after the server stopped answering: %d cuts, want 1", got)
+		}
+	})
+}
+
+// An answer that was on its way comes right after the end of the file. The silence begins with it, and not only when the first one was over:
+// whoever wants the connection meanwhile waits 30 seconds for it.
+func TestSharedSFTPLateAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var replies atomic.Uint32
+		c := &sharedTestConn{answersSoFar: replies.Load, release: make(chan struct{})}
+		defer close(c.release)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cutIfSilent(ctx, c)()
+		cancel()
+		synctest.Wait()
+		time.Sleep(time.Millisecond)
+		replies.Add(1)
+		time.Sleep(silentTogether - 2*time.Millisecond)
+		synctest.Wait()
+		if c.cuts.Load() != 0 {
+			t.Error("the connection was cut before the server was silent for long enough")
+		}
+		time.Sleep(looksTogether + 2*time.Millisecond)
+		synctest.Wait()
+		if c.cuts.Load() != 1 {
+			t.Error("the connection is still there, although the server has been silent for long enough")
 		}
 	})
 }
