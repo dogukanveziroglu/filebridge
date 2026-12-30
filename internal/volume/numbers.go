@@ -276,13 +276,15 @@ func (w *writes) changedBy(at wire.Location, when time.Time) {
 	delete(w.own[folder], name)
 	// Whoever asks for this name next looks at the server. The lists stay good for all others: people can delete or replace thousands of files, and a file
 	// manager can look at that folder over a slow server meanwhile.
-	for _, l := range w.lists {
-		shown := l.key.view.shown(name)
-		if l.at == folder && l.key.name == "" || l.at == at && l.key.name == shown {
-			if l.others == nil {
-				l.others = map[string]time.Time{}
+	for _, place := range []wire.Location{folder, at} {
+		for l := range w.listed[place] {
+			shown := l.key.view.shown(name)
+			if place == folder && l.key.name == "" || place == at && l.key.name == shown {
+				if l.others == nil {
+					l.others = map[string]time.Time{}
+				}
+				l.others[shown] = when
 			}
-			l.others[shown] = when
 		}
 	}
 }
@@ -292,9 +294,9 @@ func (w *writes) changedBy(at wire.Location, when time.Time) {
 func (w *writes) spellings(at wire.Location) []wire.Location {
 	folder, name := folderAndName(at)
 	all := []wire.Location{at}
-	for _, l := range w.lists {
+	for l := range w.listed[folder] {
 		is := l.known()
-		if l.at != folder || l.key.name != "" || is == nil {
+		if l.key.name != "" || is == nil {
 			continue
 		}
 		if _, isThere := is.by[l.key.view.shown(name)]; isThere {

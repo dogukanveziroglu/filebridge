@@ -293,7 +293,7 @@ func (v *view) linesOf(ctx context.Context, dir Node, only, wanted string) (*lin
 			c.remove(l)
 		}
 		l = next
-		c.lists[key] = l
+		c.puts(l)
 		go v.fetch(l, dir)
 	}
 	refused := c.join(&l.job)
@@ -539,7 +539,7 @@ func (c *Common) keep(l *folder) {
 	if is := l.known(); is != nil {
 		l.size += max(len(is.entries), len(is.whole))
 	}
-	c.lists[l.key] = l
+	c.puts(l)
 	c.names += l.size
 	l.spot = c.recent.PushFront(l)
 	for spot := c.recent.Back(); c.names > mostNames && spot != nil; {
@@ -571,10 +571,22 @@ func isIn(path, folder string) bool {
 	return isBelow && (folder == "" || rest == "" || rest[0] == '/')
 }
 
+// puts gives a folder the place of its key in lists, where nothing is. The caller holds the lock.
+func (c *Common) puts(l *folder) {
+	c.lists[l.key] = l
+	if c.listed[l.at] == nil {
+		c.listed[l.at] = map[*folder]bool{}
+	}
+	c.listed[l.at][l] = true
+}
+
 // remove forgets a folder. The caller holds the lock.
 func (c *Common) remove(l *folder) {
 	if c.lists[l.key] == l {
 		delete(c.lists, l.key)
+		if delete(c.listed[l.at], l); len(c.listed[l.at]) == 0 {
+			delete(c.listed, l.at)
+		}
 	}
 	if l.spot != nil {
 		c.recent.Remove(l.spot)

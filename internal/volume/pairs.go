@@ -24,8 +24,8 @@ const (
 // pairs knows which version of a file each program has last opened for reading or saved. Only that may be replaced or deleted by it, or
 // the version of somebody else would go without a word. The lock of Common guards it.
 type pairs struct {
-	known  map[pairKey]*list.Element // of a *pair
-	recent *list.List                // the one that was used last is in front
+	known  map[wire.Location]map[programKey]*list.Element // of a *pair; a place without one is not in it
+	recent *list.List                                     // the one that was used last is in front
 	// A program can have opened a file and nobody knows which version that was: its pair had to go (dropped), or so many had to go that nobody
 	// knows of which files they were (lost), or an engine that has crashed has taken all of them along (unseen: until when, by folder).
 	dropped map[pairKey]bool
@@ -99,13 +99,35 @@ func isListedAs(listed, mtime time.Time) bool {
 }
 
 func newPairs() pairs {
-	return pairs{known: map[pairKey]*list.Element{}, recent: list.New(), dropped: map[pairKey]bool{}, lost: map[programKey]bool{},
-		unseen: map[wire.Location]time.Time{}, warned: map[pairKey]bool{}, before: map[int]time.Time{}, runs: isRunning}
+	return pairs{known: map[wire.Location]map[programKey]*list.Element{}, recent: list.New(), dropped: map[pairKey]bool{},
+		lost: map[programKey]bool{}, unseen: map[wire.Location]time.Time{}, warned: map[pairKey]bool{}, before: map[int]time.Time{}, runs: isRunning}
+}
+
+// comes puts a pair of recent into known, and leaves takes it out again.
+func (p *pairs) comes(spot *list.Element) {
+	key := spot.Value.(*pair).key
+	if p.known[key.at] == nil {
+		p.known[key.at] = map[programKey]*list.Element{}
+	}
+	p.known[key.at][key.programKey] = spot
+}
+
+func (p *pairs) leaves(spot *list.Element) {
+	key := spot.Value.(*pair).key
+	if delete(p.known[key.at], key.programKey); len(p.known[key.at]) == 0 {
+		delete(p.known, key.at)
+	}
+}
+
+// removes forgets a pair.
+func (p *pairs) removes(spot *list.Element) {
+	p.leaves(spot)
+	p.recent.Remove(spot)
 }
 
 // of returns what a program has last seen at a place, or nil.
 func (p *pairs) of(by Program, at wire.Location) *pair {
-	spot := p.known[pairKey{p.keyOf(by), at}]
+	spot := p.known[at][p.keyOf(by)]
 	if spot == nil {
 		return nil
 	}
@@ -121,18 +143,18 @@ func (p *pairs) sees(by Program, at wire.Location, is pair) {
 	is.key, is.when = pairKey{p.keyOf(by), at}, time.Now()
 	delete(p.warned, is.key)
 	delete(p.dropped, is.key)
-	if spot := p.known[is.key]; spot != nil {
+	if spot := p.known[at][is.key.programKey]; spot != nil {
 		*spot.Value.(*pair) = is
 		p.recent.MoveToFront(spot)
 		return
 	}
-	p.known[is.key] = p.recent.PushFront(&is)
+	p.comes(p.recent.PushFront(&is))
 	if p.recent.Len() <= mostPairs {
 		return
 	}
-	oldest := p.recent.Remove(p.recent.Back()).(*pair)
-	delete(p.known, oldest.key)
-	if p.dropped[oldest.key] = true; len(p.dropped) > mostDropped {
+	oldest := p.recent.Back()
+	p.removes(oldest)
+	if p.dropped[oldest.Value.(*pair).key] = true; len(p.dropped) > mostDropped {
 		p.tidies()
 	}
 }
@@ -147,13 +169,13 @@ func (p *pairs) tidies() {
 		}
 		return !runs[by.pid]
 	}
-	maps.DeleteFunc(p.known, func(key pairKey, spot *list.Element) bool {
-		if !hasEnded(key.programKey) {
-			return false
+	for _, all := range p.known {
+		for by, spot := range all {
+			if hasEnded(by) {
+				p.removes(spot)
+			}
 		}
-		p.recent.Remove(spot)
-		return true
-	})
+	}
 	maps.DeleteFunc(p.dropped, func(key pairKey, _ bool) bool { return hasEnded(key.programKey) })
 	maps.DeleteFunc(p.lost, func(by programKey, _ bool) bool { return hasEnded(by) })
 	if len(p.dropped) > mostDropped/2 {
@@ -168,21 +190,13 @@ func (p *pairs) tidies() {
 func (p *pairs) forgets(by Program, at wire.Location) {
 	key := pairKey{p.keyOf(by), at}
 	delete(p.dropped, key)
-	if spot := p.known[key]; spot != nil {
-		delete(p.known, key)
-		p.recent.Remove(spot)
+	if spot := p.known[at][key.programKey]; spot != nil {
+		p.removes(spot)
 	}
 }
 
 // has reports whether a program has seen something at a place.
-func (p *pairs) has(at wire.Location) bool {
-	for spot := p.recent.Front(); spot != nil; spot = spot.Next() {
-		if spot.Value.(*pair).key.at == at {
-			return true
-		}
-	}
-	return false
-}
+func (p *pairs) has(at wire.Location) bool { return len(p.known[at]) > 0 }
 
 // drops is for a place where something else can be since a moment that looks the same, or in it: nobody knows any more which of the two a program has
 // seen before. One of ours is known by its number.
@@ -192,8 +206,7 @@ func (p *pairs) drops(at wire.Location, when time.Time) {
 		here := spot
 		spot = spot.Next()
 		if is.key.at.Connection == at.Connection && isIn(is.key.at.Path, at.Path) && is.base.Version == 0 && is.when.Before(when) {
-			p.recent.Remove(here)
-			delete(p.known, is.key)
+			p.removes(here)
 			p.dropped[is.key] = true
 		}
 	}
@@ -210,12 +223,13 @@ func (p *pairs) goesBy(version int64, base changes.Base) {
 }
 
 // brings is for what a program of this computer has put at a place, by saving it or by a rename. Whatever others here have seen there before, they have
-// seen that too, as on a disk: a conflict is only for what somebody else has changed. But a file that was only away for a moment is still what somebody
-// else has saved, see takes. newer are the versions of ours that are to come after it: who has seen one of these stays with it.
+// seen that too, as on a disk: a conflict is only for what somebody else has changed. But a file that was only away for a while, see takes, is still what
+// somebody else has saved, also if there was another one meanwhile. So is one that looks like it: a conflict too many costs nobody an edit. newer are the
+// versions of ours that are to come after it: who has seen one of these stays with it.
 func (p *pairs) brings(at wire.Location, now pair, newer ...int64) {
-	for spot := p.recent.Front(); spot != nil; spot = spot.Next() {
+	for _, spot := range p.known[at] {
 		is := spot.Value.(*pair)
-		if is.key.at != at || is.base.Version != 0 && slices.Contains(newer, is.base.Version) || is.missed != nil && is.missed.isIt(now.base) {
+		if is.base.Version != 0 && slices.Contains(newer, is.base.Version) || is.missed != nil && is.missed.isIt(now.base) {
 			continue
 		}
 		is.base, is.seen, is.when = now.base, now.seen, time.Now() // what people have done there before that says nothing about it
@@ -227,8 +241,8 @@ func (p *pairs) takes(at wire.Location, was pair) {
 	if was.base.Version != 0 { // it is from a program here
 		return
 	}
-	for spot := p.recent.Front(); spot != nil; spot = spot.Next() {
-		if is := spot.Value.(*pair); is.key.at == at && !is.isIt(was.base) {
+	for _, spot := range p.known[at] {
+		if is := spot.Value.(*pair); !is.isIt(was.base) {
 			is.missed = &was
 		}
 	}
@@ -271,18 +285,18 @@ func (p *pairs) follows(from, to wire.Location) {
 		if !isBelow {
 			continue
 		}
-		delete(p.known, is.key)
+		p.leaves(spot)
 		is.key.at = at
-		if old := p.known[is.key]; old != nil { // of what was there before
+		if old := p.known[at][is.key.programKey]; old != nil { // of what was there before
 			p.recent.Remove(old)
 		}
-		p.known[is.key] = spot
+		p.comes(spot)
 		delete(p.dropped, is.key)
 	}
 	for key := range maps.Clone(p.dropped) {
 		if at, isBelow := goes(key.at); isBelow {
 			delete(p.dropped, key)
-			if key.at = at; p.known[key] == nil {
+			if key.at = at; p.known[at][key.programKey] == nil {
 				p.dropped[key] = true
 			}
 		}

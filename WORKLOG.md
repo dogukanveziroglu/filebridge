@@ -1344,3 +1344,8 @@
 - **Done:** the README says so and how to get around it, and `TestVolumeWithProgramsThatTakeTurns` uses `git add` and `git commit`.
 - **Next:** let programs rename a file over another one that the server has.
 - **Files:** `README.md`, `internal/acceptance/volumewriting_test.go`
+
+## 2026-12-30 22:37 — a large copy beside a mounted folder
+- **Done:** each file that people copy makes the volumes look whether programs know its place. That went through all lists and all pairs of program and file in memory, with the lock that every call of a program needs. Both are found by their places now, and open files are looked through without a copy.
+- **Result:** with 20,000 lists and 10,000 pairs, 0.5 ms for each copied file before, 0.0001 ms now. Each test of the volumes checks at its end that both ways lead to the same. 1,740 random scenarios pass.
+- **Files:** `internal/volume/pairs.go`, `internal/volume/list.go`, `internal/volume/numbers.go`

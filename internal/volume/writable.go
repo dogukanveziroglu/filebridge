@@ -9,7 +9,6 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"maps"
 	"strings"
 	"time"
 
@@ -1719,16 +1718,22 @@ func (w *writes) goesAway(at wire.Location) {
 // openAt returns the open files of a place, or below it. The caller holds the lock.
 func (w *writes) openAt(at wire.Location) map[*handle]bool {
 	all := map[*handle]bool{}
+	adds := func(handles map[*handle]bool) {
+		for h := range handles {
+			if h.at.Connection == at.Connection && isIn(h.at.Path, at.Path) {
+				all[h] = true
+			}
+		}
+	}
 	for _, handles := range w.readers {
-		maps.Copy(all, handles)
+		adds(handles)
 	}
 	for _, e := range w.edits {
-		maps.Copy(all, e.handles)
+		adds(e.handles)
 	}
 	for _, e := range w.contents {
-		maps.Copy(all, e.handles)
+		adds(e.handles)
 	}
-	maps.DeleteFunc(all, func(h *handle, _ bool) bool { return h.at.Connection != at.Connection || !isIn(h.at.Path, at.Path) })
 	return all
 }
 

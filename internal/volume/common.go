@@ -54,7 +54,8 @@ type Common struct {
 
 	// See list.go.
 	lists  map[listKey]*folder
-	recent *list.List // of what lists has, without what is on its way; the one that was used last is in front
+	listed map[wire.Location]map[*folder]bool // the same by their places, see folder.at; a place without one is not in it
+	recent *list.List                         // of what lists has, without what is on its way; the one that was used last is in front
 	names  int
 	prints map[printKey]*print
 	oldest *list.List // of prints; the last one goes first
@@ -87,7 +88,7 @@ func NewCommon(files Files, gates Gates) *Common {
 func (c *Common) clear() {
 	c.epoch++
 	lists := c.lists
-	c.lists, c.recent, c.names = map[listKey]*folder{}, list.New(), 0
+	c.lists, c.listed, c.recent, c.names = map[listKey]*folder{}, map[wire.Location]map[*folder]bool{}, list.New(), 0
 	for _, l := range lists {
 		c.keepNames(l)
 	}
