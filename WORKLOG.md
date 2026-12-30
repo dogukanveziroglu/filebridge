@@ -1223,3 +1223,22 @@
   - After a lost answer, the end of a file was read twice, and a disk that was gone by then let the whole handing over fail. And an engine that said nothing more kept a cancelled one in the list for ever.
 - **Result:** each correction has a test that fails without it.
 - **Files:** `internal/{engine/volumes,engine/walks,drops/write,walk/folder}.go`, `ui/src/engine/handover.ts`, `ui/src/screens/files/{clipboard,requests,useSearch}.ts`, `ui/src/screens/files/Pane.tsx`
+- **Files:** `internal/{engine/volumes,drops/write,walk/folder}.go`, `ui/src/engine/handover.ts`, `ui/src/screens/files/{clipboard,requests,useSearch}.ts`, `ui/src/screens/files/Pane.tsx`
+
+## 2026-12-30 15:46 — What a server does later than anybody thinks, and two programs at one moment
+- **Asked:** what happens if a server does something later than its caller thinks, or if two programs meet, at *every* moment and not only at those that somebody had thought of. Four readers looked, and two others tried to break their corrections.
+- **Object stores that ignore conditions:**
+  - A copy of an engine that was killed could still arrive after the next one had made its own, and replace the only copy in the trash with what somebody had saved under the old name since. The next copy waits now until the first one cannot come any more, two minutes at most.
+  - In a bucket with versions, such a copy could cover a file that was saved after a way back. The same wait keeps it away.
+  - After a cancellation, nobody said that a copy can still come if a second request had made it meanwhile, and one that came to the trash stayed there with a wrong reason.
+- **Deleting for good over SFTP and FTP:** requests of a call whose connection was lost can come at any moment of the next one. It gave wrong reasons then, and once, on a full disk, it said that a folder was gone which was still in the trash. Now it begins again with that thing.
+- **Mounted folders:**
+  - With RENAME_NOREPLACE, a program could replace a file that somebody had just sent to that name from the list of unsent ones.
+  - Whoever opened a file while another program was making, emptying, deleting or replacing it could get "Input/output error". It looks again now, as on a disk.
+  - A file, a log line or a new folder could become a conflict although only programs of this computer were there, and a new file could wait for ever for a neighbour that had gone.
+  - After `rm a` beside `mv b a`, the new file was missing from its folder until the next list.
+  - What was saved right after another program had been killed counted as half a file, and stayed on this computer.
+- **Tests** that depended on the speed of the computer wait now for what has to happen. Most of them were made to fail first; six limits were changed only from reading.
+- **Result:** each correction has a test that fails without it, but for two rare forms in mounted folders (a rename that must replace nothing, and a time for a file that is just being made). The general tests let each request be late before each later one, at 56,000 moments in object stores. Random runs with up to five late requests found two more faults, which are corrected too.
+- **Open:** a new way back within two minutes after a start of the engine, on a server without conditions (`docs/design/objects.md`, "Accepted risks"). SMB says "in use" as long as the server keeps a dead connection.
+- **Files:** `internal/rcl/transfer/{relocate,hide,erase_sftp,erase_ftp,mark,files}.go`, `internal/volume/{writable,writer,overlay}.go`, `internal/volume/fusefront/write_linux.go`, `docs/design/{objects,erase,volumes}.md`

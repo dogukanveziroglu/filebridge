@@ -19,25 +19,29 @@ import (
 func TestVolumeWithFilesThatStayOpen(t *testing.T) {
 	t.Parallel()
 	const begin = `
-import mmap, os, signal, subprocess, sys, time
+import json, mmap, os, signal, subprocess, sys, time, urllib.request
 p, there = [os.environ[root] + "/" + sys.argv[1] for root in ("M", "SERVER")]
 r, rw, new, empty = os.O_RDONLY, os.O_RDWR, os.O_RDWR | os.O_CREAT | os.O_EXCL, os.O_WRONLY | os.O_TRUNC
 def end(f): return os.lseek(f, 0, os.SEEK_END)
+def until(is_so):
+    for i in range(600):
+        if is_so(): break
+        time.sleep(0.05)
+def states(): # of what the engine has of this file and the server has not
+    ask = urllib.request.Request(os.environ["ENGINE"] + "/v1/changes", headers={"Authorization": "Bearer " + os.environ["TOKEN"]})
+    with urllib.request.urlopen(ask) as all: return [c["state"] for c in json.load(all) if c["path"] == sys.argv[1] and c["state"] not in ("deleted", "kept")]
+def aside(): until(lambda: "interrupted" in states()) # the kernel lets go of the file of a killed program only a moment later
 def killed(does):
     child = os.fork()
     if child == 0: does(); os.kill(os.getpid(), signal.SIGKILL)
-    os.waitpid(child, 0); time.sleep(0.3)
+    os.waitpid(child, 0); aside()
 def writer(first, then): # it does the first thing, and the second one before it is killed by what this returns
     (did, done), (goes, go) = os.pipe(), os.pipe()
     child = os.fork()
     if child == 0: w = first(); os.write(done, b"x"); os.read(goes, 1); then(w); os.kill(os.getpid(), signal.SIGKILL)
     os.read(did, 1)
-    return lambda: (os.write(go, b"x"), os.waitpid(child, 0), time.sleep(0.3))
-def sent(text): # waits until the server has a file, and the engine has heard of that
-    for i in range(600):
-        if os.path.exists(there) and open(there).read() == text: break
-        time.sleep(0.05)
-    time.sleep(0.3)
+    return lambda: (os.write(go, b"x"), os.waitpid(child, 0))
+def sent(text): until(lambda: os.path.exists(there) and open(there).read() == text and not states())
 def says(does):
     try: print(does())
     except OSError as e: print(e.strerror)
@@ -100,7 +104,7 @@ os.pwrite(f, b"A", 2); os.close(f)`,
 def first(): w = os.open(p, new); os.write(w, b"1" * 100_000); return w
 kill = writer(first, lambda w: os.write(w, b"2" * 100_000))
 f = os.open(p, r); print(len(os.read(f, 200_000)), os.fstat(f).st_size)
-kill(); time.sleep(1); says(lambda: len(os.read(f, 200_000)))`,
+kill(); aside(); time.sleep(1); says(lambda: len(os.read(f, 200_000)))`,
 			"100000 100000\nInput/output error\n", "", 200_000},
 		{"changed in its place", strings.Repeat("o", 8192), hour, `
 killed(lambda: os.pwrite(os.open(p, rw), b"N" * 4096, 0))
@@ -162,8 +166,9 @@ says(lambda: os.fchmod(f, 0o755)); print(oct(os.stat(there).st_mode)); os.rmdir(
 		}
 	}
 	v := e.mounted(e.addTrusted(testssh.Start(t, testssh.Config{Dir: dir})), "--name", "NAS", "--write")
+	engine := e.runtimeFile()
 	for _, test := range tests {
-		if got := sh(t, v, `export M SERVER="$3"; exec python3 -c "$1" "$2"`, begin+test.script, test.name, dir); got != test.out {
+		if got := sh(t, v, `export M SERVER="$3" ENGINE="$4" TOKEN="$5"; exec python3 -c "$1" "$2"`, begin+test.script, test.name, dir, engine.URL, engine.Token); got != test.out {
 			t.Errorf("%s:\n%s\nwant:\n%s", test.name, got, test.out)
 		}
 	}

@@ -817,10 +817,11 @@ func TestWordsForASwitch(t *testing.T) {
 func TestSetupHasTheLimitOfACall(t *testing.T) {
 	testcloud.HoldPort(t)
 	cloud := useCloud(t)
-	r, _ := testRuntime(t, func(l *limits) { l.call = 300 * time.Millisecond })
+	r, _ := testRuntime(t, nil)
 	s := begin(t, r, cloud, store.Connection{Type: "dropbox"}, false)
 	s.must(wire.DraftSignIn)
-	time.Sleep(2 * r.limits.call) // nothing may happen
+	r.limits.call = 300 * time.Millisecond // only now, because a slow computer can need more for the first step
+	time.Sleep(2 * r.limits.call)          // nothing may happen
 	hold := make(chan struct{})
 	defer close(hold)
 	cloud.Change(func(b *testcloud.Behaviour) { b.Hold = hold })

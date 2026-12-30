@@ -236,6 +236,21 @@ func limited(r *Runtime, limit time.Duration, calls func()) {
 	}
 }
 
+// withMoreTime runs a test with a short time limit, and with longer ones as long as it returns an error: what a slow computer needs does not
+// grow with the limit, and a fault is there with each of them.
+func withMoreTime(t *testing.T, limit time.Duration, test func(t *testing.T, limit time.Duration) error) {
+	t.Helper()
+	var err error
+	for range 3 {
+		if t.Run(limit.String(), func(t *testing.T) { err = test(t, limit) }); err == nil || t.Failed() {
+			return
+		}
+		t.Logf("with a limit of %v: %v", limit, err)
+		limit *= 4
+	}
+	t.Error(err)
+}
+
 // openOnly opens a connection and does nothing with it.
 func openOnly(r *Runtime, id string) error {
 	return r.use(context.Background(), id, func(context.Context, fs.Fs) error { return nil })

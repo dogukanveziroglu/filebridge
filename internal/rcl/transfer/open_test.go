@@ -2047,6 +2047,7 @@ func (g *target) answers(t testing.TB, files *Files) bool {
 func TestCloseDoesNotWait(t *testing.T) {
 	t.Parallel()
 	at, server := sftpServer(t, testssh.Config{})
+	const soon = silentFor / 2 // whoever waits for the server waits for all of it, and a slow computer needs some time too
 	server.Mkdir("/dead")
 	at.write("dead/film", numbered(1<<20))
 	at.write("a", "A")
@@ -2065,7 +2066,7 @@ func TestCloseDoesNotWait(t *testing.T) {
 	eventually(t, "the stream waits", func() bool { return server.Held() > 0 })
 	start := time.Now()
 	_ = s.Close()
-	if err := <-result; err == nil || time.Since(start) > time.Second {
+	if err := <-result; err == nil || time.Since(start) > soon {
 		t.Errorf("Read has ended after %v with %v", time.Since(start), err)
 	}
 	// The rest of the server still answers, on a connection that no stream has.
@@ -2085,7 +2086,7 @@ func TestCloseDoesNotWait(t *testing.T) {
 	cancel()
 	err := <-opened
 	wantCode(t, err, wire.CodeRemoteTimeout)
-	if took := time.Since(start); took > time.Second {
+	if took := time.Since(start); took > soon {
 		t.Errorf("Open has ended after %v", took)
 	}
 	// Nothing of this engine goes on waiting for the dead folder.

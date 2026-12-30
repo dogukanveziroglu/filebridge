@@ -542,12 +542,8 @@ func TestCopyFromStartToEnd(t *testing.T) {
 	remote, local, back, folder := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	server := testssh.Start(t, testssh.Config{Dir: remote})
 	initStore(t, folder)
-	engine, c := startEngine(t, folder)
-	events := make(chan string, 1)
-	go func() {
-		all, err := c.Raw(t.Context(), http.MethodGet, "/v1/events", nil) // until the engine stops
-		events <- fmt.Sprint(string(all), err)
-	}()
+	engine, _ := startEngine(t, folder)
+	events, ended := listen(t, folder)
 	command := func(args ...string) result {
 		t.Helper()
 		return (&fakeEngine{home: folder}).run(t, "", args...)
@@ -609,11 +605,49 @@ func TestCopyFromStartToEnd(t *testing.T) {
 		t.Errorf("transfers rm: %+v", r)
 	}
 
-	time.Sleep(time.Second) // an event comes up to a quarter of a second later
+	for _, text := range []string{"event: transfer\n", `"id":"` + waiting[1] + `"`, `"state":"finished"`, "event: transfer_removed\ndata: {\"id\":\"" + waiting[1] + "\"}\n"} {
+		for deadline := time.Now().Add(20 * time.Second); !strings.Contains(events.String(), text); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("no event has %q:\n%s", text, events.String())
+			}
+		}
+	}
 	command("engine", "stop")
 	engine.waitForExit(t, exitOK)
-	contains(t, "events", <-events, "event: transfer\n", `"id":"`+waiting[1]+`"`, `"state":"finished"`,
-		"event: transfer_removed\ndata: {\"id\":\""+waiting[1]+"\"}\n", "<nil>", "!"+testssh.Password)
+	if err := <-ended; err != nil {
+		t.Errorf("the events have ended with %v", err)
+	}
+	contains(t, "events", events.String(), "!"+testssh.Password)
+}
+
+// listen writes down all events of an engine until it stops.
+func listen(t *testing.T, folder string) (events *output, ended <-chan error) {
+	t.Helper()
+	dirs, err := home.Resolve(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := dirs.ReadRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, file.URL+"/v1/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+file.Token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events = &output{}
+	end := make(chan error, 1)
+	go func() {
+		defer response.Body.Close()
+		_, err := io.Copy(events, response.Body)
+		end <- err
+	}()
+	return events, end
 }
 
 // Folders are made at a server and on this computer, and what the engine needs stays where it is. This

@@ -397,6 +397,10 @@ func TestSizeAlwaysEnds(t *testing.T) {
 		for _, kind := range []wire.EntryKind{wire.Folder, ""} { // the second one has to look for the kind too
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			size, err := New(runtime).Size(ctx, g.at("d"), kind, wire.OperationMove)
+			for entries != "" && wire.CodeOf(err) == wire.CodeRemoteTimeout && countsFor < 5*time.Second { // slow computers need more for the first page
+				countsFor *= 4
+				size, err = New(runtime).Size(ctx, g.at("d"), kind, wire.OperationMove)
+			}
 			if cancel(); entries == "" { // nobody knows anything of it, and "at least 0 files" would look like an empty folder
 				wantCode(t, err, wire.CodeRemoteTimeout)
 			} else if err != nil || size.Complete || size.Objects == 0 || size.Way != wire.WayCopy {

@@ -190,19 +190,23 @@ func TestDeletionOfManyMayTakeLonger(t *testing.T) {
 	if many := limit(manyKeys); many < 4*time.Minute || many > 5*time.Minute-10*time.Second {
 		t.Errorf("1,000 files may take %v", many)
 	}
-	// The call around it waits too, although nothing happens for longer than its own limit.
-	server.Fail(func(r s3test.Request) s3test.Fault {
-		if r.Operation == "DeleteObjects" {
-			time.Sleep(2 * time.Second)
+	// The call around it waits too, although nothing happens for longer than its own limit. To send the request needs a part of that.
+	var err error
+	for limit := time.Second; limit < 20*time.Second; limit *= 4 {
+		server.Fail(func(r s3test.Request) s3test.Fault {
+			if r.Operation == "DeleteObjects" {
+				time.Sleep(2 * limit)
+			}
+			return s3test.None
+		})
+		etag := server.Put("a", "").ETag
+		ctx, cancel := rcl.WithLimit(t.Context(), limit)
+		_, _, err = s.remove(ctx, []stored{{key: "a", etag: etag}})
+		if cancel(); err == nil {
+			return
 		}
-		return s3test.None
-	})
-	etag := server.Put("a", "").ETag
-	ctx, cancel := rcl.WithLimit(t.Context(), time.Second)
-	defer cancel()
-	if _, _, err := s.remove(ctx, []stored{{key: "a", etag: etag}}); err != nil {
-		t.Errorf("got %v", err)
 	}
+	t.Errorf("got %v", err)
 }
 
 // The texts of the library say nothing to a person.

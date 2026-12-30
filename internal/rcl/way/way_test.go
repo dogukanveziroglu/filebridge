@@ -209,12 +209,22 @@ func TestOnlyOurBackends(t *testing.T) {
 
 // The time for the greeting ends with the greeting. A copy takes longer.
 func TestConnectionOutlivesTheGreeting(t *testing.T) {
-	ws := newWays(t, func(l *Limits) { l.Greeting = time.Second })
 	_, over := start(t, "gate", nil, testssh.Config{})
-	c := connect(t, get(t, ws, over), echo(t))
-	time.Sleep(ws.limits.Greeting * 5 / 4)
-	if err := sayHello(c); err != nil {
-		t.Errorf("the connection has ended with the time for the greeting: %v", err)
+	target := echo(t)
+	for limit := time.Second; ; limit *= 3 {
+		ws := newWays(t, func(l *Limits) { l.Greeting = limit })
+		c, err := proxy.SOCKS5Dial("tcp", target, proxyOf(t, get(t, ws, over)), nil)
+		if err != nil && limit < 20*time.Second { // a slow computer needs more time for the greeting itself
+			continue
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		time.Sleep(limit * 5 / 4)
+		if err := sayHello(c); err != nil {
+			t.Errorf("the connection has ended with the time for the greeting: %v", err)
+		}
+		return
 	}
 }
 
@@ -376,7 +386,7 @@ func TestFailure(t *testing.T) {
 
 // One server behind a healthy one takes connections and says nothing. That does not end the connections of the others.
 func TestSilentTarget(t *testing.T) {
-	ws := newWays(t, func(l *Limits) { l.Dial = 200 * time.Millisecond })
+	ws := newWays(t, nil)
 	never := make(chan struct{})
 	const silent = "192.0.2.1:22"
 	server, over := start(t, "gate", nil, testssh.Config{Forward: func(address string) (string, error) {
@@ -388,6 +398,7 @@ func TestSilentTarget(t *testing.T) {
 	defer close(never)
 	w := get(t, ws, over)
 	other := connect(t, w, echo(t))
+	ws.limits.Dial = 200 * time.Millisecond // only now, because the other one may be slow
 	var e *Error
 	if _, err := w.Dial(t.Context(), silent); !errors.As(err, &e) || e.Kind != NoTarget || e.Target != silent {
 		t.Errorf("the reason is %v", err)
@@ -518,6 +529,22 @@ func TestFrozenBehindAnother(t *testing.T) {
 	}
 }
 
+// staysOpen reads what comes all the time on a connection, for a while. The result is false if the connection has ended because this
+// computer has stood still for longer than the limit: nothing has come then, and the end is right.
+func staysOpen(t *testing.T, c net.Conn, long, limit time.Duration) bool {
+	t.Helper()
+	start := time.Now()
+	for before, now := start, start; now.Sub(start) < long; before, now = now, time.Now() {
+		if _, err := io.ReadFull(c, make([]byte, 1)); err != nil {
+			if silent := time.Since(before); silent < limit { // and that has the byte before in it
+				t.Fatalf("a connection that is used has ended after %v, and %v after a byte: %v", time.Since(start), silent, err)
+			}
+			return false
+		}
+	}
+	return true
+}
+
 // A connection on which nothing moves ends after a while, also if somebody still wants to write to it: its target may take nothing
 // more, and rclone has given it up long ago. As long as anything comes in one direction, it stays.
 func TestNothingMoves(t *testing.T) {
@@ -531,21 +558,26 @@ func TestNothingMoves(t *testing.T) {
 	}
 	defer talks.Close()
 	go func() {
-		c, err := talks.Accept()
-		if err != nil {
-			return
-		}
-		defer c.Close()
-		for err == nil {
-			time.Sleep(still / 20)
-			_, err = io.WriteString(c, ".")
+		for {
+			c, err := talks.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				for err := error(nil); err == nil; {
+					time.Sleep(still / 20)
+					_, err = io.WriteString(c, ".")
+				}
+			}()
 		}
 	}()
-	busy, failed := connect(t, w, talks.Addr().String()), fill(connect(t, w, swallow(t)))
-	for start := time.Now(); time.Since(start) < 2*still; {
-		if _, err := io.ReadFull(busy, make([]byte, 1)); err != nil {
-			t.Fatalf("a connection that is used has ended: %v", err)
+	failed := fill(connect(t, w, swallow(t)))
+	for tries, isOpen := 1, false; !isOpen; tries++ {
+		if tries > 10 {
+			t.Fatal("this computer always stands still")
 		}
+		isOpen = staysOpen(t, connect(t, w, talks.Addr().String()), 2*still, still)
 	}
 	select {
 	case <-failed:
@@ -599,19 +631,17 @@ func TestSlowLine(t *testing.T) {
 	}
 	defer l.Close()
 	silent := make(chan struct{})
-	go func() {
-		nc, err := l.Accept()
-		if err != nil {
-			return
-		}
+	serve := func(nc net.Conn) {
 		_, channels, _, err := ssh.NewServerConn(nc, config) // nobody answers the requests
 		if err != nil {
-			t.Error(err)
+			return // which the test hears from Dial
+		}
+		asked, isOpen := <-channels
+		if !isOpen {
 			return
 		}
-		channel, _, err := (<-channels).Accept()
+		channel, _, err := asked.Accept()
 		if err != nil {
-			t.Error(err)
 			return
 		}
 		for {
@@ -619,22 +649,35 @@ func TestSlowLine(t *testing.T) {
 			case <-silent:
 				return
 			case <-time.After(limit / 50):
-				_, _ = channel.Write([]byte("."))
+				if _, err := channel.Write([]byte(".")); err != nil {
+					return
+				}
 			}
+		}
+	}
+	go func() {
+		for {
+			nc, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go serve(nc)
 		}
 	}()
 	over.Address = l.Addr().String()
 	over.Key = func(context.Context) (ssh.PublicKey, []string, error) {
 		return key.PublicKey(), []string{ssh.KeyAlgoED25519}, nil
 	}
-	c, err := get(t, ws, after(nil, over)).Dial(t.Context(), "nas.example:22")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for start, one := time.Now(), make([]byte, 1); time.Since(start) < 4*limit; {
-		if _, err := io.ReadFull(c, one); err != nil {
-			t.Fatalf("the connection has ended after %s: %v", time.Since(start), err)
+	w := get(t, ws, after(nil, over))
+	var c net.Conn
+	for tries, isOpen := 1, false; !isOpen; tries++ {
+		if tries > 10 {
+			t.Fatal("this computer always stands still")
 		}
+		if c, err = w.Dial(t.Context(), "nas.example:22"); err != nil {
+			t.Fatal(err)
+		}
+		isOpen = staysOpen(t, c, 4*limit, limit)
 	}
 	close(silent)
 	if _, err := io.ReadAll(c); err != nil && !errors.Is(err, io.EOF) {

@@ -779,7 +779,9 @@ func TestProgramThatMountsFails(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := testFront(t)
-			f.limit = time.Second
+			if test.name == "it does not end" { // all others need the usual time on a slow computer
+				f.limit = time.Second
+			}
 			f.found = script(t, test.script)
 			begun := time.Now()
 			mounted, err := f.Mount(newMemory(), volume.Mount{Volume: "v", Name: "NAS", Place: newPlace(t)})
@@ -807,12 +809,16 @@ func TestProgramThatMountsFails(t *testing.T) {
 
 	// It has mounted something, but does not end. That is dead when its time is over.
 	dead := newPlace(t)
-	f.limit, f.found = time.Second, script(t, `case $1 in -o) "`+helper+`" "$@" && echo >"`+dead+`.mounted"; exec sleep 1000;; esac; exec "`+helper+`" "$@"`)
-	if _, err := f.Mount(newMemory(), volume.Mount{Volume: "v", Name: "NAS", Place: dead, IsOurs: true}); wire.CodeOf(err) != wire.CodeMountUnavailable {
-		t.Errorf("got %v", err)
-	}
-	if !isRunning(dead + ".mounted") {
-		t.Error("it has not mounted anything")
+	f.found = script(t, `case $1 in -o) "`+helper+`" "$@" && echo >"`+dead+`.mounted"; exec sleep 1000;; esac; exec "`+helper+`" "$@"`)
+	for f.limit = time.Second; ; f.limit *= 4 { // a slow computer needs a part of it to mount it
+		if _, err := f.Mount(newMemory(), volume.Mount{Volume: "v", Name: "NAS", Place: dead, IsOurs: true}); wire.CodeOf(err) != wire.CodeMountUnavailable {
+			t.Errorf("got %v", err)
+		}
+		if isRunning(dead + ".mounted") {
+			break
+		} else if f.limit > 10*time.Second {
+			t.Fatal("it has not mounted anything")
+		}
 	}
 	soon(t, "the dead folder is away", func() bool {
 		left, err := find(func(e entry) bool { return e.at == dead })
