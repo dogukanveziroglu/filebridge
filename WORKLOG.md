@@ -1484,3 +1484,8 @@
 - **Result:** rcl 403, volume 359, fusefront 111, queue 911 and 35 acceptance tests of mounted folders pass. 60 slow runs beside a disk had no input/output error, before it was 2 of 16.
 - **Open:** a new folder made through another connection shows only with the next list.
 - **Files:** `internal/volume/{numbers,list}.go`, `internal/rcl/door.go`, `internal/volume/fusefront/`, `scripts/test.sh`, `.github/workflows/ci.yml`
+
+## 2026-12-31 00:56 — A new engine right after the last one was killed
+- **Found** in the CI on macOS, once in 25 runs: the new engine said "another engine is already running", with the number of the process that had just been killed. The system can hold its locks for a moment longer.
+- **Done:** if the process in the runtime file has certainly ended, the new engine waits for the locks for up to 3 seconds. Next to an engine that lives, it still says no at once.
+- **Files:** `internal/engine/engine.go`, `internal/engine/engine_test.go`
