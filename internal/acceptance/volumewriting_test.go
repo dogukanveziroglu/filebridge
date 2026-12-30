@@ -82,6 +82,12 @@ func texts(t *testing.T, root string) map[string]string {
 	return all
 }
 
+// gitInAFolder is how git works in the tests. Each commit writes master.lock and gives it the name of master. If the server has both by then, that does not
+// work yet, see README.md, and on a slow computer it has them after two seconds. What git does in between, it does for its log of references and for hooks.
+// Without these, and without the examples of hooks that nobody needs here, the two steps follow each other at once.
+const gitInAFolder = `GIT_CONFIG_NOSYSTEM=1 GIT_TEMPLATE_DIR= GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \
+	GIT_CONFIG_KEY_1=core.logAllRefUpdates GIT_CONFIG_VALUE_1=false GIT_CONFIG_KEY_2=core.hooksPath GIT_CONFIG_VALUE_2=/dev/null`
+
 // programsThatSave are scripts for the folder $M, in which each one has a folder of its own. $S has files to copy. They say the same as in
 // a folder on a disk, however often they run.
 var programsThatSave = map[string]string{
@@ -97,7 +103,7 @@ var programsThatSave = map[string]string{
 	"append": `cd "$M/$N" && rm -f log && for p in a b c; do (for i in $(seq 60); do echo $p $i >>log; done) & done; wait; sort -o log log && cat log`,
 	"vim": `cd "$M/$N" && cp "$S/letter" letter && for how in "nobackup nowritebackup" "nobackup writebackup backupcopy=auto" "backup backupcopy=no" "backup backupcopy=yes"; do
 		HOME="$H" vim -u NONE -N -n -es -c "set $how" -c '$s/$/ and more/' -c wq letter; cat letter; done; ls`,
-	"git": `cd "$M/$N" && rm -rf .git f && export HOME="$H" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' &&
+	"git": `cd "$M/$N" && rm -rf .git f && export HOME="$H" ` + gitInAFolder + ` &&
 		git init -q . 2>&1 && for i in 1 2 3; do echo $i >>f && git add f && git -c user.name=ada -c user.email=ada@example.org commit -qm "number $i" || exit; done 2>&1 &&
 		git gc -q 2>&1; git log --format=%s && git status --short && git fsck 2>&1 && git show HEAD~1:f && rm -rf .git`,
 	"python": `cd "$M/$N" && python3 -c '
@@ -265,7 +271,9 @@ changes = { # of the last file, $1
     "sed": """sed -i 's/end$/by sed end/' "$1" """,
     "vim": """vim -u NONE -N -n -es -c 'set nofixeol' -c '$s/end$/by vim end/' -c wq "$1" """,
 }
-if not shutil.which("vim"): del changes["vim"]
+# When vim starts, it goes to its folder once more by the whole path. If the volume has gone just then, it saves in the empty folder below with all rights,
+# and the next engine leaves that alone. Everybody else gets "Permission denied" there.
+if not shutil.which("vim") or os.geteuid() == 0: del changes["vim"]
 
 def run(script, *files): subprocess.run(["sh", "-c", script, "sh", *files], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -1022,16 +1030,16 @@ func (p *changingPlaces) step(what, round, number int, one, two string) string {
 func TestVolumeWithProgramsThatTakeTurns(t *testing.T) {
 	t.Parallel()
 	// Not "git commit -a": that writes index.lock first and gives it the name of the index at its end. On a slow computer the server has both by then, and
-	// that does not work yet, see README.md.
+	// that does not work yet, see README.md and gitInAFolder.
 	for name, script := range map[string]string{
 		"a shell and mv": `echo 01 >b; rm b; mv c b; echo 09 >b; mv b free; cat free`,
 		"two shells":     `echo 01 >b; rest; sh -c 'echo 02 >b'; rest; echo 03 >b; rest; rm b; mv c b; rest; echo 04 >b; rest; mv b free; cat free`,
 		"sed":            `cat a; echo x >a; rest; sed -i s/x/y/ a; rest; echo z >a; rest; sed -i s/z/zz/ a; cat a`,
 		"make": `printf 'out: in\n\tcp in out.tmp && mv out.tmp out\n' >Makefile; echo 1 >in; make -s; rest; echo by hand >out; rest; sleep 0.1; echo 2 >in
 			make -s; rest; echo by hand again >out; cat out`,
-		"git": `export HOME="$PWD" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
-			git init -q g && cd g && git config user.name ada && git config user.email ada@example.org && echo one >f && git add f && git commit -qm 1 &&
-			git checkout -qb two && echo two >f && git add f && git commit -qm 2 && rest && git checkout -q - && rest && echo three >f && rest && git stash -q && rest &&
+		"git": `export HOME="$PWD" ` + gitInAFolder + `
+			git init -qb one g && cd g && git config user.name ada && git config user.email ada@example.org && echo one >f && git add f && git commit -qm 1 &&
+			git checkout -qb two && echo two >f && git add f && git commit -qm 2 && rest && git checkout -q one && rest && echo three >f && rest && git stash -q && rest &&
 			cat f && echo four >f; git status --short; rm -rf .git`,
 		"python": `python3 -c '
 import os, subprocess, time

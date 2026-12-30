@@ -1452,3 +1452,35 @@
 - **Tests:** `TestUpdateReplacesADamagedFile` depended on how fast the computer is, and starts the engine anew each time now. One test of the way back in a bucket goes on as people do. The random test of saving took a file that a crash had cut off for one that was renamed.
 - **Result:** 3,690 new random scenarios of saving pass, 2,450 of them in an encrypted folder or a part of a joined connection, and 750 of the queue through such connections.
 - **Files:** `internal/rcl/{look,search}.go`, `internal/queue/volume_model_test.go`, `internal/acceptance/encrypted_test.go`, `internal/rcl/transfer/hide_test.go`
+
+## 2026-12-30 23:10 — Encrypted folders on top of the corrections of saving
+- **Done:** Moved the encrypted folders onto the last commits of the pull request below. A step is now told to every mounted folder that shows the place, through whichever connection, with everything that came new there: whether something is new or back from the trash, and which open files are in doubt.
+- **Fixed:** With an encrypted folder and an alias of it mounted, what a shell added to its open file replaced the other one of two files that had swapped their names. It gets the name of a conflict now. A file waited for ever if people, or a program through another connection, had just taken away the only one beside it, or the file itself, or had replaced it.
+- **Decided:** Programs that work through two connections to one place can still get a conflict with each other. Each connection has a change of its own, and nothing is lost. The design says so now.
+- **Result:** internal/queue 909, internal/volume 354, internal/changes 41 and 28 acceptance tests with mounted folders pass. 600 new random scenarios each pass for a plain server, encrypted folders, a part of a combine, and programs in several connections at once.
+- **Open:** a file can still wait if a program renames it while the file below it is being replaced through another connection.
+- **Files:** `internal/queue/{volumes,move,copy,replace,send}.go`, `internal/changes/queue.go`, `internal/volume/overlay.go`
+
+## 2026-12-30 23:14 — The random scenarios of saving that still failed
+- **Found:** of 20 known scenarios, six still failed, and new ones showed more. In none of them was anything lost. Six faults were in the program:
+  - During a rename, a file with an unsent version was missing under both names for a moment, if older news of the queue came right before that of the rename.
+  - A version could get the name of an earlier conflict and hide that file, if another volume had moved the file out of the folder that its own volume shows.
+  - After a rename, a file could show the permissions of a version that was never sent, and the old name had another number for a moment.
+  - A rename or a deletion while one version gets its name and a newer one waits could end with "it is another file by now" or "not the same any more".
+- **Corrected,** each with a test that fails without it. The random test was wrong in five other cases.
+- **Result:** about 3,000 new scenarios pass, and 900 more on the joined state.
+- **Files:** `internal/volume/{writer,writable,overlay}.go`, `internal/queue/away.go`, `internal/queue/volume_{model,visit,steps}_test.go`
+
+## 2026-12-31 00:13 — A file that is replaced while it is opened
+- **Found** by a random test of programs that read: many SFTP servers look for the name once more when they are asked about an open file. If somebody had replaced it in between, a program got the old content under the new version, without an error, and the cache of the system kept it. That is so on Linux in the main branch too.
+- **Done:** whoever is told of another version than the one that was asked for looks whether the open file really has that size. A name that was away for a moment is "changed" and no input/output error.
+- **Files:** `internal/rcl/transfer/open.go`, `internal/rcl/transfer/open_test.go`
+
+## 2026-12-31 00:38 — What a slow computer shows in mounted folders
+- **Found** in the CI: a new file, or a version with the name of a conflict, was missing for up to two minutes in a folder that shows the same place through another connection. A list that takes a second is good for ten, and news of new files did not count. A program that deleted or renamed its own file got "Input/output error" if a new version was just taking its place: the server said first that nothing is there, and then that it is.
+- **Done:** such news makes the lists of the folder old. A look and an open ask up to three times. With `--debug`, the log says what became an input/output error, and of which step.
+- **Tests:** git works without reflog and hooks, so its lock waits 0.4 to 0.9 s for its rename and not 2 to 5. Two tests looked before a call in the background had ended or the disk was open; both failures were made again and are gone. One test read a file that only root may read.
+- **CI:** `others`, `mounts` and `people` are three jobs on Linux. The 168 required tests are the same.
+- **Result:** rcl 403, volume 359, fusefront 111, queue 911 and 35 acceptance tests of mounted folders pass. 60 slow runs beside a disk had no input/output error, before it was 2 of 16.
+- **Open:** a new folder made through another connection shows only with the next list.
+- **Files:** `internal/volume/{numbers,list}.go`, `internal/rcl/door.go`, `internal/volume/fusefront/`, `scripts/test.sh`, `.github/workflows/ci.yml`

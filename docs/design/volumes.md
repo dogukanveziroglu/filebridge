@@ -622,7 +622,7 @@ CREATE INDEX volumes_by_connection ON volumes (connection);
 | the screens | `ui/src/screens/connections`, `ui/src/fake/volumes.ts` | `volumes.test.tsx`, `ui/e2e/fake.volumes.spec.ts` |
 | all together | | `internal/acceptance/volumes_test.go` with the built program and the usual programs of the system, and `ui/e2e/volumes.spec.ts` in a browser. `engine.md`, section 13, has the list |
 
-**How the tests run.** `scripts/test.sh mounts`, or `go test -exec "$PWD/scripts/alone.sh unshare -Urm" ./internal/volume/fusefront`: in a user and mount namespace the tests may mount without root, and nothing is left when they end. `alone.sh` alone is not enough, because it gives its rights away. A test that cannot mount is skipped, and `scripts/test.sh` lists those that must have run (`need`). In the CI they also run without the namespace, with the package `fuse3`: only there `fusermount3` is a program with more rights, as for people. A test never mounts outside of its own temporary folder.
+**How the tests run.** `scripts/test.sh mounts`, or `go test -exec "$PWD/scripts/alone.sh unshare -Urm" ./internal/volume/fusefront`: in a user and mount namespace the tests may mount without root, and nothing is left when they end. `alone.sh` alone is not enough, because it gives its rights away. A test that cannot mount is skipped, and `scripts/test.sh` lists those that must have run (`need`). In the CI they also run without the namespace, as the part `people` on a computer of its own, with the package `fuse3`: only there `fusermount3` is a program with more rights, as for people. A test never mounts outside of its own temporary folder.
 
 # Part 2: writing
 

@@ -427,6 +427,9 @@ func TestRequestsThatKeepComing(t *testing.T) {
 func TestDeadMountDoesNotBlockTheDisk(t *testing.T) {
 	r, s := testRuntime(t, nil)
 	id := s.add("c_disk", "local", nil)
+	if err := openOnly(r, id); err != nil { // on a slow computer, the time of a call can be over before that, and then it does not hang
+		t.Fatal(err)
+	}
 	mount := make(chan struct{})
 	defer close(mount)
 	hang := func(calls int) {

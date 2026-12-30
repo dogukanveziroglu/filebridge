@@ -53,6 +53,8 @@ func keepsRights(t *testing.T, connect func(e *engine, dir string) string) {
 	}
 	conflicts := []string{"key.conflict"}
 	write(filepath.Join(dir, "key.shut"), 0, "a secret\n")
+	// At the end, somebody looks at all files of an encrypted folder, see newVault, and only root can read one with this mode.
+	t.Cleanup(func() { _ = plain.Chmod(filepath.Join(dir, "key.shut"), 0o600) })
 	if _, err := plain.ReadFile(filepath.Join(dir, "key.shut")); err == nil { // only for root, and then its server can do that too
 		conflicts = append(conflicts, "key.shut")
 	}

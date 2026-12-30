@@ -489,6 +489,17 @@ func eventually(t testing.TB, what string, ok func() bool) {
 	}
 }
 
+// givesAllBack waits until no name, move or upload is reserved. A call for which nobody waited any more gives its own back a moment after its request
+// has ended.
+func givesAllBack(t testing.TB, files *Files) {
+	t.Helper()
+	eventually(t, "names, moves or uploads are remembered", func() bool {
+		files.mu.Lock()
+		defer files.mu.Unlock()
+		return len(files.items) == 0
+	})
+}
+
 // awaits is eventually for a channel that somebody closes.
 func awaits(t testing.TB, what string, done <-chan struct{}) {
 	t.Helper()

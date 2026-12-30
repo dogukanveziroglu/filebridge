@@ -138,12 +138,14 @@ jobs:
           - { os: ubuntu-latest, parts: rcl-files-1-of-2, race: -race }
           - { os: ubuntu-latest, parts: rcl-files-2-of-2 rcl-rest, race: -race }
           - { os: ubuntu-latest, parts: others, race: -race }
+          - { os: ubuntu-latest, parts: mounts, race: -race }
+          - { os: ubuntu-latest, parts: people, race: -race }
           - { os: macos-latest, parts: rcl-files-1-of-2, race: -race }
           - { os: macos-latest, parts: rcl-files-2-of-2, race: -race }
           - { os: macos-latest, parts: programs-1-of-2 }
           - { os: macos-latest, parts: programs-2-of-2 }
           - { os: macos-latest, parts: queue state }
-          - { os: macos-latest, parts: rcl-rest others, race: -race }
+          - { os: macos-latest, parts: rcl-rest others mounts, race: -race }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
