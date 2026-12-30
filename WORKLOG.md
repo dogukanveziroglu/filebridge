@@ -1125,3 +1125,10 @@
 - **Not changed:** the name `database` in the folder of the spool stays allowed, or the engine would not start after a damage of its database. `engine stop` counts right before the end: what a program saves in that last moment is sent after the next start, and only the notice is missing.
 - **Result:** each correction has a test that fails without it. 1,521 tests of the screens pass.
 - **Files:** `internal/engine/{changes,own,spool}.go`, `internal/spool/folder.go`, `ui/src/{app,components}/`, `ui/src/screens/{unsent,connections,files}/`, `README.md`
+
+## 2026-12-30 11:23 — A file that is opened while half of it goes aside
+- **Found** at GitHub, on a slow computer with the race detector: `TestVolumeWithFilesThatStayOpen`. A program was killed while it wrote, and another one got "Input/output error" for the good file. It had opened that in the moment in which the engine writes down that the half is put aside.
+- **Done:** whoever opens the file just then waits until the half has gone, and gets the good one. No content was ever wrong or lost.
+- **Also:** the random test did not know in one of its branches that what is written to a file during its deletion stays (scenario 25334, a fault of the test).
+- **Result:** a new test holds the database up in that moment, for reading, changing and appending, and fails without the correction. All 312 tests of the package pass, and 3,000 new random scenarios.
+- **Files:** `internal/volume/{writable.go,write_together_test.go}`, `internal/queue/volume_full_test.go`, `docs/design/volumes.md`

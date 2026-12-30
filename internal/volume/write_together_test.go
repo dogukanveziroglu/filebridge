@@ -3,6 +3,7 @@ package volume
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -135,6 +136,63 @@ func TestWriteAppendAtOnce(t *testing.T) {
 			t.Errorf("the server has %q, and the changes are %q", got, b.rows())
 		}
 	})
+}
+
+// A program is killed in the middle of a file, and the disk is slow in the moment in which the half goes aside. Whoever opens the file just
+// then waits for that, and gets the good one and no error.
+func TestWriteOpenWhileHalfAFileGoesAside(t *testing.T) {
+	for name, how := range map[string]Access{"read": toRead, "change": toChange, "append": toAppend} {
+		for _, isFirst := range []bool{false, true} { // whether it waits already when the half is found
+			t.Run(fmt.Sprintf("%s, first %t", name, isFirst), func(t *testing.T) {
+				writeTest(t, func(t *testing.T, b *writeBench) {
+					b.saves(program(1), "a.txt", "good")
+					killed, other := b.mustOpen(program(1), "a.txt", toSave), b.mustOpen(program(3), "b.txt", toSave)
+					b.writes(killed, "ha", 0)
+					b.writes(other, "b", 0)
+					isHeld, goOn := make(chan bool), make(chan bool)
+					var all sync.WaitGroup
+					all.Go(func() {
+						err := b.writeSteps.db.Write(t.Context(), func(*sql.Tx) error {
+							close(isHeld)
+							<-goOn
+							return nil
+						})
+						if err != nil {
+							t.Error(err)
+						}
+					})
+					<-isHeld
+					all.Go(func() { b.closes(other) }) // so both of the next ones wait for their turn to write something down
+					standStill()
+					opens := func() {
+						all.Go(func() {
+							f, err := b.opens(program(2), "a.txt", how)
+							if err != nil {
+								t.Errorf("it gets the error %v", err)
+								return
+							}
+							if got, err := b.all(f); err != nil || got != "good" {
+								t.Errorf("it reads %q, %v", got, err)
+							}
+							b.closes(f)
+						})
+						standStill()
+					}
+					if isFirst {
+						opens()
+					}
+					all.Go(killed.Abandon)
+					standStill()
+					if !isFirst {
+						opens()
+					}
+					close(goOn)
+					all.Wait()
+					b.is("changes", b.rows(), []string{"settling a.txt", "settling b.txt", "interrupted a.txt"})
+				})
+			})
+		}
+	}
 }
 
 // An editor gives its new file the name of one that another program is just fetching. What that one writes gets the name of a conflict.
