@@ -511,8 +511,12 @@ func TestHTTPFolders(t *testing.T) {
 		t.Fatal(err)
 	}
 	list := func(path string) (wire.Listing, error) { return r.List(t.Context(), "c_http", path) }
-	if l, err := list("empty"); err != nil || l.Complete || len(l.Entries) != 0 {
+	if l, err := list("empty"); err != nil || l.Complete || len(l.Entries) != 0 || !l.FollowsLinks {
 		t.Errorf("empty: %+v, %v", l, err)
+	}
+	s.add("c_behind", "alias", map[string]string{"remote": "c_http:"})
+	if l, err := r.List(t.Context(), "c_behind", "empty"); err != nil || !l.FollowsLinks {
+		t.Errorf("behind another connection: %+v, %v", l, err)
 	}
 	_, err = list("file.txt")
 	wantCode(t, err, wire.CodeNotAFolder)
@@ -650,7 +654,7 @@ func TestBucketInAnotherRegion(t *testing.T) {
 		t.Errorf("moved: %+v, %v", l, err)
 	}
 	for _, path := range []string{"near", "near/folder"} {
-		if l, err := r.List(t.Context(), "c_s3", path); err != nil || !l.Complete || len(l.Entries) != 0 {
+		if l, err := r.List(t.Context(), "c_s3", path); err != nil || !l.Complete || len(l.Entries) != 0 || l.FollowsLinks {
 			t.Errorf("%s: %+v, %v", path, l, err)
 		}
 	}

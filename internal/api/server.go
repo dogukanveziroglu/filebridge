@@ -39,8 +39,11 @@ const (
 
 // MaxBody returns the size of the largest body that a request with this path can have, in bytes.
 func MaxBody(path string) int {
-	if path == importsPath {
+	switch {
+	case path == importsPath:
 		return base64.StdEncoding.EncodedLen(MaxImport) + importRest
+	case isPiece(path):
+		return MaxPiece
 	}
 	return maxBody
 }
@@ -96,6 +99,9 @@ func readBody(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 	largest := MaxBody(r.URL.Path)
+	if isPiece(r.URL.Path) { // only here, after the check of the token
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(pieceLimit))
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(largest)))
 	if errors.As(err, new(*http.MaxBytesError)) {
 		return wire.Errorf(wire.CodeBadRequest, "the request body is larger than %d bytes", largest)
@@ -129,8 +135,12 @@ func (s *server) check(r *http.Request) (login *session, err error) {
 		}
 	}
 	if r.ContentLength != 0 {
-		if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != "application/json" {
-			return nil, wire.Errorf(wire.CodeBadRequest, "the request body must be application/json")
+		want := "application/json"
+		if isPiece(r.URL.Path) {
+			want = "application/octet-stream"
+		}
+		if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != want {
+			return nil, wire.Errorf(wire.CodeBadRequest, "the request body must be %s", want)
 		}
 	}
 	// The router would answer such a path with a redirect.

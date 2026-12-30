@@ -14,16 +14,19 @@ command line.
 What it can do now:
 
 - list the folders of this computer and of servers, two of them side by side in the browser,
+- look for names in all folders below one, and work out how much is in a folder,
 - copy files and whole folders between this computer and servers, and from one server to
   another,
+- copy files and folders that you drop into the browser from other programs, paste there, or choose
+  with *Upload…*, also if the browser is on another computer,
 - go on with a copy by itself after a lost connection or a restart; pause, resume, cancel
   and try again what has failed,
 - verify every copy before it counts as done, and name everything that was not copied, with
   the reason,
 - replace files that exist already at the target, or only those that were changed since; the old
   versions go to the trash,
-- rename things, make folders, and delete things into a trash, from which they can be put back at
-  any time, also in object stores that speak S3,
+- rename and duplicate things, make folders and empty files, and delete things into a trash, from which
+  they can be put back at any time, also in object stores that speak S3,
 - move things to another folder, also of another connection: then everything is copied and verified,
   and the originals go to the trash,
 - delete for good what is in the trash, on this computer, over SFTP and SMB and in S3, and in part over
@@ -108,8 +111,11 @@ instead:
 3. **Copy a folder.** Press *Open* next to the connection. On the left is this computer,
    beginning in your home folder, on the right the server. Open the folder at the target,
    click a folder on the other side and press *Copy to ...*, or drag it over.
+   Cut, copy and paste work too, with the usual keys or a right click. That menu also has *Duplicate*,
+   *New file*, and the list as text for other programs.
 4. **See how it goes.** The line below the panes shows the copy, *Show details* every file.
-   You can close the page: the engine does the work. After a restart of the engine, open the
+   You can close the page: the engine does the work. Only files from another program have to
+   be handed over first, and the page says when that is over. After a restart of the engine, open the
    screens again with `./filebridge ui`.
 
 If a name exists already at the target, the copy gets a new one, such as `name (2).ext`. At
@@ -118,6 +124,21 @@ only if the new one is newer. The old version of a replaced file goes to the tra
 replace holds for the folder that is open on the other side. If you make it before you have selected
 anything, it holds for both open folders until the first copy. In another folder, filebridge keeps
 both again until you choose it there.
+
+Files from another program, such as the file manager of your desktop, can be dropped into a pane or on a
+folder in it, or pasted with Ctrl+V. *Upload…* below each pane does the same without a mouse. If names
+are in use there, you are asked what shall happen before anything is sent. The browser hands the files to
+filebridge, which keeps them on the computer that it runs on until they are copied, so there has to be room for
+them, and 1 GiB more. If the target is on the same disk, they need twice their room until the copy has ended.
+Leave the page open until everything is handed over. Browsers leave out links, and hand over 100,000 files at a
+time at most. To copy a folder exactly, open it in a pane.
+
+To find something in the folders below, type a part of its name into *Filter* and press *Search all
+folders below*, or Shift+Enter. With `*` or `?` in it, as in `*.pdf`, the text has to fit the whole name.
+You can copy, cut, move, duplicate and delete what was found, from many folders at once. To paste
+something, go back to a folder first. A right click on a folder has *Work out the size*. If a folder
+could not be read, both say that there can be more. In a bucket, each folder is a request for which the
+service can charge: after 10,000 of them you are asked.
 
 If a password is changed at the server, a copy waits. Enter the new one with *Change the
 sign-in* next to the connection, and the copy goes on.
@@ -279,7 +300,8 @@ like one on your disk. To change that later, unmount the folder first.
 Open a folder of another connection on the other side, choose something, and press *Move to ...*.
 filebridge copies everything, verifies each copy, and then puts the originals into its trash, beside
 their old place. A folder goes only when all of it has arrived. If something in it was changed
-meanwhile, it stays where it is, and the line below the panes says why. Dragging only copies.
+meanwhile, it stays where it is, and the line below the panes says why. Dragging copies. If you hold
+Shift when you let go, it moves, after a question.
 
 - This frees no space by itself. Look at the copies, and then press *Delete the originals...*, or use
   `./filebridge trash empty --transfer ID`. Do that also where filebridge cannot delete for good, such as
@@ -491,6 +513,9 @@ filebridge cannot open your connections any more: it says so and changes nothing
 ./filebridge cp --update ~/Pictures c_abcdefghijkl:backup      # again, but only what was changed since
 ./filebridge cp --replace ~/report.pdf c_abcdefghijkl:backup   # also if it looks unchanged
 ./filebridge mkdir c_abcdefghijkl:archive   # with -p also the folders above it
+./filebridge touch c_abcdefghijkl:web/robots.txt     # an empty file; one that is there stays as it is
+./filebridge cp c_abcdefghijkl:web/index.html c_abcdefghijkl:web   # a duplicate: index (2).html
+./filebridge ui c_abcdefghijkl:web          # the web screens, with this folder on the left
 ./filebridge mv c_abcdefghijkl:backup/2025 c_abcdefghijkl:archive      # into a folder that exists
 ./filebridge mv ~/Videos/2025 c_abcdefghijkl:videos      # to another connection: the originals go to the trash
 ./filebridge rename c_abcdefghijkl:archive/2025 "year 2025"
@@ -510,6 +535,9 @@ filebridge cannot open your connections any more: it says so and changes nothing
 ./filebridge transfers resume t_abcdefghijkl    # also: pause, cancel, retry, rm
 ./filebridge transfers clear                # takes those off the list that ended without a problem
 ./filebridge mount c_abcdefghijkl:photos    # as a folder of this computer; also: mounts, unmount NAME
+./filebridge find c_abcdefghijkl:photos istanbul    # in all folders below; "*.jpg" fits a whole name
+./filebridge find ~/Documents --files --larger 100M --newer 2026-12-01 --long
+./filebridge size c_abcdefghijkl:photos     # everything below it, added up
 ./filebridge ls local:                      # this computer, from its root
 ./filebridge status
 ./filebridge providers                      # every type of server and service
@@ -529,6 +557,11 @@ ends with 4 if nothing has failed, but something stays because another transfer 
 somebody has to look at it first. To have nothing to delete is no error. Without a `/` at its end, the
 name of a symbolic link means the link itself. `rm` and `mv` take no other form, so that they never touch
 what it leads to.
+
+`find` and `size` read every folder, so they can take a while in a large tree. They end with 1 if there can be
+more than what they say, and name the first 100 folders that nobody could read. For FTP servers that is always
+so, because these never say whether a list is complete. In a bucket, each folder is a request for which the
+service can charge: after 10,000 of them you are asked, and `--yes` is the answer in a script.
 
 `--secret NAME` asks for the value without showing it. When standard input is not a
 terminal, it reads one line for each secret instead. `--json` prints the engine's answers
@@ -731,6 +764,10 @@ The list of transfers and of the trash is a file of its own, `state.db`, on Linu
 `~/.local/state/filebridge`. It is not encrypted: it names files and servers, and says when you have
 used each connection for the last time, but holds no passwords. Without it, filebridge cannot put
 anything back, but the things are still in their folders.
+
+Files that you hand over to the web screens are kept in `~/filebridge/.incoming` until they are copied,
+or in `.incoming` in the folder that you have chosen with `--home`. What could not be copied stays there for
+another try, and is deleted if you remove the transfer from the list.
 
 Nobody can open the connections without their key. If the key is lost, stop the engine and
 move `connections.sealed` and `connections.sealed.bak` to another folder. Then begin again

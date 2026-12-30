@@ -89,6 +89,7 @@ const titles: Record<Code | LocalCode, string> = {
   file_invalid: 'The file cannot be read',
   cannot_write: 'Nothing can be written there',
   mount_unavailable: 'This computer cannot show servers as folders',
+  no_room: 'There is not enough room on this computer',
   engine_unreachable: 'The engine cannot be reached',
   bad_answer: 'The answer could not be read',
   not_the_engine: 'Another program answers in place of the engine',

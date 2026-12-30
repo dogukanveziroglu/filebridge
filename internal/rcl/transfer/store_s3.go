@@ -67,7 +67,8 @@ type bucket struct {
 	ignores, noWayBack bool
 	// partsStay says that the service refuses to take away the parts of a copy that has not come to its end. No list shows them.
 	partsStay *atomic.Bool
-	sizes     *sizes // some tests have none
+	sizes     *sizes             // some tests have none
+	class     types.StorageClass // of what put makes
 
 	state *bucketState    // what all calls for this bucket share
 	turns chan struct{}   // has room for the requests that run at a time, or is nil
@@ -186,7 +187,7 @@ func (t *Files) bucketOf(ctx context.Context, b *rcl.Backend, path string) (s *b
 	case err != nil:
 		return nil, "", err
 	case server.InTheWay != "":
-		return nil, "", refuseForGood(wire.CodeCannotMove, "this connection has the option %s on, and with that filebridge cannot move or delete anything or make folders; make a connection without it", server.InTheWay)
+		return nil, "", refuseForGood(wire.CodeCannotMove, "this connection has the option %s on, and with that filebridge cannot move or delete anything, or make folders or empty files; make a connection without it", server.InTheWay)
 	case path != "":
 		if path, err = b.Path(path); err != nil {
 			return nil, "", err
@@ -1796,7 +1797,7 @@ func (s *bucket) lockedUntil(ctx context.Context, v stored) (time.Time, error) {
 func (s *bucket) put(ctx context.Context, key, kind string, metadata map[string]string, isNew bool) (stored, error) {
 	in := &s3.PutObjectInput{
 		Bucket: &s.name, Key: &key, Body: bytes.NewReader(nil), ContentType: optional(kind), Metadata: metadata,
-		ACL: s.s3.ACL, ServerSideEncryption: s.s3.Encryption, SSEKMSKeyId: optional(s.s3.KMSKey), RequestPayer: s.s3.Payer,
+		StorageClass: s.class, ACL: s.s3.ACL, ServerSideEncryption: s.s3.Encryption, SSEKMSKeyId: optional(s.s3.KMSKey), RequestPayer: s.s3.Payer,
 	}
 	if isNew {
 		in.IfNoneMatch = aws.String("*")

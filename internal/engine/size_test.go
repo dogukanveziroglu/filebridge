@@ -132,6 +132,7 @@ func (s *bucketStore) NewFolder(_ context.Context, at wire.Location) error {
 func (d *disk) withBuckets(t *testing.T, s *bucketStore) *realCore {
 	t.Helper()
 	c, _, _ := d.core()
+	c.queue = d.idleQueue(t)
 	c.objects, d.files.files = s, s
 	options := map[string]string{"provider": "Minio", "endpoint": "http://127.0.0.1:1", "access_key_id": "tester", "secret_access_key": "tester"}
 	if err := errors.Join(
@@ -296,7 +297,6 @@ func TestCheckSaysHowThingsAreDeleted(t *testing.T) {
 	c := d.withBuckets(t, s)
 	servers := &listed{Runtime: runtimeOf{d.runtime}}
 	c.Service = connection.New(d.connections, servers, catalog.Catalog{}, quiet{})
-	c.queue = d.idleQueue(t)
 	thirty, never, no := 30, 0, false
 	soon := time.Now().Add(6*24*time.Hour + 12*time.Hour)
 	option := &queue.Refused{Err: wire.Errorf(wire.CodeCannotMove, "an option is in the way")}
@@ -517,6 +517,7 @@ func TestNoFoldersAboveANameThatCannotBe(t *testing.T) {
 	d := newDisk(t)
 	server := s3test.Start(t)
 	c, _, _ := d.core()
+	c.queue = d.idleQueue(t)
 	d.files.files = transfer.New(d.runtime)
 	if err := errors.Join(
 		d.connections.Add(store.Connection{ID: "c_bucket", Type: "s3", Root: s3test.Bucket, Options: server.Options()}),

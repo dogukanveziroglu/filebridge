@@ -218,13 +218,51 @@ export interface NewTransfer {
   on_conflict?: OnConflict
 }
 
+/** Files that a page hands over, because it gets only their content and never their place. */
+export interface NewDrop {
+  target: Location
+  target_has?: string
+  on_conflict?: OnConflict
+  /** Without the folders. 100,000 are the most. */
+  files: number
+  bytes: number
+}
+
+/** The engine forgets it after ten minutes without a piece. */
+export interface Drop {
+  id: string
+}
+
+/** The query of a piece of a file. The body is the piece, of 4 MiB at most, and the pieces of a file come one after the other. */
+export interface DropPiece {
+  /** The number of the file, from 1. */
+  n: number
+  path: string
+  from: number
+  /** Of the whole file. */
+  size: number
+  mtime: string
+}
+
+/** For a folder without files. */
+export interface DropFolder {
+  path: string
+}
+
+/** How many files the page has handed over to their ends. The others are not copied. */
+export interface SendDrop {
+  files: number
+}
+
 export type TransferState = 'active' | 'waiting' | 'paused' | 'finished' | 'cancelled'
 
 /** One job. `finished` does not mean that everything has worked: that is in `files`. */
 export interface Transfer {
   id: string
   operation: Operation
-  /** What the user has chosen. An erase shows only the first ones: `files.total` is how many there are. */
+  /** `drop:` with the id of a drop, or empty. The sources of a drop are in a folder of the engine, and nobody has chosen their places. */
+  origin: string
+  /** What the user has chosen. An erase and a drop show only the first ones: `files.total` is how many files there are. */
   sources: Location[]
   /** Null for a delete, a restore and an erase. */
   target: Location | null
@@ -488,6 +526,11 @@ export interface NewFolder {
   parents?: boolean
 }
 
+/** The file is empty. */
+export interface NewFile {
+  path: string
+}
+
 export interface RemovedTransfer {
   id: string
 }
@@ -527,6 +570,7 @@ export type Code =
   | 'file_invalid'
   | 'cannot_write'
   | 'mount_unavailable'
+  | 'no_room'
 
 export interface ErrorBody {
   error: ErrorPayload
@@ -589,6 +633,65 @@ export interface VolumeSupport {
   problem: ErrorPayload | null
   /** In which a volume is if nobody names another place. */
   folder: string
+}
+
+/** Looks for something in all folders below `at`, or adds up what is there. Either `find` or `count` is set. */
+export interface NewWalk {
+  at: Location[]
+  find?: Find
+  count?: boolean
+}
+
+/** Everything that is set has to fit. Only files have a size. */
+export interface Find {
+  /** Fits every name that has it somewhere in it, or with `*` or `?` every one that it describes as a whole. */
+  name?: string
+  /** `file` or `folder`. */
+  kind?: EntryKind
+  /** Also names with a dot in front, and what is in such folders. */
+  hidden?: boolean
+  larger?: number
+  smaller?: number
+  /** Changed at this time or later, or for an object store, stored there. */
+  after?: string
+  before?: string
+}
+
+/** `working` also stands for a walk that waits until the client fetches what was found. */
+export type WalkState = 'working' | 'waiting' | 'asks' | 'done' | 'stopped'
+
+/** The engine forgets it when nobody has asked for it for five minutes. */
+export interface Walk {
+  id: string
+  state: WalkState
+  /** What it waits for, or why it has ended before it was done. */
+  reason: ErrorPayload | null
+  folders: number
+  files: number
+  bytes: number
+  /** To services that can charge for them. */
+  requests: number
+  /** Files of which nobody knows the size. */
+  unsized: number
+  /** Files and folders of which nobody knows whether they fit, because the server shows no size or time. */
+  unknown: number
+  /** Folders that were not read, or not wholly. */
+  unread: number
+  /** The first 100 of the unread folders. */
+  problems: Problem[]
+  /** False if a server never says whether a list is whole. */
+  is_proven: boolean
+  hits: Hit[]
+  /** Gets what comes after these hits. Without it, nothing more will come. */
+  next: string | null
+}
+
+export interface Hit extends Entry {
+  connection: string
+}
+
+export interface Problem extends Location {
+  error: ErrorPayload
 }
 
 /** `waiting`: programs can use the folder, but the server does not answer or wants something from the user. Without a reason, it was asked and has not answered yet. */

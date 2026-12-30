@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -41,6 +43,7 @@ type writeSteps struct {
 	arrives     func()                          // happens once, as soon as a step waits for a version that is complete at the server and only gets its name
 	woken       int
 	held, freed int               // how often the queue had to leave a change alone, and could go on
+	holds       map[int64]int     // those that it has to leave alone at the moment
 	trash       map[string]string // what was deleted at the server, by the place where it was
 	// The model hears of each content that goes there, because somebody has replaced or deleted it. Both can be nil.
 	replaces func(path, old, by string)
@@ -49,6 +52,10 @@ type writeSteps struct {
 	diverts  func(path string)                   // where somebody else has changed the file, so a version has got the name of a conflict; can be nil
 	told     func(changes.News)
 
+	// isExact lets the steps do more of what internal/queue does: as long as one works, nobody else begins anything at its places. A program that
+	// deletes only a change hears of it if that has gone or has another place by now. And nothing is sent that has to be left alone.
+	isExact bool
+
 	links      map[string]bool // what is a link at the server. What it leads to is there too, as the server shows it
 	untold     error           // why the server does not say what is a link
 	linksAsked int
@@ -56,9 +63,34 @@ type writeSteps struct {
 
 var _ Steps = (*writeSteps)(nil)
 
+// emptyTables is a database in which nothing has happened yet. Most of the time of a short test would go into making its tables.
+var emptyTables = sync.OnceValue(func() []byte {
+	folder, err := os.MkdirTemp("", "")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(folder)
+	db, err := state.Open(folder)
+	if err == nil {
+		err = db.Close()
+	}
+	if err != nil {
+		panic(err)
+	}
+	all, err := os.ReadFile(filepath.Join(folder, "state.db"))
+	if err != nil {
+		panic(err)
+	}
+	return all
+})
+
 func newWriteSteps(t *testing.T, server *coreServer) *writeSteps {
 	t.Helper()
-	db, err := state.Open(t.TempDir())
+	folder := t.TempDir()
+	if err := os.WriteFile(filepath.Join(folder, "state.db"), emptyTables(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.Open(folder)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,9 +155,19 @@ func (s *writeSteps) Busy(_ *sql.Tx, at wire.Location, _ bool) error {
 
 func (s *writeSteps) Wake() { s.set(func() { s.woken++ }) }
 
-func (s *writeSteps) Hold(int64) (free func()) {
-	s.set(func() { s.held++ })
-	return func() { s.set(func() { s.freed++ }) }
+func (s *writeSteps) Hold(change int64) (free func()) {
+	s.set(func() {
+		if s.held++; s.holds == nil {
+			s.holds = map[int64]int{}
+		}
+		s.holds[change]++
+	})
+	return func() {
+		s.set(func() {
+			s.freed++
+			s.holds[change]--
+		})
+	}
 }
 
 func (s *writeSteps) Tell(told func(changes.News)) { s.set(func() { s.told = told }) }
@@ -195,8 +237,11 @@ func (s *writeSteps) MakeFolder(ctx context.Context, at wire.Location) error {
 	if above, _ := split(at.Path); s.server.files[above] == nil {
 		return missing(above)
 	}
-	if s.server.files[at.Path] == nil {
+	switch f := s.server.files[at.Path]; {
+	case f == nil:
 		s.server.files[at.Path] = &coreFile{kind: wire.Folder, mtime: new(time.Now())}
+	case f.kind != wire.Folder:
+		return wire.Errorf(wire.CodeExists, "%q exists", at.Path)
 	}
 	return nil
 }
@@ -249,6 +294,9 @@ func (s *writeSteps) Trash(ctx context.Context, _ string, what changes.Thing) er
 			if what.Seen, err = s.sentSince(tx, what); err != nil || what.Seen != nil {
 				return cmp.Or(err, changes.ErrSending)
 			}
+			if c, err := changes.Get(tx, what.Change); s.isExact && (err != nil || c.At != what.At || !c.HasPlace()) {
+				return errOtherFile
+			}
 			return removes(tx, &news)
 		})
 		if what.Seen == nil {
@@ -256,6 +304,11 @@ func (s *writeSteps) Trash(ctx context.Context, _ string, what changes.Thing) er
 		}
 	}
 	if err := s.begin(ctx, what.At.Path); err != nil {
+		return err
+	}
+	free, err := s.reserves(what)
+	defer free()
+	if err != nil {
 		return err
 	}
 	s.takes(what)
@@ -274,7 +327,55 @@ func (s *writeSteps) Trash(ctx context.Context, _ string, what changes.Thing) er
 		}
 	})
 	news := changes.News{Gone: []wire.Location{what.At}}
-	return s.write(&news, func(tx *sql.Tx) error { return removes(tx, &news) })
+	return s.write(&news, func(tx *sql.Tx) error {
+		defer free()
+		return cmp.Or(s.along(tx, what.At, &news), removes(tx, &news))
+	})
+}
+
+// reserves is the item of the queue: until the transaction that ends the step, nobody else begins anything at its places.
+func (s *writeSteps) reserves(what changes.Thing, to ...wire.Location) (free func(), err error) {
+	places := append([]wire.Location{what.At}, to...)
+	isFree := false
+	free = func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if isFree {
+			return
+		}
+		isFree = true
+		for _, at := range places {
+			delete(s.busy, at.Path)
+		}
+	}
+	if !s.isExact {
+		return func() {}, nil
+	}
+	return free, s.db.Write(context.Background(), func(tx *sql.Tx) error {
+		for _, at := range to {
+			if _, isThere, err := changes.At(tx, at); err != nil || isThere {
+				return cmp.Or(err, error(wire.Errorf(wire.CodeExists, "%q exists", at.Path)))
+			}
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, at := range places {
+			s.busy[at.Path] = true
+		}
+		return nil
+	})
+}
+
+// along names the changes that go along with what a step has taken away.
+func (s *writeSteps) along(tx *sql.Tx, at wire.Location, news *changes.News) error {
+	if !s.isExact {
+		return nil
+	}
+	below, err := changes.Below(tx, at, false)
+	for _, c := range below {
+		news.Changes = append(news.Changes, c.N)
+	}
+	return err
 }
 
 // sentSince returns what the server has got from us of a change since a program has looked, or nil.
@@ -305,6 +406,11 @@ func (s *writeSteps) Move(ctx context.Context, _ string, what changes.Thing, to 
 			return err
 		}
 	}
+	free, err := s.reserves(what, to)
+	defer free()
+	if err != nil {
+		return err
+	}
 	s.takes(what)
 	if err := s.is(what.At, what.Seen); err != nil {
 		return err
@@ -330,8 +436,9 @@ func (s *writeSteps) Move(ctx context.Context, _ string, what changes.Thing, to 
 		return wire.Errorf(wire.CodeExists, "%q exists", to.Path)
 	}
 	return s.write(&news, func(tx *sql.Tx) error {
+		defer free()
 		last, err := changes.Last(tx)
-		if err == nil {
+		if err = cmp.Or(err, s.along(tx, what.At, &news)); err == nil {
 			err = changes.Moved(tx, what.At, to, false, last, time.Now())
 		}
 		return err
@@ -368,6 +475,10 @@ func (s *writeSteps) sends() (sent []string, err error) {
 		return err
 	})
 	for _, c := range due {
+		isHeld := false
+		if s.set(func() { isHeld = s.isExact && s.holds[c.N] > 0 }); isHeld {
+			continue
+		}
 		news := changes.News{Changes: []int64{c.N}, Came: map[wire.Location]wire.Entry{}}
 		err = cmp.Or(err, s.write(&news, func(tx *sql.Tx) error {
 			ok, err := changes.Take(tx, c.N, c.Whole, time.Now())

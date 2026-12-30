@@ -17,13 +17,13 @@ import { parentOf } from './place'
 import type { PaneState } from './usePane'
 
 /** What stands in the place of the rows when there are none, and says why. */
-export function NoRows({ pane, onGo }: { pane: PaneState; onGo: (path: string) => void }) {
+export function NoRows({ pane, onGo, onStop }: { pane: PaneState; onGo: (path: string) => void; onStop: (() => void) | null }) {
   const { place, view, list, filter } = pane
   const { folder, loading, error } = view
   if (!place) return <NoPlace />
   if (!folder) {
     if (error) return <Unreadable error={error} place={place} onRetry={view.reload} onGo={onGo} />
-    return <Waiting server={pane.server} onRetry={view.reload} />
+    return <Waiting server={pane.server} onRetry={view.reload} onStop={onStop} />
   }
   if (loading && folder.entries.length === 0) return <Loading />
   if (list.filtered > 0) {
@@ -134,7 +134,7 @@ function Unreadable({
 }
 
 /** Leads to the place where the user can sign in again, if the service or the server has refused them. */
-function SignIn({ error, connection: id }: { error: EngineError; connection: string }) {
+export function SignIn({ error, connection: id }: { error: EngineError; connection: string }) {
   const connections = useConnections().data
   const connection = connections?.find((each) => each.id === id)
   if (error.code !== 'remote_auth_failed' || error.details?.asked !== undefined || !connection || connection.built_in) return null
@@ -176,8 +176,11 @@ export function Notice({ children }: { children: ReactNode }) {
 
 const patience = 4
 
-/** After a few seconds, it says how long the server has been silent, so that it does not look broken. */
-function Waiting({ server, onRetry }: { server: string; onRetry: () => void }) {
+/**
+ * After a few seconds, it says how long the server has been silent, so that it does not look broken. `onStop` goes
+ * back to the folder before, if there is one, and nobody reads this one any more.
+ */
+function Waiting({ server, onRetry, onStop }: { server: string; onRetry: () => void; onStop: (() => void) | null }) {
   const [start, setStart] = useState(() => Date.now())
   const [seconds, setSeconds] = useState(0)
   useEffect(() => {
@@ -193,16 +196,23 @@ function Waiting({ server, onRetry }: { server: string; onRetry: () => void }) {
       <p>
         No answer for <span className={styles['clock']}>{seconds} s</span>. The other pane works in the meantime.
       </p>
-      <Button
-        icon="refresh"
-        onClick={() => {
-          setSeconds(0)
-          setStart(Date.now())
-          onRetry()
-        }}
-      >
-        Try again
-      </Button>
+      <div className={styles['choice']}>
+        {onStop && (
+          <Button icon="stop" data-tip="Go back to the folder before" onClick={onStop}>
+            Stop
+          </Button>
+        )}
+        <Button
+          icon="refresh"
+          onClick={() => {
+            setSeconds(0)
+            setStart(Date.now())
+            onRetry()
+          }}
+        >
+          Try again
+        </Button>
+      </div>
     </div>
   )
 }

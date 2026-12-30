@@ -39,6 +39,7 @@ const reason = (code: Code, retryable = false): ErrorPayload => ({ code, message
 
 // A warning has no code, so the screens go by its words.
 const relocations = Object.values(import.meta.glob<string>('../../../../internal/queue/relocate.go', { query: '?raw', import: 'default', eager: true })).join('')
+const plan = Object.values(import.meta.glob<string>('../../../../internal/queue/plan.go', { query: '?raw', import: 'default', eager: true })).join('')
 
 describe('the state of a transfer', () => {
   test.each<[string, string, Transfer]>([
@@ -223,6 +224,18 @@ describe('names', () => {
     expect(folderOf(at('b/d.txt'), from('b'))).toBe('b')
     expect(folderOf(at('a/bc/d.txt'), from('a/b'))).toBe('a/bc') // "a/b" is another folder
     expect(folderOf(at('a/d.txt'), from(''))).toBe('a')
+  })
+
+  test('files from a page come from no folder that anybody knows', () => {
+    const folder = 'home/user/filebridge/.incoming/d_1'
+    const sources = [`${folder}/docs`, `${folder}/a.txt`].map((path) => ({ connection: 'local', path }))
+    const dropped = aTransfer({ origin: 'drop:d_1', sources, files: files(214, 0) })
+    expect(titleOf(dropped, connections)).toBe('214 files')
+    expect(titleOf({ ...dropped, files: files(0, 0) }, connections)).toBe('docs and a.txt')
+    expect(titleOf({ ...dropped, sources: sources.slice(0, 1) }, connections)).toBe('docs')
+    expect(routeOf(dropped, connections)[0]).toEqual({ word: 'From', place: 'a browser' })
+    const inside = (path: string) => folderOf(anItem({ source: { connection: 'local', path: `${folder}/${path}` } }), dropped)
+    expect([inside('a.txt'), inside('docs/2024/b.txt'), inside('others/c.txt')]).toEqual(['', 'docs/2024', 'others'])
   })
 })
 
@@ -593,6 +606,28 @@ describe('something that gets another place in an object store', () => {
     expect(shownWarnings(aDelete({ ...now, warnings: quiet }))).toEqual([])
     expect(texts(others).length).toBeGreaterThan(2)
     expect(texts(others).filter((text) => said(text.slice(0, 1).toUpperCase() + text.slice(1)))).toEqual([])
+  })
+
+  test('that a second copy has a new name is no news, and everything else is', () => {
+    const named = (n: number) => `"${n}.txt" exists already at the target, so the copy is called "${n} (2).txt".`
+    const more = 'Warnings that are not shown here: 3. The list of files has all new names.'
+    const ten = Array.from({ length: 10 }, (_, n) => named(n))
+    const own = { connection: 'local', path: 'a' }
+    const duplicate = (warnings: string[], change: Partial<Transfer> = {}) =>
+      aTransfer({ sources: [{ connection: 'local', path: 'a/1.txt' }, { connection: 'local', path: 'a/2.txt' }], target: own, warnings, ...change })
+    expect(shownWarnings(duplicate([...ten, more]))).toEqual([])
+    expect(statusOf(duplicate([...ten, more]))).toMatchObject({ tone: 'ok', text: 'Copied' })
+    expect(needsALook(duplicate(ten))).toBe(false)
+    const loud = 'an unfinished copy of "x" could not be deleted'
+    expect(shownWarnings(duplicate([named(1), loud]))).toEqual([loud])
+    expect(statusOf(duplicate([named(1), loud]))).toMatchObject({ text: 'Copied, with warnings' })
+    // With so many of them, one of the others can be missing.
+    expect(plan).toMatch(/mostWarnings = 50\n/)
+    expect(shownWarnings(duplicate([...ten, ...Array.from({ length: 40 }, () => loud), more]))).toContain(more)
+    // Elsewhere, nobody has asked for another name.
+    for (const target of [{ connection: 'local', path: 'b' }, { connection: 'c_abc', path: 'a' }, { connection: 'local', path: '' }]) {
+      expect(shownWarnings(duplicate([named(1)], { target }))).toEqual([named(1)])
+    }
   })
 
   test('after a cancellation, the warnings say which things go back, also between two steps', () => {

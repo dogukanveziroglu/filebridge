@@ -101,6 +101,7 @@ type inode struct {
 	isOther     bool        // the kernel can keep something else than the version of which it was told last; see hasOther
 	isGone      atomic.Bool // it has lost its name through this mount; see loses
 	open        []*open
+	empties     int64 // how often programs have emptied it
 }
 
 var _ interface {

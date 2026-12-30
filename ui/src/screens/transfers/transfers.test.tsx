@@ -170,6 +170,7 @@ test('a transfer that went well is removed at once, one with failed files only a
   await user.click(rowOf('Contracts').getByRole('button', { name: 'Remove from the list' }))
   const dialog = within(screen.getByRole('dialog', { name: 'Remove this transfer from the list?' }))
   expect(dialog.getByText(/3 of 38 files failed/)).toBeTruthy()
+  expect(dialog.getByText('No file is deleted.')).toBeTruthy()
   await user.click(dialog.getByRole('button', { name: 'Remove from the list' }))
   await screen.findByRole('heading', { name: 'No transfers' })
 })
@@ -253,6 +254,25 @@ test('all that ended well is removed at once, and what somebody has to look at s
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Transfers' })))
 })
 
+test('a second copy is removed with the others, because nobody sees the warning about its name', async () => {
+  const { id } = fake.transfers.create({ sources: [small], target: local(downloads) })
+  fake.transfers.create({ sources: [small], target: local(downloads) })
+  await step(5)
+  expect(fake.transfers.list().map(({ warnings }) => warnings.length)).toEqual([1, 1])
+  show()
+  await waitFor(() => expect(titles()).toHaveLength(2))
+  // Another window has already taken one of them away.
+  const remove = store.client.deleteTransfer.bind(store.client)
+  vi.spyOn(store.client, 'deleteTransfer').mockImplementationOnce(async (each) => {
+    await remove(each)
+    throw new EngineError({ code: 'not_found', message: 'no such transfer', retryable: false })
+  })
+  await user.click(screen.getByRole('button', { name: 'Remove finished ones' }))
+  expect(await screen.findByRole('heading', { name: 'No transfers' })).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(fake.transfers.list().some((each) => each.id === id)).toBe(false)
+})
+
 test('a refused sign-in waits for the user, who can try again', async () => {
   const connection = fake.connections.find(({ id }) => id === nas.connection)
   if (!connection) throw new Error('the fake engine has no NAS')
@@ -264,9 +284,9 @@ test('a refused sign-in waits for the user, who can try again', async () => {
   await user.click(screen.getByRole('link', { name: 'sources.tar.zst' }))
   expect(detail()).toContain('The password is wrong.')
   expect(detail()).toContain('enter the new one under Connections')
-  expect(screen.getByRole('link', { name: 'Open Connections' }).getAttribute('href')).toMatch(/^\/connections/)
+  expect(screen.getByRole('link', { name: 'Open Connections' }).getAttribute('href')).toBe(`/connections?at=${nas.connection}`)
   await user.click(screen.getByRole('button', { name: 'Try again' }))
-  expect(resume.mock.calls).toEqual([[expect.any(String), 'resume']])
+  expect(resume.mock.calls.map(([id, action]) => [id, action])).toEqual([[expect.any(String), 'resume']])
 })
 
 test('a transfer whose client id was refused leads to the fields for another one', async () => {

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
@@ -64,10 +65,10 @@ func startScreens(t *testing.T, env ...string) *screens {
 	return &screens{engine: start(t, append(env, "PATH="+opener+":"+os.Getenv("PATH"), "DISPLAY=:0")...), opened: opened}
 }
 
-// open runs "filebridge ui" and returns the file that the browser has to open.
-func (s *screens) open() string {
+// open runs "filebridge ui", perhaps with a folder, and returns the file that the browser has to open.
+func (s *screens) open(folder ...string) string {
 	s.t.Helper()
-	c, printed := s.command("ui"), &output{}
+	c, printed := s.command(append([]string{"ui"}, folder...)...), &output{}
 	c.Stdout, c.Stderr = printed, printed
 	if err := c.Start(); err != nil {
 		s.t.Fatal(err)
@@ -90,7 +91,9 @@ func (s *screens) open() string {
 // answers run in the goroutine of the test, one after the other.
 func (s *screens) browse(name string, answers map[string]func() any) {
 	s.t.Helper()
-	answers["ui"] = func() any { return s.open() }
+	if answers["ui"] == nil {
+		answers["ui"] = func() any { return s.open() }
+	}
 	type question struct {
 		answer func() any
 		reply  chan any
@@ -376,6 +379,53 @@ func TestMovesInBrowser(t *testing.T) {
 	compareTrees(t, "the server", got, want)
 }
 
+// New files, second copies, the clipboard, dragging, and hits from two folders, beginning in a folder of a server; ui/e2e/browse.spec.ts.
+func TestBrowseInBrowser(t *testing.T) {
+	home := t.TempDir()
+	s := startScreens(t, "HOME="+home)
+	put(t, home, map[string]string{"Inbox/2026/": "", "=sum.csv": "1;2"})
+	server := overSFTP(s.engine, t.TempDir(), "")
+	put(t, server.root, map[string]string{
+		"web/index.html": "<p>hello", "web/img/logo.svg": "<svg/>", "web/old.css": "p {}", "web/img/deep/plan.md": "a plan", "web/notes/plan.md": "another plan",
+	})
+	here, there := readTree(t, home), readTree(t, server.root)
+	s.browse("browse", map[string]func() any{
+		"ui":     func() any { return s.open(server.connection + ":web") },
+		"places": func() any { return map[string]string{"home": home[1:], "server": server.connection} },
+		"take-the-name": func() any {
+			put(t, server.root, map[string]string{"web/robots.txt": "of somebody else"})
+			there["web/robots.txt"] = readTree(t, server.root)["web/robots.txt"]
+			return nil
+		},
+	})
+	wantTree(t, home, tree{
+		"=sum.csv": here["=sum.csv"], "Inbox/": "", "Inbox/2026/": "", "Inbox/index.html": there["web/index.html"], "Inbox/index (2).html": there["web/index.html"],
+		"Inbox/2026/old.css": there["web/old.css"], "Inbox/2026/plan.md": there["web/img/deep/plan.md"], "Inbox/2026/plan (2).md": there["web/notes/plan.md"],
+	})
+	got := readTree(t, server.root)
+	for name, content := range got {
+		// The empty file has a time of its own, and the original of what was moved is in the trash.
+		if strings.Contains(name, ".filebridge-trash/") {
+			delete(got, name)
+		} else if name == "web/günlük.txt" {
+			if info, err := os.Stat(filepath.Join(server.root, name)); err != nil || info.Size() != 0 {
+				t.Errorf("the new file is %q, %v", content, err)
+			}
+			delete(got, name)
+			got["the new file"] = ""
+		}
+	}
+	compareTrees(t, "the server", got, tree{
+		"web/": "", "web/index.html": there["web/index.html"], "web/index (2).html": there["web/index.html"], "web/robots.txt": there["web/robots.txt"],
+		"web/img/": "", "web/img/logo.svg": there["web/img/logo.svg"], "the new file": "", "web/img/deep/": "", "web/notes/": "",
+		"web/img/deep/plan.md": there["web/img/deep/plan.md"], "web/img/deep/plan (2).md": there["web/img/deep/plan.md"],
+		"web/notes/plan.md": there["web/notes/plan.md"], "web/notes/plan (2).md": there["web/notes/plan.md"],
+	})
+	if trash := server.trash(); len(trash) != 1 || trash[0].Path != "web/old.css" {
+		t.Errorf("in the trash is %+v", trash)
+	}
+}
+
 // label is what the screens call the connection of the place.
 func (p *place) label() string {
 	p.t.Helper()
@@ -384,6 +434,47 @@ func (p *place) label() string {
 		p.t.Fatal(err)
 	}
 	return c.Label
+}
+
+// Files that somebody drops from the disk into a pane, or chooses in the browser, on their way to a server; ui/e2e/upload.spec.ts.
+func TestUploadInBrowser(t *testing.T) {
+	home, files := t.TempDir(), t.TempDir()
+	s := startScreens(t, "HOME="+home)
+	given := map[string]string{
+		"Çalışma/film.mov": large("film"), "Çalışma/ığdır.txt": "a journey", "Çalışma/empty.txt": "", "Çalışma/empty/": "",
+		"index.html": "<p>new", "new.css": "p {}", "one/report.pdf": "one", "two/report.pdf": "two",
+	}
+	for n := range 250 {
+		given[fmt.Sprintf("Çalışma/notes/note %d.txt", n)] = fmt.Sprint("note ", n)
+	}
+	put(t, files, given)
+	server := overSFTP(s.engine, t.TempDir(), "")
+	put(t, server.root, map[string]string{"web/index.html": "<p>old", "web/img/": ""})
+	here := readTree(t, files) // before the link, which the browser leaves out
+	if err := os.Symlink("film.mov", filepath.Join(files, "Çalışma", "link")); err != nil {
+		t.Fatal(err)
+	}
+	s.browse("upload", map[string]func() any{
+		"places":   func() any { return map[string]string{"home": home[1:], "server": server.connection, "files": files} },
+		"incoming": func() any { return append([]string{}, s.incoming()...) },
+	})
+	want := tree{"web/": "", "web/img/": "", "web/index.html": here["index.html"], "web/new.css": here["new.css"]}
+	for name, content := range here {
+		if strings.HasPrefix(name, "Çalışma/") {
+			want["web/img/"+name] = content
+		}
+	}
+	want["web/report.pdf"], want["web/report (2).pdf"] = here["one/report.pdf"], here["two/report.pdf"]
+	got := readTree(t, server.root)
+	for name := range got {
+		if strings.Contains(name, ".filebridge-trash/") {
+			delete(got, name)
+		}
+	}
+	compareTrees(t, "the server", got, want)
+	if trash := server.trash(); len(trash) != 1 || trash[0].Path != "web/index.html" {
+		t.Errorf("in the trash is %+v", trash)
+	}
 }
 
 // Things go for good from the page of the trash: one entry, all of a server, and then all; ui/e2e/trash.spec.ts.

@@ -292,11 +292,43 @@ func (o *ownFiles) outside(ctx context.Context, connection string, paths ...stri
 	return err
 }
 
+// isIncoming reports whether a place is in the folder for files that a page hands over, also if a link leads there. What is in it goes when
+// it has been copied.
+func (o *ownFiles) isIncoming(place string) bool {
+	if o.incoming == "" {
+		return false
+	}
+	folder, more := follow(o.incoming, func(fs.FileInfo) {})
+	here, rest := follow(place, func(fs.FileInfo) {})
+	return isWithin(filepath.Join(here, rest), filepath.Join(folder, more))
+}
+
+// mayKeep refuses a target that isIncoming. Without an answer of the disk it says nothing.
+func (o *ownFiles) mayKeep(ctx context.Context, target wire.Location) error {
+	if ctx.Err() != nil { // as in refused
+		return nil
+	}
+	var refused error
+	err := o.onDisk(ctx, target.Connection, []string{target.Path}, func(_ context.Context, _ *places, names []string) error {
+		if o.isIncoming(names[0]) {
+			refused = wire.Errorf(wire.CodeBadRequest, "%q is the folder for files that a page hands over, or in it, and what is there is deleted afterwards; choose another folder", target.Path).WithField("target")
+		}
+		return nil
+	})
+	if err != nil { // the function can still be running, so refused cannot be read
+		return nil
+	}
+	return refused
+}
+
 // mayShow refuses a place of the engine as that of a volume.
 func (o *ownFiles) mayShow(_ context.Context, place string) error {
 	now, err := o.look()
 	if err == nil {
 		err = now.mayUse(place)
+	}
+	if o.isIncoming(place) {
+		err = wire.Errorf(wire.CodeBadRequest, "in the folder for files that a page hands over")
 	}
 	for _, own := range o.places() { // one that is not there for now, such as a key file on a disk, would be looked for in the volume
 		if here, rest := follow(own, func(fs.FileInfo) {}); own != "" && isWithin(filepath.Join(here, rest), place) {
@@ -428,7 +460,7 @@ func (c *realCore) alone(id string, save func(volumes []string) error) error {
 }
 
 // Delete refuses while a transfer uses the connection. Also with force, it refuses while a volume of it is not off, because programs can have
-// files open there, and while something that they have written was not sent yet.
+// files open there, while something that they have written was not sent yet, and while a page hands files over for it.
 func (c *realCore) Delete(id string, force bool) error {
 	c.lockUsing()
 	defer c.using.Unlock()
@@ -457,6 +489,11 @@ func (c *realCore) Delete(id string, force bool) error {
 	}
 	if err := c.volumes.Unsent().ConnectionMayGo(context.Background(), label, id); err != nil {
 		return err
+	}
+	if n := c.drops.For(id); n > 0 {
+		inUse := wire.Errorf(wire.CodeInUse, "a page is still handing files over that go to this connection; wait for the end of that, or cancel it there. If the page was closed, filebridge forgets them after ten minutes")
+		inUse.Details = &wire.Details{Uses: &wire.Uses{Transfers: n}}
+		return inUse
 	}
 	if err := c.Service.Delete(id, force); err != nil {
 		return err

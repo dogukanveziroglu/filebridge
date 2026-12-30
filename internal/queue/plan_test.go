@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -488,13 +489,15 @@ func TestLinkThatLeadsBack(t *testing.T) {
 		paths string
 		links map[string]string
 		most  int // folders at the target
+		time  *time.Time
 	}{
-		{"with a file", "d/a d/e/b", map[string]string{"d/link": "d"}, 2},
-		{"from further down", "d/a d/e/b", map[string]string{"d/e/link": "d"}, 3},
-		{"two of them", "d/a", map[string]string{"d/one": "d", "d/two": "d"}, 1},
-		{"without a file", "d/", map[string]string{"d/link": "d"}, 4},
-		{"two without a file", "d/", map[string]string{"d/one": "d", "d/two": "d"}, 16},
-		{"two further down without a file", "d/e/", map[string]string{"d/e/one": "d", "d/e/two": "d"}, 64},
+		{"with a file", "d/a d/e/b", map[string]string{"d/link": "d"}, 2, &when},
+		{"from further down", "d/a d/e/b", map[string]string{"d/e/link": "d"}, 3, &when},
+		{"two of them", "d/a", map[string]string{"d/one": "d", "d/two": "d"}, 1, &when},
+		{"two of them, on a web page", "d/a", map[string]string{"d/one": "d", "d/two": "d"}, 1, nil},
+		{"without a file", "d/", map[string]string{"d/link": "d"}, 4, &when},
+		{"two without a file", "d/", map[string]string{"d/one": "d", "d/two": "d"}, 16, &when},
+		{"two further down without a file", "d/e/", map[string]string{"d/e/one": "d", "d/e/two": "d"}, 64, &when},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -503,7 +506,7 @@ func TestLinkThatLeadsBack(t *testing.T) {
 				for path := range strings.FieldsSeq(test.paths) {
 					source.put(path, "content of "+path)
 				}
-				source.links, source.folderTime = test.links, &when
+				source.links, source.folderTime = test.links, test.time
 				tr := b.finish(b.create("", at(there, ""), at(here, "d")).ID)
 				if tr.Files.Skipped == 0 || tr.Files.Failed != 0 {
 					t.Errorf("got %+v", tr.Files)
@@ -531,18 +534,22 @@ func TestLinkThatLeadsBack(t *testing.T) {
 // them the same time. On the local disk, a link is never mistaken for a folder.
 func TestFoldersOfTheSameName(t *testing.T) {
 	when := time.Unix(1_700_000_000, 0).UTC()
-	for _, test := range []struct{ mount, paths string }{
-		{"", "data/data/data/1 data/data/data/2"},
-		{"", "data/x data/data/x data/data/data/x"}, // of different sizes
-		{"/", "data/data/data/data/data/data/1"},
+	for _, test := range []struct {
+		mount, paths, content string // without a content, each file has another size
+		time                  *time.Time
+	}{
+		{"", "data/data/data/1 data/data/data/2", "", &when},
+		{"", "data/x data/data/x data/data/data/x", "", &when},
+		{"/", "data/data/data/data/data/data/1", "", &when},
+		{"", "data/x data/data/x data/data/data/y", "in a store, where a folder has no time and nothing is a link", nil},
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			b := newBench(t)
 			source := b.files.servers[here]
-			source.mount, source.folderTime = test.mount, &when
+			source.mount, source.folderTime = test.mount, test.time
 			want := map[string]string{}
 			for path := range strings.FieldsSeq(test.paths) {
-				source.put(path, path)
+				source.put(path, cmp.Or(test.content, path))
 				source.files[path].mtime = when
 			}
 			maps.Copy(want, source.tree())

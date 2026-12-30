@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { linkTo } from '../../app/router'
 import { Button, IconButton } from '../../components/Button'
 import { ProgressBar } from '../../components/Progress'
@@ -25,7 +25,9 @@ import {
   fileWordsFor,
   hasEnded,
   hasLeftTrash,
+  isDuplicate,
   isAtOriginals,
+  isFromPage,
   isOriginal,
   isTooEarly,
   needsALook,
@@ -35,7 +37,9 @@ import {
   originalsText,
   placeName,
   progressOf,
+  shownWarnings,
   statusOf,
+  titleOf,
   unclearOf,
   unsettledOf,
   upToDate,
@@ -45,6 +49,7 @@ import {
 import { shortened, warningsOf } from '../trash/words'
 import { DeleteOriginals, freeSpaceText, useOriginals } from './DeleteOriginals'
 import styles from './Files.module.css'
+import { samePlace } from './place'
 import type { Started } from './useTasks'
 
 /**
@@ -58,6 +63,7 @@ export function Lines({
   onPutBack,
   onAsk,
   onHide,
+  children,
 }: {
   lines: readonly Started[]
   /** The way back of these transfers is being asked for. */
@@ -66,6 +72,8 @@ export function Lines({
   /** The line with a question that is open, or null. */
   onAsk: (line: Started | null) => void
   onHide: (line: Started) => void
+  /** Lines for what is no transfer yet. */
+  children: ReactNode
 }) {
   const { data } = useTransfers()
   const { data: connections } = useConnections()
@@ -91,7 +99,7 @@ export function Lines({
     if (isAtOriginals(whole)) return `${copiedText(whole)} ${running} the originals to the trash`
     const [first] = whole.sources
     if (doingOf(whole) === 'rename' && first) return `${running} "${visibleText(nameOf(first.path))}"`
-    const what = `${running} ${plural(whole.sources.length, 'entry', 'entries')}`
+    const what = `${running} ${isFromPage(whole) ? visibleText(titleOf(whole, connections)) : plural(whole.sources.length, 'entry', 'entries')}`
     return whole.target ? `${what} to ${visibleText(placeName(whole.target, connections))}` : what
   }
 
@@ -103,6 +111,7 @@ export function Lines({
           <span key={whole.id}>{newsOf(whole)}</span>
         ))}
       </p>
+      {children}
       {shown.map(({ line, whole, parts }, index) => (
         <Line
           key={whole.id}
@@ -110,6 +119,7 @@ export function Lines({
           about={say(whole)}
           parts={parts}
           leftOut={line.leftOut}
+          note={line.note}
           copies={line.copies && placeName(line.copies, connections)}
           isLast={index === 0}
           restoring={isPuttingBack(parts.map(({ id }) => id))}
@@ -131,6 +141,7 @@ function Line({
   about: { text, tone: own },
   parts,
   leftOut,
+  note,
   copies,
   isLast,
   restoring,
@@ -142,6 +153,7 @@ function Line({
   about: { text: string; tone: Tone | null }
   parts: readonly Transfer[]
   leftOut: string
+  note: string | undefined
   /** Where the copies of the originals are that this puts back. */
   copies: string | undefined
   isLast: boolean
@@ -226,6 +238,12 @@ function Line({
         <p className={styles['leftOut']}>
           <Icon name="warning" />
           {leftOut}
+        </p>
+      )}
+      {note && (
+        <p className={styles['below']}>
+          <Icon name="info" />
+          {note}
         </p>
       )}
     </>
@@ -315,6 +333,7 @@ export function together(parts: readonly Transfer[]): Transfer | null {
   const sum = (value: (part: Transfer) => number) => parts.reduce((total, part) => total + value(part), 0)
   return {
     ...worst,
+    target: parts.every(({ target }) => samePlace(target, worst.target)) ? worst.target : null,
     id: parts.map(({ id }) => id).join(),
     sources: parts.flatMap(({ sources }) => sources),
     in_trash: sum((part) => part.in_trash),
@@ -340,7 +359,8 @@ export function together(parts: readonly Transfer[]): Transfer | null {
     // Of several transfers that work in an object store, the one that is least far says it.
     objects: parts.find((part) => part.objects !== null && part.state === worst.state)?.objects ?? null,
     speed: sum(({ speed }) => speed),
-    warnings: parts.flatMap(({ warnings }) => warnings),
+    // Second copies in several folders are none of the whole.
+    warnings: parts.flatMap((part) => (isDuplicate(part) ? shownWarnings(part) : part.warnings)),
   }
 }
 

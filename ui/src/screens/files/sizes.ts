@@ -3,7 +3,7 @@ import { toEngineError } from '../../engine/errors'
 import type { Entry, Size } from '../../engine/types'
 import { formatBytes, formatCount, plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
-import type { Picked } from './requests'
+import { type Picked, withoutNested } from './requests'
 
 // An object store can neither rename nor move. Where it keeps no versions, it copies every file for that, which takes time
 // and can cost money. So the user hears how much it is before a large one begins.
@@ -48,7 +48,7 @@ export async function sizeOfAll(
   signal: AbortSignal,
   onCounted: (soFar: Size) => void,
 ): Promise<Counted> {
-  const good = rows.filter(({ problem }) => problem === null).map(({ entry }) => entry)
+  const good = withoutNested(rows).filter(({ problem }) => problem === null).map(({ entry }) => entry)
   const files = good.filter(({ kind }) => kind === 'file')
   const folders = good.filter(({ kind }) => kind === 'folder')
   const answers: Size[] = [] // for files

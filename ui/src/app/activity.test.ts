@@ -7,6 +7,7 @@ function transfer(change: Partial<Transfer>): Transfer {
   return {
     id: 't',
     operation: 'copy',
+    origin: '',
     sources: [],
     target: { connection: 'local', path: '' },
     name: '',

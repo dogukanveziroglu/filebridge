@@ -42,6 +42,8 @@ type ownFiles struct {
 	places  func() []string
 	home    string // the home folder of the user, or empty
 	shown   *shown
+	// incoming is the folder for files that a page hands over, see incomingFolder. A transfer can read there, but nothing is mounted there.
+	incoming string
 	// patience is how long a request may wait for the answers of refused. A network drive whose server is off
 	// never gives one.
 	patience time.Duration
@@ -85,6 +87,14 @@ func (o *ownFiles) MakeFolder(ctx context.Context, at wire.Location) error {
 		return err
 	}
 	return o.files.MakeFolder(ctx, at)
+}
+
+// NewFile implements queue.Files.
+func (o *ownFiles) NewFile(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	if err := o.check(ctx, at); err != nil {
+		return wire.Entry{}, err
+	}
+	return o.files.NewFile(ctx, at)
 }
 
 // SetMode implements queue.Files.

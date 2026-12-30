@@ -678,6 +678,25 @@ func TestTransfers(t *testing.T) {
 		t.Errorf("got %+v", r)
 	}
 	contains(t, "one transfer", r.out, "c_1:docs/three: it has changed", "Created: "+created, "Ended:   ", "2 skipped, 3 failed")
+	// What a page has handed over is in a folder of the engine, whose names say nothing to anybody.
+	dropped := transferIn(wire.TransferFinished, 5)
+	dropped.Origin, dropped.Sources = "drop:d_1", []wire.Location{{Connection: wire.LocalID, Path: "home/ada/filebridge/.incoming/d_1/a"}, {Connection: wire.LocalID, Path: "home/ada/filebridge/.incoming/d_1/b"}}
+	f.queue.set(dropped)
+	contains(t, "a drop in the list", f.run(t, "", "transfers").out, "  a browser  ", "!.incoming", "!more")
+	contains(t, "a drop", f.run(t, "", "transfers", "t_1").out, "From:    a browser\nTo:      ", "!.incoming")
+	in := func(state wire.ItemState, path, target string) wire.TransferItem {
+		return wire.TransferItem{State: state, Source: wire.Location{Connection: wire.LocalID, Path: "home/ada/filebridge/.incoming/d_1/" + path}, Target: ptr(wire.Location{Connection: "c_1", Path: target})}
+	}
+	pages := f.queue.pages
+	dropped.Files.Skipped, dropped.Files.Failed, dropped.Warnings = 1, 1, []string{moreWarnings + "2."}
+	f.queue.pages = map[string]wire.TransferItems{
+		"skipped": {Items: []wire.TransferItem{in(wire.ItemSkipped, "docs/a", "docs/a")}}, "failed": {Items: []wire.TransferItem{in(wire.ItemFailed, "b", "b")}},
+		"chosen": {Items: []wire.TransferItem{in(wire.ItemDone, "c", "c (2)")}},
+	}
+	f.queue.set(dropped)
+	contains(t, "the files of a drop", f.run(t, "", "transfers", "t_1").out, "skipped: docs/a: ", "failed: b: ", "new name: c: it is at c_1:c (2)\n", "!.incoming")
+	f.queue.pages = pages
+	f.queue.set(dropped)
 	r = f.run(t, "", "--json", "transfers")
 	var all []wire.Transfer
 	if err := json.Unmarshal([]byte(r.out), &all); err != nil || len(all) != 1 {

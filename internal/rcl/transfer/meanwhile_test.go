@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -63,22 +64,30 @@ func onEachMoment(t *testing.T, late int, refuse []int, test func(t *testing.T, 
 	}
 }
 
-// untilKnown makes a call until somebody knows how it has ended, and returns the errors. After three calls or an ErrAtWork, the late rename
-// happens at last, and then so much time goes by that nothing can happen any more.
+// untilKnown makes a call until somebody knows how it has ended, and returns the last errors. After three calls or an ErrAtWork, the late
+// rename happens at last, and then so much time goes by that nothing can happen any more. Nine calls are enough on every server, but one of
+// SMB lets nobody open the file before it has seen the end of the connection with the rename, which can take a while on a slow computer.
 func (s *scene) untilKnown(f *faults, isAgain bool, item string, isKnown func(err error) bool, call func() error) (said []error) {
-	for len(said) < 9 {
+	isHeld := false
+	deadline := time.Now().Add(20 * time.Second)
+	for calls := 1; calls <= 9 || isHeld && time.Now().Before(deadline); calls++ {
+		if calls > 9 {
+			said = said[1:]
+			time.Sleep(5 * time.Millisecond)
+		}
 		err := call()
 		if said = append(said, err); isKnown(err) {
 			break
 		}
-		if errors.Is(err, queue.ErrAtWork) || len(said) == 3 {
+		isHeld = strings.Contains(err.Error(), "the share access flags are incompatible")
+		if errors.Is(err, queue.ErrAtWork) || calls == 3 {
 			f.release()
 			s.wait()
 			if i := s.files.items[item]; i != nil && !i.late.since.IsZero() {
 				i.late.since = i.late.since.Add(-goesOnFor)
 			}
 		}
-		if len(said) == 1 && isAgain {
+		if calls == 1 && isAgain {
 			s.restart()
 		}
 	}

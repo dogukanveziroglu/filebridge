@@ -7,6 +7,7 @@ import { focusTitle, useKeptFocus } from '../lib/focus'
 import { ConnectionsScreen } from '../screens/connections'
 import { useHiddenDraft } from '../screens/connections/useDraft'
 import { FilesScreen } from '../screens/files'
+import { HiddenHandOvers } from '../screens/files/useUploads'
 import { TransfersScreen } from '../screens/transfers'
 import { TrashScreen } from '../screens/trash'
 import { UnsentScreen } from '../screens/unsent'
@@ -90,6 +91,7 @@ function Shell() {
         </Pane>
       </main>
       <StatusBar warnings={warnings} />
+      <HiddenHandOvers isHidden={screen !== 'files'} />
     </div>
   )
 }

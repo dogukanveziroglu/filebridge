@@ -58,11 +58,13 @@ type fakeEngine struct {
 	typ         string                   // of every connection; empty is sftp
 	lost        error                    // the answer of Get, if set
 	folders     []wire.NewFolder         // that NewFolder was asked for, with the connection in front of the path
-	refused     map[string]error         // the answers of NewFolder, in the same way
+	files       []string                 // the same for NewFile
+	refused     map[string]error         // the answers of both, in the same way
 	forms       map[string]wire.Provider // more than sftp
 	queue       fakeQueue
 	volumes     fakeVolumes
 	changes     fakeChanges
+	walks       fakeWalks
 	fields      []wire.Field // more options of the provider
 	types       []string     // of more providers
 	summaries   []wire.ProviderSummary
@@ -205,6 +207,11 @@ func (f *fakeEngine) NewFolder(_ context.Context, id string, n wire.NewFolder) (
 	return entry, f.refused[n.Path]
 }
 
+func (f *fakeEngine) NewFile(_ context.Context, id string, n wire.NewFile) (wire.Entry, error) {
+	f.files = append(f.files, id+":"+n.Path)
+	return wire.Entry{Path: n.Path, Kind: wire.File, Size: new(int64)}, f.refused[id+":"+n.Path]
+}
+
 func (f *fakeEngine) Trust(_ context.Context, id, decision string) error {
 	if f.challenge == nil || id != f.challenge.ID {
 		return wire.Errorf(wire.CodeNotFound, "no such challenge")
@@ -235,6 +242,7 @@ func startFake(t *testing.T) *fakeEngine {
 		Transfers:   &f.queue,
 		Volumes:     &f.volumes,
 		Changes:     &f.changes,
+		Walks:       &f.walks,
 		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: key}},
 		Address:     server.Listener.Addr().String(),
 		Logger:      slog.New(slog.DiscardHandler),

@@ -9,6 +9,9 @@ import type {
   Draft,
   DraftAddress,
   DraftAnswer,
+  Drop,
+  DropFolder,
+  DropPiece,
   Engine,
   Entry,
   EntryKind,
@@ -27,15 +30,19 @@ import type {
   NewConnection,
   NewCopy,
   NewDraft,
+  NewDrop,
+  NewFile,
   NewFolder,
   NewImport,
   NewSession,
   NewTransfer,
   NewVolume,
+  NewWalk,
   Provider,
   ProviderSummary,
   RestoreTrash,
   RetryChange,
+  SendDrop,
   Session,
   Size,
   Transfer,
@@ -44,6 +51,7 @@ import type {
   TrustDecision,
   Volume,
   VolumeChange,
+  Walk,
 } from './types'
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>
@@ -191,6 +199,55 @@ export class EngineClient {
     return this.json('POST', path`/v1/connections/${id}/folders`, { body })
   }
 
+  /** Makes an empty file. Whatever has the name already stays as it is, and the error is `exists`. */
+  createFile(id: string, body: NewFile): Promise<Entry> {
+    return this.json('POST', path`/v1/connections/${id}/files`, { body })
+  }
+
+  /** Begins to hand over files. Use HandOvers (handover.ts), which does it to the end. */
+  createDrop(body: NewDrop, signal: AbortSignal): Promise<Drop> {
+    return this.json('POST', '/v1/drops', { body, signal })
+  }
+
+  /** Hands over a piece of a file. The same request once more writes it to the same place. */
+  async sendPiece(id: string, piece: DropPiece, bytes: ArrayBuffer, signal: AbortSignal): Promise<void> {
+    const { n, from, size, ...rest } = piece
+    const query = { ...rest, n: String(n), from: String(from), size: String(size) }
+    await this.send('PUT', path`/v1/drops/${id}/content`, { query, bytes, signal })
+  }
+
+  async makeDropFolder(id: string, body: DropFolder, signal: AbortSignal): Promise<void> {
+    await this.send('POST', path`/v1/drops/${id}/folders`, { body, signal })
+  }
+
+  /** Lets the engine copy what it has got. The same request once more gives the same transfer. */
+  sendDrop(id: string, body: SendDrop, signal: AbortSignal): Promise<Transfer> {
+    return this.json('POST', path`/v1/drops/${id}/send`, { body, signal })
+  }
+
+  /** The error is `in_use` with the transfer if it was sent already. */
+  async deleteDrop(id: string, signal: AbortSignal): Promise<void> {
+    await this.send('DELETE', path`/v1/drops/${id}`, { signal })
+  }
+
+  /** Begins a way through all folders below some places. Use WalkFollower (walks.ts), which follows it to its end. */
+  startWalk(body: NewWalk): Promise<Walk> {
+    return this.json('POST', '/v1/walks', { body })
+  }
+
+  /** The walk, with the hits behind a cursor. Those before it are gone then. */
+  walk(id: string, cursor: string | null): Promise<Walk> {
+    return this.json('GET', path`/v1/walks/${id}`, { query: { cursor } })
+  }
+
+  async goOnWithWalk(id: string): Promise<void> {
+    await this.send('POST', path`/v1/walks/${id}/go_on`)
+  }
+
+  async stopWalk(id: string): Promise<void> {
+    await this.send('DELETE', path`/v1/walks/${id}`)
+  }
+
   transfers(signal?: AbortSignal): Promise<Transfer[]> {
     return this.list('/v1/transfers', signal)
   }
@@ -212,8 +269,8 @@ export class EngineClient {
     return this.json('POST', '/v1/transfers', { body })
   }
 
-  controlTransfer(id: string, action: 'pause' | 'resume' | 'cancel' | 'retry'): Promise<Transfer> {
-    return this.json('POST', path`/v1/transfers/${id}/` + action)
+  controlTransfer(id: string, action: 'pause' | 'resume' | 'cancel' | 'retry', signal?: AbortSignal): Promise<Transfer> {
+    return this.json('POST', path`/v1/transfers/${id}/` + action, { signal })
   }
 
   /** Makes a transfer that brings back what another one has put into the trash. */
@@ -351,13 +408,14 @@ export class EngineClient {
     const headers: Record<string, string> = {}
     if (token !== null) headers['Authorization'] = `Bearer ${token}`
     if (request.body !== undefined) headers['Content-Type'] = 'application/json'
+    if (request.bytes !== undefined) headers['Content-Type'] = 'application/octet-stream'
 
     let response: Response
     try {
       response = await this.fetch(url + queryString(request.query), {
         method,
         headers,
-        body: request.body === undefined ? null : JSON.stringify(request.body),
+        body: request.body === undefined ? (request.bytes ?? null) : JSON.stringify(request.body),
         signal: request.signal ?? null,
         cache: 'no-store',
         credentials: 'omit',
@@ -385,6 +443,8 @@ export class EngineClient {
 
 interface Request {
   body?: object
+  /** A body that is no JSON. */
+  bytes?: ArrayBuffer
   query?: Query
   signal?: AbortSignal | undefined
   anonymous?: boolean

@@ -289,8 +289,18 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 			say("502 unknown")
 			continue
 		}
-		if config.faults != nil && !config.faults.passFTP(command, func() { _ = os.Rename(from, onDisk(argument)) }) {
-			return
+		if config.faults != nil && !isLost {
+			switch config.faults.ask(command) {
+			case lost:
+				return
+			case mute: // it does the rest of what it has got too
+				isLost = true
+				_ = c.SetReadDeadline(time.Now())
+			case tardy:
+				isLost, done = true, config.faults.tardy.Done
+				_ = c.Close()
+				<-config.faults.open
+			}
 		}
 		switch command {
 		case "FEAT":

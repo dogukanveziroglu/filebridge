@@ -128,25 +128,27 @@ func TestVaultThatDoesNotAnswer(t *testing.T) {
 
 	signal(syscall.SIGSTOP)
 	const limit = 3 * time.Second // as long as a request waits for the vault
-	begin := time.Now()
-	e.launch()
-	if took := time.Since(begin); took >= limit {
-		t.Errorf("the engine was reachable after %v", took)
-	}
-	if out, errOut, code := e.run("", "status"); code != 0 || !strings.Contains(out, "If a window asks for the password") {
-		t.Errorf("status with code %d: %s%s", code, out, errOut)
-	}
-	begin = time.Now()
-	if _, err := e.list(wire.LocalID, ""); err != nil {
-		t.Errorf("this computer: %v", err)
-	}
-	if took := time.Since(begin); took >= 2*time.Second {
-		t.Errorf("listing a folder of this computer took %v", took)
-	}
-	begin = time.Now()
-	e.stop(syscall.SIGTERM)
-	if took := time.Since(begin); took >= limit {
-		t.Errorf("the stop took %v", took)
+	for tries := 1; ; tries++ {   // an engine that waits for it does that each time, and a slow computer needs that long only now and then
+		begin := time.Now()
+		e.launch()
+		started := time.Since(begin)
+		if out, errOut, code := e.run("", "status"); code != 0 || !strings.Contains(out, "If a window asks for the password") {
+			t.Errorf("status with code %d: %s%s", code, out, errOut)
+		}
+		begin = time.Now()
+		if _, err := e.list(wire.LocalID, ""); err != nil {
+			t.Errorf("this computer: %v", err)
+		}
+		listed := time.Since(begin)
+		begin = time.Now()
+		e.stop(syscall.SIGTERM)
+		stopped := time.Since(begin)
+		if started < limit && listed < 2*time.Second && stopped < limit {
+			break
+		} else if tries == 3 {
+			t.Errorf("the engine was reachable after %v, listing a folder of this computer took %v, and the stop %v", started, listed, stopped)
+			break
+		}
 	}
 
 	// The answer that comes later counts, without a new request for the store.

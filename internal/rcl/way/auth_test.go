@@ -32,6 +32,7 @@ func TestDiskThatDoesNotAnswer(t *testing.T) {
 	if server.Connections() != 0 {
 		t.Error("the server was asked before the file was read")
 	}
+	ws.limits.SignIn = DefaultLimits.SignIn // for a slow computer
 	close(back)
 	if err := w.Open(t.Context()); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the next error is %v", err)

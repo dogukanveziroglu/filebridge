@@ -15,6 +15,7 @@ export async function start() {
   addUnsent(fake)
   fake.volumes.pause = 600
   fake.delay = 80
+  Object.assign(fake.walks, { pace: 3, mostRequests: 20, hasSlowOnes: true })
   fake.run()
   fake.drafts.pause = 700
   fake.drafts.page = window.location.origin + servicePath

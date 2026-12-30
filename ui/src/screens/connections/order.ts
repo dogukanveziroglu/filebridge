@@ -1,5 +1,6 @@
 import type { Connection } from '../../engine/types'
-import { fold, nameOrder } from '../files/rows'
+import { fold } from '../../lib/match'
+import { nameOrder } from '../files/rows'
 import { serverOf } from './texts'
 
 // The commands have the same orders and the same rules, see cmd/filebridge/details.go.

@@ -194,9 +194,27 @@ const comesBack = /^".*" is on its way back from the trash\b/s
 const waitsForRoom = / go as soon as other large folders are done\. The originals are all there\.$/
 const isCounted = /^".*" is being counted, and nothing has happened to it yet\.$/s
 
-/** What the user has to know about a transfer. Of one that is active, its state says already what it works on. */
-export function shownWarnings({ state, warnings, volume }: Transfer): readonly string[] {
+/** Whether somebody has only made second copies, beside the originals. */
+export function isDuplicate({ operation, sources, target }: Transfer): boolean {
+  return operation === 'copy' && sources.every(({ connection, path }) => connection === target?.connection && parentOf(path) === target.path)
+}
+
+/** What is said of a copy whose name was taken. Nothing is missing then. */
+export const namesCopy = /^".*" exists already at the target, so the copy is called ".*"\.$/
+
+/** The engine keeps so many warnings of a transfer, and fewer of those about new names. The last line counts the others. */
+const mostWarnings = 50
+const isAboutNames = (warning: string, all: readonly string[]) =>
+  namesCopy.test(warning) || (warning.startsWith('Warnings that are not shown here: ') && all.length <= mostWarnings)
+
+/**
+ * What the user has to know about a transfer. Of one that is active, its state says already what it works on. That a
+ * second copy has a new name is no news.
+ */
+export function shownWarnings(transfer: Transfer): readonly string[] {
+  const { state, warnings, volume } = transfer
   if (volume && volume.conflicts > 0) return [conflictsText(volume.conflicts), ...warnings]
+  if (isDuplicate(transfer)) return warnings.filter((warning) => !isAboutNames(warning, warnings))
   return state === 'active' ? warnings.filter((warning) => ![goesBack, goesOn, isCounted].some((what) => what.test(warning))) : warnings
 }
 
@@ -752,9 +770,17 @@ export function placeName({ connection, path }: Location, connections: Connectio
   return path === '' ? label : `${label}: ${path}`
 }
 
+/** Whether a page has handed over the files of a transfer. Then its sources are in a folder of the engine, which nobody has chosen. */
+export const isFromPage = ({ origin }: Transfer): boolean => origin.startsWith('drop:')
+/** What stands in the place of that folder. The command line says the same. */
+export const aBrowser = 'a browser'
+
 /** What it is about: "report.pdf", "report.pdf and notes.txt" or "report.pdf and 5 others". */
-export function titleOf({ sources, operation, files, volume }: Transfer, connections: Connections): string {
+export function titleOf(transfer: Transfer, connections: Connections): string {
+  const { sources, operation, files, volume } = transfer
   if (volume) return volume.name ? `In the folder ${volume.name}` : 'In a folder that is not in the list any more'
+  // Only the first 100 are here.
+  if (isFromPage(transfer) && sources.length > 1 && files.total > 0) return plural(files.total, 'file')
   // An empty path is the whole connection.
   const names = sources.map(({ connection, path }) => baseName(path) || connectionName(connection, connections))
   const [first = 'Nothing', second] = names
@@ -768,8 +794,10 @@ export function titleOf({ sources, operation, files, volume }: Transfer, connect
 export const theTrash = 'the trash'
 
 /** Where the sources of a transfer are: the deepest folder that has all of them. */
-export function originOf({ sources, operation }: Transfer, connections: Connections): string {
+export function originOf(transfer: Transfer, connections: Connections): string {
+  const { sources, operation } = transfer
   const [first] = sources
+  if (isFromPage(transfer)) return aBrowser
   if (operation === 'restore' || operation === 'erase') return theTrash
   if (!first) return unknown
   if (sources.some(({ connection }) => connection !== first.connection)) {
@@ -799,11 +827,13 @@ export function routeOf(transfer: Transfer, connections: Connections): { word: s
 }
 
 /** The folder of a file as the user knows it: from the chosen folder downwards. */
-export function folderOf({ source, target }: TransferItem, { sources, operation }: Transfer): string {
+export function folderOf({ source, target }: TransferItem, transfer: Transfer): string {
+  const { sources, operation, origin } = transfer
   // And not where it is in the trash.
   if (operation === 'restore' && target) return parentOf(target.path)
   if (operation === 'erase') return folderBefore(source.path)
   const folder = parentOf(source.path)
+  if (isFromPage(transfer)) return folder.split(`/${origin.slice('drop:'.length)}`, 2)[1]?.slice(1) ?? ''
   for (const { connection, path } of sources) {
     if (connection !== source.connection || !`${source.path}/`.startsWith(`${path}/`)) continue
     const above = parentOf(path)

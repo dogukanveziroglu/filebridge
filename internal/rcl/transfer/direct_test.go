@@ -19,6 +19,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/s3test"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -747,4 +748,76 @@ func TestBadCopyThatLooksDifferent(t *testing.T) {
 		wantCode(t, files.Discard(t.Context(), u), wire.CodeRemoteError)
 	}
 	to.wantFile(t, "a", content)
+}
+
+// A store has all of an encrypted empty file before anybody looks for its end. So the last look at the name comes before that, or
+// it finds the new file itself.
+func TestEmptyFileIntoAnEncryptedStore(t *testing.T) {
+	t.Parallel()
+	const theirs = "of somebody else"
+	store, f := storeWithFront(t, nil)
+	f.server.Set(func(w *s3test.Switches) { w.IgnoresNew = true })
+	to := encrypted(t, store)
+	from, files := localDisk(t), New(runtime)
+	from.write("empty", "")
+	copyTo(t, files, from.at("empty"), to.at("docs/new"))
+	to.wantFile(t, "docs/new", "")
+
+	looks := 0
+	f.set(func(r *http.Request) mishap {
+		if r.Method == http.MethodHead && strings.HasSuffix(r.URL.Path, "/docs/late.bin") {
+			if looks++; looks == 2 {
+				f.server.Put("x/docs/late.bin", theirs)
+			}
+		}
+		return noMishap
+	})
+	_, err := files.Upload(t.Context(), newUpload(t, files, from.at("empty"), to.at("docs/late")), ignore)
+	wantExists(t, err)
+	if got := f.server.Objects()["x/docs/late.bin"]; got != theirs || looks < 2 {
+		t.Errorf("after %d looks there is %q", looks, got)
+	}
+
+	// A program writes the first line during a look. What the store has got then goes again.
+	for look := 1; ; look++ {
+		from.write("log", "")
+		name, looks := fmt.Sprint("docs/log ", look), 0
+		f.set(func(r *http.Request) mishap {
+			if r.Method == http.MethodHead && strings.HasSuffix(r.URL.Path, name+".bin") {
+				if looks++; looks == look {
+					from.write("log", "the first line")
+				}
+			}
+			return noMishap
+		})
+		u := newUpload(t, files, from.at("log"), to.at(name))
+		_, err := files.Upload(t.Context(), u, ignore)
+		if looks < look {
+			if look <= 2 {
+				t.Errorf("there were only %d looks", looks)
+			}
+			break
+		}
+		if err == nil {
+			t.Errorf("look %d: an old version was copied", look)
+		}
+		if err := files.Discard(t.Context(), u); err != nil {
+			t.Error(err)
+		}
+		if got, isThere := f.server.Objects()["x/"+name+".bin"]; isThere {
+			t.Errorf("look %d: %q is left", look, got)
+		}
+	}
+}
+
+// encrypted is a connection that encrypts what is in the files of a store, but not their names: they only end with ".bin".
+func encrypted(t testing.TB, store *target) *target {
+	t.Helper()
+	c, err := connections.Connection(store.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return throughRclone(t, connect(t, "crypt", "", map[string]string{
+		"remote": store.id + ":" + c.Root + "/x", "password": obscure.MustObscure("crypt-pass-1"), "filename_encryption": "off",
+	}))
 }

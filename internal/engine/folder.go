@@ -13,61 +13,91 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-// newFolderLimit is the time for a new folder. The queue would wait longer for a server, but here
+// newLimit is the time for a new folder or a new file. The queue would wait longer for a server, but here
 // somebody waits for the answer.
-const newFolderLimit = time.Minute
+const newLimit = time.Minute
 
-// NewFolder makes a folder and returns it as a listing shows it.
-func (c *realCore) NewFolder(ctx context.Context, id string, n wire.NewFolder) (wire.Entry, error) {
+// newThing is a folder or a file that somebody wants to make.
+type newThing struct {
+	connection wire.Connection
+	at, above  wire.Location
+	name       string
+}
+
+// refuseNew returns an error about the path of the request.
+func refuseNew(code wire.Code, format string, args ...any) error {
+	return wire.Errorf(code, format, args...).WithField("path")
+}
+
+func errTaken(name string) error {
+	return refuseNew(wire.CodeExists, "there is already something called %q in this folder", name)
+}
+
+// checkNew refuses a path at which nothing new can be, whatever is there. kind is "folder" or "file".
+func (c *realCore) checkNew(ctx context.Context, id, path string, kind wire.EntryKind) (newThing, error) {
+	n := newThing{at: wire.Location{Connection: id, Path: path}, above: wire.Location{Connection: id}, name: path}
 	connection, err := c.Get(id)
 	if err == nil {
 		err = checkFiles("path", connection)
 	}
 	if err != nil {
-		return wire.Entry{}, err
+		return n, err
 	}
-	at := wire.Location{Connection: id, Path: n.Path}
-	refuse := func(code wire.Code, format string, args ...any) (wire.Entry, error) {
-		return wire.Entry{}, wire.Errorf(code, format, args...).WithField("path")
-	}
+	n.connection = connection
 	switch {
-	case n.Path == "":
-		return refuse(wire.CodeBadRequest, "a new folder needs a name")
-	case strings.Contains("/"+n.Path+"/", "//"):
-		return refuse(wire.CodeBadRequest, "the path must not contain empty names, or begin or end with /")
-	case isReserved(n.Path):
-		return refuse(wire.CodeBadRequest, "%s", reservedText(n.Path))
+	case path == "":
+		err = refuseNew(wire.CodeBadRequest, "a new %s needs a name", kind)
+	case strings.Contains("/"+path+"/", "//"):
+		err = refuseNew(wire.CodeBadRequest, "the path must not contain empty names, or begin or end with /")
+	case isReserved(path):
+		err = refuseNew(wire.CodeBadRequest, "%s", reservedText(path))
+	default:
+		err = checkPath("path", path)
 	}
-	if err := checkPath("path", n.Path); err != nil {
-		return wire.Entry{}, err
+	if err == nil {
+		err = c.notInVolume(ctx, id, path)
 	}
-	if err := c.notInVolume(ctx, id, n.Path); err != nil {
-		return wire.Entry{}, err
+	if err == nil {
+		err = c.queue.IsFree(ctx, n.at, kind)
 	}
-	ctx, cancel := context.WithTimeout(ctx, newFolderLimit)
-	defer cancel()
-	isTop := false // a bucket or a share
+	if err != nil {
+		return n, err
+	}
+	isTop := false // beside the buckets or the shares
 	err = c.runtime.Use(ctx, []string{id}, func(_ context.Context, b []*rcl.Backend) error {
 		f := b[0].Fs
-		isTop = f.Features().BucketBased && !strings.Contains(strings.Trim(f.Root()+"/"+n.Path, "/"), "/")
+		isTop = f.Features().BucketBased && !strings.Contains(strings.Trim(f.Root()+"/"+path, "/"), "/")
 		return nil
 	})
+	switch {
+	case err != nil:
+		return n, err
+	case isTop && kind == wire.File:
+		err = refuseNew(wire.CodeBadRequest, "a file can only be in a bucket or a share; choose one of them first")
+	case isTop:
+		err = refuseNew(wire.CodeBadRequest, "a bucket or a share can only be made at the server itself")
+	}
+	if i := strings.LastIndex(path, "/"); i >= 0 {
+		n.above.Path, n.name = path[:i], path[i+1:]
+	}
+	return n, err
+}
+
+// NewFolder makes a folder and returns it as a listing shows it.
+func (c *realCore) NewFolder(ctx context.Context, id string, n wire.NewFolder) (wire.Entry, error) {
+	ctx, cancel := context.WithTimeout(ctx, newLimit)
+	defer cancel()
+	it, err := c.checkNew(ctx, id, n.Path, wire.Folder)
 	if err != nil {
 		return wire.Entry{}, err
 	}
-	if isTop {
-		return refuse(wire.CodeBadRequest, "a bucket or a share can only be made at the server itself")
-	}
-	above, name := wire.Location{Connection: id}, n.Path
-	if i := strings.LastIndex(n.Path, "/"); i >= 0 {
-		above.Path, name = n.Path[:i], n.Path[i+1:]
-	}
+	connection, at, above, name := it.connection, it.at, it.above, it.name
 	if connection.Counts {
 		switch err := c.newFolderInStore(ctx, at, listsBuckets(connection), n.Parents); {
 		case err == nil:
 			return wire.Entry{Name: name, Path: n.Path, Kind: wire.Folder}, nil
 		case errors.Is(err, queue.ErrExists):
-			return refuse(wire.CodeExists, "there is already something called %q in this folder", name)
+			return wire.Entry{}, errTaken(name)
 		case !errors.Is(err, errors.ErrUnsupported):
 			return wire.Entry{}, err
 		}
@@ -77,7 +107,7 @@ func (c *realCore) NewFolder(ctx context.Context, id string, n wire.NewFolder) (
 		return wire.Entry{}, err
 	}
 	if names.VirtualFolders {
-		return refuse(wire.CodeBadRequest, "This storage has no empty folders. A folder appears with the first file in it.")
+		return wire.Entry{}, refuseNew(wire.CodeBadRequest, "This storage has no empty folders. A folder appears with the first file in it.")
 	}
 
 	// The list says it also for servers that ignore case, or that take a file for a folder. If the folder
@@ -86,14 +116,11 @@ func (c *realCore) NewFolder(ctx context.Context, id string, n wire.NewFolder) (
 	if code := wire.CodeOf(err); err != nil && !(n.Parents && (code == wire.CodePathNotFound || code == wire.CodeRemoteError)) {
 		return wire.Entry{}, err
 	}
-	for _, entry := range listing.Entries {
-		if !isSameName(entry.Name, name, names.IgnoreCase) {
-			continue
-		}
+	if entry := namedIn(listing, name, names); entry != nil {
 		if n.Parents && entry.Kind == wire.Folder {
-			return entry, nil
+			return *entry, nil
 		}
-		return refuse(wire.CodeExists, "there is already something called %q in this folder", entry.Name)
+		return wire.Entry{}, errTaken(entry.Name)
 	}
 	if err := c.files.MakeFolder(ctx, at); err != nil {
 		return wire.Entry{}, err
@@ -109,6 +136,63 @@ func (c *realCore) NewFolder(ctx context.Context, id string, n wire.NewFolder) (
 	return wire.Entry{Name: name, Path: n.Path, Kind: wire.Folder}, nil
 }
 
+// NewFile makes an empty file and returns it as a listing shows it. It replaces nothing.
+func (c *realCore) NewFile(caller context.Context, id string, n wire.NewFile) (wire.Entry, error) {
+	ctx, cancel := context.WithTimeout(caller, newLimit)
+	defer cancel()
+	it, err := c.checkNew(ctx, id, n.Path, wire.File)
+	if err != nil {
+		return wire.Entry{}, err
+	}
+	if it.connection.Counts {
+		// It asks for the name itself, with fewer requests than the list of a large folder needs.
+		err = c.foldersInStore(ctx, it.at, listsBuckets(it.connection), false)
+	} else {
+		var names queue.Names
+		var listing wire.Listing
+		names, err = c.files.Names(ctx, id)
+		if err == nil && names.VirtualFolders {
+			// The list of a folder that is further below a file is only empty.
+			err = c.foldersInStore(ctx, it.above, listsBuckets(it.connection), false)
+		}
+		if err == nil {
+			listing, err = c.files.List(ctx, it.above)
+		}
+		if entry := namedIn(listing, it.name, names); entry != nil && err == nil {
+			return wire.Entry{}, errTaken(entry.Name)
+		}
+	}
+	if err != nil {
+		return wire.Entry{}, err
+	}
+	made, err := c.files.NewFile(ctx, it.at)
+	switch {
+	case err == nil:
+		return made, nil
+	case errors.Is(err, queue.ErrExists):
+		return wire.Entry{}, errTaken(it.name)
+	case errors.As(err, new(*queue.Refused)), caller.Err() != nil:
+		return wire.Entry{}, err
+	}
+	// Perhaps only the answer was lost. The name was free, so an empty file there is the new one, or as good as that.
+	ctx, stop := context.WithTimeout(caller, moreLimit)
+	defer stop()
+	if found, lookErr := c.files.Look(ctx, it.at); lookErr == nil && found.Kind == wire.File && found.Size != nil && *found.Size == 0 {
+		return found, nil
+	}
+	return wire.Entry{}, err
+}
+
+// namedIn returns what has a name in a folder, or nil.
+func namedIn(listing wire.Listing, name string, names queue.Names) *wire.Entry {
+	for _, entry := range listing.Entries {
+		if isSameName(entry.Name, name, names.IgnoreCase) {
+			return &entry
+		}
+	}
+	return nil
+}
+
 // newFolderInStore is NewFolder for an object store, where a folder is an empty object, or only the beginning of names. So
 // the folder above is never missing. But a file can have its name, and if a folder had it too, nobody could move or delete
 // one of the two with filebridge. inList says that the path begins with the name of a bucket.
@@ -116,6 +200,20 @@ func (c *realCore) newFolderInStore(ctx context.Context, at wire.Location, inLis
 	if err := c.objects.CanBeFolder(ctx, at); err != nil { // or those above it would be made for nothing
 		return err
 	}
+	if err := c.foldersInStore(ctx, at, inList, parents); err != nil {
+		return err
+	}
+	err := c.objects.NewFolder(ctx, at)
+	if parents && errors.Is(err, queue.ErrExists) {
+		if _, err := c.files.Folder(ctx, at); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+// foldersInStore refuses a path below a file of an object store. With parents, it makes the folders on the way.
+func (c *realCore) foldersInStore(ctx context.Context, at wire.Location, inList, parents bool) error {
 	for i, char := range at.Path {
 		above := wire.Location{Connection: at.Connection, Path: at.Path[:i]}
 		if char != '/' || inList && !strings.Contains(above.Path, "/") {
@@ -131,13 +229,7 @@ func (c *realCore) newFolderInStore(ctx context.Context, at wire.Location, inLis
 			return err
 		}
 	}
-	err := c.objects.NewFolder(ctx, at)
-	if parents && errors.Is(err, queue.ErrExists) {
-		if _, err := c.files.Folder(ctx, at); err == nil {
-			return nil
-		}
-	}
-	return err
+	return nil
 }
 
 // isSameName compares names as the queue does.

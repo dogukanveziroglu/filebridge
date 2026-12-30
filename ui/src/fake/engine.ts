@@ -13,6 +13,7 @@ import type {
   Details,
   DraftAddress,
   DraftAnswer,
+  DropFolder,
   Engine,
   Entry,
   EraseTrash,
@@ -27,14 +28,19 @@ import type {
   NewConnection,
   NewCopy,
   NewDraft,
+  NewDrop,
+  NewFile,
   NewFolder,
   NewImport,
   NewTransfer,
   NewVolume,
+  NewWalk,
   Provider,
   RetryChange,
+  SendDrop,
   Session,
   Size,
+  Transfer,
   TrashFilter,
   VolumeChange,
 } from '../engine/types'
@@ -43,6 +49,7 @@ import { fromHex, toHex } from '../lib/hex'
 import { FakeChanges } from './changes'
 import { cleanLabel, tidy } from './details'
 import { FakeDrafts } from './drafts'
+import { FakeDrops } from './drops'
 import { Failure, payload } from './fail'
 import { FakeImports } from './imports'
 import { forms, providers } from './providers'
@@ -52,6 +59,7 @@ import { FakeTransfers } from './transfers'
 import { FakeTrash } from './trash'
 import { type FakeNode, file, find, folder } from './tree'
 import { FakeVolumes } from './volumes'
+import { FakeWalks } from './walks'
 import { mayBePublic, type Plan, planOf } from './where'
 import { connections, type FakeConnection, noDetails } from './world'
 
@@ -64,6 +72,8 @@ const queries: Record<string, readonly string[]> = {
   'DELETE /connections/*': ['force'],
   'GET /transfers/*/items': ['state', 'cursor'],
   'DELETE /changes/*': ['version'],
+  'GET /walks/*': ['cursor'],
+  'PUT /drops/*/content': ['n', 'path', 'from', 'size', 'mtime'],
   'GET /trash': ['connection', 'before', 'replaced', 'transfer', 'cursor'],
 }
 
@@ -72,6 +82,8 @@ interface Request {
   path: string[]
   query: URLSearchParams
   body: unknown
+  /** How long a body is that is no JSON, or null. */
+  length: number | null
   signal: AbortSignal | null
 }
 
@@ -144,6 +156,12 @@ export class FakeEngine {
     reach: (connection) => this.reach(connection),
     emit: (event, data) => this.emit(event, data),
   })
+  readonly drops = new FakeDrops({
+    tree: this.connection('local').tree,
+    create: (request, origin) => this.transfer(request, origin),
+    transfers: () => this.transfers.list(),
+  })
+  readonly walks = new FakeWalks({ connection: (id) => this.connection(id), reach: (connection) => this.reach(connection) })
   private readonly tickets = new Map<string, string | null>()
   private readonly sessions = new Map<string, Required<HeldSession>>() // by the token
   private readonly challenges = new Map<string, { challenge: Challenge; connection: FakeConnection }>()
@@ -171,6 +189,8 @@ export class FakeEngine {
   /** What happens when the engine starts again: no session is valid any more. */
   endSessions(): void {
     this.sessions.clear()
+    this.walks.forget()
+    this.drops.forget()
     this.drafts.forget()
     this.imports.expire()
     for (const each of this.connections) each.where = `w_${++this.places}`
@@ -197,6 +217,7 @@ export class FakeEngine {
         path: pathname.split('/').slice(2).map(decodeURIComponent),
         query: searchParams,
         body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined,
+        length: init.body && typeof init.body !== 'string' ? (init.body as ArrayBuffer).byteLength : null,
         signal: init.signal ?? null,
       })
       if (body instanceof ReadableStream) return new Response(body, { status })
@@ -208,7 +229,7 @@ export class FakeEngine {
   }
 
   private async answer(headers: Headers, request: Request): Promise<{ status: number; body?: unknown }> {
-    const { method, path, query, body, signal } = request
+    const { method, path, query, body, length, signal } = request
     const route = `${method} /${path.map((part, n) => (n === 1 && path[0] !== 'ui' ? '*' : part)).join('/')}`
     const id = path[1] ?? ''
     if (route === 'POST /ui/session') return { status: 201, body: this.signIn(fields(body, 'ticket').ticket) }
@@ -220,6 +241,9 @@ export class FakeEngine {
     const allowed = queries[route] ?? []
     for (const name of query.keys()) {
       if (!allowed.includes(name)) throw new Failure('bad_request', `unknown query parameter "${name}"`)
+    }
+    if (length !== null && (route !== 'PUT /drops/*/content' || headers.get('Content-Type') !== 'application/octet-stream')) {
+      throw new Failure('bad_request', 'the body has another type than this route takes')
     }
 
     switch (route) {
@@ -262,6 +286,8 @@ export class FakeEngine {
         return { status: 200, body: this.used(await this.list(id, query.get('path') ?? '', query.get('cursor'), signal), id) }
       case 'POST /connections/*/folders':
         return { status: 201, body: this.addFolder(id, fields(body, 'path', 'parents') as unknown as NewFolder) }
+      case 'POST /connections/*/files':
+        return { status: 201, body: this.addFile(id, fields(body, 'path') as unknown as NewFile) }
       case 'POST /drafts':
         return { status: 201, body: this.drafts.create(fields(body, 'label', 'type', 'connection', ...leading) as NewDraft) }
       case 'GET /drafts/*':
@@ -295,7 +321,7 @@ export class FakeEngine {
       case 'POST /transfers':
         return {
           status: 201,
-          body: this.transfer(fields(body, 'operation', 'sources', 'target', 'target_has', 'name', 'on_conflict')),
+          body: this.transfer(fields(body, 'operation', 'sources', 'target', 'target_has', 'name', 'on_conflict') as unknown as NewTransfer),
         }
       case 'POST /transfers/*/restore':
         return { status: 201, body: this.transfers.restore(id) }
@@ -321,6 +347,39 @@ export class FakeEngine {
       case 'POST /transfers/*/cancel':
       case 'POST /transfers/*/retry':
         return { status: 200, body: this.transfers.control(id, path[2] ?? '') }
+      case 'POST /walks':
+        return { status: 201, body: this.walk(fields(body, 'at', 'find', 'count') as unknown as NewWalk) }
+      case 'GET /walks/*':
+        return { status: 200, body: this.walks.get(id, query.get('cursor')) }
+      case 'POST /walks/*/go_on':
+        this.walks.goOn(id)
+        return { status: 204 }
+      case 'DELETE /walks/*':
+        this.walks.stop(id)
+        return { status: 204 }
+      case 'POST /drops': {
+        const drop = fields(body, 'target', 'target_has', 'on_conflict', 'files', 'bytes') as unknown as NewDrop
+        this.connection(drop.target.connection)
+        checkPath(drop.target.path)
+        return { status: 201, body: this.drops.create(drop) }
+      }
+      case 'PUT /drops/*/content': {
+        const [n = 0, from = 0, size = 0] = ['n', 'from', 'size'].map((name) => Number(query.get(name)))
+        checkPath(query.get('path') ?? '', 'path')
+        this.drops.write(id, { n, path: query.get('path') ?? '', from, size, mtime: query.get('mtime') ?? '' }, length ?? 0)
+        return { status: 204 }
+      }
+      case 'POST /drops/*/folders': {
+        const made = fields(body, 'path') as unknown as DropFolder
+        checkPath(made.path, 'path')
+        this.drops.makeFolder(id, made)
+        return { status: 204 }
+      }
+      case 'POST /drops/*/send':
+        return { status: 201, body: this.drops.send(id, fields(body, 'files') as unknown as SendDrop) }
+      case 'DELETE /drops/*':
+        this.drops.remove(id)
+        return { status: 204 }
       case 'GET /volumes':
         return { status: 200, body: this.volumes.list() }
       case 'POST /volumes':
@@ -482,7 +541,7 @@ export class FakeEngine {
   /** What names places in a connection, or nothing. */
   private dependsOn(id: string): Details | undefined {
     const uses = {
-      transfers: this.transfers.using(id).length,
+      transfers: this.transfers.using(id).length + this.drops.for(id),
       unfinished: 0,
       in_trash: this.trash.countIn(id),
       unsent: this.changes.list().filter(({ connection, state }) => connection === id && state !== 'kept').length,
@@ -555,6 +614,11 @@ export class FakeEngine {
     const volumes = this.volumes.using(id)
     if (volumes.length > 0) throw new Failure('in_use', 'this connection is used as a folder; unmount that first', { volumes })
     this.changes.mustBeNone(this.connection(id).label, ({ connection }) => connection === id)
+    const transfers = this.drops.for(id)
+    if (transfers > 0) {
+      const uses = { transfers, unfinished: 0, in_trash: 0, unsent: 0, links: 0 }
+      throw new Failure('in_use', 'a page is still handing files over that go to this connection; wait for the end of that, or cancel it there', { uses })
+    }
     const [transfer] = this.transfers.using(id)
     if (transfer) throw new Failure('in_use', `the transfer ${transfer} uses this connection; cancel it or wait for its end`)
     const count = this.trash.countIn(id)
@@ -587,8 +651,14 @@ export class FakeEngine {
     return this.changes.save(id, place)
   }
 
-  private transfer(request: Record<string, unknown>): object {
-    const transfer = request as unknown as NewTransfer
+  private walk(walk: NewWalk): object {
+    for (const { path } of walk.at) checkPath(path)
+    // The screens send no more than that. Without a filter, nobody could see that this one ignores it.
+    if (walk.find) fields(walk.find, 'name', 'hidden')
+    return this.walks.start(walk)
+  }
+
+  private transfer(transfer: NewTransfer, origin = ''): Transfer {
     for (const place of [...transfer.sources, ...(transfer.target ? [transfer.target] : [])]) {
       this.connection(place.connection)
       checkPath(place.path)
@@ -596,7 +666,7 @@ export class FakeEngine {
     const { sources, target, name } = transfer
     const into = target ? sources.map(({ path }) => ({ connection: target.connection, path: join(target.path, name || nameOf(path)) })) : []
     this.changes.mustNotMeet([...sources, ...into])
-    return this.used(this.transfers.create(transfer), ...[...transfer.sources, transfer.target].map((place) => place?.connection ?? ''))
+    return this.used(this.transfers.create(transfer, undefined, origin), ...[...transfer.sources, transfer.target].map((place) => place?.connection ?? ''))
   }
 
   private erase({ ids, holds, marks, all }: EraseTrash): object {
@@ -645,6 +715,19 @@ export class FakeEngine {
     made.marker = true
     const { mtime } = made
     return { name, path, kind: 'folder', size: null, mtime }
+  }
+
+  private addFile(connection: string, { path }: NewFile): Entry {
+    checkPath(path)
+    checkName(nameOf(path))
+    this.changes.mustNotMeet([{ connection, path }])
+    const above = this.open({ connection, path: parentOf(path) })
+    if (above.kind !== 'folder') throw new Failure('not_a_folder', `"${parentOf(path)}" is not a folder`)
+    const name = nameOf(path)
+    if (above.children.has(name)) throw new Failure('exists', `there is already something called "${name}" in this folder`, { field: 'path' })
+    const made = file(0, 0)
+    above.children.set(name, made)
+    return { name, path, kind: 'file', size: 0, mtime: made.mtime }
   }
 
   private size(id: string, query: URLSearchParams): Size {
@@ -757,6 +840,7 @@ export class FakeEngine {
   }
 
   private emit(event: string, data: object): void {
+    if (event === 'transfer') this.drops.tidy(data as Transfer)
     const bytes = new TextEncoder().encode(`id: ${++this.count}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
     for (const stream of this.streams) stream.enqueue(bytes)
   }
@@ -866,9 +950,9 @@ function notNull(body: object): object {
   return body
 }
 
-function checkPath(path: string): void {
+function checkPath(path: string, field?: string): void {
   const wrong = path !== '' && path.split(/[/\\]/).some((part) => part === '' || part === '.' || part === '..')
-  if (wrong || path.includes('\0')) throw new Failure('bad_request' satisfies Code, `"${path}" is not a valid path`)
+  if (wrong || path.includes('\0')) throw new Failure('bad_request' satisfies Code, `"${path}" is not a valid path`, field === undefined ? undefined : { field })
 }
 
 function randomHex(bytes: number): string {

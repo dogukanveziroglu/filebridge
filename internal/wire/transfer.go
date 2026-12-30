@@ -64,6 +64,8 @@ type NewTransfer struct {
 	// it is in.
 	Name       string `json:"name,omitempty"`
 	OnConflict string `json:"on_conflict,omitempty"` // not for a delete
+	// Origin is that of the transfer. No client can say it.
+	Origin string `json:"-"`
 }
 
 // TransferState is what a transfer as a whole is doing.
@@ -83,9 +85,12 @@ const (
 type Transfer struct {
 	ID        string    `json:"id"`
 	Operation Operation `json:"operation"`
+	// Origin is "drop:" with the id of a drop if a page has handed the files over, and otherwise empty. The sources are then in a folder
+	// of the engine, and go away.
+	Origin string `json:"origin"`
 	// Sources are what the user has chosen. For a restore and an erase, they are the places from
-	// which the things were deleted. An erase can have very many, and shows only the first ones;
-	// Files.Total is how many there are.
+	// which the things were deleted. An erase and a drop can have very many, and show only the first ones;
+	// Files.Total is how many files there are.
 	Sources []Location `json:"sources"`
 	// Target is null for a delete, a restore and an erase.
 	Target     *Location `json:"target"`
@@ -359,6 +364,11 @@ type ForgottenTrash struct {
 type NewFolder struct {
 	Path    string `json:"path"`
 	Parents bool   `json:"parents,omitempty"`
+}
+
+// NewFile is the body of POST /v1/connections/{id}/files. The file is empty.
+type NewFile struct {
+	Path string `json:"path"`
 }
 
 // RemovedTransfer is the data of EventRemoved.

@@ -763,7 +763,9 @@ func TestUndoSaysWhatCanStillCome(t *testing.T) {
 			f.set(nil)
 			var want []string
 			if isLongAgo {
-				q.files.items[q.r.ID].unclear = time.Now().Add(-onItsWayFor)
+				for name := range q.files.items[q.r.ID].unclear {
+					q.files.items[q.r.ID].unclear[name] = unclearCopies{count: 1, last: time.Now().Add(-onItsWayFor)}
+				}
 			} else {
 				want = []string{test.want}
 			}

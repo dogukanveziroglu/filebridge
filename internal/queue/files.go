@@ -38,6 +38,10 @@ type Files interface {
 	Has(ctx context.Context, at wire.Location) (bool, error)
 	// MakeFolder makes a folder and the folders above it. It is no error if it exists.
 	MakeFolder(ctx context.Context, at wire.Location) error
+	// NewFile makes an empty file and replaces nothing: ErrExists. The folder has to be there, and the name must not be in its
+	// list, also not in another case if the target ignores that, or as a folder: behind a wrapper, nobody asks for one with the
+	// name. After a Refused error nothing has happened, and after every other one the file can be there.
+	NewFile(ctx context.Context, at wire.Location) (wire.Entry, error)
 	// Mark writes a small file under the temporary name of an upload, so that Has can tell later
 	// whether the folder is still the same. It makes no folder. Discard deletes the file. The error
 	// is errors.ErrUnsupported if the target has no temporary names.

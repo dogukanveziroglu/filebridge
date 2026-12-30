@@ -40,6 +40,7 @@ type fake struct {
 	copied  wire.NewCopy
 	forced  bool // by the last Delete
 	folder  wire.NewFolder
+	file    wire.NewFile
 	delay   time.Duration // the time that Create, Files and Trust need
 	files   func(ctx context.Context, id, path string) (wire.Listing, error)
 	check   wire.Check
@@ -96,6 +97,10 @@ func (f *fake) NewFolder(_ context.Context, id string, n wire.NewFolder) (wire.E
 	f.folder = n
 	return wire.Entry{Name: "of " + id, Path: n.Path, Kind: wire.Folder}, f.err
 }
+func (f *fake) NewFile(_ context.Context, id string, n wire.NewFile) (wire.Entry, error) {
+	f.file = n
+	return wire.Entry{Name: "of " + id, Path: n.Path, Kind: wire.File}, f.err
+}
 func (f *fake) Trust(ctx context.Context, challenge, decision string) error {
 	if challenge != "ch" || decision != wire.DecisionReplace {
 		return wire.Errorf(wire.CodeNotFound, "wrong arguments")
@@ -111,12 +116,14 @@ type fixture struct {
 	queue   *fakeQueue
 	volumes *fakeVolumes
 	changes *fakeChanges
+	walks   *fakeWalks
+	drops   *fakeDrops
 	handler http.Handler
 	log     bytes.Buffer
 }
 
 func newFixture() *fixture {
-	f := &fixture{fake: &fake{}, queue: &fakeQueue{}, volumes: &fakeVolumes{}, changes: &fakeChanges{}}
+	f := &fixture{fake: &fake{}, queue: &fakeQueue{}, volumes: &fakeVolumes{}, changes: &fakeChanges{}, walks: &fakeWalks{}, drops: &fakeDrops{}}
 	redactor := redact.New()
 	redactor.Add(password)
 	f.handler = New(Config{
@@ -124,6 +131,8 @@ func newFixture() *fixture {
 		Transfers:   f.queue,
 		Volumes:     f.volumes,
 		Changes:     f.changes,
+		Walks:       f.walks,
+		Drops:       f.drops,
 		Credentials: []Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: []byte("key")}},
 		Address:     address,
 		Logger:      slog.New(redactor.Handler(slog.NewTextHandler(&f.log, &slog.HandlerOptions{Level: slog.LevelDebug}))),
@@ -259,8 +268,8 @@ func TestChecks(t *testing.T) {
 
 // TestChecks has every case for one route, and this one a few cases for every route.
 func TestStrangersAtEveryRoute(t *testing.T) {
-	routes := newFixture().handler.(*server).routes()
-	if len(routes) < 31 {
+	routes := newFixture().handler.(*server).allRoutes()
+	if len(routes) < 35 {
 		t.Fatalf("only %d routes", len(routes))
 	}
 	for _, rt := range routes {
@@ -423,7 +432,8 @@ func TestSurplusInput(t *testing.T) {
 		"GET /v1/transfers/t_1/items?limit=1", "POST /v1/transfers/t_1/pause?x=1", "POST /v1/transfers/t_1/resume?x=1",
 		"POST /v1/transfers/clear?x=1", "POST /v1/transfers/t_1/cancel?x=1", "POST /v1/transfers/t_1/retry?x=1", "GET /v1/events?Last-Event-ID=1",
 		"POST /v1/transfers/t_1/restore?x=1", "GET /v1/trash?state=x", "GET /v1/trash?connection=a&connection=b", "POST /v1/trash/restore?x=1",
-		"POST /v1/connections/c_1/folders?path=a",
+		"POST /v1/connections/c_1/folders?path=a", "POST /v1/connections/c_1/files?path=a",
+		"POST /v1/walks?x=1", "GET /v1/walks/w_1?limit=1", "POST /v1/walks/w_1/go_on?x=1", "DELETE /v1/walks/w_1?x=1",
 	} {
 		// The fake backend panics on most calls that get through.
 		method, path, _ := strings.Cut(target, " ")
@@ -434,7 +444,7 @@ func TestSurplusInput(t *testing.T) {
 		"GET /v1/connections/c_1/files", "GET /v1/hello?client=owner&nonce=" + strings.Repeat("0f", 32),
 		"POST /v1/ui/tickets", "GET /v1/ui/tickets/x", "GET /", "GET /assets/index.js",
 		"DELETE /v1/transfers/t_1", "POST /v1/transfers/t_1/pause", "POST /v1/transfers/t_1/cancel", "POST /v1/transfers/clear", "GET /v1/events",
-		"POST /v1/transfers/t_1/restore", "GET /v1/trash",
+		"POST /v1/transfers/t_1/restore", "GET /v1/trash", "GET /v1/walks/w_1", "POST /v1/walks/w_1/go_on", "DELETE /v1/walks/w_1",
 	} {
 		method, path, _ := strings.Cut(target, " ")
 		f := newFixture()

@@ -17,10 +17,13 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/backend/ftp"
+	httpbackend "github.com/rclone/rclone/backend/http"
 	"github.com/rclone/rclone/backend/internetarchive"
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/s3"
 	"github.com/rclone/rclone/backend/sftp"
+	"github.com/rclone/rclone/backend/smb"
+	"github.com/rclone/rclone/backend/webdav"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/accounting"
 	"github.com/rclone/rclone/lib/encoder"
@@ -89,7 +92,17 @@ func listFolder(ctx context.Context, f fs.Fs, dir string) (wire.Listing, error) 
 	if c.allNames && len(c.twins) == 0 {
 		c.Dead = c.dead // the only names that are missing
 	}
+	c.FollowsLinks = slices.ContainsFunc(marked(ctx), func(o *opening) bool { return o.any(followsLinks) })
 	return c.Listing, nil
+}
+
+// followsLinks reports whether a server can show the disk of a computer, where a folder can be a link. See wire.Listing.
+func followsLinks(f fs.Fs) bool {
+	switch f.(type) {
+	case *ftp.Fs, *httpbackend.Fs, *sftp.Fs, *smb.Fs, *webdav.Fs:
+		return true
+	}
+	return false
 }
 
 // contentsOf is listFolder with everything that is known about the folder. If the listing leaves out

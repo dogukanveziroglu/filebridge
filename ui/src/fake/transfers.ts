@@ -164,7 +164,7 @@ export class FakeTransfers {
     return { items: matching.slice(from, next), next: next < matching.length ? String(next) : null }
   }
 
-  create(request: NewTransfer, rate = 64_000_000): Transfer {
+  create(request: NewTransfer, rate = 64_000_000, origin = ''): Transfer {
     checkRequest(request, (id) => this.disk.connection(id))
     const { operation = 'copy', sources, target, name = '', on_conflict: rule } = request
     return this.begin(request, {
@@ -174,6 +174,7 @@ export class FakeTransfers {
       name,
       on_conflict: operation === 'delete' ? '' : (rule ?? (name === '' ? 'keep_both' : 'fail')),
       folders: [...(target ? [target] : []), ...(operation === 'copy' ? [] : sources.map(folderOf))],
+      origin,
     }, [], rate)
   }
 
@@ -257,7 +258,7 @@ export class FakeTransfers {
 
   private begin(
     request: NewTransfer,
-    what: Pick<Transfer, 'operation' | 'sources' | 'target' | 'name' | 'on_conflict' | 'folders'>,
+    what: Pick<Transfer, 'operation' | 'sources' | 'target' | 'name' | 'on_conflict' | 'folders'> & { origin?: string },
     entries: readonly Kept[],
     rate = 0,
   ): Transfer {
@@ -270,6 +271,7 @@ export class FakeTransfers {
     const copy = isCopy(what)
     const transfer: Transfer = {
       id: `t_${this.count.toString(36).padStart(12, 'a')}`,
+      origin: '',
       ...what,
       folders: what.folders.filter((place, n, all) => all.findIndex((each) => isSame(each, place)) === n),
       in_trash: 0,

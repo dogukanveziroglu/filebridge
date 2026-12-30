@@ -189,7 +189,12 @@ test('a new folder, also in an object store', async () => {
   await expect(client.createFolder('local', { path: 'srv/x/y' })).rejects.toMatchObject({ code: 'path_not_found' })
   await client.createFolder('local', { path: 'srv/x/y', parents: true })
   await client.createFolder('local', { path: 'srv/x/y', parents: true })
-  expect(await names('srv/x')).toEqual(['y'])
+  expect(await client.createFile('local', { path: 'srv/x/a.txt' })).toMatchObject({ name: 'a.txt', path: 'srv/x/a.txt', kind: 'file', size: 0 })
+  for (const path of ['srv/x/a.txt', 'srv/x/y']) await expect(client.createFile('local', { path })).rejects.toMatchObject({ code: 'exists' })
+  await expect(client.createFile('local', { path: 'srv/nothing/a.txt' })).rejects.toMatchObject({ code: 'path_not_found' })
+  await expect(client.createFile('local', { path: 'srv/x/a.txt/b' })).rejects.toMatchObject({ code: 'not_a_folder' })
+  await expect(client.createFile('local', { path: 'srv/fb-x.partial' })).rejects.toMatchObject({ code: 'bad_request' })
+  expect(await names('srv/x')).toEqual(['y', 'a.txt'])
   const media = 'c_w5t2hn6p3rzd'
   expect(await client.createFolder(media, { path: 'x' })).toMatchObject({ path: 'x', kind: 'folder' })
   await expect(client.createFolder(media, { path: 'masters' })).rejects.toMatchObject({ code: 'exists' })

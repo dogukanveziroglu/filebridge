@@ -3,6 +3,7 @@
 package acceptance
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -198,6 +199,10 @@ func (b *bucket) check() (c wire.Check) {
 
 func (b *bucket) newFolder(at string) error {
 	return b.do(http.MethodPost, "/v1/connections/"+b.connection+"/folders", wire.NewFolder{Path: at}, nil)
+}
+
+func (b *bucket) newFile(at string) error {
+	return b.do(http.MethodPost, "/v1/connections/"+b.connection+"/files", wire.NewFile{Path: at}, nil)
 }
 
 // kindOfBucket is how a server behaves, and what is different because of that.
@@ -421,14 +426,16 @@ func doEverythingInABucket(t *testing.T, kind kindOfBucket) {
 		}
 	}
 
-	// New folders are there without a file, and take no name that something has.
-	if err := b.newFolder("docs/new"); err != nil {
+	// New folders are there without a file, and take no name that something has. Neither do new files.
+	if err := errors.Join(b.newFolder("docs/new"), b.newFile("docs/İki satır.txt"), b.newFile("nowhere/yet")); err != nil {
 		t.Error(err)
 	}
-	now["docs/new/"] = ""
-	for _, taken := range []string{"docs/new", "archive", "archive/one.txt"} {
+	now["docs/new/"], now["docs/İki satır.txt"], now["nowhere/yet"] = "", "", ""
+	for _, taken := range []string{"docs/new", "archive", "archive/one.txt", "nowhere/yet"} {
 		wantCode(t, b.newFolder(taken), wire.CodeExists)
+		wantCode(t, b.newFile(taken), wire.CodeExists)
 	}
+	wantCode(t, b.newFile("archive/one.txt/new"), wire.CodeNotAFolder)
 	b.wantObjects(now)
 	b.served(b.rename(b.sources("docs/new")[0], "newer"), now, ignores...)
 	b.wantObjects(now.after(t, nil, rename{"docs/new", "docs/newer"}))

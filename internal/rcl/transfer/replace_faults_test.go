@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -42,6 +43,11 @@ type faults struct {
 	fates map[int]fate // by the number of the request, from 1
 	// renames are the fates of requests that rename something, by the number of the rename.
 	renames map[int]fate
+	// isChange says which requests change something, and changes are the fates of these, by the number of the change. passed is how many
+	// there were, and late the number of the last request that was tardy, among all of them.
+	isChange     func(name string) bool
+	changes      map[int]fate
+	passed, late int
 	// refuse holds the numbers of the renames that the server refuses, because nobody may change the folder closed.
 	refuse   []int
 	closed   string
@@ -59,7 +65,7 @@ func (f *faults) arm(t testing.TB, fates map[int]fate) {
 	t.Cleanup(f.release) // or the servers would never end
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.armed, f.fates, f.names, f.open = true, fates, nil, make(chan struct{})
+	f.armed, f.fates, f.names, f.passed, f.late, f.open = true, fates, nil, 0, 0, make(chan struct{})
 }
 
 // plan changes what becomes of the renames from now on. The numbers go on.
@@ -74,6 +80,18 @@ func (f *faults) disarm() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.armed = false
+}
+
+// pause lets all requests of a function through, and does not count them.
+func (f *faults) pause(fn func()) {
+	set := func(isArmed bool) (was bool) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		was, f.armed = f.armed, isArmed
+		return was
+	}
+	defer set(set(false))
+	fn()
 }
 
 // ask returns the fate of a request.
@@ -98,8 +116,13 @@ func (f *faults) ask(name string) fate {
 			f.isClosed = os.Chmod(f.closed, 0o500) == nil
 		}
 	}
+	if f.isChange != nil && f.isChange(name) {
+		f.passed++
+		is = max(is, f.changes[f.passed])
+	}
 	if is == tardy {
 		f.tardy.Add(1)
+		f.late = n
 	}
 	beforeRename := f.beforeRename
 	f.mu.Unlock()
@@ -127,6 +150,12 @@ func (f *faults) release() {
 	}
 	f.mu.Unlock()
 	f.tardy.Wait()
+}
+
+func (f *faults) lateOne() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.late
 }
 
 func (f *faults) requests() []string {
@@ -174,8 +203,8 @@ var faultyServers = map[string]func(t testing.TB, f *faults) *target{
 				serve(root, r)
 			case tardy:
 				later := r.Clone(t.Context())
-				_, _ = io.Copy(io.Discard, r.Body)
-				later.Body = http.NoBody
+				content, _ := io.ReadAll(r.Body)
+				later.Body = io.NopCloser(bytes.NewReader(content))
 				go func() {
 					defer f.tardy.Done()
 					<-f.open
@@ -197,7 +226,7 @@ var faultyServers = map[string]func(t testing.TB, f *faults) *target{
 func faultySFTP(t testing.TB, f *faults, replaces bool) *target {
 	names := map[byte]string{
 		3: "OPEN", 4: "CLOSE", 5: "READ", 6: "WRITE", 7: "LSTAT", 8: "FSTAT", 9: "SETSTAT", 10: "FSETSTAT", 11: "OPENDIR", 12: "READDIR",
-		13: "REMOVE", 14: "MKDIR", 16: "REALPATH", 17: "STAT", 18: "RENAME", 19: "READLINK", 200: "EXTENDED",
+		13: "REMOVE", 14: "MKDIR", 15: "RMDIR", 16: "REALPATH", 17: "STAT", 18: "RENAME", 19: "READLINK", 20: "SYMLINK", 200: "EXTENDED",
 	}
 	return trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), Replaces: replaces, OnRequest: func(packet []byte) testssh.Fate {
 		switch f.ask(names[packet[4]]) {
@@ -210,24 +239,6 @@ func faultySFTP(t testing.TB, f *faults, replaces bool) *target {
 		}
 		return testssh.Fate{}
 	}})
-}
-
-// passFTP reports whether a command goes on to the server. The only one here that changes something is RNTO, the
-// second half of a rename.
-func (f *faults) passFTP(command string, rename func()) bool {
-	is := f.ask(command)
-	switch {
-	case is == mute && command == "RNTO":
-		rename()
-	case is == tardy:
-		go func() {
-			defer f.tardy.Done()
-			if <-f.open; command == "RNTO" {
-				rename()
-			}
-		}()
-	}
-	return is == fine
 }
 
 // serveSMB stands between a client and its server.

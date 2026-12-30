@@ -431,7 +431,7 @@ func TestKeyWithoutItsCertificate(t *testing.T) {
 		server.SilenceNext(1)
 		_, err := r.List(t.Context(), "c_nas", "")
 		wantCode(t, err, wire.CodeRemoteTimeout)
-		eventually(t, "the server answers again", func() bool { _, err := r.List(t.Context(), "c_nas", ""); return err == nil })
+		openInTime(t, r, "c_nas") // the server answers again
 		r.certificateTries.Range(func(_, turn any) bool {
 			if len(turn.(chan struct{})) != 0 {
 				t.Error("every opening waits for the one that hangs")

@@ -167,8 +167,8 @@ func (w *writes) isFrom(at wire.Location, began time.Time) bool {
 func (w *writes) hasLeft(at wire.Location, since time.Time) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for thing := range w.leaving {
-		if thing.Connection == at.Connection && isIn(at.Path, thing.Path) {
+	for _, step := range w.leaving {
+		if slices.ContainsFunc(step.places, func(place wire.Location) bool { return place.Connection == at.Connection && isIn(at.Path, place.Path) }) {
 			return errLeaving
 		}
 	}
@@ -194,30 +194,57 @@ func (w *writes) whenKnown(ctx context.Context, do func() error) error {
 	}
 }
 
-// leaves is for a step that takes something away from its place. Whoever calls it says done when memory knows how the step has ended. Until then,
-// nothing may begin there or below it: a version that was to replace the file would wait for one that has gone.
-func (w *writes) leaves(is thing) (what changes.Thing, done func()) {
-	what = is.Thing
-	hasBegun, isDone := false, false
+// leaving is a step that takes something away from its place, and brings it to another one if there is a second place.
+type leaving struct {
+	writes *writes
+	places []wire.Location
+}
+
+// leaves is for such a step. Whoever calls it says done when memory knows how the step has ended. Until then, nothing may begin at the places or below
+// them: a version that was to replace the file would wait for one that has gone, and one at the new place would be a conflict with nobody.
+func (w *writes) leaves(is thing, to ...wire.Location) (what changes.Thing, step *leaving) {
+	what, step = is.Thing, &leaving{w, append([]wire.Location{is.At}, to...)}
+	hasBegun := false
 	what.Leaves = func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		if !hasBegun && !isDone {
+		if !hasBegun && step.writes != nil {
 			hasBegun = true
-			w.leaving[is.At]++
+			w.leaving = append(w.leaving, step)
 		}
 	}
-	return what, func() {
+	return what, step
+}
+
+// done can be called more than once, also before the step has begun.
+func (l *leaving) done() {
+	w := l.writes
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	l.writes = nil
+	w.leaving = slices.DeleteFunc(w.leaving, func(other *leaving) bool { return other == l })
+}
+
+// inTurn waits until memory knows how the steps have ended that were at the same places before this one. The queue does one after the other there, but
+// the programs that wait for them can hear of it in any order: a file that this one has just brought would be gone from its folder if the end of the
+// deletion before it came last. ctx is that of the program. If its time is over, nobody waits any more.
+func (l *leaving) inTurn(ctx context.Context) {
+	w := l.writes
+	_ = w.whenKnown(ctx, func() error {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		if hasBegun && !isDone {
-			if w.leaving[is.At]--; w.leaving[is.At] == 0 {
-				delete(w.leaving, is.At)
-			}
+		own := slices.Index(w.leaving, l)
+		if slices.ContainsFunc(w.leaving[:max(own, 0)], func(before *leaving) bool { return slices.ContainsFunc(before.places, l.isAt) }) {
+			return errLeaving
 		}
-		isDone = true
-	}
+		return nil
+	})
 }
+
+func (l *leaving) isAt(at wire.Location) bool { return slices.Contains(l.places, at) }
 
 // loads finds out what we have sent into a folder, before its first list is shown. Then hasSent keeps that up to date.
 func (w *writes) loads(ctx context.Context, folder wire.Location) error {
@@ -740,7 +767,8 @@ func (w *writable) listedAt(at wire.Location) (is known, isThere bool) {
 	return c.at(folder, l, w.shown(name), name)
 }
 
-// neighbours returns some names that a folder at the server has beside one: if none of them is there later, it is another folder.
+// neighbours returns some names that a folder at the server has beside one: if none of them is there later, it is another folder. It is for a
+// transaction: a step that takes one of them away takes it off again too, see changes.Moved, or it has begun already.
 func (w *writable) neighbours(at wire.Location) (some []string) {
 	const most = 3
 	c := w.writes
@@ -755,7 +783,9 @@ func (w *writable) neighbours(at wire.Location) (some []string) {
 	}
 	l := is.known()
 	for i, e := range l.entries {
-		if _, isThere := c.at(folder, l, l.shown[i], e.Name); isThere && e.Name != own {
+		place := wire.Location{Connection: at.Connection, Path: join(folder.Path, e.Name)}
+		isLeaving := slices.ContainsFunc(c.leaving, func(step *leaving) bool { return step.isAt(place) }) // perhaps it has gone already
+		if _, isThere := c.at(folder, l, l.shown[i], e.Name); isThere && !isLeaving && e.Name != own {
 			if some = append(some, e.Name); len(some) == most {
 				break
 			}

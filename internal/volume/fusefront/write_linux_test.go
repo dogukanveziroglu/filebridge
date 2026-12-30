@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -372,6 +373,60 @@ time.sleep(0.2); os.write(f, b"b")`) + "$M/x", "close"},
 		if strings.Contains(said, "abandon x") != (test.want == "abandon") {
 			t.Errorf("%s: %s", test.name, said)
 		}
+	}
+}
+
+// The kernel lets go of the file of a killed program only a moment later, and another program can have saved it by then. That one has said
+// that its file is whole.
+func TestSavedAfterAnotherProgramWasKilled(t *testing.T) {
+	was := beforeRelease
+	t.Cleanup(func() { beforeRelease = was })
+	const killed = `
+def killer(flags): # before the others open the file, because a child closes what it has got from them
+    (r, w), child = os.pipe(), os.fork()
+    if child == 0: os.read(r, 1); os.write(os.open(sys.argv[1], os.O_RDWR | flags), b"half"); os.kill(os.getpid(), signal.SIGKILL)
+    return lambda: (os.write(w, b"x"), os.waitpid(child, 0))
+`
+	for name, test := range map[string]struct {
+		script      string
+		isAbandoned bool
+	}{
+		"nobody else": {`kill = killer(os.O_TRUNC); kill()`, true},
+		"nobody, because the other one was killed too": {`
+os.setpgid(0, 0); signal.signal(signal.SIGTERM, signal.SIG_IGN)
+(r, w), children = os.pipe(), []
+for i in range(2):
+    children.append(os.fork())
+    if children[i] == 0: signal.signal(signal.SIGTERM, signal.SIG_DFL); os.write(os.open(sys.argv[1], os.O_RDWR), b"half"); os.write(w, b"x"); time.sleep(100)
+os.read(r, 1); os.read(r, 1); os.killpg(0, signal.SIGTERM)
+for child in children: os.waitpid(child, 0)`, true},
+		"by one that had closed it, and writes once more": {`kill = killer(0); f = os.open(sys.argv[1], os.O_RDWR); os.write(f, b"a"); os.close(os.dup(f)); kill(); os.write(f, b"b"); os.close(f)`, false},
+		"by one that had not closed it":                   {`kill = killer(0); f = os.open(sys.argv[1], os.O_RDWR); os.write(f, b"a"); kill(); os.close(f)`, false},
+		"by one that begins anew":                         {`kill = killer(os.O_TRUNC); kill(); f = os.open(sys.argv[1], os.O_RDWR | os.O_TRUNC); os.write(f, b"whole"); os.close(f)`, false},
+		"by one that empties it":                          {`kill = killer(0); kill(); os.truncate(sys.argv[1], 0)`, false},
+		// Then half a file would be in what the others get.
+		"by one that had closed it, and does nothing more": {`kill = killer(0); f = os.open(sys.argv[1], os.O_RDWR); os.write(f, b"a"); os.close(os.dup(f)); kill(); os.close(f)`, true},
+		"by one that adds something to the half":           {`kill = killer(os.O_TRUNC); kill(); f = os.open(sys.argv[1], os.O_RDWR | os.O_APPEND); os.write(f, b"more"); os.close(f)`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWritable("x")
+			release := make(chan struct{})
+			var held atomic.Int32
+			beforeRelease = func(o *open) {
+				if o.isLeft.Load() {
+					held.Add(1)
+					<-release
+				}
+			}
+			s := mountView(t, w)
+			s.want(python(killed+test.script)+"$M/x", "")
+			soon(t, "all others have closed it", func() bool { n := held.Load(); return n > 0 && w.openFiles() == int(n) })
+			close(release)
+			w.closed(t)
+			if said := w.said(); strings.Contains(said, "abandon x") != test.isAbandoned {
+				t.Error(said)
+			}
+		})
 	}
 }
 

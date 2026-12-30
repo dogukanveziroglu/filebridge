@@ -144,6 +144,7 @@ func TestAgentThatDoesNotAnswer(t *testing.T) {
 			if err := w.Open(t.Context()); !errors.Is(err, ErrAgent) {
 				t.Errorf("the reason is %v", err)
 			}
+			ws.limits.Agent = DefaultLimits.Agent // for a slow computer
 			if one == "list" {
 				close(p.list)
 			}

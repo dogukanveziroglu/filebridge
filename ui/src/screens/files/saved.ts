@@ -62,13 +62,15 @@ export function save({ left, right, active, onConflict }: Saved): void {
 // The stored text can come from another version of the page, so nothing in it is certain.
 
 function readPane(value: unknown): SavedPane {
-  const column = get(get(value, 'sort'), 'column')
+  const stored = get(get(value, 'sort'), 'column')
+  // The hits of a search also have the column "folder". The direction means nothing without its column.
+  const column = stored === 'name' || stored === 'size' || stored === 'mtime' ? stored : null
   const filter = get(value, 'filter')
   return {
     trail: readTrail(get(value, 'places'), get(value, 'at')),
     sort: {
-      column: column === 'size' || column === 'mtime' ? column : 'name',
-      descending: get(get(value, 'sort'), 'descending') === true,
+      column: column ?? 'name',
+      descending: column !== null && get(get(value, 'sort'), 'descending') === true,
     },
     showHidden: get(value, 'showHidden') === true,
     filter: { place: text(get(filter, 'place')), text: text(get(filter, 'text')) },

@@ -2,7 +2,7 @@ package state
 
 // migrations bring the database from version i to version i+1. A released one is never
 // changed; a change of the tables is a new one at the end.
-var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables, volumeTable, changeTables, usesTable}
+var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables, volumeTable, changeTables, usesTable, originColumn}
 
 // Times are milliseconds since 1970. Paths are stored as they are, also when they are not
 // valid UTF-8.
@@ -385,4 +385,11 @@ CREATE TABLE connection_uses (
 	connection TEXT PRIMARY KEY,
 	used_at    INTEGER NOT NULL
 ) STRICT;
+`
+
+// originColumn is for transfers that something in the engine has made for somebody, see docs/design/browser.md.
+const originColumn = `
+-- What has made the transfer and still wants to know about it: drop:<id>. Empty for those that a client has asked for.
+ALTER TABLE transfers ADD COLUMN origin TEXT NOT NULL DEFAULT '';
+CREATE INDEX transfers_by_origin ON transfers (origin) WHERE origin <> '';
 `

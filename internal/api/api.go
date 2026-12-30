@@ -40,6 +40,8 @@ type Backend interface {
 	Size(ctx context.Context, id, path string, kind wire.EntryKind, operation wire.Operation) (wire.Size, error)
 	// NewFolder makes a folder and returns it as a listing shows it.
 	NewFolder(ctx context.Context, id string, n wire.NewFolder) (wire.Entry, error)
+	// NewFile is NewFolder for an empty file.
+	NewFile(ctx context.Context, id string, n wire.NewFile) (wire.Entry, error)
 	Trust(ctx context.Context, challengeID, decision string) error
 
 	Drafts
@@ -118,6 +120,8 @@ type Config struct {
 	Transfers   Transfers
 	Volumes     Volumes
 	Changes     Changes
+	Walks       Walks
+	Drops       Drops
 	Credentials []Credentials
 	// Address is the real listening address, such as 127.0.0.1:41733.
 	Address  string
@@ -142,7 +146,7 @@ func New(cfg Config) http.Handler {
 		}
 		s.Screens.ServeHTTP(patient{w}, r)
 	})
-	for _, rt := range slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes()) {
+	for _, rt := range s.allRoutes() {
 		s.add(rt)
 	}
 	cfg.Transfers.Subscribe(
@@ -155,6 +159,10 @@ func New(cfg Config) http.Handler {
 		func(c wire.Change) { s.events.add(c.ID, wire.EventChange, s.change(c)) },
 		func(id string) { s.events.add(id, wire.EventChangeRemoved, wire.RemovedChange{ID: id}) })
 	return s
+}
+
+func (s *server) allRoutes() []route {
+	return slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes(), s.walkRoutes(), s.dropRoutes())
 }
 
 // Proof computes the answer to a hello question. The client uses it too.

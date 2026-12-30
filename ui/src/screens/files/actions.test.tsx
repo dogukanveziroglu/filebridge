@@ -370,11 +370,20 @@ test('the menu has everything that the keys can do', async () => {
   const items = () => screen.getAllByRole('menuitem').map((item) => item.textContent)
   expect(items()).toEqual([
     'OpenEnter',
+    'Work out the size',
     'Copy to This computer: srvCtrl+Enter',
     'Move to This computer: srv',
+    'CutCtrl+X',
+    'CopyCtrl+C',
+    'PasteCtrl+V',
     'RenameF2',
+    'DuplicateCtrl+D',
     'DeleteDel',
     'New folderF7',
+    'New fileShift+F7',
+    'Upload files…',
+    'Upload a folder…',
+    'Copy the list as…',
     'Select allCtrl+A',
     'Reload',
   ])

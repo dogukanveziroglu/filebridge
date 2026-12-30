@@ -119,18 +119,23 @@ func TestUseTimeLimit(t *testing.T) {
 	Patience(t.Context(), time.Hour)
 }
 
-// openInTime opens a connection, which can take longer than the short limit of a test. Then the attempt goes on without a caller, and a
-// later call finds it.
+// openInTime opens a connection with the usual time limit in a test with a short one. A sign-in can take longer than that on a slow computer,
+// and each attempt that nobody waits for any more is for nothing. As in limited, nothing else may call r meanwhile.
 func openInTime(t *testing.T, r *Runtime, id string) {
 	t.Helper()
-	for begin := time.Now(); ; time.Sleep(10 * time.Millisecond) {
-		err := openOnly(r, id)
-		if err == nil {
-			return
-		}
-		if time.Since(begin) > time.Minute {
-			t.Fatal(err)
-		}
+	r.mu.Lock()
+	short := r.limits.call
+	r.limits.call = defaultLimits.call
+	if g := r.generations[id]; g != nil && g.opening != nil {
+		g.opening.started = time.Time{} // an attempt of an earlier call has had its time
+	}
+	r.mu.Unlock()
+	err := openOnly(r, id)
+	r.mu.Lock()
+	r.limits.call = short
+	r.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -144,6 +149,7 @@ func TestFolderThatTakesLong(t *testing.T) {
 	openInTime(t, r, "c_1")
 	_, err := r.List(t.Context(), "c_1", "big")
 	wantCode(t, err, wire.CodeRemoteTimeout)
+	openInTime(t, r, "c_1") // the next call would open it again, because that one has got no answer
 	if listing, err := r.List(Unhurried(t.Context()), "c_1", "big"); err != nil || len(listing.Entries) != 1 {
 		t.Errorf("in the background: %+v, %v", listing, err)
 	}

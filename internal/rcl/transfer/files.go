@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	iofs "io/fs"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -90,6 +91,9 @@ type item struct {
 	// them. The time is when the server has first answered a look after that, and zero until then. See davErasing and
 	// smbErase.mayGoOn.
 	lost map[string]time.Time
+	// works is for a folder in the trash too: the folders in it in which an earlier Erase has worked, and when the next one has found that.
+	// See thingOnSFTP.works.
+	works map[string]time.Time
 	// late is the last rename that has ended without an answer. isGuessed says that the engine before this one can have
 	// sent it, see replacing.guess.
 	late      late
@@ -106,12 +110,20 @@ type item struct {
 	warning        string
 	// isRelocating says that a Relocate has not come to its end, so the next call has to know what this one has sent for it.
 	isRelocating bool
-	// said is when an object store has last said to a Relocate that something is at the new place, and unclear is when it has last
-	// not answered to a copy, which can still come then.
-	said, unclear time.Time
+	// said is when an object store has last said to a Relocate that something is at the new place, and unclear has the copies to
+	// which it has not answered, by the names of their objects.
+	said    time.Time
+	unclear map[string]unclearCopies
 	// newMode is what the temporary file needs to get the permissions of a new file, if it replaces none after
 	// all. It is 0 if it has them.
 	newMode iofs.FileMode
+}
+
+// unclearCopies are requests for a copy of one object that had no answer. Each of them can still make one, also after another
+// request has made it and somebody has taken that away again.
+type unclearCopies struct {
+	count int
+	last  time.Time
 }
 
 // forget is called when nothing is left to do about the file under the final name.
@@ -126,7 +138,8 @@ func (i *item) isThere(place string) bool { return i.isSaid && i.sentTo == place
 // isNeeded reports whether a later call has to know what this one has learned.
 func (i *item) isNeeded() bool {
 	return i.wrote != "" || i.suspect || !i.proven.IsZero() || i.unused || i.isUnheard || i.isErasing ||
-		i.late.isOpen() && !i.late.isOver(goesOnFor) || i.mayDelete() || i.isRelocating
+		i.late.isOpen() && !i.late.isOver(goesOnFor) || i.mayDelete() || i.isRelocating ||
+		slices.ContainsFunc(slices.Collect(maps.Values(i.works)), func(found time.Time) bool { return time.Since(found) < goesOnFor })
 }
 
 // mayDelete reports whether the server can still be at work on a request of this engine to delete one of these files,
@@ -359,7 +372,10 @@ func (t *Files) MakeFolder(ctx context.Context, at wire.Location) error {
 			}
 		}
 		if err := operations.Mkdir(ctx, b.Fs, at.Path); err != nil {
-			return err
+			// Somebody can have made it since the look, also a request of an earlier call whose answer was lost.
+			if b.CodeOf(err).Retryable() || b.CheckFolder(ctx, at.Path) != nil {
+				return err
+			}
 		}
 		return b.Flush(folderOf(at.Path))
 	})

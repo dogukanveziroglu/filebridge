@@ -282,11 +282,13 @@ func (x *relocation) awaitLast(ctx context.Context) error {
 }
 
 // awaitTakenBack is awaitLast for the phase copy after a start of the engine. The one before can have asked for the deletion of
-// an outdated copy, and a server that does not look at the ETag would then delete the next copy, when the original has gone.
+// an outdated copy, and a server that does not look at the ETag would then delete the next copy, when the original has gone. Or it
+// has sent a copy that no list shows. If the server does not look at the conditions, that could come after everything else, and
+// replace the next copy with what somebody has saved at the old place by then.
 func (x *relocation) awaitTakenBack(ctx context.Context, todo, back []string) error {
 	if x.item.isKnown || len(back) == 0 && !slices.ContainsFunc(todo, func(name string) bool {
 		k := x.records[name]
-		return k != nil && !isTag(k.ETag, x.src[name].etag) // the list can be too old to show the copy
+		return k != nil && (k.Copy == "" || !isTag(k.ETag, x.src[name].etag)) // the list can be too old to show the copy
 	}) {
 		return nil
 	}
@@ -1257,6 +1259,7 @@ func (x *relocation) sendOne(ctx context.Context, from stored, k *copied, tell f
 		if err := x.s.giveUp(ctx, to, k.Parts, nil); err != nil {
 			return stored{}, err
 		}
+		tell(func() { delete(x.item.unclear, k.Name) }) // without its parts it cannot come any more
 		if err := write(""); err != nil {
 			return stored{}, err
 		}
@@ -1304,7 +1307,10 @@ func (x *relocation) hasSent(from stored, k *copied, made stored, err error, num
 		x.forget(k)
 	case f == isUnclear:
 		slower()
-		r.last, x.item.unclear = err, time.Now()
+		if r.last = err; x.item.unclear == nil {
+			x.item.unclear = map[string]unclearCopies{}
+		}
+		x.item.unclear[k.Name] = unclearCopies{count: x.item.unclear[k.Name].count + 1, last: time.Now()}
 		k.isUnsure = true
 		// It can still replace what somebody writes at the new place, or a copy in the trash with what gets the old name.
 		r.isLost = r.isLost || x.s.ignores
@@ -1478,12 +1484,18 @@ func (x *relocation) newPlace() string {
 // has just shown, and in the trash all that were perhaps sent, because nobody else knows the place.
 func (x *relocation) undo(ctx context.Context) error {
 	refused, asked := map[string]error{}, map[string]stored{}
-	var busy error // from the last round
-	before, pauses := 0, 0
-	// isStill reports whether the service shows something that it has said to be gone.
+	came := map[string]int{} // how many copies of an object were there to take away
+	var busy error           // from the last round
+	before, pauses, hasPaused := 0, 0, false
+	// isStill reports whether the service shows something that it has said to be gone. In the trash nobody else has the name, so that
+	// can also be another copy of ours, whose answer was lost. Then isNext: it was below the one that has gone, or has come since then.
 	isStill := func(name string) bool {
 		c, isThere := x.dst[name]
-		return isThere && refused[name] == nil && isTag(c.etag, asked[name].etag)
+		return isThere && refused[name] == nil && (x.toTrash || isTag(c.etag, asked[name].etag))
+	}
+	isNext := func(name string) bool {
+		c, last := x.dst[name], asked[name]
+		return x.toTrash && isStill(name) && (hasPaused || c.version != last.version || !isTag(c.etag, last.etag))
 	}
 	for {
 		if err := x.lists(ctx); err != nil {
@@ -1499,7 +1511,7 @@ func (x *relocation) undo(ctx context.Context) error {
 		var ready []string
 		for name, c := range x.dst {
 			o, k := x.src[name], x.records[name]
-			if k == nil || asked[name].key != "" || x.stays(name) {
+			if k == nil || asked[name].key != "" && !isNext(name) || x.stays(name) {
 				continue
 			}
 			if x.toTrash || isTag(k.Copy, c.etag) && o.key != "" && (isTag(k.ETag, o.etag) || isTag(o.etag, c.etag)) {
@@ -1511,11 +1523,13 @@ func (x *relocation) undo(ctx context.Context) error {
 			if err := x.pause(ctx, pauses); err != nil {
 				return err
 			}
+			hasPaused = true
 			continue
 		}
 		if len(ready) == 0 {
 			break
 		}
+		hasPaused = false
 		if busy != nil && len(ready) >= before {
 			return isGone(busy)
 		}
@@ -1548,6 +1562,7 @@ func (x *relocation) undo(ctx context.Context) error {
 			}
 			for _, name := range chunk {
 				asked[name] = x.dst[name]
+				came[name]++
 				if e := why[x.to+name]; e != nil {
 					refused[name] = e
 				}
@@ -1587,17 +1602,18 @@ func (x *relocation) undo(ctx context.Context) error {
 		x.on.Warn(fmt.Sprintf("%q still has %s %s or belong to somebody else, so filebridge has left %s there. The first one is %q.",
 			x.To, some(len(left), " that can be a copy", " that can be copies"), of, oneOr(len(left), "it", "them"), first))
 	}
-	if time.Since(x.item.unclear) < onItsWayFor {
-		late := 0
-		for name, k := range x.records {
-			if k.Copy == "" && x.dst[name].key == "" && asked[name].key == "" {
-				late++
-			}
+	late := 0
+	for name, copies := range x.item.unclear {
+		if k := x.records[name]; k != nil && k.Copy != "" {
+			copies.count++ // one had an answer
 		}
-		if late > 0 {
-			x.on.Warn(fmt.Sprintf("%q can still get %s %s in the next minutes, because the service has not answered.%s",
-				x.To, oneOr(late, "a copy", queue.Grouped(int64(late))+" copies"), of, all))
+		if time.Since(copies.last) < onItsWayFor && x.dst[name].key == "" && copies.count > came[name] {
+			late++
 		}
+	}
+	if late > 0 {
+		x.on.Warn(fmt.Sprintf("%q can still get %s %s in the next minutes, because the service has not answered.%s",
+			x.To, oneOr(late, "a copy", queue.Grouped(int64(late))+" copies"), of, all))
 	}
 	if len(refused) > 0 {
 		names := slices.Sorted(maps.Keys(refused))

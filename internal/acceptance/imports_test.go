@@ -146,6 +146,7 @@ var whereItIsSafe = map[string]string{
 	"smb_share.go Remove":                    "one request; see erase_smb.go, which has asked before whether the name is a link",
 	"transfer/erase_dav.go send":             "only hands the path of one file in the trash on to DeleteOnDAV",
 	"transfer/erase_ftp.go askForReal":       "the folders of the trash while something is in them, once the server has refused RMD for such a folder of its own",
+	"transfer/erase_ftp.go clear":            "asks for the work folder of a thing with a rename that gives it the name that it has",
 	"transfer/erase_ftp.go clearHidden":      "asks for the work folder of a thing that is gone, on a server that refuses it if something is in there",
 	"transfer/erase_ftp.go clearTry":         "folders with the name of those of tryRMD in which the lists show nothing else",
 	"transfer/erase_ftp.go empty":            "what has the name of the work folder of a thing and is no link: only this file gives such names, and remove lets the server prove first that it is in the trash",

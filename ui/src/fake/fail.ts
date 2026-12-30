@@ -13,6 +13,7 @@ const statuses: Record<number, Code[]> = {
   502: ['remote_auth_failed', 'remote_denied', 'remote_error'],
   503: ['remote_unreachable', 'engine_stopping', 'mount_unavailable'],
   504: ['remote_timeout'],
+  507: ['no_room'],
 }
 const retryable: Code[] = ['remote_unreachable', 'remote_timeout', 'engine_stopping']
 

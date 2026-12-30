@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/drops"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/transfer"
 	"github.com/dogukanveziroglu/filebridge/internal/spool"
@@ -67,6 +68,7 @@ func newWritten(t *testing.T) *written {
 	if err != nil {
 		t.Fatal(err)
 	}
+	w.core.drops = &drops.Service{}
 	return w
 }
 

@@ -62,7 +62,9 @@ type Options struct {
 // after an orderly stop. The caller turns signals into the end of ctx. The log goes to
 // standard error.
 func Run(ctx context.Context, opts Options) error {
-	return run(ctx, opts, startCore)
+	return run(ctx, opts, func(cfg rcl.Config, stateDir, mounts string, own func() []string) (core, error) {
+		return startCore(cfg, opts.Dirs.Root, stateDir, mounts, own)
+	})
 }
 
 func run(ctx context.Context, opts Options, start func(cfg rcl.Config, stateDir, mounts string, own func() []string) (core, error)) error {
@@ -233,6 +235,8 @@ func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, 
 			Transfers:   b.Transfers(),
 			Volumes:     b.Volumes(),
 			Changes:     b.Changes(),
+			Walks:       b.Walks(),
+			Drops:       b.Drops(),
 			Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: rawKey}},
 			Address:     address,
 			Logger:      logger,
@@ -325,6 +329,7 @@ type core interface {
 	Files(ctx context.Context, id, path string) (wire.Listing, error)
 	Size(ctx context.Context, id, path string, kind wire.EntryKind, operation wire.Operation) (wire.Size, error)
 	NewFolder(ctx context.Context, id string, n wire.NewFolder) (wire.Entry, error)
+	NewFile(ctx context.Context, id string, n wire.NewFile) (wire.Entry, error)
 	Trust(ctx context.Context, challengeID, decision string) error
 	api.Drafts
 	api.Imports
@@ -332,11 +337,13 @@ type core interface {
 	Volumes() api.Volumes
 	Changes() api.Changes
 	VolumeSupport() wire.VolumeSupport
+	Walks() api.Walks
+	Drops() api.Drops
 	// StoreOpened is called once the store can be used, at the start or later.
 	StoreOpened()
 	// Warnings returns the problems the user should know about.
 	Warnings() []string
-	// Close stops the volumes and the transfers and closes everything. Each step takes stopLimit at most.
+	// Close stops the walks, the volumes and the transfers and closes everything. Each step takes stopLimit at most.
 	Close() error
 }
 

@@ -101,12 +101,13 @@ type transfer struct {
 
 	timeStep sql.NullInt64 // of an update, in nanoseconds; see internal/state
 	volume   string        // whose programs have asked for all of it, or ""; see volumes.go
+	origin   string        // as in wire.Transfer
 }
 
 const transferColumns = `n, id, operation, connections, target_connection, target_path, name, target_has, target_mount, emptied, on_conflict, state,
 	warnings, more_warnings, outdated, created_at, finished_at, total, done, skipped, failed, bytes_total, bytes_done,
 	coalesce((SELECT target_path FROM uploads WHERE transfer = transfers.n AND item = 0 AND receipt IS NOT NULL), ''),
-	time_step, replaced, unchanged, volume`
+	time_step, replaced, unchanged, volume, origin`
 
 // scanner is a sql.Row or sql.Rows.
 type scanner interface{ Scan(dest ...any) error }
@@ -119,7 +120,7 @@ func scanTransfer(row scanner) (transfer, error) {
 	err := row.Scan(&t.n, &t.id, &t.operation, &connections, &t.target.Connection, &t.target.Path, &t.name, &t.targetHas, &t.mount, &t.emptied, &t.onConflict, &t.state,
 		&warnings, &t.moreWarnings, &t.outdated, &createdAt, &finishedAt,
 		&t.files.Total, &t.files.Done, &t.files.Skipped, &t.files.Failed, &t.bytes.Total, &t.bytes.Done, &t.marker,
-		&t.timeStep, &t.files.Replaced, &t.files.Unchanged, &t.volume)
+		&t.timeStep, &t.files.Replaced, &t.files.Unchanged, &t.volume, &t.origin)
 	if err != nil {
 		return transfer{}, err
 	}

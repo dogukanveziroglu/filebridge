@@ -17,7 +17,7 @@ import { formatCount, plural } from '../../lib/format'
 import { useMediaQuery } from '../../lib/media'
 import { stepsTo } from '../files/place'
 import { openQuestion } from './question'
-import { cancelText, connectionsOf, countOf, failedOf, hasEnded, isBeingFinished, isOnlyLate, isTooEarly, needsALook, oldVersionsOf, pauseNote, unsettledOf } from './words'
+import { cancelText, connectionsOf, countOf, failedOf, hasEnded, isBeingFinished, isFromPage, isOnlyLate, isTooEarly, needsALook, oldVersionsOf, pauseNote, unsettledOf } from './words'
 
 type ActionName = 'pause' | 'resume' | 'cancel' | 'retry' | 'open' | 'remove' | 'solve' | 'restore'
 
@@ -59,6 +59,8 @@ export function Actions({
   const isTooLate = isBeingFinished(transfer)
   // Programs have asked for it one by one, and their answers were given long ago.
   const isOfPrograms = operation === 'volume'
+  // The engine still has them, and nobody else has to: they can be from a stick or another computer.
+  const isKept = isFromPage(transfer) && state === 'finished' && failed > 0
   // The transfer can end while the question is open, or get so far that nothing goes back, and then there is nothing to
   // cancel. The question must not come back by itself either, when failed files are tried again.
   if (asking !== null && ((asking === 'remove') !== ended || (asking === 'cancel' && isTooLate))) setAsking(null)
@@ -185,7 +187,12 @@ export function Actions({
                   : 'Only this list says which ones, and that goes away with it.')
               : 'There is something that you should know about this transfer. Only this list says what, and that goes away with it.'}
           </p>
-          <p>{inTrash > 0 || files.replaced > 0 || operation === 'erase' ? 'What is in the trash stays there, and you find it under “Trash”.' : 'No file is deleted.'}</p>
+          {isKept && <p>filebridge has kept what failed for another try, and deletes that with the transfer. To copy it later, you have to upload it again.</p>}
+          {inTrash > 0 || files.replaced > 0 || operation === 'erase' ? (
+            <p>What is in the trash stays there, and you find it under “Trash”.</p>
+          ) : (
+            !isKept && <p>No file is deleted.</p>
+          )}
         </ConfirmDialog>
       )}
       {question && (

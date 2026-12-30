@@ -39,7 +39,7 @@ test('update and replace files at a server, and find the old versions in the tra
 
   await test.step('an update copies what has changed, and the next one nothing', async () => {
     await choose(page, /^Replace it only if the new one is newer/)
-    await expect(rule(page)).toHaveText('If a name exists: replace it if newer (only with Copy)')
+    await expect(rule(page)).toHaveText('If a name exists: replace it if newer (only with "Copy to")')
     await copy(page, 'site', '2 files copied, 1 replaced, 1 unchanged')
     await copy(page, 'site', 'Everything was up to date: 3 files')
     await expect(lastCopy(page).getByRole('link', { name: 'Old versions' })).toHaveCount(0)
@@ -55,7 +55,7 @@ test('update and replace files at a server, and find the old versions in the tra
   })
 
   await test.step('a drop replaces nothing, whatever is chosen', async () => {
-    await expect(rule(page)).toHaveText('If a name exists: replace it (only with Copy)')
+    await expect(rule(page)).toHaveText('If a name exists: replace it (only with "Copy to")')
     await row(left(page), 'letter\\.txt').dragTo(right(page).getByRole('grid'))
     await expect(row(right(page), 'letter \\(2\\)\\.txt')).toBeVisible()
     await expect(lastCopy(page)).toContainText('1 file copied, with warnings')
@@ -93,7 +93,7 @@ test('update and replace files at a server, and find the old versions in the tra
 
   await test.step('the choice ends with the page', async () => {
     await toFiles(page)
-    await expect(rule(page)).toHaveText('If a name exists: replace it (only with Copy)')
+    await expect(rule(page)).toHaveText('If a name exists: replace it (only with "Copy to")')
     await page.reload()
     // A copy needs both folders, and the one at the server can come later.
     for (const pane of [left(page), right(page)]) await expect(row(pane, 'site')).toBeVisible()

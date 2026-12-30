@@ -32,6 +32,13 @@ func mountPoint(name string) (string, error) {
 	}
 }
 
+// OnOneDisk reports whether two folders of this computer are on the same disk. It is false if nobody can tell.
+func OnOneDisk(one, other string) bool {
+	first, err := deviceOf(one)
+	second, otherErr := deviceOf(other)
+	return err == nil && otherErr == nil && first == second
+}
+
 // deviceOf looks at a folder from the inside. A disk that is mounted when somebody needs it is
 // unmounted after a while, and a question about the path alone does not bring it back: the answer
 // is then about the empty place. To get to the dot, the system has to go into the folder, as if

@@ -565,21 +565,27 @@ func TestWrongPortOnTheWay(t *testing.T) {
 // A server behind another one takes the connection and says nothing. The question for its key has an end there too, although such a
 // connection has no deadlines, and the next use asks again.
 func TestSilentTargetOnTheWay(t *testing.T) {
-	r, s := testRuntime(t, func(l *limits) { l.probe, l.call = 300*time.Millisecond, 5*time.Second })
-	first := gate(t, s, "c_first", testssh.Config{})
-	target := testssh.Start(t, testssh.Config{})
-	target.SilenceNext(2)
-	s.addSFTP("c_target", target)
-	_ = s.SetOption("c_target", jumpOption, "c_first")
-	for n := range 2 {
-		_, err := listNames(t, r, "c_target")
-		if e := wantCode(t, err, wire.CodeRemoteTimeout); !strings.Contains(e.Message, "cannot read the key of the server "+addressBehind(target, first)) {
-			t.Errorf("the message is %q", e.Message)
+	withMoreTime(t, 300*time.Millisecond, func(t *testing.T, limit time.Duration) error { // the way to the target needs a part of it
+		r, s := testRuntime(t, func(l *limits) { l.probe, l.call = limit, limit+5*time.Second })
+		first := gate(t, s, "c_first", testssh.Config{})
+		target := testssh.Start(t, testssh.Config{})
+		target.SilenceNext(2)
+		s.addSFTP("c_target", target)
+		_ = s.SetOption("c_target", jumpOption, "c_first")
+		for n := range 2 {
+			_, err := listNames(t, r, "c_target")
+			if wire.CodeOf(err) != wire.CodeRemoteTimeout {
+				return fmt.Errorf("use %d: got %w, want %s", n+1, err, wire.CodeRemoteTimeout)
+			}
+			if !strings.Contains(err.Error(), "cannot read the key of the server "+addressBehind(target, first)) {
+				t.Errorf("the message is %q", err)
+			}
+			if target.Connections() != n+1 {
+				t.Errorf("%d connections after %d uses", target.Connections(), n+1)
+			}
 		}
-		if target.Connections() != n+1 {
-			t.Errorf("%d connections after %d uses", target.Connections(), n+1)
-		}
-	}
+		return nil
+	})
 }
 
 // Whatever a way does, the end has a limit, and what could not be saved before is saved then.

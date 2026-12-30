@@ -80,8 +80,11 @@ command says so then, and how to put the things back.`),
 		action("retry", "Try again what has failed", ""),
 		&cobra.Command{
 			Use:   "rm ID",
-			Short: "Remove a transfer that has ended from the list; files are not touched",
-			Args:  usage(cobra.ExactArgs(1)),
+			Short: "Remove a transfer that has ended from the list; what was copied stays",
+			Long: `Remove a transfer that has ended from the list. What was copied, moved or deleted stays as it is.
+
+Files from a browser that could not be copied are kept for another try. They are deleted with the transfer.`,
+			Args: usage(cobra.ExactArgs(1)),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				err := a.show(cmd.Context(), http.MethodDelete, transferPath(args[0], ""), nil, nil)
 				if err == nil {
@@ -145,6 +148,9 @@ func (a *app) listTransfers(ctx context.Context) error {
 		if more := sourcesOf(t) - 1; more > 0 {
 			from += fmt.Sprintf(" and %d more", more)
 		}
+		if isDropped(t) {
+			from = aBrowser
+		}
 		// "finished" alone would look like a success.
 		state := strings.Join(append([]string{string(t.State)}, otherNumbers(t)...), ", ")
 		what, size := cmp.Or(string(t.Operation), string(wire.OperationCopy)), formatSize(t.Bytes.Total)
@@ -163,6 +169,11 @@ func (a *app) listTransfers(ctx context.Context) error {
 	return w.Flush()
 }
 
+// aBrowser stands for the sources of a drop. They are in a folder of the engine, under names that nobody has chosen.
+const aBrowser = "a browser"
+
+func isDropped(t wire.Transfer) bool { return strings.HasPrefix(t.Origin, wire.DropOrigin) }
+
 // sourcesOf is how many things the user has chosen. A transfer that empties the trash names only some of them.
 func sourcesOf(t wire.Transfer) int64 {
 	if t.Operation == wire.OperationErase {
@@ -177,12 +188,12 @@ func (a *app) showProblems(ctx context.Context, id string) (t wire.Transfer, fai
 		return t, nil, err
 	}
 	if t.Files.Skipped > 0 {
-		if _, err := a.printItems(ctx, id, wire.ItemSkipped); err != nil {
+		if _, err := a.printItems(ctx, t, wire.ItemSkipped); err != nil {
 			return t, nil, err
 		}
 	}
 	if t.Files.Failed > 0 || t.Originals != nil && t.Originals.Failed > 0 {
-		if failed, err = a.printItems(ctx, id, wire.ItemFailed); err != nil {
+		if failed, err = a.printItems(ctx, t, wire.ItemFailed); err != nil {
 			return t, nil, err
 		}
 	}
@@ -199,8 +210,12 @@ func (a *app) showTransfer(ctx context.Context, id string) (t wire.Transfer, fai
 	if err := a.sayNewNames(ctx, t); err != nil {
 		return t, failed, err
 	}
-	for _, source := range t.Sources {
-		say(a.out, "From:    %s\n", printPlace(source))
+	if isDropped(t) {
+		say(a.out, "From:    %s\n", aBrowser)
+	} else {
+		for _, source := range t.Sources {
+			say(a.out, "From:    %s\n", printPlace(source))
+		}
 	}
 	if more := sourcesOf(t) - int64(len(t.Sources)); more > 0 {
 		say(a.out, "         and %d more\n", more)
@@ -351,11 +366,11 @@ func things(t wire.Transfer) string {
 }
 
 // printItems prints all files of a transfer that are in one state, with the reasons.
-func (a *app) printItems(ctx context.Context, id string, state wire.ItemState) (all []wire.TransferItem, err error) {
+func (a *app) printItems(ctx context.Context, t wire.Transfer, state wire.ItemState) (all []wire.TransferItem, err error) {
 	query := url.Values{"state": {string(state)}}
 	for {
 		var page wire.TransferItems
-		if err := a.show(ctx, http.MethodGet, transferPath(id, "/items?"+query.Encode()), nil, &page); err != nil {
+		if err := a.show(ctx, http.MethodGet, transferPath(t.ID, "/items?"+query.Encode()), nil, &page); err != nil {
 			return nil, err
 		}
 		all = append(all, page.Items...)
@@ -365,7 +380,7 @@ func (a *app) printItems(ctx context.Context, id string, state wire.ItemState) (
 				if item.Error != nil {
 					reason = item.Error.Message
 				}
-				say(a.out, "%s: %s: %s\n", string(state), printPlace(item.Source), reason)
+				say(a.out, "%s: %s: %s\n", string(state), printSource(t, item.Source), reason)
 			}
 		}
 		if page.Next == nil {
@@ -400,7 +415,7 @@ func (a *app) sayNewNames(ctx context.Context, t wire.Transfer) error {
 			if !isThere || item.Target == nil || nameOf(was) == nameOf(*item.Target) || nameOf(was) == "" { // a whole connection has none
 				continue
 			}
-			say(a.out, "new name: %s: it is at %s\n", printPlace(was), printPlace(*item.Target))
+			say(a.out, "new name: %s: it is at %s\n", printSource(t, was), printPlace(*item.Target))
 		}
 		if page.Next == nil {
 			return nil
@@ -410,6 +425,16 @@ func (a *app) sayNewNames(ctx context.Context, t wire.Transfer) error {
 }
 
 func nameOf(at wire.Location) string { return at.Path[strings.LastIndex(at.Path, "/")+1:] }
+
+// printSource is where something was before. Of what a page has handed over, only the path in there says anything to people.
+func printSource(t wire.Transfer, at wire.Location) string {
+	if id, isDrop := strings.CutPrefix(t.Origin, wire.DropOrigin); isDrop {
+		if _, path, isIn := strings.Cut(at.Path, "/"+id+"/"); isIn {
+			return toDisk(path)
+		}
+	}
+	return printPlace(at)
+}
 
 // printTarget is where a transfer puts things.
 func printTarget(t wire.Transfer) string {

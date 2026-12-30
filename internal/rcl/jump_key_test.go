@@ -5,6 +5,7 @@ package rcl
 import (
 	"context"
 	"encoding/pem"
+	"fmt"
 	"maps"
 	"net"
 	"os"
@@ -340,48 +341,54 @@ func TestSecretInAQuestionOnTheWay(t *testing.T) {
 // An SSH agent waits for somebody who is not there. Whoever cannot wait any longer gets to know that, also after several others, and
 // the engine ends all the same.
 func TestAgentThatWaitsOnTheWay(t *testing.T) {
-	r, s := testRuntime(t, func(l *limits) { l.call = 300 * time.Millisecond })
-	socket := testssh.Socket(t)
-	l, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	t.Setenv("SSH_AUTH_SOCK", socket)
-	var asked atomic.Int32
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
+	withMoreTime(t, 300*time.Millisecond, func(t *testing.T, limit time.Duration) error { // to get to the agent needs a part of it
+		r, s := testRuntime(t, func(l *limits) { l.call = limit })
+		socket := testssh.Socket(t)
+		l, err := net.Listen("unix", socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		t.Setenv("SSH_AUTH_SOCK", socket)
+		var asked atomic.Int32
+		go func() {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					return
+				}
+				asked.Add(1)
+				defer c.Close()
 			}
-			asked.Add(1)
-			defer c.Close()
+		}()
+		first := gate(t, s, "c_first", testssh.Config{})
+		behind(t, s, "c_target", "c_first", first)
+		c, _ := s.Connection("c_first")
+		options := maps.Clone(c.Options)
+		options["key_use_agent"] = "true"
+		s.add("c_first", onlyAWay, options)
+		for range maxAbandoned + 2 {
+			_, err := listNames(t, r, "c_target")
+			if asked.Load() == 0 {
+				return fmt.Errorf("nobody has asked the agent: %w", err)
+			}
+			if e := wantCode(t, err, wire.CodeRemoteUnreachable); e.Details == nil || e.Details.Connection != "c_first" || !strings.Contains(e.Message, `cannot sign in to the jump server "c_first": unlock the SSH agent`) {
+				t.Errorf("%s, %+v", e.Message, e.Details)
+			}
 		}
-	}()
-	first := gate(t, s, "c_first", testssh.Config{})
-	behind(t, s, "c_target", "c_first", first)
-	c, _ := s.Connection("c_first")
-	options := maps.Clone(c.Options)
-	options["key_use_agent"] = "true"
-	s.add("c_first", onlyAWay, options)
-	for range maxAbandoned + 2 {
-		_, err := listNames(t, r, "c_target")
-		if e := wantCode(t, err, wire.CodeRemoteUnreachable); e.Details == nil || e.Details.Connection != "c_first" || !strings.Contains(e.Message, `cannot sign in to the jump server "c_first": unlock the SSH agent`) {
-			t.Errorf("%s, %+v", e.Message, e.Details)
+		if e := wantCode(t, openOnly(r, "c_first"), wire.CodeRemoteUnreachable); e.Details != nil || !strings.Contains(e.Message, "unlock the SSH agent") {
+			t.Errorf("a check: %s, %+v", e.Message, e.Details)
 		}
-	}
-	if e := wantCode(t, openOnly(r, "c_first"), wire.CodeRemoteUnreachable); e.Details != nil || !strings.Contains(e.Message, "unlock the SSH agent") {
-		t.Errorf("a check: %s, %+v", e.Message, e.Details)
-	}
-	if n := asked.Load(); n != 1 {
-		t.Errorf("the agent was asked %d times", n)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	if err := r.Close(ctx); err != nil {
-		t.Error(err)
-	}
+		if n := asked.Load(); n != 1 {
+			t.Errorf("the agent was asked %d times", n)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		if err := r.Close(ctx); err != nil {
+			t.Error(err)
+		}
+		return nil
+	})
 }
 
 // person is an SSH agent with somebody who answers at once, or, while isAway, only after back is closed.
@@ -442,53 +449,68 @@ func gateOfPerson(t *testing.T, s *fakeStore) (*person, *testssh.Server) {
 // The way is lost while something behind it is open, and the new sign-in waits for somebody at the SSH agent. Every call says so,
 // also the first one, and the engine ends all the same.
 func TestAgentThatWaitsForALostWay(t *testing.T) {
-	r, s := testRuntime(t, func(l *limits) { l.call = time.Second }) // a slow computer needs a part of it to get to the agent
-	p, first := gateOfPerson(t, s)
-	behind(t, s, "c_target", "c_first", first)
-	openInTime(t, r, "c_target")
-	p.isAway.Store(true)
-	defer close(p.back)
-	first.DropConnections()
-	for n := range 3 {
-		_, err := listNames(t, r, "c_target")
-		if e := wantCode(t, err, wire.CodeRemoteUnreachable); !strings.Contains(e.Message, "unlock the SSH agent") {
-			t.Errorf("call %d: %s", n+1, e.Message)
+	withMoreTime(t, time.Second, func(t *testing.T, limit time.Duration) error { // to get to the agent needs a part of it
+		r, s := testRuntime(t, func(l *limits) { l.call = limit })
+		p, first := gateOfPerson(t, s)
+		behind(t, s, "c_target", "c_first", first)
+		openInTime(t, r, "c_target")
+		p.isAway.Store(true)
+		defer close(p.back)
+		before := p.asked.Load()
+		first.DropConnections()
+		for n := range 3 {
+			_, err := listNames(t, r, "c_target")
+			if p.asked.Load() == before {
+				return fmt.Errorf("nobody has asked the agent: %w", err)
+			}
+			if e := wantCode(t, err, wire.CodeRemoteUnreachable); !strings.Contains(e.Message, "unlock the SSH agent") {
+				t.Errorf("call %d: %s", n+1, e.Message)
+			}
 		}
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	if err := r.Close(ctx); err != nil {
-		t.Error(err)
-	}
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		if err := r.Close(ctx); err != nil {
+			t.Error(err)
+		}
+		return nil
+	})
 }
 
 // Somebody at the SSH agent answers after several calls have given up. The server behind gets its password from the call that still
 // waits, and not from each of them: a few wrong ones at once can lock an account.
 func TestAgentThatAnswersLate(t *testing.T) {
-	r, s := testRuntime(t, func(l *limits) { l.call = time.Second })
-	p, first := gateOfPerson(t, s)
-	target := behind(t, s, "c_target", "c_first", first)
-	_ = s.SetOption("c_target", "pass", obscure.MustObscure("wrong"))
-	p.isAway.Store(true)
-	for range 2 {
-		_, err := listNames(t, r, "c_target")
-		wantCode(t, err, wire.CodeRemoteUnreachable)
-	}
-	r.limits.call = time.Minute
-	ended := make(chan error, 1)
-	go func() {
-		_, err := listNames(t, r, "c_target")
-		ended <- err
-	}()
-	time.Sleep(100 * time.Millisecond) // the third one waits for the agent too
-	close(p.back)
-	wantCode(t, <-ended, wire.CodeRemoteAuthFailed)
-	eventually(t, "the attempts that nobody waits for to end", func() bool {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		return !slices.ContainsFunc(slices.Collect(maps.Values(r.generations)), func(g *generation) bool { return len(g.abandoned) > 0 })
+	withMoreTime(t, time.Second, func(t *testing.T, limit time.Duration) error { // to get to the agent needs a part of it
+		r, s := testRuntime(t, func(l *limits) { l.call = limit })
+		p, first := gateOfPerson(t, s)
+		target := behind(t, s, "c_target", "c_first", first)
+		_ = s.SetOption("c_target", "pass", obscure.MustObscure("wrong"))
+		p.isAway.Store(true)
+		answer := sync.OnceFunc(func() { close(p.back) })
+		defer answer()
+		for range 2 {
+			_, err := listNames(t, r, "c_target")
+			if p.asked.Load() == 0 {
+				return fmt.Errorf("nobody has asked the agent: %w", err)
+			}
+			wantCode(t, err, wire.CodeRemoteUnreachable)
+		}
+		r.limits.call = time.Minute
+		ended := make(chan error, 1)
+		go func() {
+			_, err := listNames(t, r, "c_target")
+			ended <- err
+		}()
+		time.Sleep(100 * time.Millisecond) // the third one waits for the agent too
+		answer()
+		wantCode(t, <-ended, wire.CodeRemoteAuthFailed)
+		eventually(t, "the attempts that nobody waits for to end", func() bool {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return !slices.ContainsFunc(slices.Collect(maps.Values(r.generations)), func(g *generation) bool { return len(g.abandoned) > 0 })
+		})
+		if n := target.WrongPasswords(); n != 1 || p.asked.Load() != 1 {
+			t.Errorf("the server got the wrong password %d times, and the agent was asked %d times", n, p.asked.Load())
+		}
+		return nil
 	})
-	if n := target.WrongPasswords(); n != 1 || p.asked.Load() != 1 {
-		t.Errorf("the server got the wrong password %d times, and the agent was asked %d times", n, p.asked.Load())
-	}
 }

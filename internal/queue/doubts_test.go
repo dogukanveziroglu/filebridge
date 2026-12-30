@@ -437,7 +437,7 @@ func TestDoubtsThatEnd(t *testing.T) {
 	})
 }
 
-// beforeNews, beforeMoves, beforeObjects, beforeVolumes, beforeChanges and beforeUses take the tables back to the version before each of these updates, the last one first.
+// beforeNews, beforeMoves, beforeObjects, beforeVolumes, beforeChanges, beforeUses and beforeOrigin take the tables back to the version before each of these updates, the last one first.
 var (
 	beforeNews  = []string{"ALTER TABLE trash DROP COLUMN news", "ALTER TABLE trash DROP COLUMN news_at", "ALTER TABLE trash DROP COLUMN news_after"}
 	beforeMoves = []string{
@@ -459,7 +459,8 @@ var (
 		"DROP INDEX transfers_by_volume", "ALTER TABLE transfers DROP COLUMN volume", "DROP INDEX items_by_change",
 		"ALTER TABLE items DROP COLUMN change", "ALTER TABLE uploads DROP COLUMN version",
 	}
-	beforeUses = []string{"DROP TABLE connection_uses"}
+	beforeUses   = []string{"DROP TABLE connection_uses"}
+	beforeOrigin = []string{"DROP INDEX transfers_by_origin", "ALTER TABLE transfers DROP COLUMN origin"}
 )
 
 // The database is from a version that could not delete anything for good, and in which only the items knew of a
@@ -478,7 +479,7 @@ func TestDoubtsAfterAnUpdate(t *testing.T) {
 		b.finish(b.restoreOne("k").ID)
 		b.prepare = func() {
 			b.prepare = nil
-			for _, statement := range slices.Concat(beforeUses, beforeChanges, beforeVolumes, beforeObjects, beforeMoves, beforeNews, []string{
+			for _, statement := range slices.Concat(beforeOrigin, beforeUses, beforeChanges, beforeVolumes, beforeObjects, beforeMoves, beforeNews, []string{
 				// The one before that. The update replaces these triggers.
 				"DROP TRIGGER items_added", "CREATE TRIGGER items_added AFTER INSERT ON items BEGIN SELECT 1; END",
 				"DROP TRIGGER items_changed", "CREATE TRIGGER items_changed AFTER INSERT ON items BEGIN SELECT 1; END",

@@ -74,15 +74,16 @@ func (t *Files) hideIn(ctx context.Context, s versioned, key, path string, r que
 		h.told.Phase = wire.ObjectsChecking
 	}
 	if r.To != "" {
-		return h.back(ctx)
+		err = h.back(ctx)
+	} else {
+		err = h.away(ctx)
 	}
-	err = h.away(ctx)
 	h.remember(err != nil && h.r.Begun && !errors.As(err, new(refusal)))
 	return err
 }
 
-// remember keeps what this engine knows about the requests of a deletion for the next call, if that has something to go on
-// with: whether it has sent all of them itself, and which ones had no answer.
+// remember keeps what this engine knows about the requests of a deletion or a way back for the next call, if that has something to
+// go on with: whether it has sent all of them itself, and which ones had no answer.
 func (h *hiding) remember(goesOn bool) {
 	h.files.mu.Lock()
 	defer h.files.mu.Unlock()
@@ -1030,8 +1031,9 @@ func (h *hiding) goesOn(ctx context.Context) {
 }
 
 // back brings everything back. Nobody waits for a request of the way back without an answer: nothing else ever gets the id of
-// a marker, and a late copy finds that its name is taken.
+// a marker, and a late copy finds that its name is taken, unless the server does not look at that. See awaitCopy.
 func (h *hiding) back(ctx context.Context) error {
+	h.item.isKnown = h.item.isKnown || !h.r.Begun
 	if err := h.load(); err != nil {
 		return err
 	}
@@ -1100,6 +1102,28 @@ func (t *Files) awaitDeletion(ctx context.Context, connection, path, meanwhile s
 	defer leave()
 	if t.canArrive(connection, last) {
 		return errCanArrive(meanwhile)
+	}
+	return nil
+}
+
+// idOfCopies is for Files.items, like idOfDeletion.
+func idOfCopies(connection, path string) string { return "copies\x00" + idOfName(connection, path) }
+
+// awaitCopy comes before a copy. It returns ErrAtWork as long as an earlier one without an answer can still arrive on a server that
+// would put it above whatever has the name by then: that can be what somebody has saved after everything was back. The earlier one
+// can be of another try, or of the engine before this one.
+func (h *hiding) awaitCopy(ctx context.Context) error {
+	if !h.s.hidesOthers() {
+		return nil
+	}
+	last, leave, err := h.files.take(ctx, idOfCopies(h.r.Connection, h.path))
+	if err != nil {
+		return err
+	}
+	defer leave()
+	last.isKnown = h.item.isKnown
+	if h.files.canArrive(h.r.Connection, last) {
+		return errCanArrive(whereAll(h.r))
 	}
 	return nil
 }
@@ -1402,8 +1426,18 @@ func (h *hiding) replaces(ctx context.Context, key string, from stored) (found b
 }
 
 func (h *hiding) copy(ctx context.Context, o *hidden, to string) (stored, error) {
+	if err := h.awaitCopy(ctx); err != nil {
+		return stored{}, err
+	}
 	// Nobody can write down the id of a copy in parts, because the parts of an entry in the trash never change.
-	return h.s.copy(ctx, o.from, to, func(string) error { return nil })
+	made, err := h.s.copy(ctx, o.from, to, func(string) error { return nil })
+	if isOnItsWay(err) && !errors.Is(err, queue.ErrExists) && !errors.As(err, new(notSent)) {
+		if last, leave, err := h.files.take(context.WithoutCancel(ctx), idOfCopies(h.r.Connection, h.path)); err == nil {
+			h.files.isLost(last)
+			leave()
+		}
+	}
+	return made, err
 }
 
 func (h *hiding) isSame(ctx context.Context, o *hidden, other stored) (bool, error) {

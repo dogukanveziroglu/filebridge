@@ -99,11 +99,11 @@ test('the user can choose what happens to a file with the same name, and the but
     'Replace it only if the new one is newer, or has another size at the same time: the old one goes to the trash',
   ])
   await user.click(screen.getByRole('menuitemradio', { name: /^Replace it:/ }))
-  expect(ruleButton().textContent).toBe('If a name exists: replace it (only with Copy)')
+  expect(ruleButton().textContent).toBe('If a name exists: replace it (only with "Copy to")')
   // The button that does it says so too.
   expect(copyButton().getAttribute('aria-description')).toBe('Replaces files that have the same name. The old ones go to the trash.')
   await choose(/^Replace it only/)
-  expect(ruleButton().textContent).toBe('If a name exists: replace it if newer (only with Copy)')
+  expect(ruleButton().textContent).toBe('If a name exists: replace it if newer (only with "Copy to")')
   expect(copyButton().getAttribute('aria-description')).toBe(
     'Replaces files of the same name that are older, or have the same time and another size. They go to the trash.',
   )
@@ -201,7 +201,7 @@ test('the choice to replace ends with the page', async () => {
   // It lasts as long as the page, also for the next copy.
   await copySite()
   await work(1)
-  expect(ruleButton().textContent).toBe('If a name exists: replace it (only with Copy)')
+  expect(ruleButton().textContent).toBe('If a name exists: replace it (only with "Copy to")')
   expect(sessionStorage).not.toHaveLength(0)
   expect(JSON.stringify([sessionStorage, localStorage])).not.toMatch(/replace|update/)
   unmount()
@@ -290,7 +290,7 @@ test('the button speaks of the copy that can come next, also while somebody look
   await row('Right', 'photos')
   act(() => pane('Right').getByRole('grid').focus())
   await choose(/^Replace it:/)
-  expect(ruleButton().textContent).toBe('If a name exists: replace it (only with Copy)')
+  expect(ruleButton().textContent).toBe('If a name exists: replace it (only with "Copy to")')
   await user.click(ruleButton())
   expect(screen.getByRole('menuitemradio', { name: /^Replace it:/ }).getAttribute('aria-checked')).toBe('true')
   await user.keyboard('{Escape}')
