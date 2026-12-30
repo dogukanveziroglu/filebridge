@@ -47,13 +47,20 @@ func (t *Files) Mark(ctx context.Context, u queue.Upload) error {
 			}
 			// If this is not the first try, others have seen the name and can have given it to something else, and most targets cannot be
 			// asked to write only into a new file. So nothing is written over what has the name.
-			last, err := holder(ctx, to, name)
-			isThere := false
-			if err == nil && last != nil {
-				isThere, err = keepMarker(ctx, to, last)
+			write := func() error {
+				last, err := holder(ctx, to, name)
+				isThere := false
+				if err == nil && last != nil {
+					isThere, err = keepMarker(ctx, to, last)
+				}
+				if err == nil && !isThere {
+					_, err = newFiles(to, "", 0, i).Put(ctx, strings.NewReader(markText), newMarker(name))
+				}
+				return err
 			}
-			if err == nil && !isThere {
-				_, err = newFiles(to, "", 0, i).Put(ctx, strings.NewReader(markText), newMarker(name))
+			err := write()
+			if errors.Is(err, queue.ErrExists) { // since the look: the request of an earlier try whose answer was lost can come at any moment
+				err = write()
 			}
 			if err != nil {
 				return err

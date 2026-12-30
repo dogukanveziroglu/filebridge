@@ -89,9 +89,10 @@ type erasingOnSFTP struct {
 	closeErr error
 	trash    atomic.Pointer[onServer] // what the folder of the operation has to look like since then
 
-	tested  sync.Once // see testServer
-	testErr error
-	owner   *uint32 // of what this account makes, or nil if that could not be tried
+	testing  sync.Mutex // see testServer
+	isTested bool
+	testErr  error
+	owner    *uint32 // of what this account makes, or nil if that could not be tried
 }
 
 // ask sends one request, unless the call has ended. A lost connection ends the call.
@@ -295,10 +296,15 @@ func (s *erasingOnSFTP) erase(t queue.Erased) {
 		return
 	}
 	e := &thingOnSFTP{
-		erasingOnSFTP: s, thing: t, place: s.at(path), shown: path, work: s.at(below(s.folder, "fb-"+t.ID+".partial")),
-		stuck: make(map[string]bool),
+		erasingOnSFTP: s, thing: t, place: s.at(path), shown: path, stuck: make(map[string]bool),
+		works: [2]string{s.at(below(s.folder, "fb-"+t.ID+".partial")), s.at(below(s.folder, "fb-"+t.ID+"-2.partial"))},
 	}
 	isThere, err := e.run()
+	for try := 1; err != nil && e.isDisturbed.Load() && try < mostTries; try++ {
+		e.isDisturbed.Store(false)
+		e.remains, e.next, e.stuck = rcl.Remains{}, nil, make(map[string]bool)
+		isThere, err = e.run()
+	}
 	if err != nil {
 		e.areStillThere() // if all of the trash has gone away meanwhile, that is no reason about this thing
 	}
@@ -313,11 +319,20 @@ type thingOnSFTP struct {
 	thing queue.Erased
 	place string
 	shown string // the place as people write it
-	work  string // the folder beside it in which its folders are emptied
+	work  string // the folder beside it in which its folders are emptied, one of works
+	// works are two names, because the server can do what an earlier call has asked for at any moment, if the connection was lost before
+	// the answer. So where that one has worked, this one only takes away what is left, and gives its own folder the other name. Nothing
+	// that comes late gets into that, or takes it away.
+	works [2]string
 
 	remains rcl.Remains
 	partly  atomic.Bool  // something of it is gone or has another place
 	names   atomic.Int64 // that this call has used in work
+	// isDisturbed says that a request of an earlier call has just made work or taken it away. That is over then, so this call begins again,
+	// as the next one would.
+	isDisturbed atomic.Bool
+	// hasVanished says that something was not at its place any more, and that this call has not deleted it.
+	hasVanished atomic.Bool
 
 	mu    sync.Mutex
 	next  []folderInWork
@@ -337,30 +352,40 @@ func (e *thingOnSFTP) newName() string { return fmt.Sprintf("fb-%s-%d", e.call, 
 // this thing alone.
 func (e *thingOnSFTP) run() (isThere bool, err error) {
 	found, err := e.look(e.place)
-	var work *onServer
+	var works [len(e.works)]*onServer
 	if err == nil && e.thing.Kind != wire.File { // which never had anything there
-		work, err = e.look(e.work)
+		var errs [len(e.works)]error
+		sideBySide(len(works), len(works), func(i int) { works[i], errs[i] = e.look(e.works[i]) })
+		err = cmp.Or(errs[0], errs[1])
 	}
+	hasWork := works[0] != nil || works[1] != nil
 	switch {
 	case e.Ask:
-		if err == nil && found != nil && work.isFolder() {
-			e.putAway()
+		for i, work := range works {
+			if e.work = e.works[i]; err == nil && found != nil && work.isFolder() {
+				e.wasUsed()
+				e.putAway()
+			}
 		}
-		if err != nil || found != nil || work != nil || !e.hasNoLink(e.place) {
+		if err != nil || found != nil || hasWork || !e.hasNoLink(e.place) {
 			return true, nil // or nobody can say, and then the next call finds out
 		}
 		return e.confirm() != nil, nil
 	case err != nil:
 		return true, err
 	}
-	if work != nil {
-		if !e.begins(e.thing.Name) {
-			return true, nil
-		}
-		if found, err = e.goOn(work, found); err != nil {
-			return true, err
+	if hasWork && !e.begins(e.thing.Name) {
+		return true, nil
+	}
+	for i, work := range works {
+		if e.work = e.works[i]; work != nil {
+			e.wasUsed()
+			if found, err = e.goOn(work, found); err != nil {
+				return true, err
+			}
 		}
 	}
+	e.work = e.unused()
 	if found == nil && e.hasNoLink(e.place) {
 		return false, e.confirm()
 	}
@@ -400,6 +425,7 @@ func (e *thingOnSFTP) run() (isThere bool, err error) {
 			e.rests(e.thing.Name)
 		}
 		if !found.isFolder() {
+			e.isDisturbed.Store(found == nil && !e.partly.Load()) // it has just come back to its place, see makeRoom
 			return true, errOther(e.thing.Name)
 		}
 		if err := e.prepare(); err != nil {
@@ -409,12 +435,34 @@ func (e *thingOnSFTP) run() (isThere bool, err error) {
 			return true, nil
 		}
 		e.takeFolder(e.place, e.shown, folder.mode)
-		e.emptyWork(false)
+		e.emptyWork(false, false)
 	}
 	if err := e.remains.Err(); err != nil {
 		return true, err
 	}
 	return false, e.confirm()
+}
+
+// wasUsed notes that an earlier call has worked in work.
+func (e *thingOnSFTP) wasUsed() {
+	e.files.mu.Lock()
+	defer e.files.mu.Unlock()
+	last := e.files.items[idOfName(e.Folder.Connection, e.folder)] // which this call has reserved
+	if last.works == nil {
+		last.works = make(map[string]time.Time)
+	}
+	last.works[e.work] = time.Now()
+}
+
+// unused returns the name for work that no earlier call has used, or not for the longest time.
+func (e *thingOnSFTP) unused() string {
+	e.files.mu.Lock()
+	defer e.files.mu.Unlock()
+	last := e.files.items[idOfName(e.Folder.Connection, e.folder)]
+	if last.works[e.works[1]].Before(last.works[e.works[0]]) {
+		return e.works[1]
+	}
+	return e.works[0]
 }
 
 // putAway removes work if the last call was interrupted before anything of the thing has got there. Then the thing is
@@ -445,12 +493,13 @@ func (e *thingOnSFTP) putAway() {
 
 // goOn deletes what an earlier call has left in work, and returns what is at the place of the thing then.
 func (e *thingOnSFTP) goOn(work, found *onServer) (*onServer, error) {
-	errTaken := wire.Errorf(wire.CodeChanged, "something else has the name %q, which the engine needs to delete the folder", nameOf(e.work))
+	e.hasVanished.Store(false)
 	if !work.isFolder() {
-		return found, errTaken
+		return found, errTaken(e.work)
 	}
 	entries, _, err := e.list(e.work, listFor)
 	if err != nil {
+		e.isDisturbed.Store(errors.Is(err, os.ErrNotExist))
 		return found, err
 	}
 	hasMoved := false
@@ -462,13 +511,16 @@ func (e *thingOnSFTP) goOn(work, found *onServer) (*onServer, error) {
 		case parts != nil:
 			hasMoved = hasMoved || parts[1] != "link"
 		case found != nil:
-			return found, errTaken
+			e.isDisturbed.Store(true) // that was before the look at work, see makeRoom
+			return found, errTaken(e.work)
 		case !e.areStillThere():
 			return found, nil
 		default:
 			// It is the thing itself, see makeRoom.
 			e.partly.Store(true)
 			if err := e.ask(func() error { return e.c.Rename(e.work, e.place) }); err != nil {
+				left, lookErr := e.look(e.work)
+				e.isDisturbed.Store(lookErr == nil && left == nil)
 				return found, err
 			}
 			return e.look(e.place)
@@ -479,20 +531,29 @@ func (e *thingOnSFTP) goOn(work, found *onServer) (*onServer, error) {
 	}
 	for _, check := range []func() error{e.closeTrash, e.testServer, e.closeWork} {
 		if err := check(); err != nil {
+			if hasMoved { // what was in work has gone away with it, and no request of the engine does that
+				e.isDisturbed.Store(false)
+			}
 			return found, err
 		}
 	}
 	for _, at := range tests { // or they would get a number, and the next call would take them for the thing
 		_ = e.removeTest(at)
 	}
-	e.emptyWork(true)
+	e.emptyWork(true, !hasMoved)
 	if err := e.remains.Err(); err != nil {
 		return found, err
 	}
-	if hasMoved && found != nil {
-		return found, errOther(e.thing.Name)
+	if hasMoved && found != nil { // before the look at work, and it can have got there since
+		if found, err = e.look(e.place); err == nil && found != nil {
+			err = errOther(e.thing.Name)
+		}
 	}
-	return found, nil
+	return found, err
+}
+
+func errTaken(work string) error {
+	return wire.Errorf(wire.CodeChanged, "something else has the name %q, which the engine needs to delete the folder", nameOf(work))
 }
 
 // confirm returns nil only if nothing is at the place, and if the folder of the trash is seen after that.
@@ -500,7 +561,19 @@ func (e *thingOnSFTP) goOn(work, found *onServer) (*onServer, error) {
 func (e *thingOnSFTP) confirm() error {
 	left, err := e.look(e.place)
 	if err == nil && left != nil {
+		e.isDisturbed.Store(!e.partly.Load()) // nothing was there, so it can be the thing after all, see makeRoom
 		err = errOther(e.thing.Name)
+	}
+	if err == nil && e.hasVanished.Load() && e.thing.Kind != wire.File { // perhaps into the place of work, see makeRoom
+		for _, at := range e.works {
+			if left, err = e.look(at); err == nil && left != nil {
+				e.isDisturbed.Store(true)
+				err = errTaken(at)
+			}
+			if err != nil {
+				return err
+			}
+		}
 	}
 	if err == nil {
 		e.areStillThere()
@@ -546,6 +619,7 @@ func (e *thingOnSFTP) takeFile(at, shown string) (folder *onServer, isGone, hasD
 	case found.isFolder():
 		return found, false, false
 	case found == nil && (errors.Is(refusal, os.ErrNotExist) || e.hasNoLink(at)):
+		e.hasVanished.Store(true)
 		return nil, true, false
 	default:
 		e.stays(at, shown, refusal)
@@ -564,6 +638,7 @@ func (e *thingOnSFTP) takeFolder(at, shown string, mode os.FileMode) bool {
 		return true
 	case errors.Is(err, os.ErrPermission), errors.Is(err, os.ErrNotExist):
 		if found, lookErr := e.look(at); lookErr == nil && found == nil {
+			e.hasVanished.Store(true)
 			return true
 		}
 		e.stays(at, shown, err)
@@ -590,6 +665,7 @@ func (e *thingOnSFTP) moveToWork(at, shown string, mode os.FileMode) bool {
 	}
 	if err != nil {
 		if found, lookErr := e.look(at); lookErr == nil && found == nil {
+			e.hasVanished.Store(true)
 			return true
 		}
 		e.stays(at, shown, whyNotMoved(err))
@@ -691,7 +767,14 @@ func (e *thingOnSFTP) makeWork() error {
 		return nil
 	}
 	hint := ""
-	if !errors.Is(err, os.ErrPermission) {
+	isThere := func() bool { // neither of them was before
+		e.isDisturbed.Store(slices.ContainsFunc(e.works[:], func(at string) bool {
+			work, lookErr := e.look(at)
+			return lookErr == nil && work != nil
+		}))
+		return e.isDisturbed.Load()
+	}
+	if !isThere() && !errors.Is(err, os.ErrPermission) {
 		hint = "; perhaps its disk is full"
 		if _, isOpenSSH := e.hasReadlink(); isOpenSSH {
 			if err := e.findDisk(); err != nil {
@@ -699,6 +782,7 @@ func (e *thingOnSFTP) makeWork() error {
 			}
 			for range mostTries {
 				if !e.makeRoom() {
+					isThere() // also the thing itself, if a request of an earlier makeRoom has just come
 					break
 				}
 				if err = e.ask(makeIt); err == nil {
@@ -764,16 +848,26 @@ func (s *erasingOnSFTP) hasReadlink() (works, isOpenSSH bool) {
 
 // testServer finds out in work, once for the call, whether folders can be deleted on this server.
 func (e *thingOnSFTP) testServer() error {
-	e.tested.Do(func() {
-		var tests sync.WaitGroup
-		var rmdirErr error
-		tests.Go(func() { rmdirErr = e.testRmdir() })
-		e.testErr = e.testLinks()
-		tests.Wait()
-		if e.testErr == nil {
-			e.testErr = rmdirErr
+	e.testing.Lock()
+	defer e.testing.Unlock()
+	if e.isTested {
+		return e.testErr
+	}
+	var tests sync.WaitGroup
+	var rmdirErr error
+	tests.Go(func() { rmdirErr = e.testRmdir() })
+	e.testErr = e.testLinks()
+	tests.Wait()
+	if e.testErr == nil {
+		e.testErr = rmdirErr
+	}
+	if e.testErr != nil {
+		if work, err := e.look(e.work); err == nil && work == nil { // which says nothing about the server
+			e.isDisturbed.Store(true)
+			return e.testErr
 		}
-	})
+	}
+	e.isTested = true
 	return e.testErr
 }
 
@@ -794,6 +888,9 @@ func (e *thingOnSFTP) testLinks() error {
 	if found != nil {
 		works = found.Kind == wire.Link
 		err = e.ask(func() error { return rcl.RemoveOnSFTP(e.c, at) })
+		if errors.Is(err, os.ErrNotExist) { // the request of an earlier call has just taken it away
+			err = nil
+		}
 	} else { // SFTPGo makes no links, and neither does a disk with FAT
 		works, _ = e.hasReadlink()
 	}
@@ -844,6 +941,7 @@ func (e *thingOnSFTP) closeWork() error {
 	case err != nil:
 		return err
 	case !work.isFolder():
+		e.isDisturbed.Store(work == nil)
 		return wire.Errorf(wire.CodeChanged, "somebody has taken the folder %q in the trash away, which is needed to delete a folder", nameOf(e.work))
 	}
 	err = e.ask(func() error { return e.c.Chmod(e.work, 0o700) })
@@ -873,8 +971,8 @@ func (e *thingOnSFTP) removeWork() error {
 }
 
 // emptyWork deletes everything in work, and work itself. If something stays, remains has the reason. isRest says
-// that there can be something from an earlier call.
-func (e *thingOnSFTP) emptyWork(isRest bool) {
+// that there can be something from an earlier call, and isEmpty that nothing was in it at the last look then.
+func (e *thingOnSFTP) emptyWork(isRest, isEmpty bool) {
 	// Only this file gives such names, and nobody else can see them. So if there is another one, somebody has put
 	// another folder in the place of work, or a link to one, and nothing there may be touched.
 	isOther := func(info os.FileInfo) bool {
@@ -893,11 +991,18 @@ func (e *thingOnSFTP) emptyWork(isRest bool) {
 		if refusal == nil {
 			return
 		}
+		// If nothing was left in it, an earlier request to remove it has come just now.
+		isDone := isEmpty && !e.hasVanished.Load()
 		if errors.Is(refusal, rcl.ErrMoved) {
-			e.remains.Add(e.shown, refusal)
+			if !isDone {
+				e.remains.Add(e.shown, refusal)
+			}
 			return
 		}
 		entries, isAll, err := e.list(e.work, patience)
+		if isDone && errors.Is(err, os.ErrNotExist) {
+			return
+		}
 		if err != nil {
 			e.stays(e.work, e.shown, err)
 			return
@@ -920,6 +1025,7 @@ func (e *thingOnSFTP) emptyWork(isRest bool) {
 					e.keep(folderInWork{name, e.shown}, nil)
 				}
 			})
+			isEmpty = isRest && isAll
 		}
 	}
 }
@@ -951,6 +1057,7 @@ func (e *thingOnSFTP) empty(f folderInWork) {
 			if found, lookErr := e.look(at); lookErr != nil || found != nil {
 				e.keep(f, err)
 			}
+			e.hasVanished.Store(true)
 			return
 		}
 		rest := withoutThem(entries, stays)
@@ -989,6 +1096,7 @@ func (e *thingOnSFTP) empty(f folderInWork) {
 			return
 		}
 		if found, lookErr := e.look(at); lookErr == nil && found == nil {
+			e.hasVanished.Store(true)
 			return
 		}
 	}

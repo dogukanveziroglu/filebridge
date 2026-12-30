@@ -127,7 +127,10 @@ func (s *ftpSession) prove() error {
 	}
 	if s.isVsftpd {
 		s.listings = []string{rcl.FTPAll}
-		return s.tryRMD(nil)
+		if err = s.tryRMD(nil); isAboutTry(err) {
+			err = s.tryRMD(nil)
+		}
+		return err
 	}
 	s.listings = []string{rcl.FTPFacts, rcl.FTPAll} // the first one can leave out links that lead nowhere
 	has, isOff := s.HasFacts()
@@ -144,7 +147,18 @@ func (s *ftpSession) prove() error {
 		return wire.Errorf(wire.CodeCannotErase, "filebridge knows only of vsftpd, ProFTPD and Pure-FTPd how they delete, and this is another FTP server, so everything stays; delete it on the server, and take it off the list")
 	}
 	s.number = list.number // of a real folder, or tryRMD returns an error
-	return s.tryRMD(list.entries)
+	if err = s.tryRMD(list.entries); isAboutTry(err) {
+		if list, err = s.look(s.base, rcl.FTPFacts); err == nil {
+			err = s.tryRMD(list.entries)
+		}
+	}
+	return err
+}
+
+// isAboutTry reports whether an answer in tryRMD was not as it should be. Then it is done once more: if the connection of an earlier call
+// was lost, the server can still do what that has asked for, with the same folders and at just this moment.
+func isAboutTry(err error) bool {
+	return wire.CodeOf(err) == wire.CodeCannotErase || errors.As(err, new(queue.AfterAChange))
 }
 
 // ftpTry is the name of the folder of tryRMD, and of the one in it.
@@ -581,17 +595,30 @@ type ftpThing struct {
 	tried, isDeleted bool
 	// wasCleared says that this call has emptied the work folder of an earlier one.
 	wasCleared bool
-	wasMoved   bool     // it is in the work folder, or was, perhaps only a part of it
-	hasLess    bool     // isLink has deleted a folder of it
-	ends       []string // where isLink has found no folder, or has deleted it, so nothing is further below
-	stays      int      // how many files and folders cannot be deleted
-	why        error    // the reason for the first of them
+	// hasBegunAgain is about a request of an earlier call that comes late, see beginAgain.
+	hasBegunAgain bool
+	wasMoved      bool     // it is in the work folder, or was, perhaps only a part of it
+	hasLess       bool     // isLink has deleted a folder of it
+	ends          []string // where isLink has found no folder, or has deleted it, so nothing is further below
+	stays         int      // how many files and folders cannot be deleted
+	why           error    // the reason for the first of them
 }
 
 func (t *ftpThing) stay(why error) {
 	if t.stays++; t.why == nil {
 		t.why = why
 	}
+}
+
+// beginAgain is called if the work folder is not as this call has left it. The server can do what an earlier call has asked for at any
+// moment, if the connection was lost before the answer: make the folder, take it away, or move the thing there. So the next look goes on
+// with the thing, but only once.
+func (t *ftpThing) beginAgain() bool {
+	if t.hasBegunAgain {
+		return false
+	}
+	t.hasBegunAgain, t.tried, t.wasCleared = true, false, false
+	return true
 }
 
 func (t *ftpThing) reason() error {
@@ -1148,6 +1175,11 @@ func (e *ftpErase) whole(ctx context.Context, t *ftpThing) error {
 		t.tried = false
 		return e.clear(ctx, t)
 	case isThere, !made.IsDone():
+		if !isThere {
+			if answers, err = e.Send("RNFR "+t.work, "RNTO "+t.work); err != nil || hasName(answers[0]) && t.beginAgain() {
+				return err
+			}
+		}
 		t.stay(wire.Errorf(made.CodeOr(wire.CodeRemoteDenied), "the server refuses to make a folder beside %q, which is needed to delete it: %s", e.name(t.path), made))
 		return nil
 	}
@@ -1168,9 +1200,13 @@ func (e *ftpErase) whole(ctx context.Context, t *ftpThing) error {
 		return err
 	}
 	if !answers[2].IsDone() {
-		t.stay(e.cannotMove(t.path, answers[1], answers[2]))
-		_, err := e.Send("RMD " + t.work)
-		return err
+		why := e.cannotMove(t.path, answers[1], answers[2])
+		answers, err := e.Send("RNFR "+t.work, "RNTO "+t.work, "RMD "+t.work)
+		if err != nil || (!hasName(answers[0]) || !answers[2].IsDone()) && t.beginAgain() { // it is gone, or has something in it
+			return err
+		}
+		t.stay(why)
+		return nil
 	}
 	t.wasMoved = true
 	if err := e.remove(ctx, t, t.work); err != nil {
@@ -1189,7 +1225,21 @@ func (e *ftpErase) clear(ctx context.Context, t *ftpThing) error {
 	if err := e.closeTrash(); err != nil {
 		return err
 	}
+	before := t.stays
 	full, err := e.take(ctx, []ftpItem{{t, t.work, true}}) // somebody can have put a link there
+	if err == nil && (len(full) > 0 || t.stays > before) {
+		// vsftpd says the same of a folder with something in it and of one that is not there.
+		answers, err := e.Send("RNFR "+t.work, "RNTO "+t.work)
+		if err != nil {
+			return err
+		}
+		if !hasName(answers[0]) && t.beginAgain() {
+			if t.stays = before; before == 0 {
+				t.why = nil
+			}
+			return nil
+		}
+	}
 	if err == nil && len(full) > 0 {
 		err = e.empty(ctx, t)
 	}
