@@ -9,11 +9,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
+	"github.com/dogukanveziroglu/filebridge/internal/testaccess"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
+	"github.com/rclone/rclone/backend/local"
 	"golang.org/x/sys/windows"
 )
 
@@ -175,15 +178,14 @@ func TestJunctions(t *testing.T) {
 func TestAccessOfAReplacedFile(t *testing.T) {
 	icacls := func(path string, args ...string) {
 		t.Helper()
-		if out, err := exec.Command("icacls", append([]string{path}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("icacls %s %q: %v\n%s", path, args, err, out)
+		if err := testaccess.Icacls(path, args...); err != nil {
+			t.Fatal(err)
 		}
 	}
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
-	if err != nil {
+	if err := testaccess.LikePeople(); err != nil {
 		t.Fatal(err)
 	}
-	me := "*" + user.User.Sid.String()
+	me := testaccess.Me()
 	accessOf := func(name string) string {
 		t.Helper()
 		file, list, err := accessTo(name, 0)
@@ -220,6 +222,77 @@ func TestAccessOfAReplacedFile(t *testing.T) {
 	if err := takeAccess(filepath.Join(t.TempDir(), "new"), filepath.Join(t.TempDir(), "gone")); err != nil {
 		t.Errorf("without an old file: %v", err)
 	}
+
+	// Whoever may only read a file can replace it all the same if the folder is theirs.
+	r, s := testRuntime(t, nil)
+	folder := t.TempDir()
+	write(t, folder, "old")
+	icacls(filepath.Join(folder, "old"), "/inheritance:r", "/grant:r", me+":R")
+	icacls(filepath.Join(folder, "old"), "/remove:g", "*S-1-5-32-544") // the administrators, or one of them could still do everything
+	if f, err := os.OpenFile(filepath.Join(folder, "old"), os.O_RDWR, 0); err == nil {
+		_ = f.Close()
+		t.Fatal("the file can still be written")
+	}
+	_ = s.Add(store.Connection{ID: "c_disk", Type: "local", Root: folder})
+	at := time.Date(2020, 1, 2, 3, 4, 5, 6700, time.UTC)
+	err := r.Use(t.Context(), []string{"c_disk"}, func(ctx context.Context, b []*Backend) error {
+		made, _, _, err := b[0].putOnDisk(ctx, b[0].Fs.(*local.Fs), NewFile{Name: "new", Replaces: "old", Time: at, Size: 3, Content: strings.NewReader("new")})
+		if err != nil {
+			return err
+		}
+		if !made.ModTime().Equal(at) {
+			t.Errorf("the time is %v, want %v", made.ModTime(), at)
+		}
+		return b[0].Flush("new")
+	})
+	if err != nil {
+		t.Errorf("a file that may only be read: %v", err)
+	}
+	if got, want := accessOf(filepath.Join(folder, "new")), accessOf(filepath.Join(folder, "old")); !sameAccess(got, want) {
+		t.Errorf("the new file has %s, want %s", got, want)
+	}
+	if content, err := os.ReadFile(filepath.Join(folder, "new")); string(content) != "new" {
+		t.Errorf("it has %q, %v", content, err)
+	}
+}
+
+// A list of the disk does not show the short names, so nothing on this computer counts as something else because of one.
+func TestShortNamesOfWindows(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	folder := t.TempDir()
+	write(t, folder, "long name.txt", "long folder/", "long folder/a", "OWN~1.TXT")
+	short := func(name string) string {
+		t.Helper()
+		var found windows.Win32finddata
+		path, _ := windows.UTF16PtrFromString(filepath.Join(folder, name))
+		search, err := windows.FindFirstFile(path, &found)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = windows.FindClose(search)
+		return windows.UTF16ToString(found.AlternateFileName[:])
+	}
+	file, dir := short("long name.txt"), short("long folder")
+	if file == "" || dir == "" {
+		t.Skip("this disk makes no short names")
+	}
+	_ = s.Add(store.Connection{ID: "c_disk", Type: "local", Root: folder})
+	err := r.Use(t.Context(), []string{"c_disk"}, func(ctx context.Context, b []*Backend) error {
+		for path, want := range map[string]string{file: "long name.txt", strings.ToLower(file): "long name.txt", dir: "long folder"} {
+			if entry, err := b[0].Look(ctx, path); wire.CodeOf(err) != wire.CodeBadRequest || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: got %+v, %v; want an error with %q", path, entry, err, want)
+			}
+		}
+		for _, path := range []string{"long name.txt", "LONG NAME.TXT", "long folder", dir + "/a", "OWN~1.TXT", "own~1.txt"} {
+			if entry, err := b[0].Look(ctx, path); err != nil {
+				t.Errorf("%s: got %+v, %v", path, entry, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Error(err)
+	}
 }
 
 // Windows looks up the number of a file only when somebody asks for it.
@@ -238,5 +311,45 @@ func TestFolderThatIsExchangedWhileItIsRead(t *testing.T) {
 	}
 	if after, err := os.Stat(folder); err != nil || os.SameFile(before, after) {
 		t.Errorf("another folder counts as the same one: %v", err)
+	}
+}
+
+// If the computer with a shared folder does not answer, nobody knows what is there. A deletion or a copy waits then, and does not end with "it does not
+// exist".
+func TestNothingIsMissingBehindASilentComputer(t *testing.T) {
+	r, _ := runtimeWithLog(t, t.Output(), nil)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(`\\filebridge-nobody-has-this-name\share`, link); err != nil {
+		t.Skip(err)
+	}
+	if _, err := os.Lstat(filepath.Join(link, "a.txt")); !errors.Is(err, windowsBadNetPath) || !errors.Is(err, os.ErrNotExist) {
+		t.Skipf("the system says something else here: %v", err)
+	}
+	place, err := r.OnDrive(wire.Location{Connection: wire.LocalID, Path: here(link) + "/a.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = r.UseSoon(t.Context(), place.Connection, func(ctx context.Context, b *Backend) error {
+		for what, ask := range map[string]func() error{
+			"Look":        func() error { _, err := b.Look(ctx, place.Path); return err },
+			"LookAtSelf":  func() error { _, _, err := b.LookAtSelf(ctx, place.Path, false); return err },
+			"Has":         func() error { _, err := b.Has(ctx, place.Path); return err },
+			"Find":        func() error { _, _, err := b.Find(ctx, place.Path); return err },
+			"IsLink":      func() error { _, err := b.IsLink(ctx, place.Path, ""); return err },
+			"Mount":       func() error { _, err := b.Mount(place.Path); return err },
+			"CheckFolder": func() error { return b.CheckFolder(ctx, place.Path) },
+			"OpenTrash": func() error {
+				_, err := b.OpenTrash(place.Path+"/.filebridge-trash/2026-12-31_100000_abc", 2)
+				return err
+			},
+		} {
+			if err := ask(); err == nil || wire.CodeOf(err) == wire.CodePathNotFound || b.CodeOf(err) == wire.CodePathNotFound {
+				t.Errorf("%s: %v", what, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Error(err)
 	}
 }

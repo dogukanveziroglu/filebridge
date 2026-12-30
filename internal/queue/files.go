@@ -598,4 +598,7 @@ type Names struct {
 	// writes "AC／DC" in the first way and the next one in the second, and without this the
 	// copy would get another name, with a quote sign in it.
 	Slash string
+	// ShortNames is true on a disk of Windows, where something can also be found under a short name that no list shows, such as LONGNA~1.
+	// Look and MakeFolder say bad_request for one.
+	ShortNames bool
 }

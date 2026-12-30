@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -411,11 +412,15 @@ func TestRenameWithoutTheCall(t *testing.T) {
 			}
 		}
 	}
+	intoItself := syscall.EINVAL
+	if runtime.GOOS == "windows" {
+		intoItself = 87 // ERROR_INVALID_PARAMETER
+	}
 	for from, want := range map[string]struct {
 		to  string
 		err error
 	}{
-		"gone": {"new", os.ErrNotExist}, "from": {"gone/new", os.ErrNotExist}, "folder": {"folder/new", syscall.EINVAL},
+		"gone": {"new", os.ErrNotExist}, "from": {"gone/new", os.ErrNotExist}, "folder": {"folder/new", intoItself},
 	} {
 		if err := rename(from, want.to); !errors.Is(err, want.err) {
 			t.Errorf("%s to %s: got error %v, want %v", from, want.to, err, want.err)
@@ -522,14 +527,42 @@ func TestLookWhileAFileIsReplaced(t *testing.T) {
 		return nil
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A name that no list shows counts as none. TestShortNamesOfWindows tries it with real ones.
+func TestLookAtAShortName(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	dir := t.TempDir()
+	write(t, dir, "long name.txt", "LONGNA~1.TXT")
+	_ = s.Add(store.Connection{ID: "c_disk", Type: "local", Root: dir})
+	was := lookForLongName
+	defer func() { lookForLongName = was }()
+	lookForLongName = func(path string) string {
+		if filepath.Base(path) == "LONGNA~1.TXT" {
+			return "long name.txt"
+		}
+		return ""
+	}
+	err := r.Use(t.Context(), []string{"c_disk"}, func(ctx context.Context, b []*Backend) error {
+		if e, err := b[0].Look(ctx, "LONGNA~1.TXT"); wire.CodeOf(err) != wire.CodeBadRequest || !errors.As(err, new(ShortName)) || !strings.Contains(err.Error(), `"LONGNA~1.TXT" is the short name that Windows has given to "long name.txt"`) {
+			t.Errorf("got %+v, %v", e, err)
+		}
+		if _, err := b[0].Look(ctx, "long name.txt"); err != nil {
+			t.Error(err)
+		}
+		return nil
+	})
+	if err != nil {
 		t.Error(err)
 	}
 }
 
 // Nobody may look at what the links lead to, but they can be moved and deleted all the same.
 func TestLookAtLinksToDeniedFiles(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("no folder is closed for root")
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("no folder is closed for root, and on Windows a mode closes none")
 	}
 	r, s := testRuntime(t, nil)
 	dir := t.TempDir()

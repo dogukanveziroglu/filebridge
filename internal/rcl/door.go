@@ -3,6 +3,7 @@ package rcl
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -246,7 +247,7 @@ func (b *Backend) Has(ctx context.Context, path string) (bool, error) {
 	switch f := b.Fs.(type) {
 	case *local.Fs:
 		_, err := os.Lstat(pathOnDisk(f, path))
-		if errors.Is(err, os.ErrNotExist) {
+		if isMissing(err) {
 			return false, nil
 		}
 		return err == nil, err
@@ -374,13 +375,16 @@ func lookOnDisk(f *local.Fs, path, name string) (wire.Entry, error) {
 		}
 	}
 	switch {
-	case errors.Is(err, os.ErrNotExist) && strings.HasSuffix(name, fs.LinkSuffix) && isOn(f, "TranslateSymlinks"):
+	case isMissing(err) && strings.HasSuffix(name, fs.LinkSuffix) && isOn(f, "TranslateSymlinks"):
 		return wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "%q stands for a link, which can only be read and copied while the option links of the connection is on", shown(f, path))
 	case isTooLong(err): // nothing new can get that name either, and a volume has to say so
 		return wire.Entry{}, wire.Errorf(wire.CodePathNotFound, "%q does not exist: %w", shown(f, path), syscall.ENAMETOOLONG)
-	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+	case isMissing(err), errors.Is(err, syscall.ENOTDIR):
 		return wire.Entry{}, wire.Errorf(wire.CodePathNotFound, "%q does not exist", shown(f, path))
 	case err != nil:
+		return wire.Entry{}, err
+	}
+	if err := checkShort(f, path); err != nil {
 		return wire.Entry{}, err
 	}
 	entry := withRawPath(wire.Entry{Name: name, Path: path, Kind: wire.Special})
@@ -403,6 +407,33 @@ func lookOnDisk(f *local.Fs, path, name string) (wire.Entry, error) {
 		entry.Mode = shownMode(info.Mode())
 	}
 	return entry, nil
+}
+
+// ShortName is the error of Look for a name that is only the short one of something, such as LONGNA~1.TXT for "long name.txt" on Windows. No
+// list shows it, and whoever has a file with that name, for example on a server, does not mean this one. So nothing may replace, delete or
+// rename it, and nothing else can have the name as long as it is there.
+type ShortName struct{ Name, Long string }
+
+func (s ShortName) Error() string {
+	return fmt.Sprintf("%q is the short name that Windows has given to %q, so nothing else there can be called so; if you mean that one, write its own name", s.Name, s.Long)
+}
+
+func checkShort(f *local.Fs, path string) error {
+	if long := lookForLongName(pathOnDisk(f, path)); long != "" {
+		return wire.Errorf(wire.CodeBadRequest, "%w", ShortName{path[strings.LastIndex(path, "/")+1:], long})
+	}
+	return nil
+}
+
+var lookForLongName = longName // tests change it
+
+// CheckShort returns a ShortName if something is only found under that. No other place than a disk of Windows has such names.
+func (b *Backend) CheckShort(path string) error {
+	f, ok := b.Fs.(*local.Fs)
+	if !ok {
+		return nil
+	}
+	return checkShort(f, path)
 }
 
 // isTooLong reports whether nothing on this computer can have a name, because that is too long. Windows says ERROR_INVALID_NAME or
@@ -462,6 +493,9 @@ func (b *Backend) Flush(path string) error {
 		mode = os.O_RDWR
 	}
 	f, err := openNow(context.Background(), name, mode)
+	if runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission) {
+		return nil // nobody may write to it, so it was on the disk before it got such a list, see finishNew
+	}
 	if err != nil {
 		return err
 	}

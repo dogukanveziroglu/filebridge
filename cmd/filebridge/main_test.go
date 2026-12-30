@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -13,6 +14,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +23,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/api"
 	"github.com/dogukanveziroglu/filebridge/internal/home"
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/redact"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -29,8 +33,26 @@ func TestMain(m *testing.M) {
 	if os.Getenv("FILEBRIDGE_TEST_MAIN") != "" {
 		main()
 	}
+	if os.Getenv("FILEBRIDGE_TEST_WORDS") != "" { // the words of its own command line, see TestQuoteForTheShellsOfWindows
+		_ = json.NewEncoder(os.Stdout).Encode(os.Args[1:])
+		os.Exit(0)
+	}
 	os.Exit(m.Run())
 }
+
+// ours returns a full path as the engine has it, and onScreen as the commands print it. On Windows both begin with a drive, which is the current one
+// for /srv.
+func ours(full string) string {
+	full, err := filepath.Abs(full)
+	if err != nil {
+		panic(err)
+	}
+	return strings.TrimPrefix(filepath.ToSlash(full), "/")
+}
+
+func onScreen(full string) string { return ourNames.OnThisComputer(ours(full)) }
+
+const onWindows = runtime.GOOS == "windows"
 
 const (
 	newKey = "SHA256:new-fingerprint"
@@ -437,12 +459,12 @@ func TestExitCodes(t *testing.T) {
 }
 
 func TestNoEngine(t *testing.T) {
-	folder := t.TempDir() + "/with space"
+	folder := filepath.Join(t.TempDir(), "with space")
 	r := runWith(t, os.Stdin, "--home", folder, "status")
 	if r.code != exitError {
 		t.Errorf("exit code %d", r.code)
 	}
-	contains(t, "errors", r.errOut, "no engine is running", "the folder "+folder, "filebridge --home '"+folder+"' engine run")
+	contains(t, "errors", r.errOut, "no engine is running", "the folder "+folder, "filebridge --home "+quote(folder)+" engine run")
 
 	t.Setenv("FILEBRIDGE_HOME", folder)
 	r = runWith(t, os.Stdin, "engine", "stop")
@@ -483,7 +505,7 @@ func TestTypeThatIsNotThere(t *testing.T) {
 	for typ, want := range map[string]string{
 		"Google Drive": "unknown provider \"Google Drive\". Did you mean drive (Google Drive)? (not_found)",
 		"OneDrive":     "Did you mean onedrive (Microsoft OneDrive)?",
-		"Google":       "Did you mean drive (Google Drive) or 'google photos' (Google Photos)?",
+		"Google":       "Did you mean drive (Google Drive) or " + quote("google photos") + " (Google Photos)?",
 		"nextcloud":    "See all types with: filebridge --home " + f.home + " providers\n",
 	} {
 		for _, args := range [][]string{{"connections", "add", typ, "--label", "x", "--secret", "pass"}, {"providers", typ}} {

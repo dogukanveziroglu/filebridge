@@ -88,7 +88,7 @@ func (b *Backend) LookAtSelf(ctx context.Context, name string, isOurs bool) (ent
 		}
 		entry, err = b.Look(ctx, name)
 		return entry, nil, err
-	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+	case isMissing(err), errors.Is(err, syscall.ENOTDIR):
 		return wire.Entry{}, nil, errMissing(b.Fs, name)
 	case err != nil:
 		return wire.Entry{}, nil, err

@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"context"
 	"crypto/rand"
 	"errors"
 	"log/slog"
@@ -15,11 +14,10 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/rcltest"
 	"github.com/dogukanveziroglu/filebridge/internal/redact"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
-
-	"github.com/rclone/rclone/fs/object"
 )
 
 // foldersAsDrives has folders of this computer in place of drives.
@@ -94,10 +92,7 @@ func newOnTwoDrives(t *testing.T) *onTwoDrives {
 	})
 	d.core, d.files = c, c.(*realCore).files
 	d.put = func(connection, name, content string) error {
-		return c.(*realCore).runtime.Use(t.Context(), []string{connection}, func(ctx context.Context, b []*rcl.Backend) error {
-			_, err := b[0].Fs.Put(ctx, strings.NewReader(content), object.NewStaticObjectInfo(name, time.Now(), int64(len(content)), true, nil, nil))
-			return err
-		})
+		return rcltest.Put(t.Context(), c.(*realCore).runtime, connection, name, content)
 	}
 	return d
 }
@@ -240,7 +235,7 @@ func TestDrivesAreListed(t *testing.T) {
 	if entry, err := d.files.Stat(t.Context(), wire.Location{Connection: wire.LocalID}); err != nil || entry.Kind != wire.Folder || entry.Path != "" {
 		t.Errorf("the list of the drives: %+v, %v", entry, err)
 	}
-	if check, err := d.Check(t.Context(), wire.LocalID); err != nil || !check.Complete {
+	if check, err := d.Check(t.Context(), wire.LocalID); err != nil || !check.Complete || check.Trash != wire.WayFolder {
 		t.Errorf("the check: %+v, %v", check, err)
 	}
 	if known, err := d.Get(wire.LocalID); names.HasDrives && (err != nil || len(known.Home) < 3 || known.Home[1] != ':') {

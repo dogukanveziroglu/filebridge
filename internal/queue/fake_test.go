@@ -80,6 +80,8 @@ type server struct {
 	exact bool
 	// keepsNoTimes says that nobody can set the time of a file that is there.
 	keepsNoTimes bool
+	// short has paths with a second name that no list shows, and what they lead to, see Names.ShortNames.
+	short map[string]string
 	// hasModes says that it keeps the permissions of each file.
 	hasModes bool
 	// hidesSizes says that it tells no size of a file that we have not sent, such as a document of an online service.
@@ -231,7 +233,15 @@ func (v *server) holder(path string) string {
 			}
 		}
 	}
-	return ""
+	return v.short[path]
+}
+
+// refuseShort is the answer to somebody who has found something only by its second name.
+func (v *server) refuseShort(path string) error {
+	if v.short[path] == "" {
+		return nil
+	}
+	return wire.Errorf(wire.CodeBadRequest, "%q is only the short name of %q", path, v.short[path])
 }
 
 func keys[V any](m map[string]V) func(func(string) bool) {
@@ -529,6 +539,10 @@ func (f *fakeFiles) MakeFolder(ctx context.Context, at wire.Location) error {
 	at = f.real(at)
 	v, err := f.begin(ctx, "mkdir", at)
 	if err != nil {
+		return err
+	}
+	if err := v.refuseShort(at.Path); err != nil {
+		f.mu.Unlock()
 		return err
 	}
 	dir := ""

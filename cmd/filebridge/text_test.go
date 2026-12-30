@@ -53,3 +53,30 @@ func TestCanEraseLikeTheScreensAndTheEngine(t *testing.T) {
 		t.Errorf("the screens know %d types, and the engine %d", n, len(engine))
 	}
 }
+
+// What people copy from here works in cmd and in PowerShell. TestQuoteForTheShellsOfWindows tries it there.
+func TestQuoteOnWindows(t *testing.T) {
+	for word, want := range map[string]string{
+		`C:\Users\me`:           `C:\Users\me`,
+		`C:\Users\RUNNER~1\x-y`: `C:\Users\RUNNER~1\x-y`,
+		"c_1:docs/ü.txt":        "c_1:docs/ü.txt",
+		"key=value":             "key=value",
+		"":                      `""`,
+		"with space":            `"with space"`,
+		`C:\with space\`:        `"C:\with space\\"`,
+		"it's":                  `"it's"`,
+		"a&b|c<d>e^f%g(h);i,j":  `"a&b|c<d>e^f%g(h);i,j"`,
+		"~":                     `"~"`,
+		"-a.b":                  `"-a.b"`, // PowerShell would make two words of it
+		"@x":                    `"@x"`,
+		"a $x":                  `'a $x'`,
+		"a`b":                   "'a`b'",
+		"$it's":                 `'$it''s'`,
+		"$ ‘a’":                 `'$ ‘‘a’’'`,
+		"“NAS”":                 `'“NAS”'`,
+	} {
+		if got := quoteOnWindows(word); got != want {
+			t.Errorf("%s: got %s, want %s", word, got, want)
+		}
+	}
+}

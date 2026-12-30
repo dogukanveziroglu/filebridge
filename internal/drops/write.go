@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -203,11 +204,11 @@ func (s *Service) explain(err error, path string) error {
 		return e
 	}
 	switch {
-	case errors.Is(err, syscall.ENOSPC), errors.Is(err, syscall.EDQUOT):
+	case errors.Is(err, syscall.ENOSPC), errors.Is(err, syscall.EDQUOT), isWindows(err, windowsHandleDiskFull, windowsDiskFull):
 		return about(wire.CodeNoRoom, "The disk of this computer with %s is full. filebridge keeps the files there until they are copied. Make room, and try it again.", s.Folder)
 	case path != "" && (errors.Is(err, fs.ErrExist) || errors.Is(err, syscall.ENOTDIR)): // for the disk, but not for names.Key
 		return errTaken(path)
-	case path != "" && (errors.Is(err, syscall.ENAMETOOLONG) || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.EILSEQ)):
+	case path != "" && (errors.Is(err, syscall.ENAMETOOLONG) || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.EILSEQ) || isWindows(err, windowsInvalidName, windowsNameTooLong)):
 		return about(wire.CodeBadRequest, "The disk of this computer cannot keep a file with the name %q.", path)
 	case path == "" && errors.Is(err, syscall.ENOTDIR), path == "" && errors.Is(err, fs.ErrExist):
 		return about(wire.CodeCannotWrite, "There can be no folder %s, because a file is in its way. filebridge keeps the files there until they are copied. Give that file another name.", s.Folder)
@@ -215,6 +216,19 @@ func (s *Service) explain(err error, path string) error {
 		return about(wire.CodeCannotWrite, "filebridge may not write in %s, where it keeps the files until they are copied. Allow it, or copy the files from a pane.", s.Folder)
 	}
 	return about(wire.CodeCannotWrite, "The files cannot be kept on this computer until they are copied: %w", err)
+}
+
+// The numbers of Windows for some errors. Go has the names from above there too, but the system never returns their numbers.
+const (
+	windowsHandleDiskFull = 39
+	windowsDiskFull       = 112
+	windowsInvalidName    = 123
+	windowsNameTooLong    = 206
+)
+
+func isWindows(err error, numbers ...syscall.Errno) bool {
+	number, ok := errors.AsType[syscall.Errno](err)
+	return ok && runtime.GOOS == "windows" && slices.Contains(numbers, number)
 }
 
 // inWords writes a size for people.

@@ -1,8 +1,6 @@
 package rcl
 
 import (
-	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -40,7 +38,7 @@ func (b *Backend) Mount(path string) (string, error) {
 			return mount, nil
 		}
 		above := filepath.Dir(name)
-		if !errors.Is(err, os.ErrNotExist) || above == name {
+		if !isMissing(err) || above == name {
 			return "", mapError(err)
 		}
 		name = above

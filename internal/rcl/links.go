@@ -2,7 +2,6 @@ package rcl
 
 import (
 	"context"
-	"errors"
 	"os"
 	"strings"
 
@@ -66,7 +65,7 @@ func (b *Backend) IsLink(ctx context.Context, path, child string) (isLink bool, 
 			isLink = kind == wire.Link
 		}
 	}
-	if errors.Is(err, os.ErrNotExist) || isStatus(err, smbNoFolder) {
+	if isMissing(err) || isStatus(err, smbNoFolder) {
 		return false, errMissing(b.Fs, name)
 	}
 	return isLink, err

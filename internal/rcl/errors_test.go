@@ -47,6 +47,10 @@ func TestMapError(t *testing.T) {
 		{"server that is off", &net.OpError{Op: "dial", Err: os.ErrDeadlineExceeded}, wire.CodeRemoteUnreachable},
 		{"firewall", &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.EACCES)}, wire.CodeRemoteUnreachable},
 		{"lost connection", &net.OpError{Op: "read", Err: os.NewSyscallError("read", syscall.ECONNRESET)}, wire.CodeRemoteUnreachable},
+		{"connection that Windows has lost", &net.OpError{Op: "read", Err: os.NewSyscallError("wsarecv", syscall.Errno(10054))}, wire.CodeRemoteUnreachable},
+		{"connection that has ended for Windows", &net.OpError{Op: "write", Err: os.NewSyscallError("wsasend", syscall.Errno(10053))}, wire.CodeRemoteUnreachable},
+		{"handshake that Windows has lost", fmt.Errorf("ssh: handshake failed: %w", os.NewSyscallError("wsarecv", syscall.Errno(10053))), wire.CodeRemoteUnreachable},
+		{"silent server for Windows", &net.OpError{Op: "read", Err: os.NewSyscallError("wsarecv", syscall.Errno(10060))}, wire.CodeRemoteTimeout},
 		{"silent server", &net.OpError{Op: "read", Err: os.ErrDeadlineExceeded}, wire.CodeRemoteTimeout},
 		{"time limit", context.DeadlineExceeded, wire.CodeRemoteTimeout},
 
@@ -82,7 +86,7 @@ func TestMapError(t *testing.T) {
 		{"anything else", io.EOF, wire.CodeRemoteError},
 	}
 	aboutServer := []string{
-		"closed port", "unknown host", "server that is off", "firewall", "ssh cut at its start", "webdav 429", "webdav 503", "internxt 429",
+		"closed port", "unknown host", "server that is off", "firewall", "ssh cut at its start", "handshake that Windows has lost", "webdav 429", "webdav 503", "internxt 429",
 		"ftp server that is full", "ProFTPD that is full", "ProFTPD that is full for everybody", "ftp server with too many users",
 	}
 	for _, tt := range tests {

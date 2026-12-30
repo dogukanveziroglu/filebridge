@@ -36,3 +36,9 @@ func mayBePut(ctx context.Context, b *rcl.Backend, path string) error {
 	}
 	return err
 }
+
+// hasShortNames is true for a disk of Windows, see rcl.Backend.CheckShort.
+func hasShortNames(b *rcl.Backend) bool {
+	_, isLocal := b.Fs.(*local.Fs)
+	return isLocal && names.HasDrives
+}

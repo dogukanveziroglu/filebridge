@@ -124,7 +124,7 @@ func hiddenByLocal(f fs.Fs, path string) error {
 	}
 	name := pathOnDisk(disk, path)
 	_, err := os.Lstat(name)
-	if errors.Is(err, os.ErrNotExist) || isTooLong(err) { // too long to exist
+	if isMissing(err) || isTooLong(err) { // too long to exist
 		return nil
 	}
 	if err != nil {

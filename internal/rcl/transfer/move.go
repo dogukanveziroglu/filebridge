@@ -637,7 +637,7 @@ func isThere(ctx context.Context, b *rcl.Backend, path string) (bool, error) {
 	switch {
 	case err == nil:
 		return true, nil
-	case wire.CodeOf(err) == wire.CodePathNotFound, isFTP(b) && rcl.IsUnseen(err):
+	case wire.CodeOf(err) == wire.CodePathNotFound, isFTP(b) && rcl.IsUnseen(err), errors.As(err, new(rcl.ShortName)):
 		return false, nil
 	}
 	return false, err

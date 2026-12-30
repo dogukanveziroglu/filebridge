@@ -15,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -686,7 +687,7 @@ func TestCleaningThatIsNotDone(t *testing.T) {
 			t.Fatal(err)
 		}
 		time.Sleep(time.Second)
-		if got := b.get(tr.ID).Warnings; len(got) != 1 || !strings.HasPrefix(got[0], `An unfinished copy of "/home/a" may still be at the target, with "`) {
+		if got := b.get(tr.ID).Warnings; len(got) != 1 || !strings.HasPrefix(got[0], `An unfinished copy of "`+names.OnThisComputer("home/a")+`" may still be at the target, with "`) {
 			t.Errorf("without the server: %q", got)
 		}
 		a := b.listen(0)
@@ -1015,6 +1016,45 @@ func TestNameThatIsTakenLater(t *testing.T) {
 	}
 }
 
+// On Windows, a file from a server can have a name that is the short one of something else in the target folder. No list shows that. Whatever
+// the user wants in place of files with the same name, that one is none of them.
+func TestShortNamesAtTheTarget(t *testing.T) {
+	for onConflict, want := range map[string]string{
+		wire.KeepBoth: "done LONGNA~1 (2).TXT", wire.Skip: "skipped LONGNA~1.TXT", wire.Replace: "skipped LONGNA~1.TXT", wire.Update: "skipped LONGNA~1.TXT",
+	} {
+		t.Run(onConflict, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t)
+				target := b.files.servers[there]
+				target.names.IgnoreCase, target.names.ShortNames = true, true
+				target.put("long name.txt", "mine")
+				target.put("long folder/a.txt", "mine")
+				target.short = map[string]string{"LONGNA~1.TXT": "long name.txt", "LONGFO~1": "long folder"}
+				source := b.files.servers[here]
+				source.put("LONGNA~1.TXT", "ours") // of the same size and time, so an update could take it for an old copy
+				source.files["LONGNA~1.TXT"].mtime = target.files["long name.txt"].mtime
+				source.put("LONGFO~1/a.txt", "ours")
+				source.put("LONGFO~1/sub/b.txt", "ours")
+				source.put("other/a.txt", "ours")
+				tr := b.finish(b.create(onConflict, at(there, ""), at(here, "LONGNA~1.TXT"), at(here, "LONGFO~1"), at(here, "other")).ID)
+				if got := b.targets(tr.ID)["LONGNA~1.TXT"]; got != want {
+					t.Errorf("got %q, want %q", got, want)
+				}
+				all := map[string]string{"long name.txt": "mine", "long folder/": "", "long folder/a.txt": "mine", "other/": "", "other/a.txt": "ours"}
+				if onConflict == wire.KeepBoth {
+					all["LONGNA~1 (2).TXT"] = "ours"
+				}
+				b.wantTree(there, all)
+				for _, it := range slices.Concat(b.items(tr.ID, wire.ItemSkipped), b.items(tr.ID, wire.ItemFailed)) {
+					if onConflict != wire.Skip && !strings.Contains(it.Error.Message, "is only the short name of") {
+						t.Errorf("%s: %s", it.Source.Path, it.Error.Message)
+					}
+				}
+			})
+		})
+	}
+}
+
 // Two transfers that are planned at the same time choose the same name.
 func TestTwoTransfersToOneName(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -1257,7 +1297,7 @@ func TestCancelAndRemoveWhileOffline(t *testing.T) {
 		}
 		ours := b.files.temporary()
 		slices.Sort(ours) // the other one is called other.partial
-		unfinished(there, `An unfinished copy of "/a" may still be at the target, with "`+strings.TrimSuffix(strings.TrimPrefix(ours[0], "fb-"), ".partial"))
+		unfinished(there, `An unfinished copy of "`+names.OnThisComputer("a")+`" may still be at the target, with "`+strings.TrimSuffix(strings.TrimPrefix(ours[0], "fb-"), ".partial"))
 		unfinished(here, "")
 		b.files.set(func() { b.files.servers[there].down = nil })
 		time.Sleep(longestPause + time.Second)

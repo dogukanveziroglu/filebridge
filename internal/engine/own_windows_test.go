@@ -1,13 +1,16 @@
 package engine
 
 import (
+	"crypto/rand"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/dogukanveziroglu/filebridge/internal/testaccess"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -104,4 +107,93 @@ func TestOwnFilesOnWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("the place of a folder that is gone", now.mayUse(`\\?\`+own))
+}
+
+// A server can have a file whose name is the short one of something else in the target folder. Nothing goes over that, or into it.
+func TestShortNamesOnDrives(t *testing.T) {
+	d := newOnTwoDrives(t)
+	d.write(t, 0, "long name.txt", "mine")
+	d.write(t, 0, "long folder/a.txt", "mine")
+	if _, err := os.Stat(filepath.Join(d.disk[0], "LONGNA~1.TXT")); err != nil {
+		t.Skip("this disk makes no short names")
+	}
+	there := map[string]string{"long name.txt": "mine", "long folder/a.txt": "mine"}
+	bucket := rand.Text()
+	for name, content := range map[string]string{"LONGNA~1.TXT": "other", "LONGFO~1/a.txt": "other", "LONGFO~1/sub/b.txt": "other"} {
+		if err := d.put("c_objects", bucket+"/"+name, content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	to := d.here(0, "")
+	in := func(name string) wire.Location {
+		return wire.Location{Connection: "c_objects", Path: bucket + "/" + name}
+	}
+	refused := func(when string, n wire.NewTransfer) {
+		t.Helper()
+		made, err := d.Transfers().Create(t.Context(), n)
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		if items := d.items(t, made.ID); !slices.ContainsFunc(items, func(i wire.TransferItem) bool {
+			return i.Error != nil && strings.Contains(i.Error.Message, "is the short name that Windows")
+		}) {
+			t.Errorf("%s: nobody says why: %+v", when, items)
+		}
+		d.want(t, when, 0, there)
+	}
+	refused("a copy that replaces", wire.NewTransfer{Sources: wire.Sources(in("LONGNA~1.TXT")), Target: &to, OnConflict: wire.Replace})
+	refused("a copy of a folder", wire.NewTransfer{Sources: wire.Sources(in("LONGFO~1")), Target: &to})
+	refused("a copy of a folder that replaces", wire.NewTransfer{Sources: wire.Sources(in("LONGFO~1")), Target: &to, OnConflict: wire.Replace})
+	refused("a deletion", wire.NewTransfer{Operation: wire.OperationDelete, Sources: wire.Sources(d.here(0, "LONGNA~1.TXT"))})
+	d.do(t, wire.NewTransfer{Sources: wire.Sources(in("LONGNA~1.TXT")), Target: &to})
+	there["LONGNA~1 (2).TXT"] = "other"
+	d.want(t, "a copy that keeps both", 0, there)
+
+	d.write(t, 0, "other/LONGNA~1.TXT", "moved")
+	d.write(t, 0, "other/x.txt", "renamed")
+	other := d.here(0, "other")
+	d.do(t, wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(d.here(0, "other/LONGNA~1.TXT")), Target: &to})
+	there["LONGNA~1 (3).TXT"], there["other/x.txt"] = "moved", "renamed"
+	d.want(t, "a move", 0, there)
+	d.write(t, 0, "other/long name.txt", "beside it")
+	there["other/long name.txt"] = "beside it"
+	made, err := d.Transfers().Create(t.Context(), wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(d.here(0, "other/x.txt")), Target: &other, Name: "LONGNA~1.TXT", OnConflict: wire.Fail})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items := d.items(t, made.ID); len(items) != 1 || items[0].Error == nil || items[0].Error.Code != wire.CodeExists {
+		t.Errorf("a new name: %+v", items)
+	}
+	d.want(t, "a new name", 0, there)
+}
+
+// Whoever may only read a file can replace it all the same if the folder is theirs, and the new one is for the same people.
+func TestReplaceWhatMayOnlyBeRead(t *testing.T) {
+	d := newOnTwoDrives(t)
+	d.write(t, 0, "docs/a.txt", "old")
+	old := filepath.Join(d.disk[0], "docs", "a.txt")
+	if err := errors.Join(testaccess.LikePeople(), testaccess.Icacls(old, "/inheritance:r", "/grant:r", testaccess.Me()+":R"),
+		testaccess.Icacls(old, "/remove:g", "*S-1-5-32-544")); err != nil { // the administrators
+		t.Fatal(err)
+	}
+	mayWrite := func() bool {
+		f, err := os.OpenFile(old, os.O_RDWR, 0)
+		if err == nil {
+			_ = f.Close()
+		}
+		return err == nil
+	}
+	if mayWrite() {
+		t.Fatal("the file can still be written")
+	}
+	bucket := rand.Text()
+	if err := d.put("c_objects", bucket+"/a.txt", "new"); err != nil {
+		t.Fatal(err)
+	}
+	to := d.here(0, "docs")
+	d.do(t, wire.NewTransfer{Sources: wire.Sources(wire.Location{Connection: "c_objects", Path: bucket + "/a.txt"}), Target: &to, OnConflict: wire.Replace})
+	d.want(t, "after the copy", 0, map[string]string{"docs/a.txt": "new"})
+	if mayWrite() {
+		t.Error("the new file is open for more than the old one")
+	}
 }
