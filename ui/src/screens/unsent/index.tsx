@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { Button } from '../../components/Button'
 import { ErrorPanel } from '../../components/ErrorPanel'
 import { Screen } from '../../components/Screen'
@@ -15,7 +16,7 @@ import { type Asked, Line } from './Line'
 import styles from './Unsent.module.css'
 import { deletedText, goneText, type Group, groupNotes, groupsOf, groupTitles } from './words'
 
-/** More of them would make the page slow, and the others follow as soon as these are gone. */
+/** More of them at once would make the page slow. */
 const most = 100
 
 const order: readonly Group[] = ['yours', 'waiting', 'deleted']
@@ -98,15 +99,29 @@ export function UnsentScreen() {
 }
 
 function Files({ title, note, changes, children }: { title: string; note?: string | undefined; changes: readonly Change[]; children: (change: Change) => ReactNode }) {
+  const [shown, setShown] = useState(most)
+  const list = useRef<HTMLUListElement>(null)
   if (changes.length === 0) return null
+  const left = changes.length - shown
+  const showMore = () => {
+    flushSync(() => setShown(shown + most))
+    const next = list.current?.children[shown]
+    if (next instanceof HTMLElement) next.focus() // the button can be gone, or far below
+  }
   return (
     <section className={styles['group']}>
       <h2>
         {title} <span className={styles['muted']}>{formatCount(changes.length)}</span>
       </h2>
       {note && <p className={styles['muted']}>{note}</p>}
-      <ul aria-label={title}>{changes.slice(0, most).map(children)}</ul>
-      {changes.length > most && <p className={styles['muted']}>And {formatCount(changes.length - most)} more, which follow when these are gone.</p>}
+      <ul ref={list} aria-label={title}>
+        {changes.slice(0, shown).map(children)}
+      </ul>
+      {left > 0 && (
+        <p className={styles['muted']}>
+          And {formatCount(left)} more. <Button onClick={showMore}>Show {left > most ? `${most} more` : 'them too'}</Button>
+        </p>
+      )}
     </section>
   )
 }

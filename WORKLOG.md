@@ -1119,3 +1119,9 @@
 - **Done:** if a file seems to be at two places or at none, the first place is looked at once more. Where a server may replace files, the new file waits up to two minutes for an old one that can still be on its way back. For OpenSSH, which gives a file two names for a moment, nothing is deleted before the old name is gone.
 - **Result:** new tests let the server do a lost rename right before each single request that follows, on five kinds of servers, with and without a new start of the engine. They fail without each of the corrections, and all 880 tests of the package pass. `Move` was right before.
 - **Files:** `internal/rcl/transfer/{upload,replace,files}.go`, `internal/rcl/transfer/meanwhile_test.go`, `docs/design/engine.md`
+
+## 2026-12-30 10:58 — What the first review of the second half of saving has found
+- **Done:** if the disk fails right after a saved copy has got its name, the copy goes away again, and the answer names the size that was written. A folder with files such as `1.jpg` is not taken for the one of the spool. In the screens: a kept file that a program still writes is not announced as deleted, a list that could not be read again is no promise, the folder in a question can be looked at again and says why it is not complete, all files of a long list can be reached, and the focus stays when a link goes away. Three sentences of the README are more exact.
+- **Not changed:** the name `database` in the folder of the spool stays allowed, or the engine would not start after a damage of its database. `engine stop` counts right before the end: what a program saves in that last moment is sent after the next start, and only the notice is missing.
+- **Result:** each correction has a test that fails without it. 1,521 tests of the screens pass.
+- **Files:** `internal/engine/{changes,own,spool}.go`, `internal/spool/folder.go`, `ui/src/{app,components}/`, `ui/src/screens/{unsent,connections,files}/`, `README.md`

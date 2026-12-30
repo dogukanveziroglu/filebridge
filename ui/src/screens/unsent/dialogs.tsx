@@ -4,6 +4,7 @@ import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Dialog } from '../../components/Dialog'
 import { ErrorPanel } from '../../components/ErrorPanel'
 import { TextField } from '../../components/Field'
+import { FolderWarnings } from '../../components/FolderWarnings'
 import { Loading } from '../../components/States'
 import { toast } from '../../components/Toast'
 import { EngineError, toEngineError } from '../../engine/errors'
@@ -188,17 +189,15 @@ function useAction(refuse: (why: string) => void) {
 export function FolderQuestion({ change: { id, connection, path }, connections, onClose }: Props) {
   const place = placeName({ connection, path: parentOf(path) }, connections)
   const engine = useEngine()
-  const { folder, loading, error } = useFolder(connection, parentOf(path))
+  const { folder, loading, error, reload } = useFolder(connection, parentOf(path))
   const names = folder?.entries.map((entry) => entry.name).filter((name) => !isTrash(name)) ?? []
   return (
     <ConfirmDialog
       title={`Is this still the right folder for “${visibleText(baseName(path))}”?`}
       confirm="Send it there"
-      off={loading ? 'filebridge is still looking into the folder.' : undefined}
-      onConfirm={() => {
-        if (error) throw error // the engine asks no server, and would only wait again
-        return engine.retryChange(id, { force: true })
-      }}
+      // Without the folder, the engine would only wait again.
+      off={loading ? 'filebridge is still looking into the folder.' : error ? 'Nobody knows what is in the folder. Look again first.' : undefined}
+      onConfirm={() => engine.retryChange(id, { force: true })}
       onClose={onClose}
     >
       <p>
@@ -206,7 +205,18 @@ export function FolderQuestion({ change: { id, connection, path }, connections, 
         file now, it can end up in an empty folder that nobody sees later.
       </p>
       {error ? (
-        <p>{error.code === 'path_not_found' ? 'There is no such folder at the moment. Choose another place, or wait until it is back.' : 'The folder cannot be read at the moment.'}</p>
+        <>
+          <p>
+            {error.code === 'path_not_found'
+              ? 'There is no such folder at the moment. Choose another place, or wait until it is back.'
+              : `The folder cannot be read at the moment. ${sentence(error.message)}`}
+          </p>
+          <p>
+            <Button icon="refresh" busy={loading} onClick={reload}>
+              Look again
+            </Button>
+          </p>
+        </>
       ) : loading || !folder ? (
         <Loading>Looking into the folder…</Loading>
       ) : names.length === 0 ? (
@@ -216,6 +226,11 @@ export function FolderQuestion({ change: { id, connection, path }, connections, 
           {!folder.complete && 'At least '}
           {plural(names.length, 'entry is', 'entries are')} in this folder now: {someOf(names)}.
         </p>
+      )}
+      {folder && !folder.complete && !error && folder.warnings.length > 0 && (
+        <div className="server-text">
+          <FolderWarnings>{folder.warnings}</FolderWarnings>
+        </div>
       )}
     </ConfirmDialog>
   )

@@ -107,7 +107,25 @@ test('the bar at the bottom counts what is not sent yet, and leads to the list',
   })
   await waitFor(() => expect(link.getAttribute('aria-label')).toBe('2 files not sent yet, 1 needs you'))
   expect(navigation.getByRole('link', { name: 'Not sent' })).toBeDefined()
-  await user.click(link)
+  // As soon as everything is sent, both links go away, and whoever is there with the keys must not start from the top.
+  const unsent = fake.changes.list().filter(({ state }) => state !== 'kept')
+  for (const [linkNow, next] of [
+    [() => bar.getByRole('link', { name: /not sent yet/ }), bar.getAllByRole('link')[0]],
+    [() => navigation.getByRole('link', { name: 'Not sent' }), navigation.getByRole('link', { name: 'Files' })],
+  ] as const) {
+    const held = linkNow()
+    act(() => held.focus())
+    act(() => {
+      for (const { id, version } of fake.changes.list()) if (stateOf(id) !== 'kept') fake.changes.giveUp(id, version)
+    })
+    await waitFor(() => expect(held.isConnected).toBe(false))
+    await waitFor(() => expect(document.activeElement).toBe(next))
+    act(() => {
+      for (const { path, state } of unsent) saved(path, { state })
+    })
+    await navigation.findByRole('link', { name: 'Not sent' })
+  }
+  await user.click(await bar.findByRole('link', { name: /not sent yet/ }))
   expect(window.location.pathname).toBe('/unsent')
   expect(await screen.findAllByRole('listitem', { name: /odt$/ })).toHaveLength(3)
 })
@@ -165,6 +183,34 @@ test('a list that is on its way is not one that could not be read, and nobody sa
   await gate.goOn()
   await within(box).findByText('.~lock.b.odt# is only on this computer, because of its name, and is deleted with it.')
   expect(button('Remove the folder', box).getAttribute('aria-disabled')).toBeNull()
+})
+
+test('a list from before is no promise about what goes with a folder', async () => {
+  let isBroken = false
+  await goThrough(async (route, go) => (isBroken && route === 'GET /v1/changes' ? answerWith(payload('internal', 'the list is damaged')) : go()))
+  const { id: volume } = fake.volumes.create({ connection: backup, read_only: true })
+  await show(true)
+  act(() => navigate('connections', {}))
+  const question = async () => {
+    await user.click(button('Remove', await row('/home/user/filebridge/Backup server')))
+    return dialog('Remove the folder “Backup server”?')
+  }
+  let box = await question()
+  expect(box.textContent).not.toContain('only on this computer')
+  isBroken = true
+  act(() => store.refresh())
+  await waitFor(() => expect(box.textContent).toContain('are deleted with it. Their list could not be read.'))
+  await user.click(button('Cancel', box))
+
+  isBroken = false
+  act(() => void saved('daily/.~lock.b.odt#', { volume, state: 'kept', size: 80 }))
+  act(() => store.refresh())
+  await waitFor(() => expect(store.getState().changes).toMatchObject({ data: [{}], error: null }))
+  box = await question()
+  await within(box).findByText('.~lock.b.odt# is only on this computer, because of its name, and is deleted with it.')
+  isBroken = true
+  act(() => store.refresh())
+  await waitFor(() => expect(box.textContent).toContain('is deleted with it. There can be more of them by now: their list could not be read again.'))
 })
 
 test('each file says where it belongs and why it is not there', async () => {
@@ -716,7 +762,7 @@ test('a folder that looks like another one gets a file only after somebody has s
   await isGone('a.odt')
   expect(inFolder('disk')).toEqual(['a.odt'])
 
-  // If there is no folder at all, a yes would change nothing.
+  // If there is no folder at all, a yes would change nothing. As soon as it is back, it can be seen without another question.
   saved('nowhere/b.odt')
   act(() => {
     fake.changes.step()
@@ -725,9 +771,15 @@ test('a folder that looks like another one gets a file only after somebody has s
   await user.click(await within(await row('b.odt')).findByRole('button', { name: 'Send it all the same…' }))
   const missing = await dialog(/right folder for “b.odt”/)
   await within(missing).findByText(/^There is no such folder at the moment\./)
+  expect(button('Send it there', missing).getAttribute('aria-disabled')).toBe('true')
   await user.click(button('Send it there', missing))
-  await within(missing).findByRole('alert')
   expect(fake.changes.list()[0]?.state).toBe('queued')
+  server?.tree.children.set('nowhere', folder({ x: folder({}) }, { warnings: ['1 entry is left out', '2 names cannot be shown'] }))
+  await user.click(button('Look again', missing))
+  await within(missing).findByText('At least 1 entry is in this folder now: x.')
+  expect(missing.textContent).toContain('1 entry is left out.1 more warning2 names cannot be shown.')
+  await user.click(button('Send it there', missing))
+  await waitFor(() => expect(fake.changes.list()[0]?.state).toBe('settling'))
 })
 
 test('a file that waits for a transfer leads to it', async () => {
@@ -757,11 +809,19 @@ test('a click that comes when the file is sent already is no error', async () =>
   expect(screen.queryByText(/no longer exists/)).toBeNull()
 })
 
-test('of thousands of files, the page shows the first ones', async () => {
-  for (let n = 0; n < 1_200; n++) saved(`daily/${n}.jpg`)
+test('of many files, the page shows the first ones, and the others for whoever asks', async () => {
+  for (let n = 0; n < 250; n++) saved(`daily/${n}.jpg`)
   await show()
-  await waitFor(() => expect(document.body.textContent).toContain('And 1,100 more, which follow when these are gone.'))
-  expect(within(screen.getByRole('list', { name: 'These are sent by themselves' })).getAllByRole('listitem')).toHaveLength(100)
+  await waitFor(() => expect(document.body.textContent).toContain('And 150 more. '))
+  const rows = () => within(screen.getByRole('list', { name: 'These are sent by themselves' })).getAllByRole('listitem')
+  expect(rows()).toHaveLength(100)
+  await user.click(screen.getByRole('button', { name: 'Show 100 more' }))
+  expect(rows()).toHaveLength(200)
+  expect(document.activeElement).toBe(rows()[100])
+  await user.click(screen.getByRole('button', { name: 'Show them too' }))
+  expect(rows()).toHaveLength(250)
+  expect(document.activeElement).toBe(rows()[200])
+  expect(document.body.textContent).not.toContain(' more. ')
 })
 
 test('a folder or a connection stays as long as a file for it was not sent', async () => {

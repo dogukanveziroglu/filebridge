@@ -374,17 +374,25 @@ func TestSpoolThatOthersCanChange(t *testing.T) {
 
 	// Others use that folder for something else, and need it as it is.
 	shared := t.TempDir()
-	if err := errors.Join(os.Remove(folder), os.Symlink(shared, folder), os.Chmod(shared, 0o755), os.WriteFile(filepath.Join(shared, "photos"), nil, 0o644)); err != nil {
+	if err := errors.Join(os.Remove(folder), os.Symlink(shared, folder), os.Chmod(shared, 0o755)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := openSpool(t.Context(), db, p.state); err == nil || !strings.Contains(err.Error(), `"photos"`) {
-		t.Errorf("in a folder with other files: %v", err)
+	for _, name := range []string{"photos", "1.jpg", "database.sqlite"} {
+		if err := os.WriteFile(filepath.Join(shared, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := openSpool(t.Context(), db, p.state); err == nil || !strings.Contains(err.Error(), strconv.Quote(name)) {
+			t.Errorf("in a folder with %s: %v", name, err)
+		}
+		if err := os.Remove(filepath.Join(shared, name)); err != nil {
+			t.Error(err)
+		}
 	}
 	if info, err := os.Stat(shared); err != nil || info.Mode().Perm() != 0o755 {
 		t.Errorf("that has the mode %v now: %v", info.Mode(), err)
 	}
 	// What an engine has moved aside there is no reason to refuse it.
-	if err := errors.Join(os.Remove(filepath.Join(shared, "photos")), os.Mkdir(filepath.Join(shared, "old-20260102-030405"), 0o700)); err != nil {
+	if err := os.Mkdir(filepath.Join(shared, "old-20260102-030405"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := openSpool(t.Context(), db, p.state); err != nil {
@@ -432,6 +440,9 @@ func TestSpoolOfAnotherDatabase(t *testing.T) {
 			lost := p.writes("second", "two", true, true)
 			p.db.Close()
 			change(p, old)
+			if err := os.Chmod(real, 0o755); err != nil { // the user has looked into it with another program, or it was copied from another disk
+				t.Fatal(err)
+			}
 			warnings := p.starts(1)
 			folders, err := spool.Aside(spoolFolder(p.state))
 			if err != nil || len(folders) != 1 || !strings.Contains(warnings[0], folders[0]) || !strings.Contains(warnings[0], "ends with the next start") {

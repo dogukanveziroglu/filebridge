@@ -99,6 +99,7 @@ test('what only this computer has goes with the last folder that shows it', () =
     kept(here, 'docs/.~lock.b#'),
     kept('c_other', '.~lock.c#'),
     kept(here, 'report.odt', { state: 'queued' }),
+    kept(here, '.~lock.d#', { is_written: true }),
   ]
   const names = (volumes: Volume[], of: Volume) => keptIn(of, volumes, files).map(({ path }) => path)
   expect(names([whole, docs], whole)).toEqual(['.~lock.a#'])

@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
@@ -105,7 +104,8 @@ func ownFolder(folder string, isThere bool) error {
 			return err
 		}
 		for _, entry := range entries {
-			if name, _, _ := strings.Cut(entry.Name(), "."); spool.Number(name) == 0 && name != "database" && !spool.IsAside(name) {
+			// It can be the spool of another database, for example after a damage of the first one. Then its files go aside.
+			if !spool.IsName(entry.Name()) {
 				return fmt.Errorf("it is open to other users of this computer, and has other files in it, such as %q. Make a folder of its own for it", entry.Name())
 			}
 		}

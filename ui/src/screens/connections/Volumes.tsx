@@ -182,13 +182,17 @@ export function useReading(): string | undefined {
 
 /** Names the files that are only on this computer and that go with a folder or a connection. Null means that nobody knows them. */
 export function GoesToo({ files }: { files: readonly Change[] | null }) {
+  const { error } = useChanges() // then the list is from before
   if (useReading()) return <Loading>Reading which files are only on this computer…</Loading>
-  if (files === null) return <p>Files that are only on this computer, because of their names, are deleted with it. Their list could not be read.</p>
+  if (files === null || (files.length === 0 && error)) {
+    return <p>Files that are only on this computer, because of their names, are deleted with it. Their list could not be read.</p>
+  }
   if (files.length === 0) return null
   const names = someOf(files.map(({ path }) => baseName(path)))
   return (
     <p>
       {names} {files.length === 1 ? 'is only on this computer, because of its name, and is' : 'are only on this computer, because of their names, and are'} deleted with it.
+      {error && ' There can be more of them by now: their list could not be read again.'}
     </p>
   )
 }

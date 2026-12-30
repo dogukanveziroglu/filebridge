@@ -45,6 +45,8 @@ type ownFiles struct {
 	// patience is how long a request may wait for the answers of refused. A network drive whose server is off
 	// never gives one.
 	patience time.Duration
+	// flush is rcl.Backend.Flush. Tests change it.
+	flush func(b *rcl.Backend, path string) error
 
 	mu    sync.Mutex
 	first map[string]fs.FileInfo // what the places were when they were first seen
@@ -56,7 +58,7 @@ type ownFiles struct {
 // newOwnFiles also remembers what the places are now. Another program can give one of them another
 // name while the engine runs.
 func newOwnFiles(files servers, s store.Store, r *rcl.Runtime, places func() []string) *ownFiles {
-	o := &ownFiles{files: files, store: s, runtime: r, places: places, shown: &shown{}, patience: 3 * time.Second, first: map[string]fs.FileInfo{}}
+	o := &ownFiles{files: files, store: s, runtime: r, places: places, shown: &shown{}, patience: 3 * time.Second, flush: (*rcl.Backend).Flush, first: map[string]fs.FileInfo{}}
 	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
 		o.home = filepath.Clean(home)
 	}

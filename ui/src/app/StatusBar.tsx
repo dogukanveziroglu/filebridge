@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { ProgressBar } from '../components/Progress'
 import { useChanges, useEngineState, useTransfers } from '../engine/hooks'
 import { Icon } from '../icons/Icon'
+import { useKeptFocus } from '../lib/focus'
 import { formatCount, formatPercent, formatSpeed, plural } from '../lib/format'
 import { isUnsent, needsYou } from '../screens/unsent/words'
 import { type Activity, summarise } from './activity'
@@ -14,8 +15,10 @@ export function StatusBar({ warnings }: { warnings: EngineWarnings }) {
   const version = useEngineState((state) => state.engine.data?.engine_version)
   const rclone = useEngineState((state) => state.engine.data?.rclone_version)
   const [open, setOpen] = useState(false)
+  const bar = useRef<HTMLElement>(null)
+  useKeptFocus(bar, () => bar.current?.querySelector('a')) // the first one is always there
   return (
-    <footer className={styles['bar']}>
+    <footer ref={bar} className={styles['bar']}>
       <TransferIndicator />
       <UnsentIndicator />
       {warnings.all.length > 0 && (

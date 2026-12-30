@@ -197,8 +197,9 @@ itself.
   mirrors the folder does not delete its copies. A folder that was there before is only empty then, and so is
   every one for programs of root. For a mirror, let filebridge make the folder, or check first:
   `mountpoint -q FOLDER && rsync -a --delete FOLDER/ COPY/`
-- You can copy from the folder with filebridge too. It takes the files from the connection then. To copy
-  something into it with filebridge, choose the connection as the target.
+- You can copy from the folder with filebridge too. It takes the files from the connection then, so the copy
+  does not have what programs have saved and what was not sent yet. To copy something into it with filebridge,
+  choose the connection as the target.
 
 Only you can look into the folder, but every program that you start can. filebridge does not start together
 with your computer yet. When you start the engine after that, the folders with `--at-start` come back. If the
@@ -212,7 +213,7 @@ like one on your disk. To change that later, unmount the folder first.
 
 - **What a program has saved is safe on this computer as soon as it has closed the file.** A moment later it
   is sent and verified, as every copy. If filebridge or the computer stops before that, it is sent after the
-  next start.
+  next start. If a program had the file open at that moment, it waits in *Not sent* until you say yes.
 - **While the server is away,** programs can go on with the files that they have open, and with those that were
   not sent yet. To make a new file, or to save in any other one, they need the server, and get an error without
   it. Many editors make a new file for each save. What was saved waits, also after the folder was unmounted, and
@@ -222,8 +223,9 @@ like one on your disk. To change that later, unmount the folder first.
 - **The version before goes to the trash of the connection,** and so does what programs delete. The page
   *Transfers* has one entry for each hour in a folder, from which everything can be put back.
 - **What was deleted before it was sent** is in no trash. It stays on this computer, and *Not sent* can put it
-  back. After seven days it is deleted for good, or earlier if the room is needed. Only what was deleted within
-  two seconds after it was saved is gone at once, as the temporary files of many programs are.
+  back. After seven days it is deleted for good, or earlier if the room is needed. Only a new file that was
+  deleted while a program still wrote it, or within two seconds after that, is gone at once, as the temporary
+  files of many programs are.
 - **If somebody else has changed a file** since your program has opened it, both are kept. Yours is called
   `letter (conflict 2026-12-26 18.04).odt` at the server. *Transfers* says so, and `./filebridge transfers`
   counts them as *under a new name*. After a crash, filebridge does not know what your programs have opened

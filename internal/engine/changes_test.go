@@ -262,6 +262,64 @@ func TestSaveThatFails(t *testing.T) {
 	w.leavesNothing()
 }
 
+// The disk fails as soon as the copy has its name. Nobody knows whether it would be there after a failure of the power, so it is no copy, and
+// the next try does not save a second one beside it. What somebody else has put there meanwhile stays.
+func TestSaveOnADiskThatFails(t *testing.T) {
+	w := newWritten(t)
+	c := w.saves("c_server", "a", "a", time.Now())
+	folder := filepath.Join(w.home, "docs")
+	flush, isTheirs := w.files.flush, false
+	w.files.flush = func(b *rcl.Backend, path string) error {
+		if path != "docs" {
+			return flush(b, path)
+		}
+		if isTheirs {
+			if err := errors.Join(os.WriteFile(filepath.Join(folder, "b"), []byte("theirs"), 0o600), os.Rename(filepath.Join(folder, "b"), filepath.Join(folder, "a"))); err != nil {
+				t.Error(err)
+			}
+		}
+		return errors.New("input/output error")
+	}
+	for _, isTheirs = range []bool{false, true} {
+		if entry, err := w.core.Changes().Save(t.Context(), c.ID, wire.Location{Connection: "c_home", Path: "docs"}); err == nil {
+			t.Errorf("it is %+v", entry)
+		}
+		left, err := os.ReadDir(folder)
+		if err != nil || isTheirs != (len(left) == 1) || isTheirs && left[0].Name() != "a" {
+			t.Errorf("%v are left, %v", left, err)
+		}
+	}
+	w.leavesNothing()
+}
+
+// growing is a file to which a program goes on writing.
+type growing struct {
+	spool.File
+	asked int64
+}
+
+func (g *growing) Size() int64                               { g.asked++; return g.asked << 20 }
+func (g *growing) Time() time.Time                           { return time.Unix(1<<30+g.asked, 0) }
+func (g *growing) ReadAt(p []byte, _ int64) (n int, _ error) { g.asked++; return len(p), nil }
+
+// The answer is about the copy, and not about what the other file has become since.
+func TestSaveWhileAProgramWrites(t *testing.T) {
+	w := newWritten(t)
+	c := w.saves("c_server", "a", "a", time.Now())
+	content, err := w.spool.Open(c.Next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer content.Close()
+	made, err := w.files.save(t.Context(), &growing{File: content, asked: 2}, wire.Location{Connection: "c_home", Path: "docs"}, wire.Location{Connection: "c_home", Path: "docs/a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(w.home, "docs", "a")); err != nil || made.Size == nil || *made.Size != info.Size() || made.MTime == nil || !made.MTime.Equal(info.ModTime()) {
+		t.Errorf("%d bytes from %v are there, and the answer says %+v, %v", info.Size(), info.ModTime(), made, err)
+	}
+}
+
 func TestRetryUnsentFile(t *testing.T) {
 	w := newWritten(t)
 	c := w.saves("c_server", "docs/a", "a", time.Now())

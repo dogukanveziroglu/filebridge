@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useState } from 'react'
 import { navigate } from '../../app/router'
 import { Button, Spinner } from '../../components/Button'
 import { ErrorPanel } from '../../components/ErrorPanel'
+import { FolderWarnings } from '../../components/FolderWarnings'
 import { EmptyState, Loading } from '../../components/States'
 import { type EngineError, errorTitle } from '../../engine/errors'
 import { useConnections, useEngine } from '../../engine/hooks'
@@ -9,7 +10,7 @@ import { canSignInAgain, hasPassword, lacksSignIn, needsOtherClient, repairOf } 
 import type { Location } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { formatCount, plural } from '../../lib/format'
-import { sentence, visibleText } from '../../lib/text'
+import { visibleText } from '../../lib/text'
 import styles from './Files.module.css'
 import { parentOf } from './place'
 import type { PaneState } from './usePane'
@@ -207,24 +208,13 @@ export function ListNotes({ pane: { place, view } }: { pane: PaneState }) {
       </div>
     )
   }
-  const [first, ...more] = folder.warnings
   // While the pages of a large folder arrive, that the list is not complete is no news.
-  if (folder.complete || (loading && first === undefined)) return null
+  if (folder.complete || (loading && folder.warnings.length === 0)) return null
   return (
     <div role="note" className={styles['incomplete']}>
       <Icon name="warning" />
       <div>
-        <strong>This list is not complete.</strong> {first !== undefined && sentence(first)}
-        {more.length > 0 && (
-          <details>
-            <summary>{plural(more.length, 'more warning')}</summary>
-            <ul>
-              {more.map((warning) => (
-                <li key={warning}>{sentence(warning)}</li>
-              ))}
-            </ul>
-          </details>
-        )}
+        <strong>This list is not complete.</strong> <FolderWarnings>{folder.warnings}</FolderWarnings>
       </div>
     </div>
   )

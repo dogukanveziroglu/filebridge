@@ -36,8 +36,11 @@ export function waitsFor(reason: ErrorPayload, connections: readonly Connection[
   return title.charAt(0).toLowerCase() + title.slice(1)
 }
 
-/** Whether a file stays on this computer because of its name, and has something in it. An empty lock file says nothing to anybody. */
-export const isOnlyHere = ({ state, size }: Change) => state === 'kept' && size > 0
+/**
+ * Whether a file is only on this computer because of its name, and goes with its folder. An empty lock file says nothing to anybody, and
+ * what a program still writes to stays in the list.
+ */
+export const isOnlyHere = ({ state, size, is_written: isWritten }: Change) => state === 'kept' && size > 0 && !isWritten
 
 /** The files that go with a volume, because no server gets them and no other volume shows them. */
 export function keptIn(volume: Volume, volumes: readonly Volume[], changes: readonly Change[]): Change[] {

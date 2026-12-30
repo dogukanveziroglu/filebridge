@@ -84,19 +84,15 @@ func (u unsent) Save(ctx context.Context, id string, folder wire.Location) (wire
 		content = privateFile{content}
 	}
 	to := wire.Location{Connection: folder.Connection, Path: below(folder.Path, change.Path[strings.LastIndex(change.Path, "/")+1:])}
-	if to.Path, err = u.core.files.save(ctx, content, folder, to); err != nil {
-		return wire.Entry{}, err
-	}
-	// To look at it could fail, and whoever hears of an error saves one copy after the other.
-	size, at := content.Size(), content.Time().UTC()
-	return wire.Entry{Name: to.Path[strings.LastIndex(to.Path, "/")+1:], Path: to.Path, Kind: wire.File, Size: &size, MTime: &at}, nil
+	return u.core.files.save(ctx, content, folder, to)
 }
 
 func below(folder, name string) string { return strings.TrimPrefix(folder+"/"+name, "/") }
 
-// save writes a file of the spool to a disk of this computer, and returns the path that was free. The copy has a temporary name until
-// it is whole, and nothing that is there is replaced.
-func (o *ownFiles) save(ctx context.Context, content spool.File, folder, to wire.Location) (path string, err error) {
+// save writes a file of the spool to a disk of this computer, and describes the copy, which has got a name that was free. It has a temporary
+// one until it is whole, and nothing that is there is replaced. After an error nothing of it stays, or whoever tries again gets one copy
+// after the other.
+func (o *ownFiles) save(ctx context.Context, content spool.File, folder, to wire.Location) (made wire.Entry, err error) {
 	err = o.onDisk(ctx, to.Connection, []string{folder.Path, to.Path}, func(_ context.Context, now *places, names []string) error {
 		if err := now.mayUse(names[0]); err != nil {
 			return err
@@ -104,11 +100,11 @@ func (o *ownFiles) save(ctx context.Context, content spool.File, folder, to wire
 		return now.mayUse(names[1])
 	})
 	if refused, ok := errors.AsType[*wire.Error](err); ok && refused.Code == wire.CodeBadRequest {
-		return "", refused.WithField("path")
+		return made, refused.WithField("path")
 	} else if err != nil {
-		return "", err
+		return made, err
 	}
-	saved := make(chan string, 1) // after an error of Use, the function can still be running
+	saved := make(chan wire.Entry, 1) // after an error of Use, the function can still be running
 	err = o.runtime.Use(ctx, []string{to.Connection}, func(ctx context.Context, b []*rcl.Backend) error {
 		where, err := b[0].OnDisk(folder.Path)
 		if err != nil {
@@ -116,8 +112,13 @@ func (o *ownFiles) save(ctx context.Context, content spool.File, folder, to wire
 		}
 		partial := ".fb-" + strings.ToLower(rand.Text()) + ".partial"
 		onDisk := filepath.Join(where, partial)
-		if err = write(ctx, onDisk, content); err == nil {
-			err = b[0].Flush(below(folder.Path, partial))
+		size, at, err := write(ctx, onDisk, content)
+		if err == nil {
+			err = o.flush(b[0], below(folder.Path, partial))
+		}
+		var ours fs.FileInfo
+		if err == nil {
+			ours, err = os.Lstat(onDisk)
 		}
 		if err != nil {
 			_ = os.Remove(onDisk)
@@ -126,16 +127,24 @@ func (o *ownFiles) save(ctx context.Context, content spool.File, folder, to wire
 		name := to.Path[strings.LastIndex(to.Path, "/")+1:]
 		free := name
 		for number := 2; ; number++ {
-			err := b[0].RenameOnDisk(below(folder.Path, partial), below(folder.Path, free))
+			path := below(folder.Path, free)
+			err := b[0].RenameOnDisk(below(folder.Path, partial), path)
 			if err == nil {
 				// Somebody can give the file up as soon as they have the copy. In some folders one can write and not look, and then the file has
 				// to do.
-				if err = b[0].Flush(folder.Path); errors.Is(err, fs.ErrPermission) {
-					err = b[0].Flush(below(folder.Path, free))
+				if err = o.flush(b[0], folder.Path); errors.Is(err, fs.ErrPermission) {
+					err = o.flush(b[0], path)
 				}
-			}
-			if err == nil {
-				saved <- below(folder.Path, free)
+				if err != nil {
+					if there, nameErr := b[0].OnDisk(path); nameErr == nil {
+						if now, lookErr := os.Lstat(there); lookErr == nil && os.SameFile(ours, now) {
+							_ = os.Remove(there)
+						}
+					}
+					return inFolder(err, where)
+				}
+				at = at.UTC()
+				saved <- wire.Entry{Name: free, Path: path, Kind: wire.File, Size: &size, MTime: &at}
 				return nil
 			}
 			if !errors.Is(err, fs.ErrExist) || ctx.Err() != nil {
@@ -146,7 +155,7 @@ func (o *ownFiles) save(ctx context.Context, content spool.File, folder, to wire
 		}
 	})
 	if err != nil {
-		return "", err
+		return made, err
 	}
 	return <-saved, nil
 }
@@ -171,35 +180,38 @@ func inFolder(err error, folder string) error {
 // privateFile is a file of the spool that not everybody may read, so a copy of it is only for the user.
 type privateFile struct{ spool.File }
 
-// write makes a new file with the content and the time of one of the spool.
-func write(ctx context.Context, name string, content spool.File) (err error) {
+// write makes a new file with the content and the time of one of the spool, and returns the size and the time that the new one has: a program
+// can go on writing to the other one.
+func write(ctx context.Context, name string, content spool.File) (size int64, at time.Time, err error) {
 	mode := fs.FileMode(0o666)
 	if _, isPrivate := content.(privateFile); isPrivate {
 		mode = 0o600
 	}
 	f, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 	if err != nil {
-		return err
+		return 0, at, err
 	}
 	defer func() {
 		err = errors.Join(err, f.Close())
 		if err == nil {
-			err = os.Chtimes(name, time.Time{}, content.Time())
+			at = content.Time()
+			err = os.Chtimes(name, time.Time{}, at)
 		}
 	}()
 	const part = 1 << 20
-	from := io.NewSectionReader(content, 0, content.Size())
+	size = content.Size()
+	from := io.NewSectionReader(content, 0, size)
 	for {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return 0, at, ctx.Err()
 		}
 		_, err := io.CopyN(f, from, part)
 		rcl.Progress(ctx)
 		if errors.Is(err, io.EOF) {
-			return nil
+			return size, at, nil
 		}
 		if err != nil {
-			return err
+			return 0, at, err
 		}
 	}
 }
