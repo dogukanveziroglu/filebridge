@@ -479,13 +479,17 @@ def replace(old, new):
 def look(root):
     all = []
     for folder, below, files in sorted(os.walk(root)):
-        all.append((os.path.relpath(folder, root), sorted(below), sorted((f, os.stat(os.path.join(folder, f)).st_size) for f in files)))
+        all.append((os.path.relpath(folder, root), sorted(below), sorted((f, os.stat(os.path.join(folder, f)).st_size, time_of(os.path.join(folder, f))) for f in files)))
     return all
+
+def time_of(path):
+    at = int(os.stat(path).st_mtime)
+    return at if at < 1600000000 else "now" # nobody has set it
 
 for step in range(steps):
     path, other, folder = rnd.choice(names), rnd.choice(names), rnd.choice(folders)
     data = bytes([97 + step % 26]) * rnd.choice([1, 10, 5000, 200000])
-    what = rnd.randrange(16)
+    what = rnd.randrange(20)
     if what < 3: both("write " + path, write(path, "wb", data))
     elif what == 3: both("append " + path, write(path, "ab", data))
     elif what == 4: both("write into " + path, write(path, "r+b", data, rnd.choice([0, 3, 6000])))
@@ -505,7 +509,23 @@ for step in range(steps):
             isThere = os.path.exists(os.path.join(disk, folder)) and not os.path.exists(os.path.join(disk, target))
             both("rename folder %s to %s" % (folder, target), lambda root: os.rename(os.path.join(root, folder), os.path.join(root, target)) if isThere else None)
             if isThere: open_files = [(target + name[len(folder):] if name.startswith(folder + "/") else name, files) for name, files in open_files]
-    elif what == 11: # a time is for what the program has just written, see the design
+    elif what == 16: # the server can have it by now or not
+        at = 1500000000 + step
+        both("a time for " + path, lambda root: os.utime(os.path.join(root, path), (at, at)))
+    elif what in (17, 18): # as rsync -t, with a large file or a small one
+        at, other, rest = 1500000000 + step, os.path.join(os.path.dirname(path), ".new"), rnd.choice([0] * 5 + [2.5])
+        if both("write %s for %s" % (other, path), write(other, "wb", data)) is None:
+            time.sleep(rest)
+            both("a time for " + other, lambda root: os.utime(os.path.join(root, other), (at, at)))
+            if rnd.randrange(6) == 0: time.sleep(2.5)
+            if both("rename %s to %s" % (other, path), replace(other, path)): both("remove " + other, lambda root: os.unlink(os.path.join(root, other)))
+    elif what == 19 and path != other: # as cp -p
+        at = 1500000000 + step
+        def copy(root):
+            with open(os.path.join(root, path), "rb") as a, open(os.path.join(root, other), "wb") as b: b.write(a.read())
+            os.utime(os.path.join(root, other), (at, at))
+        both("copy %s to %s" % (path, other), copy)
+    elif what == 11:
         at = 1500000000 + step
         def set(root):
             with open(os.path.join(root, path), "wb") as f:
@@ -987,7 +1007,7 @@ func (p *changingPlaces) script(round int) string {
 	return script.String()
 }
 
-// step is one step of such a script. what is a random number below 9, or anything else for a look.
+// step is one step of such a script. what is a random number below 9, or 11, or anything else for a look.
 func (p *changingPlaces) step(what, round, number int, one, two string) string {
 	both := fmt.Sprintf("[ ! -e %s ] || [ %s = %s ]", one, one, two)
 	switch what {
@@ -1009,6 +1029,9 @@ func (p *changingPlaces) step(what, round, number int, one, two string) string {
 			save = "sh -c '" + save + "'"
 		} // or the shell does it itself, which has seen other files at this place before
 		return fmt.Sprintf("%s; touch -d '%s' %s", save, filesFromAnArchive, one)
+	case 11: // most often the server has the file already
+		at := []string{filesFromAnArchive, "2022-03-04 05:06:07 UTC"}[number%2]
+		return fmt.Sprintf("[ ! -e %s ] || { touch -d '%s' %s; stat -c %%Y %s; }", one, at, one, one) // in seconds: see show in internal/volume/fusefront
 	}
 	return fmt.Sprintf("cat %s %s", one, two)
 }

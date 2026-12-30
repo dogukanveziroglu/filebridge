@@ -142,7 +142,7 @@ func writeCrowd(t *testing.T, b *writeBench, seed uint64, opened, wrote, moved *
 						_ = f.Truncate(ctx, int64(random.IntN(20)))
 					case 1:
 						_ = f.SetTime(ctx, time.Now())
-						_ = w.SetTime(ctx, f.Node(), time.Now())
+						_ = w.SetTime(ctx, f.Node(), time.Now(), by)
 						_ = w.Now(f.Node())
 					case 2:
 						_ = f.Sync()

@@ -453,6 +453,16 @@ func TestWriteOneAfterTheOther(t *testing.T) {
 		"1 reads a, else saves a X, 2 renames a a~, 2 renames a~ a, 1 removes a":                              "a=X busy",
 		"1 reads a, else saves a X, 2 renames a t, 2 renames c a, 2 renames a c, 2 renames t a, 1 saves a 03": "a=X conflict=03",
 		"1 reads a, else saves a X, 2 renames a a~, 2 renames a~ a, 2 saves a 02, 1 saves a 03":               "a=03",
+		// A new time for what somebody else has saved is no reason to believe that everybody has seen it.
+		"1 reads a, else saves a X, 2 touches a, 1 saves a 03":                                                "a=X conflict=03",
+		"1 reads a, else saves a X, 2 touches a, 1 removes a":                                                 "a=X busy",
+		"1 reads a, else saves a X, 2 touches a, 3 opens a, 3 closes a, 1 saves a 03":                         "a=X conflict=03",
+		"1 opens a, else saves a X, 2 touches a, 1 empties a, 1 changes a 03":                                 "a=X conflict=03",
+		"1 reads a, else saves a X, 2 touches a, 2 renames a a~, 2 renames a~ a, 1 saves a 03":                "a=X conflict=03",
+		"1 reads a, else saves a X, 2 touches a, 2 renames a a~, 2 renames c a, 2 renames a~ a, 1 saves a 03": "a=X conflict=03",
+		"1 reads a, 2 touches a, 3 renames c a, 1 saves a 03":                                                 "a=03",
+		"1 reads a, 2 touches c, 2 renames c a, 1 saves a 03":                                                 "a=03",
+		"1 reads a, else saves a X, 2 touches c, 2 renames c a, 1 saves a 03":                                 "a=03",
 		// Here it has seen what it replaces.
 		"1 opens a, 2 saves a 02, else saves a X, 1 reads a, 1 empties a, 1 changes a 03": "a=03",
 	} {
@@ -488,6 +498,10 @@ func TestWriteOneAfterTheOther(t *testing.T) {
 					case "opens":
 						open = b.mustOpen(by, path, toChange)
 						_, err = b.all(open)
+					case "touches":
+						err = b.Writable.SetTime(t.Context(), b.mustFind(path), timeOf, by)
+					case "closes":
+						b.closes(open)
 					case "empties":
 						err = open.Truncate(t.Context(), 0)
 					case "changes":
@@ -507,7 +521,7 @@ func TestWriteOneAfterTheOther(t *testing.T) {
 						if strings.Contains(path, " (conflict ") {
 							path = "conflict"
 						}
-						if f.kind == wire.File && !strings.HasPrefix(string(f.data), "of the server") {
+						if f.kind == wire.File && !strings.HasPrefix(string(f.data), "of the server") && !strings.HasPrefix(path, ".filebridge-trash/") {
 							all = append(all, path+"="+string(f.data))
 						}
 					}
@@ -1048,7 +1062,7 @@ func TestWriteHoldsTheQueue(t *testing.T) {
 		held := 0
 		b.common.writes.hears(func(...int64) { b.writeSteps.set(func() { held = b.held - b.freed }) })
 		for what, do := range map[string]func() error{
-			"the time":        func() error { return b.SetTime(t.Context(), n, time.Now().Add(-time.Hour)) },
+			"the time":        func() error { return b.Writable.SetTime(t.Context(), n, time.Now().Add(-time.Hour), p) },
 			"the permissions": func() error { return b.Writable.SetMode(t.Context(), n, 0o600, p) },
 		} {
 			if err := do(); err != nil || held != 1 {

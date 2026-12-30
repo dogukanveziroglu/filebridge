@@ -332,7 +332,7 @@ func TestWriteOnASlowDisk(t *testing.T) {
 		held("a slow disk", true)
 		n, err := b.Look(t.Context(), b.Root(), "slow.txt")
 		if err == nil {
-			err = b.SetTime(t.Context(), n, time.Now().Add(-time.Hour))
+			err = b.Writable.SetTime(t.Context(), n, time.Now().Add(-time.Hour), program(1))
 		}
 		if err != nil {
 			t.Error(err)

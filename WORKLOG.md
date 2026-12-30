@@ -1523,3 +1523,37 @@
 - **Found by a second reader, and corrected:** a rename over a file also counts if somebody else has used the old name again before the engine knew its end. There are tests for a version that was saved since, and for the two layers of the engine.
 - **Result:** the tests with programs fail on the code before. Real vsftpd, ProFTPD and Apache were not there and were skipped.
 - **Files:** `internal/{queue,volume,rcl/transfer}/over.go`, `docs/design/volumes.md` ("Rename over a file"), `README.md`
+
+## 2026-12-31 01:02 — Programs set the time of a file that the server has already
+- **Done:** `cp -p`, `rsync -t`, `tar`, `touch` and `make` work in a mounted folder also when the file was sent already: over SFTP, SMB, FTP with `MFMT`, on Nextcloud and ownCloud and on this computer, also through an encrypted folder. It is no change of the content: everything that knows the file by its size and time hears of the new one in one transaction (`changes.HasTime`), so nobody gets a conflict, and number and version stay. Programs see exactly the time that they have set, also on a server with whole seconds.
+- **Decided:** not in object stores, because it is a copy of the whole object. If somebody else has changed the file since, nothing is set, and the program gets "Device or resource busy". After a lost answer, whoever comes to the file within five minutes asks the server first.
+- **Found by a second reader, and corrected:** a file of somebody else that got the time of an older version was replaced without a conflict by whoever had seen only that one. One file that a Nextcloud refuses turned new times off for the whole connection.
+- **Result:** the usual programs say on SFTP, Samba, ProFTPD and in an encrypted folder what they say on a disk; before, all six scripts failed over SFTP. Nextcloud was tried only against a server in the tests.
+- **Files:** `internal/rcl/times.go`, `internal/rcl/transfer/times.go`, `internal/changes/times.go`, `internal/queue/times.go`, `internal/volume/times.go`, `docs/design/volumes.md`, `README.md`
+
+## 2026-12-31 03:12 — Renames over a file and new times, together
+- **Done:** both are on top of the encrypted folders. The random tests of the core, of the queue and beside a disk do both kinds of steps now, as `rsync -t` and `cp -p` do them, and so does the test of two programs at each moment.
+- **Found and corrected,** each with a test that fails without it. In the worst ones, what somebody else had saved was replaced without a word, or a program read another file to its end:
+  - After a new time, a file of somebody else counted as one of ours, so everybody here had seen it (`Base.IsOthers`).
+  - Of files with one size and one time, a program that had one open could go on with another one, from the trash or at the old name.
+  - A new time whose answer was lost did not go along with a rename, so the file looked as if somebody else had changed it. The same if the disk of this computer had refused to write it down.
+  - Two programs at one moment: a file was missing in its folder, had the size of the one before, or was in conflict with nobody.
+- **Also corrected:** a file of the server that is behind a change keeps its number if the change is given up or the disk refuses it (seeds 1592, 1406 and 5108). Disks have a first and a last time, and keep that one if a program sets one before or after it.
+- **Tests:** git works in them again as it does for people. The random test of the queue was wrong in four cases.
+- **Result:** with the last code, 3,000 random scenarios of the volume models, 1,000 of the core, 2,000 of the numbers and all pairs of two programs pass; more than twice as many ran on the way there. So do the packages changes 41, volume 389, queue 933, transfer 949, engine 221 and fusefront 111, and 38 acceptance tests of mounted folders. Beside a disk only 36 runs were made, because each takes a minute.
+- **Open:** in scenario 51648 (encrypted), which failed before too, a rename without an answer and two files of somebody else leave the model in doubt; nothing is lost. A server that keeps another time than the one that was set, and not the end of what a disk can keep, still looks like somebody else.
+- **Files:** `internal/volume/{over,times,numbers,overlay,writable,writer,pairs}.go`, `internal/changes/{times,ends}.go`, `internal/queue/{over,away}.go`, `internal/rcl/transfer/times.go`, `docs/design/volumes.md`
+
+## 2026-12-31 15:25 — New times and renames over a file, read line by line
+- **Found,** each with a run. In the worst ones a name had no file any more, or what somebody else had saved was replaced without a word:
+  - If the list of transfers could not be read for a moment between the two renames, the rename was forgotten: the old file was in the trash, and nothing had its name.
+  - A new time took away the doubt about a file that people had replaced with one that looks the same.
+  - A server that refuses a new time counted as one that has not answered. For five minutes, a file of somebody else with this size and time was taken for ours. The same after a deletion or a step of people at that place.
+  - After `touch`, somebody else can save as many bytes in the same second. Only the content tells the two apart.
+  - A file of somebody else with a new time counted as sent by us when a program deleted a change that was gone already.
+  - Conflicts with nobody: a time within two seconds of the old one, a lost answer before a busy moment, and SMB, which keeps steps of 100 nanoseconds.
+  - Wrong words: a refusal over FTP was "Input/output error", and a link over SFTP was "Device or resource busy".
+- **Done:** corrected, each with a test. A base that is weak or in doubt stays so, whatever time the file gets. If an FTP server refuses it for one file, only that folder is left alone for ten minutes. The random test of the queue knows more than one late time.
+- **Result:** the packages changes, volume (393), queue (940), transfer (951) and fusefront (111) pass, and so do 2,100 random scenarios of the volume models. Real vsftpd, ProFTPD and Apache were not there and were skipped.
+- **Open:** in scenario 820054 of `TestVolumesAtRandom`, which failed before too, a version has itself as its base and is never sent; it stays on this computer. In scenario 810012 of `TestVolumeModel` the model is wrong about a rename that was refused; nothing is lost.
+- **Files:** `internal/changes/{times,ends}.go`, `internal/queue/{over,times,send,away}.go`, `internal/volume/{times,numbers,writer}.go`, `internal/rcl/times.go`, `internal/rcl/transfer/times.go`, `docs/design/volumes.md`

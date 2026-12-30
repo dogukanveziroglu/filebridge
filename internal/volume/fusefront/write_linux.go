@@ -538,7 +538,9 @@ func (i *inode) Setattr(ctx context.Context, h fs.FileHandle, in *fuse.SetAttrIn
 		err = i.cut(q, h, int64(size))
 	}
 	if at, ok := in.GetMTime(); ok && err == nil && !i.IsDir() {
-		err = i.setTime(q, at)
+		if err = i.setTime(q, at); q.Err() == nil && errno(err) == syscall.ESTALE {
+			return syscall.EBUSY // as in takeAway: with this time, what somebody else has saved since would look old
+		}
 	}
 	if mode, ok := in.GetMode(); ok && err == nil {
 		n := i.now()
@@ -620,7 +622,10 @@ func (i *inode) setTime(q *question, at time.Time) error {
 			return err
 		}
 	}
-	return i.tree.writing.view.SetTime(q, i.now(), at)
+	if i.isGone.Load() { // something else can have the name by now, and nobody finds this one any more
+		return nil
+	}
+	return i.tree.writing.view.SetTime(q, i.now(), at, by)
 }
 
 func (o *open) writes(isAdded bool) {

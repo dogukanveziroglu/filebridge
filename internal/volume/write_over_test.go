@@ -138,6 +138,16 @@ func TestWriteRenameOverWithOneTimeForAll(t *testing.T) {
 			time.Sleep(time.Minute)
 			b.renames(program(1), "c", "a", "")
 		}, ""},
+		"it got another time, and then its name": {"a", func(b *writeBench) {
+			b.times(program(1), "a", timeOf)
+			b.renames(program(1), "b", "a", "")
+		}, "in a"},
+		"it got another time, and then somebody else has put one there": {"a", func(b *writeBench) {
+			b.times(program(1), "a", timeOf)
+			b.putsOld(map[string]string{"a": "in x"})
+			time.Sleep(time.Hour)
+			b.times(program(1), "a", timeOf)
+		}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			writeTest(t, func(t *testing.T, b *writeBench) {

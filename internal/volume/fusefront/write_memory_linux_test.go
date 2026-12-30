@@ -223,7 +223,7 @@ func (w writable) Rename(ctx context.Context, folder volume.Node, name string, t
 	return nil
 }
 
-func (w writable) SetTime(ctx context.Context, file volume.Node, at time.Time) error {
+func (w writable) SetTime(ctx context.Context, file volume.Node, at time.Time, _ volume.Program) error {
 	if err := w.ask(ctx, "time "+file.Path); err != nil {
 		return err
 	}

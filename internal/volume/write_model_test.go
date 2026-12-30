@@ -779,6 +779,25 @@ func (p *modelProgram) shuts(path string) error {
 	return nil
 }
 
+// touches gives a file another time, sometimes one that another one has already. Its content is still the same.
+func (p *modelProgram) touches(path string) error {
+	folder, name, err := p.folderOf(path)
+	if err != nil {
+		return err
+	}
+	n, err := p.Writable.Look(p.ctx, folder, name)
+	if err != nil {
+		return err
+	}
+	begun := time.Now()
+	err = p.Writable.SetTime(p.ctx, n, packed.Add(time.Duration(p.random.IntN(3))*time.Hour), p.by)
+	if !p.known[path] { // then it means what is there
+		p.means(path, begun)
+	}
+	p.logs("%s has set the time of %s with %d bytes: %v", p.name(), path, n.Size, err)
+	return err
+}
+
 func (m *modelWorld) alone(path string) chan struct{} {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -804,7 +823,7 @@ func (p *modelProgram) works(paths []string, all *sync.WaitGroup, good *atomic.I
 		if p.ctx = p.modelEngine.ctx; p.random.IntN(5) == 0 {
 			p.ctx, cancel = context.WithTimeout(p.ctx, time.Duration(p.random.IntN(500))*time.Millisecond)
 		}
-		switch what := p.random.IntN(17); {
+		switch what := p.random.IntN(19); {
 		case what < 3:
 			err = p.reads(path)
 		case what < 6: // as nano and most scripts
@@ -818,6 +837,11 @@ func (p *modelProgram) works(paths []string, all *sync.WaitGroup, good *atomic.I
 			if err = p.saves(temporary, how); err == nil {
 				if p.random.IntN(4) == 0 {
 					time.Sleep(3 * time.Second) // on a slow disk, the server has it by then
+				}
+				if p.random.IntN(3) == 0 { // as rsync
+					if err = p.touches(temporary); err != nil {
+						p.logs("%s has an error at the time of %s: %v", p.name(), temporary, err)
+					}
 				}
 				if err = p.renames(temporary, path); err == nil || p.removes(temporary) == nil {
 					p.mu.Lock()
@@ -841,6 +865,8 @@ func (p *modelProgram) works(paths []string, all *sync.WaitGroup, good *atomic.I
 			}
 		case what < 13:
 			err = p.cuts(path)
+		case what >= 17:
+			err = p.touches(path)
 		case what >= 15:
 			err = p.lists(path)
 		case what < 14:

@@ -46,7 +46,8 @@ type forgotten struct {
 // sentFile is a file of ours at the server. text is the version that programs have seen while it was not sent yet.
 type sentFile struct {
 	changes.SentFile
-	text string
+	text  string
+	timed time.Time // when a program has given it another time at the server
 }
 
 // textOf is the version of a file of ours of which nobody has seen another one.
@@ -263,7 +264,7 @@ func (w *writes) loads(ctx context.Context, folder wire.Location) error {
 				return err
 			}
 			for name, f := range files {
-				all[name] = sentFile{f, textOf(f.Base.Version)}
+				all[name] = sentFile{SentFile: f, text: textOf(f.Base.Version)}
 			}
 		}
 		return nil
@@ -324,7 +325,7 @@ func (f sentFile) isIt(e wire.Entry) bool {
 	case e.MTime != nil || e.Listed == nil:
 		return isSameTime(e.MTime, was)
 	}
-	return was != nil && isListedAs(*e.Listed, *was)
+	return was != nil && changes.IsListedAs(*e.Listed, *was)
 }
 
 // known is what is known of a name at the server.
@@ -368,6 +369,7 @@ func (w *writes) at(folder wire.Location, l *lines, shown, name string) (is know
 		}
 	}
 	is.Name, is.Path = name, join(folder.Path, name)
+	w.asBefore(wire.Location{Connection: folder.Connection, Path: is.Path}, &is.Entry)
 	return is, isThere
 }
 
@@ -424,6 +426,13 @@ func (w *writable) Look(ctx context.Context, folder Node, name string) (Node, er
 	c.mu.Lock()
 	own, _ := w.nameIn(dir, nil, name)
 	at := w.place(join(folder.Path, own))
+	if c.timing[at] != nil || c.lateAt(at) != nil { // or whoever does something with it next would name a file that the server does not have any more
+		c.mu.Unlock()
+		if err := c.whenTimed(ctx, at); err != nil {
+			return Node{}, err
+		}
+		c.mu.Lock()
+	}
 	if e := c.places[at]; e != nil && e.isShown() {
 		defer c.mu.Unlock()
 		return w.nodeOfEdit(e, ""), nil

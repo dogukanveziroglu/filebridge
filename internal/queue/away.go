@@ -482,7 +482,7 @@ func sentTo(tx *sql.Tx, at wire.Location) (*wire.Entry, error) {
 		if err != nil {
 			return nil, err
 		}
-		if f, isSent := files[name]; isSent {
+		if f, isSent := files[name]; isSent && f.Base.IsOurs() { // the row of another one is only about its time
 			return new(entry(at.Path, &f.Base.Size, f.Base.MTime)), nil
 		}
 	}

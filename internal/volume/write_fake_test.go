@@ -3,6 +3,7 @@ package volume
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -32,8 +33,14 @@ type writeSteps struct {
 
 	mu          sync.Mutex
 	ignoresCase bool
-	slash       string                          // see Slash
-	keepsNone   bool                            // the server says yes to permissions, and gives every file the usual ones
+	slash       string // see Slash
+	keepsNone   bool   // the server says yes to permissions, and gives every file the usual ones
+	timeless    bool   // it cannot set the time of a file that is there
+	timed       func() // happens once, as soon as it has set one, and before anybody knows that; can be nil
+	timesSet    int
+	arrivesIn   *time.Duration                  // happens once: the answer to a new time is lost, and the server does it after so long
+	hasNoAnswer bool                            // happens once: nobody can ask whether it has a new time
+	noTime      error                           // happens once: why it does not set one, and it will not do that later either
 	busy        map[string]bool                 // places at which another transfer works
 	shut        error                           // the gate
 	before      func()                          // happens once, right before the next step for a program
@@ -271,6 +278,92 @@ func (s *writeSteps) SetMode(ctx context.Context, at wire.Location, _ wire.Entry
 	}
 	f.mode = mode.Of(cmp.Or(f.mode, 0o755), true)
 	return f.mode, nil
+}
+
+func (s *writeSteps) SetsTimes(context.Context, wire.Location) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.timeless {
+		return errors.ErrUnsupported
+	}
+	return nil
+}
+
+func (s *writeSteps) HasTime(ctx context.Context, at wire.Location, seen wire.Entry, file string, to time.Time) (changes.News, error) {
+	if err := s.begin(ctx, at.Path); err != nil {
+		return changes.News{}, err
+	}
+	s.mu.Lock()
+	hasNoAnswer := s.hasNoAnswer
+	s.hasNoAnswer = false
+	s.mu.Unlock()
+	if hasNoAnswer {
+		return changes.News{}, wire.Errorf(wire.CodeRemoteUnreachable, "no connection")
+	}
+	s.server.mu.Lock()
+	f := s.server.files[at.Path]
+	if f == nil || !f.mtime.Equal(to.Truncate(time.Second)) || seen.Size != nil && *seen.Size != int64(len(f.data)) {
+		s.server.mu.Unlock()
+		return changes.News{}, nil
+	}
+	now := s.server.entry(at.Path, f, false)
+	s.server.mu.Unlock()
+	return s.hasTime(changes.Timed{At: at, File: file, Was: []wire.Entry{seen, now}, Now: now, Shown: to})
+}
+
+func (s *writeSteps) hasTime(t changes.Timed) (news changes.News, err error) {
+	err = s.write(&news, func(tx *sql.Tx) (err error) {
+		news.Changes, err = changes.HasTime(tx, &t, false)
+		news.Timed = []changes.Timed{t}
+		return err
+	})
+	return news, err
+}
+
+// SetTime does it at a server that keeps only whole seconds.
+func (s *writeSteps) SetTime(ctx context.Context, at wire.Location, seen wire.Entry, file string, to time.Time) (changes.News, error) {
+	if err := s.begin(ctx, at.Path); err != nil {
+		return changes.News{}, err
+	}
+	s.server.mu.Lock()
+	f := s.server.files[at.Path]
+	if f == nil {
+		s.server.mu.Unlock()
+		return changes.News{}, missing(at.Path)
+	}
+	before := s.server.entry(at.Path, f, false)
+	if s.server.looked != nil { // as files.SetTime does it before anything else
+		s.server.looked(at.Path, string(f.data))
+	}
+	if err := s.noTime; err != nil {
+		s.noTime = nil
+		s.server.mu.Unlock()
+		return changes.News{}, err
+	}
+	if seen.Size != nil && *seen.Size != int64(len(f.data)) || seen.MTime != nil && !seen.MTime.Equal(*f.mtime) {
+		s.server.mu.Unlock()
+		return changes.News{}, wire.Errorf(wire.CodeChanged, "%q is another file", at.Path)
+	}
+	if in := s.arrivesIn; in != nil {
+		s.arrivesIn = nil
+		s.timesSet++
+		s.server.mu.Unlock()
+		time.AfterFunc(*in, func() { s.server.set(func() { f.mtime = new(to.Truncate(time.Second)) }) })
+		time.Sleep(time.Millisecond)
+		return changes.News{}, wire.Errorf(wire.CodeRemoteTimeout, "no answer")
+	}
+	f.mtime, f.listed, f.rough = new(to.Truncate(time.Second)), nil, nil
+	now := s.server.entry(at.Path, f, false)
+	s.server.mu.Unlock()
+	s.mu.Lock()
+	timed := s.timed
+	s.timed = nil
+	s.timesSet++
+	s.mu.Unlock()
+	if timed != nil {
+		timed()
+	}
+	return s.hasTime(changes.Timed{At: at, File: file, Was: []wire.Entry{seen, before}, Now: now, Shown: to})
 }
 
 // is returns an error if the server does not have what the program has seen.
@@ -592,7 +685,8 @@ func (s *writeSteps) sends() (sent []string, err error) {
 			s.server.mu.Lock()
 			defer s.server.mu.Unlock()
 			f := s.server.files[c.At.Path]
-			if f != nil && (c.Base == nil || c.Base.Unknown || !s.server.hasSize(f, c.Base.Size) || c.Base.MTime == nil || !c.Base.MTime.Equal(*f.mtime)) {
+			if f != nil && (c.Base == nil || c.Base.Unknown || !s.server.hasSize(f, c.Base.Size) || c.Base.MTime == nil || !c.Base.MTime.Equal(*f.mtime) ||
+				c.Base.IsWeak && c.Base.SHA256 != "" && c.Base.SHA256 != fmt.Sprintf("%x", sha256.Sum256(f.data))) { // see isBase in the queue
 				if s.diverts != nil {
 					s.diverts(c.At.Path, string(f.data), c.Base)
 				}
@@ -642,7 +736,7 @@ func (s *writeSteps) sends() (sent []string, err error) {
 			}
 			news.Came[c.At] = came
 			sent = append(sent, c.At.Path)
-			news.Files, err = changes.Sent(tx, c.N, c.Whole, changes.Base{Size: int64(len(f.data)), MTime: f.mtime, Mode: fs.FileMode(came.Mode)}, time.Now())
+			news.Files, err = changes.Sent(tx, c.N, c.Whole, changes.Base{Size: int64(len(f.data)), MTime: f.mtime, SHA256: fmt.Sprintf("%x", sha256.Sum256(f.data)), Mode: fs.FileMode(came.Mode)}, time.Now())
 			return err
 		}))
 	}

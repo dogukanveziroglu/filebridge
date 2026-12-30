@@ -80,14 +80,19 @@ type Base struct {
 	Size    int64 // or NoSize
 	MTime   *time.Time
 	SHA256  string // "" if nobody has read it
-	IsWeak  bool   // MTime was so new then that a later version can have the same one, see volume.Node; not for ours
+	IsWeak  bool   // MTime was so new then that a later version can have the same one, see volume.Node; of ours only after a new time, see Timed.IsNew
 	Version int64  // of ours, or 0
-	Unknown bool   // nobody can say which version the program has seen, so everything at the server is another one
+	// IsOthers says that somebody else has written it. It has a Version only because a program here has given it another time, see HasTime.
+	IsOthers bool
+	Unknown  bool // nobody can say which version the program has seen, so everything at the server is another one
 	// WasTaken says that we have taken it away ourselves, see TookAway. That it is not there any more says nothing about its folder then.
 	WasTaken bool
 	// Mode is who can use it at the server, if somebody has looked after it was sent. It is only for what programs see, or 0.
 	Mode fs.FileMode
 }
+
+// IsOurs reports whether a program here has written it.
+func (b Base) IsOurs() bool { return b.Version != 0 && !b.IsOthers }
 
 // InDoubt is the base after a step of people at its place: what is there now can have the same size and the same time. If somebody has read the content,
 // that decides, and otherwise everything at the server is another version. b can be nil.
@@ -118,7 +123,8 @@ type Version struct {
 	ClosedAt *time.Time // nil if something was written since a program has last closed it
 }
 
-// SentFile is a file of ours as the server has shown it.
+// SentFile is a file of ours as the server has shown it. So is one of somebody else to which a program has given another time, see HasTime: it has a
+// number and no hash.
 type SentFile struct {
 	At    wire.Location
 	Base  Base      // with its Version

@@ -295,11 +295,14 @@ like one on your disk. To change that later, unmount the folder first.
   servers, and online services with shortcuts to folders. There, a program that deletes a folder also deletes
   what is behind a link in it. All of that goes to the trash and can be put back, until you empty it. So look
   for links before you let a program delete a large folder there.
-- **What does not work:** to set the time of a file at the server, and to make links. Owners are accepted and
-  change nothing. `cp -a` and `cp -p` into a folder that is there already copy everything, and end with exit code 1
-  all the same, because the folder belongs to nobody. git needs `safe.directory` there also for your own
-  repositories. Many FTP servers do not show names that start with a dot. If something is there already with such a
-  name, what you save waits in the list.
+- **What does not work:** to make links. Owners are accepted and change nothing. `cp -a` and `cp -p` into a folder
+  that is there already copy everything, and end with exit code 1 all the same, because the folder belongs to
+  nobody. git needs `safe.directory` there also for your own repositories. Many FTP servers do not show names that
+  start with a dot. If something is there already with such a name, what you save waits in the list.
+- **The time of a file** can be set as on a disk, also when the server has the file already: over SFTP and SMB,
+  on this computer, over FTP if the server knows the command `MFMT`, and on Nextcloud and ownCloud. On every
+  other server that is "Operation not supported" once it has the file, so use `rsync -r --checksum` there. The
+  time of a folder is accepted and changes nothing.
 - **In some folders programs can only read,** because filebridge could not keep the old versions: object
   stores such as S3, connections of the types union, chunker and compress, and the folder at the server that
   belongs to an encrypted one. The encrypted folder itself can be a folder of this computer too.

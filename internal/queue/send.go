@@ -257,6 +257,10 @@ func (s *Service) baseOf(ctx context.Context, r *run, it *item, u *upload, c cha
 	case !isKnown: // people have been there since, so it can be another file that looks the same, see changes.Touched
 		return base.InDoubt(), nil
 	}
+	// The table does not know these: what a program has read of a file of somebody else, and that the time was new.
+	if ours.Base.IsWeak = base.IsWeak; ours.Base.IsOthers {
+		ours.Base.SHA256 = base.SHA256
+	}
 	if ours.At == u.Target {
 		return &ours.Base, nil
 	}

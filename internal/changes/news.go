@@ -44,5 +44,6 @@ type News struct {
 	IsNew   bool // of Touched: nothing was there, so what programs have seen matters only if somebody else has taken that away
 	// Stayed are places at which nothing has changed in the end, but for a moment the server had nothing there, and a list can say so.
 	Stayed []wire.Location
-	When   time.Time // for Gone, Came, Touched and Stayed: after the step, and before anybody could know of it
+	Timed  []Timed   // files to which a program has given another time
+	When   time.Time // for Gone, Came, Touched, Stayed and Timed: after the step, and before anybody could know of it
 }

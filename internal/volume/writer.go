@@ -83,6 +83,11 @@ type writes struct {
 	forgotten []forgotten
 	leaving   []*leaving // what the queue is just deleting or giving another name, or was a moment ago, in the order in which it has begun, see hasLeft
 
+	// See times.go. late are the steps whose answer was lost.
+	timing  map[wire.Location]*timing
+	late    map[wire.Location]*lateTime
+	timedAt map[wire.Location]time.Time // the last one at a place at which another connection shows the file
+
 	pairs   pairs
 	volumes map[string]wire.Location     // in which programs can write or could, by their ids
 	links   map[wire.Location]linkAnswer // see links.go
@@ -104,7 +109,8 @@ func (c *Common) writing(with *Writing) *writes {
 		contents: map[int64]*edit{}, readers: map[string]map[*handle]bool{}, own: map[wire.Location]map[string]own{},
 		sent: map[wire.Location]map[string]sentFile{}, pairs: newPairs(), volumes: map[string]wire.Location{},
 		links: map[wire.Location]linkAnswer{}, made: map[pairKey]bool{}, touches: map[string]touch{}, touched: [2]*list.List{list.New(), list.New()},
-		taken: map[string]*list.Element{}, numbers: list.New(),
+		taken: map[string]*list.Element{}, numbers: list.New(), timing: map[wire.Location]*timing{},
+		late: map[wire.Location]*lateTime{}, timedAt: map[wire.Location]time.Time{},
 	}
 	w.stepping = newStepLock(w)
 	c.writes = w
@@ -391,7 +397,7 @@ func (w *writes) knows(all []*rowNow, isDeleted bool) {
 		}
 		folder, name := folderAndName(s.At)
 		if s.isSent && s.sent.At == s.At {
-			f := sentFile{s.sent, textOf(s.Base.Version)}
+			f := sentFile{SentFile: s.sent, text: textOf(s.Base.Version)}
 			// A replacement inherits the base of the file it covers. If the disk refuses the
 			// replacement, programs see that file again and it must keep its own number.
 			if s.sent.File == s.File {
@@ -404,7 +410,9 @@ func (w *writes) knows(all []*rowNow, isDeleted bool) {
 			if e.row.Base == nil || e.row.Base.Version != s.Base.Version { // it was sent just now
 				e.base = s.Base
 				w.pairs.goesBy(s.Base.Version, *s.Base)
-				w.pairs.brings(s.At, pair{base: *s.Base, seen: entryOf(*s.Base)}, s.Whole, s.Next)
+				if s.Base.IsOurs() { // and not a file of somebody else with which a program just begins, see HasTime
+					w.pairs.brings(s.At, pair{base: *s.Base, seen: entryOf(*s.Base)}, s.Whole, s.Next)
+				}
 				// Whoever tells of it can come later, and the last list does not have it: it would be gone for a moment. But the rows can come late
 				// too, and what has happened at the place since the sending counts more.
 				if e.row.Whole == s.Base.Version && !w.own[folder][name].at.After(s.Since) {
@@ -573,6 +581,7 @@ func (w *writes) readsRows(ctx context.Context, news *changes.News, first func()
 	}
 	if news != nil {
 		w.takesPlace(news, now)
+		w.takesTimes(news)
 	}
 	w.knows(deleted, true)
 	w.knows(others, false)
@@ -602,6 +611,9 @@ func (w *writes) takesPlace(news *changes.News, rows []*rowNow) {
 	}
 	var ours []sentFile // what has gone, as far as we have sent it
 	for _, at := range news.Gone {
+		if len(news.Came) == 0 { // or it goes along, see latesGo
+			w.latesEnd(at, news.When)
+		}
 		w.anotherAt(at, news.When)
 		folder, name := folderAndName(at)
 		is := w.own[folder][name]
@@ -629,6 +641,9 @@ func (w *writes) takesPlace(news *changes.News, rows []*rowNow) {
 			w.forgetsBelow(at, true, time.Now())
 		} else if e := w.places[at]; e != nil && len(news.Gone) == 0 { // the version before it can have had others
 			entry.Mode = cmp.Or(entry.Mode, uint32(e.mode))
+		}
+		if len(news.Gone) == 0 {
+			w.latesEnd(at, news.When)
 		}
 		w.notes(at, own{entry: entry, at: news.When})
 		if now, isKnown := w.sent[folder][name]; len(news.Gone) == 0 || entry.Kind == wire.Folder || w.sent[folder] == nil || isKnown && now.isIt(entry) {
@@ -847,7 +862,7 @@ func (w *writes) baseFor(by Program, at wire.Location, server *changes.Base) *ch
 		return new(p.base)
 	}
 	// It can have read an older version. The time of the file says nothing about that: whoever has copied another one there can have kept it.
-	if by != (Program{}) && server.Version == 0 && w.pairs.canHaveLost(by, at) {
+	if by != (Program{}) && !server.IsOurs() && w.pairs.canHaveLost(by, at) {
 		return &changes.Base{Size: server.Size, MTime: server.MTime, Unknown: true}
 	}
 	return server
@@ -975,6 +990,9 @@ func (e *edit) begin(ctx context.Context, h *handle, empties, isDone bool) error
 	w.mu.Unlock()
 	var b changes.Begun
 	err := w.step(func(tx *sql.Tx) (_, _ []int64, err error) {
+		if hasOtherTime(tx, n, how.Known) {
+			return nil, nil, errOtherTime
+		}
 		b, err = changes.Next(tx, n, how, time.Now())
 		return []int64{n}, b.Gone, err
 	}, func() {
@@ -986,6 +1004,12 @@ func (e *edit) begin(ctx context.Context, h *handle, empties, isDone bool) error
 		clear(e.writers)
 		e.isClosed, e.isAbandoned, e.count = false, false, 0
 	})
+	if errors.Is(err, errOtherTime) {
+		if err := w.waitsAMoment(ctx); err != nil {
+			return err
+		}
+		return e.begin(ctx, h, empties, isDone)
+	}
 	if err != nil {
 		return err
 	}

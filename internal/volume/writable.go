@@ -73,6 +73,7 @@ type handle struct {
 	named    time.Time     // when a program has given its file this name, or zero. What was replaced there before is another file, see looksInTrash.
 	left     time.Time     // when its file has gone from there without another one in its place, or zero. What was replaced there since is another file too.
 	node     Node
+	timed    *time.Time    // the time that the server has for its file since a program has set that, or nil
 	read     *changes.Base // what this one has read last, if it has not written since: the version of the server, or of a program here
 	isClosed bool
 }
@@ -118,6 +119,12 @@ func (h *handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 			} else if next != nil {
 				return next.ReadAt(ctx, p, off)
 			}
+			c.mu.Lock()
+			isHere := h.edit != nil
+			c.mu.Unlock()
+			if isHere { // a program has written to it meanwhile, and this one goes on with that
+				return h.ReadAt(ctx, p, off)
+			}
 		}
 		return n, err
 	}
@@ -144,6 +151,12 @@ func (h *handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 func (h *handle) looksElsewhere(ctx context.Context, was Reader) (Reader, error) {
 	w := h.volume
 	c := w.writes
+	c.mu.Lock()
+	at := h.at
+	c.mu.Unlock()
+	if err := c.whenTimed(ctx, at); err != nil {
+		return nil, err
+	}
 	c.mu.Lock()
 	at, node, hasMoved := h.at, h.node, h.hasMoved
 	c.mu.Unlock()
@@ -173,6 +186,9 @@ func (h *handle) looksElsewhere(ctx context.Context, was Reader) (Reader, error)
 	defer c.mu.Unlock()
 	if h.isClosed || h.edit != nil || h.reader != was {
 		go r.Close()
+		if h.reader != was && h.edit == nil && !h.isClosed { // another read was faster
+			return h.reader, nil
+		}
 		return nil, nil
 	}
 	h.reader, h.from, h.hasMoved = r, at, h.at != at
@@ -451,6 +467,9 @@ func (w *writable) opensToRead(ctx context.Context, h *handle, file Node) error 
 		return e != nil && e.file == file.File && (e.isShown() || e.isVersion(file.Version))
 	}
 	for range mostRounds {
+		if err := c.whenTimed(ctx, at); err != nil {
+			return err
+		}
 		c.mu.Lock()
 		e := c.places[at]
 		isHere := hasContent(e)
@@ -542,16 +561,20 @@ func (v *view) Opened(ctx context.Context, file Node, r Reader, by Program) {
 func (w *writable) plain(ctx context.Context, at wire.Location, file Node) (Node, known, error) {
 	c := w.writes
 	is := known{Entry: wire.Entry{Kind: wire.File, Path: at.Path, Size: &file.Size, MTime: file.MTime}, said: time.Now()}
-	if !strings.HasPrefix(file.Version, ours) {
-		return file, is, nil
-	}
 	folder, name := folderAndName(at)
 	err := c.lockWith(ctx, folder)
 	defer c.mu.Unlock()
+	f, isOurs := c.sent[folder][name]
+	if !strings.HasPrefix(file.Version, ours) {
+		// It can have only its time from a program, see takesTimes. If the server shows the one before again, it is a file of somebody else.
+		now, isThere := w.listedAt(at)
+		if isTimed := isOurs && f.text == file.Version && (!isThere || f.isIt(now.Entry)); !isTimed {
+			return file, is, nil
+		}
+	}
 	if err != nil {
 		return Node{}, is, err
 	}
-	f, isOurs := c.sent[folder][name]
 	if !isOurs || f.text != file.Version {
 		return Node{}, is, errOtherFile
 	}
@@ -579,6 +602,9 @@ func (w *writable) opensToWrite(ctx context.Context, h *handle, file Node) error
 		return err
 	}
 	for range mostRounds {
+		if err := c.whenTimed(ctx, at); err != nil {
+			return err
+		}
 		c.mu.Lock()
 		e := c.places[at]
 		isOther := e != nil && e.isShown() && e.file != file.File
@@ -877,10 +903,12 @@ func (w *writable) fetched(ctx context.Context, e *edit, number int64, n Node, s
 	}
 	var r Reader
 	var at wire.Location
+	was := ""
 	sum := sha256.New()
 	part := make([]byte, min(fetchPart, size))
 	for off := int64(0); err == nil && (r == nil || off < size); {
 		if r == nil {
+			was = w.versionAt(ctx, e, n)
 			r, at, err = w.opensPlace(ctx, e, n)
 		} else {
 			var m int
@@ -897,11 +925,11 @@ func (w *writable) fetched(ctx context.Context, e *edit, number int64, n Node, s
 				off += int64(m)
 			}
 		}
-		if code := wire.CodeOf(err); err != nil && (code == wire.CodeChanged || code == wire.CodePathNotFound) && c.placeOf(e) != at {
+		if code := wire.CodeOf(err); err != nil && (code == wire.CodeChanged || code == wire.CodePathNotFound) && (c.placeOf(e) != at || w.versionAt(ctx, e, n) != was) {
 			if r != nil {
 				r.Close()
 			}
-			r, err = nil, nil // a program has given it another name meanwhile, and there it goes on
+			r, err = nil, nil // a program has given it another name or another time meanwhile, and there it goes on
 		}
 	}
 	if r != nil {
@@ -918,6 +946,14 @@ func (w *writes) placeOf(e *edit) wire.Location {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return e.row.At
+}
+
+// versionAt is the version that the server shows for the file with which an edit has begun. It is another one when a program has given it another time.
+func (w *writable) versionAt(ctx context.Context, e *edit, n Node) string {
+	at := w.writes.placeOf(e)
+	_ = w.writes.whenTimed(ctx, at)
+	plain, _, _ := w.plain(ctx, at, n)
+	return plain.Version
 }
 
 // opensPlace opens the version of a file that an edit has begun with, and returns where that was.
@@ -1746,6 +1782,7 @@ func (w *writes) goAlong(from, to wire.Location) {
 			at.Path = to.Path + at.Path[len(from.Path):]
 		}
 	}
+	w.latesGo(from, to)
 	now := time.Now()
 	for h := range w.openAt(from) {
 		if h.at == from && h.isGone && h.edit == nil { // another file has had its name since, and that is what gets another one
@@ -1938,7 +1975,7 @@ func (w *writable) moves(ctx context.Context, folder Node, name string, from, to
 			// Some programs keep the old file under another name while they save, and delete it afterwards. If nobody knows whether this one has
 			// seen what is in it, the deletion must say so.
 			isSent := isOurs && is.Seen != nil && f.isIt(*is.Seen)
-			isOwn := is.Seen == nil || isSent
+			isOwn := is.Seen == nil || isSent && f.Base.IsOurs()
 			if c.pairs.of(by, is.At) == nil && !isOwn && c.pairs.canHaveLost(by, is.At) {
 				c.pairs.sees(by, is.At, pair{base: changes.Base{Unknown: true}})
 			}
@@ -2006,7 +2043,7 @@ func (w *writable) followed(is thing, to wire.Location, ignoreCase bool, began t
 }
 
 // SetTime implements Writable.
-func (w *writable) SetTime(ctx context.Context, file Node, at time.Time) error {
+func (w *writable) SetTime(ctx context.Context, file Node, at time.Time, by Program) error {
 	ctx, cancel := hurry(ctx)
 	defer cancel()
 	c := w.writes
@@ -2026,7 +2063,10 @@ func (w *writable) SetTime(ctx context.Context, file Node, at time.Time) error {
 		c.mu.Unlock()
 		c.stepping.Unlock()
 		if !isHere {
-			return errors.ErrUnsupported
+			if err := w.setTimeThere(ctx, w.place(file.Path), file, at, by); !errors.Is(err, errFaster) {
+				return err
+			}
+			continue
 		}
 		if f != nil { // it is just being made
 			if err := w.awaits(ctx, f); err != nil && !errors.Is(err, errFaster) {
@@ -2072,8 +2112,8 @@ func (w *writable) setTime(ctx context.Context, e *edit, at time.Time) error {
 	err := c.step(func(tx *sql.Tx) (_, _ []int64, err error) {
 		return []int64{row.N}, nil, changes.SetTime(tx, row.N, at)
 	}, nil)
-	if err != nil && wire.CodeOf(err) == wire.CodeNotFound {
-		return errors.ErrUnsupported // the server has it
+	if err != nil && wire.CodeOf(err) == wire.CodeNotFound { // the server has it
+		return cmp.Or(c.reads(ctx, row.N), errFaster)
 	}
 	if err != nil {
 		return err

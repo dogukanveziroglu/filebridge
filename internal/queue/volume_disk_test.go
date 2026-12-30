@@ -23,6 +23,7 @@ type modelThing struct {
 	kind wire.EntryKind
 	text string
 	time time.Time
+	late []time.Time // those that the server can get from programs which have heard nothing of that
 	// mode is who may use it, or 0 if nobody has looked yet. A program has said that, or somebody else. also are others that are right too: after a step
 	// without an answer, or if a new file about whose permissions nobody has said anything takes the place of another one, because it gets those of
 	// that one at the server.
@@ -57,6 +58,7 @@ type modelVersion struct {
 	text   string
 	time   time.Time
 	isOurs bool // see modelThing
+	late   []time.Time
 }
 
 // modelHandle is an open file of a program.
@@ -146,6 +148,11 @@ func (d modelDisk) with(path string, t *modelThing) modelDisk {
 	return now
 }
 
+// hasTime reports whether programs may see this time.
+func (t *modelThing) hasTime(at *time.Time) bool {
+	return t.time.IsZero() || at != nil && (at.Equal(t.time) || slices.ContainsFunc(t.late, at.Equal))
+}
+
 // in returns the paths of what is in a folder.
 func (d modelDisk) in(folder string) (paths []string) {
 	for path := range d {
@@ -188,7 +195,7 @@ func (t *modelThing) writes(h *modelHandle, text string) {
 	}
 	isOpen := slices.ContainsFunc(t.also, func(mode fs.FileMode) bool { return mode != secret })
 	t.isSecret = t.mode == secret && !isOpen && len(text) > len(t.text) // what is left after a cut can be the same as another content
-	t.text, t.time, t.isOurs, t.noSize = text, time.Now(), true, false
+	t.text, t.time, t.late, t.isOurs, t.noSize = text, time.Now(), nil, true, false
 	t.count++
 	t.writers[h] = false
 }
@@ -197,7 +204,7 @@ func (t *modelThing) isWhole() {
 	if t.whole != nil {
 		t.earlier = append(t.earlier, t.whole.text)
 	}
-	t.whole, t.since = &modelVersion{t.text, t.time, t.isOurs}, time.Now()
+	t.whole, t.since = &modelVersion{t.text, t.time, t.isOurs, t.late}, time.Now()
 	clear(t.writers)
 }
 

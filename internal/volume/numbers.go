@@ -246,8 +246,14 @@ func (w *writes) touchesAfter(news *changes.News) {
 			w.vacates(at, news.When)
 		}
 	}
+	for _, t := range news.Timed { // where programs can only read, it is another file now, and one with that time can have been there before
+		if isNews(t.At) {
+			w.vacates(t.At, news.When)
+		}
+	}
 	for _, at := range news.Touched {
 		for _, at := range w.spellings(at) {
+			w.latesEnd(at, news.When)
 			if news.IsNew && !w.pairs.has(at) && len(w.openAt(at)) == 0 {
 				w.outdates(at, news.When, true)
 				continue // a large copy would push all other places out of memory

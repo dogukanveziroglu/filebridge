@@ -1,6 +1,7 @@
 package volume
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"slices"
@@ -189,6 +190,7 @@ func (h *handle) looksInTrash(ctx context.Context, was Reader) (Reader, error) {
 	var seen wire.Entry
 	if isReader {
 		seen = r.seen()
+		seen.MTime = cmp.Or(h.timed, seen.MTime)
 	}
 	c.mu.Unlock()
 	if !isReader {

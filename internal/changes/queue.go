@@ -409,6 +409,7 @@ func scanSent(row scanner) (f SentFile, err error) {
 	if err := row.Scan(&f.At.Connection, &f.At.Path, &f.Base.Version, &f.File, &f.Base.Size, &mtime, &shown, &f.Base.SHA256); err != nil {
 		return SentFile{}, err
 	}
+	f.Base.IsOthers = f.Base.SHA256 == "" // see HasTime; what we have sent has one
 	at, err := unpackTime(shown)
 	if err == nil {
 		f.Base.MTime, err = unpackTime(mtime)

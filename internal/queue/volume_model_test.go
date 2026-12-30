@@ -369,7 +369,7 @@ func (m *volumeModel) cutsOff(path string, t *modelThing) {
 	}
 	t.mode, t.also, t.isSecret = 0, nil, false // what a program has said for the version that was cut off goes with that
 	if t.whole != nil {
-		t.text, t.time, t.isOurs = t.whole.text, t.whole.time, t.whole.isOurs
+		t.text, t.time, t.isOurs, t.late = t.whole.text, t.whole.time, t.whole.isOurs, t.whole.late
 		t.count++
 		m.files.set(func() {
 			if d := m.server().files[path]; d != nil && d.text == t.text {
@@ -1292,7 +1292,7 @@ func (m *volumeModel) differs(nodes map[string]volume.Node, path string, t *mode
 		return fmt.Sprintf("%s is a %s, and the disk has %v", path, n.Kind, t)
 	case t.kind == wire.File && !t.hasSize(n.Size):
 		return fmt.Sprintf("%s has %d bytes, and the disk has %v", path, n.Size, t)
-	case t.kind == wire.File && !t.time.IsZero() && (n.MTime == nil || !n.MTime.Equal(t.time)):
+	case t.kind == wire.File && !t.hasTime(n.MTime):
 		return fmt.Sprintf("%s has the time %v, and the disk has %v", path, n.MTime, t)
 	case m.hasModes && t.kind == wire.File && !t.hasMode(n.Mode) && !(n.Mode == 0 && m.hasTrouble(time.Now())): // the queue has asked for them in vain
 		return fmt.Sprintf("%s has the permissions %v, and the disk has %v (or %v) for %v", path, n.Mode, t.mode, t.also, t)
@@ -1312,7 +1312,7 @@ func (m *volumeModel) checks() {
 		for path, t := range m.disk {
 			if n, isKnown := m.nodes[i][t]; isKnown && t.kind == wire.File && m.isIn(i, path) && len(m.inFlux(path)) == 0 {
 				n.Path = m.inView(i, path)
-				if now := v.Now(n); !t.hasSize(now.Size) || now.MTime == nil || !now.MTime.Equal(t.time) {
+				if now := v.Now(n); !t.hasSize(now.Size) || !t.hasTime(now.MTime) {
 					m.wrong("Now says %d bytes and %v for %s, and the disk has %v", now.Size, now.MTime, path, t)
 				}
 			}
@@ -1368,8 +1368,10 @@ func (m *volumeModel) checks() {
 				continue
 			}
 			m.nodes[i][t] = n
-			if t.number = n.File; t.time.IsZero() && n.MTime != nil {
-				t.time = *n.MTime
+			if t.number = n.File; n.MTime != nil && (t.time.IsZero() || !n.MTime.Equal(t.time)) {
+				if t.time, t.late = *n.MTime, nil; t.whole != nil && len(t.writers) == 0 { // it comes back if the next one is given up
+					t.whole.time, t.whole.late = t.time, t.late
+				}
 			}
 			if t.noSize { // it is another one for programs as soon as somebody has read it, and again when that is forgotten
 				t.number = ""
