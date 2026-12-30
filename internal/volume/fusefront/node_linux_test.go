@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,22 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
+
+// "Input/output error" says nothing to people, so the log says which step of a program has got it, and why.
+func TestLogSaysWhatWasWrong(t *testing.T) {
+	var said strings.Builder
+	tree := newTree(nil, "v_a")
+	tree.log = slog.New(slog.NewTextHandler(&said, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ended, end := context.WithCancel(t.Context())
+	end()
+	for _, err := range []error{nil, wire.Errorf(wire.CodePathNotFound, "it is gone"), wire.Errorf(wire.CodeRemoteError, "the server says no")} {
+		tree.answer(t.Context(), "remove", err)
+		tree.answer(ended, "remove", err)
+	}
+	if got := said.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "operation=remove") || !strings.Contains(got, "the server says no") {
+		t.Errorf("the log says %s", got)
+	}
+}
 
 // What a program gets for each error, and the text that it prints.
 func TestErrorsThatProgramsSee(t *testing.T) {

@@ -91,6 +91,7 @@ func (f *front) mount(v volume.View, m volume.Mount) (_ *mounted, err error) {
 		defer os.Chmod(below, volume.Closed)
 	}
 	tree := newTree(v, m.Volume)
+	tree.log = f.log
 	how := "ro,default_permissions"
 	if tree.writing != nil {
 		// Folders belong to nobody. If the kernel went by that, tar, cp and rsync would fail, because they set the time of each folder.

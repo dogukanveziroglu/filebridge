@@ -1072,7 +1072,7 @@ func TestReadBesideManyWrites(t *testing.T) {
 	} {
 		n := 0
 		counted := reads(func(ctx context.Context) (int, error) { n++; return test.answers(ctx) })
-		_, e := read(t.Context(), counted, make([]byte, 7), 0, func() int64 { return 7 }, i)
+		_, e := read(t.Context(), i.tree, counted, make([]byte, 7), 0, func() int64 { return 7 }, i)
 		if e != test.want || n != test.asked {
 			t.Errorf("%s: got %v after %d questions", name, e, n)
 		}

@@ -2,6 +2,7 @@ package queue
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -100,6 +101,25 @@ func (p *placesBench) now(below string) map[string]string {
 		}
 	}
 	return all
+}
+
+// shown returns what programs find in a volume, without its folders.
+func (p *placesBench) shown(v volume.Writable) map[string]string {
+	p.t.Helper()
+	files := map[string]string{}
+	all, err := v.List(p.t.Context(), v.Root())
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	for _, is := range all {
+		f, err := v.Open(p.t.Context(), is.Node)
+		if err != nil {
+			p.t.Fatal(err)
+		}
+		files[is.Name], _ = contentOf(p.t.Context(), f)
+		f.Close()
+	}
+	return files
 }
 
 // opens opens a file, or makes it to write. As the system does it, it looks again if that is another one meanwhile.
@@ -235,6 +255,76 @@ func TestVolumesSwapWhatIsKnown(t *testing.T) {
 						all := slices.Collect(maps.Values(now))
 						if !slices.Contains(all, "91") || !slices.Contains(all, "90 more") || isSwapped != (now["a"+below] == "91") || !isSwapped && after != 1 {
 							t.Errorf("the server has %q", now)
+						}
+					})
+				})
+			}
+		}
+	}
+}
+
+// A list takes three seconds, so it is good for half a minute. What a program saves meanwhile in one volume, or people put there, is in the list of the other
+// ones as soon as the server has it: a new file, and one that gets the name of a conflict because another program has given its own to something else.
+func TestVolumesShowWhatIsNew(t *testing.T) {
+	for name, of := range onePlace {
+		for _, how := range []string{"a program makes it", "it is a conflict", "people copy it"} {
+			for from := range of.tops {
+				if len(of.tops) == 1 && how != "people copy it" {
+					continue // as in every other test
+				}
+				t.Run(fmt.Sprintf("%s, %s in %s", name, how, of.tops[from].Connection), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						p := newPlaces(t, name)
+						p.puts("a", "90")
+						p.puts("b", "91")
+						p.put(here, "new", "new")
+						p.files.set(func() {
+							p.files.hook = func(_ context.Context, call string) error {
+								if strings.HasPrefix(call, "list "+there) {
+									time.Sleep(3 * time.Second)
+								}
+								return nil
+							}
+						})
+						time.Sleep(time.Minute)
+						in := (from + 1) % len(of.tops)
+						var f volume.File
+						if how == "it is a conflict" {
+							f = p.opens(from, "a", volume.Access{Write: true, Append: true}, volume.Program{PID: 7, Start: time.Now()})
+						}
+						for i, v := range p.views {
+							if got := p.shown(v); len(got) != 2 {
+								t.Fatalf("volume %d shows %q", i, got)
+							}
+						}
+						want := "new"
+						switch how {
+						case "a program makes it":
+							f = p.opens(from, "new", volume.Access{Write: true}, volume.Program{PID: 7, Start: time.Now()})
+							p.writes(f, want, 0)
+							f.Close()
+						case "it is a conflict":
+							for _, step := range [][2]string{{"a", "t"}, {"b", "a"}, {"t", "b"}} {
+								if !p.renames(in, step[0], step[1], volume.Program{PID: 8, Start: time.Now()}) {
+									t.Fatalf("%s is still there", step[1])
+								}
+							}
+							want = "90 more"
+							p.writes(f, " more", volume.AtEnd)
+							f.Close()
+						default:
+							p.finish(p.create(wire.Skip, p.tops[from], at(here, "new")).ID)
+						}
+						for begun := time.Now(); !slices.Contains(slices.Collect(maps.Values(p.now(""))), want); time.Sleep(100 * time.Millisecond) {
+							if time.Since(begun) > 20*time.Second {
+								t.Fatalf("the server has %q", p.now(""))
+							}
+						}
+						synctest.Wait() // until the volumes have heard of it
+						for i, v := range p.views {
+							if got, is := p.shown(v), p.now(""); !maps.Equal(got, is) {
+								t.Errorf("volume %d shows %q, and the server has %q", i, got, is)
+							}
 						}
 					})
 				})
@@ -583,20 +673,7 @@ func placesAtRandom(t *testing.T, p *placesBench, random *rand.Rand) {
 	}
 	now := p.now("")
 	for i, v := range p.views {
-		shown := map[string]string{}
-		all, err := v.List(t.Context(), v.Root())
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, is := range all {
-			f, err := v.Open(t.Context(), is.Node)
-			if err != nil {
-				t.Fatal(err)
-			}
-			shown[is.Name], _ = contentOf(t.Context(), f)
-			f.Close()
-		}
-		if !maps.Equal(shown, now) {
+		if shown := p.shown(v); !maps.Equal(shown, now) {
 			t.Errorf("volume %d shows %q, and the server has %q", i, shown, now)
 		}
 	}

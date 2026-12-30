@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -467,6 +468,50 @@ func TestLook(t *testing.T) {
 		if err != nil {
 			t.Errorf("%s: %v", id, err)
 		}
+	}
+}
+
+// A new version of a file takes the place of the old one while somebody looks at it, or opens it. For a moment nothing has the name, and right after the server
+// has said so, the new one has it. That is no file that cannot be opened.
+func TestLookWhileAFileIsReplaced(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	var server *testssh.Server
+	var isReplaced atomic.Bool
+	var asked atomic.Int64
+	server = trustedServer(t, s, "c_sftp", testssh.Config{OnStat: func(path string) {
+		if path == "/file" && asked.Add(1) == 2 && isReplaced.Load() {
+			server.WriteFile("/file", "new")
+		}
+	}, OnList: func(string) {
+		if isReplaced.Load() {
+			server.WriteFile("/file", "new")
+		}
+	}})
+	err := r.Use(t.Context(), []string{"c_sftp"}, func(ctx context.Context, b []*Backend) error {
+		for _, how := range []string{"look", "find"} {
+			for _, replaces := range []bool{false, true} {
+				isReplaced.Store(replaces)
+				asked.Store(0)
+				var e wire.Entry
+				var err error
+				if how == "look" {
+					e, err = b[0].Look(ctx, "file")
+				} else {
+					_, e, err = b[0].Find(ctx, "file")
+				}
+				switch {
+				case !replaces && wire.CodeOf(err) != wire.CodePathNotFound:
+					t.Errorf("%s, before it is there: %+v, %v", how, e, err)
+				case replaces && (err != nil || e.Kind != wire.File || e.Size == nil || *e.Size != 3):
+					t.Errorf("%s, while it is replaced: %+v, %v", how, e, err)
+				}
+			}
+			server.Remove("/file")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Error(err)
 	}
 }
 

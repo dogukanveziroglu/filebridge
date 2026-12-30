@@ -240,6 +240,7 @@ func (w *writes) touchesAfter(news *changes.News) {
 	for _, at := range news.Touched {
 		for _, at := range w.spellings(at) {
 			if news.IsNew && !w.pairs.has(at) && len(w.openAt(at)) == 0 {
+				w.outdates(at, news.When, true)
 				continue // a large copy would push all other places out of memory
 			}
 			if isNews(at) {
@@ -274,15 +275,28 @@ func (w *writes) changedBy(at wire.Location, when time.Time) {
 	}
 	delete(w.sent[folder], name)
 	delete(w.own[folder], name)
-	// Whoever asks for this name next looks at the server. The lists stay good for all others: people can delete or replace thousands of files, and a file
-	// manager can look at that folder over a slow server meanwhile.
+	w.outdates(at, when, false)
+}
+
+// outdates says that the lists from before a moment know nothing about a place. Whoever asks for this name next looks at the server, and so does whoever wants
+// all of the folder. The lists stay good for all other names: people can delete or replace thousands of files, and a file manager can look at that folder over
+// a slow server meanwhile. If the place isNew, one note does for all such files of a folder: there can be millions, and a name that is not in a list is soon
+// asked for anyway. The caller holds the lock.
+func (w *writes) outdates(at wire.Location, when time.Time, isNew bool) {
+	folder, name := folderAndName(at)
 	for _, place := range []wire.Location{folder, at} {
 		for l := range w.listed[place] {
 			shown := l.key.view.shown(name)
-			if place == folder && l.key.name == "" || place == at && l.key.name == shown {
-				if l.others == nil {
-					l.others = map[string]time.Time{}
-				}
+			if place == folder && l.key.name != "" || place == at && l.key.name != shown {
+				continue
+			}
+			if isNew && place == folder {
+				shown = newNames
+			}
+			if l.others == nil {
+				l.others = map[string]time.Time{}
+			}
+			if when.After(l.others[shown]) { // the news of two files can come in another order
 				l.others[shown] = when
 			}
 		}

@@ -48,7 +48,7 @@ type folder struct {
 	*lines        // nil as long as there is no answer
 	before *lines // the last ones, for what was found out about the files, and for what has gone since
 	// others are names, as programs see them, under which people have put something else since the server was asked for the lines, and when. The lines say
-	// nothing about these. The lock of Common guards it.
+	// nothing about these, and newNames is there for all of which no list has the name yet. The lock of Common guards it.
 	others map[string]time.Time
 	err    error     // in place of the lines
 	until  time.Time // how long that counts
@@ -56,6 +56,9 @@ type folder struct {
 	spot *list.Element // in Common.recent
 	size int
 }
+
+// newNames is in folder.others. No name is empty.
+const newNames = ""
 
 // known returns the last lines of a folder, or nil.
 func (l *folder) known() *lines {
