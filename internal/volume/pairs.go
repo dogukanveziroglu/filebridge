@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"slices"
 	"syscall"
 	"time"
 
@@ -73,6 +74,8 @@ type pair struct {
 	// seen is what the server has said about it, if it is not ours. Its time can be only that of a list, see wire.Entry.Listed.
 	seen wire.Entry
 	when time.Time // when the program has opened or saved it
+	// missed is a file of somebody else that was at this place when a program here has given it another name, if this program has not seen it.
+	missed *pair
 }
 
 // isIt reports whether a program has seen the version that a server has.
@@ -202,6 +205,31 @@ func (p *pairs) goesBy(version int64, base changes.Base) {
 	for spot := p.recent.Front(); spot != nil; spot = spot.Next() {
 		if is := spot.Value.(*pair); is.base.Version == version {
 			is.base, is.seen = base, entryOf(base)
+		}
+	}
+}
+
+// brings is for what a program of this computer has put at a place, by saving it or by a rename. Whatever others here have seen there before, they have
+// seen that too, as on a disk: a conflict is only for what somebody else has changed. But a file that was only away for a moment is still what somebody
+// else has saved, see takes. newer are the versions of ours that are to come after it: who has seen one of these stays with it.
+func (p *pairs) brings(at wire.Location, now pair, newer ...int64) {
+	for spot := p.recent.Front(); spot != nil; spot = spot.Next() {
+		is := spot.Value.(*pair)
+		if is.key.at != at || is.base.Version != 0 && slices.Contains(newer, is.base.Version) || is.missed != nil && is.missed.isIt(now.base) {
+			continue
+		}
+		is.base, is.seen, is.when = now.base, now.seen, time.Now() // what people have done there before that says nothing about it
+	}
+}
+
+// takes is for what a program of this computer takes away from a place with a rename.
+func (p *pairs) takes(at wire.Location, was pair) {
+	if was.base.Version != 0 { // it is from a program here
+		return
+	}
+	for spot := p.recent.Front(); spot != nil; spot = spot.Next() {
+		if is := spot.Value.(*pair); is.key.at == at && !is.isIt(was.base) {
+			is.missed = &was
 		}
 	}
 }

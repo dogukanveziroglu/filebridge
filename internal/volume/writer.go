@@ -404,6 +404,7 @@ func (w *writes) knows(all []*rowNow, isDeleted bool) {
 			if e.row.Base == nil || e.row.Base.Version != s.Base.Version { // it was sent just now
 				e.base = s.Base
 				w.pairs.goesBy(s.Base.Version, *s.Base)
+				w.pairs.brings(s.At, pair{base: *s.Base, seen: entryOf(*s.Base)}, s.Whole, s.Next)
 				// Whoever tells of it can come later, and the last list does not have it: it would be gone for a moment. But the rows can come late
 				// too, and what has happened at the place since the sending counts more.
 				if e.row.Whole == s.Base.Version && !w.own[folder][name].at.After(s.Since) {
@@ -504,6 +505,11 @@ func (w *writes) savesSeen() error {
 	}
 	w.mu.Lock()
 	all := w.pairs.all()
+	for i, is := range all { // see brings: the next engine can send what waits before it has read this
+		if e := w.places[is.At]; is.Base != nil && e != nil && e.row.Whole != 0 && (is.Base.Version == 0 || is.Base.Version != e.row.Next) {
+			all[i].Base, all[i].IsListed = &changes.Base{Version: e.row.Whole}, false
+		}
+	}
 	w.mu.Unlock()
 	return w.with.DB.WriteTogether(func(tx *sql.Tx) error { return changes.SaveSeen(tx, all) })
 }
@@ -888,7 +894,7 @@ func (e *edit) write(ctx context.Context, h *handle, empties bool, do func(f spo
 			w.rewrites(e.file)
 		}
 		e.isWeak = false
-		h.read, h.hasWritten = nil, true // from here on it goes by what it has written itself
+		h.read = nil // from here on it goes by what it has written itself
 		e.size, e.at, e.text = e.f.Size(), new(e.f.Time()), fmt.Sprintf("%s.%d", textOf(e.n), e.count)
 		if e.isPlaced {
 			w.pairs.sees(h.by, h.at, pair{base: changes.Base{Version: e.n}})
@@ -917,14 +923,15 @@ func (e *edit) begin(ctx context.Context, h *handle, empties, isDone bool) error
 	}
 	w.mu.Lock()
 	n, last := e.row.N, shape{e.n, time.Time{}, e.text}
-	if how.Rebase = h.read; h.read != nil && e.base != nil && h.read.Version != 0 && h.read.Version == e.base.Version {
-		how.Rebase = e.base // which also says what the server shows of it
+	// If the server has it from a program here, everybody here has seen that, see brings, whatever this one has read of the file before. Only a program that
+	// empties the file can replace what somebody else has saved since: if it has seen that, its pair says so.
+	isOurs := e.base != nil && e.base.Version != 0
+	if !isOurs {
+		how.Rebase = h.read
 	}
 	// What is appended goes to the end of what is there, whatever the program has read. And what it has seen at another place says nothing about this file.
-	// Whoever has written through this open file already has seen all that others here have done with it since, as on a disk, also if it has read some of
-	// that: the kernel tells nobody of what it reads later. But if it empties the file, nothing of theirs is in what it saves.
-	isOurs := !empties && h.hasWritten && e.base != nil && e.base.Version != 0
-	if h.how.Append || isOurs || how.Rebase == nil && h.at != e.row.At {
+	hasRead := h.read != nil && isOurs && h.read.Version == e.base.Version
+	if h.how.Append || isOurs && !empties || hasRead || how.Rebase == nil && h.at != e.row.At {
 		how.Rebase = e.base
 	}
 	if how.Rebase == nil {

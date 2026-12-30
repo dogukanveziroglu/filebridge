@@ -385,6 +385,30 @@ func TestWriteWithTheNextEngine(t *testing.T) {
 	}
 }
 
+// A program has read a file, another one saves it, and the engine ends before that is sent. The next one sends it before any program asks for something.
+// What the first one saves then is no conflict: everybody here has seen what programs here save.
+func TestWriteAfterWhatTheNextEngineSends(t *testing.T) {
+	writeTest(t, func(t *testing.T, b *writeBench) {
+		b.put("a.txt", "one")
+		p := program(1)
+		b.is("read", b.readsAs(p, "a.txt"), "one")
+		b.saves(program(2), "a.txt", "two")
+		if err := b.common.writes.savesSeen(); err != nil {
+			t.Fatal(err)
+		}
+		b.common.Close()
+		b.common = NewCommon(b.coreServer, b.gates)
+		b.Writable = b.volume("")
+		b.coreBench.View = b.Writable
+		time.Sleep(changes.Settle)
+		b.is("sent", b.send(), []string{"a.txt"})
+		time.Sleep(time.Minute)
+		b.saves(p, "a.txt", "three")
+		time.Sleep(changes.Settle)
+		b.is("sent then", b.send(), []string{"a.txt"})
+	})
+}
+
 // A program saves, reads the file where it can only do that, and saves again. All of that is one version.
 func TestWriteAfterReadingWhatWasSent(t *testing.T) {
 	writeTest(t, func(t *testing.T, b *writeBench) {

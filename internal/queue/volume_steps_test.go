@@ -190,7 +190,7 @@ func (m *volumeModel) some(u *modelUser) *modelHandle {
 // has notes an open file.
 func (m *volumeModel) has(u *modelUser, i int, f volume.File, path string, how volume.Access) *modelHandle {
 	m.opened++
-	h := &modelHandle{File: f, n: m.opened, thing: m.disk[path], user: u, view: i, how: how, path: path, read: -1}
+	h := &modelHandle{File: f, n: m.opened, thing: m.disk[path], user: u, view: i, how: how, path: path}
 	if h.names = h.thing.names; f.Node().IsWeak && !how.Write {
 		h.weakly, h.isWeakly = h.thing.text, true
 	}
@@ -269,7 +269,6 @@ func (m *volumeModel) readsFrom(h *modelHandle) {
 	case text != h.thing.text:
 		m.wrong("an open file has %q, and on the disk it has %v", text, h.thing)
 	}
-	h.read = h.thing.count
 }
 
 // saves writes to a file, and most often closes it.
@@ -312,6 +311,7 @@ func (m *volumeModel) saves(u *modelUser, path string, how volume.Access) bool {
 		if isNew { // whoever has only made it has closed it
 			t.writers[h] = true
 		}
+		m.brings(path, modelSeen{t, t.count})
 		u.sees(path, t)
 	}
 	if m.random.IntN(8) == 0 { // it writes later, or never
@@ -344,9 +344,8 @@ func (m *volumeModel) isUnwritable(path string, err error) bool {
 // learnsFrom is learns for an open file.
 func (m *volumeModel) learnsFrom(h *modelHandle) {
 	_, isWriter := h.thing.writers[h]
-	hasRead := h.read >= 0 && h.read != h.thing.count
 	// What counts is the name under which it knows the file, also if that is another file by now.
-	if path := m.pathOf(h.thing); !isWriter && !h.how.Append && path != "" && (hasRead || h.user.isOld(path, h.thing) || h.user.isOld(h.path, h.thing)) {
+	if path := m.pathOf(h.thing); !isWriter && !h.how.Append && path != "" && (h.user.isOld(path, h.thing) || h.user.isOld(h.path, h.thing)) {
 		m.readsFrom(h)
 	}
 }
@@ -395,6 +394,9 @@ func (m *volumeModel) changes(h *modelHandle, path, what, now string, do func() 
 	}
 	t.writes(h, now)
 	m.notesSecrets()
+	if path != "" {
+		m.brings(path, modelSeen{t, t.count})
+	}
 	h.user.sees(h.path, t)
 	switch t.lost {
 	case "replaced":
@@ -650,6 +652,7 @@ func (m *volumeModel) cuts(u *modelUser, path string) bool {
 	h := m.has(u, i, f, path, how)
 	m.parts(h)
 	t.writes(h, t.text[:size])
+	m.brings(path, modelSeen{t, t.count})
 	u.sees(path, t)
 	m.closes(h)
 	return true
@@ -712,7 +715,9 @@ func (m *volumeModel) renames(u *modelUser, from, to string) bool {
 		if t.kind == wire.File {
 			now, hasSeen := u.seen[from]
 			delete(u.seen, from)
-			if delete(u.seen, to); hasSeen && now.modelThing != t && (!hadSeen || now != was) { // it has written to another file meanwhile that it knows under the old name
+			delete(u.seen, to)
+			m.brings(to, modelSeen{t, s.count})
+			if hasSeen && now.modelThing != t && (!hadSeen || now != was) { // it has written to another file meanwhile that it knows under the old name
 				m.met.meets("a program has confused itself")
 				u.seen[to] = now
 			} else if s.isKnown || !m.isOpen { // if it has not seen it, it means what is there
@@ -802,6 +807,7 @@ func (m *volumeModel) removes(u *modelUser, path string) bool {
 	s := &modelStep{what: fmt.Sprintf("a deletion: program %d in volume %d, %s", u.PID, i, path), paths: []string{path},
 		after:   func(d modelDisk) modelDisk { return d.without(path) },
 		isKnown: u.knows(path, t) || isOld, insists: isOld}
+	m.files.set(func() { s.had = m.files.servers[there].files[path] })
 	s.does = func() {
 		if t.isOurs && len(t.writers) == 0 && t.whole != nil && s.began.Sub(t.since) > changes.Settle { // an editor makes some files for a moment
 			m.keeps(t.text, "was deleted at "+path)

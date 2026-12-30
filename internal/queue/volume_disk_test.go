@@ -67,7 +67,6 @@ type modelHandle struct {
 	how   volume.Access
 	path  string // where its program knows it; after something else has replaced the file, that is another one
 	names int    // modelThing.names when it was opened
-	read  int    // the count of what it has read last, or -1
 	// weakly is what it has read first, if the server had just got that: with the same size and the same time it can be another content a moment
 	// later, so nobody can say that it is what a program changes then, and whoever has only read it goes on with it.
 	weakly   string
@@ -89,7 +88,17 @@ type modelSeen struct {
 
 func (u *modelUser) sees(path string, t *modelThing) { u.seen[path] = modelSeen{t, t.count} }
 
-// isOld reports whether a program has last seen something else at a path than what is there. What it saves then is a conflict.
+// brings notes that a program of this computer has put something at a path. Whatever the others have seen there before, they have seen that too.
+func (m *volumeModel) brings(path string, now modelSeen) {
+	for _, u := range m.users {
+		if _, has := u.seen[path]; has {
+			u.seen[path] = now
+		}
+	}
+}
+
+// isOld reports whether a program has last seen something else at a path than what is there. That is of somebody else then, and what it saves is a
+// conflict.
 func (u *modelUser) isOld(path string, t *modelThing) bool {
 	seen, has := u.seen[path]
 	return has && t != nil && seen != modelSeen{t, t.count}

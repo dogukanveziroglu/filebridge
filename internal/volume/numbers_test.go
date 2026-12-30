@@ -684,6 +684,26 @@ func TestNumbersAfterManySteps(t *testing.T) {
 	})
 }
 
+// People have deleted a file, and on a slow disk the volume hears of it only when a program here has given another one its name. Everybody here has seen
+// that one, so the next save is in conflict with nobody.
+func TestNumbersWithLateNewsAfterARename(t *testing.T) {
+	writeTest(t, func(t *testing.T, b *writeBench) {
+		one, two := program(1), program(2)
+		b.putsOld(map[string]string{"a": "first", "x": "second"})
+		b.is("what the first program reads", b.readsAs(one, "a"), "first")
+		time.Sleep(time.Minute)
+		b.set(func() { delete(b.files, "a") })
+		when := time.Now()
+		time.Sleep(time.Minute)
+		b.renames(two, "x", "a", "")
+		b.told(changes.News{Touched: []wire.Location{{Connection: "c_1", Path: "a"}}, When: when})
+		b.saves(one, "a", "third")
+		time.Sleep(changes.Settle)
+		b.is("sent", b.send(), []string{"a"})
+		b.is("the server", b.at("a"), "third")
+	})
+}
+
 // Nobody has to know for ever what was in a folder that is gone, and memory keeps only the last places.
 func TestNumbersInStore(t *testing.T) {
 	writeTest(t, func(t *testing.T, b *writeBench) {

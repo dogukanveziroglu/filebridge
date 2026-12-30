@@ -167,6 +167,7 @@ type modelStep struct {
 	isUntold bool        // the queue does not tell of its end
 	visit    *modelVisit // it is a step of somebody else at the server
 	over     *modelThing // what a file replaces in a rename, or nil
+	had      *data       // what the server had when a deletion has begun, or nil
 }
 
 // shows is the disk after the step for programs that do not know yet that it has ended. A file that has replaced another one can have its permissions.
@@ -363,9 +364,13 @@ func (m *volumeModel) cutsOff(path string, t *modelThing) {
 	}
 	m.files.set(func() {
 		d := m.files.servers[there].files[path]
-		for _, s := range m.inFlux(path) { // the server can have done a rename already of which nobody has heard
+		for _, s := range m.inFlux(path) { // the server can have done a rename already of which nobody has heard, or a deletion
 			if len(s.paths) == 2 && d == nil && m.disk[s.paths[1]] == nil {
 				d = m.files.servers[there].files[s.paths[1]+strings.TrimPrefix(path, s.paths[0])]
+			}
+			if d == nil && s.had != nil { // as during every deletion, programs find the file of the server until its answer is there
+				d = s.had
+				m.met.meets("a file is there once more until its deletion is over")
 			}
 		}
 		if d != nil {

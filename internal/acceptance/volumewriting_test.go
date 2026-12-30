@@ -820,7 +820,7 @@ func (p *changingPlaces) meanwhile(v wire.Volume) wire.Volume {
 	return v
 }
 
-// script is what programs do in one round. Another one does what changes a file each time, as if somebody typed it.
+// script is what programs do in one round. Most often another one does what changes a file, as if somebody typed it.
 func (p *changingPlaces) script(round int) string {
 	const packed = "2021-02-03 04:05:06 UTC"
 	var script strings.Builder
@@ -851,7 +851,11 @@ func (p *changingPlaces) script(round int) string {
 		case 7:
 			say("[ ! -e %s ] || sh -c 'echo %d >>%s'", one, number, one)
 		case 8:
-			say("sh -c 'echo %d%d >%s'; touch -d '%s' %s", round, number, one, packed, one)
+			save := fmt.Sprintf("echo %d%d >%s", round, number, one)
+			if number%2 == 0 {
+				save = "sh -c '" + save + "'"
+			} // or the shell does it itself, which has seen other files at this place before
+			say("%s; touch -d '%s' %s", save, packed, one)
 		case 9:
 			if isOpen = !isOpen; isOpen {
 				say("[ -e %s ] || sh -c 'echo new >%s'; exec 3<%s", one, one, one)
@@ -870,6 +874,66 @@ func (p *changingPlaces) script(round int) string {
 	}
 	say("for f in %s; do echo $f; cat $f; done", all)
 	return script.String()
+}
+
+// Programs of one computer change the same files one after the other, and each of them has seen another version of it. The last one wins, as on a disk, and
+// nobody has a conflict with nobody. After each rest, the server has what was saved.
+func TestVolumeWithProgramsThatTakeTurns(t *testing.T) {
+	t.Parallel()
+	for name, script := range map[string]string{
+		"a shell and mv": `echo 01 >b; rm b; mv c b; echo 09 >b; mv b free; cat free`,
+		"two shells":     `echo 01 >b; rest; sh -c 'echo 02 >b'; rest; echo 03 >b; rest; rm b; mv c b; rest; echo 04 >b; rest; mv b free; cat free`,
+		"sed":            `cat a; echo x >a; rest; sed -i s/x/y/ a; rest; echo z >a; rest; sed -i s/z/zz/ a; cat a`,
+		"make": `printf 'out: in\n\tcp in out.tmp && mv out.tmp out\n' >Makefile; echo 1 >in; make -s; rest; echo by hand >out; rest; sleep 0.1; echo 2 >in
+			make -s; rest; echo by hand again >out; cat out`,
+		"git": `export HOME="$PWD" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
+			git init -q g && cd g && git config user.name ada && git config user.email ada@example.org && echo one >f && git add f && git commit -qm 1 &&
+			git checkout -qb two && echo two >f && git commit -qam 2 && rest && git checkout -q - && rest && echo three >f && rest && git stash -q && rest &&
+			cat f && echo four >f; git status --short; rm -rf .git`,
+		"python": `python3 -c '
+import os, subprocess, time
+def another(does):
+    subprocess.run(["sh", "-c", does], check=True)
+    time.sleep(float(os.environ["REST"]))
+def save(name, text):
+    with open(name, "w") as f: f.write(text)
+print(open("a").read())
+another("echo by another >a")
+os.rename("a", "a~"); save("a", "mine"); os.remove("a~")
+another("sed -i s/mine/yours/ a")
+save("a.tmp", "mine again"); os.replace("a.tmp", "a")
+another("echo more >a")
+os.remove("a"); save("a", "last"); print(open("a").read())
+f = open("c", "r+"); f.read()
+another("echo by another >c")
+f.seek(0); f.truncate(); f.write("all of it"); f.close(); print(open("c").read())
+'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if program := strings.Replace(name, "python", "python3", 1); !strings.Contains(name, "shell") {
+				if _, err := exec.LookPath(program); err != nil {
+					t.Skip(program, "is not there")
+				}
+			}
+			e, _ := startAtHome(t)
+			root, disk := t.TempDir(), t.TempDir()
+			for _, folder := range []string{root, disk} {
+				put(t, folder, map[string]string{"a": "a of the server\n", "c": "c of the server\n"})
+			}
+			v := e.mounted(e.addTrustedWith(testssh.Start(t, testssh.Config{Dir: root}).Options()), "--name", "NAS", "--write")
+			onDisk := v
+			onDisk.Place = disk
+			script := `exec 2>&1; cd "$M"; rest() { sleep "$REST"; }; ` + script
+			if got, want := sh(t, v, "export REST=3; "+script), sh(t, onDisk, "export REST=0; "+script); got != want {
+				t.Errorf("%s\nsays: %s\nand on a disk: %s", script, got, want)
+			}
+			if left := e.sent(); len(left) > 0 {
+				t.Errorf("not sent: %+v", left)
+			}
+			compareTrees(t, "the server", texts(t, root), texts(t, disk))
+		})
+	}
 }
 
 // Programs work with files that have the character ／ in their names. SFTP servers have a quote sign in front of it in a path, and the others do

@@ -59,8 +59,7 @@ type handle struct {
 	by     Program
 	began  time.Time // when the program has asked for it
 
-	failed     error // of its writes; the turn of its edit guards it, and the next one
-	hasWritten bool
+	failed error // of its writes; the turn of its edit guards it, and the next one
 	// isOpening says that the program does not have it yet. If the file has gone by the time in which it is emptied or cut for the program, that
 	// returns errFaster, and nothing has happened.
 	isOpening bool
@@ -387,7 +386,7 @@ func (h *handle) isTooLate(err error) bool {
 		return false
 	}
 	delete(e.handles, h)
-	h.edit, h.hasWritten = nil, false
+	h.edit = nil
 	go c.whenFree(e, e.ends)
 	return true
 }
@@ -1805,6 +1804,14 @@ func (w *writable) moves(ctx context.Context, folder Node, name string, from, to
 		}
 		c.hasMade(by, to, wire.File)
 		delete(c.made, c.madeBy(by, is.At))
+		if is.Seen != nil { // or it is a change, and the queue tells when that is at the server
+			now := pair{base: c.baseOf(folderOf(is.At), known{Entry: *is.Seen, said: began}), seen: *is.Seen}
+			if now.base.IsWeak = now.base.IsWeak || is.node.IsWeak; isOwn {
+				now.base = f.Base
+			}
+			c.pairs.takes(is.At, now)
+			c.pairs.brings(to, now)
+		}
 		c.pairs.goes(by, is.At, to)
 	}
 	c.mu.Unlock()
