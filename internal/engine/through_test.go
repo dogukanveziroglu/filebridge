@@ -106,6 +106,13 @@ func (r *recorder) NewFile(_ context.Context, at wire.Location, content []byte) 
 func (r *recorder) SetMode(_ context.Context, at wire.Location, mode changes.Mode) (fs.FileMode, error) {
 	return mode.Bits, r.note("SetMode", at)
 }
+func (r *recorder) SetsTimes(_ context.Context, at wire.Location) error {
+	return r.note("SetsTimes", at)
+}
+func (r *recorder) SetTime(_ context.Context, at wire.Location, seen wire.Entry, _ time.Time) (before, now wire.Entry, err error) {
+	r.hasSize("a file that gets another time", *seen.Size)
+	return r.entry(at), r.entry(at), r.note("SetTime", at)
+}
 func (r *recorder) Mark(_ context.Context, u queue.Upload) error { return r.note("Mark", u.Target) }
 func (r *recorder) Names(_ context.Context, at wire.Location) (queue.Names, error) {
 	return queue.Names{IgnoreCase: true}, r.note("Names", at)
@@ -270,8 +277,13 @@ func every(t *testing.T, l *through, connection, folder string) map[string]func(
 		"MakeFolder": func() (string, error) { return "", l.MakeFolder(ctx, a) },
 		"NewFile":    func() (string, error) { return path(l.NewFile(ctx, a, nil)) },
 		"SetMode":    func() (string, error) { return is(l.SetMode(ctx, a, changes.Mode{})) },
-		"Mark":       func() (string, error) { return "", l.Mark(ctx, queue.Upload{Item: "i", Target: a}) },
-		"Names":      func() (string, error) { return is(l.Names(ctx, a)) },
+		"SetsTimes":  func() (string, error) { return "", l.SetsTimes(ctx, a) },
+		"SetTime": func() (string, error) {
+			_, now, err := l.SetTime(ctx, a, wire.Entry{Size: new(int64(3))}, time.Now())
+			return path(now, err)
+		},
+		"Mark":  func() (string, error) { return "", l.Mark(ctx, queue.Upload{Item: "i", Target: a}) },
+		"Names": func() (string, error) { return is(l.Names(ctx, a)) },
 		"Upload": func() (string, error) {
 			r, err := l.Upload(ctx, u, func(queue.Progress) {})
 			if err == nil && r.Size != 3 {
@@ -356,7 +368,7 @@ func TestThrough(t *testing.T) {
 		"Folder": {"Folder S/a", "/mnt"}, "HasFolder": {"HasFolder S/a", ""}, "Has": {"Has S/a", ""},
 		// Nobody makes the folder anew on which a connection is built.
 		"MakeFolder": {"Names S/a|Folder B|MakeFolder S/a", ""},
-		"NewFile":    {"NewFile S/a", "a U/a"}, "SetMode": {"SetMode S/a", ""}, "Mark": {"Mark S/a", ""}, "Names": {"Names S/a", ""},
+		"NewFile":    {"NewFile S/a", "a U/a"}, "SetMode": {"SetMode S/a", ""}, "SetsTimes": {"SetsTimes S/a", ""}, "SetTime": {"SetTime S/a", "a U/a"}, "Mark": {"Mark S/a", ""}, "Names": {"Names S/a", ""},
 		"Upload": {"Upload S/a S/b", ""}, "Commit": {"Commit S/a S/b", ""}, "Discard": {"Discard S/a S/b", ""},
 		"Replace":              {"Replace S/a S/b S/.filebridge-trash/t/b", "U/.filebridge-trash/t/b “U/b” is open"},
 		"Replace for a rename": {"Replace S/a S/b S/.filebridge-trash/t/b", "U/.filebridge-trash/t/b “U/b” is open"},
@@ -579,7 +591,7 @@ func TestNothingIsWrittenThroughAUnion(t *testing.T) {
 	r := &recorder{t: t}
 	d.files.files = r
 	l := newThrough(d.files, r, d.runtime)
-	changing := []string{"MakeFolder", "NewFile", "SetMode", "Mark", "Upload", "Commit", "Replace", "Replace for a rename", "Move", "TrashFolder", "Erase", "Relocate", "CanBeFolder", "NewFolder"}
+	changing := []string{"MakeFolder", "NewFile", "SetMode", "SetTime", "Mark", "Upload", "Commit", "Replace", "Replace for a rename", "Move", "TrashFolder", "Erase", "Relocate", "CanBeFolder", "NewFolder"}
 	for name, call := range every(t, l, "c_in", "in") {
 		r.calls = nil
 		if name == "Replace" { // its answer is empty then

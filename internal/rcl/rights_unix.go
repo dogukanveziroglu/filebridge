@@ -160,7 +160,12 @@ func setTimeOnDisk(file *os.File, t time.Time) error {
 			return os.NewSyscallError("set the time of a file", err)
 		}
 	}
-	name := file.Name()
+	return setTimeOfName(file.Name(), t)
+}
+
+// setTimeOfName is setTimeOnDisk for a name. A link gets the time itself.
+func setTimeOfName(name string, t time.Time) error {
+	time := unix.NsecToTimespec(t.UnixNano())
 	err := unix.UtimesNanoAt(unix.AT_FDCWD, name, []unix.Timespec{time, time}, unix.AT_SYMLINK_NOFOLLOW)
 	if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, unix.EINVAL) { // such as some disks on macOS
 		return os.Chtimes(name, t, t)

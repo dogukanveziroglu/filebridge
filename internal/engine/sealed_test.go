@@ -1499,7 +1499,7 @@ func TestVaultWithAWrongPassword(t *testing.T) {
 		}
 	}
 	before := tree(t, filepath.Join(d.folder, "vault"))
-	saysNothing := []string{"Names", "Store", "Space", "MayWrite", "Discard", "HasFolder", "Size", "CanMove", "TimeStep"} // of what is in a folder
+	saysNothing := []string{"Names", "Store", "Space", "MayWrite", "Discard", "HasFolder", "Size", "CanMove", "TimeStep", "SetsTimes"} // of what is in a folder
 	for _, id := range []string{"c_wrong", "c_behind"} {
 		all := every(t, l, id, "in")
 		all["Replace"] = func() (string, error) {

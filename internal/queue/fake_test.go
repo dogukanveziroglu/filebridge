@@ -78,6 +78,8 @@ type server struct {
 	folderTime *time.Time
 	// exact is true if "é" in two forms are two names, as on most servers with Linux.
 	exact bool
+	// keepsNoTimes says that nobody can set the time of a file that is there.
+	keepsNoTimes bool
 	// hasModes says that it keeps the permissions of each file.
 	hasModes bool
 	// hidesSizes says that it tells no size of a file that we have not sent, such as a document of an online service.
@@ -560,6 +562,40 @@ func (f *fakeFiles) SetMode(ctx context.Context, at wire.Location, mode changes.
 		d.mode = mode.Bits
 	}
 	return mode.Bits, nil
+}
+
+// SetsTimes implements Files.
+func (f *fakeFiles) SetsTimes(_ context.Context, at wire.Location) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if v := f.servers[f.real(at).Connection]; v != nil && (v.keepsNoTimes || v.names.VirtualFolders) {
+		return errors.ErrUnsupported
+	}
+	return nil
+}
+
+// SetTime implements Files.
+func (f *fakeFiles) SetTime(ctx context.Context, at wire.Location, seen wire.Entry, to time.Time) (before, now wire.Entry, err error) {
+	at = f.real(at)
+	v, err := f.begin(ctx, "time", at)
+	if err != nil {
+		return before, now, err
+	}
+	path := v.actual(at.Path)
+	before, isThere := v.entry(path)
+	d := v.files[path]
+	switch {
+	case !isThere:
+		err = v.missing(at.Path)
+	case d == nil, seen.Size != nil && before.Size != nil && *seen.Size != *before.Size,
+		seen.MTime != nil && before.MTime != nil && !isSameTime(*seen.MTime, *before.MTime) && !isSameTime(to, *before.MTime):
+		err = wire.Errorf(wire.CodeChanged, "%q is another one", at.Path)
+	default:
+		d.mtime = to.Truncate(cmp.Or(v.timeStep, 1))
+		now, _ = v.entry(path)
+	}
+	f.mu.Unlock()
+	return before, now, cmp.Or(err, f.pass(ctx, "after time"))
 }
 
 func (f *fakeFiles) Names(ctx context.Context, at wire.Location) (Names, error) {

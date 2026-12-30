@@ -144,6 +144,12 @@ type Files interface {
 	// an error if somebody can read it who should not: remote_denied. The other ones are path_not_found, and
 	// errors.ErrUnsupported if the server knows no permissions, or says yes and changes nothing.
 	SetMode(ctx context.Context, at wire.Location, mode changes.Mode) (now fs.FileMode, err error)
+	// SetsTimes returns errors.ErrUnsupported if SetTime cannot work at a place. As soon as the connection is made, that costs no request.
+	SetsTimes(ctx context.Context, at wire.Location) error
+	// SetTime gives a file another time, and returns how the server has shown it before that and shows it now: that time can be less exact. If it
+	// has the time already, that is no error. The other ones are changed if the file is not the one that somebody has seen, path_not_found, and
+	// errors.ErrUnsupported if the server cannot set or keep this time.
+	SetTime(ctx context.Context, at wire.Location, seen wire.Entry, to time.Time) (before, now wire.Entry, err error)
 	// Move gives one thing another place in its connection, with one request, and never through the
 	// engine. It replaces nothing, makes no folder, and does not follow a symbolic link. nil means
 	// that the thing is at its new place and not at the old one any more. The other answers:

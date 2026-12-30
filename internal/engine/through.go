@@ -554,6 +554,34 @@ func (t *through) SetMode(ctx context.Context, at wire.Location, mode changes.Mo
 	return now, t.errorAt(ctx, err, p)
 }
 
+// SetsTimes implements queue.Files.
+func (t *through) SetsTimes(ctx context.Context, at wire.Location) error {
+	p, err := t.Below(ctx, at, wire.File)
+	if err == nil && isFixed(p) {
+		err = errParts(at)
+	}
+	if err != nil {
+		return err
+	}
+	return t.errorAt(ctx, t.own.SetsTimes(ctx, p.Location), p)
+}
+
+// SetTime implements queue.Files.
+func (t *through) SetTime(ctx context.Context, at wire.Location, seen wire.Entry, to time.Time) (before, now wire.Entry, err error) {
+	p, err := t.toChange(ctx, at, wire.File, false)
+	if err == nil && isFixed(p) {
+		err = errParts(at)
+	}
+	if err != nil {
+		return wire.Entry{}, wire.Entry{}, err
+	}
+	before, now, err = t.own.SetTime(ctx, p.Location, *p.Turned(&seen), to)
+	if err != nil {
+		return wire.Entry{}, wire.Entry{}, t.errorAt(ctx, err, p)
+	}
+	return p.Entry(before), p.Entry(now), nil
+}
+
 // upload turns an upload, and returns its two places. A marker has no source, and then the place of that is the zero value.
 func (t *through) upload(ctx context.Context, u queue.Upload) (turned queue.Upload, from, to lens.Place, err error) {
 	if to, err = t.Below(ctx, u.Target, wire.File); err != nil {

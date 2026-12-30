@@ -114,6 +114,19 @@ func (o *ownFiles) SetMode(ctx context.Context, at wire.Location, mode changes.M
 	return o.files.SetMode(ctx, at, mode)
 }
 
+// SetsTimes implements queue.Files.
+func (o *ownFiles) SetsTimes(ctx context.Context, at wire.Location) error {
+	return o.files.SetsTimes(ctx, at)
+}
+
+// SetTime implements queue.Files.
+func (o *ownFiles) SetTime(ctx context.Context, at wire.Location, seen wire.Entry, to time.Time) (before, now wire.Entry, err error) {
+	if err := o.check(ctx, at); err != nil {
+		return wire.Entry{}, wire.Entry{}, err
+	}
+	return o.files.SetTime(ctx, at, seen, to)
+}
+
 // Mark implements queue.Files.
 func (o *ownFiles) Mark(ctx context.Context, u queue.Upload) error {
 	if err := o.check(ctx, u.Target); err != nil {

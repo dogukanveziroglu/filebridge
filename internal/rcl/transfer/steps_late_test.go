@@ -119,6 +119,20 @@ func TestStepsWhileALateRequestHappens(t *testing.T) {
 			}
 			return map[string]string{"file": "F"}, err
 		},
+		"change the time": func(t testing.TB, to *target, f *faults, isAgain bool, at string) (map[string]string, error) {
+			to.write(at+"/file", "F")
+			var seen wire.Entry
+			f.pause(func() { seen = to.seen(t, New(runtime), at+"/file") })
+			err := again(isAgain, func(files *Files) error {
+				_, _, err := files.SetTime(t.Context(), to.at(at+"/file"), seen, aTime)
+				return err
+			})
+			f.release()
+			if now := to.timeOn(t, at+"/file"); err == nil && !now.Equal(aTime) {
+				err = fmt.Errorf("the time is %v", now)
+			}
+			return map[string]string{"file": "F"}, err
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
