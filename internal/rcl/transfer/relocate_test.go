@@ -52,7 +52,7 @@ func relocates(t testing.TB, g *target, server *s3test.Server, from, to string, 
 
 func (q *relocating) call(ctx context.Context) error {
 	q.t.Helper()
-	if !q.r.Begun {
+	if !q.r.Begun && q.r.From != "" { // a way back needs what the deletion has written
 		q.parts = map[int][]queue.Object{}
 	}
 	do := func(what string, fn func()) error {

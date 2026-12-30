@@ -106,12 +106,20 @@ type item struct {
 	warning        string
 	// isRelocating says that a Relocate has not come to its end, so the next call has to know what this one has sent for it.
 	isRelocating bool
-	// said is when an object store has last said to a Relocate that something is at the new place, and unclear is when it has last
-	// not answered to a copy, which can still come then.
-	said, unclear time.Time
+	// said is when an object store has last said to a Relocate that something is at the new place, and unclear has the copies to
+	// which it has not answered, by the names of their objects.
+	said    time.Time
+	unclear map[string]unclearCopies
 	// newMode is what the temporary file needs to get the permissions of a new file, if it replaces none after
 	// all. It is 0 if it has them.
 	newMode iofs.FileMode
+}
+
+// unclearCopies are requests for a copy of one object that had no answer. Each of them can still make one, also after another
+// request has made it and somebody has taken that away again.
+type unclearCopies struct {
+	count int
+	last  time.Time
 }
 
 // forget is called when nothing is left to do about the file under the final name.
