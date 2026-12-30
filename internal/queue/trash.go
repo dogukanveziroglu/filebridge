@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/changes"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -592,6 +593,11 @@ func (s *Service) trashFolder(ctx context.Context, r *run, t transfer, folder wi
 			path, err = s.files.TrashFolder(s.ctx, folder, t.operationName())
 			return err
 		}, folder.Connection)
+		s.mu.Lock()
+		if err == nil { // before the next step has its turn, see tidyFolder
+			r.folder = wire.Location{Connection: folder.Connection, Path: path}
+		}
+		s.mu.Unlock()
 		s.alive(r)
 		return path, err
 	})
@@ -648,8 +654,15 @@ func (s *Service) tidyFolder(r *run, folder wire.Location) {
 	var made *madeFolder
 	if m := s.memory[r.transfer]; m != nil {
 		for things, f := range m.made {
-			if things.Connection == folder.Connection && f.path == folder.Path {
+			switch {
+			case things.Connection != folder.Connection:
+			case f.path == folder.Path:
 				made = f
+			case f.path == "" && slices.Contains(trashOf(wire.Location{Connection: things.Connection, Path: join(things.Path, "something")}, operationIn(folder.Path)), folder):
+				if made = f; len(f.turn) > 0 { // a step is just making it for its own thing, and has no answer yet; it removes the folder itself if nothing comes to it
+					s.mu.Unlock()
+					return
+				}
 			}
 		}
 	}
@@ -684,8 +697,25 @@ func (s *Service) tidyFolder(r *run, folder wire.Location) {
 
 // Restore makes a transfer that brings back what another one has put into the trash, except for what is
 // on its way already or not complete any more.
+//
+// What programs have deleted in a volume before the server had it, or a newer version of it, waits to be sent again. If the server gets an
+// older version back at the same place, that comes first, because the sending waits for this transfer, and then replaces it.
 func (s *Service) Restore(ctx context.Context, id string) (wire.Transfer, error) {
-	return s.restore(ctx, func(tx *sql.Tx) ([]trashRow, error) {
+	t, err := s.Get(ctx, id)
+	if err != nil {
+		return wire.Transfer{}, err
+	}
+	which, sendAgain := "", func(*sql.Tx) error { return nil }
+	var news changes.News
+	if t.Volume != nil {
+		which = " AND replaced = 0"
+		sendAgain = func(tx *sql.Tx) (err error) {
+			news, err = retryDeleted(tx, id)
+			return err
+		}
+	}
+	isOnlyHere := false
+	found, err := s.restore(ctx, func(tx *sql.Tx) ([]trashRow, error) {
 		t, err := scanTransfer(tx.QueryRow("SELECT "+transferColumns+" FROM transfers WHERE id = ?", id))
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, errUnknown(id)
@@ -699,9 +729,12 @@ func (s *Service) Restore(ctx context.Context, id string) (wire.Transfer, error)
 		if err := refuseTooEarly(tx, []trashRow{{transfer: t.n}}); err != nil {
 			return nil, err
 		}
-		rows, err := list(tx, scanTrash, "SELECT "+trashColumns+" FROM trash WHERE transfer = ? AND upload = 0 AND "+canComeBack+" ORDER BY item, n", t.n)
+		rows, err := list(tx, scanTrash, "SELECT "+trashColumns+" FROM trash WHERE transfer = ? AND upload = 0 AND "+canComeBack+which+" ORDER BY item, n", t.n)
 		if err != nil {
 			return nil, err
+		}
+		if len(rows) == 0 && t.isVolume() {
+			return nil, errOnlyHere
 		}
 		if len(rows) == 0 {
 			return nil, wire.Errorf(wire.CodeBadRequest, "nothing of this transfer is in the trash that can be put back")
@@ -716,8 +749,29 @@ func (s *Service) Restore(ctx context.Context, id string) (wire.Transfer, error)
 			return nil, first
 		}
 		return rows, nil
-	})
+	}, sendAgain)
+	if errors.Is(err, errOnlyHere) { // so there is nothing to do at the server
+		isOnlyHere = true
+		if err = s.db.Write(ctx, sendAgain); err == nil && len(news.Changes) == 0 {
+			err = wire.Errorf(wire.CodeBadRequest, "nothing of this transfer can be put back")
+		}
+	}
+	if err != nil {
+		return wire.Transfer{}, err
+	}
+	if len(news.Changes) > 0 {
+		s.changed(id)
+		s.report(news)
+		s.nudgeSoon()
+	}
+	if isOnlyHere { // the same transfer, of which less can be put back now
+		return s.Get(ctx, id)
+	}
+	return found, nil
 }
+
+// errOnlyHere means that nothing of a deletion is in the trash of the server.
+var errOnlyHere = errors.New("the server has nothing of it")
 
 // RestoreTrash makes a transfer that brings back these entries of the trash.
 func (s *Service) RestoreTrash(ctx context.Context, ids []string) (wire.Transfer, error) {
@@ -732,7 +786,7 @@ func (s *Service) RestoreTrash(ctx context.Context, ids []string) (wire.Transfer
 			}
 		}
 		return rows, refuseTooEarly(tx, rows)
-	})
+	}, nil)
 }
 
 // refuseTooEarly returns in_use as long as a deletion that has put one of these into the trash still brings something there
@@ -803,14 +857,14 @@ func (all askers) refuse(e trashRow) error {
 	return nil
 }
 
-// restore makes a transfer that brings back what choose returns.
-func (s *Service) restore(ctx context.Context, choose func(tx *sql.Tx) ([]trashRow, error)) (wire.Transfer, error) {
+// restore makes a transfer that brings back what choose returns. also belongs to the same transaction, unless it is nil.
+func (s *Service) restore(ctx context.Context, choose func(tx *sql.Tx) ([]trashRow, error), also func(tx *sql.Tx) error) (wire.Transfer, error) {
 	return s.add(ctx, func(tx *sql.Tx) (request, error) {
 		rows, err := choose(tx)
 		if err != nil {
 			return request{}, err
 		}
-		q := request{operation: wire.OperationRestore, onConflict: wire.KeepBoth}
+		q := request{operation: wire.OperationRestore, onConflict: wire.KeepBoth, also: also}
 		for _, e := range rows {
 			q.chosen = append(q.chosen, wire.Location{Connection: e.connection, Path: e.path})
 			q.items = append(q.items, item{

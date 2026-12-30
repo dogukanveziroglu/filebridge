@@ -250,7 +250,7 @@ export class EngineStore {
   createVolume = (volume: NewVolume): Promise<Volume> => this.replaying(() => this.client.createVolume(volume), this.putVolume)
 
   changeVolume = (id: string, change: Partial<VolumeChange>): Promise<Volume> =>
-    this.replaying(() => this.client.changeVolume(id, { name: null, place: null, at_start: null, ...change }), this.putVolume)
+    this.replaying(() => this.client.changeVolume(id, { name: null, place: null, read_only: null, at_start: null, ...change }), this.putVolume)
 
   mountVolume = (id: string): Promise<Volume> => this.replaying(() => this.client.mountVolume(id), this.putVolume)
 

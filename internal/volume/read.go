@@ -192,7 +192,7 @@ func (c *Common) begin(j *job, r *reader, off int64, p *place, until time.Time) 
 	from, at := r.from, r.from.at
 	c.mu.Lock()
 	seen, known := r.seen(), r.known
-	err := c.isSilent(at)
+	err := c.isSilent(at, false)
 	if known != nil && c.silent[at] == nil {
 		err = nil // a film does not end because the list of its folder takes too long
 	}
@@ -254,7 +254,7 @@ func (c *Common) begin(j *job, r *reader, off int64, p *place, until time.Time) 
 		}
 		p.ends()
 		if !sent.IsZero() && isSilence(err) {
-			c.goesSilent(at, err, sent, false)
+			c.goesSilent(at, err, sent, forAnswer)
 		}
 		return nil, &unopened{err, now, said}
 	}
@@ -396,7 +396,7 @@ func (v *view) Open(ctx context.Context, file Node) (Reader, error) {
 	if file.IsWeak {
 		r.from.owner = r
 	}
-	err := c.isSilent(at)
+	err := c.isSilent(at, false)
 	// The one before may just have been ended, or have only looked. But a list without times does not show that the file has changed since.
 	isRead := false
 	for s := range c.streams[r.from] {
@@ -618,7 +618,7 @@ func (g *pull) fill() (n int, err error) {
 			}
 			if isSilence(err) {
 				c.mu.Lock()
-				c.goesSilent(at, err, quiet, true)
+				c.goesSilent(at, err, quiet, forContent)
 				c.mu.Unlock()
 			}
 			c.gates.Heard(at, err)
@@ -739,7 +739,7 @@ func (v *view) openWhole(ctx context.Context, file Node) (Reader, error) {
 	if w != nil && c.isLost(at, w.sent) {
 		w = nil
 	}
-	err := c.isSilent(at)
+	err := c.isSilent(at, false)
 	switch {
 	case err != nil:
 	case c.refusal != nil:
@@ -792,7 +792,7 @@ func (v *view) fetchWhole(w *whole, file Node) {
 		delete(c.wholes, w.at)
 	}
 	if !w.sent.IsZero() && isSilence(err) {
-		c.goesSilent(w.at, err, w.sent, false)
+		c.goesSilent(w.at, err, w.sent, forAnswer)
 	}
 	w.ends()
 }

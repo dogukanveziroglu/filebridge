@@ -64,6 +64,7 @@ Start order: clean the environment (section 4), take the locks (if an engine tha
 | `internal/queue` | what was asked, what is done and what comes next; plans, schedules and retries; does not import rclone | 1 |
 | `internal/rcl/transfer` | copies, proves, renames and discards one file, and in an object store gives a thing with all of its objects another place | 1 |
 | `internal/rcl/safety` | our own layer around a backend: read-only, append-only, recorded listing errors | 1 |
+| `internal/changes`, `internal/spool` | what programs have written in such folders and what is not at the server yet: the tables with their rules, and the files; see [volumes.md](volumes.md) | 2 |
 | `internal/volume`, with `fusefront` below it | folders of connections as folders of this computer: names, lists, streams and mounts, and FUSE for Linux; see [volumes.md](volumes.md) | 2 |
 | `internal/items`, `internal/watch`, `internal/content` | item ids, change detection, verified local copies | 3 |
 | `ui/` | the web screens in TypeScript and React; `ui/README.md` describes them | 1 |

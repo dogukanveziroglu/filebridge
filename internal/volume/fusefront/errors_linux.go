@@ -9,7 +9,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-// errno is what a program gets for an error of a look, a list or an open. The texts that programs print for it are in section 4 of the
+// errno is what a program gets for an error of everything but a read. The texts that programs print for it are in section 4 of the
 // design.
 func errno(err error) syscall.Errno {
 	switch {
@@ -19,6 +19,18 @@ func errno(err error) syscall.Errno {
 		return syscall.ELOOP
 	case errors.Is(err, volume.ErrTooLarge):
 		return syscall.EFBIG
+	case errors.Is(err, volume.ErrMissing):
+		return syscall.EIO
+	case errors.Is(err, volume.ErrFull):
+		return syscall.ENOSPC
+	case errors.Is(err, volume.ErrName), errors.Is(err, volume.ErrLink):
+		return syscall.EPERM
+	case errors.Is(err, volume.ErrNotEmpty):
+		return syscall.ENOTEMPTY
+	case errors.Is(err, volume.ErrElsewhere):
+		return syscall.EXDEV
+	case errors.Is(err, errors.ErrUnsupported):
+		return syscall.EOPNOTSUPP
 	}
 	switch wire.CodeOf(err) {
 	case wire.CodePathNotFound:
@@ -34,6 +46,12 @@ func errno(err error) syscall.Errno {
 		return syscall.ETIMEDOUT
 	case wire.CodeChanged:
 		return syscall.ESTALE
+	case wire.CodeInUse:
+		return syscall.EBUSY
+	case wire.CodeExists:
+		return syscall.EEXIST
+	case wire.CodeCannotWrite:
+		return syscall.EROFS
 	case wire.CodeEngineStopping:
 		return syscall.ENOTCONN
 	}

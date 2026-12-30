@@ -584,7 +584,7 @@ func (s *Service) waitsFor(r *run, one replacement, copied restOfCopy) string {
 	return fmt.Sprintf("the copy of %q is gone or damaged, and the old version could not get its name back yet; it is there or at %q", shown(one.Target), shown(old))
 }
 
-// holdOn is for a name that perhaps nothing has, although a file is there that has to get it, see waitsFor. So the next
+// holdOn is for a name that perhaps nothing has, although a file is there that has to get it, see waitsFor and canHaveMoved. So the next
 // try has to go on, for as long as it takes or until the user cancels the transfer. what says so, and where the files are
 // meanwhile, because neither the list of the trash nor a warning does. More statements belong to the same change.
 func (s *Service) holdOn(r *run, u upload, what string, err error, more ...statement) {
@@ -596,7 +596,7 @@ func (s *Service) holdOn(r *run, u upload, what string, err error, more ...state
 	_ = s.write(r, func(tx *sql.Tx) error {
 		return exec(tx, append(more,
 			sqlf("UPDATE uploads SET not_before = ?, starts = 0 WHERE n = ?", packMoment(time.Now().Add(retryPauses[len(retryPauses)-1])), u.n),
-			sqlf("UPDATE items SET error = ? WHERE n = ? AND state = 'committing'", packReason(reason), u.item))...)
+			sqlf("UPDATE items SET error = ? WHERE n = ? AND state IN ('copying', 'committing')", packReason(reason), u.item))...)
 	})
 }
 

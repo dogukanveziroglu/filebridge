@@ -118,7 +118,7 @@ func listOnSFTP(ctx context.Context, f *sftp.Fs, dir string, to fs.ListRCallback
 				progress(ctx)
 			}
 			if info.IsDir() {
-				entries = append(entries, fs.NewDir(remote, info.ModTime()))
+				entries = append(entries, folderOnSFTP{fs.NewDir(remote, info.ModTime()), info.Mode()})
 				continue
 			}
 			entries = append(entries, newSFTPObject(f, remote, info))
@@ -135,6 +135,12 @@ func listOnSFTP(ctx context.Context, f *sftp.Fs, dir string, to fs.ListRCallback
 
 // The kinds of packets of SFTP.
 const sftpReaddir, sftpStatus, sftpNames = 12, 101, 104
+
+// folderOnSFTP is a folder with its permissions, which rclone does not keep.
+type folderOnSFTP struct {
+	*fs.Dir
+	mode os.FileMode
+}
 
 // readSFTPFolder is ReadDir of the library, but passes on each answer of the server. It has no context: an answer that comes too late for
 // the caller still says that a slow server works, and if none comes, lend cuts the connection.

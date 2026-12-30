@@ -79,9 +79,23 @@ type request struct {
 	// originals are the second items of a move to another connection, one for each of the others. Here, the others
 	// stand for both.
 	originals []item
+	isSaving  bool // see toSave
+	// isBesideTrash says that the request takes nothing away that is in a trash or above one, so no erase is in its way.
+	isBesideTrash bool
+	awaited       string // the items for which programs wait, as JSON
+
+	// also belongs to the transaction that writes the transfer down. It comes last, and can be nil.
+	also func(tx *sql.Tx) error
 
 	touches, takes places // everything, and what goes away
 	inTrash        places // of a copy, everything that is in a trash
+}
+
+// toSave is for a program that does something at a place in a volume, such as saving a file, or for the queue that sends it. The other steps
+// of its transfer count too, but not what others have saved.
+func (s *Service) toSave(t transfer, at wire.Location) request {
+	t.n = 0
+	return request{transfer: t, isSaving: true, isBesideTrash: !isInTrash(at.Path), awaited: s.awaitedItems()}
 }
 
 // use notes the places that the request works with.
@@ -148,11 +162,18 @@ func (it item) goal(t transfer) wire.Location {
 // refused before the copy has no kind, and does not count.
 const openItems = `SELECT transfers.id, transfers.created_at, items.how, items.source_connection, items.source_path,
 	iif(items.how = 'copy', transfers.target_connection, items.source_connection), items.target_path,
-	` + isReplacing + `, '', ` + isTaking + `, items.n IN (SELECT item FROM uploads WHERE ` + goesForward + `)
+	` + isReplacing + `, '', ` + isTaking + `, items.n IN (SELECT item FROM uploads WHERE ` + goesForward + `), transfers.volume <> ''
 	FROM transfers CROSS JOIN items INDEXED BY items_by_place ON items.transfer = transfers.n AND items.place = 0
 	WHERE transfers.state IN ('active', 'paused') AND transfers.n <> ? AND items.parent = 0
 		AND (items.state IN ('scan', 'make', 'queued', 'copying', 'committing') OR items.how = 'copy' AND items.kind = 'folder'
 			OR items.state = 'done' AND ` + isTaking + `)`
+
+// openSteps are the deletions and renames for which programs wait, for a request that isSaving. Those that have begun are in openUploads, and
+// nobody begins with the others, see nobodyWaits. What programs have saved is not in it: thousands of files can wait to be sent, and
+// each new one would read all of them. They are not in the way of each other, because one place has only one change, see internal/changes.
+const openSteps = `SELECT transfers.id, transfers.created_at, items.how, items.source_connection, items.source_path, items.source_connection, items.target_path,
+	0, '', 0, 0, 1 FROM json_each(?) AS awaited CROSS JOIN items ON items.n = awaited.value CROSS JOIN transfers ON transfers.n = items.transfer
+	WHERE items.state = 'queued'`
 
 // goesForward is true for a relocation in an object store that gets to its end whatever anybody does: its originals go, or a
 // bucket is hiding them or showing them again.
@@ -168,12 +189,12 @@ const isReplacing = "(transfers.operation = 'copy' AND transfers.on_conflict IN 
 // removed. A marker is only a place at its target. An upload that replaces a file has the place of that in
 // the trash, as long as it is on its way there.
 const openUploads = `SELECT coalesce((SELECT id FROM transfers WHERE n = uploads.transfer), ''), 0, step, source_connection, source_path, target_connection, target_path,
-	coalesce(trash.replaced, 0), coalesce(trash.place, ''), 0, ` + goesForward + `
+	coalesce(trash.replaced, 0), coalesce(trash.place, ''), 0, ` + goesForward + `, uploads.transfer IN (SELECT n FROM transfers WHERE volume <> '')
 	FROM uploads LEFT JOIN trash ON trash.upload = uploads.n AND trash.upload <> 0 AND trash.replaced = 1 WHERE uploads.transfer <> ?`
 
 // openTrash is what the transfers that have not ended have put into the trash. They still use the folders
 // there.
-const openTrash = `SELECT transfers.id, 0, 'trash', '', '', trash.connection, trash.place, 0, '', 0, 0
+const openTrash = `SELECT transfers.id, 0, 'trash', '', '', trash.connection, trash.place, 0, '', 0, 0, transfers.volume <> ''
 	FROM transfers CROSS JOIN trash INDEXED BY trash_by_transfer ON trash.transfer = transfers.n
 	WHERE transfers.state IN ('active', 'paused') AND transfers.n <> ?`
 
@@ -186,22 +207,30 @@ type work struct {
 	replaces bool            // whether something can go away from the first of them
 	takes    bool            // whether it is a copy after which the source goes away
 	goesOn   bool            // see goesForward
+	isAsked  bool            // whether a program in a volume wants it
 }
 
 // others calls fn for everything that the other transfers do, as far as it can be in the way of the
 // request, until the first error.
 func (q *request) others(tx *sql.Tx, fn func(work) error) error {
-	queries := []string{openItems, openUploads}
+	queries := []statement{sqlf(openItems, q.n), sqlf(openUploads, q.n)}
 	if q.copies() && len(q.takes.at) == 0 {
 		// Two copies that replace nothing are never in the way of each other, and there can be large ones.
-		queries[0] += " AND (transfers.operation <> 'copy' OR " + isReplacing + ")"
-		queries[1] += " AND (step <> 'copy' OR trash.replaced = 1)"
+		queries[0].query += " AND (transfers.operation <> 'copy' OR " + isReplacing + ")"
+		queries[1].query += " AND (step <> 'copy' OR trash.replaced = 1)"
+	}
+	if q.isSaving {
+		queries[0].query += " AND transfers.volume = ''"
+		queries = append(queries, sqlf(openSteps, q.awaited))
+	}
+	if q.isBesideTrash { // which can have thousands of things
+		queries[0].query += " AND transfers.operation <> 'erase'"
 	}
 	if q.erases() {
-		queries = append(queries, openTrash)
+		queries = append(queries, sqlf(openTrash, q.n))
 	}
-	for _, query := range queries {
-		rows, err := tx.Query(query, q.n)
+	for _, one := range queries {
+		rows, err := tx.Query(one.query, one.args...)
 		if err != nil {
 			return err
 		}
@@ -212,8 +241,16 @@ func (q *request) others(tx *sql.Tx, fn func(work) error) error {
 	return nil
 }
 
-// refuse returns in_use if another transfer is in the way of the request.
+// refuse returns in_use if another transfer is in the way of the request, or what a program has saved in a volume.
 func (q *request) refuse(tx *sql.Tx) error {
+	if err := q.refuseChanges(tx); err != nil {
+		return err
+	}
+	return q.refuseOthers(tx)
+}
+
+// refuseOthers is refuse for a step of a volume, which knows what programs have saved there.
+func (q *request) refuseOthers(tx *sql.Tx) error {
 	if err := q.others(tx, q.compare); err != nil {
 		return err
 	}
@@ -242,7 +279,7 @@ func eachWork(rows *sql.Rows, fn func(work) error) error {
 		var createdAt int64
 		var target wire.Location
 		var place string
-		if err := rows.Scan(&w.id, &createdAt, &w.how, &w.source.Connection, &w.source.Path, &target.Connection, &target.Path, &w.replaces, &place, &w.takes, &w.goesOn); err != nil {
+		if err := rows.Scan(&w.id, &createdAt, &w.how, &w.source.Connection, &w.source.Path, &target.Connection, &target.Path, &w.replaces, &place, &w.takes, &w.goesOn, &w.isAsked); err != nil {
 			return err
 		}
 		w.goals = []wire.Location{target}
@@ -337,6 +374,9 @@ func (w work) errInTheWay(at wire.Location, takes bool) error {
 	}
 	if w.goesOn {
 		help = "or resume it if it is paused"
+	}
+	if w.isAsked { // nobody can cancel that
+		return inUse(w.id, "%q is just being changed by a program in a mounted folder; try again when that is at the server", shown(at))
 	}
 	return inUse(w.id, "%q %s; wait until that has ended, %s", shown(at), why, help)
 }

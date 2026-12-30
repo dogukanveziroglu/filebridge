@@ -17,7 +17,8 @@ type fakeFile struct {
 	was                                           Rights
 	noChmod, noOwner, noGroup, noList, noRemoving error
 	ignoresChmod, ignoresOwner                    bool
-	isLost                                        bool // the connection
+	takes                                         func(now, mode fs.FileMode) fs.FileMode // what it makes of a mode, if that is not all of it
+	isLost                                        bool                                    // the connection
 	leaked                                        bool
 }
 
@@ -44,7 +45,10 @@ func (f *fakeFile) chmod(mode fs.FileMode) error {
 	if f.noChmod != nil {
 		return f.noChmod
 	}
-	if !f.ignoresChmod {
+	switch {
+	case f.takes != nil:
+		f.now.mode = f.takes(f.now.mode, mode)
+	case !f.ignoresChmod:
 		f.now.mode = mode
 	}
 	f.check()
@@ -86,12 +90,20 @@ func (f *fakeFile) close() {}
 func TestTakeRights(t *testing.T) {
 	denied := &os.PathError{Op: "change", Path: "x", Err: os.ErrPermission}
 	list, inherited := []byte("the list"), []byte("that of the folder")
+	letsGroupRead := func(now, mode fs.FileMode) fs.FileMode { return mode | now&0o040 }
+	onlyReadOnly := func(now, mode fs.FileMode) fs.FileMode { // as a disk of Windows, which knows nothing else
+		if mode&0o200 == 0 {
+			return now &^ 0o222
+		}
+		return now | 0o200
+	}
 	for name, test := range map[string]struct {
-		was, now Rights
-		file     fakeFile
-		want     fs.FileMode
-		warns    bool
-		err      error
+		was, now  Rights
+		file      fakeFile
+		want      fs.FileMode
+		warns     bool
+		err       error
+		keepsNone bool
 	}{
 		"private file":          {was: Rights{mode: 0o600}, now: Rights{mode: 0o600}, want: 0o600},
 		"program":               {was: Rights{mode: 0o755}, now: Rights{mode: 0o600}, want: 0o755},
@@ -116,7 +128,10 @@ func TestTakeRights(t *testing.T) {
 		"nothing can change":    {was: Rights{mode: 0o777}, now: Rights{mode: 0o777}, file: fakeFile{noChmod: denied}, want: 0o777},
 		"cannot be opened":      {was: Rights{mode: 0o644}, now: Rights{mode: 0o600}, file: fakeFile{noChmod: denied}, want: 0o600, warns: true},
 		"cannot be closed":      {was: Rights{mode: 0o600}, now: Rights{mode: 0o644}, file: fakeFile{noChmod: denied}, err: ErrTooOpen},
-		"says that it is":       {was: Rights{mode: 0o600}, now: Rights{mode: 0o644}, file: fakeFile{ignoresChmod: true}, err: ErrTooOpen},
+		"says that it is":       {was: Rights{mode: 0o600}, now: Rights{mode: 0o644}, file: fakeFile{ignoresChmod: true}, err: ErrTooOpen, keepsNone: true},
+		"takes only a part":     {was: Rights{mode: 0o600}, now: Rights{mode: 0o666}, file: fakeFile{takes: letsGroupRead}, err: ErrTooOpen},
+		"has only a part":       {was: Rights{mode: 0o700}, now: Rights{mode: 0o740}, file: fakeFile{takes: letsGroupRead}, err: ErrTooOpen},
+		"knows only read-only":  {was: Rights{mode: 0o400}, now: Rights{mode: 0o777}, file: fakeFile{takes: onlyReadOnly}, err: ErrTooOpen, keepsNone: true},
 		"says it has the group": {was: Rights{mode: 0o664, gid: 7}, now: Rights{mode: 0o664}, file: fakeFile{ignoresOwner: true}, want: 0o644, warns: true},
 		"cannot get its group":  {was: Rights{mode: 0o600, gid: 7}, now: Rights{mode: 0o644}, file: fakeFile{noChmod: denied}, err: ErrTooOpen},
 		"connection lost":       {was: Rights{mode: 0o600}, now: Rights{mode: 0o644}, file: fakeFile{isLost: true}, err: pkgsftp.ErrSSHFxConnectionLost},
@@ -126,7 +141,7 @@ func TestTakeRights(t *testing.T) {
 		wasOpen := file.leaked
 		for range 2 { // it can be called again
 			warning, err := takeRights(test.was, &file)
-			if !errors.Is(err, test.err) || (warning != "") != test.warns {
+			if !errors.Is(err, test.err) || errors.Is(err, ErrKeepsNone) != test.keepsNone || (warning != "") != test.warns {
 				t.Errorf("%s: %q, %v", name, warning, err)
 			}
 			if err == nil && file.now.mode != test.want {

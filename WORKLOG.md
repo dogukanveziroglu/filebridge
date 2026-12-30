@@ -976,3 +976,124 @@
 - **Checks** Linux FUSE and acceptance tests passed, including a killed engine, wrong password and a mirror. The UI built, type checks and lint passed, 1,468 UI tests, 69 browser tests with the fake engine and nine with the built engine passed. The SMB restart case passed ten times with the race detector.
 - **Platforms** Built for Linux and macOS on amd64 and arm64, and Windows on amd64. The mount was exercised on Linux only.
 - **Files** `internal/queue/{gate,gate_test,visit}.go` and the Linux mount changes above.
+
+## 2026-12-30 00:38 — Mounted folders: four small points of the review
+- **A key file behind a link:** after a link, ".." leads to the folder above its target. The engine looked at the path as it is written, so such a path could lead it into a folder that it shows itself. It follows the path as the system does now.
+- **A setup that takes a while:** the file with a key was only looked at when it was typed. If its folder is mounted before the next question, the engine would have read from itself. It looks each time now.
+- **Not at each start any more:** for a folder that had not come back after a crash, this was written down in two steps. After an error in the second one, the engine and its database said different things. It is one step now.
+- **An import** said "there is no such file" about a certificate in a mounted folder. It says now that filebridge uses no file from there.
+- **Result:** `TestKeyFileBehindALink`, `TestSetupWithAFileInAVolume`, `TestServiceTurnedOffAfterACrash` and `TestCertificateFile` fail without it.
+- **Files:** `internal/engine/volumes.go`, `internal/rcl/questions.go`, `internal/volume/{rows,service}.go`, `internal/imports/keys.go`
+## 2026-12-27 13:08 — Writing in mounted folders: the contract
+- **Done:** section 11 of the design has its interfaces, tables, routes and the division of the work into five parts. The tables and every step of their rows are built (`internal/changes`, database version 8); everything else returns "unsupported". No volume can be written to yet.
+- **Corrected in the rules:** what a program has read is forgotten with the engine, so its next save counts as a conflict if the file was changed since; a database that begins anew must not delete the files of the old one; a file that is saved every second is sent once a minute; a program may save while a transfer only reads the file; a rename or a deletion is for the file that the program has seen.
+- **Result:** a model with programs, the queue and crashes at random loses no version that was closed. Eight changes that break a rule on purpose each made a test fail.
+- **Next:** the five parts side by side; then the option for writing.
+- **Files:** `docs/design/volumes.md`, `internal/changes/`, `internal/spool/`, `internal/testspool/`, `internal/volume/writing.go`, `internal/state/changes.go`, `internal/api/changes.go`, `internal/wire/change.go`
+
+## 2026-12-28 18:51 — Saving in mounted folders, on top of the last corrections below
+- **Done:** the layer for saving stands on the moves between connections, the marks of the trash and the later checks of a copy. The tables for it are the ninth version of the database now.
+- **Joined:** if one of several tries says that a new version can have its name although nobody could read it there, the next answer does not take that back. Copies had that rule already, and what programs save has it too. The content is still on this computer then, whatever the server says.
+- **Result:** the new rule has a test that fails without it (`TestSendOneOfTwoTriesCannotReadIt`). What an update of an old database has to take back in the tests is one more list there.
+- **Files:** `internal/queue/send.go`, `internal/state/schema.go`, `internal/queue/doubts_test.go`
+
+## 2026-12-29 10:55 — Saving in mounted folders, read line by line once more: the spool, the queue, the core and the front
+- **Found:** six readers went through both parts line by line, and hostile ones through the corrections. The heaviest here:
+  - If a disk could not say its free room, or said it late, every deleted file that could still be put back went, and the save failed all the same.
+  - A deletion or a rename was done later although the program had got an error for it.
+  - What a program had made private could be open to others at the server: with the mode 0, after a `chmod` beside a list that was on its way, or in the copy of a conflict.
+  - On SMB, FTP and WebDAV, a file with `／` in its name was cut off after a save. With a list that was not complete, `rsync --delete` deleted the copies.
+  - While a program was killed as it saved, others read half a file, and what they saved afterwards was never sent.
+  - A file that is saved every second was never sent if each version was a new file with the same name, or if the program set its permissions each time.
+  - When these corrections came together with those of reading: while a server was away, a folder in which programs can write said "No such file" where one that can only be read gave the error. The kernel does not ask for the folders on the way there, so the front does it now.
+- **Also:** the user hears of a conflict if its first version never came to the server. A change remembers that in the new column `untold`, as long as these tables are not released.
+- **Result:** each correction has a test that fails without it. A new random test has two folders, several writers at one file, renames and late news.
+- **Files:** `internal/spool`, `internal/changes`, `internal/queue/{away,send,volumes}.go`, `internal/volume/{writable,writer,overlay}.go`, `internal/volume/fusefront/write_linux.go`
+
+## 2026-12-29 15:08 — A renamed file with the size of its version before
+- **Found** at GitHub by the test that lets programs do random things in a mounted folder: a file had 0 bytes for a moment, and 10 on the disk beside it. The program had renamed it while its new version was just getting its name at the server. The queue took the new version along, and the volume went on with what the program had seen before. The content was always right.
+- **Done:** a rename waits for such a version and looks again. Late news of the queue no longer reach another folder that has got the old name, a file that was just deleted does not come back, and a renamed file can be opened also where the server does not say its size.
+- **Why no test had seen it:** the tests of a volume have a queue that only says what the real one does, and here the two differed. It does the same now, and `TestVolumeRenamesWhatGetsItsName` has the real queue below the real volume.
+- **Tests:** 36 random runs in a real mount, also on two slow processors. The model of the queue was wrong in one case, and `TestWhatWaitsHoldsUpNobody` no longer depends on how often the queue looks for work.
+- **Files:** `internal/volume/{writable,writer,overlay,list}.go`, `internal/queue/{volume_core,send_model,many}_test.go`
+
+## 2026-12-29 16:17 — Saving in mounted folders: a change of a connection hides nothing
+- **Found** by the readers who looked at the parts together: a change of any connection, also of one that has nothing to do with it, made every mounted folder forget what programs had just saved, renamed or deleted there. If a list from before that was still on its way, a saved file was missing in it for a moment, and a program that mirrors the folder would have deleted its copy.
+- **Done:** what our own steps have done stays known until a newer list has it. The random model of the writing programs changes connections at any moment now.
+- **In the screens:** Files no longer says that a transfer is still at work with something that a program has saved and nobody has sent. It shows the file and what helps. The fake engine refuses what the real one refuses.
+- **Files:** `internal/volume/{common,overlay}.go`, `ui/src/screens/files/useTasks.ts`, `ui/src/fake/changes.ts`
+
+## 2026-12-29 03:03 — Saving in a mounted folder on a disk that stands still
+- **Found** at GitHub, where a disk stood still for 14 seconds: the two seconds after which a saved file is sent were over before the program had the answer to its `close`. So the server had the file when `rsync` wanted to give it its time, and `rsync` ended with an error.
+- **Done:** on a slow disk, the two seconds begin with the answer, and they stand still while a program waits to set the time (`Steps.Hold`). With seventeen `rsync` at once and a quarter of a second for each write to the database, 61 of them had failed, and none does now.
+- **Found on the same slow disk:** the queue can tell of a sending when a program has long renamed or deleted the file. The old name came back into the folder then, for some seconds. Each of these news has a time now, and older ones do not hide newer ones.
+- **Tested:** the random model of the volumes has such late news too, and looks for names that have gone after each of them. It finds the old fault in several of 100 rounds, and none in 400 now. Its stand-in for the queue was wrong in one case, which it found as well: a deletion left a file at the server that was sent in the same moment.
+- **Files:** `internal/volume/{writer,writing,writable}.go`, `internal/queue/{away,send,volumes}.go`, `internal/changes/news.go`, `docs/design/volumes.md`
+
+## 2026-12-29 10:55 — Saving in mounted folders, read line by line once more: the commands and the screens
+- **Found:**
+  - `connections rm` and `mounts rm` deleted the only copy of files that stay on this computer without a word. They name them first now, and remove nothing if nobody can say which ones there are.
+  - "Another place…" with the place unchanged sent half a file over the good one, and "Send it all the same" was lost if the queue was just trying the file.
+  - Late answers closed or replaced the question that was open by then. "Try all again" brought back what a program had deleted meanwhile.
+  - The warning about a missing disk came only once, and nobody said where the files are that were saved meanwhile.
+- **Result:** all tests pass, also with real mounts, and 76 in the browser with the fake engine.
+- **Files:** `cmd/filebridge/{unsent,connections,mount}.go`, `internal/engine/{changes,spool}.go`, `internal/volume/unsent.go`, `ui/src/screens/{unsent,connections}`, `README.md`
+
+## 2026-12-29 22:05 — Reading an open file after a rename
+- **Found** in the volume model, seed 92184. A timeout at the new name reached the program as a missing file at the old name.
+- **Done** The reader reports the error from the new name and can try again on the same open file. A late reply cannot replace a reader that has switched to a local edit.
+- **Result** The new timeout and recovery test failed before the fix. It passed afterwards, as did the rename, deletion and concurrent writer tests with the race detector. Seed 92184 passed three times with the detector and three times without it.
+- **Open** Seed 92870 still showed a different file number once in three runs without the race detector. All three runs with it passed.
+- **Files** `internal/volume/writable.go`, `internal/volume/write_edge_test.go`
+
+## 2026-12-29 22:14 — Keeping the original file number after a failed replacement
+- **Found** Seed 92870 reproduced an intermittent wrong file number when an editor replaced a file, the previous upload was reported late and the local write failed.
+- **Done** The sent file keeps its own number when another file inherits its base. The model compares a conflict at the precision of the server and repeats both observations when it sees a known concurrent rename.
+- **Result** A deterministic regression failed three times before the fix and passed ten times afterwards. Seed 92870 passed 50 repeats. All 2,000 model runs from 91000 through 92999 passed, including 92184 and 92870. The volume and changes packages and Go vet for queue and volume passed.
+- **Files** `internal/volume/{writer,write_away_test}.go`, `internal/queue/{volume_model_test,volume_visit_test}.go`.
+
+## 2026-12-30 00:21 — Saving, step by step at random once more
+- **Found** by the same random test when it ran in encrypted folders. These five can happen in every folder:
+  - If a deletion or a rename got no answer, the next try could take away what somebody else had saved there meanwhile.
+  - A program could be in conflict with itself: its file got the name of a conflict although nobody else had changed anything.
+  - A file that a program had made private looked public again after another program had read it.
+  - Two different files could have one number, and then programs take them for one file.
+  - After a restart, a version that was sent already could stay on the disk of this computer until the next one.
+- **Done:** each is corrected and has a small test of its own that fails without it.
+- **Files:** `internal/queue/{move,volumes}.go`, `internal/volume/{list,overlay,writable,writer}.go`, `internal/rcl/sftp.go`
+
+## 2026-12-30 01:23 — Two tests that depended on how fast the computer is
+- **Found** at GitHub: `TestAnotherDiskAtThePlaceOfAVolume` was skipped once on Linux, because the pretended front said that a mount had gone before it had put the folder below it back. On macOS, a new test changed the level of the log for the whole process, while what an earlier test had left of a `cache` connection was reading it. The engine sets that level once, before there is a connection.
+- **Done:** the folder comes first, as with a real mount, and all tests of `internal/rcl` start with the same level. Both old states fail when the computer is made slow at that point, and the new ones pass.
+- **Files:** `internal/engine/volumes_front_test.go`, `internal/rcl/{helpers,spool,questions,oauth_errors}_test.go`
+
+## 2026-12-30 02:12 — The room of the spool, and a copy that has just begun
+- **Found** on macOS at GitHub: 403 of 1,600 writes were refused with "no room". Where nobody asks the disk for its room yet, it counted as the largest number there is, and became negative as soon as a file went.
+- **Done:** a disk without a limit counts as half of that. From the review: a file with very many holes keeps its room, a write to a file that shares its room with a copy counts what the copy needs then, a file that is copied again and again does not keep all that were before it in memory, and a `Sync` waits for the content of a copy that has just been made.
+- **Result:** 49 tests of the spool pass with the race detector. Each correction has a test that fails without it.
+- **Files:** `internal/spool/`
+
+## 2026-12-30 02:12 — What the reviews of saving have found
+- **Rights:** a private file could be open to its group if the mode that was worked out for it was 0, or if a server takes over only a part of a mode. A folder that becomes a link in the last moment does not lead a `chmod` elsewhere. A `chmod` that has waited for the server does not reach a file that a transfer puts there meanwhile. A mode that a server leaves out stays unknown. The owner of a file on this computer can change its permissions also if he may not read it.
+- **Links:** one on a server that does not tell its target counts as a link, so `rm -r` stops there. A program can take away an empty folder of its own behind a link.
+- **Sending:** a version whose file is gone at the server is a new file in another folder, and does not wait there for a word of the user. A complete copy on a disk that goes away waits for the disk, and is not sent twice. A copy of an open file that fails leaves no row behind. After "put back", the answer says what is left.
+- **After an unmount:** if what programs have seen cannot be written down, the next engine knows that it does not know it. A folder that somebody has open is found again after an outage, also if the one above it has another name.
+- **Not changed:** two spellings of one name (a volume refuses the second one before), a deletion by a program whose view was lost (it goes to the trash, see the design), a missing disk for `Recover` (its caller says so), and the search for neighbours (1.3 ms for each deletion beside 10,000 files that wait). A folder that two computers make at once is a gap, and the design says so.
+- **Result:** each correction has a test that fails without it. All tests of the changed packages and 3,592 new random scenarios pass, and the random test now also notices half a version at the server.
+- **Files:** `internal/{changes,queue,volume}/`, `internal/rcl/{rights,rights_unix,sftp,erase_linux,erase_darwin}.go`, `docs/design/volumes.md`
+
+## 2026-12-30 02:52 — What the second review and the random test of saving have found
+- **From the random test:** a program opens a new file in the moment in which the disk fails for the one that has written it. Nobody noted what it had seen, so its next save took the place of what somebody else had put there. It is a conflict now, as in every other case. The test itself takes an open for seen now, as the design says, also if the file cannot be read then.
+- **From the review:** `Follow` moves only the change, refuses a place that is taken, and leaves the list of what the server has alone. A cut of a file with several copies counts what these need, and a write looks for copies only if there are any. A folder that has another name now, or is gone, is no longer the own one of the program that has made it. `internal/rcl` builds on other systems with Unix again.
+- **Result:** changes 40, volume 311, spool 49, queue 821 and fusefront 109 tests pass, and 10,000 new random scenarios. Each correction has a test that fails without it.
+- **Files:** `internal/changes/queue.go`, `internal/spool/{content,folder}.go`, `internal/volume/{links,writable}.go`, `internal/rcl/erase_other.go`
+
+## 2026-12-30 02:52 — More time for two tests and for an installation
+- **Found** at GitHub: on a slow Mac, a call of 0.3 seconds had no time left to get to the SSH agent, so its error was another one. A server of Ubuntu said nothing for half an hour while the browser for the tests was installed.
+- **Done:** these calls have a second, and the installation begins anew after five minutes, three times. The CI notices if the new test of an open folder is skipped.
+- **Files:** `internal/rcl/jump_key_test.go`, `.github/workflows/ci.yml`, `scripts/test.sh`
+
+## 2026-12-30 08:53 — A change that is deleted while its program renames it
+- **Found** by the third review: `Follow` gave another place also to a change that had lost its own meanwhile, so people would have found a deleted file under a name that it never had.
+- **Done:** it stays where it was, and the program looks once more what is there. The test fails without that. The other note, about a sleep in a test, does not apply: these tests run on a clock of their own.
+- **Files:** `internal/changes/queue.go`, `internal/volume/writable.go`

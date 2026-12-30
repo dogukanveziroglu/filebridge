@@ -389,6 +389,9 @@ func lookOnDisk(f *local.Fs, path, name string) (wire.Entry, error) {
 	if t := info.ModTime().UTC(); t.Unix() != 0 { // as in modTime
 		entry.MTime = &t
 	}
+	if runtime.GOOS != "windows" { // see modeOf
+		entry.Mode = shownMode(info.Mode())
+	}
 	return entry, nil
 }
 

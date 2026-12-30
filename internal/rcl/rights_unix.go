@@ -50,6 +50,38 @@ func openOnDisk(ctx context.Context, name string, made os.FileInfo, prove func(*
 	return openedOnDisk{f}, nil
 }
 
+// openThing opens a file or a folder, so that its permissions can change. A link is an error.
+func openThing(ctx context.Context, name string) (changeable, error) {
+	f, err := openNow(ctx, name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK)
+	if errors.Is(err, fs.ErrPermission) {
+		return closedThing(name), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return openedOnDisk{f}, nil
+}
+
+// closedThing is the path of something that not even its owner may open. He can change its permissions all the same, or he would never get at it
+// again.
+type closedThing string
+
+func (c closedThing) chmod(mode fs.FileMode) error {
+	bits := uint32(mode.Perm())
+	if mode&fs.ModeSetgid != 0 {
+		bits |= unix.S_ISGID
+	}
+	if mode&fs.ModeSticky != 0 {
+		bits |= unix.S_ISVTX
+	}
+	if err := chmodItself(string(c), bits); err != nil {
+		return &fs.PathError{Op: "change the permissions of", Path: string(c), Err: err}
+	}
+	return nil
+}
+
+func (closedThing) close() {}
+
 // openToRead opens a file, but nothing else. A link is an error, unless it is followed.
 func openToRead(ctx context.Context, name string, follows bool) (*os.File, os.FileInfo, error) {
 	return openRegular(ctx, name, os.O_RDONLY, follows)

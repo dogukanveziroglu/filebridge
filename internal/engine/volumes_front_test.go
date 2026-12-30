@@ -87,9 +87,10 @@ func (m *trapMount) Unmount(force bool) error {
 	m.front.mu.Lock()
 	defer m.front.mu.Unlock()
 	delete(m.front.table, m.number)
+	err := errors.Join(os.RemoveAll(m.place), os.Mkdir(m.place, volume.Closed)) // as with a real one, the folder below is there at once
 	close(m.gone)
 	close(m.ended)
-	return errors.Join(os.RemoveAll(m.place), os.Mkdir(m.place, volume.Closed))
+	return err
 }
 func (m *trapMount) Gone() <-chan struct{}  { return m.gone }
 func (m *trapMount) Ended() <-chan struct{} { return m.ended }
@@ -239,6 +240,23 @@ func TestFilesOfAVolume(t *testing.T) {
 	}
 	if text := n.log.text.String(); strings.Contains(text, "trap") {
 		t.Errorf("somebody has looked into the volume: %s", text)
+	}
+}
+
+// After a link, ".." leads to the folder above its target. A key file is followed as the system does it, and not as its path looks.
+func TestKeyFileBehindALink(t *testing.T) {
+	n := newShownNAS(t)
+	if err := errors.Join(os.Mkdir(n.home+"/a", 0o700), os.Symlink(n.home+"/filebridge", n.home+"/a/link")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(n.home + "/a")
+	const inVolume = "link/../filebridge/NAS/key"
+	for path, isRefused := range map[string]bool{
+		inVolume: true, n.home + "/a/" + inVolume: true, n.home + "/filebridge/NAS/key": true, "link/../key": false, "key": false,
+	} {
+		if err := n.Service.MayOpen(path); (wire.CodeOf(err) == wire.CodeBadRequest) != isRefused || !isRefused && err != nil {
+			t.Errorf("%s: %v", path, err)
+		}
 	}
 }
 

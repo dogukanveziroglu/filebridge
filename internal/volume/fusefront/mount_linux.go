@@ -39,6 +39,9 @@ type mounted struct {
 	forgets     sync.Mutex // see forget
 	leave       sync.Once  // for gone
 	gone, ended chan struct{}
+	// isUnmounted says that the table does not have it any more, so somebody has unmounted it. A mount whose connection was cut stays there
+	// until somebody takes it away. That can be us, and afterwards nobody could tell the two apart, so the first answer counts.
+	isUnmounted func() bool
 }
 
 var _ volume.Mounted = (*mounted)(nil)
@@ -87,12 +90,22 @@ func (f *front) mount(v volume.View, m volume.Mount) (_ *mounted, err error) {
 		}
 		defer os.Chmod(below, volume.Closed)
 	}
-	file, err := f.open(m)
+	tree := newTree(v, m.Volume)
+	how := "ro,default_permissions"
+	if tree.writing != nil {
+		// Folders belong to nobody. If the kernel went by that, tar, cp and rsync would fail, because they set the time of each folder.
+		how = "rw"
+	}
+	file, err := f.open(m, how)
 	if err != nil {
 		return nil, err
 	}
-	now := &mounted{front: f, tree: newTree(v, m.Volume), gone: make(chan struct{}), ended: make(chan struct{})}
+	now := &mounted{front: f, tree: tree, gone: make(chan struct{}), ended: make(chan struct{})}
 	now.root = now.tree.inode(v.Root())
+	now.isUnmounted = sync.OnceValue(func() bool {
+		all, err := now.lines()
+		return err == nil && len(all) == 0
+	})
 	all, err := find(func(e entry) bool { return e.at == m.Place })
 	if len(all) > 0 {
 		now.number = all[len(all)-1].number
@@ -108,7 +121,7 @@ func (f *front) mount(v volume.View, m volume.Mount) (_ *mounted, err error) {
 		unix.Close(file)
 		return nil, wire.Errorf(wire.CodeMountUnavailable, "%s has gone right after it was mounted: %s", m.Place, textOf(err, f.away(m.Place)))
 	}
-	now.server, err = fs.Mount(fmt.Sprintf("/dev/fd/%d", file), now.root, &fs.Options{
+	now.server, err = serve(fmt.Sprintf("/dev/fd/%d", file), now.tree, now.root, &fs.Options{
 		RootStableAttr: &fs.StableAttr{Ino: 1},
 		MountOptions: fuse.MountOptions{
 			// Reads of one file come one after the other then. And only for such reads the kernel tells of a signal.
@@ -128,7 +141,7 @@ func (f *front) mount(v volume.View, m volume.Mount) (_ *mounted, err error) {
 		},
 	})
 	if err != nil {
-		now.device.close()
+		now.device.close() // go-fuse has closed file itself, and its number can belong to somebody else by now
 		return nil, wire.Errorf(wire.CodeMountUnavailable, "This computer cannot show a server at %s: %s", m.Place, textOf(err, f.away(m.Place)))
 	}
 	apart(func() { err = askFirst(m.Place) })
@@ -140,9 +153,28 @@ func (f *front) mount(v volume.View, m volume.Mount) (_ *mounted, err error) {
 	return now, nil
 }
 
+// serve is fs.Mount. Where programs can write, the front hears more than go-fuse says.
+func serve(place string, t *tree, root *inode, o *fs.Options) (*fuse.Server, error) {
+	all := fs.NewNodeFS(root, o)
+	if t.writing != nil {
+		// Otherwise an open that empties the file is two requests, and nobody could say which open file has done it.
+		o.ExtraCapabilities = fuse.CAP_ATOMIC_O_TRUNC | fuse.CAP_DIRECT_IO_ALLOW_MMAP
+		all = raw{all, t.writing}
+	}
+	server, err := fuse.NewServer(all, place, &o.MountOptions)
+	if err != nil {
+		return nil, err
+	}
+	if t.writing != nil {
+		t.mapsAll.Store(server.KernelSettings().Flags64()&fuse.CAP_DIRECT_IO_ALLOW_MMAP != 0)
+	}
+	go server.Serve()
+	return server, server.WaitMount()
+}
+
 // open mounts and returns the open device, through which the kernel asks. No other program that the engine starts may ever get it: that
 // one would keep the mount alive after a crash, and everybody who touches the folder would hang.
-func (f *front) open(m volume.Mount) (file int, err error) {
+func (f *front) open(m volume.Mount, how string) (file int, err error) {
 	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return -1, err
@@ -152,7 +184,7 @@ func (f *front) open(m volume.Mount) (file int, err error) {
 	theirs := os.NewFile(uintptr(pair[1]), "")
 	// What follows a comma would be another option, such as one that opens the folder for all users.
 	name := strings.NewReplacer(`\`, `\\`, `,`, `\,`).Replace(m.Name)
-	err = f.helped("-o", fmt.Sprintf("ro,nosuid,nodev,noexec,default_permissions,subtype=%s,fsname=%s%s,max_read=%d", mountType, source, name, largest),
+	err = f.helped("-o", fmt.Sprintf("%s,nosuid,nodev,noexec,subtype=%s,fsname=%s%s,max_read=%d", how, mountType, source, name, largest),
 		"--", m.Place, theirs)
 	theirs.Close()
 	if err != nil {
@@ -282,7 +314,7 @@ func (m *mounted) wait() {
 	go func() {
 		m.server.Wait()
 		m.device.close()
-		m.tree.close()
+		m.tree.close(m.isUnmounted())
 		close(m.ended)
 	}()
 	look := time.NewTicker(m.front.every)
@@ -307,6 +339,7 @@ func (m *mounted) wait() {
 func (m *mounted) isGone() {
 	m.leave.Do(func() {
 		if m.device.isCut() {
+			m.isUnmounted() // before the folder goes
 			// The folder can still be there then, and nobody can use it. Usually it is not, and what has the number now is not dead.
 			if err := m.front.CleanUp("", m.number); err != nil && wire.CodeOf(err) != wire.CodeInUse {
 				m.front.log.Error("the folder of a volume has stayed, and nobody can use it", "volume", m.tree.volume, "error", err)
@@ -316,9 +349,14 @@ func (m *mounted) isGone() {
 	})
 }
 
+// lines returns those of the table with the number of the mount.
+func (m *mounted) lines() ([]entry, error) {
+	return find(func(e entry) bool { return e.number == m.number })
+}
+
 // entries returns where the table has the mount.
 func (m *mounted) entries() ([]entry, error) {
-	all, err := find(func(e entry) bool { return e.number == m.number })
+	all, err := m.lines()
 	if m.device.isCut() { // looked up afterwards, so the number was still ours in the table
 		return nil, nil
 	}

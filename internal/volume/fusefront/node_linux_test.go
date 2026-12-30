@@ -387,8 +387,18 @@ func TestFolderKeepsItsNumber(t *testing.T) {
 // back. But every program has to get the error: one that mirrors the volume often asks first whether the folder is there, and with a yes it
 // would delete its copies of all that it does not find.
 func TestFolderWhileTheServerIsAway(t *testing.T) {
-	m := &awayOnce{memory: newMemory("dir/sub/b")}
-	s := mountView(t, m)
+	t.Run("to read", func(t *testing.T) {
+		v := &awayOnce{memory: newMemory("dir/sub/b")}
+		folderWhileTheServerIsAway(t, v.memory, v, &v.once)
+	})
+	t.Run("to write", func(t *testing.T) {
+		v := &writableAwayOnce{writable: newWritable("dir/sub/b")}
+		folderWhileTheServerIsAway(t, v.memory, v, &v.once)
+	})
+}
+
+func folderWhileTheServerIsAway(t *testing.T, m *memory, v volume.View, once *atomic.Bool) {
+	s := mountView(t, v)
 	c := s.command("sh", "-c", `cd $M/dir/sub && while read go; do /bin/pwd -P; done 2>&1`)
 	in, _ := c.StdinPipe()
 	out, err := c.StdoutPipe()
@@ -463,11 +473,11 @@ func TestFolderWhileTheServerIsAway(t *testing.T) {
 	mirrorsKeep("the list would be empty")
 	m.fail("look dir/sub")(nil)
 	for took := remembered; took >= remembered; { // later than that, another look says that the folder is there, and that is true
-		m.once.Store(true)
+		once.Store(true)
 		time.Sleep(remembered)
 		begun := time.Now()
 		got := s.sh(`mkdir -p two/sub; echo copy >two/sub/b; rsync -rt --delete $M/dir/sub two/ >/dev/null 2>&1; echo $?; cat two/sub/b`)
-		if took = time.Since(begun); took < remembered && (got != "23\ncopy" || m.once.Load()) {
+		if took = time.Since(begun); took < remembered && (got != "23\ncopy" || once.Load()) {
 			t.Errorf("the server is back right after the look: %s", got)
 		}
 	}
@@ -504,10 +514,23 @@ type awayOnce struct {
 }
 
 func (a *awayOnce) Look(ctx context.Context, folder volume.Node, name string) (volume.Node, error) {
-	if name == "sub" && a.once.Swap(false) {
+	return lookOnce(ctx, a.memory, &a.once, folder, name)
+}
+
+type writableAwayOnce struct {
+	writable
+	once atomic.Bool
+}
+
+func (a *writableAwayOnce) Look(ctx context.Context, folder volume.Node, name string) (volume.Node, error) {
+	return lookOnce(ctx, a.writable, &a.once, folder, name)
+}
+
+func lookOnce(ctx context.Context, v volume.View, once *atomic.Bool, folder volume.Node, name string) (volume.Node, error) {
+	if name == "sub" && once.Swap(false) {
 		return volume.Node{}, wire.Errorf(wire.CodeRemoteUnreachable, "x")
 	}
-	return a.memory.Look(ctx, folder, name)
+	return v.Look(ctx, folder, name)
 }
 
 // Nobody has to ask the server for the numbers, and no server can choose them.

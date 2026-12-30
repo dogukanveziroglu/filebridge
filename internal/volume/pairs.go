@@ -1,0 +1,286 @@
+package volume
+
+import (
+	"container/list"
+	"errors"
+	"maps"
+	"os"
+	"syscall"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+const (
+	// mostPairs is how many pairs of program and place are remembered, and mostDropped of how many others is only known that there was one.
+	mostPairs, mostDropped = 10_000, 100_000
+	// drift is how far the start of a program can be from the one that the last engine has written down. Each engine finds out anew when the
+	// computer was started, and somebody can have set the clock meanwhile.
+	drift = time.Minute
+)
+
+// pairs knows which version of a file each program has last opened for reading or saved. Only that may be replaced or deleted by it, or
+// the version of somebody else would go without a word. The lock of Common guards it.
+type pairs struct {
+	known  map[pairKey]*list.Element // of a *pair
+	recent *list.List                // the one that was used last is in front
+	// A program can have opened a file and nobody knows which version that was: its pair had to go (dropped), or so many had to go that nobody
+	// knows of which files they were (lost), or an engine that has crashed has taken all of them along (unseen: until when, by folder).
+	dropped map[pairKey]bool
+	lost    map[programKey]bool
+	unseen  map[wire.Location]time.Time
+	// warned has the programs that wanted to delete another file than they have seen. Whoever does it once more means what is there. That
+	// is only for the deletion: what such a program saves replaces nothing that it has not seen.
+	warned map[pairKey]bool
+	before map[int]time.Time  // the starts of the programs that the last engine has written down, by their numbers
+	runs   func(pid int) bool // whether a program can still run; tests have programs that do not
+}
+
+// programKey is a Program as a key: two times that are the same moment can be different values.
+type programKey struct {
+	pid   int
+	start int64
+}
+
+func (p *pairs) keyOf(by Program) programKey {
+	if start, isKnown := p.before[by.PID]; isKnown && by.Start.Sub(start).Abs() < drift {
+		by.Start = start
+	}
+	return programKey{by.PID, by.Start.UnixNano()}
+}
+
+// isRunning reports whether a program can still run. Where the system does not say it, each of them can.
+func isRunning(pid int) bool {
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		return true
+	}
+	defer process.Release()
+	return !errors.Is(process.Signal(syscall.Signal(0)), os.ErrProcessDone)
+}
+
+type pairKey struct {
+	programKey
+	at wire.Location
+}
+
+type pair struct {
+	key pairKey
+	// base is what a save of the program may replace. One of ours has only its number. It is Unknown if the program has renamed the file, and
+	// nobody knows whether it has ever seen what is in it.
+	base changes.Base
+	// seen is what the server has said about it, if it is not ours. Its time can be only that of a list, see wire.Entry.Listed.
+	seen wire.Entry
+}
+
+// isIt reports whether a program has seen the version that a server has.
+func (p *pair) isIt(server changes.Base) bool {
+	switch {
+	case p.base.Unknown:
+		return false
+	case p.base.Version != 0 || server.Version != 0:
+		return p.base.Version == server.Version
+	case p.base.Size != server.Size:
+		return false
+	case p.seen.MTime == nil && p.seen.Listed != nil && server.MTime != nil:
+		return isListedAs(*p.seen.Listed, *server.MTime)
+	}
+	return isSameTime(p.base.MTime, server.MTime)
+}
+
+// isListedAs reports whether a list can show a time like this. Some have only the minute or the day.
+func isListedAs(listed, mtime time.Time) bool {
+	return listed.Equal(mtime) || listed.Equal(mtime.Truncate(time.Minute)) || listed.Equal(mtime.Truncate(24*time.Hour))
+}
+
+func newPairs() pairs {
+	return pairs{known: map[pairKey]*list.Element{}, recent: list.New(), dropped: map[pairKey]bool{}, lost: map[programKey]bool{},
+		unseen: map[wire.Location]time.Time{}, warned: map[pairKey]bool{}, before: map[int]time.Time{}, runs: isRunning}
+}
+
+// of returns what a program has last seen at a place, or nil.
+func (p *pairs) of(by Program, at wire.Location) *pair {
+	spot := p.known[pairKey{p.keyOf(by), at}]
+	if spot == nil {
+		return nil
+	}
+	p.recent.MoveToFront(spot)
+	return spot.Value.(*pair)
+}
+
+// sees notes what a program has opened or saved at a place. A program that nobody can name has no pair.
+func (p *pairs) sees(by Program, at wire.Location, is pair) {
+	if by == (Program{}) {
+		return
+	}
+	is.key = pairKey{p.keyOf(by), at}
+	delete(p.warned, is.key)
+	delete(p.dropped, is.key)
+	if spot := p.known[is.key]; spot != nil {
+		*spot.Value.(*pair) = is
+		p.recent.MoveToFront(spot)
+		return
+	}
+	p.known[is.key] = p.recent.PushFront(&is)
+	if p.recent.Len() <= mostPairs {
+		return
+	}
+	oldest := p.recent.Remove(p.recent.Back()).(*pair)
+	delete(p.known, oldest.key)
+	if p.dropped[oldest.key] = true; len(p.dropped) > mostDropped {
+		p.tidies()
+	}
+}
+
+// tidies forgets the programs that have ended, because they save nothing any more. If too much is still left, nobody knows any more of
+// which files something had to go, but only of which programs.
+func (p *pairs) tidies() {
+	runs := map[int]bool{}
+	hasEnded := func(by programKey) bool {
+		if _, isKnown := runs[by.pid]; !isKnown {
+			runs[by.pid] = p.runs(by.pid)
+		}
+		return !runs[by.pid]
+	}
+	maps.DeleteFunc(p.known, func(key pairKey, spot *list.Element) bool {
+		if !hasEnded(key.programKey) {
+			return false
+		}
+		p.recent.Remove(spot)
+		return true
+	})
+	maps.DeleteFunc(p.dropped, func(key pairKey, _ bool) bool { return hasEnded(key.programKey) })
+	maps.DeleteFunc(p.lost, func(by programKey, _ bool) bool { return hasEnded(by) })
+	if len(p.dropped) > mostDropped/2 {
+		for key := range p.dropped {
+			p.lost[key.programKey] = true
+		}
+		clear(p.dropped)
+	}
+}
+
+// forgets takes the pair of a program and a place away, because the place has another file for it.
+func (p *pairs) forgets(by Program, at wire.Location) {
+	key := pairKey{p.keyOf(by), at}
+	delete(p.dropped, key)
+	if spot := p.known[key]; spot != nil {
+		delete(p.known, key)
+		p.recent.Remove(spot)
+	}
+}
+
+// goesBy gives whoever has seen a version of ours another base: what the server says about it, or for a version that will never be whole, what
+// it has replaced.
+func (p *pairs) goesBy(version int64, base changes.Base) {
+	for spot := p.recent.Front(); spot != nil; spot = spot.Next() {
+		if is := spot.Value.(*pair); is.base.Version == version {
+			is.base, is.seen = base, entryOf(base)
+		}
+	}
+}
+
+// warns notes that a program was told that it wants to delete another file.
+func (p *pairs) warns(by Program, at wire.Location) {
+	if len(p.warned) >= mostPairs {
+		clear(p.warned)
+	}
+	p.warned[pairKey{p.keyOf(by), at}] = true
+}
+
+// insists reports whether a program was told so already.
+func (p *pairs) insists(by Program, at wire.Location) bool { return p.warned[pairKey{p.keyOf(by), at}] }
+
+// goes takes the pair of a program along when it renames a file.
+func (p *pairs) goes(by Program, from, to wire.Location) {
+	was, isDropped := p.of(by, from), p.dropped[pairKey{p.keyOf(by), from}]
+	p.forgets(by, to)
+	if was != nil {
+		p.sees(by, to, *was)
+	} else if isDropped {
+		p.dropped[pairKey{p.keyOf(by), to}] = true
+	}
+	p.forgets(by, from)
+}
+
+// follows gives everything below a folder its new place.
+func (p *pairs) follows(from, to wire.Location) {
+	goes := func(at wire.Location) (now wire.Location, ok bool) {
+		if at.Connection != from.Connection || at.Path == from.Path || !isIn(at.Path, from.Path) {
+			return at, false
+		}
+		return wire.Location{Connection: to.Connection, Path: to.Path + at.Path[len(from.Path):]}, true
+	}
+	for spot := p.recent.Front(); spot != nil; spot = spot.Next() {
+		is := spot.Value.(*pair)
+		at, isBelow := goes(is.key.at)
+		if !isBelow {
+			continue
+		}
+		delete(p.known, is.key)
+		is.key.at = at
+		if old := p.known[is.key]; old != nil { // of what was there before
+			p.recent.Remove(old)
+		}
+		p.known[is.key] = spot
+		delete(p.dropped, is.key)
+	}
+	for key := range maps.Clone(p.dropped) {
+		if at, isBelow := goes(key.at); isBelow {
+			delete(p.dropped, key)
+			if key.at = at; p.known[key] == nil {
+				p.dropped[key] = true
+			}
+		}
+	}
+}
+
+// canHaveLost reports whether a program can have opened a file and nobody knows which version that was.
+func (p *pairs) canHaveLost(by Program, at wire.Location) bool {
+	for folder, until := range p.unseen {
+		if folder.Connection == at.Connection && isIn(at.Path, folder.Path) && by.Start.Before(until) {
+			return true
+		}
+	}
+	key := pairKey{p.keyOf(by), at}
+	return p.dropped[key] || p.lost[key.programKey]
+}
+
+// all is for the table seen, the one that was used last at the end.
+func (p *pairs) all() (all []changes.Seen) {
+	p.tidies()
+	for spot := p.recent.Back(); spot != nil; spot = spot.Prev() {
+		is := spot.Value.(*pair)
+		all = append(all, changes.Seen{PID: is.key.pid, Start: time.Unix(0, is.key.start), At: is.key.at, Base: new(is.base),
+			IsListed: is.seen.MTime == nil && is.seen.Listed != nil})
+	}
+	lost := maps.Clone(p.lost)
+	for key := range p.dropped { // of which files they were matters only as long as there are so many
+		lost[key.programKey] = true
+	}
+	for by := range lost {
+		all = append(all, changes.Seen{PID: by.pid, Start: time.Unix(0, by.start)})
+	}
+	return all
+}
+
+// loads is for the start of the engine.
+func (p *pairs) loads(all []changes.Seen, unseen map[wire.Location]time.Time) {
+	for _, is := range all {
+		by := Program{PID: is.PID, Start: is.Start}
+		if p.before[is.PID] = is.Start; is.Base == nil {
+			p.lost[p.keyOf(by)] = true
+			continue
+		}
+		seen := entryOf(*is.Base)
+		if is.IsListed {
+			seen.MTime, seen.Listed = nil, seen.MTime
+		}
+		p.sees(by, is.At, pair{base: *is.Base, seen: seen})
+	}
+	for at, until := range unseen {
+		if until.After(p.unseen[at]) {
+			p.unseen[at] = until
+		}
+	}
+}

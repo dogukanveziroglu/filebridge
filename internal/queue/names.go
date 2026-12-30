@@ -120,19 +120,24 @@ func (f *folder) claim(name string) {
 // free returns the name itself if it is free, otherwise the first free one of "name (2).ext",
 // "name (3).ext" and so on.
 func (f *folder) free(name, kind string) string {
-	stem, ext := name, ""
-	// What follows the last dot of a folder, of a hidden file or of "Dr. Smith" is no
-	// extension, nor is half a sentence.
-	if e := path.Ext(name); kind == file && e != name && !strings.Contains(e, " ") && len(e) < longestName/2 {
-		stem, ext = strings.TrimSuffix(name, e), e
-	}
 	result := name
 	for i := 2; ; i++ {
 		if _, found := f.find(result); !found {
 			return result
 		}
-		result = numbered(stem, ext, i)
+		result = Numbered(name, kind == file, i)
 	}
+}
+
+// Numbered returns "name (2).ext" for the number 2, as free does.
+func Numbered(name string, isFile bool, number int) string {
+	stem, ext := name, ""
+	// What follows the last dot of a folder, of a hidden file or of "Dr. Smith" is no
+	// extension, nor is half a sentence.
+	if e := path.Ext(name); isFile && e != name && !strings.Contains(e, " ") && len(e) < longestName/2 {
+		stem, ext = strings.TrimSuffix(name, e), e
+	}
+	return numbered(stem, ext, number)
 }
 
 // longestName is how many bytes a name can have on most disks and servers. Some count characters instead, in the way of
@@ -158,12 +163,7 @@ func numbered(stem, ext string, number int) string {
 func key(name string, ignoreCase bool) string { return names.Key(name, ignoreCase) }
 
 // writeSlash returns a name with every ／ written as slash, unless that is empty. See Names.
-func writeSlash(name, slash string) string {
-	if slash == "" {
-		return name
-	}
-	return strings.NewReplacer("‛‛", "‛‛", "‛／", slash, "／", slash).Replace(name)
-}
+func writeSlash(name, slash string) string { return names.WriteSlash(name, slash) }
 
 // within reports whether a path is dir or something below it.
 func within(at, dir string, ignoreCase bool) bool {

@@ -73,6 +73,11 @@ func TestRealBackend(t *testing.T) {
 			moveOverFTP(t, runtime, connectServer(t, runtime, connections, "c_lost", "ftp"))
 		})
 		for _, server := range []string{"sftp", "webdav", "ftp"} {
+			t.Run("programs save on "+server, func(t *testing.T) {
+				t.Parallel()
+				id := "c_saves_" + server
+				saveOnServer(t, runtime, id, connectServer(t, runtime, connections, id, server))
+			})
 			t.Run("move between this computer and "+server, func(t *testing.T) {
 				t.Parallel()
 				id := "c_between_" + server

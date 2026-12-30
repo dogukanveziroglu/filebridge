@@ -1,9 +1,11 @@
 package transfer
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	iofs "io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -729,17 +731,24 @@ func (x *replacing) lookAtFolder(ctx context.Context) (placeState, error) {
 	return placeEmpty, err
 }
 
-// takeRights gives the temporary file the permissions of an old one, unless it has them already. If it would
-// have to stay more open than that, the rename that comes next is refused.
+// takeRights gives the temporary file the permissions of an old one, as far as a program has not said another thing, unless
+// it has them already. If it would have to stay more open than that, the rename that comes next is refused.
 func (x *replacing) takeRights(ctx context.Context, from *rcl.Rights, next action) error {
 	if _, hasRights := x.b.Fs.(*sftp.Fs); hasRights && from == nil && x.item.rights == nil {
 		x.item.warning = "the server does not say who could use the old file, so more or fewer people can perhaps use the new one"
 	}
-	if from == nil || from.Equal(x.item.rights) {
+	if from == nil {
+		return nil
+	}
+	old := from
+	if from = old.With(func(now iofs.FileMode) iofs.FileMode { return x.u.Mode.Of(now, false) }); from.Equal(x.item.rights) {
 		return nil
 	}
 	x.item.rights = nil // a call that fails can have changed a part of them
 	before, warning, err := x.b.TakeRights(ctx, from, x.temp, x.item.file, x.proveOpened(ctx))
+	if errors.Is(err, rcl.ErrTooOpen) && x.u.Mode != nil && !x.isShut(err) { // then it is enough if it is not more open than the old one
+		_, warning, err = x.b.TakeRights(ctx, old, x.temp, x.item.file, x.proveOpened(ctx))
+	}
 	if x.item.before == nil {
 		x.item.before = before
 	}
@@ -753,6 +762,11 @@ func (x *replacing) takeRights(ctx context.Context, from *rcl.Rights, next actio
 		x.item.doubt()
 	}
 	return err
+}
+
+// isShut reports whether a program has shut somebody out who could read the file all the same, and the server keeps permissions.
+func (x *replacing) isShut(err error) bool {
+	return x.u.Mode.Shuts() && !errors.Is(err, rcl.ErrKeepsNone)
 }
 
 // keepRights compares the permissions once more when the old file is at its place. Only there nobody exchanges
@@ -956,14 +970,22 @@ func hasFile(ctx context.Context, b *rcl.Backend, path string) (bool, error) {
 	return err == nil, err
 }
 
-// errOpenMeanwhile is the error if the temporary file for an upload that replaces a file cannot be closed for those who could not read
-// the old one.
+// errOpenMeanwhile is the error if the temporary file for an upload cannot be closed for those who could not read the old one, or whom a
+// program has shut out.
 func errOpenMeanwhile(b *rcl.Backend, u queue.Upload) error {
+	if u.Mode.Shuts() {
+		return errTooOpen(b, u)
+	}
 	return wire.Errorf(wire.CodeRemoteDenied, "while it arrives, the new version of %q would be open to people who cannot read the old one, and the server does not let filebridge change that", b.Shown(u.Target.Path))
 }
 
+// errTooOpen is for a file that a program has made private, or that was private when the program has changed it.
+func errTooOpen(b *rcl.Backend, u queue.Upload) error {
+	return wire.Errorf(wire.CodeRemoteDenied, "a program does not want everybody to read %q, and the server does not let filebridge close it for others. If they may read it, change its permissions in the folder (chmod a+r) and try again", b.Shown(u.Target.Path))
+}
+
 // openForAll gives a temporary file that was made for a replacement the permissions of a new file, because no
-// file has the name any more.
+// file has the name any more. But whom a program has shut out does not get in.
 func openForAll(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item, prove func(*os.File) error) (err error) {
 	if !u.Replaces || i.hasOld {
 		return nil
@@ -981,15 +1003,34 @@ func openForAll(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item, pr
 			}
 			i.before = nil
 		}
-		if i.newMode == 0 {
+		if i.newMode == 0 && u.Mode == nil {
 			return nil
 		}
-		return b.SetMode(ctx, partial(u), i.file, prove, i.newMode)
+		return setMode(ctx, b, u, i.file, prove, func(now iofs.FileMode) iofs.FileMode { return u.Mode.Of(cmp.Or(i.newMode, now), true) })
 	}
 	isPrivate, err := b.IsPrivate(ctx, partial(u))
-	if err != nil || !isPrivate {
+	switch {
+	case err != nil:
 		return err
+	case !isPrivate && u.Mode == nil:
+		return nil
+	case !isPrivate, u.Mode != nil && u.Mode.IsWhole():
+		return setMode(ctx, b, u, i.file, prove, func(now iofs.FileMode) iofs.FileMode { return u.Mode.Of(now, true) })
 	}
 	// The engine before this one knew what a new file gets there. The next upload finds out again.
 	return wire.Errorf(wire.CodeRemoteError, "nobody knows any more which permissions the copy needs: %w", queue.ErrDamaged)
+}
+
+// setMode gives the temporary file its last permissions. file and prove are those of rcl.Backend.SetMode.
+func setMode(ctx context.Context, b *rcl.Backend, u queue.Upload, file os.FileInfo, prove func(*os.File) error, to func(now iofs.FileMode) iofs.FileMode) error {
+	err := b.SetMode(ctx, partial(u), file, prove, to)
+	switch {
+	case errors.Is(err, errors.ErrUnsupported), errors.Is(err, rcl.ErrKeepsNone):
+		return nil
+	case errors.Is(err, rcl.ErrTooOpen) && !u.Mode.Shuts(): // others can only do more than read it
+		return nil
+	case errors.Is(err, rcl.ErrTooOpen):
+		return errTooOpen(b, u)
+	}
+	return err
 }

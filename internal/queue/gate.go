@@ -227,7 +227,10 @@ func (s *Service) ask(ctx context.Context, r *run, call func() error, connection
 // through a volume. The caller holds the lock.
 func (s *Service) isShared(r *run, connections []string) bool {
 	for other := range s.runs {
-		if other != r && slices.ContainsFunc(connections, func(c string) bool { return c != wire.LocalID && slices.Contains(other.connections, c) }) {
+		if other != r && slices.ContainsFunc(connections, func(c string) bool {
+			isHere := c == wire.LocalID || c == wire.SpoolID // which has room for all of them
+			return !isHere && slices.Contains(other.connections, c)
+		}) {
 			return true
 		}
 	}

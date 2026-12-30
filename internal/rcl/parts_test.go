@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 	pkgsftp "github.com/pkg/sftp"
 	"github.com/rclone/rclone/backend/ftp"
+	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/sftp"
 	"github.com/rclone/rclone/backend/smb"
 	"github.com/rclone/rclone/fs"
@@ -27,7 +29,8 @@ import (
 // See TestConnectionsOfSMB. The lists themselves are tested with servers.
 func TestListsOfRclone(t *testing.T) {
 	for in, names := range map[reflect.Type]map[string]reflect.Type{
-		reflect.TypeFor[sftp.Object]():  {"fs": reflect.TypeFor[*sftp.Fs](), "remote": reflect.TypeFor[string]()},
+		reflect.TypeFor[sftp.Object]():  {"fs": reflect.TypeFor[*sftp.Fs](), "remote": reflect.TypeFor[string](), "mode": reflect.TypeFor[os.FileMode]()},
+		reflect.TypeFor[local.Object](): {"mode": reflect.TypeFor[os.FileMode]()}, // see modeOf
 		reflect.TypeFor[ftp.Object]():   {"fs": reflect.TypeFor[*ftp.Fs](), "remote": reflect.TypeFor[string](), "info": reflect.TypeFor[*ftp.FileInfo]()},
 		reflect.TypeFor[ftp.FileInfo](): {"precise": reflect.TypeFor[bool]()},
 		reflect.TypeFor[ftp.Fs]():       {"fLstTime": reflect.TypeFor[bool]()},
@@ -155,6 +158,15 @@ func TestListThatBreaksOff(t *testing.T) {
 		}
 		if err != nil || !l.Complete || !slices.Equal(names(l), many) {
 			t.Errorf("%s: got %d names, complete: %v, %v", id, len(l.Entries), l.Complete, err)
+		}
+	}
+}
+
+// A mode of 0 that the server has said is not the same as one that it has left out.
+func TestModeOfAnObject(t *testing.T) {
+	for mode, want := range map[uint32]uint32{0: 0, 0o100000: 0o600, 0o100640: 0o640} {
+		if got := modeOf(newSFTPObject(nil, "a", infoOfSFTP(&pkgsftp.FileStat{Mode: mode}, "a"))); got != want {
+			t.Errorf("for the mode %o the list has %o, want %o", mode, got, want)
 		}
 	}
 }

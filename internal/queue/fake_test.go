@@ -3,14 +3,18 @@ package queue
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/changes"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -22,13 +26,17 @@ type fakeFiles struct {
 	aliases map[string]wire.Location
 	calls   []string // every call that has begun
 	broken  []string // promises of the queue that it has broken
-	active  int      // uploads at the moment
-	most    int      // uploads at one time
+	// mode is what each call about a file of a program has to bring, if it is not nil.
+	mode   *changes.Mode
+	active int // uploads at the moment
+	most   int // uploads at one time
 
 	// hook is called at the start of each call, between the parts of an upload, and after a
 	// call has changed something, then with "after " in front. What it returns ends the call.
 	hook       func(ctx context.Context, call string) error
 	unverified bool // uploads do not say how they were verified
+	// hashes says that a hash is one. Otherwise the content is its own, which is easier to read.
+	hashes bool
 	// dead is set when the engine has crashed. Nothing changes any more. era counts the crashes.
 	dead bool
 	era  int
@@ -49,6 +57,7 @@ type fakeFiles struct {
 
 // server is one connection.
 type server struct {
+	mode    uint32 // of every file, as a server says it that keeps no permissions; 0: it says nothing
 	files   map[string]*data
 	folders map[string]bool
 	links   map[string]string // folders that are the same as another one, which nobody can tell
@@ -66,6 +75,10 @@ type server struct {
 	folderTime *time.Time
 	// exact is true if "é" in two forms are two names, as on most servers with Linux.
 	exact bool
+	// hasModes says that it keeps the permissions of each file.
+	hasModes bool
+	// hidesSizes says that it tells no size of a file that we have not sent, such as a document of an online service.
+	hidesSizes bool
 	// below is the disk below the mount point, while this one is mounted there.
 	below *server
 	renaming
@@ -87,6 +100,7 @@ func (v *server) swapDisk() {
 type data struct {
 	text  string
 	mtime time.Time
+	mode  fs.FileMode // 0 is newMode
 	// upload is the id of the upload that has written it.
 	upload string
 	// shownAs is what the last look at it has shown, if it was in the trash then.
@@ -101,6 +115,14 @@ func (v *server) show(path string) {
 			d.shownAs = d.text
 		}
 	}
+}
+
+// newMode are the permissions of every new file.
+const newMode = fs.FileMode(0o644)
+
+// allows says who may use a file that an upload has written, if it takes the place of one with some permissions, or of none (0).
+func (u Upload) allows(old fs.FileMode) fs.FileMode {
+	return u.Mode.Of(cmp.Or(old, newMode), old == 0)
 }
 
 // markerText is the content of the files that Mark writes.
@@ -151,8 +173,14 @@ func (v *server) entry(path string) (wire.Entry, bool) {
 	e := wire.Entry{Name: name, Path: path}
 	if d := v.files[path]; d != nil {
 		size, mtime := int64(len(d.text)), d.mtime
-		if e.Kind, e.Size = wire.File, &size; !v.noTime[path] {
+		if e.Kind, e.Size, e.Mode = wire.File, &size, v.mode; !v.noTime[path] {
 			e.MTime = &mtime
+		}
+		if v.hidesSizes && d.upload == "" {
+			e.Size = nil
+		}
+		if v.hasModes {
+			e.Mode = uint32(cmp.Or(d.mode, newMode))
 		}
 		return e, true
 	}
@@ -308,6 +336,36 @@ func (f *fakeFiles) Stat(ctx context.Context, at wire.Location) (wire.Entry, err
 		e.MTime = nil
 	}
 	return e, nil
+}
+
+// hash returns what stands for the content of a file.
+func (f *fakeFiles) hash(text string) string {
+	if !f.hashes {
+		return text
+	}
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+// SHA256 implements Files.
+func (f *fakeFiles) SHA256(ctx context.Context, at wire.Location, seen wire.Entry) (string, error) {
+	at = f.real(at)
+	v, err := f.begin(ctx, "sha256", at)
+	if err != nil {
+		return "", err
+	}
+	path, text := v.actual(at.Path), ""
+	e, found := v.entry(path)
+	switch {
+	case !found:
+		err = v.missing(at.Path)
+	case e.Kind != wire.File, seen.Size == nil || *seen.Size != *e.Size, seen.MTime != nil && e.MTime != nil && !seen.MTime.Equal(*e.MTime):
+		err = wire.Errorf(wire.CodeChanged, "it is not what was seen")
+	default:
+		text = f.hash(v.files[path].text)
+	}
+	f.mu.Unlock()
+	return text, cmp.Or(err, f.pass(ctx, "after sha256 "+at.Connection+":"+at.Path))
 }
 
 func (f *fakeFiles) List(ctx context.Context, at wire.Location) (wire.Listing, error) {
@@ -472,6 +530,24 @@ func (f *fakeFiles) MakeFolder(ctx context.Context, at wire.Location) error {
 	return cmp.Or(err, f.pass(ctx, "after mkdir"))
 }
 
+// SetMode implements Files.
+func (f *fakeFiles) SetMode(ctx context.Context, at wire.Location, mode changes.Mode) (fs.FileMode, error) {
+	at = f.real(at)
+	v, err := f.begin(ctx, "mode", at)
+	if err != nil {
+		return 0, err
+	}
+	defer f.mu.Unlock()
+	path := v.actual(at.Path)
+	if _, isThere := v.entry(path); !isThere {
+		return 0, v.missing(at.Path)
+	}
+	if d := v.files[path]; d != nil {
+		d.mode = mode.Bits
+	}
+	return mode.Bits, nil
+}
+
 func (f *fakeFiles) Names(ctx context.Context, connection string) (Names, error) {
 	v, err := f.begin(ctx, "names", f.real(wire.Location{Connection: connection}))
 	if err != nil {
@@ -493,6 +569,7 @@ func (v *server) places(u Upload) (final, partial string) {
 const partSize = 4
 
 func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress)) (Receipt, error) {
+	f.hasMode("upload", u)
 	u.Source, u.Target = f.real(u.Source), f.real(u.Target)
 	call := fmt.Sprintf("upload %s:%s", u.Target.Connection, u.Target.Path)
 	if _, err := f.begin(ctx, "upload", u.Target); err != nil {
@@ -535,7 +612,7 @@ func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress
 	dir, _ := split(final)
 	noFolder, holder := !to.folders[dir] && !to.names.VirtualFolders, to.holder(final)
 	isFile, mtime := to.files[holder] != nil, to.timeFor(final, *e.MTime)
-	receipt := Receipt{Verified: "readback", Committed: to.direct, Size: int64(len(text)), SHA256: text} // a poor hash, but nobody looks
+	receipt := Receipt{Verified: "readback", Committed: to.direct, Size: int64(len(text)), SHA256: f.hash(text)}
 	if f.unverified {
 		receipt.Verified = ""
 	}
@@ -560,7 +637,7 @@ func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress
 			f.broken = append(f.broken, "two uploads have the id "+u.Item)
 		}
 		to.makeAbove(name)
-		to.files[name] = &data{upload: u.Item, mtime: mtime}
+		to.files[name] = &data{upload: u.Item, mtime: mtime, mode: u.allows(0)}
 		f.mu.Unlock()
 	}
 	for sent := 0; sent < len(text); {
@@ -595,7 +672,17 @@ func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress
 	return receipt, cmp.Or(err, f.pass(ctx, "after "+call))
 }
 
+// hasMode notes a call that does not say who may use the file.
+func (f *fakeFiles) hasMode(call string, u Upload) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.mode != nil && u.Source.Connection == wire.SpoolID && (u.Mode == nil || *u.Mode != *f.mode) {
+		f.broken = append(f.broken, fmt.Sprintf("the %s of %s does not say who may read it", call, u.Target.Path))
+	}
+}
+
 func (f *fakeFiles) Commit(ctx context.Context, u Upload, r Receipt) error {
+	f.hasMode("commit", u)
 	u.Target = f.real(u.Target)
 	v, err := f.begin(ctx, "commit", u.Target)
 	if err != nil {
@@ -616,18 +703,18 @@ func (f *fakeFiles) Commit(ctx context.Context, u Upload, r Receipt) error {
 	case r.Committed:
 	case d == nil && holder == "" && !v.folders[dir]:
 		err = v.missing(dir)
-	case d == nil && holder == "" || d != nil && d.text != r.SHA256:
+	case d == nil && holder == "" || d != nil && f.hash(d.text) != r.SHA256:
 		err = wire.Errorf(wire.CodeRemoteError, "the temporary file is not right: %w", ErrDamaged)
 	case d == nil && v.files[holder] == nil:
 		err = ErrExists
-	case d == nil && v.files[holder].text != r.SHA256: // the real one compares the content too
+	case d == nil && f.hash(v.files[holder].text) != r.SHA256: // the real one compares the content too
 		err = wire.Errorf(wire.CodeChanged, "%q is not the copy that was verified", holder)
 	case d == nil:
 	case holder != "":
 		err = ErrExists
 	default:
 		delete(v.files, name)
-		v.files[final] = d
+		v.files[final], d.mode = d, u.allows(0)
 	}
 	f.mu.Unlock()
 	return cmp.Or(err, f.pass(ctx, fmt.Sprintf("after commit %s:%s", u.Target.Connection, u.Target.Path)))

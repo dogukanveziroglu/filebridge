@@ -67,6 +67,7 @@ type Service struct {
 	rechecked map[string]uint64
 	renewed   map[string]uint64
 	trusted   uint64
+	volumes   forVolumes
 }
 
 // memory is what the queue knows about a transfer without writing it down.
@@ -115,7 +116,7 @@ func open(db *state.DB, files Files, logger *slog.Logger, room int64) (*Service,
 		runs: map[*run]bool{}, gates: map[string]*gate{}, names: map[string]Names{}, memory: map[int64]*memory{},
 		stale: map[int64]int{}, answered: map[string]bool{}, rechecked: map[string]uint64{}, renewed: map[string]uint64{}, toRemove: map[string]int64{}, handled: map[string]map[int]int{},
 		room: room, tooLarge: map[int64]need{},
-		heard: map[string]time.Time{}, visited: map[string]time.Time{}, kept: map[string]int{}, turned: newBell(), changes: newBell(),
+		heard: map[string]time.Time{}, visited: map[string]time.Time{}, kept: map[string]int{}, turned: newBell(), changes: newBell(), volumes: newForVolumes(),
 	}
 	// After two crashes in the same step it may be the step that ends the engine. Then it has
 	// to wait, for longer each time, so that the engine can be used and the rest goes on.
@@ -127,7 +128,8 @@ func open(db *state.DB, files Files, logger *slog.Logger, room int64) (*Service,
 		err := exec(tx, append(lost,
 			sqlf(`UPDATE items SET state = iif(state = 'copying', 'queued', state), `+pause+`
 				WHERE state = 'copying' OR starts > 0 OR not_before > 0`, pauses...),
-			sqlf(`UPDATE uploads SET `+pause, pauses...))...)
+			sqlf(`UPDATE uploads SET `+pause, pauses...),
+			sqlf("DELETE FROM items WHERE "+leftItems))...) // their programs have got an error
 		if err != nil {
 			return err
 		}
@@ -247,6 +249,11 @@ func (s *Service) add(ctx context.Context, prepare func(*sql.Tx) (request, error
 		if err := exec(tx, append(q.takesAlong(), asked(q.n, ""))...); err != nil {
 			return err
 		}
+		if q.also != nil {
+			if err := q.also(tx); err != nil {
+				return err
+			}
+		}
 		// The user expects a try now, also if the last one has failed. Nobody else can see the transfer
 		// yet: if a step of it began before this, there would be two tries.
 		s.mu.Lock()
@@ -268,7 +275,7 @@ func check(n *wire.NewTransfer) error {
 		return wire.Errorf(wire.CodeBadRequest, format, args...).WithField(field)
 	}
 	usable := func(at wire.Location) bool {
-		return at.Connection != "" && !strings.HasPrefix(at.Path, "/") && !strings.HasSuffix(at.Path, "/")
+		return at.Connection != "" && at.Connection != wire.SpoolID && !strings.HasPrefix(at.Path, "/") && !strings.HasSuffix(at.Path, "/")
 	}
 	if n.Operation == "" {
 		n.Operation = wire.OperationCopy
@@ -469,6 +476,11 @@ func (s *Service) views(ctx context.Context, where string, args ...any) ([]wire.
 					return err
 				}
 			}
+			if t.isVolume() {
+				if err := t.showVolume(tx, &v); err != nil {
+					return err
+				}
+			}
 			if t.outdated > 0 {
 				v.Warnings = append(v.Warnings, outdatedText(t))
 			}
@@ -539,9 +551,9 @@ func (u upload) pending(isOriginal bool) string {
 		return fmt.Sprintf("The small file %q, by which the transfer knew its target folder, may still be there. It is deleted as soon as that is possible.", shown(u.Target))
 	}
 	if u.receipt != nil {
-		return fmt.Sprintf("The copy of %q is complete, but does not have its name at the target yet. It gets it as soon as that is possible.", shown(u.Source))
+		return fmt.Sprintf("The copy of %q is complete, but does not have its name at the target yet. It gets it as soon as that is possible.", shown(u.from()))
 	}
-	return fmt.Sprintf("An unfinished copy of %q may still be at the target, with %q in its name. It is deleted as soon as that is possible.", shown(u.Source), u.Item)
+	return fmt.Sprintf("An unfinished copy of %q may still be at the target, with %q in its name. It is deleted as soon as that is possible.", shown(u.from()), u.Item)
 }
 
 // has reports whether a query finds anything.
@@ -649,7 +661,7 @@ func (s *Service) page(ctx context.Context, id, which string, state wire.ItemSta
 			args = append(args, stored)
 		}
 		rows, err = list(tx, scanItem, query+" ORDER BY n LIMIT ?", append(args, pageSize+1)...)
-		if err != nil || len(rows) == 0 || t.operation != wire.OperationDelete && !t.takesAway() {
+		if err != nil || len(rows) == 0 || t.operation != wire.OperationDelete && !t.takesAway() && !t.isVolume() {
 			return err
 		}
 		_, err = list(tx, func(row scanner) (n int64, err error) {
@@ -657,7 +669,7 @@ func (s *Service) page(ctx context.Context, id, which string, state wire.ItemSta
 			err = row.Scan(&n, &place)
 			trashed[n] = place
 			return n, err
-		}, "SELECT item, iif(way = 'versions', path, place) FROM trash WHERE transfer = ? AND upload = 0 AND item BETWEEN ? AND ?", t.n, rows[0].n, rows[len(rows)-1].n)
+		}, "SELECT item, iif(way = 'versions', path, place) FROM trash WHERE transfer = ? AND upload = 0 AND replaced = 0 AND item BETWEEN ? AND ?", t.n, rows[0].n, rows[len(rows)-1].n)
 		return err
 	})
 	if err != nil {
@@ -696,6 +708,9 @@ func (s *Service) viewItem(t transfer, it item) wire.TransferItem {
 	}
 	if it.seen.Hidden != "" {
 		v.Source.Path = it.seen.Hidden
+	}
+	if it.source.Connection == wire.SpoolID { // nobody else knows that
+		v.Source = it.goal(t)
 	}
 	if it.kind == tree && it.verified != onServer {
 		v.Size = nil // that of the original of a move is known, but no other folder has one
@@ -787,6 +802,11 @@ func (s *Service) Cancel(ctx context.Context, id string) (wire.Transfer, error) 
 }
 
 func (s *Service) halt(ctx context.Context, id string, changes ...statement) (wire.Transfer, error) {
+	if t, err := s.Get(ctx, id); err != nil {
+		return t, err
+	} else if t.Volume != nil {
+		return wire.Transfer{}, errOfPrograms(t.Volume.Name)
+	}
 	// The first time, so that the change does not wait until the planner has written a large
 	// folder. The second time for steps that have begun in between; later ones see the change.
 	s.interrupt(id)
@@ -1029,6 +1049,9 @@ func findAgain(tx *sql.Tx, items []item) ([]trashRow, error) {
 // the start.
 func (s *Service) goOn(ctx context.Context, id string, check func(*sql.Tx, transfer) error, changes ...statement) (wire.Transfer, error) {
 	err := s.update(ctx, id, func(tx *sql.Tx, t transfer) ([]statement, error) {
+		if t.isVolume() {
+			return nil, errOfPrograms(t.name)
+		}
 		if check != nil {
 			if err := check(tx, t); err != nil {
 				return nil, err
@@ -1058,7 +1081,11 @@ func (s *Service) Remove(ctx context.Context, id string) error {
 	isLost := g != nil && g.reason != nil && g.reason.Code == wire.CodePathNotFound
 	s.mu.Unlock()
 	return s.update(ctx, id, func(tx *sql.Tx, t transfer) ([]statement, error) {
-		if t.state != finished && t.state != cancelled {
+		switch {
+		case t.state == finished || t.state == cancelled:
+		case t.isVolume(): // nobody can cancel that
+			return nil, wire.Errorf(wire.CodeInUse, "this has not ended: programs still work in %s, or something that they have saved there was not sent yet", folderNamed(t.name))
+		default:
 			return nil, wire.Errorf(wire.CodeInUse, "the transfer has not ended; cancel it first")
 		}
 		if err := s.leaveReplacements(tx, t, isLost); err != nil {

@@ -38,12 +38,15 @@ type NewFile struct {
 	// Replaces is the file that the new one will replace, or "". Then nobody can read the new content meanwhile who could not read
 	// that one.
 	Replaces string
+	// Shuts are bits for others that the file must not have, not even while it arrives, because a program does not want them to read it. A
+	// server or a disk that keeps no permissions gets the file all the same.
+	Shuts fs.FileMode
 }
 
 // PutNew makes a file and writes it. made describes the file, so that IsStill, SetMode and TakeRights know it again, or is nil if the
 // server does not show it. mode is what SetMode needs to give the file the permissions that every new file gets there, or 0 if it has
 // them already. If something has the name, that stays, the error is os.ErrExist, and nobody has read the content. If the file would be
-// open to more people than the one that it replaces, the error is ErrTooOpen, and if something else has got its name meanwhile,
+// open to more people than it may be, the error is ErrTooOpen, and if something else has got its name meanwhile,
 // ErrOther. After a lost connection, a part of the file can be there. For backends other than the local disk and SFTP, the error is
 // errors.ErrUnsupported.
 func (b *Backend) PutNew(ctx context.Context, n NewFile) (made os.FileInfo, mode fs.FileMode, err error) {
@@ -205,9 +208,36 @@ func (r *Rights) mayHave(now Rights) bool {
 	return now.mode&^r.forNew(now.gid == r.gid && string(now.list) == string(r.list))&forOthers == 0
 }
 
+// allowed says who may read a new file at most.
+type allowed struct {
+	was   *Rights     // the permissions of the file that it replaces, or nil if there is none, or if the server does not say them
+	shuts fs.FileMode // see NewFile
+}
+
+func allowedOnSFTP(client *pkgsftp.Client, replaces string, shuts fs.FileMode) (a allowed, err error) {
+	if a.shuts = shuts; replaces != "" {
+		a.was, err = replacedOnSFTP(client, replaces)
+	}
+	return a, err
+}
+
+func (a allowed) mayHave(now Rights) bool { return now.mode&a.shuts == 0 && a.isAsOld(now) }
+
+// isAsOld is mayHave without what only a program wants.
+func (a allowed) isAsOld(now Rights) bool { return a.was == nil || a.was.mayHave(now) }
+
+// forUpload returns the mode with which a new file can arrive, in the group that new files get.
+func (a allowed) forUpload(gid int) fs.FileMode {
+	mode := fs.FileMode(0o644)
+	if a.was != nil {
+		mode = a.was.forUpload(gid)
+	}
+	return mode &^ a.shuts
+}
+
 func (b *Backend) putOnDisk(ctx context.Context, f *local.Fs, n NewFile) (made os.FileInfo, first, now fs.FileMode, err error) {
 	name := pathOnDisk(f, n.Name)
-	out, first, err := makeOnDisk(name, n.Replaces != "")
+	out, first, err := makeOnDisk(name, n.Replaces != "" || n.Shuts != 0)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -226,7 +256,7 @@ func (b *Backend) putOnDisk(ctx context.Context, f *local.Fs, n NewFile) (made o
 		return nil, 0, 0, err
 	}
 	now = made.Mode().Perm()
-	if n.Replaces != "" && now&forOthers != 0 { // such as on a disk without permissions
+	if n.Replaces != "" && now&forOthers != 0 { // such as on a disk without permissions, where Shuts means nothing
 		was, err := b.rightsOf(ctx, n.Replaces)
 		if err != nil {
 			return nil, 0, 0, err
@@ -282,7 +312,7 @@ func putOnSFTP(ctx context.Context, f *sftp.Fs, n NewFile) (made os.FileInfo, fi
 	if n.Replaces != "" {
 		replaces = pathOnSFTP(f, n.Replaces)
 	}
-	o, every, err := makeForUpload(client, name, replaces)
+	o, every, err := makeForUpload(client, name, replaces, n.Shuts)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -339,8 +369,8 @@ func putOnSFTP(ctx context.Context, f *sftp.Fs, n NewFile) (made os.FileInfo, fi
 			err = errOther(n.Name) // some servers answer only questions with a name
 		}
 	}
-	if err == nil && replaces != "" {
-		every, err = o.shut(replaces, every)
+	if err == nil && (replaces != "" || n.Shuts != 0) {
+		every, err = o.shut(replaces, n.Shuts, every)
 	}
 	if err == nil && o.path != name {
 		err = o.leave(name)
@@ -356,19 +386,20 @@ func putOnSFTP(ctx context.Context, f *sftp.Fs, n NewFile) (made os.FileInfo, fi
 }
 
 // makeForUpload makes an empty file and leaves it open. With replaces, nobody can read what is written into it who cannot read that
-// file. every is what every new file gets there, or nil if this one has it too. When the file is complete, it needs shut, and leave if
-// its path is not the name.
+// file, and nobody at all whom shuts keeps out. every is what every new file gets there, or nil if this one has it too. When the file is
+// complete, it needs shut, and leave if its path is not the name.
 //
 // A new file is open at first for whoever the server opens it for, and somebody who opens it in that moment would see what is written
 // into it later. So the first one only shows what every new file gets, and the next one gets its mode together with the request.
-func makeForUpload(client *pkgsftp.Client, name, replaces string) (o *openedOnSFTP, every *Rights, err error) {
+func makeForUpload(client *pkgsftp.Client, name, replaces string, shuts fs.FileMode) (o *openedOnSFTP, every *Rights, err error) {
 	o, open, err := makeOnSFTP(client, name, os.O_EXCL)
-	if replaces == "" && IsAnswerOfSFTP(err) && !errors.Is(err, os.ErrExist) && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrPermission) {
+	isForAll := replaces == "" && shuts == 0
+	if isForAll && IsAnswerOfSFTP(err) && !errors.Is(err, os.ErrExist) && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrPermission) {
 		// Nothing has the name, so perhaps the server does not know that word. Without it, nothing is emptied that somebody puts there
 		// in this moment.
 		o, open, err = makeOnSFTP(client, name, 0)
 	}
-	if err != nil || replaces == "" || open.mode&forOthers == 0 {
+	if err != nil || isForAll || open.mode&forOthers == 0 {
 		return o, nil, err
 	}
 	defer func() {
@@ -376,11 +407,11 @@ func makeForUpload(client *pkgsftp.Client, name, replaces string) (o *openedOnSF
 			o.close()
 		}
 	}()
-	was, err := replacedOnSFTP(client, replaces)
-	if err != nil || was == nil {
+	may, err := allowedOnSFTP(client, replaces, shuts)
+	if err != nil || may.was == nil && shuts == 0 {
 		return o, nil, err
 	}
-	if was.mayHave(open) {
+	if may.mayHave(open) {
 		// Some servers refuse this, and others say yes and do nothing. It is not needed.
 		if err = o.file.Chmod(private); IsAnswerOfSFTP(err) {
 			err = nil
@@ -399,13 +430,13 @@ func makeForUpload(client *pkgsftp.Client, name, replaces string) (o *openedOnSF
 		complete = open
 	}
 	isTaken, err := removeNew(client, name)
-	mode := was.forUpload(complete.gid)
+	mode := may.forUpload(complete.gid)
 	if err == nil && !isTaken {
 		var has Rights
 		if o, has, err = makeWithMode(client, name, mode); err != nil {
 			return o, nil, err // other clients send a mode with every new file, so the reason is another one
 		}
-		if isHidden = o.born == nil; !isHidden && was.mayHave(has) {
+		if isHidden = o.born == nil; !isHidden && may.mayHave(has) {
 			return o, &complete, nil
 		}
 		// The server has not taken the mode, or shows only at the end whether it has.
@@ -416,13 +447,16 @@ func makeForUpload(client *pkgsftp.Client, name, replaces string) (o *openedOnSF
 		if err == nil {
 			isTaken, err = removeNew(client, name)
 		}
-		if err == nil && !isTaken && isHidden && was.mayHave(has) {
+		if err == nil && !isTaken && isHidden && may.mayHave(has) {
 			o, _, err = makeWithMode(client, name, mode)
 			return o, &complete, err
 		}
 	}
 	if err == nil {
-		o, err = makeApart(client, name, isTaken, was, mode)
+		o, err = makeApart(client, name, isTaken, may, mode)
+	}
+	if errors.Is(err, ErrKeepsNone) && !isTaken && may.isAsOld(complete) {
+		o, _, err = makeWithMode(client, name, mode)
 	}
 	return o, &complete, err
 }
@@ -466,15 +500,15 @@ func removeNew(client *pkgsftp.Client, name string) (isTaken bool, err error) {
 	return isTaken, err
 }
 
-// shut closes a complete file for whoever cannot read the one that it replaces: some servers give a file its permissions only at the end.
+// shut closes a complete file for whoever may not read it, see makeForUpload: some servers give a file its permissions only at the end.
 // every is what makeForUpload has returned, and what this file had until now if that is nil.
-func (o *openedOnSFTP) shut(replaces string, every *Rights) (*Rights, error) {
+func (o *openedOnSFTP) shut(replaces string, shuts fs.FileMode, every *Rights) (*Rights, error) {
 	has := rightsOnSFTP(o.info)
 	if has.mode&forOthers == 0 {
 		return every, nil
 	}
-	was, err := replacedOnSFTP(o.client, replaces)
-	if err != nil || was == nil || was.mayHave(has) {
+	may, err := allowedOnSFTP(o.client, replaces, shuts)
+	if err != nil || may.mayHave(has) {
 		return every, err
 	}
 	if every == nil {
@@ -492,9 +526,12 @@ func (o *openedOnSFTP) shut(replaces string, every *Rights) (*Rights, error) {
 		if err := o.compare(info, err); err != nil {
 			return nil, err
 		}
-		if o.info = info; was.mayHave(rightsOnSFTP(info)) {
+		if o.info = info; may.mayHave(rightsOnSFTP(info)) {
 			return every, nil
 		}
+	}
+	if may.isAsOld(has) && rightsOnSFTP(o.info).mode == has.mode { // see ErrKeepsNone
+		return every, nil
 	}
 	return nil, ErrTooOpen
 }

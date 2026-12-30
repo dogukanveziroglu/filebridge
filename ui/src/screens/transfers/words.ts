@@ -40,7 +40,8 @@ interface Words {
   left: string
 }
 
-const words: Record<Doing, Words> = {
+// No engine makes transfers for volumes yet. They have the words of otherWords.
+const words: Record<Exclude<Doing, 'volume'>, Words> = {
   copy: {
     subject: 'The copy',
     running: 'Copying',

@@ -6,10 +6,14 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"modernc.org/sqlite"
 
 	"github.com/dogukanveziroglu/filebridge/internal/state"
 	"github.com/dogukanveziroglu/filebridge/internal/teststate"
@@ -131,6 +135,31 @@ func (b *bench) wantTree(connection string, want map[string]string) {
 	if got := b.files.servers[connection].tree(); !maps.Equal(got, want) {
 		b.t.Errorf("%s has\n%v, want\n%v", connection, got, want)
 	}
+}
+
+// stills has until when the disk with a database stands still, by its folder.
+var stills sync.Map
+
+func init() {
+	sqlite.RegisterConnectionHook(func(c sqlite.ExecQuerierContext, dsn string) error {
+		c.(sqlite.HookRegisterer).RegisterCommitHook(func() int32 {
+			stills.Range(func(dir, until any) bool {
+				if strings.Contains(dsn, dir.(string)) {
+					time.Sleep(time.Until(until.(time.Time)))
+				}
+				return true
+			})
+			return 0
+		})
+		return nil
+	})
+}
+
+// standsStill says that no flush to the disk of this computer ends within a time.
+func (b *bench) standsStill(d time.Duration) {
+	dir := filepath.ToSlash(b.dir) + "/"
+	stills.Store(dir, time.Now().Add(d))
+	b.t.Cleanup(func() { stills.Delete(dir) })
 }
 
 // crash ends the engine as a power failure would: from now on nothing is written, neither to

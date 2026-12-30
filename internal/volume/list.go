@@ -74,6 +74,8 @@ type lines struct {
 	// with each one, as long as something is missing.
 	whole     map[string]int32
 	leadsBack bool
+	hasOthers bool              // something that is not shown and is not ours
+	keys      map[string]string // the names that programs see, by names.Key without case; nil until somebody asks, see spelled
 	// found is what an open has found out about a file, by the name that programs see.
 	found map[string]finding
 }
@@ -107,6 +109,7 @@ func (l *lines) node(dir string, i int32, found map[string]finding) (Node, bool)
 	e := l.entries[i]
 	path := join(dir, e.Name)
 	if f, isFound := found[l.shown[i]]; isFound && !f.isInDoubt {
+		f.now.Mode = cmp.Or(f.now.Mode, e.Mode) // which only lists have
 		return nodeOf(path, f.now, f.said, f.isWhole), !f.isGone
 	}
 	return nodeOf(path, e, l.began, false), true
@@ -135,13 +138,7 @@ func (v *view) Look(ctx context.Context, folder Node, name string) (Node, error)
 	if !isUsable(name) || isHidden(folder.Path, name, wire.File) {
 		return Node{}, missing(name)
 	}
-	l, err := v.linesOf(ctx, folder, "", name)
-	if wire.CodeOf(err) == wire.CodeRemoteDenied && err != nil {
-		if v.shown(name) != name { // only a list could say how the server writes it
-			return Node{}, missing(name)
-		}
-		l, err = v.linesOf(ctx, folder, name, name)
-	}
+	l, err := v.linesFor(ctx, folder, name)
 	if err != nil {
 		return Node{}, err
 	}
@@ -152,10 +149,50 @@ func (v *view) Look(ctx context.Context, folder Node, name string) (Node, error)
 			return n, nil
 		}
 	}
-	if l.died[name] { // a program that has just seen it in a list would delete its copy after "no such file"
-		return Node{}, wire.Errorf(wire.CodeRemoteError, "nobody can say whether %q is gone: %s", name, l.lost)
+	if l.died[name] {
+		return Node{}, l.isUnsure(name)
 	}
 	return Node{}, missing(name)
+}
+
+// isUnsure is the error for a name that has died: a program that has just seen it in a list would delete its copy after "no such file".
+func (l *lines) isUnsure(name string) error {
+	return wire.Errorf(wire.CodeRemoteError, "nobody can say whether %q is gone: %s", name, l.lost)
+}
+
+// linesFor returns the lines that say whether a folder has a name.
+func (v *view) linesFor(ctx context.Context, folder Node, name string) (*lines, error) {
+	l, err := v.linesOf(ctx, folder, "", name)
+	if err == nil || wire.CodeOf(err) != wire.CodeRemoteDenied {
+		return l, err
+	}
+	if v.shown(name) != name { // only a list could say how the server writes it
+		return nil, missing(name)
+	}
+	return v.linesOf(ctx, folder, name, name)
+}
+
+// anew is linesOf for what the server has from this moment on.
+func (v *view) anew(ctx context.Context, dir Node, only, wanted string) (*lines, error) {
+	c, since := v.common, time.Now()
+	for {
+		l, err := v.linesOf(ctx, dir, only, wanted)
+		if err != nil || !l.began.Before(since) {
+			return l, err
+		}
+		c.mu.Lock()
+		if old := c.lists[listKey{v, dir.Path, only}]; old != nil && old.known() == l {
+			is := *l
+			is.began, is.ended = time.Time{}, time.Time{}
+			if old.before = &is; old.isDone {
+				c.remove(old)
+				old = &folder{job: newJob(), key: old.key, at: old.at, epoch: c.epoch, before: &is, err: errForgotten}
+				old.ends()
+				c.keep(old)
+			}
+		}
+		c.mu.Unlock()
+	}
 }
 
 // List implements View.
@@ -173,10 +210,15 @@ func (v *view) List(ctx context.Context, folder Node) ([]Named, error) {
 			all = append(all, Named{l.shown[i], n})
 		}
 	}
-	if l.lost != "" {
-		return all, wire.Errorf(wire.CodeRemoteError, "something in this folder is missing in its list: %s", l.lost)
+	return all, l.isLost()
+}
+
+// isLost returns the error of a folder of which something is certainly missing.
+func (l *lines) isLost() error {
+	if l.lost == "" {
+		return nil
 	}
-	return all, nil
+	return wire.Errorf(wire.CodeRemoteError, "something in this folder is missing in its list: %s", l.lost)
 }
 
 // linesOf returns the lines of a folder, or if only is not empty, those for this one name in it. wanted is the name that somebody looks
@@ -202,7 +244,7 @@ func (v *view) linesOf(ctx context.Context, dir Node, only, wanted string) (*lin
 			return l.result()
 		}
 	}
-	if err := c.isSilent(v.place(join(dir.Path, only))); err != nil {
+	if err := c.isSilent(v.place(join(dir.Path, only)), false); err != nil {
 		c.mu.Unlock()
 		return nil, err
 	}
@@ -266,7 +308,7 @@ func (v *view) fetch(l *folder, dir Node) {
 	switch {
 	case l.sent.IsZero():
 	case isSilence(err):
-		c.goesSilent(l.at, err, l.sent, false)
+		c.goesSilent(l.at, err, l.sent, forAnswer)
 	case !isShut:
 		l.until = time.Now().Add(failedFor)
 	}
@@ -286,6 +328,13 @@ func (v *view) ask(ctx context.Context, l *folder, dir Node) error {
 	ctx, cancel := context.WithTimeout(ctx, listLimit)
 	defer cancel()
 	listing, err := v.listing(ctx, l)
+	if err == nil && c.writes != nil {
+		folder := l.at
+		if l.key.name != "" {
+			folder = folderOf(l.at)
+		}
+		err = c.writes.loads(ctx, folder)
+	}
 	var is *lines
 	if err == nil {
 		c.mu.Lock()
@@ -320,6 +369,10 @@ func (v *view) listing(ctx context.Context, l *folder) (wire.Listing, error) {
 		return wire.Listing{Entries: []wire.Entry{e}}, nil
 	case wire.CodeOf(err) == wire.CodePathNotFound:
 		return wire.Listing{}, nil
+	case errors.As(err, new(wire.Unseen)) && len(l.key.name) <= LongestName:
+		// Nobody will ever know more, and without this no program could make anything new on an FTP server. If something is there all the
+		// same, the queue finds out before it takes the place of that. A name that is too long is not shown either, and never can be.
+		return wire.Listing{}, nil
 	}
 	return wire.Listing{}, err
 }
@@ -329,6 +382,14 @@ func (v *view) listing(ctx context.Context, l *folder) (wire.Listing, error) {
 func (c *Common) arrives(l *folder, is *lines) {
 	c.works(l.at.Connection)
 	now := c.lists[l.key]
+	if c.writes != nil && c.writes.isFrom(l.at, is.began) { // whoever has asked gets it, and nobody else
+		if !l.isDone {
+			l.lines = is
+			l.ends()
+			c.remove(l)
+		}
+		return
+	}
 	switch {
 	case !l.isDone:
 	case c.epoch != l.epoch, now != nil && now.isDone && now.err == nil && now != l:
@@ -383,7 +444,7 @@ func (v *view) confirms(path string, now wire.Entry, said time.Time) {
 	for _, only := range []string{"", name} {
 		if l := v.common.lists[listKey{v, dir, only}]; l != nil && l.known() != nil {
 			if f, isFound := l.known().found[shown]; isFound && isSameLine(f.now, now) && said.After(f.said) {
-				f.said = said
+				f.said, f.now.Mode = said, now.Mode
 				l.known().finds(shown, f)
 			}
 		}
@@ -399,6 +460,9 @@ func (v *view) finds(path, seen string, now wire.Entry, said time.Time, isGone b
 	defer c.mu.Unlock()
 	if is := c.outages[v.at.Connection]; is != nil && said.Before(is.changed) {
 		return
+	}
+	if c.writes != nil {
+		c.writes.opens(v.place(path), own{entry: now, isGone: isGone, isWhole: hasNoSize(seen), at: said})
 	}
 	dir, name := split(path)
 	for _, only := range []string{"", name} {
@@ -493,8 +557,11 @@ func (v *view) read(of *folder, dir Node, listing wire.Listing, before *lines, b
 		if e.Kind != wire.File && e.Kind != wire.Folder {
 			dead = append(dead, e.Name)
 		}
-		return isHidden(dir.Path, e.Name, e.Kind)
+		isNotShown := isHidden(dir.Path, e.Name, e.Kind)
+		l.hasOthers = l.hasOthers || isNotShown && !names.IsTemporary(e.Name) && !(e.Kind == wire.Folder && names.IsTrash(e.Name))
+		return isNotShown
 	})
+	l.hasOthers = l.hasOthers || len(dead) > 0
 	if of.key.name == "" {
 		l.leadsBack = v.leadsBack(dir, entries, of.epoch)
 	}
@@ -524,11 +591,15 @@ func (v *view) read(of *folder, dir Node, listing wire.Listing, before *lines, b
 			continue
 		}
 		l.by[shown] = int32(len(l.entries))
-		l.entries = append(l.entries, wire.Entry{Name: e.Name, Kind: e.Kind, Size: e.Size, MTime: e.MTime, Listed: e.Listed})
+		l.entries = append(l.entries, wire.Entry{Name: e.Name, Kind: e.Kind, Size: e.Size, MTime: e.MTime, Listed: e.Listed, Mode: e.Mode})
 		l.shown = append(l.shown, shown)
 	}
+	taken := v.taken(dir, began, func(shown string) bool { // which is gone, whatever is missing in the list
+		_, isThere := l.by[shown]
+		return isThere || twice[shown]
+	})
 	dies := func(shown string) {
-		if _, isThere := l.by[shown]; !isThere {
+		if _, isThere := l.by[shown]; !isThere && !taken[shown] {
 			if l.died == nil {
 				l.died = map[string]bool{}
 			}

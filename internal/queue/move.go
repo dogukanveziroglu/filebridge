@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/changes"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -165,7 +166,7 @@ func (p *pass) move(jobs []job) {
 			if j.stage != queued || j.copies() || j.erases() || running[j.n] >= mostMoves {
 				continue
 			}
-			i := slices.IndexFunc(j.steps, func(st step) bool { return !p.busy[st.item] && p.ready(st) })
+			i := slices.IndexFunc(j.steps, func(st step) bool { return st.kind == moving && !p.busy[st.item] && p.ready(st) })
 			if i >= 0 && (best == nil || running[j.n] < running[best.transfer] ||
 				running[j.n] == running[best.transfer] && p.memory[j.n].served < p.memory[best.transfer].served) {
 				best = j.steps[i].run
@@ -199,6 +200,9 @@ func (s *Service) moveItem(ctx context.Context, r *run) {
 	}))
 	if err != nil {
 		return
+	}
+	if t.isVolume() {
+		defer s.stepped(r)
 	}
 	s.show(r, wire.ItemMoving)
 	if it.trash != 0 && begun.n == 0 {
@@ -652,6 +656,9 @@ func (s *Service) beginMove(r *run, t transfer, it *item, u *upload) error {
 	}
 	var first upload // see waitForName
 	err = s.write(r, func(tx *sql.Tx) (err error) {
+		if s.nobodyWaits(*it) {
+			return errStale // and nobody has taken the item away yet
+		}
 		name := key(u.Target.Path, rules.IgnoreCase)
 		if first, err = onItsWayTo(tx, u.Target.Connection, name); err != nil || first.n != 0 {
 			return err
@@ -668,6 +675,11 @@ func (s *Service) beginMove(r *run, t transfer, it *item, u *upload) error {
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`,
 			u.Item, u.transfer, u.item, u.step, u.Source.Connection, u.Source.Path, packSize(it.size), packTime(it.mtime),
 			u.Target.Connection, u.Target.Path, name, u.way, u.phase, u.kind, packSize(u.objects)).Scan(&u.n)
+		if err == nil && t.isVolume() {
+			if u.version, err = changes.Last(tx); err == nil {
+				err = exec(tx, sqlf("UPDATE uploads SET version = ? WHERE n = ?", u.version, u.n))
+			}
+		}
 		if err != nil || u.step != toTrash {
 			return err
 		}
@@ -771,6 +783,13 @@ func (s *Service) finishMove(r *run, t transfer, it item, u upload, again, ask b
 	var refused *Refused
 	for {
 		var err error
+		if s.nobodyWaits(it) { // perhaps only since it was written down, on a disk that stands still
+			if !again {
+				s.notMoved(r, t, it, u, nil)
+				return
+			}
+			ask = true
+		}
 		if len(known) > 0 {
 			err, known = known[0], nil
 		} else {
@@ -806,6 +825,16 @@ func (s *Service) finishMove(r *run, t transfer, it item, u upload, again, ask b
 			if err = s.nameInUse(r, t, &it, &u, taken); err != nil {
 				s.notMoved(r, t, it, u, err)
 				return
+			}
+			if t.isVolume() { // to find another name took a while, and somebody else can have saved the file meanwhile
+				found, err := s.lookAt(s.ctx, r, u.Source)
+				if err == nil && u.isOther(found, it) {
+					err = errOtherChange(u.Source)
+				}
+				if err != nil {
+					s.notMoved(r, t, it, u, err)
+					return
+				}
 			}
 			again = false // nothing has happened so far
 			continue
@@ -924,6 +953,9 @@ func (s *Service) settleMove(r *run, t transfer, it item, u upload) {
 		return
 	}
 	ask := t.state != active || it.n == 0 || u.step == byMove && isInTrash(u.Target.Path)
+	if t.isVolume() {
+		defer s.stepped(r)
+	}
 	if u.step == toTrash {
 		s.mu.Lock()
 		r.folder = above(u.Target)
@@ -937,6 +969,9 @@ func (s *Service) settleMove(r *run, t transfer, it item, u upload) {
 	}
 	// Without the disk, a thing that has arrived looks like one that has gone.
 	isStill := err == nil && u.isSame(found, it)
+	// If the thing has not gone yet, nobody knows by now whether it is still the one that was seen, or that of somebody else. So this time the server
+	// only says how the last call has ended, and a new try begins with a new look.
+	ask = ask || err != nil && !isMissing(err)
 	if t.leavesFolder(it) {
 		isAway, gone := s.isAway(r, t, it)
 		if gone == nil && !ask {
@@ -997,6 +1032,11 @@ func (s *Service) settleChanged(r *run, t transfer, it item, u upload) {
 // saysNothing is true for errors after which nobody knows anything about a thing, not even a guess.
 func saysNothing(err error) bool {
 	return unsettled(err) || isOutage(err) || errors.As(err, new(held))
+}
+
+// canAnswerLater is true for errors of a question after which the same one can still get an answer. A server that refuses it has said enough.
+func canAnswerLater(err error) bool {
+	return saysNothing(err) || err != nil && wire.CodeOf(err) == wire.CodeRemoteError && !isRefusedForGood(err)
 }
 
 // isSame reports whether something is certainly what the first look has seen. A rename changes neither
@@ -1112,6 +1152,9 @@ func (s *Service) missing(r *run, t transfer, it item, u upload, err error) {
 	if t.leavesFolder(it) {
 		gone = s.needTarget(s.ctx, r, t)
 	}
+	if gone == nil && t.isVolume() && u.step == byMove { // the program has named it, and hears that there is none
+		gone = missingFolder(above(u.Target))
+	}
 	if gone == nil {
 		gone = wire.Errorf(wire.CodeRemoteError, "the folder for %q is gone: %s", shown(u.Target), message(err))
 	}
@@ -1189,6 +1232,8 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 		}
 	}
 	var from []string // the transfers from whose trash something has gone
+	var news changes.News
+	isBusy := false
 	err = s.write(r, func(tx *sql.Tx) (err error) {
 		changed, tried := u.places(), ""
 		if u.step == toTrash {
@@ -1233,10 +1278,22 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 		if err == nil && warning != "" {
 			err = warn(tx, u.transfer, mostWarnings, warning)
 		}
+		if err == nil && t.isVolume() {
+			if news, isBusy, err = s.followed(tx, u, it, rules); isBusy {
+				err = errStale
+			}
+		}
 		return err
 	})
+	if isBusy {
+		s.unclear(r, t, it, u, wire.Errorf(wire.CodeInUse, "a file in %q is just being sent", shown(u.Source)))
+	}
 	if err != nil {
 		return // the row is still there, and settle finds the thing at its new place
+	}
+	if t.isVolume() {
+		s.forgetFolders(t.n, u.Source)
+		s.report(news)
 	}
 	for _, id := range from {
 		s.changed(id)
@@ -1290,9 +1347,29 @@ var errBothPlaces = wire.Errorf(wire.CodeRemoteError, "there is something at bot
 // the last one, the item has failed. If a thing may be in the trash, its row there stays, so that
 // somebody can look for it.
 func (s *Service) unclear(r *run, t transfer, it item, u upload, err error) {
-	if !s.postpone(r, u, err) {
-		s.giveUp(r, t, it, u, err)
+	if s.postpone(r, u, err) {
+		return
 	}
+	if t.isVolume() && s.canHaveMoved(r, it, u) {
+		s.holdOn(r, u, fmt.Sprintf("nobody can say yet whether %q is at %q", shown(u.Source), shown(u.Target)), err)
+		return
+	}
+	s.giveUp(r, t, it, u, err)
+}
+
+// canHaveMoved reports whether a rename or a deletion of a program has happened after all, as far as looks at both places say it, or whether the server
+// does not even answer these. What programs have saved there has to hear of it, or it would wait for ever in a folder that has another name, or for a
+// file that has gone. If something else has one of the names by now, no further try finds out more.
+func (s *Service) canHaveMoved(r *run, it item, u upload) bool {
+	_, isLeft, err := s.lookFor(s.ctx, r, u.Source)
+	if err != nil || isLeft {
+		return canAnswerLater(err)
+	}
+	found, isThere, err := s.lookFor(s.ctx, r, u.Target)
+	if err != nil {
+		return canAnswerLater(err)
+	}
+	return isThere && !u.isOther(found, it)
 }
 
 // giveUp is unclear after the last try. More statements belong to the same change.
@@ -1441,7 +1518,7 @@ func (l leftOut) Unwrap() error { return l.error }
 
 // nameOf is the name that something gets in the target folder of a move, if it is free.
 func (t transfer) nameOf(source wire.Location) string {
-	if t.name != "" {
+	if t.name != "" && !t.isVolume() {
 		return t.name
 	}
 	_, name := split(source.Path)

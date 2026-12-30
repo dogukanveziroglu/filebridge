@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"io"
+	"io/fs"
 	"slices"
 	"strings"
 	"sync"
@@ -31,13 +32,17 @@ type coreServer struct {
 	// hangs has the paths, with everything below them, that do not answer until thaw. "" is all of the server.
 	hangs map[string]chan struct{}
 	down  error
-	drops int // so many requests lose their connection
+	drops int  // so many requests lose their connection
+	isFTP bool // it never says for certain that something is missing
 
+	looked        func(path, text string) // hears of each answer to Look; can be nil
+	underway      func(call string)       // happens while an answer to Look or List is on its way, such as "list docs"; can be nil
 	calls         []string
 	streams, most int // at the moment, and at one time
 	lists, listed int
 	together      int   // the most streams and lists at one time
 	stored        int64 // what all streams have in store
+	knowsNoModes  bool
 	space         wire.Space
 }
 
@@ -49,6 +54,7 @@ type coreFile struct {
 	rough  *time.Time // the same, if the server says itself that this is not mtime
 	says   *int64     // the same for the size
 	noSize bool
+	mode   fs.FileMode
 }
 
 func newCoreServer() *coreServer {
@@ -166,9 +172,18 @@ func (s *coreServer) answers(ctx context.Context, path string, limit time.Durati
 	return s.fails[path]
 }
 
+func (s *coreServer) answered(call string) {
+	s.mu.Lock()
+	underway := s.underway
+	s.mu.Unlock()
+	if underway != nil {
+		underway(call)
+	}
+}
+
 func (s *coreServer) entry(path string, f *coreFile, isList bool) wire.Entry {
 	_, name := split(path)
-	e := wire.Entry{Name: name, Path: path, Kind: f.kind, MTime: f.mtime}
+	e := wire.Entry{Name: name, Path: path, Kind: f.kind, MTime: f.mtime, Mode: uint32(f.mode)}
 	if isList && f.listed != nil {
 		e.MTime = cmp.Or(f.listed, e.MTime)
 		if f.listed.IsZero() {
@@ -201,6 +216,7 @@ func (s *coreServer) List(ctx context.Context, at wire.Location) (wire.Listing, 
 	if err := s.answers(ctx, at.Path, coreUnhurried); err != nil {
 		return wire.Listing{}, err
 	}
+	defer s.answered("list " + at.Path)
 	if s.isEarly {
 		return early, earlyErr
 	}
@@ -236,13 +252,20 @@ func (s *coreServer) Look(ctx context.Context, at wire.Location) (wire.Entry, er
 	if err := s.answers(ctx, at.Path, answerLimit); err != nil {
 		return wire.Entry{}, err
 	}
+	defer s.answered("look " + at.Path)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if f := s.files[at.Path]; f != nil {
+		if s.looked != nil {
+			s.looked(at.Path, string(f.data))
+		}
 		return s.entry(at.Path, f, false), nil
 	}
 	if s.dead[at.Path] {
 		return wire.Entry{Path: at.Path, Kind: wire.Link}, nil
+	}
+	if s.isFTP {
+		return wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "%w", wire.Unseen("nobody can tell whether it exists"))
 	}
 	return wire.Entry{}, missing(at.Path)
 }

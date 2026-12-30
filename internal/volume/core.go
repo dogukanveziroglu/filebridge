@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"io/fs"
 	"strings"
 	"sync"
 	"time"
@@ -84,7 +85,7 @@ func hasNoSize(version string) bool {
 // nodeOf turns what a server has said about something into a node. said is when it was asked. isWhole says that the list has no size for
 // the file, and that this one was found out by reading it.
 func nodeOf(path string, e wire.Entry, said time.Time, isWhole bool) Node {
-	n := Node{Path: path, Kind: e.Kind, MTime: cmp.Or(e.MTime, e.Listed)}
+	n := Node{Path: path, Kind: e.Kind, MTime: cmp.Or(e.MTime, e.Listed), Mode: fs.FileMode(e.Mode)}
 	if e.Kind != wire.File {
 		n.Kind = wire.Folder
 		n.File = fileOf(path, n.Kind, "")

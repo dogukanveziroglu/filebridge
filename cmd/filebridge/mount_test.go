@@ -126,14 +126,14 @@ func TestMount(t *testing.T) {
 	if r := f.run(t, "", "mount", "c_1"); r.code != exitOK || f.volumes.took() != "mount v_new" {
 		t.Errorf("once more: %+v", r)
 	}
-	if r := f.run(t, "", "mount", "c_1:", "--at-start"); r.code != exitOK || f.volumes.took() != "change v_new {\"name\":null,\"place\":null,\"at_start\":true}\nmount v_new" {
+	if r := f.run(t, "", "mount", "c_1:", "--at-start"); r.code != exitOK || f.volumes.took() != "change v_new {\"name\":null,\"place\":null,\"read_only\":null,\"at_start\":true}\nmount v_new" {
 		t.Errorf("with --at-start: %+v", r)
 	}
 	// Without the option, what was chosen before stays. With it, both ways are possible.
 	for args, want := range map[string]string{
 		"mount c_1:":                  "mount v_new",
 		"mount c_1: --at-start":       "mount v_new",
-		"mount c_1: --at-start=false": "change v_new {\"name\":null,\"place\":null,\"at_start\":false}\nmount v_new",
+		"mount c_1: --at-start=false": "change v_new {\"name\":null,\"place\":null,\"read_only\":null,\"at_start\":false}\nmount v_new",
 	} {
 		f.volumes.all[0].AtStart = true
 		if r := f.run(t, "", strings.Fields(args)...); r.code != exitOK || f.volumes.took() != want {

@@ -190,7 +190,7 @@ rcl_rest() {
 rcl_files() { # NUMBER OF
 	start "rcl-files-$1-of-$2" tests_of internal/rcl/transfer "$1" "$2"
 	if linux; then
-		need rcl-files TestUploadToFTPWithTLS TestMoveOnSMB TestMoveRefusedByOpenSSH TestLookAtLinksOnSMB TestMoveWithDisks \
+		need rcl-files TestUploadToFTPWithTLS TestMoveOnSMB TestIsLinkOnSMB TestMoveRefusedByOpenSSH TestLookAtLinksOnSMB TestMoveWithDisks \
 			TestMoveWithADiskThatHasAnotherPath TestEraseWithDisks TestEraseWithADiskThatHasAnotherPath TestEraseWhileDisksAreMounted \
 			TestEraseWhenADiskComesAlong TestEraseOnAFullDisk TestEraseOnSMB TestEraseWithADiskOnSMB \
 			TestEraseOnAFullDiskOverSMB TestEraseWithDisksOnWebDAV TestEraseOnRealApache \
@@ -224,6 +224,7 @@ mounts() {
 	wrapper=$alone start mounts packages $folder
 	linux || return 0
 	wrapper=$alone start mounts-programs packages -run '^TestVolume' ./internal/acceptance
+	wrapper=$alone start mounts-spool packages -run '^TestFullDiskOfTheSystem$' ./internal/spool
 	local tests="TestFilesAndFolders TestNameOfAVolumeIsNoOption TestErrorsThatProgramsSee TestWhatTheKernelKeeps TestFolderOfWhichSomethingIsMissing \
 		TestEndedProgramIsGone TestProgramThatIsOnlyDisturbed TestProgramsThatCatchTheSignal TestProgramEndsWhileTheEngineIsStopped \
 		TestDeadEngine TestKilledWhileItMounts TestEngineThatAsksApart TestEngineStartsProgramsWithItsOwnFileOpen TestContentIsTheSame \
@@ -231,13 +232,20 @@ mounts() {
 		TestWeakFileWhileAnotherProgramReadsIt TestGitStartsNothing TestFolderWhileTheServerIsAway \
 		TestVolume TestVolumeFollowsTheServer TestVolumeOfAServerInTrouble TestVolumeOfAKilledEngine TestVolumeOfAnEngineKilledWhileItMounts \
 		TestVolumeWithANewPassword TestVolumeOfADeletedConnection TestVolumeAtStart TestVolumeInAMirror \
-		TestVolumeInABackup TestVolumeWithAMistakeInItsPath TestVolumeUnmountedFromInside"
+		TestVolumeInABackup TestVolumeWithAMistakeInItsPath TestVolumeUnmountedFromInside \
+		TestWhichCallComesWhen TestWritingIsAsOnADisk TestTwoVolumesAppend TestReadAfterAWrite TestReadAfterAWriteElsewhere \
+		TestMappedFilesAreWritten \
+		TestHalfAFileIsNotWhole TestErrorsOfWriting TestChangedReachesTheProgram TestEndedWriterIsGone TestFilesOfAMountThatHasGone \
+		TestUnmountRightAfterASave TestWriterOfADeadEngine TestFileKeepsItsNumber TestFilesBelowARenamedFolder \
+		TestFoldersThatChangePlaces TestOpenFolderBelowARenamedOne TestOpenWhileAnotherProgramReads TestReadWhileAFileIsCut TestWriteWhileAnotherProgramReads \
+		TestProgramsThatSave TestManyProgramsAtOnce TestRightsThatProgramsSee \
+		TestEndedSaverIsGone TestLockedWhileTheDiskIsBusy TestCreateOfWhatIsThere TestNamesThatAreTooLong TestRoomToSave"
 	need mounts $tests TestSomethingElseOnTop TestFolderOfAVolumeElsewhere TestAbortLeavesOthersAlone TestCleanUpLeavesOthersAlone \
-		TestContainerHasACopyOfTheMount TestSomethingElseAtThePlace TestCleanUpBelowAnotherMount TestProgramUsesTheVolumeAtItsSecondPlace
+		TestContainerHasACopyOfTheMount TestSomethingElseAtThePlace TestCleanUpBelowAnotherMount TestProgramUsesTheVolumeAtItsSecondPlace TestFullDiskOfTheSystem
 	if [ -n "${GITHUB_ACTIONS:-}" ]; then
 		world='' wrapper='' FILEBRIDGE_TEST_MOUNTS=1 start people packages $folder
 		world='' wrapper='' FILEBRIDGE_TEST_MOUNTS=1 start people-programs packages -run '^TestVolume' ./internal/acceptance
-		need people $tests
+		need people $tests TestGitStartsNothingWherePeopleWrite # not in a namespace with one user
 	fi
 }
 

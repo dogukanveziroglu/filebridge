@@ -314,7 +314,7 @@ func TestDamagedFile(t *testing.T) {
 			}
 			addTransfer(t, db, "t_2")
 			warnings := db.Warnings()
-			if len(warnings) != 1 || !strings.Contains(warnings[0], path+damaged) {
+			if len(warnings) != 1 || !strings.Contains(warnings[0], path+damaged) || !strings.Contains(warnings[0], "ends with the next start") {
 				t.Fatalf("the warnings are %q", warnings)
 			}
 			_, rest, _ := strings.Cut(warnings[0], path+damaged)

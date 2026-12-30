@@ -330,6 +330,9 @@ func (r *Runtime) remote(id string) (string, error) {
 	if id == wire.LocalID {
 		return "/", nil
 	}
+	if r.isSpool(id) {
+		return r.spool, nil
+	}
 	c, err := r.store.Connection(id)
 	if err != nil {
 		return "", err
@@ -349,7 +352,7 @@ func (r *Runtime) remote(id string) (string, error) {
 
 // IsLocal reports whether a connection leads to a disk of this computer. It opens nothing.
 func (r *Runtime) IsLocal(id string) bool {
-	if id == wire.LocalID {
+	if id == wire.LocalID || r.isSpool(id) {
 		return true
 	}
 	c, err := r.store.Connection(id)

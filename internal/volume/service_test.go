@@ -488,7 +488,7 @@ func TestServiceNames(t *testing.T) {
 		t.Error("a volume that was refused has left a folder")
 	}
 	if _, err := c.s.Create(t.Context(), wire.NewVolume{Connection: "c_NAS"}); wire.CodeOf(err) != wire.CodeCannotWrite {
-		t.Errorf("a client that does not say read_only: %v", err)
+		t.Errorf("a volume for writing, in an engine that has no place for what programs save: %v", err)
 	}
 	all, err := c.s.List(t.Context())
 	if err != nil || len(all) != 10 || !slices.IsSortedFunc(all, func(a, b wire.Volume) int { return strings.Compare(nameKey(a.Name), nameKey(b.Name)) }) {
@@ -981,8 +981,8 @@ func TestServiceComesBackOnASlowDisk(t *testing.T) {
 					t.Fatal(err)
 				}
 				c.s.triesAgain(v, nil)
-				if n := tries.Load(); len(v.turn) != 0 || n != 1 {
-					t.Errorf("%d tries, the last one after somebody has done something with it", n)
+				if n := tries.Load(); len(v.turn) != 0 || n != 1 || len(c.s.Warnings()) != 0 {
+					t.Errorf("%d tries, the last one after somebody has done something with it, and the warnings %q", n, c.s.Warnings())
 				}
 				return
 			}

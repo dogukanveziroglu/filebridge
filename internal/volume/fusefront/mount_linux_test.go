@@ -742,7 +742,7 @@ func TestFolderOfAVolumeElsewhere(t *testing.T) {
 func TestDeviceStaysInTheEngine(t *testing.T) {
 	f := testFront(t)
 	place := newPlace(t)
-	file, err := f.open(volume.Mount{Name: "NAS", Place: place})
+	file, err := f.open(volume.Mount{Name: "NAS", Place: place}, "ro")
 	if err != nil {
 		t.Fatal(err)
 	}

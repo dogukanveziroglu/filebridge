@@ -50,6 +50,25 @@ func (t *Files) Look(ctx context.Context, at wire.Location) (wire.Entry, error) 
 	return entry, nil
 }
 
+// IsLink implements queue.Files.
+func (t *Files) IsLink(ctx context.Context, at wire.Location, child string) (bool, error) {
+	if at.Path == "" {
+		return false, nil
+	}
+	isLink := false
+	err := t.useSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) (err error) {
+		isLink, err = b.IsLink(ctx, at.Path, child)
+		if errors.Is(err, rcl.ErrUntold) {
+			err = cannotMove(untold)
+		}
+		return err
+	})
+	if err != nil {
+		return false, err // fn may still be running
+	}
+	return isLink, nil
+}
+
 // CanMove implements queue.Files. Its answers for certain are ErrCannotMove, or a Refused error as from Move.
 func (t *Files) CanMove(ctx context.Context, at wire.Location, kind wire.EntryKind) error {
 	err := t.useSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) error {

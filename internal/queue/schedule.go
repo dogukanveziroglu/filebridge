@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/changes"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -31,6 +32,7 @@ const (
 	leaving  // looks at an original and its copy, and takes the original away, see original.go
 	settling // gives an upload its final name or deletes its rest; goes on after a pause and a cancellation
 	visiting // asks for a program that looks into a volume, or for the volume itself; no transfer has it, see visit.go
+	taking   // writes items for what programs have saved in volumes, see volumes.go; no transfer has it either
 )
 
 // run is a step that is being done.
@@ -68,6 +70,8 @@ type run struct {
 	looks bool
 	// isAsked is only for a visiting step: a program has caused it, so it changes nothing about when the next one tries.
 	isAsked bool
+	// isSending is only for an uploading step: it sends what a program has saved in a volume, see send.go.
+	isSending bool
 }
 
 // gates are the names of the gates that a step goes through. A transfer has one of its own, for
@@ -126,7 +130,7 @@ func (s *Service) schedule() {
 func (s *Service) startSteps() time.Duration {
 	// What is read here can be out of date a moment later. So it is only a proposal, and every
 	// step checks it when it begins.
-	jobs, rests, err := s.findWork()
+	jobs, rests, unsent, err := s.findWork()
 	if err != nil {
 		_ = s.failedDatabase(&run{}, unreadable(err))
 		return firstPause
@@ -151,10 +155,11 @@ func (s *Service) startSteps() time.Duration {
 			p.open[rest.transfer]++
 		}
 	}
+	p.takes(unsent)
 	for _, j := range jobs {
 		p.plan(j)
 	}
-	p.share(uploading, jobs, func(j job) bool { return j.copies() && !j.leaves && p.memory[j.n].target }, p.copyFile)
+	p.share(uploading, jobs, func(j job) bool { return j.isVolume() || j.copies() && !j.leaves && p.memory[j.n].target }, p.uploadItem)
 	p.move(jobs)
 	p.share(erasing, jobs, func(j job) bool { return j.erases() }, p.eraseFolder)
 	p.share(leaving, jobs, func(j job) bool { return j.leaves && p.memory[j.n].target }, p.takeAway)
@@ -163,13 +168,16 @@ func (s *Service) startSteps() time.Duration {
 	return p.wait
 }
 
-// findWork reads what comes next in every active transfer, and all uploads that are not
-// done.
-func (s *Service) findWork() (jobs []job, rests []step, err error) {
+// findWork reads what comes next in every active transfer, all uploads that are not
+// done, and what programs have saved.
+func (s *Service) findWork() (jobs []job, rests []step, unsent unsent, err error) {
 	s.mu.Lock()
 	waiting := len(s.tooLarge)
 	s.mu.Unlock()
-	err = s.db.Read(s.ctx, func(tx *sql.Tx) error {
+	err = s.db.Read(s.ctx, func(tx *sql.Tx) (err error) {
+		if unsent.due, unsent.next, err = changes.Due(tx, time.Now()); err != nil {
+			return err
+		}
 		all, err := list(tx, scanTransfer, "SELECT "+transferColumns+" FROM transfers WHERE state = 'active' ORDER BY n")
 		if err != nil {
 			return err
@@ -205,7 +213,7 @@ func (s *Service) findWork() (jobs []job, rests []step, err error) {
 			ORDER BY not_before, n`)
 		return err
 	})
-	return jobs, rests, err
+	return jobs, rests, unsent, err
 }
 
 // look is a search for the next items of a transfer: those in a state for which a condition is true.
@@ -253,13 +261,19 @@ func findNext(tx *sql.Tx, t transfer, waiting int) (job, error) {
 				kind = uploading
 			case t.erases():
 				kind = erasing // which takes all items of one folder, and then others come first
-			default:
+			default: // also what programs delete or rename; what they save is below
 				kind, most = moving, 2*mostMoves+waiting
 			}
 		}
 		for _, connection := range t.connections {
+			isSending := t.isVolume() && connection == wire.SpoolID
+			if isSending {
+				kind = uploading
+			} else if t.isVolume() {
+				kind = moving
+			}
 			steps, err := list(tx, func(row scanner) (step, error) {
-				r := &run{kind: kind, transfer: t.n, id: t.id, connections: t.needs(connection)}
+				r := &run{kind: kind, transfer: t.n, id: t.id, connections: t.needs(connection), isSending: isSending}
 				var reason, target string
 				err := row.Scan(&r.item, &r.notBefore, &reason, &target)
 				if kind == erasing {
@@ -317,6 +331,9 @@ func (s *Service) finish(r *run, t transfer) {
 		perhapsJoined, err := foldersLikeUnread(tx, t.n)
 		if err != nil {
 			return err
+		}
+		if t.isVolume() {
+			return finishVolume(tx, t)
 		}
 		return exec(tx, sqlf("UPDATE transfers SET state = 'finished', finished_at = ? WHERE n = ? AND state = 'active' AND NOT EXISTS ("+unfinishedItems+" UNION ALL SELECT 1 FROM uploads WHERE transfer = ? UNION ALL "+readyOriginals+" = ?)",
 			time.Now().UnixMilli(), t.n, t.n, t.n, t.n),
@@ -474,6 +491,7 @@ func (s *Service) end(r *run) {
 	delete(s.runs, r)
 	s.leaves(r)
 	s.announce(r.id)
+	s.volumes.ended.ring()
 }
 
 // plan starts the next step of the planner.
@@ -572,6 +590,9 @@ func (p *pass) share(kind runKind, jobs []job, wants func(job) bool, do func(con
 			isFull := running[j.n] >= workers || total >= workers && running[j.n] > 0
 			var next *run
 			for _, st := range j.steps {
+				if st.kind != kind { // what programs do in a volume can be all at once
+					continue
+				}
 				n := inPart[partOf(st.run)]
 				if (next == nil || n < inPart[partOf(next)]) && (n == 0 || !isFull) && !p.busy[st.item] && !p.used[placeOf(st.folder)] && p.ready(st) {
 					next = st.run

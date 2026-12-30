@@ -19,6 +19,7 @@ const (
 	OperationDelete  Operation = "delete"  // puts things into the trash
 	OperationRestore Operation = "restore" // brings things back from the trash; made by the routes for that
 	OperationErase   Operation = "erase"   // deletes for good what is in the trash; made by the route for that
+	OperationVolume  Operation = "volume"  // what programs have done in a volume within an hour; made by the engine
 )
 
 // The answers to "the name exists already at the target". What is replaced goes to the trash beside it.
@@ -110,12 +111,14 @@ type Transfer struct {
 	// the copy, and what was chosen goes to the trash when nothing is left to copy.
 	Originals *Originals `json:"originals"`
 	// Objects is null unless something gets another place in an object store right now.
-	Objects    *ObjectProgress `json:"objects"`
-	Speed      int64           `json:"speed"` // bytes per second, 0 when unknown
-	ETA        *int64          `json:"eta"`   // seconds
-	Warnings   []string        `json:"warnings"`
-	CreatedAt  time.Time       `json:"created_at"`
-	FinishedAt *time.Time      `json:"finished_at"`
+	Objects *ObjectProgress `json:"objects"`
+	// Volume is only there for OperationVolume. Nobody can pause, cancel or repeat such a transfer.
+	Volume     *VolumeWork `json:"volume,omitempty"`
+	Speed      int64       `json:"speed"` // bytes per second, 0 when unknown
+	ETA        *int64      `json:"eta"`   // seconds
+	Warnings   []string    `json:"warnings"`
+	CreatedAt  time.Time   `json:"created_at"`
+	FinishedAt *time.Time  `json:"finished_at"`
 }
 
 // FileCounts add up the items of a transfer. A folder that is moved as a whole counts as one.

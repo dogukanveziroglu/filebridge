@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -274,7 +275,41 @@ func newEntry(ctx context.Context, f fs.Fs, entry fs.DirEntry, name string, star
 	} else {
 		e.Listed = listedTime(entry, start)
 	}
+	e.Mode = modeOf(entry)
 	return e
+}
+
+// modeOf returns wire.Entry.Mode. rclone keeps it in private fields, as for listedTime.
+func modeOf(entry fs.DirEntry) uint32 {
+	if o, isFile := entry.(fs.Object); isFile {
+		if entry = fs.UnWrapObject(o); entry == nil {
+			return 0
+		}
+	}
+	kept := func(in any) os.FileMode { return os.FileMode(reflect.ValueOf(in).Elem().FieldByName("mode").Uint()) }
+	switch o := entry.(type) {
+	case folderOnSFTP:
+		return shownMode(o.mode)
+	case *sftp.Object:
+		return uint32(kept(o).Perm()) // see newSFTPObject
+	case *local.Object, *local.Directory:
+		if runtime.GOOS != "windows" { // where rclone makes them up
+			return shownMode(kept(o))
+		}
+	}
+	return 0
+}
+
+// shownMode returns wire.Entry.Mode for a mode that somebody has really said. 0 means there that nobody has. So what nobody may use, such as
+// a list of passwords that only root reads, looks as if only its owner may.
+func shownMode(mode os.FileMode) uint32 {
+	switch {
+	case mode.Perm() != 0:
+		return uint32(mode.Perm())
+	case mode.IsDir():
+		return 0o700
+	}
+	return 0o600
 }
 
 // modTime returns the modification time of an entry, or nil if there is none. Backends
@@ -345,14 +380,9 @@ func whyMissing(ctx context.Context, f fs.Fs, dir string) error {
 // WhyHidden explains why an FTP server does not show a name that starts with a dot.
 const WhyHidden = "many FTP servers show names that start with a dot only if the option force_list_hidden of the connection is on"
 
-// unseen marks an error that says that the server does not show a name, which proves nothing.
-type unseen struct{ text string }
-
-func (u unseen) Error() string { return u.text }
-
 // IsUnseen reports whether an error of Look means that the server has answered and does not show the
 // name, but that it can be there all the same.
-func IsUnseen(err error) bool { return errors.As(err, new(unseen)) }
+func IsUnseen(err error) bool { return errors.As(err, new(wire.Unseen)) }
 
 // lookUp finds path by listing its parent.
 func lookUp(ctx context.Context, f fs.Fs, path string) (wire.Entry, error) {
@@ -397,7 +427,7 @@ func find(ctx context.Context, f fs.Fs, path string) (entry wire.Entry, isDead b
 		if _, isFTP := f.(*ftp.Fs); isFTP && strings.HasPrefix(name, ".") {
 			reason = WhyHidden // the usual reason, and one that the user can do something about
 		}
-		return wire.Entry{}, false, wire.Errorf(wire.CodeRemoteError, "%w", unseen{fmt.Sprintf("cannot tell whether %q exists: %s", path, reason)})
+		return wire.Entry{}, false, wire.Errorf(wire.CodeRemoteError, "%w", wire.Unseen(fmt.Sprintf("cannot tell whether %q exists: %s", path, reason)))
 	}
 	if err := hiddenByLocal(f, path); err != nil {
 		return wire.Entry{}, false, err

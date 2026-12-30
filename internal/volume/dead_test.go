@@ -2,6 +2,7 @@ package volume
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -183,6 +184,21 @@ func TestServiceTurnedOffAfterACrash(t *testing.T) {
 	c.until(t, v.ID, wire.VolumeOff)
 	c.until(t, other.ID, wire.VolumeOff)
 	no := false
+	// If only a part of the change could be written down, the engine and its database would say different things.
+	refuses := func(statement string) {
+		t.Helper()
+		if err := c.db.Write(t.Context(), func(tx *sql.Tx) error { _, err := tx.Exec(statement); return err }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refuses("CREATE TRIGGER full BEFORE UPDATE OF mounted ON volumes WHEN new.mounted < old.mounted BEGIN SELECT raise(ABORT, 'the disk is full'); END")
+	if _, err := c.s.Change(t.Context(), other.ID, wire.VolumeChange{AtStart: &no}); err == nil || !c.get(t, other.ID).AtStart || !c.isMounted(t, other.ID) {
+		t.Errorf("a full disk: %v, %+v", err, c.get(t, other.ID))
+	}
+	if rows, err := readRows(t.Context(), c.db, "WHERE at_start = 1"); err != nil || len(rows) != 1 {
+		t.Errorf("the database has %+v, %v", rows, err)
+	}
+	refuses("DROP TRIGGER full")
 	if now, err := c.s.Change(t.Context(), other.ID, wire.VolumeChange{AtStart: &no}); err != nil || now.AtStart || c.isMounted(t, other.ID) {
 		t.Errorf("not at each start any more: %+v, %v", now, err)
 	}

@@ -164,6 +164,10 @@ type Entry struct {
 	// got the object, or the minute of the last change in the list of an FTP server, in the time of that server. Volumes show it, or
 	// programs would see a file without a time. Only the engine itself needs that.
 	Listed *time.Time `json:"-"`
+	// Mode has the nine bits that say who can use a file or a folder, as on Unix. The lists of the disk of this computer and of SFTP servers
+	// have it, and so has what an open says there. It is 0 if nobody has said it, and that of the owner alone if nobody may use it. Only the
+	// engine itself needs that.
+	Mode uint32 `json:"-"`
 }
 
 // Listing is one folder. Only a listing with Complete set may prove that

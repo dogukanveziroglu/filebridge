@@ -649,7 +649,7 @@ test('a folder is unmounted, mounted, switched to come back by itself, and remov
   const start = within(there).getByRole<HTMLInputElement>('switch', { name: 'Mount it whenever filebridge starts' })
   await user.click(start)
   await waitFor(() => expect(start.checked).toBe(true))
-  expect(requests('PATCH /v1/volumes')).toEqual([{ name: null, place: null, at_start: true }])
+  expect(requests('PATCH /v1/volumes')).toEqual([{ name: null, place: null, read_only: null, at_start: true }])
 
   await user.click(change)
   await within(there).findByText('Off')

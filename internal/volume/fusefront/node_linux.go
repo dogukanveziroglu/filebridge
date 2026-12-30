@@ -1,15 +1,17 @@
 package fusefront
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
-	"io"
+	"maps"
 	"os"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+	"weak"
 
 	"github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
@@ -21,6 +23,16 @@ import (
 // remembered is how long the kernel keeps names and attributes without asking.
 const remembered = time.Second
 
+// remembers is how long the kernel keeps the attributes of something. It gives no program more of a file than the size that it knows. If
+// somebody has just added to it through another volume, a program would read the old end, and what it saves then would lose the new one. So
+// the kernel asks each time there. That costs no question to the server, but each read of a program waits for the engine.
+func (t *tree) remembers(n volume.Node) time.Duration {
+	if t.writing != nil && n.Kind == wire.File && t.writing.view.IsShared() {
+		return 0
+	}
+	return remembered
+}
+
 // keptFor is how long the kernel keeps the content of one version at most. Tests change it.
 var keptFor = time.Hour
 
@@ -28,37 +40,67 @@ var keptFor = time.Hour
 type tree struct {
 	view   volume.View
 	volume string
-	owner  fuse.Owner
+	owner  fuse.Owner    // of files
+	folder uint32        // the user to whom folders belong
 	weak   atomic.Uint32 // how many files with a weak version were looked up
 	shown  atomic.Int64  // how many names the kernel was told since the last count of those that it knows, see forget
 	isUsed atomic.Bool   // others than the front itself can use the mount
 
+	*writing // nil if programs can only read
+
 	mu   sync.Mutex
-	open map[*file]bool // the kernel does not say that a file is closed when the mount has gone
+	open map[opened]bool
 }
+
+// opened is an open file. The kernel does not say that it is closed when the mount has gone. isUnmounted says that somebody has unmounted
+// it, and nobody has cut its connection: then it goes when the last program has closed its files.
+type opened interface{ mountHasGone(isUnmounted bool) }
 
 func newTree(v volume.View, id string) *tree {
-	return &tree{view: v, volume: id, owner: fuse.Owner{Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())}, open: map[*file]bool{}}
+	t := &tree{view: v, volume: id, owner: fuse.Owner{Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())}, folder: nobody,
+		open: map[opened]bool{}}
+	if w, ok := v.(volume.Writable); ok {
+		t.writing = &writing{view: w, known: map[string]weak.Pointer[inode]{}}
+		if !hasNobody() {
+			t.folder = t.owner.Uid
+		}
+	}
+	return t
 }
 
-// close closes all files, because no program can read them any more.
-func (t *tree) close() {
+// close closes all files, because no program can use them any more.
+func (t *tree) close(isUnmounted bool) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	for f := range t.open {
-		f.reader.Close()
-	}
+	all := maps.Clone(t.open)
 	clear(t.open)
+	t.mu.Unlock()
+	for f := range all {
+		f.mountHasGone(isUnmounted)
+	}
 }
 
 // inode is a file or a folder for go-fuse. What it says of a file never changes: another version is another inode, so the kernel never
-// mixes the content of two.
+// mixes the content of two. That is different where programs can write, see write_linux.go: there a file stays the same one while it changes.
 type inode struct {
 	fs.Inode
 	tree   *tree
 	node   atomic.Pointer[volume.Node]
 	asked  atomic.Int64            // of a folder: when somebody has asked for something in it, in nanoseconds
 	failed atomic.Pointer[failure] // of a folder: why the last look at it was an error, or nil
+
+	// Only where programs can write. From folder on, they belong to the lock of the tree.
+	reads       atomic.Int32 // how many are just waiting for something of the content
+	changes     atomic.Int64 // of a folder: how often programs here have changed what is in it
+	folder      *inode       // in which it is, and under which name; see put
+	name        string
+	content     chan struct{} // closed when there is another content, or a nearer one; see wake
+	cuts        cuts
+	later       time.Duration // by how much the kernel is told a later time than it has; see show
+	kept        time.Time     // since when the kernel keeps the content that it has, and of which version it is; see cache
+	keptVersion string
+	isOther     bool        // the kernel can keep something else than the version of which it was told last; see hasOther
+	isGone      atomic.Bool // it has lost its name through this mount; see loses
+	open        []*open
 }
 
 var _ interface {
@@ -69,6 +111,17 @@ var _ interface {
 	fs.NodeOpener
 	fs.NodeStatfser
 } = (*inode)(nil)
+
+// now is what the core has to know about it. If somebody gives a folder above it another name, it has another path from that moment on.
+func (i *inode) now() volume.Node {
+	n := *i.node.Load()
+	if i.tree.writing != nil {
+		i.tree.mu.Lock()
+		defer i.tree.mu.Unlock()
+		n.Path = i.path()
+	}
+	return n
+}
 
 func (t *tree) inode(n volume.Node) *inode {
 	i := &inode{tree: t}
@@ -82,7 +135,7 @@ func (t *tree) inode(n volume.Node) *inode {
 // one whose version is weak: without a sign for that, its pages would be those of the same version when it is no longer weak.
 func (t *tree) number(n volume.Node) fs.StableAttr {
 	sum := sha256.Sum256([]byte(t.volume + "\x00" + n.File))
-	attr := fs.StableAttr{Mode: mode(n) & syscall.S_IFMT}
+	attr := fs.StableAttr{Mode: t.mode(n) & syscall.S_IFMT}
 	attr.Ino = binary.LittleEndian.Uint64(sum[:])>>1 | 2 // neither 1, the folder of the volume, nor a number that go-fuse uses
 	attr.Gen = uint64(binary.LittleEndian.Uint32(sum[8:])) &^ 1
 	if n.IsWeak {
@@ -97,17 +150,27 @@ const nobody = 65534
 
 // mode has the right to write, although the kernel refuses every change. Programs that copy a folder give their copy the same rights, and
 // nobody could change or delete that. The user reads folders as a member of the group. No file can be started.
-func mode(n volume.Node) uint32 {
-	if n.Kind == wire.Folder {
+//
+// Where programs can write, they see who can use a file at the server. Many give a new file the permissions of the one that it replaces, and
+// a private file would be open to all after that, or a public one closed. If nobody knows them, others can perhaps read it, and nobody
+// must believe that they cannot. For the same reason a folder shows what all others can do.
+func (t *tree) mode(n volume.Node) uint32 {
+	switch {
+	case t.writing == nil && n.Kind == wire.Folder:
 		return syscall.S_IFDIR | 0o750
+	case t.writing == nil:
+		return syscall.S_IFREG | 0o600
+	case n.Kind == wire.Folder:
+		return syscall.S_IFDIR | 0o770 | uint32(cmp.Or(n.Mode, 0o005)&0o007)
 	}
-	return syscall.S_IFREG | 0o600
+	return syscall.S_IFREG | uint32(cmp.Or(n.Mode, 0o644))
 }
 
 func (t *tree) describe(n volume.Node, a *fuse.Attr) {
-	a.Mode, a.Nlink, a.Size, a.Owner = mode(n), 1, uint64(max(n.Size, 0)), t.owner
+	a.Mode, a.Nlink, a.Size, a.Owner = t.mode(n), 1, uint64(max(n.Size, 0)), t.owner
+	a.Blksize, a.Blocks = 4096, (a.Size+511)/512 // some programs take a file without blocks for one that has only zeros
 	if n.Kind == wire.Folder {
-		a.Owner.Uid = nobody
+		a.Owner.Uid = t.folder
 	}
 	at := time.Unix(0, 0) // with the current time, every program would believe that the file has changed
 	if n.MTime != nil {
@@ -130,18 +193,35 @@ type firstHandle struct{}
 // Flush implements fs.FileFlusher. go-fuse gives the same answer to the question whether a file can be read without waiting.
 func (firstHandle) Flush(context.Context) syscall.Errno { return syscall.ENOSYS }
 
+// firstOfWriting is the first file where programs can write. There the kernel has to go on telling of each close.
+type firstOfWriting struct{ fs.Inode }
+
+func (*firstOfWriting) Open(context.Context, uint32) (fs.FileHandle, uint32, syscall.Errno) {
+	return nil, fuse.FOPEN_NOFLUSH, 0
+}
+
 // Lookup implements fs.NodeLookuper.
 func (i *inode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
 	if name == firstName && i.IsRoot() && !i.tree.isUsed.Load() {
 		out.Mode, out.Owner = 0o600, i.tree.owner
+		if i.tree.writing != nil {
+			return i.NewInode(ctx, &firstOfWriting{}, fs.StableAttr{}), 0
+		}
 		return i.NewInode(ctx, &firstFile{}, fs.StableAttr{}), 0
 	}
 	i.asked.Store(time.Now().UnixNano())
-	q := ask(ctx)
-	defer q.close()
-	n, err := i.tree.view.Look(q, *i.node.Load(), name)
-	if err != nil {
-		e, known := answer(q, err), i.GetChild(name)
+	var n volume.Node
+	e := i.stillFails(ctx) // where programs can only read, the kernel has asked for that already
+	if e == 0 {
+		var err error
+		q := ask(ctx)
+		defer q.close()
+		if n, err = i.tree.view.Look(q, i.now(), name); err != nil {
+			e = answer(q, err)
+		}
+	}
+	if e != 0 {
+		known := i.GetChild(name)
 		if known == nil || !known.IsDir() || e == syscall.EINTR || e == syscall.ENOENT || e == syscall.ENOTDIR {
 			return nil, e
 		}
@@ -153,10 +233,11 @@ func (i *inode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*f
 		i.tree.describe(*folder.node.Load(), &out.Attr)
 		return known, 0
 	}
-	i.tree.describe(n, &out.Attr)
-	out.SetAttrTimeout(remembered)
-	out.SetEntryTimeout(remembered)
-	number := i.tree.number(n)
+	child, number := i.entry(n, out)
+	i.tree.shown.Add(1)
+	if i.tree.writing != nil {
+		return i.NewInode(ctx, child, number), 0
+	}
 	if n.IsWeak {
 		// Each look gives the kernel another file, which has the same number for programs. It may keep nothing of this one, so it empties the
 		// cache at each open and each mapping, and waits for the pages that another program is just reading. No signal reaches it there.
@@ -171,8 +252,24 @@ func (i *inode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*f
 	if known := i.GetChild(name); n.Kind == wire.Folder && known != nil && known.StableAttr() == number {
 		known.Operations().(*inode).is(n)
 	}
-	i.tree.shown.Add(1)
-	return i.NewInode(ctx, i.tree.inode(n), number), 0
+	return i.NewInode(ctx, child, number), 0
+}
+
+// entry describes something for the kernel that has just got to know it.
+func (i *inode) entry(n volume.Node, out *fuse.EntryOut) (*inode, fs.StableAttr) {
+	var child *inode
+	number := i.tree.number(n)
+	if i.tree.writing != nil {
+		child = i.one(n)
+		child.failed.Store(nil) // somebody has just seen it, see is
+		n = child.show(n)
+	} else {
+		child = i.tree.inode(n)
+	}
+	i.tree.describe(n, &out.Attr)
+	out.SetAttrTimeout(i.tree.remembers(n))
+	out.SetEntryTimeout(remembered)
+	return child, number
 }
 
 // failure is the error of a look at a folder.
@@ -187,18 +284,35 @@ func (i *inode) is(n volume.Node) {
 	i.failed.Store(nil)
 }
 
+// stillFails returns the error of the last look at a folder, unless another one finds the folder. It comes before everything that is asked
+// about something in it: when the server is back, a disk can be missing, and then nothing would be there.
+func (i *inode) stillFails(ctx context.Context) syscall.Errno {
+	f := i.failed.Load()
+	switch {
+	case f == nil:
+		return 0
+	case time.Since(f.at) < remembered:
+		return f.errno
+	}
+	return i.lookAgain(ctx)
+}
+
 // Getattr implements fs.NodeGetattrer. It says what the last look has said, also when that was an error, see Lookup.
 func (i *inode) Getattr(ctx context.Context, _ fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
-	if f := i.failed.Load(); f != nil {
-		if time.Since(f.at) < remembered {
-			return f.errno
-		}
-		if e := i.lookAgain(ctx); e != 0 {
-			return e
+	if e := i.stillFails(ctx); e != 0 {
+		return e
+	}
+	n := *i.node.Load()
+	if i.tree.writing != nil {
+		if is := i.looks(); n.Kind == wire.File {
+			n = i.show(is)
+		} else {
+			n.Mode = is.Mode // a program can have changed it
 		}
 	}
-	i.tree.describe(*i.node.Load(), &out.Attr)
-	out.SetTimeout(remembered)
+	i.tree.describe(n, &out.Attr)
+	out.Ino = i.StableAttr().Ino // go-fuse does not write it into the answer to Setattr, and programs would see the number 0
+	out.SetTimeout(i.tree.remembers(n))
 	return 0
 }
 
@@ -211,7 +325,7 @@ func (i *inode) lookAgain(ctx context.Context) syscall.Errno {
 	}
 	q := ask(ctx)
 	defer q.close()
-	n, err := i.tree.view.Look(q, *above.Operations().(*inode).node.Load(), name)
+	n, err := i.tree.view.Look(q, above.Operations().(*inode).now(), name)
 	if err != nil {
 		e := answer(q, err)
 		if e != syscall.EINTR {
@@ -227,13 +341,19 @@ func (i *inode) lookAgain(ctx context.Context) syscall.Errno {
 }
 
 // Open implements fs.NodeOpener.
-func (i *inode) Open(ctx context.Context, _ uint32) (fs.FileHandle, uint32, syscall.Errno) {
+func (i *inode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
 	q := ask(ctx)
 	defer q.close()
+	if i.tree.writing != nil {
+		return i.openFor(q, flags)
+	}
 	n := *i.node.Load()
 	r, err := i.tree.view.Open(q, n)
 	if err != nil {
 		return nil, 0, answer(q, err)
+	}
+	if v, ok := i.tree.view.(volume.Noter); ok {
+		v.Opened(q, n, r, who(q))
 	}
 	f := &file{tree: i.tree, reader: r, size: n.Size}
 	i.tree.mu.Lock()
@@ -266,6 +386,10 @@ func (i *inode) Statfs(ctx context.Context, out *fuse.StatfsOut) syscall.Errno {
 	out.Bsize, out.Frsize, out.NameLen = block, block, 1024
 	out.Blocks, out.Bfree = uint64(total/block), uint64(min(free, total)/block)
 	out.Bavail = out.Bfree
+	if w := i.tree.writing; w != nil {
+		out.NameLen = volume.LongestName
+		out.Bavail = min(out.Bfree, uint64(max(w.view.Room(), 0)/block)) // programs that ask before they copy believe this one
+	}
 	return 0
 }
 
@@ -281,20 +405,13 @@ var _ interface {
 	fs.FileReleaser
 } = (*file)(nil)
 
-// Read implements fs.FileReader. Every error is the same one, because the kernel does not pass the reason on when it fills its cache.
+// Read implements fs.FileReader.
 func (f *file) Read(ctx context.Context, p []byte, off int64) (fuse.ReadResult, syscall.Errno) {
-	q := ask(ctx)
-	defer q.close()
-	n, err := f.reader.ReadAt(q, p, off)
-	switch {
-	case err != nil && err != io.EOF && q.Err() != nil:
-		return nil, syscall.EINTR
-	// The kernel would fill what is missing with zeros.
-	case err != nil && err != io.EOF, n < len(p) && off+int64(n) < f.size:
-		return nil, syscall.EIO
-	}
-	return fuse.ReadResultData(p[:n]), 0
+	return read(ctx, f.reader, p, off, func() int64 { return f.size }, nil)
 }
+
+// mountHasGone implements opened.
+func (f *file) mountHasGone(bool) { f.reader.Close() }
 
 // Release implements fs.FileReleaser.
 func (f *file) Release(context.Context) syscall.Errno {
@@ -333,22 +450,31 @@ type list struct {
 	isLost bool // something is missing
 	next   int
 	since  time.Time
+	change int64 // see inode.changes
 }
 
 var _ interface {
 	fs.FileReaddirenter
 	fs.FileSeekdirer
+	fs.FileFsyncdirer
 } = (*list)(nil)
 
 func (l *list) read(ctx context.Context) syscall.Errno {
+	if e := l.folder.stillFails(ctx); e != 0 {
+		return e
+	}
 	l.folder.asked.Store(time.Now().UnixNano())
+	change := l.folder.changes.Load()
 	q := ask(ctx)
 	defer q.close()
-	all, err := l.folder.tree.view.List(q, *l.folder.node.Load())
+	if w := l.folder.tree.writing; w != nil {
+		w.view.Lists(l.folder.now(), who(ctx))
+	}
+	all, err := l.folder.tree.view.List(q, l.folder.now())
 	if err != nil && len(all) == 0 {
 		return answer(q, err)
 	}
-	l.all, l.isLost, l.next, l.since = all, err != nil, 0, time.Now()
+	l.all, l.isLost, l.next, l.since, l.change = all, err != nil, 0, time.Now(), change
 	return 0
 }
 
@@ -360,10 +486,10 @@ func (l *list) again(ctx context.Context) syscall.Errno {
 	return syscall.EIO
 }
 
-// Readdirent implements fs.FileReaddirenter.
+// Readdirent implements fs.FileReaddirenter. A program can have opened the folder first, and then have changed it. And nobody hears
+// of it if a program goes back to the start of an empty folder: it has never left that.
 func (l *list) Readdirent(ctx context.Context) (*fuse.DirEntry, syscall.Errno) {
-	// Nobody hears of it if a program goes back to the start of an empty folder: it has never left that.
-	if len(l.all) == 0 && time.Since(l.since) > remembered {
+	if l.next == 0 && l.folder.changes.Load() != l.change || len(l.all) == 0 && time.Since(l.since) > remembered {
 		if e := l.again(ctx); e != 0 {
 			return nil, e
 		}
@@ -379,6 +505,9 @@ func (l *list) Readdirent(ctx context.Context) (*fuse.DirEntry, syscall.Errno) {
 	number := l.folder.tree.number(n.Node)
 	return &fuse.DirEntry{Name: n.Name, Mode: number.Mode, Ino: number.Ino, Off: uint64(l.next)}, 0
 }
+
+// Fsyncdir implements fs.FileFsyncdirer. Whatever a program was told about a folder has happened already.
+func (l *list) Fsyncdir(context.Context, uint32) syscall.Errno { return 0 }
 
 // Seekdir implements fs.FileSeekdirer. Who goes back to the start wants to know what is there now.
 func (l *list) Seekdir(ctx context.Context, off uint64) syscall.Errno {

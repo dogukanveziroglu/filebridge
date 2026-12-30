@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/changes"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
@@ -82,6 +83,14 @@ func (o *ownFiles) MakeFolder(ctx context.Context, at wire.Location) error {
 		return err
 	}
 	return o.files.MakeFolder(ctx, at)
+}
+
+// SetMode implements queue.Files.
+func (o *ownFiles) SetMode(ctx context.Context, at wire.Location, mode changes.Mode) (fs.FileMode, error) {
+	if err := o.check(ctx, at); err != nil {
+		return 0, err
+	}
+	return o.files.SetMode(ctx, at, mode)
 }
 
 // Mark implements queue.Files.
@@ -261,6 +270,14 @@ func (o *ownFiles) Look(ctx context.Context, at wire.Location) (wire.Entry, erro
 	return o.files.Look(ctx, at)
 }
 
+// IsLink implements queue.Files.
+func (o *ownFiles) IsLink(ctx context.Context, at wire.Location, child string) (bool, error) {
+	if err := o.outside(ctx, at.Connection, at.Path); err != nil {
+		return false, err
+	}
+	return o.files.IsLink(ctx, at, child)
+}
+
 // Folder implements queue.Files.
 func (o *ownFiles) Folder(ctx context.Context, at wire.Location) (string, error) {
 	if err := o.outside(ctx, at.Connection, at.Path); err != nil {
@@ -350,6 +367,14 @@ func (o *ownFiles) Whole(ctx context.Context, at wire.Location, most int64) ([]b
 		return nil, wire.Entry{}, err
 	}
 	return o.files.Whole(ctx, at, most)
+}
+
+// SHA256 implements queue.Files.
+func (o *ownFiles) SHA256(ctx context.Context, at wire.Location, seen wire.Entry) (string, error) {
+	if err := o.check(ctx, at); err != nil {
+		return "", err
+	}
+	return o.files.SHA256(ctx, at, seen)
 }
 
 // Space implements volume.Files.

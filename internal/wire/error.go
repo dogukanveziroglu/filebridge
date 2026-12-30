@@ -119,6 +119,8 @@ type Details struct {
 	// Programs are those that use a folder, and Volumes the ids of the volumes that are in the way, for in_use.
 	Programs []Program `json:"programs,omitempty"`
 	Volumes  []string  `json:"volumes,omitempty"`
+	// Changes are the ids of files that were not sent yet and are in the way, for in_use.
+	Changes []string `json:"changes,omitempty"`
 }
 
 // Errorf builds an Error. A %w verb in format sets the cause.
@@ -143,6 +145,12 @@ type AboutServer struct{ Err error }
 
 func (e AboutServer) Error() string { return e.Err.Error() }
 func (e AboutServer) Unwrap() error { return e.Err }
+
+// Unseen is the cause of an error about one name: the server has just answered and does not show it, but it can be there all the same. An
+// FTP server never says more.
+type Unseen string
+
+func (u Unseen) Error() string { return string(u) }
 
 // WithField names the option or parameter the error is about.
 func (e *Error) WithField(name string) *Error {

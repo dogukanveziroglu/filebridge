@@ -102,6 +102,9 @@ func (b *Backend) LookAtSelf(ctx context.Context, name string, isOurs bool) (ent
 		if t.Unix() != 0 { // as in modTime
 			entry.MTime = &t
 		}
+		if rights != nil {
+			entry.Mode = shownMode(rights.mode)
+		}
 	case mode.IsDir():
 		entry.Kind = wire.Folder
 	case mode&os.ModeSymlink != 0:
