@@ -332,11 +332,14 @@ type open struct {
 	by    volume.Program
 	// isLeft says that the last one who has closed it was ended by a signal, so nobody has said that the content is whole.
 	isLeft    atomic.Bool
+	heirs     map[*open]int64 // the other writers at that moment, see remember; it belongs to the lock of the tree, as the next one does
+	emptied   int64           // how often somebody had emptied the file by then
 	isWritten atomic.Bool
-	isClosed  atomic.Bool // somebody has closed it since it was last written to
-	hasCut    atomic.Bool // see hasTaken
-	isAdded   atomic.Bool // all that was written was added at the end
-	isDirect  bool        // the kernel keeps nothing of what goes through it
+	writings  atomic.Int64 // how often
+	isClosed  atomic.Bool  // somebody has closed it since it was last written to
+	hasCut    atomic.Bool  // see hasTaken
+	isAdded   atomic.Bool  // all that was written was added at the end
+	isDirect  bool         // the kernel keeps nothing of what goes through it
 	file      volume.File
 }
 
@@ -368,6 +371,9 @@ func (i *inode) newOpen(f volume.File, how volume.Access, by volume.Program) (*o
 	i.tree.mu.Lock()
 	i.tree.open[o] = true
 	i.open = append(i.open, o)
+	if how.Empty {
+		i.empties++
+	}
 	if how.Write {
 		i.wake()
 	}
@@ -549,8 +555,15 @@ func (i *inode) bits(mode uint32) os.FileMode {
 	return bits
 }
 
-func (i *inode) cut(q *question, h fs.FileHandle, size int64) error {
+func (i *inode) cut(q *question, h fs.FileHandle, size int64) (err error) {
 	defer i.isCut(i.looks().Size)()
+	defer func() {
+		if err == nil && size == 0 {
+			i.tree.mu.Lock()
+			defer i.tree.mu.Unlock()
+			i.empties++
+		}
+	}()
 	if o, ok := h.(*open); ok {
 		o.writes(false)
 		defer o.hasCut.Store(true)
@@ -600,6 +613,7 @@ func (i *inode) setTime(q *question, at time.Time) error {
 }
 
 func (o *open) writes(isAdded bool) {
+	o.writings.Add(1)
 	o.isWritten.Store(true)
 	o.isClosed.Store(false)
 	if !isAdded {
@@ -659,6 +673,9 @@ func (o *open) Write(ctx context.Context, p []byte, off int64) (uint32, syscall.
 func (o *open) Flush(ctx context.Context) syscall.Errno {
 	o.hasTaken()
 	isLeft := o.isLeftBy(ctx)
+	if isLeft {
+		o.remember()
+	}
 	o.isLeft.Store(isLeft)
 	o.isClosed.Store(true)
 	if isLeft {
@@ -718,8 +735,39 @@ func (o *open) Fsync(ctx context.Context, _ uint32) syscall.Errno {
 	return o.saves(ctx, o.file.Sync, 0)
 }
 
+// remember writes down who else is at work on the file when a program is ended: each other writer, with the number of its writes, or -1 if it
+// has not closed the file since the last one. The kernel lets go of the file only some time later, and by then, another program can have
+// saved it.
+func (o *open) remember() {
+	o.inode.tree.mu.Lock()
+	defer o.inode.tree.mu.Unlock()
+	o.isClosed.Store(true) // before the look at the others, or two that are ended at once would each take the other for one that goes on
+	o.heirs, o.emptied = map[*open]int64{}, o.inode.empties
+	for _, other := range o.inode.open {
+		if other == o || !other.isWritten.Load() {
+			continue
+		} else if !other.isClosed.Load() {
+			o.heirs[other] = -1
+		} else {
+			o.heirs[other] = other.writings.Load()
+		}
+	}
+}
+
+// isTakenOver reports whether somebody has gone on with what an ended program has left, or has begun anew, and says when that is whole. The
+// caller holds the lock of the tree.
+func (o *open) isTakenOver() bool {
+	for heir, writings := range o.heirs {
+		if heir.writings.Load() != writings {
+			return true
+		}
+	}
+	return o.inode.empties != o.emptied
+}
+
 // Release implements fs.FileReleaser. The kernel does not say who was the last one.
 func (o *open) Release(context.Context) syscall.Errno {
+	beforeRelease(o)
 	t, isLeft := o.inode.tree, o.isLeft.Load()
 	t.mu.Lock()
 	isOpen := t.open[o]
@@ -730,6 +778,7 @@ func (o *open) Release(context.Context) syscall.Errno {
 			isLeft = false // that one goes on, and says when it is whole
 		}
 	}
+	isLeft = isLeft && !o.isTakenOver()
 	t.mu.Unlock()
 	if isOpen {
 		o.end(isLeft)
@@ -740,8 +789,14 @@ func (o *open) Release(context.Context) syscall.Errno {
 // mountHasGone implements opened. If the kernel has closed the file, it can have gone before it has said so. Otherwise nobody knows whether
 // a writer was done.
 func (o *open) mountHasGone(isUnmounted bool) {
-	o.end(!isUnmounted || o.isLeft.Load() || o.isWritten.Load() && !o.isClosed.Load())
+	o.inode.tree.mu.Lock()
+	isLeft := o.isLeft.Load() && !o.isTakenOver()
+	o.inode.tree.mu.Unlock()
+	o.end(!isUnmounted || isLeft || o.isWritten.Load() && !o.isClosed.Load())
 }
+
+// beforeRelease is for tests: the kernel says later that it has let go of a file.
+var beforeRelease = func(*open) {}
 
 func (o *open) end(isLeft bool) {
 	if isLeft {
