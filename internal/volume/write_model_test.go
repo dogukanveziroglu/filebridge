@@ -570,7 +570,7 @@ func (p *modelProgram) saves(path string, how Access) error {
 		switch {
 		case isClosed:
 		case p.ctx.Err() != nil: // a program that is ended in the middle; the front hears of that
-			f.Abandon()
+			f.Abandon(nil)
 		default:
 			f.Close()
 		}

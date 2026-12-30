@@ -231,7 +231,7 @@ var momentSteps = []momentStep{
 	momentGoesOn("empty", func(p *momentProgram, f File) error { return f.Truncate(p.Context(), 0) }),
 	momentGoesOn("close", func(p *momentProgram, f File) error { return cmp.Or(f.Flush(), f.Close()) }),
 	momentGoesOn("kill", func(p *momentProgram, f File) error {
-		f.Abandon()
+		f.Abandon(nil)
 		return nil
 	}),
 	momentName("remove", "d/a", false, func(p *momentProgram, folder Node, name string, _ Node) error {

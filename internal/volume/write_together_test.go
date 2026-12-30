@@ -228,7 +228,7 @@ func TestWriteOpenWhileHalfAFileGoesAside(t *testing.T) {
 					if isFirst {
 						opens()
 					}
-					all.Go(killed.Abandon)
+					all.Go(func() { killed.Abandon(nil) })
 					standStill()
 					if !isFirst {
 						opens()
@@ -256,12 +256,12 @@ func TestWriteOpenWhileAProgramDies(t *testing.T) {
 					synctest.Wait() // whoever still tidies up could look for the function just now, and also after the open
 					b.common.writes.moment = func() {
 						if count.Add(1) == int64(n) {
-							killed.Abandon()
+							killed.Abandon(nil)
 						}
 					}
 					f, err := b.opens(program(2), "a.txt", how)
 					if hasCome = count.Swap(int64(n)) >= int64(n); !hasCome {
-						killed.Abandon()
+						killed.Abandon(nil)
 						f.Close()
 						return
 					}
@@ -294,7 +294,7 @@ func TestWriteOpenAfterAProgramHasDied(t *testing.T) {
 				if err := other.Flush(); err != nil {
 					t.Fatal(err)
 				}
-				killed.Abandon()
+				killed.Abandon(nil)
 				f, err := b.opens(program(3), "log", how)
 				if err != nil {
 					t.Fatal(err)
@@ -321,7 +321,7 @@ func TestWriteOpenOfAHalfThatIsJustGone(t *testing.T) {
 		if err := other.Flush(); err != nil {
 			t.Fatal(err)
 		}
-		killed.Abandon()
+		killed.Abandon(nil)
 		done := make(chan bool)
 		b.writeSteps.set(func() {
 			told := b.writeSteps.told

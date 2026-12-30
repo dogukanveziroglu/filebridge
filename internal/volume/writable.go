@@ -271,17 +271,22 @@ func (h *handle) closes(isClose bool) error {
 
 // Close implements Reader.
 func (h *handle) Close() error {
-	h.ends(false)
+	h.ends(nil)
 	return nil
 }
 
 // Abandon implements File.
-func (h *handle) Abandon() { h.ends(true) }
+func (h *handle) Abandon(isLeft func() bool) {
+	if isLeft == nil {
+		isLeft = func() bool { return true }
+	}
+	h.ends(isLeft)
+}
 
 // fails is for an open file that no program gets. Another one can be busy with it for a while, and nobody waits for that.
-func (h *handle) fails() { go h.ends(false) }
+func (h *handle) fails() { go h.ends(nil) }
 
-func (h *handle) ends(isAbandoned bool) {
+func (h *handle) ends(isLeft func() bool) {
 	c := h.volume.writes
 	c.mu.Lock()
 	if h.isClosed {
@@ -304,7 +309,7 @@ func (h *handle) ends(isAbandoned bool) {
 	}
 	e.takeSynced(h, true)
 	defer e.free()
-	e.leaves(h, isAbandoned)
+	e.leaves(h, isLeft != nil && isLeft())
 }
 
 // joins gives a program the content of an edit. false: it is not there any more.

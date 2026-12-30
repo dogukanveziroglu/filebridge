@@ -112,8 +112,10 @@ type File interface {
 	// mapping comes through any open file.
 	Flush() error
 	Sync() error
-	// Abandon is Close if the kernel has gone away. Nobody knows whether a writer was done, so its version is interrupted.
-	Abandon()
+	// Abandon is Close if the kernel has gone away, or if a program was ended while it wrote. Nobody knows whether it was done, so its version is
+	// interrupted. If isLeft is not nil, it is asked last, after the wait for the disk: another program can have gone on with the file by then, and
+	// says itself when all of it is whole.
+	Abandon(isLeft func() bool)
 }
 
 // AtEnd is the position of a Write that goes to the end of the file, wherever that is at this moment.

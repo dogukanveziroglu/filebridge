@@ -1293,3 +1293,17 @@
 - **Corrected:** a file that has got the name since an upload has begun is compared by its content, as one that was there before. Each try has an id of its own, so the marker of the file cannot say that it is ours. A first correction asked for that, and did nothing in the program; a hostile reader has found it.
 - **Result:** `TestUploadThatArrivesLate` goes through every moment, with and without conditions at the store and with a new start of the engine, and gives each try a new id as the queue does. Without the correction, eight of them fail.
 - **Files:** `internal/rcl/transfer/upload.go`, `internal/rcl/transfer/meanwhile_store_test.go`
+
+## 2026-12-30 18:35 — Files that swap their names in a mounted folder
+- **Found** by a hostile reader of the encrypted folders, and older than these: two files with one size and one time, as from an archive, swap their names (`mv p1 t; mv p2 p1; mv t p2`). What a program added to one of them was saved in the other, and one of the two contents could be lost. On the main branch, 36 of 60 random scripts did not end as on a disk.
+- **Two causes:** each file got the number of the other one, so the system showed its kept content. And what the core had begun to fetch belonged to a place, a size and a time, so the next file there got it. The first correction only had the first one, and the CI found the rest: 14 of 60 scripts were still wrong.
+- **Corrected:** a file that comes to such a place gets a number of its own. Whoever has begun to read goes on with the file of before, wherever it is, and nobody else gets that content. What a program changes is always fetched anew, so a swap at another computer cannot mix them either.
+- **Result:** `TestVolumeWhereFilesChangePlaces` compares random scripts with a real disk, and 250 in a row are the same. `TestWriteAfterFilesHaveSwapped` and `TestWriteNumbersOfFilesThatSwap` fail without each part of it. All tests of the core and of the front pass, and 2,699 random scenarios of saving. In one more, the test itself takes a file of somebody else for the renamed one; that is corrected in a later branch.
+- **Files:** `internal/volume/{overlay,read,common,writable,writer}.go`, `internal/volume/write_away_test.go`, `internal/acceptance/volumewriting_test.go`
+
+## 2026-12-30 19:39 — Saved right after another program was killed
+- **Found** at GitHub on a slow computer (`TestVolumeWithFilesThatStayOpen`): two programs have a file open, one is killed, and the other one goes on and closes it. The file then stood in the list of what was not sent as "interrupted", until somebody sent it by hand. Nothing was lost.
+- **Cause:** whether somebody goes on with what a killed program has left was decided before the wait for the disk. What was saved during that wait did not count.
+- **Corrected:** the core asks that when the wait is over and it is the turn of the killed one (`Abandon` in `internal/volume/writing.go`).
+- **Result:** `TestSavedAfterAnotherProgramWasKilled` has a slow disk too now, and three of its cases fail without the correction. So does `TestWriteOnDuringAnAbandonment`.
+- **Files:** `internal/volume/{writable,writing}.go`, `internal/volume/fusefront/write_linux.go`

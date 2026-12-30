@@ -380,7 +380,7 @@ time.sleep(0.2); os.write(f, b"b")`) + "$M/x", "close"},
 // that its file is whole.
 func TestSavedAfterAnotherProgramWasKilled(t *testing.T) {
 	was := beforeRelease
-	t.Cleanup(func() { beforeRelease = was })
+	t.Cleanup(func() { beforeRelease, beforeAbandon = was, nil })
 	const killed = `
 def killer(flags): # before the others open the file, because a child closes what it has got from them
     (r, w), child = os.pipe(), os.fork()
@@ -408,25 +408,33 @@ for child in children: os.waitpid(child, 0)`, true},
 		"by one that had closed it, and does nothing more": {`kill = killer(0); f = os.open(sys.argv[1], os.O_RDWR); os.write(f, b"a"); os.close(os.dup(f)); kill(); os.close(f)`, true},
 		"by one that adds something to the half":           {`kill = killer(os.O_TRUNC); kill(); f = os.open(sys.argv[1], os.O_RDWR | os.O_APPEND); os.write(f, b"more"); os.close(f)`, true},
 	} {
-		t.Run(name, func(t *testing.T) {
-			w := newWritable("x")
-			release := make(chan struct{})
-			var held atomic.Int32
-			beforeRelease = func(o *open) {
-				if o.isLeft.Load() {
+		for _, isDiskSlow := range []bool{false, true} { // then the kernel says it at once, and the core needs long
+			t.Run(fmt.Sprintf("%s, slow disk: %t", name, isDiskSlow), func(t *testing.T) {
+				w := newWritable("x")
+				release := make(chan struct{})
+				var held atomic.Int32
+				holds := func() {
 					held.Add(1)
 					<-release
 				}
-			}
-			s := mountView(t, w)
-			s.want(python(killed+test.script)+"$M/x", "")
-			soon(t, "all others have closed it", func() bool { n := held.Load(); return n > 0 && w.openFiles() == int(n) })
-			close(release)
-			w.closed(t)
-			if said := w.said(); strings.Contains(said, "abandon x") != test.isAbandoned {
-				t.Error(said)
-			}
-		})
+				beforeRelease, beforeAbandon = was, holds
+				if !isDiskSlow {
+					beforeRelease, beforeAbandon = func(o *open) {
+						if o.isLeft.Load() {
+							holds()
+						}
+					}, nil
+				}
+				s := mountView(t, w)
+				s.want(python(killed+test.script)+"$M/x", "")
+				soon(t, "all others have closed it", func() bool { n := held.Load(); return n > 0 && w.openFiles() == int(n) })
+				close(release)
+				w.closed(t)
+				if said := w.said(); strings.Contains(said, "abandon x") != test.isAbandoned {
+					t.Error(said)
+				}
+			})
+		}
 	}
 }
 
