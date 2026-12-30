@@ -127,6 +127,9 @@ func (r *recorder) Commit(_ context.Context, u queue.Upload, _ queue.Receipt) er
 }
 func (r *recorder) Replace(_ context.Context, u queue.Upload, _ queue.Receipt, old queue.Old) (queue.Kept, error) {
 	place := wire.Location{Connection: u.Target.Connection, Path: old.Place}
+	if u.Renames {
+		r.hasSize("the file that gets the name", *u.Seen.Size)
+	}
 	return queue.Kept{Old: new(r.entry(place)), Warning: "“" + u.Target.Path + "” is open"}, r.note("Replace", u.Source, u.Target, place)
 }
 func (r *recorder) TimeStep(_ context.Context, u queue.Upload) (time.Duration, error) {
@@ -281,6 +284,15 @@ func every(t *testing.T, l *through, connection, folder string) map[string]func(
 			kept, err := l.Replace(ctx, u, queue.Receipt{}, queue.Old{Place: in(".filebridge-trash/t/b").Path})
 			return kept.Old.Path + " " + kept.Warning, err
 		},
+		"Replace for a rename": func() (string, error) { // see queue.Upload.Renames
+			u := u
+			u.Renames = true
+			kept, err := l.Replace(ctx, u, queue.Receipt{}, queue.Old{Place: in(".filebridge-trash/t/b").Path})
+			if err != nil {
+				return "", err
+			}
+			return kept.Old.Path + " " + kept.Warning, err
+		},
 		"TimeStep": func() (string, error) { return is(l.TimeStep(ctx, queue.Upload{Item: "i", Target: a})) },
 		"Discard":  func() (string, error) { return "", l.Discard(ctx, u) },
 		"SHA256":   func() (string, error) { return is(l.SHA256(ctx, a, wire.Entry{})) },
@@ -346,8 +358,9 @@ func TestThrough(t *testing.T) {
 		"MakeFolder": {"Names S/a|Folder B|MakeFolder S/a", ""},
 		"NewFile":    {"NewFile S/a", "a U/a"}, "SetMode": {"SetMode S/a", ""}, "Mark": {"Mark S/a", ""}, "Names": {"Names S/a", ""},
 		"Upload": {"Upload S/a S/b", ""}, "Commit": {"Commit S/a S/b", ""}, "Discard": {"Discard S/a S/b", ""},
-		"Replace":  {"Replace S/a S/b S/.filebridge-trash/t/b", "U/.filebridge-trash/t/b “U/b” is open"},
-		"TimeStep": {"TimeStep S/a", ""}, "SHA256": {"SHA256 S/a", ""}, "IsLink": {"IsLink R/child S/a", ""}, "Move": {"Move S/a S/b", ""}, "CanMove": {"CanMove S/a", ""},
+		"Replace":              {"Replace S/a S/b S/.filebridge-trash/t/b", "U/.filebridge-trash/t/b “U/b” is open"},
+		"Replace for a rename": {"Replace S/a S/b S/.filebridge-trash/t/b", "U/.filebridge-trash/t/b “U/b” is open"},
+		"TimeStep":             {"TimeStep S/a", ""}, "SHA256": {"SHA256 S/a", ""}, "IsLink": {"IsLink R/child S/a", ""}, "Move": {"Move S/a S/b", ""}, "CanMove": {"CanMove S/a", ""},
 		"TrashFolder": {"TrashFolder S/a", "U/a/.filebridge-trash/t"},
 		"Erase":       {"erase R/a R/x/y/.filebridge-trash/u|erase R/b |Erase S/.filebridge-trash/t", "a/x/y/.filebridge-trash a b"},
 		"Store":       {"Store S/a", ""}, "Relocate": {"Relocate S/a S/b", "“U/a” is still there"},
@@ -566,7 +579,7 @@ func TestNothingIsWrittenThroughAUnion(t *testing.T) {
 	r := &recorder{t: t}
 	d.files.files = r
 	l := newThrough(d.files, r, d.runtime)
-	changing := []string{"MakeFolder", "NewFile", "SetMode", "Mark", "Upload", "Commit", "Replace", "Move", "TrashFolder", "Erase", "Relocate", "CanBeFolder", "NewFolder"}
+	changing := []string{"MakeFolder", "NewFile", "SetMode", "Mark", "Upload", "Commit", "Replace", "Replace for a rename", "Move", "TrashFolder", "Erase", "Relocate", "CanBeFolder", "NewFolder"}
 	for name, call := range every(t, l, "c_in", "in") {
 		r.calls = nil
 		if name == "Replace" { // its answer is empty then

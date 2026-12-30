@@ -196,6 +196,8 @@ var whereItIsSafe = map[string]string{
 	"transfer/move.go onSMB":                 "only hands one rename on to RenameOnSMB",
 	"transfer/move.go send":                  "one rename, after a look at both places and at links that the server follows",
 	"transfer/newfiles.go Put":               "a file with the temporary name of the upload, which an earlier try has left",
+	"transfer/over.go dropTwin":              "the old name of a file that has two, after both were read and have the same content, and a last look at the one that goes",
+	"transfer/over.go mayRename":             "only describes a rename that is never sent",
 	"transfer/relocate.go removeOrLose":      "originals whose twin a list has just shown at the new place, or copies of our own, each by its id or its ETag",
 	"transfer/replace.go canReplace":         "only asks whether the storage can rename",
 	"transfer/replace.go send":               "one rename after a look at both places: the old version into the trash, the copy to the name that is free then, or the old version back",

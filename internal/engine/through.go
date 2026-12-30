@@ -689,6 +689,9 @@ func (t *through) Commit(ctx context.Context, u queue.Upload, r queue.Receipt) e
 // Replace implements queue.Files.
 func (t *through) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, old queue.Old) (queue.Kept, error) {
 	at := u.Target
+	if u.Renames {
+		return t.renameOver(ctx, u, r, old)
+	}
 	u, from, to, err := t.ending(ctx, u)
 	if err == nil {
 		err = t.mayChange(ctx, at, false)
@@ -700,6 +703,10 @@ func (t *through) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, 
 	if err != nil {
 		return queue.Kept{}, err
 	}
+	return t.replace(ctx, u, r, old, from, to, place)
+}
+
+func (t *through) replace(ctx context.Context, u queue.Upload, r queue.Receipt, old queue.Old, from, to, place lens.Place) (queue.Kept, error) {
 	r.Size, old.Place, old.Seen = to.Stored(r.Size), place.Path, to.Turned(old.Seen)
 	kept, err := t.own.Replace(ctx, u, r, old)
 	if kept.Old != nil {
@@ -707,6 +714,25 @@ func (t *through) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, 
 	}
 	kept.Warning = place.Text(kept.Warning, to)
 	return kept, t.errorAt(ctx, err, to, place, from)
+}
+
+// renameOver is Replace for a file that has its content already, see queue.Upload.Renames. Its two places have to be right as for Move.
+func (t *through) renameOver(ctx context.Context, u queue.Upload, r queue.Receipt, old queue.Old) (queue.Kept, error) {
+	from, to, err := t.toMove(ctx, u.Source, u.Target, wire.File)
+	if err == nil && !from.IsWith(to) {
+		err = errCannotMove("%q and %q are at two servers, or are encrypted with two passwords", u.Source.Path, u.Target.Path)
+	}
+	var place lens.Place
+	if err == nil {
+		place, err = t.Below(ctx, wire.Location{Connection: u.Target.Connection, Path: old.Place}, wire.File)
+	}
+	if err != nil && u.Again { // the last call can have done it
+		return queue.Kept{}, err
+	} else if err != nil {
+		return queue.Kept{}, asRefused(err)
+	}
+	u.Source, u.Target, u.Seen = from.Location, to.Location, *from.Turned(&u.Seen)
+	return t.replace(ctx, u, r, old, from, to, place)
 }
 
 // TimeStep implements queue.Files.

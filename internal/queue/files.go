@@ -494,6 +494,11 @@ type Upload struct {
 	// anything of it, also not under its temporary name. If that cannot be, nothing is sent, and the error is remote_denied. It
 	// means nothing where the target knows no permissions, or says yes to a change and does nothing. The queue has it from the change, so every call needs it anew.
 	Mode *changes.Mode
+	// Renames is only for Replace: no copy gets the name, but Source itself, a file of the same connection. A program in a volume wants that. Nobody has
+	// read it, so Seen proves it, and not the Receipt. It keeps its permissions, and it is never deleted, unless the server has
+	// left it at both names, with the same content. ErrDamaged says then that something else or nothing is at its old place, and the old file has its
+	// name. With Kept.Old, changed says that it is not at its old place any more. Again is that of a Move.
+	Renames, Again bool
 	// Turn is only set by the layer for encrypted folders, right before a call. Then Source and Target are the places at the servers, and all
 	// sizes and Receipt.SHA256 are those of what is stored there.
 	Turn *Turn
