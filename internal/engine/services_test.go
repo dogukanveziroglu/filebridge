@@ -243,4 +243,20 @@ func TestLinksOfTheEngine(t *testing.T) {
 	if all, err := s.Links(t.Context(), nil, nil); err != nil || len(all) != 1 || all[0].Connection != "c_all" {
 		t.Errorf("after the deletion: %+v, %v", all, err)
 	}
+	// Nobody can delete the connection a second time, so its links go also if its folders stay.
+	if _, err := core.Volumes().Create(t.Context(), wire.NewVolume{Connection: "c_all", Name: "stays", ReadOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.(*realCore).db.Write(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.Exec("CREATE TRIGGER stays BEFORE DELETE ON volumes BEGIN SELECT raise(ABORT, 'nobody can write'); END")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.Delete("c_all", false); wire.CodeOf(err) != wire.CodeInternal || !strings.Contains(err.Error(), "its folders on this computer are still in the list") || strings.Contains(err.Error(), "its links") {
+		t.Errorf("the folders stay: %v", err)
+	}
+	if all, err := s.Links(t.Context(), nil, nil); err != nil || len(all) != 0 {
+		t.Errorf("the folders stay, and so do the links: %+v, %v", all, err)
+	}
 }

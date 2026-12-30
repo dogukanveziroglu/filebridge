@@ -477,6 +477,13 @@ func decoded(text string) (string, bool) {
 	return b.String(), utf8.ValidString(b.String()) && !strings.Contains(b.String(), "\x00")
 }
 
+// Decoded returns an address with the characters that its codes stand for. It only shows how the path ends, such as with /%2e, because
+// nobody can take it apart any more.
+func Decoded(text string) string {
+	text, _ = decoded(text)
+	return text
+}
+
 // encoded writes everything as a code that the path of a web page cannot have as it is. The codes that are there stay.
 func encoded(folder string) string {
 	var b strings.Builder

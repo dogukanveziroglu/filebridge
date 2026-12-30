@@ -91,6 +91,8 @@ func (s *Service) Make(ctx context.Context, at wire.Location, n wire.NewLink) (w
 		err = context.Cause(ctx) // nobody would get it
 	case made.Ends == nil || made.Ends.After(*n.Ends):
 		err = wire.Errorf(wire.CodeNotSupported, "the link would work for longer than you want, so nobody gets it; nothing is shared")
+	case !made.Ends.After(time.Now()): // and no list would have it
+		err = wire.Errorf(wire.CodeBadRequest, "the service has answered only after the end of the link, so nobody gets it; choose a later time").WithField("ends")
 	default:
 		err = s.db.WriteTogether(func(tx *sql.Tx) error {
 			done, err := tx.Exec("UPDATE links SET unclear = 0, ends = ? WHERE id = ?", made.Ends.UnixMilli(), id)

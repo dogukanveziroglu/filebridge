@@ -367,10 +367,9 @@ func (t *Files) SaveVersion(ctx context.Context, v Saving) (string, error) {
 			}
 		}
 		old, err := t.openOld(ctx, b[0], v, waits)
-		if err != nil {
-			return err
+		if err == nil {
+			err = save(ctx, old, name, waits)
 		}
-		err = save(ctx, old, name, waits)
 		if err == nil {
 			if err = disk.Flush(temp); err != nil {
 				err = notSaved(err)
@@ -383,7 +382,7 @@ func (t *Files) SaveVersion(ctx context.Context, v Saving) (string, error) {
 			saved, err = t.nameVersion(ctx, disk, v, temp, old.time)
 		}
 		if err != nil {
-			_ = removeHalf(name) // if that does not work, the next try does it
+			_ = removeHalf(name) // also one that a crash has left. If that does not work, the next try does it
 			return err
 		}
 		return flushFolder(disk, v.Folder)

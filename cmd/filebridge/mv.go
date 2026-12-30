@@ -174,6 +174,9 @@ func (a *app) parseThing(ctx context.Context, arg string) (wire.Location, error)
 	if connection, rest, found := cutConnection(arg); found {
 		path, id = rest, connection+":"
 	}
+	if address.HasScheme(arg) { // where %2e is a dot, and %2f a slash
+		path = address.Decoded(path)
+	}
 	bare := strings.TrimRight(path, "/")
 	switch bare[strings.LastIndex(bare, "/")+1:] {
 	case ".", "..":
@@ -206,6 +209,7 @@ func (a *app) parseThing(ctx context.Context, arg string) (wire.Location, error)
 // parseName reads the new name for something in a connection. place is how somebody has written that.
 func parseName(place, connection, name string) (string, error) {
 	written, _, isWritten := cutConnection(place)
+	isWritten = isWritten && !address.HasScheme(place)
 	switch {
 	case name == "":
 		return "", usageError{errors.New("the new name is empty")}

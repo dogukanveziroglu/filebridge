@@ -64,7 +64,7 @@ func (a *app) idOf(ctx context.Context, name string) (string, error) {
 		return ids[0], nil
 	case len(ids) > 1:
 		return "", usageError{fmt.Errorf("%d connections have the name %q; use the ID of the one that you mean: %s", len(ids), name, strings.Join(ids, ", "))}
-	case strings.HasPrefix(name, "c_"):
+	case strings.HasPrefix(name, "c_") && !strings.Contains(name, "/"):
 		return name, nil // the engine says that there is none
 	}
 	return "", wire.Errorf(wire.CodeNotFound, "no connection has the ID or the name %q; to see all of them, use: %s", name, a.command("connections"))

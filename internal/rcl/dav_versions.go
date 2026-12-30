@@ -87,7 +87,7 @@ func (b *Backend) DAVVersions(ctx context.Context, path string) (all []DAVVersio
 	}
 	for _, v := range found {
 		id, err := url.PathUnescape(v.Href[strings.LastIndex(v.Href, "/")+1:])
-		if v.Folder != nil || err != nil || id == "" {
+		if v.Folder != nil || strings.HasSuffix(v.Href, folder) || err != nil || id == "" {
 			continue
 		}
 		old := DAVVersion{ID: id, Size: v.Size, Time: v.time(), root: root, path: folder + "/" + url.PathEscape(id)}
@@ -167,8 +167,9 @@ func (b *Backend) describeOnDAV(ctx context.Context, depth, root, path string) (
 	var answer struct {
 		XMLName xml.Name `xml:"DAV: multistatus"` // and not the page of a proxy, which would say that there is nothing
 		All     []struct {
-			Href  string `xml:"DAV: href"`
-			Props []struct {
+			Href   string `xml:"DAV: href"`
+			Status string `xml:"DAV: status"` // in place of all properties
+			Props  []struct {
 				Status string   `xml:"DAV: status"`
 				Prop   davProps `xml:"DAV: prop"`
 			} `xml:"DAV: propstat"`
@@ -178,11 +179,16 @@ func (b *Backend) describeOnDAV(ctx context.Context, depth, root, path string) (
 		return nil, wire.Errorf(wire.CodeRemoteError, "nobody can read what the server says about this file: %w", err)
 	}
 	for _, one := range answer.All {
+		href, known, isGone := strings.TrimRight(one.Href, "/"), len(all), strings.Contains(one.Status, " 404 ")
 		for _, props := range one.Props {
 			if strings.Contains(props.Status, " 200 ") {
-				props.Prop.Href = strings.TrimRight(one.Href, "/")
+				props.Prop.Href = href
 				all = append(all, props.Prop)
 			}
+			isGone = isGone || strings.Contains(props.Status, " 404 ")
+		}
+		if len(all) == known && !isGone { // the server says nothing about it, and without it a list would look whole
+			all = append(all, davProps{Href: href})
 		}
 	}
 	return all, nil

@@ -28,11 +28,14 @@ func (sameNames) ToServer(_, path string) string   { return path }
 // asked and nothing is saved, because an address can come from a stranger. No error repeats it, because a password can be in it.
 func (s *Service) Address(typed wire.TypedAddress) (wire.Address, error) {
 	found := wire.Address{Matches: []wire.Match{}, OtherRoot: []string{}, Types: []string{}, Options: map[string]string{}, LeftOut: []string{}, Notes: []wire.ImportNote{}}
+	text := strings.TrimSpace(typed.Address)
+	if place, err := address.Read(text); err == nil && address.HasScheme(text) && place.Connection == wire.LocalID && s.hasLocal {
+		return s.here(found, place), nil // no saved connection can be meant, so this works while the store is locked
+	}
 	saved, err := s.store.Connections()
 	if err != nil {
 		return wire.Address{}, err
 	}
-	text := strings.TrimSpace(typed.Address)
 	if !address.HasScheme(text) { // a name can look like a server, and it was there before
 		if found.Matches, err = s.named(text, saved); err != nil {
 			return wire.Address{}, err
@@ -52,12 +55,7 @@ func (s *Service) Address(typed wire.TypedAddress) (wire.Address, error) {
 	case err != nil:
 		return wire.Address{}, err
 	case place.Connection == wire.LocalID && s.hasLocal:
-		path := place.Path
-		if place.FromHome {
-			path = strings.TrimSuffix(homeFolder()+"/"+path, "/")
-		}
-		found.Matches = append(found.Matches, wire.Match{Connection: wire.LocalID, Path: s.Names.FromServer("local", path)})
-		return found, nil
+		return s.here(found, place), nil
 	case place.Connection != "":
 		return wire.Address{}, wire.Errorf(wire.CodeNotFound, "no connection has this name; for a server, write its kind in front of it, such as sftp:// or https://").WithField("address")
 	}
@@ -75,6 +73,17 @@ func (s *Service) Address(typed wire.TypedAddress) (wire.Address, error) {
 	found.Label = freeLabel(place.Name(), saved)
 	found.LeftOut, found.Notes = append(found.LeftOut, place.LeftOut...), append(found.Notes, place.Notes...)
 	return found, nil
+}
+
+// here adds a place on this computer to what was found.
+func (s *Service) here(found wire.Address, place address.Place) wire.Address {
+	path := place.Path
+	if place.FromHome {
+		path = strings.TrimSuffix(homeFolder()+"/"+path, "/")
+	}
+	found.Matches = append(found.Matches, wire.Match{Connection: wire.LocalID, Path: s.Names.FromServer("local", path)})
+	found.LeftOut = append(found.LeftOut, place.LeftOut...)
+	return found
 }
 
 // hidesPassword reports whether a folder behind the name of a connection can be a password and a server, as in anna:a/b@nas.example.

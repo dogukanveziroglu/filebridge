@@ -162,8 +162,15 @@ func TestLinkToAnEmptyFile(t *testing.T) {
 		server.ServeHTTP(w, r)
 	}))
 	t.Cleanup(own.Close)
-	if _, err := New(runtime).Make(t.Context(), connect(t, server, map[string]string{"endpoint": own.URL})("empty"), wish(time.Hour)); err != nil {
+	at := connect(t, server, map[string]string{"endpoint": own.URL})
+	if _, err := New(runtime).Make(t.Context(), at("empty"), wish(time.Hour)); err != nil {
 		t.Error(err)
+	}
+	// Of a file that is not empty, nobody has seen anything then.
+	server.Put("a", "a")
+	made, err := New(runtime).Make(t.Context(), at("a"), wish(time.Hour))
+	if wire.CodeOf(err) != wire.CodeRemoteDenied || !strings.Contains(err.Error(), "nothing is shared") || made.Address != "" {
+		t.Errorf("a file that is not empty: got %+v, %v", made, err)
 	}
 }
 
@@ -288,6 +295,20 @@ func TestLinkThatEndsAtOnce(t *testing.T) {
 	made, err := New(runtime).Make(t.Context(), connect(t, server, map[string]string{"endpoint": own.URL})("a"), wish(time.Hour))
 	if wire.CodeOf(err) != wire.CodeRemoteUnreachable || !strings.Contains(err.Error(), "nothing is shared, because the service does not answer") || made.Address != "" {
 		t.Errorf("got %+v, %v", made, err)
+	}
+	// Or it does not say how much there is, so that its end looks like that of an empty file.
+	silent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !r.URL.Query().Has("X-Amz-Signature") {
+			server.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("ETag", server.Versions()["a"][0].ETag)
+		_ = http.NewResponseController(w).Flush() // so that nobody can write a length any more
+	}))
+	t.Cleanup(silent.Close)
+	made, err = New(runtime).Make(t.Context(), connect(t, server, map[string]string{"endpoint": silent.URL})("a"), wish(time.Hour))
+	if wire.CodeOf(err) != wire.CodeRemoteDenied || !strings.Contains(err.Error(), "nothing is shared") || made.Address != "" {
+		t.Errorf("without a size: got %+v, %v", made, err)
 	}
 }
 

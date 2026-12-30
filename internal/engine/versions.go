@@ -130,7 +130,7 @@ func (s services) SaveVersion(ctx context.Context, connection string, v wire.Sav
 			return wire.SavedVersion{}, wire.AboutField(err, "name")
 		}
 	}
-	ours, err := s.core.queue.OldVersions(ctx, at, mostVersions)
+	ours, err := s.core.queue.OldVersions(ctx, at, mostVersions+1) // as many as Versions reads
 	if err != nil {
 		return wire.SavedVersion{}, err
 	}

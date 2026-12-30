@@ -177,6 +177,14 @@ func (a *app) placeAt(ctx context.Context, arg string) (at wire.Location, err er
 	if slices.ContainsFunc(found.Notes, func(n wire.ImportNote) bool { return n.Code == address.RestLeftOut }) {
 		return at, usageError{errors.New("what stands behind a ? or # does not count in this address, so it would mean another file; in a name, write %3F for a ? and %23 for a #")}
 	}
+	// This computer needs no saved connection, so it works while the store is locked.
+	if len(found.Matches) == 1 && found.Matches[0].Connection == wire.LocalID {
+		at = wire.Location{Connection: wire.LocalID, Path: found.Matches[0].Path}
+		if end := address.Decoded(arg); strings.HasSuffix(end, "/") || strings.HasSuffix(end, "/.") { // of a link, it is what that leads to
+			return a.parsePlace(ctx, printPlace(at)+"/")
+		}
+		return at, nil
+	}
 	all, err := a.saved(ctx)
 	if err != nil {
 		return at, err
@@ -204,8 +212,6 @@ func (a *app) placeAt(ctx context.Context, arg string) (at wire.Location, err er
 		return wire.Location{}, usageError{fmt.Errorf("several connections lead there; write the one that you mean: %s", strings.Join(places, ", "))}
 	case len(places) == 1 && isBehind(at.Connection):
 		return wire.Location{}, usageError{fmt.Errorf("the connection that shows this folder goes over another server, so from here the name can mean another one; if you mean that connection, write: %s", places[0])}
-	case len(places) == 1 && at.Connection == wire.LocalID && (strings.HasSuffix(arg, "/") || strings.HasSuffix(arg, "/.")): // of a link, it is what that leads to
-		return a.parsePlace(ctx, printPlace(at)+"/")
 	case len(places) == 1:
 		return at, nil
 	}

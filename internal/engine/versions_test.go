@@ -177,6 +177,32 @@ func TestVersionsOfTheEngine(t *testing.T) {
 		t.Errorf("a file that is gone: %+v, %v", found, err)
 	}
 
+	// The list shows this one because of its time, although a thousand others were replaced after it.
+	sooner := server.Put("docs/kept", "replaced first")
+	if err := core.(*realCore).db.Write(t.Context(), func(tx *sql.Tx) error {
+		for n := range mostVersions + 1 {
+			at := first
+			if n == 0 {
+				at = sooner.Time
+			}
+			if _, err := tx.Exec("INSERT INTO trash (id, transfer, transfer_id, item, connection, path, place, place_key, kind, created_at, mtime, replaced) VALUES (?, 0, '', 0, 'c_s3', 'docs/a.txt', ?, ?, 'file', 0, ?, 1)",
+				fmt.Sprint("i_many", n), "docs/kept", "docs/kept", fmt.Sprintf("%d %d", at.Unix(), at.Nanosecond())); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	found, err = s.Versions(t.Context(), place("c_s3", "docs/a.txt"))
+	if err != nil || len(found.Versions) != mostVersions || found.Complete || !slices.ContainsFunc(found.Versions, func(v wire.FileVersion) bool { return v.ID == "i_many0" }) {
+		t.Errorf("a full list: got %d versions, %t, %v", len(found.Versions), found.Complete, err)
+	}
+	saved, err := s.SaveVersion(t.Context(), "c_s3", wire.SaveVersion{Path: "docs/a.txt", Version: "i_many0", Name: "many"})
+	if content, _ := os.ReadFile(saved.File); err != nil || string(content) != "replaced first" {
+		t.Errorf("one of a full list: got %+v with %q, %v", saved, content, err)
+	}
+
 	// Nobody knows whether the folder of this one is at x or at y.
 	if err := core.(*realCore).db.Write(t.Context(), func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT INTO trash (id, transfer, transfer_id, item, connection, path, place, place_key, kind, created_at, replaced) VALUES ('i_moved', 0, '', 0, 'c_docs', 'x/b', 'x/t/b', 'x/t/b', 'file', 0, 1);

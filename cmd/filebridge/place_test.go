@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -183,6 +184,44 @@ func TestPlacesThatNameNoConnection(t *testing.T) {
 	}
 }
 
+// In an address %2e is a dot and %2f a slash, so what is written with them must not lose more than people see.
+func TestAddressThatEndsWithACode(t *testing.T) {
+	f, asked := startWithAddresses(t)
+	f.queue.set(taking(wire.OperationDelete, wire.TransferFinished, 1))
+	for end, text := range map[string]string{
+		"/%2e": "does not name what it means", "/.%2F": "does not name what it means", "%2f%2E/": "does not name what it means",
+		"/%2E%2e": "does not name what it means", "%2f": "ends with a slash",
+	} {
+		place := "sftp://nas.example/srv/x" + end
+		f.addresses[place] = wire.Address{Matches: []wire.Match{{Connection: nasID, Path: "srv/x"}}}
+		for _, args := range [][]string{{"rm", place}, {"rm", "NAS:y", place}, {"mv", place, "NAS:"}, {"rename", place, "y"}} {
+			r := f.run(t, "", args...)
+			if got := asked(); r.code != exitUsage || strings.Contains(got, "POST") {
+				t.Errorf("%q: got %+v, asked %s", args, r, got)
+			}
+			contains(t, strings.Join(args, " "), r.errOut, text)
+		}
+	}
+	// These are names.
+	for place, path := range map[string]string{"sftp://nas.example/srv/%252e": "srv/%2e", "NAS:srv/%2e": "srv/%2e", "sftp://nas.example/100%": "100%"} {
+		f.addresses[place] = wire.Address{Matches: []wire.Match{{Connection: nasID, Path: path}}}
+		if r := f.run(t, "", "rm", place); !strings.Contains(asked(), `"sources":[{"connection":"`+nasID+`","path":"`+path+`"`) {
+			t.Errorf("rm %s: got %+v, sent %+v", place, r, f.queue.created)
+		}
+	}
+}
+
+// The scheme of an address is no connection, so a new name can begin with it.
+func TestNewNameLikeAScheme(t *testing.T) {
+	f, asked := startWithAddresses(t)
+	f.queue.set(taking(wire.OperationMove, wire.TransferFinished, 1))
+	for _, place := range []string{"sftp://nas.example/srv/x", nasID + ":srv/x"} {
+		if r := f.run(t, "", "rename", place, "sftp:notes"); !strings.Contains(asked(), `"name":"sftp:notes"`) {
+			t.Errorf("rename %s: got %+v", place, r)
+		}
+	}
+}
+
 // Of the root of a connection, only what is in it is copied. Somebody who names a folder with an address does not see that it is one.
 func TestCopyOfARootWithAnAddress(t *testing.T) {
 	f, _ := startWithAddresses(t)
@@ -223,10 +262,14 @@ func TestAddressOfALink(t *testing.T) {
 	if err := errors.Join(os.Mkdir(here+"/real", 0o700), os.Symlink("real", here+"/link")); err != nil {
 		t.Fatal(err)
 	}
-	for end, want := range map[string]string{"/link": "/link", "/link/": "/real", "/link/.": "/real", "/real/": "/real"} {
-		at := wire.Match{Connection: wire.LocalID, Path: toEngine(strings.TrimPrefix(here+strings.TrimRight(end, "/."), "/"))}
+	for end, want := range map[string]string{"/link": "/link", "/link/": "/real", "/link/.": "/real", "/real/": "/real", "/link%2f": "/real", "/link/%2E": "/real"} {
+		link, _, hasCode := strings.Cut(end, "%")
+		at := wire.Match{Connection: wire.LocalID, Path: toEngine(strings.TrimPrefix(here+strings.TrimRight(link, "/."), "/"))}
 		f.addresses["file://"+here+end] = wire.Address{Matches: []wire.Match{at}}
 		for _, place := range []string{here + end, "file://" + here + end} {
+			if hasCode && !strings.HasPrefix(place, "file:") {
+				continue // only an address knows codes
+			}
 			f.queue.set(taking(wire.OperationCopy, wire.TransferFinished, 1))
 			if r := f.run(t, "", "cp", place, "NAS:"); f.queue.created == nil || printPlace(f.queue.created.Sources[0].Location) != here+want {
 				t.Errorf("%s: got %+v, sent %+v, want %s", place, r, f.queue.created, want)
@@ -258,6 +301,9 @@ func TestNamesWithASlash(t *testing.T) {
 	// Where a file on this computer has no meaning, it is the connection.
 	f.run(t, "", "unsent", "retry", "w_1", "Work/Home:docs/x")
 	contains(t, "unsent retry", asked(), `{"path":"docs/x"`)
+	// An ID has no slash, so this is a file in a folder.
+	r := f.run(t, "", "unsent", "retry", "w_1", "c_archive/report:2026.txt")
+	contains(t, fmt.Sprintf("unsent retry: %+v", r), asked(), `{"path":"c_archive/report:2026.txt"`)
 }
 
 // Many places in one command are looked up once, and an ID needs no look at all.
@@ -277,6 +323,9 @@ func TestNamesAreLookedUpOnce(t *testing.T) {
 	f.looked = 0
 	if f.run(t, "", "ls", nasID+":x"); f.looked != 0 {
 		t.Errorf("the list of connections was read %d times for an ID", f.looked)
+	}
+	if r := f.run(t, "", "ls", "file:///etc"); r.code != exitOK || f.looked != 0 { // or it would not work while the store is locked
+		t.Errorf("the list of connections was read %d times for this computer: %+v", f.looked, r)
 	}
 }
 

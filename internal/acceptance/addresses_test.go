@@ -86,6 +86,10 @@ func TestAddresses(t *testing.T) {
 	if _, isLeft := server.ReadFile("/srv/Old"); !isLeft {
 		t.Error("the file without the space is gone")
 	}
+	wantTexts(t, "rm with a dot at the end", run(2, "", "rm", host+"/srv/%2e"), "does not name what it means")
+	if _, isLeft := server.ReadFile("/srv/Old"); !isLeft {
+		t.Error("the folder with a dot behind it is gone")
+	}
 
 	// Once two connections have the name, nothing happens to the wrong one.
 	run(0, "", "connections", "copy", "NAS", "--label", "Below", "--root", "/srv")

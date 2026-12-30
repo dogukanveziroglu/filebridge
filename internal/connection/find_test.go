@@ -177,8 +177,9 @@ func TestAddressOfANewConnection(t *testing.T) {
 	for text, want := range map[string]string{
 		"sftp://bob:" + secret + "@nas.example:2222/x": "{[] [] [sftp] nas.example 3 / x map[host:nas.example port:2222 user:bob] [password] []}",
 		"s3://KEY:" + secret + "@s3.example/photos/a":  "{[] [] [s3] s3.example photos a map[endpoint:https://s3.example provider:Other] [access_key_id password] []}",
-		"s3://photos/a":                      "{[] [] [s3] photos photos a map[provider:AWS] [] []}",
-		"davs://[2001:db8::1]:8443/dav/a b/": "{[] [] [webdav] 2001:db8::1   map[url:https://[2001:db8::1]:8443/dav/a%20b] [] []}",
+		"file://bob:" + secret + "@localhost/x":        "{[{local x}] [] []    map[] [password] []}",
+		"s3://photos/a":                                "{[] [] [s3] photos photos a map[provider:AWS] [] []}",
+		"davs://[2001:db8::1]:8443/dav/a b/":           "{[] [] [webdav] 2001:db8::1   map[url:https://[2001:db8::1]:8443/dav/a%20b] [] []}",
 	} {
 		got, err := s.Address(wire.TypedAddress{Address: text})
 		if err != nil || fmt.Sprint(got) != want {
@@ -199,6 +200,10 @@ func TestAddressWithoutTheStore(t *testing.T) {
 	f.storeErr = errors.New("locked")
 	if got, err := s.Address(wire.TypedAddress{Address: "sftp://nas.example"}); err != f.storeErr {
 		t.Errorf("got %+v, %v", got, err)
+	}
+	// Nobody needs a password for this computer.
+	if got, err := s.Address(wire.TypedAddress{Address: "file:///etc/x"}); err != nil || len(got.Matches) != 1 || got.Matches[0] != (wire.Match{Connection: wire.LocalID, Path: "etc/x"}) {
+		t.Errorf("a folder of this computer: got %+v, %v", got, err)
 	}
 }
 

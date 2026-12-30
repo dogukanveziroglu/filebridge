@@ -536,6 +536,24 @@ func TestSaveOneVersionTwice(t *testing.T) {
 	if content, err := os.ReadFile(precious); err != nil || string(content) != "precious" {
 		t.Errorf("behind the link: %q, %v", content, err)
 	}
+	// The version is gone, so no later try brings anything that could take the place of the half.
+	if err := os.WriteFile(temp, []byte("on"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.answering(func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet && r.URL.Path == "/bucket/a.txt" {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, "<Error><Code>NoSuchVersion</Code></Error>")
+			return true
+		}
+		return false
+	})
+	if _, err := New(runtime).SaveVersion(t.Context(), saving); wire.CodeOf(err) != wire.CodePathNotFound {
+		t.Errorf("a version that is gone: %v", err)
+	}
+	if _, err := os.Lstat(temp); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the half of a version that is gone is still there: %v", err)
+	}
 }
 
 // What filebridge has replaced is read from the trash, on every kind of server.
@@ -666,8 +684,9 @@ type cloud struct {
 	mu      sync.Mutex
 	content map[string]string // by the address below /remote.php/dav, without the prefix
 	time    map[string]time.Time
-	isOff   bool // the part for versions
-	isOther bool // an ownCloud, or something else
+	isOff   bool              // the part for versions
+	isOther bool              // an ownCloud, or something else
+	refuses map[string]string // the status of all that it says about these addresses
 	asks    []string
 	instead func(w http.ResponseWriter, r *http.Request) bool
 }
@@ -706,6 +725,11 @@ func (c *cloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMultiStatus)
 		fmt.Fprint(w, `<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">`)
 		one := func(path string) {
+			if status := c.refuses[path]; status != "" {
+				fmt.Fprintf(w, `<d:response><d:href>%s</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/></d:prop><d:status>HTTP/1.1 %s</d:status></d:propstat></d:response>`,
+					(&url.URL{Path: "/cloud/remote.php/dav/" + path}).EscapedPath(), status)
+				return
+			}
 			content, isFile := c.content[path]
 			own, missing := `<oc:fileid>7</oc:fileid><nc:mount-type></nc:mount-type>`, ""
 			if isVersions || c.isOther {
@@ -766,6 +790,12 @@ func TestVersionsOfNextcloud(t *testing.T) {
 	c.put(versions+"1700000300", "older", 1_700_000_300)
 	got, err = files.Versions(t.Context(), at)
 	wantListed(t, "two of one second", got, err, "6e6f77 3 current", "1700000300 5", "1700000200 0", "1700000100 3")
+
+	// Nobody may believe that the list is whole without one about which the server refuses to say anything. One that has gone since is none.
+	c.refuses = map[string]string{versions + "1700000100": "403 Forbidden", versions + "1700000200": "404 Not Found"}
+	got, err = files.Versions(t.Context(), at)
+	wantListed(t, "one that is refused", got, err, "6e6f77 3 current", "1700000300 5", "1700000100 without a time")
+	c.refuses = nil
 
 	// The start of 1970 is no time, and two unknown times are not the same one.
 	c.put("files/anna b/docs/b.txt", "now", 0)

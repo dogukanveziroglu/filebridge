@@ -1314,3 +1314,11 @@
 - **Corrected:** the answers are counted every 2 seconds, and the silence begins with the last one. A question whose connection has ended without a word is asked once more.
 - **Result:** each has a test that fails without it. All other tests that failed at GitHub in the last three days have their causes in the history already.
 - **Files:** `internal/rcl/{dead,sftp}.go`
+
+## 2026-12-30 21:46 — What the review of links, old versions and addresses has found
+- **Found:** 16 of 17 notes were right. The worst: `rm sftp://nas.example/x/%2e` moved the folder `x` to the trash, although `x/.` is refused.
+- **Corrected in the engine and the commands:** the end of an address counts as it is decoded. `https` never fits a connection without encryption. `file:///` works while the store is locked, and a password in it is refused. A link that shows nothing of a file that is not empty, or that has ended meanwhile, goes to nobody. A deleted connection takes its links along, also if its folders stay. An old version that the list has can be saved also if there are more than 1,000, and one of which a server only says that nobody may look at it is in the list.
+- **Corrected in the screens:** they say what they do not know yet, an ended link does not count as one that works, and after a lost answer the panes of this computer look again.
+- **Not changed:** an old version at a Nextcloud with the time and the size of the current file stays hidden, because its ETags cannot tell the two apart.
+- **Result:** each correction has a test that fails without it. All 1,857 tests of the screens and the tests of these parts of the engine pass.
+- **Files:** `cmd/filebridge/{mv,names,place,versions}.go`, `internal/{address,connection,links}`, `internal/engine/{versions,volumes}.go`, `internal/rcl/{dav_versions,share/s3,transfer/versions}.go`, `ui/src/screens/{connections,files}`

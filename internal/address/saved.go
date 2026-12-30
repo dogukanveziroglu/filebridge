@@ -81,6 +81,9 @@ func (p Place) Fit(typ, root string, options map[string]string) (f Fit) {
 	if !ok || !isRight || want.host != has.host || want.port != has.port {
 		return f
 	}
+	if typ != s3 && want.protocol != has.protocol {
+		return f // at a port that both name. An address of S3 cannot say that a server has no encryption
+	}
 	if has.host == "" && !isUsualRegion(options["region"]) {
 		return f // another bucket can have the name there
 	}

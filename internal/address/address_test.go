@@ -71,6 +71,7 @@ func TestRead(t *testing.T) {
 		{"sftp://münchen.example/x", "sftp host=xn--mnchen-3ya.example [/ : x] !other_letters"},
 		{"sftp://n\u0430s.example/x", "sftp host=xn--ns-7kc.example [/ : x] !other_letters"},
 		{"sftp://xn--mnchen-3ya.example/x", "sftp host=xn--mnchen-3ya.example [/ : x] !other_letters"},
+		{"sftp://nas.example/x/%2e", "sftp host=nas.example [/ : x]"}, {"sftp://nas.example/x%2F", "sftp host=nas.example [/ : x]"}, // so whoever deletes it has to look first
 		{"sftp://nas.example/x/../y", wrong}, {"sftp://nas.example/x/%2E%2e/y", wrong}, {"sftp://nas.example/%00", wrong},
 		{"sftp://nas.example/%FF", wrong}, {"sftp://2001:db8::1/x", wrong}, {"sftp://[2001:db8::1/x", wrong}, {"sftp://[nas]/x", wrong}, {"sftp://[fe80::1%25%0A]/x", wrong},
 		{"sftp://nas.example:0/x", wrong}, {"sftp://nas.example:99999/x", wrong}, {"sftp://nas.example:ssh/x", wrong}, {"sftp:///x", wrong},
@@ -239,6 +240,9 @@ func TestFit(t *testing.T) {
 		{"https://cloud.example/dav/anna", "webdav", "x", map[string]string{"url": "https://cloud.example/dav/anna"}, root},
 		{"https://cloud.example/dav/bob", "webdav", "", map[string]string{"url": "https://cloud.example/dav/anna"}, other},
 		{"dav://localhost:8080/x", "webdav", "", map[string]string{"url": "http://localhost:8080"}, "x 0"},
+		{"https://localhost:8080/base/x", "webdav", "", map[string]string{"url": "http://localhost:8080/base"}, other}, // it would go there without encryption
+		{"http://localhost:8080/x", "webdav", "", map[string]string{"url": "https://localhost:8080"}, other},
+		{"https://localhost:8080/x", "http", "", map[string]string{"url": "http://localhost:8080"}, other},
 		{"https://cloud.example/a/b", "webdav", "", map[string]string{"url": "https://cloud.example/a%2Fb"}, other},
 		{"https://cloud.example/a", "webdav", "", map[string]string{"url": "https://cloud.example/a?token=1"}, other},
 		{"s3://bucket/x", "s3", "bucket", map[string]string{"provider": "AWS"}, "x 1"},

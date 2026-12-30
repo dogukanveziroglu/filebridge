@@ -178,6 +178,11 @@ func TestMakeFails(t *testing.T) {
 				return wire.SharedLink{Address: address, Ends: new(n.Ends.Add(time.Second))}, nil
 			}
 		}, wire.CodeNotSupported},
+		"it has ended since": {func(f *fixture, _ func()) { // the service was slow, and the link was short
+			f.service.made = func(wire.NewLink) (wire.SharedLink, error) {
+				return wire.SharedLink{Address: address, Ends: new(time.Now().Add(-time.Second))}, nil
+			}
+		}, wire.CodeBadRequest},
 		"the connection is removed": {func(f *fixture, _ func()) {
 			f.service.during = func() {
 				if err := f.Forget("c_1"); err != nil {

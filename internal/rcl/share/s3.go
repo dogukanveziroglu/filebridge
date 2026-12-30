@@ -165,12 +165,12 @@ func (o object) opens(ctx context.Context, address, name string) error {
 	if err == nil {
 		defer answer.Body.Close()
 		switch answer.StatusCode {
-		case http.StatusRequestedRangeNotSatisfiable: // the file is empty
-			return nil
+		case http.StatusRequestedRangeNotSatisfiable: // so says Amazon if the file is empty
+			return o.isFile(ctx, answer, name, true)
 		case http.StatusOK, http.StatusPartialContent:
 			// A server can say yes before it finds out that it cannot read the file.
-			if _, err = io.ReadFull(answer.Body, make([]byte, 1)); err == nil || err == io.EOF { // the second is an empty file too
-				return o.isFile(ctx, answer, name)
+			if _, err = io.ReadFull(answer.Body, make([]byte, 1)); err == nil || err == io.EOF { // the second can be an empty file too
+				return o.isFile(ctx, answer, name, err == io.EOF)
 			}
 		}
 	}
@@ -189,12 +189,18 @@ func (o object) opens(ctx context.Context, address, name string) error {
 }
 
 // isFile returns an error if an answer to a link is about something else than the file, such as the page for signing in to which a proxy leads
-// everybody without the key.
-func (o object) isFile(ctx context.Context, answer *http.Response, name string) error {
+// everybody without the key. isEmpty says that nothing has come, and then nothing may be in the file either.
+func (o object) isFile(ctx context.Context, answer *http.Response, name string, isEmpty bool) error {
 	rcl.Progress(ctx)
 	file, err := o.Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &o.bucket, Key: &o.key, RequestPayer: o.Payer})
 	if err != nil {
 		return fmt.Errorf("nothing is shared, because nobody can tell whether the link opens the file: %w", rcl.Said(err))
+	}
+	if isEmpty && aws.ToInt64(file.ContentLength) > 0 {
+		return wire.Errorf(wire.CodeRemoteDenied, "the service shows nothing of %q through a link, although the file is not empty, so nothing is shared", path.Base(name))
+	}
+	if answer.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		return nil // which says nothing else about the file
 	}
 	// A proxy can mark one as weak.
 	shown, etag := strings.TrimPrefix(answer.Header.Get("ETag"), "W/"), strings.TrimPrefix(aws.ToString(file.ETag), "W/")
